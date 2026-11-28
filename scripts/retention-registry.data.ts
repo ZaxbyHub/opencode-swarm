@@ -494,12 +494,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:3746 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:1958 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:3768 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:1980 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:3635 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:3650 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:3657 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:3672 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
@@ -609,12 +609,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:7762 writeDelegationFallback / :7813 removeDelegationFallback',
-			'src/background/pending-delegations.ts:8440 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:7817 writeDelegationFallback / :7868 removeDelegationFallback',
+			'src/background/pending-delegations.ts:8495 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:7617 readDelegationFallback / :7629 listDelegationFallbacks / :7663 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:8418 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:7672 readDelegationFallback / :7684 listDelegationFallbacks / :7718 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:8473 scanBackgroundCoderReservationsForAdmission',
 		],
 		schemaVersion: 'fallback schemaVersion 1 (:1041)',
 		stateClass: 'authoritative',
