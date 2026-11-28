@@ -2822,7 +2822,15 @@ export const AgentAuthorityRuleSchema = z.object({
 	allowedPrefix: z.array(z.string()).optional(),
 	blockedZones: z
 		.array(
-			z.enum(['production', 'test', 'config', 'generated', 'docs', 'build']),
+			z.enum([
+				'production',
+				'test',
+				'config',
+				'generated',
+				'docs',
+				'build',
+				'state',
+			]),
 		)
 		.optional(),
 	blockedGlobs: z.array(z.string()).optional(),
@@ -2891,7 +2899,9 @@ const GeneralCouncilMemberConfigSchema = z
 export const GeneralCouncilConfigSchema = z
 	.object({
 		enabled: z.boolean().default(false),
-		searchProvider: z.enum(['tavily', 'brave', 'keenable']).default('tavily'),
+		searchProvider: z
+			.enum(['tavily', 'brave', 'keenable', 'specstream'])
+			.default('tavily'),
 		searchApiKey: z.string().optional(),
 		members: z.array(GeneralCouncilMemberConfigSchema).default([]),
 		presets: z

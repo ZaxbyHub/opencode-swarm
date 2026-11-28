@@ -1376,7 +1376,8 @@
                     "config",
                     "generated",
                     "docs",
-                    "build"
+                    "build",
+                    "state"
                   ]
                 }
               },
@@ -4197,7 +4198,8 @@
               "enum": [
                 "tavily",
                 "brave",
-                "keenable"
+                "keenable",
+                "specstream"
               ]
             },
             "searchApiKey": {

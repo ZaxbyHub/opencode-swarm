@@ -120,6 +120,7 @@ import {
 } from './phase-complete/gates/planned-tasks-gate.js';
 import {
 	collectPhaseGateReport,
+	findPhaseCommitLockContention,
 	formatPhaseGateCompatibility,
 	type PhaseGateCheck,
 	type PhaseGateReport,
@@ -295,8 +296,21 @@ const TASK_GATE_INFERABLE_AGENTS = new Set([
 	'test_engineer',
 ]);
 
-function canInferMissingAgentsFromTaskGates(agentsMissing: string[]): boolean {
-	return agentsMissing.every((agent) => TASK_GATE_INFERABLE_AGENTS.has(agent));
+/**
+ * The subset of missing required roles that durable per-task gate evidence
+ * can stand in for. Unlike the previous all-or-nothing form (which required
+ * EVERY missing role to be inferable), a non-inferable role — typically
+ * `docs`, which has its own durable participation store — no longer blocks
+ * inference for the roles the task evidence does cover (the 2026-11-23
+ * swarm_communication_debug phase_complete wedge: missing
+ * coder+reviewer+test_engineer+docs reported all four as absent although
+ * every phase task carried full gate evidence, because docs alone disabled
+ * the fallback for the other three).
+ */
+function inferableMissingAgentsFromTaskGates(
+	agentsMissing: string[],
+): string[] {
+	return agentsMissing.filter((agent) => TASK_GATE_INFERABLE_AGENTS.has(agent));
 }
 
 async function allCompletedTasksHavePassedGateEvidence(
@@ -879,11 +893,23 @@ export async function executePhaseComplete(
 						? `\nPhase identity note for phase ${skew.phase_id}: an unresolved obligation was recorded under phase id ${skew.stored_phase_id} (label "${stored}") and matched this phase via its label — base-parity matching keeps it visible here. Resolve it or record its outcome to proceed.`
 						: `\nPhase label skew detected for phase ${skew.phase_id}: gate queried "${queried}" but obligations were recorded under "${stored}". Matching used the stable phase id.`;
 			}
+			// #3915 AC5: a receipt-lock timeout means another writer holds the
+			// SHARED knowledge-receipt lock — the same concurrent-commit
+			// contention the plan-lock branch classifies as PHASE_COMMIT_LOCKED.
+			// The losing caller has written nothing and the recovery is the
+			// identical retry, so classify the entry as retryable contention
+			// (the gate-report detail and its recovery are kept unchanged);
+			// every other fail-closed cause stays DIRECTIVE_GATE_FAILED_CLOSED.
+			const receiptLockTimeout =
+				directiveGate.failedClosed &&
+				directiveGate.failure?.code === 'RECEIPT_LOCK_TIMEOUT';
 			return {
 				...passGate(),
 				blocked: true,
 				reason: directiveGate.failedClosed
-					? 'DIRECTIVE_GATE_FAILED_CLOSED'
+					? receiptLockTimeout
+						? 'PHASE_COMMIT_LOCKED'
+						: 'DIRECTIVE_GATE_FAILED_CLOSED'
 					: 'UNRESOLVED_CRITICAL_DIRECTIVES',
 				message: directiveGate.failedClosed
 					? 'Critical-directive gate could not read authoritative receipt state; failing closed.'
@@ -1213,7 +1239,8 @@ export async function executePhaseComplete(
 				(role) => !crossSessionResult.agents.has(role),
 			);
 			let inferredFromTaskGates: string[] = [];
-			if (missing.length > 0) {
+			const inferableMissing = inferableMissingAgentsFromTaskGates(missing);
+			if (inferableMissing.length > 0) {
 				try {
 					// Use loadPlan's ledger-replayed authority. Reading plan.json here
 					// directly could validate the empty-scope proof against a stale
@@ -1224,11 +1251,14 @@ export async function executePhaseComplete(
 					if (
 						target &&
 						target.tasks.length > 0 &&
-						canInferMissingAgentsFromTaskGates(missing) &&
 						(await allCompletedTasksHavePassedGateEvidence(dir, target.tasks))
 					) {
-						inferredFromTaskGates = [...missing];
-						missing = [];
+						// Clear ONLY the task-gate-inferable roles; a non-inferable
+						// missing role (docs) keeps its own durable/session checks
+						// and stays reported as missing.
+						inferredFromTaskGates = [...inferableMissing];
+						const inferredSet = new Set(inferredFromTaskGates);
+						missing = missing.filter((role) => !inferredSet.has(role));
 					}
 				} catch {
 					// Fail closed through the unresolved missing set.
@@ -1243,6 +1273,26 @@ export async function executePhaseComplete(
 				policy: phaseCompleteConfig.policy,
 			});
 			const authoritativeAgents = [...crossSessionResult.agents].sort();
+			// Shared disclosure warnings: the inference note must also surface
+			// on the BLOCKED arm — with per-role inference the gate can clear
+			// coder/reviewer/test_engineer while docs still blocks, and the
+			// architect must see which roles the durable task evidence stood
+			// in for (the 2026-11-23 swarm_communication_debug wedge class).
+			const disclosureWarnings = [
+				...(durableDocsFound
+					? [`Recovered durable docs participation proof for phase ${phase}.`]
+					: []),
+				...(inferredFromTaskGates.length > 0
+					? [
+							`Agent dispatch fallback: all completed tasks in phase ${phase} have durable passing gate evidence. Clearing missing agents: ${inferredFromTaskGates.join(', ')}.`,
+						]
+					: []),
+				...(missing.length > 0 && phaseCompleteConfig.policy !== 'enforce'
+					? [
+							`Warning: phase ${phase} missing required agents: ${missing.join(', ')} (advisory because phase_complete.policy=warn).`,
+						]
+					: []),
+			];
 			return missing.length > 0 && phaseCompleteConfig.policy === 'enforce'
 				? {
 						...passGate(),
@@ -1252,6 +1302,7 @@ export async function executePhaseComplete(
 						agentsMissing: missing,
 						agentsDispatched: authoritativeAgents,
 						recovery_guidance: recoveryGuidance,
+						warnings: disclosureWarnings,
 						recovery: {
 							kind: 'user_action',
 							action: 'Task',
@@ -1264,23 +1315,7 @@ export async function executePhaseComplete(
 							: authoritativeAgents,
 						recovery_guidance: recoveryGuidance,
 						agentsMissing: missing,
-						warnings: [
-							...(durableDocsFound
-								? [
-										`Recovered durable docs participation proof for phase ${phase}.`,
-									]
-								: []),
-							...(inferredFromTaskGates.length > 0
-								? [
-										`Agent dispatch fallback: all completed tasks in phase ${phase} have durable passing gate evidence. Clearing missing agents: ${inferredFromTaskGates.join(', ')}.`,
-									]
-								: []),
-							...(missing.length > 0
-								? [
-										`Warning: phase ${phase} missing required agents: ${missing.join(', ')} (advisory because phase_complete.policy=warn).`,
-									]
-								: []),
-						],
+						warnings: disclosureWarnings,
 					});
 		},
 	});
@@ -1396,6 +1431,34 @@ export async function executePhaseComplete(
 			lockedPreflight.outcome !== 'pass' ||
 			lockedPreflight.reportHash !== preflightReport.reportHash
 		) {
+			// #3915 AC5: when the failing entry is the directive gate's
+			// receipt-lock timeout, the locked re-run saw concurrent-commit
+			// contention on the SHARED knowledge-receipt lock — the retryable
+			// PHASE_COMMIT_LOCKED class, not a stale-evidence block. The losing
+			// caller has written nothing (this branch precedes the close-intent
+			// write), so the recovery is the same retry as the plan-lock branch.
+			const contention = findPhaseCommitLockContention(lockedPreflight);
+			if (contention) {
+				return JSON.stringify({
+					success: false,
+					phase,
+					status: 'incomplete' as const,
+					reason: 'PHASE_COMMIT_LOCKED',
+					message:
+						'Plan write is locked by concurrent knowledge-receipt ledger writers (directive-gate bounded read timed out).',
+					agentsDispatched,
+					agentsMissing: [],
+					warnings,
+					gate_report: lockedPreflight,
+					errors: [
+						'Concurrent knowledge-receipt write detected; critical-directive gate read timed out.',
+					],
+					recovery: contention.recovery ?? {
+						kind: 'retry',
+						action: 'phase_complete',
+					},
+				});
+			}
 			return JSON.stringify({
 				success: false,
 				phase,
@@ -1547,6 +1610,34 @@ export async function executePhaseComplete(
 			checks: preflightChecks,
 		});
 		if (commitPreflight.outcome !== 'pass') {
+			// #3915 AC5: same contention class as the locked-region re-run —
+			// when the failing entry is the directive gate's receipt-lock
+			// timeout, the commit boundary observed concurrent knowledge-receipt
+			// writers, which is retryable PHASE_COMMIT_LOCKED, not a stale
+			// evidence block. No plan transition or completion event was
+			// written either way.
+			const contention = findPhaseCommitLockContention(commitPreflight);
+			if (contention) {
+				return JSON.stringify({
+					success: false,
+					phase,
+					status: 'incomplete' as const,
+					reason: 'PHASE_COMMIT_LOCKED',
+					message:
+						'Plan write is locked by concurrent knowledge-receipt ledger writers (directive-gate bounded read timed out).',
+					agentsDispatched,
+					agentsMissing: [],
+					warnings,
+					gate_report: commitPreflight,
+					errors: [
+						'Concurrent knowledge-receipt write detected; critical-directive gate read timed out.',
+					],
+					recovery: contention.recovery ?? {
+						kind: 'retry',
+						action: 'phase_complete',
+					},
+				});
+			}
 			return JSON.stringify({
 				success: false,
 				phase,
