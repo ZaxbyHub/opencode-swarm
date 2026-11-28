@@ -1,0 +1,22 @@
+# `docs(skills)`: state Bun's `mock.module` restore semantics in the test-authoring guidance
+
+## Summary
+
+- **`AGENTS.md` invariant 7** now states the mechanism behind the spread-real-exports
+  pattern: under Bun, `mock.restore()` does not undo a `mock.module` registration, and a
+  namespace read at call time or restore time returns the MOCK rather than the original
+  module. The guidance now names the required restore shape — capture the original exports
+  BEFORE `mock.module(...)` and delegate to those captures, never re-reading the live
+  namespace from inside the replacement or from the restore path.
+- **`.opencode/skills/writing-tests/SKILL.md`** carries the same rule in its "Mock
+  Isolation Rules" section. The "Additional critical limitation" paragraph now names the
+  mechanism and its two live consequences (spreading the live namespace at restore time
+  re-registers the poisoned export; a mock that delegates through the live namespace
+  re-enters itself), and Rule 1 now distinguishes the two roles — the spread preserves the
+  OTHER exports, the capture preserves the ones you override.
+- No source change and no behavioural change: this is guidance only. The evidence is an
+  executed probe from PR #3958's feedback round — 20 pass / 2 fail with the live-namespace
+  restore, 21/0 when the same file ran alone, and 31/0 when it did not run at all; a second
+  probe measured 305,070 of 305,071 calls self-recursing through the live namespace, with 10
+  unasserted stack-overflow warnings. Two findings in that round (FB-105 and FB-106) were
+  caused by following the previous guidance exactly as written.
