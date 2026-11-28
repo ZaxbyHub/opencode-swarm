@@ -494,12 +494,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:3746 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:1958 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:3747 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:1959 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:3635 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:3650 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:3636 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:3651 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
@@ -547,8 +547,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		pathGrammar: '.swarm/background-delegations-health.json',
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/delegation-health.ts'],
-		writerCitations: ['src/background/delegation-health.ts:361 writeDelegationHealthArtifact — temp+rename-retry'],
-		readerCitations: ['src/background/delegation-health.ts:338 readDelegationHealthArtifact — single-file, sync; :575 collectDelegationLedgerHealth'],
+		writerCitations: ['src/background/delegation-health.ts:363 writeDelegationHealthArtifact — temp+rename-retry'],
+		readerCitations: ['src/background/delegation-health.ts:340 readDelegationHealthArtifact — single-file, sync; :577 collectDelegationLedgerHealth'],
 		schemaVersion: 'schemaVersion 1 (:250)',
 		stateClass: 'derived-rebuildable',
 		privacyClass: 'metadata',
@@ -609,12 +609,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:7762 writeDelegationFallback / :7813 removeDelegationFallback',
-			'src/background/pending-delegations.ts:8440 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:7763 writeDelegationFallback / :7814 removeDelegationFallback',
+			'src/background/pending-delegations.ts:8441 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:7617 readDelegationFallback / :7629 listDelegationFallbacks / :7663 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:8418 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:7618 readDelegationFallback / :7630 listDelegationFallbacks / :7664 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:8419 scanBackgroundCoderReservationsForAdmission',
 		],
 		schemaVersion: 'fallback schemaVersion 1 (:1041)',
 		stateClass: 'authoritative',
@@ -1766,10 +1766,10 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/scope/scope-persistence.ts'],
 		writerCitations: [
-		'src/scope/scope-persistence.ts:1699 writeScopeToDisk (v1 projection) / :1775 writeScopeBindingToDisk (v2) / :2420 claimScopeBindingForChildDurably / :2669 replaceExistingScopeDeclaration / :2230 tombstoneScopeBinding / :2309 refreshScopeBindingLease / :866 transitionScopeBindingState / :989 importScopeBindingStateRows',
+		'src/scope/scope-persistence.ts:1699 writeScopeToDisk (v1 projection) / :1775 writeScopeBindingToDisk (v2) / :2473 claimScopeBindingForChildDurably / :2722 replaceExistingScopeDeclaration / :2230 tombstoneScopeBinding / :2309 refreshScopeBindingLease / :866 transitionScopeBindingState / :989 importScopeBindingStateRows',
 	],
 	readerCitations: [
-		'src/scope/scope-persistence.ts:3746 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
+		'src/scope/scope-persistence.ts:3799 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
 		'src/scope/scope-persistence.ts:1320 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
 		],
 		schemaVersion: 'v1 projection + v2 exact-generation bindings (v1 never authorizes: :916)',
