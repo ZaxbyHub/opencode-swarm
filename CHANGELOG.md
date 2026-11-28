@@ -1,5 +1,18 @@
 # Changelog
 
+## [7.205.14](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.13...v7.205.14) (2026-11-28)
+
+
+### Bug Fixes
+
+* bound the ingestion_commit re-drive and address swarm-pr-review findings ([ee8867a](https://github.com/ZaxbyHub/opencode-swarm/commit/ee8867a77e4d6a565e5577b6897416b3a1ac8a4b))
+* **close+skills:** feedback round — write-ahead intent record, path-based ownership, honest retention reporting ([#3943](https://github.com/ZaxbyHub/opencode-swarm/issues/3943)/[#3951](https://github.com/ZaxbyHub/opencode-swarm/issues/3951)) ([98475d5](https://github.com/ZaxbyHub/opencode-swarm/commit/98475d50cdf720c38379e3e22305cc4d04e9d599))
+* **close+skills:** recoverability guards for residue quarantine, skill mutations, and close renders ([#3943](https://github.com/ZaxbyHub/opencode-swarm/issues/3943)/[#3951](https://github.com/ZaxbyHub/opencode-swarm/issues/3951)) ([aa9c65c](https://github.com/ZaxbyHub/opencode-swarm/commit/aa9c65c4a7b71789c714dad295ffca4b78afbc01))
+* durable ingestion-commit closeout step for background delegations ([e414ac6](https://github.com/ZaxbyHub/opencode-swarm/commit/e414ac6c3896c35e61471007124760fc060babc9))
+* durable ingestion-commit closeout step for background delegations ([3522cba](https://github.com/ZaxbyHub/opencode-swarm/commit/3522cbaf4ae10e91c6d934d150f275e3dcd23a7b))
+* **swarm:** the swarm_communication_debug wedge, all layers (terminal settlement, phase participation, state zone, docs ancestry, review-route fallback, completion event-text authority, durable SB binding, binding-write visibility, SB workflow generation, background-settlement Stage-A justification, child-activity-aware stale sweep, scope-refusal retry accounting) ([05ba518](https://github.com/ZaxbyHub/opencode-swarm/commit/05ba518fedacf647406c2ab133c328be8577ee11))
+* **tests:** align four pre-existing suites with this PR's intentional behavior changes ([e4b7c6e](https://github.com/ZaxbyHub/opencode-swarm/commit/e4b7c6e5df29401f65cdb02a9fdbba90bb98fbfd))
+
 ## [7.205.13](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.12...v7.205.13) (2026-11-28)
 
 
