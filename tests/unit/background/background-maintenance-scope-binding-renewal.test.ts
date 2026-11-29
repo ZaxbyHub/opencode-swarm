@@ -114,7 +114,9 @@ describe('dispatch-liveness scope-binding renewal (field class 2.23/3.18)', () =
 		const later = authoritativeRow(dir, claimed.generationId);
 		expect(later?.generationId).toBe(claimed.generationId);
 		expect(later?.lifecycleState).toBe('live');
-		expect(later?.expiresAt ?? 0).toBeGreaterThan(Date.now());
+		expect(later?.expiresAt ?? 0).toBeGreaterThan(
+			originalDeadline + 5 * MINUTE,
+		);
 		expect(
 			resolveAuthorizedScopeBindingDetailed({
 				directory: dir,
