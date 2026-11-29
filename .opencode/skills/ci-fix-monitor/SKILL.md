@@ -243,24 +243,23 @@ request — but only a pool checkout death can support `runner-stale-clone`.
 The verdict follows the run's failing jobs, in a fixed order. With no failing
 job it is `unknown` (`no failures to classify`). With a real work failure —
 checkout succeeded and a step outside the cascade whitelist failed — it is
-`test-failure`. Otherwise, with a failing job the payload cannot place in a
-phase (no steps, no checkout step, or no failed step recorded), it is
-`unknown` (`evidence gap`). Otherwise `runner-stale-clone` needs at least one
-pool checkout death and no failing job that is anything else than a pool
-checkout death or a `unit-passed` cascade; every other batch here is
-`unknown` — `unexplained failure in …` when a failing job is a checkout death
-of another provenance or a failure the payload does not recognise, and `no
-pool job failed at checkout` when the only failures are cascades. Two clauses
-are appended to a reason when they have entries: one names each leg whose
-conclusion is neither success nor skipped and that is neither a checkout
-death nor a `unit-passed` cascade, by its provenance; the other names each
-unverified checkout death. Cancelled and timed-out cells are not failing
-jobs: no detail is requested for them. A failed log request loses only the
+`test-failure`. Otherwise, with a failing job that has no steps, no checkout
+step, or no failed step recorded, it is `unknown` (`evidence gap`). Otherwise
+`runner-stale-clone` needs at least one pool checkout death and no failing job
+that is anything else than a pool checkout death or a `unit-passed` cascade;
+every other batch here is `unknown` — `unexplained failure in …` when a
+failing job is a checkout death of another provenance or a failure the payload
+does not recognise, and `no pool job failed at checkout` when the only
+failures are cascades. Two clauses are appended to a reason when they have
+entries: one names each job whose conclusion is neither success nor skipped
+and that is neither a checkout death nor a `unit-passed` cascade, by its
+provenance; the other names each unverified checkout death. Cancelled and
+timed-out cells are not failing jobs: no detail is requested for them. A log
+is requested for a failing job of pool provenance whatever it failed at, so a
+pool-labelled cell that failed with no failed step recorded gets one too; the
+request does not make it a work failure. A failed log request loses only the
 confirmation, which only a `runner-stale-clone` reason then shows, as
-`step evidence only` for that job. A log is requested for a failing job of
-pool provenance whatever it failed at, so a pool-labelled cell that failed
-with no failed step recorded gets one too; the request does not make it a
-work failure.
+`step evidence only` for a pool checkout death.
 
 - `runner-stale-clone`: jobs with pool runner provenance died at their
   `actions/checkout` step and every other failing job is explained. Read the
@@ -271,12 +270,13 @@ work failure.
   and did not carry the signature — read the job log before repairing.
   `step evidence only` means no log could be had, or two jobs share the id so
   the log could not be bound to one of them.
-- Every verdict's reason names each leg that did not end green and is neither
-  a checkout death nor a `unit-passed` cascade — one that ended cancelled,
-  timed out, or failed in its work — under `hosted legs not green`,
+- Every verdict's reason names each job whose conclusion is neither success
+  nor skipped and that is neither a checkout death nor a `unit-passed`
+  cascade — whatever its conclusion: cancelled, timed out, a work failure, an
+  evidence gap or an unrecognised failure — under `hosted legs not green`,
   `runner unknown, not green` or `pool legs not green` by its provenance.
   Only `runner-stale-clone` adds a green claim, and only when a hosted leg
-  succeeded and none is named there; skipped jobs are counted, not claimed
+  succeeded and no job is so named; skipped jobs are counted, not claimed
   green.
 - `unit (macos-latest, 1..3)` are switch-conditional: they run on the pool
   only while the effective value of `vars.UNIT_MAC_POOL` is `on` — the

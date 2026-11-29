@@ -366,9 +366,9 @@ describe('accepted runner evidence is bound to one job at the point of use', () 
 		const lines: string[] = [];
 		const io = {
 			ghJson: (args: string[]): unknown => {
+				requested.push(args[0] === 'run' ? 'run view' : args[1]);
 				if (args[0] === 'run')
 					return { jobs: [failed, green('detect-release', 1)] };
-				requested.push(args[1]);
 				return poolRecord();
 			},
 			ghText: (args: string[]): string => {
@@ -381,9 +381,10 @@ describe('accepted runner evidence is bound to one job at the point of use', () 
 			err: (): void => {},
 		};
 		expect(() => runCli(['--run', RUN], io)).not.toThrow();
-		// The detail, then the log: the log request depends on conclusion,
-		// provenance and id, not on what the steps recorded.
+		// The run view, the detail, then the log: the log request depends on
+		// conclusion, provenance and id, not on what the steps recorded.
 		expect(requested).toEqual([
+			'run view',
 			'repos/{owner}/{repo}/actions/jobs/21',
 			'repos/{owner}/{repo}/actions/jobs/21/logs',
 		]);
