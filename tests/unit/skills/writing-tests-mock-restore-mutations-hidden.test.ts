@@ -40,6 +40,12 @@ type Mutation = {
 	 * the wrong thing would still fail the right test and be credited.
 	 */
 	expectDiagnostic?: string;
+	/**
+	 * The files this leg must change, and no others. A leg that edits nothing
+	 * would otherwise be credited, and an edit to a file the leg does not
+	 * claim would slip by unremarked.
+	 */
+	expectChangedFiles?: string[];
 	apply: (files: Map<string, string>) => void;
 };
 
@@ -60,6 +66,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: turn the limitation paragraph into a HEADING',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is not operative prose (it is a heading)',
 		apply: (f) =>
 			f.set(
@@ -78,6 +85,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in an INDENTED code block',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'the marker is inside an indented code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -96,6 +104,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: quote the limitation paragraph after a prose line',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is not operative prose (it is a quotation)',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -115,6 +124,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: quote the limitation paragraph as a lazy continuation',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is not operative prose (it is a quotation)',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -132,6 +142,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in a HIDDEN HTML container',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is inside a hidden HTML container',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -150,6 +161,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in a RAW HTML BLOCK',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'the marker is inside a raw HTML block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -168,6 +180,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in a TILDE-FENCED code block',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'the marker is inside a ~~~ fenced code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -187,6 +200,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in an HTML COMMENT',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is inside an HTML comment',
 		apply: (f) =>
 			f.set(
@@ -207,6 +221,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a MULTI-PARAGRAPH HTML comment',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is inside an HTML comment',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -227,6 +242,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a comment RE-OPENED on a closing line',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is inside an HTML comment',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -246,6 +262,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a BACKTICK-FENCED code block',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'the marker is inside a ``` fenced code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -258,6 +275,35 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A REAL hidden tag on a line that also carries a COMMENT still opens
+		// its container: the comment masks the comment's content, not the rest
+		// of the line. Skipping the whole scan for such a line left the
+		// guidance after it visible.
+		label:
+			'skill: hide the limitation paragraph in a hidden container whose tag shares a line with a comment',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'is inside a hidden HTML container',
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(
+				i,
+				1,
+				'<div hidden><!-- a note -->',
+				'',
+				lines[i] ?? '',
+				'',
+				'</div>',
+			);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
 		// CommonMark: a closing fence may carry only whitespace after it, so a
 		// line reading "``` not a closing fence" leaves the block OPEN - and
 		// treating it as a closer would expose whatever the fence was hiding.
@@ -265,6 +311,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a fence closed by a line with TRAILING TEXT',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'the marker is inside a ``` fenced code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -292,6 +339,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a NESTED hidden HTML container',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is inside a hidden HTML container',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -330,14 +378,22 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
 			const files = readSurfaces(REPO);
+			const before = new Map(files);
 			mutation.apply(files);
 			scratch = buildScratch(files);
-			const run = runPin(scratch);
+			// The leg must have ACTUALLY edited what it claims, and ONLY what
+			// it claims: a no-op leg would otherwise be credited, and an edit
+			// to a file the leg does not claim would slip by unremarked.
+			const changed = [...files.keys()].filter(
+				(rel) => files.get(rel) !== before.get(rel),
+			);
+			expect(changed).toEqual(mutation.expectChangedFiles ?? []);
 			// The SAME scoped kill invariant the content battery applies: an
 			// ASSERTION failure in the EXPECTED named test, with normal
 			// nonzero termination. Checking the status, a `(fail)` line and the
 			// test name independently would let an unrelated failure - or an
 			// exception in the named test - pass as a kill.
+			const run = runPin(scratch);
 			expect(run.status).not.toBe(0);
 			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 			// The failure's OWN diagnostic must name the placement this leg

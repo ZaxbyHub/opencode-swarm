@@ -186,6 +186,74 @@ describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('the prose after a hidden container CLOSES is visible again', () => {
+		// The positive control for the close rule: a close that matches its own
+		// open ENDS the hiding, so the prose after it is ordinary prose. A
+		// scanner that never popped the frame would keep the guidance hidden
+		// forever - and a test that only ever looks for a hidden marker cannot
+		// tell that from the correct behaviour.
+		const md = [
+			'<div hidden>',
+			'',
+			'The hidden text carries the first fragment',
+			'',
+			'</div>',
+			'',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('prose');
+	});
+
+	test('the prose after an ordinary container inside a hidden one is visible again', () => {
+		// The same control one level down: the inner ORDINARY container closes,
+		// the outer HIDING one closes, and the prose after is visible.
+		const md = [
+			'<div hidden>',
+			'',
+			'<div>',
+			'',
+			'</div>',
+			'',
+			'</div>',
+			'',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('prose');
+	});
+
+	test('a real hidden tag on a line that also carries a comment still hides', () => {
+		// The comment masks the COMMENT's content, not the rest of the line: a
+		// `<div hidden>` beside a comment still opens its container. Skipping
+		// the whole scan for such a line left the guidance after it visible.
+		const md = [
+			'<div hidden><!-- a note -->',
+			'',
+			'The hidden text carries the marker and every fragment',
+			'',
+			'</div>',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('the prose after a same-line hidden tag and a comment is visible', () => {
+		// The complement: the container the comment's line opened is closed by
+		// the matching close, so the prose after it is ordinary prose.
+		const md = [
+			'<div hidden><!-- a note -->',
+			'',
+			'</div>',
+			'',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('prose');
+	});
+
 	test('a marker inside a NESTED hidden container is not accepted', () => {
 		// An ordinary container of the SAME NAME can sit inside a hiding one.
 		// The `<div hidden>` opens a HIDING container; the inner `<div>` opens an

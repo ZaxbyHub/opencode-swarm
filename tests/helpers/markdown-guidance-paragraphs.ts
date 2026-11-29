@@ -454,20 +454,17 @@ function scan(text: string): Scan {
 			if (closesFence(trimmed, fenceChar, fenceLen)) inFence = false;
 			continue;
 		}
-		const opened = opensFence(visible);
-		if (opened) {
-			flush();
-			inFence = true;
-			fenceChar = opened[0];
-			fenceLen = opened[1];
-			continue;
-		}
 		// A RAW HTML BLOCK: `<script>`, `<pre>`, `<style>` or `<textarea>` and
 		// everything up to its closing tag. Its content is NOT rendered as
 		// Markdown, so guidance inside one is not guidance — but the helper
 		// tracked HTML COMMENTS only, so a `<script>` block left its contents
 		// looking like ordinary prose. The block's lines are skipped, exactly
 		// as a fenced block's are, so guidance inside one is simply not found.
+		//
+		// The raw-HTML state is checked BEFORE the fence, because a raw HTML
+		// block's content is NOT Markdown: a fence token inside a `<script>`
+		// block opens nothing, and treating it as a fence swallowed the prose
+		// after the block.
 		if (inRawHtml) {
 			skipped.push({ text: trimmed, reason: 'raw-html' });
 			if (rawHtmlClose.test(visible)) inRawHtml = false;
@@ -481,6 +478,19 @@ function scan(text: string): Scan {
 			// that line may be the OPENING line: `<pre></pre>` is a complete
 			// one-line block, and the prose after it is prose again.
 			inRawHtml = !rawHtmlClose.test(visible);
+			continue;
+		}
+		// CommonMark accepts THREE-BACKTICK and TILDE fences, and a fence is
+		// closed by a run of the SAME character at least as long as the one
+		// that opened it. Only the backtick form was recognised, so a guidance
+		// paragraph wrapped in a `~~~` fence read as prose while rendering as
+		// example code.
+		const opened = opensFence(visible);
+		if (opened) {
+			flush();
+			inFence = true;
+			fenceChar = opened[0];
+			fenceLen = opened[1];
 			continue;
 		}
 		// An INDENTED code block: four spaces of indentation, relative to the
@@ -502,13 +512,20 @@ function scan(text: string): Scan {
 			skipped.push({ text: trimmed, reason: 'indented-code' });
 			continue;
 		}
+		// The container stack is updated from the MASKED line, so a tag inside
+		// a comment is not seen - but a tag on a line that ALSO carries a
+		// comment IS seen. The scan therefore runs on EVERY line: skipping it
+		// for a line that carries a comment meant `<div hidden><!-- note -->`
+		// never opened its container, and the guidance after it was treated as
+		// visible prose.
+		const insideHiddenContainer = hiddenHtml.scan(masked);
 		// What hides this line from a reader. A COMMENT hides it when the line
 		// opens or closes one, or when the line is already inside one; a
 		// HIDING HTML container hides it when the container stack says so.
 		let lineHiddenBy: 'comment' | 'container' | null = null;
 		if (inComment || trimmed.includes('<!--') || trimmed.includes('-->')) {
 			lineHiddenBy = 'comment';
-		} else if (hiddenHtml.scan(masked)) {
+		} else if (insideHiddenContainer) {
 			lineHiddenBy = 'container';
 		}
 		inComment = endsInComment;

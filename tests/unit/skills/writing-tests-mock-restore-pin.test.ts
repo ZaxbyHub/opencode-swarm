@@ -71,6 +71,13 @@ const CONSEQUENCE_RECURSION =
 const CAPTURE_SHAPE =
 	'Capture the original exports BEFORE `mock.module` and delegate to those captures';
 const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
+/**
+ * The mechanism as the RELEASE FRAGMENT states it. The fragment is a separate
+ * surface with its own wording, so it carries its own constant rather than
+ * reusing the surfaces' phrasing.
+ */
+const FRAGMENT_MECHANISM =
+	'a namespace read at call time or restore time returns the MOCK rather than the original module';
 const RULE1_CAPTURE_SHAPE =
 	'Capture the real exports before registering the mock and delegate to those captures';
 const RULE1_SPREAD_ROLE = 'the spread above is for the OTHER exports';
@@ -155,7 +162,10 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 	test('the release fragment does not misstate the change', () => {
 		const fragment = normalize(read(FRAGMENT));
 
-		// The fragment must state the mechanism and both consequences.
+		// The fragment must state the mechanism and both consequences. The
+		// mechanism has its OWN wording in the fragment, so it is pinned by
+		// that wording rather than by the surfaces' phrasing.
+		expect(fragment).toContain(FRAGMENT_MECHANISM);
 		expect(fragment).toContain(CONSEQUENCE_POISON);
 		expect(fragment).toContain(CONSEQUENCE_RECURSION);
 		// It must state the required shape.

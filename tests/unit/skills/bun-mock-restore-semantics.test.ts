@@ -33,7 +33,7 @@ import { join } from 'node:path';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const PROBE_SOURCE = [
-	"import { describe, expect, mock, test } from 'bun:test';",
+	"import { describe, expect, mock, spyOn, test } from 'bun:test';",
 	"import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';",
 	"import { tmpdir } from 'node:os';",
 	"import { join } from 'node:path';",
@@ -52,9 +52,14 @@ const PROBE_SOURCE = [
 	'      readFileSync: mock(() => POISON),',
 	'    }));',
 	"    const afterRegister = fsReal.readFileSync(sample, 'utf-8');",
+	'    const witness = { read: () => "original" };',
+	'    spyOn(witness, "read").mockImplementation(() => "spied");',
+	'    const witnessBeforeRestore = witness.read();',
 	'    mock.restore();',
+	'    const witnessAfterRestore = witness.read();',
 	"    const afterRestore = fsReal.readFileSync(sample, 'utf-8');",
-	'    results.P1 = { afterRestore, stillMocked: afterRestore === POISON, holds: afterRestore === POISON };',
+	'    const restoreRan = witnessBeforeRestore === "spied" && witnessAfterRestore === "original";',
+	'    results.P1 = { afterRestore, stillMocked: afterRestore === POISON, restoreRan, holds: afterRestore === POISON && restoreRan };',
 	"    console.log('PROBE ' + JSON.stringify({ probe: 'P1', ...results.P1 }));",
 	"    const fsLive = await import('node:fs');",
 	'    const poisonedSpread = { ...fsLive };',

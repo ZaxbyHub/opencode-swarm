@@ -94,6 +94,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete the namespace-read mechanism',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
 			'Expected to contain: "a namespace read at call time or restore time returns the MOCK, not the original module"',
 		apply: (f) =>
@@ -110,6 +111,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
 			'Expected to contain: "spreading the live namespace at restore time re-registers the poisoned export"',
 		apply: (f) =>
@@ -126,6 +128,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete ONLY the re-enters-itself consequence',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
 			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
 		apply: (f) =>
@@ -142,6 +145,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete the namespace-read mechanism',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
 			'Expected to contain: "a namespace read at call time or restore time returns the MOCK, not the original module"',
 		apply: (f) =>
@@ -158,6 +162,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete the explicit mock.restore() semantics',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
 			'Expected to contain: "`mock.restore()` does NOT undo a `mock.module` registration"',
 		apply: (f) =>
@@ -174,6 +179,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete the explicit mock.restore() semantics',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
 			'Expected to contain: "`mock.restore()` does NOT reliably restore `mock.module` mocks"',
 		apply: (f) =>
@@ -190,6 +196,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: reword the capture shape (keeps the word mock.module)',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
 			'Expected to contain: "Capture the original exports BEFORE `mock.module` and delegate to those captures"',
 		apply: (f) =>
@@ -206,6 +213,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: replace the capture example in ONE paragraph only',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
@@ -221,6 +229,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete the Rule 1 spread-versus-capture distinction',
 		expected: 'caught',
 		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
 			'Expected to contain: "the spread above is for the OTHER exports"',
 		apply: (f) =>
@@ -237,6 +246,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'fragment: drop the scoped no-change claim',
 		expected: 'caught',
 		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
 		expectDiagnostic:
 			'Expected to contain: "No `src/` change and no production-behaviour change"',
 		apply: (f) =>
@@ -250,10 +260,31 @@ const MUTATIONS: Mutation[] = [
 			),
 	},
 	{
+		// The fragment states the MECHANISM in its OWN wording, and the pin
+		// pins that wording - so a fragment that dropped the mechanism sentence
+		// while keeping both consequences and the remedy must still be caught.
+		label: 'fragment: drop the namespace-read mechanism',
+		expected: 'caught',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "a namespace read at call time or restore time returns the MOCK rather than the original module"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'a namespace read at call time or restore time returns the MOCK rather than the original module',
+					'namespace reads can be surprising',
+				),
+			),
+	},
+	{
 		label:
 			'AGENTS.md: DUPLICATE the marker paragraph (the exactly-one guard must bite)',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic: 'expected exactly one paragraph containing',
 		apply: (f) => {
 			const text = f.get(AGENTS_REL) ?? '';
@@ -267,6 +298,7 @@ const MUTATIONS: Mutation[] = [
 	{
 		label: 'AGENTS.md: REWRAP the bullet across two source lines',
 		expected: 'survives',
+		expectChangedFiles: [AGENTS_REL],
 		apply: (f) => {
 			const lines = (f.get(AGENTS_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -287,6 +319,7 @@ const MUTATIONS: Mutation[] = [
 	{
 		label: 'skill: REWRAP the limitation paragraph across two lines',
 		expected: 'survives',
+		expectChangedFiles: [SKILL_REL],
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -307,6 +340,7 @@ const MUTATIONS: Mutation[] = [
 	{
 		label: 'skill: place the limitation paragraph directly under a heading',
 		expected: 'survives',
+		expectChangedFiles: [SKILL_REL],
 		apply: (f) => {
 			const text = f.get(SKILL_REL) ?? '';
 			f.set(
@@ -320,6 +354,55 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A RAW HTML BLOCK whose opener and closer share a line is a COMPLETE
+		// one-line block: CommonMark's end condition is "the line contains the
+		// closing tag", so the prose after it is prose again. The opener branch
+		// never checked the opening line for the closer, so the block stayed
+		// open and swallowed every later line - the guidance included.
+		label:
+			'skill: put a one-line RAW HTML block before the limitation paragraph',
+		expected: 'survives',
+		expectChangedFiles: [SKILL_REL],
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 0, '<pre></pre>');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// A REAL hidden tag on a line that also carries a COMMENT still opens
+		// its container: the comment masks the COMMENT's content, not the rest
+		// of the line. The guidance INSIDE the container is still invisible, so
+		// the pin must still reject it.
+		label:
+			'skill: hide the limitation paragraph in a hidden container whose tag shares a line with a comment',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'is inside a hidden HTML container',
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(
+				i,
+				1,
+				'<div hidden><!-- a note -->',
+				'',
+				lines[i] ?? '',
+				'',
+				'</div>',
+			);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
 		// This spaces the MARKER itself - the AGENTS.md bullet heading, which
 		// is what the pin locates a paragraph by. The pin normalizes both
 		// the paragraph and the marker, so the paragraph still resolves and
@@ -327,6 +410,7 @@ const MUTATIONS: Mutation[] = [
 		label:
 			'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
 		expected: 'survives',
+		expectChangedFiles: [AGENTS_REL],
 		apply: (f) =>
 			f.set(
 				AGENTS_REL,
@@ -345,6 +429,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete ONLY the re-registers-poison consequence',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
 			'Expected to contain: "spreading the live namespace at restore time re-registers the poisoned export"',
 		apply: (f) =>

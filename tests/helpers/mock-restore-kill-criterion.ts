@@ -176,6 +176,40 @@ const ERROR_NAME_LINE = /^Error name\b/;
 const ERROR_MESSAGE_LINE = /^Error message\b/;
 
 /**
+ * The child's output with the EXPECTED TEST's own failure block removed.
+ *
+ * A process-failure phrase - "timed out", "Unhandled error between tests" -
+ * means something different depending on WHERE it appears. In the child's own
+ * RECORDS it reports that the child timed out or broke; inside an assertion's
+ * diagnostic it is merely the text of an expected value, and an assertion
+ * whose expected value says "timed out" is a genuine kill. So the process
+ * markers are read from the output with the expected test's own block taken
+ * out, which is where a real one never appears.
+ */
+export function outputWithoutBlock(output: string, testName: string): string {
+	const lines = output.split('\n');
+	let block: string[] = [];
+	const kept: string[] = [];
+	for (const line of lines) {
+		const trimmed = line.trim();
+		if (trimmed.startsWith('(pass)') || trimmed.startsWith('(fail)')) {
+			if (
+				trimmed.startsWith('(fail)') &&
+				namesExpectedTest(failingTestName(trimmed), testName)
+			) {
+				// The expected test's own block is dropped.
+				kept.push(...block);
+			}
+			block = [];
+			continue;
+		}
+		block.push(line);
+	}
+	kept.push(...block);
+	return kept.join('\n');
+}
+
+/**
  * The child's own STARTUP records: the lines it printed BEFORE any test
  * result and before any assertion header.
  *
@@ -231,7 +265,12 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		run.error === null &&
 		run.status !== null &&
 		run.status !== 0;
-	const notATimeout = !/timed out|timeout of/i.test(run.output);
+	// The process-failure markers are read from the child's own RECORDS - its
+	// output with the expected test's own failure block taken out. A real one
+	// is the child's, and never the expected value of an assertion, whose
+	// words are the assertion's own text.
+	const childRecords = outputWithoutBlock(run.output, expectedTest);
+	const notATimeout = !/timed out|timeout of/i.test(childRecords);
 	// A STARTUP failure is diagnosed from the child's own STARTUP records,
 	// not from a search of the whole output: an assertion's own diagnostic
 	// may legitimately contain the words "Cannot find module" or "ENOENT", and
@@ -243,11 +282,12 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		),
 	);
 	// The program must not have broken: a parse error or an unhandled error
-	// between tests is not a kill either. These are read from the records
-	// BEFORE the first test result, for the same reason.
-	const notABrokenProgram = !startupRecords.some((rec) =>
-		/Unhandled error between tests|error: Unexpected|SyntaxError/.test(rec),
-	);
+	// between tests is not a kill either. A parse error is a STARTUP failure,
+	// but an unhandled error BETWEEN TESTS happens after the first result, so
+	// it is read from the child's records.
+	const notABrokenProgram =
+		!/Unhandled error between tests/i.test(childRecords) &&
+		!startupRecords.some((rec) => /error: Unexpected|SyntaxError/.test(rec));
 	// The failure must be an ASSERTION failure in the named test. An
 	// unexpected exception inside that test prints `(fail) <name>` as well, so
 	// the checks above would pass without the pin's assertion ever having

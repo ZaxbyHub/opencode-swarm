@@ -106,16 +106,91 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		}
 	});
 
-	test('a diagnostic-shaped line in the STACK TRACE is not the diagnostic', () => {
-		// The lines after the diagnostic block are the stack trace. A stack
-		// frame that happens to quote a diagnostic-shaped line is not this
-		// test's diagnostic.
+	test('a TIMEOUT quoted by an ASSERTION does not reject the kill', () => {
+		// The same rule for the timeout markers: "timed out" in the CHILD's own
+		// records means the child timed out, but the same words inside an
+		// assertion's expected value are just the assertion's text.
 		const output = [
 			'error: expect(received).toBe(expected)',
 			'',
-			'      at <anonymous> (Expected: true / Received: false)',
+			'Expected: timed out after 5000ms',
+			'Received: something else',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+			'an assertion quoting "timed out" must still be a kill',
+		).toBe(true);
+	});
+
+	test('a diagnostic pair AFTER the stack frame is not the diagnostic', () => {
+		// The lines after the diagnostic block are the stack trace. A COMPLETE
+		// pair printed there - each token on its OWN line, so the anchored
+		// patterns would match it - is still not this test's diagnostic. The
+		// earlier fixture quoted the tokens INSIDE a frame, where they never
+		// began a line and so could not be matched at all; it proved nothing
+		// about where the scan stops.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'      at <anonymous>',
+			'Expected: true',
+			'Received: false',
 			`      at ${AGENTS_TEST}`,
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(false);
+	});
+
+	test('a diagnostic pair BEFORE the stack frame IS the diagnostic', () => {
+		// The positive control for the same rule: the pair in its proper place
+		// - right after the header and its blank line - counts.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`      at ${AGENTS_TEST}`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(true);
+	});
+
+	test('a LATE unhandled error between tests is not a kill', () => {
+		// The child's own records - not the expected test's diagnostic - carry
+		// the process-failure phrases. A record printed AFTER the failing test
+		// still means the program broke, so it must be read from the child's
+		// records rather than from the startup region alone.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`      at ${AGENTS_TEST}`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+			'Unhandled error between tests',
 		].join('\n');
 
 		expect(
