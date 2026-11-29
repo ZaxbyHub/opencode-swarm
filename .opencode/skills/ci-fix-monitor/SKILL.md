@@ -236,18 +236,19 @@ a log, whether or not one was requested, and none quotes one (the evidence-gap
 reason says the logs were not consulted). It exits 0 for every verdict and 1
 only for a usage error or when the run's job list cannot be read. A failed
 job-detail request leaves the cell unverified; the dedicated diagnostic
-(`checkout death with unknown runner`) names checkout deaths only. A work
-failure and an evidence gap take precedence whatever the cell's runner was,
-and a conditional cell that failed outside checkout is never placed on the
-pool: without accepted evidence its provenance is unknown. A checkout death
-is the one case that turns on the evidence — with accepted pool labels it
-can yield `runner-stale-clone`, without them it is `unknown`. Two clauses
-are appended to a reason when they have entries: one names each leg whose
+(`checkout death with unknown runner`) names checkout deaths only. Accepted
+labels set a cell's provenance whatever it failed at — a conditional work
+failure with pool labels is named under `pool legs not green` and gets a log
+request — but only a pool checkout death can support `runner-stale-clone`.
+The verdict is decided in a fixed order: a work failure wins first, an
+evidence gap next, and only then does checkout provenance decide whether a
+death is explained — a pool checkout death is `runner-stale-clone` when
+every other failure is a `unit-passed` cascade, and a checkout death of any
+other provenance is an unexplained failure, `unknown`. Two clauses are
+appended to a reason when they have entries: one names each leg whose
 conclusion is neither success nor skipped and that is neither a checkout
-death nor a `unit-passed` cascade (`runner unknown, not green` for an
-unverified leg), the other names each unverified checkout death. So a
-conditional cell that failed outside checkout can be named runner-unknown
-beside its own work failure. Cancelled and timed-out cells are not failing
+death nor a `unit-passed` cascade, by its provenance; the other names each
+unverified checkout death. Cancelled and timed-out cells are not failing
 jobs: no detail is requested for them. A failed log request loses only the
 confirmation, which only a `runner-stale-clone` reason then shows, as
 `step evidence only` for that job.
