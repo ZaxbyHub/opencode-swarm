@@ -18,9 +18,114 @@ import {
 	AGENTS_TEST,
 	isScopedKill,
 	type PinRun,
+	resultLineFor,
 } from '../../helpers/mock-restore-kill-criterion';
 
 describe('every rejection guard of the kill criterion is load-bearing', () => {
+	test('the exact-result matcher matches a name EXACTLY and nothing else', () => {
+		// The matcher must find a result line by the test's name and by
+		// nothing looser. A substring lookup would return a DIFFERENT test's
+		// line, so the negative cases are as load-bearing as the positive
+		// ones.
+		const output = [
+			`(pass) some suite > ${AGENTS_TEST} [0.50ms]`,
+			`(fail) some suite > not ${AGENTS_TEST} (decoy) [0.50ms]`,
+			`(fail) some suite > ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		// The exact name is found.
+		expect(resultLineFor(output, '(pass)', AGENTS_TEST)).toContain('(pass)');
+		expect(resultLineFor(output, '(fail)', AGENTS_TEST)).toContain('(fail)');
+
+		// A name that merely CONTAINS the expected one is NOT found: the
+		// decoy's own line names a different test.
+		expect(
+			resultLineFor(output, '(fail)', `not ${AGENTS_TEST} (decoy)`),
+		).toContain('decoy');
+		// And a name that is a PREFIX of another test's name is not found
+		// under the shorter name.
+		expect(resultLineFor(output, '(fail)', 'AGENTS.md invariant 7')).toBeNull();
+		// A name that no result line carries at all is not found.
+		expect(resultLineFor(output, '(fail)', 'a test that never ran')).toBeNull();
+		// A marker that appears only in the DIAGNOSTIC text is not a result
+		// line, so it is not found either.
+		expect(
+			resultLineFor(
+				`error: expect(received).toBe(expected)\n${AGENTS_TEST}`,
+				'(fail)',
+				AGENTS_TEST,
+			),
+		).toBeNull();
+	});
+
+	test('an AMBIGUOUS duplicate result line is not a kill', () => {
+		// Two result lines naming the same test are ambiguous: which of them
+		// the diagnostic belongs to is not decidable, so the output is not
+		// credited.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+			`(fail) ${AGENTS_TEST} [0.60ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(false);
+	});
+
+	test('a startup marker quoted by an ASSERTION does not reject the kill', () => {
+		// The words "Cannot find module" and "ENOENT" are only a STARTUP
+		// failure when the child printed them BEFORE any test ran. An
+		// assertion whose expected value quotes them is a genuine kill.
+		for (const marker of ['Cannot find module', 'ENOENT']) {
+			const output = [
+				'error: expect(received).toBe(expected)',
+				'',
+				`Expected: ${marker}`,
+				'Received: something else',
+				'',
+				'      at <anonymous>',
+				`(fail) ${AGENTS_TEST} [0.50ms]`,
+			].join('\n');
+
+			expect(
+				isScopedKill(
+					{ status: 1, signal: null, error: null, output },
+					AGENTS_TEST,
+				),
+				`an assertion quoting ${marker} must still be a kill`,
+			).toBe(true);
+		}
+	});
+
+	test('a diagnostic-shaped line in the STACK TRACE is not the diagnostic', () => {
+		// The lines after the diagnostic block are the stack trace. A stack
+		// frame that happens to quote a diagnostic-shaped line is not this
+		// test's diagnostic.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'      at <anonymous> (Expected: true / Received: false)',
+			`      at ${AGENTS_TEST}`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(false);
+	});
+
 	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {
 		// Every guard in the criterion must be pinned by a control, or removing
 		// it would leave the suite green.

@@ -176,6 +176,30 @@ const ERROR_NAME_LINE = /^Error name\b/;
 const ERROR_MESSAGE_LINE = /^Error message\b/;
 
 /**
+ * The child's own STARTUP records: the lines it printed BEFORE any test
+ * result and before any assertion header.
+ *
+ * A startup failure - a module that cannot be resolved, a package that is
+ * missing, a test file that does not exist - is reported there, before a
+ * single test has run. An ASSERTION's diagnostic, by contrast, is printed
+ * under an assertion header, and may legitimately quote the same words: an
+ * assertion whose expected value is "ENOENT" says so. So the startup markers
+ * are read from the startup records alone, and the rest of the output is not
+ * searched for them.
+ */
+export function startupFailureRecords(output: string): string[] {
+	const lines = output.split('\n');
+	const boundary = lines.findIndex((line) => {
+		const trimmed = line.trim();
+		if (trimmed.startsWith('(pass)') || trimmed.startsWith('(fail)')) {
+			return true;
+		}
+		return ASSERTION_SIGNATURES.some((sig) => trimmed.startsWith(sig));
+	});
+	return boundary === -1 ? lines : lines.slice(0, boundary);
+}
+
+/**
  * A kill must be a scoped ASSERTION failure IN THE EXPECTED TEST. A bare
  * "(fail)" is not enough: an unrelated failing test would satisfy it, and so
  * would an unexpected exception inside the named test. A timeout, an import
@@ -186,12 +210,17 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// line, and the name must MATCH the expected one - not merely contain it.
 	// Checking them independently would count a kill whenever the expected
 	// test passed and some OTHER test failed.
+	//
+	// The match must also be UNIQUE. Two result lines naming the same test
+	// are ambiguous - which of them the diagnostic belongs to is not
+	// decidable - so an ambiguous output is not credited.
 	const failedLines = run.output
 		.split('\n')
 		.filter((line) => line.trim().startsWith('(fail)'));
-	const namesTheExpectedTest = failedLines.some((line) =>
+	const matching = failedLines.filter((line) =>
 		namesExpectedTest(failingTestName(line.trim()), expectedTest),
 	);
+	const namesTheExpectedTest = matching.length === 1;
 	// The child must have TERMINATED NORMALLY, and it must have FAILED. A
 	// child that printed the expected failure and then hung until the spawn
 	// timeout killed it is NOT a kill: `spawnSync` reports that as a signal
@@ -203,17 +232,22 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		run.status !== null &&
 		run.status !== 0;
 	const notATimeout = !/timed out|timeout of/i.test(run.output);
-	const notAStartupFailure =
-		!run.output.includes('Cannot find module') &&
-		!run.output.includes('Cannot find package') &&
-		!run.output.includes('did not match any test files') &&
-		!run.output.includes('ENOENT');
+	// A STARTUP failure is diagnosed from the child's own STARTUP records,
+	// not from a search of the whole output: an assertion's own diagnostic
+	// may legitimately contain the words "Cannot find module" or "ENOENT", and
+	// a search of the whole output would reject a genuine kill over it.
+	const startupRecords = startupFailureRecords(run.output);
+	const notAStartupFailure = !startupRecords.some((rec) =>
+		/Cannot find module|Cannot find package|did not match any test files|ENOENT/.test(
+			rec,
+		),
+	);
 	// The program must not have broken: a parse error or an unhandled error
-	// between tests is not a kill either.
-	const notABrokenProgram =
-		!run.output.includes('Unhandled error between tests') &&
-		!run.output.includes('error: Unexpected') &&
-		!run.output.includes('SyntaxError');
+	// between tests is not a kill either. These are read from the records
+	// BEFORE the first test result, for the same reason.
+	const notABrokenProgram = !startupRecords.some((rec) =>
+		/Unhandled error between tests|error: Unexpected|SyntaxError/.test(rec),
+	);
 	// The failure must be an ASSERTION failure in the named test. An
 	// unexpected exception inside that test prints `(fail) <name>` as well, so
 	// the checks above would pass without the pin's assertion ever having
@@ -236,6 +270,10 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// to begin with `Expected:` is message text, not a diagnostic - and the
 	// PAIR is what an ordinary message will not carry.
 	//
+	// The scan stops at the end of the diagnostic block: the lines after it
+	// are the STACK TRACE, and a stack frame that happens to quote a
+	// diagnostic-shaped line is not this test's diagnostic.
+	//
 	// The limit is stated, not hidden: this criterion is TEXTUAL, so a
 	// deliberately crafted exception message reproducing both diagnostic lines
 	// would still be read as an assertion.
@@ -255,6 +293,7 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		else if (RECEIVED_LINE.test(t)) hasReceived = true;
 		else if (ERROR_NAME_LINE.test(t)) hasErrorName = true;
 		else if (ERROR_MESSAGE_LINE.test(t)) hasErrorMessage = true;
+		else break;
 	}
 	const hasDiagnostic =
 		(hasExpected && hasReceived) || (hasErrorName && hasErrorMessage);

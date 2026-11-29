@@ -36,6 +36,7 @@ import {
 	buildScratch,
 	FRAGMENT_REL,
 	FRAGMENT_TEST,
+	failureBlock,
 	isScopedKill,
 	PIN_REL,
 	RULE1_TEST,
@@ -70,6 +71,14 @@ type Mutation = {
 	expected: 'caught' | 'survives';
 	/** For 'caught': the pin test that MUST fail. */
 	expectFail?: string;
+	/**
+	 * For 'caught': a phrase the failure's own diagnostic MUST carry, so the
+	 * leg proves WHICH fragment it removed. Two legs can fail the SAME test -
+	 * one that drops the poison consequence and one that drops the recursion
+	 * consequence both fail the AGENTS test - so the test name alone does not
+	 * say which one was caught.
+	 */
+	expectDiagnostic?: string;
 	apply: (files: Map<string, string>) => void;
 };
 
@@ -85,6 +94,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete the namespace-read mechanism',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic:
+			'Expected to contain: "a namespace read at call time or restore time returns the MOCK, not the original module"',
 		apply: (f) =>
 			f.set(
 				SKILL_REL,
@@ -99,6 +110,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectDiagnostic:
+			'Expected to contain: "spreading the live namespace at restore time re-registers the poisoned export"',
 		apply: (f) =>
 			f.set(
 				AGENTS_REL,
@@ -113,6 +126,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete ONLY the re-enters-itself consequence',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectDiagnostic:
+			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
 		apply: (f) =>
 			f.set(
 				AGENTS_REL,
@@ -127,6 +142,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete the namespace-read mechanism',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectDiagnostic:
+			'Expected to contain: "a namespace read at call time or restore time returns the MOCK, not the original module"',
 		apply: (f) =>
 			f.set(
 				AGENTS_REL,
@@ -141,6 +158,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'AGENTS.md: delete the explicit mock.restore() semantics',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectDiagnostic:
+			'Expected to contain: "`mock.restore()` does NOT undo a `mock.module` registration"',
 		apply: (f) =>
 			f.set(
 				AGENTS_REL,
@@ -155,6 +174,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete the explicit mock.restore() semantics',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic:
+			'Expected to contain: "`mock.restore()` does NOT reliably restore `mock.module` mocks"',
 		apply: (f) =>
 			f.set(
 				SKILL_REL,
@@ -169,6 +190,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: reword the capture shape (keeps the word mock.module)',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic:
+			'Expected to contain: "Capture the original exports BEFORE `mock.module` and delegate to those captures"',
 		apply: (f) =>
 			f.set(
 				SKILL_REL,
@@ -183,6 +206,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: replace the capture example in ONE paragraph only',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -197,6 +221,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: delete the Rule 1 spread-versus-capture distinction',
 		expected: 'caught',
 		expectFail: RULE1_TEST,
+		expectDiagnostic:
+			'Expected to contain: "the spread above is for the OTHER exports"',
 		apply: (f) =>
 			f.set(
 				SKILL_REL,
@@ -211,6 +237,8 @@ const MUTATIONS: Mutation[] = [
 		label: 'fragment: drop the scoped no-change claim',
 		expected: 'caught',
 		expectFail: FRAGMENT_TEST,
+		expectDiagnostic:
+			'Expected to contain: "No `src/` change and no production-behaviour change"',
 		apply: (f) =>
 			f.set(
 				FRAGMENT_REL,
@@ -226,6 +254,7 @@ const MUTATIONS: Mutation[] = [
 			'AGENTS.md: DUPLICATE the marker paragraph (the exactly-one guard must bite)',
 		expected: 'caught',
 		expectFail: AGENTS_TEST,
+		expectDiagnostic: 'expected exactly one paragraph containing',
 		apply: (f) => {
 			const text = f.get(AGENTS_REL) ?? '';
 			const bullet = text
@@ -308,8 +337,27 @@ const MUTATIONS: Mutation[] = [
 				),
 			),
 	},
+	{
+		// The pin asserts the poison consequence on BOTH surfaces. The AGENTS
+		// side has a leg; the SKILL side did not, so removing the skill-side
+		// assertion left the battery green. This leg deletes the consequence
+		// from the SKILL file alone.
+		label: 'skill: delete ONLY the re-registers-poison consequence',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectDiagnostic:
+			'Expected to contain: "spreading the live namespace at restore time re-registers the poisoned export"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					POISON,
+					'spreading the live namespace at restore time is troublesome',
+				),
+			),
+	},
 ];
-
 let scratch = '';
 
 afterEach(() => {
@@ -336,6 +384,14 @@ describe('the guidance text pin bites, and only bites', () => {
 			if (mutation.expected === 'caught') {
 				expect(run.status).not.toBe(0);
 				expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
+				// The failure's OWN diagnostic must name the FRAGMENT this leg
+				// removed. Two legs can fail the SAME test - one that drops the
+				// poison consequence and one that drops the recursion
+				// consequence both fail the AGENTS test - so the test name
+				// alone does not say which one was caught.
+				const block = failureBlock(run.output, mutation.expectFail as string);
+				expect(block).not.toBeNull();
+				expect(block).toContain(mutation.expectDiagnostic as string);
 			} else {
 				expect(run.status).toBe(0);
 				expect(run.signal).toBeNull();

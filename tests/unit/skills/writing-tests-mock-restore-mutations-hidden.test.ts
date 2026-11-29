@@ -18,6 +18,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
 	buildScratch,
+	failureBlock,
 	isScopedKill,
 	readSurfaces,
 	runPin,
@@ -33,6 +34,12 @@ type Mutation = {
 	expected: 'caught' | 'survives';
 	/** For 'caught': the pin test that MUST fail. */
 	expectFail?: string;
+	/**
+	 * For 'caught': a phrase the failure's own diagnostic MUST carry, so the
+	 * leg proves WHICH placement it exercised. Without it, a leg that mutated
+	 * the wrong thing would still fail the right test and be credited.
+	 */
+	expectDiagnostic?: string;
 	apply: (files: Map<string, string>) => void;
 };
 
@@ -53,6 +60,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: turn the limitation paragraph into a HEADING',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is not operative prose (it is a heading)',
 		apply: (f) =>
 			f.set(
 				SKILL_REL,
@@ -70,6 +78,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in an INDENTED code block',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'the marker is inside an indented code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -87,6 +96,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: quote the limitation paragraph after a prose line',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is not operative prose (it is a quotation)',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -105,6 +115,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: quote the limitation paragraph as a lazy continuation',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is not operative prose (it is a quotation)',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -121,6 +132,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in a HIDDEN HTML container',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is inside a hidden HTML container',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -138,6 +150,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in a RAW HTML BLOCK',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'the marker is inside a raw HTML block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -155,6 +168,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in a TILDE-FENCED code block',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'the marker is inside a ~~~ fenced code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -173,6 +187,7 @@ const MUTATIONS: Mutation[] = [
 		label: 'skill: hide the limitation paragraph in an HTML COMMENT',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is inside an HTML comment',
 		apply: (f) =>
 			f.set(
 				SKILL_REL,
@@ -192,6 +207,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a MULTI-PARAGRAPH HTML comment',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is inside an HTML comment',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -211,6 +227,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a comment RE-OPENED on a closing line',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is inside an HTML comment',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -229,6 +246,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a BACKTICK-FENCED code block',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'the marker is inside a ``` fenced code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -247,6 +265,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a fence closed by a line with TRAILING TEXT',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'the marker is inside a ``` fenced code block',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -273,6 +292,7 @@ const MUTATIONS: Mutation[] = [
 			'skill: hide the limitation paragraph in a NESTED hidden HTML container',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
+		expectDiagnostic: 'is inside a hidden HTML container',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -320,6 +340,12 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 			// exception in the named test - pass as a kill.
 			expect(run.status).not.toBe(0);
 			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
+			// The failure's OWN diagnostic must name the placement this leg
+			// exercised - so a leg that mutated the wrong thing is not
+			// credited with catching the right one.
+			const block = failureBlock(run.output, mutation.expectFail as string);
+			expect(block).not.toBeNull();
+			expect(block).toContain(mutation.expectDiagnostic as string);
 		}, 180_000);
 	}
 });

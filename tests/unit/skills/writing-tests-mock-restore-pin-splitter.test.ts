@@ -15,25 +15,6 @@ import {
 } from '../../helpers/markdown-guidance-paragraphs';
 
 describe('the Markdown paragraph splitter', () => {
-	test('a heading is its own paragraph and is not merged with the prose after it', () => {
-		const md = [
-			'## A heading',
-			'The prose right after the heading carries the marker.',
-			'',
-			'- a bullet',
-			'the bullet body',
-		].join('\n');
-
-		const paras = paragraphs(md).map((p) => p.text);
-
-		// The heading stands alone.
-		expect(paras).toContain('## A heading');
-		// The prose that follows it is a SEPARATE paragraph.
-		const prose = paras.find((p) => p.includes('carries the marker'));
-		expect(prose).toBeDefined();
-		expect(prose).not.toContain('## A heading');
-	});
-
 	test('two consecutive list items are never merged into one paragraph', () => {
 		const md = ['- first bullet', '- second bullet', ''].join('\n');
 		const paras = paragraphs(md).map((p) => p.text);
@@ -299,16 +280,38 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
-	test('a marker inside a HIDDEN HTML container is not accepted', () => {
-		// A `<div hidden>` renders its contents invisible to a reader, while
-		// CommonMark still renders the Markdown inside it as a prose paragraph -
-		// so the guidance would satisfy the pin while being invisible.
+	test('a backtick fence whose INFO STRING holds a backtick is not a fence', () => {
+		// CommonMark: the info string of a BACKTICK fence may not contain a
+		// backtick, so "```code```" is an inline code span and not a fence
+		// opener - the prose after it is ordinary prose.
 		const md = [
-			'<div hidden>',
+			'```code```',
 			'',
-			'The hidden text carries the marker and every fragment',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('prose');
+	});
+
+	test('a tilde fence whose INFO STRING holds a backtick IS a fence', () => {
+		// The restriction is on BACKTICK fences only: a tilde fence's info
+		// string may contain backticks, so "~~~code```" opens a real fence and
+		// the prose after it is inside it.
+		const md = [
+			'~~~code```',
 			'',
-			'</div>',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker under a HYPHEN setext underline is not accepted', () => {
+		// CommonMark allows a setext underline of `-` as well as `=`, and the
+		// underline may be ONE character long.
+		const md = [
+			'The heading carries the marker and every fragment',
+			'-',
 			'',
 			'The prose after it does not.',
 		].join('\n');
@@ -316,28 +319,71 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
-	test('a marker inside a NESTED hidden container is not accepted', () => {
-		// An ordinary container of the SAME NAME can sit inside a hiding one.
-		// The `<div hidden>` opens a HIDING container; the inner `<div>` opens an
-		// ORDINARY one. When the inner `</div>` closes, it must close the
-		// container it opened - not the hiding one - or the guidance that
-		// follows would be treated as visible while it is still inside the
-		// hidden container.
+	test('a MIXED setext underline leaves the paragraph prose', () => {
+		// The underline must be a run of ONE character, so "=-" is not an
+		// underline at all - the paragraph stays prose and its marker is
+		// operative. The opposite reading would reject ordinary prose.
 		const md = [
-			'<div hidden>',
-			'',
-			'<div>',
-			'',
-			'</div>',
-			'',
-			'The hidden text carries the marker and every fragment',
-			'',
-			'</div>',
+			'The prose carries the marker and every fragment',
+			'=-',
 			'',
 			'The prose after it does not.',
 		].join('\n');
 
+		expect(paragraphContaining(md, 'carries the marker')).toContain('prose');
+	});
+
+	test('a SHORTER fence closer does not close the block', () => {
+		// CommonMark: the closing fence must be AT LEAST as long as the one
+		// that opened it, so a three-tick closer cannot close a four-tick
+		// block - and the prose after it is still inside the fence. The marker
+		// is in that PROSE, so a closer that wrongly closed the block would
+		// expose it and the case would fail.
+		const md = [
+			'````',
+			'The fence content',
+			'```',
+			'',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a LONGER fence closer DOES close the block', () => {
+		const md = [
+			'```',
+			'The fence carries the marker and every fragment',
+			'````',
+			'',
+			'The prose carries the marker and every fragment too',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'every fragment too')).toContain('prose');
+	});
+
+	test('an ORDERED list item that cannot interrupt a paragraph stays quoted', () => {
+		// CommonMark: an ordered list item can interrupt a paragraph only if
+		// it starts at 1. So "2. text" after an open paragraph CONTINUES that
+		// paragraph - and inside a quotation it stays quoted material, which
+		// is not operative prose.
+		const md = [
+			'> Introductory quotation.',
+			'2. The continuation carries the marker and every fragment',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('an ORDERED list item that CAN interrupt a paragraph starts a list', () => {
+		// The positive control for the rule above: "1. text" may interrupt, so
+		// it starts its own list item - and a list item is operative guidance.
+		const md = [
+			'> Introductory quotation.',
+			'1. The item carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('item');
 	});
 
 	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
