@@ -280,10 +280,11 @@ confirmation, which only a `runner-stale-clone` reason then shows, as
   Only `runner-stale-clone` adds a green claim, and only when a hosted leg
   succeeded and no job is so named; skipped jobs are counted, not claimed
   green.
-- `unit (macos-latest, 1..3)` are switch-conditional: they run on the pool
+- `unit (macos-latest, 1..3)` are switch-conditional: on `merge_group`, and
   only while the effective value of `vars.UNIT_MAC_POOL` is `on` — the
   repository variable, or the organization's variable of that name when the
-  repository has none. A checkout death in one of them is pool-side only when
+  repository has none — they run on the pool. A checkout death in one of
+  them is pool-side only when
   its accepted runner labels say so, and an id that more than one job in the
   run carries gets no request (a payload row that degrades keeps its id), so
   such a death is unverified. With no accepted labels it is unverified
