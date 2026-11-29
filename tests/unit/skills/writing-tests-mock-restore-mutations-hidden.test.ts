@@ -18,6 +18,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
 	buildScratch,
+	changedFiles,
 	failureBlock,
 	isScopedKill,
 	readSurfaces,
@@ -105,7 +106,8 @@ const MUTATIONS: Mutation[] = [
 		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
-		expectDiagnostic: 'is not operative prose (it is a quotation)',
+		expectDiagnostic:
+			'is not operative prose (it is a quotation): > **Additional critical limitation',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -125,7 +127,8 @@ const MUTATIONS: Mutation[] = [
 		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
-		expectDiagnostic: 'is not operative prose (it is a quotation)',
+		expectDiagnostic:
+			'is not operative prose (it is a quotation): > An introductory quotation.',
 		apply: (f) => {
 			const lines = (f.get(SKILL_REL) ?? '').split('\n');
 			const i = lines.findIndex((l) =>
@@ -384,10 +387,9 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
 			// it claims: a no-op leg would otherwise be credited, and an edit
 			// to a file the leg does not claim would slip by unremarked.
-			const changed = [...files.keys()].filter(
-				(rel) => files.get(rel) !== before.get(rel),
+			expect(changedFiles(before, files)).toEqual(
+				mutation.expectChangedFiles ?? [],
 			);
-			expect(changed).toEqual(mutation.expectChangedFiles ?? []);
 			// The SAME scoped kill invariant the content battery applies: an
 			// ASSERTION failure in the EXPECTED named test, with normal
 			// nonzero termination. Checking the status, a `(fail)` line and the

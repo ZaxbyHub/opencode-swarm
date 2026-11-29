@@ -3,26 +3,31 @@
  * (`tests/unit/skills/writing-tests-mock-restore-pin.test.ts`).
  *
  * A pin is only worth its bytes if it FAILS when the statement it claims to
- * protect is removed, and if it does NOT fail when the statement is merely
- * re-wrapped. This file proves both directions by executing the pin against
- * MUTATED COPIES of the guidance surfaces.
+ * protect is removed. This file proves that direction by executing the pin
+ * against MUTATED COPIES of the guidance surfaces: every leg here removes or
+ * corrupts a LOAD-BEARING statement, so the pin must FAIL, and it must fail
+ * in the EXPECTED test.
  *
  * Each mutation is applied to a copy of the four files in a scratch tree that
  * mirrors the repository's relative layout; the REAL pin file is then run
  * there, with the scratch tree as its working directory (the pin resolves the
  * surfaces relative to `process.cwd()`).
  *
- * Expected outcomes:
- *   'caught'   — the mutation removes or corrupts a load-bearing statement;
- *                the pin must FAIL, and it must fail in the EXPECTED test.
- *   'survives' — the mutation is cosmetic (a rewrap, a heading inserted above);
- *                the pin must still PASS.
+ * The other direction - that an ORDINARY edit to the guidance must NOT trip
+ * the pin - lives in `writing-tests-mock-restore-mutations-survives.test.ts`,
+ * and the HIDDEN-PLACEMENT legs live in
+ * `writing-tests-mock-restore-mutations-hidden.test.ts`.
  *
  * A kill must be a scoped assertion failure in the named test. A bare "(fail)"
  * is not enough — an unrelated failing test would satisfy it, and so would an
  * unexpected EXCEPTION inside the named test, which prints "(fail) <name>" too
  * without the pin's own assertion ever having rejected the mutation. A
  * timeout, an import error or a startup failure is never a kill.
+ *
+ * Every leg is bound to the files it edits: the changed-file set is asserted
+ * before the pin runs, so a leg that edits nothing is not credited with a
+ * catch, and an edit to a file the leg does not claim is caught rather than
+ * slipping by.
  *
  * The criterion and the scratch-tree harness live in
  * `tests/helpers/mock-restore-kill-criterion.ts`, and the criterion's own
@@ -34,11 +39,11 @@ import {
 	AGENTS_REL,
 	AGENTS_TEST,
 	buildScratch,
+	changedFiles,
 	FRAGMENT_REL,
 	FRAGMENT_TEST,
 	failureBlock,
 	isScopedKill,
-	PIN_REL,
 	RULE1_TEST,
 	readSurfaces,
 	runPin,
@@ -68,17 +73,23 @@ const CAPTURE_SHAPE =
 
 type Mutation = {
 	label: string;
-	expected: 'caught' | 'survives';
-	/** For 'caught': the pin test that MUST fail. */
-	expectFail?: string;
+	/** The pin test that MUST fail. */
+	expectFail: string;
 	/**
-	 * For 'caught': a phrase the failure's own diagnostic MUST carry, so the
-	 * leg proves WHICH fragment it removed. Two legs can fail the SAME test -
-	 * one that drops the poison consequence and one that drops the recursion
+	 * A phrase the failure's own diagnostic MUST carry, so the leg proves
+	 * WHICH fragment it removed. Two legs can fail the SAME test - one that
+	 * drops the poison consequence and one that drops the recursion
 	 * consequence both fail the AGENTS test - so the test name alone does not
 	 * say which one was caught.
 	 */
-	expectDiagnostic?: string;
+	expectDiagnostic: string;
+	/**
+	 * The files this leg MUST edit - and ONLY these. The leg's changed-file
+	 * set is compared against this declaration before the pin is run, so a leg
+	 * that edits nothing is not credited with a catch, and an edit to a file
+	 * the leg does not claim cannot slip by unremarked.
+	 */
+	expectChangedFiles: string[];
 	apply: (files: Map<string, string>) => void;
 };
 
@@ -92,7 +103,6 @@ function replaceOnce(text: string, old: string, next: string): string {
 const MUTATIONS: Mutation[] = [
 	{
 		label: 'skill: delete the namespace-read mechanism',
-		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
@@ -109,7 +119,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
-		expected: 'caught',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
@@ -126,7 +135,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'AGENTS.md: delete ONLY the re-enters-itself consequence',
-		expected: 'caught',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
@@ -143,7 +151,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'AGENTS.md: delete the namespace-read mechanism',
-		expected: 'caught',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
@@ -160,7 +167,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'AGENTS.md: delete the explicit mock.restore() semantics',
-		expected: 'caught',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic:
@@ -177,7 +183,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'skill: delete the explicit mock.restore() semantics',
-		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
@@ -194,7 +199,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'skill: reword the capture shape (keeps the word mock.module)',
-		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
@@ -211,7 +215,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'skill: replace the capture example in ONE paragraph only',
-		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
@@ -227,7 +230,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'skill: delete the Rule 1 spread-versus-capture distinction',
-		expected: 'caught',
 		expectFail: RULE1_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
@@ -244,7 +246,6 @@ const MUTATIONS: Mutation[] = [
 	},
 	{
 		label: 'fragment: drop the scoped no-change claim',
-		expected: 'caught',
 		expectFail: FRAGMENT_TEST,
 		expectChangedFiles: [FRAGMENT_REL],
 		expectDiagnostic:
@@ -264,7 +265,6 @@ const MUTATIONS: Mutation[] = [
 		// pins that wording - so a fragment that dropped the mechanism sentence
 		// while keeping both consequences and the remedy must still be caught.
 		label: 'fragment: drop the namespace-read mechanism',
-		expected: 'caught',
 		expectFail: FRAGMENT_TEST,
 		expectChangedFiles: [FRAGMENT_REL],
 		expectDiagnostic:
@@ -282,7 +282,6 @@ const MUTATIONS: Mutation[] = [
 	{
 		label:
 			'AGENTS.md: DUPLICATE the marker paragraph (the exactly-one guard must bite)',
-		expected: 'caught',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
 		expectDiagnostic: 'expected exactly one paragraph containing',
@@ -296,91 +295,12 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
-		label: 'AGENTS.md: REWRAP the bullet across two source lines',
-		expected: 'survives',
-		expectChangedFiles: [AGENTS_REL],
-		apply: (f) => {
-			const lines = (f.get(AGENTS_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('Bun `mock.module` restore semantics'),
-			);
-			if (i < 0) throw new Error('AGENTS.md bullet not found');
-			const words = (lines[i] ?? '').split(' ');
-			const cut = Math.floor(words.length / 2);
-			lines.splice(
-				i,
-				1,
-				words.slice(0, cut).join(' '),
-				'  ' + words.slice(cut).join(' '),
-			);
-			f.set(AGENTS_REL, lines.join('\n'));
-		},
-	},
-	{
-		label: 'skill: REWRAP the limitation paragraph across two lines',
-		expected: 'survives',
-		expectChangedFiles: [SKILL_REL],
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('Additional critical limitation (Bun v1.3.11)'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			const words = (lines[i] ?? '').split(' ');
-			const cut = Math.floor(words.length / 2);
-			lines.splice(
-				i,
-				1,
-				words.slice(0, cut).join(' '),
-				words.slice(cut).join(' '),
-			);
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
-		label: 'skill: place the limitation paragraph directly under a heading',
-		expected: 'survives',
-		expectChangedFiles: [SKILL_REL],
-		apply: (f) => {
-			const text = f.get(SKILL_REL) ?? '';
-			f.set(
-				SKILL_REL,
-				replaceOnce(
-					text,
-					'\n**Additional critical limitation (Bun v1.3.11):**',
-					'\n## Injected Heading\n**Additional critical limitation (Bun v1.3.11):**',
-				),
-			);
-		},
-	},
-	{
-		// A RAW HTML BLOCK whose opener and closer share a line is a COMPLETE
-		// one-line block: CommonMark's end condition is "the line contains the
-		// closing tag", so the prose after it is prose again. The opener branch
-		// never checked the opening line for the closer, so the block stayed
-		// open and swallowed every later line - the guidance included.
-		label:
-			'skill: put a one-line RAW HTML block before the limitation paragraph',
-		expected: 'survives',
-		expectChangedFiles: [SKILL_REL],
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 0, '<pre></pre>');
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
 		// A REAL hidden tag on a line that also carries a COMMENT still opens
 		// its container: the comment masks the COMMENT's content, not the rest
 		// of the line. The guidance INSIDE the container is still invisible, so
 		// the pin must still reject it.
 		label:
 			'skill: hide the limitation paragraph in a hidden container whose tag shares a line with a comment',
-		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic: 'is inside a hidden HTML container',
@@ -403,31 +323,11 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
-		// This spaces the MARKER itself - the AGENTS.md bullet heading, which
-		// is what the pin locates a paragraph by. The pin normalizes both
-		// the paragraph and the marker, so the paragraph still resolves and
-		// the pin still passes: that is the rewrap tolerance being claimed.
-		label:
-			'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
-		expected: 'survives',
-		expectChangedFiles: [AGENTS_REL],
-		apply: (f) =>
-			f.set(
-				AGENTS_REL,
-				replaceOnce(
-					f.get(AGENTS_REL) ?? '',
-					'Bun `mock.module` restore semantics',
-					'Bun  `mock.module`  restore semantics',
-				),
-			),
-	},
-	{
 		// The pin asserts the poison consequence on BOTH surfaces. The AGENTS
 		// side has a leg; the SKILL side did not, so removing the skill-side
 		// assertion left the battery green. This leg deletes the consequence
 		// from the SKILL file alone.
 		label: 'skill: delete ONLY the re-registers-poison consequence',
-		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
 		expectDiagnostic:
@@ -461,27 +361,28 @@ describe('the guidance text pin bites, and only bites', () => {
 	}, 180_000);
 
 	for (const mutation of MUTATIONS) {
-		test(`${mutation.label} -> the pin ${mutation.expected === 'caught' ? `fails in "${mutation.expectFail}"` : 'still passes'}`, () => {
+		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
 			const files = readSurfaces(REPO);
+			const before = new Map(files);
 			mutation.apply(files);
 			scratch = buildScratch(files);
+			// The leg must have ACTUALLY edited what it claims, and ONLY what
+			// it claims: a no-op leg would otherwise be credited with a catch,
+			// and an edit to a file the leg does not claim would slip by.
+			expect(changedFiles(before, files)).toEqual(
+				mutation.expectChangedFiles ?? [],
+			);
 			const run = runPin(scratch);
-			if (mutation.expected === 'caught') {
-				expect(run.status).not.toBe(0);
-				expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
-				// The failure's OWN diagnostic must name the FRAGMENT this leg
-				// removed. Two legs can fail the SAME test - one that drops the
-				// poison consequence and one that drops the recursion
-				// consequence both fail the AGENTS test - so the test name
-				// alone does not say which one was caught.
-				const block = failureBlock(run.output, mutation.expectFail as string);
-				expect(block).not.toBeNull();
-				expect(block).toContain(mutation.expectDiagnostic as string);
-			} else {
-				expect(run.status).toBe(0);
-				expect(run.signal).toBeNull();
-				expect(run.error).toBeNull();
-			}
+			expect(run.status).not.toBe(0);
+			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
+			// The failure's OWN diagnostic must name the FRAGMENT this leg
+			// removed. Two legs can fail the SAME test - one that drops the
+			// poison consequence and one that drops the recursion
+			// consequence both fail the AGENTS test - so the test name
+			// alone does not say which one was caught.
+			const block = failureBlock(run.output, mutation.expectFail as string);
+			expect(block).not.toBeNull();
+			expect(block).toContain(mutation.expectDiagnostic as string);
 		}, 180_000);
 	}
 });

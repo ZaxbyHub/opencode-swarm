@@ -26,6 +26,7 @@ import {
 	buildScratch,
 	isScopedKill,
 	MARKDOWN_HELPER_REL,
+	outputWithoutBlock,
 	PIN_ASSERTION_PREFIX,
 	PIN_REL,
 	readSurfaces,
@@ -408,5 +409,52 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		expect(run.output).toContain('Error message:');
 		// So the criterion must count it as a kill.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(true);
+	}, 180_000);
+
+	test("a REAL child's own record is seen, and it cannot land inside a diagnostic", () => {
+		// The criterion reads the child's RECORDS for the process-failure
+		// phrases. This probe establishes, against a REAL child, that such a
+		// record is reachable and that it survives the removal of the
+		// assertion's diagnostic.
+		//
+		// The child prints the record on its STDOUT and bun prints the test
+		// results on its STDERR, and the harness concatenates the two - stdout
+		// first. So the child's own record is a separate SECTION of the output
+		// and can never sit inside a diagnostic region. The criterion must
+		// not DEPEND on that: a record that DID land inside one must still be
+		// read, which is what the synthetic guard in the guards suite pins.
+		const RECORD = 'Unhandled error between tests';
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				`console.log(${JSON.stringify(RECORD)});\n\t\texpect(agents).toContain('a fragment the guidance does not carry');`,
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		// The child really printed the record, and really failed the named test.
+		expect(run.output).toContain(RECORD);
+		expect(run.status).not.toBe(0);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
+
+		// The record is in the child's own section: it precedes bun's first
+		// diagnostic header, so it is not part of any diagnostic.
+		const recordAt = run.output.indexOf(RECORD);
+		const headerAt = run.output.indexOf('error: expect(');
+		expect(recordAt).toBeGreaterThan(-1);
+		expect(headerAt).toBeGreaterThan(-1);
+		expect(recordAt).toBeLessThan(headerAt);
+
+		// And it survives the removal of the diagnostic text, so the criterion
+		// sees it - a broken child is not credited with a kill.
+		expect(outputWithoutBlock(run.output)).toContain(RECORD);
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 });

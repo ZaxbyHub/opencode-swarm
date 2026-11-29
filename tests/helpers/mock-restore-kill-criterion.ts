@@ -176,7 +176,7 @@ const ERROR_NAME_LINE = /^Error name\b/;
 const ERROR_MESSAGE_LINE = /^Error message\b/;
 
 /**
- * The child's output with every ASSERTION DIAGNOSTIC region removed.
+ * The child's output with every ASSERTION DIAGNOSTIC TEXT removed.
  *
  * A process-failure phrase - "timed out", "Unhandled error between tests" -
  * means something different depending on WHERE it appears. In the child's own
@@ -184,25 +184,22 @@ const ERROR_MESSAGE_LINE = /^Error message\b/;
  * diagnostic it is merely the text of an expected value, and an assertion
  * whose expected value says "timed out" is a genuine kill.
  *
- * The diagnostic region of a block runs from its assertion HEADER to the end
- * of the block - bun prints the header, then the diagnostic, then the stack.
- * The lines BEFORE the header are the child's own record (the source excerpt
- * and anything the child printed), and they are kept.
+ * Only the DIAGNOSTIC TEXT is removed: the assertion's `error:` header, the
+ * diagnostic PAIR lines under it (`Expected:`/`Received:` or `Error
+ * name:`/`Error message:`), bun's DIFF body (`+ `/`- ` prefixed lines) and
+ * the stack frames. Everything else in the block is the child's own record
+ * and is KEPT - including a record that follows the header but precedes the
+ * result line. An earlier version dropped everything from the header to the
+ * end of the block, which erased such a record along with the diagnostic; the
+ * phrase would then never be seen, and a child that broke would be credited
+ * with a kill.
  */
 export function outputWithoutBlock(output: string): string {
 	const lines = output.split('\n');
 	const kept: string[] = [];
 	let block: string[] = [];
 	const flush = (): void => {
-		// The block's diagnostic region starts at its assertion header.
-		const headerAt = block.findIndex((line) =>
-			ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
-		);
-		if (headerAt === -1) {
-			kept.push(...block);
-		} else {
-			kept.push(...block.slice(0, headerAt));
-		}
+		kept.push(...withoutDiagnosticText(block));
 		block = [];
 	};
 	for (const line of lines) {
@@ -215,6 +212,54 @@ export function outputWithoutBlock(output: string): string {
 	}
 	flush();
 	return kept.join('\n');
+}
+
+/** A stack frame bun prints under a diagnostic. */
+const STACK_FRAME_LINE = /^at /;
+
+/** A line of bun's DIFF body, as it prints a value comparison. */
+const DIFF_BODY_LINE = /^[+-] /;
+
+/**
+ * Whether a line belongs to the ASSERTION DIAGNOSTIC - the header itself, a
+ * diagnostic PAIR line, a DIFF body line, a stack frame, or a blank separator
+ * between them.
+ */
+function isDiagnosticText(trimmed: string): boolean {
+	if (trimmed === '') return true;
+	if (EXPECTED_LINE.test(trimmed)) return true;
+	if (RECEIVED_LINE.test(trimmed)) return true;
+	if (ERROR_NAME_LINE.test(trimmed)) return true;
+	if (ERROR_MESSAGE_LINE.test(trimmed)) return true;
+	if (DIFF_BODY_LINE.test(trimmed)) return true;
+	if (STACK_FRAME_LINE.test(trimmed)) return true;
+	return false;
+}
+
+/**
+ * The block with its ASSERTION DIAGNOSTIC TEXT removed and every other line
+ * kept. The diagnostic runs from an assertion's header to the first line that
+ * is not diagnostic text - and that line is the child's own record, so it is
+ * kept and ends the diagnostic.
+ */
+function withoutDiagnosticText(block: string[]): string[] {
+	const out: string[] = [];
+	let i = 0;
+	while (i < block.length) {
+		const line = block[i] as string;
+		const trimmed = line.trim();
+		if (!ASSERTION_SIGNATURES.some((sig) => trimmed.startsWith(sig))) {
+			out.push(line);
+			i++;
+			continue;
+		}
+		// The header, then the diagnostic that follows it - and nothing else.
+		i++;
+		while (i < block.length && isDiagnosticText(block[i]?.trim() ?? '')) {
+			i++;
+		}
+	}
+	return out;
 }
 
 /**
@@ -376,6 +421,21 @@ export function readSurfaces(repo: string): Map<string, string> {
 		files.set(rel, readFileSync(join(repo, rel), 'utf-8'));
 	}
 	return files;
+}
+
+/**
+ * The files whose content a mutation ACTUALLY changed.
+ *
+ * A battery leg declares the files it edits. The comparison is made against
+ * the leg's own before-image, so a leg that edits nothing is not credited with
+ * a catch, and an edit to a file the leg does not claim is caught rather than
+ * slipping by unremarked.
+ */
+export function changedFiles(
+	before: Map<string, string>,
+	after: Map<string, string>,
+): string[] {
+	return [...after.keys()].filter((rel) => after.get(rel) !== before.get(rel));
 }
 
 /**

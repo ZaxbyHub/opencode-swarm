@@ -16,6 +16,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	AGENTS_TEST,
+	changedFiles,
 	isScopedKill,
 	type PinRun,
 	resultLineFor,
@@ -199,6 +200,103 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 				AGENTS_TEST,
 			),
 		).toBe(false);
+	});
+
+	test('a process-failure record INSIDE the diagnostic interval is not a kill', () => {
+		// The child's own RECORDS must not be erased just because they follow an
+		// assertion's header. An earlier version of the criterion removed
+		// everything from the header to the end of the block, so a record in this
+		// interval was erased along with the diagnostic - and the phrase was
+		// never seen, so a child that broke was credited with a kill.
+		const WITH_RECORD = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			// The child's own record, AFTER the header and BEFORE the result line.
+			'Unhandled error between tests',
+			`      at ${AGENTS_TEST}`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output: WITH_RECORD },
+				AGENTS_TEST,
+			),
+		).toBe(false);
+
+		// The positive control: the SAME output without the record is a kill, so
+		// the record is what decides it - the diagnostic alone does not.
+		const WITHOUT_RECORD = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`      at ${AGENTS_TEST}`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output: WITHOUT_RECORD },
+				AGENTS_TEST,
+			),
+		).toBe(true);
+	});
+
+	test('an assertion that QUOTES a process-failure phrase is still a kill', () => {
+		// The other side of the same rule: the phrase in the assertion's own
+		// DIAGNOSTIC is the assertion's text, not a record of a broken child. So
+		// the diagnostic text must still be removed before the records are
+		// searched - otherwise an assertion whose expected value happens to say
+		// "timed out" would be refused.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: timed out after 120000ms',
+			'Received: something else',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(true);
+	});
+
+	test('the changed-file comparison detects a no-op and a wrong-file edit', () => {
+		// The battery binds each leg to the files it edits. The comparison must
+		// actually discriminate: a leg that edits nothing must report nothing
+		// changed, and a leg that edits a file it does not claim must name that
+		// file. A comparison that always returned an empty list would let both
+		// through.
+		const before = new Map([
+			['AGENTS.md', 'a'],
+			['SKILL.md', 'b'],
+		]);
+
+		expect(changedFiles(before, new Map(before))).toEqual([]);
+
+		const noOp = new Map(before);
+		noOp.set('AGENTS.md', 'a');
+		expect(changedFiles(before, noOp)).toEqual([]);
+
+		const wrongFile = new Map(before);
+		wrongFile.set('SKILL.md', 'changed');
+		expect(changedFiles(before, wrongFile)).toEqual(['SKILL.md']);
+
+		const both = new Map(before);
+		both.set('AGENTS.md', 'changed');
+		both.set('SKILL.md', 'changed too');
+		expect(changedFiles(before, both)).toEqual(['AGENTS.md', 'SKILL.md']);
 	});
 
 	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {

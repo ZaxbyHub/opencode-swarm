@@ -17,7 +17,8 @@
 - No `src/` change and no production-behaviour change: this is guidance plus the test files
   that guard it — a paragraph-scoped text pin, the Markdown machinery the pin uses and its own
   tests, a child-process behaviour probe, a mutation battery over the pin (split by concern into
-  the content legs and the hidden-placement legs), the probes that grade that battery's kill
+  the load-bearing content legs, the legs that must SURVIVE an ordinary edit, and the
+  hidden-placement legs), the probes that grade that battery's kill
   criterion, the file that grades the criterion's rejection guards, and the shared helper that
   holds the criterion and the harness it runs on. The evidence is an
   executed probe from PR #3958's feedback round — 20 pass / 2 fail with the live-namespace
