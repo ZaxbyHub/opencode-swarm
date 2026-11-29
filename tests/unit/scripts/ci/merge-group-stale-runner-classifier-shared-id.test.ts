@@ -3,6 +3,7 @@ import {
 	acceptRunnerEvidence,
 	classifyMergeGroupFailure,
 	type JobSummary,
+	normalizeJobEntry,
 	runCli,
 	runnerProvenance,
 } from '../../../../scripts/ci/merge-group-stale-runner-classifier';
@@ -12,14 +13,49 @@ const RUN = '777';
 /*
  * A job id that more than one row of the run carries gets no request and no
  * attribution (PR #3969). The rule is only as good as the normalized copies
- * it reads, so a row must not be able to hide its id: not by degrading, and
- * not by keeping it where object spread would not copy it. The classifier
- * ships with the switch off, so these hold the moment it merges.
+ * it reads, so a row must not be able to hide its id: not by degrading, not
+ * by keeping it where object spread would not copy it, and not by being a
+ * function. And a copy holds what validation read, because every field is
+ * read once. The classifier ships with the switch off, so these hold the
+ * moment it merges.
  */
 
 const CHECKOUT_STEP =
 	'Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1';
 const CELL = 'unit (macos-latest, 1)';
+
+/**
+ * A successful ubuntu row whose id is 21: a function carrying the id as an
+ * ordinary property, or an object whose id is non-enumerable.
+ */
+function hiddenRow(
+	kind: 'non-enumerable' | 'callable',
+): Record<string, unknown> {
+	const properties: Record<string, unknown> = {
+		name: 'unit (ubuntu-latest, 2)',
+		databaseId: 21,
+		status: 'completed',
+		conclusion: 'success',
+		steps: [],
+	};
+	if (kind === 'callable') {
+		// A function's own `name` is read-only, so its properties are defined
+		// rather than assigned.
+		return Object.defineProperties(
+			() => undefined,
+			Object.fromEntries(
+				Object.entries(properties).map(([key, value]) => [
+					key,
+					{ value, enumerable: true, writable: true, configurable: true },
+				]),
+			),
+		) as unknown as Record<string, unknown>;
+	}
+	const { databaseId, ...rest } = properties;
+	const row = rest as Record<string, unknown>;
+	Object.defineProperty(row, 'databaseId', { value: databaseId });
+	return row;
+}
 
 function checkoutDeath(name: string, databaseId: number): JobSummary {
 	return {
@@ -119,15 +155,12 @@ describe('a job id that two rows carry gets no request and no attribution', () =
 		}
 	});
 
-	test('an id that object spread would not copy is still captured', () => {
+	test('an id that object spread would not copy, or that a function carries, is still captured', () => {
 		// A well-formed row whose id is a stable, non-enumerable property…
-		const hidden: Record<string, unknown> = {
-			name: 'unit (ubuntu-latest, 2)',
-			status: 'completed',
-			conclusion: 'success',
-			steps: [],
-		};
-		Object.defineProperty(hidden, 'databaseId', { value: 21 });
+		const hidden = hiddenRow('non-enumerable');
+		// …one that is a function, which carries properties like any object…
+		const callable = hiddenRow('callable');
+		expect(typeof callable).toBe('function');
 		// …and one whose id is inherited from its prototype.
 		const inherited: Record<string, unknown> = Object.assign(
 			Object.create({ databaseId: 21 }) as Record<string, unknown>,
@@ -140,6 +173,7 @@ describe('a job id that two rows carry gets no request and no attribution', () =
 		);
 		expect({ ...hidden }.databaseId).toBeUndefined();
 		expect({ ...inherited }.databaseId).toBeUndefined();
+		expect({ ...callable }.databaseId).toBe(21);
 		// …and one that also carries no steps array, which takes the other return.
 		const unstepped: Record<string, unknown> = {
 			name: 'unit (ubuntu-latest, 4)',
@@ -151,6 +185,7 @@ describe('a job id that two rows carry gets no request and no attribution', () =
 		expect({ ...unstepped }.databaseId).toBeUndefined();
 		for (const [kind, row] of [
 			['non-enumerable', hidden],
+			['callable', callable],
 			['inherited', inherited],
 			['non-enumerable, no steps array', unstepped],
 		] as const) {
@@ -178,21 +213,71 @@ describe('a job id that two rows carry gets no request and no attribution', () =
 			),
 		).toBe(true);
 		expect(runnerProvenance(death, RUN)).toBe('pool');
-		const hidden: Record<string, unknown> = {
-			name: 'unit (ubuntu-latest, 2)',
-			status: 'completed',
-			conclusion: 'success',
-			steps: [],
-		};
-		Object.defineProperty(hidden, 'databaseId', { value: 21 });
-		const shared = classifyMergeGroupFailure([death, hidden], new Map(), RUN);
-		expect(shared.verdict).toBe('unknown');
-		expect(shared.reason).toContain(
-			'checkout death with unknown runner in unit (macos-latest, 1)',
-		);
+		for (const kind of ['non-enumerable', 'callable'] as const) {
+			const shared = classifyMergeGroupFailure(
+				[death, hiddenRow(kind)],
+				new Map(),
+				RUN,
+			);
+			expect(shared.verdict, kind).toBe('unknown');
+			expect(shared.reason, kind).toContain(
+				'checkout death with unknown runner in unit (macos-latest, 1)',
+			);
+		}
 		// Without the other row, the same evidence places the cell.
 		expect(classifyMergeGroupFailure([death], new Map(), RUN).verdict).toBe(
 			'runner-stale-clone',
+		);
+	});
+	test('every field of a row is read once, so the copy holds what validation read', () => {
+		const reads: string[] = [];
+		// Records the read and answers the given value the first time, 10 after.
+		const flapping = (key: string, first: unknown): unknown => {
+			reads.push(key);
+			return reads.filter((read) => read === key).length === 1 ? first : 10;
+		};
+		const step: Record<string, unknown> = {};
+		Object.defineProperty(step, 'name', {
+			enumerable: true,
+			get: () => flapping('step.name', CHECKOUT_STEP),
+		});
+		Object.defineProperty(step, 'conclusion', {
+			enumerable: true,
+			get: () => flapping('step.conclusion', 'success'),
+		});
+		const row: Record<string, unknown> = {};
+		for (const [key, first] of [
+			['name', 'unit (ubuntu-latest, 6)'],
+			['databaseId', 21],
+			['status', 'completed'],
+			['conclusion', 'success'],
+			['steps', [step]],
+		] as const) {
+			Object.defineProperty(row, key, {
+				enumerable: true,
+				get: () => flapping(key, first),
+			});
+		}
+		const copy = normalizeJobEntry(row);
+		// The copy holds the first read of every field: the one validation saw.
+		expect(copy).toEqual({
+			name: 'unit (ubuntu-latest, 6)',
+			databaseId: 21,
+			status: 'completed',
+			conclusion: 'success',
+			steps: [{ name: CHECKOUT_STEP, conclusion: 'success' }],
+		});
+		// And each field was read exactly once.
+		expect([...reads].sort()).toEqual(
+			[
+				'conclusion',
+				'databaseId',
+				'name',
+				'status',
+				'step.conclusion',
+				'step.name',
+				'steps',
+			].sort(),
 		);
 	});
 });

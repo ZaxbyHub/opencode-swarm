@@ -153,22 +153,27 @@ export function sanitizeJobName(name: string): string {
 
 /**
  * Coerce one untrusted `gh run view --json jobs` entry into a safe
- * JobSummary: a null/non-object entry, a missing string name, a non-numeric
+ * JobSummary: a primitive entry, a missing string name, a non-numeric
  * databaseId, or a non-array steps list becomes an evidence-gap failure
  * entry (empty steps ⇒ evidenceGap) so every downstream layer classifies it
  * as `unknown` instead of throwing. Present-but-malformed step entries are
  * normalized field-by-field.
  *
- * Every field is read exactly once and the copy is built field by field.
- * Nothing reaches the copy through object spread: spread copies own
- * enumerable properties only, so an id that is non-enumerable or inherited
- * would be dropped, and every "exactly one job in the run has this id" check
- * reads these copies. A row that degrades keeps a usable job id for the same
- * reason — it must not hide that its id is another job's.
+ * A row is anything that is not a primitive — a function can carry
+ * properties like any object, and its id must count like any other's. Every
+ * field is read exactly once (on the step entries too) and the copy is built
+ * field by field from those reads. Nothing reaches the copy through object
+ * spread: spread copies own enumerable properties only, so an id that is
+ * non-enumerable or inherited would be dropped, and every "exactly one job in
+ * the run has this id" check reads these copies. A row that degrades keeps a
+ * usable job id for the same reason — it must not hide that its id is
+ * another job's.
  */
 export function normalizeJobEntry(entry: unknown): JobSummary {
 	const row =
-		entry !== null && typeof entry === 'object' ? (entry as Record<string, unknown>) : undefined;
+		entry !== null && (typeof entry === 'object' || typeof entry === 'function')
+			? (entry as Record<string, unknown>)
+			: undefined;
 	const name = row?.name;
 	const databaseId = row?.databaseId;
 	if (typeof name !== 'string' || typeof databaseId !== 'number') {
@@ -180,22 +185,27 @@ export function normalizeJobEntry(entry: unknown): JobSummary {
 			steps: [],
 		};
 	}
-	const status = typeof row?.status === 'string' ? row.status : 'completed';
-	const conclusion = typeof row?.conclusion === 'string' ? row.conclusion : null;
+	const status = row?.status;
+	const conclusion = row?.conclusion;
 	const steps = row?.steps;
-	if (steps !== undefined && !Array.isArray(steps)) {
-		return { name, databaseId, status, conclusion, steps: [] };
-	}
-	return {
+	const copy = (normalizedSteps: JobStep[] | undefined): JobSummary => ({
 		name,
 		databaseId,
-		status,
-		conclusion,
-		steps: steps?.map((step) => ({
-			name: typeof step?.name === 'string' ? step.name : '<malformed step>',
-			conclusion: typeof step?.conclusion === 'string' ? step.conclusion : null,
-		})),
-	};
+		status: typeof status === 'string' ? status : 'completed',
+		conclusion: typeof conclusion === 'string' ? conclusion : null,
+		steps: normalizedSteps,
+	});
+	if (steps !== undefined && !Array.isArray(steps)) return copy([]);
+	return copy(
+		steps?.map((step) => {
+			const stepName = step?.name;
+			const stepConclusion = step?.conclusion;
+			return {
+				name: typeof stepName === 'string' ? stepName : '<malformed step>',
+				conclusion: typeof stepConclusion === 'string' ? stepConclusion : null,
+			};
+		}),
+	);
 }
 
 /**
