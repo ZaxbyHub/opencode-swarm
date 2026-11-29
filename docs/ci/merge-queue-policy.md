@@ -129,6 +129,62 @@ comfortably inside.
 **Reopening gate:** if a future batch still kills shards at 45m, the fix is
 fewer concurrent VM slots per host (host-side), not a higher ceiling.
 
+### Coverage shard job ceiling — second raise (2026-11-29)
+
+**Decision: raise `coverage-shard`'s job-level `timeout-minutes` from 45 to 60**,
+superseding the reopening gate above. This is the new decision record that
+the "Status check timeout" section requires for a change to a recorded
+setting; it stands with the repository owner's approval, given on
+2026-11-29 and recorded on the pull request that carries it.
+
+**Evidence.** The premise of the reopening gate — that a kill at 45m is slot
+contention on a ~24-minute shard — no longer holds. In every code-PR
+merge-group build between 02:00Z and 13:48Z on 2026-11-29 each shard measured
+29–45 minutes (started → completed, minutes; "killed" = cancelled with
+"exceeded the maximum execution time of 45m0s"):
+
+| run | PR | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| 46213975074 | #3968 | 29.6 | 44.2 | 26.4 | 41.0 (failed) | 26.7 | 38.5 |
+| 46217690474 | #3968 | killed | killed | 40.4 | 43.7 | 39.2 | 40.5 |
+| 46222386073 | #3968 | killed | killed | 40.6 | 42.1 | 39.4 | 41.1 |
+| 46226323887 | #3968 | 30.5 | killed | 39.6 | 41.3 | 38.8 | 40.2 |
+| 46230449231 | #3968 | 44.7 | 29.9 | 38.6 | 39.8 | 38.1 | 39.2 |
+| 46244727374 | #3976 | killed | killed | 30.2 | 42.9 | 39.7 | 41.9 |
+| 46249988563 | #3971 | 31.1 | 41.6 | 42.4 | killed | killed | 41.5 |
+| 46259350318 | #3978 | 40.0 | killed | killed | 39.5 | 42.2 | 39.3 |
+| 46264963890 | #3978 | 40.9 | killed | 30.1 | 40.5 | 29.0 | 40.0 |
+
+Seven of the nine builds lost at least one shard to the ceiling and the entry
+was evicted; in one more a shard failed on a test; one succeeded, with a
+longest shard of 44.7 minutes. A killed shard's true duration is not known —
+it is cut at the ceiling — so the completed shards are a lower bound on how
+long the slowest shard needs. Each test file runs in its own process under
+coverage (`scripts/ci/run-coverage-gate.sh`), about three seconds a file on
+the pool.
+
+**Sizing.** 60 minutes clears the longest shard that has completed (44.7m)
+with about a third in hand. The merge queue's status-check timeout is 180
+minutes (ruleset 17809658, read on 2026-11-29) — not the 90 minutes the two
+sections above record, which describe the earlier setting — so worst-case
+shard (60m) + aggregator (10m) stays inside it. A higher ceiling was not
+taken: fifteen more minutes of pool occupancy per shard is not supported by a
+measurement yet.
+
+**Validation.** The fix's own merge-group build is the canary, since a
+merge-group run executes the workflow as merged: every shard must complete and
+every required check must be green. Record each shard's duration from that
+build here. The first code-PR builds after it are the second reading.
+
+**Stop rule.** If a shard is killed at 60m, do not requeue on the same
+ceiling and do not raise it again on this record: classify the failure first,
+measure per-shard timing with no other build on the pool, and bring a new
+decision record. A test that fails on its own time budget is a flake-class
+item with its own record, not a ceiling item.
+
+**Rollback.** Revert the raise. The 45m ceiling and the reopening gate above
+stand again unchanged.
+
 **Coverage-shard test class:** suites asserting child-process exit/buffering
 semantics and wall-clock bounds skip under coverage shards (see the shared
 rationale in the `bun-compat`/`*-subprocess-bounds`/`store-replay-bounds` test
