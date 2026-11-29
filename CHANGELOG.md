@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.205.15](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.14...v7.205.15) (2026-11-29)
+
+
+### Bug Fixes
+
+* cover non-removal session events and correct the binding-TTL claim ([cd8e6c8](https://github.com/ZaxbyHub/opencode-swarm/commit/cd8e6c804bcc0cdeb961703a4d24e39c93497406))
+* session.idle must not revoke delegated coder scopes ([33ca930](https://github.com/ZaxbyHub/opencode-swarm/commit/33ca9302a70b177380e9a3ff80decd68c0bfbebc))
+* session.idle must not revoke delegated coder scopes ([1685172](https://github.com/ZaxbyHub/opencode-swarm/commit/1685172e69c9c0462c1ca383c85bdf7cfb9256c4))
+
 ## [7.205.14](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.13...v7.205.14) (2026-11-28)
 
 
