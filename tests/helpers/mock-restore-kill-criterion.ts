@@ -164,12 +164,16 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	const namesTheExpectedTest = failedLines.some((line) =>
 		namesExpectedTest(failingTestName(line.trim()), expectedTest),
 	);
-	// The child must have TERMINATED NORMALLY. A child that printed the
-	// expected failure and then hung until the spawn timeout killed it is
-	// NOT a kill: `spawnSync` reports that as a signal (and/or an error),
-	// not as a normal exit. Rejecting timeout TEXT alone is not enough.
+	// The child must have TERMINATED NORMALLY, and it must have FAILED. A
+	// child that printed the expected failure and then hung until the spawn
+	// timeout killed it is NOT a kill: `spawnSync` reports that as a signal
+	// (and/or an error), not as a normal exit. Rejecting timeout TEXT alone
+	// is not enough. A ZERO status is not a kill either - the run succeeded.
 	const terminatedNormally =
-		run.signal === null && run.error === null && run.status !== null;
+		run.signal === null &&
+		run.error === null &&
+		run.status !== null &&
+		run.status !== 0;
 	const notATimeout = !/timed out|timeout of/i.test(run.output);
 	const notAStartupFailure =
 		!run.output.includes('Cannot find module') &&
@@ -198,11 +202,21 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
 	);
 	const isAssertionFailure = headerIndex >= 0;
-	const hasDiagnostic =
-		headerIndex >= 0 &&
-		lines
-			.slice(headerIndex + 1)
-			.some((line) => ASSERTION_DIAGNOSTIC.test(line.trim()));
+	// bun separates an ASSERTION's diagnostic from its `error:` header with a
+	// BLANK LINE. An exception's message is printed under the same header with
+	// no blank line, so a message line that happens to begin with `Expected:`
+	// is message text, not a diagnostic.
+	let sawBlank = false;
+	let hasDiagnostic = false;
+	for (const line of lines.slice(headerIndex + 1)) {
+		const t = line.trim();
+		if (t === '') {
+			sawBlank = true;
+			continue;
+		}
+		if (sawBlank && ASSERTION_DIAGNOSTIC.test(t)) hasDiagnostic = true;
+		break;
+	}
 	return (
 		failedLines.length > 0 &&
 		namesTheExpectedTest &&
@@ -214,6 +228,18 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		notABrokenProgram
 	);
 }
+
+/**
+ * The pin's test names. A mutation is expected to break ONE of these, so both
+ * mutation batteries name them the same way.
+ */
+export const AGENTS_TEST =
+	'AGENTS.md invariant 7 keeps every load-bearing fragment';
+export const SKILL_TEST =
+	'the canonical skill keeps every load-bearing fragment';
+export const RULE1_TEST = 'Rule 1 keeps the spread-versus-capture distinction';
+export const FRAGMENT_TEST =
+	'the release fragment does not misstate the change';
 
 /** The current content of every file a mutation needs. */
 export function readSurfaces(repo: string): Map<string, string> {

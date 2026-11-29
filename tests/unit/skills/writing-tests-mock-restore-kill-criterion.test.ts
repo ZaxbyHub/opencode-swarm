@@ -157,6 +157,73 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
+	test('an ordinary MULTILINE exception is not a kill', () => {
+		// bun prints an exception's whole message under ONE `error:` header, so
+		// an exception whose message contains a line beginning with `Expected:`
+		// was read as an assertion diagnostic. bun separates a real assertion's
+		// diagnostic from its header with a BLANK LINE, and the criterion now
+		// requires that separation.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				"throw new Error('swarm-guidance-pin: ordinary exception, not an assertion\\nExpected: this is exception text');",
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('(fail)');
+		expect(run.output).toContain(AGENTS_TEST);
+		expect(run.output).toContain('Expected: this is exception text');
+		// The message text is not an assertion diagnostic.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
+	test("an EARLIER FAILING test's diagnostic is not this test's evidence", () => {
+		// The same boundary as the earlier PASSING test, but the earlier test
+		// FAILS with an assertion. Clearing the buffer only at `(pass)` lines
+		// would leave the earlier failure's diagnostic in place, and the named
+		// test's own exception would then be read as an assertion.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		const ANCHOR =
+			"\ttest('AGENTS.md invariant 7 keeps every load-bearing fragment', () => {";
+		if (!pin.includes(TARGET) || !pin.includes(ANCHOR)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		const PRECEDING = [
+			"\ttest('an earlier test that fails with an assertion', () => {",
+			"\t\texpect('decoy').toBe('a different value');",
+			'\t});',
+			'',
+			ANCHOR,
+		].join('\n');
+		files.set(
+			PIN_REL,
+			pin
+				.replace(
+					TARGET,
+					"throw new Error('simulated unexpected exception in the named test');",
+				)
+				.replace(ANCHOR, PRECEDING),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('(fail)');
+		expect(run.output).toContain(AGENTS_TEST);
+		// The earlier failure's diagnostic is not the named test's evidence.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
 	test("an EARLIER test's output is not this test's evidence", () => {
 		// A preceding PASSING test prints a COMPLETE assertion-shaped
 		// diagnostic - the `error:` header AND the `Expected:` / `Received:`
@@ -261,17 +328,33 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		const REJECTIONS: [string, Partial<PinRun>][] = [
 			['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
+			['a per-test timeout', { output: `timeout of 5000ms\n${GENUINE}` }],
 			['a termination signal', { signal: 'SIGTERM', output: GENUINE }],
 			['a spawn error', { error: 'spawnSync ETIMEDOUT', output: GENUINE }],
 			['a null status', { status: null, output: GENUINE }],
+			['a zero status', { status: 0, output: GENUINE }],
 			[
 				'an import failure',
 				{ output: `Cannot find module '../../helpers/x'\n${GENUINE}` },
 			],
 			[
+				'a missing package',
+				{ output: `Cannot find package 'proper-lockfile'\n${GENUINE}` },
+			],
+			[
+				'no matching test files',
+				{ output: `did not match any test files\n${GENUINE}` },
+			],
+			['a missing file', { output: `ENOENT\n${GENUINE}` }],
+			[
 				'a broken program',
 				{ output: `Unhandled error between tests\n${GENUINE}` },
 			],
+			[
+				'an unexpected error',
+				{ output: `error: Unexpected token\n${GENUINE}` },
+			],
+			['a syntax error', { output: `SyntaxError\n${GENUINE}` }],
 		];
 
 		for (const [label, patch] of REJECTIONS) {

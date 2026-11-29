@@ -299,6 +299,23 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a marker inside a HIDDEN HTML container is not accepted', () => {
+		// A `<div hidden>` renders its contents invisible to a reader, while
+		// CommonMark still renders the Markdown inside it as a prose paragraph -
+		// so the guidance would satisfy the pin while being invisible.
+		const md = [
+			'<div hidden>',
+			'',
+			'The hidden text carries the marker and every fragment',
+			'',
+			'</div>',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
 	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
 		// A `<script>` block's content is not rendered as Markdown, so guidance
 		// inside one is not guidance - but the helper tracked HTML COMMENTS

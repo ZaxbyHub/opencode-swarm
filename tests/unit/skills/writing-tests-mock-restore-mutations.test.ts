@@ -32,23 +32,23 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
 	AGENTS_REL,
+	AGENTS_TEST,
 	buildScratch,
 	FRAGMENT_REL,
+	FRAGMENT_TEST,
 	isScopedKill,
 	PIN_REL,
+	RULE1_TEST,
 	readSurfaces,
 	runPin,
 	SKILL_REL,
+	SKILL_TEST,
 } from '../../helpers/mock-restore-kill-criterion';
 import { removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const REPO = process.cwd();
 
 /** The pin test each load-bearing mutation must break. */
-const AGENTS_TEST = 'AGENTS.md invariant 7 keeps every load-bearing fragment';
-const SKILL_TEST = 'the canonical skill keeps every load-bearing fragment';
-const RULE1_TEST = 'Rule 1 keeps the spread-versus-capture distinction';
-const FRAGMENT_TEST = 'the release fragment does not misstate the change';
 
 const MECHANISM =
 	'a namespace read at call time or restore time returns the MOCK, not the original module';
@@ -307,148 +307,6 @@ const MUTATIONS: Mutation[] = [
 					'Bun  `mock.module`  restore semantics',
 				),
 			),
-	},
-	{
-		// The pin requires the statement to live in PROSE. Turning the whole
-		// limitation paragraph into a HEADING keeps every fragment present in
-		// the file but reduces the guidance to a title - and the pin must
-		// catch that, or the guidance could be replaced by a heading that
-		// merely quotes it.
-		label: 'skill: turn the limitation paragraph into a HEADING',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) =>
-			f.set(
-				SKILL_REL,
-				replaceOnce(
-					f.get(SKILL_REL) ?? '',
-					'**Additional critical limitation (Bun v1.3.11):**',
-					'## Additional critical limitation (Bun v1.3.11):',
-				),
-			),
-	},
-	{
-		// CommonMark renders FOUR-SPACE-indented code as a code block. The
-		// indentation was discarded, so a guidance paragraph indented under a
-		// blank line arrived as prose while rendering as CODE.
-		label: 'skill: hide the limitation paragraph in an INDENTED code block',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, '', `    ${lines[i] ?? ''}`);
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
-		// A block quote may INTERRUPT a preceding paragraph. The quotation was
-		// merged into the preceding prose, so the paragraph started with the
-		// prose rather than `>`, and the quotation check accepted it.
-		label: 'skill: quote the limitation paragraph after a prose line',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, 'An ordinary prose line.', `> ${lines[i] ?? ''}`);
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
-		// A block quote's paragraph may continue WITHOUT the `>`, so an
-		// unmarked line right after a quotation is still part of it. Treating
-		// that line as fresh prose would accept guidance that is quoted
-		// material.
-		label: 'skill: quote the limitation paragraph as a lazy continuation',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, '> An introductory quotation.', lines[i] ?? '');
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
-		// A RAW HTML BLOCK's content is not rendered as Markdown, so guidance
-		// inside one is not guidance - but the helper tracked HTML COMMENTS
-		// only, so the block's contents looked like ordinary prose.
-		label: 'skill: hide the limitation paragraph in a RAW HTML BLOCK',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, '<script>', '', lines[i] ?? '', '', '</script>');
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
-		// A TILDE fence is a valid Markdown code fence, and only the backtick
-		// form was recognised - so a guidance paragraph wrapped in `~~~` read
-		// as prose while rendering as example code.
-		label: 'skill: hide the limitation paragraph in a TILDE-FENCED code block',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, '~~~', lines[i] ?? '', '~~~');
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
-		// An HTML COMMENT is invisible to a reader. Commenting the guidance
-		// out keeps every fragment present in the file and would satisfy the
-		// pin if it only checked that the fragments are somewhere - so the
-		// pin must reject a hidden placement.
-		label: 'skill: hide the limitation paragraph in an HTML COMMENT',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) =>
-			f.set(
-				SKILL_REL,
-				replaceOnce(
-					f.get(SKILL_REL) ?? '',
-					'**Additional critical limitation (Bun v1.3.11):**',
-					'<!-- **Additional critical limitation (Bun v1.3.11):**',
-				),
-			),
-	},
-	{
-		// A comment may open on one line, span a blank line, and close several
-		// paragraphs later. The guidance paragraph then carries NEITHER
-		// delimiter, so the pin has to track the comment state across the
-		// boundary rather than deciding from the paragraph alone.
-		label:
-			'skill: hide the limitation paragraph in a MULTI-PARAGRAPH HTML comment',
-		expected: 'caught',
-		expectFail: SKILL_TEST,
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, '<!--', '', lines[i] ?? '', '', '-->');
-			f.set(SKILL_REL, lines.join('\n'));
-		},
 	},
 ];
 

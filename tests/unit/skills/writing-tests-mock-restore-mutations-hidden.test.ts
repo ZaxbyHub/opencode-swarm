@@ -1,0 +1,227 @@
+/**
+ * Mutation battery: the HIDDEN PLACEMENTS of the guidance.
+ *
+ * The guidance must be PROSE A READER CAN SEE. This battery puts the guidance
+ * everywhere a reader would NOT see it - a heading, a block quotation
+ * (including one that interrupts the preceding paragraph and one the guidance
+ * lazily continues), an HTML comment (single-line, multi-paragraph, and one
+ * re-opened on a closing line), a code fence (backtick and tilde), a fence line
+ * carrying trailing text, a raw HTML block, a container with the `hidden`
+ * attribute, and a four-space indented block - and requires the pin to reject
+ * each one.
+ *
+ * The legs that delete or reword a load-bearing FRAGMENT, and the cosmetic legs
+ * that must survive, live in `writing-tests-mock-restore-mutations.test.ts`. Both
+ * files share the harness in `tests/helpers/mock-restore-kill-criterion.ts`.
+ */
+
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+	buildScratch,
+	readSurfaces,
+	runPin,
+	SKILL_REL,
+	SKILL_TEST,
+} from '../../helpers/mock-restore-kill-criterion';
+import { removeTreeWithRetry } from '../../helpers/tmpdir';
+
+const REPO = process.cwd();
+
+type Mutation = {
+	label: string;
+	expected: 'caught' | 'survives';
+	/** For 'caught': the pin test that MUST fail. */
+	expectFail?: string;
+	apply: (files: Map<string, string>) => void;
+};
+
+function replaceOnce(text: string, old: string, next: string): string {
+	if (text.split(old).length - 1 !== 1) {
+		throw new Error(`expected exactly one occurrence of ${old.slice(0, 40)}`);
+	}
+	return text.replace(old, next);
+}
+
+const MUTATIONS: Mutation[] = [
+	{
+		// The pin requires the statement to live in PROSE. Turning the whole
+		// limitation paragraph into a HEADING keeps every fragment present in
+		// the file but reduces the guidance to a title - and the pin must
+		// catch that, or the guidance could be replaced by a heading that
+		// merely quotes it.
+		label: 'skill: turn the limitation paragraph into a HEADING',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'**Additional critical limitation (Bun v1.3.11):**',
+					'## Additional critical limitation (Bun v1.3.11):',
+				),
+			),
+	},
+	{
+		// CommonMark renders FOUR-SPACE-indented code as a code block. The
+		// indentation was discarded, so a guidance paragraph indented under a
+		// blank line arrived as prose while rendering as CODE.
+		label: 'skill: hide the limitation paragraph in an INDENTED code block',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '', `    ${lines[i] ?? ''}`);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// A block quote may INTERRUPT a preceding paragraph. The quotation was
+		// merged into the preceding prose, so the paragraph started with the
+		// prose rather than `>`, and the quotation check accepted it.
+		label: 'skill: quote the limitation paragraph after a prose line',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, 'An ordinary prose line.', `> ${lines[i] ?? ''}`);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// A block quote's paragraph may continue WITHOUT the `>`, so an
+		// unmarked line right after a quotation is still part of it. Treating
+		// that line as fresh prose would accept guidance that is quoted
+		// material.
+		label: 'skill: quote the limitation paragraph as a lazy continuation',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '> An introductory quotation.', lines[i] ?? '');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// A `<div hidden>` renders its contents invisible to a reader while
+		// CommonMark still renders the Markdown inside it as a prose paragraph.
+		label: 'skill: hide the limitation paragraph in a HIDDEN HTML container',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '<div hidden>', '', lines[i] ?? '', '', '</div>');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// A RAW HTML BLOCK's content is not rendered as Markdown, so guidance
+		// inside one is not guidance - but the helper tracked HTML COMMENTS
+		// only, so the block's contents looked like ordinary prose.
+		label: 'skill: hide the limitation paragraph in a RAW HTML BLOCK',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '<script>', '', lines[i] ?? '', '', '</script>');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// A TILDE fence is a valid Markdown code fence, and only the backtick
+		// form was recognised - so a guidance paragraph wrapped in `~~~` read
+		// as prose while rendering as example code.
+		label: 'skill: hide the limitation paragraph in a TILDE-FENCED code block',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '~~~', lines[i] ?? '', '~~~');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// An HTML COMMENT is invisible to a reader. Commenting the guidance
+		// out keeps every fragment present in the file and would satisfy the
+		// pin if it only checked that the fragments are somewhere - so the
+		// pin must reject a hidden placement.
+		label: 'skill: hide the limitation paragraph in an HTML COMMENT',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'**Additional critical limitation (Bun v1.3.11):**',
+					'<!-- **Additional critical limitation (Bun v1.3.11):**',
+				),
+			),
+	},
+	{
+		// A comment may open on one line, span a blank line, and close several
+		// paragraphs later. The guidance paragraph then carries NEITHER
+		// delimiter, so the pin has to track the comment state across the
+		// boundary rather than deciding from the paragraph alone.
+		label:
+			'skill: hide the limitation paragraph in a MULTI-PARAGRAPH HTML comment',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '<!--', '', lines[i] ?? '', '', '-->');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+];
+
+let scratch = '';
+
+afterEach(() => {
+	if (scratch) {
+		removeTreeWithRetry(scratch);
+		scratch = '';
+	}
+});
+
+describe('the guidance pin rejects guidance a reader cannot see', () => {
+	for (const mutation of MUTATIONS) {
+		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
+			const files = readSurfaces(REPO);
+			mutation.apply(files);
+			scratch = buildScratch(files);
+			const run = runPin(scratch);
+			expect(run.status).not.toBe(0);
+			expect(run.output).toContain('(fail)');
+			expect(run.output).toContain(mutation.expectFail as string);
+		}, 180_000);
+	}
+});

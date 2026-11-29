@@ -64,6 +64,68 @@ function opensFence(line: string): [string, number] | null {
 }
 
 /**
+ * The HTML CONTAINER elements whose attributes can hide their contents, and
+ * the elements that cannot hold any. Only KNOWN names are tracked, so the
+ * angle-bracketed words the guidance files use inside code spans - `<file>`,
+ * `<directory>` - are not mistaken for tags.
+ */
+const HTML_CONTAINER_TAGS = new Set([
+	'a',
+	'article',
+	'aside',
+	'blockquote',
+	'details',
+	'dialog',
+	'div',
+	'fieldset',
+	'figcaption',
+	'figure',
+	'footer',
+	'form',
+	'h1',
+	'h2',
+	'h3',
+	'h4',
+	'h5',
+	'h6',
+	'header',
+	'li',
+	'main',
+	'nav',
+	'ol',
+	'p',
+	'section',
+	'span',
+	'summary',
+	'table',
+	'tbody',
+	'td',
+	'tfoot',
+	'th',
+	'thead',
+	'tr',
+	'ul',
+]);
+const HTML_VOID_TAGS = new Set([
+	'area',
+	'base',
+	'br',
+	'col',
+	'embed',
+	'hr',
+	'img',
+	'input',
+	'link',
+	'meta',
+	'param',
+	'source',
+	'track',
+	'wbr',
+]);
+/** An HTML tag in a line: the closing slash, the name, and the attributes. */
+const HTML_TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
+
+/**
  * The RAW HTML BLOCK elements CommonMark recognises, with the pattern that
  * closes each one. Their content is not rendered as Markdown, so guidance
  * inside one is not guidance.
@@ -74,6 +136,47 @@ const RAW_HTML_BLOCKS: [RegExp, RegExp][] = [
 	[/^<style[\s>]/i, /<\/style\s*>/i],
 	[/^<textarea[\s>]/i, /<\/textarea\s*>/i],
 ];
+
+/**
+ * Tracks the HTML containers that are OPEN and HIDE their contents.
+ *
+ * A `<div hidden>` renders its contents invisible to a reader while CommonMark
+ * still renders the Markdown inside it as a prose paragraph - so guidance
+ * inside one would otherwise satisfy the pin while being invisible.
+ */
+class HiddenHtml {
+	private readonly stack: string[] = [];
+
+	/**
+	 * Fold a line into the state and report whether the line is inside a
+	 * hiding container. Inline code spans are stripped first, so a `<file>`
+	 * mentioned in prose is not mistaken for a tag.
+	 */
+	scan(line: string): boolean {
+		const bare = line.replace(/`[^`]*`/g, '');
+		HTML_TAG.lastIndex = 0;
+		let m: RegExpExecArray | null = HTML_TAG.exec(bare);
+		while (m !== null) {
+			const [, slash, rawName, attrs] = m;
+			const name = (rawName as string).toLowerCase();
+			if (HTML_CONTAINER_TAGS.has(name)) {
+				if (slash === '/') {
+					const at = this.stack.lastIndexOf(name);
+					if (at !== -1) this.stack.length = at;
+				} else if (
+					!HTML_VOID_TAGS.has(name) &&
+					!attrs.trimEnd().endsWith('/') &&
+					(/(^|\s)hidden(\s|=|$)/i.test(attrs) ||
+						/display\s*:\s*none/i.test(attrs))
+				) {
+					this.stack.push(name);
+				}
+			}
+			m = HTML_TAG.exec(bare);
+		}
+		return this.stack.length > 0;
+	}
+}
 
 /**
  * Whether a line CLOSES an open fence: a run of the SAME character, at least
@@ -157,6 +260,7 @@ function paragraphs(text: string): Paragraph[] {
 	let inIndentedCode = false;
 	let inRawHtml = false;
 	let rawHtmlClose: RegExp = /$/;
+	const hiddenHtml = new HiddenHtml();
 
 	const flush = (): void => {
 		if (current.length > 0) {
@@ -230,6 +334,12 @@ function paragraphs(text: string): Paragraph[] {
 		// text after the second delimiter is inside the SECOND comment.
 		let lineHidden = inComment;
 		if (trimmed.includes('<!--') || trimmed.includes('-->')) {
+			lineHidden = true;
+		}
+		// A HIDING HTML container: `<div hidden>` and friends. Their contents
+		// are invisible to a reader, so a paragraph inside one is not operative
+		// prose even though CommonMark renders it as a paragraph.
+		if (hiddenHtml.scan(trimmed)) {
 			lineHidden = true;
 		}
 		let pos = 0;
