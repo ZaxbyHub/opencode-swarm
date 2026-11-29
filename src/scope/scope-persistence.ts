@@ -2413,6 +2413,65 @@ function refreshScopeBindingLeaseAgainst(
 }
 
 /**
+ * F-03 (PR #3971 round 3): durable launch-liveness consultation for
+ * {@link renewClaimedScopeBindingForDelegation}. The delegation record is
+ * the durable state the production terminalizer commits under the
+ * coordination store lock while this renewal runs outside it — so a
+ * terminal can commit between the caller's owner read and the binding CAS.
+ * Reading the record here, immediately before the CAS, bounds the renewal
+ * to a launch that was still running when the CAS began; a lease must never
+ * be re-armed for an ended launch, regardless of commit ordering.
+ *
+ * Lazy import: the delegation module statically imports this one, and a
+ * cycle-safe runtime import is the established pattern here — by the time
+ * any maintenance pass reaches this point the delegation module is already
+ * loaded, so the import resolves from the module cache.
+ *
+ * Fail-closed by design: an uncertain store read, a missing record, a
+ * record for a different launch of the same child, or any terminal state
+ * refuses the renewal. Maintenance is best-effort — the next pass retries,
+ * and the binding TTL plus the authorization gate remain the authority.
+ * Returns null when the exact launch is provably still running, otherwise
+ * the refusal message.
+ */
+async function consultDelegationLaunchForRenewal(input: {
+	directory: string;
+	childSessionId: string;
+	taskId: string;
+	dispatchCallId: string;
+}): Promise<string | null> {
+	const { findByCorrelationIdDetailed } = await import(
+		'../background/pending-delegations.js'
+	);
+	const outcome = findByCorrelationIdDetailed(
+		input.directory,
+		input.childSessionId,
+	);
+	if (outcome.status === 'uncertain') {
+		return `Renewal refused: the delegation store read was uncertain (${outcome.reason.slice(0, 200)}).`;
+	}
+	const record = outcome.value;
+	if (record === null) {
+		return 'Renewal refused: no delegation record backs this claimed binding.';
+	}
+	if (
+		record.subagentSessionId !== input.childSessionId ||
+		record.callID !== input.dispatchCallId ||
+		(record.planTaskId !== null && record.planTaskId !== input.taskId)
+	) {
+		return 'Renewal refused: the delegation record belongs to a different launch of this child.';
+	}
+	if (
+		(record.status !== 'pending' && record.status !== 'running') ||
+		record.terminalResult !== undefined ||
+		record.coderSettlement !== undefined
+	) {
+		return `Renewal refused: the delegation launch is no longer running (status '${record.status}').`;
+	}
+	return null;
+}
+
+/**
  * Dispatch-liveness renewal for a delegated coder round's claimed binding
  * (field class 2.23 / 3.18, 2026-11-25/28): the binding TTL is a hard
  * wall-clock budget that only verified in-scope file mutations re-arm
@@ -2442,6 +2501,14 @@ function refreshScopeBindingLeaseAgainst(
  * therefore refused here with typed SCOPE_BINDING_STALE evidence and the
  * row is left untouched. The check, the snapshot read and the CAS run in
  * one synchronous span, so no same-process teardown can interleave.
+ *
+ * F-03 (PR #3971 round 3): the durable delegation record for the exact
+ * launch is consulted immediately before the CAS. A terminal that another
+ * process commits between the caller's lock-free owner read and this CAS
+ * (the terminalizer writes under the store lock, this renewal does not)
+ * stops the renewal — the lease is never re-armed for an ended launch.
+ * Fail-closed: an uncertain read, a missing record, a different launch's
+ * record, or any terminal state refuses.
  *
  * Declaration age cap (PR #3971 closeout): renewal refuses (typed
  * SCOPE_BINDING_EXPIRED; remedy is a fresh declare_scope) a generation already
@@ -2484,6 +2551,18 @@ export async function renewClaimedScopeBindingForDelegation(input: {
 			code: 'SCOPE_BINDING_STALE',
 			message:
 				'Renewal refused: the generation carries a local revocation or retirement overlay.',
+		};
+	}
+	// F-03 (PR #3971 round 3): consult the durable delegation record for the
+	// exact launch right before the CAS — a terminal that committed between
+	// the caller's owner read and here stops the renewal, so the lease is
+	// never re-armed for an ended launch.
+	const launchRefusal = await consultDelegationLaunchForRenewal(input);
+	if (launchRefusal !== null) {
+		return {
+			ok: false,
+			code: 'SCOPE_BINDING_STALE',
+			message: launchRefusal,
 		};
 	}
 	// Same snapshot, same synchronous span (FB-012): no second full scan.
@@ -3318,7 +3397,18 @@ function resolveAuthorizedScopeBindingForPlanDetailed(input: {
 		includeExpired: true,
 	});
 	if (durable.status === 'found') {
-		if (hasScopeBindingDenyOverlay(durable.binding))
+		// PR #3971 round 3 (New-2): a deliberate local revocation — a failed
+		// teardown's surviving retirement intent, a failed-revocation overlay,
+		// a completed revoke/supersede — denies at ANY revision. Another
+		// process's committed renewals can advance the durable row past the
+		// in-memory tombstone revision; the deny must not be outrun and let a
+		// revoked generation authorize again in the process that retired it.
+		// Purely time-based sweep tombstones ('expired') keep the ordinary
+		// revision-compared semantics of the first check below.
+		if (
+			hasScopeBindingDenyOverlay(durable.binding) ||
+			hasDeliberateScopeBindingDenyOverlay(durable.binding)
+		)
 			return {
 				status: 'expired',
 				candidates: [durable.binding],

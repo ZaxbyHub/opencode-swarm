@@ -9955,11 +9955,12 @@ export async function maintainBackgroundDelegations(
 	//     event within the binding TTL; open tool calls do not count, so a
 	//     stuck call cannot keep write authority alive forever (FB-004). An
 	//     UNTRACKED child (no v2 event pump, plugin restart, evicted entry)
-	//     still renews: Phase A above already bounds it by store age —
-	//     sweepStaleLocked flips a pending/running record whose updatedAt is
-	//     older than staleTimeoutMs, because childBlocksStaleSweep never
-	//     blocks an unknown session; Phase B then releases instead of
-	//     renewing, and the fresh re-read below refuses the stale record;
+	//     still renews, but Phase C itself enforces the store-age bound
+	//     (New-1, PR #3971 round 3): the sweep's protection of an untracked
+	//     owner is only as wide as its bounded slot budget (maxRecords) — an
+	//     unrelated record can consume the slot and leave an overdue untracked
+	//     owner unswept — so a record whose updatedAt is past staleTimeoutMs
+	//     is refused below on the same store age the sweep itself would use;
 	//   - a local revocation/retirement overlay always wins (FB-001, inside
 	//     renewClaimedScopeBindingForDelegation).
 	// Maintenance is event-driven (startup, session close, terminal and
@@ -10020,13 +10021,28 @@ export async function maintainBackgroundDelegations(
 			continue;
 		}
 		const childSessionId = record.subagentSessionId;
-		if (
-			childActivityState(childSessionId, DEFAULT_SCOPE_BINDING_TTL_MS) ===
-			'stale'
-		) {
+		const childLiveness = childActivityState(
+			childSessionId,
+			DEFAULT_SCOPE_BINDING_TTL_MS,
+		);
+		if (childLiveness === 'stale') {
 			recordRenewal(
 				'skipped: no child activity observed within the binding TTL',
 			);
+			continue;
+		}
+		if (
+			childLiveness === 'unknown' &&
+			now - record.updatedAt > staleTimeoutMs
+		) {
+			// New-1 (PR #3971 round 3): the sweep's protection of an untracked
+			// owner is only as wide as its bounded slot budget — an unrelated
+			// record can consume the maxRecords slot and leave an overdue
+			// untracked owner unswept. Enforce the same store age the sweep
+			// would use right here: no observed host liveness AND no store
+			// write for longer than the stale cutoff is not a live launch,
+			// whatever the sweep reached.
+			recordRenewal('skipped: untracked owner record is past the stale cutoff');
 			continue;
 		}
 		let renewalReason: string;

@@ -756,6 +756,15 @@ export function hasScopeBindingRenewalDenyOverlay(
  * deliberate denial, and the durable CAS in the idle-revival path re-verifies
  * the on-disk generation anyway. Deliberate revocation classes
  * ('revoked'/'superseded') and any failed-revocation overlay still deny.
+ *
+ * PR #3971 round 3 (New-2): a deliberate tombstone denies at ANY revision.
+ * The surviving retirement intent of a failed teardown lives in memory only
+ * (revision+1); another process's committed renewals can advance the durable
+ * row past that revision, and a revision-compared deny would let the revoked
+ * generation authorize again in the process that requested the retirement.
+ * This mirrors the renewal-side any-revision deny of
+ * {@link hasScopeBindingRenewalDenyOverlay} (FB-001) on the authorization
+ * side. Only the time-based 'expired' class keeps revision semantics.
  */
 export function hasDeliberateScopeBindingDenyOverlay(
 	binding: ScopeBinding,
@@ -764,7 +773,6 @@ export function hasDeliberateScopeBindingDenyOverlay(
 	return Boolean(
 		tombstone &&
 			tombstone.bindingId === binding.bindingId &&
-			tombstone.revision >= binding.revision &&
 			tombstone.lifecycleState !== 'live' &&
 			tombstone.lifecycleState !== 'expired',
 	);

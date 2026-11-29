@@ -27,9 +27,13 @@ import {
 } from '../../../src/background/pending-delegations';
 import type { Plan } from '../../../src/config/plan-schema';
 import { closeAllProjectDbs, getProjectDb } from '../../../src/db/project-db';
-import { clearScopeBindings } from '../../../src/scope/scope-binding';
+import {
+	clearScopeBindings,
+	installScopeBindingTombstone,
+} from '../../../src/scope/scope-binding';
 import {
 	clearScopeBindingFromDisk,
+	refreshScopeBindingLease,
 	resolveAuthorizedScopeBindingDetailed,
 } from '../../../src/scope/scope-persistence';
 import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
@@ -266,6 +270,31 @@ describe('maintenance scope-binding renewal fences (PR #3971)', () => {
 			]);
 		});
 
+		it('still renews a TRACKED recent child whose record is past the stale cutoff (New-1 companion)', async () => {
+			// The Phase C store-age bound (New-1) is deliberately UNTRACKED-only.
+			// A tracked child with an observed host event blocks the sweep
+			// itself (childBlocksStaleSweep), so its overdue store record is
+			// not stale evidence — renewal must still re-arm the binding (the
+			// original 2.23/3.18 field class: a quiet verification phase with
+			// live host events). A bound applied to tracked children too would
+			// re-introduce the mid-round wedge this whole feature closes.
+			const claimed = await seedClaimedBinding(dir, plan);
+			const reservationId = await seedLiveRound(dir);
+			await seedPendingRecord(dir, reservationId);
+			// 31 minutes: the record's store age is past the 30-minute cutoff,
+			// but the child shows a host event at the renewal instant.
+			const renewalAt = NOW + 31 * MINUTE;
+			const result = await maintainAt(renewalAt);
+			expect(result.sweptStale).toBe(0);
+			expect(result.renewed).toEqual([{ reservationId, generation: 1 }]);
+			const row = authoritativeRow(dir, claimed.generationId);
+			expect(row?.revision).toBe(claimed.revision + 1);
+			expect(row?.expiresAt).toBe(renewalAt + 60 * MINUTE);
+			expect(renewalReasons(dir, reservationId)).toEqual([
+				'claimed binding lease re-armed',
+			]);
+		});
+
 		it('stops once the store-age sweep marks the record stale', async () => {
 			const claimed = await seedClaimedBinding(dir, plan);
 			const reservationId = await seedLiveRound(dir);
@@ -277,6 +306,43 @@ describe('maintenance scope-binding renewal fences (PR #3971)', () => {
 			expect(row?.revision).toBe(claimed.revision);
 			expect(row?.expiresAt).toBe(claimed.expiresAt);
 			expect(renewalReasons(dir, reservationId)).toEqual([]);
+		});
+	});
+
+	describe('regression: a time-based sweep tombstone must not become a permanent deny (New-2 companion)', () => {
+		it('a swept-expired tombstone outrun by another process renewal still authorizes', async () => {
+			// New-2 made DELIBERATE revocation tombstones outrun-proof on the
+			// authorization side. The purely time-based 'expired' class must
+			// keep its revision-compared semantics: once another process's
+			// committed renewals advance the durable row past the tombstone
+			// revision, the live row is the authority — a local sweep
+			// observation from before the renewal must not deny forever.
+			const claimed = await seedClaimedBinding(dir, plan);
+			// A sweep-signature tombstone at revision+1, as sweepExpired
+			// stamps it for a lapsed generation.
+			installScopeBindingTombstone({
+				...claimed,
+				revision: claimed.revision + 1,
+				lifecycleState: 'expired',
+			});
+			// Another process (no tombstone of its own) renews the durable
+			// row past the tombstone revision through the plain durable CAS.
+			for (let i = 0; i < 2; i++) {
+				const current = authoritativeRow(dir, claimed.generationId);
+				const renewal = await refreshScopeBindingLease({
+					directory: dir,
+					bindingId: claimed.bindingId,
+					generationId: claimed.generationId,
+					expectedRevision: current!.revision,
+					activeSessionId: CHILD,
+					taskId: TASK,
+				});
+				expect(renewal.ok).toBe(true);
+			}
+			expect(authoritativeRow(dir, claimed.generationId)?.revision).toBe(
+				claimed.revision + 2,
+			);
+			expect(authorization()).toBe('found');
 		});
 	});
 
