@@ -8646,6 +8646,24 @@ function isActiveCoderOwner(record: BackgroundDelegationRecord): boolean {
 }
 
 /**
+ * True for a `stale` coder record whose child already produced its trusted
+ * `completed` terminal event before it was flipped `stale` — the completion
+ * observer's post-claim flip after a shared-root attribution failure keeps
+ * that earlier typed terminal (a preserved settlement can only be claimed on
+ * a `completed` terminal). The liveness sweep
+ * instead writes a typed terminal whose own status is `'stale'`: a timeout
+ * that presumes death without proving the child stopped. Only the former is
+ * finished work that can safely release capacity.
+ */
+function isPostCompletionStaleCoderOwner(
+	record: BackgroundDelegationRecord,
+): boolean {
+	return (
+		record.status === 'stale' && record.terminalResult?.status === 'completed'
+	);
+}
+
+/**
  * Admission- and renewal-scoped liveness for coder owners.
  *
  * Unlike {@link isActiveCoderOwner} — which additionally keeps checkpoint
@@ -8669,6 +8687,16 @@ function isAdmissionActiveCoderOwner(
 		return false;
 	}
 	if (record.status === 'pending' || record.status === 'running') return true;
+	// A post-completion `stale` owner frees the admission slot (see
+	// isPostCompletionStaleCoderOwner). Field class (consumer wedge,
+	// 2026-11-29): two such records (a completed round whose shared-root
+	// attribution failed, settlement `preserved`, then flipped `stale` by the
+	// completion observer) permanently consumed the admission slots of a
+	// max_concurrent_tasks=1 profile and denied every later coder dispatch
+	// with PARALLEL_SLOTS_EXHAUSTED. A sweep-produced (timeout-only) `stale`
+	// owner is NOT freed here: the sweep only presumes death, so its
+	// preserved/worktree holds below stay fail-closed exactly as before.
+	if (isPostCompletionStaleCoderOwner(record)) return false;
 	if (record.coderSettlement?.state === 'preserved') return true;
 	return record.worktree !== undefined;
 }
@@ -8766,6 +8794,13 @@ function hasProvenReleasedReservationOwner(
 	record: BackgroundDelegationRecord,
 ): boolean {
 	if (record.status === 'consumed') return true;
+	// A post-completion `stale` owner (trusted `completed` terminal, then a
+	// post-claim `stale` flip) is finished work: its reservation is provably
+	// idle even with a preserved settlement or leftover worktree lane. Without
+	// this the 2026-11-29 wedge artifacts kept their reservations through
+	// admission reconciliation. A sweep-produced `stale` owner is NOT proven
+	// here; it stays on the lease-gated 'owner-swept-stale' arm.
+	if (isPostCompletionStaleCoderOwner(record)) return true;
 	// A worktree-holding owner still owns a recoverable resource: not proven.
 	if (record.worktree !== undefined) return false;
 	// A preserved settlement still owns recoverable work: not proven.
