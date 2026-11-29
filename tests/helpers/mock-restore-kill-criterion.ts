@@ -83,9 +83,34 @@ export const RELATIVES = [
 ];
 
 /**
+ * The test name on a `(fail)` line, or `null` when the line is not a failure
+ * result. bun prints `(fail) <describe> > <test name> [0.64ms]`.
+ */
+export function failingTestName(line: string): string | null {
+	const m = /^\(fail\)\s+(.*?)\s*(?:\[[^\]]*\])?$/.exec(line.trim());
+	return m ? (m[1] as string) : null;
+}
+
+/**
+ * Whether a failing test IS the expected test.
+ *
+ * The name must match EXACTLY, or be the tail of a `describe > test` name.
+ * A substring test would accept a decoy whose name merely CONTAINS the
+ * expected one — "not AGENTS.md invariant 7 keeps every load-bearing fragment"
+ * is a different test that would otherwise be counted as the kill.
+ */
+export function namesExpectedTest(
+	name: string | null,
+	testName: string,
+): boolean {
+	if (name === null) return false;
+	return name === testName || name.endsWith(` > ${testName}`);
+}
+
+/**
  * The output bun printed for the failing test named `testName`: the block of
  * lines that PRECEDES its `(fail)` line, where bun prints the error and its
- * assertion signature. `null` when that test did not fail.
+ * assertion diagnostic. `null` when that test did not fail.
  *
  * The block is cleared at EVERY test-result line, not only at `(fail)` lines.
  * bun prints a failing test's diagnostic BEFORE its `(fail)` line, so the
@@ -100,7 +125,10 @@ export function failureBlock(output: string, testName: string): string | null {
 	for (const line of output.split('\n')) {
 		const trimmed = line.trim();
 		if (trimmed.startsWith('(pass)') || trimmed.startsWith('(fail)')) {
-			if (trimmed.startsWith('(fail)') && trimmed.includes(testName)) {
+			if (
+				trimmed.startsWith('(fail)') &&
+				namesExpectedTest(failingTestName(trimmed), testName)
+			) {
 				return block.join('\n');
 			}
 			block = [];
@@ -112,6 +140,14 @@ export function failureBlock(output: string, testName: string): string | null {
 }
 
 /**
+ * An ASSERTION DIAGNOSTIC, as bun prints one: the `Expected:` / `Received:`
+ * lines that follow an assertion's `error:` header. A thrown error prints its
+ * header and then its stack, with NO diagnostic — so a thrown error whose
+ * message imitates the pin's own custom prefix is not an assertion failure.
+ */
+const ASSERTION_DIAGNOSTIC = /^(Expected|Received|Error name|Error message)\b/;
+
+/**
  * A kill must be a scoped ASSERTION failure IN THE EXPECTED TEST. A bare
  * "(fail)" is not enough: an unrelated failing test would satisfy it, and so
  * would an unexpected exception inside the named test. A timeout, an import
@@ -119,13 +155,14 @@ export function failureBlock(output: string, testName: string): string | null {
  */
 export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// The failure marker and the expected test name must appear on the SAME
-	// line. Checking them independently would count a kill whenever the
-	// expected test passed and some OTHER test failed.
+	// line, and the name must MATCH the expected one - not merely contain it.
+	// Checking them independently would count a kill whenever the expected
+	// test passed and some OTHER test failed.
 	const failedLines = run.output
 		.split('\n')
-		.filter((line) => line.includes('(fail)'));
-	const namesExpectedTest = failedLines.some((line) =>
-		line.includes(expectedTest),
+		.filter((line) => line.trim().startsWith('(fail)'));
+	const namesTheExpectedTest = failedLines.some((line) =>
+		namesExpectedTest(failingTestName(line.trim()), expectedTest),
 	);
 	// The child must have TERMINATED NORMALLY. A child that printed the
 	// expected failure and then hung until the spawn timeout killed it is
@@ -148,9 +185,15 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// The failure must be an ASSERTION failure in the named test. An
 	// unexpected exception inside that test prints `(fail) <name>` as well, so
 	// the checks above would pass without the pin's assertion ever having
-	// rejected the mutation. The diagnostic must be an `error:` line, and it
-	// must belong to THIS test's own output.
+	// rejected the mutation. The block must carry an assertion DIAGNOSTIC - the
+	// `Expected:` / `Received:` lines bun prints after an assertion's header.
+	// A thrown error prints its header and then its stack, with no diagnostic,
+	// so an error whose message imitates the pin's own custom prefix is
+	// rejected rather than counted as an assertion failure.
 	const block = failureBlock(run.output, expectedTest);
+	const hasDiagnostic =
+		block?.split('\n').some((line) => ASSERTION_DIAGNOSTIC.test(line.trim())) ??
+		false;
 	const isAssertionFailure =
 		block
 			?.split('\n')
@@ -159,8 +202,9 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 			) ?? false;
 	return (
 		failedLines.length > 0 &&
-		namesExpectedTest &&
+		namesTheExpectedTest &&
 		isAssertionFailure &&
+		hasDiagnostic &&
 		terminatedNormally &&
 		notATimeout &&
 		notAStartupFailure &&

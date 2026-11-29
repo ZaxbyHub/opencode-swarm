@@ -94,6 +94,68 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
+	test('a DIFFERENT test whose name merely CONTAINS the expected name is not a kill', () => {
+		// A substring test accepted a decoy test whose name contained the
+		// expected one. The decoy really fails with an assertion, and the
+		// expected test really passes - so the criterion must not count it.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		const ANCHOR =
+			"\ttest('AGENTS.md invariant 7 keeps every load-bearing fragment', () => {";
+		const TARGET = 'expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);';
+		if (!pin.includes(ANCHOR) || !pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the expected test');
+		}
+		// The decoy really FAILS, with an assertion, and its name merely
+		// CONTAINS the expected one.
+		files.set(
+			PIN_REL,
+			pin
+				.replace(
+					ANCHOR,
+					"\ttest('not AGENTS.md invariant 7 keeps every load-bearing fragment (decoy)', () => {",
+				)
+				.replace(TARGET, "expect('decoy').toBe('a different value');"),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		// The decoy really failed with an assertion...
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('(fail)');
+		// ...but it is NOT the expected test.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
+	test("a thrown error whose message imitates the pin's prefix is not a kill", () => {
+		// The criterion recognised an assertion by its `error:` header, so a
+		// thrown Error whose message imitated the pin's own custom prefix
+		// counted as an assertion failure. An assertion also prints a
+		// diagnostic; a thrown error prints its stack and nothing else.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		const TARGET = 'expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				"throw new Error('swarm-guidance-pin: this is a thrown exception, not an assertion');",
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		// The named test really failed...
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('(fail)');
+		expect(run.output).toContain(AGENTS_TEST);
+		// ...but it is an exception, not an assertion failure.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
 	test("an EARLIER test's output is not this test's evidence", () => {
 		// A preceding PASSING test prints something that looks exactly like an
 		// assertion diagnostic, and the named test then throws. The criterion

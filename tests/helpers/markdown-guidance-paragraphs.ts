@@ -65,10 +65,17 @@ function opensFence(line: string): [string, number] | null {
 
 /**
  * Whether a line CLOSES an open fence: a run of the SAME character, at least
- * as long as the run that opened it.
+ * as long as the run that opened it, followed by NOTHING but spaces or tabs.
+ *
+ * The trailing rule matters: CommonMark's closing fence may carry only
+ * whitespace after it, so a line reading "``` not a closing fence" does NOT
+ * close the block - and treating it as a closer would expose whatever the
+ * fence was hiding.
  */
 function closesFence(line: string, char: string, length: number): boolean {
-	const m = new RegExp(`^(${char === '`' ? '`' : '~'}{${length},})`).exec(line);
+	const m = new RegExp(
+		`^(${char === '`' ? '`' : '~'}{${length},})[ \\t]*$`,
+	).exec(line);
 	return m !== null;
 }
 
@@ -236,11 +243,12 @@ function paragraphs(text: string): Paragraph[] {
 			current.push(trimmed);
 			continue;
 		}
-		// A plain line after a quotation ends it: a quotation's lazy
-		// continuation still carries the `>`.
-		if (currentKind === 'quotation') {
-			flush();
-		}
+		// A plain line after a quotation CONTINUES it. CommonMark allows a
+		// paragraph's continuation inside a block quote to omit the `>`, so
+		// `> Introductory quotation` followed by an unmarked line renders that
+		// line as part of the quotation - and treating it as fresh prose would
+		// accept guidance that is quoted material.
+		//
 		// A list item starts its own paragraph, so consecutive bullets are never
 		// merged.
 		if (/^([-*+]|\d+[.)])\s/.test(trimmed)) {

@@ -212,6 +212,48 @@ describe('the Markdown paragraph splitter', () => {
 		);
 	});
 
+	test('a marker inside a BACKTICK-FENCED code block is not accepted', () => {
+		// The tilde form had a test and the backtick form did not, so removing
+		// backtick recognition from the splitter left every suite green.
+		const md = [
+			'```',
+			'The fence carries the marker and every fragment',
+			'```',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a fence line with TRAILING TEXT does not close the block', () => {
+		// CommonMark: a closing fence may carry only whitespace after it, so
+		// "``` not a closing fence" leaves the block OPEN - and treating it as a
+		// closer would expose whatever the fence was hiding.
+		const md = [
+			'```',
+			'``` not a closing fence',
+			'The fence carries the marker and every fragment',
+			'```',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a LAZY quotation continuation is not accepted as prose', () => {
+		// CommonMark allows a paragraph's continuation inside a block quote to
+		// omit the `>`, so an unmarked line right after a quotation is still
+		// part of it.
+		const md = [
+			'> Introductory quotation.',
+			'The continuation carries the marker and every fragment',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
 	test('a marker inside an HTML COMMENT is not accepted', () => {
 		// A comment is invisible to a reader: the guidance could be commented
 		// out entirely and every assertion would still pass.

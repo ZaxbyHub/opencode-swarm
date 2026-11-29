@@ -362,6 +362,24 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A block quote's paragraph may continue WITHOUT the `>`, so an
+		// unmarked line right after a quotation is still part of it. Treating
+		// that line as fresh prose would accept guidance that is quoted
+		// material.
+		label: 'skill: quote the limitation paragraph as a lazy continuation',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '> An introductory quotation.', lines[i] ?? '');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
 		// A TILDE fence is a valid Markdown code fence, and only the backtick
 		// form was recognised - so a guidance paragraph wrapped in `~~~` read
 		// as prose while rendering as example code.
