@@ -44,8 +44,10 @@ import {
 	FRAGMENT_TEST,
 	failureBlock,
 	isScopedKill,
+	type PinRun,
 	RULE1_TEST,
 	readSurfaces,
+	runMutationLeg,
 	runPin,
 	SKILL_REL,
 	SKILL_TEST,
@@ -334,17 +336,14 @@ describe('the guidance text pin bites, and only bites', () => {
 
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
-			const files = readSurfaces(REPO);
-			const before = new Map(files);
-			mutation.apply(files);
-			scratch = buildScratch(files);
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
 			// it claims: a no-op leg would otherwise be credited with a catch,
-			// and an edit to a file the leg does not claim would slip by.
-			expect(changedFiles(before, files)).toEqual(
-				mutation.expectChangedFiles ?? [],
-			);
-			const run = runPin(scratch);
+			// and an edit to a file the leg does not claim would slip by. The
+			// check lives in the shared runner, and the control below pins it.
+			const outcome = runMutationLeg(mutation, REPO);
+			scratch = outcome.scratch;
+			expect(outcome.rejected).toBeNull();
+			const run = outcome.run as PinRun;
 			expect(run.status).not.toBe(0);
 			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 			// The failure's OWN diagnostic must name the FRAGMENT this leg
@@ -357,4 +356,37 @@ describe('the guidance text pin bites, and only bites', () => {
 			expect(block).toContain(mutation.expectDiagnostic as string);
 		}, 180_000);
 	}
+
+	test('a leg that edits a file it does NOT declare is rejected before the pin runs', () => {
+		// The battery's file-binding check must be LOAD-BEARING. This control
+		// exercises the RUNNER itself — the same path every leg takes — with a
+		// leg that declares one file and edits two. The runner must reject it
+		// and must NOT invoke the child pin for it. Removing the check from the
+		// runner would let this leg through, and this control would go RED.
+		const outcome = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL],
+				apply: (files) => {
+					const skill = files.get(SKILL_REL) ?? '';
+					files.set(
+						SKILL_REL,
+						skill.replace(
+							MECHANISM,
+							'the semantics of reading a namespace are subtle',
+						),
+					);
+					// A second, UNDECLARED edit.
+					files.set(AGENTS_REL, `${files.get(AGENTS_REL) ?? ''} `);
+				},
+			},
+			REPO,
+		);
+
+		expect(outcome.rejected).not.toBeNull();
+		// The ORDER of the changed files is incidental; the SET is not.
+		expect([...outcome.changed].sort()).toEqual([AGENTS_REL, SKILL_REL].sort());
+		// The pin is never invoked for a rejected leg.
+		expect(outcome.run).toBeUndefined();
+		expect(outcome.scratch).toBe('');
+	}, 180_000);
 });

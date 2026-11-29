@@ -448,6 +448,62 @@ export function changedFiles(
 }
 
 /**
+ * The outcome of running ONE mutation leg.
+ */
+export interface LegRun {
+	/** The files the leg actually changed. */
+	changed: string[];
+	/**
+	 * Why the leg was REJECTED, or null when it was accepted. A leg that does
+	 * not edit exactly the files it declares is rejected.
+	 */
+	rejected: string | null;
+	/**
+	 * The child's run. It is ABSENT when the leg was rejected, because the
+	 * pin is never invoked for a leg that does not edit what it claims.
+	 */
+	run?: PinRun;
+	/** The scratch tree, when one was built. */
+	scratch: string;
+}
+
+/**
+ * Run ONE mutation leg: apply it, check that it edited EXACTLY the files it
+ * declares, and only then run the pin.
+ *
+ * The file-binding check lives HERE rather than in each battery's loop, so
+ * that a single control can exercise the RUNNER and pin the check itself. A
+ * check that only the batteries call can be deleted from them and nothing
+ * notices; a check the runner performs — and that a control exercises by
+ * calling the runner — cannot.
+ */
+export function runMutationLeg(
+	leg: {
+		expectChangedFiles?: string[];
+		apply: (files: Map<string, string>) => void;
+	},
+	repo: string,
+): LegRun {
+	const files = readSurfaces(repo);
+	const before = new Map(files);
+	leg.apply(files);
+	const changed = changedFiles(before, files);
+	const expected = leg.expectChangedFiles ?? [];
+	if (
+		changed.length !== expected.length ||
+		changed.some((rel, index) => rel !== expected[index])
+	) {
+		return {
+			changed,
+			rejected: `the leg changed ${JSON.stringify(changed)}, not ${JSON.stringify(expected)}`,
+			scratch: '',
+		};
+	}
+	const scratch = buildScratch(files);
+	return { changed, rejected: null, scratch, run: runPin(scratch) };
+}
+
+/**
  * A scratch tree mirroring the repository's relative layout, holding the given
  * content for each file. The pin resolves the surfaces relative to
  * `process.cwd()`, so the child runs with this tree as its working directory.

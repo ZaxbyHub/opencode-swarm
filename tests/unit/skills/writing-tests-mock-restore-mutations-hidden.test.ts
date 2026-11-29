@@ -17,11 +17,14 @@
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
+	AGENTS_REL,
 	buildScratch,
 	changedFiles,
 	failureBlock,
 	isScopedKill,
+	type PinRun,
 	readSurfaces,
+	runMutationLeg,
 	runPin,
 	SKILL_REL,
 	SKILL_TEST,
@@ -401,22 +404,19 @@ afterEach(() => {
 describe('the guidance pin rejects guidance a reader cannot see', () => {
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
-			const files = readSurfaces(REPO);
-			const before = new Map(files);
-			mutation.apply(files);
-			scratch = buildScratch(files);
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
 			// it claims: a no-op leg would otherwise be credited, and an edit
-			// to a file the leg does not claim would slip by unremarked.
-			expect(changedFiles(before, files)).toEqual(
-				mutation.expectChangedFiles ?? [],
-			);
+			// to a file the leg does not claim would slip by unremarked. The
+			// check lives in the shared runner, and the control below pins it.
+			const outcome = runMutationLeg(mutation, REPO);
+			scratch = outcome.scratch;
+			expect(outcome.rejected).toBeNull();
 			// The SAME scoped kill invariant the content battery applies: an
 			// ASSERTION failure in the EXPECTED named test, with normal
 			// nonzero termination. Checking the status, a `(fail)` line and the
 			// test name independently would let an unrelated failure - or an
 			// exception in the named test - pass as a kill.
-			const run = runPin(scratch);
+			const run = outcome.run as PinRun;
 			expect(run.status).not.toBe(0);
 			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 			// The failure's OWN diagnostic must name the placement this leg
@@ -427,4 +427,36 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 			expect(block).toContain(mutation.expectDiagnostic as string);
 		}, 180_000);
 	}
+
+	test('a leg that edits a file it does NOT declare is rejected before the pin runs', () => {
+		// The battery's file-binding check must be LOAD-BEARING. This control
+		// exercises the RUNNER itself — the same path every leg takes — with a
+		// leg that declares one file and edits two. The runner must reject it
+		// and must NOT invoke the child pin for it. Removing the check from the
+		// runner would let this leg through, and this control would go RED.
+		const outcome = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL],
+				apply: (files) => {
+					const lines = (files.get(SKILL_REL) ?? '').split('\n');
+					const i = lines.findIndex((l) =>
+						l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+					);
+					if (i < 0) throw new Error('limitation paragraph not found');
+					lines.splice(i, 1, `<span hidden>${lines[i] ?? ''}</span>`);
+					files.set(SKILL_REL, lines.join('\n'));
+					// A second, UNDECLARED edit.
+					files.set(AGENTS_REL, `${files.get(AGENTS_REL) ?? ''} `);
+				},
+			},
+			REPO,
+		);
+
+		expect(outcome.rejected).not.toBeNull();
+		// The ORDER of the changed files is incidental; the SET is not.
+		expect([...outcome.changed].sort()).toEqual([AGENTS_REL, SKILL_REL].sort());
+		// The pin is never invoked for a rejected leg.
+		expect(outcome.run).toBeUndefined();
+		expect(outcome.scratch).toBe('');
+	}, 180_000);
 });
