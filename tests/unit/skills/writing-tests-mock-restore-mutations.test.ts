@@ -268,14 +268,14 @@ const MUTATIONS: Mutation[] = [
 		expectFail: FRAGMENT_TEST,
 		expectChangedFiles: [FRAGMENT_REL],
 		expectDiagnostic:
-			'Expected to contain: "a namespace read at call time or restore time returns the MOCK rather than the original module"',
+			'Expected to contain: "namespace read at call time or restore time returns the MOCK rather than the original module"',
 		apply: (f) =>
 			f.set(
 				FRAGMENT_REL,
 				replaceOnce(
 					f.get(FRAGMENT_REL) ?? '',
-					'a namespace read at call time or restore time returns the MOCK rather than the original module',
-					'namespace reads can be surprising',
+					'namespace read at call time or restore time returns the MOCK rather than the original\n  module.',
+					'namespace reads can be surprising.',
 				),
 			),
 	},

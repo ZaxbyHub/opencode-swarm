@@ -176,36 +176,44 @@ const ERROR_NAME_LINE = /^Error name\b/;
 const ERROR_MESSAGE_LINE = /^Error message\b/;
 
 /**
- * The child's output with the EXPECTED TEST's own failure block removed.
+ * The child's output with every ASSERTION DIAGNOSTIC region removed.
  *
  * A process-failure phrase - "timed out", "Unhandled error between tests" -
  * means something different depending on WHERE it appears. In the child's own
  * RECORDS it reports that the child timed out or broke; inside an assertion's
  * diagnostic it is merely the text of an expected value, and an assertion
- * whose expected value says "timed out" is a genuine kill. So the process
- * markers are read from the output with the expected test's own block taken
- * out, which is where a real one never appears.
+ * whose expected value says "timed out" is a genuine kill.
+ *
+ * The diagnostic region of a block runs from its assertion HEADER to the end
+ * of the block - bun prints the header, then the diagnostic, then the stack.
+ * The lines BEFORE the header are the child's own record (the source excerpt
+ * and anything the child printed), and they are kept.
  */
-export function outputWithoutBlock(output: string, testName: string): string {
+export function outputWithoutBlock(output: string): string {
 	const lines = output.split('\n');
-	let block: string[] = [];
 	const kept: string[] = [];
+	let block: string[] = [];
+	const flush = (): void => {
+		// The block's diagnostic region starts at its assertion header.
+		const headerAt = block.findIndex((line) =>
+			ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
+		);
+		if (headerAt === -1) {
+			kept.push(...block);
+		} else {
+			kept.push(...block.slice(0, headerAt));
+		}
+		block = [];
+	};
 	for (const line of lines) {
 		const trimmed = line.trim();
 		if (trimmed.startsWith('(pass)') || trimmed.startsWith('(fail)')) {
-			if (
-				trimmed.startsWith('(fail)') &&
-				namesExpectedTest(failingTestName(trimmed), testName)
-			) {
-				// The expected test's own block is dropped.
-				kept.push(...block);
-			}
-			block = [];
+			flush();
 			continue;
 		}
 		block.push(line);
 	}
-	kept.push(...block);
+	flush();
 	return kept.join('\n');
 }
 
@@ -269,7 +277,7 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// output with the expected test's own failure block taken out. A real one
 	// is the child's, and never the expected value of an assertion, whose
 	// words are the assertion's own text.
-	const childRecords = outputWithoutBlock(run.output, expectedTest);
+	const childRecords = outputWithoutBlock(run.output);
 	const notATimeout = !/timed out|timeout of/i.test(childRecords);
 	// A STARTUP failure is diagnosed from the child's own STARTUP records,
 	// not from a search of the whole output: an assertion's own diagnostic

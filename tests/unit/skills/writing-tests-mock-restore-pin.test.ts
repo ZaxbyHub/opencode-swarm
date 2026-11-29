@@ -74,10 +74,12 @@ const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
 /**
  * The mechanism as the RELEASE FRAGMENT states it. The fragment is a separate
  * surface with its own wording, so it carries its own constant rather than
- * reusing the surfaces' phrasing.
+ * reusing the surfaces' phrasing. The pin normalizes whitespace, so the
+ * constant is the NORMALIZED form of the fragment's sentence - which wraps
+ * across three lines in the source.
  */
 const FRAGMENT_MECHANISM =
-	'a namespace read at call time or restore time returns the MOCK rather than the original module';
+	'namespace read at call time or restore time returns the MOCK rather than the original module';
 const RULE1_CAPTURE_SHAPE =
 	'Capture the real exports before registering the mock and delegate to those captures';
 const RULE1_SPREAD_ROLE = 'the spread above is for the OTHER exports';
