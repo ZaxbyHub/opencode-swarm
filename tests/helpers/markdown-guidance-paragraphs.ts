@@ -231,7 +231,20 @@ class HiddenHtml {
 		const bare = line.replace(/`[^`]*`/g, '');
 		HTML_TAG.lastIndex = 0;
 		let m: RegExpExecArray | null = HTML_TAG.exec(bare);
+		let cursor = 0;
+		// Whether any TEXT ON THIS LINE was inside a hiding container. The
+		// stack alone cannot say so: a container opened and closed on the SAME
+		// line is popped before the scan ends, yet the text between its tags
+		// is hidden from a reader.
+		let hidesText = false;
 		while (m !== null) {
+			// The text BEFORE this tag sits in whatever container is open now.
+			if (
+				bare.slice(cursor, m.index).trim() !== '' &&
+				this.stack.some((entry) => entry.hides)
+			) {
+				hidesText = true;
+			}
 			const [, slash, rawName, attrs] = m;
 			const name = (rawName as string).toLowerCase();
 			if (HTML_CONTAINER_TAGS.has(name)) {
@@ -252,9 +265,20 @@ class HiddenHtml {
 					});
 				}
 			}
+			cursor = m.index + m[0].length;
 			m = HTML_TAG.exec(bare);
 		}
-		return this.stack.some((entry) => entry.hides);
+		// The text AFTER the last tag.
+		if (
+			bare.slice(cursor).trim() !== '' &&
+			this.stack.some((entry) => entry.hides)
+		) {
+			hidesText = true;
+		}
+		// The line is hidden if the text ON it is hidden, or if the container it
+		// leaves open is hidden - the latter is what carries the hiding to the
+		// lines that follow.
+		return hidesText || this.stack.some((entry) => entry.hides);
 	}
 }
 

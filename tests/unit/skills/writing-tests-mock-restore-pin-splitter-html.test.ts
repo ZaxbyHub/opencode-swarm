@@ -21,6 +21,29 @@ import {
 } from '../../helpers/markdown-guidance-paragraphs';
 
 describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
+	test('a marker inside a SAME-LINE hidden container is not accepted', () => {
+		// A container opened and closed on ONE line hides the text between its
+		// tags just as a multi-line one does - but the container stack is
+		// popped before the line ends, so the stack alone cannot say the text
+		// was hidden. The scanner therefore classifies the TEXT on the line,
+		// not only the container it leaves open.
+		for (const tag of ['span', 'div']) {
+			const md = `<${tag} hidden>The hidden text carries the marker and every fragment</${tag}>`;
+			expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+		}
+	});
+
+	test('a marker inside an ORDINARY same-line container is accepted', () => {
+		// The other side of the same rule: a container that does NOT hide its
+		// contents leaves the text visible, so the paragraph is ordinary prose.
+		const md =
+			'<span>The visible text carries the marker and every fragment</span>';
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain(
+			'carries the marker',
+		);
+	});
+
 	test('a marker inside a HIDDEN HTML container is not accepted', () => {
 		// A `<div hidden>` renders its contents invisible to a reader, while
 		// CommonMark still renders the Markdown inside it as a prose paragraph -

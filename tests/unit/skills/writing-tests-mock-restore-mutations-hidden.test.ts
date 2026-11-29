@@ -278,6 +278,27 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A container opened AND CLOSED on the SAME line hides the text
+		// between its tags just as a multi-line one does - but the container
+		// stack is popped before the line ends, so a scanner that only reads
+		// the stack cannot see that the guidance was hidden.
+		label:
+			'skill: hide the limitation paragraph in a SAME-LINE hidden container',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'is inside a hidden HTML container',
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, `<span hidden>${lines[i] ?? ''}</span>`);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
 		// A REAL hidden tag on a line that also carries a COMMENT still opens
 		// its container: the comment masks the comment's content, not the rest
 		// of the line. Skipping the whole scan for such a line left the
