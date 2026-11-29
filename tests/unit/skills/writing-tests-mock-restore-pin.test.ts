@@ -162,13 +162,26 @@ function paragraphs(text: string): Paragraph[] {
 			continue;
 		}
 		// Track the HTML-comment state BEFORE deciding what the line is, so a
-		// paragraph that opens or closes a comment is marked either way.
+		// paragraph that opens or closes a comment is marked either way. The
+		// delimiters on a line are processed IN ORDER, because a line can close
+		// one comment and open another - `-->` followed by `<!--` - and the
+		// text after the second delimiter is inside the SECOND comment.
 		let lineHidden = inComment;
-		if (inComment) {
-			if (trimmed.includes('-->')) inComment = false;
-		} else if (trimmed.includes('<!--')) {
+		if (trimmed.includes('<!--') || trimmed.includes('-->')) {
 			lineHidden = true;
-			if (!trimmed.includes('-->')) inComment = true;
+		}
+		let pos = 0;
+		for (;;) {
+			const open = trimmed.indexOf('<!--', pos);
+			const close = trimmed.indexOf('-->', pos);
+			if (open === -1 && close === -1) break;
+			if (open !== -1 && (close === -1 || open < close)) {
+				inComment = true;
+				pos = open + 4;
+			} else {
+				inComment = false;
+				pos = close + 3;
+			}
 		}
 		if (trimmed.length === 0) {
 			flush();
@@ -333,6 +346,26 @@ describe('the Markdown paragraph splitter', () => {
 			'<!--',
 			'',
 			'The comment carries the marker and every fragment',
+			'',
+			'-->',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside a comment OPENED AGAIN on a closing line is not accepted', () => {
+		// A single line can close one comment and open another: the `-->` ends
+		// the first and the `<!--` starts the second, so everything after it is
+		// inside the SECOND comment. The delimiters have to be processed in
+		// order, not one per line.
+		const md = [
+			'<!--',
+			'',
+			'--> <!--',
+			'',
+			'The second comment carries the marker and every fragment',
 			'',
 			'-->',
 			'',
