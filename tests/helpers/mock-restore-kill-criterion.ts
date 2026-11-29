@@ -518,22 +518,36 @@ export function buildScratch(files: Map<string, string>): string {
 	return root;
 }
 
+/**
+ * The seam through which the child pin is launched.
+ *
+ * It exists so that a control can COUNT the launches. The returned object
+ * alone cannot distinguish a runner that refused a leg from one that launched
+ * the pin and then discarded the result — a mutant that does exactly that
+ * passes every assertion on the returned value.
+ */
+export const _internals = {
+	launch(root: string): PinRun {
+		const child = spawnSync(
+			'bun',
+			['test', './tests/unit/skills/writing-tests-mock-restore-pin.test.ts'],
+			{
+				cwd: root,
+				encoding: 'utf-8',
+				stdio: ['ignore', 'pipe', 'pipe'],
+				timeout: 120000,
+			},
+		);
+		return {
+			status: child.status,
+			output: `${child.stdout ?? ''}\n${child.stderr ?? ''}`,
+			signal: child.signal,
+			error: child.error ? String(child.error.message ?? child.error) : null,
+		};
+	},
+};
+
 /** Run the pin in a child process against the given scratch tree. */
 export function runPin(root: string): PinRun {
-	const child = spawnSync(
-		'bun',
-		['test', './tests/unit/skills/writing-tests-mock-restore-pin.test.ts'],
-		{
-			cwd: root,
-			encoding: 'utf-8',
-			stdio: ['ignore', 'pipe', 'pipe'],
-			timeout: 120000,
-		},
-	);
-	return {
-		status: child.status,
-		output: `${child.stdout ?? ''}\n${child.stderr ?? ''}`,
-		signal: child.signal,
-		error: child.error ? String(child.error.message ?? child.error) : null,
-	};
+	return _internals.launch(root);
 }
