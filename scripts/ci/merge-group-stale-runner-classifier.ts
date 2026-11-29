@@ -170,7 +170,11 @@ export function sanitizeJobName(name: string): string {
  * that degrades keeps a usable job id for the same reason — it must not hide
  * that its id is another job's. The steps are copied by index into a private
  * array, up to a validated plain length; the row's own `map` or iterator is
- * never invoked.
+ * never invoked. These guarantees hold for the snapshot a list presents —
+ * the length it reports, once validated, and the values its index reads
+ * return — which is all a JSON payload has: a list that reports a shorter
+ * length than it holds, or whose index reads return other values than it
+ * holds, is classified as what it presented.
  */
 export function normalizeJobEntry(entry: unknown): JobSummary {
 	const row =
@@ -204,7 +208,8 @@ export function normalizeJobEntry(entry: unknown): JobSummary {
 	// A list whose reported length is not a plain bounded integer is not read.
 	if (count === null) return copy([]);
 	// Copied by index into a private array: the row's own `map` or iterator is
-	// never invoked, so a row cannot present steps other than the ones it holds.
+	// never invoked, so a row's own methods cannot present steps other than the
+	// ones its index reads return.
 	const normalizedSteps: JobStep[] = [];
 	for (let index = 0; index < count; index++) {
 		const step = steps[index];
