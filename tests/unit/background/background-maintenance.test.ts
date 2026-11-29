@@ -152,8 +152,7 @@ describe('maintainBackgroundDelegations (issue #2104)', () => {
 		expect(
 			health?.maintenance?.facts.some(
 				(fact) =>
-					fact.kind === 'release' &&
-					fact.reason === 'proven-terminal-owner',
+					fact.kind === 'release' && fact.reason === 'proven-terminal-owner',
 			),
 		).toBe(true);
 	});
