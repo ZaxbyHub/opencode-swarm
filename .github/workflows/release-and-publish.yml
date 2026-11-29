@@ -222,7 +222,9 @@ jobs:
     # min keeps 3 min of slack beyond the formula. The previous value (70)
     # matched only the pre-#3259 50-min sum and would kill the job mid-wait on
     # a healthy-but-slow dispatched ci.yml run.
-    timeout-minutes: 80
+    # Issue #3987: the ci.yml wait grew from 480 to 600 polls of 5 s with the
+    # unit job's 50-minute ceiling; the formula's required sum is 89 min, so 90.
+    timeout-minutes: 90
     concurrency:
       group: cleanup-release-fragments
       cancel-in-progress: false
@@ -478,8 +480,8 @@ jobs:
             return 1
           }
 
-          # target-duration: 40 — dispatched ci.yml observed 16m05s; budget numerically equals the unit matrix's declared 40m per-shard ceiling; the whole-run serial critical path (queue → quality → unit → unit-passed) is a disclosed #3259 residual (issue #3259)
-          ci_record="$(wait_for_dispatched_run ci.yml 480 5)"
+          # target-duration: 50 — budget numerically equals the unit matrix's declared 50m per-shard ceiling (issue #3987); the whole-run serial critical path (queue → quality → unit → unit-passed) is a disclosed #3259 residual (issue #3259)
+          ci_record="$(wait_for_dispatched_run ci.yml 600 5)"
           # target-duration: 10 — dispatched pr-standards.yml observed 46s
           standards_record="$(wait_for_dispatched_run pr-standards.yml 120 5)"
           # target-duration: 10 — dispatched drift-check.yml observed 42s

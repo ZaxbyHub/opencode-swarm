@@ -610,7 +610,7 @@ jobs:
     # tests/unit/scripts/ci/ci-self-hosted-routing.test.ts and the router truth
     # table in ci-unit-matrix-router.test.ts). The Linux legs stay hosted
     # because the self-hosted Linux hosts ran these shards at 29-40+ min
-    # against the 40-minute ceiling. macOS shards 4-6 stay hosted so the pool
+    # against the then 40-minute ceiling. macOS shards 4-6 stay hosted so the pool
     # is never the sole provider of the macOS matrix. The bound of three
     # shards is a conservative starting point for a canary, not a derived
     # limit: the merge-queue ruleset (17809658, read 2026-11-29) builds at
@@ -627,19 +627,18 @@ jobs:
     # realpathSync blocks indefinitely on the /home autofs mount root (two test
     # fixtures walked up to it; both now use non-autofs roots). A macOS unit
     # shard measured 9-15 min of job time on the pool on 2026-11-28 with four
-    # shards running at once, against the same 40-minute ceiling.
+    # shards running at once, against the then 40-minute ceiling (now 50).
     runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'macos-latest' && vars.UNIT_MAC_POOL == 'on' && matrix.shard <= 3 && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.os }}
-    # 40m: was 90m before sharding (PR #1245). Issue #1778 H4 wired the
+    # 50m: raised from 40m on 2026-11-29 (issue #3987; decision record "Unit
+    # job ceiling — first raise" in docs/ci/merge-queue-policy.md). 40m was
+    # 90m before sharding (PR #1245). Issue #1778 H4 wired the
     # previously-orphaned src/** + tests/adversarial trees into this job, and
-    # shards went 4→6 at that point. The gated inventory has since grown to
-    # ~4,100 files (measured 2026-10-18: 4,118 on Linux, 4,112 on Windows after
-    # quarantines), i.e. ~685 files per shard across 6 shards. Windows unit cells
-    # now take ~19-37 min (median ~29 min, test step median ~1650 s; 84 executed
-    # cells across 14 merge_group runs incl. 4 that failed on test results,
-    # measured 2026-10-18), so the 40m timeout leaves as little as ~3 min of
-    # headroom there; re-evaluate the shard count or timeout before the
-    # inventory grows much further.
-    timeout-minutes: 40
+    # shards went 4→6 at that point, about ~685 files per shard across 6
+    # shards. Windows unit cells measured ~19-37 min on 2026-10-18 and
+    # 30.8-36.7 min in merge-group run 46318850372, whose fifth cell (shard 5) was
+    # cancelled at the 40m ceiling. The release workflow's wait for a
+    # dispatched ci.yml moves with this number.
+    timeout-minutes: 50
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
       # per-job RUNNER_TEMP (emptied by the runner each job) so files left by

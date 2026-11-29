@@ -137,13 +137,13 @@ describe('check-workflow-timeouts (#3259 ci.yml ceiling coupling)', () => {
 		const { code, out } = runMain([], root);
 		expect(code).toBe(0);
 		expect(out).toContain('pass (0 finding(s)');
-		expect(releaseWorkflow).toContain('# target-duration: 40');
-		expect(releaseWorkflow).toContain('wait_for_dispatched_run ci.yml 480 5');
+		expect(releaseWorkflow).toContain('# target-duration: 50');
+		expect(releaseWorkflow).toContain('wait_for_dispatched_run ci.yml 600 5');
 		// AC1's ceiling half: the dispatched ci.yml unit matrix job's own
 		// declared ceiling must not exceed the wait's budget minutes.
 		const unitTimeout = ciConfig.jobs.unit?.['timeout-minutes'];
-		expect(unitTimeout).toBe(40);
-		expect((480 * 5) / 60).toBeGreaterThanOrEqual(unitTimeout ?? 0);
+		expect(unitTimeout).toBe(50);
+		expect((600 * 5) / 60).toBeGreaterThanOrEqual(unitTimeout ?? 0);
 	});
 
 	test('ratchet: sibling waits and release-health-summary untouched (AC3)', () => {
