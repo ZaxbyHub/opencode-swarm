@@ -49,7 +49,7 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 
 		// The required restore shape.
 		expect(skill).toContain(
-			'Capture the original exports BEFORE `mock.module(...)` and delegate to those captures',
+			'Capture the original exports BEFORE `mock.module` and delegate to those captures',
 		);
 		expect(skill).toContain('const realRm = realFs.rm;');
 
@@ -71,7 +71,7 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 			'a namespace read at call time or restore time returns the MOCK, not the original module',
 		);
 		expect(agents).toContain(
-			'Capture the original exports BEFORE `mock.module(...)` and delegate to those captures',
+			'Capture the original exports BEFORE `mock.module` and delegate to those captures',
 		);
 		expect(agents).toContain('const realRm = realFs.rm;');
 	});

@@ -6,7 +6,7 @@
   pattern: under Bun, `mock.restore()` does not undo a `mock.module` registration, and a
   namespace read at call time or restore time returns the MOCK rather than the original
   module. The guidance now names the required restore shape — capture the original exports
-  BEFORE `mock.module(...)` and delegate to those captures, never re-reading the live
+  BEFORE `mock.module` and delegate to those captures, never re-reading the live
   namespace from inside the replacement or from the restore path.
 - **`.opencode/skills/writing-tests/SKILL.md`** carries the same rule in its "Mock
   Isolation Rules" section. The "Additional critical limitation" paragraph now names the
