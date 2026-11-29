@@ -252,4 +252,3 @@ A transition whose terminal status cannot be resolved statically is NOT a
 boundary — it is inventoried, because the scan fails closed there.
 
 
-

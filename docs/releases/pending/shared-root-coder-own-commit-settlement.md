@@ -38,3 +38,7 @@ genuine interference still dead-ends safely.
   diff); only the pre-attribution freshness guard rejected the moved head.
 - The settle/admit census citation for `settleCoder` was re-pinned for the
   shifted line numbers (issue #2908 ratchet).
+- Ownership is decided by the declared scope, not by the author: a commit
+  inside the declared scope made by another process in the same working
+  tree is admitted, and a change made and reverted within the range leaves
+  nothing in the endpoint diff.

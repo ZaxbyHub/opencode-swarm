@@ -97,11 +97,19 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 		callID: string;
 		taskId: string;
 		declaredFiles: string[];
+		baselineGitHead?: string;
 	}) {
 		const session = ensureAgentSession('parent', 'architect');
 		session.currentTaskId = options.taskId;
 		session.lastCoderDelegationTaskId = options.taskId;
 		const baseline = captureWorkspaceSnapshot(directory);
+		if (options.baselineGitHead !== undefined) {
+			// Test-only corruption: replace the recorded dispatch baseline head
+			// with a treeish that does not resolve in the repository, making the
+			// committed-range diff between dispatch and completion unprovable
+			// (committedFilesBetween → null).
+			baseline.gitHead = options.baselineGitHead;
+		}
 		await recordPendingDelegation(directory, {
 			correlationId: options.correlationId,
 			jobId: null,
@@ -230,6 +238,169 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 			findByCorrelationId(directory, 'commit-plus-dirt-coder')?.status,
 		).toBe('consumed');
 		expect(getTaskState(session, '3.1')).toBe('coder_delegated');
+		expect(session.modifiedFilesThisCoderTask).toEqual(['src/feature.ts']);
+	});
+
+	test('a fully external committed range (only out-of-scope files) still fails closed as stale', async () => {
+		const session = await dispatchCoder({
+			correlationId: 'external-commit-coder',
+			callID: 'external-commit-call',
+			taskId: '4.1',
+			declaredFiles: ['src/feature.ts'],
+		});
+		// Nothing declared is committed: the entire committed range is
+		// out-of-scope, so the head movement cannot be attributed to the
+		// coder's own declared work and the fail-closed disposition holds.
+		fs.writeFileSync(path.join(directory, 'external.txt'), 'external\n');
+		git(directory, ['add', 'external.txt']);
+		git(directory, ['commit', '-m', 'test: fully external commit range']);
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.event(completedEvent('external-commit-coder'));
+
+		const record = findByCorrelationId(directory, 'external-commit-coder');
+		expect(record?.status).toBe('stale');
+		expect(record?.coderSettlement?.outcome).toMatchObject({
+			kind: 'shared-root',
+			result: 'failed',
+			reason: 'shared-root HEAD changed before coder completion',
+		});
+		expect(getTaskState(session, '4.1')).toBe('idle');
+		expect(session.modifiedFilesThisCoderTask).toEqual([]);
+		expect(await readTaskEvidence(directory, '4.1')).toBeNull();
+		expect(session.pendingAdvisoryMessages).toHaveLength(1);
+		expect(session.pendingAdvisoryMessages?.[0]).toContain('stale');
+	});
+
+	test('an empty declared scope fails closed as stale even for a committed file that would otherwise look in scope', async () => {
+		const session = await dispatchCoder({
+			correlationId: 'empty-scope-coder',
+			callID: 'empty-scope-call',
+			taskId: '5.1',
+			// Production's declared-scope producer (getPlanTaskDeclaredFiles →
+			// [...task.files_touched]) expresses "task declared no files" as an
+			// empty list; the settle predicate treats [] and null identically.
+			declaredFiles: [],
+		});
+		// The committed file matches what a non-empty scope would declare, but
+		// the task declared NOTHING: an empty declared scope can never prove
+		// ownership of a head movement, so the settlement must keep stale —
+		// with the freshness predicate as the failing leg, not the later
+		// observed-files attribution step.
+		fs.mkdirSync(path.join(directory, 'src'));
+		fs.writeFileSync(
+			path.join(directory, 'src', 'feature.ts'),
+			'export const feature = true;\n',
+		);
+		git(directory, ['add', 'src/feature.ts']);
+		git(directory, [
+			'commit',
+			'-m',
+			'test: commit under an empty declared scope',
+		]);
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.event(completedEvent('empty-scope-coder'));
+
+		const record = findByCorrelationId(directory, 'empty-scope-coder');
+		expect(record?.status).toBe('stale');
+		expect(record?.coderSettlement?.outcome).toMatchObject({
+			kind: 'shared-root',
+			result: 'failed',
+			reason: 'shared-root HEAD changed before coder completion',
+		});
+		expect(getTaskState(session, '5.1')).toBe('idle');
+	});
+
+	test('an unprovable committed range (unresolvable baseline head) still fails closed as stale', async () => {
+		const session = await dispatchCoder({
+			correlationId: 'unprovable-diff-coder',
+			callID: 'unprovable-diff-call',
+			taskId: '6.1',
+			declaredFiles: ['src/feature.ts'],
+			// Real unprovable-diff cause: the recorded dispatch baseline head
+			// does not resolve in the repository, so the committed-range diff
+			// between dispatch and completion cannot be proven (null) and the
+			// head movement must keep failing closed.
+			baselineGitHead: '1'.repeat(40),
+		});
+		fs.mkdirSync(path.join(directory, 'src'));
+		fs.writeFileSync(
+			path.join(directory, 'src', 'feature.ts'),
+			'export const feature = true;\n',
+		);
+		git(directory, ['add', 'src/feature.ts']);
+		git(directory, [
+			'commit',
+			'-m',
+			'test: commit with unprovable baseline diff',
+		]);
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.event(completedEvent('unprovable-diff-coder'));
+
+		const record = findByCorrelationId(directory, 'unprovable-diff-coder');
+		expect(record?.status).toBe('stale');
+		expect(record?.coderSettlement?.outcome).toMatchObject({
+			kind: 'shared-root',
+			result: 'failed',
+			reason: 'shared-root HEAD changed before coder completion',
+		});
+		expect(getTaskState(session, '6.1')).toBe('idle');
+	});
+
+	test('a committed .swarm runtime data file beside the in-scope commit settles like the plain in-scope commit', async () => {
+		const session = await dispatchCoder({
+			correlationId: 'swarm-runtime-commit-coder',
+			callID: 'swarm-runtime-commit-call',
+			taskId: '7.1',
+			declaredFiles: ['src/feature.ts'],
+		});
+		// The commit range carries the declared file PLUS a plugin-owned
+		// .swarm runtime data file (telemetry.jsonl is not a visible code
+		// extension, so isSwarmRuntimePath strips it before the scope check):
+		// ownership still resolves to the coder's own in-scope commit.
+		fs.mkdirSync(path.join(directory, 'src'));
+		fs.writeFileSync(
+			path.join(directory, 'src', 'feature.ts'),
+			'export const feature = true;\n',
+		);
+		fs.writeFileSync(
+			path.join(directory, '.swarm', 'telemetry.jsonl'),
+			'{"event":"runtime"}\n',
+		);
+		git(directory, ['add', 'src/feature.ts']);
+		// The fixture lists .swarm/ in .git/info/exclude, so the runtime data
+		// file needs a forced add to appear in the committed range at all.
+		git(directory, ['add', '-f', '.swarm/telemetry.jsonl']);
+		git(directory, [
+			'commit',
+			'-m',
+			'test: in-scope commit plus committed .swarm runtime data',
+		]);
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.event(completedEvent('swarm-runtime-commit-coder'));
+
+		const record = findByCorrelationId(directory, 'swarm-runtime-commit-coder');
+		expect(record?.status).toBe('consumed');
+		expect(record?.coderSettlement?.outcome).toMatchObject({
+			kind: 'shared-root',
+			result: 'ready',
+		});
+		expect(getTaskState(session, '7.1')).toBe('coder_delegated');
 		expect(session.modifiedFilesThisCoderTask).toEqual(['src/feature.ts']);
 	});
 });
