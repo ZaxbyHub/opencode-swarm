@@ -2633,8 +2633,8 @@ export async function renewClaimedScopeBindingForDelegation(input: {
 	// F-03 (PR #3971 round 3): consult the durable delegation record for the
 	// exact launch right before the CAS — a terminal that committed between
 	// the caller's owner read and here stops the renewal, so the lease is
-	// never re-armed for an ended launch.
-	const launchRefusal = await consultDelegationLaunchForRenewal(input);
+	// never re-armed for an ended launch (read through the internals seam).
+	const launchRefusal = await _scopePersistenceInternals.consultLaunch(input);
 	if (launchRefusal !== null) {
 		return {
 			ok: false,
@@ -4012,6 +4012,9 @@ export const _scopePersistenceInternals = {
 	set maintenanceFileScanCapacity(value: number) {
 		maintenanceFileScanCapacity = Math.max(1, Math.floor(value));
 	},
+	// Narrow DI seam for the launch consult that precedes the lease CAS
+	// (PR #3971, F-03): a test commits a terminal after it answers.
+	consultLaunch: consultDelegationLaunchForRenewal,
 };
 
 /**

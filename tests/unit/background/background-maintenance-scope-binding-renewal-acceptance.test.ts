@@ -46,6 +46,7 @@ import type { Plan } from '../../../src/config/plan-schema';
 import { closeAllProjectDbs, getProjectDb } from '../../../src/db/project-db';
 import { clearScopeBindings } from '../../../src/scope/scope-binding';
 import {
+	_scopePersistenceInternals,
 	clearScopeBindingFromDisk,
 	refreshScopeBindingLease,
 	resolveAuthorizedScopeBindingDetailed,
@@ -82,6 +83,7 @@ describe('background maintenance scope-binding renewal — acceptance (PR #3971 
 	let plan: Plan;
 	const clock = createClock();
 	const realRenew = _internals.renewClaimedScopeBinding;
+	const realConsult = _scopePersistenceInternals.consultLaunch;
 
 	async function seedLiveDispatch(): Promise<{
 		claimed: Awaited<ReturnType<typeof seedClaimedBinding>>;
@@ -101,6 +103,7 @@ describe('background maintenance scope-binding renewal — acceptance (PR #3971 
 
 	afterEach(() => {
 		_internals.renewClaimedScopeBinding = realRenew;
+		_scopePersistenceInternals.consultLaunch = realConsult;
 		clearScopeBindings();
 		_resetChildActivityForTesting();
 		clock.restore();
@@ -157,6 +160,65 @@ describe('background maintenance scope-binding renewal — acceptance (PR #3971 
 			row?.expiresAt,
 			'F-03: the binding deadline must not move past the original deadline for an ended launch',
 		).toBe(claimed.expiresAt);
+	});
+
+	it('a terminal that commits after the launch consult and before the CAS leaves no live re-armed authorization', async () => {
+		// F-03 (review rounds 2-6): the test above commits the terminal before
+		// the renewal starts, so the launch consult already sees it. This one
+		// lets the consult answer "live" first, then commits the exact owner's
+		// terminal through the production terminalizer, and only then lets the
+		// CAS run. Desired: the ended launch's binding must not remain a live
+		// authorization with an extended lease — whether the renewal is refused
+		// outright or its effect is retired durably afterwards.
+		const { claimed } = await seedLiveDispatch();
+		_scopePersistenceInternals.consultLaunch = async (input) => {
+			const refusal = await realConsult(input);
+			// Premise guard: the launch was still live when the consult answered.
+			expect(
+				refusal,
+				'premise: the launch consult must answer "live" before the interleaved terminal commits',
+			).toBeNull();
+			const terminal = await claimTerminalResult(dir, CHILD, {
+				eventId: buildBackgroundCompletionEventId({
+					correlationId: CHILD,
+					jobId: 'job_a',
+					status: 'completed',
+					resultDigest: 'digest',
+				}),
+				status: 'completed',
+				recordedAt: NOW + 20 * MINUTE,
+				result: { chars: 0, truncated: false, digest: 'digest' },
+			});
+			expect(
+				terminal?.record.status ?? null,
+				'premise: the owner terminal must have committed after the consult and before the CAS',
+			).toBe('completed');
+			return refusal;
+		};
+
+		clock.set(NOW + 20 * MINUTE);
+		await maintainBackgroundDelegations(dir, {
+			staleTimeoutMs: STALE_TIMEOUT_MS,
+		});
+		const row = authoritativeRow(dir, claimed.generationId);
+		expect(
+			row !== null &&
+				row.lifecycleState === 'live' &&
+				row.expiresAt > claimed.expiresAt,
+			"F-03: a terminal that committed after the launch consult must not leave the ended launch's binding live with an extended lease",
+		).toBe(false);
+		// A fresh process: no in-memory state, only what is durable.
+		clearScopeBindings();
+		closeAllProjectDbs();
+		const authorization = resolveAuthorizedScopeBindingDetailed({
+			directory: dir,
+			taskId: TASK,
+			activeSessionId: CHILD,
+		}).status;
+		expect(
+			authorization,
+			"F-03: after the owner terminal committed, no process may authorize the ended launch's generation",
+		).not.toBe('found');
 	});
 
 	it('an overdue untracked owner is not renewed when the sweep slot was taken', async () => {
