@@ -39,7 +39,7 @@ const PROBE_SOURCE = [
 	"import { join } from 'node:path';",
 	"import * as fsReal from 'node:fs';",
 	'const REAL = { ...fsReal };',
-	"const dir = realpathSync(mkdtempSync(join(tmpdir(), 'bun-mock-restore-probe-')));",
+	"const dir = realpathSync(mkdtempSync(join(process.env.PROBE_ROOT ?? tmpdir(), 'probe-')));",
 	"const sample = join(dir, 'sample.txt');",
 	"const REAL_CONTENT = 'the-real-content';",
 	"writeFileSync(sample, REAL_CONTENT, 'utf-8');",
@@ -107,11 +107,15 @@ describe('Bun mock.module restore semantics (the claims this PR documents)', () 
 		const probePath = join(scratch, 'probe.test.ts');
 		writeFileSync(probePath, PROBE_SOURCE, 'utf-8');
 
+		// PROBE_ROOT makes the child's sample directory land INSIDE the scratch
+		// tree the parent cleans up, so no run leaves a directory behind in the
+		// system temp root.
 		const child = spawnSync('bun', ['test', probePath, '--timeout', '60000'], {
 			cwd: scratch,
 			encoding: 'utf-8',
 			stdio: ['ignore', 'pipe', 'pipe'],
 			timeout: 120000,
+			env: { ...process.env, PROBE_ROOT: scratch },
 		});
 
 		const stdout = child.stdout ?? '';

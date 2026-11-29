@@ -353,8 +353,15 @@ function runPin(root: string): PinRun {
  * a kill.
  */
 function isScopedKill(run: PinRun, expectedTest: string): boolean {
-	const failedMarker = run.output.includes('(fail)');
-	const namesExpectedTest = run.output.includes(expectedTest);
+	// The failure marker and the expected test name must appear on the SAME
+	// line. Checking them independently would count a kill whenever the
+	// expected test passed and some OTHER test failed.
+	const failedLines = run.output
+		.split('\n')
+		.filter((line) => line.includes('(fail)'));
+	const namesExpectedTest = failedLines.some((line) =>
+		line.includes(expectedTest),
+	);
 	const notATimeout = !/timed out|timeout of/i.test(run.output);
 	const notAStartupFailure =
 		!run.output.includes('Cannot find module') &&
@@ -368,7 +375,7 @@ function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		!run.output.includes('error: Unexpected') &&
 		!run.output.includes('SyntaxError');
 	return (
-		failedMarker &&
+		failedLines.length > 0 &&
 		namesExpectedTest &&
 		notATimeout &&
 		notAStartupFailure &&
