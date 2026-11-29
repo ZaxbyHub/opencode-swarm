@@ -14,9 +14,16 @@
  *   New-1 with `maxRecords: 1`, an overdue untracked owner whose store
  *         record the bounded sweep never reached must not be renewed,
  *         whatever the sweep reached;
- *   New-2 once a failed teardown has requested exact-generation retirement
- *         (in-memory tombstone in process A), another process's committed
- *         renewals must not make that generation authorize again in A.
+ *   New-2 (review round 4) once a failed teardown has requested
+ *         exact-generation retirement, another process's renewal must not
+ *         advance the row, and the revoked generation must not authorize
+ *         again after the process that requested it restarts.
+ *
+ * Review round 4: the F-03 test drives the terminal commit before the
+ * renewal starts, so the fresh launch consult the fix added sees it. A
+ * terminal committed by another process after that consult returns and
+ * before the binding CAS is still an open case; it needs a seam between
+ * the two to be driven from a test.
  *
  * The "second process" is simulated exactly as in the falsifiers: the
  * `_internals` seams of `pending-delegations` (restored in afterEach), the
@@ -205,18 +212,19 @@ describe('background maintenance scope-binding renewal — acceptance (PR #3971 
 		).toBe(claimed.expiresAt);
 	});
 
-	it("a failed teardown's revoked generation does not re-authorize after another process advances the row", async () => {
-		// New-2: after a failed teardown in process A (SQLite DELETE-trigger
-		// fault), the retirement intent survives only as A's in-memory
-		// tombstone at revision+1. Two committed renewals through the durable
-		// CAS another process (B) reaches with no tombstone advance the row
-		// past that revision, and A's revision-compared authorization deny
-		// stops denying. Desired: once exact-generation retirement is
-		// requested, another process's renewals cannot make that generation
-		// authorize again in the process that requested it.
-		const { claimed, reservationId } = await seedLiveDispatch();
+	it("a failed teardown's revoked generation is not revived by another process, nor after a restart", async () => {
+		// New-2 (review round 4): after a failed teardown in process A (SQLite
+		// DELETE-trigger fault), the row write failed but other durable writes
+		// still succeed. Desired: once exact-generation retirement is requested,
+		// another process's renewal cannot advance the row past it — the durable
+		// CAS consults the requested retirement — and the request outlives the
+		// process that made it: after a restart the revoked generation does not
+		// authorize again. (The round-3 version of this test let the other
+		// process's renewals commit and only asked that A's authorization deny
+		// survive them; that accepted less than the finding required.)
+		const { claimed } = await seedLiveDispatch();
 
-		// Process A: teardown fails durably; the in-memory intent survives.
+		// Process A: teardown fails durably.
 		const db = getProjectDb(dir);
 		db.run(
 			`CREATE TRIGGER fail_scope_retirement BEFORE DELETE ON coordination_state
@@ -241,54 +249,28 @@ describe('background maintenance scope-binding renewal — acceptance (PR #3971 
 			revision: claimed.revision,
 		});
 
-		// Process B: two committed renewals (no tombstone in B's map — it uses
-		// the same durable CAS maintenance reaches) advance the row past A's
-		// tombstone revision (claimed.revision + 1).
-		for (let i = 0; i < 2; i++) {
-			const current = authoritativeRow(dir, claimed.generationId);
-			const renewal = await refreshScopeBindingLease({
-				directory: dir,
-				bindingId: claimed.bindingId,
-				generationId: claimed.generationId,
-				expectedRevision: current!.revision,
-				activeSessionId: CHILD,
-				taskId: TASK,
-			});
-			expect(
-				renewal.ok,
-				'premise: the other process renewal must commit through the durable CAS',
-			).toBe(true);
-		}
-		const afterB = authoritativeRow(dir, claimed.generationId);
-		// Premise guard: the row is now past the tombstone revision.
-		expect(
-			afterB?.revision,
-			'premise: the other process must have advanced the row past the tombstone revision (claimed.revision + 1)',
-		).toBe(claimed.revision + 2);
-
-		// Process A runs maintenance at a later point.
-		const at = NOW + 20 * MINUTE;
-		clock.set(at);
-		_noteChildSessionEventAtForTesting(CHILD, 'event', at);
-		await maintainBackgroundDelegations(dir, {
-			staleTimeoutMs: STALE_TIMEOUT_MS,
+		// Process B: a renewal through the durable CAS, with no in-memory state.
+		const renewal = await refreshScopeBindingLease({
+			directory: dir,
+			bindingId: claimed.bindingId,
+			generationId: claimed.generationId,
+			expectedRevision: claimed.revision,
+			activeSessionId: CHILD,
+			taskId: TASK,
 		});
-		const reasons = renewalReasons(dir, reservationId);
-		const rowAfterA = authoritativeRow(dir, claimed.generationId);
-
-		// Already-fixed guard (FB-001): A's own renewal-side deny is
-		// revision-independent and must keep refusing — A must not renew the
-		// row either.
 		expect(
-			reasons,
-			'guard (FB-001, already fixed): process A renewal-side deny must refuse the revoked generation at any revision',
-		).toEqual([OVERLAY_REFUSAL]);
+			renewal.ok,
+			'New-2: once exact-generation retirement is requested, another process renewal must not commit through the durable CAS',
+		).toBe(false);
 		expect(
-			rowAfterA?.revision,
-			'guard: process A must not renew the row past what the other process committed',
-		).toBe(claimed.revision + 2);
+			authoritativeRow(dir, claimed.generationId)?.revision,
+			'New-2: the refused renewal must leave the row at the revision the retirement was requested against',
+		).toBe(claimed.revision);
 
-		// The acceptance: A's authorization on the outrun tombstone.
+		// Process A restarts: its in-memory tombstone is gone; only durable
+		// state remains.
+		clearScopeBindings();
+		closeAllProjectDbs();
 		const authorization = resolveAuthorizedScopeBindingDetailed({
 			directory: dir,
 			taskId: TASK,
@@ -296,7 +278,7 @@ describe('background maintenance scope-binding renewal — acceptance (PR #3971 
 		}).status;
 		expect(
 			authorization,
-			'New-2: once exact-generation retirement is requested, another process renewals must not make that generation authorize again in the process that requested it (the authorization deny must not be outrun by durable revision advancement)',
+			'New-2: a requested exact-generation retirement must outlive the process that requested it — the revoked generation must not authorize again after a restart',
 		).not.toBe('found');
 	});
 });
