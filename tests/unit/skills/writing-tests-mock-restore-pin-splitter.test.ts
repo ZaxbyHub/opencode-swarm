@@ -316,6 +316,30 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a marker inside a NESTED hidden container is not accepted', () => {
+		// An ordinary container of the SAME NAME can sit inside a hiding one.
+		// The `<div hidden>` opens a HIDING container; the inner `<div>` opens an
+		// ORDINARY one. When the inner `</div>` closes, it must close the
+		// container it opened - not the hiding one - or the guidance that
+		// follows would be treated as visible while it is still inside the
+		// hidden container.
+		const md = [
+			'<div hidden>',
+			'',
+			'<div>',
+			'',
+			'</div>',
+			'',
+			'The hidden text carries the marker and every fragment',
+			'',
+			'</div>',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
 	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
 		// A `<script>` block's content is not rendered as Markdown, so guidance
 		// inside one is not guidance - but the helper tracked HTML COMMENTS

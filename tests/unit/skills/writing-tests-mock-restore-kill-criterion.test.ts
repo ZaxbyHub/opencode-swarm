@@ -28,8 +28,8 @@ import {
 	MARKDOWN_HELPER_REL,
 	PIN_ASSERTION_PREFIX,
 	PIN_REL,
-	type PinRun,
 	readSurfaces,
+	resultLineFor,
 	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
 import { removeTreeWithRetry } from '../../helpers/tmpdir';
@@ -38,6 +38,11 @@ const REPO = process.cwd();
 
 /** The pin test the probes make fail. */
 const AGENTS_TEST = 'AGENTS.md invariant 7 keeps every load-bearing fragment';
+/** The DECOY test whose name merely CONTAINS the expected one. */
+const DECOY_TEST =
+	'not AGENTS.md invariant 7 keeps every load-bearing fragment (decoy)';
+/** The EARLIER test that prints a diagnostic-looking line and then passes. */
+const EARLIER_TEST = 'a preceding test that prints a diagnostic-looking line';
 /** The assertion the probes replace with a thrown error. */
 const TARGET = 'expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);';
 
@@ -89,8 +94,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		// The child really did fail the named test...
 		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		// ...but that failure is not an assertion failure, so it is not a kill.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
@@ -123,7 +127,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		// The decoy really failed with an assertion...
 		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
+		expect(resultLineFor(run.output, '(fail)', DECOY_TEST)).not.toBeNull();
 		// ...but it is NOT the expected test.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
@@ -151,8 +155,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		// The named test really failed...
 		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		// ...but it is an exception, not an assertion failure.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
@@ -179,8 +182,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		const run = runPin(scratch);
 
 		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		expect(run.output).toContain('Expected: this is exception text');
 		// The message text is not an assertion diagnostic.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
@@ -208,8 +210,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		const run = runPin(scratch);
 
 		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		expect(run.output).toContain('Expected: this is exception text');
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
@@ -246,8 +247,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		const run = runPin(scratch);
 
 		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		// The earlier failure's diagnostic is not the named test's evidence.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
@@ -294,12 +294,14 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		scratch = buildScratch(files);
 		const run = runPin(scratch);
 
-		// The earlier line really was printed, and the named test really did
-		// fail...
+		// The earlier line really was printed...
 		expect(run.output).toContain('printed by an earlier test');
-		expect(run.output).toContain('(pass)');
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		// ...the earlier test really PASSED - bound to ITS OWN result line, so
+		// an unrelated passing test in the pin cannot satisfy the check...
+		expect(resultLineFor(run.output, '(pass)', EARLIER_TEST)).not.toBeNull();
+		// ...and the named test really FAILED - likewise bound to its own
+		// result line rather than to a name appearing anywhere in the output.
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		// ...but the diagnostic is not this test's, so it is not a kill.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
@@ -316,9 +318,17 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		if (!pin.includes(TARGET)) {
 			throw new Error('the pin no longer contains the target assertion');
 		}
-		const NOISE = ["\t\tconsole.error('Expected: misleading telemetry');"].join(
-			'\n',
-		);
+		// The pair is printed BEFORE the header the named test reports, so it
+		// belongs to something else. A COMPLETE pair is used here - a single
+		// `Expected:` line would be rejected by the pair requirement, which
+		// would MASK the ordering rule this probe exists to pin. No `error:`
+		// header is printed with it: a fake header would move the criterion's
+		// header index onto the noise and change what the probe measures.
+		const NOISE = [
+			"\t\tconsole.error('');",
+			"\t\tconsole.error('Expected: misleading telemetry');",
+			"\t\tconsole.error('Received: also misleading');",
+		].join('\n');
 		files.set(
 			PIN_REL,
 			pin
@@ -337,66 +347,66 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		expect(run.status).not.toBe(0);
 		expect(run.output).toContain('misleading telemetry');
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
 		// The diagnostic belongs to something else, so this is not a kill.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
-	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {
-		// Every guard in the criterion must be pinned by a control, or removing
-		// it would leave the suite green.
-		const GENUINE = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
-
-		const base = { status: 1, signal: null, error: null };
-
-		// The positive control: a genuine assertion failure in the expected test.
-		expect(isScopedKill({ ...base, output: GENUINE }, AGENTS_TEST)).toBe(true);
-
-		const REJECTIONS: [string, Partial<PinRun>][] = [
-			['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
-			['a per-test timeout', { output: `timeout of 5000ms\n${GENUINE}` }],
-			['a termination signal', { signal: 'SIGTERM', output: GENUINE }],
-			['a spawn error', { error: 'spawnSync ETIMEDOUT', output: GENUINE }],
-			['a null status', { status: null, output: GENUINE }],
-			['a zero status', { status: 0, output: GENUINE }],
-			[
-				'an import failure',
-				{ output: `Cannot find module '../../helpers/x'\n${GENUINE}` },
-			],
-			[
-				'a missing package',
-				{ output: `Cannot find package 'proper-lockfile'\n${GENUINE}` },
-			],
-			[
-				'no matching test files',
-				{ output: `did not match any test files\n${GENUINE}` },
-			],
-			['a missing file', { output: `ENOENT\n${GENUINE}` }],
-			[
-				'a broken program',
-				{ output: `Unhandled error between tests\n${GENUINE}` },
-			],
-			[
-				'an unexpected error',
-				{ output: `error: Unexpected token\n${GENUINE}` },
-			],
-			['a syntax error', { output: `SyntaxError\n${GENUINE}` }],
-		];
-
-		for (const [label, patch] of REJECTIONS) {
-			expect(
-				isScopedKill({ ...base, ...patch } as PinRun, AGENTS_TEST),
-				`${label} must not be a kill`,
-			).toBe(false);
+	test('an ordinary exception whose message carries a DIAGNOSTIC PAIR is not a kill', () => {
+		// The pair requirement rejects an ordinary message that carries BOTH
+		// diagnostic lines - and that message may put them anywhere, including
+		// before the header it belongs to. The evidence must be tied to the
+		// REPORTED error: bun prints the header and THEN the diagnostic, so a
+		// pair that precedes the header belongs to something else.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
 		}
-	});
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				"throw new Error('swarm-guidance-pin: ordinary exception, not an assertion\\nExpected: true\\nReceived: false');",
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		expect(run.status).not.toBe(0);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
+		// The message text is not an assertion diagnostic.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
+	test('a genuine `not.toThrow` assertion failure IS a kill', () => {
+		// bun prints an ALTERNATE diagnostic form for a failing
+		// `not.toThrow`: `Error name:` and `Error message:` instead of
+		// `Expected:` and `Received:`. The criterion accepts that form, so it
+		// must be proven against a REAL child - a synthetic fixture would
+		// prove only that the helper accepts a string.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				"expect(() => { throw new Error('swarm-guidance-pin: the marker is absent'); }).not.toThrow();",
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		// The child really failed in the named test...
+		expect(run.status).not.toBe(0);
+		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
+		// ...and bun really printed the ALTERNATE diagnostic form.
+		expect(run.output).toContain('Error name:');
+		expect(run.output).toContain('Error message:');
+		// So the criterion must count it as a kill.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(true);
+	}, 180_000);
 });

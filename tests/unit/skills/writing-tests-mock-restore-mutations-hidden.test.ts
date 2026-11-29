@@ -202,6 +202,99 @@ const MUTATIONS: Mutation[] = [
 			f.set(SKILL_REL, lines.join('\n'));
 		},
 	},
+	{
+		// One line can close one comment and open another: the `-->` ends the
+		// first and the `<!--` starts the second, so the guidance that follows
+		// is inside the SECOND comment. The delimiters have to be processed in
+		// ORDER, not one per line.
+		label:
+			'skill: hide the limitation paragraph in a comment RE-OPENED on a closing line',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '<!--', '', '--> <!--', '', lines[i] ?? '', '', '-->');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// CommonMark accepts a BACKTICK fence as well as a tilde fence, and the
+		// backtick form is the common one - so a guidance paragraph wrapped in
+		// ``` would read as prose while rendering as example code.
+		label:
+			'skill: hide the limitation paragraph in a BACKTICK-FENCED code block',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '```', lines[i] ?? '', '```');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// CommonMark: a closing fence may carry only whitespace after it, so a
+		// line reading "``` not a closing fence" leaves the block OPEN - and
+		// treating it as a closer would expose whatever the fence was hiding.
+		label:
+			'skill: hide the limitation paragraph in a fence closed by a line with TRAILING TEXT',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(
+				i,
+				1,
+				'```',
+				'``` not a closing fence',
+				lines[i] ?? '',
+				'```',
+			);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// An ordinary container of the SAME NAME can sit inside a hiding one.
+		// The inner `</div>` must close the container it opened - not the
+		// hiding one - or the guidance that follows is treated as visible while
+		// it is still inside the hidden container.
+		label:
+			'skill: hide the limitation paragraph in a NESTED hidden HTML container',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(
+				i,
+				1,
+				'<div hidden>',
+				'',
+				'<div>',
+				'',
+				'</div>',
+				'',
+				lines[i] ?? '',
+				'',
+				'</div>',
+			);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
 ];
 
 let scratch = '';

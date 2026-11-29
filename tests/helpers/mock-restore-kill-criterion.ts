@@ -108,6 +108,30 @@ export function namesExpectedTest(
 }
 
 /**
+ * The RESULT line (bun's `(pass)` / `(fail)` line) that names `testName`, or
+ * null when no such line exists.
+ *
+ * The name must match EXACTLY, or be the tail of a `describe > test` name —
+ * the same rule the kill criterion uses. A fixture that merely checks the
+ * output for a `(pass)` or a `(fail)` is satisfied by ANY result line,
+ * including a DIFFERENT test's, so binding the check to the name is what makes
+ * the precondition real.
+ */
+export function resultLineFor(
+	output: string,
+	marker: '(pass)' | '(fail)',
+	testName: string,
+): string | null {
+	for (const line of output.split('\n')) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith(marker)) continue;
+		const m = /^\((?:pass|fail)\)\s+(.*?)\s*(?:\[[^\]]*\])?$/.exec(trimmed);
+		if (m && namesExpectedTest(m[1] as string, testName)) return trimmed;
+	}
+	return null;
+}
+
+/**
  * The output bun printed for the failing test named `testName`: the block of
  * lines that PRECEDES its `(fail)` line, where bun prints the error and its
  * assertion diagnostic. `null` when that test did not fail.
