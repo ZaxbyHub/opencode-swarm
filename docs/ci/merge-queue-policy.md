@@ -176,6 +176,22 @@ merge-group run executes the workflow as merged: every shard must complete and
 every required check must be green. Record each shard's duration from that
 build here. The first code-PR builds after it are the second reading.
 
+**Readings (2026-11-29).** Three merge-group builds carried this change before
+it merged. Started → completed, minutes; "—" = still running when the run was
+cancelled.
+
+| run | enqueued | other group on the pool | 1 | 2 | 3 | 4 | 5 | 6 | outcome |
+|---|---|---|---|---|---|---|---|---|---|
+| 46281929217 | 16:04Z | one, from 16:06Z | 43.7 | 30.0 | 38.6 | 39.8 | 37.9 | 28.2 | every shard completed; the entry was removed for a unit failure that is not a ceiling item (a Windows test teardown, #3983) |
+| 46287582436 | 17:04Z | #3979's own group, until 17:44Z | 27.6 | — | 42.3 | — | — | 41.9 | removed for a unit failure that is not a ceiling item (a macOS test teardown, #3852); the run was then cancelled |
+| 46293575932 | 18:08Z | one, from 18:14Z to 18:23Z | 40.6 | 39.7 | 45.3 | 47.1 | 28.8 | 41.1 | success; merged 19:11Z |
+
+In the last build two shards ran longer than the 45m this raise replaced. For
+comparison, #3979's own group (run 46286231225) was built under the 45m
+ceiling while #3982's group also used the pool from 17:16Z, and completed at
+29.2–43.4 minutes. The code-PR builds enrolled at 19:12Z (#3978, #3983) are
+the next reading.
+
 **Stop rule.** If a shard is killed at 60m, do not requeue on the same
 ceiling and do not raise it again on this record: classify the failure first,
 measure per-shard timing with no other build on the pool, and bring a new
