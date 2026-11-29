@@ -88,6 +88,7 @@ import {
 	getActiveScopeBindingsForSession,
 	hasDeliberateScopeBindingDenyOverlay,
 	hasScopeBindingDenyOverlay,
+	hasScopeBindingRenewalDenyOverlay,
 	installFailedRevocationOverlay,
 	installScopeBindingRetirementIntent,
 	installScopeBindingTombstone,
@@ -2321,7 +2322,31 @@ export async function refreshScopeBindingLease(input: {
 		enforceLiveCapacity: false,
 	});
 	if (!all.ok) return all;
-	const current = all.value.find(
+	return refreshScopeBindingLeaseAgainst(input, all.value);
+}
+
+/**
+ * The refresh CAS body against one already-read authoritative snapshot.
+ * Synchronous on purpose: a caller that read the snapshot in the same
+ * synchronous run (renewClaimedScopeBindingForDelegation) observes exactly
+ * what refreshScopeBindingLease would have re-read itself, and every check
+ * below — identity, admission-pending deny evidence, liveness, expiry and
+ * the expected revision — still runs before the revision-checked durable
+ * transition, which rejects a row changed by another process meanwhile.
+ */
+function refreshScopeBindingLeaseAgainst(
+	input: {
+		directory: string;
+		bindingId: string;
+		generationId: string;
+		expectedRevision: number;
+		activeSessionId: string;
+		taskId: string;
+		ttlMs?: number;
+	},
+	authoritative: readonly ScopeBinding[],
+): ScopePersistenceResult {
+	const current = authoritative.find(
 		(candidate) =>
 			candidate.bindingId === input.bindingId &&
 			candidate.generationId === input.generationId &&
@@ -2408,6 +2433,21 @@ export async function refreshScopeBindingLease(input: {
  * Returns null when no claimed binding matches (nothing to renew — e.g. a
  * declaration-scope round or a superseded dispatch whose claim never
  * landed).
+ *
+ * Local revocation wins (PR #3971 review FB-001): session teardown installs
+ * an in-memory retirement intent BEFORE durable retirement, and a failed
+ * retirement leaves only that overlay denying the still-live durable row.
+ * The overlay compares revisions, so a renewal that bumps the row would
+ * escape it; any generation carrying a deliberate local tombstone is
+ * therefore refused here with typed SCOPE_BINDING_STALE evidence and the
+ * row is left untouched. The check, the snapshot read and the CAS run in
+ * one synchronous span, so no same-process teardown can interleave.
+ *
+ * Declaration age cap (PR #3971 closeout): renewal refuses (typed
+ * SCOPE_BINDING_EXPIRED; remedy is a fresh declare_scope) a generation already
+ * older than MAX_SCOPE_BINDING_AGE_MS from its declaredAt, so renewals cannot
+ * chain past the 24 h cap; a renewal just under the cap can still set the lease
+ * deadline up to one TTL beyond it (the deadline is not clamped).
  */
 export async function renewClaimedScopeBindingForDelegation(input: {
 	directory: string;
@@ -2430,14 +2470,34 @@ export async function renewClaimedScopeBindingForDelegation(input: {
 			candidate.activation === 'active',
 	);
 	if (!match) return null;
-	return refreshScopeBindingLease({
-		directory: input.directory,
-		bindingId: match.bindingId,
-		generationId: match.generationId,
-		expectedRevision: match.revision,
-		activeSessionId: input.childSessionId,
-		taskId: input.taskId,
-	});
+	if (Date.now() - match.declaredAt > MAX_SCOPE_BINDING_AGE_MS) {
+		return {
+			ok: false,
+			code: 'SCOPE_BINDING_EXPIRED',
+			message:
+				'Renewal refused: the generation exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS).',
+		};
+	}
+	if (hasScopeBindingRenewalDenyOverlay(match)) {
+		return {
+			ok: false,
+			code: 'SCOPE_BINDING_STALE',
+			message:
+				'Renewal refused: the generation carries a local revocation or retirement overlay.',
+		};
+	}
+	// Same snapshot, same synchronous span (FB-012): no second full scan.
+	return refreshScopeBindingLeaseAgainst(
+		{
+			directory: input.directory,
+			bindingId: match.bindingId,
+			generationId: match.generationId,
+			expectedRevision: match.revision,
+			activeSessionId: input.childSessionId,
+			taskId: input.taskId,
+		},
+		all.value,
+	);
 }
 
 interface ScopeClaimReceipt {

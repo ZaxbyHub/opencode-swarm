@@ -725,6 +725,31 @@ export function hasScopeBindingDenyOverlay(binding: ScopeBinding): boolean {
 }
 
 /**
+ * Renewal-side deny check (PR #3971 review FB-001): may a lease renewal that
+ * BUMPS the revision proceed for this exact durable generation? A deliberate
+ * local tombstone — session-teardown retirement intent, failed-revocation
+ * overlay, or a completed revoke/supersede — denies at ANY revision: the
+ * overlay {@link hasScopeBindingDenyOverlay} compares revisions, so a renewal
+ * that bumped the durable row past `tombstone.revision` would escape it and
+ * re-authorize a generation this process already revoked. A purely
+ * time-based sweep tombstone ('expired') keeps the ordinary revision
+ * semantics: it denies only at or above the durable revision.
+ */
+export function hasScopeBindingRenewalDenyOverlay(
+	binding: Pick<ScopeBinding, 'bindingId' | 'generationId' | 'revision'>,
+): boolean {
+	const tombstone = scopeBindingTombstones.get(binding.generationId);
+	if (
+		!tombstone ||
+		tombstone.bindingId !== binding.bindingId ||
+		tombstone.lifecycleState === 'live'
+	)
+		return false;
+	if (tombstone.lifecycleState !== 'expired') return true;
+	return tombstone.revision >= binding.revision;
+}
+
+/**
  * Issue #2271 bug 5: deny check that ignores purely time-based (sweep)
  * tombstones. `sweepExpired` installs an 'expired'-lifecycle tombstone at
  * revision+1 for every lapsed generation on ANY scope read — that is not a

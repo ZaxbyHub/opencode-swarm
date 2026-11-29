@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	_noteChildSessionEventAtForTesting,
 	_resetChildActivityForTesting,
+	childActivityState,
 	childBlocksStaleSweep,
 	noteChildSessionEvent,
 } from '../../../src/background/child-activity';
@@ -104,5 +105,42 @@ describe('child-activity registry (task 2.15 liveness wedge)', () => {
 		);
 		// The open child survives the eviction pressure of 400 later entries.
 		expect(childBlocksStaleSweep('ses-open-child', 0)).toBe(true);
+	});
+});
+
+describe('childActivityState — recent / stale / unknown for scope renewal (PR #3971 FB-004)', () => {
+	const TTL_MS = 60 * 60_000;
+
+	test('an open tool call whose last event is older than the window is stale, not recent', () => {
+		// The stale sweep keeps such a child alive (2.15); write-authority
+		// renewal must not — a lost tool_close would renew scope forever.
+		_noteChildSessionEventAtForTesting(
+			'ses-stuck',
+			'tool_open',
+			Date.now() - (TTL_MS + 60_000),
+		);
+		expect(childBlocksStaleSweep('ses-stuck', TTL_MS)).toBe(true);
+		expect(childActivityState('ses-stuck', TTL_MS)).toBe('stale');
+	});
+
+	test('a recent event is recent; one past the window is stale (the clock ticks 1 ms per read)', () => {
+		_noteChildSessionEventAtForTesting(
+			'ses-edge',
+			'event',
+			Date.now() - TTL_MS + 1_000,
+		);
+		expect(childActivityState('ses-edge', TTL_MS)).toBe('recent');
+		_noteChildSessionEventAtForTesting(
+			'ses-edge',
+			'event',
+			Date.now() - TTL_MS - 1_000,
+		);
+		expect(childActivityState('ses-edge', TTL_MS)).toBe('stale');
+	});
+
+	test('untracked and untrackable sessions are unknown (restart / no v2 pump)', () => {
+		expect(childActivityState('ses-never-seen', TTL_MS)).toBe('unknown');
+		expect(childActivityState('', TTL_MS)).toBe('unknown');
+		expect(childActivityState('x'.repeat(300), TTL_MS)).toBe('unknown');
 	});
 });

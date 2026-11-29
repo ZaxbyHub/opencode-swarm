@@ -14,7 +14,7 @@
  *
  * Layout: `.swarm/stage-b-dispatch-bindings/<sha256(sessionID).slice(0,24)>/
  * <callID>.json` — the scope-persistence path convention (hashed owner,
- * scope-persistence.ts:327-330); the raw sessionID never touches the path.
+ * scope-persistence.ts:714-717); the raw sessionID never touches the path.
  * Writes are `atomicWriteSwarmFileSync` (temp-then-rename; a crash leaves
  * either the old complete record or no new one — the crash-window rule).
  * Reads are fail-closed: ANY anomaly (missing, oversized, unparsable,
