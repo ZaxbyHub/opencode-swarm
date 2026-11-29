@@ -34,12 +34,12 @@ import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const PROBE_SOURCE = [
 	"import { describe, expect, mock, test } from 'bun:test';",
-	"import { mkdtempSync, writeFileSync } from 'node:fs';",
+	"import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';",
 	"import { tmpdir } from 'node:os';",
 	"import { join } from 'node:path';",
 	"import * as fsReal from 'node:fs';",
 	'const REAL = { ...fsReal };',
-	"const dir = mkdtempSync(join(tmpdir(), 'bun-mock-restore-probe-'));",
+	"const dir = realpathSync(mkdtempSync(join(tmpdir(), 'bun-mock-restore-probe-')));",
 	"const sample = join(dir, 'sample.txt');",
 	"const REAL_CONTENT = 'the-real-content';",
 	"writeFileSync(sample, REAL_CONTENT, 'utf-8');",
