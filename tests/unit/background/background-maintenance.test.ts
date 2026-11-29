@@ -138,21 +138,16 @@ describe('maintainBackgroundDelegations (issue #2104)', () => {
 		});
 		expect(result.status).toBe('ok');
 		expect(result.sweptStale).toBe(1);
-		// The sweep-corroborated stale verdict is a proof-based release now
-		// (hasProvenReleasedReservationOwner honors it): the reservation is
-		// released in the SAME pass through the earlier proven-terminal-owner
-		// arm instead of waiting for the lease to expire on the
-		// 'owner-swept-stale' arm — a stale wedge artifact can no longer hold
-		// a capacity slot through a lease window.
 		expect(result.released).toEqual([
-			{ reservationId, generation: 1, reason: 'proven-terminal-owner' },
+			{ reservationId, generation: 1, reason: 'owner-swept-stale' },
 		]);
 		expect(reservationIds(dir)).toEqual([]);
 		const health = readDelegationHealthArtifact(dir);
 		expect(
 			health?.maintenance?.facts.some(
 				(fact) =>
-					fact.kind === 'release' && fact.reason === 'proven-terminal-owner',
+					fact.kind === 'release' &&
+					fact.reason === 'owner record durably stale',
 			),
 		).toBe(true);
 	});

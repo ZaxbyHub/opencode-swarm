@@ -1,24 +1,23 @@
 /**
- * Regression: a durably `stale` coder owner must not hold admission capacity.
+ * Regression: a POST-COMPLETION durably `stale` coder owner must not hold
+ * admission capacity.
  *
- * Wild failure (consumer project, 2026-11-29): two wedge-artifact records —
+ * Wild failure (consumer project, 2026-11-29): two wedge-artifact records --
  * each a completed coder round whose shared-root settlement attribution
- * failed, so the settle path marked the settlement `preserved` and flipped
- * the record terminal→terminal to `stale` (the exact disposition the 3.11
- * round-E and 3.18 round-12 wedges left behind) — kept counting as ACTIVE
- * coder owners in admission capacity accounting. With the project's
- * max_concurrent_tasks=1 profile, `activeOwnerKeys.size (2) >= 1` denied
- * every later coder dispatch with PARALLEL_SLOTS_EXHAUSTED forever, even
- * though the reservation store was empty and no task was in
- * `coder_delegated`. The reservation maintenance already honors the same
- * stale verdict as a release proof ('owner-swept-stale'); these tests pin
- * the admission predicate to the same semantics.
+ * failed, so the completion observer marked the settlement `preserved` and
+ * flipped the record terminal->terminal to `stale` (the disposition the 3.11
+ * round-E and 3.18 round-12 wedges left behind) -- kept counting as ACTIVE
+ * coder owners in admission capacity accounting. With max_concurrent_tasks=1,
+ * `activeOwnerKeys.size (2) >= 1` denied every later coder dispatch with
+ * PARALLEL_SLOTS_EXHAUSTED forever. The seeded shape here is exactly that:
+ * a trusted `completed` terminalResult followed by a post-claim `stale` flip.
  *
- * Untested here (pinned by the sibling
- * `background-coder-admission-terminal-owner.test.ts`): a `completed` owner
- * with a preserved settlement or a worktree lane still occupies capacity —
- * that fail-closed leg is deliberate (F-001) and only the sweep-corroborated
- * `stale` verdict frees the slot.
+ * Out of scope here: a sweep-produced `stale` (terminalResult.status
+ * 'stale', a timeout that only presumes death) keeps the fail-closed holds;
+ * that is pinned by the sibling
+ * `background-coder-admission-stale-owner-negative.test.ts`. A `completed`
+ * owner with a preserved settlement or worktree lane still occupies capacity
+ * (pinned by `background-coder-admission-terminal-owner.test.ts`).
  */
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
@@ -207,7 +206,7 @@ describe('stale coder owners vs admission capacity (regression)', () => {
 	});
 
 	it('a stale worktree-holding owner does not block a dispatch either', async () => {
-		// Same verdict, resource variant: the sweep-corroborated stale
+		// Same verdict, resource variant: the post-completion stale
 		// status frees the slot even when a worktree descriptor remains on
 		// the record (the worktree resource itself is tracked by the
 		// orphan-worktree machinery, not by admission slots).
@@ -232,8 +231,12 @@ describe('stale coder owners vs admission capacity (regression)', () => {
 		expect(result).toMatchObject({ ok: true, activeCount: 1 });
 	});
 
-	it('the stale owner reservation is not re-minted by the admitted dispatch scan', async () => {
+	it('the post-completion stale owner reservation is released, leaving only the new reservation', async () => {
 		await seedStalePreservedOwner(dir);
+		const staleReservationId = readDelegations(dir).find(
+			(entry) => entry.correlationId === 'child-1',
+		)?.coderReservationId;
+		expect(staleReservationId).toBeDefined();
 
 		const result = await reserveBackgroundCoderSlot(dir, {
 			parentSessionId: 'parent-1',
@@ -251,6 +254,11 @@ describe('stale coder owners vs admission capacity (regression)', () => {
 		if (scan.status === 'ok') {
 			expect(scan.reservations).toHaveLength(1);
 			expect(scan.reservations[0]?.planTaskId).toBe('1.10');
+			expect(scan.reservations[0]?.callID).toBe('call-next');
+			expect(scan.reservations.map((r) => r.callID)).not.toContain('call-1');
+			expect(scan.reservations.map((r) => r.reservationId)).not.toContain(
+				staleReservationId,
+			);
 		}
 	});
 });
