@@ -153,8 +153,8 @@ instead of through a censused authority.
 
 | Site | Writes or admits | Authority | Row class | Disposition | Reason |
 |---|---|---|---|---|---|
-| src/background/completion-observer.ts:createBackgroundCompletionObserver | :697, :1507 | claimTerminalResult for the terminal; appendDelegationTransition for the staleness flip | scan | routed | Task-side terminal (:683) routes through the claim primitive; the Stage-B staleness flip (:1493) is an INTENTIONAL-EVENTLESS #2700 post-claim terminal-to-terminal transition (the record already carries its typed terminal event) that emits an advisory and discards scope |
-| src/background/completion-observer.ts:settleCoder | :2823 | appendDelegationTransition (preserved -> stale) | scan | deliberate-second-authority | INTENTIONAL-EVENTLESS #2700 post-claim flip: the typed terminal came from the claim that opened the coder settlement, so the transition establishes no new first-terminal event |
+| src/background/completion-observer.ts:createBackgroundCompletionObserver | :699, :1509 | claimTerminalResult for the terminal; appendDelegationTransition for the staleness flip | scan | routed | Task-side terminal (:683) routes through the claim primitive; the Stage-B staleness flip (:1493) is an INTENTIONAL-EVENTLESS #2700 post-claim terminal-to-terminal transition (the record already carries its typed terminal event) that emits an advisory and discards scope |
+| src/background/completion-observer.ts:settleCoder | :2864 | appendDelegationTransition (preserved -> stale) | scan | deliberate-second-authority | INTENTIONAL-EVENTLESS #2700 post-claim flip: the typed terminal came from the claim that opened the coder settlement, so the transition establishes no new first-terminal event |
 | src/background/delegation-lifecycle.ts:settleDelegationTerminal | :192 | claimTerminalResult via _internals | scan | routed | #2045: the lane lifecycle wraps the SAME claim primitive the Task completion observer calls directly (one claim implementation, no second lifecycle state machine) |
 | src/background/pending-delegations.ts:<module> | :1663, :3032, :5082 | claimTerminalResult plus the two whole-ledger raw writers | scan | routed | module-scope declarations. :4871 is the terminal-claim authority itself — it DECIDES the terminal, so it is not a replication writer. :1524 and :2876 are replication-only: the coordination shadow projection and checkpoint/ledger compaction carry records an already-censused authority decided |
 | src/background/pending-delegations.ts:claimTerminalCloseoutStep | :6736 | appendRecord (delegation store raw writer) | inventory | routed | closeout-lease step write (PR 3922); ack/lease fenced on the step token |
@@ -250,5 +250,6 @@ same list): a dynamic-dispatch alias that no pattern names is invisible to a
 text scanner, and a symlinked source entry is skipped rather than diagnosed.
 A transition whose terminal status cannot be resolved statically is NOT a
 boundary — it is inventoried, because the scan fails closed there.
+
 
 

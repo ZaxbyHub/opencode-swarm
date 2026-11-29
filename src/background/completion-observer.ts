@@ -100,6 +100,8 @@ import { parseTaskEnvelope } from './task-envelope.js';
 import {
 	captureWorkspaceSnapshot,
 	changedFilesSinceSnapshot,
+	committedFilesBetween,
+	isSwarmRuntimePath,
 	resolveCurrentGitHead,
 	resolveIsWorkingTreeCleanAsync,
 } from './workspace-snapshot.js';
@@ -2734,6 +2736,40 @@ function isSettleCoderTerminalByFence(outcome: string): boolean {
 	);
 }
 
+/**
+ * Shared-root head-movement ownership test (field class: consumer task wedge
+ * 2026-11-29 — a coder round whose declared work product includes a Git
+ * commit). The shared-root settle path historically treated ANY head movement
+ * between dispatch and completion as external interference and dead-ended the
+ * settlement ('shared-root HEAD changed before coder completion'): the WAL
+ * stayed DISPATCHED, every follow-up dispatch failed CODER_DISPATCH_IN_PROGRESS,
+ * and only the human-only /swarm recover could unwedge the task — for a commit
+ * the task template itself had required the coder to make.
+ *
+ * The movement is the coder's OWN work iff every file committed between the
+ * dispatch baseline head and the current head (minus plugin-owned .swarm
+ * runtime paths, mirroring changedFilesSinceSnapshot's strip) lies within the
+ * task's declared scope. A mixed or fully external commit range (any
+ * out-of-scope file), an empty declared scope, or an unprovable diff (null)
+ * still fails closed — attribution to a non-empty declared scope remains the
+ * settle path's core invariant. An unmoved head is trivially owned.
+ */
+function coderOwnHeadMovementWithinScope(
+	directory: string,
+	baselineHead: string | null,
+	currentHead: string | null,
+	declaredFiles: string[] | null | undefined,
+): boolean {
+	if (baselineHead === null || currentHead === null) return false;
+	if (baselineHead === currentHead) return true;
+	if (!declaredFiles || declaredFiles.length === 0) return false;
+	const committed = committedFilesBetween(directory, baselineHead, currentHead);
+	if (committed === null) return false;
+	return committed
+		.filter((file) => !isSwarmRuntimePath(file))
+		.every((file) => isInDeclaredScope(file, declaredFiles, directory));
+}
+
 async function settleCoder(
 	directory: string,
 	record: BackgroundDelegationRecord,
@@ -2793,7 +2829,12 @@ async function settleCoder(
 				: null;
 		const staleReason = !sameProjectRoot(baseline.directory, directory)
 			? 'shared-root directory identity changed'
-			: !baseline.gitHead || current.gitHead !== baseline.gitHead
+			: !coderOwnHeadMovementWithinScope(
+						directory,
+						baseline.gitHead ?? null,
+						current.gitHead ?? null,
+						declaredFiles,
+					)
 				? 'shared-root HEAD changed before coder completion'
 				: baseline.prHeadSha !== null &&
 						current.prHeadSha !== baseline.prHeadSha
