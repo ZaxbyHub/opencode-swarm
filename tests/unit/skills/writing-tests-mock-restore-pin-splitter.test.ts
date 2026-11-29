@@ -158,6 +158,34 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a marker inside an INDENTED code block is not accepted', () => {
+		// CommonMark renders four-space-indented code as a code block. The
+		// indentation was discarded, so a guidance paragraph indented under a
+		// blank line arrived as ordinary prose while rendering as CODE.
+		const md = [
+			'',
+			'    The code block carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('an INDENTED line that CONTINUES a paragraph is not a code block', () => {
+		// CommonMark: an indented code block cannot INTERRUPT a paragraph, so
+		// an indented line that continues an open paragraph is a lazy
+		// continuation of it, not code.
+		const md = [
+			'- a bullet',
+			'    the continuation carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain(
+			'continuation',
+		);
+	});
+
 	test('a marker inside an HTML COMMENT is not accepted', () => {
 		// A comment is invisible to a reader: the guidance could be commented
 		// out entirely and every assertion would still pass.

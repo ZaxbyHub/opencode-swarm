@@ -40,6 +40,19 @@ function isHeading(paragraph: string): boolean {
 }
 
 /**
+ * The width of a line's leading indentation, in columns: a tab counts as four.
+ */
+function leadingWidth(line: string): number {
+	let width = 0;
+	for (const ch of line) {
+		if (ch === ' ') width += 1;
+		else if (ch === '\t') width += 4;
+		else break;
+	}
+	return width;
+}
+
+/**
  * The fence run a line opens, as `[character, length]`, or `null` when the
  * line is not a fence opener. CommonMark accepts three or more backticks or
  * three or more tildes.
@@ -110,6 +123,7 @@ function paragraphs(text: string): Paragraph[] {
 	let fenceChar = '`';
 	let fenceLen = 3;
 	let inComment = false;
+	let inIndentedCode = false;
 
 	const flush = (): void => {
 		if (current.length > 0) {
@@ -121,6 +135,7 @@ function paragraphs(text: string): Paragraph[] {
 
 	for (const raw of text.split(/\r?\n/)) {
 		const trimmed = raw.trim();
+		const indent = leadingWidth(raw);
 		// CommonMark accepts THREE-BACKTICK and TILDE fences, and a fence is
 		// closed by a run of the SAME character at least as long as the one
 		// that opened it. Only the backtick form was recognised, so a guidance
@@ -136,6 +151,21 @@ function paragraphs(text: string): Paragraph[] {
 			inFence = true;
 			fenceChar = opened[0];
 			fenceLen = opened[1];
+			continue;
+		}
+		// An INDENTED code block: four spaces of indentation, relative to the
+		// container. The indentation was discarded, so a guidance paragraph
+		// indented under a blank line rendered as CODE while arriving here as
+		// ordinary prose. CommonMark's rule that an indented code block cannot
+		// INTERRUPT a paragraph is honoured: an indented line that continues an
+		// open paragraph is a lazy continuation, not code.
+		if (inIndentedCode) {
+			if (trimmed.length === 0) continue;
+			if (indent >= 4) continue;
+			inIndentedCode = false;
+		} else if (indent >= 4 && current.length === 0 && trimmed.length > 0) {
+			flush();
+			inIndentedCode = true;
 			continue;
 		}
 		// Track the HTML-comment state BEFORE deciding what the line is, so a
