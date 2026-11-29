@@ -3,15 +3,34 @@
  *
  * The guidance added to `.opencode/skills/writing-tests/SKILL.md` and to
  * `AGENTS.md` invariant 7 is BINDING prose: it names the required restore
- * shape for `node:*` mocks (capture the original exports BEFORE
- * `mock.module(...)`, delegate to those captures). The progressive-disclosure
- * ratchet only caps the skill's line count and pins no content, so without
- * this file the prose could be deleted silently and the guidance would keep
- * pointing at the pattern that caused the defect it documents.
+ * shape for `node:*` mocks (capture the original exports BEFORE registering
+ * the mock, delegate to those captures) and the mechanism that makes the
+ * opposite shape poisonous. The progressive-disclosure ratchet only caps the
+ * skill's line count and pins no content, so without this file the prose could
+ * be deleted silently and the guidance would keep pointing at the pattern that
+ * caused the defect it documents.
  *
- * The pin is whitespace-normalized so that rewrapping the surrounding prose
- * does not break it, but it is NOT so loose that the mechanism itself could
- * be removed: every fragment below is load-bearing.
+ * The pin is PARAGRAPH-SCOPED, not whole-file. Each assertion is made against
+ * the ONE paragraph that carries the statement, located by its marker. A
+ * whole-file `toContain` would let a copy of the same words somewhere else in
+ * the file satisfy the assertion, and would let a statement be dropped from
+ * one guidance surface while surviving in the other. Scoping fixes both: each
+ * load-bearing fragment must survive on EACH surface that states it, and the
+ * marker must resolve to exactly one paragraph (so the paragraph cannot be
+ * silently split or duplicated either).
+ *
+ * Paragraphs are identified as Markdown paragraphs, not as source lines: a
+ * paragraph is a run of consecutive prose lines, broken at a blank line, a
+ * heading, a list item, or a code fence, and a list item is its own paragraph
+ * so a bullet is never merged with the bullet after it. That is what makes the
+ * pin tolerant of an ordinary rewrap of the surrounding prose — the whole
+ * paragraph is read, not just the line the marker happens to sit on — while
+ * still refusing a paragraph that has been split in two.
+ *
+ * The pin is whitespace-normalized so a rewrap does not break it.
+ *
+ * The behaviour the prose asserts was executed against this Bun and every
+ * claim holds — see the probe receipt referenced by the PR's closure ledger.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -22,57 +41,244 @@ const ROOT = process.cwd();
 
 const CANONICAL_SKILL = '.opencode/skills/writing-tests/SKILL.md';
 const AGENTS = 'AGENTS.md';
+const FRAGMENT =
+	'docs/releases/pending/3958-writing-tests-mock-restore-shape.md';
+
+/** The load-bearing fragments, each named for the statement it protects. */
+const RESTORE_SEMANTICS_AGENTS =
+	'`mock.restore()` does NOT undo a `mock.module` registration';
+const RESTORE_SEMANTICS_SKILL =
+	'`mock.restore()` does NOT reliably restore `mock.module` mocks';
+const MECHANISM =
+	'a namespace read at call time or restore time returns the MOCK, not the original module';
+const CONSEQUENCE_POISON =
+	'spreading the live namespace at restore time re-registers the poisoned export';
+const CONSEQUENCE_RECURSION =
+	'a mock that delegates through the live namespace re-enters itself';
+const CAPTURE_SHAPE =
+	'Capture the original exports BEFORE `mock.module` and delegate to those captures';
+const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
+const RULE1_CAPTURE_SHAPE =
+	'Capture the real exports before registering the mock and delegate to those captures';
+const RULE1_SPREAD_ROLE = 'the spread above is for the OTHER exports';
+const RULE1_CAPTURE_ROLE = 'the capture is for the ones you override';
+
+/** Paragraph markers — each must resolve to exactly ONE paragraph. */
+const AGENTS_MARKER = 'Bun `mock.module` restore semantics';
+const SKILL_LIMITATION_MARKER = 'Additional critical limitation (Bun v1.3.11)';
+const SKILL_RULE1_MARKER =
+	'Capture the real exports before registering the mock';
 
 /** Collapse all whitespace runs so a rewrap does not break the pin. */
 function normalize(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
 }
 
-function readNormalized(relative: string): string {
-	return normalize(readFileSync(join(ROOT, relative), 'utf-8'));
+/**
+ * Split Markdown into paragraphs: runs of consecutive prose lines, broken at a
+ * blank line, a heading, a list item, or a code fence. A list item starts its
+ * own paragraph, so consecutive bullets are never merged.
+ */
+function paragraphs(text: string): string[] {
+	const out: string[] = [];
+	let current: string[] = [];
+	let inFence = false;
+
+	const flush = (): void => {
+		if (current.length > 0) {
+			out.push(current.join(' '));
+			current = [];
+		}
+	};
+
+	for (const raw of text.split(/\r?\n/)) {
+		const trimmed = raw.trim();
+		if (inFence) {
+			if (trimmed.startsWith('```')) inFence = false;
+			continue;
+		}
+		if (trimmed.startsWith('```')) {
+			flush();
+			inFence = true;
+			continue;
+		}
+		if (trimmed.length === 0) {
+			flush();
+			continue;
+		}
+		// A heading is its OWN paragraph: it must not be merged with the prose
+		// that follows it, or a marker in that prose would resolve to a
+		// paragraph that also carries the heading.
+		if (/^#{1,6}\s/.test(trimmed)) {
+			flush();
+			out.push(trimmed);
+			continue;
+		}
+		// A list item starts its own paragraph, so consecutive bullets are never
+		// merged.
+		if (/^([-*+]|\d+[.)])\s/.test(trimmed)) {
+			flush();
+		}
+		current.push(trimmed);
+	}
+	flush();
+	return out;
 }
 
-describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', () => {
-	test('the canonical skill names the restore semantics and the required capture shape', () => {
-		const skill = readNormalized(CANONICAL_SKILL);
+/**
+ * The single paragraph that contains `marker`. Asserts the marker is
+ * unambiguous — exactly one paragraph may carry it.
+ */
+function paragraphContaining(text: string, marker: string): string {
+	// Normalize BOTH sides before matching. A rewrap can introduce indentation
+	// or multiple spaces INSIDE a marker, so matching the raw paragraph against
+	// the raw marker would make an otherwise unchanged paragraph unfindable.
+	const needle = normalize(marker);
+	const hits = paragraphs(text)
+		.map((p) => normalize(p))
+		.filter((p) => p.includes(needle));
+	expect(
+		hits.length,
+		`expected exactly one paragraph containing ${JSON.stringify(marker)}, found ${hits.length}`,
+	).toBe(1);
+	return hits[0] as string;
+}
 
-		// The mechanism: a namespace read at call or restore time returns the mock.
-		expect(skill).toContain(
-			'a namespace read at call time or restore time returns the MOCK, not the original module',
-		);
+function read(relative: string): string {
+	return readFileSync(join(ROOT, relative), 'utf-8');
+}
 
-		// The two live consequences that make the mechanism actionable.
-		expect(skill).toContain(
-			'spreading the live namespace at restore time re-registers the poisoned export',
-		);
-		expect(skill).toContain('re-enters itself');
+describe('the Markdown paragraph splitter', () => {
+	test('a heading is its own paragraph and is not merged with the prose after it', () => {
+		const md = [
+			'## A heading',
+			'The prose right after the heading carries the marker.',
+			'',
+			'- a bullet',
+			'the bullet body',
+		].join('\n');
 
-		// The required restore shape.
-		expect(skill).toContain(
-			'Capture the original exports BEFORE `mock.module` and delegate to those captures',
-		);
-		expect(skill).toContain('const realRm = realFs.rm;');
+		const paras = paragraphs(md);
 
-		// Rule 1 must keep the spread for the OTHER exports and require the
-		// capture for the overridden ones.
-		expect(skill).toContain(
-			'Capture the real exports before registering the mock and delegate to those captures',
-		);
+		// The heading stands alone.
+		expect(paras).toContain('## A heading');
+		// The prose that follows it is a SEPARATE paragraph.
+		const prose = paras.find((p) => p.includes('carries the marker'));
+		expect(prose).toBeDefined();
+		expect(prose).not.toContain('## A heading');
 	});
 
-	test('AGENTS.md invariant 7 carries the same rule', () => {
-		const agents = readNormalized(AGENTS);
+	test('two consecutive list items are never merged into one paragraph', () => {
+		const md = ['- first bullet', '- second bullet', ''].join('\n');
+		const paras = paragraphs(md);
 
-		expect(agents).toContain('Bun `mock.module` restore semantics');
-		expect(agents).toContain(
-			'`mock.restore()` does NOT undo a `mock.module` registration',
+		expect(paras).toContain('- first bullet');
+		expect(paras).toContain('- second bullet');
+		expect(paras).toHaveLength(2);
+	});
+
+	test("an unindented line after a list item is that item's lazy continuation", () => {
+		// CommonMark: a non-blank line that directly follows a list item
+		// continues that item's paragraph. The splitter follows that rule, so
+		// the continuation stays WITH the item rather than becoming a separate
+		// paragraph. The guidance files write each bullet as a single line, so
+		// this never merges two distinct bullets.
+		const md = ['- a bullet', 'the bullet body'].join('\n');
+		const paras = paragraphs(md);
+
+		expect(paras).toHaveLength(1);
+		expect(paras[0]).toContain('- a bullet');
+		expect(paras[0]).toContain('the bullet body');
+	});
+
+	test('a marker present in two paragraphs is rejected by the exactly-one guard', () => {
+		const md = [
+			'## One',
+			'the marker text',
+			'',
+			'## Two',
+			'the marker text',
+		].join('\n');
+		expect(() => paragraphContaining(md, 'the marker text')).toThrow();
+	});
+});
+
+describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', () => {
+	test('AGENTS.md invariant 7 keeps every load-bearing fragment', () => {
+		const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);
+
+		// The explicit restore semantics.
+		expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);
+		// The mechanism.
+		expect(agents).toContain(MECHANISM);
+		// BOTH live consequences — a statement dropped from AGENTS.md alone must fail.
+		expect(agents).toContain(CONSEQUENCE_POISON);
+		expect(agents).toContain(CONSEQUENCE_RECURSION);
+		// The required restore shape, and the code example that names it.
+		expect(agents).toContain(CAPTURE_SHAPE);
+		expect(agents).toContain(CAPTURE_EXAMPLE);
+	});
+
+	test('the canonical skill keeps every load-bearing fragment', () => {
+		const limitation = paragraphContaining(
+			read(CANONICAL_SKILL),
+			SKILL_LIMITATION_MARKER,
 		);
-		expect(agents).toContain(
-			'a namespace read at call time or restore time returns the MOCK, not the original module',
+
+		expect(limitation).toContain(RESTORE_SEMANTICS_SKILL);
+		expect(limitation).toContain(MECHANISM);
+		expect(limitation).toContain(CONSEQUENCE_POISON);
+		expect(limitation).toContain(CONSEQUENCE_RECURSION);
+		expect(limitation).toContain(CAPTURE_SHAPE);
+		expect(limitation).toContain(CAPTURE_EXAMPLE);
+	});
+
+	test('Rule 1 keeps the spread-versus-capture distinction', () => {
+		const rule1 = paragraphContaining(
+			read(CANONICAL_SKILL),
+			SKILL_RULE1_MARKER,
 		);
-		expect(agents).toContain(
-			'Capture the original exports BEFORE `mock.module` and delegate to those captures',
+
+		expect(rule1).toContain(RULE1_CAPTURE_SHAPE);
+		// The two roles must both survive: the spread covers the OTHER exports,
+		// the capture covers the ones you override.
+		expect(rule1).toContain(RULE1_SPREAD_ROLE);
+		expect(rule1).toContain(RULE1_CAPTURE_ROLE);
+		// The example must survive HERE too, not only in the limitation paragraph —
+		// so replacing the example in either paragraph is caught.
+		expect(rule1).toContain(CAPTURE_EXAMPLE);
+	});
+
+	test('the two guidance surfaces state the same restore shape', () => {
+		const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);
+		const limitation = paragraphContaining(
+			read(CANONICAL_SKILL),
+			SKILL_LIMITATION_MARKER,
 		);
-		expect(agents).toContain('const realRm = realFs.rm;');
+
+		// The same required shape, verbatim, on both surfaces.
+		expect(agents).toContain(CAPTURE_SHAPE);
+		expect(limitation).toContain(CAPTURE_SHAPE);
+		// And the same example.
+		expect(agents).toContain(CAPTURE_EXAMPLE);
+		expect(limitation).toContain(CAPTURE_EXAMPLE);
+	});
+
+	test('the release fragment does not misstate the change', () => {
+		const fragment = normalize(read(FRAGMENT));
+
+		// The fragment must state the mechanism and both consequences.
+		expect(fragment).toContain(CONSEQUENCE_POISON);
+		expect(fragment).toContain(CONSEQUENCE_RECURSION);
+		// It must state the required shape.
+		expect(fragment).toContain(
+			'capture the original exports BEFORE `mock.module` and delegate to those captures',
+		);
+		// And it must scope its own "no change" claim honestly: this PR adds a
+		// test file, so the claim is about production behaviour, not about the
+		// diff containing only prose.
+		expect(fragment).toContain(
+			'No `src/` change and no production-behaviour change',
+		);
 	});
 });
