@@ -98,9 +98,11 @@ function isHeading(paragraph: string): boolean {
  * Rejecting ATX headings is not enough. A SETEXT heading (`text` underlined
  * with `===`) is a heading too, and the splitter merges its underline into the
  * paragraph — so the underline is what identifies it. A BLOCK QUOTATION is
- * quoted material, not the guidance. And an HTML COMMENT is invisible to a
- * reader entirely: the guidance could be commented out and every assertion
- * would still pass.
+ * quoted material, not the guidance. And a paragraph inside an HTML COMMENT is
+ * invisible to a reader entirely: the guidance could be commented out and every
+ * assertion would still pass. That case is NOT decidable from the paragraph
+ * alone — a comment may open on one line and close two paragraphs later — so
+ * the splitter tracks the comment state and marks the paragraphs inside it.
  *
  * A LIST ITEM is operative — `AGENTS.md` states this rule as a bullet — so it
  * is deliberately allowed.
@@ -112,25 +114,39 @@ function isOperativeGuidance(paragraph: string): boolean {
 	if (/[=-]{3,}$/.test(p)) return false;
 	// A block quotation.
 	if (p.startsWith('>')) return false;
-	// Hidden inside an HTML comment.
+	// An HTML comment opened or closed inside this paragraph.
 	if (p.includes('<!--') || p.includes('-->')) return false;
 	return true;
 }
+
+/** One paragraph of the Markdown, and whether it is hidden from a reader. */
+type Paragraph = {
+	text: string;
+	/** True when any part of this paragraph is inside an HTML comment. */
+	hidden: boolean;
+};
 
 /**
  * Split Markdown into paragraphs: runs of consecutive prose lines, broken at a
  * blank line, a heading, a list item, or a code fence. A list item starts its
  * own paragraph, so consecutive bullets are never merged.
+ *
+ * The HTML-comment state is tracked ACROSS paragraph boundaries: a comment may
+ * open on one line, span a blank line, and close several paragraphs later, and
+ * every paragraph inside it is hidden from a reader.
  */
-function paragraphs(text: string): string[] {
-	const out: string[] = [];
+function paragraphs(text: string): Paragraph[] {
+	const out: Paragraph[] = [];
 	let current: string[] = [];
+	let currentHidden = false;
 	let inFence = false;
+	let inComment = false;
 
 	const flush = (): void => {
 		if (current.length > 0) {
-			out.push(current.join(' '));
+			out.push({ text: current.join(' '), hidden: currentHidden });
 			current = [];
+			currentHidden = false;
 		}
 	};
 
@@ -145,6 +161,15 @@ function paragraphs(text: string): string[] {
 			inFence = true;
 			continue;
 		}
+		// Track the HTML-comment state BEFORE deciding what the line is, so a
+		// paragraph that opens or closes a comment is marked either way.
+		let lineHidden = inComment;
+		if (inComment) {
+			if (trimmed.includes('-->')) inComment = false;
+		} else if (trimmed.includes('<!--')) {
+			lineHidden = true;
+			if (!trimmed.includes('-->')) inComment = true;
+		}
 		if (trimmed.length === 0) {
 			flush();
 			continue;
@@ -154,7 +179,7 @@ function paragraphs(text: string): string[] {
 		// paragraph that also carries the heading.
 		if (/^#{1,6}\s/.test(trimmed)) {
 			flush();
-			out.push(trimmed);
+			out.push({ text: trimmed, hidden: lineHidden });
 			continue;
 		}
 		// A list item starts its own paragraph, so consecutive bullets are never
@@ -162,6 +187,7 @@ function paragraphs(text: string): string[] {
 		if (/^([-*+]|\d+[.)])\s/.test(trimmed)) {
 			flush();
 		}
+		currentHidden = currentHidden || lineHidden;
 		current.push(trimmed);
 	}
 	flush();
@@ -171,31 +197,36 @@ function paragraphs(text: string): string[] {
 /**
  * The single paragraph that contains `marker`. Asserts the marker is
  * unambiguous — exactly one paragraph may carry it — and that the paragraph is
- * PROSE rather than a heading.
+ * operative PROSE a reader can see.
  */
 function paragraphContaining(text: string, marker: string): string {
 	// Normalize BOTH sides before matching. A rewrap can introduce indentation
 	// or multiple spaces INSIDE a marker, so matching the raw paragraph against
 	// the raw marker would make an otherwise unchanged paragraph unfindable.
 	const needle = normalize(marker);
-	const hits = paragraphs(text)
-		.map((p) => normalize(p))
-		.filter((p) => p.includes(needle));
+	const hits = paragraphs(text).filter((p) =>
+		normalize(p.text).includes(needle),
+	);
 	expect(
 		hits.length,
 		`swarm-guidance-pin: expected exactly one paragraph containing ${JSON.stringify(marker)}, found ${hits.length}`,
 	).toBe(1);
-	const hit = hits[0] as string;
+	const hit = hits[0] as Paragraph;
 	// The statement must live in OPERATIVE prose. The splitter gives a heading
 	// its own paragraph, so a heading carrying the marker AND every fragment
 	// would satisfy the assertions with the guidance reduced to a title; a
-	// block quotation is quoted material; and an HTML comment is invisible to
-	// a reader, so the guidance could be commented out and still pass.
+	// block quotation is quoted material; and a paragraph inside an HTML
+	// comment is invisible to a reader, so the guidance could be commented out
+	// and still pass.
 	expect(
-		isOperativeGuidance(hit),
-		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is not operative prose: ${hit.slice(0, 120)}`,
+		isOperativeGuidance(hit.text),
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is not operative prose: ${hit.text.slice(0, 120)}`,
 	).toBe(true);
-	return hit;
+	expect(
+		!hit.hidden,
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is inside an HTML comment: ${hit.text.slice(0, 120)}`,
+	).toBe(true);
+	return hit.text;
 }
 
 function read(relative: string): string {
@@ -212,7 +243,7 @@ describe('the Markdown paragraph splitter', () => {
 			'the bullet body',
 		].join('\n');
 
-		const paras = paragraphs(md);
+		const paras = paragraphs(md).map((p) => p.text);
 
 		// The heading stands alone.
 		expect(paras).toContain('## A heading');
@@ -224,7 +255,7 @@ describe('the Markdown paragraph splitter', () => {
 
 	test('two consecutive list items are never merged into one paragraph', () => {
 		const md = ['- first bullet', '- second bullet', ''].join('\n');
-		const paras = paragraphs(md);
+		const paras = paragraphs(md).map((p) => p.text);
 
 		expect(paras).toContain('- first bullet');
 		expect(paras).toContain('- second bullet');
@@ -238,7 +269,7 @@ describe('the Markdown paragraph splitter', () => {
 		// paragraph. The guidance files write each bullet as a single line, so
 		// this never merges two distinct bullets.
 		const md = ['- a bullet', 'the bullet body'].join('\n');
-		const paras = paragraphs(md);
+		const paras = paragraphs(md).map((p) => p.text);
 
 		expect(paras).toHaveLength(1);
 		expect(paras[0]).toContain('- a bullet');
@@ -286,6 +317,24 @@ describe('the Markdown paragraph splitter', () => {
 	test('a marker that appears only in a BLOCK QUOTATION is not accepted', () => {
 		const md = [
 			'> The quotation carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside a MULTI-PARAGRAPH HTML comment is not accepted', () => {
+		// A comment may open on one line, span a blank line, and close several
+		// paragraphs later. The guidance paragraph then carries NEITHER
+		// delimiter, so the paragraph alone cannot decide it is hidden — the
+		// splitter has to track the comment state across the boundary.
+		const md = [
+			'<!--',
+			'',
+			'The comment carries the marker and every fragment',
+			'',
+			'-->',
 			'',
 			'The prose after it does not.',
 		].join('\n');

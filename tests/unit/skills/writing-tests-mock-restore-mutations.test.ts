@@ -345,6 +345,25 @@ const MUTATIONS: Mutation[] = [
 				),
 			),
 	},
+	{
+		// A comment may open on one line, span a blank line, and close several
+		// paragraphs later. The guidance paragraph then carries NEITHER
+		// delimiter, so the pin has to track the comment state across the
+		// boundary rather than deciding from the paragraph alone.
+		label:
+			'skill: hide the limitation paragraph in a MULTI-PARAGRAPH HTML comment',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '<!--', '', lines[i] ?? '', '', '-->');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
 ];
 
 let scratch = '';
