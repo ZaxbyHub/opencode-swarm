@@ -118,7 +118,7 @@ function cascadeFixture(): JobSummary[] {
 
 describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', () => {
 	test('the incident cascade with no logs reads runner-side, never test-failure', () => {
-		const result = classifyMergeGroupFailure(cascadeFixture(), {});
+		const result = classifyMergeGroupFailure(cascadeFixture());
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.verdict).not.toBe('test-failure');
 		// The seven skipped jobs and the unit-passed report-verify failures are
@@ -132,7 +132,7 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 			workFailure('quality', 'Biome CI', 8),
 			green('unit-passed', 9),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('test-failure');
 		expect(result.reason).toContain('quality');
 	});
@@ -145,7 +145,7 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 			workFailure('coverage', 'Merge shard reports and enforce threshold', 10),
 			green('unit-passed', 9),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('test-failure');
 		expect(result.reason).toContain('coverage');
 	});
@@ -172,7 +172,7 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 				9,
 			),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('test-failure');
 		expect(result.reason).toContain('checkout deaths also present');
 		expect(result.reason).toContain('quality');
@@ -184,26 +184,32 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 			green('quality', 8),
 			workFailure('unit (windows-latest, 3)', 'Run unit shard', 13),
 		];
-		const result = classifyMergeGroupFailure(jobs, {
-			'unit (windows-latest, 3)':
-				'(fail) archive.test.ts > retention boundary\nExpected: 1\nReceived: 2',
-		});
+		const result = classifyMergeGroupFailure(
+			jobs,
+			new Map([
+				[
+					13,
+					'(fail) archive.test.ts > retention boundary\nExpected: 1\nReceived: 2',
+				],
+			]),
+		);
 		expect(result.verdict).toBe('test-failure');
 		expect(result.reason).toContain('unit (windows-latest, 3)');
 	});
 
 	test('all-green job list with a log quoting the signature → unknown, never runner-stale-clone', () => {
 		const jobs = [green('detect-release', 1), green('quality', 8)];
-		const result = classifyMergeGroupFailure(jobs, {
-			quality: `docs mention ${NOT_OUR_REF_LINE}`,
-		});
+		const result = classifyMergeGroupFailure(
+			jobs,
+			new Map([[8, `docs mention ${NOT_OUR_REF_LINE}`]]),
+		);
 		expect(result.verdict).toBe('unknown');
 		expect(result.reason).toContain('no failures to classify');
 	});
 
 	test('failing job with NO step data and no log → unknown with an evidence-gap reason', () => {
 		const jobs = [green('detect-release', 1), job('quality', 'failure', [], 8)];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		expect(result.reason).toContain('evidence gap');
 		expect(result.reason).toContain('quality');
@@ -217,7 +223,7 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 			job('unit-passed', 'failure', [], 9),
 			green('detect-release', 1),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		expect(result.reason).toContain('unit-passed');
 	});
@@ -237,7 +243,7 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 				9,
 			),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('test-failure');
 		expect(result.reason).toContain('unit-passed');
 	});
@@ -249,9 +255,10 @@ describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', (
 			green('detect-release', 1),
 			workFailure('quality', 'Biome CI', 8),
 		];
-		const result = classifyMergeGroupFailure(jobs, {
-			quality: `echo ${NOT_OUR_REF_LINE}`,
-		});
+		const result = classifyMergeGroupFailure(
+			jobs,
+			new Map([[8, `echo ${NOT_OUR_REF_LINE}`]]),
+		);
 		expect(result.verdict).toBe('test-failure');
 	});
 });
@@ -265,7 +272,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 			checkoutDeath('unit (windows-latest, 3)', 13),
 			green('detect-release', 1),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		expect(result.reason).toContain('unexplained failure');
 		expect(result.reason).toContain('unit (windows-latest, 3)');
@@ -280,7 +287,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 			workFailure('coverage', 'Check unit job result', 10),
 			green('detect-release', 1),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		expect(result.verdict).not.toBe('runner-stale-clone');
 		expect(result.reason).toContain('coverage');
@@ -292,7 +299,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 			workFailure('quality', 'Merge shard reports and enforce threshold', 8),
 			workFailure('coverage', 'Check coverage shard results (fail closed)', 10),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('test-failure');
 		expect(result.reason).toContain('coverage');
 	});
@@ -303,7 +310,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 			job('unit (windows-latest, 3)', 'cancelled', [], 13),
 			green('detect-release', 1),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.reason).toContain('hosted legs not green');
 		expect(result.reason).toContain('unit (windows-latest, 3) (cancelled)');
@@ -321,7 +328,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 			job(hostile, 'failure', [], 99),
 			green('detect-release', 1),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		// No raw control character survives into the echoed reason.
 		for (let i = 0; i < result.reason.length; i++) {

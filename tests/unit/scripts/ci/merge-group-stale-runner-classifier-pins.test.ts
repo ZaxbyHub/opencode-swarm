@@ -12,6 +12,8 @@ import {
 	main,
 	runCli,
 	SELF_HOSTED_ROUTED_BASE_NAMES,
+	SWITCH_CONDITIONAL_BASE_NAMES,
+	UNIT_MAC_POOL_MAX_SHARD,
 } from '../../../../scripts/ci/merge-group-stale-runner-classifier';
 
 /*
@@ -74,27 +76,56 @@ function green(name: string, databaseId = 1): JobSummary {
 }
 
 describe('classifier constants are cross-pinned against ci.yml (FB-06)', () => {
-	test('SELF_HOSTED_ROUTED_BASE_NAMES equals the routed job set derived from ci.yml', () => {
+	test('the classifier routing tables equal the routed job sets derived from ci.yml', () => {
 		const workflow = yaml.load(CI_YML) as any;
-		const routedFromCi = new Set<string>();
+		const unconditional = new Set<string>();
+		const conditional = new Set<string>();
 		for (const [name, jobDef] of Object.entries<any>(workflow.jobs ?? {})) {
 			const runsOn = String(jobDef?.['runs-on'] ?? '');
 			if (!runsOn.includes('self-hosted')) continue;
 			// Merge-group-only routes: the runbook routes these jobs to the
 			// self-hosted pool only on the merge_group event.
 			if (!runsOn.includes("github.event_name == 'merge_group'")) continue;
+			// A router that reads a repository variable is switch-conditional:
+			// the classifier must not attribute its cells to the pool without
+			// evidence from the run.
+			const target = runsOn.includes('vars.') ? conditional : unconditional;
 			const osMatrix = jobDef?.strategy?.matrix?.os;
 			if (Array.isArray(osMatrix)) {
 				for (const os of osMatrix) {
-					if (os !== 'windows-latest') routedFromCi.add(name);
+					if (os !== 'windows-latest') target.add(name);
 				}
 			} else {
-				routedFromCi.add(name);
+				target.add(name);
 			}
 		}
-		expect([...routedFromCi].sort()).toEqual(
+		// Non-vacuity: ci.yml really has a switch-conditional job, and it is
+		// not also claimed as unconditionally routed.
+		expect([...conditional].sort()).toEqual(
+			[...SWITCH_CONDITIONAL_BASE_NAMES].sort(),
+		);
+		expect(conditional.size).toBeGreaterThan(0);
+		expect([...unconditional].sort()).toEqual(
 			[...SELF_HOSTED_ROUTED_BASE_NAMES].sort(),
 		);
+		for (const name of conditional) {
+			expect(
+				SELF_HOSTED_ROUTED_BASE_NAMES,
+				`${name} is not unconditional`,
+			).not.toContain(name);
+		}
+	});
+
+	test('the unit pool-shard bound equals the ci.yml router clause', () => {
+		// The classifier treats unit macOS cells above the bound as hosted; the
+		// number must be the one the router actually routes.
+		const unit = (yaml.load(CI_YML) as any).jobs?.unit;
+		const runsOn = String(unit?.['runs-on'] ?? '');
+		expect(runsOn).toContain(`matrix.shard <= ${UNIT_MAC_POOL_MAX_SHARD} &&`);
+		// The bound is a strict subset: routing every shard would put the pool
+		// on the merge queue's critical path alone (the documented policy is a
+		// 90-minute status-check timeout and five concurrent groups).
+		expect(UNIT_MAC_POOL_MAX_SHARD).toBeLessThan(6);
 	});
 
 	test('AGGREGATE_CASCADE_STEPS are the exact unit-passed step names in ci.yml', () => {
@@ -111,7 +142,7 @@ describe('classifier constants are cross-pinned against ci.yml (FB-06)', () => {
 describe('untested production branches (FB-07/FB-13)', () => {
 	test('FB-13: null payload entries and non-array steps degrade to an evidence-gap unknown', () => {
 		const jobs = [null, green('detect-release', 1)] as unknown as JobSummary[];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		// The coerced entry has empty steps, so it surfaces as an evidence gap.
 		expect(result.reason).toContain('evidence gap');
@@ -123,7 +154,7 @@ describe('untested production branches (FB-07/FB-13)', () => {
 			{ databaseId: 5, status: 'completed', conclusion: 'failure' },
 			green('detect-release', 1),
 		] as unknown as JobSummary[];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 	});
 
@@ -165,7 +196,10 @@ describe('untested production branches (FB-07/FB-13)', () => {
 		};
 		const code = runCli(['--run', '123'], io);
 		expect(code).toBe(0);
-		expect(calls).toEqual([['run', 'view', '--job', '8', '--log']]);
+		// The log request throws, so classification continues on step evidence.
+		expect(calls).toEqual([
+			['api', 'repos/{owner}/{repo}/actions/jobs/8/logs'],
+		]);
 		expect(out[0]).toBe('runner-stale-clone run=123');
 		expect(out.some((line) => line.includes('no log signature fetched'))).toBe(
 			true,
@@ -273,7 +307,7 @@ describe('feedback-round-2 pins (FB-18/19/20)', () => {
 			),
 			green('detect-release', 1),
 		];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('runner-stale-clone');
 		for (let i = 0; i < result.reason.length; i++) {
 			const codeUnit = result.reason.charCodeAt(i);
@@ -284,7 +318,7 @@ describe('feedback-round-2 pins (FB-18/19/20)', () => {
 
 	test('FB-18: the evidence-gap reason makes no unverifiable claims', () => {
 		const jobs = [job('quality', 'failure', [], 8), green('detect-release', 1)];
-		const result = classifyMergeGroupFailure(jobs, {});
+		const result = classifyMergeGroupFailure(jobs);
 		expect(result.verdict).toBe('unknown');
 		expect(result.reason).toContain('without attributable step evidence');
 		expect(result.reason).toContain('fetched logs, if any, were not consulted');

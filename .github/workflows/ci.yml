@@ -597,13 +597,38 @@ jobs:
       matrix:
         os: ${{ (github.event_name == 'merge_group' || needs.detect-paths.outputs.touches-platform-paths == 'true') && fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') || fromJSON('["ubuntu-latest"]') }}
         shard: [1, 2, 3, 4, 5, 6]
-    # The unit matrix stays on GitHub-hosted runners for every OS: the
-    # self-hosted Linux hosts ran the shards at 29-40+ min against this job's
-    # 40-minute ceiling (two of six were killed at the limit in the first
-    # routed queue run), and the self-hosted macs fail a broad class of
-    # subprocess-spawning suites (children exit before the bound fires).
-    # Revisit only after both are root-caused.
-    runs-on: ${{ matrix.os }}
+    # Per-OS routing, bounded and off unless it is switched on. On merge_group,
+    # macOS shards 1-3 run on the self-hosted Mac pool ONLY while the effective
+    # value of vars.UNIT_MAC_POOL is 'on' (the comparison ignores case): the
+    # repository variable, or the organization's variable of that name when the
+    # repository has none. Any other effective value keeps every cell
+    # GitHub-hosted, so that variable is also the kill switch: a new value
+    # takes effect on the next merge-group build, with no revert waiting in
+    # the queue.
+    # Everything else stays GitHub-hosted. A pull_request leg executes fork PR
+    # code and can never reach the pool (pinned by
+    # tests/unit/scripts/ci/ci-self-hosted-routing.test.ts and the router truth
+    # table in ci-unit-matrix-router.test.ts). The Linux legs stay hosted
+    # because the self-hosted Linux hosts ran these shards at 29-40+ min
+    # against the 40-minute ceiling. macOS shards 4-6 stay hosted so the pool
+    # is never the sole provider of the macOS matrix. The bound of three
+    # shards is a conservative starting point for a canary, not a derived
+    # limit: the merge-queue ruleset (17809658, read 2026-11-29) builds at
+    # most 3 entries together under a 180-minute status-check timeout. At the
+    # measured 9-15 min per shard with four running at once, nine cells (three
+    # entries x three shards) put three rounds on some slot, so at least 27
+    # and at most 45 minutes elapse if the unit cells have the four slots to
+    # themselves; eighteen cells (all six shards) put five rounds on some slot
+    # (45-75 minutes). The pool also runs its other routed jobs, so real
+    # elapsed time is longer: these are scheduling estimates, not measurements.
+    # The macOS leg was first routed and then pulled back on 2026-10-22 for two
+    # causes, since root-caused and closed: the pool Mac had no Node.js (several
+    # unit files need node; setup-node below now provides it), and Bun's
+    # realpathSync blocks indefinitely on the /home autofs mount root (two test
+    # fixtures walked up to it; both now use non-autofs roots). A macOS unit
+    # shard measured 9-15 min of job time on the pool on 2026-11-28 with four
+    # shards running at once, against the same 40-minute ceiling.
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'macos-latest' && vars.UNIT_MAC_POOL == 'on' && matrix.shard <= 3 && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.os }}
     # 40m: was 90m before sharding (PR #1245). Issue #1778 H4 wired the
     # previously-orphaned src/** + tests/adversarial trees into this job, and
     # shards went 4→6 at that point. The gated inventory has since grown to
@@ -616,6 +641,21 @@ jobs:
     # inventory grows much further.
     timeout-minutes: 40
     steps:
+      # Self-hosted runners persist between jobs; point the temp root at the
+      # per-job RUNNER_TEMP (emptied by the runner each job) so files left by
+      # an earlier job, such as a stray .swarm directory, cannot leak in.
+      # BUN_CACHE selects the actions/cache archive path below.
+      # BUN_INSTALL_CACHE_DIR is the directory `bun install` itself reads.
+      # Without it every job on a host writes the live ~/.bun/install/cache,
+      # and concurrent installs corrupted it in two merge-group batches. This
+      # job can install several shards at once on one Mac, so it sets both.
+      - name: Isolate temp dir on self-hosted runners
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+          echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-release.outputs.is-release != 'true'
         with:
@@ -624,6 +664,15 @@ jobs:
         if: needs.detect-release.outputs.is-release != 'true'
         with:
           bun-version: "1.3.13"
+      # Several unit files need `node`: some spawn it directly, and three import
+      # the fake-git-2674 harness, which symlinks its fake git to the Node executable
+      # and drives it through NODE_OPTIONS.
+      # GitHub-hosted images preinstall Node; a self-hosted Mac may not, and
+      # setup-bun does not provide it. Same action pin and major as smoke.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
+        with:
+          node-version: "22"
       - name: Cache bun dependencies
         id: cache-bun
         if: needs.detect-release.outputs.is-release != 'true'

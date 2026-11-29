@@ -266,9 +266,14 @@ describe('validateSymlinkBoundary', () => {
 	});
 
 	test('throws when target is outside root', () => {
-		expect(() => validateSymlinkBoundary('/etc/passwd', '/home/user')).toThrow(
-			'Symlink resolution escaped boundary',
-		);
+		// The root does not exist, so resolution walks up to its nearest existing
+		// ancestor. Keep that walk off `/home`: on macOS it is the autofs
+		// (`auto_home`) trigger, and Bun's realpathSync blocks indefinitely on
+		// the mount root itself — bun:test's per-test timeout cannot interrupt
+		// a synchronous call, so the file hangs until the CI per-file kill.
+		expect(() =>
+			validateSymlinkBoundary('/etc/passwd', '/non/existent/user'),
+		).toThrow('Symlink resolution escaped boundary');
 	});
 
 	test('handles non-existent paths gracefully', () => {
