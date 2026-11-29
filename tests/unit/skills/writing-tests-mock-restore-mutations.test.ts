@@ -24,29 +24,25 @@
  * without the pin's own assertion ever having rejected the mutation. A
  * timeout, an import error or a startup failure is never a kill.
  *
- * The criterion itself lives in `tests/helpers/mock-restore-kill-criterion.ts`
- * so it can be graded directly, and the last leg in this file grades it: it
- * makes the named test THROW, and proves the criterion rejects that.
+ * The criterion and the scratch-tree harness live in
+ * `tests/helpers/mock-restore-kill-criterion.ts`, and the criterion's own
+ * probes live in `writing-tests-mock-restore-kill-criterion.test.ts`.
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
 import {
+	AGENTS_REL,
+	buildScratch,
+	FRAGMENT_REL,
 	isScopedKill,
-	PIN_ASSERTION_PREFIX,
-	type PinRun,
+	PIN_REL,
+	readSurfaces,
+	runPin,
+	SKILL_REL,
 } from '../../helpers/mock-restore-kill-criterion';
-import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const REPO = process.cwd();
-
-const PIN_REL = 'tests/unit/skills/writing-tests-mock-restore-pin.test.ts';
-const SKILL_REL = '.opencode/skills/writing-tests/SKILL.md';
-const AGENTS_REL = 'AGENTS.md';
-const FRAGMENT_REL =
-	'docs/releases/pending/3958-writing-tests-mock-restore-shape.md';
 
 /** The pin test each load-bearing mutation must break. */
 const AGENTS_TEST = 'AGENTS.md invariant 7 keeps every load-bearing fragment';
@@ -331,9 +327,25 @@ const MUTATIONS: Mutation[] = [
 				),
 			),
 	},
+	{
+		// An HTML COMMENT is invisible to a reader. Commenting the guidance
+		// out keeps every fragment present in the file and would satisfy the
+		// pin if it only checked that the fragments are somewhere - so the
+		// pin must reject a hidden placement.
+		label: 'skill: hide the limitation paragraph in an HTML COMMENT',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'**Additional critical limitation (Bun v1.3.11):**',
+					'<!-- **Additional critical limitation (Bun v1.3.11):**',
+				),
+			),
+	},
 ];
-
-const RELATIVES = [PIN_REL, SKILL_REL, AGENTS_REL, FRAGMENT_REL];
 
 let scratch = '';
 
@@ -344,46 +356,9 @@ afterEach(() => {
 	}
 });
 
-function buildScratch(files: Map<string, string>): string {
-	const root = canonicalMkdtemp('pin-mutation-');
-	for (const rel of RELATIVES) {
-		const dest = join(root, rel);
-		mkdirSync(dirname(dest), { recursive: true });
-		writeFileSync(dest, files.get(rel) ?? '', 'utf-8');
-	}
-	return root;
-}
-
-function readSurfaces(): Map<string, string> {
-	const files = new Map<string, string>();
-	for (const rel of RELATIVES) {
-		files.set(rel, readFileSync(join(REPO, rel), 'utf-8'));
-	}
-	return files;
-}
-
-function runPin(root: string): PinRun {
-	const child = spawnSync(
-		'bun',
-		['test', './tests/unit/skills/writing-tests-mock-restore-pin.test.ts'],
-		{
-			cwd: root,
-			encoding: 'utf-8',
-			stdio: ['ignore', 'pipe', 'pipe'],
-			timeout: 120000,
-		},
-	);
-	return {
-		status: child.status,
-		output: `${child.stdout ?? ''}\n${child.stderr ?? ''}`,
-		signal: child.signal,
-		error: child.error ? String(child.error.message ?? child.error) : null,
-	};
-}
-
 describe('the guidance text pin bites, and only bites', () => {
 	test('the unmutated pin passes (the control)', () => {
-		scratch = buildScratch(readSurfaces());
+		scratch = buildScratch(readSurfaces(REPO));
 		const run = runPin(scratch);
 		expect(run.status).toBe(0);
 		expect(run.output).not.toContain('(fail)');
@@ -391,7 +366,7 @@ describe('the guidance text pin bites, and only bites', () => {
 
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin ${mutation.expected === 'caught' ? `fails in "${mutation.expectFail}"` : 'still passes'}`, () => {
-			const files = readSurfaces();
+			const files = readSurfaces(REPO);
 			mutation.apply(files);
 			scratch = buildScratch(files);
 			const run = runPin(scratch);
@@ -405,46 +380,4 @@ describe('the guidance text pin bites, and only bites', () => {
 			}
 		}, 180_000);
 	}
-});
-
-describe('the kill criterion itself', () => {
-	test('the pin source still carries the message prefix the criterion keys on', () => {
-		// The criterion recognises a pin assertion failure by bun's default
-		// error form OR by the pin's own message prefix. That prefix must
-		// still exist in the pin it grades: if the pin's messages were
-		// reworded, this leg would fail rather than silently turning every
-		// custom-message kill into a non-kill.
-		const pin = readFileSync(join(REPO, PIN_REL), 'utf-8');
-		expect(pin).toContain(PIN_ASSERTION_PREFIX);
-	});
-
-	test('an unexpected EXCEPTION in the named test is NOT a kill', () => {
-		// Replace the named test's first assertion with a thrown error. The
-		// child still prints `(fail) <the named test>`, but the failure is an
-		// exception, not an assertion - so the criterion must REJECT it.
-		// Without this leg the battery would count ANY failure of the named
-		// test as a kill, which is the gap this leg closes.
-		const files = readSurfaces();
-		const pin = files.get(PIN_REL) ?? '';
-		const TARGET = 'expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);';
-		if (!pin.includes(TARGET)) {
-			throw new Error('the pin no longer contains the target assertion');
-		}
-		files.set(
-			PIN_REL,
-			pin.replace(
-				TARGET,
-				"throw new Error('simulated unexpected exception in the named test');",
-			),
-		);
-		scratch = buildScratch(files);
-		const run = runPin(scratch);
-
-		// The child really did fail the named test...
-		expect(run.status).not.toBe(0);
-		expect(run.output).toContain('(fail)');
-		expect(run.output).toContain(AGENTS_TEST);
-		// ...but that failure is not an assertion failure, so it is not a kill.
-		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
-	}, 180_000);
 });

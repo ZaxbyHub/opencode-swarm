@@ -1,6 +1,6 @@
 /**
- * The kill criterion for the guidance-mutation battery
- * (`tests/unit/skills/writing-tests-mock-restore-mutations.test.ts`).
+ * The kill criterion for the guidance-mutation battery, and the harness that
+ * grades it.
  *
  * A mutation "kills" the pin when the pin FAILS. A failing test is not
  * enough, for two separate reasons:
@@ -13,9 +13,17 @@
  *
  * bun prints the error and its assertion signature ABOVE the `(fail)` line, so
  * the block of output that precedes a `(fail)` line is that test's own output.
- * This module holds that criterion on its own so it can be graded directly,
- * rather than only through the mutations that happen to trip it.
+ *
+ * The harness lives here, beside the criterion, so the criterion can be graded
+ * DIRECTLY - by a test that makes the named test throw, and by a test that
+ * makes an EARLIER test print something diagnostic-looking - rather than only
+ * through the mutations that happen to trip it.
  */
+
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { canonicalMkdtemp } from './tmpdir';
 
 /** The result of one run of the pin in a child process. */
 export type PinRun = {
@@ -28,13 +36,7 @@ export type PinRun = {
 };
 
 /**
- * bun's DEFAULT assertion-error prefix: `expect(x).toContain(y)` prints
- * `error: expect(received).toContain(expected)`.
- */
-export const BUN_ASSERTION_ERROR = 'error: expect(';
-
-/**
- * The prefix every CUSTOM assertion message in the pin carries. bun prints the
+ * The prefix every CUSTOM assertion message in the pin carries. bun prints a
  * custom message INSTEAD of its default form, so a criterion that only knew
  * the default form would miss a pin assertion that carries a message. The pin
  * inlines this literal in its messages; the battery checks the pin source for
@@ -43,22 +45,55 @@ export const BUN_ASSERTION_ERROR = 'error: expect(';
 export const PIN_ASSERTION_PREFIX = 'swarm-guidance-pin:';
 
 /**
+ * The two forms an assertion diagnostic can take, as bun prints them: bun's
+ * DEFAULT form (`expect(x).toContain(y)` prints
+ * `error: expect(received).toContain(expected)`) and the pin's own custom
+ * messages, which bun prints instead of the default form.
+ *
+ * A diagnostic must be one of these AT THE START of a line. A line that merely
+ * mentions the prefix somewhere is not a diagnostic.
+ */
+export const ASSERTION_SIGNATURES = [
+	'error: expect(',
+	`error: ${PIN_ASSERTION_PREFIX}`,
+];
+
+/** The files the pin reads, relative to the repository root. */
+export const PIN_REL =
+	'tests/unit/skills/writing-tests-mock-restore-pin.test.ts';
+export const SKILL_REL = '.opencode/skills/writing-tests/SKILL.md';
+export const AGENTS_REL = 'AGENTS.md';
+export const FRAGMENT_REL =
+	'docs/releases/pending/3958-writing-tests-mock-restore-shape.md';
+
+/** Every file a mutation or a criterion probe needs in its scratch tree. */
+export const RELATIVES = [PIN_REL, SKILL_REL, AGENTS_REL, FRAGMENT_REL];
+
+/**
  * The output bun printed for the failing test named `testName`: the block of
  * lines that PRECEDES its `(fail)` line, where bun prints the error and its
  * assertion signature. `null` when that test did not fail.
+ *
+ * The block is cleared at EVERY test-result line, not only at `(fail)` lines.
+ * bun prints a failing test's diagnostic BEFORE its `(fail)` line, so the
+ * block between the previous result line and this one is this test's own
+ * output — and nothing an earlier test printed can leak into it. Clearing at
+ * `(pass)` lines only is what makes the attribution exact: a preceding
+ * passing test that printed something resembling an assertion diagnostic
+ * would otherwise be counted as this test's evidence.
  */
 export function failureBlock(output: string, testName: string): string | null {
 	let block: string[] = [];
 	for (const line of output.split('\n')) {
 		const trimmed = line.trim();
-		if (!trimmed.startsWith('(fail)')) {
-			block.push(line);
+		if (trimmed.startsWith('(pass)') || trimmed.startsWith('(fail)')) {
+			if (trimmed.startsWith('(fail)') && trimmed.includes(testName)) {
+				return block.join('\n');
+			}
+			block = [];
 			continue;
 		}
-		if (trimmed.includes(testName)) {
-			return block.join('\n');
-		}
-		block = [];
+		block.push(line);
 	}
 	return null;
 }
@@ -100,13 +135,15 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// The failure must be an ASSERTION failure in the named test. An
 	// unexpected exception inside that test prints `(fail) <name>` as well, so
 	// the checks above would pass without the pin's assertion ever having
-	// rejected the mutation. An assertion failure is recognised either by
-	// bun's DEFAULT error form or by the pin's own message prefix.
+	// rejected the mutation. The diagnostic must be an `error:` line, and it
+	// must belong to THIS test's own output.
 	const block = failureBlock(run.output, expectedTest);
 	const isAssertionFailure =
-		block !== null &&
-		(block.includes(BUN_ASSERTION_ERROR) ||
-			block.includes(PIN_ASSERTION_PREFIX));
+		block
+			?.split('\n')
+			.some((line) =>
+				ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
+			) ?? false;
 	return (
 		failedLines.length > 0 &&
 		namesExpectedTest &&
@@ -116,4 +153,48 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		notAStartupFailure &&
 		notABrokenProgram
 	);
+}
+
+/** The current content of every file a mutation needs. */
+export function readSurfaces(repo: string): Map<string, string> {
+	const files = new Map<string, string>();
+	for (const rel of RELATIVES) {
+		files.set(rel, readFileSync(join(repo, rel), 'utf-8'));
+	}
+	return files;
+}
+
+/**
+ * A scratch tree mirroring the repository's relative layout, holding the given
+ * content for each file. The pin resolves the surfaces relative to
+ * `process.cwd()`, so the child runs with this tree as its working directory.
+ */
+export function buildScratch(files: Map<string, string>): string {
+	const root = canonicalMkdtemp('pin-mutation-');
+	for (const rel of RELATIVES) {
+		const dest = join(root, rel);
+		mkdirSync(dirname(dest), { recursive: true });
+		writeFileSync(dest, files.get(rel) ?? '', 'utf-8');
+	}
+	return root;
+}
+
+/** Run the pin in a child process against the given scratch tree. */
+export function runPin(root: string): PinRun {
+	const child = spawnSync(
+		'bun',
+		['test', './tests/unit/skills/writing-tests-mock-restore-pin.test.ts'],
+		{
+			cwd: root,
+			encoding: 'utf-8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			timeout: 120000,
+		},
+	);
+	return {
+		status: child.status,
+		output: `${child.stdout ?? ''}\n${child.stderr ?? ''}`,
+		signal: child.signal,
+		error: child.error ? String(child.error.message ?? child.error) : null,
+	};
 }

@@ -29,10 +29,13 @@
  *
  * The pin is whitespace-normalized so a rewrap does not break it.
  *
- * The statement must live in PROSE. The splitter hands a Markdown HEADING its
- * own paragraph, so a heading that carried the marker and every fragment would
- * otherwise satisfy the assertions with the load-bearing guidance removed
- * from the prose. A heading is a title; the guidance is a paragraph of it.
+ * The statement must live in OPERATIVE PROSE. The splitter hands a Markdown
+ * HEADING its own paragraph, so a heading that carried the marker and every
+ * fragment would otherwise satisfy the assertions with the load-bearing
+ * guidance removed from the prose. A block quotation is quoted material, and
+ * an HTML comment is invisible to a reader altogether — the guidance could be
+ * commented out and every assertion would still pass. A LIST ITEM is allowed:
+ * `AGENTS.md` states this rule as a bullet.
  *
  * Every CUSTOM assertion message below starts with `swarm-guidance-pin:`. bun
  * prints a custom message INSTEAD of its default `expect(received).toBe(...)`
@@ -87,6 +90,31 @@ function normalize(text: string): string {
 /** A Markdown heading — `#` through `######`. */
 function isHeading(paragraph: string): boolean {
 	return /^#{1,6}\s/.test(paragraph.trim());
+}
+
+/**
+ * The paragraph must be OPERATIVE guidance: prose a reader sees as guidance.
+ *
+ * Rejecting ATX headings is not enough. A SETEXT heading (`text` underlined
+ * with `===`) is a heading too, and the splitter merges its underline into the
+ * paragraph — so the underline is what identifies it. A BLOCK QUOTATION is
+ * quoted material, not the guidance. And an HTML COMMENT is invisible to a
+ * reader entirely: the guidance could be commented out and every assertion
+ * would still pass.
+ *
+ * A LIST ITEM is operative — `AGENTS.md` states this rule as a bullet — so it
+ * is deliberately allowed.
+ */
+function isOperativeGuidance(paragraph: string): boolean {
+	const p = paragraph.trim();
+	if (isHeading(p)) return false;
+	// A Setext heading's underline, merged into the paragraph by the splitter.
+	if (/[=-]{3,}$/.test(p)) return false;
+	// A block quotation.
+	if (p.startsWith('>')) return false;
+	// Hidden inside an HTML comment.
+	if (p.includes('<!--') || p.includes('-->')) return false;
+	return true;
 }
 
 /**
@@ -158,12 +186,14 @@ function paragraphContaining(text: string, marker: string): string {
 		`swarm-guidance-pin: expected exactly one paragraph containing ${JSON.stringify(marker)}, found ${hits.length}`,
 	).toBe(1);
 	const hit = hits[0] as string;
-	// The statement must live in PROSE. The splitter gives a heading its own
-	// paragraph, so a heading carrying the marker AND every fragment would
-	// satisfy the assertions with the guidance reduced to a title.
+	// The statement must live in OPERATIVE prose. The splitter gives a heading
+	// its own paragraph, so a heading carrying the marker AND every fragment
+	// would satisfy the assertions with the guidance reduced to a title; a
+	// block quotation is quoted material; and an HTML comment is invisible to
+	// a reader, so the guidance could be commented out and still pass.
 	expect(
-		!isHeading(hit),
-		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is a HEADING, not prose: ${hit.slice(0, 120)}`,
+		isOperativeGuidance(hit),
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is not operative prose: ${hit.slice(0, 120)}`,
 	).toBe(true);
 	return hit;
 }
@@ -237,6 +267,53 @@ describe('the Markdown paragraph splitter', () => {
 		].join('\n');
 
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker that appears only in a SETEXT heading is not accepted', () => {
+		// A Setext heading is `text` underlined with `===`. The splitter merges
+		// the underline into the paragraph, so the underline is what identifies
+		// it — an ATX-only check would accept it.
+		const md = [
+			'The heading carries the marker and every fragment',
+			'===',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker that appears only in a BLOCK QUOTATION is not accepted', () => {
+		const md = [
+			'> The quotation carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside an HTML COMMENT is not accepted', () => {
+		// A comment is invisible to a reader: the guidance could be commented
+		// out entirely and every assertion would still pass.
+		const md = [
+			'<!-- The comment carries the marker and every fragment -->',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a LIST ITEM is operative guidance and is accepted', () => {
+		// `AGENTS.md` states this rule as a bullet, so a bullet must count.
+		const md = [
+			'- The bullet carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('bullet');
 	});
 });
 
