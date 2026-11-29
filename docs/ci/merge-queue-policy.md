@@ -134,8 +134,8 @@ fewer concurrent VM slots per host (host-side), not a higher ceiling.
 **Decision: raise `coverage-shard`'s job-level `timeout-minutes` from 45 to 60**,
 superseding the reopening gate above. This is the new decision record that
 the "Status check timeout" section requires for a change to a recorded
-setting; it stands only with the repository owner's approval, recorded on the
-pull request that carries it.
+setting; it stands with the repository owner's approval, given on
+2026-11-29 and recorded on the pull request that carries it.
 
 **Evidence.** The premise of the reopening gate — that a kill at 45m is slot
 contention on a ~24-minute shard — no longer holds. In every code-PR
