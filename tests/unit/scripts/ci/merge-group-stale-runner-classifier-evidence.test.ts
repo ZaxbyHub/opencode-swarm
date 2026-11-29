@@ -354,6 +354,45 @@ describe('accepted runner evidence is bound to one job at the point of use', () 
 		}
 	});
 
+	test('a pool-labelled cell that failed with no failed step recorded still gets its log, and is an evidence gap', () => {
+		const failed: JobSummary = {
+			...checkoutDeath(CELL, 21),
+			steps: [
+				{ name: 'Set up job', conclusion: 'success' },
+				{ name: CHECKOUT_STEP, conclusion: 'success' },
+			],
+		};
+		const requested: string[] = [];
+		const lines: string[] = [];
+		const io = {
+			ghJson: (args: string[]): unknown => {
+				if (args[0] === 'run')
+					return { jobs: [failed, green('detect-release', 1)] };
+				requested.push(args[1]);
+				return poolRecord();
+			},
+			ghText: (args: string[]): string => {
+				requested.push(args[1]);
+				return '';
+			},
+			log: (line: string): void => {
+				lines.push(line);
+			},
+			err: (): void => {},
+		};
+		expect(() => runCli(['--run', RUN], io)).not.toThrow();
+		// The detail, then the log: the log request depends on conclusion,
+		// provenance and id, not on what the steps recorded.
+		expect(requested).toEqual([
+			'repos/{owner}/{repo}/actions/jobs/21',
+			'repos/{owner}/{repo}/actions/jobs/21/logs',
+		]);
+		expect(lines[0]).toBe(`unknown run=${RUN}`);
+		expect(lines[1]).toBe(
+			`reason: evidence gap: ${CELL} failed without attributable step evidence; fetched logs, if any, were not consulted; pool legs not green: ${CELL} (failure)`,
+		);
+	});
+
 	test('evidence counts only for the run it was accepted for', () => {
 		const death = checkoutDeath(CELL, 21);
 		expect(acceptRunnerEvidence(death, poolRecord(), RUN)).toBe(true);

@@ -306,6 +306,18 @@ describe('a checkout death in a switch-conditional cell', () => {
 			`real work-phase failure in ${CELL}; runner unknown, not green: ${CELL} (failure)`,
 		);
 	});
+
+	test('with pool labels but no failed step recorded, is an evidence gap, not a work failure', () => {
+		const failed = job(CELL, 22, [SET_UP, step(CHECKOUT_STEP, 'success')]);
+		const result = classify([
+			withEvidence(failed, POOL_LABELS),
+			green('detect-release', 1),
+		]);
+		expect(result.verdict).toBe('unknown');
+		expect(result.reason).toBe(
+			`evidence gap: ${CELL} failed without attributable step evidence; fetched logs, if any, were not consulted; pool legs not green: ${CELL} (failure)`,
+		);
+	});
 });
 
 describe('the runner-stale-clone reason says only what the evidence shows', () => {
