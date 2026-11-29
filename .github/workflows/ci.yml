@@ -1072,17 +1072,21 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
-    # 45m: a typical shard is ~24 min on GitHub-hosted runners and the
-    # physical self-hosted host; the self-hosted VM's 8 concurrent slots ran
-    # shards past the old 30-minute ceiling (4 of 6 killed at exactly 30m in
-    # the first fully-routed batch, cancelling the group). 45m covers a ~2x
-    # slot slowdown against the host instances; the merge queue's
-    # check_response_timeout is 90m so worst-case shard+aggregator stays well
-    # inside it. The per-file retry budget (2 retries at up to 60 s each) can
-    # add minutes on a flaky window, and a false-positive shard cancellation
-    # costs the whole merge group a requeue — headroom is cheaper than that
-    # (issue #2341).
-    timeout-minutes: 45
+    # 60m: a requeue-priced headroom decision, recorded in
+    # docs/ci/merge-queue-policy.md "Coverage shard job ceiling". A shard
+    # measured ~24 min when the ceiling was raised to 45m (PR #3404, after
+    # the self-hosted VM's 8 concurrent slots ran 4 of 6 shards past 30m). On
+    # 2026-11-29 every shard measured 29-45m in each merge-group build and
+    # 7 of 9 code-PR builds lost at least one shard to the 45m ceiling
+    # ("exceeded the maximum execution time of 45m0s"), which fail-closed the
+    # aggregator and evicted the group. 60m clears the longest shard that has
+    # completed (44.7m) with about a third in hand; the merge queue's
+    # check_response_timeout is 180m, so worst-case shard (60m) + aggregator
+    # (10m) stays inside it. The per-file retry budget (2 retries at up to 60
+    # s each) can add minutes on a flaky window, and a false-positive shard
+    # cancellation costs the whole merge group a requeue — headroom is
+    # cheaper than that (issue #2341).
+    timeout-minutes: 60
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
       # per-job RUNNER_TEMP (emptied by the runner each job) so files left by
