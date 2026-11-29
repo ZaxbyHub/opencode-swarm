@@ -145,12 +145,17 @@ const RAW_HTML_BLOCKS: [RegExp, RegExp][] = [
  * inside one would otherwise satisfy the pin while being invisible.
  */
 class HiddenHtml {
-	private readonly stack: string[] = [];
+	private readonly stack: { name: string; hides: boolean }[] = [];
 
 	/**
 	 * Fold a line into the state and report whether the line is inside a
 	 * hiding container. Inline code spans are stripped first, so a `<file>`
 	 * mentioned in prose is not mistaken for a tag.
+	 *
+	 * EVERY known container open is tracked, not only the hiding ones: a close
+	 * must match its own open, or an ordinary `</div>` would end an enclosing
+	 * `<div hidden>` and the guidance after it would be treated as visible
+	 * while it is still inside the hidden container.
 	 */
 	scan(line: string): boolean {
 		const bare = line.replace(/`[^`]*`/g, '');
@@ -161,20 +166,29 @@ class HiddenHtml {
 			const name = (rawName as string).toLowerCase();
 			if (HTML_CONTAINER_TAGS.has(name)) {
 				if (slash === '/') {
-					const at = this.stack.lastIndexOf(name);
-					if (at !== -1) this.stack.length = at;
+					// Close the topmost open with this name, and anything
+					// nested inside it.
+					for (let i = this.stack.length - 1; i >= 0; i--) {
+						if (this.stack[i]?.name === name) {
+							this.stack.length = i;
+							break;
+						}
+					}
 				} else if (
 					!HTML_VOID_TAGS.has(name) &&
-					!attrs.trimEnd().endsWith('/') &&
-					(/(^|\s)hidden(\s|=|$)/i.test(attrs) ||
-						/display\s*:\s*none/i.test(attrs))
+					!attrs.trimEnd().endsWith('/')
 				) {
-					this.stack.push(name);
+					this.stack.push({
+						name,
+						hides:
+							/(^|\s)hidden(\s|=|$)/i.test(attrs) ||
+							/display\s*:\s*none/i.test(attrs),
+					});
 				}
 			}
 			m = HTML_TAG.exec(bare);
 		}
-		return this.stack.length > 0;
+		return this.stack.some((entry) => entry.hides);
 	}
 }
 

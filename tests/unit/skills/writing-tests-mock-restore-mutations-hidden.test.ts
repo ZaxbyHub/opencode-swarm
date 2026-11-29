@@ -18,6 +18,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
 	buildScratch,
+	isScopedKill,
 	readSurfaces,
 	runPin,
 	SKILL_REL,
@@ -219,9 +220,13 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 			mutation.apply(files);
 			scratch = buildScratch(files);
 			const run = runPin(scratch);
+			// The SAME scoped kill invariant the content battery applies: an
+			// ASSERTION failure in the EXPECTED named test, with normal
+			// nonzero termination. Checking the status, a `(fail)` line and the
+			// test name independently would let an unrelated failure - or an
+			// exception in the named test - pass as a kill.
 			expect(run.status).not.toBe(0);
-			expect(run.output).toContain('(fail)');
-			expect(run.output).toContain(mutation.expectFail as string);
+			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 		}, 180_000);
 	}
 });
