@@ -82,9 +82,10 @@ describe('the Markdown paragraph splitter', () => {
 	});
 
 	test('a marker that appears only in a SETEXT heading is not accepted', () => {
-		// A Setext heading is `text` underlined with `===`. The splitter merges
-		// the underline into the paragraph, so the underline is what identifies
-		// it — an ATX-only check would accept it.
+		// A Setext heading is `text` underlined with `===`. The underline is
+		// what makes the paragraph a heading, so the splitter recognises the
+		// underline and turns the paragraph it underlines into a heading — an
+		// ATX-only check would accept it.
 		const md = [
 			'The heading carries the marker and every fragment',
 			'===',
@@ -184,6 +185,17 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a SETEXT heading is recognised by the UNDERLINE that follows it', () => {
+		// The underline is what makes the paragraph a heading, so the splitter
+		// recognises the underline and turns the paragraph it underlines into a
+		// heading - it does not merge the underline into the paragraph.
+		const md = ['The heading text', '==='].join('\n');
+		const paras = paragraphs(md);
+		expect(paras).toHaveLength(1);
+		expect(paras[0]?.kind).toBe('heading');
+		expect(paras[0]?.text).not.toContain('===');
+	});
+
 	test('a marker inside an INDENTED code block is not accepted', () => {
 		// CommonMark renders four-space-indented code as a code block. The
 		// indentation was discarded, so a guidance paragraph indented under a
@@ -249,6 +261,23 @@ describe('the Markdown paragraph splitter', () => {
 		const md = [
 			'> Introductory quotation.',
 			'The continuation carries the marker and every fragment',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
+		// A `<script>` block's content is not rendered as Markdown, so guidance
+		// inside one is not guidance - but the helper tracked HTML COMMENTS
+		// only, so the block's contents looked like ordinary prose.
+		const md = [
+			'<script>',
+			'',
+			'The script carries the marker and every fragment',
+			'',
+			'</script>',
+			'',
+			'The prose after it does not.',
 		].join('\n');
 
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();

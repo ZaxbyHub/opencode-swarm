@@ -64,6 +64,18 @@ function opensFence(line: string): [string, number] | null {
 }
 
 /**
+ * The RAW HTML BLOCK elements CommonMark recognises, with the pattern that
+ * closes each one. Their content is not rendered as Markdown, so guidance
+ * inside one is not guidance.
+ */
+const RAW_HTML_BLOCKS: [RegExp, RegExp][] = [
+	[/^<script[\s>]/i, /<\/script\s*>/i],
+	[/^<pre[\s>]/i, /<\/pre\s*>/i],
+	[/^<style[\s>]/i, /<\/style\s*>/i],
+	[/^<textarea[\s>]/i, /<\/textarea\s*>/i],
+];
+
+/**
  * Whether a line CLOSES an open fence: a run of the SAME character, at least
  * as long as the run that opened it, followed by NOTHING but spaces or tabs.
  *
@@ -143,6 +155,8 @@ function paragraphs(text: string): Paragraph[] {
 	let fenceLen = 3;
 	let inComment = false;
 	let inIndentedCode = false;
+	let inRawHtml = false;
+	let rawHtmlClose: RegExp = /$/;
 
 	const flush = (): void => {
 		if (current.length > 0) {
@@ -175,6 +189,23 @@ function paragraphs(text: string): Paragraph[] {
 			inFence = true;
 			fenceChar = opened[0];
 			fenceLen = opened[1];
+			continue;
+		}
+		// A RAW HTML BLOCK: `<script>`, `<pre>`, `<style>` or `<textarea>` and
+		// everything up to its closing tag. Its content is NOT rendered as
+		// Markdown, so guidance inside one is not guidance — but the helper
+		// tracked HTML COMMENTS only, so a `<script>` block left its contents
+		// looking like ordinary prose. The block's lines are skipped, exactly
+		// as a fenced block's are, so guidance inside one is simply not found.
+		if (inRawHtml) {
+			if (rawHtmlClose.test(trimmed)) inRawHtml = false;
+			continue;
+		}
+		const rawHtmlOpen = RAW_HTML_BLOCKS.find(([open]) => open.test(trimmed));
+		if (rawHtmlOpen) {
+			flush();
+			inRawHtml = true;
+			rawHtmlClose = rawHtmlOpen[1];
 			continue;
 		}
 		// An INDENTED code block: four spaces of indentation, relative to the
