@@ -19,14 +19,25 @@
  *                the pin must still PASS.
  *
  * A kill must be a scoped assertion failure in the named test. A bare "(fail)"
- * is not enough — an unrelated failing test would satisfy it — and a timeout,
- * an import error or a startup failure is never a kill.
+ * is not enough — an unrelated failing test would satisfy it, and so would an
+ * unexpected EXCEPTION inside the named test, which prints "(fail) <name>" too
+ * without the pin's own assertion ever having rejected the mutation. A
+ * timeout, an import error or a startup failure is never a kill.
+ *
+ * The criterion itself lives in `tests/helpers/mock-restore-kill-criterion.ts`
+ * so it can be graded directly, and the last leg in this file grades it: it
+ * makes the named test THROW, and proves the criterion rejects that.
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import {
+	isScopedKill,
+	PIN_ASSERTION_PREFIX,
+	type PinRun,
+} from '../../helpers/mock-restore-kill-criterion';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const REPO = process.cwd();
@@ -301,6 +312,25 @@ const MUTATIONS: Mutation[] = [
 				),
 			),
 	},
+	{
+		// The pin requires the statement to live in PROSE. Turning the whole
+		// limitation paragraph into a HEADING keeps every fragment present in
+		// the file but reduces the guidance to a title - and the pin must
+		// catch that, or the guidance could be replaced by a heading that
+		// merely quotes it.
+		label: 'skill: turn the limitation paragraph into a HEADING',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'**Additional critical limitation (Bun v1.3.11):**',
+					'## Additional critical limitation (Bun v1.3.11):',
+				),
+			),
+	},
 ];
 
 const RELATIVES = [PIN_REL, SKILL_REL, AGENTS_REL, FRAGMENT_REL];
@@ -332,15 +362,6 @@ function readSurfaces(): Map<string, string> {
 	return files;
 }
 
-type PinRun = {
-	status: number | null;
-	output: string;
-	/** The termination signal, if the child was KILLED (e.g. by the spawn timeout). */
-	signal: NodeJS.Signals | null;
-	/** A spawn/timeout error, if the child never ran or was cut short. */
-	error: string | null;
-};
-
 function runPin(root: string): PinRun {
 	const child = spawnSync(
 		'bun',
@@ -358,50 +379,6 @@ function runPin(root: string): PinRun {
 		signal: child.signal,
 		error: child.error ? String(child.error.message ?? child.error) : null,
 	};
-}
-
-/**
- * A kill must be a scoped assertion failure IN THE EXPECTED TEST. A bare
- * "(fail)" is not enough: an unrelated failing test would satisfy it. A
- * timeout, an import error, a startup failure or a missing test file is never
- * a kill.
- */
-function isScopedKill(run: PinRun, expectedTest: string): boolean {
-	// The failure marker and the expected test name must appear on the SAME
-	// line. Checking them independently would count a kill whenever the
-	// expected test passed and some OTHER test failed.
-	const failedLines = run.output
-		.split('\n')
-		.filter((line) => line.includes('(fail)'));
-	const namesExpectedTest = failedLines.some((line) =>
-		line.includes(expectedTest),
-	);
-	// The child must have TERMINATED NORMALLY. A child that printed the
-	// expected failure and then hung until the spawn timeout killed it is
-	// NOT a kill: `spawnSync` reports that as a signal (and/or an error),
-	// not as a normal exit. Rejecting timeout TEXT alone is not enough.
-	const terminatedNormally =
-		run.signal === null && run.error === null && run.status !== null;
-	const notATimeout = !/timed out|timeout of/i.test(run.output);
-	const notAStartupFailure =
-		!run.output.includes('Cannot find module') &&
-		!run.output.includes('Cannot find package') &&
-		!run.output.includes('did not match any test files') &&
-		!run.output.includes('ENOENT');
-	// The program must not have broken: a parse error or an unhandled error
-	// between tests is not a kill either.
-	const notABrokenProgram =
-		!run.output.includes('Unhandled error between tests') &&
-		!run.output.includes('error: Unexpected') &&
-		!run.output.includes('SyntaxError');
-	return (
-		failedLines.length > 0 &&
-		namesExpectedTest &&
-		terminatedNormally &&
-		notATimeout &&
-		notAStartupFailure &&
-		notABrokenProgram
-	);
 }
 
 describe('the guidance text pin bites, and only bites', () => {
@@ -428,4 +405,46 @@ describe('the guidance text pin bites, and only bites', () => {
 			}
 		}, 180_000);
 	}
+});
+
+describe('the kill criterion itself', () => {
+	test('the pin source still carries the message prefix the criterion keys on', () => {
+		// The criterion recognises a pin assertion failure by bun's default
+		// error form OR by the pin's own message prefix. That prefix must
+		// still exist in the pin it grades: if the pin's messages were
+		// reworded, this leg would fail rather than silently turning every
+		// custom-message kill into a non-kill.
+		const pin = readFileSync(join(REPO, PIN_REL), 'utf-8');
+		expect(pin).toContain(PIN_ASSERTION_PREFIX);
+	});
+
+	test('an unexpected EXCEPTION in the named test is NOT a kill', () => {
+		// Replace the named test's first assertion with a thrown error. The
+		// child still prints `(fail) <the named test>`, but the failure is an
+		// exception, not an assertion - so the criterion must REJECT it.
+		// Without this leg the battery would count ANY failure of the named
+		// test as a kill, which is the gap this leg closes.
+		const files = readSurfaces();
+		const pin = files.get(PIN_REL) ?? '';
+		const TARGET = 'expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				"throw new Error('simulated unexpected exception in the named test');",
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		// The child really did fail the named test...
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('(fail)');
+		expect(run.output).toContain(AGENTS_TEST);
+		// ...but that failure is not an assertion failure, so it is not a kill.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
 });

@@ -29,6 +29,16 @@
  *
  * The pin is whitespace-normalized so a rewrap does not break it.
  *
+ * The statement must live in PROSE. The splitter hands a Markdown HEADING its
+ * own paragraph, so a heading that carried the marker and every fragment would
+ * otherwise satisfy the assertions with the load-bearing guidance removed
+ * from the prose. A heading is a title; the guidance is a paragraph of it.
+ *
+ * Every CUSTOM assertion message below starts with `swarm-guidance-pin:`. bun
+ * prints a custom message INSTEAD of its default `expect(received).toBe(...)`
+ * form, so the mutation battery's kill criterion needs a stable way to
+ * recognise a pin assertion failure whichever matcher rejected it.
+ *
  * The behaviour the prose asserts was executed against this Bun and every
  * claim holds — see the probe receipt referenced by the PR's closure ledger.
  */
@@ -72,6 +82,11 @@ const SKILL_RULE1_MARKER =
 /** Collapse all whitespace runs so a rewrap does not break the pin. */
 function normalize(text: string): string {
 	return text.replace(/\s+/g, ' ').trim();
+}
+
+/** A Markdown heading — `#` through `######`. */
+function isHeading(paragraph: string): boolean {
+	return /^#{1,6}\s/.test(paragraph.trim());
 }
 
 /**
@@ -127,7 +142,8 @@ function paragraphs(text: string): string[] {
 
 /**
  * The single paragraph that contains `marker`. Asserts the marker is
- * unambiguous — exactly one paragraph may carry it.
+ * unambiguous — exactly one paragraph may carry it — and that the paragraph is
+ * PROSE rather than a heading.
  */
 function paragraphContaining(text: string, marker: string): string {
 	// Normalize BOTH sides before matching. A rewrap can introduce indentation
@@ -139,9 +155,17 @@ function paragraphContaining(text: string, marker: string): string {
 		.filter((p) => p.includes(needle));
 	expect(
 		hits.length,
-		`expected exactly one paragraph containing ${JSON.stringify(marker)}, found ${hits.length}`,
+		`swarm-guidance-pin: expected exactly one paragraph containing ${JSON.stringify(marker)}, found ${hits.length}`,
 	).toBe(1);
-	return hits[0] as string;
+	const hit = hits[0] as string;
+	// The statement must live in PROSE. The splitter gives a heading its own
+	// paragraph, so a heading carrying the marker AND every fragment would
+	// satisfy the assertions with the guidance reduced to a title.
+	expect(
+		!isHeading(hit),
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is a HEADING, not prose: ${hit.slice(0, 120)}`,
+	).toBe(true);
+	return hit;
 }
 
 function read(relative: string): string {
@@ -200,6 +224,19 @@ describe('the Markdown paragraph splitter', () => {
 			'the marker text',
 		].join('\n');
 		expect(() => paragraphContaining(md, 'the marker text')).toThrow();
+	});
+
+	test('a marker that appears only in a HEADING is not accepted as prose', () => {
+		// The splitter gives a heading its own paragraph, so a heading that
+		// carries the marker would otherwise be accepted as the paragraph that
+		// carries the statement — and the guidance could be reduced to a title.
+		const md = [
+			'## The heading carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 });
 
