@@ -37,28 +37,42 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		const skill = readNormalized(CANONICAL_SKILL);
 
 		// The mechanism: a namespace read at call or restore time returns the mock.
-		expect(skill).toContain('a namespace read at call time or restore time returns the MOCK, not the original module');
+		expect(skill).toContain(
+			'a namespace read at call time or restore time returns the MOCK, not the original module',
+		);
 
 		// The two live consequences that make the mechanism actionable.
-		expect(skill).toContain('spreading the live namespace at restore time re-registers the poisoned export');
+		expect(skill).toContain(
+			'spreading the live namespace at restore time re-registers the poisoned export',
+		);
 		expect(skill).toContain('re-enters itself');
 
 		// The required restore shape.
-		expect(skill).toContain('Capture the original exports BEFORE `mock.module(...)` and delegate to those captures');
+		expect(skill).toContain(
+			'Capture the original exports BEFORE `mock.module(...)` and delegate to those captures',
+		);
 		expect(skill).toContain('const realRm = realFs.rm;');
 
 		// Rule 1 must keep the spread for the OTHER exports and require the
 		// capture for the overridden ones.
-		expect(skill).toContain('Capture the real exports before registering the mock and delegate to those captures');
+		expect(skill).toContain(
+			'Capture the real exports before registering the mock and delegate to those captures',
+		);
 	});
 
 	test('AGENTS.md invariant 7 carries the same rule', () => {
 		const agents = readNormalized(AGENTS);
 
 		expect(agents).toContain('Bun `mock.module` restore semantics');
-		expect(agents).toContain('`mock.restore()` does NOT undo a `mock.module` registration');
-		expect(agents).toContain('a namespace read at call time or restore time returns the MOCK, not the original module');
-		expect(agents).toContain('Capture the original exports BEFORE `mock.module(...)` and delegate to those captures');
+		expect(agents).toContain(
+			'`mock.restore()` does NOT undo a `mock.module` registration',
+		);
+		expect(agents).toContain(
+			'a namespace read at call time or restore time returns the MOCK, not the original module',
+		);
+		expect(agents).toContain(
+			'Capture the original exports BEFORE `mock.module(...)` and delegate to those captures',
+		);
 		expect(agents).toContain('const realRm = realFs.rm;');
 	});
 });
