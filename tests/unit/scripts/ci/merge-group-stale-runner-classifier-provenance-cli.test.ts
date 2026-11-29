@@ -297,6 +297,28 @@ describe('the CLI attributes a conditional cell only on accepted runner evidence
 		expect(out[0]).toBe('unknown run=777');
 	});
 
+	test('still requests a log for a conditional cell that failed after checkout, once pool labels are accepted', () => {
+		const afterCheckout: JobSummary = {
+			...checkoutDeath(CELL, CELL_ID),
+			steps: [
+				{ name: 'Set up job', conclusion: 'success' },
+				{ name: CHECKOUT_STEP, conclusion: 'success' },
+				{ name: 'Run tests', conclusion: 'failure' },
+			],
+		};
+		const { calls, out, io } = harness({
+			payloadJobs: [afterCheckout, green('detect-release', 1)],
+			rest: bound(POOL),
+			log: SIGNATURE,
+		});
+		expect(run(io)).toBe(0);
+		expect(calls).toEqual([RUN_VIEW, LOOKUP, LOG_FETCH]);
+		expect(out[0]).toBe('test-failure run=777');
+		expect(out[1]).toBe(
+			`reason: real work-phase failure in ${CELL}; pool legs not green: ${CELL} (failure)`,
+		);
+	});
+
 	test('leaves the cell unverified when the request throws', () => {
 		const { calls, out, io } = harness({
 			rest: () => {

@@ -279,6 +279,33 @@ describe('a checkout death in a switch-conditional cell', () => {
 			'other checkout deaths: unit (macos-latest, 1)',
 		);
 	});
+
+	test('a work failure in a conditional cell takes its labels, and is never a pool incident', () => {
+		// Labels set provenance whatever the cell failed at. A work failure
+		// decides the verdict first, so the signature in its log is not read.
+		const base = [green('detect-release', 1)];
+		const onPool = classify(
+			[withEvidence(workFailure(CELL, 22), POOL_LABELS), ...base],
+			logsOf([22, SIGNATURE]),
+		);
+		const onHosted = classify(
+			[withEvidence(workFailure(CELL, 22), HOSTED_LABELS), ...base],
+			logsOf([22, SIGNATURE]),
+		);
+		const unverified = classify([workFailure(CELL, 22), ...base]);
+		expect(onPool.verdict).toBe('test-failure');
+		expect(onPool.reason).toBe(
+			`real work-phase failure in ${CELL}; pool legs not green: ${CELL} (failure)`,
+		);
+		expect(onHosted.verdict).toBe('test-failure');
+		expect(onHosted.reason).toBe(
+			`real work-phase failure in ${CELL}; hosted legs not green: ${CELL} (failure)`,
+		);
+		expect(unverified.verdict).toBe('test-failure');
+		expect(unverified.reason).toBe(
+			`real work-phase failure in ${CELL}; runner unknown, not green: ${CELL} (failure)`,
+		);
+	});
 });
 
 describe('the runner-stale-clone reason says only what the evidence shows', () => {

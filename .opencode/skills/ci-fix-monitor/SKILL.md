@@ -240,11 +240,13 @@ job-detail request leaves the cell unverified; the dedicated diagnostic
 labels set a cell's provenance whatever it failed at — a conditional work
 failure with pool labels is named under `pool legs not green` and gets a log
 request — but only a pool checkout death can support `runner-stale-clone`.
-The verdict is decided in a fixed order: a work failure wins first, an
-evidence gap next, and only then does checkout provenance decide whether a
-death is explained — a pool checkout death is `runner-stale-clone` when
-every other failure is a `unit-passed` cascade, and a checkout death of any
-other provenance is an unexplained failure, `unknown`. Two clauses are
+The verdict is decided in a fixed order: a work failure wins first and gives
+`test-failure`; an evidence gap comes next and gives `unknown` for missing
+evidence; only then does checkout provenance decide whether a death is
+explained — `runner-stale-clone` needs at least one pool checkout death and no
+failing job that is anything else than a pool checkout death or a `unit-passed`
+cascade, and a checkout death of any other provenance is an unexplained
+failure, `unknown`. Two clauses are
 appended to a reason when they have entries: one names each leg whose
 conclusion is neither success nor skipped and that is neither a checkout
 death nor a `unit-passed` cascade, by its provenance; the other names each
@@ -275,9 +277,11 @@ confirmation, which only a `runner-stale-clone` reason then shows, as
   run carries gets no request (a payload row that degrades keeps its id), so
   such a death is unverified. With no accepted labels it is unverified
   (`checkout death with unknown runner`); with accepted hosted labels it is a
-  known-hosted death (`unexplained failure`), and no pool hint is given.
-  Either way — unless a real work failure outranks it — the verdict is
-  `unknown`.
+  known-hosted death, and no pool hint is given. Either way the verdict is
+  `unknown`, unless a real work failure outranks it and makes the verdict
+  `test-failure`. When another failing job lacks step evidence, the verdict is
+  still `unknown` and only the reason differs: `evidence gap`, which does not
+  name a known-hosted death, instead of `unexplained failure in …`, which does.
 - `test-failure` outranks a coexisting checkout death: a real failing job is
   named in the reason, and checkout deaths are split into pool-provenance and
   other; read the failing job's log. `unknown`: evidence gap or unexplained
