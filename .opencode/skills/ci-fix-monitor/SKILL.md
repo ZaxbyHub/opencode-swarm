@@ -235,13 +235,16 @@ confirmation only, and it is read only on the way to a
 a log, whether or not one was requested, and none quotes one (the evidence-gap
 reason says the logs were not consulted). It exits 0 for every verdict and 1
 only for a usage error or when the run's job list cannot be read. A failed
-job-detail request leaves the cell unverified; the reason names it when the
-cell died at checkout (`checkout death with unknown runner`). A cell that
-failed elsewhere, or whose steps show nothing attributable, is reported by
-what its steps show — a work failure or an evidence gap — and its runner
-does not change that verdict. A failed log request loses only the
-confirmation, which only a `runner-stale-clone` reason then shows, as
-`step evidence only` for that job.
+job-detail request leaves the cell unverified; the dedicated diagnostic
+(`checkout death with unknown runner`) names checkout deaths only. A failing
+conditional cell that ended any other way is reported by the normal verdict
+precedence — a real work failure first, then an evidence gap, then an
+unexplained failure — and a leg that ended cancelled or timed out is named
+as `runner unknown, not green`. None of these places the cell on the pool,
+and when a work failure wins the verdict, only checkout deaths are named
+unverified beside it. A failed log request loses only the confirmation,
+which only a `runner-stale-clone` reason then shows, as `step evidence
+only` for that job.
 
 - `runner-stale-clone`: jobs with pool runner provenance died at their
   `actions/checkout` step and every other failing job is explained. Read the

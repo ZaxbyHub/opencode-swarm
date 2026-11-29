@@ -11,13 +11,15 @@ import {
 const RUN = '777';
 
 /*
- * A job id that more than one row of the run carries gets no request and no
- * attribution (PR #3969). The rule is only as good as the normalized copies
- * it reads, so a row must not be able to hide its id: not by degrading, not
- * by keeping it where object spread would not copy it, and not by being a
- * function. And a copy holds what validation read, because every field is
- * read once. The classifier ships with the switch off, so these hold the
- * moment it merges.
+ * A job id that more than one row of the run carries gets no request, and
+ * accepted runner evidence counts for neither row (PR #3969): a
+ * switch-conditional cell with a shared id is left unverified, while a job
+ * that is unconditionally pool-routed keeps its routing-table provenance.
+ * The rule is only as good as the normalized copies it reads, so a row
+ * must not be able to hide its id: not by degrading, not by keeping it
+ * where object spread would not copy it, and not by being a function. And
+ * a copy holds what validation read, because every field is read once. The
+ * classifier ships with the switch off, so these hold the moment it merges.
  */
 
 const CHECKOUT_STEP =
@@ -132,7 +134,7 @@ function assertUnverified(
 	);
 }
 
-describe('a job id that two rows carry gets no request and no attribution', () => {
+describe('a job id that two rows carry gets no request, and accepted evidence counts for neither', () => {
 	test('a degraded row keeps its id, so it cannot hide that an id is shared', () => {
 		// A row whose name is not a string degrades, but it is still a job of
 		// this run carrying the cell's id.
