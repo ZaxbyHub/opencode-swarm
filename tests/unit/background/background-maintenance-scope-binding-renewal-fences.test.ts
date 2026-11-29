@@ -53,8 +53,6 @@ import {
 } from './scope-binding-renewal-fixtures';
 
 const STALE_TIMEOUT_MS = 30 * MINUTE;
-const OVERLAY_REFUSAL =
-	'renewal refused: SCOPE_BINDING_STALE (Renewal refused: the generation carries a local revocation or retirement overlay.)';
 
 describe('maintenance scope-binding renewal fences (PR #3971)', () => {
 	let dir = '';
@@ -131,7 +129,23 @@ describe('maintenance scope-binding renewal fences (PR #3971)', () => {
 			}
 			const reasons = renewalReasons(dir, reservationId);
 			expect(reasons).toHaveLength(3);
-			expect(new Set(reasons)).toEqual(new Set([OVERLAY_REFUSAL]));
+			// Round-4 durable layering (New-2): the failed teardown now commits
+			// a terminal deny-ledger entry BEFORE the delete attempt, so the
+			// row is filtered out of every authorization view — the renewal
+			// helper finds no claimable binding and records that, instead of
+			// the round-3 in-memory overlay refusal. The outcome this fence
+			// pins is unchanged: no renewal, no deadline movement, no
+			// authorization, at any revision and past expiry.
+			expect(reasons).toEqual([
+				'no claimed binding for this dispatch',
+				'no claimed binding for this dispatch',
+				'no claimed binding for this dispatch',
+			]);
+			// And the deny is durable: it survives a restart (no in-memory
+			// overlay, fresh store handles) — the round-4 acceptance shape.
+			clearScopeBindings();
+			closeAllProjectDbs();
+			expect(authorization()).not.toBe('found');
 			clock.set(claimed.expiresAt + MINUTE);
 			expect(authorization()).not.toBe('found');
 		});

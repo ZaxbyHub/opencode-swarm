@@ -1766,11 +1766,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/scope/scope-persistence.ts'],
 		writerCitations: [
-		'src/scope/scope-persistence.ts:1700 writeScopeToDisk (v1 projection) / :1776 writeScopeBindingToDisk (v2) / :2612 claimScopeBindingForChildDurably / :2861 replaceExistingScopeDeclaration / :2231 tombstoneScopeBinding / :2310 refreshScopeBindingLease / :2519 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2337 refreshScopeBindingLeaseAgainst) / :867 transitionScopeBindingState / :990 importScopeBindingStateRows',
+		'src/scope/scope-persistence.ts:1748 writeScopeToDisk (v1 projection) / :1824 writeScopeBindingToDisk (v2) / :2689 claimScopeBindingForChildDurably / :2938 replaceExistingScopeDeclaration / :2286 tombstoneScopeBinding / :2373 refreshScopeBindingLease / :2596 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2400 refreshScopeBindingLeaseAgainst) / :915 transitionScopeBindingState / :1038 importScopeBindingStateRows',
 	],
 	readerCitations: [
-		'src/scope/scope-persistence.ts:3949 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
-		'src/scope/scope-persistence.ts:1321 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
+		'src/scope/scope-persistence.ts:4026 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
+		'src/scope/scope-persistence.ts:1369 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
 		],
 		schemaVersion: 'v1 projection + v2 exact-generation bindings (v1 never authorizes: :1933)',
 		stateClass: 'authoritative',

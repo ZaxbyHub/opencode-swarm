@@ -495,6 +495,54 @@ function markAdmissionPendingWithinTransaction(
 	if (ledgerFailure) return ledgerFailure;
 	return null;
 }
+
+/**
+ * New-2 (PR #3971 round 4): durable retirement-request deny evidence. The
+ * in-memory retirement intent of a failed teardown dies with its process,
+ * and the shared terminal sink's own ledger write rolls back together with
+ * the failed row delete — they share one transaction. This records the
+ * terminal deny-ledger entry for the exact generation in its OWN
+ * transaction, BEFORE the sink runs, so a delete that cannot complete (the
+ * injected-fault class, a lost row race) still leaves durable evidence:
+ * the renewal CAS refuses the generation — another process cannot advance
+ * the row past the request — and the authorization gate's terminal-entry
+ * filter (revision-ungated, #3889/v4c) keeps denying after the requesting
+ * process restarts. Idempotent with the sink's own write on the success
+ * path (same entry content).
+ */
+function recordRetirementRequestDeny(
+	directory: string,
+	binding: Pick<
+		ScopeBinding,
+		'bindingId' | 'generationId' | 'revision' | 'expiresAt'
+	>,
+): ScopePersistenceFailure | null {
+	const now = Date.now();
+	try {
+		withCoordinationTransaction(directory, () => {
+			const ledgerFailure = writeDenyLedgerWithinTransaction(
+				directory,
+				(entries) => {
+					entries[binding.generationId] = {
+						bindingId: binding.bindingId,
+						kind: 'terminal',
+						revision: binding.revision + 1,
+						at: now,
+						rowExpiresAt: binding.expiresAt,
+					};
+				},
+			);
+			if (ledgerFailure) throw new Error(ledgerFailure.message);
+		});
+	} catch (error) {
+		return persistenceFailure(
+			`Retirement request deny evidence failed to commit: ${
+				error instanceof Error ? error.message : 'unknown coordination error'
+			}`,
+		) as ScopePersistenceFailure;
+	}
+	return null;
+}
 // ---- end deny ledger ----
 
 const lockfileWithSync = lockfile as typeof lockfile & {
@@ -2192,6 +2240,13 @@ export function clearScopeBindingFromDisk(input: {
 		writeScopeBindingShadow(input.directory, current);
 		return { ok: true, value: current };
 	}
+	// New-2 (PR #3971 round 4): the retirement request becomes durable
+	// BEFORE the sink runs. Its own small transaction survives a failed
+	// row delete (the sink's ledger write would roll back with it), so
+	// another process's renewals cannot advance the row past the request
+	// and the deny outlives this process across a restart.
+	const requestDeny = recordRetirementRequestDeny(input.directory, current);
+	if (requestDeny) return requestDeny;
 	const now = Date.now();
 	const tombstone: ScopeBinding = {
 		...current,
@@ -2262,6 +2317,14 @@ export async function tombstoneScopeBinding(
 		};
 	}
 	if (current.lifecycleState !== 'live') return { ok: true, value: current };
+	// New-2 (PR #3971 round 4): durable retirement-request deny evidence
+	// before the sink — same rationale as clearScopeBindingFromDisk: the
+	// entry survives a failed delete and outlives the requesting process.
+	const requestDeny = recordRetirementRequestDeny(directory, current);
+	if (requestDeny) {
+		installFailedRevocationOverlay(binding, reason);
+		return requestDeny;
+	}
 	const now = Date.now();
 	const tombstone: ScopeBinding = {
 		...current,
@@ -2363,6 +2426,10 @@ function refreshScopeBindingLeaseAgainst(
 	}
 	// v4c R5-1: lease renewal refuses while an admission-pending entry
 	// covers the exact generation (revision bumping must not escape it).
+	// New-2 (PR #3971 round 4) note: a requested-retirement terminal entry
+	// denies even earlier — readAllAuthoritativeScopeBindings (the shared
+	// choke point above) filters terminal-ledgered generations out of every
+	// authorization view, so the renewal never sees the row at all.
 	const renewalDeny = readDenyLedger(input.directory);
 	if (
 		renewalDeny.status === 'valid' &&
@@ -2501,6 +2568,16 @@ async function consultDelegationLaunchForRenewal(input: {
  * therefore refused here with typed SCOPE_BINDING_STALE evidence and the
  * row is left untouched. The check, the snapshot read and the CAS run in
  * one synchronous span, so no same-process teardown can interleave.
+ *
+ * New-2 (PR #3971 round 4) adds the durable layer: the teardown paths
+ * commit a terminal deny-ledger entry for the exact generation BEFORE the
+ * row delete runs (its own transaction, so a failed delete cannot roll it
+ * back). readAllAuthoritativeScopeBindings filters terminal-ledgered
+ * generations out of every authorization view, so a retired generation is
+ * neither found here nor refreshed by another process, and the deny
+ * outlives the requesting process across a restart. The in-memory overlay
+ * remains the same-process defense for failure modes that cannot write
+ * the ledger at all (root validation, unreadable store).
  *
  * F-03 (PR #3971 round 3): the durable delegation record for the exact
  * launch is consulted immediately before the CAS. A terminal that another
