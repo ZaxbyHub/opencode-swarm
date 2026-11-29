@@ -288,7 +288,8 @@ const MUTATIONS: Mutation[] = [
 		// is what the pin locates a paragraph by. The pin normalizes both
 		// the paragraph and the marker, so the paragraph still resolves and
 		// the pin still passes: that is the rewrap tolerance being claimed.
-		label: 'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
+		label:
+			'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
 		expected: 'survives',
 		apply: (f) =>
 			f.set(
