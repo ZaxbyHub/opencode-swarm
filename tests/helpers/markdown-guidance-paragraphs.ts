@@ -75,33 +75,44 @@ function closesFence(line: string, char: string, length: number): boolean {
 /**
  * The paragraph must be OPERATIVE guidance: prose a reader sees as guidance.
  *
- * Rejecting ATX headings is not enough. A SETEXT heading (`text` underlined
- * with `===`) is a heading too, and the splitter merges its underline into the
- * paragraph — so the underline is what identifies it. A BLOCK QUOTATION is
- * quoted material, not the guidance. And a paragraph inside an HTML COMMENT is
- * invisible to a reader entirely: the guidance could be commented out and every
- * assertion would still pass. That case is NOT decidable from the paragraph
- * alone — a comment may open on one line and close two paragraphs later — so
- * the splitter tracks the comment state and marks the paragraphs inside it.
+ * The KIND is the splitter's judgement, because two of the three cases are not
+ * decidable from the paragraph's own text:
+ *
+ *  - a SETEXT heading (`text` underlined with `=` or `-`) is a heading because
+ *    of the underline, and CommonMark allows that underline to be ONE
+ *    character long;
+ *  - a BLOCK QUOTATION is quoted material, and it may INTERRUPT a preceding
+ *    paragraph — so the quotation's own paragraph starts with `>` even when it
+ *    follows ordinary prose;
+ *  - a paragraph inside an HTML COMMENT is invisible to a reader entirely: the
+ *    guidance could be commented out and every assertion would still pass.
+ *    That case is not decidable from the paragraph alone either — a comment may
+ *    open on one line and close two paragraphs later — so the splitter tracks
+ *    the comment state and marks the paragraphs inside it.
  *
  * A LIST ITEM is operative — `AGENTS.md` states this rule as a bullet — so it
- * is deliberately allowed.
+ * is deliberately allowed, and the splitter classifies a list item as prose.
  */
-function isOperativeGuidance(paragraph: string): boolean {
-	const p = paragraph.trim();
-	if (isHeading(p)) return false;
-	// A Setext heading's underline, merged into the paragraph by the splitter.
-	if (/[=-]{3,}$/.test(p)) return false;
-	// A block quotation.
-	if (p.startsWith('>')) return false;
+function isOperativeGuidance(paragraph: Paragraph): boolean {
+	if (paragraph.kind !== 'prose') return false;
 	// An HTML comment opened or closed inside this paragraph.
-	if (p.includes('<!--') || p.includes('-->')) return false;
+	if (paragraph.text.includes('<!--') || paragraph.text.includes('-->')) {
+		return false;
+	}
 	return true;
 }
 
-/** One paragraph of the Markdown, and whether it is hidden from a reader. */
+/**
+ * One paragraph of the Markdown, its KIND, and whether it is hidden from a
+ * reader.
+ *
+ * The KIND is decided by the SPLITTER, not guessed from the paragraph's text:
+ * a setext heading is only a heading because of the underline that follows it,
+ * and a block quotation is only a quotation because of the `>` that starts it.
+ */
 type Paragraph = {
 	text: string;
+	kind: 'prose' | 'heading' | 'quotation';
 	/** True when any part of this paragraph is inside an HTML comment. */
 	hidden: boolean;
 };
@@ -119,6 +130,7 @@ function paragraphs(text: string): Paragraph[] {
 	const out: Paragraph[] = [];
 	let current: string[] = [];
 	let currentHidden = false;
+	let currentKind: Paragraph['kind'] = 'prose';
 	let inFence = false;
 	let fenceChar = '`';
 	let fenceLen = 3;
@@ -127,9 +139,14 @@ function paragraphs(text: string): Paragraph[] {
 
 	const flush = (): void => {
 		if (current.length > 0) {
-			out.push({ text: current.join(' '), hidden: currentHidden });
+			out.push({
+				text: current.join(' '),
+				kind: currentKind,
+				hidden: currentHidden,
+			});
 			current = [];
 			currentHidden = false;
+			currentKind = 'prose';
 		}
 	};
 
@@ -199,8 +216,30 @@ function paragraphs(text: string): Paragraph[] {
 		// paragraph that also carries the heading.
 		if (/^#{1,6}\s/.test(trimmed)) {
 			flush();
-			out.push({ text: trimmed, hidden: lineHidden });
+			out.push({ text: trimmed, kind: 'heading', hidden: lineHidden });
 			continue;
+		}
+		// A SETEXT heading: a line of only `=` or only `-` UNDERLINES the
+		// paragraph above it, and that paragraph is a heading. CommonMark
+		// allows the underline to be ONE character long, so the length cannot
+		// be used to recognise it.
+		if (/^[=-]+$/.test(trimmed) && current.length > 0) {
+			currentKind = 'heading';
+			flush();
+			continue;
+		}
+		// A BLOCK QUOTATION interrupts a preceding paragraph: the quotation is
+		// its own block, and it may start right after ordinary prose.
+		if (trimmed.startsWith('>')) {
+			flush();
+			currentKind = 'quotation';
+			current.push(trimmed);
+			continue;
+		}
+		// A plain line after a quotation ends it: a quotation's lazy
+		// continuation still carries the `>`.
+		if (currentKind === 'quotation') {
+			flush();
 		}
 		// A list item starts its own paragraph, so consecutive bullets are never
 		// merged.
@@ -239,8 +278,8 @@ function paragraphContaining(text: string, marker: string): string {
 	// comment is invisible to a reader, so the guidance could be commented out
 	// and still pass.
 	expect(
-		isOperativeGuidance(hit.text),
-		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is not operative prose: ${hit.text.slice(0, 120)}`,
+		isOperativeGuidance(hit),
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is not operative prose (it is a ${hit.kind}): ${hit.text.slice(0, 120)}`,
 	).toBe(true);
 	expect(
 		!hit.hidden,
@@ -256,3 +295,4 @@ export {
 	isOperativeGuidance,
 	paragraphContaining,
 };
+export type { Paragraph };

@@ -345,6 +345,23 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A block quote may INTERRUPT a preceding paragraph. The quotation was
+		// merged into the preceding prose, so the paragraph started with the
+		// prose rather than `>`, and the quotation check accepted it.
+		label: 'skill: quote the limitation paragraph after a prose line',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, 'An ordinary prose line.', `> ${lines[i] ?? ''}`);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
 		// A TILDE fence is a valid Markdown code fence, and only the backtick
 		// form was recognised - so a guidance paragraph wrapped in `~~~` read
 		// as prose while rendering as example code.

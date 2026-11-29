@@ -158,6 +158,32 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a marker under a ONE-CHARACTER Setext underline is not accepted', () => {
+		// CommonMark allows a setext underline of ANY length, so a single `=`
+		// makes the line above it a heading. A three-character minimum let it
+		// through as prose.
+		const md = [
+			'The heading carries the marker and every fragment',
+			'=',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a BLOCK QUOTATION that INTERRUPTS a preceding paragraph is not accepted', () => {
+		// A block quote may interrupt a paragraph. The quotation line was
+		// merged into the preceding prose, so the paragraph started with the
+		// prose rather than `>`, and the quotation check accepted it.
+		const md = [
+			'An ordinary prose line.',
+			'> The quotation carries the marker and every fragment',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
 	test('a marker inside an INDENTED code block is not accepted', () => {
 		// CommonMark renders four-space-indented code as a code block. The
 		// indentation was discarded, so a guidance paragraph indented under a
