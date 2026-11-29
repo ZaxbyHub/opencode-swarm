@@ -299,6 +299,81 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		expect(changedFiles(before, both)).toEqual(['AGENTS.md', 'SKILL.md']);
 	});
 
+	test('a child record that looks like bun output is still seen', () => {
+		// The child's own records are removed from the search ONLY where the
+		// assertion's own text is: the header and the run of PAIR lines that
+		// follows it. A record that happens to begin with a character bun also
+		// uses - "- ", "+ " - is the child's, and a broken child must not be
+		// credited with a kill because its record was discarded.
+		const RECORDS = [
+			'- Unhandled error between tests',
+			'+ Unhandled error between tests',
+			'timed out after 120000ms',
+		];
+		for (const record of RECORDS) {
+			const output = [
+				'error: expect(received).toBe(expected)',
+				'',
+				'Expected: true',
+				'Received: false',
+				'',
+				'      at <anonymous>',
+				record,
+				`      at ${AGENTS_TEST}`,
+				`(fail) ${AGENTS_TEST} [0.50ms]`,
+			].join('\n');
+
+			expect(
+				isScopedKill(
+					{ status: 1, signal: null, error: null, output },
+					AGENTS_TEST,
+				),
+			).toBe(false);
+		}
+
+		// The other side of the same rule: an innocuous record that merely
+		// LOOKS like bun output carries no failure phrase, so it does not
+		// disqualify the kill. The record is kept - it is the phrase, not the
+		// record's shape, that decides.
+		const innocuous = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			'      at some/frame.ts:1:1',
+			`      at ${AGENTS_TEST}`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output: innocuous },
+				AGENTS_TEST,
+			),
+		).toBe(true);
+	});
+
+	test('the changed-file comparison detects a DELETED file', () => {
+		// A leg that removes an entry from the map leaves no trace in the
+		// after-image, and the scratch tree then writes the missing entry as an
+		// empty file. The comparison must run over the union of the two key
+		// sets, so the deletion is reported.
+		const before = new Map([
+			['AGENTS.md', 'a'],
+			['SKILL.md', 'b'],
+		]);
+
+		const deleted = new Map(before);
+		deleted.delete('SKILL.md');
+		expect(changedFiles(before, deleted)).toEqual(['SKILL.md']);
+
+		const added = new Map(before);
+		added.set('AGENTS.md', 'changed');
+		added.set('FRAGMENT.md', 'new');
+		expect(changedFiles(before, added)).toEqual(['AGENTS.md', 'FRAGMENT.md']);
+	});
+
 	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {
 		// Every guard in the criterion must be pinned by a control, or removing
 		// it would leave the suite green.

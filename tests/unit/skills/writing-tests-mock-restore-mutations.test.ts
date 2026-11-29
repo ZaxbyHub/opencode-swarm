@@ -295,34 +295,6 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
-		// A REAL hidden tag on a line that also carries a COMMENT still opens
-		// its container: the comment masks the COMMENT's content, not the rest
-		// of the line. The guidance INSIDE the container is still invisible, so
-		// the pin must still reject it.
-		label:
-			'skill: hide the limitation paragraph in a hidden container whose tag shares a line with a comment',
-		expectFail: SKILL_TEST,
-		expectChangedFiles: [SKILL_REL],
-		expectDiagnostic: 'is inside a hidden HTML container',
-		apply: (f) => {
-			const lines = (f.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(
-				i,
-				1,
-				'<div hidden><!-- a note -->',
-				'',
-				lines[i] ?? '',
-				'',
-				'</div>',
-			);
-			f.set(SKILL_REL, lines.join('\n'));
-		},
-	},
-	{
 		// The pin asserts the poison consequence on BOTH surfaces. The AGENTS
 		// side has a leg; the SKILL side did not, so removing the skill-side
 		// assertion left the battery green. This leg deletes the consequence

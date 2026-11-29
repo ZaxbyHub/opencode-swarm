@@ -184,15 +184,26 @@ const ERROR_MESSAGE_LINE = /^Error message\b/;
  * diagnostic it is merely the text of an expected value, and an assertion
  * whose expected value says "timed out" is a genuine kill.
  *
- * Only the DIAGNOSTIC TEXT is removed: the assertion's `error:` header, the
- * diagnostic PAIR lines under it (`Expected:`/`Received:` or `Error
- * name:`/`Error message:`), bun's DIFF body (`+ `/`- ` prefixed lines) and
- * the stack frames. Everything else in the block is the child's own record
- * and is KEPT - including a record that follows the header but precedes the
- * result line. An earlier version dropped everything from the header to the
- * end of the block, which erased such a record along with the diagnostic; the
- * phrase would then never be seen, and a child that broke would be credited
- * with a kill.
+ * Only the assertion's OWN text is removed: its `error:` header, and the
+ * diagnostic PAIR lines that follow it (`Expected:`/`Received:` or `Error
+ * name:`/`Error message:`). Every other line in the block is the child's own
+ * record and is KEPT - including a record that follows the header but precedes
+ * the result line, and including one that happens to begin with a character
+ * bun also uses in its own output.
+ *
+ * Two earlier versions of this rule were both wrong. The first dropped
+ * everything from the header to the end of the block, which erased a child's
+ * record along with the diagnostic - so the phrase was never seen and a child
+ * that broke was credited with a kill. The second classified lines by their
+ * PREFIX, so a child record beginning "- " or "+ " was discarded as though it
+ * were part of bun's diff output - the same failure, reached from the other
+ * side.
+ *
+ * The rule is therefore POSITIONAL: the assertion's text is the header plus
+ * the run of PAIR lines that follows it. The limit is stated rather than
+ * hidden: a child's record that is itself a PAIR line, and sits where the
+ * pair run is, would be removed with the diagnostic. That is the same limit
+ * the criterion already states for a deliberately crafted exception message.
  */
 export function outputWithoutBlock(output: string): string {
 	const lines = output.split('\n');
@@ -214,33 +225,24 @@ export function outputWithoutBlock(output: string): string {
 	return kept.join('\n');
 }
 
-/** A stack frame bun prints under a diagnostic. */
-const STACK_FRAME_LINE = /^at /;
-
-/** A line of bun's DIFF body, as it prints a value comparison. */
-const DIFF_BODY_LINE = /^[+-] /;
-
 /**
- * Whether a line belongs to the ASSERTION DIAGNOSTIC - the header itself, a
- * diagnostic PAIR line, a DIFF body line, a stack frame, or a blank separator
- * between them.
+ * Whether a line is one of the assertion's diagnostic PAIR lines - the lines
+ * that carry the compared VALUES, and therefore the only lines an assertion's
+ * own text can appear on.
  */
-function isDiagnosticText(trimmed: string): boolean {
-	if (trimmed === '') return true;
+function isPairLine(trimmed: string): boolean {
 	if (EXPECTED_LINE.test(trimmed)) return true;
 	if (RECEIVED_LINE.test(trimmed)) return true;
 	if (ERROR_NAME_LINE.test(trimmed)) return true;
 	if (ERROR_MESSAGE_LINE.test(trimmed)) return true;
-	if (DIFF_BODY_LINE.test(trimmed)) return true;
-	if (STACK_FRAME_LINE.test(trimmed)) return true;
 	return false;
 }
 
 /**
- * The block with its ASSERTION DIAGNOSTIC TEXT removed and every other line
- * kept. The diagnostic runs from an assertion's header to the first line that
- * is not diagnostic text - and that line is the child's own record, so it is
- * kept and ends the diagnostic.
+ * The block with the assertion's own text removed and every other line kept.
+ * The assertion's text is its header plus the run of PAIR lines that follows
+ * it; the run is bounded by the first line that is not a pair line, and that
+ * line is the child's own record, so it is kept.
  */
 function withoutDiagnosticText(block: string[]): string[] {
 	const out: string[] = [];
@@ -253,11 +255,12 @@ function withoutDiagnosticText(block: string[]): string[] {
 			i++;
 			continue;
 		}
-		// The header, then the diagnostic that follows it - and nothing else.
+		// The header is the assertion's own.
 		i++;
-		while (i < block.length && isDiagnosticText(block[i]?.trim() ?? '')) {
-			i++;
-		}
+		// bun separates the header from its diagnostic with a BLANK line.
+		while (i < block.length && block[i]?.trim() === '') i++;
+		// The diagnostic is the run of PAIR lines - and nothing after it.
+		while (i < block.length && isPairLine(block[i]?.trim() ?? '')) i++;
 	}
 	return out;
 }
@@ -430,12 +433,18 @@ export function readSurfaces(repo: string): Map<string, string> {
  * the leg's own before-image, so a leg that edits nothing is not credited with
  * a catch, and an edit to a file the leg does not claim is caught rather than
  * slipping by unremarked.
+ *
+ * The comparison runs over the UNION of the two key sets, so a DELETED entry
+ * is reported too: a leg that removed a file from the map would otherwise
+ * leave no trace in the after-image, and `buildScratch` would write the
+ * missing entry as an empty file.
  */
 export function changedFiles(
 	before: Map<string, string>,
 	after: Map<string, string>,
 ): string[] {
-	return [...after.keys()].filter((rel) => after.get(rel) !== before.get(rel));
+	const keys = new Set([...before.keys(), ...after.keys()]);
+	return [...keys].filter((rel) => after.get(rel) !== before.get(rel));
 }
 
 /**
