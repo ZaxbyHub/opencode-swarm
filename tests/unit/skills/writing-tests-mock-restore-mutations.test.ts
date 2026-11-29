@@ -332,7 +332,14 @@ function readSurfaces(): Map<string, string> {
 	return files;
 }
 
-type PinRun = { status: number; output: string };
+type PinRun = {
+	status: number | null;
+	output: string;
+	/** The termination signal, if the child was KILLED (e.g. by the spawn timeout). */
+	signal: NodeJS.Signals | null;
+	/** A spawn/timeout error, if the child never ran or was cut short. */
+	error: string | null;
+};
 
 function runPin(root: string): PinRun {
 	const child = spawnSync(
@@ -346,8 +353,10 @@ function runPin(root: string): PinRun {
 		},
 	);
 	return {
-		status: child.status ?? -1,
+		status: child.status,
 		output: `${child.stdout ?? ''}\n${child.stderr ?? ''}`,
+		signal: child.signal,
+		error: child.error ? String(child.error.message ?? child.error) : null,
 	};
 }
 
@@ -367,6 +376,12 @@ function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	const namesExpectedTest = failedLines.some((line) =>
 		line.includes(expectedTest),
 	);
+	// The child must have TERMINATED NORMALLY. A child that printed the
+	// expected failure and then hung until the spawn timeout killed it is
+	// NOT a kill: `spawnSync` reports that as a signal (and/or an error),
+	// not as a normal exit. Rejecting timeout TEXT alone is not enough.
+	const terminatedNormally =
+		run.signal === null && run.error === null && run.status !== null;
 	const notATimeout = !/timed out|timeout of/i.test(run.output);
 	const notAStartupFailure =
 		!run.output.includes('Cannot find module') &&
@@ -382,6 +397,7 @@ function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	return (
 		failedLines.length > 0 &&
 		namesExpectedTest &&
+		terminatedNormally &&
 		notATimeout &&
 		notAStartupFailure &&
 		notABrokenProgram
@@ -407,6 +423,8 @@ describe('the guidance text pin bites, and only bites', () => {
 				expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 			} else {
 				expect(run.status).toBe(0);
+				expect(run.signal).toBeNull();
+				expect(run.error).toBeNull();
 			}
 		}, 180_000);
 	}
