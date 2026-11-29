@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.15",
+  "tagCommit": "e5d0123569cff55d1a1bb5444165d8801fbaa808",
+  "targetCommitish": "e5d0123569cff55d1a1bb5444165d8801fbaa808",
+  "releaseBodySha256": "f5e65109667214ab3a8ec7ac9b4cfa28dbedfa8e6dfc9244f1117ac969a65162",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/session-idle-coder-scope-revocation.md",
+      "sha256": "9af39d595f3fb5ce6663e753bb2d844d7538c306bc9a94b632dcc12648fc2060"
+    }
+  ]
+}
