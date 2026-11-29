@@ -203,7 +203,8 @@ describe('unit router — bounded to macOS shards 1-3 behind the pool switch', (
 		]) {
 			expect(String(isolate?.run)).toContain(assignment);
 		}
-		// Seven unit files spawn `node`, and the pool Mac has no preinstalled
+		// Several unit files need `node` (some spawn it, three import the
+		// fake-git harness), and the pool Mac has no preinstalled
 		// image toolchain.
 		const setupNode = steps.find((step) =>
 			String(step.uses ?? '').startsWith('actions/setup-node@'),

@@ -622,8 +622,8 @@ jobs:
     # (45-75 minutes). The pool also runs its other routed jobs, so real
     # elapsed time is longer: these are scheduling estimates, not measurements.
     # The macOS leg was first routed and then pulled back on 2026-10-22 for two
-    # causes, since root-caused and closed: the pool Mac had no Node.js (seven
-    # files spawn node; setup-node below now provides it), and Bun's
+    # causes, since root-caused and closed: the pool Mac had no Node.js (several
+    # unit files need node; setup-node below now provides it), and Bun's
     # realpathSync blocks indefinitely on the /home autofs mount root (two test
     # fixtures walked up to it; both now use non-autofs roots). A macOS unit
     # shard measured 9-15 min of job time on the pool on 2026-11-28 with four
@@ -664,8 +664,9 @@ jobs:
         if: needs.detect-release.outputs.is-release != 'true'
         with:
           bun-version: "1.3.13"
-      # Seven unit files spawn `node` (the fake-git-2674 harness symlinks its
-      # fake git to the Node executable and drives it through NODE_OPTIONS).
+      # Several unit files need `node`: some spawn it directly, and three import
+      # the fake-git-2674 harness, which symlinks its fake git to the Node executable
+      # and drives it through NODE_OPTIONS.
       # GitHub-hosted images preinstall Node; a self-hosted Mac may not, and
       # setup-bun does not provide it. Same action pin and major as smoke.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
