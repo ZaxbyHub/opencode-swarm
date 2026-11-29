@@ -489,9 +489,17 @@ export function runMutationLeg(
 	leg.apply(files);
 	const changed = changedFiles(before, files);
 	const expected = leg.expectChangedFiles ?? [];
+	// The ORDER is incidental on BOTH sides. The contract is that the leg's
+	// DECLARED set equals the set it actually changed, and the control in
+	// tests/helpers/mock-restore-file-binding.ts states exactly that.
+	// Comparing POSITIONS would reject a leg that declares the same files in
+	// a different order; comparing only the LENGTHS would accept a leg that
+	// declares different files of the same count. The SETS are compared.
+	const changedSet = [...changed].sort();
+	const expectedSet = [...expected].sort();
 	if (
-		changed.length !== expected.length ||
-		changed.some((rel, index) => rel !== expected[index])
+		changedSet.length !== expectedSet.length ||
+		changedSet.some((rel, index) => rel !== expectedSet[index])
 	) {
 		return {
 			changed,

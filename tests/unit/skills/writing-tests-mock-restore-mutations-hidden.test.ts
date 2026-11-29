@@ -16,17 +16,12 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { assertFileBindingIsLoadBearing } from '../../helpers/mock-restore-file-binding';
 import {
-	_internals,
-	AGENTS_REL,
-	buildScratch,
-	changedFiles,
 	failureBlock,
 	isScopedKill,
 	type PinRun,
-	readSurfaces,
 	runMutationLeg,
-	runPin,
 	SKILL_REL,
 	SKILL_TEST,
 } from '../../helpers/mock-restore-kill-criterion';
@@ -430,71 +425,21 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 	}
 
 	test('a leg that edits a file it does NOT declare is rejected before the pin runs', () => {
-		// The battery's file-binding check must be LOAD-BEARING. This control
-		// exercises the RUNNER itself — the same path every leg takes — with a
-		// leg that declares one file and edits two. The runner must reject it
-		// and must NOT invoke the child pin for it. Removing the check from the
-		// runner would let this leg through, and this control would go RED.
-		//
-		// The LAUNCHES are counted through the spawn seam. The returned object
-		// alone cannot show it: a runner that launched the pin and discarded
-		// the result would pass every assertion on the returned value.
-		const wrapInHiddenSpan = (files: Map<string, string>): void => {
-			const lines = (files.get(SKILL_REL) ?? '').split('\n');
-			const i = lines.findIndex((l) =>
-				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
-			);
-			if (i < 0) throw new Error('limitation paragraph not found');
-			lines.splice(i, 1, `<span hidden>${lines[i] ?? ''}</span>`);
-			files.set(SKILL_REL, lines.join('\n'));
-		};
-		let launches = 0;
-		const realLaunch = _internals.launch;
-		_internals.launch = (root: string) => {
-			launches += 1;
-			return realLaunch(root);
-		};
-		let outcome: ReturnType<typeof runMutationLeg>;
-		let accepted: ReturnType<typeof runMutationLeg>;
-		try {
-			outcome = runMutationLeg(
-				{
-					expectChangedFiles: [SKILL_REL],
-					apply: (files) => {
-						wrapInHiddenSpan(files);
-						// A second, UNDECLARED edit.
-						files.set(AGENTS_REL, `${files.get(AGENTS_REL) ?? ''} `);
-					},
-				},
-				REPO,
-			);
-
-			expect(outcome.rejected).not.toBeNull();
-			// The ORDER of the changed files is incidental; the SET is not.
-			expect([...outcome.changed].sort()).toEqual(
-				[AGENTS_REL, SKILL_REL].sort(),
-			);
-			// The pin is never invoked for a rejected leg.
-			expect(outcome.run).toBeUndefined();
-			expect(outcome.scratch).toBe('');
-			expect(launches).toBe(0);
-
-			// The positive control: a leg that edits exactly what it declares
-			// IS launched. Without it, a runner that never launches anything
-			// would satisfy the assertion above.
-			accepted = runMutationLeg(
-				{
-					expectChangedFiles: [SKILL_REL],
-					apply: (files) => {
-						wrapInHiddenSpan(files);
-					},
-				},
-				REPO,
-			);
-		} finally {
-			_internals.launch = realLaunch;
-		}
-		expect(accepted.rejected).toBeNull();
-		expect(launches).toBe(1);
+		// The battery's file-binding check must be LOAD-BEARING. The control
+		// itself is shared, so both battery files exercise the SAME four cases
+		// — see tests/helpers/mock-restore-file-binding.ts for what each one is
+		// and why each is there.
+		assertFileBindingIsLoadBearing({
+			applySkillEdit: (files) => {
+				const lines = (files.get(SKILL_REL) ?? '').split('\n');
+				const i = lines.findIndex((l) =>
+					l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+				);
+				if (i < 0) throw new Error('limitation paragraph not found');
+				lines.splice(i, 1, `<span hidden>${lines[i] ?? ''}</span>`);
+				files.set(SKILL_REL, lines.join('\n'));
+			},
+			repo: REPO,
+		});
 	}, 180_000);
 });

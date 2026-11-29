@@ -26,3 +26,9 @@
   probe measured 305,070 of 305,071 calls self-recursing through the live namespace, with 10
   unasserted stack-overflow warnings. Two findings in that round (FB-105 and FB-106) were
   caused by following the previous guidance exactly as written.
+- The batteries' file-binding control is now a shared helper that both battery files call, so
+  the two cannot drift apart. It exercises five cases instead of two: a leg that declares one
+  file and edits one DIFFERENT file of the same count (which only a path comparison can
+  reject), and three accepted legs with the launch count asserted after each. The runner
+  compares the DECLARED and CHANGED file sets rather than their positions, which is what the
+  control has always said the contract is.
