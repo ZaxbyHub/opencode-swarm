@@ -8669,6 +8669,20 @@ function isAdmissionActiveCoderOwner(
 		return false;
 	}
 	if (record.status === 'pending' || record.status === 'running') return true;
+	// A durably `stale` owner frees the admission slot. The liveness sweep's
+	// stale verdict is a corroborated-death proof — the reservation
+	// maintenance releases the same record on it ('owner-swept-stale') — so
+	// capacity accounting must not contradict it. Field class (consumer
+	// wedge, 2026-11-29): two wedge-artifact records (status `stale`,
+	// settlement `preserved` — a completed round whose shared-root
+	// attribution failed and was terminalized) permanently consumed the
+	// admission slots of a max_concurrent_tasks=1 profile and denied every
+	// later coder dispatch with PARALLEL_SLOTS_EXHAUSTED, even though the
+	// reservation store was empty and no task was in `coder_delegated`. The
+	// preserved/worktree legs below stay fail-closed for records whose
+	// settlement/resource reconciliation is still meaningfully open (e.g. a
+	// `completed` owner); only the sweep-corroborated-dead verdict frees.
+	if (record.status === 'stale') return false;
 	if (record.coderSettlement?.state === 'preserved') return true;
 	return record.worktree !== undefined;
 }
@@ -8766,6 +8780,15 @@ function hasProvenReleasedReservationOwner(
 	record: BackgroundDelegationRecord,
 ): boolean {
 	if (record.status === 'consumed') return true;
+	// A durably `stale` owner is sweep-corroborated dead: the maintenance
+	// lease path already releases the same verdict unconditionally
+	// ('owner-swept-stale'), so the proof-based path must not contradict it.
+	// Without this, a stale wedge-artifact record (e.g. status `stale` with a
+	// `preserved` settlement or a leftover worktree lane) keeps its
+	// reservation through admission reconciliation and permanently occupies a
+	// capacity slot — the 2026-11-29 consumer wedge where two such artifacts
+	// denied every later coder dispatch at max_concurrent_tasks=1.
+	if (record.status === 'stale') return true;
 	// A worktree-holding owner still owns a recoverable resource: not proven.
 	if (record.worktree !== undefined) return false;
 	// A preserved settlement still owns recoverable work: not proven.
