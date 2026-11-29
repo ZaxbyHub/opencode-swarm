@@ -280,4 +280,107 @@ describe('a job id that two rows carry gets no request and no attribution', () =
 			].sort(),
 		);
 	});
+
+	test('a list whose reported length is not a plain integer is not read at all', () => {
+		const death = checkoutDeath(CELL, 21);
+		expect(
+			acceptRunnerEvidence(
+				death,
+				{ id: 21, run_id: Number(RUN), labels: ['self-hosted'] },
+				RUN,
+			),
+		).toBe(true);
+		for (const [kind, reported] of [
+			// An object that coerces to 2 on the first comparison and 1 on the next.
+			[
+				'an object that coerces to 2, then 1',
+				(): object => {
+					let comparisons = 0;
+					return { valueOf: () => (++comparisons === 1 ? 2 : 1) };
+				},
+			],
+			['a string', (): string => '2'],
+			// Just over the bound, with every index answering, so a loop that
+			// ran would finish; then one that would run four billion times.
+			['a number just over the bound', (): number => 4097],
+			['a number far over the bound', (): number => 2 ** 32 - 1],
+		] as const) {
+			const reads: string[] = [];
+			const list = new Proxy([death, hiddenRow('non-enumerable')], {
+				get(target, key) {
+					if (key === 'length') return reported();
+					reads.push(String(key));
+					return target[key as keyof unknown[]];
+				},
+			});
+			expect(
+				classifyMergeGroupFailure(list, new Map(), RUN).verdict,
+				kind,
+			).toBe('unknown');
+			expect(reads, kind).toHaveLength(0);
+			const { requested, lines } = invoke(list);
+			expect(
+				lines.find((line) => line.includes(' run=')),
+				kind,
+			).toBe('unknown run=101');
+			expect(requested, kind).toHaveLength(0);
+			expect(reads, kind).toHaveLength(0);
+		}
+	});
+
+	test("steps are copied by index, never through the row's own map", () => {
+		// A conditional cell that really failed in its work phase…
+		const cell: Record<string, unknown> = {
+			name: CELL,
+			databaseId: 21,
+			status: 'completed',
+			conclusion: 'failure',
+			steps: [
+				{ name: CHECKOUT_STEP, conclusion: 'success' },
+				{ name: 'Run tests', conclusion: 'failure' },
+			],
+		};
+		// …whose steps array claims, through its own map and its own iterator,
+		// that the cell died at checkout.
+		const steps = cell.steps as unknown as Record<PropertyKey, unknown>;
+		Object.defineProperty(steps, 'map', {
+			value: () => [{ name: CHECKOUT_STEP, conclusion: 'failure' }],
+		});
+		Object.defineProperty(steps, Symbol.iterator, {
+			value: function* () {
+				yield { name: CHECKOUT_STEP, conclusion: 'failure' };
+			},
+		});
+		expect(normalizeJobEntry(cell).steps).toEqual([
+			{ name: CHECKOUT_STEP, conclusion: 'success' },
+			{ name: 'Run tests', conclusion: 'failure' },
+		]);
+		// So the verdict stays a real work failure, through either door. (The
+		// CLI asks any failing conditional cell for its runner, whatever its
+		// steps say; the verdict does not depend on that.)
+		expect(classifyMergeGroupFailure([cell], new Map(), RUN).verdict).toBe(
+			'test-failure',
+		);
+		const { lines } = invoke([cell]);
+		expect(lines.find((line) => line.includes(' run='))).toBe(
+			'test-failure run=101',
+		);
+		expect(lines.find((line) => line.startsWith('reason:'))).toContain(
+			'real work-phase failure in unit (macos-latest, 1)',
+		);
+		// And a steps list whose reported length is not a plain integer is not
+		// read: the job carries no steps, which is an evidence gap.
+		const reads: string[] = [];
+		const odd = new Proxy([{ name: CHECKOUT_STEP, conclusion: 'success' }], {
+			get(target, key) {
+				if (key === 'length') return { valueOf: () => 1 };
+				reads.push(String(key));
+				return target[key as keyof unknown[]];
+			},
+		});
+		expect(normalizeJobEntry({ ...workFailure(), steps: odd }).steps).toEqual(
+			[],
+		);
+		expect(reads).toHaveLength(0);
+	});
 });

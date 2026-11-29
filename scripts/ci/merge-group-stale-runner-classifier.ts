@@ -161,13 +161,16 @@ export function sanitizeJobName(name: string): string {
  *
  * A row is anything that is not a primitive — a function can carry
  * properties like any object, and its id must count like any other's. Every
- * field is read exactly once (on the step entries too) and the copy is built
- * field by field from those reads. Nothing reaches the copy through object
- * spread: spread copies own enumerable properties only, so an id that is
- * non-enumerable or inherited would be dropped, and every "exactly one job in
- * the run has this id" check reads these copies. A row that degrades keeps a
- * usable job id for the same reason — it must not hide that its id is
- * another job's.
+ * field a copy carries is read exactly once and the copy is built field by
+ * field from those reads; a row that degrades carries only a name and its
+ * usable id, with empty steps, and reads nothing further. Nothing reaches the
+ * copy through object spread: spread copies own enumerable properties only,
+ * so an id that is non-enumerable or inherited would be dropped, and every
+ * "exactly one job in the run has this id" check reads these copies. A row
+ * that degrades keeps a usable job id for the same reason — it must not hide
+ * that its id is another job's. The steps are copied by index into a private
+ * array, up to a validated plain length; the row's own `map` or iterator is
+ * never invoked.
  */
 export function normalizeJobEntry(entry: unknown): JobSummary {
 	const row =
@@ -195,17 +198,47 @@ export function normalizeJobEntry(entry: unknown): JobSummary {
 		conclusion: typeof conclusion === 'string' ? conclusion : null,
 		steps: normalizedSteps,
 	});
-	if (steps !== undefined && !Array.isArray(steps)) return copy([]);
-	return copy(
-		steps?.map((step) => {
-			const stepName = step?.name;
-			const stepConclusion = step?.conclusion;
-			return {
-				name: typeof stepName === 'string' ? stepName : '<malformed step>',
-				conclusion: typeof stepConclusion === 'string' ? stepConclusion : null,
-			};
-		}),
-	);
+	if (steps === undefined) return copy(undefined);
+	if (!Array.isArray(steps)) return copy([]);
+	const count = listLength(steps, MAX_STEPS);
+	// A list whose reported length is not a plain bounded integer is not read.
+	if (count === null) return copy([]);
+	// Copied by index into a private array: the row's own `map` or iterator is
+	// never invoked, so a row cannot present steps other than the ones it holds.
+	const normalizedSteps: JobStep[] = [];
+	for (let index = 0; index < count; index++) {
+		const step = steps[index];
+		const stepName = step?.name;
+		const stepConclusion = step?.conclusion;
+		normalizedSteps.push({
+			name: typeof stepName === 'string' ? stepName : '<malformed step>',
+			conclusion: typeof stepConclusion === 'string' ? stepConclusion : null,
+		});
+	}
+	return copy(normalizedSteps);
+}
+
+/** No run carries more job rows, and no job more steps, than this. */
+const MAX_JOB_ROWS = 4096;
+const MAX_STEPS = 4096;
+
+/**
+ * The length of a list that will be read by index: read once, and usable
+ * only as a plain integer from 0 to `max`. Anything else — a string, an
+ * object that coerces, a fraction, a negative or an oversized number — is
+ * null, and a list whose length is null is not read at all. A length that
+ * changes between reads, or that coerces to a different number on each
+ * comparison, would end a loop early and hide the rows behind it, or make
+ * the loop unbounded.
+ */
+function listLength(list: readonly unknown[], max: number): number | null {
+	const length: unknown = list.length;
+	return typeof length === 'number' &&
+		Number.isSafeInteger(length) &&
+		length >= 0 &&
+		length <= max
+		? length
+		: null;
 }
 
 /**
@@ -270,11 +303,12 @@ const RUNNER_EVIDENCE = new WeakMap<object, AcceptedRunnerEvidence>();
  * The classifier's own normalized list. Each entry is a normalized copy that
  * may keep the evidence of the job it was made from; only this module makes
  * such copies, nowhere else can an entry be written, and no copy is handed
- * back to the caller. The source array is read by index with its length taken
- * once, each slot exactly once — so the entry that is normalized is the entry
- * whose evidence the copy keeps — and none of its methods (`map`, its
- * iterator) is ever invoked, so a caller's collection cannot intercept the
- * copies.
+ * back to the caller. The source array is read by index up to a length that
+ * is read once and validated as a plain bounded integer — a list whose
+ * reported length is anything else is not read at all — each slot exactly
+ * once, so the entry that is normalized is the entry whose evidence the copy
+ * keeps, and none of its methods (`map`, its iterator) is ever invoked, so a
+ * caller's collection cannot intercept the copies.
  *
  * A copy keeps evidence only when a run id is given, and the evidence is
  * judged against that run where it is used. Without a run id — how the CLI
@@ -286,7 +320,10 @@ const RUNNER_EVIDENCE = new WeakMap<object, AcceptedRunnerEvidence>();
 function normalizedJobs(jobs: unknown, runId: string | undefined): JobSummary[] {
 	if (!Array.isArray(jobs)) return [];
 	const source = jobs as unknown[];
-	const { length } = source;
+	const length = listLength(source, MAX_JOB_ROWS);
+	// A list whose reported length is not a plain bounded integer is not read
+	// at all: nothing from it can be requested for or placed anywhere.
+	if (length === null) return [];
 	const list: JobSummary[] = [];
 	for (let index = 0; index < length; index++) {
 		const entry = source[index];
