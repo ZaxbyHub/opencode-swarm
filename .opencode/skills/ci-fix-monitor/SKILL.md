@@ -234,7 +234,9 @@ confirmation only, and it is read only on the way to a
 `runner-stale-clone` verdict: every other verdict is decided without reading
 a log, whether or not one was requested, and none quotes one (the evidence-gap
 reason says the logs were not consulted). It exits 0 for every verdict and 1
-only for a usage error or when the run's job list cannot be read. A failed
+only for a usage error or when the run's job list cannot be read; a list longer
+than its 4096-row bound is read as empty, so the verdict is `unknown` (`no
+failures to classify`). A failed
 job-detail request leaves the cell unverified; the dedicated diagnostic
 (`checkout death with unknown runner`) names checkout deaths only. Accepted
 labels set a cell's provenance whatever it failed at — a conditional work
