@@ -140,12 +140,16 @@ export function failureBlock(output: string, testName: string): string | null {
 }
 
 /**
- * An ASSERTION DIAGNOSTIC, as bun prints one: the `Expected:` / `Received:`
- * lines that follow an assertion's `error:` header. A thrown error prints its
- * header and then its stack, with NO diagnostic — so a thrown error whose
- * message imitates the pin's own custom prefix is not an assertion failure.
+ * The ASSERTION DIAGNOSTIC lines bun prints after an assertion's `error:`
+ * header. An assertion prints a PAIR - `Expected:` and `Received:` (or, for a
+ * `not.toThrow`, `Error name:` and `Error message:`). A thrown error prints
+ * its header and then its stack, and its MESSAGE may contain anything - so a
+ * single `Expected:` line is not enough: the PAIR is required.
  */
-const ASSERTION_DIAGNOSTIC = /^(Expected|Received|Error name|Error message)\b/;
+const EXPECTED_LINE = /^Expected\b/;
+const RECEIVED_LINE = /^Received\b/;
+const ERROR_NAME_LINE = /^Error name\b/;
+const ERROR_MESSAGE_LINE = /^Error message\b/;
 
 /**
  * A kill must be a scoped ASSERTION failure IN THE EXPECTED TEST. A bare
@@ -203,20 +207,33 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	);
 	const isAssertionFailure = headerIndex >= 0;
 	// bun separates an ASSERTION's diagnostic from its `error:` header with a
-	// BLANK LINE. An exception's message is printed under the same header with
-	// no blank line, so a message line that happens to begin with `Expected:`
-	// is message text, not a diagnostic.
+	// BLANK LINE, and then prints a PAIR of diagnostic lines. An exception's
+	// message is printed under the same header, so a message line that happens
+	// to begin with `Expected:` is message text, not a diagnostic - and the
+	// PAIR is what an ordinary message will not carry.
+	//
+	// The limit is stated, not hidden: this criterion is TEXTUAL, so a
+	// deliberately crafted exception message reproducing both diagnostic lines
+	// would still be read as an assertion.
 	let sawBlank = false;
-	let hasDiagnostic = false;
+	let hasExpected = false;
+	let hasReceived = false;
+	let hasErrorName = false;
+	let hasErrorMessage = false;
 	for (const line of lines.slice(headerIndex + 1)) {
 		const t = line.trim();
 		if (t === '') {
 			sawBlank = true;
 			continue;
 		}
-		if (sawBlank && ASSERTION_DIAGNOSTIC.test(t)) hasDiagnostic = true;
-		break;
+		if (!sawBlank) break;
+		if (EXPECTED_LINE.test(t)) hasExpected = true;
+		else if (RECEIVED_LINE.test(t)) hasReceived = true;
+		else if (ERROR_NAME_LINE.test(t)) hasErrorName = true;
+		else if (ERROR_MESSAGE_LINE.test(t)) hasErrorMessage = true;
 	}
+	const hasDiagnostic =
+		(hasExpected && hasReceived) || (hasErrorName && hasErrorMessage);
 	return (
 		failedLines.length > 0 &&
 		namesTheExpectedTest &&

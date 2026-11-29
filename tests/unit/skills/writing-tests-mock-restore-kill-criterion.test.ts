@@ -186,6 +186,34 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
+	test('an ordinary exception whose message carries a DIAGNOSTIC LINE is not a kill', () => {
+		// The criterion used to recognise a diagnostic by its LAYOUT - a line
+		// beginning with `Expected:` after a blank line - so an ordinary
+		// exception whose message carried that line satisfied it. The rule now
+		// requires a PAIR of diagnostic lines, which an ordinary message does
+		// not carry.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		files.set(
+			PIN_REL,
+			pin.replace(
+				TARGET,
+				"throw new Error('swarm-guidance-pin: ordinary exception, not an assertion\\n\\nExpected: this is exception text');",
+			),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('(fail)');
+		expect(run.output).toContain(AGENTS_TEST);
+		expect(run.output).toContain('Expected: this is exception text');
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
 	test("an EARLIER FAILING test's diagnostic is not this test's evidence", () => {
 		// The same boundary as the earlier PASSING test, but the earlier test
 		// FAILS with an assertion. Clearing the buffer only at `(pass)` lines
@@ -240,10 +268,16 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 			throw new Error('the pin no longer contains the target assertion');
 		}
 		const PRECEDING = [
+			// The diagnostic is printed to STDERR, where bun's own result lines
+			// live: the helper concatenates stdout BEFORE stderr, so a
+			// diagnostic on stdout would not sit where the boundary logic
+			// expects it, and removing the `(pass)` reset would leave the
+			// suite green.
 			"\ttest('a preceding test that prints a diagnostic-looking line', () => {",
-			"\t\tconsole.log('error: expect(received).toBe(expected) (printed by an earlier test)');",
-			"\t\tconsole.log('Expected: true');",
-			"\t\tconsole.log('Received: false');",
+			"\t\tconsole.error('error: expect(received).toBe(expected) (printed by an earlier test)');",
+			"\t\tconsole.error('');",
+			"\t\tconsole.error('Expected: true');",
+			"\t\tconsole.error('Received: false');",
 			'\t});',
 			'',
 			ANCHOR,
@@ -263,6 +297,7 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		// The earlier line really was printed, and the named test really did
 		// fail...
 		expect(run.output).toContain('printed by an earlier test');
+		expect(run.output).toContain('(pass)');
 		expect(run.output).toContain('(fail)');
 		expect(run.output).toContain(AGENTS_TEST);
 		// ...but the diagnostic is not this test's, so it is not a kill.
