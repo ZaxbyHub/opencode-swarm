@@ -65,9 +65,22 @@ export const SKILL_REL = '.opencode/skills/writing-tests/SKILL.md';
 export const AGENTS_REL = 'AGENTS.md';
 export const FRAGMENT_REL =
 	'docs/releases/pending/3958-writing-tests-mock-restore-shape.md';
+/** The Markdown machinery the pin imports. */
+export const MARKDOWN_HELPER_REL =
+	'tests/helpers/markdown-guidance-paragraphs.ts';
 
-/** Every file a mutation or a criterion probe needs in its scratch tree. */
-export const RELATIVES = [PIN_REL, SKILL_REL, AGENTS_REL, FRAGMENT_REL];
+/**
+ * Every file a mutation or a criterion probe needs in its scratch tree: the
+ * pin, the two guidance surfaces, the release fragment, AND the helper the pin
+ * imports - without it the pin cannot even load in the scratch tree.
+ */
+export const RELATIVES = [
+	PIN_REL,
+	SKILL_REL,
+	AGENTS_REL,
+	FRAGMENT_REL,
+	MARKDOWN_HELPER_REL,
+];
 
 /**
  * The output bun printed for the failing test named `testName`: the block of

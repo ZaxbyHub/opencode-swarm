@@ -16,8 +16,9 @@
   OTHER exports, the capture preserves the ones you override.
 - No `src/` change and no production-behaviour change: this is guidance plus the test files
   that guard it — a paragraph-scoped text pin, a child-process behaviour probe, a mutation
-  battery over the pin, the probes that grade that battery's kill criterion, and the shared
-  helper that holds the criterion and the harness it runs on. The evidence is an
+  battery over the pin, the probes that grade that battery's kill criterion, the Markdown
+  machinery the pin uses and its own tests, and the shared helper that holds the criterion and
+  the harness it runs on. The evidence is an
   executed probe from PR #3958's feedback round — 20 pass / 2 fail with the live-namespace
   restore, 21/0 when the same file ran alone, and 31/0 when it did not run at all; a second
   probe measured 305,070 of 305,071 calls self-recursing through the live namespace, with 10

@@ -1,0 +1,228 @@
+/**
+ * The Markdown machinery behind the guidance text pin.
+ *
+ * The pin must find the ONE paragraph that carries a guidance statement, and
+ * that paragraph must be prose a reader actually sees. This module owns that
+ * machinery:
+ *
+ *  - the SPLITTER: a paragraph is a run of consecutive prose lines, broken at a
+ *    blank line, a heading, a list item or a code fence. A heading is its own
+ *    paragraph, and a list item is its own paragraph, so consecutive bullets are
+ *    never merged. Reading a whole paragraph (not just the line the marker sits
+ *    on) is what makes the pin tolerant of an ordinary rewrap while still
+ *    refusing a paragraph that has been split in two;
+ *  - the CONTEXT TRACKING: CommonMark accepts both backtick and tilde code
+ *    fences, and an HTML comment may open on one line and close paragraphs
+ *    later - so the fence and comment state is tracked ACROSS lines, and the
+ *    delimiters on a line are processed IN ORDER (a line can close one comment
+ *    and open another);
+ *  - the OPERATIVE-PROSE test: a heading is a title, a block quotation is
+ *    quoted material, and a paragraph inside a comment or a code fence is
+ *    invisible to a reader. A LIST ITEM is operative, because `AGENTS.md`
+ *    states this rule as a bullet.
+ *
+ * Every CUSTOM assertion message here starts with `swarm-guidance-pin:`. bun
+ * prints a custom message INSTEAD of its default `expect(received).toBe(...)`
+ * form, so the mutation battery's kill criterion needs a stable way to
+ * recognise a pin assertion failure whichever matcher rejected it.
+ */
+
+import { expect } from 'bun:test';
+
+/** Collapse all whitespace runs so a rewrap does not break the pin. */
+function normalize(text: string): string {
+	return text.replace(/\s+/g, ' ').trim();
+}
+
+/** A Markdown heading — `#` through `######`. */
+function isHeading(paragraph: string): boolean {
+	return /^#{1,6}\s/.test(paragraph.trim());
+}
+
+/**
+ * The fence run a line opens, as `[character, length]`, or `null` when the
+ * line is not a fence opener. CommonMark accepts three or more backticks or
+ * three or more tildes.
+ */
+function opensFence(line: string): [string, number] | null {
+	const m = /^(`{3,}|~{3,})/.exec(line);
+	if (!m) return null;
+	return [m[1][0] as string, m[1].length];
+}
+
+/**
+ * Whether a line CLOSES an open fence: a run of the SAME character, at least
+ * as long as the run that opened it.
+ */
+function closesFence(line: string, char: string, length: number): boolean {
+	const m = new RegExp(`^(${char === '`' ? '`' : '~'}{${length},})`).exec(line);
+	return m !== null;
+}
+
+/**
+ * The paragraph must be OPERATIVE guidance: prose a reader sees as guidance.
+ *
+ * Rejecting ATX headings is not enough. A SETEXT heading (`text` underlined
+ * with `===`) is a heading too, and the splitter merges its underline into the
+ * paragraph — so the underline is what identifies it. A BLOCK QUOTATION is
+ * quoted material, not the guidance. And a paragraph inside an HTML COMMENT is
+ * invisible to a reader entirely: the guidance could be commented out and every
+ * assertion would still pass. That case is NOT decidable from the paragraph
+ * alone — a comment may open on one line and close two paragraphs later — so
+ * the splitter tracks the comment state and marks the paragraphs inside it.
+ *
+ * A LIST ITEM is operative — `AGENTS.md` states this rule as a bullet — so it
+ * is deliberately allowed.
+ */
+function isOperativeGuidance(paragraph: string): boolean {
+	const p = paragraph.trim();
+	if (isHeading(p)) return false;
+	// A Setext heading's underline, merged into the paragraph by the splitter.
+	if (/[=-]{3,}$/.test(p)) return false;
+	// A block quotation.
+	if (p.startsWith('>')) return false;
+	// An HTML comment opened or closed inside this paragraph.
+	if (p.includes('<!--') || p.includes('-->')) return false;
+	return true;
+}
+
+/** One paragraph of the Markdown, and whether it is hidden from a reader. */
+type Paragraph = {
+	text: string;
+	/** True when any part of this paragraph is inside an HTML comment. */
+	hidden: boolean;
+};
+
+/**
+ * Split Markdown into paragraphs: runs of consecutive prose lines, broken at a
+ * blank line, a heading, a list item, or a code fence. A list item starts its
+ * own paragraph, so consecutive bullets are never merged.
+ *
+ * The HTML-comment state is tracked ACROSS paragraph boundaries: a comment may
+ * open on one line, span a blank line, and close several paragraphs later, and
+ * every paragraph inside it is hidden from a reader.
+ */
+function paragraphs(text: string): Paragraph[] {
+	const out: Paragraph[] = [];
+	let current: string[] = [];
+	let currentHidden = false;
+	let inFence = false;
+	let fenceChar = '`';
+	let fenceLen = 3;
+	let inComment = false;
+
+	const flush = (): void => {
+		if (current.length > 0) {
+			out.push({ text: current.join(' '), hidden: currentHidden });
+			current = [];
+			currentHidden = false;
+		}
+	};
+
+	for (const raw of text.split(/\r?\n/)) {
+		const trimmed = raw.trim();
+		// CommonMark accepts THREE-BACKTICK and TILDE fences, and a fence is
+		// closed by a run of the SAME character at least as long as the one
+		// that opened it. Only the backtick form was recognised, so a guidance
+		// paragraph wrapped in a `~~~` fence read as prose while rendering as
+		// example code.
+		if (inFence) {
+			if (closesFence(trimmed, fenceChar, fenceLen)) inFence = false;
+			continue;
+		}
+		const opened = opensFence(trimmed);
+		if (opened) {
+			flush();
+			inFence = true;
+			fenceChar = opened[0];
+			fenceLen = opened[1];
+			continue;
+		}
+		// Track the HTML-comment state BEFORE deciding what the line is, so a
+		// paragraph that opens or closes a comment is marked either way. The
+		// delimiters on a line are processed IN ORDER, because a line can close
+		// one comment and open another - `-->` followed by `<!--` - and the
+		// text after the second delimiter is inside the SECOND comment.
+		let lineHidden = inComment;
+		if (trimmed.includes('<!--') || trimmed.includes('-->')) {
+			lineHidden = true;
+		}
+		let pos = 0;
+		for (;;) {
+			const open = trimmed.indexOf('<!--', pos);
+			const close = trimmed.indexOf('-->', pos);
+			if (open === -1 && close === -1) break;
+			if (open !== -1 && (close === -1 || open < close)) {
+				inComment = true;
+				pos = open + 4;
+			} else {
+				inComment = false;
+				pos = close + 3;
+			}
+		}
+		if (trimmed.length === 0) {
+			flush();
+			continue;
+		}
+		// A heading is its OWN paragraph: it must not be merged with the prose
+		// that follows it, or a marker in that prose would resolve to a
+		// paragraph that also carries the heading.
+		if (/^#{1,6}\s/.test(trimmed)) {
+			flush();
+			out.push({ text: trimmed, hidden: lineHidden });
+			continue;
+		}
+		// A list item starts its own paragraph, so consecutive bullets are never
+		// merged.
+		if (/^([-*+]|\d+[.)])\s/.test(trimmed)) {
+			flush();
+		}
+		currentHidden = currentHidden || lineHidden;
+		current.push(trimmed);
+	}
+	flush();
+	return out;
+}
+
+/**
+ * The single paragraph that contains `marker`. Asserts the marker is
+ * unambiguous — exactly one paragraph may carry it — and that the paragraph is
+ * operative PROSE a reader can see.
+ */
+function paragraphContaining(text: string, marker: string): string {
+	// Normalize BOTH sides before matching. A rewrap can introduce indentation
+	// or multiple spaces INSIDE a marker, so matching the raw paragraph against
+	// the raw marker would make an otherwise unchanged paragraph unfindable.
+	const needle = normalize(marker);
+	const hits = paragraphs(text).filter((p) =>
+		normalize(p.text).includes(needle),
+	);
+	expect(
+		hits.length,
+		`swarm-guidance-pin: expected exactly one paragraph containing ${JSON.stringify(marker)}, found ${hits.length}`,
+	).toBe(1);
+	const hit = hits[0] as Paragraph;
+	// The statement must live in OPERATIVE prose. The splitter gives a heading
+	// its own paragraph, so a heading carrying the marker AND every fragment
+	// would satisfy the assertions with the guidance reduced to a title; a
+	// block quotation is quoted material; and a paragraph inside an HTML
+	// comment is invisible to a reader, so the guidance could be commented out
+	// and still pass.
+	expect(
+		isOperativeGuidance(hit.text),
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is not operative prose: ${hit.text.slice(0, 120)}`,
+	).toBe(true);
+	expect(
+		!hit.hidden,
+		`swarm-guidance-pin: the paragraph carrying ${JSON.stringify(marker)} is inside an HTML comment: ${hit.text.slice(0, 120)}`,
+	).toBe(true);
+	return hit.text;
+}
+
+export {
+	normalize,
+	paragraphs,
+	isHeading,
+	isOperativeGuidance,
+	paragraphContaining,
+};

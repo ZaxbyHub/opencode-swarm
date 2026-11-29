@@ -1,0 +1,183 @@
+/**
+ * The Markdown machinery behind the guidance text pin, in its own tests.
+ *
+ * The pin itself asserts that the GUIDANCE survives; this file asserts that
+ * the machinery it uses behaves as the pin's contract claims - so a defect in
+ * the machinery cannot be mistaken for a defect in the guidance, or the other
+ * way round.
+ */
+
+import { describe, expect, test } from 'bun:test';
+import {
+	isOperativeGuidance,
+	paragraphContaining,
+	paragraphs,
+} from '../../helpers/markdown-guidance-paragraphs';
+
+describe('the Markdown paragraph splitter', () => {
+	test('a heading is its own paragraph and is not merged with the prose after it', () => {
+		const md = [
+			'## A heading',
+			'The prose right after the heading carries the marker.',
+			'',
+			'- a bullet',
+			'the bullet body',
+		].join('\n');
+
+		const paras = paragraphs(md).map((p) => p.text);
+
+		// The heading stands alone.
+		expect(paras).toContain('## A heading');
+		// The prose that follows it is a SEPARATE paragraph.
+		const prose = paras.find((p) => p.includes('carries the marker'));
+		expect(prose).toBeDefined();
+		expect(prose).not.toContain('## A heading');
+	});
+
+	test('two consecutive list items are never merged into one paragraph', () => {
+		const md = ['- first bullet', '- second bullet', ''].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		expect(paras).toContain('- first bullet');
+		expect(paras).toContain('- second bullet');
+		expect(paras).toHaveLength(2);
+	});
+
+	test("an unindented line after a list item is that item's lazy continuation", () => {
+		// CommonMark: a non-blank line that directly follows a list item
+		// continues that item's paragraph. The splitter follows that rule, so
+		// the continuation stays WITH the item rather than becoming a separate
+		// paragraph. The guidance files write each bullet as a single line, so
+		// this never merges two distinct bullets.
+		const md = ['- a bullet', 'the bullet body'].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		expect(paras).toHaveLength(1);
+		expect(paras[0]).toContain('- a bullet');
+		expect(paras[0]).toContain('the bullet body');
+	});
+
+	test('a marker present in two paragraphs is rejected by the exactly-one guard', () => {
+		const md = [
+			'## One',
+			'the marker text',
+			'',
+			'## Two',
+			'the marker text',
+		].join('\n');
+		expect(() => paragraphContaining(md, 'the marker text')).toThrow();
+	});
+
+	test('a marker that appears only in a HEADING is not accepted as prose', () => {
+		// The splitter gives a heading its own paragraph, so a heading that
+		// carries the marker would otherwise be accepted as the paragraph that
+		// carries the statement — and the guidance could be reduced to a title.
+		const md = [
+			'## The heading carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker that appears only in a SETEXT heading is not accepted', () => {
+		// A Setext heading is `text` underlined with `===`. The splitter merges
+		// the underline into the paragraph, so the underline is what identifies
+		// it — an ATX-only check would accept it.
+		const md = [
+			'The heading carries the marker and every fragment',
+			'===',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker that appears only in a BLOCK QUOTATION is not accepted', () => {
+		const md = [
+			'> The quotation carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside a MULTI-PARAGRAPH HTML comment is not accepted', () => {
+		// A comment may open on one line, span a blank line, and close several
+		// paragraphs later. The guidance paragraph then carries NEITHER
+		// delimiter, so the paragraph alone cannot decide it is hidden — the
+		// splitter has to track the comment state across the boundary.
+		const md = [
+			'<!--',
+			'',
+			'The comment carries the marker and every fragment',
+			'',
+			'-->',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside a comment OPENED AGAIN on a closing line is not accepted', () => {
+		// A single line can close one comment and open another: the `-->` ends
+		// the first and the `<!--` starts the second, so everything after it is
+		// inside the SECOND comment. The delimiters have to be processed in
+		// order, not one per line.
+		const md = [
+			'<!--',
+			'',
+			'--> <!--',
+			'',
+			'The second comment carries the marker and every fragment',
+			'',
+			'-->',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside a TILDE-FENCED code block is not accepted', () => {
+		// CommonMark accepts `~~~` fences as well as backtick fences, and only
+		// the backtick form was recognised - so a guidance paragraph wrapped in
+		// a tilde fence read as prose while rendering as example code.
+		const md = [
+			'~~~',
+			'The fence carries the marker and every fragment',
+			'~~~',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a marker inside an HTML COMMENT is not accepted', () => {
+		// A comment is invisible to a reader: the guidance could be commented
+		// out entirely and every assertion would still pass.
+		const md = [
+			'<!-- The comment carries the marker and every fragment -->',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('a LIST ITEM is operative guidance and is accepted', () => {
+		// `AGENTS.md` states this rule as a bullet, so a bullet must count.
+		const md = [
+			'- The bullet carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('bullet');
+	});
+});

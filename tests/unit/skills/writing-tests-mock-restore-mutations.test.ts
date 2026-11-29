@@ -328,6 +328,23 @@ const MUTATIONS: Mutation[] = [
 			),
 	},
 	{
+		// A TILDE fence is a valid Markdown code fence, and only the backtick
+		// form was recognised - so a guidance paragraph wrapped in `~~~` read
+		// as prose while rendering as example code.
+		label: 'skill: hide the limitation paragraph in a TILDE-FENCED code block',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 1, '~~~', lines[i] ?? '', '~~~');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
 		// An HTML COMMENT is invisible to a reader. Commenting the guidance
 		// out keeps every fragment present in the file and would satisfy the
 		// pin if it only checked that the fragments are somewhere - so the

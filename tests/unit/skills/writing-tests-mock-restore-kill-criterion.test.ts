@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import {
 	buildScratch,
 	isScopedKill,
+	MARKDOWN_HELPER_REL,
 	PIN_ASSERTION_PREFIX,
 	PIN_REL,
 	readSurfaces,
@@ -69,11 +70,12 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 	test('the pin source still carries the message prefix the criterion keys on', () => {
 		// The criterion recognises a pin assertion failure by bun's default
 		// error form OR by the pin's own message prefix. That prefix must
-		// still exist in the pin it grades: if the pin's messages were
-		// reworded, this leg would fail rather than silently turning every
+		// still exist in the sources it grades: if the messages were reworded,
+		// this leg would fail rather than silently turning every
 		// custom-message kill into a non-kill.
 		const pin = readFileSync(join(REPO, PIN_REL), 'utf-8');
-		expect(pin).toContain(PIN_ASSERTION_PREFIX);
+		const helper = readFileSync(join(REPO, MARKDOWN_HELPER_REL), 'utf-8');
+		expect(pin + helper).toContain(PIN_ASSERTION_PREFIX);
 	});
 
 	test('an unexpected EXCEPTION in the named test is NOT a kill', () => {
