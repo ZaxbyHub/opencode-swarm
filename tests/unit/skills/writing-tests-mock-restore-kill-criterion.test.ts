@@ -28,6 +28,7 @@ import {
 	MARKDOWN_HELPER_REL,
 	PIN_ASSERTION_PREFIX,
 	PIN_REL,
+	type PinRun,
 	readSurfaces,
 	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
@@ -157,12 +158,13 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 	}, 180_000);
 
 	test("an EARLIER test's output is not this test's evidence", () => {
-		// A preceding PASSING test prints something that looks exactly like an
-		// assertion diagnostic, and the named test then throws. The criterion
-		// must attribute the diagnostic to the test that produced it: bun
-		// prints a failing test's diagnostic between the previous result line
-		// and its own, so the preceding test's output is not the named test's
-		// evidence. Without a per-test boundary this would count as a kill.
+		// A preceding PASSING test prints a COMPLETE assertion-shaped
+		// diagnostic - the `error:` header AND the `Expected:` / `Received:`
+		// lines - and the named test then throws. The criterion must attribute
+		// the diagnostic to the test that produced it: bun prints a failing
+		// test's diagnostic between the previous result line and its own, so the
+		// preceding test's output is not the named test's evidence. Without a
+		// per-test boundary this would count as a kill.
 		const files = readSurfaces(REPO);
 		const pin = files.get(PIN_REL) ?? '';
 		const ANCHOR =
@@ -172,7 +174,9 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		}
 		const PRECEDING = [
 			"\ttest('a preceding test that prints a diagnostic-looking line', () => {",
-			"\t\tconsole.log('error: swarm-guidance-pin: printed by an earlier test');",
+			"\t\tconsole.log('error: expect(received).toBe(expected) (printed by an earlier test)');",
+			"\t\tconsole.log('Expected: true');",
+			"\t\tconsole.log('Received: false');",
 			'\t});',
 			'',
 			ANCHOR,
@@ -197,4 +201,84 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		// ...but the diagnostic is not this test's, so it is not a kill.
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
+
+	test("a diagnostic printed BEFORE the error header is not this error's evidence", () => {
+		// The criterion recognises an assertion by its `error:` header AND a
+		// diagnostic line. Scanned INDEPENDENTLY, a named exception preceded by
+		// a diagnostic-shaped line satisfied both - so the evidence has to be
+		// tied to the reported error. bun prints the header and THEN the
+		// diagnostic, so a diagnostic BEFORE the header belongs to something
+		// else.
+		const files = readSurfaces(REPO);
+		const pin = files.get(PIN_REL) ?? '';
+		if (!pin.includes(TARGET)) {
+			throw new Error('the pin no longer contains the target assertion');
+		}
+		const NOISE = ["\t\tconsole.error('Expected: misleading telemetry');"].join(
+			'\n',
+		);
+		files.set(
+			PIN_REL,
+			pin
+				.replace(
+					TARGET,
+					"throw new Error('swarm-guidance-pin: ordinary exception, not an assertion');",
+				)
+				.replace(
+					'const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);',
+					'const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);\n' +
+						NOISE,
+				),
+		);
+		scratch = buildScratch(files);
+		const run = runPin(scratch);
+
+		expect(run.status).not.toBe(0);
+		expect(run.output).toContain('misleading telemetry');
+		expect(run.output).toContain('(fail)');
+		expect(run.output).toContain(AGENTS_TEST);
+		// The diagnostic belongs to something else, so this is not a kill.
+		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
+	}, 180_000);
+
+	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {
+		// Every guard in the criterion must be pinned by a control, or removing
+		// it would leave the suite green.
+		const GENUINE = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		const base = { status: 1, signal: null, error: null };
+
+		// The positive control: a genuine assertion failure in the expected test.
+		expect(isScopedKill({ ...base, output: GENUINE }, AGENTS_TEST)).toBe(true);
+
+		const REJECTIONS: [string, Partial<PinRun>][] = [
+			['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
+			['a termination signal', { signal: 'SIGTERM', output: GENUINE }],
+			['a spawn error', { error: 'spawnSync ETIMEDOUT', output: GENUINE }],
+			['a null status', { status: null, output: GENUINE }],
+			[
+				'an import failure',
+				{ output: `Cannot find module '../../helpers/x'\n${GENUINE}` },
+			],
+			[
+				'a broken program',
+				{ output: `Unhandled error between tests\n${GENUINE}` },
+			],
+		];
+
+		for (const [label, patch] of REJECTIONS) {
+			expect(
+				isScopedKill({ ...base, ...patch } as PinRun, AGENTS_TEST),
+				`${label} must not be a kill`,
+			).toBe(false);
+		}
+	});
 });

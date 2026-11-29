@@ -254,6 +254,39 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a marker under a Setext underline of ANY length is not accepted', () => {
+		// CommonMark allows a setext underline of ANY length, so the guard
+		// cannot use a minimum. Each length is checked, because a guard that
+		// only pins the lengths its own tests happen to use is not a guard.
+		for (const underline of ['=', '==', '===', '=====', '==========']) {
+			const md = [
+				'The heading carries the marker and every fragment',
+				underline,
+				'',
+				'The prose after it does not.',
+			].join('\n');
+
+			expect(
+				() => paragraphContaining(md, 'carries the marker'),
+				`an underline of ${underline.length} character(s) must be rejected`,
+			).toThrow();
+		}
+	});
+
+	test('prose AFTER a quotation, separated by a blank line, is operative', () => {
+		// The negative control for the lazy-continuation rule: a quotation ends
+		// at a blank line, so the paragraph after it is ordinary prose and must
+		// be accepted. A guard that kept the quotation's kind across the blank
+		// would reject legitimate guidance.
+		const md = [
+			'> An introductory quotation.',
+			'',
+			'The prose carries the marker and every fragment',
+		].join('\n');
+
+		expect(paragraphContaining(md, 'carries the marker')).toContain('prose');
+	});
+
 	test('a LAZY quotation continuation is not accepted as prose', () => {
 		// CommonMark allows a paragraph's continuation inside a block quote to
 		// omit the `>`, so an unmarked line right after a quotation is still

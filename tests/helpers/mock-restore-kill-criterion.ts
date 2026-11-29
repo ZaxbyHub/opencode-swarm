@@ -185,21 +185,24 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	// The failure must be an ASSERTION failure in the named test. An
 	// unexpected exception inside that test prints `(fail) <name>` as well, so
 	// the checks above would pass without the pin's assertion ever having
-	// rejected the mutation. The block must carry an assertion DIAGNOSTIC - the
-	// `Expected:` / `Received:` lines bun prints after an assertion's header.
-	// A thrown error prints its header and then its stack, with no diagnostic,
-	// so an error whose message imitates the pin's own custom prefix is
-	// rejected rather than counted as an assertion failure.
+	// rejected the mutation.
+	//
+	// The assertion evidence must be TIED TO THE REPORTED ERROR. bun prints
+	// the `error:` header and THEN the diagnostic, so a diagnostic line that
+	// appears BEFORE the header belongs to something else — and a named
+	// exception preceded by a diagnostic-shaped line would otherwise be
+	// credited as a killed mutant.
 	const block = failureBlock(run.output, expectedTest);
+	const lines = block?.split('\n') ?? [];
+	const headerIndex = lines.findIndex((line) =>
+		ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
+	);
+	const isAssertionFailure = headerIndex >= 0;
 	const hasDiagnostic =
-		block?.split('\n').some((line) => ASSERTION_DIAGNOSTIC.test(line.trim())) ??
-		false;
-	const isAssertionFailure =
-		block
-			?.split('\n')
-			.some((line) =>
-				ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
-			) ?? false;
+		headerIndex >= 0 &&
+		lines
+			.slice(headerIndex + 1)
+			.some((line) => ASSERTION_DIAGNOSTIC.test(line.trim()));
 	return (
 		failedLines.length > 0 &&
 		namesTheExpectedTest &&
