@@ -284,15 +284,19 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
-		label: 'AGENTS.md: put DOUBLE SPACES inside the marker phrase',
+		// This spaces the MARKER itself - the AGENTS.md bullet heading, which
+		// is what the pin locates a paragraph by. The pin normalizes both
+		// the paragraph and the marker, so the paragraph still resolves and
+		// the pin still passes: that is the rewrap tolerance being claimed.
+		label: 'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
 		expected: 'survives',
 		apply: (f) =>
 			f.set(
 				AGENTS_REL,
 				replaceOnce(
 					f.get(AGENTS_REL) ?? '',
-					'Capture the original exports BEFORE `mock.module` and delegate',
-					'Capture the original exports  BEFORE  `mock.module` and delegate',
+					'Bun `mock.module` restore semantics',
+					'Bun  `mock.module`  restore semantics',
 				),
 			),
 	},
