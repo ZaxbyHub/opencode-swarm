@@ -18,6 +18,7 @@ import {
 } from '../../../src/hooks/shell-write-detect';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
 import { installActiveScopeBinding } from '../../helpers/active-scope-binding';
+import { pairedDoublingRatio } from '../../helpers/scaling-doubling-ratio';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const created: string[] = [];
@@ -130,26 +131,43 @@ describe('boundedness', () => {
 		);
 	});
 	test('span-dense masking scales LINEARLY (doubling ratio, PR3590 critic)', () => {
-		// Scaling-ratio bound measured at the MASKING ENTRY POINT
-		// (procSubSpanBodies -> maskProcSubSpans) — timing the full detector
-		// is dominated by the linear per-span body analysis and cannot
-		// discriminate (delta re-gate: mutant total ratio ~2.0). Isolated,
-		// the masking walk is linear when fixed (~2x on doubling) and
-		// quadratic under the pre-fix per-span join (~3.6-4.7x); the 3x
-		// ceiling separates the curves host-independently.
-		const run = (spans: number): number => {
-			const dense = `true ${'>(gunzip -d ../esc.gz) '.repeat(spans)}`;
-			const t0 = performance.now();
-			procSubSpanBodies(dense);
-			return performance.now() - t0;
-		};
-		let ratioSum = 0;
-		const RUNS = 3;
-		for (let r = 0; r < RUNS; r++) {
-			const tHalf = run(6000);
-			const tFull = run(12000);
-			ratioSum += tFull / Math.max(tHalf, 0.001);
-		}
-		expect(ratioSum / RUNS).toBeLessThan(3);
-	}, 30000);
+		// What is timed: procSubSpanBodies(dense(spans)): building the
+		// span-dense command, then the walk that masks its process
+		// substitutions and collects the span bodies. The whole detector is
+		// not timed: its per-span body analysis is linear and dominates.
+		//
+		// How: 12,000 and 24,000 spans, timed in pairs, and the median over
+		// the pairs of the time at 24,000 divided by the time at 12,000
+		// (tests/helpers/scaling-doubling-ratio.ts). A linear computation
+		// doubles. With the per-span `parts.join('').length` that the running
+		// counter replaced (c73a22833) put back, it read near 4.
+		//
+		// Why not the mean of three pairs, as before: two stretched calls can
+		// carry that mean over the ceiling. On 2026-11-29 in windows-latest it
+		// read 3.12 to 3.53 (issue #3852); the call times behind those readings
+		// were not printed, so what carried it is not known.
+		//
+		// Observed with this method: the running counter stayed below 3 in
+		// every reading taken (300 on one Windows development host with Bun
+		// 1.3.14, under load included, and 30 on GitHub-hosted runners), and
+		// the per-span join put back read above 3.7 over five pairs in three
+		// runs on that host and on each runner image. The pull request that
+		// introduced this method carries the readings. The ceiling of 3 lies
+		// between them. It bounds this ratio as measured by this method; it
+		// is not a claim about every host.
+		const dense = (spans: number): string =>
+			`true ${'>(gunzip -d ../esc.gz) '.repeat(spans)}`;
+		// The timed work is real masking: every span is masked.
+		expect(procSubSpanBodies(dense(6000))).toHaveLength(6000);
+		const sample = pairedDoublingRatio({
+			run: (spans) => {
+				procSubSpanBodies(dense(spans));
+			},
+			half: 12_000,
+		});
+		expect(
+			sample.ratio,
+			`median pair ratio: ${sample.ratio.toFixed(3)} over ${sample.pairs} pair(s); half=[${sample.halfMs.map((ms) => ms.toFixed(2)).join(' ')}] full=[${sample.fullMs.map((ms) => ms.toFixed(2)).join(' ')}]`,
+		).toBeLessThan(3);
+	}, 45000);
 });
