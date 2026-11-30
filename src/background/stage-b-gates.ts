@@ -66,6 +66,10 @@ import type {
 	BackgroundWorkspaceSnapshot,
 } from './pending-delegations.js';
 import {
+	isReviewRouteEnforcementEnabled,
+	resolveStageBBarrierRouteEvidence,
+} from './stage-b-barrier-evidence.js';
+import {
 	captureWorkspaceSnapshot,
 	changedFilesSinceSnapshot,
 	committedFilesBetween,
@@ -1558,15 +1562,7 @@ function applyStageBStateCompletion(
 			prospective: routeEvidence,
 			legacyUnrouted,
 		} = resolvedRoute;
-		const routeEnabled = (() => {
-			try {
-				return (
-					loadPluginConfig(directory).review_routing?.enforce_receipts ?? true
-				);
-			} catch {
-				return true;
-			}
-		})();
+		const routeEnabled = isReviewRouteEnforcementEnabled(directory);
 		// #3509 consult site D (completion recording + advancement): keyed by
 		// this function's `callId` PARAMETER (the dispatch being completed, not
 		// args.record.callID — direct recovery callers reach this function
@@ -1670,18 +1666,13 @@ function applyStageBStateCompletion(
 			);
 			continue;
 		}
-		const advancementEvidence = (() => {
-			try {
-				return mergeStageBRouteEvidence(
-					getSettledStageBRouteEvidence(session, taskId),
-					routeEvidenceFromTaskGateRequirements(
-						readTaskGateRequirementsReceiptsSync(directory, taskId),
-					),
-				);
-			} catch {
-				return getSettledStageBRouteEvidence(session, taskId);
-			}
-		})();
+		// Shared with the completion guard's route-allocation diagnosis
+		// (update-task-status.ts) so both read the same bound slots.
+		const advancementEvidence = resolveStageBBarrierRouteEvidence(
+			directory,
+			session,
+			taskId,
+		);
 		const advancementDecision = enforcePersistedReviewRouteReceipt({
 			projectRoot: directory,
 			sessionId: parentSessionId,
