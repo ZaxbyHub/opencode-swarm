@@ -2642,8 +2642,8 @@ export async function renewClaimedScopeBindingForDelegation(input: {
 			message: launchRefusal,
 		};
 	}
-	// Same snapshot, same synchronous span (FB-012): no second full scan.
-	return refreshScopeBindingLeaseAgainst(
+	// Same snapshot (FB-012): no second full scan.
+	const refreshed = refreshScopeBindingLeaseAgainst(
 		{
 			directory: input.directory,
 			bindingId: match.bindingId,
@@ -2654,6 +2654,29 @@ export async function renewClaimedScopeBindingForDelegation(input: {
 		},
 		all.value,
 	);
+	if (!refreshed.ok) return refreshed;
+	// F-03 (PR #3971 round 7): the terminalizer writes under the delegation
+	// store lock and this renewal does not, so another process can commit the
+	// launch's terminal after the consult above and before the CAS. Re-read
+	// the record AFTER the CAS committed: if the launch has ended (or the read
+	// is uncertain), retire the just-renewed generation durably so the ended
+	// launch is left with no live, extended authorization in any process. A
+	// terminal that commits after this re-read is ordered after the renewal,
+	// exactly like a terminal following a file-mutation renewal.
+	const postRefusal = await consultDelegationLaunchForRenewal(input);
+	if (postRefusal === null) return refreshed;
+	const retired = await tombstoneScopeBinding(
+		input.directory,
+		refreshed.value,
+		'revoked',
+	);
+	return {
+		ok: false,
+		code: 'SCOPE_BINDING_STALE',
+		message: retired.ok
+			? `${postRefusal} The renewed generation was retired.`
+			: `${postRefusal} Retiring the renewed generation failed: ${retired.message.slice(0, 200)}`,
+	};
 }
 
 interface ScopeClaimReceipt {
