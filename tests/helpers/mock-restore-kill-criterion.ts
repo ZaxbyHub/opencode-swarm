@@ -535,8 +535,37 @@ export function buildScratch(files: Map<string, string>): string {
  * passes every assertion on the returned value.
  */
 export const _internals = {
+	/**
+	 * The ACTUAL subprocess boundary, BELOW the launch seam.
+	 *
+	 * It exists so a control can observe a child start independently of the
+	 * launch seam. Counting only through the seam cannot see a runner that
+	 * launches the child by another route, and such a runner goes unnoticed
+	 * by a control that watches the seam alone — the twelfth test engineer
+	 * found exactly that: a runner that launched the pin for a REJECTED leg
+	 * and discarded the result, with the launch routed around the seam, left
+	 * every shipped suite green.
+	 */
+	spawn(
+		command: string,
+		args: readonly string[],
+		options: {
+			cwd: string;
+			encoding: 'utf-8';
+			stdio: ['ignore', 'pipe', 'pipe'];
+			timeout: number;
+		},
+	): {
+		status: number | null;
+		signal: NodeJS.Signals | null;
+		error?: Error;
+		stdout: string | null;
+		stderr: string | null;
+	} {
+		return spawnSync(command, args as string[], options);
+	},
 	launch(root: string): PinRun {
-		const child = spawnSync(
+		const child = _internals.spawn(
 			'bun',
 			['test', './tests/unit/skills/writing-tests-mock-restore-pin.test.ts'],
 			{

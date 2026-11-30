@@ -27,8 +27,12 @@
   unasserted stack-overflow warnings. Two findings in that round (FB-105 and FB-106) were
   caused by following the previous guidance exactly as written.
 - The batteries' file-binding control is now a shared helper that both battery files call, so
-  the two cannot drift apart. It exercises five cases instead of two: a leg that declares one
+  the two cannot drift apart. It exercises eight cases instead of two: a leg that declares one
   file and edits one DIFFERENT file of the same count (which only a path comparison can
-  reject), and three accepted legs with the launch count asserted after each. The runner
-  compares the DECLARED and CHANGED file sets rather than their positions, which is what the
-  control has always said the contract is.
+  reject), a leg that declares two files and edits one, a leg that declares two and edits two
+  different ones with the same first path, a leg that changes a file and restores its exact
+  original content, and three accepted legs with the launch count asserted after each. The
+  runner compares the DECLARED and CHANGED file sets rather than their positions, which is what
+  the control has always said the contract is, and the child launches are counted at the
+  subprocess boundary as well as through the launch seam — so a runner that launched the pin
+  for a rejected leg by another route would still be seen.

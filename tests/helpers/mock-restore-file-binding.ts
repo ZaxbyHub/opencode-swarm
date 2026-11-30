@@ -4,7 +4,7 @@
  * The runner's file-binding check is what keeps a leg honest: a leg that
  * edits a file it does not declare must be REJECTED, and the child pin must
  * not be launched for it. This helper exercises that check through the runner
- * itself, in FOUR cases — and each of them exists because the case before it
+ * itself, in EIGHT cases — and each of them exists because the case before it
  * could not distinguish a runner that checks the right thing from a runner
  * that checks the wrong thing for the right-looking reason:
  *
@@ -19,24 +19,43 @@
  *      wrong reason, and dropping the path comparison entirely would still
  *      pass every assertion;
  *
- *   3. a leg that edits exactly what it declares IS accepted and IS launched
+ *   3. a leg that declares TWO files and edits ONE is rejected: the binding
+ *      is EQUALITY of the two sets, so an unused declaration is as wrong as
+ *      an undeclared edit;
+ *
+ *   4. a leg that declares TWO files and edits two DIFFERENT ones — with the
+ *      SAME sorted first path — is rejected. Case 2 has one path on each
+ *      side, so a runner that compared the first sorted path and nothing else
+ *      would accept it;
+ *
+ *   5. a leg that changes a file and then RESTORES its exact original content
+ *      is rejected, and its changed set is EMPTY: the binding is against the
+ *      FINAL content, so a change that leaves nothing behind changes
+ *      nothing;
+ *
+ *   6. a leg that edits exactly what it declares IS accepted and IS launched
  *      — without it, a runner that never launches anything would satisfy
  *      case 1;
  *
- *   4. a SECOND accepted leg, declaring a different file, is accepted and
+ *   7. a SECOND accepted leg, declaring a different file, is accepted and
  *      launched too, so the launch count is observed across two accepted
- *      legs rather than one. A runner that reused its first result, or that
- *      counted its launches wrongly, cannot satisfy a count of one;
+ *      legs rather than one;
  *
- *   5. and a THIRD accepted leg that declares TWO files in the REVERSE of
- *      the order the runner produces them. The order is incidental on both
- *      sides — the contract is about SETS — so this leg is accepted, and a
- *      runner that compared positions would reject it.
+ *   8. and a THIRD accepted leg that declares TWO files in the REVERSE of the
+ *      order the runner produces them. The order is incidental on both sides
+ *      — the contract is about SETS — so this leg is accepted, and a runner
+ *      that compared positions would reject it.
+ *
+ * The launches are counted through the launch seam AND at the SUBPROCESS
+ * boundary below it. Counting only through the seam cannot see a runner that
+ * launches the child by another route, so the two counts are separate
+ * observations of the same thing.
  */
 import { expect } from 'bun:test';
 import {
 	_internals,
 	AGENTS_REL,
+	FRAGMENT_REL,
 	runMutationLeg,
 	SKILL_REL,
 } from './mock-restore-kill-criterion';
@@ -57,10 +76,20 @@ export function assertFileBindingIsLoadBearing(
 ): void {
 	const { applySkillEdit, repo } = options;
 	let launches = 0;
+	let childStarts = 0;
 	const realLaunch = _internals.launch;
+	const realSpawn = _internals.spawn;
 	_internals.launch = (root: string) => {
 		launches += 1;
-		return realLaunch(root);
+		// Each launch returns a DISTINCT sentinel, so a leg that is accepted
+		// but whose RESULT is discarded can be told apart from a leg that
+		// was never launched at all.
+		const run = realLaunch(root);
+		return { ...run, output: `sentinel-${launches}` };
+	};
+	_internals.spawn = (command, args, spawnOptions) => {
+		childStarts += 1;
+		return realSpawn(command, args, spawnOptions);
 	};
 	try {
 		// 1 — a leg that declares one file and edits two.
@@ -84,6 +113,7 @@ export function assertFileBindingIsLoadBearing(
 		expect(twoEdits.run).toBeUndefined();
 		expect(twoEdits.scratch).toBe('');
 		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
 
 		// 2 — the same cardinality, a different path.
 		const wrongPath = runMutationLeg(
@@ -100,8 +130,66 @@ export function assertFileBindingIsLoadBearing(
 		expect(wrongPath.run).toBeUndefined();
 		expect(wrongPath.scratch).toBe('');
 		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
 
-		// 3 — the positive control: a leg that edits exactly what it declares
+		// 3 — an UNUSED declaration: the binding is equality, not containment.
+		const declaredSuper = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL, AGENTS_REL],
+				apply: (files) => {
+					applySkillEdit(files);
+				},
+			},
+			repo,
+		);
+		expect(declaredSuper.rejected).not.toBeNull();
+		expect([...declaredSuper.changed]).toEqual([SKILL_REL]);
+		expect(declaredSuper.run).toBeUndefined();
+		expect(declaredSuper.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
+		// 4 — two paths on each side, with the SAME sorted first path: only a
+		// comparison of the whole SET can reject it.
+		const firstPathOnly = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL, AGENTS_REL],
+				apply: (files) => {
+					applySkillEdit(files);
+					files.set(FRAGMENT_REL, `${files.get(FRAGMENT_REL) ?? ''} `);
+				},
+			},
+			repo,
+		);
+		expect(firstPathOnly.rejected).not.toBeNull();
+		expect([...firstPathOnly.changed].sort()).toEqual(
+			[FRAGMENT_REL, SKILL_REL].sort(),
+		);
+		expect(firstPathOnly.run).toBeUndefined();
+		expect(firstPathOnly.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
+		// 5 — a change that leaves nothing behind changes nothing.
+		const reverted = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL],
+				apply: (files) => {
+					const original = files.get(SKILL_REL) ?? '';
+					files.set(SKILL_REL, `${original} `);
+					files.set(SKILL_REL, original);
+				},
+			},
+			repo,
+		);
+		expect(reverted.rejected).not.toBeNull();
+		expect([...reverted.changed]).toEqual([]);
+		expect(reverted.run).toBeUndefined();
+		expect(reverted.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
+		// 6 — the positive control: a leg that edits exactly what it declares
 		// IS launched. The count is asserted AFTER EVERY accepted leg, so a
 		// launcher that stops being observed after the first launch is caught
 		// at the second leg rather than going unnoticed.
@@ -116,8 +204,10 @@ export function assertFileBindingIsLoadBearing(
 		);
 		expect(accepted.rejected).toBeNull();
 		expect(launches).toBe(1);
+		expect(childStarts).toBe(1);
+		expect(accepted.run?.output).toBe('sentinel-1');
 
-		// 4 — a SECOND accepted leg, declaring a different file.
+		// 7 — a SECOND accepted leg, declaring a different file.
 		const acceptedAgain = runMutationLeg(
 			{
 				expectChangedFiles: [AGENTS_REL],
@@ -129,8 +219,10 @@ export function assertFileBindingIsLoadBearing(
 		);
 		expect(acceptedAgain.rejected).toBeNull();
 		expect(launches).toBe(2);
+		expect(childStarts).toBe(2);
+		expect(acceptedAgain.run?.output).toBe('sentinel-2');
 
-		// 5 — a THIRD accepted leg that declares TWO files in the REVERSE of
+		// 8 — a THIRD accepted leg that declares TWO files in the REVERSE of
 		// the order the runner produces them. The order is incidental on both
 		// sides, so this leg is accepted; a runner that compared POSITIONS
 		// would reject it.
@@ -146,7 +238,10 @@ export function assertFileBindingIsLoadBearing(
 		);
 		expect(acceptedReversed.rejected).toBeNull();
 		expect(launches).toBe(3);
+		expect(childStarts).toBe(3);
+		expect(acceptedReversed.run?.output).toBe('sentinel-3');
 	} finally {
 		_internals.launch = realLaunch;
+		_internals.spawn = realSpawn;
 	}
 }
