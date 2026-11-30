@@ -8,14 +8,14 @@ import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
- * Issue #3259 (#2952 residual): the cleanup job's ci.yml wait must cover the
- * dispatched run's 40-minute per-shard ceiling — budget 480 x 5 s = 40 min,
- * `# target-duration: 40`, and the dispatched ci.yml `unit` matrix job itself
- * declares `timeout-minutes: 40`. The coupled job timeout must then cover the
- * new sum: 3,600 s declared -> required ceil(3,600 x 1.2) + 300 = 4,620 s =
- * 77 min -> `timeout-minutes: 80`. RED at the pre-fix 360 x 5 / target-30 /
- * timeout-70 shape (live-file pins and the PRR-012 probe fail there), GREEN
- * after. Fixture-copy tests stay shape-independent either way.
+ * Issue #3259 (#2952 residual), resized by issue #3987: the cleanup job's
+ * ci.yml wait must cover the dispatched run's 50-minute per-shard ceiling —
+ * budget 600 x 5 s = 50 min, `# target-duration: 50`, and the dispatched
+ * ci.yml `unit` matrix job itself declares `timeout-minutes: 50`. The coupled
+ * job timeout must then cover the new sum: 4,200 s declared -> required
+ * ceil(4,200 x 1.2) + 300 = 5,340 s = 89 min -> `timeout-minutes: 90`.
+ * (#3259 first set 480 x 5 / 40 / 80 over the pre-fix 360 x 5 / 30 / 70.)
+ * Fixture-copy tests stay shape-independent either way.
  */
 
 const root = path.resolve(import.meta.dir, '../../..');
@@ -137,13 +137,13 @@ describe('check-workflow-timeouts (#3259 ci.yml ceiling coupling)', () => {
 		const { code, out } = runMain([], root);
 		expect(code).toBe(0);
 		expect(out).toContain('pass (0 finding(s)');
-		expect(releaseWorkflow).toContain('# target-duration: 40');
-		expect(releaseWorkflow).toContain('wait_for_dispatched_run ci.yml 480 5');
+		expect(releaseWorkflow).toContain('# target-duration: 50');
+		expect(releaseWorkflow).toContain('wait_for_dispatched_run ci.yml 600 5');
 		// AC1's ceiling half: the dispatched ci.yml unit matrix job's own
 		// declared ceiling must not exceed the wait's budget minutes.
 		const unitTimeout = ciConfig.jobs.unit?.['timeout-minutes'];
-		expect(unitTimeout).toBe(40);
-		expect((480 * 5) / 60).toBeGreaterThanOrEqual(unitTimeout ?? 0);
+		expect(unitTimeout).toBe(50);
+		expect((600 * 5) / 60).toBeGreaterThanOrEqual(unitTimeout ?? 0);
 	});
 
 	test('ratchet: sibling waits and release-health-summary untouched (AC3)', () => {

@@ -209,6 +209,68 @@ shared self-hosted hosts, and the gate fails on any single test. The hosted
 unit matrix keeps the class fully enforced. Re-attempting coverage-on-pool
 validation for this class needs instrumentation-robust tests first.
 
+### Unit job ceiling — first raise (2026-11-29)
+
+**Decision: raise the `unit` job's `timeout-minutes` from 40 to 50.** This is
+a new decision record under "Explicit decisions", the form this document uses
+for changing a recorded setting: the comment above the value had asked for
+this re-evaluation. The change takes effect only with the repository owner's
+approval, recorded on the pull request that carries it; until that approval is
+given the pull request stays a draft and is not enqueued.
+
+**Evidence.** The comment above the 40m value (measured 2026-10-18) said
+Windows unit cells took ~19–37 minutes and that the ceiling "leaves as little
+as ~3 min of headroom there; re-evaluate the shard count or timeout before the
+inventory grows much further". In merge-group run 46318850372 (2026-11-29,
+jobs started 22:42:33Z) the six Windows unit cells measured (started →
+completed, minutes; "killed" = cancelled with "exceeded the maximum execution
+time of 40m0s"):
+
+| run | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| 46318850372 | 35.5 | 36.5 | 31.4 | 36.7 | killed (40.2) | 30.8 |
+
+The killed cell failed `unit-passed` and the entry was removed from the queue.
+One of that day's ten merge-group builds lost a unit cell this way. Why that
+cell was the slowest was not traced, and one day's sample does not show a
+trend (issue #3987).
+
+**Sizing.** 50 minutes clears the longest cell that completed in that run
+(36.7m) with about a third in hand, the rule the coverage record above uses.
+The killed cell's own need is unknown — its time is cut at the 40.2-minute
+kill — so 36.7 minutes is a lower bound on what the slowest cell needs; the
+canary and stop rule below are the check on that.
+45 would leave about a fifth in hand; 60 is more than the unit measurements
+support. The release workflow's wait for a dispatched `ci.yml` moves with the
+ceiling (`wait_for_dispatched_run ci.yml 600 5`), and the timeout ratchet test
+pins the two together. The release job that performs those waits,
+`cleanup-release-fragments`, moves from 80 to 90 minutes: the workflow-timeout
+checker requires a job's ceiling to cover the sum of its wait budgets, which
+the larger wait raises to 89 minutes.
+
+**Validation.** The pull request's own merge-group build is the canary, since a
+merge-group run executes the workflow as merged: every unit cell must complete
+under 50 minutes. Record the cells' durations from that build here.
+
+**Self-hosted pool cells.** The ceiling also applies to macOS shards routed
+to the self-hosted pool (`UNIT_MAC_POOL`), so a hung pool cell can now hold a
+Mac slot for 50 minutes rather than 40. At the worst case of three entries x
+three shards on four slots, three rounds at the ceiling is 150 minutes of the
+queue's 180-minute status-check timeout, before the `quality` job ahead of
+`unit` and other pool-routed jobs are counted. That pool's own stop rule (any
+merge group older than 60 minutes with a pool cell unassigned or running)
+prompts the operator to turn the pool off and dequeue in-flight groups well
+before that bound; switching it off alone does not re-route a group already
+built.
+
+**Stop rule.** If a cell is killed at 50m, classify the failure first and do
+not answer it with a higher number on this record; bring a new one. More unit
+shards — the comment's other alternative — are the follow-up if the next
+sample still presses the ceiling.
+
+**Rollback.** Revert the raise. The 40m ceiling, the release wait budget of
+480 polls and the release job's 80 minutes stand again unchanged.
+
 ### Build concurrency
 
 **Decision:** retain build concurrency at 5.
