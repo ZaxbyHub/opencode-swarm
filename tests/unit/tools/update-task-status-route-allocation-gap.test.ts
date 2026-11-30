@@ -324,6 +324,39 @@ describe('checkReviewerGate — route allocation gap diagnosis', () => {
 		expect(result.reason).not.toContain('corrupt or unreadable');
 	});
 
+	it('uses durable bindings when the architect session is not in memory (restart)', async () => {
+		await seedReviewerRun();
+		await recordGateEvidence(tmpDir, TASK, 'reviewer', 'sess-r2', false, {
+			expectedGeneration: 1,
+			transitionId: `test-reviewer-2:${TASK}`,
+			routeBinding: routeBinding(`${TASK}:reviewer:2`, 'reviewer'),
+			routeComplete: false,
+		});
+		await persistDoubleRouteReceipt();
+		// No startAgentSession: the process restarted and lost live evidence.
+		expect(swarmState.agentSessions.get(ARCHITECT)).toBeUndefined();
+
+		const result = gate();
+		expect(result.blocked).toBe(true);
+		expect(result.reason).toContain(R(1));
+		expect(result.reason).not.toContain(R(2));
+		expect(result.reason).not.toContain('corrupt or unreadable');
+	});
+
+	it('keeps the classic contradiction for a caller without a session id', async () => {
+		await seedReviewerRun();
+		await persistDoubleRouteReceipt();
+		seedArchitectSession();
+		bindLive(`${TASK}:reviewer:1`);
+		bindLive(`${TASK}:test_engineer:1`);
+
+		const result = checkReviewerGate(TASK, tmpDir, false, undefined);
+		expect(result.blocked).toBe(true);
+		expect(result.reason).toContain(CLASSIC);
+		expect(result.reason).not.toContain('unbound route slots');
+		expect(result.nextAction).not.toContain('Dispatch the remaining');
+	});
+
 	it('omits test-engineer slots for a durably exempt task', async () => {
 		await seedReviewerRun(true);
 		// A receipt from a pre-exemption build still lists a test engineer.

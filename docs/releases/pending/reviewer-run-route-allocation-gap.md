@@ -47,4 +47,5 @@ every other holder of the wedge. No advancement semantics changed.
 Limitation: the barrier also refuses a dispatch whose route was marked
 invalid for that specific call. That marker is keyed by the dispatch's
 call id, which the completion guard does not have, so such a stall reads
-as uncovered slots in this message.
+as uncovered slots in this message, or as the classic contradiction when
+every slot is already bound.

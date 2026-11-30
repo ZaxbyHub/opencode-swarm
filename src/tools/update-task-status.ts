@@ -488,7 +488,8 @@ function routeGateAllowsTask(
  * evidence bindings and completeness required and the durable
  * test-engineer exemption applied. It cannot see the barrier's per-dispatch
  * route-invalidation marker (that is keyed by a callId the completion guard
- * does not have), so a route fault reads as uncovered slots here.
+ * does not have), so a route fault reads as uncovered slots here, or as the
+ * classic contradiction when every slot is already bound.
  *
  * Returns null when the route is not the holder (no receipt, enforcement
  * disabled, or the route would advance). Returns a receipt diagnosis when
