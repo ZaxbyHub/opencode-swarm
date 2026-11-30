@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.205.16](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.15...v7.205.16) (2026-11-29)
+
+
+### Bug Fixes
+
+* free admission capacity for durably stale coder owners ([7442862](https://github.com/ZaxbyHub/opencode-swarm/commit/7442862cc828cfd5f3d8ea2f92f609efd3193692))
+* free admission capacity for durably stale coder owners ([fe9ade2](https://github.com/ZaxbyHub/opencode-swarm/commit/fe9ade25327bef09ad4c68497364c8a8e77be2bb))
+* free admission capacity only for post-completion stale coder owners ([c26c9f9](https://github.com/ZaxbyHub/opencode-swarm/commit/c26c9f94dc8b8c020a9ff88f71a57270beec478c))
+* settle a shared-root coder whose declared work includes its own commit ([d34faec](https://github.com/ZaxbyHub/opencode-swarm/commit/d34faec41bf53ef22b208671971390df9bb041cc))
+* settle a shared-root coder whose declared work includes its own commit ([6eebebe](https://github.com/ZaxbyHub/opencode-swarm/commit/6eebebe69d4edc8511d873ddf178b2c94e89b2b5))
+
 ## [7.205.15](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.14...v7.205.15) (2026-11-29)
 
 

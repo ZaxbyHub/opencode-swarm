@@ -36,7 +36,7 @@ import type {
 	SwarmKnowledgeEntry,
 } from '../../../src/hooks/knowledge-types.js';
 import { swarmState } from '../../../src/state.js';
-import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 const SESSION_ID = 'sess-transform-2045';
 
@@ -173,7 +173,7 @@ describe('lane injection via the real messages.transform hook (issue #2045)', ()
 		else process.env.LOCALAPPDATA = prevLocalAppData;
 		if (prevXdgDataHome === undefined) delete process.env.XDG_DATA_HOME;
 		else process.env.XDG_DATA_HOME = prevXdgDataHome;
-		fs.rmSync(dir, { recursive: true, force: true });
+		removeTreeWithRetry(dir);
 	});
 
 	it('injects the delegate block within the hard cap for a reviewer lane session', async () => {

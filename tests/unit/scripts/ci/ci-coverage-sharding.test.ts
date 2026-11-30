@@ -129,14 +129,16 @@ describe('ci.yml coverage sharding — CI-004 + issue #2341', () => {
 	});
 
 	test('coverage shards get a bounded timeout with requeue-priced headroom', () => {
-		// 45m: typical shard ~24 min on hosted runners and the physical
-		// self-hosted host; the self-hosted VM's 8 concurrent slots ran shards
-		// past 30m (4 of 6 killed at the old ceiling in the first routed batch,
-		// cancelling the group). 45m covers a ~2x slot slowdown; a
-		// false-positive cancellation still costs the whole merge group a
-		// requeue (issue #2341 sizing decision, re-decided in
-		// docs/ci/merge-queue-policy.md "Coverage shard job ceiling").
-		expect(coverageShardJob).toContain('timeout-minutes: 45');
+		// 60m: the ceiling is a requeue-priced headroom decision, recorded in
+		// docs/ci/merge-queue-policy.md "Coverage shard job ceiling". Shards
+		// measured ~24m when the ceiling was 45m (issue #2341 sizing, PR
+		// #3404); on 2026-11-29 every shard measured 29-45m and 7 of 9
+		// code-PR merge-group builds lost at least one shard to 45m. 60m clears
+		// the longest completed shard (44.7m) with about a third in hand, and
+		// stays inside the queue's 180-minute status-check timeout with the
+		// aggregator's 10m; a false-positive cancellation still costs the
+		// whole merge group a requeue.
+		expect(coverageShardJob).toContain('timeout-minutes: 60');
 	});
 
 	test('"Coverage gate enforcement" step runs the helper in shard mode', () => {
