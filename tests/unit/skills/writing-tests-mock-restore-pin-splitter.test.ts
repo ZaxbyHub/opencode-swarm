@@ -196,6 +196,10 @@ describe('the Markdown paragraph splitter', () => {
 		// The accessor returns what a reader sees, in the order the source
 		// states it: a sorted list of paragraphs would not be the document.
 		expect(operativeText('Zeta.\n\nAlpha.')).toBe('Zeta.\nAlpha.');
+		// A REPEATED paragraph is still two paragraphs.
+		expect(operativeText('Zeta.\n\nAlpha.\n\nZeta.')).toBe(
+			'Zeta.\nAlpha.\nZeta.',
+		);
 		// A list item is prose, and the release fragment states its
 		// statements as bullets.
 		expect(operativeText('- a bullet\n\nVisible.')).toContain('- a bullet');

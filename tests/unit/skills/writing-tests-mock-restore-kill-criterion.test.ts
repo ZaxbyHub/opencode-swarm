@@ -23,7 +23,9 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+	_internals,
 	buildScratch,
+	failureBlock,
 	isScopedKill,
 	MARKDOWN_HELPER_REL,
 	outputWithoutBlock,
@@ -74,6 +76,35 @@ function pinThatThrows(): Map<string, string> {
 }
 
 describe('the kill criterion rejects a failure that is not a scoped assertion', () => {
+	test('the launch adapter bounds the child with a TIMEOUT', () => {
+		// A child with no timeout would hang the suite, and a child with a
+		// short one would be killed before it could finish — so the bound is
+		// asserted, not assumed.
+		const realSpawn = _internals.spawn;
+		let seen: number | undefined;
+		_internals.spawn = (_command, _args, options) => {
+			seen = options.timeout;
+			return { status: 0, signal: null, stdout: null, stderr: null };
+		};
+		try {
+			runPin('unused-root');
+			expect(seen).toBe(120000);
+		} finally {
+			_internals.spawn = realSpawn;
+		}
+	});
+
+	test('the failure block keeps the RAW lines between the result boundaries', () => {
+		// The block is the child's own output, with its spacing intact: a
+		// block that TRIMMED its lines would lose the difference between a
+		// line and the same line indented.
+		const block = failureBlock(
+			'(pass) prior\n  child record  \n(fail) wanted',
+			'wanted',
+		);
+		expect(block).toBe('  child record  ');
+	});
+
 	test('the pin source still carries the message prefix the criterion keys on', () => {
 		// The criterion recognises a pin assertion failure by bun's default
 		// error form OR by the pin's own message prefix. That prefix must

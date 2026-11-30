@@ -43,6 +43,7 @@ import {
 	_internals,
 	AGENTS_TEST,
 	changedFiles,
+	failureBlock,
 	isScopedKill,
 	type PinRun,
 	resultLineFor,
