@@ -4,7 +4,10 @@ import { closeGroupCommitWriter } from '../../db/group-commit-writer';
 import { closeProjectDb } from '../../db/project-db';
 import { isLinked } from '../../hooks/knowledge-link';
 import { clearAllScopes } from '../../scope/scope-persistence';
-import { quarantineSwarmResidue } from '../../services/swarm-residue';
+import {
+	neutralizeResidueName,
+	quarantineSwarmResidue,
+} from '../../services/swarm-residue';
 import { REPO_MEMORY_FILENAME } from '../../tools/repo-graph/indexed-storage';
 import { atomicWriteSwarmFile } from '../../utils/atomic-write';
 import { log } from '../../utils/logger';
@@ -287,8 +290,12 @@ export async function runCleanStage(
 					// File already absent — expected after archive-first cleanup; silent skip.
 				} else {
 					const reason = err instanceof Error ? err.message : String(err);
+					// Same #3943 class as the post-mortem gate below — archive-sourced
+					// names and OS error text route through the shared neutralizer
+					// (found by the Phase 4.2 recurrence sweep; sibling of the two
+					// issue-named sites).
 					ctx.warnings.push(
-						`Failed to clean active-state file ${artifact} [${errno ?? 'unknown'}]: ${reason}`,
+						`Failed to clean active-state file ${neutralizeResidueName(artifact)} [${errno ?? 'unknown'}]: ${neutralizeResidueName(reason)}`,
 					);
 				}
 			}
@@ -326,8 +333,12 @@ export async function runCleanStage(
 			const errno = (err as NodeJS.ErrnoException)?.code;
 			if (errno !== 'ENOENT') {
 				const reason = err instanceof Error ? err.message : String(err);
+				// Archive-sourced names and OS error text can both embed control
+				// bytes (the post-mortem gate's `[^/\\]+` admits them) — route
+				// both through the shared neutralizer before any render sink
+				// (#3943, same class as the config-backup/ledger siblings above).
 				ctx.warnings.push(
-					`Failed to clean active-state file ${artifact} [${errno ?? 'unknown'}]: ${reason}`,
+					`Failed to clean active-state file ${neutralizeResidueName(artifact)} [${errno ?? 'unknown'}]: ${neutralizeResidueName(reason)}`,
 				);
 			}
 		}
@@ -373,7 +384,7 @@ export async function runCleanStage(
 				} else {
 					const reason = err instanceof Error ? err.message : String(err);
 					ctx.warnings.push(
-						`Failed to clean config-backup ${backup} [${errno ?? 'unknown'}]: ${reason}`,
+						`Failed to clean config-backup ${neutralizeResidueName(backup)} [${errno ?? 'unknown'}]: ${neutralizeResidueName(reason)}`,
 					);
 				}
 			}
@@ -394,7 +405,7 @@ export async function runCleanStage(
 				} else {
 					const reason = err instanceof Error ? err.message : String(err);
 					ctx.warnings.push(
-						`Failed to clean ledger sibling ${sibling} [${errno ?? 'unknown'}]: ${reason}`,
+						`Failed to clean ledger sibling ${neutralizeResidueName(sibling)} [${errno ?? 'unknown'}]: ${neutralizeResidueName(reason)}`,
 					);
 				}
 			}
@@ -473,7 +484,7 @@ export async function runCleanStage(
 		if (residue.preserved.length > 0) {
 			const sample = residue.preserved
 				.slice(0, 5)
-				.map((p) => `\`${p.relPath}\``)
+				.map((p) => `\`${neutralizeResidueName(p.relPath)}\``)
 				.join(', ');
 			ctx.warnings.push(
 				`Preserved ${residue.preserved.length} residue candidate(s) in place (recent/active/tracked/ambiguous): ${sample}${residue.preserved.length > 5 ? ' …' : ''}.`,
@@ -486,7 +497,10 @@ export async function runCleanStage(
 		// preserved. Quarantine itself now guards each entry's move, so this
 		// path only triggers on inventory/telemetry-level failures.
 		ctx.warnings.push(
-			`Atomic-write residue quarantine failed (status of individual candidates unknown — inspect .swarm/quarantine/): ${reason}`,
+			// Error text can embed residue-derived and manifest-derived paths
+			// — neutralize before rendering (#3943, mirroring doctor.ts's
+			// quarantine catches fixed by #3942).
+			`Atomic-write residue quarantine failed (status of individual candidates unknown — inspect .swarm/quarantine/): ${neutralizeResidueName(reason)}`,
 		);
 	}
 

@@ -212,9 +212,10 @@ while IFS= read -r test_file; do
 	# nothing serializes it behind the unit matrix (CI-004, issue #2341), so
 	# it runs in parallel with the unit matrix after quality rather than
 	# extending the merge-group critical path beyond the queue deadline.
-	# With the shard matrix's `timeout-minutes: 30` and the whole partition
-	# run per-file under `--isolate --coverage`, each shard is typically
-	# ~12 min. Either way
+	# With the shard matrix's job-level timeout (60 minutes; see ci.yml and
+	# docs/ci/merge-queue-policy.md "Coverage shard job ceiling") and the whole
+	# partition run per-file under `--isolate --coverage`, each shard measured
+	# 29-45 minutes on the self-hosted pool on 2026-11-29. Either way
 	# the stake is the same: unlike a PR-branch unit shard, a single transient
 	# flake here evicts the whole PR from the queue with no chance to
 	# self-heal — a requeue costs a full ~30-60 min re-run.

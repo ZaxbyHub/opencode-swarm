@@ -94,7 +94,10 @@ export type ScopeBindingAdmissionResult =
 	| { ok: true; binding: ScopeBinding }
 	| {
 			ok: false;
-			code: 'SCOPE_BINDING_CAPACITY' | 'SCOPE_BINDING_STALE';
+			code:
+				| 'SCOPE_BINDING_CAPACITY'
+				| 'SCOPE_BINDING_STALE'
+				| 'SCOPE_BINDING_EXPIRED';
 			message: string;
 	  };
 
@@ -219,6 +222,27 @@ function sweepExpired(now = Date.now()): void {
 			now - binding.declaredAt > MAX_SCOPE_BINDING_AGE_MS
 		) {
 			pendingScopeBindings.delete(key);
+			// Issue #3900: a deliberate tombstone (revoked/superseded, e.g. a
+			// failed-revocation overlay) must survive the sweep. Overwriting it
+			// with an 'expired' tombstone would flip the deny into a sweep
+			// signature that clearSweepTombstoneForRevival removes — fail-open.
+			// Preserve the deliberate state and ADVANCE its revision so the
+			// deny also covers the revived revision the sweep would have
+			// stamped.
+			const existing = scopeBindingTombstones.get(binding.generationId);
+			const deliberate =
+				existing &&
+				existing.bindingId === binding.bindingId &&
+				existing.lifecycleState !== 'live' &&
+				existing.lifecycleState !== 'expired';
+			if (deliberate && existing) {
+				scopeBindingTombstones.set(binding.generationId, {
+					...existing,
+					revision: Math.max(existing.revision, binding.revision + 1),
+					updatedAt: now,
+				});
+				continue;
+			}
 			const expired: ScopeBinding = {
 				...binding,
 				revision: binding.revision + 1,
@@ -244,7 +268,7 @@ export function registerScopeBinding(
 	if (binding.lifecycleState !== 'live' || binding.expiresAt <= Date.now()) {
 		return {
 			ok: false,
-			code: 'SCOPE_BINDING_CAPACITY',
+			code: 'SCOPE_BINDING_EXPIRED',
 			message: 'Only an unexpired live binding can be admitted.',
 		};
 	}
@@ -701,12 +725,46 @@ export function hasScopeBindingDenyOverlay(binding: ScopeBinding): boolean {
 }
 
 /**
+ * Renewal-side deny check (PR #3971 review FB-001): may a lease renewal that
+ * BUMPS the revision proceed for this exact durable generation? A deliberate
+ * local tombstone — session-teardown retirement intent, failed-revocation
+ * overlay, or a completed revoke/supersede — denies at ANY revision: the
+ * overlay {@link hasScopeBindingDenyOverlay} compares revisions, so a renewal
+ * that bumped the durable row past `tombstone.revision` would escape it and
+ * re-authorize a generation this process already revoked. A purely
+ * time-based sweep tombstone ('expired') keeps the ordinary revision
+ * semantics: it denies only at or above the durable revision.
+ */
+export function hasScopeBindingRenewalDenyOverlay(
+	binding: Pick<ScopeBinding, 'bindingId' | 'generationId' | 'revision'>,
+): boolean {
+	const tombstone = scopeBindingTombstones.get(binding.generationId);
+	if (
+		!tombstone ||
+		tombstone.bindingId !== binding.bindingId ||
+		tombstone.lifecycleState === 'live'
+	)
+		return false;
+	if (tombstone.lifecycleState !== 'expired') return true;
+	return tombstone.revision >= binding.revision;
+}
+
+/**
  * Issue #2271 bug 5: deny check that ignores purely time-based (sweep)
  * tombstones. `sweepExpired` installs an 'expired'-lifecycle tombstone at
  * revision+1 for every lapsed generation on ANY scope read — that is not a
  * deliberate denial, and the durable CAS in the idle-revival path re-verifies
  * the on-disk generation anyway. Deliberate revocation classes
  * ('revoked'/'superseded') and any failed-revocation overlay still deny.
+ *
+ * PR #3971 round 3 (New-2): a deliberate tombstone denies at ANY revision.
+ * The surviving retirement intent of a failed teardown lives in memory only
+ * (revision+1); another process's committed renewals can advance the durable
+ * row past that revision, and a revision-compared deny would let the revoked
+ * generation authorize again in the process that requested the retirement.
+ * This mirrors the renewal-side any-revision deny of
+ * {@link hasScopeBindingRenewalDenyOverlay} (FB-001) on the authorization
+ * side. Only the time-based 'expired' class keeps revision semantics.
  */
 export function hasDeliberateScopeBindingDenyOverlay(
 	binding: ScopeBinding,
@@ -715,7 +773,6 @@ export function hasDeliberateScopeBindingDenyOverlay(
 	return Boolean(
 		tombstone &&
 			tombstone.bindingId === binding.bindingId &&
-			tombstone.revision >= binding.revision &&
 			tombstone.lifecycleState !== 'live' &&
 			tombstone.lifecycleState !== 'expired',
 	);

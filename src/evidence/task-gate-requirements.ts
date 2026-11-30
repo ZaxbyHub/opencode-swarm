@@ -326,29 +326,77 @@ export function readTaskGateRequirementsReceiptsSync(
 	return receipts;
 }
 
+/** Durable accepted-mutation facts for one task, from the requirements chain. */
+export interface AcceptedMutationReceiptJustification {
+	/** Parsed `recordedAt` of the receipt, in epoch ms. */
+	recordedAtMs: number;
+	/** The transition that carried the accepted mutation (e.g. `background-coder:ses_…`). */
+	sourceTransitionId: string | null;
+	/** Workflow generation the receipt was recorded under. */
+	generation: number;
+}
+
+/**
+ * Latest chain-verified coder `accepted_mutation` receipt for a task from the
+ * append-only requirements ledger.
+ *
+ * Background-dispatched coder rounds never write a coder-settlement WAL, so
+ * for those tasks THIS receipt is the only durable proof that a coder mutation
+ * was ever accepted — exactly the fact the settlement-WAL recovery paths
+ * demand (issue-class: campaign-rebuild Stage-A wedge, where the delivery was
+ * committed before the rebuild and re-dispatches settle as
+ * `dispatch_no_mutation` forever).
+ *
+ * Returns null when the ledger exists but carries no coder accepted_mutation
+ * receipt. A corrupt chain (hash/linkage/identity) propagates the
+ * `TASK_GATE_REQUIREMENTS_*` error: corrupted durable state must never
+ * justify a recovery.
+ */
+export async function latestAcceptedMutationReceipt(
+	directory: string,
+	taskId: string,
+): Promise<AcceptedMutationReceiptJustification | null> {
+	const receipts = await readTaskGateRequirementsReceipts(directory, taskId);
+	let latest: AcceptedMutationReceiptJustification | null = null;
+	for (const receipt of receipts) {
+		if (receipt.normalizedRole !== 'coder') continue;
+		if (receipt.sourceEvent !== 'accepted_mutation') continue;
+		const parsed = Date.parse(receipt.recordedAt);
+		if (!Number.isFinite(parsed)) continue;
+		if (latest === null || parsed >= latest.recordedAtMs) {
+			latest = {
+				recordedAtMs: parsed,
+				sourceTransitionId: receipt.sourceTransitionId,
+				generation: receipt.generation,
+			};
+		}
+	}
+	return latest;
+}
+
 /**
  * Reconstructs exact route evidence from the append-only durable requirement
- * chain. A retry for the same call/child/generation replaces that dispatch's
- * row; distinct dispatch identities retain distinct route slots.
+ * chain. Rows collapse to one entry per (role, identity), latest row winning:
+ * a retry for the same call/child/generation rewrites that dispatch's row, and
+ * a Stage-B re-dispatch of the same gate cycle appends a NEW row for the SAME
+ * route identity with a different call/child (the reclamation path in
+ * resolveBackgroundStageBRoute). The chain keeps both rows for audit, but the
+ * reconstructed evidence must never present one identity twice — duplicate
+ * identities fail every downstream barrier with ROUTE_RECEIPT_DUPLICATE.
+ * Latest-wins mirrors the in-memory "a retry replaces the same deterministic
+ * slot binding" contract in reserveStageBRouteEvidence; distinct identities
+ * (distinct route slots) always remain distinct entries.
  */
 export function routeEvidenceFromTaskGateRequirements(
 	receipts: readonly TaskGateRequirementsReceipt[],
 ): ReviewRouteEvidence[] {
-	const latestByDispatch = new Map<string, ReviewRouteEvidence>();
+	const latestByIdentity = new Map<string, ReviewRouteEvidence>();
 	for (const receipt of receipts) {
 		const binding = receipt.routeBinding;
 		if (!binding) continue;
-		const dispatchKey = [
-			binding.role,
-			binding.sessionId,
-			binding.taskId,
-			binding.callId,
-			binding.childSessionId,
-			String(binding.generation),
-		].join('\u0000');
-		latestByDispatch.set(dispatchKey, binding);
+		latestByIdentity.set(`${binding.role}\u0000${binding.identity}`, binding);
 	}
-	return [...latestByDispatch.values()];
+	return [...latestByIdentity.values()];
 }
 
 /** Positive proof that an evidence chain predates v1 route-bound receipts. */
@@ -468,5 +516,4 @@ export async function appendTaskGateRequirementsReceiptIfNeeded(
 	const lines = [...receipts, receipt].map((entry) => JSON.stringify(entry));
 	assertSafeRequirementsParent(directory, false);
 	await atomicWriteFile(filePath, `${lines.join('\n')}\n`);
-	assertSafeRequirementsParent(directory, false);
 }

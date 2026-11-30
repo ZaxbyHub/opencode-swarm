@@ -68,6 +68,8 @@ import {
 } from '../pr-review/persistence.js';
 import { readVerdictSettlementReceipt } from '../pr-review/verdict-settlement.js';
 import { flushRouteRetirementObligation } from '../review/route-invalidation-registry.js';
+import { DEFAULT_SCOPE_BINDING_TTL_MS } from '../scope/scope-binding.js';
+import { renewClaimedScopeBindingForDelegation } from '../scope/scope-persistence.js';
 import { telemetry } from '../telemetry.js';
 import { bunWrite } from '../utils/bun-compat.js';
 import {
@@ -75,6 +77,8 @@ import {
 	sameProjectRoot,
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
+import { isCommittedAcceptedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
+import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
 	DelegationCheckpointAuditSchema,
@@ -181,6 +185,43 @@ const FALLBACK_LOCK_TASK = 'background-delegation-fallback';
 const RESERVATION_LOCK_TASK = 'background-coder-reservations';
 const ADVISORY_PREPARE_LEASE_MS = 30_000;
 const INGESTION_CLAIM_LEASE_MS = 30_000;
+
+/**
+ * Layer 23 (F-002): upper bound on terminal-result ingestion claims for one
+ * trusted terminal. Deterministic ingestion failures (stale workspace, missing
+ * workflow generation, ...) can never commit, so the recovery re-drive must
+ * terminate: after this many claims the observer marks the `ingestion_commit`
+ * closeout step failed (visible reason, drops out of the recovery set) and the
+ * stale sweep regains authority over the record.
+ */
+export const MAX_INGESTION_REDRIVE_ATTEMPTS = 5;
+
+/**
+ * True when the durable ingestion has used its whole re-drive budget and no
+ * live claim can still commit: a `retryable` ingestion, or a `claimed` one
+ * whose lease has expired. A consumed (or absent) ingestion is never
+ * exhausted.
+ */
+export function isIngestionRedriveExhausted(
+	record: Pick<BackgroundDelegationRecord, 'ingestion'>,
+	now: number = Date.now(),
+): boolean {
+	const ingestion = record.ingestion;
+	if (!ingestion || ingestion.state === 'consumed') return false;
+	if (ingestion.attempt < MAX_INGESTION_REDRIVE_ATTEMPTS) return false;
+	if (ingestion.state === 'claimed') {
+		return (ingestion.leaseExpiresAt ?? 0) <= now;
+	}
+	return true;
+}
+
+/**
+ * r14 audit repair (P1-4): default lease for one closeout-step execution
+ * claim. The journal-gated effects are bounded file writes (advisories,
+ * context map, approval ledger), so a short lease bounds crash recovery;
+ * an abandoned lease is stolen after this interval.
+ */
+export const TERMINAL_CLOSEOUT_LEASE_MS = 30_000;
 
 /** An abandoned ingestion lease may be reclaimed after this bounded interval. */
 export const BACKGROUND_INGESTION_LEASE_MS = 30_000;
@@ -325,6 +366,17 @@ export interface BackgroundDelegationRecord {
 	/** Stable pre-launch background-coder capacity reservation. */
 	coderReservationId?: string;
 	prompt?: BackgroundPromptSnapshot;
+	/** Dispatch-time plan-critic binding; see {@link BackgroundPlanCriticDispatch}. */
+	planCriticDispatch?: BackgroundPlanCriticDispatch;
+	/**
+	 * r13 audit repair (P1-3): the VALIDATED caller-owned sounding-board
+	 * category captured at dispatch time (the explicit `category` field of
+	 * the architect's Task call). Bound to the exact call/child identity this
+	 * record carries; the async completion path feeds it to the SAME policy
+	 * parser as the sync transport, so an architect-owned category can never
+	 * be lost or overwritten by model free text.
+	 */
+	soundingBoardCategory?: string;
 	generation?: number;
 	/** Immutable trusted terminal event. Established exactly once. */
 	terminalResult?: BackgroundTerminalResult;
@@ -332,6 +384,22 @@ export interface BackgroundDelegationRecord {
 	coderSettlement?: BackgroundCoderSettlement;
 	/** Durable parent advisory keyed by terminalResult.eventId. */
 	advisoryInbox?: BackgroundAdvisoryInboxEntry;
+	/**
+	 * r13 audit repair (P2-2): durable closeout advisories (sounding-board
+	 * verdict, pipeline continuation) that must NOT depend on the parent
+	 * session being live in memory, and must NOT clobber the single
+	 * {@link advisoryInbox} slot (one terminal can legitimately carry several
+	 * distinct messages). Deduplicated by eventId; bounded.
+	 */
+	closeoutAdvisories?: BackgroundAdvisoryInboxEntry[];
+	/**
+	 * r13 audit repair (P0-3): versioned closeout journal for the terminal's
+	 * business side effects. The immutable terminal claim
+	 * ({@link terminalResult}) proves the terminal; this journal separately
+	 * acks each closeout effect so a crash between claim and effect can never
+	 * permanently lose it — recovery re-drives only the pending steps.
+	 */
+	closeout?: BackgroundDelegationCloseout;
 	/** Exact legacy coder WAL transfer that still needs durable reconciliation. */
 	legacyCoderSettlementTransfer?: {
 		taskId: string;
@@ -349,6 +417,8 @@ export interface BackgroundWorkspaceSnapshot {
 	gitHead: string | null;
 	dirtyHash: string | null;
 	changedFiles?: string[] | null;
+	/** Content identities for changed files inside a declared scope, when captured. */
+	changedFileHashes?: Record<string, string> | null;
 	prHeadSha: string | null;
 	scope: string | null;
 }
@@ -388,6 +458,124 @@ export interface BackgroundPromptSnapshot {
 	chars: number;
 	truncated: boolean;
 	digest: string;
+}
+
+/**
+ * Dispatch-time plan-critic binding (async lifecycle repair r11, finding F1).
+ * Present ONLY on launches that were classified AT DISPATCH as a plan-critic
+ * review (critic agent + `taskLooksLikePlanCritic` args). Carries the plan's
+ * structural hash at dispatch time so a completion-time APPROVED verdict can
+ * be verified against the plan the critic actually reviewed — a plan edited
+ * after the dispatch must not be approvable by the old verdict.
+ *
+ * Deliberately NOT part of `pendingLaunchIdentity`: it is completion-path
+ * provenance, not launch identity, and its absence on a replayed or
+ * summary-compacted record must not turn a host replay into a conflict.
+ */
+export interface BackgroundPlanCriticDispatch {
+	/** `computePlanStructureHash` of the plan at dispatch time (sha256 hex). */
+	planStructureHash: string;
+	/**
+	 * Dispatch-time epoch (ms) — audit only. NOTE (audit P0-2): for records
+	 * written since the r13 repair this is the epoch of the PRE-EXECUTION
+	 * capture in the delegation gate's `tool.execute.before` hook, taken
+	 * BEFORE the critic child started; legacy r11–r12 records captured it in
+	 * the after-hook (after the child had already started) — those records
+	 * still verify their hash at completion time, but the capture point is
+	 * not provably pre-execution.
+	 */
+	recordedAt: number;
+	/**
+	 * `derivePlanId` of the plan bound at dispatch time (audit P0-2 binding:
+	 * parent session, call id, child session, critic role live on the record
+	 * itself; the plan identity lives here). Optional for r11–r12 record
+	 * compatibility; its absence never weakens the hash fence.
+	 */
+	planId?: string;
+	/**
+	 * sha256 of the FULL dispatch prompt captured pre-execution (audit P0-2:
+	 * the binding must describe what the critic was actually sent, not just
+	 * what plan.json contained). Optional for r11–r12 record compatibility.
+	 */
+	promptContentDigest?: string;
+}
+
+/**
+ * r13 audit repair (P0-3): the individually-acknowledged closeout effects of
+ * a trusted terminal. Each entry is a durable idempotency slot keyed by
+ * `${correlationId}:${terminalEventId}:${step}` — the step is only marked
+ * completed AFTER its business effect was durably established, so a crash
+ * at any point leaves the step re-drivable by recovery.
+ */
+export const TERMINAL_CLOSEOUT_STEPS = [
+	'delegation_end',
+	'context_map',
+	'sounding_board',
+	'pipeline_advisory',
+	'parent_advisory',
+	/**
+	 * r14 audit repair (P0-3): the plan-critic approval snapshot is its own
+	 * recoverable closeout step. A transient ledger/plan read failure used to
+	 * log-and-lose a legitimate APPROVED verdict (restoring the original
+	 * PLAN_CRITIC_GATE_VIOLATION wedge). Only a host-verified critic record
+	 * with a dispatch-time plan binding (planCriticDispatch) may carry this
+	 * step; every replay re-applies the same authorization checks inside the
+	 * shared recorder.
+	 */
+	'plan_critic_approval',
+	/**
+	 * Layer 23 (the 2026-11-27 consumer 3.8 evening wedge): the durable
+	 * terminal-result INGESTION is its own recoverable closeout step. A coder
+	 * or gate-bearing round whose ingestion apply/commit failed once used to
+	 * sit in `ingestion_error`/retryable with every closeout step completed —
+	 * no pending step, so the r13 re-drive machinery never fired — until the
+	 * stale sweep flipped the record and OVERWROTE the trusted terminal
+	 * (claimDelegationIngestion then refuses 'not_ready' forever: it requires
+	 * terminalResult.status === 'completed'). The round's result was stranded
+	 * with a pending advisory and no in-band completion, the settlement WAL
+	 * window blocked re-dispatches, and the only exit was out-of-band salvage
+	 * plus a human /swarm recover. The step is required exactly for the
+	 * ingestion-claim set (coder or gate-bearing, completed terminal); it is
+	 * acked only when the ingestion commits durably (consumed — success or a
+	 * terminal-negative outcome), and stays pending otherwise so every
+	 * maintenance pass replays the trusted terminal and re-drives the
+	 * ingestion.
+	 */
+	'ingestion_commit',
+] as const;
+
+export type TerminalCloseoutStep = (typeof TERMINAL_CLOSEOUT_STEPS)[number];
+
+export interface BackgroundDelegationCloseoutStepState {
+	state: 'pending' | 'completed' | 'failed';
+	completedAt?: number;
+	/**
+	 * r14 audit repair (P1-4): durable execution lease for a pending step.
+	 * A worker must CAS-claim the step (claimTerminalCloseoutStep) before
+	 * running its effect; the ack must carry the lease token, so a stale
+	 * worker whose lease expired (or was stolen) can never ack a step a live
+	 * worker owns. Absent on completed/failed steps and on legacy steps.
+	 */
+	leaseClaimant?: string;
+	leaseToken?: string;
+	leaseExpiresAt?: number;
+	/**
+	 * r14 audit repair (P0-2): durable failure reason when
+	 * `state === 'failed'` — a permanent effect failure is terminally visible
+	 * in the journal instead of being silently re-driven forever.
+	 */
+	reason?: string;
+	updatedAt: number;
+}
+
+export interface BackgroundDelegationCloseout {
+	schemaVersion: 1;
+	/** The exact terminal event this journal acks (event fence). */
+	terminalEventId: string;
+	steps: Partial<
+		Record<TerminalCloseoutStep, BackgroundDelegationCloseoutStepState>
+	>;
+	updatedAt: number;
 }
 
 export type BackgroundDelegationRecoveryKind =
@@ -600,12 +788,82 @@ export interface BackgroundAdvisoryInboxEntry {
 	deliveredAt?: number;
 }
 
+/**
+ * r14 audit repair (P0-1): the durable semantic outcome of a consumed
+ * stage-B ingestion. `consumed` alone never proves success — a
+ * terminal-negative drop (rejected/skipped verdict, stale workspace)
+ * commits consumed too. The outcome is stored ATOMICALLY with the
+ * `consumed` flip (same persistence boundary) so a replay can route on
+ * the provable semantics instead of guessing from `consumed`.
+ */
+export type DurableIngestionOutcome =
+	| 'accepted'
+	| 'rejected'
+	| 'skipped'
+	| 'stale';
+
+/**
+ * The provable outcome of a consumed ingestion as read back from the
+ * ledger. `unverifiable` = a legacy consumed record (pre-r14) without a
+ * stored semantic outcome — fail-closed: it must NEVER be interpreted as
+ * success (audit P0-1: "Legacy-Records ohne beweisbares Ergebnis dürfen
+ * nicht als Erfolg interpretiert werden").
+ */
+export type PersistedIngestionOutcome =
+	| { kind: 'accepted' }
+	| { kind: 'rejected' }
+	| { kind: 'skipped' }
+	| { kind: 'stale' }
+	| { kind: 'unverifiable' };
+
 export interface BackgroundDelegationIngestion {
 	state: 'claimed' | 'retryable' | 'consumed';
 	attempt: number;
 	updatedAt: number;
 	claimToken: string;
 	leaseExpiresAt?: number;
+	/**
+	 * r14 audit repair (P0-1): semantic outcome of the consumed ingestion.
+	 * Only meaningful (and only allowed) when `state === 'consumed'`.
+	 * Absent on legacy records written before r14.
+	 */
+	outcome?: DurableIngestionOutcome;
+	/**
+	 * Bounded human-readable reason of the LAST retryable commit (the
+	 * Stage-B apply's `reason`, e.g. the scope-handoff reconstruction
+	 * failure). Persisted so a deterministic ingestion failure is diagnosable
+	 * from the durable record alone — the attempt counter alone cannot say
+	 * WHY every attempt failed (observed live: a five-attempt burn whose
+	 * per-attempt reasons existed only in process-local return values).
+	 * Preserved across a later claim (the next commit either overwrites it or
+	 * the claim's lease expires without one); dropped on the consumed flip.
+	 */
+	lastReason?: string;
+}
+
+/**
+ * Read the provable semantic outcome of a consumed ingestion (r14 audit
+ * repair P0-1). Anything other than `{ kind: 'accepted' }` — including a
+ * legacy record without a stored outcome — is NOT success.
+ */
+export function readDurableIngestionOutcome(
+	record: BackgroundDelegationRecord,
+): PersistedIngestionOutcome {
+	if (record.status !== 'consumed') return { kind: 'unverifiable' };
+	const ingestion = record.ingestion;
+	if (!ingestion || ingestion.state !== 'consumed') {
+		return { kind: 'unverifiable' };
+	}
+	switch (ingestion.outcome) {
+		case 'accepted':
+		case 'rejected':
+		case 'skipped':
+		case 'stale':
+			return { kind: ingestion.outcome };
+		default:
+			// Legacy consumed record without a provable semantic outcome.
+			return { kind: 'unverifiable' };
+	}
 }
 
 export interface BackgroundCoderReservation {
@@ -745,6 +1003,7 @@ const WorkspaceSchema = z
 		gitHead: z.string().nullable(),
 		dirtyHash: z.string().nullable(),
 		changedFiles: z.array(z.string()).nullable().optional(),
+		changedFileHashes: z.record(z.string(), z.string()).nullable().optional(),
 		prHeadSha: z.string().nullable(),
 		scope: z.string().nullable(),
 	})
@@ -755,6 +1014,18 @@ const TaskChangeContextSchema = z
 		declaredFiles: z.array(z.string()).nullable(),
 		baseline: WorkspaceSchema,
 		workflowGeneration: z.number().int().nonnegative().optional(),
+	})
+	.strict();
+
+const PlanCriticDispatchSchema = z
+	.object({
+		planStructureHash: z.string().regex(/^[0-9a-f]{64}$/),
+		recordedAt: z.number().int().nonnegative(),
+		planId: z.string().min(1).max(256).optional(),
+		promptContentDigest: z
+			.string()
+			.regex(/^[0-9a-f]{64}$/)
+			.optional(),
 	})
 	.strict();
 
@@ -896,6 +1167,10 @@ const DelegationIngestionSchema = z
 		updatedAt: z.number().int().nonnegative(),
 		claimToken: z.string().min(1).max(256),
 		leaseExpiresAt: z.number().int().nonnegative().optional(),
+		outcome: z.enum(['accepted', 'rejected', 'skipped', 'stale']).optional(),
+		// F3 observability: bounded reason of the last retryable commit (the
+		// Stage-B apply's failure reason), for durable diagnosability.
+		lastReason: z.string().min(1).max(256).optional(),
 	})
 	.strict()
 	.superRefine((value, context) => {
@@ -909,6 +1184,22 @@ const DelegationIngestionSchema = z
 			context.addIssue({
 				code: z.ZodIssueCode.custom,
 				message: 'completed ingestion cannot retain a claim lease',
+			});
+		}
+		// r14 audit repair (P0-1): the semantic outcome is a property of the
+		// CONSUMED commit only — a claim or a retryable error has no outcome.
+		if (value.state !== 'consumed' && value.outcome !== undefined) {
+			context.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: 'ingestion outcome is only allowed on a consumed state',
+			});
+		}
+		// F3 observability: the last-failure reason belongs to the
+		// claimed/retryable states only — a consumed flip never carries one.
+		if (value.state === 'consumed' && value.lastReason !== undefined) {
+			context.addIssue({
+				code: z.ZodIssueCode.custom,
+				message: 'consumed ingestion cannot retain a last-failure reason',
 			});
 		}
 	});
@@ -1036,6 +1327,13 @@ const RecordSchema = z
 		promptHash: z.string().optional(),
 		workspace: WorkspaceSchema.optional(),
 		taskChangeContext: TaskChangeContextSchema.optional(),
+		planCriticDispatch: PlanCriticDispatchSchema.optional(),
+		soundingBoardCategory: z
+			.string()
+			.min(1)
+			.max(64)
+			.regex(/^[a-z0-9_]+$/)
+			.optional(),
 		workflowGeneration: z.number().int().nonnegative().optional(),
 		worktree: WorktreeDescriptorSchema.optional(),
 		coderReservationId: z.string().min(1).max(256).optional(),
@@ -1049,6 +1347,63 @@ const RecordSchema = z
 		terminalResult: TerminalResultSchema.optional(),
 		coderSettlement: CoderSettlementSchema.optional(),
 		advisoryInbox: AdvisoryInboxSchema.optional(),
+		closeoutAdvisories: z.array(AdvisoryInboxSchema).max(4).optional(),
+		closeout: z
+			.object({
+				schemaVersion: z.literal(1),
+				terminalEventId: z.string().min(1).max(256),
+				// zod v4: z.record requires a COMPLETE key set; the journal is
+				// intentionally partial (only the applicable steps), so use
+				// partialRecord.
+				steps: z.partialRecord(
+					z.enum(TERMINAL_CLOSEOUT_STEPS),
+					z
+						.object({
+							state: z.enum(['pending', 'completed', 'failed']),
+							completedAt: z.number().int().nonnegative().optional(),
+							leaseClaimant: z.string().min(1).max(256).optional(),
+							leaseToken: z.string().min(1).max(256).optional(),
+							leaseExpiresAt: z.number().int().nonnegative().optional(),
+							reason: z.string().min(1).max(512).optional(),
+							updatedAt: z.number().int().nonnegative(),
+						})
+						.strict()
+						.superRefine((value, context) => {
+							// r14 audit repair (P0-2): a failure reason belongs to a
+							// failed step; a completed step never carries one.
+							if (value.state === 'failed' && value.reason === undefined) {
+								context.addIssue({
+									code: z.ZodIssueCode.custom,
+									message: 'failed closeout step requires a reason',
+								});
+							}
+							if (value.state !== 'failed' && value.reason !== undefined) {
+								context.addIssue({
+									code: z.ZodIssueCode.custom,
+									message:
+										'closeout step reason is only allowed on a failed step',
+								});
+							}
+							// r14 audit repair (P1-4): a lease belongs to a pending
+							// step; terminal steps never carry one.
+							if (
+								value.state !== 'pending' &&
+								(value.leaseClaimant !== undefined ||
+									value.leaseToken !== undefined ||
+									value.leaseExpiresAt !== undefined)
+							) {
+								context.addIssue({
+									code: z.ZodIssueCode.custom,
+									message:
+										'closeout step lease is only allowed on a pending step',
+								});
+							}
+						}),
+				),
+				updatedAt: z.number().int().nonnegative(),
+			})
+			.strict()
+			.optional(),
 		legacyCoderSettlementTransfer: z
 			.object({
 				taskId: z.string().min(1).max(256),
@@ -1163,10 +1518,54 @@ function releaseReservationLeaseIfPresent(
 	}
 }
 
+/**
+ * Result of reading the delegation coordination namespace: the parsed
+ * records (null = the authoritative state is uncertain — callers must fail
+ * closed) plus, in lenient mode, the bounded list of coordination rows whose
+ * payload failed RecordSchema validation and was skipped.
+ */
+interface CoordinationRowsRead {
+	records: BackgroundDelegationRecord[] | null;
+	skippedEntityKeys: string[];
+}
+
+/**
+ * Lenient coordination reads skip at most this many schema-invalid rows. A
+ * wider drift (a systematic writer/reader vocabulary regression poisoning
+ * many rows at once) must stay visible as uncertainty instead of silently
+ * hiding most of the namespace.
+ */
+const MAX_COORDINATION_SCHEMA_SKIP_ROWS = 8;
+
+function recordCoordinationSkip(
+	directory: string,
+	skippedEntityKeys: string[],
+): void {
+	try {
+		writeDelegationHealthArtifact(directory, {
+			lastCoordinationSkip: {
+				reason:
+					'delegation coordination row failed schema validation (skipped by lenient read; writes and destructive cleanup stay fail-closed)',
+				at: Date.now(),
+				source: 'coordination-read-lenient',
+				skippedEntityKeys: skippedEntityKeys.slice(0, 64),
+				skippedCount: skippedEntityKeys.length,
+			},
+		});
+	} catch {
+		// The observation sink must never break the store.
+	}
+}
+
 function coordinationRowsToDelegations(
 	directory: string,
-): BackgroundDelegationRecord[] | null {
-	if (!projectDbExists(directory)) return null;
+	options?: { lenientSchemaSkips?: boolean },
+): CoordinationRowsRead {
+	if (!projectDbExists(directory)) {
+		return { records: null, skippedEntityKeys: [] };
+	}
+	const lenient = options?.lenientSchemaSkips === true;
+	const skippedEntityKeys: string[] = [];
 	try {
 		const rows = listCoordinationStates(
 			directory,
@@ -1178,7 +1577,7 @@ function coordinationRowsToDelegations(
 				`delegation coordination read reached its ${MAX_COORDINATION_STATE_LIST_ROWS}-row safety bound`,
 			);
 		}
-		return rows
+		const records = rows
 			.map((row) => {
 				const parsed = RecordSchema.safeParse(
 					JSON.parse(row.payload) as unknown,
@@ -1189,6 +1588,24 @@ function coordinationRowsToDelegations(
 				// payload identity), and the conflated message hid which one
 				// fired.
 				if (!parsed.success) {
+					// Lenient reads (advisory/status) skip a bounded number of
+					// schema-drifted rows instead of failing the whole
+					// namespace as uncertain — one drifted row (a writer from
+					// a newer plugin release whose vocabulary the current
+					// reader lacks) must not poison every count and status
+					// view. The skip is durably visible via the health
+					// artifact; write and destructive-cleanup paths keep
+					// reading strictly and refuse while any row is drifted.
+					if (
+						lenient &&
+						skippedEntityKeys.length < MAX_COORDINATION_SCHEMA_SKIP_ROWS
+					) {
+						skippedEntityKeys.push(row.entityKey);
+						logger.warn(
+							`[background] coordination row ${row.entityKey} failed schema validation; skipped by lenient read (${skippedEntityKeys.length}/${MAX_COORDINATION_SCHEMA_SKIP_ROWS})`,
+						);
+						return null;
+					}
 					throw new Error(
 						`delegation coordination row failed schema validation for ${row.entityKey}`,
 					);
@@ -1210,18 +1627,23 @@ function coordinationRowsToDelegations(
 				}
 				return parsed.data as BackgroundDelegationRecord;
 			})
+			.filter((record): record is BackgroundDelegationRecord => record !== null)
 			.sort((left, right) =>
 				left.createdAt === right.createdAt
 					? left.correlationId.localeCompare(right.correlationId)
 					: left.createdAt - right.createdAt,
 			);
+		if (lenient && skippedEntityKeys.length > 0) {
+			recordCoordinationSkip(directory, skippedEntityKeys);
+		}
+		return { records, skippedEntityKeys };
 	} catch (error) {
 		recordLedgerUncertainty(
 			directory,
 			error instanceof Error ? error.message : String(error),
 			'coordination-read',
 		);
-		return null;
+		return { records: null, skippedEntityKeys: [] };
 	}
 }
 
@@ -1307,12 +1729,27 @@ type DelegationCoordinationImportState = 'ready' | 'absent' | 'uncertain';
 function ensureDelegationCoordinationImported(
 	directory: string,
 	createIfNeeded: boolean,
+	readOptions?: { lenientSchemaSkips?: boolean },
 ): DelegationCoordinationImportState {
 	const dbExists = projectDbExists(directory);
 	if (!createIfNeeded && !dbExists) return 'absent';
-	const existing = dbExists ? coordinationRowsToDelegations(directory) : null;
-	if (dbExists && existing === null) return 'uncertain';
-	if (existing && existing.length > 0) {
+	const existing = dbExists
+		? coordinationRowsToDelegations(directory, readOptions)
+		: null;
+	const existingRecords = existing?.records ?? null;
+	if (dbExists && existingRecords === null) return 'uncertain';
+	// Lenient read where every row drifted (or the namespace is empty): with
+	// skipped rows present the legacy import must NOT run — it would try to
+	// re-import the legacy ledger over drifted-but-authoritative rows. This
+	// also keeps the shadow projection untouched (it must never be rewritten
+	// from partial truth).
+	if (
+		readOptions?.lenientSchemaSkips === true &&
+		existing?.skippedEntityKeys.length
+	) {
+		return 'ready';
+	}
+	if (existingRecords && existingRecords.length > 0) {
 		// Mutation callers already hold the store lock and rewrite the compatibility
 		// projection after a successful transition when it is absent. Avoid folding
 		// the entire ledger on every append; ordinary readers retain the full shadow
@@ -1322,7 +1759,7 @@ function ensureDelegationCoordinationImported(
 			projectionMarkerPath(storePath(directory)),
 		);
 		const shadowMatches =
-			markerPresent && delegationShadowMatches(directory, existing);
+			markerPresent && delegationShadowMatches(directory, existingRecords);
 		if (!shadowMatches) {
 			for (const filePath of [
 				storePath(directory),
@@ -1331,7 +1768,7 @@ function ensureDelegationCoordinationImported(
 			]) {
 				archiveShadowFileBestEffort(filePath);
 			}
-			writeDelegationShadowProjection(directory, existing);
+			writeDelegationShadowProjection(directory, existingRecords);
 		}
 		return 'ready';
 	}
@@ -2094,8 +2531,10 @@ function loadRecordsForWrite(
 	const importState = ensureDelegationCoordinationImported(directory, true);
 	if (importState === 'uncertain') return null;
 	if (importState === 'ready') {
+		// Strict by design: a mutation path refuses on ANY drifted row rather
+		// than append state derived from partial truth.
 		const coordination = coordinationRowsToDelegations(directory);
-		if (coordination !== null) return coordination;
+		if (coordination.records !== null) return coordination.records;
 		return null;
 	}
 	const load = loadFoldedState(directory, { strict: false });
@@ -2598,7 +3037,7 @@ function compactDelegationsLocked(
 ): CompactBackgroundDelegationsResult {
 	const hasAuthority = projectDbExists(directory);
 	const authoritative = hasAuthority
-		? coordinationRowsToDelegations(directory)
+		? coordinationRowsToDelegations(directory).records
 		: null;
 	const manifestRead = hasAuthority ? readDelegationManifest(directory) : null;
 	const checkpointRead = hasAuthority
@@ -2982,6 +3421,13 @@ export type DelegationReadOutcome =
 				| 'legacy-ledger'
 				| 'checkpoint+tail'
 				| 'checkpoint+ledger-suffix';
+			/**
+			 * Coordination rows whose payload failed schema validation and was
+			 * skipped by the lenient advisory read (bounded). Present only when
+			 * the read is partial: writes and destructive cleanup stay
+			 * fail-closed on these rows until the drift is repaired.
+			 */
+			skippedCoordinationRows?: string[];
 	  }
 	| {
 			status: 'uncertain';
@@ -2997,7 +3443,15 @@ export type DelegationReadOutcome =
 const DELEGATION_READ_REASON_MAX_CHARS = 200;
 
 function readDelegationLoadAttempt(directory: string): DelegationReadOutcome {
-	const importState = ensureDelegationCoordinationImported(directory, false);
+	// The ordinary advisory read is LENIENT towards schema-drifted
+	// coordination rows: one drifted row (a writer from a newer plugin release
+	// whose vocabulary the current reader lacks) must not make every status
+	// and count view report global uncertainty. Skipped rows are surfaced on
+	// the ok outcome and durably via the health artifact; write and
+	// destructive-cleanup paths keep their strict reads.
+	const importState = ensureDelegationCoordinationImported(directory, false, {
+		lenientSchemaSkips: true,
+	});
 	if (importState === 'uncertain') {
 		return {
 			status: 'uncertain',
@@ -3007,9 +3461,18 @@ function readDelegationLoadAttempt(directory: string): DelegationReadOutcome {
 		};
 	}
 	if (importState === 'ready') {
-		const coordination = coordinationRowsToDelegations(directory);
-		if (coordination !== null) {
-			return { status: 'ok', records: coordination, source: 'coordination' };
+		const coordination = coordinationRowsToDelegations(directory, {
+			lenientSchemaSkips: true,
+		});
+		if (coordination.records !== null) {
+			return {
+				status: 'ok',
+				records: coordination.records,
+				source: 'coordination',
+				...(coordination.skippedEntityKeys.length > 0
+					? { skippedCoordinationRows: coordination.skippedEntityKeys }
+					: {}),
+			};
 		}
 		// A ready SQLite authority that cannot be read (including the bounded
 		// pagination ceiling) is uncertainty, never a fall back to a possibly
@@ -3144,6 +3607,37 @@ export function readDelegationsDetailed(
 }
 
 /**
+ * Decision-scoped delegation read (#2703-review F-005). The ordinary
+ * {@link readDelegationsDetailed} is LENIENT towards schema-drifted
+ * coordination rows (bounded skips, surfaced via `skippedCoordinationRows`
+ * for status/advisory views), but a decision caller that checks only
+ * `status === 'uncertain'` reads a partially-skipped store as a complete
+ * truth — and in mixed-version/downgrade use the drifted rows are the
+ * NEWEST ones, so the decision can bind an older record (a sounding-board
+ * `evidenceTaskId`, a review-routing file list) as current. Every decision
+ * consumer therefore reads through this wrapper: a non-empty skip set is
+ * uncertainty, never a complete-looking older view. Status/advisory surfaces
+ * (status service, health artifact, `readDelegations` maintenance
+ * convenience) keep the lenient read and surface the skips.
+ */
+export function readDelegationsDetailedForDecisions(
+	directory: string,
+): DelegationReadOutcome {
+	const read = readDelegationsDetailed(directory);
+	const skippedCount =
+		read.status === 'ok' ? (read.skippedCoordinationRows?.length ?? 0) : 0;
+	if (read.status === 'ok' && skippedCount > 0) {
+		return {
+			status: 'uncertain',
+			reason: `delegation coordination rows skipped schema validation (${skippedCount} drifted row(s)); decision paths fail closed until the drift is repaired`,
+			source: 'coordination-read',
+			attempts: 1,
+		};
+	}
+	return read;
+}
+
+/**
  * Read and fold the store to the latest snapshot per correlationId. Lock-free and
  * defensive: a missing file yields an empty list, and malformed/partial lines are
  * skipped (never throws). Records are returned in first-seen correlationId order.
@@ -3190,10 +3684,10 @@ export function scanDelegationsForRecovery(
 	}
 	if (importState === 'ready') {
 		const coordination = coordinationRowsToDelegations(directory);
-		if (coordination !== null) {
+		if (coordination.records !== null) {
 			return {
 				status: 'ok',
-				owners: coordination,
+				owners: coordination.records,
 				source: 'checkpoint+tail',
 			};
 		}
@@ -3250,7 +3744,7 @@ export function findByCorrelationIdDetailed(
 	correlationId: string,
 ): DelegationLookupOutcome<BackgroundDelegationRecord | null> {
 	if (!correlationId) return { status: 'ok', value: null };
-	const read = readDelegationsDetailed(directory);
+	const read = readDelegationsDetailedForDecisions(directory);
 	if (read.status === 'uncertain') return read;
 	for (const record of read.records) {
 		if (record.correlationId === correlationId) {
@@ -3310,7 +3804,7 @@ function appendRecord(
 			);
 		}
 		if (!fs.existsSync(projectionMarkerPath(storePath(directory)))) {
-			const records = coordinationRowsToDelegations(directory);
+			const records = coordinationRowsToDelegations(directory).records;
 			if (records) writeDelegationShadowProjection(directory, records);
 		}
 		return;
@@ -3342,6 +3836,10 @@ export interface RecordPendingInput {
 	promptHash?: string;
 	workspace?: BackgroundWorkspaceSnapshot;
 	taskChangeContext?: BackgroundTaskChangeContext;
+	/** Dispatch-time plan-critic binding; see {@link BackgroundPlanCriticDispatch}. */
+	planCriticDispatch?: BackgroundPlanCriticDispatch;
+	/** Validated caller-owned sounding-board category (r13 audit P1-3). */
+	soundingBoardCategory?: string;
 	workflowGeneration?: number;
 	worktree?: BackgroundWorktreeDescriptor;
 	coderReservationId?: string;
@@ -3384,6 +3882,12 @@ function buildPendingRecord(
 		...(input.workspace ? { workspace: input.workspace } : {}),
 		...(input.taskChangeContext
 			? { taskChangeContext: input.taskChangeContext }
+			: {}),
+		...(input.planCriticDispatch
+			? { planCriticDispatch: input.planCriticDispatch }
+			: {}),
+		...(input.soundingBoardCategory
+			? { soundingBoardCategory: input.soundingBoardCategory }
 			: {}),
 		...(input.workflowGeneration !== undefined
 			? { workflowGeneration: input.workflowGeneration }
@@ -5098,6 +5602,198 @@ function getLegacyCoderSettlementReconciler(
 	return legacyCoderSettlementReconcilers.get(canonicalRootKeyFresh(directory));
 }
 
+// r13 audit repair (P0-3): per-directory terminal-closeout reconcilers. The
+// live completion observer registers itself so maintenance passes can re-drive
+// crashed closeouts WITHOUT depending on a new host completion event arriving.
+type TerminalCloseoutReconciler = (
+	record: BackgroundDelegationRecord,
+) => Promise<void>;
+const terminalCloseoutReconcilers = new Map<
+	string,
+	TerminalCloseoutReconciler
+>();
+const terminalCloseoutReconcilerOrder: string[] = [];
+const MAX_TERMINAL_CLOSEOUT_RECONCILERS = 8;
+
+export function registerTerminalCloseoutReconciler(
+	directory: string,
+	reconciler: TerminalCloseoutReconciler,
+): void {
+	const key = canonicalRootKeyFresh(directory);
+	if (terminalCloseoutReconcilers.has(key)) {
+		const existingIndex = terminalCloseoutReconcilerOrder.indexOf(key);
+		if (existingIndex >= 0) {
+			terminalCloseoutReconcilerOrder.splice(existingIndex, 1);
+		}
+		terminalCloseoutReconcilerOrder.push(key);
+		terminalCloseoutReconcilers.set(key, reconciler);
+		return;
+	}
+	if (
+		terminalCloseoutReconcilerOrder.length >= MAX_TERMINAL_CLOSEOUT_RECONCILERS
+	) {
+		const evicted = terminalCloseoutReconcilerOrder.shift();
+		if (evicted) terminalCloseoutReconcilers.delete(evicted);
+	}
+	terminalCloseoutReconcilerOrder.push(key);
+	terminalCloseoutReconcilers.set(key, reconciler);
+}
+
+function getTerminalCloseoutReconciler(
+	directory: string,
+): TerminalCloseoutReconciler | undefined {
+	return terminalCloseoutReconcilers.get(canonicalRootKeyFresh(directory));
+}
+
+/**
+ * Whether the record's terminal closeout still has un-acked steps (or has a
+ * trusted terminal but no journal yet — the crash-between-claim-and-initialize
+ * shape, and every pre-repair legacy record). r14 (P0-2): a step durably
+ * marked `failed` is terminally closed — it does not keep the record in the
+ * recovery set. Layer 23: a completed-terminal record with a live/recoverable
+ * ingestion (claimed/retryable, never durably consumed) also stays in the set
+ * even when its journal predates the ingestion_commit step.
+ */
+export function hasPendingTerminalCloseout(
+	record: BackgroundDelegationRecord,
+): boolean {
+	if (record.batchId !== undefined) return false; // lanes settle elsewhere
+	const terminal = record.terminalResult;
+	if (!terminal) return false;
+	const closeout = record.closeout;
+	if (!closeout) return true;
+	if (closeout.terminalEventId !== terminal.eventId) return true;
+	if (Object.values(closeout.steps).some((step) => step.state === 'pending')) {
+		return true;
+	}
+	// Layer 23 (the 2026-11-27 consumer 3.8 evening wedge): a record whose
+	// durable terminal-result ingestion has NOT committed must stay in the
+	// recovery set even when every journaled step is already completed — the
+	// journal can predate the ingestion_commit step (initialized before that
+	// step existed, ingestion apply failed afterwards). `record.ingestion` is
+	// written exclusively by the ingestion claim/commit path (coder or
+	// gate-bearing rounds), so its presence plus a non-consumed state proves
+	// membership in the ingestion-claim set WITHOUT importing the role
+	// predicate (stage-b-gates imports this module — a reverse import would
+	// cycle). The re-drive upserts the missing step (initializeTerminalCloseout)
+	// and acks it only on a durable consumed commit, so a completed step plus
+	// consumed ingestion drops out of the recovery set. A step durably marked
+	// `failed` (r14 P0-2: terminally closed with a visible reason) also drops
+	// out — an authorized give-up must not re-drive forever.
+	if (
+		terminal.status === 'completed' &&
+		record.ingestion !== undefined &&
+		record.ingestion.state !== 'consumed' &&
+		(closeout.steps.ingestion_commit?.state === undefined ||
+			closeout.steps.ingestion_commit?.state === 'pending')
+	) {
+		return true;
+	}
+	return false;
+}
+
+/**
+ * Bounded recovery pass: re-drive the closeout of terminal records with
+ * pending steps. Runs OUTSIDE the store locks (the reconciler takes its own
+ * locks), bounded by maxRecords — no O(all-records) work per ordinary event.
+ */
+/**
+ * r14 audit repair (P1-4): per-directory recovery rotation cursor. The naive
+ * `slice(0, maxRecords)` selection starves later records forever when the
+ * head records cannot complete (persistently failing effects). The cursor
+ * rotates the start position through the candidate list each pass, so every
+ * pending record is eventually examined even with a stuck head.
+ */
+const terminalCloseoutRecoveryCursors = new Map<string, string>();
+// F-002 (PR 3922 review): the cursor map is module-level state keyed by
+// canonical root, so it must have an explicit eviction strategy (AGENTS.md
+// invariant 8) — long-lived host processes serving many repos/worktrees
+// would otherwise accumulate one entry per distinct root forever. The bound
+// mirrors the sibling reconciler registries above (FIFO eviction on
+// insertion, most-recently-updated roots refreshed). Eviction is safe: a
+// lost cursor only resets that root's rotation to the head of its next
+// recovery pass — the r14 fairness rotation re-converges from there.
+const MAX_TERMINAL_CLOSEOUT_RECOVERY_CURSORS = 32;
+const terminalCloseoutRecoveryCursorOrder: string[] = [];
+
+function noteTerminalCloseoutRecoveryCursor(
+	key: string,
+	correlationId: string,
+): void {
+	if (terminalCloseoutRecoveryCursors.has(key)) {
+		const existingIndex = terminalCloseoutRecoveryCursorOrder.indexOf(key);
+		if (existingIndex >= 0) {
+			terminalCloseoutRecoveryCursorOrder.splice(existingIndex, 1);
+		}
+		terminalCloseoutRecoveryCursorOrder.push(key);
+		terminalCloseoutRecoveryCursors.set(key, correlationId);
+		return;
+	}
+	if (
+		terminalCloseoutRecoveryCursorOrder.length >=
+		MAX_TERMINAL_CLOSEOUT_RECOVERY_CURSORS
+	) {
+		const evicted = terminalCloseoutRecoveryCursorOrder.shift();
+		if (evicted) terminalCloseoutRecoveryCursors.delete(evicted);
+	}
+	terminalCloseoutRecoveryCursorOrder.push(key);
+	terminalCloseoutRecoveryCursors.set(key, correlationId);
+}
+
+function rotateCloseoutCandidates<T extends { correlationId: string }>(
+	directory: string,
+	candidates: T[],
+): T[] {
+	if (candidates.length <= 1) return candidates;
+	const cursor = terminalCloseoutRecoveryCursors.get(
+		canonicalRootKeyFresh(directory),
+	);
+	if (!cursor) return candidates;
+	const startIndex = candidates.findIndex(
+		(record) => record.correlationId === cursor,
+	);
+	if (startIndex < 0) return candidates;
+	const rotated = [
+		...candidates.slice(startIndex + 1),
+		...candidates.slice(0, startIndex + 1),
+	];
+	return rotated;
+}
+
+async function reconcileTerminalCloseouts(
+	directory: string,
+	maxRecords: number,
+	onRecord?: MaintainBackgroundDelegationsOptions['onTerminalCloseoutPending'],
+): Promise<number> {
+	const reconciler = onRecord ?? getTerminalCloseoutReconciler(directory);
+	if (!reconciler) return 0;
+	const candidates = rotateCloseoutCandidates(
+		directory,
+		readDelegations(directory).filter(hasPendingTerminalCloseout),
+	).slice(0, maxRecords);
+	if (candidates.length === 0) return 0;
+	let reDriven = 0;
+	for (const record of candidates) {
+		try {
+			await reconciler(record);
+			reDriven += 1;
+		} catch (error) {
+			logger.warn(
+				`[background] terminal closeout recovery failed for ${record.correlationId}: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
+	}
+	// Advance the rotation cursor to the LAST examined record: the next pass
+	// starts after it, so head-of-line starvation cannot pin later records.
+	noteTerminalCloseoutRecoveryCursor(
+		canonicalRootKeyFresh(directory),
+		candidates[candidates.length - 1].correlationId,
+	);
+	return reDriven;
+}
+
 /** Test-only seam for the bounded legacy-settlement reconciler registry. */
 export const _internals = {
 	readRetryDelayMs: DELEGATION_READ_RETRY_DELAY_MS,
@@ -5122,8 +5818,23 @@ export const _internals = {
 		legacyCoderSettlementReconcilers.clear();
 		legacyCoderSettlementReconcilerOrder.length = 0;
 	},
+	/** Test-only seam for the bounded terminal-closeout recovery cursor map. */
+	noteTerminalCloseoutRecoveryCursor,
+	terminalCloseoutRecoveryCursorSnapshot: () => ({
+		cursors: new Map(terminalCloseoutRecoveryCursors),
+		order: [...terminalCloseoutRecoveryCursorOrder],
+		maxCursors: MAX_TERMINAL_CLOSEOUT_RECOVERY_CURSORS,
+	}),
+	resetTerminalCloseoutRecoveryCursors: () => {
+		terminalCloseoutRecoveryCursors.clear();
+		terminalCloseoutRecoveryCursorOrder.length = 0;
+	},
 	reservationCoordinationRowLimit: MAX_COORDINATION_STATE_LIST_ROWS,
 	writeBackgroundCoderReservations,
+	/** Maintenance scope-binding renewal (PR #3971): fresh owner re-read. */
+	readScopeRenewalOwner: findByCorrelationIdDetailed,
+	/** Maintenance scope-binding renewal (PR #3971): the binding CAS. */
+	renewClaimedScopeBinding: renewClaimedScopeBindingForDelegation,
 };
 
 /** Record an exact legacy-WAL transfer that must be retried after contention. */
@@ -5313,6 +6024,13 @@ export async function claimDelegationIngestion(
 						updatedAt: now,
 						claimToken,
 						leaseExpiresAt: now + leaseMs,
+						// Preserve the last retryable reason across the claim: the
+						// claim itself has no verdict yet, and if this claim's lease
+						// expires before any commit, the durable record still says why
+						// the previous attempt failed.
+						...(current.ingestion?.lastReason !== undefined
+							? { lastReason: current.ingestion.lastReason }
+							: {}),
 					},
 					updatedAt: now,
 				};
@@ -5330,13 +6048,36 @@ export async function claimDelegationIngestion(
 	}
 }
 
-/** Commit an ingestion claim to consumed or retryable ingestion_error. */
+/** Bound a retryable-commit reason for durable persistence (F3). */
+function boundedIngestionReason(
+	reason: string | undefined,
+): string | undefined {
+	if (reason === undefined) return undefined;
+	const trimmed = reason.trim();
+	if (!trimmed) return undefined;
+	return trimmed.length > 256 ? `${trimmed.slice(0, 253)}...` : trimmed;
+}
+
+/** Commit an ingestion claim to consumed or retryable ingestion_error.
+ *
+ * r14 audit repair (P0-1): the semantic outcome of the consumed commit is
+ * stored under the SAME atomic persistence boundary as the `consumed`
+ * flip — never in a second write. A `success` commit without an explicit
+ * outcome is recorded as `accepted` (the caller asserts success); a
+ * retryable commit never carries an outcome. Replays route on the stored
+ * outcome via {@link readDurableIngestionOutcome}, never on `consumed`
+ * alone. */
 export async function recordDelegationIngestionResult(
 	directory: string,
 	correlationId: string,
 	claimToken: string,
 	success: boolean,
-	options: { now?: number } = {},
+	options: {
+		now?: number;
+		outcome?: DurableIngestionOutcome;
+		/** Reason of a retryable commit (bounded); see lastReason. */
+		reason?: string;
+	} = {},
 ): Promise<BackgroundDelegationRecord | null> {
 	if (!correlationId || !claimToken) return null;
 	let result: BackgroundDelegationRecord | null = null;
@@ -5378,6 +6119,16 @@ export async function recordDelegationIngestionResult(
 				// terminal), and `ingestion_error` is a non-terminal retryable
 				// state, so neither write establishes a first terminal
 				// disposition.
+				// F3 observability: a retryable commit persists WHY this attempt
+				// failed (the Stage-B apply's reason) on the same atomic write as
+				// the retryable flip — the attempt counter alone cannot diagnose a
+				// deterministic failure from the durable record. Falls back to the
+				// previous reason when this caller has none; a consumed flip never
+				// carries one.
+				const retryReason = success
+					? undefined
+					: (boundedIngestionReason(options.reason) ??
+						current.ingestion?.lastReason);
 				const next: BackgroundDelegationRecord = {
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
@@ -5387,6 +6138,14 @@ export async function recordDelegationIngestionResult(
 						attempt: current.ingestion.attempt,
 						claimToken,
 						updatedAt,
+						// r14 audit repair (P0-1): the semantic outcome rides the
+						// SAME atomic commit as the consumed flip, so a crash can
+						// never leave a consumed record without its provable
+						// outcome (or vice versa).
+						...(success
+							? { outcome: options.outcome ?? ('accepted' as const) }
+							: {}),
+						...(retryReason !== undefined ? { lastReason: retryReason } : {}),
 					},
 					updatedAt,
 				};
@@ -5552,6 +6311,611 @@ export async function replacePendingBackgroundAdvisory(
 	}
 }
 
+/**
+ * r13 audit repair (P0-3): initialize the terminal closeout journal with the
+ * exact set of required steps for this terminal (role/applicability decided
+ * by the observer). Event-fenced CAS under the store lock: only succeeds
+ * when the record's durable terminal eventId matches. Idempotent — an
+ * existing journal for the SAME terminal is kept (its step states are
+ * preserved); a journal for a DIFFERENT terminal is refused (stale writer).
+ */
+export async function initializeTerminalCloseout(
+	directory: string,
+	correlationId: string,
+	terminalEventId: string,
+	requiredSteps: readonly TerminalCloseoutStep[],
+): Promise<boolean> {
+	if (!correlationId || !terminalEventId) return false;
+	const now = Date.now();
+	let ok = false;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.terminalResult.eventId !== terminalEventId
+				) {
+					return;
+				}
+				if (current.closeout) {
+					// Same terminal: keep existing step states (a re-drive must not
+					// reset completed steps). Different terminal: refuse.
+					if (current.closeout.terminalEventId !== terminalEventId) return;
+					// Layer 23 upsert: a same-terminal replay ADDS required steps the
+					// journal predates (e.g. ingestion_commit on records whose journal
+					// was initialized before that step existed) as pending while
+					// preserving every existing step state. Without the upsert a
+					// legacy journal could never grow the step, and recovery could
+					// never ack the ingestion commit it just re-drove.
+					const missingSteps = requiredSteps.filter(
+						(step) => current.closeout?.steps[step] === undefined,
+					);
+					if (missingSteps.length > 0) {
+						const upsertedSteps: BackgroundDelegationCloseout['steps'] = {
+							...current.closeout.steps,
+						};
+						for (const step of missingSteps) {
+							upsertedSteps[step] = { state: 'pending', updatedAt: now };
+						}
+						appendRecord(directory, {
+							...current,
+							closeout: {
+								...current.closeout,
+								steps: upsertedSteps,
+							},
+						});
+					}
+					ok = true;
+					return;
+				}
+				const steps: BackgroundDelegationCloseout['steps'] = {};
+				for (const step of requiredSteps) {
+					steps[step] = { state: 'pending', updatedAt: now };
+				}
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						schemaVersion: 1,
+						terminalEventId,
+						steps,
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				ok = true;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] initializeTerminalCloseout failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	return ok;
+}
+
+/**
+ * Mark one closeout step completed. Event-fenced CAS under the store lock:
+ * the step is ONLY acked for the exact terminal event the caller processed.
+ * A crash between the business effect and this ack leaves the step pending
+ * (re-drivable); a late mark for a superseded terminal is refused.
+ *
+ * r14 audit repair (P1-4): when `options.leaseToken` is provided, the ack is
+ * ADDITIONALLY fenced on the step's durable execution lease — a stale worker
+ * whose lease was stolen (or whose step is leased by a live worker) can
+ * never ack. Without a token (pure acks that ran no effect, and legacy
+ * callers), a step carrying a live foreign lease is refused (busy); a step
+ * without a lease keeps the pre-r14 eventId-fenced behavior.
+ */
+export async function markTerminalCloseoutStepCompleted(
+	directory: string,
+	correlationId: string,
+	terminalEventId: string,
+	step: TerminalCloseoutStep,
+	options: { leaseToken?: string } = {},
+): Promise<boolean> {
+	if (!correlationId || !terminalEventId) return false;
+	const now = Date.now();
+	let ok = false;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.terminalResult.eventId !== terminalEventId
+				) {
+					return;
+				}
+				const closeout: BackgroundDelegationCloseout =
+					current.closeout &&
+					current.closeout.terminalEventId === terminalEventId
+						? current.closeout
+						: {
+								schemaVersion: 1,
+								terminalEventId,
+								steps: {},
+								updatedAt: now,
+							};
+				const existing = closeout.steps[step];
+				if (existing?.state === 'completed') {
+					ok = true;
+					return;
+				}
+				if (existing?.state === 'failed') {
+					// A durably failed step is terminally closed — it cannot be
+					// retroactively completed (r14 P0-2).
+					return;
+				}
+				if (options.leaseToken !== undefined) {
+					// Lease-fenced ack (r14 P1-4): only the current lease holder
+					// may complete the step it claimed.
+					if (existing?.leaseToken !== options.leaseToken) {
+						return;
+					}
+				} else if (
+					existing?.leaseToken !== undefined &&
+					(existing.leaseExpiresAt ?? 0) > now
+				) {
+					// A pure ack (no effect ran) must not complete a step a live
+					// worker currently owns; the lease owner resolves it.
+					return;
+				}
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						...closeout,
+						steps: {
+							...closeout.steps,
+							[step]: {
+								state: 'completed',
+								completedAt: now,
+								updatedAt: now,
+							},
+						},
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				ok = true;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] markTerminalCloseoutStepCompleted failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	return ok;
+}
+
+/**
+ * r14 audit repair (P0-2): mark one closeout step as PERMANENTLY failed.
+ * Event-fenced CAS under the store lock, mirroring
+ * {@link markTerminalCloseoutStepCompleted}. A failed step is terminally
+ * visible in the journal (with its reason) and is NOT re-driven by recovery —
+ * the durable failure state is the recovery record. Returns false when the
+ * failure state itself could not be persisted (the step then stays pending,
+ * which is the conservative fallback: recovery keeps re-driving it).
+ */
+export async function markTerminalCloseoutStepFailed(
+	directory: string,
+	correlationId: string,
+	terminalEventId: string,
+	step: TerminalCloseoutStep,
+	reason: string,
+	options: { leaseToken?: string } = {},
+): Promise<boolean> {
+	if (!correlationId || !terminalEventId || !reason) return false;
+	const now = Date.now();
+	let ok = false;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.terminalResult.eventId !== terminalEventId
+				) {
+					return;
+				}
+				const closeout: BackgroundDelegationCloseout =
+					current.closeout &&
+					current.closeout.terminalEventId === terminalEventId
+						? current.closeout
+						: {
+								schemaVersion: 1,
+								terminalEventId,
+								steps: {},
+								updatedAt: now,
+							};
+				const existing = closeout.steps[step];
+				if (existing?.state === 'failed') {
+					ok = true;
+					return;
+				}
+				if (existing?.state === 'completed') {
+					// A completed step cannot be retroactively failed.
+					return;
+				}
+				// r14 (P1-4): a lease-fenced failure mark — only the current
+				// lease holder may terminally fail the step it claimed.
+				if (
+					options.leaseToken !== undefined &&
+					existing?.leaseToken !== options.leaseToken
+				) {
+					return;
+				}
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						...closeout,
+						steps: {
+							...closeout.steps,
+							[step]: {
+								state: 'failed',
+								reason: reason.slice(0, 512),
+								updatedAt: now,
+							},
+						},
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				ok = true;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] markTerminalCloseoutStepFailed failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	return ok;
+}
+
+/** Disposition of a closeout-step lease claim (r14 audit repair P1-4). */
+export interface TerminalCloseoutStepClaim {
+	disposition:
+		| 'claimed'
+		/** Another live worker holds an unexpired lease on this step. */
+		| 'busy'
+		/** The step is terminally closed (completed or durably failed). */
+		| 'closed'
+		/** The record's terminal no longer matches — the caller is stale. */
+		| 'stale';
+	/** The CAS token for the acquired lease (disposition 'claimed' only). */
+	leaseToken?: string;
+}
+
+/**
+ * r14 audit repair (P1-4): durably claim the execution lease of ONE pending
+ * closeout step before its effect runs. Event-fenced CAS under the store
+ * lock: the record's terminal must match exactly (a stale worker is
+ * refused), a terminally closed step is not claimable, and an unexpired
+ * foreign lease is busy. An expired lease is stolen (crash recovery): the
+ * previous holder's later ack fails its token CAS and can never complete a
+ * step the new holder owns. The same claimant re-claiming its own unexpired
+ * lease is idempotent (same token returned).
+ *
+ * GUARANTEE CLASS (documented, not exactly-once): the lease prevents
+ * DUPLICATE ACKS and stale-worker writes; duplicate effect EXECUTION across
+ * a lease steal remains possible in the crash window (claim expired → new
+ * worker runs the effect while the old one still does) — every journal-gated
+ * effect is therefore required to be idempotent with a stable idempotency
+ * key (advisories dedupe by eventId, the context map upserts by task id,
+ * telemetry dedupes by record id, the critic-approval ledger dedupes by call
+ * id). Exactly-once execution against non-transactional sinks is impossible;
+ * the documented guarantee is at-least-once-execution + exactly-once-ack.
+ */
+export async function claimTerminalCloseoutStep(
+	directory: string,
+	correlationId: string,
+	terminalEventId: string,
+	step: TerminalCloseoutStep,
+	options: { claimantId: string; now?: number; leaseMs?: number },
+): Promise<TerminalCloseoutStepClaim | null> {
+	if (!correlationId || !terminalEventId || !step || !options.claimantId) {
+		return null;
+	}
+	const now = options.now ?? Date.now();
+	const leaseMs = Math.max(
+		1_000,
+		Math.min(options.leaseMs ?? TERMINAL_CLOSEOUT_LEASE_MS, 5 * 60_000),
+	);
+	let claim: TerminalCloseoutStepClaim | null = null;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.terminalResult.eventId !== terminalEventId
+				) {
+					claim = { disposition: 'stale' };
+					return;
+				}
+				const closeout: BackgroundDelegationCloseout =
+					current.closeout &&
+					current.closeout.terminalEventId === terminalEventId
+						? current.closeout
+						: {
+								schemaVersion: 1,
+								terminalEventId,
+								steps: {},
+								updatedAt: now,
+							};
+				const existing = closeout.steps[step];
+				if (existing?.state === 'completed' || existing?.state === 'failed') {
+					claim = { disposition: 'closed' };
+					return;
+				}
+				if (
+					existing?.leaseToken !== undefined &&
+					existing.leaseClaimant !== options.claimantId &&
+					(existing.leaseExpiresAt ?? 0) > now
+				) {
+					claim = { disposition: 'busy' };
+					return;
+				}
+				if (
+					existing?.leaseToken !== undefined &&
+					existing.leaseClaimant === options.claimantId &&
+					(existing.leaseExpiresAt ?? 0) > now
+				) {
+					// Idempotent re-claim by the same live worker.
+					claim = {
+						disposition: 'claimed',
+						leaseToken: existing.leaseToken,
+					};
+					return;
+				}
+				// No lease, an expired lease, or a foreign expired lease: claim
+				// (or steal) it with a fresh token.
+				const leaseToken = createHash('sha256')
+					.update(
+						JSON.stringify([
+							correlationId,
+							terminalEventId,
+							step,
+							options.claimantId,
+							now,
+						]),
+					)
+					.digest('hex');
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						...closeout,
+						steps: {
+							...closeout.steps,
+							[step]: {
+								state: 'pending',
+								leaseClaimant: options.claimantId,
+								leaseToken,
+								leaseExpiresAt: now + leaseMs,
+								updatedAt: now,
+							},
+						},
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				claim = { disposition: 'claimed', leaseToken };
+			},
+		);
+		return claim;
+	} catch (err) {
+		logger.warn(
+			`[background] claimTerminalCloseoutStep failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+		return null;
+	}
+}
+
+/**
+ * r14 audit repair (P1-4): release a step's execution lease after a
+ * retryable failure so recovery can retry immediately instead of waiting
+ * for the lease to expire. Token-fenced CAS: a stale worker cannot release a
+ * lease another worker owns.
+ */
+export async function releaseTerminalCloseoutStepLease(
+	directory: string,
+	correlationId: string,
+	terminalEventId: string,
+	step: TerminalCloseoutStep,
+	leaseToken: string,
+): Promise<boolean> {
+	if (!correlationId || !terminalEventId || !step || !leaseToken) {
+		return false;
+	}
+	const now = Date.now();
+	let ok = false;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.terminalResult.eventId !== terminalEventId
+				) {
+					return;
+				}
+				const closeout = current.closeout;
+				if (!closeout || closeout.terminalEventId !== terminalEventId) return;
+				const existing = closeout.steps[step];
+				if (
+					existing?.state !== 'pending' ||
+					existing.leaseToken !== leaseToken
+				) {
+					return;
+				}
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						...closeout,
+						steps: {
+							...closeout.steps,
+							[step]: {
+								state: 'pending',
+								updatedAt: now,
+							},
+						},
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				ok = true;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] releaseTerminalCloseoutStepLease failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	return ok;
+}
+
+/**
+ * Pure check: is this closeout step still pending for the exact terminal
+ * event? True when the durable journal has not acked it (crash-safety: a
+ * missing journal, a foreign terminal event, or an unacked step all
+ * re-drive). A step marked `failed` (r14 P0-2) is terminally closed — it is
+ * NOT re-driven; its durable failure state is the recovery record.
+ */
+export function isTerminalCloseoutStepPending(
+	record: BackgroundDelegationRecord,
+	terminalEventId: string,
+	step: TerminalCloseoutStep,
+): boolean {
+	if (record.batchId !== undefined) return false; // lane records never journal here
+	const closeout = record.closeout;
+	if (!closeout || closeout.terminalEventId !== terminalEventId) return true;
+	const state = closeout.steps[step]?.state;
+	return state === undefined || state === 'pending';
+}
+
+/**
+ * r13 audit repair (P2-2): durably store a closeout advisory (sounding-board
+ * verdict, pipeline continuation) in the record's bounded closeout advisory
+ * list — independent of the single {@link advisoryInbox} slot and of the
+ * parent session being live in memory. Deduplicated by eventId; a repeated
+ * delivery (replay/crash recovery) is a no-op.
+ */
+export async function putTerminalCloseoutAdvisory(
+	directory: string,
+	correlationId: string,
+	input: PutPendingBackgroundAdvisoryInput,
+): Promise<BackgroundAdvisoryInboxEntry | null> {
+	const createdAt = input.createdAt ?? Date.now();
+	const parsed = AdvisoryInboxSchema.safeParse({
+		eventId: input.eventId,
+		parentSessionId: input.parentSessionId,
+		state: 'pending',
+		message: input.message,
+		createdAt,
+	});
+	if (!correlationId || !parsed.success) return null;
+	let result: BackgroundAdvisoryInboxEntry | null = null;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (
+					!current?.terminalResult ||
+					current.parentSessionId !== parsed.data.parentSessionId
+				) {
+					return;
+				}
+				const existing = current.closeoutAdvisories ?? [];
+				const duplicate = existing.find(
+					(entry) => entry.eventId === parsed.data?.eventId,
+				);
+				if (duplicate) {
+					result = duplicate;
+					return;
+				}
+				if (existing.length >= 4) return;
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeoutAdvisories: [...existing, parsed.data],
+					updatedAt: createdAt,
+				};
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				result = parsed.data;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] putTerminalCloseoutAdvisory failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	return result;
+}
+
 export interface PreparePendingBackgroundAdvisoriesOptions {
 	preparationId: string;
 	now?: number;
@@ -5588,38 +6952,72 @@ export async function preparePendingBackgroundAdvisories(
 					// One entry per transaction keeps acknowledgement atomic in the
 					// append-only ledger; subsequent turns drain subsequent entries.
 					if (prepared.length >= 1) break;
-					const advisory = current.advisoryInbox;
-					if (
-						!advisory ||
-						advisory.parentSessionId !== parentSessionId ||
-						advisory.state !== 'pending'
-					) {
-						continue;
+					// r13 (P2-2): candidates include the single-slot terminal
+					// advisory AND the bounded closeout advisory list — one
+					// terminal may carry several distinct durable messages.
+					const candidates: Array<{
+						entry: BackgroundAdvisoryInboxEntry;
+						slot: 'advisoryInbox' | 'closeoutAdvisories';
+						index: number;
+					}> = [];
+					if (current.advisoryInbox) {
+						candidates.push({
+							entry: current.advisoryInbox,
+							slot: 'advisoryInbox',
+							index: 0,
+						});
 					}
-					if (
-						advisory.preparation &&
-						advisory.preparation.id !== options.preparationId &&
-						advisory.preparation.leaseExpiresAt > now
+					for (
+						let index = 0;
+						index < (current.closeoutAdvisories ?? []).length;
+						index++
 					) {
-						continue;
+						const entry = current.closeoutAdvisories?.[index];
+						if (entry) {
+							candidates.push({ entry, slot: 'closeoutAdvisories', index });
+						}
 					}
-					const nextAdvisory: BackgroundAdvisoryInboxEntry = {
-						...advisory,
-						preparation: {
-							id: options.preparationId,
-							preparedAt: now,
-							leaseExpiresAt: now + leaseMs,
-						},
-					};
-					const next: BackgroundDelegationRecord = {
-						...current,
-						schemaVersion: current.schemaVersion === 4 ? 4 : 3,
-						advisoryInbox: nextAdvisory,
-						updatedAt: now,
-					};
-					appendRecord(directory, next);
-					maybeCompactDelegationsLocked(directory);
-					prepared.push(nextAdvisory);
+					for (const candidate of candidates) {
+						const advisory = candidate.entry;
+						if (
+							advisory.parentSessionId !== parentSessionId ||
+							advisory.state !== 'pending'
+						) {
+							continue;
+						}
+						if (
+							advisory.preparation &&
+							advisory.preparation.id !== options.preparationId &&
+							advisory.preparation.leaseExpiresAt > now
+						) {
+							continue;
+						}
+						const nextAdvisory: BackgroundAdvisoryInboxEntry = {
+							...advisory,
+							preparation: {
+								id: options.preparationId,
+								preparedAt: now,
+								leaseExpiresAt: now + leaseMs,
+							},
+						};
+						const next: BackgroundDelegationRecord = {
+							...current,
+							schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+							updatedAt: now,
+							...(candidate.slot === 'advisoryInbox'
+								? { advisoryInbox: nextAdvisory }
+								: {
+										closeoutAdvisories: (current.closeoutAdvisories ?? []).map(
+											(entry, index) =>
+												index === candidate.index ? nextAdvisory : entry,
+										),
+									}),
+						};
+						appendRecord(directory, next);
+						maybeCompactDelegationsLocked(directory);
+						prepared.push(nextAdvisory);
+						break;
+					}
 				}
 			},
 		);
@@ -5651,38 +7049,85 @@ async function releaseBackgroundAdvisoryPreparation(
 			async () => {
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return false;
-				const byEvent = new Map<string, BackgroundDelegationRecord>();
+				// r13 (P2-2): release covers both advisory slots.
+				const byEvent = new Map<
+					string,
+					{
+						record: BackgroundDelegationRecord;
+						entry: BackgroundAdvisoryInboxEntry;
+						slot: 'advisoryInbox' | 'closeoutAdvisories';
+						index: number;
+					}
+				>();
 				for (const current of records) {
-					const advisory = current.advisoryInbox;
-					if (
-						advisory?.parentSessionId === parentSessionId &&
-						uniqueEventIds.includes(advisory.eventId)
+					if (current.advisoryInbox) {
+						const advisory = current.advisoryInbox;
+						if (
+							advisory?.parentSessionId === parentSessionId &&
+							uniqueEventIds.includes(advisory.eventId)
+						) {
+							byEvent.set(advisory.eventId, {
+								record: current,
+								entry: advisory,
+								slot: 'advisoryInbox',
+								index: 0,
+							});
+						}
+					}
+					for (
+						let index = 0;
+						index < (current.closeoutAdvisories ?? []).length;
+						index++
 					) {
-						byEvent.set(advisory.eventId, current);
+						const entry = current.closeoutAdvisories?.[index];
+						if (
+							entry &&
+							entry.parentSessionId === parentSessionId &&
+							uniqueEventIds.includes(entry.eventId)
+						) {
+							byEvent.set(entry.eventId, {
+								record: current,
+								entry,
+								slot: 'closeoutAdvisories',
+								index,
+							});
+						}
 					}
 				}
 				for (const eventId of uniqueEventIds) {
-					const advisory = byEvent.get(eventId)?.advisoryInbox;
+					const found = byEvent.get(eventId);
 					if (
-						!advisory ||
-						advisory.state !== 'pending' ||
-						advisory.preparation?.id !== preparationId
+						!found ||
+						found.entry.state !== 'pending' ||
+						found.entry.preparation?.id !== preparationId
 					) {
 						return false;
 					}
 				}
 				for (const eventId of uniqueEventIds) {
-					const current = byEvent.get(eventId);
-					if (!current?.advisoryInbox) return false;
+					const found = byEvent.get(eventId);
+					if (!found) return false;
 					const now = Date.now();
 					const next: BackgroundDelegationRecord = {
-						...current,
-						schemaVersion: current.schemaVersion === 4 ? 4 : 3,
-						advisoryInbox: {
-							...current.advisoryInbox,
-							preparation: undefined,
-						},
+						...found.record,
+						schemaVersion: found.record.schemaVersion === 4 ? 4 : 3,
 						updatedAt: now,
+						...(found.slot === 'advisoryInbox'
+							? {
+									advisoryInbox: {
+										...found.entry,
+										preparation: undefined,
+									},
+								}
+							: {
+									closeoutAdvisories: (
+										found.record.closeoutAdvisories ?? []
+									).map((entry, index) =>
+										index === found.index
+											? { ...entry, preparation: undefined }
+											: entry,
+									),
+								}),
 					};
 					appendRecord(directory, next);
 				}
@@ -5720,45 +7165,79 @@ export async function acknowledgeObservedBackgroundAdvisories(
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return;
 				const now = Date.now();
+				const observed = (message: string) =>
+					observedTexts.some((text) => {
+						// Prefer exact advisory-block parsing when the host
+						// transform wraps advisories in [ADVISORIES] tags.
+						const advisoryBlock = text.match(
+							/\[ADVISORIES\]([\s\S]*?)\[\/ADVISORIES\]/,
+						);
+						if (advisoryBlock) {
+							return advisoryBlock[1]
+								.split('\n---\n')
+								.some((entry) => entry.trim() === message);
+						}
+						// Fall back to substring match for host-reflected text
+						// that embeds the advisory message naturally (e.g.
+						// "host history: <message>"). Advisory messages are
+						// full sentences, so false-positive collision risk is low.
+						return text.includes(message);
+					});
 				for (const current of records) {
-					const advisory = current.advisoryInbox;
-					if (
-						!advisory ||
-						advisory.parentSessionId !== parentSessionId ||
-						advisory.state !== 'pending' ||
-						!observedTexts.some((text) => {
-							// Prefer exact advisory-block parsing when the host
-							// transform wraps advisories in [ADVISORIES] tags.
-							const advisoryBlock = text.match(
-								/\[ADVISORIES\]([\s\S]*?)\[\/ADVISORIES\]/,
-							);
-							if (advisoryBlock) {
-								return advisoryBlock[1]
-									.split('\n---\n')
-									.some((entry) => entry.trim() === advisory.message);
-							}
-							// Fall back to substring match for host-reflected text
-							// that embeds the advisory message naturally (e.g.
-							// "host history: <message>"). Advisory messages are
-							// full sentences, so false-positive collision risk is low.
-							return text.includes(advisory.message);
-						})
-					) {
-						continue;
+					// r13 (P2-2): acknowledgement covers both advisory slots; the
+					// delivered flag is written back to the entry's own slot.
+					const slots: Array<{
+						entry: BackgroundAdvisoryInboxEntry;
+						slot: 'advisoryInbox' | 'closeoutAdvisories';
+						index: number;
+					}> = [];
+					if (current.advisoryInbox) {
+						slots.push({
+							entry: current.advisoryInbox,
+							slot: 'advisoryInbox',
+							index: 0,
+						});
 					}
-					const next: BackgroundDelegationRecord = {
+					for (
+						let index = 0;
+						index < (current.closeoutAdvisories ?? []).length;
+						index++
+					) {
+						const entry = current.closeoutAdvisories?.[index];
+						if (entry) slots.push({ entry, slot: 'closeoutAdvisories', index });
+					}
+					const toDeliver = slots.filter(
+						(candidate) =>
+							candidate.entry.parentSessionId === parentSessionId &&
+							candidate.entry.state === 'pending' &&
+							observed(candidate.entry.message),
+					);
+					if (toDeliver.length === 0) continue;
+					let next: BackgroundDelegationRecord = {
 						...current,
 						schemaVersion: current.schemaVersion === 4 ? 4 : 3,
-						advisoryInbox: {
-							...advisory,
+						updatedAt: now,
+					};
+					for (const candidate of toDeliver) {
+						const delivered: BackgroundAdvisoryInboxEntry = {
+							...candidate.entry,
 							state: 'delivered',
 							deliveredAt: now,
 							preparation: undefined,
-						},
-						updatedAt: now,
-					};
+						};
+						next =
+							candidate.slot === 'advisoryInbox'
+								? { ...next, advisoryInbox: delivered }
+								: {
+										...next,
+										closeoutAdvisories: (next.closeoutAdvisories ?? []).map(
+											(entry, index) =>
+												index === candidate.index ? delivered : entry,
+										),
+									};
+						acknowledged += 1;
+					}
 					appendRecord(directory, next);
-					acknowledged += 1;
 				}
 				if (acknowledged > 0) maybeCompactDelegationsLocked(directory);
 			},
@@ -5799,7 +7278,7 @@ export function findByBatchIdDetailed(
 	opts?: { parentSessionId?: string },
 ): DelegationLookupOutcome<BackgroundDelegationRecord[]> {
 	if (!batchId) return { status: 'ok', value: [] };
-	const read = readDelegationsDetailed(directory);
+	const read = readDelegationsDetailedForDecisions(directory);
 	if (read.status === 'uncertain') return read;
 	return {
 		status: 'ok',
@@ -5938,7 +7417,54 @@ function sweepStaleLocked(
 		}
 		if (excludeCorrelationIds?.has(record.correlationId)) continue;
 		if (!statuses.has(record.status)) continue;
+		// Layer 23 (the 3.8 evening wedge): a record whose ingestion is live
+		// or recoverable is OWNED by the ingestion state machine — the r13
+		// closeout re-drive replays its trusted terminal every maintenance
+		// pass until the ingestion commits. Sweeping it would overwrite the
+		// trusted terminal with the liveness-stale terminal, and
+		// claimDelegationIngestion refuses a non-'completed' terminalResult
+		// forever — dead-ending the recovery the journal just promised. The
+		// historical assumption below ("ingestion_error cannot carry a
+		// terminalResult") is wrong for exactly this class: the failed commit
+		// keeps the trusted terminal.
+		//
+		// #2971 scoping: this immunity belongs to the AUTOMATIC liveness sweep
+		// only. An authorized operator finalization (failureClass/reasonPrefix
+		// overrides, e.g. /swarm abort-pr-workflow) may still deliberately
+		// terminalize a record whose ingestion will never be re-driven.
+		//
+		// F-002 bound: the immunity ends once the ingestion re-drive is
+		// exhausted (MAX_INGESTION_REDRIVE_ATTEMPTS). The observer stops
+		// claiming at that point, so updatedAt ages and the sweep falls back to
+		// its pre-Layer-23 stale flip — a deterministic ingestion failure
+		// terminates instead of becoming a permanent ingestion_error zombie.
+		if (
+			limits.failureClass === undefined &&
+			limits.reasonPrefix === undefined &&
+			(record.ingestion?.state === 'claimed' ||
+				record.ingestion?.state === 'retryable') &&
+			!isIngestionRedriveExhausted(record, now)
+		) {
+			continue;
+		}
 		if (now - record.updatedAt <= timeoutMs) continue;
+		// 2026-11-26 (task 2.15 liveness wedge): the store's `updatedAt` only
+		// proves the absence of STORE writes — a live child running a long
+		// operation writes nothing in between (observed live: three consecutive
+		// coder rounds stale-swept at the 30-minute mark while actively
+		// committing). The child-activity registry (fed by the v2 event pump)
+		// holds the OBSERVED liveness: a recent host event or an open tool
+		// call blocks the flip. An operator-forced sweep (#2971 terminal
+		// stamping) bypasses the guard — the audited operator decision wins.
+		// Unknown/quiet sessions never block: the historical store-age
+		// semantics apply unchanged (fail-open to the pre-registry behavior,
+		// including hosts without an event pump).
+		if (
+			limits.failureClass === undefined &&
+			childBlocksStaleSweep(record.correlationId, timeoutMs)
+		) {
+			continue;
+		}
 		// Issue #2615: the presumed-stale flip must carry a typed failure
 		// class so PR-review partial-coverage admission can settle a
 		// stale-swept dimension without abort_pr_workflow. 'liveness' marks a
@@ -5966,9 +7492,12 @@ function sweepStaleLocked(
 		// with the disposition — same event shape the claim path produces
 		// (shared builder, fold-monotonic clamp, schemaVersion floor) — so a
 		// swept lane is never liveness-terminal without its typed result. The
-		// sweep only visits pending/running/ingestion_error records, none of
-		// which can carry a terminalResult yet (the claim writes status and
-		// event atomically), so this can never overwrite a typed event.
+		// sweep only visits pending/running/ingestion_error records. Pending
+		// and running carry no terminalResult yet (the claim writes status and
+		// event atomically); an ingestion_error record DOES keep its trusted
+		// terminal, but the Layer 23 guard above already skipped every record
+		// with a live/recoverable ingestion, so this can never overwrite a
+		// typed event that the ingestion recovery still needs.
 		const staleTerminal = buildTypedDelegationTerminal(
 			record,
 			'stale',
@@ -6386,6 +7915,170 @@ export type CompletionDelegationLookupResult =
 	| CompletionDelegationLookup
 	| { source: 'uncertain'; record: null; uncertain: string };
 
+/**
+ * Durable task-binding fallback for sounding-board dispatches (the
+ * 2026-11-25 restart-era agent-gate wedge, layer B).
+ *
+ * A critic_sounding_board dispatch carries NO `task_id` argument — the task
+ * id rides only in free prompt prose ("…für Task 2.20…"), which the strict
+ * attribution policy correctly refuses to treat as dispatch attribution.
+ * Before the host-restart era the in-memory session fallback (currentTaskId)
+ * supplied the binding; after a restart that map is empty and the delegation
+ * record was persisted with planTaskId/evidenceTaskId null — the completion
+ * ingestion is then a no-op BY DEFINITION (taskId null → no Stage-B evidence
+ * side effects), so the sounding-board gate receipt can never land.
+ *
+ * This helper is the durable substitute for the lost session context: the
+ * LATEST coder delegation of the SAME parent session — the sounding-board
+ * context is the retry escalation of exactly that coder chain. Mirrors the
+ * in-memory recency semantics (latest record wins; >= resolves same-tick
+ * ties to the later store order, the fold's own last-write-wins).
+ *
+ * Fail-closed by construction: an uncertain store read yields
+ * `{ status: 'uncertain' }` and the caller keeps null (a task binding is
+ * never invented from a partial read).
+ */
+export function findLatestCoderTaskForParentSession(
+	directory: string,
+	parentSessionId: string,
+): { status: 'ok'; taskId: string | null } | { status: 'uncertain' } {
+	if (!parentSessionId) return { status: 'ok', taskId: null };
+	const read = readDelegationsDetailedForDecisions(directory);
+	if (read.status === 'uncertain') return { status: 'uncertain' };
+	let best: { taskId: string; updatedAt: number } | null = null;
+	for (const record of read.records) {
+		if (record.normalizedAgent !== 'coder') continue;
+		if (record.parentSessionId !== parentSessionId) continue;
+		const taskId = record.evidenceTaskId ?? record.planTaskId;
+		if (!taskId) continue;
+		if (best === null || record.updatedAt >= best.updatedAt) {
+			best = { taskId, updatedAt: record.updatedAt };
+		}
+	}
+	return { status: 'ok', taskId: best?.taskId ?? null };
+}
+
+/**
+ * Durable changed-files fallback for review routing (the 2026-11-24
+ * swarm_communication_debug agent-gate wedge).
+ *
+ * The dispatch-time review router reads the reviewed task's changed files from
+ * the PARENT SESSION's in-memory per-task attribution
+ * (`getModifiedFilesForTask`). A host restart wipes that map while the task's
+ * durable state survives, so every post-restart reviewer/test-engineer
+ * dispatch routed `NO_CHANGED_FILES` — the fail-open `review_route_router_error`
+ * receipt — and the completion-side enforcement (rightly) refuses that receipt
+ * terminally: the gate receipt never lands, the workflow rotates
+ * `stage_b_failed`, and the loop wedges (6 lost reviewer receipts across 3
+ * server instances in the debug log; the pre-restart 2.19 dispatch with a live
+ * in-memory map is the working counterexample).
+ *
+ * This helper reads the durable executed contract instead: the LATEST SETTLED
+ * coder delegation record for the task carries `coderSettlement.observedFiles`
+ * — the settled observed-file list the checkpoint contract calls "the
+ * executed-contract audit artifact — final and never recomputed". Selection
+ * mirrors the in-memory semantics EXACTLY (`recordModifiedFilesForTask`
+ * REPLACES the per-task list on every coder ingestion, so the latest settled
+ * leg's files — empty after a settled no-mutation leg — are what a live map
+ * would hold).
+ *
+ * Fail-closed by construction: an uncertain store read yields
+ * `{ status: 'uncertain' }` and the caller keeps today's behavior (never
+ * invents files). Bounded by the store's own read bounds — the same class as
+ * `findByCorrelationIdDetailed`.
+ */
+export function findLatestSettledCoderFilesForTask(
+	directory: string,
+	taskId: string,
+): { status: 'ok'; files: string[] } | { status: 'uncertain' } {
+	if (!taskId) return { status: 'ok', files: [] };
+	const read = readDelegationsDetailedForDecisions(directory);
+	if (read.status === 'uncertain') return { status: 'uncertain' };
+	let latest: { files: string[]; updatedAt: number } | null = null;
+	for (const record of read.records) {
+		if (record.normalizedAgent !== 'coder') continue;
+		const recordTaskId = record.evidenceTaskId ?? record.planTaskId;
+		if (recordTaskId !== taskId) continue;
+		const settlement = record.coderSettlement;
+		if (settlement?.state !== 'settled') continue;
+		// >= : a same-tick tie resolves to the later record in store order
+		// (the fold's own last-write-wins), mirroring how a live in-memory
+		// map would hold the most recent leg's files.
+		if (latest === null || settlement.updatedAt >= latest.updatedAt) {
+			latest = {
+				files: [...(settlement.observedFiles ?? [])],
+				updatedAt: settlement.updatedAt,
+			};
+		}
+	}
+	return { status: 'ok', files: latest?.files ?? [] };
+}
+
+/**
+ * Durable Stage-A settlement receipt for background-dispatched coder rounds
+ * (the 2026-11-26 task 2.14 wedge).
+ *
+ * A background coder round that reached a completed terminal, settled its
+ * coder settlement (state 'settled'), and had its completion durably
+ * consumed with ingestion outcome 'accepted' holds the same durable
+ * settlement fact the #2828 Stage-A recovery reads from a COMMITTED
+ * settlement WAL or a chain-verified accepted_mutation requirements
+ * receipt. For a verification-only round — the deliverable landed outside
+ * the delegation lane (e.g. user-committed after a liveness-stale
+ * predecessor, observed live: task 2.14, WAL ABORTED-by-transfer, zero
+ * observed files, ingestion accepted) — this settled record is the ONLY
+ * durable receipt that the round ran and completed. Without it the
+ * supervised recovery and the /swarm recover scan refuse with
+ * RECOVER_STAGE_A_SETTLEMENT_REQUIRED and the task wedges at idle with no
+ * agent-legal exit (recover_stage_a_task refuses, retry dispatches just
+ * re-settle no-mutation).
+ *
+ * Mirrors findLatestSettledCoderFilesForTask's read semantics: latest
+ * settlement by `updatedAt`, `>=` resolves same-tick ties to the later
+ * record in store order (the fold's own last-write-wins). Fail-closed: an
+ * uncertain store read yields `{ status: 'uncertain' }` and the caller
+ * keeps null — a justification is never invented from a partial read.
+ */
+export function findLatestSettledBackgroundCoderSettlement(
+	directory: string,
+	taskId: string,
+):
+	| {
+			status: 'ok';
+			settlement: {
+				correlationId: string;
+				settledAtMs: number;
+				observedFiles: string[];
+				ingestionOutcome: string | null;
+			} | null;
+	  }
+	| { status: 'uncertain' } {
+	if (!taskId) return { status: 'ok', settlement: null };
+	const read = readDelegationsDetailedForDecisions(directory);
+	if (read.status === 'uncertain') return { status: 'uncertain' };
+	let latest: {
+		correlationId: string;
+		settledAtMs: number;
+		observedFiles: string[];
+		ingestionOutcome: string | null;
+	} | null = null;
+	for (const record of read.records) {
+		if (record.normalizedAgent !== 'coder') continue;
+		const recordTaskId = record.evidenceTaskId ?? record.planTaskId;
+		if (recordTaskId !== taskId) continue;
+		const settlement = record.coderSettlement;
+		if (settlement?.state !== 'settled') continue;
+		if (latest === null || settlement.updatedAt >= latest.settledAtMs) {
+			latest = {
+				correlationId: record.correlationId,
+				settledAtMs: settlement.updatedAt,
+				observedFiles: [...(settlement.observedFiles ?? [])],
+				ingestionOutcome: record.ingestion?.outcome ?? null,
+			};
+		}
+	}
+	return { status: 'ok', settlement: latest };
+}
 /**
  * Lookup used by terminal handling: primary ledger first, exact fallback
  * second. Issue #2511: an uncertain primary read is returned typed — the
@@ -6958,6 +8651,62 @@ function isActiveCoderOwner(record: BackgroundDelegationRecord): boolean {
 	return record.worktree !== undefined;
 }
 
+/**
+ * True for a `stale` coder record whose child already produced its trusted
+ * `completed` terminal event before it was flipped `stale` — the completion
+ * observer's post-claim flip after a shared-root attribution failure keeps
+ * that earlier typed terminal (a preserved settlement can only be claimed on
+ * a `completed` terminal). The liveness sweep
+ * instead writes a typed terminal whose own status is `'stale'`: a timeout
+ * that presumes death without proving the child stopped. Only the former is
+ * finished work that can safely release capacity.
+ */
+function isPostCompletionStaleCoderOwner(
+	record: BackgroundDelegationRecord,
+): boolean {
+	return (
+		record.status === 'stale' && record.terminalResult?.status === 'completed'
+	);
+}
+
+/**
+ * Admission- and renewal-scoped liveness for coder owners.
+ *
+ * Unlike {@link isActiveCoderOwner} — which additionally keeps checkpoint
+ * compaction from stripping the bodies of unconsumed terminal records — this
+ * predicate answers exactly one question: does the record still occupy a LIVE
+ * background-coder launch slot? A child that already produced its trusted
+ * terminal event does not: a `completed` result awaiting ingestion, and an
+ * `ingestion_error` whose result stays durably claimable in the delegations
+ * store, are finished work. Counting them as admission-active wedges every
+ * later coder dispatch in a `maxConcurrent = 1` parent after a single failed
+ * ingestion (the launch is dead, nothing but the 30-minute stale sweep ever
+ * frees the slot, and the reservation lease keeps renewing on the same
+ * "active" record) — a full work stoppage observed in the wild. Preserved
+ * settlements and worktree-holding records still count: they own recoverable
+ * resources, not just unconsumed results.
+ */
+function isAdmissionActiveCoderOwner(
+	record: BackgroundDelegationRecord,
+): boolean {
+	if (record.normalizedAgent !== 'coder' || record.status === 'consumed') {
+		return false;
+	}
+	if (record.status === 'pending' || record.status === 'running') return true;
+	// A post-completion `stale` owner frees the admission slot (see
+	// isPostCompletionStaleCoderOwner). Field class (consumer wedge,
+	// 2026-11-29): two such records (a completed round whose shared-root
+	// attribution failed, settlement `preserved`, then flipped `stale` by the
+	// completion observer) permanently consumed the admission slots of a
+	// max_concurrent_tasks=1 profile and denied every later coder dispatch
+	// with PARALLEL_SLOTS_EXHAUSTED. A sweep-produced (timeout-only) `stale`
+	// owner is NOT freed here: the sweep only presumes death, so its
+	// preserved/worktree holds below stay fail-closed exactly as before.
+	if (isPostCompletionStaleCoderOwner(record)) return false;
+	if (record.coderSettlement?.state === 'preserved') return true;
+	return record.worktree !== undefined;
+}
+
 type DurableCoderOwnerScan =
 	| {
 			status: 'ok';
@@ -7051,10 +8800,84 @@ function hasProvenReleasedReservationOwner(
 	record: BackgroundDelegationRecord,
 ): boolean {
 	if (record.status === 'consumed') return true;
+	// A post-completion `stale` owner (trusted `completed` terminal, then a
+	// post-claim `stale` flip) is finished work: its reservation is provably
+	// idle even with a preserved settlement or leftover worktree lane. Without
+	// this the 2026-11-29 wedge artifacts kept their reservations through
+	// admission reconciliation. A sweep-produced `stale` owner is NOT proven
+	// here; it stays on the lease-gated 'owner-swept-stale' arm.
+	if (isPostCompletionStaleCoderOwner(record)) return true;
+	// A worktree-holding owner still owns a recoverable resource: not proven.
+	if (record.worktree !== undefined) return false;
+	// A preserved settlement still owns recoverable work: not proven.
+	if (record.coderSettlement?.state === 'preserved') return false;
+	// The child produced its immutable trusted terminal event, but the parent
+	// has not ingested the result yet (`completed`), or one ingestion attempt
+	// failed and the result stays durably claimable in the delegations store
+	// (`ingestion_error`). Either way the launch is finished: its reservation
+	// is provably idle, and releasing it never drops the result — only the
+	// capacity claim goes away. Without this proof the reservation lease keeps
+	// renewing on the terminal record forever and, with maxConcurrent = 1,
+	// blocks every later coder dispatch of that parent session.
+	if (record.status === 'completed' || record.status === 'ingestion_error') {
+		return record.terminalResult !== undefined;
+	}
 	return (
-		record.worktree === undefined &&
 		(record.status === 'error' || record.status === 'cancelled') &&
 		record.terminalResult?.status === record.status
+	);
+}
+
+/**
+ * Workflow-settlement release proof for one background coder reservation
+ * (the 2026-11-27 task 2.18 stale-reservation wedge): the launch this
+ * reservation was minted for (task + callID) is durably finished on the
+ * WORKFLOW side — the architect settled its coder settlement
+ * (`state: 'COMMITTED'`, `accepted: true`) for exactly
+ * `coder:<reservation.callID>` — even though the delegation record never
+ * observed the child terminal (observer gap, restart, host event loss; the
+ * record stays `pending` and the sweep would renew the lease forever).
+ *
+ * The launch identity is exact: a settlement for any other dispatch of the
+ * task never proves this reservation idle, and a call-keyed reservation
+ * (`planTaskId === null`) has no settlement-WAL identity at all. Fail-closed:
+ * missing, unreadable, non-terminal, unaccepted, or foreign-transition WAL →
+ * not proven, the reservation stays.
+ */
+async function isReservationProvenReleasedByWorkflowSettlement(
+	directory: string,
+	reservation: BackgroundCoderReservation,
+): Promise<boolean> {
+	if (reservation.planTaskId === null) return false;
+	return isCommittedAcceptedSettlementForLaunch(
+		directory,
+		reservation.planTaskId,
+		`coder:${reservation.callID}`,
+	);
+}
+
+/**
+ * Record-level twin of the reservation proof above: the delegation record's
+ * OWN launch (planTaskId + callID) is durably settled on the workflow side.
+ * Used by admission capacity accounting so a `pending` record that never
+ * observed its child terminal (but whose launch the architect durably
+ * settled) no longer occupies the task's admission slot — the second
+ * duplicate_task source of the 2026-11-27 task 2.18 wedge (the reservation
+ * was reconciled away, the owner record still matched the task-keyed
+ * owner key). Same fail-closed identity bar: exact launch, COMMITTED,
+ * accepted.
+ */
+async function isRecordLaunchProvenSettledByWorkflow(
+	directory: string,
+	record: BackgroundDelegationRecord,
+): Promise<boolean> {
+	if (record.normalizedAgent !== 'coder' || record.planTaskId === null) {
+		return false;
+	}
+	return isCommittedAcceptedSettlementForLaunch(
+		directory,
+		record.planTaskId,
+		`coder:${record.callID}`,
 	);
 }
 
@@ -7171,15 +8994,29 @@ export async function reserveBackgroundCoderSlot(
 				// finished. The reservation may still be unbound when a crash occurs
 				// after primary persistence, so reservation id + parent/task/call are
 				// the recovery identity. Ambiguous matches remain fail-closed.
-				const reservations = reservationScan.reservations.filter(
-					(reservation) => {
-						const primary = findExactPrimaryReservationOwner(
+				// The workflow-settlement arm (2026-11-27 task 2.18 wedge) adds the
+				// second durable proof: a COMMITTED accepted coder settlement for
+				// exactly this reservation's launch finishes the slot even when the
+				// delegation record never observed the child terminal.
+				const reservations: BackgroundCoderReservation[] = [];
+				for (const reservation of reservationScan.reservations) {
+					const primary = findExactPrimaryReservationOwner(
+						reservation,
+						ownerScan,
+					);
+					if (primary && hasProvenReleasedReservationOwner(primary)) {
+						continue;
+					}
+					if (
+						await isReservationProvenReleasedByWorkflowSettlement(
+							directory,
 							reservation,
-							ownerScan,
-						);
-						return !(primary && hasProvenReleasedReservationOwner(primary));
-					},
-				);
+						)
+					) {
+						continue;
+					}
+					reservations.push(reservation);
+				}
 				if (
 					reservations.length !== reservationScan.reservations.length &&
 					!(await writeBackgroundCoderReservations(directory, reservations))
@@ -7209,17 +9046,26 @@ export async function reserveBackgroundCoderSlot(
 				}
 				for (const record of ownerScan.recordsByCorrelation.values()) {
 					if (
-						record.parentSessionId === input.parentSessionId &&
-						isActiveCoderOwner(record)
+						record.parentSessionId !== input.parentSessionId ||
+						!isAdmissionActiveCoderOwner(record)
 					) {
-						activeOwnerKeys.add(
-							reservationOwnerKey({
-								parentSessionId: record.parentSessionId,
-								planTaskId: record.planTaskId,
-								callID: record.callID,
-							}),
-						);
+						continue;
 					}
+					if (await isRecordLaunchProvenSettledByWorkflow(directory, record)) {
+						// Workflow-settled launch (2026-11-27 task 2.18 wedge): a
+						// pending record whose exact launch the architect durably
+						// settled (COMMITTED + accepted) does not occupy a live
+						// admission slot, even though it never observed its child
+						// terminal.
+						continue;
+					}
+					activeOwnerKeys.add(
+						reservationOwnerKey({
+							parentSessionId: record.parentSessionId,
+							planTaskId: record.planTaskId,
+							callID: record.callID,
+						}),
+					);
 				}
 
 				const reservationId = buildBackgroundCoderReservationId(input);
@@ -7543,6 +9389,15 @@ export interface MaintainBackgroundDelegationsOptions {
 	) => void | Promise<void>;
 	/** Skip legacy coder WAL replay when this pass is already handling that path. */
 	skipLegacyCoderSettlementReconciliation?: boolean;
+	/**
+	 * r13 audit repair (P0-3): re-drive the terminal closeout of records whose
+	 * closeout journal still has pending steps (crash between the terminal
+	 * claim and a business side effect). Falls back to the directory's
+	 * registered terminal-closeout reconciler (the live completion observer).
+	 */
+	onTerminalCloseoutPending?: (
+		record: BackgroundDelegationRecord,
+	) => Promise<void>;
 }
 
 export interface MaintainBackgroundDelegationsResult {
@@ -7725,6 +9580,15 @@ export async function maintainBackgroundDelegations(
 		examinedReservations: 0,
 	};
 	const facts: DelegationMaintenanceFact[] = [];
+	// Phase B collects each reservation it renews together with the exact
+	// primary owner record that proved the renewal, so Phase C can re-arm the
+	// dispatch's claimed scope binding outside the reservation store lock —
+	// and only once the reservation renewal itself committed.
+	const renewedReservations: Array<{
+		reservation: BackgroundCoderReservation;
+		owner: BackgroundDelegationRecord;
+	}> = [];
+	let reservationRenewalCommitted = false;
 	const emitObservation = (
 		status: 'ok' | 'contention' | 'failure',
 		failureReason?: string,
@@ -7873,6 +9737,38 @@ export async function maintainBackgroundDelegations(
 						});
 						continue;
 					}
+					if (
+						await isReservationProvenReleasedByWorkflowSettlement(
+							directory,
+							reservation,
+						)
+					) {
+						// Workflow-settlement proof (2026-11-27 task 2.18 wedge): the
+						// architect durably settled the exact launch this reservation
+						// was minted for (COMMITTED + accepted, transitionId
+						// `coder:<callID>`), so the capacity claim is provably idle
+						// even though the delegation record never observed the child
+						// terminal. Proof-based release — same no-age class as the
+						// arm above; the exact-launch identity (task + callID)
+						// subsumes the #2104 generation guard because a newer launch
+						// mints a new callID and therefore never matches this WAL
+						// entry.
+						mutated = true;
+						result.released.push({
+							reservationId: reservation.reservationId,
+							generation,
+							reason: 'workflow-settlement-committed',
+						});
+						facts.push({
+							at: now,
+							kind: 'release',
+							reservationId: reservation.reservationId,
+							correlationId: reservation.correlationId ?? undefined,
+							generation,
+							reason: 'workflow settlement COMMITTED+accepted for this launch',
+						});
+						continue;
+					}
 					if (reservation.leaseExpiresAt === undefined) {
 						// Legacy reservation without a lease: protected until
 						// corroborated reconciliation; age never releases it.
@@ -7933,10 +9829,16 @@ export async function maintainBackgroundDelegations(
 							});
 							continue;
 						}
-						if (isActiveCoderOwner(primary)) {
+						if (isAdmissionActiveCoderOwner(primary)) {
 							// Fresh durable owner activity: verified evidence of live
 							// work — renew the lease for the same generation only.
+							// Terminal-child states (completed / ingestion_error)
+							// normally prove release above instead; a preserved
+							// settlement or worktree-holding record can still reach
+							// here, so Phase C re-fences scope renewal to a running
+							// launch.
 							mutated = true;
+							renewedReservations.push({ reservation, owner: primary });
 							result.renewed.push({
 								reservationId: reservation.reservationId,
 								generation,
@@ -8036,6 +9938,7 @@ export async function maintainBackgroundDelegations(
 						directory,
 						next,
 					);
+					reservationRenewalCommitted = written;
 					if (!written) {
 						result.status = 'failure';
 						result.reason = 'reservation reconciliation could not be persisted';
@@ -8071,6 +9974,136 @@ export async function maintainBackgroundDelegations(
 		);
 	}
 
+	// Phase C — dispatch-liveness scope-binding renewal (field class
+	// 2.23 / 3.18, 2026-11-25/28). The claimed scope binding of a dispatch
+	// only re-arms on verified in-scope FILE mutations, so a coder
+	// verification phase that legitimately performs none for longer than the
+	// binding TTL (strict serial test runs, replays, background shells) lets
+	// the binding lapse mid-round. Re-arm it here, outside every store lock,
+	// but only for the exact still-running launch (PR #3971 review):
+	//   - the reservation renewal itself committed (FB-002);
+	//   - a fresh lock-free re-read of Phase B's proven primary owner record
+	//     is still `pending`/`running`, unsettled, with an unchanged launch
+	//     identity (FB-003) — `isAdmissionActiveCoderOwner` alone also admits
+	//     preserved settlements and worktree holders, which are not live work;
+	//   - a child the activity registry tracks must have an observed host
+	//     event within the binding TTL; open tool calls do not count, so a
+	//     stuck call cannot keep write authority alive forever (FB-004). An
+	//     UNTRACKED child (no v2 event pump, plugin restart, evicted entry)
+	//     still renews, but Phase C itself enforces the store-age bound
+	//     (New-1, PR #3971 round 3): the sweep's protection of an untracked
+	//     owner is only as wide as its bounded slot budget (maxRecords) — an
+	//     unrelated record can consume the slot and leave an overdue untracked
+	//     owner unswept — so a record whose updatedAt is past staleTimeoutMs
+	//     is refused below on the same store age the sweep itself would use;
+	//   - a local revocation/retirement overlay always wins (FB-001, inside
+	//     renewClaimedScopeBindingForDelegation).
+	// Maintenance is event-driven (startup, session close, terminal and
+	// ingestion events, dispatch admission, status), not a timer: a quiet
+	// round with no trigger inside the TTL still lapses. Best-effort by
+	// design: every skip, refusal, or failure is recorded as a fact and never
+	// fails the maintenance point; the binding TTL plus the authorization
+	// gate's bounded idle-revival (#2271) remain the authority.
+	for (const { reservation, owner } of renewedReservations) {
+		const correlationId = owner.correlationId;
+		const recordRenewal = (reason: string): void => {
+			facts.push({
+				at: now,
+				kind: 'scope-binding-renewal',
+				reservationId: reservation.reservationId,
+				correlationId,
+				reason,
+			});
+		};
+		if (!reservationRenewalCommitted) {
+			recordRenewal('skipped: reservation renewal did not commit');
+			continue;
+		}
+		const taskId = reservation.planTaskId;
+		if (!taskId) {
+			recordRenewal('skipped: reservation carries no plan task identity');
+			continue;
+		}
+		const fresh = _internals.readScopeRenewalOwner(directory, correlationId);
+		if (fresh.status === 'uncertain') {
+			recordRenewal('skipped: owner record re-read was uncertain');
+			continue;
+		}
+		const record = fresh.value;
+		if (!record) {
+			recordRenewal('skipped: owner record no longer present');
+			continue;
+		}
+		if (
+			(record.status !== 'pending' && record.status !== 'running') ||
+			record.terminalResult !== undefined ||
+			record.coderSettlement !== undefined
+		) {
+			recordRenewal(
+				`skipped: owner launch is no longer running (status '${record.status}')`,
+			);
+			continue;
+		}
+		if (
+			record.normalizedAgent !== 'coder' ||
+			!exactReservationOwnerCoordinates(reservation, record) ||
+			(reservation.correlationId !== null &&
+				reservation.correlationId !== record.correlationId) ||
+			record.subagentSessionId !== owner.subagentSessionId ||
+			(record.generation ?? 1) !== (reservation.generation ?? 1)
+		) {
+			recordRenewal('skipped: owner launch identity changed since renewal');
+			continue;
+		}
+		const childSessionId = record.subagentSessionId;
+		const childLiveness = childActivityState(
+			childSessionId,
+			DEFAULT_SCOPE_BINDING_TTL_MS,
+		);
+		if (childLiveness === 'stale') {
+			recordRenewal(
+				'skipped: no child activity observed within the binding TTL',
+			);
+			continue;
+		}
+		if (
+			childLiveness === 'unknown' &&
+			now - record.updatedAt > staleTimeoutMs
+		) {
+			// New-1 (PR #3971 round 3): the sweep's protection of an untracked
+			// owner is only as wide as its bounded slot budget — an unrelated
+			// record can consume the maxRecords slot and leave an overdue
+			// untracked owner unswept. Enforce the same store age the sweep
+			// would use right here: no observed host liveness AND no store
+			// write for longer than the stale cutoff is not a live launch,
+			// whatever the sweep reached.
+			recordRenewal('skipped: untracked owner record is past the stale cutoff');
+			continue;
+		}
+		let renewalReason: string;
+		try {
+			const renewal = await _internals.renewClaimedScopeBinding({
+				directory,
+				childSessionId,
+				taskId,
+				dispatchCallId: reservation.callID,
+			});
+			renewalReason =
+				renewal === null
+					? 'no claimed binding for this dispatch'
+					: renewal.ok
+						? 'claimed binding lease re-armed'
+						: `renewal refused: ${renewal.code} (${renewal.message.slice(0, 300)})`;
+		} catch (error) {
+			// Bounded (FB-008): the fact schema caps `reason` at 2000 chars and
+			// an oversize reason would drop the whole health write.
+			renewalReason = `renewal failed: ${(
+				error instanceof Error ? error.message : String(error)
+			).slice(0, 500)}`;
+		}
+		recordRenewal(renewalReason);
+	}
+
 	// A terminal observer may have completed ingestion while legacy WAL transfer
 	// was temporarily unavailable. Reconcile those exact task/call identities at
 	// every successful maintenance point, including admission before the next
@@ -8089,6 +10122,22 @@ export async function maintainBackgroundDelegations(
 				`[background] legacy coder settlement reconciliation pass failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
+	}
+
+	// r13 audit repair (P0-3): re-drive closeouts whose journal still has
+	// pending steps — a crash between the terminal claim and a business side
+	// effect must never permanently lose that effect. Bounded by the same
+	// maintenance batch; the reconciler runs outside the store locks.
+	try {
+		await reconcileTerminalCloseouts(
+			directory,
+			maxRecords,
+			options.onTerminalCloseoutPending,
+		);
+	} catch (error) {
+		logger.warn(
+			`[background] terminal closeout reconciliation pass failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 	if (result.status === 'failure') {
 		return emitObservation('failure', result.reason);

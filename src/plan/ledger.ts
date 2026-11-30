@@ -241,7 +241,13 @@ function serializeLedgerEvent(event: LedgerEvent): string {
 	return JSON.stringify(event);
 }
 
-function computeLedgerEventHash(event: LedgerEvent): string {
+/**
+ * Stable content digest of one ledger event. Exported (issue #3770/#3773
+ * trace) so completion-event identity can be scoped to a ledger ROOT: a
+ * re-rooted plan (`replacePlanLedgerWithRoot`) restarts history at seq 1, so
+ * (phase, seq) alone is not unique across roots — the root event's digest is.
+ */
+export function computeLedgerEventHash(event: LedgerEvent): string {
 	return crypto
 		.createHash('sha256')
 		.update(serializeLedgerEvent(event), 'utf8')
@@ -1367,8 +1373,13 @@ export async function appendLedgerEvent(
 		 */
 		expectedLedgerHash?: string;
 		planHashAfter?: string;
-		/** Synchronous authority fence inside the evidence lock. */
-		preCommitCheck?: () => void;
+		/**
+		 * Authority fence immediately before the ledger append, INSIDE the
+		 * ledger evidence lock. May be async; the append awaits it, so a
+		 * check-then-write cycle is serialized against every other ledger
+		 * writer under the same lock.
+		 */
+		preCommitCheck?: () => void | Promise<void>;
 	},
 ): Promise<LedgerEvent> {
 	assertProjectRoot(directory);
@@ -1454,7 +1465,7 @@ export async function appendLedgerEvent(
 			const authorityMode = state?.authorityMode ?? 'file_shadow';
 
 			if (authorityMode === 'sqlite') {
-				options?.preCommitCheck?.();
+				await options?.preCommitCheck?.();
 				try {
 					const existing = sqliteEventsAsLedger(directory);
 					appendSqliteLedger(directory, {
@@ -1488,7 +1499,7 @@ export async function appendLedgerEvent(
 					throw new Error('Ledger not initialized. Call initLedger() first.');
 				}
 				const existingContent = fs.readFileSync(ledgerPath);
-				options?.preCommitCheck?.();
+				await options?.preCommitCheck?.();
 				writeFileFsyncedThenRename(
 					tempPath,
 					ledgerPath,
@@ -1564,7 +1575,7 @@ export async function appendLedgerEventWithRetry(
 		maxRetries?: number;
 		backoffMs?: number;
 		verifyValid?: () => Promise<boolean> | boolean;
-		preCommitCheck?: () => void;
+		preCommitCheck?: () => void | Promise<void>;
 	},
 ): Promise<LedgerEvent | null> {
 	const maxRetries = options.maxRetries ?? 3;
@@ -1683,8 +1694,13 @@ export async function takeSnapshotEvent(
 		expectedSeq?: number;
 		/** Previous durable hash used to preserve the ledger hash chain. */
 		expectedLedgerHash?: string;
-		/** Synchronous authority fence immediately before ledger append. */
-		preCommitCheck?: () => void;
+		/**
+		 * Authority fence immediately before ledger append, INSIDE the ledger
+		 * evidence lock. May be async; the append awaits it, so a check-then-
+		 * write cycle (e.g. the plan-critic approval dedup) is serialized
+		 * against every other ledger writer under the same lock.
+		 */
+		preCommitCheck?: () => void | Promise<void>;
 	},
 ): Promise<LedgerEvent> {
 	const payloadHash =
@@ -1702,7 +1718,13 @@ export async function takeSnapshotEvent(
 		snapshotPayload.approval = options.approvalMetadata;
 	}
 	const planId = derivePlanId(plan);
-	options?.preCommitCheck?.();
+	// F-001 (PR 3922 review): the authority fence must run ONLY under the
+	// ledger evidence lock, via appendLedgerEvent's in-lock invocation below.
+	// A fence run here — outside the lock — observes plan/ledger state
+	// without serialization, so a transient plan read or a concurrent write
+	// could spuriously throw conflict/already_recorded/plan_unreadable
+	// before the authoritative locked check ran, skipping or failing an
+	// async plan-critic approval despite a valid APPROVED verdict.
 	return appendLedgerEvent(
 		directory,
 		{
@@ -2056,15 +2078,46 @@ export async function peekPlanFromLedger(
 	directory: string,
 	_options?: ReplayOptions,
 ): Promise<ReplayStatusResult> {
+	const peeked = peekLedgerEventsExact(directory);
+	if (peeked.events.length === 0) {
+		return {
+			plan: null,
+			truncated: peeked.truncated,
+			badSuffix: peeked.badSuffix,
+		};
+	}
+	return {
+		plan: reconstructPlanFromEvents(directory, peeked.events),
+		truncated: peeked.truncated,
+		badSuffix: peeked.badSuffix,
+	};
+}
+
+/**
+ * Authority-resolved READ-ONLY ledger event view (issue #3770/#3773 trace).
+ * Same selection semantics as {@link peekPlanFromLedger} — extracted so
+ * observational callers (the planned-tasks refusal, the completion-event
+ * identity) share one exact reader instead of duplicating the authority
+ * rules: fatal-UTF-8 exact-line JSONL via {@link readFileLedgerExact}, the
+ * SQLite ledger via {@link readSqliteLedgerEventsReadOnly} (creation-free),
+ * honoring `authorityMode` (SQLite authoritative only after cutover; in
+ * file-shadow mode the portable JSONL stays canonical unless absent) and the
+ * `.resetting` marker. Never repairs, quarantines, or writes anything.
+ */
+export function peekLedgerEventsExact(directory: string): {
+	events: LedgerEvent[];
+	truncated: boolean;
+	badSuffix: string | null;
+} {
 	if (fs.existsSync(path.join(directory, '.swarm', 'plan-ledger.resetting')))
-		return { plan: null, truncated: false, badSuffix: null };
+		return { events: [], truncated: false, badSuffix: null };
 	const file = readFileLedgerExact(directory);
 	let events = file.events;
 	let truncated = file.truncated;
 	let badSuffix = file.badSuffix;
 	const sqliteReadOnly = readSqliteLedgerEventsReadOnly(directory);
 	if (fs.existsSync(path.join(directory, '.swarm', 'plan-ledger.resetting')))
-		return { plan: null, truncated: false, badSuffix: null };
+		return { events: [], truncated: false, badSuffix: null };
 	if (sqliteReadOnly.events.length > 0) {
 		const sqlite = {
 			events: sqliteReadOnly.events.map((row) => row.event as LedgerEvent),
@@ -2080,15 +2133,7 @@ export async function peekPlanFromLedger(
 			badSuffix = null;
 		}
 	}
-
-	if (events.length === 0) {
-		return { plan: null, truncated, badSuffix };
-	}
-	return {
-		plan: reconstructPlanFromEvents(directory, events),
-		truncated,
-		badSuffix,
-	};
+	return { events, truncated, badSuffix };
 }
 
 /**

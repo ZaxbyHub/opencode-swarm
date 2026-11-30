@@ -26,6 +26,7 @@ import type {
 	ExternalSkillCandidate,
 	ExternalSkillCandidateEvaluationVerdict,
 } from '../config/schema';
+import { withEvidenceLock } from '../evidence/lock';
 import { atomicWriteFile } from '../evidence/task-file';
 
 // ---------------------------------------------------------------------------
@@ -76,10 +77,17 @@ export interface ExternalSkillStore {
 	get(id: string): Promise<ExternalSkillCandidate | null>;
 	/** List candidates with optional filters, sorted by `fetched_at` descending. */
 	list(filter?: ExternalSkillListFilter): Promise<ExternalSkillCandidate[]>;
-	/** Patch an existing candidate (read-modify-write). Appends to `evaluation_history`. */
+	/**
+	 * Patch an existing candidate (read-modify-write). Appends to
+	 * `evaluation_history`. With `options.maxRecordBytes`, the bound is
+	 * enforced on the ACTUAL merged object immediately before the atomic
+	 * write — an over-bound merge throws `RecordTooLargeError` and nothing
+	 * is written.
+	 */
 	update(
 		id: string,
 		patch: ExternalSkillCandidatePatch,
+		options?: UpdateOptions,
 	): Promise<ExternalSkillCandidate | null>;
 	/** Remove a candidate file. Returns `true` if the file existed and was deleted. */
 	delete(id: string): Promise<boolean>;
@@ -155,6 +163,95 @@ export const _internals = {
 	/** Atomic write primitive (temp-file + rename). */
 	atomicWriteFile,
 };
+
+// ---------------------------------------------------------------------------
+// Patch application (shared with promote's pre-write record bound check)
+// ---------------------------------------------------------------------------
+
+/** Options for `ExternalSkillStore.update`. */
+export interface UpdateOptions {
+	/**
+	 * Byte cap applied to the ACTUAL merged candidate serialization
+	 * (`JSON.stringify(updated, null, '\t')`, UTF-8) immediately before the
+	 * atomic write. When the merged record exceeds the cap, update() throws
+	 * `RecordTooLargeError` and writes NOTHING. Omit to keep the historical
+	 * unbounded behavior.
+	 */
+	maxRecordBytes?: number;
+}
+
+/**
+ * Typed error thrown by `update({ maxRecordBytes })` when the merged record
+ * exceeds the configured cap — the write is refused, the on-disk record is
+ * unchanged, and the byte counts are carried for actionable reporting.
+ */
+export class RecordTooLargeError extends Error {
+	constructor(
+		public readonly byteLength: number,
+		public readonly maxRecordBytes: number,
+	) {
+		super(
+			`candidate record after merge is ${byteLength} bytes, exceeding the ${maxRecordBytes}-byte bound`,
+		);
+		this.name = 'RecordTooLargeError';
+	}
+}
+
+/**
+ * Pure patch application for `update` — builds the exact candidate object
+ * the store will persist: applies the scalar patch fields and appends the
+ * store-stamped system history entry (when the verdict CHANGES) followed by
+ * any patch-supplied history entries, in the store's merge order.
+ *
+ * `external_skill_promote` calls this SAME builder to measure the exact
+ * post-update record size BEFORE any write (Stage B round 5: a fixed reserve
+ * could not bound the audit entry, which duplicates publisher/source_url
+ * and prior evaluation details), so the measured bytes and the persisted
+ * bytes cannot drift apart. `nowIso` is injectable because the real entry's
+ * timestamp is always a fixed-length ISO string — the byte length is
+ * identical regardless of the instant.
+ */
+export function applyCandidatePatch(
+	existing: ExternalSkillCandidate,
+	patch: ExternalSkillCandidatePatch,
+	nowIso: string = new Date().toISOString(),
+): ExternalSkillCandidate {
+	const updated: ExternalSkillCandidate = { ...existing };
+
+	if (
+		patch.evaluation_verdict !== undefined &&
+		patch.evaluation_verdict !== existing.evaluation_verdict
+	) {
+		const historyEntry = {
+			verdict: patch.evaluation_verdict,
+			timestamp: nowIso,
+			actor: 'system',
+			reason: undefined as string | undefined,
+		};
+		updated.evaluation_history = [...existing.evaluation_history, historyEntry];
+	}
+
+	if (patch.evaluation_verdict !== undefined) {
+		updated.evaluation_verdict = patch.evaluation_verdict;
+	}
+	if (patch.risk_flags !== undefined) {
+		updated.risk_flags = patch.risk_flags;
+	}
+	if (patch.skill_name !== undefined) {
+		updated.skill_name = patch.skill_name;
+	}
+	if (patch.skill_description !== undefined) {
+		updated.skill_description = patch.skill_description;
+	}
+	// evaluation_history from the patch is merged (appended), never replaces.
+	if (patch.evaluation_history !== undefined) {
+		updated.evaluation_history = [
+			...updated.evaluation_history,
+			...patch.evaluation_history,
+		];
+	}
+	return updated;
+}
 
 // ---------------------------------------------------------------------------
 // Factory
@@ -296,60 +393,56 @@ export function createExternalSkillStore(
 	async function update(
 		id: string,
 		patch: ExternalSkillCandidatePatch,
+		options?: UpdateOptions,
 	): Promise<ExternalSkillCandidate | null> {
 		const filePath = candidateFilePath(storePath, id);
 		if (filePath === null) {
 			return null;
 		}
 
+		// Per-candidate mutual exclusion (#3951 AC1): update() is an unlocked
+		// read-merge-write — two overlapping updates on one record both read
+		// the same snapshot and the last writer silently discards the other's
+		// acknowledged fields. The store's records live under
+		// `<directory>/.swarm/skills/candidates/`, so the repo's shared
+		// `.swarm`-relative lock primitive (withEvidenceLock, bounded wait +
+		// stale-holder recovery; non-evidence reuse precedent:
+		// evidence/immutable-store.ts relativeLockPath) serializes the whole
+		// RMW. A lock timeout surfaces as an explicit failure — callers
+		// either land both acknowledged mutations or the conflicting one
+		// fails loudly; a lost update is never acknowledged.
+		return withCandidateLock(id, () =>
+			updateLocked(id, filePath, patch, options),
+		);
+	}
+
+	async function updateLocked(
+		id: string,
+		filePath: string,
+		patch: ExternalSkillCandidatePatch,
+		options?: UpdateOptions,
+	): Promise<ExternalSkillCandidate | null> {
 		const existing = await get(id);
 		if (existing === null) {
 			return null;
 		}
 
-		// If the patch includes an evaluation_verdict change, append to history.
-		const updated: ExternalSkillCandidate = { ...existing };
+		const updated = applyCandidatePatch(existing, patch);
 
-		if (
-			patch.evaluation_verdict !== undefined &&
-			patch.evaluation_verdict !== existing.evaluation_verdict
-		) {
-			const historyEntry = {
-				verdict: patch.evaluation_verdict,
-				timestamp: new Date().toISOString(),
-				actor: 'system',
-				reason: undefined as string | undefined,
-			};
-			updated.evaluation_history = [
-				...existing.evaluation_history,
-				historyEntry,
-			];
+		const serialized = JSON.stringify(updated, null, '\t');
+		if (options?.maxRecordBytes !== undefined) {
+			// Stage B round 6 — enforce the cap on the ACTUAL merged object
+			// (the re-read candidate plus this patch), NOT on a caller's
+			// earlier snapshot: a concurrent mutation between the caller's
+			// read and this re-read can only be caught here. Refuse to write
+			// and leave the on-disk record unchanged.
+			const byteLength = Buffer.byteLength(serialized, 'utf8');
+			if (byteLength > options.maxRecordBytes) {
+				throw new RecordTooLargeError(byteLength, options.maxRecordBytes);
+			}
 		}
 
-		if (patch.evaluation_verdict !== undefined) {
-			updated.evaluation_verdict = patch.evaluation_verdict;
-		}
-		if (patch.risk_flags !== undefined) {
-			updated.risk_flags = patch.risk_flags;
-		}
-		if (patch.skill_name !== undefined) {
-			updated.skill_name = patch.skill_name;
-		}
-		if (patch.skill_description !== undefined) {
-			updated.skill_description = patch.skill_description;
-		}
-		// evaluation_history from the patch is merged (appended), never replaces.
-		if (patch.evaluation_history !== undefined) {
-			updated.evaluation_history = [
-				...updated.evaluation_history,
-				...patch.evaluation_history,
-			];
-		}
-
-		await _internals.atomicWriteFile(
-			filePath,
-			JSON.stringify(updated, null, '\t'),
-		);
+		await _internals.atomicWriteFile(filePath, serialized);
 
 		return updated;
 	}
@@ -362,6 +455,15 @@ export function createExternalSkillStore(
 			return false;
 		}
 
+		// Same per-candidate lock as update() (#3951): without it, an
+		// acknowledged delete can be followed by an in-flight update's stale
+		// write that RESURRECTS the record. The unlink is inlined under the
+		// lock (not routed through the public locked deleteCandidate) so
+		// eviction below never re-enters the same non-reentrant lock.
+		return withCandidateLock(id, () => deleteLocked(filePath));
+	}
+
+	async function deleteLocked(filePath: string): Promise<boolean> {
 		try {
 			await _internals.fs.unlink(filePath);
 			return true;
@@ -371,6 +473,25 @@ export function createExternalSkillStore(
 			}
 			throw err;
 		}
+	}
+
+	/**
+	 * `.swarm`-relative lock key for one candidate record — the shared
+	 * withEvidenceLock primitive keys its lock files by this path
+	 * (`<directory>/.swarm/locks/<sha256>.lck` via src/parallel/file-locks.ts),
+	 * so update() and delete() on the same record serialize against each
+	 * other and across processes. `assertProjectRoot` accepts the store's
+	 * project root (`.swarm` itself is the boundary marker), keeping
+	 * temp-fixture stores working.
+	 */
+	function withCandidateLock<T>(id: string, fn: () => Promise<T>): Promise<T> {
+		return withEvidenceLock(
+			directory,
+			`skills/candidates/${id}.json`,
+			'external-skill-store',
+			id,
+			fn,
+		);
 	}
 
 	// ---- evictIfNeeded -----------------------------------------------------
@@ -393,7 +514,20 @@ export function createExternalSkillStore(
 		let evicted = 0;
 
 		for (const candidate of toEvict) {
-			const deleted = await deleteCandidate(candidate.id);
+			// Verdict re-validation under the victim's lock (#3951): the list
+			// above is a snapshot — a verdict that became protected between
+			// listing and eviction must abort THAT victim's eviction (skip to
+			// the next candidate; never delete a protected record). The unlink
+			// is inlined under the same lock rather than calling the public
+			// locked deleteCandidate (no reentrant acquisition).
+			const deleted = await withCandidateLock(candidate.id, async () => {
+				const current = await get(candidate.id);
+				if (current === null) return false;
+				if (!EVICTABLE_VERDICTS.has(current.evaluation_verdict)) {
+					return false;
+				}
+				return deleteLocked(candidateFilePath(storePath, candidate.id)!);
+			});
 			if (deleted) {
 				evicted++;
 			}
