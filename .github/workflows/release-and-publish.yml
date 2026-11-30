@@ -213,17 +213,17 @@ jobs:
     needs: [release-please, update-release-notes]
     if: ${{ needs.release-please.outputs.releases_created == 'true' }}
     runs-on: ubuntu-latest
-    # Issues #2952/#3259: the three dispatched-run waits below declare 40 + 10
-    # + 10 = 60 min of poll budget (the ci.yml wait is raised to numerically
-    # equal the dispatched unit matrix's declared 40-min per-shard ceiling,
-    # not just its 16m05s observed duration; whole-run critical-path residual
-    # disclosed in the #3259 release fragment); at the observed ~1.2x per-iteration gh round-trip
-    # overhead the job needs ceil(60 x 1.2) + 5 min of margin = 77 min, so 80
-    # min keeps 3 min of slack beyond the formula. The previous value (70)
-    # matched only the pre-#3259 50-min sum and would kill the job mid-wait on
-    # a healthy-but-slow dispatched ci.yml run.
-    # Issue #3987: the ci.yml wait grew from 480 to 600 polls of 5 s with the
-    # unit job's 50-minute ceiling; the formula's required sum is 89 min, so 90.
+    # Issues #2952/#3259/#3987: the three dispatched-run waits below declare
+    # 50 + 10 + 10 = 70 min of poll budget (the ci.yml wait is sized to equal
+    # the dispatched unit matrix's declared 50-min per-shard ceiling, not just
+    # its ~16 min observed duration; whole-run critical-path residual disclosed
+    # in the #3259 release fragment). At the observed ~1.2x per-iteration gh
+    # round-trip overhead the job needs ceil(70 x 1.2) + 5 min of margin =
+    # 89 min, so 90 keeps 1 min of slack beyond the formula. The setup steps
+    # before the waits (checkout, setup-bun, fragment apply) are not in the
+    # formula and run inside that margin. The previous value (80) matched the
+    # pre-#3987 60-min sum and would kill the job mid-wait on a healthy-but-slow
+    # dispatched ci.yml run.
     timeout-minutes: 90
     concurrency:
       group: cleanup-release-fragments

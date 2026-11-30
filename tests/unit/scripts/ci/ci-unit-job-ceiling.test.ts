@@ -1,9 +1,9 @@
 /**
  * Value pin for the `unit` job's ceiling (issue #3987, AC1).
  *
- * The timeout ratchet in check-workflow-timeouts-issue-3259.test.ts checks the
- * unit ceiling only against the release workflow's wait budget, so lowering the
- * ceiling alone would pass it. This pins the number that a decision record set:
+ * check-workflow-timeouts-issue-3259.test.ts pins the exact value alongside the
+ * release workflow's wait budget. This file states the decision-record floor on
+ * its own (the ceiling must not drop below 50) for the record that set it:
  * docs/ci/merge-queue-policy.md, "Unit job ceiling — first raise (2026-11-29)".
  */
 import { describe, expect, it } from 'bun:test';

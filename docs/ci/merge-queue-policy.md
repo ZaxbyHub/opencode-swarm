@@ -212,9 +212,9 @@ validation for this class needs instrumentation-robust tests first.
 ### Unit job ceiling — first raise (2026-11-29)
 
 **Decision: raise the `unit` job's `timeout-minutes` from 40 to 50.** This is
-the new decision record that the "Status check timeout" section requires for a
-change to a recorded setting: the comment above the value had asked for this
-re-evaluation. The change takes effect only with the repository owner's
+a new decision record under "Explicit decisions", the form this document uses
+for changing a recorded setting: the comment above the value had asked for
+this re-evaluation. The change takes effect only with the repository owner's
 approval, recorded on the pull request that carries it; until that approval is
 given the pull request stays a draft and is not enqueued.
 
@@ -237,6 +237,9 @@ trend (issue #3987).
 
 **Sizing.** 50 minutes clears the longest cell that completed in that run
 (36.7m) with about a third in hand, the rule the coverage record above uses.
+The killed cell's own need is unknown — its time is cut at the 40.2-minute
+kill — so 36.7 minutes is a lower bound on what the slowest cell needs; the
+canary and stop rule below are the check on that.
 45 would leave about a fifth in hand; 60 is more than the unit measurements
 support. The release workflow's wait for a dispatched `ci.yml` moves with the
 ceiling (`wait_for_dispatched_run ci.yml 600 5`), and the timeout ratchet test
