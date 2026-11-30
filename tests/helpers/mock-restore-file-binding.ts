@@ -46,10 +46,11 @@
  *      — the contract is about SETS — so this leg is accepted, and a runner
  *      that compared positions would reject it.
  *
- * The launches are counted through the launch seam AND at the SUBPROCESS
- * boundary below it. Counting only through the seam cannot see a runner that
- * launches the child by another route, so the two counts are separate
- * observations of the same thing.
+ * The launches are counted through the launch seam AND at the seam below it,
+ * so a runner that reaches the child through either is seen. A runner that
+ * calls the imported spawn DIRECTLY reaches the child without passing either
+ * counter, and is NOT observed: that is the limit of this observation, and it
+ * is stated rather than papered over.
  */
 import { expect } from 'bun:test';
 import {
