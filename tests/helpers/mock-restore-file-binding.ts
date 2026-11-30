@@ -77,6 +77,7 @@ import {
 	runMutationLeg,
 	SKILL_REL,
 } from './mock-restore-kill-criterion';
+import { removeTreeWithRetry } from './tmpdir';
 
 export interface FileBindingControlOptions {
 	/**
@@ -95,6 +96,10 @@ export function assertFileBindingIsLoadBearing(
 	const { applySkillEdit, repo } = options;
 	let launches = 0;
 	let childStarts = 0;
+	// Every scratch tree THIS control builds is removed at the end, even when
+	// an assertion above throws: the trees live in the OS temp root, and the
+	// batteries' own cleanup removes THEIR tree, not these.
+	const scratchTrees: string[] = [];
 	const realLaunch = _internals.launch;
 	const realSpawn = _internals.spawn;
 	_internals.launch = (root: string) => {
@@ -304,6 +309,11 @@ export function assertFileBindingIsLoadBearing(
 		// The accepted leg's CHANGED set is asserted too: a runner that
 		// dropped it would still accept the leg and still launch it.
 		expect([...accepted.changed].sort()).toEqual([SKILL_REL]);
+		// And its SCRATCH TREE: a runner that handed back an empty scratch
+		// would still accept the leg, still launch it, and still report the
+		// changed set.
+		expect(accepted.scratch).not.toBe('');
+		scratchTrees.push(accepted.scratch);
 		expect(launches).toBe(1);
 		expect(childStarts).toBe(1);
 		expect(accepted.run?.output).toBe('sentinel-1');
@@ -322,6 +332,8 @@ export function assertFileBindingIsLoadBearing(
 		// The accepted leg's CHANGED set is asserted too: a runner that
 		// dropped it would still accept the leg and still launch it.
 		expect([...acceptedAgain.changed].sort()).toEqual([AGENTS_REL]);
+		expect(acceptedAgain.scratch).not.toBe('');
+		scratchTrees.push(acceptedAgain.scratch);
 		expect(launches).toBe(2);
 		expect(childStarts).toBe(2);
 		expect(acceptedAgain.run?.output).toBe('sentinel-2');
@@ -350,11 +362,15 @@ export function assertFileBindingIsLoadBearing(
 		// returned an empty scratch would still have launched the child, and
 		// the changed set and the sentinel would both look right.
 		expect(acceptedReversed.scratch).not.toBe('');
+		scratchTrees.push(acceptedReversed.scratch);
 		expect(launches).toBe(3);
 		expect(childStarts).toBe(3);
 		expect(acceptedReversed.run?.output).toBe('sentinel-3');
 	} finally {
 		_internals.launch = realLaunch;
 		_internals.spawn = realSpawn;
+		for (const tree of scratchTrees) {
+			removeTreeWithRetry(tree);
+		}
 	}
 }

@@ -174,9 +174,10 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		expectNotAKill(output);
 	});
 
-	test('an INDENTED error line after a legitimate pair is not a second header', () => {
-		// A stack frame can be indented. Only an UNINDENTED `error: ` line is
-		// a header, so an indented one must not make the block ambiguous.
+	test('an INDENTED error line after a legitimate pair is STILL a second header', () => {
+		// An error-shaped line counts wherever it sits — the criterion
+		// TRIMS before it counts — so this block carries TWO headers and is
+		// AMBIGUOUS. The contract is stated with the graders.
 		const output = [
 			'error: expect(received).toBe(expected)',
 			'',
