@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.205.19](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.18...v7.205.19) (2026-11-30)
+
+
+### Bug Fixes
+
+* **skills:** close eleven more coverage gaps and bind the probes' kills ([44a3cf6](https://github.com/ZaxbyHub/opencode-swarm/commit/44a3cf61651b536f61ce930cc478018816309c2a))
+* **skills:** close ten more coverage gaps the eighteenth engineer found ([4852493](https://github.com/ZaxbyHub/opencode-swarm/commit/4852493df6206800620ca7ee33c6b846ecbca6a8))
+* **skills:** close ten more coverage gaps the seventeenth engineer found ([34d0c5e](https://github.com/ZaxbyHub/opencode-swarm/commit/34d0c5e5be867dedd49a9db25e9346515c554f98))
+
 ## [7.205.18](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.17...v7.205.18) (2026-11-30)
 
 
