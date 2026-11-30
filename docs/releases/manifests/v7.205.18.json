@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.18",
+  "tagCommit": "35f21c44d9f07864598d11dc41b10bc8180616ec",
+  "targetCommitish": "35f21c44d9f07864598d11dc41b10bc8180616ec",
+  "releaseBodySha256": "56c314b61519614ac3b0b1fc38a08faf6ca93efcb50446ca6e41ec8cd3d8828c",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/critic-dispatch-gate-signal-advisory.md",
+      "sha256": "9a86d29388fe3f683a69c21edabd41ad777e9fef52cc68b19b533ee95a8752ea"
+    }
+  ]
+}
