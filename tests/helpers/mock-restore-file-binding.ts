@@ -171,6 +171,50 @@ export function assertFileBindingIsLoadBearing(
 		expect(launches).toBe(0);
 		expect(childStarts).toBe(0);
 
+		// 4b — the SAME last path, a different first path: a comparator that
+		// looked at the first sorted path and one that looked at the last would
+		// both accept this leg, so only a comparison of the whole set rejects it.
+		const lastPathOnly = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL, FRAGMENT_REL],
+				apply: (files) => {
+					// AGENTS and the FRAGMENT are edited; the leg DECLARES the
+					// SKILL and the FRAGMENT - so the two sets share their LAST
+					// sorted path and differ in the first.
+					files.set(AGENTS_REL, `${files.get(AGENTS_REL) ?? ''} `);
+					files.set(FRAGMENT_REL, `${files.get(FRAGMENT_REL) ?? ''} `);
+				},
+			},
+			repo,
+		);
+		expect(lastPathOnly.rejected).not.toBeNull();
+		expect([...lastPathOnly.changed].sort()).toEqual(
+			[AGENTS_REL, FRAGMENT_REL].sort(),
+		);
+		expect(lastPathOnly.run).toBeUndefined();
+		expect(lastPathOnly.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
+		// 4c — a declaration that differs only in CASE. The binding is EXACT:
+		// 'agents.md' is not the path the leg edited, and a comparator that
+		// lowercased both sides would accept it.
+		const wrongCase = runMutationLeg(
+			{
+				expectChangedFiles: [AGENTS_REL.toLowerCase()],
+				apply: (files) => {
+					files.set(AGENTS_REL, `${files.get(AGENTS_REL) ?? ''} `);
+				},
+			},
+			repo,
+		);
+		expect(wrongCase.rejected).not.toBeNull();
+		expect([...wrongCase.changed]).toEqual([AGENTS_REL]);
+		expect(wrongCase.run).toBeUndefined();
+		expect(wrongCase.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
 		// 5 — a change that leaves nothing behind changes nothing.
 		const reverted = runMutationLeg(
 			{
@@ -204,6 +248,9 @@ export function assertFileBindingIsLoadBearing(
 			repo,
 		);
 		expect(accepted.rejected).toBeNull();
+		// The accepted leg's CHANGED set is asserted too: a runner that
+		// dropped it would still accept the leg and still launch it.
+		expect([...accepted.changed].sort()).toEqual([SKILL_REL]);
 		expect(launches).toBe(1);
 		expect(childStarts).toBe(1);
 		expect(accepted.run?.output).toBe('sentinel-1');
@@ -219,6 +266,9 @@ export function assertFileBindingIsLoadBearing(
 			repo,
 		);
 		expect(acceptedAgain.rejected).toBeNull();
+		// The accepted leg's CHANGED set is asserted too: a runner that
+		// dropped it would still accept the leg and still launch it.
+		expect([...acceptedAgain.changed].sort()).toEqual([AGENTS_REL]);
 		expect(launches).toBe(2);
 		expect(childStarts).toBe(2);
 		expect(acceptedAgain.run?.output).toBe('sentinel-2');
@@ -238,6 +288,11 @@ export function assertFileBindingIsLoadBearing(
 			repo,
 		);
 		expect(acceptedReversed.rejected).toBeNull();
+		// The accepted leg's CHANGED set is asserted too: a runner that
+		// dropped it would still accept the leg and still launch it.
+		expect([...acceptedReversed.changed].sort()).toEqual(
+			[AGENTS_REL, SKILL_REL].sort(),
+		);
 		expect(launches).toBe(3);
 		expect(childStarts).toBe(3);
 		expect(acceptedReversed.run?.output).toBe('sentinel-3');

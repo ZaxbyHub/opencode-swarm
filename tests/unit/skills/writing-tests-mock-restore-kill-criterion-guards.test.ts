@@ -113,6 +113,36 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		).toBe(false);
 	});
 
+	test("a SECOND ASSERTION header is not credited as the named test's evidence", () => {
+		// The ambiguity rule refuses ANY block carrying more than one error
+		// header. The case that matters is a second ASSERTION header: the
+		// criterion must not pick the second one and credit ITS pair to the
+		// named test. The sibling guard above ends with an EXCEPTION's header,
+		// which is a different shape.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(false);
+	});
+
 	test('a startup marker quoted by an ASSERTION does not reject the kill', () => {
 		// The words "Cannot find module" and "ENOENT" are only a STARTUP
 		// failure when the child printed them BEFORE any test ran. An
