@@ -2821,7 +2821,7 @@ async function settleCoder(
 			preservedSettlement.outcome?.kind === 'shared-root' &&
 			preservedSettlement.outcome.result === 'failed'
 		) {
-			// INTENTIONAL-EVENTLESS post-claim terminal→terminal flip (issue
+			// INTENTIONAL-EVENTLESS: post-claim terminal→terminal flip (issue
 			// #2700 disposition, same as the original flip on the failure
 			// path below): the record keeps the typed terminal event from the
 			// claim that opened this settlement.
@@ -2835,8 +2835,7 @@ async function settleCoder(
 					ok: false,
 					record: flipped,
 					outcome: `stale: ${
-						preservedSettlement.outcome.reason ??
-						'coder attribution failed'
+						preservedSettlement.outcome.reason ?? 'coder attribution failed'
 					} (lost stale flip completed on replay)`,
 				};
 			}
