@@ -321,6 +321,10 @@ export function assertFileBindingIsLoadBearing(
 		expect(accepted.scratch).not.toBe('');
 		// And it is the tree the child really ran in.
 		expect(accepted.scratch).toBe(launchRoots[launches - 1]);
+		// The child's EXIT STATUS is reported, not discarded: the control
+		// does not own what the mutation broke, so it checks that the status
+		// came back at all.
+		expect(accepted.run?.status).not.toBeNull();
 		scratchTrees.push(accepted.scratch);
 		expect(launches).toBe(1);
 		expect(childStarts).toBe(1);
@@ -342,6 +346,7 @@ export function assertFileBindingIsLoadBearing(
 		expect([...acceptedAgain.changed].sort()).toEqual([AGENTS_REL]);
 		expect(acceptedAgain.scratch).not.toBe('');
 		expect(acceptedAgain.scratch).toBe(launchRoots[launches - 1]);
+		expect(acceptedAgain.run?.status).not.toBeNull();
 		scratchTrees.push(acceptedAgain.scratch);
 		expect(launches).toBe(2);
 		expect(childStarts).toBe(2);
@@ -372,6 +377,7 @@ export function assertFileBindingIsLoadBearing(
 		// the changed set and the sentinel would both look right.
 		expect(acceptedReversed.scratch).not.toBe('');
 		expect(acceptedReversed.scratch).toBe(launchRoots[launches - 1]);
+		expect(acceptedReversed.run?.status).not.toBeNull();
 		scratchTrees.push(acceptedReversed.scratch);
 		expect(launches).toBe(3);
 		expect(childStarts).toBe(3);
