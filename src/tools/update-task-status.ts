@@ -478,9 +478,10 @@ function routeGateAllowsTask(
  * identical denials, then a blocked task).
  *
  * This mirrors the exact barrier inputs the Stage-B advancement path uses
- * (settled live route evidence, evidence bindings required, completeness
- * required, exemption-aware) and returns a human-actionable diagnosis
- * naming the allocation and the unbound slots — or null when the route is
+ * (settled live route evidence merged with durable requirement receipts,
+ * evidence bindings required, completeness required, exemption-aware) and
+ * returns a human-actionable diagnosis naming the allocation and the
+ * unbound slots — or null when the route is
  * NOT the holder (missing or unreadable receipt, enforcement disabled, or
  * the route would advance).
  */
@@ -514,8 +515,17 @@ function describeRouteAllocationGap(
 	})();
 	if (!enforcementEnabled) return null;
 	const session = swarmState.agentSessions.get(sessionId);
+	const durableEvidence = (() => {
+		try {
+			return routeEvidenceFromTaskGateRequirements(
+				readTaskGateRequirementsReceiptsSync(directory, taskId),
+			);
+		} catch {
+			return [];
+		}
+	})();
 	const liveEvidence = session
-		? getStageBRouteEvidence(session, taskId)
+		? getSettledStageBRouteEvidence(session, taskId)
 		: [];
 	const testEngineerExempt = (() => {
 		try {
@@ -530,7 +540,7 @@ function describeRouteAllocationGap(
 		projectRoot: directory,
 		sessionId,
 		taskId,
-		receipts: liveEvidence,
+		receipts: mergeStageBRouteEvidence(liveEvidence, durableEvidence),
 		enforcementEnabled: true,
 		requireEvidenceBindings: true,
 		requireCompleteEvidence: true,
@@ -538,7 +548,9 @@ function describeRouteAllocationGap(
 	});
 	if (decision.canAdvance) return null;
 	const boundIdentities = new Set(
-		liveEvidence.map((evidence) => evidence.identity),
+		[...liveEvidence, ...durableEvidence].map(
+			(evidence) => evidence.identity,
+		),
 	);
 	const unboundSlots = [
 		...route.identities.reviewers.map(
