@@ -5261,7 +5261,7 @@ export function createDelegationGateHook(
 					}
 				}
 			} catch (error) {
-				logger.debug(
+				logger.log(
 					`[delegation-gate] plan-critic dispatch advisory skipped: ${error instanceof Error ? error.message : String(error)}`,
 				);
 				// Advisory path must never reject a healthy critic dispatch
