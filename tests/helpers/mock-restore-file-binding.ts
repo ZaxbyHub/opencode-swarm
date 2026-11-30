@@ -102,8 +102,14 @@ export function assertFileBindingIsLoadBearing(
 	const scratchTrees: string[] = [];
 	const realLaunch = _internals.launch;
 	const realSpawn = _internals.spawn;
+	// The root the child was launched in, per launch. A runner that launched
+	// the child in one tree and REPORTED another would still accept the leg,
+	// still launch it, and still report the right changed set — so the
+	// reported scratch is checked against the root the child really ran in.
+	const launchRoots: string[] = [];
 	_internals.launch = (root: string) => {
 		launches += 1;
+		launchRoots.push(root);
 		// Each launch returns a DISTINCT sentinel, so a leg that is accepted
 		// but whose RESULT is discarded can be told apart from a leg that
 		// was never launched at all.
@@ -313,6 +319,8 @@ export function assertFileBindingIsLoadBearing(
 		// would still accept the leg, still launch it, and still report the
 		// changed set.
 		expect(accepted.scratch).not.toBe('');
+		// And it is the tree the child really ran in.
+		expect(accepted.scratch).toBe(launchRoots[launches - 1]);
 		scratchTrees.push(accepted.scratch);
 		expect(launches).toBe(1);
 		expect(childStarts).toBe(1);
@@ -333,6 +341,7 @@ export function assertFileBindingIsLoadBearing(
 		// dropped it would still accept the leg and still launch it.
 		expect([...acceptedAgain.changed].sort()).toEqual([AGENTS_REL]);
 		expect(acceptedAgain.scratch).not.toBe('');
+		expect(acceptedAgain.scratch).toBe(launchRoots[launches - 1]);
 		scratchTrees.push(acceptedAgain.scratch);
 		expect(launches).toBe(2);
 		expect(childStarts).toBe(2);
@@ -362,6 +371,7 @@ export function assertFileBindingIsLoadBearing(
 		// returned an empty scratch would still have launched the child, and
 		// the changed set and the sentinel would both look right.
 		expect(acceptedReversed.scratch).not.toBe('');
+		expect(acceptedReversed.scratch).toBe(launchRoots[launches - 1]);
 		scratchTrees.push(acceptedReversed.scratch);
 		expect(launches).toBe(3);
 		expect(childStarts).toBe(3);

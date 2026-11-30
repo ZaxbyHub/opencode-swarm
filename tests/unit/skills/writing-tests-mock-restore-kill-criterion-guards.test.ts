@@ -14,13 +14,31 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { expectAKill, expectNotAKill } from '../../helpers/mock-kill-verdicts';
 import {
+	DUPLICATE_RESULT_OUTPUT,
+	EARLIER_PASSING_TEST_OUTPUT,
+	EXACT_MATCHER_OUTPUT,
+	expectAKill,
+	expectNotAKill,
+	INDENTED_ERROR_OUTPUT,
+	LATE_UNHANDLED_OUTPUT,
+	PAIR_AFTER_STACK_OUTPUT,
+	PAIR_BEFORE_STACK_OUTPUT,
+	PIN_PREFIXED_HEADER_OUTPUT,
+	QUOTED_PROCESS_FAILURE_OUTPUT,
+	SECOND_ASSERTION_HEADER_OUTPUT,
+	SECOND_ERROR_HEADER_OUTPUT,
+	STARTUP_TEXT_AFTER_A_RESULT_OUTPUT,
+	TIMEOUT_MARKER_OUTPUT,
+} from '../../helpers/mock-kill-verdicts';
+import {
+	_internals,
 	AGENTS_TEST,
 	changedFiles,
 	isScopedKill,
 	type PinRun,
 	resultLineFor,
+	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
 
 describe('every rejection guard of the kill criterion is load-bearing', () => {
@@ -29,11 +47,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// nothing looser. A substring lookup would return a DIFFERENT test's
 		// line, so the negative cases are as load-bearing as the positive
 		// ones.
-		const output = [
-			`(pass) some suite > ${AGENTS_TEST} [0.50ms]`,
-			`(fail) some suite > not ${AGENTS_TEST} (decoy) [0.50ms]`,
-			`(fail) some suite > ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = EXACT_MATCHER_OUTPUT;
 
 		// The exact name is found.
 		expect(resultLineFor(output, '(pass)', AGENTS_TEST)).toContain('(pass)');
@@ -64,16 +78,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// Two result lines naming the same test are ambiguous: which of them
 		// the diagnostic belongs to is not decidable, so the output is not
 		// credited.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-			`(fail) ${AGENTS_TEST} [0.60ms]`,
-		].join('\n');
+		const output = DUPLICATE_RESULT_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -89,17 +94,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// block mean the output cannot say which test produced which
 		// diagnostic, so no kill is credited: an ambiguous attribution is
 		// not evidence.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			'error: the named test threw',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = SECOND_ERROR_HEADER_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -110,21 +105,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// criterion must not pick the second one and credit ITS pair to the
 		// named test. The sibling guard above ends with an EXCEPTION's header,
 		// which is a different shape.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = SECOND_ASSERTION_HEADER_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -135,21 +116,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// refuses every block that carries more than one error header, and
 		// this is the shape where a "second header with a custom prefix" rule
 		// would be tempted to credit the second one.
-		const output = [
-			'error: swarm-guidance-pin: the AGENTS.md guidance is missing a fragment',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			'error: swarm-guidance-pin: another fragment is missing',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = PIN_PREFIXED_HEADER_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -178,18 +145,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// An error-shaped line counts wherever it sits — the criterion
 		// TRIMS before it counts — so this block carries TWO headers and is
 		// AMBIGUOUS. The contract is stated with the graders.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			'    error: an indented line in the stack',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = INDENTED_ERROR_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -220,15 +176,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// The same rule for the timeout markers: "timed out" in the CHILD's own
 		// records means the child timed out, but the same words inside an
 		// assertion's expected value are just the assertion's text.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: timed out after 5000ms',
-			'Received: something else',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = TIMEOUT_MARKER_OUTPUT;
 
 		expectAKill(
 			output,
@@ -243,15 +191,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// earlier fixture quoted the tokens INSIDE a frame, where they never
 		// began a line and so could not be matched at all; it proved nothing
 		// about where the scan stops.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'      at <anonymous>',
-			'Expected: true',
-			'Received: false',
-			`      at ${AGENTS_TEST}`,
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = PAIR_AFTER_STACK_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -259,16 +199,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('a diagnostic pair BEFORE the stack frame IS the diagnostic', () => {
 		// The positive control for the same rule: the pair in its proper place
 		// - right after the header and its blank line - counts.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`      at ${AGENTS_TEST}`,
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = PAIR_BEFORE_STACK_OUTPUT;
 
 		expectAKill(output);
 	});
@@ -278,17 +209,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// the process-failure phrases. A record printed AFTER the failing test
 		// still means the program broke, so it must be read from the child's
 		// records rather than from the startup region alone.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`      at ${AGENTS_TEST}`,
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-			'Unhandled error between tests',
-		].join('\n');
+		const output = LATE_UNHANDLED_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -335,15 +256,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// the diagnostic text must still be removed before the records are
 		// searched - otherwise an assertion whose expected value happens to say
 		// "timed out" would be refused.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: timed out after 120000ms',
-			'Received: something else',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = QUOTED_PROCESS_FAILURE_OUTPUT;
 
 		expectAKill(output);
 	});
@@ -495,5 +408,53 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 				`${label} must not be a kill`,
 			).toBe(false);
 		}
+	});
+	// The fifteenth test engineer's survivors, as fixtures.
+
+	test("the launch adapter carries the child's TERMINATION SIGNAL through", () => {
+		// The criterion refuses a kill whose child was killed by a SIGNAL: the
+		// child never finished, so its output cannot say what it saw. The
+		// adapter that launches the child must therefore carry the signal
+		// through — an adapter that drops it would report a child that died
+		// as one that exited normally.
+		const realSpawn = _internals.spawn;
+		_internals.spawn = () => ({
+			status: null,
+			signal: 'SIGTERM',
+			stdout: null,
+			stderr: null,
+		});
+		try {
+			expect(runPin('unused-root').signal).toBe('SIGTERM');
+		} finally {
+			_internals.spawn = realSpawn;
+		}
+	});
+
+	test('an EMPTY file that was added, and one that was deleted, are changes', () => {
+		// The comparison reads the two maps by KEY, and an absent key is not
+		// the same thing as an empty value: a file that was added with no
+		// content is still a file that is now there, and a file that was
+		// deleted is still a file that is gone. A comparison that reads an
+		// absent key as an empty string reports NEITHER.
+		const empty = new Map([['empty.md', '']]);
+		expect(changedFiles(new Map(), empty)).toEqual(['empty.md']);
+		expect(changedFiles(empty, new Map())).toEqual(['empty.md']);
+	});
+
+	test("a PASSING test's result cuts the block before it", () => {
+		// A passing test's diagnostic belongs to THAT test. Its result line
+		// ends the block, so the diagnostic is not carried into the next
+		// test's evidence — and the named test, which failed without a
+		// diagnostic of its own, is not a kill.
+		expectNotAKill(EARLIER_PASSING_TEST_OUTPUT);
+	});
+
+	test('startup-looking text after a prior result is not a startup failure', () => {
+		// The startup markers are read from the child's own STARTUP records:
+		// what it printed BEFORE any test ran. A record that reads like a
+		// startup failure but was printed AFTER a result line is the child's
+		// own record, and it must not refuse the genuine assertion beside it.
+		expectAKill(STARTUP_TEXT_AFTER_A_RESULT_OUTPUT);
 	});
 });

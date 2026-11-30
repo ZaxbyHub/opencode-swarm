@@ -120,6 +120,14 @@ const MUTATIONS: Mutation[] = [
 			),
 	},
 	{
+		label: 'release fragment: hide every statement in an HTML comment',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic: 'Expected to contain:',
+		apply: (f) =>
+			f.set(FRAGMENT_REL, `<!--\n${f.get(FRAGMENT_REL) ?? ''}\n-->`),
+	},
+	{
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],

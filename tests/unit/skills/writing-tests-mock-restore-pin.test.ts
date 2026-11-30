@@ -93,6 +93,7 @@ const SKILL_RULE1_MARKER =
 
 import {
 	normalize,
+	operativeText,
 	paragraphContaining,
 } from '../../helpers/markdown-guidance-paragraphs';
 
@@ -162,7 +163,11 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 	});
 
 	test('the release fragment does not misstate the change', () => {
-		const fragment = normalize(read(FRAGMENT));
+		// The fragment's statements must be in the PROSE a reader sees. A
+		// plain text search would accept a fragment wrapped in an HTML
+		// comment: the literals would all be present, and a reader would see
+		// nothing at all.
+		const fragment = normalize(operativeText(read(FRAGMENT)));
 
 		// The fragment must state the mechanism and both consequences. The
 		// mechanism has its OWN wording in the fragment, so it is pinned by

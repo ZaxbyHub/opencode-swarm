@@ -697,6 +697,23 @@ export function swallowedReason(
 	return null;
 }
 
+/**
+ * The OPERATIVE PROSE of a document: the paragraphs a reader can SEE.
+ *
+ * A statement that is present only inside an HTML comment, a hidden
+ * container, a fenced block or an indented code block is NOT in it — so a
+ * document whose guidance is hidden does not satisfy a requirement that the
+ * guidance be READABLE. The scanner already knows which paragraphs are
+ * hidden and why; this is the one accessor a caller needs to ask for the
+ * visible text.
+ */
+export function operativeText(text: string): string {
+	return scan(text)
+		.paragraphs.filter((p) => p.hiddenBy === null && isOperativeGuidance(p))
+		.map((p) => p.text)
+		.join('\n');
+}
+
 export {
 	normalize,
 	paragraphs,

@@ -191,6 +191,23 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('a marker inside a TAB-indented code block is not accepted', () => {
+		// CommonMark counts a TAB as FOUR columns of indentation, so a tab
+		// opens a code block exactly as four spaces do. The width is counted
+		// in columns, not in characters: a counter that counted a tab as one
+		// would read a tab-indented block as ordinary prose, and a guidance
+		// paragraph indented with a tab would render as CODE while arriving
+		// at the assertions as prose.
+		const md = [
+			'',
+			'\tThe code block carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
 	test('an INDENTED line that CONTINUES a paragraph is not a code block', () => {
 		// CommonMark: an indented code block cannot INTERRUPT a paragraph, so
 		// an indented line that continues an open paragraph is a lazy
