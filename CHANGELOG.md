@@ -1,5 +1,15 @@
 # Changelog
 
+## [7.205.18](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.17...v7.205.18) (2026-11-30)
+
+
+### Bug Fixes
+
+* **gate:** address review of the critic dispatch advisory ([1d30563](https://github.com/ZaxbyHub/opencode-swarm/commit/1d30563c7bde799e21f86e8d497a1a41840f070f))
+* **gate:** use logger.log (logger has no debug export) ([6064ab9](https://github.com/ZaxbyHub/opencode-swarm/commit/6064ab95c803a7113cc35d6001f91abda502b96d))
+* **gate:** warn at dispatch time when a critic dispatch cannot release the critic_pre_plan gate ([e0a74b2](https://github.com/ZaxbyHub/opencode-swarm/commit/e0a74b22c047c3b24462bb5e1afafef7ba9b37b0))
+* **gate:** warn at dispatch time when a critic dispatch cannot release the critic_pre_plan gate ([1af2d62](https://github.com/ZaxbyHub/opencode-swarm/commit/1af2d6239986a6d31e5ad9b30d9d27f995bb1c76))
+
 ## [7.205.17](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.16...v7.205.17) (2026-11-30)
 
 
