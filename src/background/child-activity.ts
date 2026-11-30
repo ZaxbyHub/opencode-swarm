@@ -132,6 +132,32 @@ export function childBlocksStaleSweep(
 	return Date.now() - entry.lastEventAt <= window;
 }
 
+export type ChildActivityState = 'recent' | 'stale' | 'unknown';
+
+/**
+ * Observed-activity classification for write-authority renewal (the
+ * maintenance scope-binding renewal, PR #3971):
+ *   - 'recent':  the registry tracks this session and its last host event is
+ *                within `withinMs`;
+ *   - 'stale':   tracked, but the last event is older than `withinMs`. An
+ *                open tool call does NOT count (unlike
+ *                {@link childBlocksStaleSweep}): a stuck call with a lost
+ *                `tool_close` must not prove liveness forever;
+ *   - 'unknown': not tracked — a host without the v2 event pump, a plugin
+ *                restart, an evicted entry, or an untrackable id.
+ * The caller decides what 'unknown' means; it is never evidence of activity.
+ */
+export function childActivityState(
+	sessionID: string,
+	withinMs: number,
+): ChildActivityState {
+	if (!isTrackableSessionId(sessionID)) return 'unknown';
+	const entry = activityBySession.get(sessionID);
+	if (entry === undefined) return 'unknown';
+	const window = Math.max(withinMs, 0);
+	return Date.now() - entry.lastEventAt <= window ? 'recent' : 'stale';
+}
+
 /** Test seam: clear the registry (AGENTS.md invariant 7/8 isolation). */
 export function _resetChildActivityForTesting(): void {
 	activityBySession.clear();

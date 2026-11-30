@@ -68,6 +68,8 @@ import {
 } from '../pr-review/persistence.js';
 import { readVerdictSettlementReceipt } from '../pr-review/verdict-settlement.js';
 import { flushRouteRetirementObligation } from '../review/route-invalidation-registry.js';
+import { DEFAULT_SCOPE_BINDING_TTL_MS } from '../scope/scope-binding.js';
+import { renewClaimedScopeBindingForDelegation } from '../scope/scope-persistence.js';
 import { telemetry } from '../telemetry.js';
 import { bunWrite } from '../utils/bun-compat.js';
 import {
@@ -76,7 +78,7 @@ import {
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
 import { isCommittedAcceptedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
-import { childBlocksStaleSweep } from './child-activity';
+import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
 	DelegationCheckpointAuditSchema,
@@ -5829,6 +5831,10 @@ export const _internals = {
 	},
 	reservationCoordinationRowLimit: MAX_COORDINATION_STATE_LIST_ROWS,
 	writeBackgroundCoderReservations,
+	/** Maintenance scope-binding renewal (PR #3971): fresh owner re-read. */
+	readScopeRenewalOwner: findByCorrelationIdDetailed,
+	/** Maintenance scope-binding renewal (PR #3971): the binding CAS. */
+	renewClaimedScopeBinding: renewClaimedScopeBindingForDelegation,
 };
 
 /** Record an exact legacy-WAL transfer that must be retried after contention. */
@@ -9574,6 +9580,15 @@ export async function maintainBackgroundDelegations(
 		examinedReservations: 0,
 	};
 	const facts: DelegationMaintenanceFact[] = [];
+	// Phase B collects each reservation it renews together with the exact
+	// primary owner record that proved the renewal, so Phase C can re-arm the
+	// dispatch's claimed scope binding outside the reservation store lock —
+	// and only once the reservation renewal itself committed.
+	const renewedReservations: Array<{
+		reservation: BackgroundCoderReservation;
+		owner: BackgroundDelegationRecord;
+	}> = [];
+	let reservationRenewalCommitted = false;
 	const emitObservation = (
 		status: 'ok' | 'contention' | 'failure',
 		failureReason?: string,
@@ -9818,8 +9833,12 @@ export async function maintainBackgroundDelegations(
 							// Fresh durable owner activity: verified evidence of live
 							// work — renew the lease for the same generation only.
 							// Terminal-child states (completed / ingestion_error)
-							// never reach here: they prove release above instead.
+							// normally prove release above instead; a preserved
+							// settlement or worktree-holding record can still reach
+							// here, so Phase C re-fences scope renewal to a running
+							// launch.
 							mutated = true;
+							renewedReservations.push({ reservation, owner: primary });
 							result.renewed.push({
 								reservationId: reservation.reservationId,
 								generation,
@@ -9919,6 +9938,7 @@ export async function maintainBackgroundDelegations(
 						directory,
 						next,
 					);
+					reservationRenewalCommitted = written;
 					if (!written) {
 						result.status = 'failure';
 						result.reason = 'reservation reconciliation could not be persisted';
@@ -9952,6 +9972,136 @@ export async function maintainBackgroundDelegations(
 			'failure',
 			error instanceof Error ? error.message : String(error),
 		);
+	}
+
+	// Phase C — dispatch-liveness scope-binding renewal (field class
+	// 2.23 / 3.18, 2026-11-25/28). The claimed scope binding of a dispatch
+	// only re-arms on verified in-scope FILE mutations, so a coder
+	// verification phase that legitimately performs none for longer than the
+	// binding TTL (strict serial test runs, replays, background shells) lets
+	// the binding lapse mid-round. Re-arm it here, outside every store lock,
+	// but only for the exact still-running launch (PR #3971 review):
+	//   - the reservation renewal itself committed (FB-002);
+	//   - a fresh lock-free re-read of Phase B's proven primary owner record
+	//     is still `pending`/`running`, unsettled, with an unchanged launch
+	//     identity (FB-003) — `isAdmissionActiveCoderOwner` alone also admits
+	//     preserved settlements and worktree holders, which are not live work;
+	//   - a child the activity registry tracks must have an observed host
+	//     event within the binding TTL; open tool calls do not count, so a
+	//     stuck call cannot keep write authority alive forever (FB-004). An
+	//     UNTRACKED child (no v2 event pump, plugin restart, evicted entry)
+	//     still renews, but Phase C itself enforces the store-age bound
+	//     (New-1, PR #3971 round 3): the sweep's protection of an untracked
+	//     owner is only as wide as its bounded slot budget (maxRecords) — an
+	//     unrelated record can consume the slot and leave an overdue untracked
+	//     owner unswept — so a record whose updatedAt is past staleTimeoutMs
+	//     is refused below on the same store age the sweep itself would use;
+	//   - a local revocation/retirement overlay always wins (FB-001, inside
+	//     renewClaimedScopeBindingForDelegation).
+	// Maintenance is event-driven (startup, session close, terminal and
+	// ingestion events, dispatch admission, status), not a timer: a quiet
+	// round with no trigger inside the TTL still lapses. Best-effort by
+	// design: every skip, refusal, or failure is recorded as a fact and never
+	// fails the maintenance point; the binding TTL plus the authorization
+	// gate's bounded idle-revival (#2271) remain the authority.
+	for (const { reservation, owner } of renewedReservations) {
+		const correlationId = owner.correlationId;
+		const recordRenewal = (reason: string): void => {
+			facts.push({
+				at: now,
+				kind: 'scope-binding-renewal',
+				reservationId: reservation.reservationId,
+				correlationId,
+				reason,
+			});
+		};
+		if (!reservationRenewalCommitted) {
+			recordRenewal('skipped: reservation renewal did not commit');
+			continue;
+		}
+		const taskId = reservation.planTaskId;
+		if (!taskId) {
+			recordRenewal('skipped: reservation carries no plan task identity');
+			continue;
+		}
+		const fresh = _internals.readScopeRenewalOwner(directory, correlationId);
+		if (fresh.status === 'uncertain') {
+			recordRenewal('skipped: owner record re-read was uncertain');
+			continue;
+		}
+		const record = fresh.value;
+		if (!record) {
+			recordRenewal('skipped: owner record no longer present');
+			continue;
+		}
+		if (
+			(record.status !== 'pending' && record.status !== 'running') ||
+			record.terminalResult !== undefined ||
+			record.coderSettlement !== undefined
+		) {
+			recordRenewal(
+				`skipped: owner launch is no longer running (status '${record.status}')`,
+			);
+			continue;
+		}
+		if (
+			record.normalizedAgent !== 'coder' ||
+			!exactReservationOwnerCoordinates(reservation, record) ||
+			(reservation.correlationId !== null &&
+				reservation.correlationId !== record.correlationId) ||
+			record.subagentSessionId !== owner.subagentSessionId ||
+			(record.generation ?? 1) !== (reservation.generation ?? 1)
+		) {
+			recordRenewal('skipped: owner launch identity changed since renewal');
+			continue;
+		}
+		const childSessionId = record.subagentSessionId;
+		const childLiveness = childActivityState(
+			childSessionId,
+			DEFAULT_SCOPE_BINDING_TTL_MS,
+		);
+		if (childLiveness === 'stale') {
+			recordRenewal(
+				'skipped: no child activity observed within the binding TTL',
+			);
+			continue;
+		}
+		if (
+			childLiveness === 'unknown' &&
+			now - record.updatedAt > staleTimeoutMs
+		) {
+			// New-1 (PR #3971 round 3): the sweep's protection of an untracked
+			// owner is only as wide as its bounded slot budget — an unrelated
+			// record can consume the maxRecords slot and leave an overdue
+			// untracked owner unswept. Enforce the same store age the sweep
+			// would use right here: no observed host liveness AND no store
+			// write for longer than the stale cutoff is not a live launch,
+			// whatever the sweep reached.
+			recordRenewal('skipped: untracked owner record is past the stale cutoff');
+			continue;
+		}
+		let renewalReason: string;
+		try {
+			const renewal = await _internals.renewClaimedScopeBinding({
+				directory,
+				childSessionId,
+				taskId,
+				dispatchCallId: reservation.callID,
+			});
+			renewalReason =
+				renewal === null
+					? 'no claimed binding for this dispatch'
+					: renewal.ok
+						? 'claimed binding lease re-armed'
+						: `renewal refused: ${renewal.code} (${renewal.message.slice(0, 300)})`;
+		} catch (error) {
+			// Bounded (FB-008): the fact schema caps `reason` at 2000 chars and
+			// an oversize reason would drop the whole health write.
+			renewalReason = `renewal failed: ${(
+				error instanceof Error ? error.message : String(error)
+			).slice(0, 500)}`;
+		}
+		recordRenewal(renewalReason);
 	}
 
 	// A terminal observer may have completed ingestion while legacy WAL transfer
