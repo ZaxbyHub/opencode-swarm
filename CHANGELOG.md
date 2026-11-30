@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.205.17](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.16...v7.205.17) (2026-11-30)
+
+
+### Bug Fixes
+
+* renew a live dispatch's claimed scope binding on maintenance ([a58cefa](https://github.com/ZaxbyHub/opencode-swarm/commit/a58cefaa93678526fbf2211b37719fd080b1a20a))
+* **scope:** retire a renewal whose launch ended before the CAS committed ([bd65234](https://github.com/ZaxbyHub/opencode-swarm/commit/bd65234277ebeb2f0b700e3de9b6fc012b397d0c))
+
 ## [7.205.16](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.15...v7.205.16) (2026-11-29)
 
 
