@@ -145,7 +145,7 @@ Enter architect MODE: COUNCIL — multi-model deliberation [question] [--spec-re
 
 **Args:** `<question> [--spec-review]`
 
-Triggers the architect to convene a three-agent General Council: Generalist (reviewer model), Skeptic (critic model), and Domain Expert (SME model). The architect first runs 1–3 targeted web searches and passes a compiled RESEARCH CONTEXT to all three agents before dispatching them in parallel. Agents deliberate using the NSED peer-review protocol (Round 1 independent analysis, Round 2 MAINTAIN/CONCEDE/NUANCE for disagreements). The architect synthesizes the final answer directly from convene_general_council output. --spec-review switches to single-pass advisory mode for spec review. Requires council.general.enabled: true and a search key (Keenable: none) in the resolved config: global ~/.config/opencode/opencode-swarm.json, then project .opencode/opencode-swarm.json overrides.
+Triggers the architect to convene a three-agent General Council: Generalist (reviewer model), Skeptic (critic model), and Domain Expert (SME model). The architect first runs 1–3 targeted web searches and passes a compiled RESEARCH CONTEXT to all three agents before dispatching them in parallel. Agents deliberate using the NSED peer-review protocol (Round 1 independent analysis, Round 2 MAINTAIN/CONCEDE/NUANCE for disagreements). The architect synthesizes the final answer directly from convene_general_council output. --spec-review switches to single-pass advisory mode for spec review. Requires council.general.enabled: true and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only) in the resolved config: global ~/.config/opencode/opencode-swarm.json, then project .opencode/opencode-swarm.json overrides.
 
 ### `/swarm pr-review`
 
@@ -215,7 +215,7 @@ Launch a multi-source, fact-checked deep research pass and synthesize a cited re
 
 **Args:** `<question> [--depth standard|exhaustive] [--max-researchers 1..6] [--rounds 1..4] [--brief]`
 
-Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none).
+Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only).
 
 ### `/swarm codebase-review`
 
@@ -579,7 +579,7 @@ Human-only grant/revoke of the training-content consent record (two-step confirm
 
 **Args:** `[--confirm=<token>] [--revoke] [--max-bytes N] [--max-records N] [--retention-days N]`
 
-Issue #2486 (D7). Training-content capture is OFF by default and cannot be enabled by config, env, agents, or tools — only by this durable, project-bound consent record under .swarm/training/v1/consent.json. Bare invocation prints the consent terms (purpose, content classes, redaction, hard quota ceilings) and issues a 15-minute confirmation token; --confirm=<token> writes the grant (quotas clamp to the ceilings, never above); --revoke stops capture immediately (physical deletion is /swarm dataset withdraw).
+Issue #2486 (D7). Training-content capture is OFF by default and cannot be enabled by config, env, agents, or tools — only by this durable, project-bound consent record under .swarm/training/v1/consent.json. Bare invocation prints the consent terms (purpose, content classes, redaction, hard quota ceilings) and issues a 15-minute confirmation token; --confirm=<token> writes the grant (quotas clamp to the ceilings, never above); --revoke stops capture immediately (physical deletion is /swarm dataset withdraw). Since #3840 the redaction version is informational redactor provenance, not a consent-terms boundary: the consent terms (purpose, content classes, quotas, retention, expiry) are the authorization surface, so a consent granted under an older redactor stays valid and capture continues — the running redactor only removes more content before storage. The preview prints the running version. Remediation for already-stored pre-v2 content: docs/training-vault-remediation.md.
 
 ### `/swarm dataset withdraw`
 
@@ -595,7 +595,7 @@ Human-only governed dataset export (deterministic bundle + manifest, two-step co
 
 **Args:** `[--kind <k>[,<k>]] [--session <id>] [--task <id>] [--since <ISO>] [--validation-ratio <0..0.5>] [--confirm=<token>]`
 
-Issue #2486 (D7). Side-effect-free preview by default: export id, record counts (train/validation split, quarantined excluded), estimated size, destination, and a 15-minute confirmation token. --confirm=<token> writes the deterministic bundle (records.jsonl, train.jsonl, validation.jsonl, manifest.json with sha256 checksums, schema version, echoed filters, and a session-coherent split) under .swarm/training/v1/exports/<export-id>/; identical re-exports are idempotent. The existing /swarm export (plan+context JSON) is unchanged.
+Issue #2486 (D7). Side-effect-free preview by default: export id, record counts (train/validation split, quarantined excluded), estimated size, destination, and a 15-minute confirmation token. --confirm=<token> writes the deterministic bundle (records.jsonl, train.jsonl, validation.jsonl, manifest.json with sha256 checksums, schema version, echoed filters, and a session-coherent split) under .swarm/training/v1/exports/<export-id>/; identical re-exports are idempotent. Since #3840 every exported record is re-redacted by the running redactor, so the manifest reports the source redaction versions represented separately from the verified floor, and an export that cannot safely redact a record publishes nothing. The existing /swarm export (plan+context JSON) is unchanged.
 
 ### `/swarm evidence`
 
@@ -778,8 +778,8 @@ Toggle Turbo Mode strategy for the active session [on|off|lean|standard|status]
 
 Toggles Turbo Mode for the current session. Supports two strategies:
 
-**Standard turbo** — Bypassed: phase_complete Gates 1-5 (completion-verify, drift-verifier, hallucination-guard, mutation-gate, phase-council). Still enforced: Stage A (lint, imports, pre_check_batch); Stage B (reviewer + test_engineer), exactly as without Turbo; Gate 5b (architecture-supervisor); Gate 6 (final-council); Gate 7 (full-auto).
-**Lean turbo** — parallel lane execution with per-lane reviewer gates and file-lock conflict detection. Bypassed: phase_complete Gates 1-5 (completion-verify, drift-verifier, hallucination-guard, mutation-gate, phase-council). Still enforced: Stage A (lint, imports, pre_check_batch); Stage B (reviewer + test_engineer), exactly as without Turbo; Gate 5b (architecture-supervisor); Gate 6 (final-council); Gate 7 (full-auto).
+**Standard turbo** — Bypassed: phase_complete Gates 1-5 (completion-verify, drift-verifier, hallucination-guard, mutation-gate, phase-council). Still enforced: Stage A (lint, imports, pre_check_batch); Stage B (reviewer + test_engineer), exactly as without Turbo; the planned-tasks refusal (phase_complete refuses while planned tasks are unfinished, including under Turbo, #3770); Gate 5b (architecture-supervisor); Gate 6 (final-council); Gate 7 (full-auto).
+**Lean turbo** — parallel lane execution with per-lane reviewer gates and file-lock conflict detection. Bypassed: phase_complete Gates 1-5 (completion-verify, drift-verifier, hallucination-guard, mutation-gate, phase-council). Still enforced: Stage A (lint, imports, pre_check_batch); Stage B (reviewer + test_engineer), exactly as without Turbo; the planned-tasks refusal (phase_complete refuses while planned tasks are unfinished, including under Turbo, #3770); Gate 5b (architecture-supervisor); Gate 6 (final-council); Gate 7 (full-auto).
 
 Subcommands:
   turbo on           — enable turbo (uses lean when config turbo.strategy is "lean", otherwise standard)

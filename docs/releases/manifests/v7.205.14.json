@@ -1,0 +1,141 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.14",
+  "tagCommit": "0d8e0c667a59da73668da05222aa0b1f2f4c0694",
+  "targetCommitish": "0d8e0c667a59da73668da05222aa0b1f2f4c0694",
+  "releaseBodySha256": "f6f39b617867d792a8f8efcb21d96180c7235e55170eee985a51ea64b7cadc05",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 20,
+      "path": "docs/releases/pending/3943-3951-residue-recoverability.md",
+      "sha256": "ece651fa40bb4d0e5c1ab5b1d7106722e4ad4823633dbe27a720ebf43530a58f"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/agent-gate-completion-layers.md",
+      "sha256": "a37b08c65c726a2e487be9d2fda226b396918858d3235ba526d63002edad0830"
+    },
+    {
+      "prNumber": null,
+      "order": 21,
+      "path": "docs/releases/pending/background-delegation-ingestion-commit-closeout-layer23.md",
+      "sha256": "fbc35bad578d0bb1e91aecd7aa1f4eefd15e590cf0f638ace0013dc210161f83"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/background-reservation-workflow-settlement-release.md",
+      "sha256": "286db3970281f0d35db037200726deb3e806118825a27551ec1cf012d5573956"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/background-settlement-stage-a-justification.md",
+      "sha256": "66233ee2113e737d44d5006548c33ff28047f793136de09f687830c492b86bca"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/background-stale-sweep-child-activity.md",
+      "sha256": "aa6de02972189323a3092da0b973c52268fa574abdc16316a185ab00658f2d77"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/communication-log-lifecycle.md",
+      "sha256": "38e141f209cc7a8450a52703108f72edc79912428f3d87b7680008bec401ae7a"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/coordination-schema-drift-lenient-reads.md",
+      "sha256": "ab3cdbff3f926d8c8c89e284f0d84c332531d1021c07ad650fb771d94aa1c157"
+    },
+    {
+      "prNumber": null,
+      "order": 6,
+      "path": "docs/releases/pending/evidence-bundle-byte-compaction.md",
+      "sha256": "b33b6498ada574c1c123fdf9cfbac75794f945ea261652d65f089e42ebffd438"
+    },
+    {
+      "prNumber": null,
+      "order": 7,
+      "path": "docs/releases/pending/nested-compound-bash-parse-decomposition.md",
+      "sha256": "e529298cb301e7876757c0aa4d4e9c1349a49305c925fb973ac7a28fc1a40df4"
+    },
+    {
+      "prNumber": null,
+      "order": 8,
+      "path": "docs/releases/pending/sast-docs-only-baseline-coverage-fix.md",
+      "sha256": "b05ca4ab96c969d430e3eb5cce9852bd445272062c030570f406d49608028924"
+    },
+    {
+      "prNumber": null,
+      "order": 9,
+      "path": "docs/releases/pending/scope-refusal-no-retry-count.md",
+      "sha256": "ff81fdebfebf9f26d5742791f5c339c12febd2e4a0db16402cfb7828d3ac953f"
+    },
+    {
+      "prNumber": null,
+      "order": 10,
+      "path": "docs/releases/pending/skill-propagation-event-semantics.md",
+      "sha256": "87065c01f01ef35841a8cc96799a1193c217651c52e1726fda3e21e4af0572b6"
+    },
+    {
+      "prNumber": null,
+      "order": 11,
+      "path": "docs/releases/pending/spec-write-premarker-plan-hash-rebind.md",
+      "sha256": "ecf226f3c41bb25e0ede3bbad18db94a17fb53b8a260fd9fb6d4a97b07db81e9"
+    },
+    {
+      "prNumber": null,
+      "order": 12,
+      "path": "docs/releases/pending/stage-a-aborted-handoff-attribution.md",
+      "sha256": "c96f3f41747ac7f7baaceb83e00d5e7403774bb7388ecf8a034b654d883e7e83"
+    },
+    {
+      "prNumber": null,
+      "order": 13,
+      "path": "docs/releases/pending/stage-a-infra-failure-no-retry-count.md",
+      "sha256": "a6f8d17ec78dc0cb8f69158f2ddf4240522b2305be89573e77eecc09f95329a8"
+    },
+    {
+      "prNumber": null,
+      "order": 14,
+      "path": "docs/releases/pending/stage-a-missettled-reconciliation.md",
+      "sha256": "d02fd1074391a61f4c91891ffe707ad69626d6d43534f717f6411696952ab956"
+    },
+    {
+      "prNumber": null,
+      "order": 15,
+      "path": "docs/releases/pending/stage-a-requirements-receipt-recovery.md",
+      "sha256": "6dc4cec05c7457f5368212ce367e787c3cd3701a2871e457477f9315d3d87220"
+    },
+    {
+      "prNumber": null,
+      "order": 16,
+      "path": "docs/releases/pending/stage-a-self-report-nested-codemode.md",
+      "sha256": "20431a9c37d15164fd94cba23e2768d094192e7d69e6e6fade29ae8aa869d9e6"
+    },
+    {
+      "prNumber": null,
+      "order": 17,
+      "path": "docs/releases/pending/stage-b-redispatch-route-slot-reclaim.md",
+      "sha256": "eeeea108ed99eb286c5915e87bf1c5c3fc75ce78cd7a0322c80999e21481162b"
+    },
+    {
+      "prNumber": null,
+      "order": 18,
+      "path": "docs/releases/pending/swarm-communication-attribution-terminal-settlement-wedge.md",
+      "sha256": "4519f4a01f8127a82353c7d79597318c2af43061ad019790cf493e7cec715b52"
+    },
+    {
+      "prNumber": null,
+      "order": 19,
+      "path": "docs/releases/pending/test-engineer-exempt-route-completeness-wedge.md",
+      "sha256": "938160ab0b76c144483e6ffccbd909e6bc4a9303d36120d4630d99c8a9b72182"
+    }
+  ]
+}

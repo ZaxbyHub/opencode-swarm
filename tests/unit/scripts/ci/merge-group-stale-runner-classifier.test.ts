@@ -4,6 +4,7 @@ import {
 	baseJobName,
 	classifyMergeGroupFailure,
 	isRoutedJob,
+	isSwitchConditionalPoolCell,
 	main,
 	runCli,
 	STALE_RUNNER_SIGNATURE,
@@ -127,9 +128,15 @@ function incidentJobs(): FixtureJob[] {
 
 describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', () => {
 	test('incident shape + not-our-ref log → runner-stale-clone, never test-failure', () => {
-		const result = classifyMergeGroupFailure(incidentJobs(), {
-			quality: `...\n${NOT_OUR_REF_LINE}\nThe process '/usr/bin/git' failed with exit code 128`,
-		});
+		const result = classifyMergeGroupFailure(
+			incidentJobs(),
+			new Map([
+				[
+					8,
+					`...\n${NOT_OUR_REF_LINE}\nThe process '/usr/bin/git' failed with exit code 128`,
+				],
+			]),
+		);
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.verdict).not.toBe('test-failure');
 		expect(result.reason).toContain(NOT_OUR_REF_LINE);
@@ -138,7 +145,7 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 	});
 
 	test('same shape with NO logs at all stays runner-stale-clone (step evidence is primary)', () => {
-		const result = classifyMergeGroupFailure(incidentJobs(), {});
+		const result = classifyMergeGroupFailure(incidentJobs());
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.reason).toContain('no log signature fetched');
 	});
@@ -160,14 +167,37 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		).toBe(false);
 	});
 
-	test('routing table: macos memory-recall leg is routed, windows leg is hosted', () => {
+	test('routing table: unconditional pool jobs, and the switch-conditional unit macOS cells', () => {
 		expect(isRoutedJob('memory-recall-regression (ubuntu-latest)')).toBe(true);
 		expect(isRoutedJob('memory-recall-regression (macos-latest)')).toBe(true);
 		expect(isRoutedJob('memory-recall-regression (windows-latest)')).toBe(
 			false,
 		);
 		expect(isRoutedJob('quality')).toBe(true);
+		// Sharded matrix cells read `(os, shard)`. Unit macOS cells up to the
+		// bounded shard are switch-conditional: never unconditionally routed,
+		// because where they ran depends on a variable this classifier cannot
+		// see for a past run. Cells above the bound, and the ubuntu and
+		// windows cells, are always GitHub-hosted: neither category claims them.
+		for (const shard of [1, 2, 3]) {
+			expect(isRoutedJob(`unit (macos-latest, ${shard})`)).toBe(false);
+			expect(isSwitchConditionalPoolCell(`unit (macos-latest, ${shard})`)).toBe(
+				true,
+			);
+		}
+		for (const shard of [4, 5, 6]) {
+			expect(isRoutedJob(`unit (macos-latest, ${shard})`)).toBe(false);
+			expect(isSwitchConditionalPoolCell(`unit (macos-latest, ${shard})`)).toBe(
+				false,
+			);
+		}
+		expect(isRoutedJob('unit (ubuntu-latest, 3)')).toBe(false);
 		expect(isRoutedJob('unit (windows-latest, 3)')).toBe(false);
+		expect(isSwitchConditionalPoolCell('unit (ubuntu-latest, 1)')).toBe(false);
+		expect(
+			isSwitchConditionalPoolCell('memory-recall-regression (macos-latest)'),
+		).toBe(false);
+		expect(isRoutedJob('unit-passed')).toBe(false);
 		expect(baseJobName('unit (windows-latest, 3)')).toBe('unit');
 	});
 
@@ -177,9 +207,7 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		const jobs = incidentJobs();
 		const routed = jobs.filter((job) => isRoutedJob(job.name));
 		expect(routed.some((job) => job.conclusion === 'success')).toBe(true);
-		expect(classifyMergeGroupFailure(jobs, {}).verdict).toBe(
-			'runner-stale-clone',
-		);
+		expect(classifyMergeGroupFailure(jobs).verdict).toBe('runner-stale-clone');
 	});
 
 	test('aggregate whitelist carries the exact ci.yml step literals', () => {
@@ -220,9 +248,9 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		// Failing routed jobs: quality (8), memory-recall ubuntu (5), coverage (10).
 		// unit-passed (9) is hosted — no log fetch for it.
 		expect(textCalls).toEqual([
-			['run', 'view', '--job', '5', '--log'],
-			['run', 'view', '--job', '8', '--log'],
-			['run', 'view', '--job', '10', '--log'],
+			['api', 'repos/{owner}/{repo}/actions/jobs/5/logs'],
+			['api', 'repos/{owner}/{repo}/actions/jobs/8/logs'],
+			['api', 'repos/{owner}/{repo}/actions/jobs/10/logs'],
 		]);
 		expect(out[0]).toBe('runner-stale-clone run=40542293866');
 		expect(out.some((line) => line.includes('reason:'))).toBe(true);
@@ -258,5 +286,69 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		expect(runCli([], io)).toBe(1);
 		expect(runCli(['--run', 'abc'], io)).toBe(1);
 		expect(errors.every((line) => line.includes('usage:'))).toBe(true);
+	});
+});
+
+describe('every verdict reason carries the legs that are not green and the unverified deaths', () => {
+	/** A job that ran past checkout; its last step and its conclusion are given. */
+	const ran = (
+		name: string,
+		databaseId: number,
+		last: string,
+		conclusion = 'failure',
+	): FixtureJob => ({
+		name,
+		databaseId,
+		status: 'completed',
+		conclusion,
+		steps: [
+			{ name: 'Set up job', conclusion: 'success' },
+			{ name: CHECKOUT_STEP, conclusion: 'success' },
+			{ name: 'Run tests', conclusion: last },
+		],
+	});
+
+	test('the test-failure reason names a leg that ended cancelled', () => {
+		const result = classifyMergeGroupFailure([
+			checkoutDeathJob('quality', 8),
+			ran('security', 24, 'failure'),
+			ran('smoke (macos-latest)', 41, 'cancelled', 'cancelled'),
+		]);
+		expect(result.verdict).toBe('test-failure');
+		expect(result.reason).toContain(
+			'hosted legs not green: smoke (macos-latest) (cancelled)',
+		);
+	});
+
+	test('the evidence-gap reason names an unverified conditional checkout death', () => {
+		const gap: FixtureJob = {
+			name: 'coverage',
+			databaseId: 30,
+			status: 'completed',
+			conclusion: 'failure',
+			steps: [],
+		};
+		const result = classifyMergeGroupFailure([
+			checkoutDeathJob('unit (macos-latest, 1)', 21),
+			gap,
+			greenJob('detect-release', 1),
+		]);
+		expect(result.verdict).toBe('unknown');
+		expect(result.reason).toContain('evidence gap: coverage');
+		expect(result.reason).toContain(
+			'checkout death with unknown runner in unit (macos-latest, 1)',
+		);
+		expect(result.reason).toContain('UNIT_MAC_POOL');
+	});
+
+	test('a run with no failing job still names the leg that did not end green', () => {
+		const result = classifyMergeGroupFailure([
+			greenJob('detect-release', 1),
+			ran('smoke (macos-latest)', 41, 'cancelled', 'cancelled'),
+		]);
+		expect(result.verdict).toBe('unknown');
+		expect(result.reason).toBe(
+			'no failures to classify; hosted legs not green: smoke (macos-latest) (cancelled)',
+		);
 	});
 });

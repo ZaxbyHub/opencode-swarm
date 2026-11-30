@@ -5,6 +5,7 @@ import {
 } from '../evidence/task-gate-requirements.js';
 import {
 	getTaskWorkflowSnapshot,
+	isTaskEvidenceReceiptRollbackFailure,
 	isTestEngineerDurablyExempt,
 	readTaskEvidence,
 	recordGateEvidence,
@@ -27,20 +28,25 @@ import {
 	type ReviewRouteEvidence,
 	readReviewRouteReceiptSync,
 } from '../review/routing-enforcement.js';
+import { isStageBRouteCompleteAtSettlement } from '../review/stage-b-route-settlement.js';
+import { isPathIdentityWithin } from '../scope/path-identity.js';
 import { canonicalWorkspaceIdentity } from '../scope/scope-binding.js';
 import {
 	type AgentSessionState,
 	advanceTaskState,
 	getReviewerScopeGenerationForCoderCall,
 	getReviewerScopeOwnershipHistory,
+	getSettledStageBRouteEvidence,
 	getStageBRouteEvidence,
 	getTaskState,
 	hasActiveTurboMode,
 	hasBothStageBCompletions,
+	isReviewerScopeGenerationSupersededForCoderCall,
 	isStageBRouteRequired,
 	markReviewerScopeGenerationMergebackPending,
 	markReviewerScopeGenerationNoChange,
 	markReviewerScopeGenerationReady,
+	mergeStageBRouteEvidence,
 	type ReviewerScopeGeneration,
 	recordModifiedFilesForTask,
 	recordReviewerScopeGenerationFileFingerprint,
@@ -48,10 +54,12 @@ import {
 	recordStageBRouteEvidence,
 	reserveStageBRouteEvidence,
 	reviewerScopeGenerationHasDeclaredOverlap,
+	type StageBRouteEvidenceRollback,
 	swarmState,
 	updateTaskWorkflowCache,
 } from '../state.js';
 import * as logger from '../utils/logger.js';
+import { normalizeAttributionPath } from './attribution-path.js';
 import type {
 	BackgroundDelegationRecord,
 	BackgroundDelegationResult,
@@ -108,29 +116,6 @@ function structuredStageBVerdict(
 	return 'fail';
 }
 
-function normalizeAttributionPath(file: string): string | null {
-	const normalized = file
-		.trim()
-		.replaceAll('\\', '/')
-		.replace(/^\.\/+/, '');
-	const hasControlCharacter = [...normalized].some((character) => {
-		const code = character.charCodeAt(0);
-		return code <= 31 || code === 127;
-	});
-	if (
-		!normalized ||
-		normalized.startsWith('/') ||
-		/^[A-Za-z]:\//.test(normalized) ||
-		normalized === '..' ||
-		normalized.startsWith('../') ||
-		normalized.split('/').includes('..') ||
-		hasControlCharacter
-	) {
-		return null;
-	}
-	return normalized;
-}
-
 function normalizedPathSet(
 	files: readonly string[] | null,
 ): Set<string> | null {
@@ -146,6 +131,124 @@ function normalizedPathSet(
 
 function pathSetsEqual(left: Set<string>, right: Set<string>): boolean {
 	return left.size === right.size && [...left].every((file) => right.has(file));
+}
+
+/**
+ * Scope-membership test for a file against a declared scope set.
+ *
+ * A declared entry may be a DIRECTORY (e.g. `declare_scope` called with
+ * `files: ["context"]`): the coder write-scope guard treats such a scope as
+ * covering everything beneath it, so a coder scoped to a directory can
+ * legitimately edit `context/<file>`. The attribution filters here must not
+ * be stricter than the write gate — with exact-path matching only, every
+ * file a directory-scoped background coder changed fell out of
+ * `attributedFiles`, the completion settled as `dispatch_no_mutation`
+ * despite real mutations, and the task wedged at Stage A forever (the
+ * observed task-1.13 background settlement wedge). Directory-prefix
+ * matching cannot false-positive: a declared FILE entry has no children, so
+ * `file.startsWith(entry + '/')` is false for every other path.
+ *
+ * Both sides are keyed through {@link scopeMatchKey} so win32 case-folds
+ * exactly like the write gate this mirrors (`isPathWithinDeclaredScope` →
+ * `normalizePathIdentity` lowercases on win32 while declare-scope.ts retains
+ * the relative input spelling): a declared `Context` must still cover the
+ * Git-reported `context/a.md`, or the write is permitted but unattributed
+ * and the task wedges at `dispatch_no_mutation` (PR 3918 review F-003).
+ * Case-sensitive platforms keep exact matching so two files differing only
+ * by case remain distinct.
+ */
+function scopeSetContainsFile(scope: Set<string>, file: string): boolean {
+	for (const entry of scope) {
+		if (isPathIdentityWithin(file, entry)) return true;
+	}
+	return false;
+}
+
+export { scopeSetContainsFile };
+/** Nullable twin of {@link scopeSetContainsFile}: a missing scope contains nothing. */
+function scopeSetMaybeContainsFile(
+	scope: Set<string> | null | undefined,
+	file: string,
+): boolean {
+	return scope ? scopeSetContainsFile(scope, file) : false;
+}
+
+/**
+ * Fingerprint equality with the filename reconciled through the win32
+ * case-fold key (PR 3918 review F-003): the routed (guardrail-observed) and
+ * the Git-reported spelling of one file may differ in case on Windows, so
+ * both file fields are keyed through {@link scopeMatchKey} before the exact
+ * field-for-field equality. POSIX keys are identity — unchanged there.
+ */
+function fingerprintsEqualWithCanonicalFile(
+	routed: ReviewerScopeFileFingerprint,
+	observed: ReviewerScopeFileFingerprint,
+): boolean {
+	return reviewerScopeFileFingerprintsEqual(
+		{ ...routed, file: scopeMatchKey(routed.file) },
+		{ ...observed, file: scopeMatchKey(observed.file) },
+	);
+}
+
+/**
+ * Canonical-keyed routed-file membership for distinct-owner validation: the
+ * owner's routed (guardrail-observed) spelling may differ in case from the
+ * Git-reported spelling on Windows (PR 3918 review F-003 round 2), so
+ * membership is keyed through {@link scopeMatchKey}. Two routed spellings
+ * folding onto one key are ambiguous provenance and fail closed; POSIX keys
+ * are identity, so exact matching (and case-distinct files) are preserved
+ * there. Routed entries are concrete files and are never matched as
+ * directory containers.
+ */
+function routedSetUnambiguouslyContainsFile(
+	routed: Set<string> | null,
+	file: string,
+): boolean {
+	if (!routed) return false;
+	const key = scopeMatchKey(file);
+	let matches = 0;
+	for (const entry of routed) {
+		if (scopeMatchKey(entry) !== key) continue;
+		matches += 1;
+		if (matches > 1) return false;
+	}
+	return matches === 1;
+}
+
+/**
+ * File-identity leg of distinct-owner validation, shared by the live and
+ * historical paths (PR 3918 review F-003 round 2): declared membership
+ * (directory-aware), routed membership, and the routed fingerprint are all
+ * reconciled to the Git-observed spelling through the same win32 case-fold
+ * key used by the receipts handoff. Routed spellings or fingerprint entries
+ * that fold two identities onto one key are ambiguous provenance and fail
+ * closed. POSIX keys are identity, so behavior there is exactly the previous
+ * exact-match semantics.
+ */
+function ownerExplainsObservedFile(input: {
+	file: string;
+	fingerprint: ReviewerScopeFileFingerprint;
+	declaredFiles: readonly string[] | null;
+	modifiedFiles: readonly string[] | null;
+	modifiedFileFingerprints: readonly ReviewerScopeFileFingerprint[] | null;
+}): boolean {
+	const declared = normalizedPathSet(input.declaredFiles);
+	const routed = normalizedPathSet(input.modifiedFiles);
+	if (
+		!scopeSetMaybeContainsFile(declared, input.file) ||
+		!routedSetUnambiguouslyContainsFile(routed, input.file)
+	) {
+		return false;
+	}
+	const key = scopeMatchKey(input.file);
+	const fingerprints = (input.modifiedFileFingerprints ?? []).filter(
+		(entry) =>
+			scopeMatchKey(normalizeAttributionPath(entry.file) ?? '') === key,
+	);
+	return (
+		fingerprints.length === 1 &&
+		fingerprintsEqualWithCanonicalFile(fingerprints[0], input.fingerprint)
+	);
 }
 
 function hasDistinctBackgroundOwner(input: {
@@ -175,21 +278,19 @@ function hasDistinctBackgroundOwner(input: {
 		) {
 			return false;
 		}
-		const declared = normalizedPathSet(generation.declaredFiles);
-		const routed = normalizedPathSet(generation.modifiedFiles);
-		const fingerprints = generation.modifiedFileFingerprints.filter(
-			(entry) => normalizeAttributionPath(entry.file) === input.file,
-		);
 		const ownerCompletedAt = generation.readyAt ?? input.candidateCompletedAt;
 		return (
 			Number.isFinite(generation.createdAt) &&
 			Number.isFinite(ownerCompletedAt) &&
 			generation.createdAt <= input.candidateCompletedAt &&
 			input.candidateCreatedAt <= ownerCompletedAt &&
-			declared?.has(input.file) === true &&
-			routed?.has(input.file) === true &&
-			fingerprints.length === 1 &&
-			reviewerScopeFileFingerprintsEqual(fingerprints[0], input.fingerprint)
+			ownerExplainsObservedFile({
+				file: input.file,
+				fingerprint: input.fingerprint,
+				declaredFiles: generation.declaredFiles,
+				modifiedFiles: generation.modifiedFiles,
+				modifiedFileFingerprints: generation.modifiedFileFingerprints,
+			})
 		);
 	});
 	const historicalOwners = getReviewerScopeOwnershipHistory({
@@ -201,11 +302,6 @@ function hasDistinctBackgroundOwner(input: {
 		) {
 			return false;
 		}
-		const declared = normalizedPathSet(owner.declaredFiles);
-		const routed = normalizedPathSet(owner.modifiedFiles);
-		const fingerprints = owner.modifiedFileFingerprints.filter(
-			(entry) => normalizeAttributionPath(entry.file) === input.file,
-		);
 		return (
 			owner.parentSessionID === input.parentSessionID &&
 			owner.background === true &&
@@ -213,10 +309,13 @@ function hasDistinctBackgroundOwner(input: {
 			Number.isFinite(owner.readyAt) &&
 			owner.createdAt <= input.candidateCompletedAt &&
 			input.candidateCreatedAt <= owner.readyAt &&
-			declared?.has(input.file) === true &&
-			routed?.has(input.file) === true &&
-			fingerprints.length === 1 &&
-			reviewerScopeFileFingerprintsEqual(fingerprints[0], input.fingerprint)
+			ownerExplainsObservedFile({
+				file: input.file,
+				fingerprint: input.fingerprint,
+				declaredFiles: owner.declaredFiles,
+				modifiedFiles: owner.modifiedFiles,
+				modifiedFileFingerprints: owner.modifiedFileFingerprints,
+			})
 		);
 	});
 	return liveOwners.length + historicalOwners.length === 1;
@@ -251,6 +350,7 @@ export function validateStageBWorkspace(
 		scope: record.workspace?.scope ?? null,
 		prHeadSha: record.workspace?.prHeadSha ?? null,
 		resolveCurrentPrHeadSha: record.workspace?.prHeadSha !== null,
+		captureChangedFileHashes: true,
 	});
 	const check = compareStageBWorkspace(record, actualWorkspace, directory);
 	return { ...check, ok: !check.stale };
@@ -298,12 +398,28 @@ function scopeDirtySlice(
 ): Set<string> {
 	const slice = new Set<string>();
 	for (const file of files) {
-		const normalized = normalizeAttributionPath(file);
-		if (normalized !== null && scopeFiles.has(scopeMatchKey(normalized))) {
-			slice.add(normalized);
-		}
+		if (scopeSetContainsFile(scopeFiles, file)) slice.add(file);
 	}
 	return slice;
+}
+
+function canonicalDirtyHashMap(
+	hashes: Record<string, string> | null | undefined,
+): Map<string, string> | null {
+	if (!hashes) return null;
+	const canonical = new Map<string, string>();
+	for (const [file, hash] of Object.entries(hashes)) {
+		if (
+			file.length === 0 ||
+			(hash !== 'missing' && !/^[a-f0-9]{64}$/.test(hash))
+		) {
+			return null;
+		}
+		const key = scopeMatchKey(file);
+		if (canonical.has(key)) return null;
+		canonical.set(key, hash);
+	}
+	return canonical;
 }
 
 export function compareStageBWorkspace(
@@ -335,15 +451,20 @@ export function compareStageBWorkspace(
 	const currentHead = actualWorkspace.gitHead;
 	const expectedChanged = expectedWorkspace.changedFiles;
 	const currentChanged = actualWorkspace.changedFiles;
+	if (scopeFiles === null) {
+		return compareWorkspaceSnapshots(expectedWorkspace, actualWorkspace);
+	}
 	if (
-		scopeFiles === null ||
 		expectedHead == null ||
 		currentHead == null ||
 		expectedChanged == null ||
 		currentChanged == null ||
 		directory === undefined
 	) {
-		return compareWorkspaceSnapshots(expectedWorkspace, actualWorkspace);
+		return {
+			stale: true,
+			reason: 'scoped workspace freshness evidence unavailable',
+		};
 	}
 	// Project-root and PR-head identity still bind the whole workspace; only
 	// the tree-state legs narrow. Nulling the two tree fields reuses the
@@ -360,7 +481,7 @@ export function compareStageBWorkspace(
 		return compareWorkspaceSnapshots(expectedWorkspace, actualWorkspace);
 	}
 	const committedInScope = committed.filter((file) =>
-		scopeFiles.has(scopeMatchKey(normalizeAttributionPath(file) ?? '')),
+		scopeSetContainsFile(scopeFiles, file),
 	);
 	if (committedInScope.length > 0) {
 		const shown = committedInScope.slice(0, 5).join(', ');
@@ -382,6 +503,42 @@ export function compareStageBWorkspace(
 			stale: true,
 			reason: `in-scope dirty set changed: +[${dirtied.join(', ')}] -[${cleaned.join(', ')}]`,
 		};
+	}
+	// Path sets cannot detect another edit to a file that was already dirty.
+	// Stage B captures bounded per-file content identities for the declared
+	// scope; compare only those identities so unrelated dirt stays isolated.
+	// Legacy records without the optional map fail closed when scoped dirt
+	// exists rather than claiming freshness they cannot prove.
+	if (dispatchDirty.size > 0 || currentDirty.size > 0) {
+		const expectedHashes = canonicalDirtyHashMap(
+			expectedWorkspace.changedFileHashes,
+		);
+		const currentHashes = canonicalDirtyHashMap(
+			actualWorkspace.changedFileHashes,
+		);
+		if (!expectedHashes || !currentHashes) {
+			return {
+				stale: true,
+				reason: 'in-scope dirty content identities unavailable',
+			};
+		}
+		for (const file of new Set([...dispatchDirty, ...currentDirty])) {
+			const key = scopeMatchKey(file);
+			const expectedHash = expectedHashes.get(key);
+			const currentHash = currentHashes.get(key);
+			if (expectedHash === undefined || currentHash === undefined) {
+				return {
+					stale: true,
+					reason: `in-scope dirty content identity unavailable: ${file}`,
+				};
+			}
+			if (expectedHash !== currentHash) {
+				return {
+					stale: true,
+					reason: `in-scope dirty content changed: ${file}`,
+				};
+			}
+		}
 	}
 	return { stale: false };
 }
@@ -435,7 +592,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// declared scope so concurrent background coders don't cross-attribute.
 				if (observedSet && declaredSet) {
 					attributedFiles = [...observedSet].filter((file) =>
-						declaredSet.has(file),
+						scopeSetContainsFile(declaredSet, file),
 					);
 				}
 			}
@@ -449,7 +606,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 					};
 				}
 				attributedFiles = [...observedSet].filter((file) =>
-					declaredSet.has(file),
+					scopeSetContainsFile(declaredSet, file),
 				);
 				const generation = getReviewerScopeGenerationForCoderCall({
 					parentSessionID: args.record.parentSessionId,
@@ -463,6 +620,31 @@ export async function ingestBackgroundStageBCompletion(args: {
 					generation?.modifiedFiles ?? null,
 				);
 				const routedFingerprints = generation?.modifiedFileFingerprints ?? null;
+				// Superseded dispatch: a re-dispatch of the same task deleted this
+				// call's unclaimed generation (startReviewerScopeGeneration
+				// supersedes every older unclaimed generation of the task), so this
+				// completion can NEVER reconstruct its scope handoff — the
+				// successor dispatch already owns the task. Consume it as a
+				// terminal-negative stale instead of burning the redrive budget on
+				// deterministic retries (field cascade: every retry failed
+				// identically until exhaustion, and the exhaustion advisory's
+				// "re-dispatch" advice then armed the same fate for the successor
+				// round).
+				if (
+					!generation &&
+					isReviewerScopeGenerationSupersededForCoderCall({
+						parentSessionID: args.record.parentSessionId,
+						taskId,
+						coderCallID: args.record.callID,
+					})
+				) {
+					return {
+						ok: false,
+						consumed: true,
+						stale: true,
+						reason: `background coder scope generation for task ${taskId} was superseded by a newer dispatch of the same task; the completion is stale by construction`,
+					};
+				}
 				// Issue #2100: a background coder with zero observed files and a
 				// zero-route collecting generation is a truthful no-change, not an
 				// attribution failure.
@@ -516,11 +698,49 @@ export async function ingestBackgroundStageBCompletion(args: {
 				}
 				const changedWithinDeclaredScope = new Set(
 					[...observedSet].filter(
-						(file) => declaredSet.has(file) && generationScope?.has(file),
+						(file) =>
+							scopeSetContainsFile(declaredSet, file) &&
+							scopeSetMaybeContainsFile(generationScope, file),
 					),
 				);
+				// Reconcile guardrail-routed spellings with Git-reported
+				// spellings through the same win32 case-fold key used for
+				// scope membership (PR 3918 review F-003): on a
+				// case-insensitive checkout the coder may route
+				// `Context/entry-a.md` while git reports the tracked file as
+				// `context/entry-a.md`. Distinct spellings folding to one key
+				// on either side are ambiguous identities and fail closed in
+				// the guard below; POSIX keys are identity, so exact matching
+				// and case-distinct files are preserved there.
+				const observedFileByKey = new Map<string, string>();
+				let observedIdentitiesUnambiguous = true;
+				for (const file of observedSet) {
+					const key = scopeMatchKey(file);
+					if (observedFileByKey.has(key)) {
+						observedIdentitiesUnambiguous = false;
+					} else {
+						observedFileByKey.set(key, file);
+					}
+				}
+				const routedFileByKey = new Map<string, string>();
+				let routedIdentitiesUnambiguous = true;
+				for (const file of routedFiles ?? []) {
+					const key = scopeMatchKey(file);
+					if (routedFileByKey.has(key)) {
+						routedIdentitiesUnambiguous = false;
+					} else {
+						routedFileByKey.set(key, file);
+					}
+				}
+				const routedIdentitiesReconciled =
+					observedIdentitiesUnambiguous &&
+					routedIdentitiesUnambiguous &&
+					routedFileByKey.size === changedWithinDeclaredScope.size &&
+					[...changedWithinDeclaredScope].every((file) =>
+						routedFileByKey.has(scopeMatchKey(file)),
+					);
 				const observedOutsideCurrentScope = [...observedSet].filter(
-					(file) => !generationScope?.has(file),
+					(file) => !scopeSetMaybeContainsFile(generationScope, file),
 				);
 				if (
 					(generation?.status !== 'collecting' &&
@@ -531,12 +751,13 @@ export async function ingestBackgroundStageBCompletion(args: {
 					!routedFingerprints ||
 					routedFiles.size === 0 ||
 					!pathSetsEqual(declaredSet, generationScope) ||
-					!pathSetsEqual(routedFiles, changedWithinDeclaredScope) ||
+					!routedIdentitiesReconciled ||
 					reviewerScopeGenerationHasDeclaredOverlap({
 						parentSessionID: args.record.parentSessionId,
 						taskId,
 						coderCallID: args.record.callID,
 						declaredFiles: generation.declaredFiles,
+						workspaceIdentity: generation.workspaceIdentity,
 					}) ||
 					observedOutsideCurrentScope.some(
 						(file) =>
@@ -551,17 +772,23 @@ export async function ingestBackgroundStageBCompletion(args: {
 							}),
 					) ||
 					[...routedFiles].some((file) => {
+						const key = scopeMatchKey(file);
+						const observedFile = observedFileByKey.get(key);
 						const fingerprints = routedFingerprints.filter(
-							(entry) => normalizeAttributionPath(entry.file) === file,
+							(entry) =>
+								scopeMatchKey(normalizeAttributionPath(entry.file) ?? '') ===
+								key,
 						);
-						const observedFingerprint = observedFingerprints.get(file);
+						const observedFingerprint = observedFile
+							? observedFingerprints.get(observedFile)
+							: undefined;
 						return (
-							!observedSet.has(file) ||
-							!declaredSet.has(file) ||
-							!generationScope.has(file) ||
+							observedFile === undefined ||
+							!scopeSetContainsFile(declaredSet, file) ||
+							!scopeSetContainsFile(generationScope, file) ||
 							fingerprints.length !== 1 ||
 							!observedFingerprint ||
-							!reviewerScopeFileFingerprintsEqual(
+							!fingerprintsEqualWithCanonicalFile(
 								fingerprints[0],
 								observedFingerprint,
 							)
@@ -575,20 +802,33 @@ export async function ingestBackgroundStageBCompletion(args: {
 							'background coder scope handoff could not be reconstructed exactly',
 					};
 				}
-				attributedFiles = [...routedFiles];
+				// Credit the Git-reported (canonical) spelling — the identity
+				// git and the durable evidence agree on. The routed spelling is
+				// only the coder's authored path and may differ in case on
+				// Windows; the guard above proved a 1:1 key correspondence, so
+				// exactly one canonical file is credited per routed entry.
+				attributedFiles = [...routedFiles].map(
+					(file) => observedFileByKey.get(scopeMatchKey(file)) ?? file,
+				);
 				// Repair path (issue #2100): ingestion re-captured every routed
 				// file's exact bytes against the generation's bound root — write
 				// them back so the completeness gate at ready-publication sees a
 				// fully populated fingerprint set even when a write-time capture
-				// transiently failed.
+				// transiently failed. The fingerprint is rekeyed to the routed
+				// spelling so the generation's modifiedFiles and fingerprint
+				// files stay in one identity family for markReady's exact
+				// completeness check.
 				for (const file of routedFiles) {
-					const fingerprint = observedFingerprints.get(file);
+					const observedFile = observedFileByKey.get(scopeMatchKey(file));
+					const fingerprint = observedFile
+						? observedFingerprints.get(observedFile)
+						: undefined;
 					if (fingerprint) {
 						recordReviewerScopeGenerationFileFingerprint({
 							parentSessionID: args.record.parentSessionId,
 							taskId,
 							coderCallID: args.record.callID,
-							fingerprint,
+							fingerprint: { ...fingerprint, file },
 						});
 					}
 				}
@@ -983,7 +1223,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 				}
 			}
 		}
-		let routeEvidenceRollback: (() => void) | null = null;
+		let routeEvidenceRollback: StageBRouteEvidenceRollback | null = null;
 		if (preparedRoute?.binding) {
 			const parentSession = swarmState.agentSessions.get(
 				args.record.parentSessionId,
@@ -999,6 +1239,11 @@ export async function ingestBackgroundStageBCompletion(args: {
 						'route receipt blocked before Stage-B evidence publication: parent session unavailable',
 				};
 			}
+			// The reserve lands the reclaim on the LIVE array too: a fully-bound
+			// reservation replaces the obsolete same-identity binding (see
+			// reserveStageBRouteEvidence), so the live evidence a later
+			// advancement or update_task_status reads never carries the
+			// superseded entry beside the fresh one (ROUTE_RECEIPT_DUPLICATE).
 			routeEvidenceRollback = reserveStageBRouteEvidence(
 				parentSession,
 				taskId,
@@ -1016,6 +1261,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 				};
 			}
 		}
+		if (routeEvidenceRollback && !routeEvidenceRollback.beginPublication()) {
+			routeEvidenceRollback();
+			throw new Error('STAGE_B_ROUTE_PUBLISHING');
+		}
 		try {
 			await recordGateEvidence(
 				args.directory,
@@ -1031,11 +1280,48 @@ export async function ingestBackgroundStageBCompletion(args: {
 					ensureDefaultStageB: !isTestEngineerDurablyExempt(existingEvidence),
 					routeBinding: preparedRoute?.binding,
 					routeComplete: routeCompleteForPersistence,
+					resolveRouteComplete:
+						preparedRoute?.route?.kind === 'review_route_receipt' &&
+						preparedRoute.binding
+							? () => {
+									const current = preparedRoute?.binding;
+									const session = current
+										? swarmState.agentSessions.get(args.record.parentSessionId)
+										: undefined;
+									if (!current || !session) return false;
+									return isStageBRouteCompleteAtSettlement({
+										directory: args.directory,
+										session,
+										sessionId: args.record.parentSessionId,
+										taskId,
+										current,
+										legacyUnrouted: preparedRoute.legacyUnrouted,
+										testEngineerExempt:
+											isTestEngineerDurablyExempt(existingEvidence),
+									});
+								}
+							: undefined,
+					beforeCommit: routeEvidenceRollback
+						? () => {
+								if (!routeEvidenceRollback.isCurrent()) {
+									throw new Error('STAGE_B_ROUTE_SUPERSEDED');
+								}
+							}
+						: undefined,
 				},
 			);
+			// The durable route-evidence write succeeded: commit the live
+			// reservation so its chain metadata (predecessor links) is pruned —
+			// settled slots must not retain the binding history of every
+			// re-dispatch (PR 3919 round-2 review finding).
+			routeEvidenceRollback?.settle();
 		} catch (err) {
-			routeEvidenceRollback?.();
+			// A rollback failure leaves durable evidence possibly advanced: keep
+			// the live reservation fail-closed instead of rolling it back.
+			if (!isTaskEvidenceReceiptRollbackFailure(err)) routeEvidenceRollback?.();
 			throw err;
+		} finally {
+			routeEvidenceRollback?.endPublication();
 		}
 
 		if (args.record.normalizedAgent === 'reviewer') {
@@ -1128,16 +1414,19 @@ function resolveBackgroundStageBRoute(input: {
 		sessionId: input.parentSessionId,
 		taskId: input.taskId,
 	});
-	let evidence = getStageBRouteEvidence(input.session, input.taskId);
-	if (evidence.length === 0) {
-		try {
-			evidence = routeEvidenceFromTaskGateRequirements(
-				readTaskGateRequirementsReceiptsSync(input.directory, input.taskId),
-			);
-		} catch {
-			// The durable evidence read will fail closed in the route predicate below.
-		}
+	const liveEvidence = getSettledStageBRouteEvidence(
+		input.session,
+		input.taskId,
+	);
+	let durableEvidence: ReviewRouteEvidence[] = [];
+	try {
+		durableEvidence = routeEvidenceFromTaskGateRequirements(
+			readTaskGateRequirementsReceiptsSync(input.directory, input.taskId),
+		);
+	} catch {
+		// The durable evidence read will fail closed in the route predicate below.
 	}
+	const evidence = mergeStageBRouteEvidence(liveEvidence, durableEvidence);
 	const legacyUnrouted =
 		route === null &&
 		!isStageBRouteRequired(input.session, input.taskId) &&
@@ -1186,9 +1475,37 @@ function resolveBackgroundStageBRoute(input: {
 				)
 				.map((entry) => entry.slotId as string),
 		);
-		const slotIndex = retry
+		let slotIndex = retry
 			? slots.indexOf(retry.slotId ?? '')
 			: slots.findIndex((slot) => !usedSlots.has(slot));
+		// Stage-B re-dispatch slot reclamation (the reviewer_run wedge class):
+		// when every slot of this role is already occupied by a DIFFERENT
+		// dispatch, the prior attempt is an obsolete review of the same gate
+		// cycle — either its settlement never advanced the workflow (the
+		// pre-exemption wedge: all proof recorded, state pinned at
+		// reviewer_run) or the generation rotated past it (rework). The
+		// sanctioned unwedging path is to re-dispatch the Stage-B agent, so the
+		// fresh dispatch must be able to re-earn the identity: it REPLACES the
+		// obsolete binding instead of finding the slot occupied forever. The
+		// replacement preserves the exact identity count (no extra identity is
+		// invented) and tightens the binding to the dispatch actually being
+		// verified; the durable requirements chain keeps both rows for audit
+		// and collapses them per identity on read.
+		let superseded: ReviewRouteEvidence | undefined;
+		if (!retry && slotIndex < 0) {
+			for (const entry of evidence) {
+				if (entry.role !== input.role || entry === retry || !entry.slotId) {
+					continue;
+				}
+				if (!identities.includes(entry.identity)) continue;
+				const candidateIndex = slots.indexOf(entry.slotId);
+				if (candidateIndex >= 0 && candidateIndex < identities.length) {
+					superseded = entry;
+					slotIndex = candidateIndex;
+					break;
+				}
+			}
+		}
 		if (slotIndex >= 0 && slotIndex < identities.length) {
 			const slotId = slots[slotIndex];
 			const identity = identities[slotIndex];
@@ -1204,7 +1521,9 @@ function resolveBackgroundStageBRoute(input: {
 			};
 			prospective = retry
 				? evidence.map((entry) => (entry === retry ? binding! : entry))
-				: [...evidence, binding];
+				: superseded
+					? evidence.map((entry) => (entry === superseded ? binding! : entry))
+					: [...evidence, binding];
 		}
 	}
 	return { route, binding, prospective, legacyUnrouted };
@@ -1289,7 +1608,46 @@ function applyStageBStateCompletion(
 			);
 			continue;
 		}
-		if (binding && !recordStageBRouteEvidence(session, taskId, binding)) {
+		if (binding && preparedRoute !== undefined) {
+			// PR 3919 closeout fence (stale re-record): through the prepared
+			// (post-await) path this binding was installed and settled BEFORE
+			// collectReviewerReceiptFromTranscript awaited. A NEWER settlement
+			// of the same gate cycle can replace the slot's live binding during
+			// that await; re-recording the captured binding would then clobber
+			// that settlement with a stale write. The newer settlement owns the
+			// slot — skip only this re-record (this dispatch's durable evidence
+			// is already published, and the advancement decision below reads the
+			// LIVE array). Direct recovery callers (no preparedRoute) resolve the
+			// binding synchronously against the current live state, so the
+			// fence never applies to them.
+			const liveEntry = getStageBRouteEvidence(session, taskId).find(
+				(entry) =>
+					entry.role === binding.role && entry.identity === binding.identity,
+			);
+			const newerSettlementOwnsSlot =
+				liveEntry !== undefined &&
+				typeof liveEntry.callId === 'string' &&
+				liveEntry.callId.length > 0 &&
+				typeof liveEntry.childSessionId === 'string' &&
+				liveEntry.childSessionId.length > 0 &&
+				typeof liveEntry.generation === 'number' &&
+				(liveEntry.callId !== binding.callId ||
+					liveEntry.childSessionId !== binding.childSessionId ||
+					liveEntry.generation !== binding.generation);
+			if (newerSettlementOwnsSlot) {
+				logger.warn(
+					`[background-stage-b] skipped stale route-evidence re-record for ${taskId}: a newer settlement owns the slot (live call ${liveEntry.callId} vs completed call ${binding.callId ?? 'unknown'})`,
+				);
+			} else if (!recordStageBRouteEvidence(session, taskId, binding)) {
+				logger.warn(
+					`[background-stage-b] route receipt blocked before Stage-B evidence publication for ${taskId}: bounded route evidence capacity exceeded`,
+				);
+				continue;
+			}
+		} else if (
+			binding &&
+			!recordStageBRouteEvidence(session, taskId, binding)
+		) {
 			logger.warn(
 				`[background-stage-b] route receipt blocked before Stage-B evidence publication for ${taskId}: bounded route evidence capacity exceeded`,
 			);
@@ -1312,11 +1670,23 @@ function applyStageBStateCompletion(
 			);
 			continue;
 		}
+		const advancementEvidence = (() => {
+			try {
+				return mergeStageBRouteEvidence(
+					getSettledStageBRouteEvidence(session, taskId),
+					routeEvidenceFromTaskGateRequirements(
+						readTaskGateRequirementsReceiptsSync(directory, taskId),
+					),
+				);
+			} catch {
+				return getSettledStageBRouteEvidence(session, taskId);
+			}
+		})();
 		const advancementDecision = enforcePersistedReviewRouteReceipt({
 			projectRoot: directory,
 			sessionId: parentSessionId,
 			taskId,
-			receipts: getStageBRouteEvidence(session, taskId),
+			receipts: advancementEvidence,
 			enforcementEnabled: routeEnabled,
 			legacyUnrouted,
 			requireEvidenceBindings: true,

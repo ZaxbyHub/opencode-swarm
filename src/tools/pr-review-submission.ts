@@ -485,7 +485,7 @@ async function fetchExistingCommentBodies(
 				};
 			}
 			reviewPage++;
-			endpoints.push(endpoints[1] + '&page=' + reviewPage);
+			endpoints.push(`${endpoints[1]}&page=${reviewPage}`);
 		}
 	}
 	return { bodies, reviews };
@@ -741,6 +741,11 @@ export async function executePrReviewSubmission(
 	const rendererInput: RenderReviewBodyInput = {
 		run_id: runId,
 		pr_head_sha: headSha,
+		// #3844 round-10: the location follows the path-aware rule, which
+		// needs the project directory; without it the renderer falls back
+		// to the plain redactor and re-mangles the deep repository paths
+		// the artifact writer preserved.
+		directory,
 		verdict: event,
 		base_verification:
 			typeof receipt.base_verification === 'string'
@@ -812,7 +817,7 @@ export async function executePrReviewSubmission(
 								directory,
 								path.join('pr-review', runId, 'native-submission.json'),
 							),
-							JSON.stringify({
+							`${JSON.stringify({
 								run_id: runId,
 								head: headSha,
 								repo: repoSlug.toLowerCase(),
@@ -821,7 +826,7 @@ export async function executePrReviewSubmission(
 								body_sha256: createHash('sha256')
 									.update(body.trimEnd())
 									.digest('hex'),
-							}) + '\n',
+							})}\n`,
 						);
 					} catch {
 						return 'write-failed';
