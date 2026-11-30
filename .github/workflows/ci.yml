@@ -633,8 +633,8 @@ jobs:
     # job ceiling — first raise" in docs/ci/merge-queue-policy.md). 40m was
     # 90m before sharding (PR #1245). Issue #1778 H4 wired the
     # previously-orphaned src/** + tests/adversarial trees into this job, and
-    # shards went 4→6 at that point, about ~685 files per shard across 6
-    # shards. Windows unit cells measured ~19-37 min on 2026-10-18 and
+    # shards went 4→6 at that point (the gated inventory measured ~4,100
+    # files, ~685 per shard, on 2026-10-18 and has grown since). Windows unit cells measured ~19-37 min on 2026-10-18 and
     # 30.8-36.7 min in merge-group run 46318850372, whose fifth cell (shard 5) was
     # cancelled at the 40m ceiling. The release workflow's wait for a
     # dispatched ci.yml moves with this number.
