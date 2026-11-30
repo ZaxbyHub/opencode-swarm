@@ -2803,6 +2803,44 @@ async function settleCoder(
 			: { ok: true, record: claim.record, outcome: 'completed and settled' };
 	}
 	if (claim.disposition === 'preserved') {
+		// Issue #3980: on the shared-root failure path the `preserved`
+		// settlement is written FIRST and the record is flipped `stale`
+		// SECOND. appendDelegationTransition swallows its errors and returns
+		// null, so a lock timeout or a crash between the two writes strands a
+		// `completed` + `preserved` record: `completed` is not sweepable and
+		// a preserved settlement deliberately holds its admission slot
+		// (F-001), so nothing ever frees the slot — the
+		// PARALLEL_SLOTS_EXHAUSTED work stoppage of the #3979 family,
+		// residual shape. The replay arm is the retry point: when the
+		// settlement outcome is a FAILED shared-root attribution and the
+		// flip is provably still missing, complete it.
+		const preservedSettlement = claim.record.coderSettlement;
+		if (
+			claim.record.status === 'completed' &&
+			preservedSettlement?.state === 'preserved' &&
+			preservedSettlement.outcome?.kind === 'shared-root' &&
+			preservedSettlement.outcome.result === 'failed'
+		) {
+			// INTENTIONAL-EVENTLESS post-claim terminal→terminal flip (issue
+			// #2700 disposition, same as the original flip on the failure
+			// path below): the record keeps the typed terminal event from the
+			// claim that opened this settlement.
+			const flipped = await appendDelegationTransition(
+				directory,
+				claim.record.correlationId,
+				{ status: 'stale' },
+			);
+			if (flipped) {
+				return {
+					ok: false,
+					record: flipped,
+					outcome: `stale: ${
+						preservedSettlement.outcome.reason ??
+						'coder attribution failed'
+					} (lost stale flip completed on replay)`,
+				};
+			}
+		}
 		return { ok: false, record: claim.record, outcome: 'settlement preserved' };
 	}
 	record = claim.record;
