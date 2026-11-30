@@ -20,17 +20,24 @@ import {
 	EXACT_MATCHER_OUTPUT,
 	expectAKill,
 	expectNotAKill,
+	GENUINE_OUTPUT,
 	INDENTED_ERROR_OUTPUT,
+	INNOCUOUS_OUTPUT,
+	INTERVENING_RECORD_OUTPUT,
 	LATE_UNHANDLED_OUTPUT,
 	PAIR_AFTER_STACK_OUTPUT,
 	PAIR_BEFORE_STACK_OUTPUT,
 	PIN_PREFIXED_HEADER_OUTPUT,
 	QUOTED_PROCESS_FAILURE_OUTPUT,
+	RECORDS_OUTPUT,
 	SECOND_ASSERTION_HEADER_OUTPUT,
 	SECOND_ERROR_HEADER_OUTPUT,
+	STARTUP_MARKER_OUTPUT,
 	STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT,
 	STARTUP_TEXT_AFTER_A_RESULT_OUTPUT,
 	TIMEOUT_MARKER_OUTPUT,
+	WITH_RECORD_OUTPUT,
+	WITHOUT_RECORD_OUTPUT,
 } from '../../helpers/mock-kill-verdicts';
 import {
 	_internals,
@@ -127,17 +134,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// its diagnostic pair. The pair is what an assertion carries, so the
 		// record does not make the block a diagnostic — and a rule that
 		// stopped at the record would credit the wrong text.
-		const output = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'error: an intermediate child record',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const output = INTERVENING_RECORD_OUTPUT;
 
 		expectNotAKill(output);
 	});
@@ -156,15 +153,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// failure when the child printed them BEFORE any test ran. An
 		// assertion whose expected value quotes them is a genuine kill.
 		for (const marker of ['Cannot find module', 'ENOENT']) {
-			const output = [
-				'error: expect(received).toBe(expected)',
-				'',
-				`Expected: ${marker}`,
-				'Received: something else',
-				'',
-				'      at <anonymous>',
-				`(fail) ${AGENTS_TEST} [0.50ms]`,
-			].join('\n');
+			const output = STARTUP_MARKER_OUTPUT(marker);
 
 			expectAKill(
 				output,
@@ -221,33 +210,13 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// everything from the header to the end of the block, so a record in this
 		// interval was erased along with the diagnostic - and the phrase was
 		// never seen, so a child that broke was credited with a kill.
-		const WITH_RECORD = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			// The child's own record, AFTER the header and BEFORE the result line.
-			'Unhandled error between tests',
-			`      at ${AGENTS_TEST}`,
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const WITH_RECORD = WITH_RECORD_OUTPUT;
 
 		expectNotAKill(WITH_RECORD);
 
 		// The positive control: the SAME output without the record is a kill, so
 		// the record is what decides it - the diagnostic alone does not.
-		const WITHOUT_RECORD = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`      at ${AGENTS_TEST}`,
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const WITHOUT_RECORD = WITHOUT_RECORD_OUTPUT;
 		expectAKill(WITHOUT_RECORD);
 	});
 
@@ -295,11 +264,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// follows it. A record that happens to begin with a character bun also
 		// uses - "- ", "+ " - is the child's, and a broken child must not be
 		// credited with a kill because its record was discarded.
-		const RECORDS = [
-			'- Unhandled error between tests',
-			'+ Unhandled error between tests',
-			'timed out after 120000ms',
-		];
+		const RECORDS = RECORDS_OUTPUT;
 		for (const record of RECORDS) {
 			const output = [
 				'error: expect(received).toBe(expected)',
@@ -320,17 +285,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// LOOKS like bun output carries no failure phrase, so it does not
 		// disqualify the kill. The record is kept - it is the phrase, not the
 		// record's shape, that decides.
-		const innocuous = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			'      at some/frame.ts:1:1',
-			`      at ${AGENTS_TEST}`,
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const innocuous = INNOCUOUS_OUTPUT;
 		expectAKill(innocuous);
 	});
 
@@ -357,15 +312,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {
 		// Every guard in the criterion must be pinned by a control, or removing
 		// it would leave the suite green.
-		const GENUINE = [
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: true',
-			'Received: false',
-			'',
-			'      at <anonymous>',
-			`(fail) ${AGENTS_TEST} [0.50ms]`,
-		].join('\n');
+		const GENUINE = GENUINE_OUTPUT;
 
 		const base = { status: 1, signal: null, error: null };
 
@@ -432,6 +379,24 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		}
 	});
 
+	test("the launch adapter carries the child's EXIT STATUS through", () => {
+		// The status is the child's own, not a normalised one: a runner
+		// that squashed every nonzero status to 1 would report a child that
+		// exited 7 as one that exited 1.
+		const realSpawn = _internals.spawn;
+		_internals.spawn = () => ({
+			status: 7,
+			signal: null,
+			stdout: null,
+			stderr: null,
+		});
+		try {
+			expect(runPin('unused-root').status).toBe(7);
+		} finally {
+			_internals.spawn = realSpawn;
+		}
+	});
+
 	test("the launch adapter carries the child's SPAWN ERROR through", () => {
 		// A child that could not be started has no output to judge, so the
 		// criterion refuses it — which depends on the adapter.
@@ -466,6 +431,10 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			['changed.md', 'now'],
 		]);
 		expect(changedFiles(before, after)).toEqual(['changed.md']);
+		// A CRLF line is not an LF line: the comparison reads the bytes.
+		expect(
+			changedFiles(new Map([['foo', 'a\n']]), new Map([['foo', 'a\r\n']])),
+		).toEqual(['foo']);
 	});
 
 	test("a PASSING test's result cuts the block before it", () => {
@@ -488,13 +457,43 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('each grader REFUSES the other verdict', () => {
 		// A grader that asserted nothing would satisfy every fixture that
 		// uses it, so each grader is fed the OTHER verdict and must refuse.
-		expect(() => expectNotAKill(STARTUP_TEXT_AFTER_A_RESULT_OUTPUT)).toThrow();
-		expect(() => expectAKill(EARLIER_PASSING_TEST_OUTPUT)).toThrow();
+		expect(() => expectNotAKill(STARTUP_TEXT_AFTER_A_RESULT_OUTPUT)).toThrow(
+			/Expected/,
+		);
+		expect(() => expectAKill(EARLIER_PASSING_TEST_OUTPUT)).toThrow(/Expected/);
+		// And a grader that refused ONE exact output — the very output the
+		// fixture above uses — and passed everything else would satisfy that
+		// fixture too. So each grader is fed the other verdict with a
+		// banner in front of it, and must still refuse.
+		expect(() =>
+			expectNotAKill(`bun banner\n${STARTUP_TEXT_AFTER_A_RESULT_OUTPUT}`),
+		).toThrow();
+		expect(() =>
+			expectAKill(`bun banner\n${EARLIER_PASSING_TEST_OUTPUT}`),
+		).toThrow();
 	});
 
 	test('startup-looking text after a PASSING result is not a startup failure', () => {
 		// The boundary is any RESULT line — a passing one as much as a
 		// failing one.
 		expectAKill(STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT);
+	});
+
+	test('a diagnostic line whose word merely STARTS with Expected is not a pair', () => {
+		// The PAIR is `Expected:` and `Received:`. A line that merely
+		// starts with the same letters — `Expectedness:` — is not the
+		// diagnostic's first half, and a scan that matched it would credit
+		// a block with no diagnostic at all.
+		expectNotAKill(
+			[
+				'error: expect(received).toBe(expected)',
+				'',
+				'Expectedness: true',
+				'Received: false',
+				'',
+				'      at <anonymous>',
+				`(fail) ${AGENTS_TEST} [0.50ms]`,
+			].join('\n'),
+		);
 	});
 });

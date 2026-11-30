@@ -192,6 +192,17 @@ describe('the Markdown paragraph splitter', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('the VISIBLE prose keeps the SOURCE ORDER and the list items', () => {
+		// The accessor returns what a reader sees, in the order the source
+		// states it: a sorted list of paragraphs would not be the document.
+		expect(operativeText('Zeta.\n\nAlpha.')).toBe('Zeta.\nAlpha.');
+		// A list item is prose, and the release fragment states its
+		// statements as bullets.
+		expect(operativeText('- a bullet\n\nVisible.')).toContain('- a bullet');
+		// THREE columns are prose: the indented-code threshold is four.
+		expect(operativeText('   Visible.')).toBe('Visible.');
+	});
+
 	test('the VISIBLE prose excludes a hidden container and a heading', () => {
 		// The accessor the release pin uses must return only what a reader
 		// can SEE: a hidden container's text and a heading's text are not

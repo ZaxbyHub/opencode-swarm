@@ -70,6 +70,7 @@
  * is stated rather than papered over.
  */
 import { expect } from 'bun:test';
+import { existsSync } from 'node:fs';
 import {
 	_internals,
 	AGENTS_REL,
@@ -118,8 +119,10 @@ export function assertFileBindingIsLoadBearing(
 		// was never launched at all.
 		return { ...run, output: `sentinel-${launches}` };
 	};
+	const spawnCwds: (string | undefined)[] = [];
 	_internals.spawn = (command, args, spawnOptions) => {
 		childStarts += 1;
+		spawnCwds.push(spawnOptions.cwd);
 		return realSpawn(command, args, spawnOptions);
 	};
 	try {
@@ -390,5 +393,15 @@ export function assertFileBindingIsLoadBearing(
 		for (const tree of scratchTrees) {
 			removeTreeWithRetry(tree);
 		}
+		// Every tree this control built is GONE, and every child was spawned
+		// in the root it was launched in. A runner that left the last tree
+		// behind, or spawned the child somewhere else, would satisfy every
+		// other assertion here.
+		for (const tree of scratchTrees) {
+			expect(existsSync(tree)).toBe(false);
+		}
+		spawnCwds.forEach((cwd, index) => {
+			expect(cwd).toBe(launchRoots[index]);
+		});
 	}
 }

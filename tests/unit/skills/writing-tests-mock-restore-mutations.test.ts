@@ -98,8 +98,11 @@ type Mutation = {
 	 * failing. A leg that HIDES a surface must leave the surface's content
 	 * in place: a leg that DELETED it fails the pin the same way, and the
 	 * pin's failure would not say which the leg did.
+	 *
+	 * It receives the MUTATED files, so it reads the actual content rather
+	 * than a value the leg captured.
 	 */
-	expectApplied?: () => void;
+	expectApplied?: (files: Map<string, string>) => void;
 };
 
 function replaceOnce(text: string, old: string, next: string): string {
@@ -108,12 +111,6 @@ function replaceOnce(text: string, old: string, next: string): string {
 	}
 	return text.replace(old, next);
 }
-
-// What the comment leg wrapped, and what it wrapped. They start at a value
-// no unwrap can produce, so a leg that never set them FAILS its own
-// assertion instead of passing vacuously.
-let WRAPPED_FRAGMENT = 'the leg never ran';
-let WRAPPED_FRAGMENT_PREIMAGE = 'the leg never ran either';
 
 const MUTATIONS: Mutation[] = [
 	{
@@ -140,19 +137,16 @@ const MUTATIONS: Mutation[] = [
 		apply: (f) => {
 			const original = f.get(FRAGMENT_REL) ?? '';
 			f.set(FRAGMENT_REL, `<!--\n${original}\n-->`);
+		},
+		expectApplied: (f) => {
 			// The leg WRAPS the fragment: the content is still inside it, so
 			// a reader who unwraps it finds the original. A leg that DELETED
 			// the content would fail the pin the same way, and the pin's
-			// failure would not say which the leg did.
-			WRAPPED_FRAGMENT = f.get(FRAGMENT_REL) ?? '';
-			WRAPPED_FRAGMENT_PREIMAGE = original;
-		},
-		expectApplied: () => {
-			const unwrapped = WRAPPED_FRAGMENT.replace(/^<!--\n/, '').replace(
-				/\n-->$/,
-				'',
-			);
-			expect(unwrapped).toBe(WRAPPED_FRAGMENT_PREIMAGE);
+			// failure would not say which the leg did. The check reads the
+			// MUTATED file, so a leg that reconstructed the expected value
+			// cannot satisfy it.
+			const original = readSurfaces(REPO).get(FRAGMENT_REL) ?? '';
+			expect(f.get(FRAGMENT_REL)).toBe(`<!--\n${original}\n-->`);
 		},
 	},
 	{
@@ -379,6 +373,43 @@ afterEach(() => {
 });
 
 describe('the guidance text pin bites, and only bites', () => {
+	test("the harness CALLS a leg's own check on what its edit did", () => {
+		// The harness runs a leg's edit check, so a driver that stopped
+		// calling it would leave every leg passing — and a leg that hid a
+		// surface by DELETING it would satisfy its own check.
+		let calls = 0;
+		const outcome = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL],
+				apply: (f) => {
+					f.set(SKILL_REL, `${f.get(SKILL_REL) ?? ''} `);
+				},
+				expectApplied: () => {
+					calls += 1;
+				},
+			},
+			REPO,
+		);
+		// The leg built a scratch tree, so the suite owns its removal.
+		scratch = outcome.scratch;
+		expect(calls).toBe(1);
+	}, 180_000);
+
+	test("the comment leg's own check refuses a fragment it did not wrap", () => {
+		// The check reads the MUTATED file, so it catches a leg that DELETED
+		// the fragment instead of wrapping it. A check that compared the file
+		// with itself would satisfy every leg — so it is exercised here
+		// against a map whose fragment carries no content at all.
+		const leg = MUTATIONS.find(
+			(m) =>
+				m.label === 'release fragment: hide every statement in an HTML comment',
+		);
+		expect(leg).toBeDefined();
+		expect(leg?.expectApplied).toBeDefined();
+		const emptied = new Map<string, string>([[FRAGMENT_REL, '<!-- -->']]);
+		expect(() => leg?.expectApplied?.(emptied)).toThrow();
+	});
+
 	test('the unmutated pin passes (the control)', () => {
 		scratch = buildScratch(readSurfaces(REPO));
 		const run = runPin(scratch);
@@ -396,8 +427,6 @@ describe('the guidance text pin bites, and only bites', () => {
 			scratch = outcome.scratch;
 			expect(outcome.rejected).toBeNull();
 			const run = outcome.run as PinRun;
-			// A leg may also say what its edit DID, beyond the pin failing.
-			mutation.expectApplied?.();
 			expect(run.status).not.toBe(0);
 			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 			// The failure's OWN diagnostic must name the FRAGMENT this leg

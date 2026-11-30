@@ -226,6 +226,81 @@ export const STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT: string = [
 	`(fail) ${AGENTS_TEST} [0.50ms]`,
 ].join('\n');
 
+export const INTERVENING_RECORD_OUTPUT: string = [
+	'error: expect(received).toBe(expected)',
+	'',
+	'error: an intermediate child record',
+	'',
+	'Expected: true',
+	'Received: false',
+	'',
+	'      at <anonymous>',
+	`(fail) ${AGENTS_TEST} [0.50ms]`,
+].join('\n');
+
+export function STARTUP_MARKER_OUTPUT(marker: string): string {
+	return [
+		'error: expect(received).toBe(expected)',
+		'',
+		`Expected: ${marker}`,
+		'Received: something else',
+		'',
+		'      at <anonymous>',
+		`(fail) ${AGENTS_TEST} [0.50ms]`,
+	].join('\n');
+}
+
+export const WITH_RECORD_OUTPUT: string = [
+	'error: expect(received).toBe(expected)',
+	'',
+	'Expected: true',
+	'Received: false',
+	'',
+	'      at <anonymous>',
+	// The child's own record, AFTER the header and BEFORE the result line.
+	'Unhandled error between tests',
+	`      at ${AGENTS_TEST}`,
+	`(fail) ${AGENTS_TEST} [0.50ms]`,
+].join('\n');
+
+export const WITHOUT_RECORD_OUTPUT: string = [
+	'error: expect(received).toBe(expected)',
+	'',
+	'Expected: true',
+	'Received: false',
+	'',
+	'      at <anonymous>',
+	`      at ${AGENTS_TEST}`,
+	`(fail) ${AGENTS_TEST} [0.50ms]`,
+].join('\n');
+
+export const RECORDS_OUTPUT: string[] = [
+	'- Unhandled error between tests',
+	'+ Unhandled error between tests',
+	'timed out after 120000ms',
+];
+
+export const INNOCUOUS_OUTPUT: string = [
+	'error: expect(received).toBe(expected)',
+	'',
+	'Expected: true',
+	'Received: false',
+	'',
+	'      at <anonymous>',
+	'      at some/frame.ts:1:1',
+	`      at ${AGENTS_TEST}`,
+	`(fail) ${AGENTS_TEST} [0.50ms]`,
+].join('\n');
+
+export const GENUINE_OUTPUT: string = [
+	'error: expect(received).toBe(expected)',
+	'',
+	'Expected: true',
+	'Received: false',
+	'',
+	'      at <anonymous>',
+	`(fail) ${AGENTS_TEST} [0.50ms]`,
+].join('\n');
 /** The synthetic output is NOT a scoped kill. */
 export function expectNotAKill(output: string, message?: string): void {
 	expect(

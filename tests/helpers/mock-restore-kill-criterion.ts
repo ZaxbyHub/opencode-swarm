@@ -496,12 +496,24 @@ export function runMutationLeg(
 	leg: {
 		expectChangedFiles?: string[];
 		apply: (files: Map<string, string>) => void;
+		/**
+		 * An OPTIONAL assertion about what the edit DID, beyond the pin
+		 * failing. It runs HERE, where the mutated files are in hand, so it
+		 * reads the ACTUAL content rather than a value the leg captured:
+		 * a leg that reconstructed the expected value satisfied its own
+		 * check.
+		 */
+		expectApplied?: (files: Map<string, string>) => void;
 	},
 	repo: string,
 ): LegRun {
 	const files = readSurfaces(repo);
 	const before = new Map(files);
 	leg.apply(files);
+	// The leg's own check about what its edit DID runs here, where the
+	// mutated files are in hand. A driver that never called it would leave
+	// every leg passing, so a shipped test proves the call happens.
+	leg.expectApplied?.(files);
 	const changed = changedFiles(before, files);
 	const expected = leg.expectChangedFiles ?? [];
 	// The ORDER is incidental on BOTH sides. The contract is that the leg's
