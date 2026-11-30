@@ -82,6 +82,37 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		).toBe(false);
 	});
 
+	test('a SECOND error header in the block is not a kill', () => {
+		// bun prints a failing test's diagnostic between the previous RESULT
+		// line and its own, so the boundary says whose output it is. bun
+		// stopped printing the result line of a PASSING test in 1.3.14, and
+		// the repository's engines allow that version: an earlier test's
+		// diagnostic and the named test's own error then land in the SAME
+		// block, and the earlier one's assertion-shaped PAIR would be
+		// credited to the named test — a FALSE KILL. Two error headers in one
+		// block mean the output cannot say which test produced which
+		// diagnostic, so no kill is credited: an ambiguous attribution is
+		// not evidence.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			'error: the named test threw',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(false);
+	});
+
 	test('a startup marker quoted by an ASSERTION does not reject the kill', () => {
 		// The words "Cannot find module" and "ENOENT" are only a STARTUP
 		// failure when the child printed them BEFORE any test ran. An

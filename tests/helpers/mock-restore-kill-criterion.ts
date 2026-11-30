@@ -360,6 +360,20 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		ASSERTION_SIGNATURES.some((sig) => line.trim().startsWith(sig)),
 	);
 	const isAssertionFailure = headerIndex >= 0;
+	// The diagnostic must be ATTRIBUTABLE to the named test. bun prints a
+	// failing test's diagnostic between the previous RESULT line and its own,
+	// so the per-test boundary says whose output it is. bun stopped printing
+	// the result line of a PASSING test in 1.3.14, and the repository's
+	// engines allow that version: without the boundary, an earlier test's
+	// diagnostic and the named test's own error end up in the SAME block, and
+	// the earlier one's assertion-shaped PAIR would be credited to the named
+	// test — a FALSE KILL. So when the block carries MORE THAN ONE error
+	// header, the output cannot say which test produced which diagnostic, and
+	// NO kill is credited: an ambiguous attribution is not evidence.
+	const errorHeaders = lines.filter((line) =>
+		line.trim().startsWith('error: '),
+	);
+	const attributionIsUnambiguous = errorHeaders.length <= 1;
 	// bun separates an ASSERTION's diagnostic from its `error:` header with a
 	// BLANK LINE, and then prints a PAIR of diagnostic lines. An exception's
 	// message is printed under the same header, so a message line that happens
@@ -397,6 +411,7 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 		failedLines.length > 0 &&
 		namesTheExpectedTest &&
 		isAssertionFailure &&
+		attributionIsUnambiguous &&
 		hasDiagnostic &&
 		terminatedNormally &&
 		notATimeout &&
