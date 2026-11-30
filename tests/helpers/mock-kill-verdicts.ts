@@ -209,6 +209,23 @@ export const STARTUP_TEXT_AFTER_A_RESULT_OUTPUT: string = [
 	`(fail) ${AGENTS_TEST} [0.50ms]`,
 ].join('\n');
 
+/**
+ * A child's output in which an EARLIER PASSING test printed a record that
+ * reads like a startup failure, and then the named test failed with a
+ * genuine assertion.
+ */
+export const STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT: string = [
+	'(pass) an earlier test [0.50ms]',
+	'example ENOENT log',
+	'error: expect(received).toBe(expected)',
+	'',
+	'Expected: true',
+	'Received: false',
+	'',
+	'      at <anonymous>',
+	`(fail) ${AGENTS_TEST} [0.50ms]`,
+].join('\n');
+
 /** The synthetic output is NOT a scoped kill. */
 export function expectNotAKill(output: string, message?: string): void {
 	expect(

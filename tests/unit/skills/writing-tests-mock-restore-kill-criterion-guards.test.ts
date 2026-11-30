@@ -28,6 +28,7 @@ import {
 	QUOTED_PROCESS_FAILURE_OUTPUT,
 	SECOND_ASSERTION_HEADER_OUTPUT,
 	SECOND_ERROR_HEADER_OUTPUT,
+	STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT,
 	STARTUP_TEXT_AFTER_A_RESULT_OUTPUT,
 	TIMEOUT_MARKER_OUTPUT,
 } from '../../helpers/mock-kill-verdicts';
@@ -431,6 +432,24 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		}
 	});
 
+	test("the launch adapter carries the child's SPAWN ERROR through", () => {
+		// A child that could not be started has no output to judge, so the
+		// criterion refuses it — which depends on the adapter.
+		const realSpawn = _internals.spawn;
+		_internals.spawn = () => ({
+			status: null,
+			signal: null,
+			stdout: null,
+			stderr: null,
+			error: new Error('test spawn error'),
+		});
+		try {
+			expect(runPin('unused-root').error).toBe('test spawn error');
+		} finally {
+			_internals.spawn = realSpawn;
+		}
+	});
+
 	test('an EMPTY file that was added, and one that was deleted, are changes', () => {
 		// The comparison reads the two maps by KEY, and an absent key is not
 		// the same thing as an empty value: a file that was added with no
@@ -440,6 +459,13 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		const empty = new Map([['empty.md', '']]);
 		expect(changedFiles(new Map(), empty)).toEqual(['empty.md']);
 		expect(changedFiles(empty, new Map())).toEqual(['empty.md']);
+		// An UNCHANGED empty file is not a change.
+		const before = new Map([['empty.md', '']]);
+		const after = new Map([
+			['empty.md', ''],
+			['changed.md', 'now'],
+		]);
+		expect(changedFiles(before, after)).toEqual(['changed.md']);
 	});
 
 	test("a PASSING test's result cuts the block before it", () => {
@@ -456,5 +482,19 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// startup failure but was printed AFTER a result line is the child's
 		// own record, and it must not refuse the genuine assertion beside it.
 		expectAKill(STARTUP_TEXT_AFTER_A_RESULT_OUTPUT);
+	});
+	// The fifteenth and sixteenth test engineers' survivors, as fixtures.
+
+	test('each grader REFUSES the other verdict', () => {
+		// A grader that asserted nothing would satisfy every fixture that
+		// uses it, so each grader is fed the OTHER verdict and must refuse.
+		expect(() => expectNotAKill(STARTUP_TEXT_AFTER_A_RESULT_OUTPUT)).toThrow();
+		expect(() => expectAKill(EARLIER_PASSING_TEST_OUTPUT)).toThrow();
+	});
+
+	test('startup-looking text after a PASSING result is not a startup failure', () => {
+		// The boundary is any RESULT line — a passing one as much as a
+		// failing one.
+		expectAKill(STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT);
 	});
 });

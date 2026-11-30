@@ -10,6 +10,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	isOperativeGuidance,
+	operativeText,
 	paragraphContaining,
 	paragraphs,
 } from '../../helpers/markdown-guidance-paragraphs';
@@ -184,6 +185,31 @@ describe('the Markdown paragraph splitter', () => {
 		const md = [
 			'',
 			'    The code block carries the marker and every fragment',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('the VISIBLE prose excludes a hidden container and a heading', () => {
+		// The accessor the release pin uses must return only what a reader
+		// can SEE: a hidden container's text and a heading's text are not
+		// operative prose, so a fragment reduced to either would satisfy it.
+		expect(operativeText('Visible.\n\n<div hidden>Secret.</div>\n')).toBe(
+			'Visible.',
+		);
+		expect(operativeText('# Heading.\n\n> Quoted.\n\nVisible.\n')).toBe(
+			'Visible.',
+		);
+	});
+
+	test('a marker inside a code block indented by a space and a tab is not accepted', () => {
+		// The width is counted in COLUMNS, so a tab counts as four wherever
+		// it appears — not only at the start of the line.
+		const md = [
+			'',
+			' \tThe code block carries the marker and every fragment',
 			'',
 			'The prose after it does not.',
 		].join('\n');

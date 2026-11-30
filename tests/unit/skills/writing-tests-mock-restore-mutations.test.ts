@@ -93,6 +93,13 @@ type Mutation = {
 	 */
 	expectChangedFiles: string[];
 	apply: (files: Map<string, string>) => void;
+	/**
+	 * An OPTIONAL assertion about what the leg's edit DID, beyond the pin
+	 * failing. A leg that HIDES a surface must leave the surface's content
+	 * in place: a leg that DELETED it fails the pin the same way, and the
+	 * pin's failure would not say which the leg did.
+	 */
+	expectApplied?: () => void;
 };
 
 function replaceOnce(text: string, old: string, next: string): string {
@@ -101,6 +108,12 @@ function replaceOnce(text: string, old: string, next: string): string {
 	}
 	return text.replace(old, next);
 }
+
+// What the comment leg wrapped, and what it wrapped. They start at a value
+// no unwrap can produce, so a leg that never set them FAILS its own
+// assertion instead of passing vacuously.
+let WRAPPED_FRAGMENT = 'the leg never ran';
+let WRAPPED_FRAGMENT_PREIMAGE = 'the leg never ran either';
 
 const MUTATIONS: Mutation[] = [
 	{
@@ -124,8 +137,39 @@ const MUTATIONS: Mutation[] = [
 		expectFail: FRAGMENT_TEST,
 		expectChangedFiles: [FRAGMENT_REL],
 		expectDiagnostic: 'Expected to contain:',
+		apply: (f) => {
+			const original = f.get(FRAGMENT_REL) ?? '';
+			f.set(FRAGMENT_REL, `<!--\n${original}\n-->`);
+			// The leg WRAPS the fragment: the content is still inside it, so
+			// a reader who unwraps it finds the original. A leg that DELETED
+			// the content would fail the pin the same way, and the pin's
+			// failure would not say which the leg did.
+			WRAPPED_FRAGMENT = f.get(FRAGMENT_REL) ?? '';
+			WRAPPED_FRAGMENT_PREIMAGE = original;
+		},
+		expectApplied: () => {
+			const unwrapped = WRAPPED_FRAGMENT.replace(/^<!--\n/, '').replace(
+				/\n-->$/,
+				'',
+			);
+			expect(unwrapped).toBe(WRAPPED_FRAGMENT_PREIMAGE);
+		},
+	},
+	{
+		label: 'release fragment: delete ONLY the re-enters-itself consequence',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
 		apply: (f) =>
-			f.set(FRAGMENT_REL, `<!--\n${f.get(FRAGMENT_REL) ?? ''}\n-->`),
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'delegates through the live namespace\n  re-enters itself',
+					'delegates through the live namespace\n  misbehaves',
+				),
+			),
 	},
 	{
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
@@ -352,6 +396,8 @@ describe('the guidance text pin bites, and only bites', () => {
 			scratch = outcome.scratch;
 			expect(outcome.rejected).toBeNull();
 			const run = outcome.run as PinRun;
+			// A leg may also say what its edit DID, beyond the pin failing.
+			mutation.expectApplied?.();
 			expect(run.status).not.toBe(0);
 			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
 			// The failure's OWN diagnostic must name the FRAGMENT this leg
