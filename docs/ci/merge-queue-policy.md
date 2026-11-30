@@ -255,10 +255,13 @@ under 50 minutes. Record the cells' durations from that build here.
 **Self-hosted pool cells.** The ceiling also applies to macOS shards routed
 to the self-hosted pool (`UNIT_MAC_POOL`), so a hung pool cell can now hold a
 Mac slot for 50 minutes rather than 40. At the worst case of three entries x
-three shards on four slots, three rounds at the ceiling is 150 minutes against
-the queue's 180-minute status-check timeout. That pool's own stop rule (any
+three shards on four slots, three rounds at the ceiling is 150 minutes of the
+queue's 180-minute status-check timeout, before the `quality` job ahead of
+`unit` and other pool-routed jobs are counted. That pool's own stop rule (any
 merge group older than 60 minutes with a pool cell unassigned or running)
-turns the pool off well before that bound.
+prompts the operator to turn the pool off and dequeue in-flight groups well
+before that bound; switching it off alone does not re-route a group already
+built.
 
 **Stop rule.** If a cell is killed at 50m, classify the failure first and do
 not answer it with a higher number on this record; bring a new one. More unit
