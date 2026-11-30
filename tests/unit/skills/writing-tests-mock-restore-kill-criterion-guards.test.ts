@@ -14,6 +14,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
+import { expectAKill, expectNotAKill } from '../../helpers/mock-kill-verdicts';
 import {
 	AGENTS_TEST,
 	changedFiles,
@@ -74,12 +75,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.60ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(false);
+		expectNotAKill(output);
 	});
 
 	test('a SECOND error header in the block is not a kill', () => {
@@ -105,12 +101,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(false);
+		expectNotAKill(output);
 	});
 
 	test("a SECOND ASSERTION header is not credited as the named test's evidence", () => {
@@ -135,12 +126,71 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(false);
+		expectNotAKill(output);
+	});
+
+	test("a second PIN-PREFIXED header is not credited as the named test's evidence", () => {
+		// The pin's own message carries its own prefix, so a block can hold
+		// the pin's header AND another header with the SAME prefix. The rule
+		// refuses every block that carries more than one error header, and
+		// this is the shape where a "second header with a custom prefix" rule
+		// would be tempted to credit the second one.
+		const output = [
+			'error: swarm-guidance-pin: the AGENTS.md guidance is missing a fragment',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			'error: swarm-guidance-pin: another fragment is missing',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expectNotAKill(output);
+	});
+
+	test('an INTERVENING child record does not become the assertion evidence', () => {
+		// The child's OWN record may sit between the assertion's header and
+		// its diagnostic pair. The pair is what an assertion carries, so the
+		// record does not make the block a diagnostic — and a rule that
+		// stopped at the record would credit the wrong text.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'error: an intermediate child record',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expectNotAKill(output);
+	});
+
+	test('an INDENTED error line after a legitimate pair is not a second header', () => {
+		// A stack frame can be indented. Only an UNINDENTED `error: ` line is
+		// a header, so an indented one must not make the block ambiguous.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			'    error: an indented line in the stack',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+
+		expectNotAKill(output);
 	});
 
 	test('a startup marker quoted by an ASSERTION does not reject the kill', () => {
@@ -158,13 +208,10 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 				`(fail) ${AGENTS_TEST} [0.50ms]`,
 			].join('\n');
 
-			expect(
-				isScopedKill(
-					{ status: 1, signal: null, error: null, output },
-					AGENTS_TEST,
-				),
+			expectAKill(
+				output,
 				`an assertion quoting ${marker} must still be a kill`,
-			).toBe(true);
+			);
 		}
 	});
 
@@ -182,13 +229,10 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
+		expectAKill(
+			output,
 			'an assertion quoting "timed out" must still be a kill',
-		).toBe(true);
+		);
 	});
 
 	test('a diagnostic pair AFTER the stack frame is not the diagnostic', () => {
@@ -208,12 +252,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(false);
+		expectNotAKill(output);
 	});
 
 	test('a diagnostic pair BEFORE the stack frame IS the diagnostic', () => {
@@ -230,12 +269,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(true);
+		expectAKill(output);
 	});
 
 	test('a LATE unhandled error between tests is not a kill', () => {
@@ -255,12 +289,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			'Unhandled error between tests',
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(false);
+		expectNotAKill(output);
 	});
 
 	test('a process-failure record INSIDE the diagnostic interval is not a kill', () => {
@@ -282,12 +311,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output: WITH_RECORD },
-				AGENTS_TEST,
-			),
-		).toBe(false);
+		expectNotAKill(WITH_RECORD);
 
 		// The positive control: the SAME output without the record is a kill, so
 		// the record is what decides it - the diagnostic alone does not.
@@ -301,12 +325,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`      at ${AGENTS_TEST}`,
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output: WITHOUT_RECORD },
-				AGENTS_TEST,
-			),
-		).toBe(true);
+		expectAKill(WITHOUT_RECORD);
 	});
 
 	test('an assertion that QUOTES a process-failure phrase is still a kill', () => {
@@ -325,12 +344,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
 
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output },
-				AGENTS_TEST,
-			),
-		).toBe(true);
+		expectAKill(output);
 	});
 
 	test('the changed-file comparison detects a no-op and a wrong-file edit', () => {
@@ -384,12 +398,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 				`(fail) ${AGENTS_TEST} [0.50ms]`,
 			].join('\n');
 
-			expect(
-				isScopedKill(
-					{ status: 1, signal: null, error: null, output },
-					AGENTS_TEST,
-				),
-			).toBe(false);
+			expectNotAKill(output);
 		}
 
 		// The other side of the same rule: an innocuous record that merely
@@ -407,12 +416,7 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			`      at ${AGENTS_TEST}`,
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
-		expect(
-			isScopedKill(
-				{ status: 1, signal: null, error: null, output: innocuous },
-				AGENTS_TEST,
-			),
-		).toBe(true);
+		expectAKill(innocuous);
 	});
 
 	test('the changed-file comparison detects a DELETED file', () => {

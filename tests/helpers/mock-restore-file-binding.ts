@@ -4,7 +4,7 @@
  * The runner's file-binding check is what keeps a leg honest: a leg that
  * edits a file it does not declare must be REJECTED, and the child pin must
  * not be launched for it. This helper exercises that check through the runner
- * itself, in EIGHT cases — and each of them exists because the case before it
+ * itself, in TWELVE cases — and each of them exists because the case before it
  * could not distinguish a runner that checks the right thing from a runner
  * that checks the wrong thing for the right-looking reason:
  *
@@ -28,6 +28,21 @@
  *      side, so a runner that compared the first sorted path and nothing else
  *      would accept it;
  *
+ *   4b. a leg whose two sets share their LAST sorted path, and differ in the
+ *      first, is rejected too: a comparator that looked at either end of the
+ *      sorted sets would accept it;
+ *
+ *   4c. a leg whose declaration differs from the edited path only in CASE is
+ *      rejected: the binding is EXACT, so a comparator that lowercased both
+ *      sides would accept it;
+ *
+ *   4d. a leg that DECLARES a path that does not exist, while another file is
+ *      edited, is rejected: the two sets differ, and no child starts;
+ *
+ *   4e. a leg whose changed path did not exist BEFORE the edit, against a
+ *      declaration of a different file, is rejected: the two sets differ, and
+ *      no child starts;
+ *
  *   5. a leg that changes a file and then RESTORES its exact original content
  *      is rejected, and its changed set is EMPTY: the binding is against the
  *      FINAL content, so a change that leaves nothing behind changes
@@ -35,7 +50,9 @@
  *
  *   6. a leg that edits exactly what it declares IS accepted and IS launched
  *      — without it, a runner that never launches anything would satisfy
- *      case 1;
+ *      case 1. Its CHANGED set and its SCRATCH tree are asserted as well: a
+ *      runner that dropped the changed set, or that handed back an empty
+ *      scratch tree, would still accept the leg and still launch it;
  *
  *   7. a SECOND accepted leg, declaring a different file, is accepted and
  *      launched too, so the launch count is observed across two accepted
@@ -215,6 +232,42 @@ export function assertFileBindingIsLoadBearing(
 		expect(launches).toBe(0);
 		expect(childStarts).toBe(0);
 
+		// 4d — a declaration naming a path that DOES NOT EXIST, while
+		// another file is edited. The declared set and the changed set differ,
+		// so the leg is rejected and no child starts.
+		const missingDeclared = runMutationLeg(
+			{
+				expectChangedFiles: ['docs/pending/a-file-that-does-not-exist.md'],
+				apply: (files) => {
+					files.set(AGENTS_REL, `${files.get(AGENTS_REL) ?? ''} `);
+				},
+			},
+			repo,
+		);
+		expect(missingDeclared.rejected).not.toBeNull();
+		expect(missingDeclared.run).toBeUndefined();
+		expect(missingDeclared.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
+		// 4e — a changed path that did NOT EXIST before the edit, against a
+		// declaration of a different file. Again the two sets differ, so the
+		// leg is rejected and no child starts.
+		const missingChanged = runMutationLeg(
+			{
+				expectChangedFiles: [AGENTS_REL],
+				apply: (files) => {
+					files.set('docs/pending/a-file-that-does-not-exist.md', 'new');
+				},
+			},
+			repo,
+		);
+		expect(missingChanged.rejected).not.toBeNull();
+		expect(missingChanged.run).toBeUndefined();
+		expect(missingChanged.scratch).toBe('');
+		expect(launches).toBe(0);
+		expect(childStarts).toBe(0);
+
 		// 5 — a change that leaves nothing behind changes nothing.
 		const reverted = runMutationLeg(
 			{
@@ -293,6 +346,10 @@ export function assertFileBindingIsLoadBearing(
 		expect([...acceptedReversed.changed].sort()).toEqual(
 			[AGENTS_REL, SKILL_REL].sort(),
 		);
+		// The accepted leg's SCRATCH TREE is asserted too: a runner that
+		// returned an empty scratch would still have launched the child, and
+		// the changed set and the sentinel would both look right.
+		expect(acceptedReversed.scratch).not.toBe('');
 		expect(launches).toBe(3);
 		expect(childStarts).toBe(3);
 		expect(acceptedReversed.run?.output).toBe('sentinel-3');
