@@ -1,0 +1,202 @@
+/**
+ * Mutation check for the guidance text pin
+ * (`tests/unit/skills/writing-tests-mock-restore-pin.test.ts`).
+ *
+ * A pin is only worth its bytes if it FAILS when the statement it claims to
+ * protect is removed. This file proves that direction by executing the pin
+ * against MUTATED COPIES of the guidance surfaces: every leg here removes or
+ * corrupts a LOAD-BEARING statement, so the pin must FAIL, and it must fail
+ * in the EXPECTED test.
+ *
+ * Each mutation is applied to a copy of the four files in a scratch tree that
+ * mirrors the repository's relative layout; the REAL pin file is then run
+ * there, with the scratch tree as its working directory (the pin resolves the
+ * surfaces relative to `process.cwd()`).
+ *
+ * The other direction - that an ORDINARY edit to the guidance must NOT trip
+ * the pin - lives in `writing-tests-mock-restore-mutations-survives.test.ts`,
+ * and the HIDDEN-PLACEMENT legs live in
+ * `writing-tests-mock-restore-mutations-hidden.test.ts`.
+ *
+ * A kill must be a scoped assertion failure in the named test. A bare "(fail)"
+ * is not enough — an unrelated failing test would satisfy it, and so would an
+ * unexpected EXCEPTION inside the named test, which prints "(fail) <name>" too
+ * without the pin's own assertion ever having rejected the mutation. A
+ * timeout, an import error or a startup failure is never a kill.
+ *
+ * Every leg is bound to the files it edits: the changed-file set is asserted
+ * before the pin runs, so a leg that edits nothing is not credited with a
+ * catch, and an edit to a file the leg does not claim is caught rather than
+ * slipping by.
+ *
+ * The criterion and the scratch-tree harness live in
+ * `tests/helpers/mock-restore-kill-criterion.ts`, and the criterion's own
+ * probes live in `writing-tests-mock-restore-kill-criterion.test.ts`.
+ */
+
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+	assertLegDiagnostic,
+	MECHANISM,
+	MUTATIONS,
+	REPO,
+} from '../../helpers/mock-restore-content-legs';
+import { assertFileBindingIsLoadBearing } from '../../helpers/mock-restore-file-binding';
+import {
+	_internals,
+	AGENTS_REL,
+	AGENTS_TEST,
+	buildScratch,
+	FRAGMENT_REL,
+	FRAGMENT_TEST,
+	failureBlock,
+	isScopedKill,
+	type PinRun,
+	RULE1_TEST,
+	readSurfaces,
+	runMutationLeg,
+	runPin,
+	SKILL_REL,
+	SKILL_TEST,
+} from '../../helpers/mock-restore-kill-criterion';
+import { removeTreeWithRetry } from '../../helpers/tmpdir';
+
+/** The pin test each load-bearing mutation must break. */
+
+let scratch = '';
+
+afterEach(() => {
+	if (scratch) {
+		removeTreeWithRetry(scratch);
+		scratch = '';
+	}
+});
+
+describe('the guidance text pin bites, and only bites', () => {
+	test("the harness CALLS a leg's own check on what its edit did", () => {
+		// The harness runs a leg's edit check, so a driver that stopped
+		// calling it would leave every leg passing — and a leg that hid a
+		// surface by DELETING it would satisfy its own check.
+		let calls = 0;
+		const outcome = runMutationLeg(
+			{
+				expectChangedFiles: [SKILL_REL],
+				apply: (f) => {
+					f.set(SKILL_REL, `${f.get(SKILL_REL) ?? ''} `);
+				},
+				expectApplied: () => {
+					calls += 1;
+				},
+			},
+			REPO,
+		);
+		// The leg built a scratch tree, so the suite owns its removal.
+		scratch = outcome.scratch;
+		expect(calls).toBe(1);
+	}, 180_000);
+
+	test('the diagnostic is read from the NAMED test own block', () => {
+		// The battery's own grading is exercised here with synthetic output
+		// in which the WHOLE output carries a diagnostic and the named
+		// test's own block does not: a check that searched the whole output
+		// would accept it, and the battery would credit a leg it never
+		// caught.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: true',
+			'Received: false',
+			'',
+			'      at <anonymous>',
+			`(fail) an earlier test [0.50ms]`,
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(() =>
+			assertLegDiagnostic({ output }, AGENTS_TEST, 'Expected: true'),
+		).toThrow();
+		// The whole output DOES carry that diagnostic — so a whole-output
+		// search would have accepted it.
+		expect(output).toContain('Expected: true');
+	});
+
+	test('the shared control restores the spawn seam it replaced', () => {
+		// The control replaces the spawn seam for the length of a leg, so a
+		// control that did not put it back would leave every later test in
+		// the run with a stubbed seam.
+		const before = _internals.spawn;
+		assertFileBindingIsLoadBearing({
+			applySkillEdit: (files) => {
+				files.set(SKILL_REL, `${files.get(SKILL_REL) ?? ''} `);
+			},
+			repo: REPO,
+		});
+		expect(_internals.spawn).toBe(before);
+	});
+
+	test("the comment leg's own check refuses a fragment it did not wrap", () => {
+		// The check reads the MUTATED file, so it catches a leg that DELETED
+		// the fragment instead of wrapping it. A check that compared the file
+		// with itself would satisfy every leg — so it is exercised here
+		// against a map whose fragment carries no content at all.
+		const leg = MUTATIONS.find(
+			(m) =>
+				m.label === 'release fragment: hide every statement in an HTML comment',
+		);
+		expect(leg).toBeDefined();
+		expect(leg?.expectApplied).toBeDefined();
+		const emptied = new Map<string, string>([[FRAGMENT_REL, '<!-- -->']]);
+		expect(() => leg?.expectApplied?.(emptied)).toThrow();
+	});
+
+	test('the unmutated pin passes (the control)', () => {
+		scratch = buildScratch(readSurfaces(REPO));
+		const run = runPin(scratch);
+		expect(run.status).toBe(0);
+		expect(run.output).not.toContain('(fail)');
+	}, 180_000);
+
+	for (const mutation of MUTATIONS) {
+		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
+			// The leg must have ACTUALLY edited what it claims, and ONLY what
+			// it claims: a no-op leg would otherwise be credited with a catch,
+			// and an edit to a file the leg does not claim would slip by. The
+			// check lives in the shared runner, and the control below pins it.
+			const outcome = runMutationLeg(mutation, REPO);
+			scratch = outcome.scratch;
+			expect(outcome.rejected).toBeNull();
+			const run = outcome.run as PinRun;
+			expect(run.status).not.toBe(0);
+			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
+			// The failure's OWN diagnostic must name the FRAGMENT this leg
+			// removed. Two legs can fail the SAME test - one that drops the
+			// poison consequence and one that drops the recursion
+			// consequence both fail the AGENTS test - so the test name
+			// alone does not say which one was caught.
+			assertLegDiagnostic(
+				run,
+				mutation.expectFail as string,
+				mutation.expectDiagnostic as string,
+			);
+		}, 180_000);
+	}
+
+	test('a leg that edits a file it does NOT declare is rejected before the pin runs', () => {
+		// The battery's file-binding check must be LOAD-BEARING. The control
+		// itself is shared, so both battery files exercise the SAME four cases
+		// — see tests/helpers/mock-restore-file-binding.ts for what each one is
+		// and why each is there.
+		assertFileBindingIsLoadBearing({
+			applySkillEdit: (files) => {
+				const skill = files.get(SKILL_REL) ?? '';
+				files.set(
+					SKILL_REL,
+					skill.replace(
+						MECHANISM,
+						'the semantics of reading a namespace are subtle',
+					),
+				);
+			},
+			repo: REPO,
+		});
+	}, 180_000);
+});

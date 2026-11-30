@@ -1,0 +1,180 @@
+/**
+ * The mutation battery's SURVIVING legs: the changes that must NOT trip the
+ * pin.
+ *
+ * The guidance is prose, so an ORDINARY edit to it - a rewrap across two
+ * source lines, a paragraph placed directly under a heading, a double space
+ * inside the marker phrase - must leave the pin green. A pin that rejects
+ * those is not protecting the guidance; it is refusing to be edited, and every
+ * future edit to the skill would have to be a defeat of it.
+ *
+ * The load-bearing legs - the ones that must be CAUGHT - live in
+ * `writing-tests-mock-restore-mutations.test.ts`. The HIDDEN-PLACEMENT legs
+ * live in `writing-tests-mock-restore-mutations-hidden.test.ts`. All three
+ * files share the harness in `tests/helpers/mock-restore-kill-criterion.ts`.
+ */
+
+import { afterEach, describe, expect, test } from 'bun:test';
+import {
+	AGENTS_REL,
+	buildScratch,
+	changedFiles,
+	readSurfaces,
+	runPin,
+	SKILL_REL,
+} from '../../helpers/mock-restore-kill-criterion';
+import { removeTreeWithRetry } from '../../helpers/tmpdir';
+
+const REPO = process.cwd();
+
+type Mutation = {
+	label: string;
+	/**
+	 * The files this leg MUST edit - and ONLY these. The leg's changed-file
+	 * set is compared against this declaration before the pin is run, so a leg
+	 * that edits nothing is not credited, and an edit to a file the leg does
+	 * not claim would slip by unremarked.
+	 */
+	expectChangedFiles: string[];
+	apply: (files: Map<string, string>) => void;
+};
+
+function replaceOnce(text: string, old: string, next: string): string {
+	if (text.split(old).length - 1 !== 1) {
+		throw new Error(`expected exactly one occurrence of ${old.slice(0, 40)}`);
+	}
+	return text.replace(old, next);
+}
+
+const MUTATIONS: Mutation[] = [
+	{
+		label: 'AGENTS.md: REWRAP the bullet across two source lines',
+		expectChangedFiles: [AGENTS_REL],
+		apply: (f) => {
+			const lines = (f.get(AGENTS_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('Bun `mock.module` restore semantics'),
+			);
+			if (i < 0) throw new Error('AGENTS.md bullet not found');
+			const words = (lines[i] ?? '').split(' ');
+			const cut = Math.floor(words.length / 2);
+			lines.splice(
+				i,
+				1,
+				words.slice(0, cut).join(' '),
+				'  ' + words.slice(cut).join(' '),
+			);
+			f.set(AGENTS_REL, lines.join('\n'));
+		},
+	},
+	{
+		label: 'skill: REWRAP the limitation paragraph across two lines',
+		expectChangedFiles: [SKILL_REL],
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('Additional critical limitation (Bun v1.3.11)'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			const words = (lines[i] ?? '').split(' ');
+			const cut = Math.floor(words.length / 2);
+			lines.splice(
+				i,
+				1,
+				words.slice(0, cut).join(' '),
+				words.slice(cut).join(' '),
+			);
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		label: 'skill: place the limitation paragraph directly under a heading',
+		expectChangedFiles: [SKILL_REL],
+		apply: (f) => {
+			const text = f.get(SKILL_REL) ?? '';
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					text,
+					'\n**Additional critical limitation (Bun v1.3.11):**',
+					'\n## Injected Heading\n**Additional critical limitation (Bun v1.3.11):**',
+				),
+			);
+		},
+	},
+	{
+		// A RAW HTML BLOCK whose opener and closer share a line is a COMPLETE
+		// one-line block: CommonMark's end condition is "the line contains the
+		// closing tag", so the prose after it is prose again. The opener branch
+		// never checked the opening line for the closer, so the block stayed
+		// open and swallowed every later line - the guidance included.
+		label:
+			'skill: put a one-line RAW HTML block before the limitation paragraph',
+		expectChangedFiles: [SKILL_REL],
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((l) =>
+				l.includes('**Additional critical limitation (Bun v1.3.11):**'),
+			);
+			if (i < 0) throw new Error('limitation paragraph not found');
+			lines.splice(i, 0, '<pre></pre>');
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// This spaces the MARKER itself - the AGENTS.md bullet heading, which
+		// is what the pin locates a paragraph by. The pin normalizes both
+		// the paragraph and the marker, so the paragraph still resolves and
+		// the pin still passes: that is the rewrap tolerance being claimed.
+		label:
+			'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
+		expectChangedFiles: [AGENTS_REL],
+		apply: (f) =>
+			f.set(
+				AGENTS_REL,
+				replaceOnce(
+					f.get(AGENTS_REL) ?? '',
+					'Bun `mock.module` restore semantics',
+					'Bun  `mock.module`  restore semantics',
+				),
+			),
+	},
+];
+
+let scratch = '';
+
+afterEach(() => {
+	if (scratch) {
+		removeTreeWithRetry(scratch);
+		scratch = '';
+	}
+});
+
+describe('the guidance text pin does NOT trip on an ordinary edit', () => {
+	test('the unmutated pin passes (the control)', () => {
+		scratch = buildScratch(readSurfaces(REPO));
+		const run = runPin(scratch);
+		expect(run.status).toBe(0);
+		expect(run.output).not.toContain('(fail)');
+	}, 180_000);
+
+	for (const mutation of MUTATIONS) {
+		test(`${mutation.label} -> the pin still passes`, () => {
+			const files = readSurfaces(REPO);
+			const before = new Map(files);
+			mutation.apply(files);
+			scratch = buildScratch(files);
+			// The leg must have ACTUALLY edited what it claims, and ONLY what
+			// it claims: a no-op leg would otherwise be credited, and an edit
+			// to a file the leg does not claim would slip by unremarked.
+			expect(changedFiles(before, files)).toEqual(
+				mutation.expectChangedFiles ?? [],
+			);
+			const run = runPin(scratch);
+			expect(run.status).toBe(0);
+			expect(run.signal).toBeNull();
+			expect(run.error).toBeNull();
+			expect(run.output).not.toContain('(fail)');
+		}, 180_000);
+	}
+});
