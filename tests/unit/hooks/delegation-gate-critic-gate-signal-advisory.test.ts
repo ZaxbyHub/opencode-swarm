@@ -2,8 +2,7 @@
  * Issue #2012 silent-loss class — dispatch-time advisory for a critic
  * dispatch that cannot release the critic_pre_plan gate.
  *
- * Field shape (7th documented instance, consumer project 2026-11-30 06:47Z,
- * session 9d2185db): the architect dispatched a fresh foreground critic
+ * Field shape: the architect dispatched a fresh foreground critic
  * re-review whose prompt did NOT carry the explicit plan-gate signal
  * ("critic-gate"), the critic returned VERDICT: APPROVED / CONFIDENCE: HIGH,
  * and the mechanical recorder correctly refused to persist it (audit P2-1:
@@ -15,23 +14,25 @@
  * The fix: at DISPATCH time (toolBefore), when the target is a critic, the
  * prompt carries no plan-gate signal, and the critic_pre_plan gate is
  * effectively REQUIRED for the plan, push a non-blocking advisory naming the
- * consequence and the two remedies. The dispatch itself is NOT blocked
- * (fail-open) and the recording conditions stay untouched.
+ * consequence and the two remedies. The advisory never blocks the dispatch
+ * (fail-open), it is skipped when a recorded critic-approved snapshot already
+ * covers the plan, and the recording conditions stay untouched.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findByCorrelationId } from '../../../src/background/pending-delegations';
 import type { Plan } from '../../../src/config/plan-schema';
-import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { closeProjectDb } from '../../../src/db/project-db';
-import { executeSetQaGates } from '../../../src/tools/set-qa-gates';
+import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import {
 	ensureAgentSession,
 	resetSwarmState,
 	swarmState,
 } from '../../../src/state';
+import { executeSetQaGates } from '../../../src/tools/set-qa-gates';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { recordPlanCriticApproval } from './_delegation-gate-helpers';
 
 const config = {
 	max_iterations: 5,
@@ -86,14 +87,18 @@ const FIELD_PROMPT =
 const GATE_PROMPT =
 	'MODE: CRITIC-GATE\nReview the full plan before EXECUTE and return VERDICT.';
 
-function criticDispatch(prompt: string, callID: string) {
+function criticDispatch(
+	prompt: string,
+	callID: string,
+	subagentType = 'critic',
+) {
 	return {
 		input: {
 			tool: 'Task',
 			sessionID: 'parent-architect',
 			callID,
 			args: {
-				subagent_type: 'critic',
+				subagent_type: subagentType,
 				background: true,
 				prompt,
 			},
@@ -107,9 +112,7 @@ function criticDispatch(prompt: string, callID: string) {
 }
 
 function queuedAdvisories(sessionID: string): string[] {
-	return (
-		swarmState.agentSessions.get(sessionID)?.pendingAdvisoryMessages ?? []
-	);
+	return swarmState.agentSessions.get(sessionID)?.pendingAdvisoryMessages ?? [];
 }
 
 describe('critic dispatch without the plan-gate signal — #2012 dispatch-time advisory', () => {
@@ -150,7 +153,7 @@ describe('critic dispatch without the plan-gate signal — #2012 dispatch-time a
 		expect(advisory).toContain('will NOT be recorded');
 		expect(advisory).toContain('critic-gate');
 		expect(advisory).toContain('approve_plan_critic');
-		expect(advisory).toContain('NOT blocked');
+		expect(advisory).toContain('does not itself block the dispatch');
 
 		// The honest recording behavior is unchanged: no signal → no durable
 		// plan-critic dispatch binding (audit P2-1 / P1-6.3 untouched).
@@ -176,10 +179,7 @@ describe('critic dispatch without the plan-gate signal — #2012 dispatch-time a
 	});
 
 	test('gate disabled for the plan: no advisory (nothing would block later anyway)', async () => {
-		const configured = await executeSetQaGates(
-			{ critic_pre_plan: false },
-			dir,
-		);
+		const configured = await executeSetQaGates({ critic_pre_plan: false }, dir);
 		expect(configured.success).toBe(true);
 		ensureAgentSession('parent-architect', 'architect', dir);
 		const hook = createDelegationGateHook(config, dir);
@@ -195,5 +195,86 @@ describe('critic dispatch without the plan-gate signal — #2012 dispatch-time a
 				m.includes('PLAN-CRITIC GATE ADVISORY'),
 			),
 		).toEqual([]);
+	});
+	test('covering critic-approved snapshot already recorded: no advisory (coder admission already passes)', async () => {
+		await recordPlanCriticApproval(dir, makePlan());
+		ensureAgentSession('parent-architect', 'architect', dir);
+		const hook = createDelegationGateHook(config, dir);
+		const { input } = criticDispatch(FIELD_PROMPT, 'call-advisory-4');
+
+		await hook.toolBefore(
+			{ tool: 'Task', sessionID: input.sessionID, callID: input.callID },
+			{ args: input.args },
+		);
+
+		expect(
+			queuedAdvisories('parent-architect').filter((m) =>
+				m.includes('PLAN-CRITIC GATE ADVISORY'),
+			),
+		).toEqual([]);
+	});
+
+	test('non-critic target without the signal: no advisory (branch is critic-only)', async () => {
+		ensureAgentSession('parent-architect', 'architect', dir);
+		const hook = createDelegationGateHook(config, dir);
+		const { input } = criticDispatch(
+			FIELD_PROMPT,
+			'call-advisory-5',
+			'explorer',
+		);
+
+		await hook.toolBefore(
+			{ tool: 'Task', sessionID: input.sessionID, callID: input.callID },
+			{ args: input.args },
+		);
+
+		expect(
+			queuedAdvisories('parent-architect').filter((m) =>
+				m.includes('PLAN-CRITIC GATE ADVISORY'),
+			),
+		).toEqual([]);
+	});
+
+	test('session ratchet: persisted gate disabled but session override requires it, so the advisory fires', async () => {
+		const configured = await executeSetQaGates({ critic_pre_plan: false }, dir);
+		expect(configured.success).toBe(true);
+		const session = ensureAgentSession('parent-architect', 'architect', dir);
+		session.qaGateSessionOverrides = {
+			...(session.qaGateSessionOverrides ?? {}),
+			critic_pre_plan: true,
+		};
+		const hook = createDelegationGateHook(config, dir);
+		const { input } = criticDispatch(FIELD_PROMPT, 'call-advisory-6');
+
+		await hook.toolBefore(
+			{ tool: 'Task', sessionID: input.sessionID, callID: input.callID },
+			{ args: input.args },
+		);
+
+		expect(
+			queuedAdvisories('parent-architect').some((m) =>
+				m.includes('PLAN-CRITIC GATE ADVISORY'),
+			),
+		).toBe(true);
+	});
+	test('stale critic-approved snapshot (plan structurally revised after approval): advisory still fires', async () => {
+		await recordPlanCriticApproval(dir, makePlan());
+		const revised = makePlan();
+		revised.phases[0].tasks[0].description = 'Do the revised work';
+		writePlan(dir, revised);
+		ensureAgentSession('parent-architect', 'architect', dir);
+		const hook = createDelegationGateHook(config, dir);
+		const { input } = criticDispatch(FIELD_PROMPT, 'call-advisory-7');
+
+		await hook.toolBefore(
+			{ tool: 'Task', sessionID: input.sessionID, callID: input.callID },
+			{ args: input.args },
+		);
+
+		expect(
+			queuedAdvisories('parent-architect').some((m) =>
+				m.includes('PLAN-CRITIC GATE ADVISORY'),
+			),
+		).toBe(true);
 	});
 });

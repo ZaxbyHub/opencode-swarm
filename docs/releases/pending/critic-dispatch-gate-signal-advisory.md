@@ -23,6 +23,9 @@ effectively REQUIRED for the plan (profile + session ratchet, same resolution
 the coder-dispatch gate uses), the gate now pushes a non-blocking advisory
 naming the consequence and both remedies: re-dispatch with the plan-gate
 signal for an auto-recorded review, or call `approve_plan_critic` after a
-genuine approval. The dispatch itself is NOT blocked (fail-open) and the
-recording conditions are untouched — the advisory only closes the diagnosis
-gap while the choice is still cheap.
+genuine approval. The advisory is skipped when a recorded critic-approved
+snapshot already covers the current plan (coder delegation would pass in that
+state). The advisory itself never blocks the dispatch (fail-open; later
+dispatch gates still apply as before) and the recording conditions are
+untouched — the advisory only closes the diagnosis gap while the choice is
+still cheap.

@@ -5226,9 +5226,8 @@ export function createDelegationGateHook(
 				);
 			}
 		} else if (targetAgent === 'critic') {
-			// Issue #2012 silent-loss class (7th field instance, consumer project
-			// 2026-11-30 06:47Z, session 9d2185db): a critic dispatch WITHOUT the
-			// explicit plan-gate signal can never auto-record its APPROVED verdict
+			// Issue #2012 silent-loss class: a critic dispatch WITHOUT the explicit
+			// plan-gate signal can never auto-record its APPROVED verdict
 			// (audit P2-1: only an explicit plan-gate dispatch may auto-record;
 			// P1-6.3: no pre-execution baseline without the signal). When the
 			// critic_pre_plan gate is effectively REQUIRED for this plan, the
@@ -5241,21 +5240,30 @@ export function createDelegationGateHook(
 			try {
 				const planForCriticPolicy = await loadPlanJsonOnly(directory);
 				if (planForCriticPolicy) {
-					const criticSession =
-						swarmState.agentSessions.get(input.sessionID);
+					const criticSession = swarmState.agentSessions.get(input.sessionID);
 					const criticPolicy = resolvePlanCriticPolicyForExecution(
 						directory,
 						planForCriticPolicy,
 						criticSession?.qaGateSessionOverrides ?? {},
 					);
-					if (criticPolicy.required && criticSession) {
+					// Skip when a recorded critic-approved snapshot already covers
+					// the current plan: coder admission passes in that state, so the
+					// "will stay blocked" text would be false (and repeat each turn).
+					if (
+						criticPolicy.required &&
+						criticSession &&
+						!(await isPlanCriticApproved(directory))
+					) {
 						pushAdvisory(
 							criticSession,
-							'PLAN-CRITIC GATE ADVISORY: this critic dispatch does not carry the explicit plan-gate dispatch signal ("critic-gate"), so its APPROVED verdict will NOT be recorded as the critic-approved plan snapshot (only an explicit plan-gate dispatch may auto-record). The critic_pre_plan gate is enabled for this plan, so coder delegation will stay blocked by PLAN_CRITIC_GATE_VIOLATION until a recorded snapshot exists. Re-dispatch with the plan-gate signal in the prompt (e.g. MODE: CRITIC-GATE) for an auto-recorded review, or call approve_plan_critic after a genuine approval. This dispatch itself is NOT blocked.',
+							'PLAN-CRITIC GATE ADVISORY: this critic dispatch does not carry the explicit plan-gate dispatch signal ("critic-gate"), so its APPROVED verdict will NOT be recorded as the critic-approved plan snapshot (only an explicit plan-gate dispatch may auto-record). The critic_pre_plan gate is enabled for this plan, so coder delegation will stay blocked by PLAN_CRITIC_GATE_VIOLATION until a recorded snapshot covering the current plan exists. Re-dispatch with the plan-gate signal in the prompt (e.g. MODE: CRITIC-GATE) for an auto-recorded review, or call approve_plan_critic after a genuine approval. This advisory does not itself block the dispatch.',
 						);
 					}
 				}
-			} catch {
+			} catch (error) {
+				logger.debug(
+					`[delegation-gate] plan-critic dispatch advisory skipped: ${error instanceof Error ? error.message : String(error)}`,
+				);
 				// Advisory path must never reject a healthy critic dispatch
 				// (fail-open); the post-hoc PLAN_CRITIC_GATE_VIOLATION denial
 				// remains the authoritative signal.
