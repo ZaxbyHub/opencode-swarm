@@ -8,6 +8,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	AGENTS_TEST,
+	failureBlock,
 	isScopedKill,
 } from '../../helpers/mock-restore-kill-criterion';
 import {
@@ -17,31 +18,31 @@ import {
 
 describe('the kill criterion boundaries', () => {
 	test('an EARLIER FAILING test records its own failure, and the reset decides', () => {
-		// The earlier test printed a RECORD - not an error header - before it
-		// failed. Only the failed-result reset can decide which lines belong
-		// to the named test: a check that merged the two blocks would find
-		// the earlier record and credit it as this test's evidence.
+		// The earlier test printed a COMPLETE pair and failed; the named
+		// test then failed with NO output of its own. The earlier test's
+		// header and pair are the earlier test evidence, so only the
+		// failed-result reset can keep them out of the named test own
+		// block. The block is asserted exactly, so the case cannot be
+		// decided by the ambiguity guard instead.
 		const output = [
-			'note: an earlier test printed this',
 			'error: expect(received).toBe(expected)',
 			'',
 			'Expected: 1',
 			'Received: 0',
 			'(fail) an earlier test [0.50ms]',
-			'error: expect(received).toBe(expected)',
-			'',
-			'Expected: 1',
-			'Received: 0',
 			`(fail) ${AGENTS_TEST} [0.50ms]`,
 		].join('\n');
-		// The named test's own block carries its own pair, so it IS a scoped
-		// kill - and the earlier record is not in it.
+
+		// The named test own block is empty: the earlier test evidence
+		// is not in it.
+		expect(failureBlock(output, AGENTS_TEST)).toBe('');
+		// And the earlier evidence is not a scoped kill.
 		expect(
 			isScopedKill(
 				{ status: 1, signal: null, error: null, output },
 				AGENTS_TEST,
 			),
-		).toBe(true);
+		).toBe(false);
 	});
 
 	test('the rejection table keeps every row the guards suite exercises', () => {

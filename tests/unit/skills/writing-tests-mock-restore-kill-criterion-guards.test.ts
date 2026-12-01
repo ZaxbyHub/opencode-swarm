@@ -49,7 +49,10 @@ import {
 	resultLineFor,
 	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
-import { REJECTIONS as REJECTION_ROWS } from '../../helpers/mock-restore-rejections';
+import {
+	EXPECTED_REJECTION_STIMULI,
+	REJECTIONS as REJECTION_ROWS,
+} from '../../helpers/mock-restore-rejections';
 
 describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('the exact-result matcher matches a name EXACTLY and nothing else', () => {
@@ -138,6 +141,69 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// stopped at the record would credit the wrong text.
 		const output = INTERVENING_RECORD_OUTPUT;
 
+		expectNotAKill(output);
+	});
+
+	test('the ALTERNATE pair grammar with no expected value is not a kill', () => {
+		// The criterion accepts bun's ALTERNATE diagnostic form - `Error name:`
+		// and `Error message:` - but only as a PAIR: the two lines together
+		// carry the exception's name and message. A block that carries only
+		// one of them is not the diagnostic, so it is not a kill.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Error name: "TypeError"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expectNotAKill(output);
+	});
+
+	test('the ALTERNATE pair grammar with no expected value is not a kill', () => {
+		// The criterion accepts bun's ALTERNATE diagnostic form - `Error name:`
+		// and `Error message:` - but only as a PAIR: the two lines together
+		// carry the exception's name and message. A block that carries only
+		// one of them is not the diagnostic, so it is not a kill.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Error name: "TypeError"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expectNotAKill(output);
+	});
+
+	test('the ALTERNATE pair grammar with no expected value is not a kill', () => {
+		// The criterion accepts bun's ALTERNATE diagnostic form - `Error name:`
+		// and `Error message:` - but only as a PAIR: the two lines together
+		// carry the exception's name and message. A block that carries only
+		// one of them is not the diagnostic, so it is not a kill.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Error name: "TypeError"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expectNotAKill(output);
+	});
+
+	test('the ALTERNATE pair grammar needs BOTH of its halves', () => {
+		// The criterion accepts bun's ALTERNATE diagnostic form - `Error name:`
+		// and `Error message:` - but only as a PAIR. A block that carries
+		// only the message is not the diagnostic either.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Error message: "the message"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
 		expectNotAKill(output);
 	});
 
@@ -309,6 +375,20 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		added.set('AGENTS.md', 'changed');
 		added.set('FRAGMENT.md', 'new');
 		expect(changedFiles(before, added)).toEqual(['AGENTS.md', 'FRAGMENT.md']);
+	});
+
+	test('each rejection row carries ITS OWN stimulus', () => {
+		// A row that carried another row's payload would still be rejected -
+		// by the same guard, and for the wrong reason. Each row is bound to
+		// the text that distinguishes its own stimulus.
+		for (const [label, patch] of REJECTION_ROWS) {
+			const stimulus = EXPECTED_REJECTION_STIMULI[label];
+			expect(stimulus, `no stimulus is bound to ${label}`).toBeDefined();
+			expect(
+				JSON.stringify(patch),
+				`the row ${label} does not carry its own stimulus`,
+			).toContain(stimulus);
+		}
 	});
 
 	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {

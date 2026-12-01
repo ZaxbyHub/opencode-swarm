@@ -45,6 +45,30 @@ export const EXPECTED_REJECTION_LABELS = [
 	'a syntax error',
 ];
 
+/**
+ * The stimulus each row MUST carry, by label.
+ *
+ * The labels alone do not bind a row to its guard: a row could carry another
+ * row's payload and still be rejected - by the SAME guard, and for the wrong
+ * reason. Each row is therefore bound to the text that distinguishes its own
+ * stimulus.
+ */
+export const EXPECTED_REJECTION_STIMULI: Record<string, string> = {
+	'a timeout': 'timed out after 120000ms',
+	'a per-test timeout': 'timeout of 5000ms',
+	'a termination signal': 'SIGTERM',
+	'a spawn error': 'spawnSync ETIMEDOUT',
+	'a null status': '"status":null',
+	'a zero status': '"status":0',
+	'an import failure': 'Cannot find module',
+	'a missing package': 'Cannot find package',
+	'no matching test files': 'did not match any test files',
+	'a missing file': 'ENOENT',
+	'a broken program': 'Unhandled error between tests',
+	'an unexpected error': 'error: Unexpected token',
+	'a syntax error': 'SyntaxError',
+};
+
 export const REJECTIONS: Rejection[] = [
 	['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
 	['a per-test timeout', { output: `timeout of 5000ms\n${GENUINE}` }],

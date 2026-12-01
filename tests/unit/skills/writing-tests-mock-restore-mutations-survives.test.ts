@@ -15,6 +15,8 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	AGENTS_REL,
 	assertEveryLegRan,
@@ -209,8 +211,15 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
 			// it claims: a no-op leg would otherwise be credited, and an edit
 			// to a file the leg does not claim would slip by unremarked.
+			// And the bytes the CHILD will read are the MUTATED ones: a
+			// battery that built the child's tree from the unmutated files
+			// would run the clean guidance and still count the leg.
 			expect(changedFiles(before, files)).toEqual(
 				mutation.expectChangedFiles ?? [],
+			);
+			// The bytes at the child's launch root are the MUTATED ones.
+			expect(readFileSync(join(scratch, 'AGENTS.md'), 'utf-8')).toBe(
+				files.get('AGENTS.md') ?? '',
 			);
 			const run = runPin(scratch);
 			expect(run.status).toBe(0);

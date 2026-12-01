@@ -32,6 +32,13 @@ type Mutation = {
 	 * claim would slip by unremarked.
 	 */
 	expectChangedFiles?: string[];
+	/**
+	 * An OPTIONAL assertion about what the leg DID, beyond the pin failing.
+	 * It runs where the mutated files are in hand, so it reads the ACTUAL
+	 * content: a leg that applied ANOTHER placement would otherwise be
+	 * credited for the placement it did not exercise.
+	 */
+	expectApplied?: (files: Map<string, string>) => void;
 	apply: (files: Map<string, string>) => void;
 };
 
@@ -118,6 +125,13 @@ export const MUTATIONS: Mutation[] = [
 				SKILL_REL,
 				`${original.slice(0, start)}<div\n hidden>\n\n${limitation}\n\n</div>\n${original.slice(end)}`,
 			);
+		},
+		// The leg exercises a SPLIT container: the check reads the applied
+		// text, so a leg that applied another placement - one that does
+		// not split the tag - is caught.
+		expectApplied: (f) => {
+			const applied = f.get(SKILL_REL) ?? '';
+			expect(applied).toContain('<div\n hidden>');
 		},
 	},
 	{
