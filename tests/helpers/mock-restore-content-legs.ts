@@ -257,6 +257,129 @@ ${SENTENCE}
 			),
 	},
 	{
+		// The AGENTS.md copy of the example: the skill's own example leg
+		// cannot see it, so removing this one left every leg green.
+		label:
+			'AGENTS.md: replace the capture example in the invariant-7 paragraph',
+		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
+		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
+		apply: (f) =>
+			f.set(
+				AGENTS_REL,
+				replaceOnce(
+					f.get(AGENTS_REL) ?? '',
+					EXAMPLE,
+					'const realRm = fsReal.rm;',
+				),
+			),
+	},
+	{
+		// The Rule 1 paragraph's own capture shape. The leg keeps the
+		// paragraph's LOCATOR intact, so the locator cannot mask the
+		// assertion it is meant to prove.
+		label: 'skill: reword the Rule 1 capture shape',
+		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "Capture the real exports before registering the mock and delegate to those captures"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'Capture the real exports before registering the mock and delegate to those captures',
+					'Capture the real exports before registering the mock and delegate to those snapshots',
+				),
+			),
+	},
+	{
+		label: 'skill: reword the Rule 1 capture role',
+		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "the capture is for the ones you override"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'the capture is for the ones you override',
+					'the capture is for the others',
+				),
+			),
+	},
+	{
+		// The Rule 1 paragraph's own copy of the example: the limitation
+		// paragraph's example leg cannot see it.
+		label: 'skill: replace the capture example in the Rule 1 paragraph',
+		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((line) =>
+				line.includes('Capture the real exports before registering the mock'),
+			);
+			if (i < 0) throw new Error('the Rule 1 paragraph not found');
+			lines[i] = lines[i]?.replace(EXAMPLE, 'const realRm = fsReal.rm;') ?? '';
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// The fragment's own poison consequence: the AGENTS.md leg cannot
+		// see it.
+		label: 'fragment: delete ONLY the re-registers-poison consequence',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "spreading the live namespace at restore time re-registers the poisoned export"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					're-registers the poisoned export',
+					'is troublesome',
+				),
+			),
+	},
+	{
+		// The fragment's own recursion consequence.
+		label: 'fragment: delete ONLY the re-enters-itself consequence',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					're-enters itself',
+					'misbehaves',
+				),
+			),
+	},
+	{
+		// The fragment's own capture shape: the phrase wraps across lines
+		// in the archived body, so the leg rewrites the part that does not.
+		label: 'fragment: reword the required capture shape',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "capture the original exports BEFORE `mock.module` and delegate to those captures"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'delegate to those captures',
+					'delegate to those snapshots',
+				),
+			),
+	},
+	{
 		label: 'AGENTS.md: delete ONLY the re-enters-itself consequence',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],

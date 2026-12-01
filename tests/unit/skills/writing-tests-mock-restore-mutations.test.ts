@@ -181,6 +181,22 @@ describe('the guidance text pin bites, and only bites', () => {
 			assertLegDiagnostic({ output: received }, AGENTS_TEST, 'the phrase'),
 		).toThrow();
 
+		// Nor may the `Received:` half come FIRST: the line after the header
+		// would then be a received value, and a check that reads it without
+		// asking whether it is an EXPECTED record would credit it.
+		const receivedFirst = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Received: "the phrase"',
+			'Expected: 1',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(() =>
+			assertLegDiagnostic({ output: receivedFirst }, AGENTS_TEST, 'the phrase'),
+		).toThrow();
+
 		// And the assertion's OWN expected-value line IS credited.
 		const genuine = [
 			'error: expect(received).toContain(expected)',
@@ -250,6 +266,13 @@ describe('the guidance text pin bites, and only bites', () => {
 		'AGENTS.md: reverse ONLY the no-live-reread instruction',
 		'AGENTS.md: delete ONLY the re-registers-poison consequence',
 		'skill: delete ONLY the re-enters-itself consequence',
+		'AGENTS.md: replace the capture example in the invariant-7 paragraph',
+		'skill: reword the Rule 1 capture shape',
+		'skill: reword the Rule 1 capture role',
+		'skill: replace the capture example in the Rule 1 paragraph',
+		'fragment: delete ONLY the re-registers-poison consequence',
+		'fragment: delete ONLY the re-enters-itself consequence',
+		'fragment: reword the required capture shape',
 		'AGENTS.md: delete ONLY the re-enters-itself consequence',
 		'AGENTS.md: delete the namespace-read mechanism',
 		'AGENTS.md: delete the explicit mock.restore() semantics',
@@ -262,7 +285,7 @@ describe('the guidance text pin bites, and only bites', () => {
 		'AGENTS.md: DUPLICATE the marker paragraph (the exactly-one guard must bite)',
 		'skill: delete ONLY the re-registers-poison consequence',
 	];
-	const LEG_COUNT = 21;
+	const LEG_COUNT = 28;
 	let REGISTERED_LEGS = 0;
 	/** The legs whose BODY RAN, by label. */
 	const EXECUTED_LEGS = new Set<string>();

@@ -85,6 +85,35 @@ describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
 
 		expect(text).toContain('before');
 		expect(text).toContain('after');
+		// And the prose is OPERATIVE: a scanner that hid it would make the
+		// marker unfindable, and the substring checks above would still
+		// pass.
+		expect(() => paragraphContaining(md, 'before')).not.toThrow();
+		expect(() => paragraphContaining(md, 'after')).not.toThrow();
+	});
+
+	test('a tag that spans THREE lines is joined whole', () => {
+		// A tag whose opening spans three lines completes only when
+		// the whole tag is joined: the join that recognises a
+		// two-line tag must recognise this one too, or the
+		// attribute's bytes stay in the prose.
+		const md = [
+			'before',
+			'<span',
+			' data-note="x"',
+			' id="y">',
+			'after',
+			'',
+		].join('\n');
+		const text = paragraphs(md)
+			.map((p) => p.text)
+			.join(' ');
+
+		expect(text).toContain('before');
+		expect(text).toContain('after');
+		// The tag's ATTRIBUTES are gone: they are markup, not prose.
+		expect(text).not.toContain('data-note');
+		expect(text).not.toContain('id="y"');
 	});
 
 	test('a marker inside a SAME-LINE hidden container is not accepted', () => {

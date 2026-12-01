@@ -22,6 +22,29 @@ export type Rejection = [string, Partial<PinRun>];
 
 const GENUINE = GENUINE_OUTPUT;
 
+/**
+ * The rows the guards suite MUST exercise, named LITERALLY.
+ *
+ * The suite iterates the table, so a row DELETED from it would simply not be
+ * exercised - and nothing else would say so. The names are pinned
+ * independently of the table.
+ */
+export const EXPECTED_REJECTION_LABELS = [
+	'a timeout',
+	'a per-test timeout',
+	'a termination signal',
+	'a spawn error',
+	'a null status',
+	'a zero status',
+	'an import failure',
+	'a missing package',
+	'no matching test files',
+	'a missing file',
+	'a broken program',
+	'an unexpected error',
+	'a syntax error',
+];
+
 export const REJECTIONS: Rejection[] = [
 	['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
 	['a per-test timeout', { output: `timeout of 5000ms\n${GENUINE}` }],

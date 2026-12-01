@@ -481,7 +481,7 @@ function stripHtmlTags(line: string): string {
  * the prose around it is untouched.
  */
 function joinSplitTags(text: string): string {
-	return text.replace(/<[A-Za-z][^>\n]*\n[^>\n]*>/g, (match) =>
+	return text.replace(/<[A-Za-z][^>\n]*(?:\n[^>\n]*){1,3}>/g, (match) =>
 		match.replace(/\n/g, ' '),
 	);
 }

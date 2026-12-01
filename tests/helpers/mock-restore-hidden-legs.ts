@@ -106,7 +106,7 @@ export const MUTATIONS: Mutation[] = [
 		expected: 'caught',
 		expectFail: SKILL_TEST,
 		expectChangedFiles: [SKILL_REL],
-		expectDiagnostic: 'the paragraph carrying',
+		expectDiagnostic: 'is inside a hidden HTML container',
 		apply: (f) => {
 			const original = f.get(SKILL_REL) ?? '';
 			const start = original.indexOf(

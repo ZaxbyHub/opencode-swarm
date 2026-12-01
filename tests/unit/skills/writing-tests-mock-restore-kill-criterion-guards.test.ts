@@ -49,7 +49,10 @@ import {
 	resultLineFor,
 	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
-import { REJECTIONS as REJECTION_ROWS } from '../../helpers/mock-restore-rejections';
+import {
+	EXPECTED_REJECTION_LABELS,
+	REJECTIONS as REJECTION_ROWS,
+} from '../../helpers/mock-restore-rejections';
 
 describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('the exact-result matcher matches a name EXACTLY and nothing else', () => {
@@ -311,12 +314,46 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		expect(changedFiles(before, added)).toEqual(['AGENTS.md', 'FRAGMENT.md']);
 	});
 
+	test('an EARLIER FAILING test records its own failure, and the reset decides', () => {
+		// The earlier test printed a RECORD - not an error header - before it
+		// failed. Only the failed-result reset can decide which lines belong
+		// to the named test: a check that merged the two blocks would find
+		// the earlier record and credit it as this test's evidence.
+		const output = [
+			'note: an earlier test printed this',
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: 1',
+			'Received: 0',
+			'(fail) an earlier test [0.50ms]',
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: 1',
+			'Received: 0',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		// The named test's own block carries its own pair, so it IS a scoped
+		// kill - and the earlier record is not in it.
+		expect(
+			isScopedKill(
+				{ status: 1, signal: null, error: null, output },
+				AGENTS_TEST,
+			),
+		).toBe(true);
+	});
+
 	test('each rejection guard is load-bearing, and the genuine assertion is a kill', () => {
 		// Every guard in the criterion must be pinned by a control, or removing
 		// it would leave the suite green.
 		const GENUINE = GENUINE_OUTPUT;
 
 		const base = { status: 1, signal: null, error: null };
+
+		// The rows the suite MUST exercise, pinned independently of the table:
+		// a row deleted from the table would simply not be exercised.
+		expect(REJECTION_ROWS.map(([label]) => label).sort()).toEqual(
+			[...EXPECTED_REJECTION_LABELS].sort(),
+		);
 		const REJECTIONS = REJECTION_ROWS;
 
 		// The positive control: a genuine assertion failure in the expected test.

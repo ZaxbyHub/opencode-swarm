@@ -14,9 +14,10 @@
  * files share the harness in `tests/helpers/mock-restore-kill-criterion.ts`.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import {
 	AGENTS_REL,
+	assertEveryLegRan,
 	buildScratch,
 	changedFiles,
 	readSurfaces,
@@ -196,6 +197,17 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 		expect(EXPECTED_LABELS.length).toBe(MUTATIONS.length);
 	});
 
+	/** The legs whose body RAN, by label. */
+	const EXECUTED_LEGS = new Set<string>();
+
+	afterAll(() => {
+		// Every declared leg RAN, and no other leg did.
+		assertEveryLegRan(
+			EXECUTED_LEGS,
+			MUTATIONS.map((mutation) => mutation.label),
+		);
+	});
+
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin still passes`, () => {
 			const files = readSurfaces(REPO);
@@ -213,6 +225,8 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 			expect(run.signal).toBeNull();
 			expect(run.error).toBeNull();
 			expect(run.output).not.toContain('(fail)');
+			// The body completed.
+			EXECUTED_LEGS.add(mutation.label);
 		}, 180_000);
 	}
 });
