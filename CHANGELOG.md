@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.205.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.20...v7.205.21) (2026-12-01)
+
+
+### Bug Fixes
+
+* **background:** complete a lost stale flip from the settlement-preserved replay arm ([b8b3679](https://github.com/ZaxbyHub/opencode-swarm/commit/b8b36792eae6223b7be283161fd42159e4621c10))
+* **background:** harden lost stale-flip replay and cover its guards ([#3980](https://github.com/ZaxbyHub/opencode-swarm/issues/3980)) ([2e76706](https://github.com/ZaxbyHub/opencode-swarm/commit/2e767062d89343dba9520bdca539fa4a57e3c8a4))
+* **tests:** give the whole-tree G2 scan a 120s allowance ([6626dd9](https://github.com/ZaxbyHub/opencode-swarm/commit/6626dd95a205db68a94c0830d721b2ea0c5fa76f))
+* **tests:** prove the fragment resolution's arms and correct the release notes ([b8fc4f0](https://github.com/ZaxbyHub/opencode-swarm/commit/b8fc4f0eebdadec5723356d96381838bddcf9614))
+* **workflow:** name the unbound review-route slots in the reviewer_run completion wedge ([dd77f37](https://github.com/ZaxbyHub/opencode-swarm/commit/dd77f3772ecdbf1966a7b673ac035caa093e7795))
+
 ## [7.205.20](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.19...v7.205.20) (2026-12-01)
 
 
