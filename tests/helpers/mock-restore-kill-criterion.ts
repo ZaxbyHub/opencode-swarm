@@ -21,7 +21,13 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from 'node:fs';
 import { dirname, join } from 'node:path';
 import { canonicalMkdtemp } from './tmpdir';
 
@@ -432,11 +438,77 @@ export const RULE1_TEST = 'Rule 1 keeps the spread-versus-capture distinction';
 export const FRAGMENT_TEST =
 	'the release fragment does not misstate the change';
 
+/**
+ * A release fragment's text, whichever of its two homes currently holds it.
+ *
+ * A test must not depend on a pending fragment staying pending (issue #3745):
+ * once a release consumes the fragment, the pull request that materializes
+ * the release deletes it from `docs/releases/pending/`, and the manifest of
+ * that release claims it by path and names the archived release body that
+ * carries the same text. So: the pending file while it exists; otherwise the
+ * custom-release-notes block of the archived body named by the manifest that
+ * claims it (the block between the two marker comments, which holds the
+ * consumed fragments' text as it was pending, without the release tool's own
+ * comment markers and changelog section). If neither is there, this throws
+ * rather than letting a pin pass on nothing.
+ */
+export function fragmentTextOrArchive(repo: string, rel: string): string {
+	const pending = join(repo, rel);
+	if (existsSync(pending)) return readFileSync(pending, 'utf-8');
+	const manifests = join(repo, 'docs/releases', 'manifests');
+	if (existsSync(manifests)) {
+		for (const entry of readdirSync(manifests).sort()) {
+			if (!entry.endsWith('.json')) continue;
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(readFileSync(join(manifests, entry), 'utf-8'));
+			} catch {
+				continue;
+			}
+			const manifest = parsed as {
+				tag?: unknown;
+				fragments?: Array<{ path?: unknown }>;
+			};
+			const claimed = (manifest.fragments ?? []).some(
+				(fragment) => fragment.path === rel,
+			);
+			if (!claimed || typeof manifest.tag !== 'string') continue;
+			const archived = join(repo, 'docs/releases', `${manifest.tag}.md`);
+			if (existsSync(archived)) {
+				return customReleaseNotes(readFileSync(archived, 'utf-8'));
+			}
+		}
+	}
+	throw new Error(
+		`${rel} is neither pending nor claimed by a release manifest`,
+	);
+}
+
+const NOTES_START = '<!-- custom-release-notes:start -->';
+const NOTES_END = '<!-- custom-release-notes:end -->';
+
+/** The custom-release-notes block of a release body, or the body if unmarked. */
+function customReleaseNotes(body: string): string {
+	const start = body.indexOf(NOTES_START);
+	if (start === -1) return body;
+	const end = body.indexOf(NOTES_END, start + NOTES_START.length);
+	if (end === -1) return body;
+	return body
+		.slice(start + NOTES_START.length, end)
+		.replace(/^\n+/, '')
+		.replace(/\n+$/, '');
+}
+
 /** The current content of every file a mutation needs. */
 export function readSurfaces(repo: string): Map<string, string> {
 	const files = new Map<string, string>();
 	for (const rel of RELATIVES) {
-		files.set(rel, readFileSync(join(repo, rel), 'utf-8'));
+		files.set(
+			rel,
+			rel === FRAGMENT_REL
+				? fragmentTextOrArchive(repo, rel)
+				: readFileSync(join(repo, rel), 'utf-8'),
+		);
 	}
 	return files;
 }

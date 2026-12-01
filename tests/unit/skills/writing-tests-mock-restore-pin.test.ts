@@ -47,7 +47,7 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = process.cwd();
@@ -99,6 +99,63 @@ import {
 
 function read(relative: string): string {
 	return readFileSync(join(ROOT, relative), 'utf-8');
+}
+
+/**
+ * The release fragment's text, whichever of its two homes currently holds it
+ * (issue #3745: a test must not depend on a pending fragment staying
+ * pending). While it is pending it is the sole authority; once a release has
+ * consumed it, the pull request that materializes that release deletes it
+ * and the release's manifest claims it by path, naming the archived body that
+ * carries the same text; the custom-release-notes block of that body is used,
+ * without the release tool's own comment markers. Neither present: this
+ * throws, so the pin can never pass on nothing.
+ */
+function fragmentTextOrArchive(relative: string): string {
+	const pending = join(ROOT, relative);
+	if (existsSync(pending)) return readFileSync(pending, 'utf-8');
+	const manifests = join(ROOT, 'docs/releases', 'manifests');
+	if (existsSync(manifests)) {
+		for (const entry of readdirSync(manifests).sort()) {
+			if (!entry.endsWith('.json')) continue;
+			let parsed: unknown;
+			try {
+				parsed = JSON.parse(readFileSync(join(manifests, entry), 'utf-8'));
+			} catch {
+				continue;
+			}
+			const manifest = parsed as {
+				tag?: unknown;
+				fragments?: Array<{ path?: unknown }>;
+			};
+			const claimed = (manifest.fragments ?? []).some(
+				(fragment) => fragment.path === relative,
+			);
+			if (!claimed || typeof manifest.tag !== 'string') continue;
+			const archived = join(ROOT, 'docs/releases', `${manifest.tag}.md`);
+			if (existsSync(archived)) {
+				return customReleaseNotes(readFileSync(archived, 'utf-8'));
+			}
+		}
+	}
+	throw new Error(
+		`${relative} is neither pending nor claimed by a release manifest`,
+	);
+}
+
+const NOTES_START = '<!-- custom-release-notes:start -->';
+const NOTES_END = '<!-- custom-release-notes:end -->';
+
+/** The custom-release-notes block of a release body, or the body if unmarked. */
+function customReleaseNotes(body: string): string {
+	const start = body.indexOf(NOTES_START);
+	if (start === -1) return body;
+	const end = body.indexOf(NOTES_END, start + NOTES_START.length);
+	if (end === -1) return body;
+	return body
+		.slice(start + NOTES_START.length, end)
+		.replace(/^\n+/, '')
+		.replace(/\n+$/, '');
 }
 
 describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', () => {
@@ -167,7 +224,7 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// plain text search would accept a fragment wrapped in an HTML
 		// comment: the literals would all be present, and a reader would see
 		// nothing at all.
-		const fragment = normalize(operativeText(read(FRAGMENT)));
+		const fragment = normalize(operativeText(fragmentTextOrArchive(FRAGMENT)));
 
 		// The fragment must state the mechanism and both consequences. The
 		// mechanism has its OWN wording in the fragment, so it is pinned by
