@@ -157,6 +157,21 @@ const MUTATIONS: Mutation[] = [
 	},
 ];
 
+/**
+ * The legs this battery MUST register, named LITERALLY.
+ *
+ * A leg DELETED from the table would shrink the table and the count
+ * together, so the names are pinned independently of it.
+ */
+const EXPECTED_LABELS = [
+	'AGENTS.md: REWRAP the bullet across two source lines',
+	'skill: REWRAP the limitation paragraph across two lines',
+	'skill: place the limitation paragraph directly under a heading',
+	'skill: put a one-line RAW HTML block before the limitation paragraph',
+	'AGENTS.md: put DOUBLE SPACES inside a REQUIRED PHRASE',
+	'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
+];
+
 let scratch = '';
 
 afterEach(() => {
@@ -173,6 +188,13 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 		expect(run.status).toBe(0);
 		expect(run.output).not.toContain('(fail)');
 	}, 180_000);
+
+	test('the ordinary-edit battery registers every declared leg', () => {
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(MUTATIONS.length);
+	});
 
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin still passes`, () => {

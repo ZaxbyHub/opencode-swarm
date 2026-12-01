@@ -73,6 +73,20 @@ describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
 		expect(paras[0]).toContain('No test-authoring rule here.');
 	});
 
+	test('a SPLIT tag that hides nothing keeps the prose around it', () => {
+		// The join that recognises a split tag must not eat the prose
+		// around it: a tag that opens on one line and closes on the
+		// next, and hides nothing, leaves the text either side of it
+		// readable.
+		const md = ['before', '<span', ' data-note="x">', 'after', ''].join('\n');
+		const text = paragraphs(md)
+			.map((p) => p.text)
+			.join(' ');
+
+		expect(text).toContain('before');
+		expect(text).toContain('after');
+	});
+
 	test('a marker inside a SAME-LINE hidden container is not accepted', () => {
 		// A container opened and closed on ONE line hides the text between its
 		// tags just as a multi-line one does - but the container stack is

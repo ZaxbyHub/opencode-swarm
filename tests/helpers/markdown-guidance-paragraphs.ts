@@ -470,6 +470,22 @@ function stripHtmlTags(line: string): string {
 	return line.replace(TAG_OR_INLINE_CODE, (match, code) => (code ? match : ''));
 }
 
+/**
+ * Join an HTML tag whose opening SPANS lines.
+ *
+ * A tag split across lines - `<div` then ` hidden>` - is not a tag the
+ * per-line scan can see, so the container it opens never opens and the
+ * guidance inside it stays operative. The tag is joined here, before the
+ * scan, so the container is recognised. Only a tag that opens on one line
+ * and closes on the next is joined, and the line break becomes a space, so
+ * the prose around it is untouched.
+ */
+function joinSplitTags(text: string): string {
+	return text.replace(/<[A-Za-z][^>\n]*\n[^>\n]*>/g, (match) =>
+		match.replace(/\n/g, ' '),
+	);
+}
+
 function scan(text: string): Scan {
 	const out: Paragraph[] = [];
 	const skipped: { text: string; reason: SkippedReason }[] = [];
@@ -502,7 +518,7 @@ function scan(text: string): Scan {
 		}
 	};
 
-	for (const raw of text.split(/\r?\n/)) {
+	for (const raw of joinSplitTags(text).split(/\r?\n/)) {
 		// The comment regions are found FIRST: a fence or an HTML tag inside a
 		// comment is not a fence and not a tag, so every context transition
 		// below is decided on the masked line.

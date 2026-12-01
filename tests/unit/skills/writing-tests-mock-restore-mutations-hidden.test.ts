@@ -15,10 +15,11 @@
  * files share the harness in `tests/helpers/mock-restore-kill-criterion.ts`.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { assertLegDiagnostic } from '../../helpers/mock-restore-content-legs';
 import { assertFileBindingIsLoadBearing } from '../../helpers/mock-restore-file-binding';
 import {
-	failureBlock,
+	assertEveryLegRan,
 	isScopedKill,
 	type PinRun,
 	runMutationLeg,
@@ -108,6 +109,29 @@ const MUTATIONS: Mutation[] = [
 			f.set(
 				SKILL_REL,
 				`${original.slice(0, start)}<span data-note="${head}\n${tail}">No test-authoring rule here.</span>${original.slice(end)}`,
+			);
+		},
+	},
+	{
+		// A hidden container whose OPENING TAG SPANS two lines: the
+		// per-line scan never opened it, so the guidance inside it
+		// stayed operative and the pin passed.
+		label:
+			'skill: hide the limitation paragraph in a SPLIT-TAG hidden container',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'the paragraph carrying',
+		apply: (f) => {
+			const original = f.get(SKILL_REL) ?? '';
+			const start = original.indexOf(
+				'**Additional critical limitation (Bun v1.3.11):**',
+			);
+			const end = original.indexOf('\n', start);
+			const limitation = original.slice(start, end);
+			f.set(
+				SKILL_REL,
+				`${original.slice(0, start)}<div\n hidden>\n\n${limitation}\n\n</div>\n${original.slice(end)}`,
 			);
 		},
 	},
@@ -437,6 +461,33 @@ const MUTATIONS: Mutation[] = [
 	},
 ];
 
+/**
+ * The legs this battery MUST register, named LITERALLY.
+ *
+ * The count alone is not enough: a leg DELETED from the table would shrink
+ * the table and the count together, and the two checks would still agree.
+ */
+const EXPECTED_LABELS = [
+	'skill: move the limitation paragraph into an HTML attribute',
+	'skill: move the limitation paragraph into a MULTI-LINE HTML attribute',
+	'skill: hide the limitation paragraph in a SPLIT-TAG hidden container',
+	'skill: turn the limitation paragraph into a HEADING',
+	'skill: hide the limitation paragraph in an INDENTED code block',
+	'skill: quote the limitation paragraph after a prose line',
+	'skill: quote the limitation paragraph as a lazy continuation',
+	'skill: hide the limitation paragraph in a HIDDEN HTML container',
+	'skill: hide the limitation paragraph in a RAW HTML BLOCK',
+	'skill: hide the limitation paragraph in a TILDE-FENCED code block',
+	'skill: hide the limitation paragraph in an HTML COMMENT',
+	'skill: hide the limitation paragraph in a MULTI-PARAGRAPH HTML comment',
+	'skill: hide the limitation paragraph in a comment RE-OPENED on a closing line',
+	'skill: hide the limitation paragraph in a BACKTICK-FENCED code block',
+	'skill: hide the limitation paragraph in a SAME-LINE hidden container',
+	'skill: hide the limitation paragraph in a hidden container whose tag shares a line with a comment',
+	'skill: hide the limitation paragraph in a fence closed by a line with TRAILING TEXT',
+	'skill: hide the limitation paragraph in a NESTED hidden HTML container',
+];
+
 let scratch = '';
 
 afterEach(() => {
@@ -447,6 +498,43 @@ afterEach(() => {
 });
 
 describe('the guidance pin rejects guidance a reader cannot see', () => {
+	/** The legs whose body RAN, by label. */
+	const EXECUTED_LEGS = new Set<string>();
+
+	test('the diagnostic must be the ASSERTION own evidence', () => {
+		// A LOG line in the named test own block must not be credited:
+		// the named test failed on a DIFFERENT assertion, and the
+		// phrase the leg expects appears only in what the test
+		// printed.
+		const logged = [
+			'Expected to contain: "the phrase"',
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: 1',
+			'Received: 0',
+			'',
+			`(fail) ${SKILL_TEST} [0.50ms]`,
+		].join('\n');
+		expect(() =>
+			assertLegDiagnostic({ output: logged }, SKILL_TEST, 'the phrase'),
+		).toThrow();
+	});
+
+	test('the hidden battery registers every declared leg', () => {
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(MUTATIONS.length);
+	});
+
+	afterAll(() => {
+		// Every declared leg RAN, and no other leg did.
+		assertEveryLegRan(
+			EXECUTED_LEGS,
+			MUTATIONS.map((mutation) => mutation.label),
+		);
+	});
+
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
@@ -467,9 +555,16 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 			// The failure's OWN diagnostic must name the placement this leg
 			// exercised - so a leg that mutated the wrong thing is not
 			// credited with catching the right one.
-			const block = failureBlock(run.output, mutation.expectFail as string);
-			expect(block).not.toBeNull();
-			expect(block).toContain(mutation.expectDiagnostic as string);
+			// The diagnostic must be the ASSERTION's OWN evidence, read by the
+			// SHARED check: a whole-block search would accept a log line in
+			// the same test's output.
+			assertLegDiagnostic(
+				run,
+				mutation.expectFail as string,
+				mutation.expectDiagnostic as string,
+			);
+			// The body completed.
+			EXECUTED_LEGS.add(mutation.label);
 		}, 180_000);
 	}
 

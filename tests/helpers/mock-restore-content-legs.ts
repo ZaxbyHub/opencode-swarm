@@ -239,6 +239,24 @@ ${SENTENCE}
 			),
 	},
 	{
+		// The pin asserts the re-enters-itself consequence on the SKILL too,
+		// and no leg deleted it from that surface alone.
+		label: 'skill: delete ONLY the re-enters-itself consequence',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					RECURSION,
+					'a delegating mock can behave badly',
+				),
+			),
+	},
+	{
 		label: 'AGENTS.md: delete ONLY the re-enters-itself consequence',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
@@ -453,5 +471,13 @@ export function assertLegDiagnostic(
 	while (index < lines.length && (lines[index] ?? '').trim() === '') index += 1;
 	const carries = (line: string | undefined): boolean =>
 		(line ?? '').includes(expectDiagnostic);
-	expect(carries(lines[header]) || carries(lines[index])).toBe(true);
+	// The line after the blank must be an EXPECTED record: a pair whose
+	// `Received:` half comes first is not the assertion's expectation, and a
+	// pair without an expectation at all is not a diagnostic.
+	const isExpectedRecord = (line: string | undefined): boolean =>
+		/^(Expected\b|Error name:|Error message:)/.test((line ?? '').trim());
+	expect(
+		carries(lines[header]) ||
+			(isExpectedRecord(lines[index]) && carries(lines[index])),
+	).toBe(true);
 }

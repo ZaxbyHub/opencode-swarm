@@ -46,11 +46,13 @@ import {
 	_internals,
 	AGENTS_REL,
 	AGENTS_TEST,
+	assertEveryLegRan,
 	buildScratch,
 	FRAGMENT_REL,
 	FRAGMENT_TEST,
 	failureBlock,
 	isScopedKill,
+	markLegRan,
 	type PinRun,
 	RULE1_TEST,
 	readSurfaces,
@@ -60,36 +62,6 @@ import {
 	SKILL_TEST,
 } from '../../helpers/mock-restore-kill-criterion';
 import { removeTreeWithRetry } from '../../helpers/tmpdir';
-
-/**
- * Record that a leg RAN, AFTER its body.
- *
- * The marker is set after the body returns, so a body that threw or returned
- * early is NOT counted as a leg that proved anything. The ordering is the
- * point, so it lives in a helper a control can exercise: a body that throws
- * leaves the set untouched.
- */
-export function markLegRan(
-	executed: Set<string>,
-	label: string,
-	body: () => void,
-): void {
-	body();
-	executed.add(label);
-}
-
-/**
- * Every declared leg RAN, and no other leg did.
- *
- * A body that was skipped, or a leg that was replaced by a duplicate of
- * another one, leaves the set short or wrong, and the comparison says so.
- */
-export function assertEveryLegRan(
-	executed: Set<string>,
-	labels: string[],
-): void {
-	expect([...executed].sort()).toEqual([...labels].sort());
-}
 
 /** The pin test each load-bearing mutation must break. */
 
@@ -137,6 +109,10 @@ describe('the guidance text pin bites, and only bites', () => {
 				throw new Error('the leg threw');
 			}),
 		).toThrow();
+		expect(executed.size).toBe(0);
+		// And a body that RETURNS EARLY - without throwing - is not counted
+		// either: the body reports whether it completed.
+		markLegRan(executed, 'a leg that returned early', () => false);
 		expect(executed.size).toBe(0);
 		// And a set that carries every label is accepted, while a set
 		// that is missing one is rejected.
@@ -273,6 +249,7 @@ describe('the guidance text pin bites, and only bites', () => {
 		'release fragment: reverse ONLY the no-live-reread clause',
 		'AGENTS.md: reverse ONLY the no-live-reread instruction',
 		'AGENTS.md: delete ONLY the re-registers-poison consequence',
+		'skill: delete ONLY the re-enters-itself consequence',
 		'AGENTS.md: delete ONLY the re-enters-itself consequence',
 		'AGENTS.md: delete the namespace-read mechanism',
 		'AGENTS.md: delete the explicit mock.restore() semantics',
@@ -285,7 +262,7 @@ describe('the guidance text pin bites, and only bites', () => {
 		'AGENTS.md: DUPLICATE the marker paragraph (the exactly-one guard must bite)',
 		'skill: delete ONLY the re-registers-poison consequence',
 	];
-	const LEG_COUNT = 20;
+	const LEG_COUNT = 21;
 	let REGISTERED_LEGS = 0;
 	/** The legs whose BODY RAN, by label. */
 	const EXECUTED_LEGS = new Set<string>();
@@ -354,6 +331,8 @@ describe('the guidance text pin bites, and only bites', () => {
 					mutation.expectFail as string,
 					mutation.expectDiagnostic as string,
 				);
+				// The body completed.
+				return true;
 			});
 		}, 180_000);
 	}

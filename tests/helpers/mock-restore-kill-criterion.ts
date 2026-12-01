@@ -20,6 +20,7 @@
  * through the mutations that happen to trip it.
  */
 
+import { expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
 	existsSync,
@@ -730,6 +731,35 @@ export const _internals = {
 		};
 	},
 };
+
+/**
+ * Record that a leg RAN, and only if its body completed.
+ *
+ * The body REPORTS whether it completed, so a body that returned early - not
+ * only one that threw - leaves the set untouched. The ordering is the point,
+ * so it lives here, where all three batteries can reach it and a control can
+ * exercise it.
+ */
+export function markLegRan(
+	executed: Set<string>,
+	label: string,
+	body: () => boolean,
+): void {
+	if (body() === true) executed.add(label);
+}
+
+/**
+ * Every declared leg RAN, and no other leg did.
+ *
+ * A body that was skipped, or a leg that was replaced by a duplicate of
+ * another one, leaves the set short or wrong, and the comparison says so.
+ */
+export function assertEveryLegRan(
+	executed: Set<string>,
+	labels: string[],
+): void {
+	expect([...executed].sort()).toEqual([...labels].sort());
+}
 
 /** Run the pin in a child process against the given scratch tree. */
 export function runPin(root: string): PinRun {

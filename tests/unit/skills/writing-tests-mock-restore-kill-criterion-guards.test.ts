@@ -346,7 +346,14 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 			],
 			[
 				'an unexpected error',
-				{ output: `error: Unexpected token\n${GENUINE}` },
+				// The startup record is separated from the named failure by
+				// an earlier RESULT line, so the failure's own block carries
+				// exactly one error header: without the separator the block
+				// is ambiguous, and the ambiguity guard - not the
+				// unexpected-error rule - would be what rejected the run.
+				{
+					output: `error: Unexpected token\n(pass) an earlier test [0.10ms]\n${GENUINE}`,
+				},
 			],
 			['a syntax error', { output: `SyntaxError\n${GENUINE}` }],
 		];
