@@ -498,6 +498,8 @@ function scan(text: string): Scan {
 	let inComment = false;
 	let inIndentedCode = false;
 	let inRawHtml = false;
+	// The content indentation of the list item the scan is inside, or 0.
+	let listContentIndent = 0;
 	let rawHtmlClose: RegExp = /$/;
 	const hiddenHtml = new HiddenHtml();
 
@@ -529,6 +531,20 @@ function scan(text: string): Scan {
 
 		const visible = masked.trim();
 		const indent = leadingWidth(masked);
+		// The list item's CONTENT indentation is known BEFORE the fence
+		// is read: inside a list item the four spaces are the item's
+		// content, so a delimiter indented by four spaces there is a
+		// delimiter.
+		const itemMarker = /^([-*+]|\d+[.)])\s/.exec(visible);
+		if (itemMarker) {
+			const marker = itemMarker[0];
+			listContentIndent =
+				indent + marker.length - 1 + (marker.length - marker.trimEnd().length);
+		} else if (listContentIndent > 0 && indent < listContentIndent) {
+			// The list ended: an unindented line closes it.
+			listContentIndent = 0;
+		}
+		const relativeIndent = indent - listContentIndent;
 		const trimmed = raw.trim();
 		// A line whose comment region carried the text is SKIPPED: the comment's
 		// content is not rendered at all, so a marker inside it is not prose.
@@ -587,7 +603,7 @@ function scan(text: string): Scan {
 		// example code.
 		// A fence OPENER indented by four or more spaces is an indented code
 		// block, not a delimiter.
-		const opened = indent < 4 ? opensFence(visible) : null;
+		const opened = relativeIndent < 4 ? opensFence(visible) : null;
 		if (opened) {
 			flush();
 			inFence = true;
@@ -696,6 +712,16 @@ function scan(text: string): Scan {
 			const ordered = /^(\d+)[.)]\s/.exec(visible);
 			const canInterrupt = !ordered || ordered[1] === '1';
 			if (canInterrupt) flush();
+			// The item's CONTENT indentation: the marker plus the spaces
+			// after it. Indentation inside the item is measured from here,
+			// so four spaces inside a list item are the item's content and
+			// not an indented code block.
+			const marker = listMarker[0];
+			listContentIndent =
+				indent + marker.length - 1 + (marker.length - marker.trimEnd().length);
+		} else if (listContentIndent > 0 && indent < listContentIndent) {
+			// The list ended: an unindented line closes it.
+			listContentIndent = 0;
 		}
 		currentHiddenBy = currentHiddenBy ?? lineHiddenBy;
 		current.push(stripHtmlTags(visible));
