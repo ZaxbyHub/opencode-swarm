@@ -280,12 +280,9 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		expect(run.status).not.toBe(0);
 		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
-		// The earlier failure's diagnostic is not the named test's evidence.
-		// The named test's OWN block carries no diagnostic pair: a check
-		// that merged the two blocks would carry the earlier test pair, and
-		// the ambiguity guard would reject the merged block for a
-		// DIFFERENT reason - so this assertion, not the verdict, is what
-		// the failed-result reset has to satisfy.
+		// The earlier failure's diagnostic is not this named test's evidence:
+		// the named test's own block carries no diagnostic pair, and only
+		// the failed-result reset can arrange that.
 		expect(failureBlock(run.output, AGENTS_TEST)).not.toContain('Expected:');
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
