@@ -169,10 +169,15 @@ describe('the mock-restore fragment resolution (issue #3745 class)', () => {
 	test('the pin FAILS when nothing claims the fragment', () => {
 		// No manifest claims the fragment and the pending file is gone: the
 		// resolver must THROW, and the pin must fail rather than pass on
-		// nothing.
+		// nothing. A release body that carries the fragment's TEXT sits
+		// beside it - unclaimed - so a resolver that scanned the bodies for
+		// the text would hand it back and the pin would pass: the two are
+		// distinguished only by the claim.
+		const good = fragmentTextOrArchive(process.cwd(), FRAGMENT_REL);
 		const scratch = buildScratch(readSurfaces(process.cwd()));
 		try {
 			rmSync(join(scratch, FRAGMENT_REL), { force: true });
+			write(scratch, 'docs/releases/v9.9.9.md', releaseBody(good));
 			const run = runPin(scratch);
 			expect(run.status).not.toBe(0);
 			expect(resultLineFor(run.output, '(fail)', FRAGMENT_TEST)).not.toBeNull();
