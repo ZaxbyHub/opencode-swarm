@@ -10,12 +10,37 @@ const CHECK = path.resolve(
 );
 const roots: string[] = [];
 const unreadableArtifacts: string[] = [];
+let cachedWindowsAccount: string | undefined;
+
+function windowsAccount(): string {
+	if (cachedWindowsAccount) return cachedWindowsAccount;
+	const username = process.env.USERNAME;
+	if (typeof username === 'string' && username.trim()) {
+		cachedWindowsAccount = username;
+		return cachedWindowsAccount;
+	}
+	const result = Bun.spawnSync({
+		cmd: ['whoami'],
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		timeout: 10_000,
+	});
+	const account = result.stdout.toString().trim();
+	if (result.exitCode === 0 && account) {
+		cachedWindowsAccount = account;
+		return cachedWindowsAccount;
+	}
+	throw new Error(
+		`Unable to determine Windows account from USERNAME or whoami: ${result.stderr.toString().trim()}`,
+	);
+}
 
 afterEach(() => {
 	for (const file of unreadableArtifacts.splice(0)) {
 		if (process.platform === 'win32') {
 			Bun.spawnSync({
-				cmd: ['icacls', file, '/remove:d', process.env.USERNAME ?? ''],
+				cmd: ['icacls', file, '/remove:d', windowsAccount()],
 				cwd: path.dirname(file),
 				stdin: 'ignore',
 				stdout: 'pipe',
@@ -219,7 +244,7 @@ describe('phase 4.5 and phase 4.6 dispatch validation', () => {
 		const file = path.join(fixture.trace, '08b-implementation-review.md');
 		if (process.platform === 'win32') {
 			const acl = Bun.spawnSync({
-				cmd: ['icacls', file, '/deny', `${process.env.USERNAME}:(R)`],
+				cmd: ['icacls', file, '/deny', `${windowsAccount()}:(R)`],
 				cwd: fixture.repo,
 				stdin: 'ignore',
 				stdout: 'pipe',
