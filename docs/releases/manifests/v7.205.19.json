@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.19",
+  "tagCommit": "f0debd09ce63dbc0bff797ecb173da1b11da3cb9",
+  "targetCommitish": "f0debd09ce63dbc0bff797ecb173da1b11da3cb9",
+  "releaseBodySha256": "8114f13464709e15f22933aea53a91392178c68166b4a56fc4307eebbd9d6db2",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/3958-writing-tests-mock-restore-shape.md",
+      "sha256": "baf67e0122e984c2b961df04fbc5e49c548400c45053e3944c7bbaf2e2d25b1e"
+    }
+  ]
+}
