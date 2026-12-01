@@ -2808,8 +2808,9 @@ async function settleCoder(
 		// SECOND. appendDelegationTransition swallows its errors and returns
 		// null, so a lock timeout or a crash between the two writes strands a
 		// `completed` + `preserved` record: `completed` is not sweepable and
-		// a preserved settlement deliberately holds its admission slot
-		// (F-001), so nothing ever frees the slot — the
+		// a preserved settlement deliberately holds its admission slot (the
+		// fail-closed preserved-settlement hold, PR #3979), so nothing ever
+		// frees the slot — the
 		// PARALLEL_SLOTS_EXHAUSTED work stoppage of the #3979 family,
 		// residual shape. The replay arm is the retry point: when the
 		// settlement outcome is a FAILED shared-root attribution and the
@@ -2828,9 +2829,12 @@ async function settleCoder(
 			const flipped = await appendDelegationTransition(
 				directory,
 				claim.record.correlationId,
-				{ status: 'stale' },
+				// Compare-and-set under the store lock: only a record that is
+				// still `completed` may be flipped (a concurrent terminal write
+				// between the claim and this flip wins).
+				{ status: 'stale', expectedCurrentStatuses: ['completed'] },
 			);
-			if (flipped) {
+			if (flipped?.status === 'stale') {
 				return {
 					ok: false,
 					record: flipped,

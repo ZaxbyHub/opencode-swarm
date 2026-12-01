@@ -7,7 +7,7 @@
  * swallows its errors and returns null, so a lock timeout or a crash
  * between the two writes strands a `completed` + `preserved` record:
  * `completed` is not sweepable and a preserved settlement deliberately
- * holds its admission slot (F-001), so at max_concurrent_tasks=1 every
+ * holds its admission slot (the fail-closed hold from PR #3979), so at max_concurrent_tasks=1 every
  * later coder dispatch is denied with PARALLEL_SLOTS_EXHAUSTED and nothing
  * frees the slot — the work-stoppage family PR #3979 fixed for the
  * `stale`+`preserved` shape, residual variant.
@@ -15,7 +15,8 @@
  * The fix: the settlement-preserved REPLAY arm of settleCoder retries the
  * flip when the settlement outcome is a FAILED shared-root attribution and
  * the record is still `completed` (the flip provably lost). Other preserved
- * outcomes keep the F-001 hold (AC2).
+ * outcomes keep the hold (AC2, AC3); an already-stale record replays
+ * without another write (AC4).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -23,6 +24,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
 import {
+	appendDelegationTransition,
+	type BackgroundWorktreeDescriptor,
 	bindBackgroundCoderReservation,
 	buildBackgroundCompletionEventId,
 	claimCoderSettlement,
@@ -43,6 +46,8 @@ const CHILD = 'ses_flip_child';
 const PARENT = 'ses_flip_parent';
 const JOB = 'job-flip-1';
 const BODY = 'stranded shared-root coder completion body';
+// Fixed terminal timestamp: it only feeds completedAt and is never asserted.
+const TERMINAL_RECORDED_AT = 1_700_000_000_000;
 
 const RESULT_DIGEST = createHash('sha256').update(BODY).digest('hex');
 const EVENT_ID = buildBackgroundCompletionEventId({
@@ -82,6 +87,23 @@ function writePlan(directory: string): void {
 		join(directory, '.swarm', 'plan.json'),
 		JSON.stringify(plan, null, 2),
 	);
+}
+
+function worktreeDescriptor(directory: string): BackgroundWorktreeDescriptor {
+	const lanePath = join(directory, '.swarm', 'worktrees', 'lane-1');
+	return {
+		callID: 'call-flip-1',
+		parentSessionId: PARENT,
+		taskId: '1.1',
+		planTaskId: '1.1',
+		worktreePath: lanePath,
+		branchName: 'swarm/lane-1',
+		worktreeId: 'wt-flip-1',
+		worktreeSessionId: CHILD,
+		mergeStrategy: 'merge',
+		laneIndex: 0,
+		worktreeDir: lanePath,
+	};
 }
 
 /**
@@ -136,11 +158,15 @@ async function seedStrandedCoder(
 			},
 		},
 		workspace: captureWorkspaceSnapshot(directory),
+		// A standard-worktree settlement is only accepted on a worktree lane.
+		...(outcome.kind === 'standard-worktree'
+			? { worktree: worktreeDescriptor(directory) }
+			: {}),
 	});
 	const terminal = await claimTerminalResult(directory, CHILD, {
 		eventId: EVENT_ID,
 		status: 'completed',
-		recordedAt: Date.now(),
+		recordedAt: TERMINAL_RECORDED_AT,
 		result: {
 			text: BODY,
 			chars: BODY.length,
@@ -245,7 +271,7 @@ describe('lost stale flip replay — issue #3980', () => {
 		expect(granted.ok).toBe(true);
 	});
 
-	test('AC2: a preserved settlement that is not a failed shared-root attribution keeps its admission slot (F-001 hold unchanged)', async () => {
+	test('AC2: a preserved settlement that is not a failed shared-root attribution keeps its admission slot (preserved hold unchanged)', async () => {
 		await seedStrandedCoder(directory, {
 			kind: 'shared-root',
 			result: 'partial',
@@ -265,5 +291,60 @@ describe('lost stale flip replay — issue #3980', () => {
 		const denied = await reserveOtherSlot(directory);
 		expect(denied.ok).toBe(false);
 		expect(denied.ok ? null : denied.reason).toBe('capacity');
+	});
+	test('AC3: a failed standard-worktree preserved settlement keeps its admission slot (the kind guard)', async () => {
+		// A real failed worktree settlement is written as standard-worktree +
+		// failed. Admission releases any post-completion stale coder before it
+		// looks at preserved/worktree ownership, so flipping this record would
+		// silently drop the worktree hold: only the shared-root kind may flip.
+		await seedStrandedCoder(directory, {
+			kind: 'standard-worktree',
+			result: 'failed',
+			reason: 'worktree merge failed',
+		});
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+			contextMap: { enabled: false },
+		});
+		await observer.event(completionEvent());
+
+		const held = findByCorrelationId(directory, CHILD);
+		expect(held?.status).toBe('completed');
+		expect(held?.coderSettlement?.outcome?.kind).toBe('standard-worktree');
+		const denied = await reserveOtherSlot(directory);
+		expect(denied.ok).toBe(false);
+		expect(denied.ok ? null : denied.reason).toBe('capacity');
+	});
+
+	test('AC4: an already-flipped stale record replays unchanged and keeps its slot free', async () => {
+		await seedStrandedCoder(directory, {
+			kind: 'shared-root',
+			result: 'failed',
+			reason: 'shared-root HEAD changed before coder completion',
+		});
+		// The original flip landed: the record is already stale.
+		const flipped = await appendDelegationTransition(directory, CHILD, {
+			status: 'stale',
+		});
+		expect(flipped?.status).toBe('stale');
+		const before = findByCorrelationId(directory, CHILD);
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+			contextMap: { enabled: false },
+		});
+		await observer.event(completionEvent());
+
+		const after = findByCorrelationId(directory, CHILD);
+		expect(after?.status).toBe('stale');
+		expect(after?.terminalResult?.eventId).toBe(
+			before?.terminalResult?.eventId,
+		);
+		expect(after?.coderSettlement).toEqual(before?.coderSettlement);
+		const granted = await reserveOtherSlot(directory);
+		expect(granted.ok).toBe(true);
 	});
 });

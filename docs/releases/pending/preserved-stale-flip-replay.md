@@ -7,9 +7,10 @@ settlement first and flips the delegation record to `stale` second.
 `appendDelegationTransition` swallows its errors and returns `null`, so a
 lock timeout or a process crash between the two writes strands a
 `completed` + `preserved` record: `completed` is not sweepable, and a
-preserved settlement deliberately holds its admission slot (F-001), so
+preserved settlement deliberately holds its admission slot (the fail-closed
+preserved-settlement hold from PR #3979), so
 nothing ever frees the slot. At `max_concurrent_tasks = 1` every later coder
-dispatch of the parent is denied with `PARALLEL_SLOTS_EXHAUSTED — the same
+dispatch of the parent is denied with `PARALLEL_SLOTS_EXHAUSTED` — the same
 work stoppage PR #3979 fixed for the `stale` + `preserved` shape, residual
 variant (found by the #3979 closeout critic as issue #3980).
 
@@ -25,7 +26,7 @@ opened the settlement). Once flipped, the #3979 admission predicate no
 longer counts the owner and the slot frees.
 
 Preserved settlements whose outcome is NOT a failed shared-root attribution
-keep the deliberate fail-closed admission hold (F-001) — the retry is gated
+keep the deliberate fail-closed admission hold — the retry is gated
 on `status === 'completed'` and the failed shared-root outcome, so an
 already-flipped record replays as before and other preserved shapes are
 untouched.
