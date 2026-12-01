@@ -98,7 +98,7 @@ Seeded by `trace-init.sh` and updated by the agent at every phase boundary; vali
 
 ```
 # Trace State: <slug>
-protocol: 3.0.0
+protocol: 3.1.0
 phase: <0|1|2|2.5|3|4|4.2|4.5|4.6|5|5.1|closed>
 tier: <S|M|L|unset>
 classification: <unset|VALID|AMBIGUOUS|ALREADY_FIXED|NOT_A_BUG|FEATURE>
@@ -117,7 +117,7 @@ next-action: <free text, one line>
 |---|---|---|---|---|
 ```
 
-Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited; `verdict` is one of `APPROVE`, `NEEDS_REVISION`, `BLOCKED`, or (merge-approval only) `RECORDED`. A legacy trace with no `protocol:` line is validated the same way but every failure downgrades to `WARN` and the validator still exits 0.
+Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited; `verdict` is one of `APPROVE`, `NEEDS_REVISION`, `BLOCKED`, or (merge-approval only) `RECORDED`. For `06-critic-review.md`, `08b-implementation-review.md`, and `09-final-critic.md`, the Reviewed section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator adds exactly one `dispatch: subagent_type=<type> invocation=<id>` line immediately after `tree-id:` from its own dispatch call. The rule is exactly one valid record AND (mapped type OR valid disclosure). Protocol `3.0.0` warns `WARN dispatch-record: not enforced (protocol 3.0.0)` and enforces no record; self-pass is `3.0.0`-only. A legacy trace with no `protocol:` line is validated the same way but every failure downgrades to `WARN` and the validator still exits 0.
 
 ## Resume protocol
 

@@ -2,7 +2,7 @@
 
 This skill is distributed as ONE canonical source with thin per-agent adapters. This reference documents where each of the five supported agents discovers the skill, how user-level installs can shadow the project copy, and how to reconcile a stale copy against the canonical version stamp.
 
-The canonical version is the `metadata.version` field in the canonical `SKILL.md` frontmatter. Treat that stamp as the source of truth: when two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
+The current protocol and canonical version are `3.1.0`; the `metadata.version` field in the canonical `SKILL.md` frontmatter is the source of truth. The canonical skill and both project adapter shims must carry this version in lockstep with the ledger protocol documented in `phase-0-setup.md`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
 
 ## Discovery per agent (project-level)
 
@@ -74,9 +74,20 @@ diff <(grep 'version:' ~/.codex/skills/issue-tracer/SKILL.md 2>/dev/null || echo
 
 The safest default is to keep no user-level `issue-tracer` copy at all and let each project ship its own canonical, so version drift cannot occur. If you do keep a user-level copy, reconcile it whenever the project canonical's `metadata.version` changes.
 
-Maintainer rule: bump `metadata.version` (canonical SKILL.md plus both adapter shims, in lockstep) in the same changeset as any canonical content edit - the stamp is the only reconciliation signal user-level copies have, and an unbumped edit silently defeats it.
+Maintainer rule: bump `metadata.version` (canonical SKILL.md plus both adapter shims, in lockstep) in the same changeset as any canonical content edit - the stamp is the only reconciliation signal user-level copies have, and an unbumped edit silently defeats it. The canonical skill, both project adapter shims, and ledger protocol are locked together at `3.1.0`; do not update one without the others.
 
 GitHub coding agents load the repository's checked-in `AGENTS.md` and `.opencode/skills/issue-tracer/SKILL.md` directly, with no user-level home directory, so shadowing does not apply to that surface; their sessions can spawn fresh-context subagents, so the independent critic/review gates run as the preferred path there too.
+
+## Rollback of protocol 3.1.0 dispatch records
+
+A bare revert makes the old validator reject every `3.1.0` trace before any command runs, whatever its phase, including traces already past phase 4.6 that may still need later validation. Roll back in this order:
+
+1. Revert the dispatch-record change.
+2. Before any `trace-check.sh` run, set `protocol: 3.0.0` in the `state.md` of every `3.1.0` trace that may still be validated, whatever its phase.
+3. Under that trace's gate table, record one line: `rollback-downgrade: <ISO date> protocol 3.1.0 -> 3.0.0 after the revert of the dispatch-record change; dispatch records on this trace are no longer enforced`.
+4. Disclose there that dispatch records already written remain in the artifacts but are no longer checked, while gate rows recorded before the revert remain valid.
+
+The cost is loss of dispatch-record enforcement for every downgraded trace.
 
 ## Handshake semantics (automated, advisory)
 

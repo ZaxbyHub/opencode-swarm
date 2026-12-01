@@ -8,7 +8,7 @@ Seeded by `trace-init.sh`, updated by the agent at phase boundaries, validated (
 
 ```markdown
 # Trace State: <slug>
-protocol: 3.0.0
+protocol: 3.1.0
 phase: <0|1|2|2.5|3|4|4.2|4.5|4.6|5|5.1|closed>
 tier: <S|M|L|unset>
 classification: <unset|VALID|AMBIGUOUS|ALREADY_FIXED|NOT_A_BUG|FEATURE>
@@ -27,7 +27,7 @@ next-action: <free text, one line>
 |---|---|---|---|---|
 ```
 
-Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited.
+Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited. For `06-critic-review.md`, `08b-implementation-review.md`, and `09-final-critic.md`, the `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator adds exactly one third line immediately after `tree-id:`: `dispatch: subagent_type=<type> invocation=<id>`. The dispatched agent never writes this line. A `3.1.0` gate requires exactly one valid record AND (the mapped type OR a valid `## Delegation failure` disclosure). Protocol `3.0.0` emits `WARN dispatch-record: not enforced (protocol 3.0.0)` and enforces no dispatch record; self-pass is available only to `3.0.0` traces.
 
 ### Rebind rows (post-approval head drift)
 
@@ -259,7 +259,7 @@ trace already under implementation must not silently regenerate its anchor.
 
 ## `06-critic-review.md`
 
-Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records exactly two lines - `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` - and `trace-check.sh` requires both to equal the `plan-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
+Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes `dispatch: subagent_type=<type> invocation=<id>` on the immediately following line from its own dispatch call. The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
 
 ## `07-approved-plan.md`
 
@@ -367,11 +367,11 @@ When a guardrail demonstration (or any evidence claim) is backed by a mutation b
 
 ## `08b-implementation-review.md`
 
-Use `references/critic-gate.md` (Implementation Review section). The `## Reviewed SHA / diff hash` section records exactly two lines - `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` - and `trace-check.sh` requires both to equal the `implementation-review` row's `reviewed-commit`/`tree-id` cells in `## Gates`. The artifact also records a verdict, `## Independently re-run`, `## Check integrity`, and the `## Deferred / Scoped-Out / Unwired` finding.
+Use `references/critic-gate.md` (Implementation Review section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes `dispatch: subagent_type=<type> invocation=<id>` on the immediately following line from its own dispatch call. The artifact also records a verdict, `## Independently re-run`, `## Check integrity`, and the `## Deferred / Scoped-Out / Unwired` finding.
 
 ## `09-final-critic.md`
 
-Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records exactly two lines - `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` - confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. The artifact also records a verdict, `## Acceptance criteria evidence`, and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
+Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` confirmed equal to shipped HEAD; under protocol `3.1.0`, the orchestrator writes `dispatch: subagent_type=<type> invocation=<id>` on the immediately following line from its own dispatch call. The artifact also records a verdict, `## Acceptance criteria evidence`, and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
 
 ## `10-pr-body.md`
 

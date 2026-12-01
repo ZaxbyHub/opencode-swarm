@@ -208,7 +208,7 @@ fi
 if [ ! -e "$state_file" ]; then
   cat > "$state_file" <<EOF
 # Trace State: $slug
-protocol: 3.0.0
+protocol: 3.1.0
 phase: 0
 tier: unset
 classification: unset

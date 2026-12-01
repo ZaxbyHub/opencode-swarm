@@ -1,8 +1,8 @@
 ---
 name: orchestrating-subagents
 description: >
-  Tiering and economics for delegating to subagents: which agent type, model,
-  and effort to use per role (explorer, implementer, reviewer, critic), how many
+  Tiering and economics for delegating to subagents: which agent type and
+  effort to use per role (explorer, implementer, reviewer, critic), how many
   agents to launch in parallel, how to write scoped subagent prompts with
   bounded structured returns, and how to keep the main context clean. Use when
   launching subagents, parallel explorers, independent reviewers, or critic
@@ -23,15 +23,17 @@ breadth stays fast and cheap. It complements — never replaces — the gates in
 | Role | Agent type | Model / effort | Rationale |
 |---|---|---|---|
 | Explorer (mapping, candidate findings) | `Explore` when read-only suffices | Cheaper/faster tier acceptable; low–medium effort | Recall-bound, not reasoning-bound; the reviewer gate catches misses |
-| Implementer (scoped edits) | general-purpose | Session model; medium–high effort | Edits need project conventions (CLAUDE.md context) |
-| Reviewer (independent validation) | general-purpose, **fresh context** | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
-| Critic (final challenge) | general-purpose, **fresh context** | Session (strongest) model; high effort | Same — this is the last line of defense |
+| Implementer (scoped edits) | `general-purpose` | Medium–high effort | Edits need project conventions (CLAUDE.md context) |
+| Plan critic (Phase 3) | `swarm-plan-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Independently challenges the plan before approval |
+| Reviewer (independent validation) | `swarm-reviewer` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Precision-bound; false approvals are the expensive failure |
+| Critic (final challenge) | `swarm-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Last line of defense |
+| Counsel | `swarm-counsel` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Independent counsel role |
 
-Hard rule: economize on explorers, never on reviewers or critics. If the
-harness exposes model or effort overrides for subagents, tier explorers down;
-do not tier the reviewer or critic below the session model or below high
-effort. If no override is available, tier by agent type (`Explore` is
-lightweight: read-only tools, skips CLAUDE.md) and by prompt scope.
+Hard rule: economize on explorers, never on gate roles. Do not put a gate
+role on the implementer's model or below high effort. Use each harness's
+dedicated role agent type; `general-purpose` is only a disclosed fallback,
+and the dispatch record carries the type actually used and the reason. If no
+role type is available, stop rather than silently weakening the gate.
 
 ## Fan-out discipline
 

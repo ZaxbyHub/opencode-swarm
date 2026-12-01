@@ -67,8 +67,8 @@ Lower-risk read-only or answer-only work can use a lighter path if evidence is s
 For any swarm task that edits code, tests, docs, package metadata, release notes, or skill files, do not declare completion until all of these are true:
 
 1. Objective validation has run and the commands/results are recorded.
-2. A fresh independent implementation reviewer has reviewed the actual current diff and validation evidence.
-3. A separate critic has challenged the reviewer-approved current diff and evidence.
+2. A fresh independent `swarm-reviewer` has reviewed the actual current diff and validation evidence.
+3. A separate `swarm-critic` has challenged the reviewer-approved current diff and evidence.
 4. Every `NEEDS_REVISION`, `REJECTED`, or `BLOCKED` reviewer/critic item was fixed with code, docs, or evidence and then re-reviewed.
 5. The latest edit is older than the latest reviewer approval and critic approval.
 6. Reviewer and critic verdicts are recorded in durable task artifacts. For issue-tracer work, use `08b-implementation-review.md` and `09-final-critic.md`; for other changed-work tasks, create or update task-local review artifacts unless the repo forbids artifacts.

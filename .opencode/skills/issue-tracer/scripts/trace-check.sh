@@ -152,7 +152,7 @@ trace_path_safe() {
     *) echo "trace-check: trace artifact parent resolves outside canonical trace root: $path" >&2; exit 2;;
   esac
   case "$kind" in
-    file) [ -f "$path" ] || return 1;;
+    file) [ -f "$path" ] && [ -r "$path" ] || return 1;;
     dir) [ -d "$path" ] || return 1;;
     *) echo "trace-check: internal invalid trace path kind: $kind" >&2; exit 2;;
   esac
@@ -305,10 +305,38 @@ artifact_identity() {
   local file="$1" section
   trace_path_safe "$file" file || return 1
   section="$(awk '
+    function fence_line(line,    start, rest, ch, n) {
+      start = match(line, /[^[:space:]]/)
+      if (!start) return 0
+      rest = substr(line, start)
+      ch = substr(rest, 1, 1)
+      if (ch != "`" && ch != "~") return 0
+      n = 0
+      while (substr(rest, n + 1, 1) == ch) n++
+      if (n < 3) return 0
+      FENCE_CHAR = ch; FENCE_SIZE = n
+      return 1
+    }
+    function closes_fence(line,    start, rest, n, tail) {
+      start = match(line, /[^[:space:]]/)
+      if (!start) return 0
+      rest = substr(line, start); n = 0
+      while (substr(rest, n + 1, 1) == FENCE_CHAR) n++
+      if (n < FENCE_SIZE) return 0
+      tail = substr(rest, n + 1)
+      return tail ~ /^[[:space:]]*$/
+    }
     { sub(/\r$/, "", $0) }
-    /^## Reviewed SHA \/ diff hash$/ { infield = 1; next }
-    /^## / { infield = 0 }
-    infield { print }
+    {
+      if (fenced) {
+        if (closes_fence($0)) fenced = 0
+        next
+      }
+      if (fence_line($0)) { fenced = 1; next }
+      if ($0 == "## Reviewed SHA / diff hash") { infield = 1; next }
+      if ($0 ~ /^## /) { infield = 0 }
+      if (infield) print
+    }
   ' "$file" 2>/dev/null || true)"
   local commit_matches tree_matches
   # Count every prefixed line (well-formed or not) so a malformed duplicate
@@ -325,6 +353,109 @@ artifact_identity() {
   fi
   if [ "$ARTIFACT_TREE_COUNT" -eq 1 ] && printf '%s\n' "$tree_matches" | grep -Eq '^tree-id: [0-9a-f]{40}$'; then
     ARTIFACT_TREE="$(printf '%s\n' "$tree_matches" | sed 's/^tree-id: //')"
+  fi
+}
+
+# Parse the dispatch record only from the fence-aware Reviewed section. Every
+# unfenced `dispatch:` line is counted across the artifact, so misplaced or
+# duplicate records fail even when a valid line is also present. The section's
+# disclosure bit requires non-whitespace content inside a fenced block.
+artifact_dispatch_read() {
+  local file="$1" values
+  trace_path_safe "$file" file || return 1
+  values="$(awk '
+    function open_fence(line,    i, c, n, rest) {
+      i = match(line, /[^[:space:]]/); if (!i) return 0
+      rest = substr(line, i); c = substr(rest, 1, 1)
+      if (c != "`" && c != "~") return 0
+      n = 0; while (substr(rest, n + 1, 1) == c) n++
+      if (n < 3) return 0
+      fence_char = c; fence_len = n; return 1
+    }
+    function close_fence(line,    i, rest, n, tail) {
+      i = match(line, /[^[:space:]]/); if (!i) return 0
+      rest = substr(line, i); n = 0
+      while (substr(rest, n + 1, 1) == fence_char) n++
+      if (n < fence_len) return 0
+      tail = substr(rest, n + 1); return tail ~ /^[[:space:]]*$/
+    }
+    { sub(/\r$/, "", $0) }
+    {
+      if (fenced) {
+        if (close_fence($0)) { fenced = 0; next }
+        if (in_disclosure && $0 !~ /^[[:space:]]*$/) disclosure_content = 1
+        next
+      }
+      if (open_fence($0)) { fenced = 1; next }
+      if ($0 ~ /^dispatch:/) { all_dispatch++ }
+      if ($0 == "## Reviewed SHA / diff hash") { in_reviewed = 1; in_disclosure = 0; next }
+      if ($0 ~ /^## /) { in_reviewed = 0; in_disclosure = 0 }
+      if ($0 == "## Delegation failure") { in_disclosure = 1; next }
+      if (in_reviewed && $0 ~ /^dispatch:/) {
+        reviewed_dispatch++
+        if ($0 ~ /^dispatch: subagent_type=[A-Za-z0-9_.:-]+ invocation=[A-Za-z0-9_.:-]+$/) {
+          valid_dispatch++
+          type = $0; sub(/^dispatch: subagent_type=/, "", type); sub(/ invocation=.*/, "", type)
+          id = $0; sub(/^.* invocation=/, "", id)
+          record_type = type; record_id = id
+        }
+      }
+    }
+    END { printf "%d\t%d\t%d\t%d\t%s\t%s\n", all_dispatch, reviewed_dispatch, valid_dispatch, disclosure_content + 0, record_type, record_id }
+  ' "$file" 2>/dev/null || true)"
+  IFS=$'\t' read -r DISPATCH_ALL_COUNT DISPATCH_SECTION_COUNT DISPATCH_VALID_COUNT DISPATCH_DISCLOSED DISPATCH_TYPE DISPATCH_ID <<EOF
+$values
+EOF
+  [ -n "$DISPATCH_ALL_COUNT" ] || {
+    DISPATCH_ALL_COUNT=0; DISPATCH_SECTION_COUNT=0; DISPATCH_VALID_COUNT=0
+    DISPATCH_DISCLOSED=0; DISPATCH_TYPE=""; DISPATCH_ID=""
+  }
+  return 0
+}
+
+artifact_dispatch_check() {
+  local file="$1" gate="$2" mapped="$3"
+  if [ "$legacy" -eq 1 ]; then return 0; fi
+  if [ "$(state_value protocol)" = "3.0.0" ]; then
+    echo "WARN dispatch-record: not enforced (protocol 3.0.0)"
+    return 0
+  fi
+  if ! artifact_dispatch_read "$file"; then
+    rule_bad "artifact-dispatch-$gate" "dispatch record missing or unsafe in $(basename "$file")"
+    return
+  fi
+  if [ "$DISPATCH_ALL_COUNT" -ne 1 ] || [ "$DISPATCH_SECTION_COUNT" -ne 1 ] || [ "$DISPATCH_VALID_COUNT" -ne 1 ]; then
+    rule_bad "artifact-dispatch-$gate" "expected exactly one valid dispatch record in the Reviewed section of $(basename "$file")"
+  elif [ "$DISPATCH_TYPE" = "$mapped" ] || [ "$DISPATCH_DISCLOSED" -eq 1 ]; then
+    rule_ok "artifact-dispatch-$gate"
+  else
+    rule_bad "artifact-dispatch-$gate" "dispatch record type $DISPATCH_TYPE is not mapped type $mapped and has no valid Delegation failure disclosure"
+  fi
+}
+
+artifact_dispatch_pair() {
+  local first="$1" first_gate="$2" first_type="$3" second="$4" second_gate="$5" second_type="$6"
+  if [ "$legacy" -eq 1 ] || [ "$(state_value protocol)" = "3.0.0" ]; then
+    artifact_dispatch_check "$first" "$first_gate" "$first_type"
+    return
+  fi
+  artifact_dispatch_check "$first" "$first_gate" "$first_type"
+  local dispatch_failed_before=$failed
+  artifact_dispatch_read "$first" || return
+  local first_valid=$DISPATCH_VALID_COUNT first_id=$DISPATCH_ID first_value=$DISPATCH_TYPE first_disclosed=$DISPATCH_DISCLOSED
+  artifact_dispatch_check "$second" "$second_gate" "$second_type"
+  artifact_dispatch_read "$second" || return
+  [ "$dispatch_failed_before" -eq "$failed" ] || return
+  if [ "$first_valid" -eq 1 ] && [ "$DISPATCH_VALID_COUNT" -eq 1 ]; then
+    if [ "$first_id" = "$DISPATCH_ID" ]; then
+      rule_bad dispatch-distinct "dispatch invocation id $first_id is reused by $(basename "$first") and $(basename "$second")"
+    else
+      rule_ok dispatch-distinct
+      if [ "$first_value" = "$DISPATCH_TYPE" ] && [ "$first_disclosed" -eq 1 ] && [ "$DISPATCH_DISCLOSED" -eq 1 ] \
+        && [ "$first_value" != "$first_type" ] && [ "$DISPATCH_TYPE" != "$second_type" ]; then
+        echo "WARN dispatch-same-type-fallback: both disclosed fallback records use $DISPATCH_TYPE"
+      fi
+    fi
   fi
 }
 
@@ -456,7 +587,7 @@ phase0() {
     if [ "$line" -le "$previous" ]; then rule_bad "state-order" "$key is out of order"; fi
     previous="$line"
   done
-  [ "$(state_value protocol)" = "3.0.0" ] && rule_ok protocol || rule_bad protocol "expected 3.0.0"
+  case "$(state_value protocol)" in 3.1.0|3.0.0) rule_ok protocol;; *) rule_bad protocol "expected 3.1.0 or 3.0.0";; esac
   is_hex "$(state_value base-sha)" && rule_ok base-sha || rule_bad base-sha "must be 40 hex"
   is_hex "$(state_value phase0-tree-id)" && rule_ok phase0-tree-id || rule_bad phase0-tree-id "must be 40 hex"
   # Accept only these exact forms:
@@ -755,6 +886,7 @@ phase3() {
   # the pre-implementation head). Accept the explicit rebind chain there;
   # phases 4.5/4.6 keep the strict artifact identity check.
   artifact_identity_matches_gate_or_rebind "$trace/06-critic-review.md" plan-critic "$head" "$tid" "06-critic-review.md"
+  artifact_dispatch_check "$trace/06-critic-review.md" plan-critic swarm-plan-critic
 }
 
 executable_ids() {
@@ -990,6 +1122,7 @@ phase45() {
   head="$(git rev-parse HEAD)"; tid="$(tree_id)"
   state_gate implementation-review APPROVE "$head" "$tid"
   artifact_identity_matches_gate "$file" implementation-review "$head" "$tid"
+  artifact_dispatch_check "$file" implementation-review swarm-reviewer
 }
 phase46() {
   local ac file="$trace/09-final-critic.md" head tid evidence_count
@@ -1001,6 +1134,7 @@ phase46() {
   head="$(git rev-parse HEAD)"; tid="$(tree_id)"
   state_gate final-critic APPROVE "$head" "$tid"
   artifact_identity_matches_gate "$file" final-critic "$head" "$tid"
+  artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review swarm-reviewer "$file" final-critic swarm-critic
   while IFS= read -r ac; do
     evidence_count="$(normalize_terminal_cr "$file" | grep -A100 '^## Acceptance criteria evidence$' | grep -c "$ac" || true)"
     [ "${evidence_count:-0}" -gt 0 ] && rule_ok "final-$ac" || rule_bad "final-$ac" "missing evidence"
@@ -1027,6 +1161,10 @@ phase5() {
 }
 release_review() {
   local release head tid file url failed_before repo pr review run remote origin squash live identity classification_filter filter
+  if [ "$legacy" -eq 0 ] && [ "$(state_value classification)" != "ALREADY_FIXED" ]; then
+    artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review swarm-reviewer "$trace/09-final-critic.md" final-critic swarm-critic
+    [ "$failed" -eq 0 ] || return 1
+  fi
   head="${1:-}"
   squash="${2:-}"
   release="$(state_value release-bound)"
@@ -1283,7 +1421,10 @@ if [ "${protocol_line:-0}" -eq 0 ]; then
   fi
   legacy=1
   echo "WARN protocol: legacy trace (protocol missing), all failures downgraded to WARN"
-elif [ "$protocol_value" != "3.0.0" ]; then
+elif [ "${protocol_line:-0}" -ne 1 ]; then
+  echo "FAIL state-protocol: protocol must appear exactly once"
+  exit 1
+elif [ "$protocol_value" != "3.1.0" ] && [ "$protocol_value" != "3.0.0" ]; then
   echo "FAIL state-protocol: unsupported $protocol_value"
   exit 1
 fi

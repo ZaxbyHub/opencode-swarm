@@ -82,6 +82,20 @@ A tautology check is one that passes regardless of the underlying logic (e.g. as
 
 Minimal recipe: `git stash` the fix hunk (or apply the inverse patch) in the throwaway worktree, re-run the check with `repro-check.sh run` against that reverted tree, and confirm it goes RED; restore the fix and confirm GREEN again. For NEW-SURFACE rows this probe is mandatory, not optional, because the base run can never independently demonstrate discrimination.
 
+## Self-referential pin bypass classes
+
+Issue #3956 is the source of these seven classes of self-referential test-pin bypasses.
+
+| class | how it hides | test the author applies | example |
+|---|---|---|---|
+| Glob entry | A glob can include a pin that the author did not intend to be in scope. | Run the test configuration and list every file matched by the glob. | `include: ["tests/**/*.test.ts"]` |
+| Array spread | A spread can supply a pin indirectly, outside the visibly pinned list. | Print the resolved array and verify each member and its origin. | `include: [...sharedTests]` |
+| Second key of the same name | A duplicate key can override the pin or a prior exclusion silently. | Parse the final configuration and assert the key occurs once. | Two `include` keys in one object |
+| Plugin `config()` hook | A plugin hook can rewrite test configuration after the initial pin. | Inspect the post-hook configuration and compare it with the intended pin. | `config()` changes `test.include` |
+| `test.dir` | A directory setting can redirect test collection away from the pinned test. | Check the resolved `test.dir` and confirm collection includes the pin. | `test: { dir: "tests/smoke" }` |
+| Narrowed `include` | A narrowed include pattern can exclude the pinned test while leaving selected tests. | Enumerate collected files and prove the pinned test remains in the set. | `include: ["tests/unit/a.test.ts"]` |
+| Guard excluding only the pin | A guard may exclude only the pin while allowing other files to satisfy the check. | Examine the guard and demonstrate that it rejects only the pin path. | `if (file !== pinnedTest) run(file)` |
+
 ## Tier scaling
 
 - **Tier S**: separate check-author context is optional; the revert/mutation probe is optional unless a NEW-SURFACE row or a risk trigger is present.

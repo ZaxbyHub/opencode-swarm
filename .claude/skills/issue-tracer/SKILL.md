@@ -9,13 +9,13 @@ description: >
   no-gap fix planning, recurrence-class eradication, independent critic and
   implementation review, and PR-ready closure.
 metadata:
-  version: 3.0.3
+  version: 3.1.0
   audience: swarm-plugin
 ---
 
 # Issue Tracer
 
-Follow the canonical workflow at `../../../.opencode/skills/issue-tracer/SKILL.md`.
+Follow the canonical workflow at `../../../.opencode/skills/issue-tracer/SKILL.md` as the canonical workflow contract.
 
 ## Claude Code Tools
 
@@ -24,7 +24,7 @@ Follow the canonical workflow at `../../../.opencode/skills/issue-tracer/SKILL.m
 
 ## Gates and Delegation
 
-Plan critic (Phase 3), implementation review (Phase 4.5), and final critic (Phase 4.6) run via `Agent` subagent tool. Receive only diff and artifacts from the canonical protocol's `.opencode/skills/issue-tracer/references/critic-gate.md`. If `Agent`/`Task` is unavailable, record the delegation failure, run the labeled fallback, and disclose it.
+Plan critic (Phase 3), implementation review (Phase 4.5), and final critic (Phase 4.6) run via `Agent` subagent tool using `swarm-plan-critic`, `swarm-reviewer`, and `swarm-critic`, respectively. The orchestrator writes each dispatch record from its own call. Receive only diff and artifacts from the canonical protocol's `.opencode/skills/issue-tracer/references/critic-gate.md`. Under protocol `3.1.0`, the self-pass fallback cannot carry a record and cannot pass; it remains available to `3.0.0` traces only. With no independent subagent available on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as the producer of an artifact it did not produce.
 
 ## Scripts and Publication
 
