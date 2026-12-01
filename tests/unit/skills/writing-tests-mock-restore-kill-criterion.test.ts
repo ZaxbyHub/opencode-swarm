@@ -259,8 +259,9 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		if (!pin.includes(TARGET) || !pin.includes(ANCHOR)) {
 			throw new Error('the pin no longer contains the target assertion');
 		}
+		const EARLIER = 'an earlier test that fails with an assertion';
 		const PRECEDING = [
-			"\ttest('an earlier test that fails with an assertion', () => {",
+			`\ttest('${EARLIER}', () => {`,
 			"\t\texpect('decoy').toBe('a different value');",
 			'\t});',
 			'',
@@ -284,10 +285,11 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		// the named test's own block carries no diagnostic pair, and only
 		// the failed-result reset can arrange that.
 		expect(failureBlock(run.output, AGENTS_TEST)).not.toContain('Expected:');
-		// The earlier test really did fail, with a pair of its own.
-		expect(run.output).toContain(
-			'an earlier test that fails with an assertion',
-		);
+		// The earlier test really did FAIL, and with a pair of its own: the
+		// RESULT line is the evidence - its NAME appearing anywhere in the
+		// output would prove nothing about its result.
+		expect(resultLineFor(run.output, '(fail)', EARLIER)).not.toBeNull();
+		expect(failureBlock(run.output, EARLIER)).toContain('Expected:');
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
