@@ -130,7 +130,16 @@ export const MUTATIONS: Mutation[] = [
 		},
 		expectApplied: (f) => {
 			const applied = f.get(SKILL_REL) ?? '';
-			expect(applied).toContain('    ```\n');
+			// The indented CLOSER that immediately follows the limitation LINE:
+			// a leg that fenced something else - or that left the limitation
+			// outside the fence - is caught.
+			const start = applied.indexOf(
+				'**Additional critical limitation (Bun v1.3.11):**',
+			);
+			const end = applied.indexOf('\n', start);
+			const limitation = applied.slice(start, end);
+			const indentedCloser = '\n    ' + '```' + '\n';
+			expect(applied).toContain(limitation + indentedCloser);
 		},
 	},
 	{
