@@ -3,7 +3,7 @@
   "tag": "v7.205.13",
   "tagCommit": "2ec2b05fdf9970d2e259f91363bb636efc428632",
   "targetCommitish": "2ec2b05fdf9970d2e259f91363bb636efc428632",
-  "releaseBodySha256": "c07fce7b467fb31740cd7bdaae53c56c69184d8bc2f61eb09da5bff91f2af54f",
+  "releaseBodySha256": "36b51fbe51be9c1cb0ca7dcca6812fe832f81c63e97075f8526f111ed1849cc8",
   "fragments": [
     {
       "prNumber": null,
@@ -16,6 +16,15 @@
       "order": 0,
       "path": "docs/releases/pending/background-directory-scope-attribution.md",
       "sha256": "6a5fbd9621a6a7612f2dbc0a9ce490e82c39abc1af5e4c11711bc1ae623fb065"
+    }
+  ],
+  "amendments": [
+    {
+      "reason": "Replace a consumer project's name with a generic placeholder in the directory-scope fragment; the correction of the closed pull request #3966, now as a recorded amendment",
+      "actor": "zaxbysauce",
+      "amendedAt": "2026-12-01T17:12:13Z",
+      "previousBodySha256": "c07fce7b467fb31740cd7bdaae53c56c69184d8bc2f61eb09da5bff91f2af54f",
+      "bodySha256": "36b51fbe51be9c1cb0ca7dcca6812fe832f81c63e97075f8526f111ed1849cc8"
     }
   ]
 }
