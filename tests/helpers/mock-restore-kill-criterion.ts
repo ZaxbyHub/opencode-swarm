@@ -451,14 +451,34 @@ export const FRAGMENT_TEST =
  * consumed fragments' text as it was pending, without the release tool's own
  * comment markers and changelog section). If neither is there, this throws
  * rather than letting a pin pass on nothing.
+ *
+ * The PENDING file is the sole authority while it exists: a manifest that
+ * claims the same slug does not take precedence over it. When several
+ * releases claim the fragment, the NEWEST tag wins.
+ *
+ * Issue #3855 charters a repository-wide consumption-aware resolver; this is
+ * the narrow instance the release flow needs today, and it is the seam that
+ * resolver should absorb.
  */
 export function fragmentTextOrArchive(repo: string, rel: string): string {
 	const pending = join(repo, rel);
 	if (existsSync(pending)) return readFileSync(pending, 'utf-8');
 	const manifests = join(repo, 'docs/releases', 'manifests');
 	if (existsSync(manifests)) {
-		for (const entry of readdirSync(manifests).sort()) {
-			if (!entry.endsWith('.json')) continue;
+		// The manifests are walked in DESCENDING TAG order and the scan
+		// STOPS at the first claim, so the common case — the newest release
+		// claims the fragment — costs one file read. The order is computed
+		// NUMERICALLY, so `v1.10.0` is newer than `v1.9.0`. This is the rule
+		// the repository's own consumption-aware resolver uses
+		// (tests/unit/docs/ci-2552-fragments-closed-state.test.ts): a
+		// fragment consumed more than once is carried by the latest release,
+		// and a name-blind scan of the release bodies would let unrelated
+		// history satisfy a pin.
+		const entries = readdirSync(manifests)
+			.filter((entry) => entry.endsWith('.json'))
+			.map((entry) => ({ entry, order: tagOrder(entry) }))
+			.sort((a, b) => b.order - a.order);
+		for (const { entry } of entries) {
 			let parsed: unknown;
 			try {
 				parsed = JSON.parse(readFileSync(join(manifests, entry), 'utf-8'));
@@ -469,18 +489,36 @@ export function fragmentTextOrArchive(repo: string, rel: string): string {
 				tag?: unknown;
 				fragments?: Array<{ path?: unknown }>;
 			};
+			if (typeof manifest.tag !== 'string') continue;
 			const claimed = (manifest.fragments ?? []).some(
 				(fragment) => fragment.path === rel,
 			);
-			if (!claimed || typeof manifest.tag !== 'string') continue;
+			if (!claimed) continue;
+			// This is the NEWEST claiming release, and it is the only one
+			// consulted: if its materialized body is missing the resolution
+			// FAILS CLOSED rather than falling back to an older release,
+			// whose body may no longer carry the fragment's text.
 			const archived = join(repo, 'docs/releases', `${manifest.tag}.md`);
-			if (existsSync(archived)) {
-				return customReleaseNotes(readFileSync(archived, 'utf-8'));
-			}
+			if (!existsSync(archived)) break;
+			return customReleaseNotes(readFileSync(archived, 'utf-8'));
 		}
 	}
 	throw new Error(
 		`${rel} is neither pending nor claimed by a release manifest`,
+	);
+}
+
+/**
+ * Parse `v?X.Y.Z` into a comparable number; an unparseable tag sorts lowest.
+ *
+ * The manifest FILE is named for its tag (`v7.205.19.json`), so the same
+ * order works for a file name and for a tag.
+ */
+function tagOrder(tag: string): number {
+	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\.json)?$/.exec(tag);
+	if (!match) return -1;
+	return (
+		Number(match[1]) * 1_000_000 + Number(match[2]) * 1_000 + Number(match[3])
 	);
 }
 

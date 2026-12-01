@@ -104,20 +104,37 @@ function read(relative: string): string {
 /**
  * The release fragment's text, whichever of its two homes currently holds it
  * (issue #3745: a test must not depend on a pending fragment staying
- * pending). While it is pending it is the sole authority; once a release has
- * consumed it, the pull request that materializes that release deletes it
- * and the release's manifest claims it by path, naming the archived body that
+ * pending). While it is pending it is the SOLE authority; once a release has
+ * consumed it, the pull request that materializes that release deletes it and
+ * the release's manifest claims it by path, naming the archived body that
  * carries the same text; the custom-release-notes block of that body is used,
  * without the release tool's own comment markers. Neither present: this
  * throws, so the pin can never pass on nothing.
+ *
+ * When several releases claim the fragment, the NEWEST tag wins — the rule
+ * the repository's own consumption-aware resolver uses
+ * (tests/unit/docs/ci-2552-fragments-closed-state.test.ts).
+ *
+ * This copy is PIN-LOCAL on purpose: issue #3855 charters the repository-wide
+ * consumption-aware resolver, and extracting one here would collide with
+ * that work. The mutation batteries read the same fragment through their own
+ * copy in tests/helpers/mock-restore-kill-criterion.ts, and both copies carry
+ * the same rule.
  */
 function fragmentTextOrArchive(relative: string): string {
 	const pending = join(ROOT, relative);
 	if (existsSync(pending)) return readFileSync(pending, 'utf-8');
 	const manifests = join(ROOT, 'docs/releases', 'manifests');
 	if (existsSync(manifests)) {
-		for (const entry of readdirSync(manifests).sort()) {
-			if (!entry.endsWith('.json')) continue;
+		// The manifests are walked in DESCENDING TAG order and the scan
+		// STOPS at the first claim, so the common case — the newest release
+		// claims the fragment — costs one file read. The order is computed
+		// NUMERICALLY, so `v1.10.0` is newer than `v1.9.0`.
+		const entries = readdirSync(manifests)
+			.filter((entry) => entry.endsWith('.json'))
+			.map((entry) => ({ entry, order: tagOrder(entry) }))
+			.sort((a, b) => b.order - a.order);
+		for (const { entry } of entries) {
 			let parsed: unknown;
 			try {
 				parsed = JSON.parse(readFileSync(join(manifests, entry), 'utf-8'));
@@ -128,18 +145,36 @@ function fragmentTextOrArchive(relative: string): string {
 				tag?: unknown;
 				fragments?: Array<{ path?: unknown }>;
 			};
+			if (typeof manifest.tag !== 'string') continue;
 			const claimed = (manifest.fragments ?? []).some(
 				(fragment) => fragment.path === relative,
 			);
-			if (!claimed || typeof manifest.tag !== 'string') continue;
+			if (!claimed) continue;
+			// This is the NEWEST claiming release, and it is the only one
+			// consulted: if its materialized body is missing the resolution
+			// FAILS CLOSED rather than falling back to an older release,
+			// whose body may no longer carry the fragment's text.
 			const archived = join(ROOT, 'docs/releases', `${manifest.tag}.md`);
-			if (existsSync(archived)) {
-				return customReleaseNotes(readFileSync(archived, 'utf-8'));
-			}
+			if (!existsSync(archived)) break;
+			return customReleaseNotes(readFileSync(archived, 'utf-8'));
 		}
 	}
 	throw new Error(
 		`${relative} is neither pending nor claimed by a release manifest`,
+	);
+}
+
+/**
+ * Parse `v?X.Y.Z` into a comparable number; an unparseable tag sorts lowest.
+ *
+ * The manifest FILE is named for its tag (`v7.205.19.json`), so the same
+ * order works for a file name and for a tag.
+ */
+function tagOrder(tag: string): number {
+	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\.json)?$/.exec(tag);
+	if (!match) return -1;
+	return (
+		Number(match[1]) * 1_000_000 + Number(match[2]) * 1_000 + Number(match[3])
 	);
 }
 
@@ -224,6 +259,12 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// plain text search would accept a fragment wrapped in an HTML
 		// comment: the literals would all be present, and a reader would see
 		// nothing at all.
+		//
+		// The fragment is read CONSUMPTION-AWARE: while it is pending it is
+		// the sole authority, and once a release has consumed it the
+		// resolution follows the release's manifest claim to the archived
+		// body. A pin that read the pending file directly died with ENOENT
+		// the day release 7.205.19 was materialized (PR #4003).
 		const fragment = normalize(operativeText(fragmentTextOrArchive(FRAGMENT)));
 
 		// The fragment must state the mechanism and both consequences. The
