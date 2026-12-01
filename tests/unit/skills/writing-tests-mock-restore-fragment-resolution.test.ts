@@ -1,0 +1,185 @@
+/**
+ * The consumption-aware fragment resolution (issue #3745's class).
+ *
+ * A test must not depend on a pending release fragment staying pending: once
+ * a release consumes the fragment, the pull request that materializes that
+ * release deletes it from `docs/releases/pending/`, and the release's
+ * manifest claims it by path and names the archived body that carries the
+ * same text. A pin that read the pending file directly therefore dies with
+ * ENOENT on the day the release lands — which is what happened to the
+ * writing-tests mock-restore pin when release 7.205.19 was materialized
+ * (PR #4003).
+ *
+ * The resolver has FOUR arms, and each is proven here by an executed
+ * fixture rather than by prose:
+ *
+ *   1. the PENDING file is the SOLE authority while it exists — a manifest
+ *      that claims the same slug does not take precedence over it, so a
+ *      re-added pending fragment cannot hide behind an archived release;
+ *   2. once the pending file is gone, the fragment's MANIFEST CLAIM names
+ *      the materialized release body, and the custom-release-notes block of
+ *      that body carries the consumed fragments' text;
+ *   3. when no manifest claims the fragment, the resolver THROWS — a pin
+ *      must never pass on nothing;
+ *   4. when a manifest claims it but the materialized body is missing, the
+ *      resolver THROWS as well.
+ *
+ * When MORE THAN ONE release claims the fragment, the NEWEST tag wins: the
+ * fragment was carried by the latest release, and a name-blind scan of the
+ * release bodies would let unrelated history satisfy the pin.
+ *
+ * The resolver lives in `tests/helpers/mock-restore-kill-criterion.ts`
+ * because the mutation batteries read the same fragment through it, and two
+ * copies of a resolution rule can drift. Issue #3855 charters a shared
+ * consumption-aware resolver for the whole repository; this one is the
+ * narrow instance that the release flow needs today, and it is the seam
+ * #3855's shared resolver should absorb.
+ */
+import { describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fragmentTextOrArchive } from '../../helpers/mock-restore-kill-criterion';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+
+const REL = 'docs/releases/pending/sample-fragment.md';
+
+/** The custom-release-notes markers the release tool writes. */
+const NOTES_START = '<!-- custom-release-notes:start -->';
+const NOTES_END = '<!-- custom-release-notes:end -->';
+
+function write(root: string, rel: string, body: string): void {
+	const dest = join(root, rel);
+	mkdirSync(dirname(dest), { recursive: true });
+	writeFileSync(dest, body, 'utf-8');
+}
+
+/** A release manifest that claims the fragment by path. */
+function manifest(tag: string, rel: string): string {
+	return JSON.stringify({
+		schemaVersion: 1,
+		tag,
+		fragments: [
+			{ prNumber: null, order: 0, path: rel, sha256: '0'.repeat(64) },
+		],
+	});
+}
+
+/** A materialized release body carrying the fragment's text in its block. */
+function releaseBody(text: string): string {
+	return `${NOTES_START}\n${text}\n${NOTES_END}\n\n## [1.0.0]\n\n### Bug Fixes\n\n* something\n`;
+}
+
+describe('the mock-restore fragment resolution (issue #3745 class)', () => {
+	test('the PENDING file is the sole authority while it exists', () => {
+		const root = canonicalMkdtemp('fragment-pending-');
+		try {
+			write(root, REL, 'the pending text');
+			// A manifest claims the SAME slug: the pending file still wins.
+			write(
+				root,
+				'docs/releases/manifests/v1.0.0.json',
+				manifest('v1.0.0', REL),
+			);
+			write(root, 'docs/releases/v1.0.0.md', releaseBody('the archived text'));
+			expect(fragmentTextOrArchive(root, REL)).toBe('the pending text');
+		} finally {
+			removeTreeWithRetry(root);
+		}
+	});
+
+	test('a consumed fragment resolves through its manifest claim', () => {
+		const root = canonicalMkdtemp('fragment-claimed-');
+		try {
+			expect(existsSync(join(root, REL))).toBe(false);
+			write(
+				root,
+				'docs/releases/manifests/v1.2.3.json',
+				manifest('v1.2.3', REL),
+			);
+			write(root, 'docs/releases/v1.2.3.md', releaseBody('the archived text'));
+			const resolved = fragmentTextOrArchive(root, REL);
+			expect(resolved).toContain('the archived text');
+			// The release tool's own markers and changelog section are not part
+			// of the fragment's text.
+			expect(resolved).not.toContain(NOTES_START);
+			expect(resolved).not.toContain(NOTES_END);
+			expect(resolved).not.toContain('### Bug Fixes');
+		} finally {
+			removeTreeWithRetry(root);
+		}
+	});
+
+	test('a fragment no manifest claims THROWS — the pin never passes on nothing', () => {
+		const root = canonicalMkdtemp('fragment-unclaimed-');
+		try {
+			expect(existsSync(join(root, REL))).toBe(false);
+			// A release body that carries the same words, but NO manifest
+			// claims the fragment: a name-blind aggregate must not satisfy it.
+			write(root, 'docs/releases/v9.9.9.md', releaseBody('the archived text'));
+			expect(() => fragmentTextOrArchive(root, REL)).toThrow();
+		} finally {
+			removeTreeWithRetry(root);
+		}
+	});
+
+	test('a claim whose materialized body is missing THROWS', () => {
+		const root = canonicalMkdtemp('fragment-missing-body-');
+		try {
+			write(
+				root,
+				'docs/releases/manifests/v1.2.3.json',
+				manifest('v1.2.3', REL),
+			);
+			expect(existsSync(join(root, 'docs/releases/v1.2.3.md'))).toBe(false);
+			expect(() => fragmentTextOrArchive(root, REL)).toThrow();
+		} finally {
+			removeTreeWithRetry(root);
+		}
+	});
+
+	test('the NEWEST claiming release wins when several claim the fragment', () => {
+		const root = canonicalMkdtemp('fragment-two-claims-');
+		try {
+			write(
+				root,
+				'docs/releases/manifests/v1.9.0.json',
+				manifest('v1.9.0', REL),
+			);
+			write(
+				root,
+				'docs/releases/manifests/v1.10.0.json',
+				manifest('v1.10.0', REL),
+			);
+			write(
+				root,
+				'docs/releases/v1.9.0.md',
+				releaseBody('the older release text'),
+			);
+			write(
+				root,
+				'docs/releases/v1.10.0.md',
+				releaseBody('the newer release text'),
+			);
+			const resolved = fragmentTextOrArchive(root, REL);
+			expect(resolved).toContain('the newer release text');
+			expect(resolved).not.toContain('the older release text');
+		} finally {
+			removeTreeWithRetry(root);
+		}
+	});
+
+	test('a materialized body without the markers is used whole', () => {
+		const root = canonicalMkdtemp('fragment-unmarked-');
+		try {
+			write(
+				root,
+				'docs/releases/manifests/v1.2.3.json',
+				manifest('v1.2.3', REL),
+			);
+			write(root, 'docs/releases/v1.2.3.md', 'the archived text\n');
+			expect(fragmentTextOrArchive(root, REL)).toContain('the archived text');
+		} finally {
+			removeTreeWithRetry(root);
+		}
+	});
+});
