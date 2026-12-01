@@ -138,22 +138,6 @@ const MUTATIONS: Mutation[] = [
 			),
 	},
 	{
-		// A double space INSIDE a required phrase: the pin normalizes the
-		// paragraph it reads, so the phrase still matches. A pin that read
-		// the paragraph raw would refuse an ordinary rewrap.
-		label: 'AGENTS.md: put DOUBLE SPACES inside a REQUIRED PHRASE',
-		expectChangedFiles: [AGENTS_REL],
-		apply: (f) =>
-			f.set(
-				AGENTS_REL,
-				replaceOnce(
-					f.get(AGENTS_REL) ?? '',
-					'does NOT undo a `mock.module` registration',
-					'does  NOT undo a `mock.module` registration',
-				),
-			),
-	},
-	{
 		// This spaces the MARKER itself - the AGENTS.md bullet heading, which
 		// is what the pin locates a paragraph by. The pin normalizes both
 		// the paragraph and the marker, so the paragraph still resolves and

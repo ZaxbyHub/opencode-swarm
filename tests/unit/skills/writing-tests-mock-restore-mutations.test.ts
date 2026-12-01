@@ -211,27 +211,6 @@ describe('the guidance text pin bites, and only bites', () => {
 			[...EXPECTED_LABELS].sort(),
 		);
 		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
-		// And the NAMES are pinned independently of the table, so a leg deleted
-		// from the table - which would shrink the table and the count together
-		// - is still visible.
-		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
-			[...EXPECTED_LABELS].sort(),
-		);
-		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
-		// And the NAMES are pinned independently of the table, so a leg deleted
-		// from the table - which would shrink the table and the count together
-		// - is still visible.
-		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
-			[...EXPECTED_LABELS].sort(),
-		);
-		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
-		// And the NAMES are pinned independently of the table, so a leg deleted
-		// from the table - which would shrink the table and the count together
-		// - is still visible.
-		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
-			[...EXPECTED_LABELS].sort(),
-		);
-		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
 		// And the number of tests REGISTERED from that table: a leg the
 		// registration loop skipped leaves the table intact and the count
 		// short.
@@ -255,15 +234,6 @@ describe('the guidance text pin bites, and only bites', () => {
 			// The leg RAN: a body that was skipped, or that returned early,
 			// must not be counted as a leg that proved anything.
 			EXECUTED_LEGS.add(mutation.label);
-			// The leg RAN: a body that was skipped, or that returned early,
-			// must not be counted as a leg that proved anything.
-			EXECUTED_LEGS.add(mutation.label);
-			// The leg RAN: a body that was skipped, or that returned early,
-			// must not be counted as a leg that proved anything.
-			EXECUTED_LEGS.add(mutation.label);
-			// The leg RAN: a body that was skipped, or that returned early,
-			// must not be counted as a leg that proved anything.
-			EXECUTED_LEGS.add(mutation.label);
 			const outcome = runMutationLeg(mutation, REPO);
 			scratch = outcome.scratch;
 			expect(outcome.rejected).toBeNull();
@@ -282,33 +252,6 @@ describe('the guidance text pin bites, and only bites', () => {
 			);
 		}, 180_000);
 	}
-
-	afterAll(() => {
-		// Every declared leg RAN, and no other leg did: a body that was
-		// skipped, or a leg that was replaced by a duplicate of another one,
-		// leaves this set short or wrong.
-		expect([...EXECUTED_LEGS].sort()).toEqual(
-			MUTATIONS.map((mutation) => mutation.label).sort(),
-		);
-	});
-
-	afterAll(() => {
-		// Every declared leg RAN, and no other leg did: a body that was
-		// skipped, or a leg that was replaced by a duplicate of another one,
-		// leaves this set short or wrong.
-		expect([...EXECUTED_LEGS].sort()).toEqual(
-			MUTATIONS.map((mutation) => mutation.label).sort(),
-		);
-	});
-
-	afterAll(() => {
-		// Every declared leg RAN, and no other leg did: a body that was
-		// skipped, or a leg that was replaced by a duplicate of another one,
-		// leaves this set short or wrong.
-		expect([...EXECUTED_LEGS].sort()).toEqual(
-			MUTATIONS.map((mutation) => mutation.label).sort(),
-		);
-	});
 
 	afterAll(() => {
 		// Every declared leg RAN, and no other leg did: a body that was
