@@ -167,6 +167,32 @@ export const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A raw HTML block whose OPENER sits at a list item content
+		// indentation: the guidance inside it is not prose a reader sees.
+		label:
+			'skill: hide the limitation paragraph in a LIST-CONTAINED raw HTML block',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'expected exactly one paragraph containing',
+		apply: (f) => {
+			const original = f.get(SKILL_REL) ?? '';
+			const start = original.indexOf(
+				'**Additional critical limitation (Bun v1.3.11):**',
+			);
+			const end = original.indexOf('\n', start);
+			const limitation = original.slice(start, end);
+			f.set(
+				SKILL_REL,
+				`${original.slice(0, start)}-   Example\n    <pre>\n\n${limitation}\n\n</pre>\n${original.slice(end)}`,
+			);
+		},
+		expectApplied: (f) => {
+			const applied = f.get(SKILL_REL) ?? '';
+			expect(applied).toContain('    <pre>');
+		},
+	},
+	{
 		label: 'skill: turn the limitation paragraph into a HEADING',
 		expected: 'caught',
 		expectFail: SKILL_TEST,

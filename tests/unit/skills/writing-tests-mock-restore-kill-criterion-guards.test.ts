@@ -144,6 +144,22 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		expectNotAKill(output);
 	});
 
+	test('the ALTERNATE pair grammar needs BOTH of its halves', () => {
+		// The criterion accepts bun's ALTERNATE diagnostic form - `Error name:`
+		// and `Error message:` - but only as a PAIR: the two lines together
+		// carry the exception's name and message. A block that carries only
+		// the message is not the diagnostic either.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Error message: "the message"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expectNotAKill(output);
+	});
+
 	test('an INDENTED error line after a legitimate pair is STILL a second header', () => {
 		// An error-shaped line counts wherever it sits — the criterion
 		// TRIMS before it counts — so this block carries TWO headers and is

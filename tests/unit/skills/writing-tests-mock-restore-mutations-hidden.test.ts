@@ -42,6 +42,7 @@ const EXPECTED_LABELS = [
 	'skill: move the limitation paragraph into a MULTI-LINE HTML attribute',
 	'skill: hide the limitation paragraph in a fence with INDENTED closers',
 	'skill: hide the limitation paragraph in a SPLIT-TAG hidden container',
+	'skill: hide the limitation paragraph in a LIST-CONTAINED raw HTML block',
 	'skill: turn the limitation paragraph into a HEADING',
 	'skill: hide the limitation paragraph in an INDENTED code block',
 	'skill: quote the limitation paragraph after a prose line',
