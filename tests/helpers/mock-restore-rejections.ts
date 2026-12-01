@@ -46,12 +46,11 @@ export const EXPECTED_REJECTION_LABELS = [
 ];
 
 /**
- * The stimulus each row MUST carry, by label.
+ * The FIELDS each row MUST carry, by label.
  *
- * The labels alone do not bind a row to its guard: a row could carry another
- * row's payload and still be rejected - by the SAME guard, and for the wrong
- * reason. Each row is therefore bound to the text that distinguishes its own
- * stimulus.
+ * A row that carried an EXTRA field - an added rejection - would still be
+ * rejected by the criterion, for the wrong reason, so the field set is
+ * pinned.
  */
 export const EXPECTED_REJECTION_KEYS: Record<string, string[]> = {
 	'a timeout': ['output'],
@@ -67,6 +66,32 @@ export const EXPECTED_REJECTION_KEYS: Record<string, string[]> = {
 	'a broken program': ['output'],
 	'an unexpected error': ['output'],
 	'a syntax error': ['output'],
+};
+
+/**
+ * The STIMULUS each row MUST carry, by label.
+ *
+ * The field set alone does not bind a row to its guard: SIX of the rows
+ * carry only `output`, so a row that carried another row's payload would
+ * have the SAME field set and would still be rejected - by the SAME guard,
+ * and for the wrong reason. Each row is therefore bound to the text that
+ * distinguishes its own stimulus, and the check requires that it carries
+ * NO other row's stimulus either.
+ */
+export const EXPECTED_REJECTION_STIMULI: Record<string, string> = {
+	'a timeout': 'timed out after 120000ms',
+	'a per-test timeout': 'timeout of 5000ms',
+	'a termination signal': '"signal":"SIGTERM"',
+	'a spawn error': '"error":"spawnSync ETIMEDOUT"',
+	'a null status': '"status":null',
+	'a zero status': '"status":0',
+	'an import failure': 'Cannot find module',
+	'a missing package': 'Cannot find package',
+	'no matching test files': 'did not match any test files',
+	'a missing file': 'ENOENT',
+	'a broken program': 'Unhandled error between tests',
+	'an unexpected error': 'error: Unexpected token',
+	'a syntax error': 'SyntaxError',
 };
 
 export const REJECTIONS: Rejection[] = [

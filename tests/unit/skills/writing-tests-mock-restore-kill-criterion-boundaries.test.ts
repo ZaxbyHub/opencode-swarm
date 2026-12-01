@@ -15,6 +15,7 @@ import {
 import {
 	EXPECTED_REJECTION_KEYS,
 	EXPECTED_REJECTION_LABELS,
+	EXPECTED_REJECTION_STIMULI,
 	REJECTIONS as REJECTION_ROWS,
 } from '../../helpers/mock-restore-rejections';
 
@@ -100,6 +101,32 @@ describe('the kill criterion boundaries', () => {
 				Object.keys(patch).sort(),
 				`the row ${label} does not carry its own fields`,
 			).toEqual(expected);
+		}
+	});
+
+	test('each rejection row carries ITS OWN stimulus, not another row payload', () => {
+		// The FIELD set alone does not bind a row to its guard: six of the
+		// rows carry only `output`, so a row that carried another row's
+		// payload would have the SAME field set - and would still be
+		// rejected, by the SAME guard, for the wrong reason. Each row must
+		// therefore carry its OWN stimulus, and NO other row's.
+		const labels = Object.keys(EXPECTED_REJECTION_STIMULI);
+		expect(labels.length).toBe(REJECTION_ROWS.length);
+		for (const [label, patch] of REJECTION_ROWS) {
+			const own = EXPECTED_REJECTION_STIMULI[label];
+			expect(own, `no stimulus is bound to ${label}`).toBeDefined();
+			const text = JSON.stringify(patch);
+			expect(
+				text.includes(own),
+				`the row ${label} does not carry its own stimulus`,
+			).toBe(true);
+			for (const other of labels) {
+				if (other === label) continue;
+				expect(
+					text.includes(EXPECTED_REJECTION_STIMULI[other]),
+					`the row ${label} also carries the stimulus of ${other}`,
+				).toBe(false);
+			}
 		}
 	});
 });
