@@ -586,7 +586,13 @@ function scan(text: string): Scan {
 			if (rawHtmlClose.test(visible)) inRawHtml = false;
 			continue;
 		}
-		const rawHtmlOpen = RAW_HTML_BLOCKS.find(([open]) => open.test(visible));
+		// A raw-HTML OPENER indented by four or more spaces is an indented
+		// code block, not a block opener: opening one there swallowed the
+		// VISIBLE guidance after it.
+		const rawHtmlOpen =
+			indent < 4
+				? RAW_HTML_BLOCKS.find(([open]) => open.test(visible))
+				: undefined;
 		if (rawHtmlOpen) {
 			flush();
 			rawHtmlClose = rawHtmlOpen[1];
