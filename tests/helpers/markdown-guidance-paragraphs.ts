@@ -545,7 +545,13 @@ function scan(text: string): Scan {
 				text: trimmed,
 				reason: fenceChar === '`' ? 'fence-backtick' : 'fence-tilde',
 			});
-			if (closesFence(trimmed, fenceChar, fenceLen)) inFence = false;
+			// A closing fence may be indented by at most three spaces: a
+			// delimiter indented by four or more is CODE in CommonMark and
+			// does NOT close the fence. Trimming the line first would end a
+			// fence that CommonMark keeps open, and expose the guidance
+			// inside it as prose.
+			if (indent < 4 && closesFence(trimmed, fenceChar, fenceLen))
+				inFence = false;
 			continue;
 		}
 		// A RAW HTML BLOCK: `<script>`, `<pre>`, `<style>` or `<textarea>` and
@@ -579,7 +585,9 @@ function scan(text: string): Scan {
 		// that opened it. Only the backtick form was recognised, so a guidance
 		// paragraph wrapped in a `~~~` fence read as prose while rendering as
 		// example code.
-		const opened = opensFence(visible);
+		// A fence OPENER indented by four or more spaces is an indented code
+		// block, not a delimiter.
+		const opened = indent < 4 ? opensFence(visible) : null;
 		if (opened) {
 			flush();
 			inFence = true;

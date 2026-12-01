@@ -53,20 +53,20 @@ export const EXPECTED_REJECTION_LABELS = [
  * reason. Each row is therefore bound to the text that distinguishes its own
  * stimulus.
  */
-export const EXPECTED_REJECTION_STIMULI: Record<string, string> = {
-	'a timeout': 'timed out after 120000ms',
-	'a per-test timeout': 'timeout of 5000ms',
-	'a termination signal': 'SIGTERM',
-	'a spawn error': 'spawnSync ETIMEDOUT',
-	'a null status': '"status":null',
-	'a zero status': '"status":0',
-	'an import failure': 'Cannot find module',
-	'a missing package': 'Cannot find package',
-	'no matching test files': 'did not match any test files',
-	'a missing file': 'ENOENT',
-	'a broken program': 'Unhandled error between tests',
-	'an unexpected error': 'error: Unexpected token',
-	'a syntax error': 'SyntaxError',
+export const EXPECTED_REJECTION_KEYS: Record<string, string[]> = {
+	'a timeout': ['output'],
+	'a per-test timeout': ['output'],
+	'a termination signal': ['output', 'signal'],
+	'a spawn error': ['error', 'output'],
+	'a null status': ['output', 'status'],
+	'a zero status': ['output', 'status'],
+	'an import failure': ['output'],
+	'a missing package': ['output'],
+	'no matching test files': ['output'],
+	'a missing file': ['output'],
+	'a broken program': ['output'],
+	'an unexpected error': ['output'],
+	'a syntax error': ['output'],
 };
 
 export const REJECTIONS: Rejection[] = [

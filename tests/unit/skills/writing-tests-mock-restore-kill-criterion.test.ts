@@ -284,6 +284,10 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		// the named test's own block carries no diagnostic pair, and only
 		// the failed-result reset can arrange that.
 		expect(failureBlock(run.output, AGENTS_TEST)).not.toContain('Expected:');
+		// The earlier test really did fail, with a pair of its own.
+		expect(run.output).toContain(
+			'an earlier test that fails with an assertion',
+		);
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
@@ -453,16 +457,8 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 	test("a REAL child's own record is seen, and it cannot land inside a diagnostic", () => {
 		// The criterion reads the child's RECORDS for the process-failure
-		// phrases. This probe establishes, against a REAL child, that such a
-		// record is reachable and that it survives the removal of the
-		// assertion's diagnostic.
-		//
-		// The child prints the record on its STDOUT and bun prints the test
-		// results on its STDERR, and the harness concatenates the two - stdout
-		// first. So the child's own record is a separate SECTION of the output
-		// and can never sit inside a diagnostic region. The criterion must
-		// not DEPEND on that: a record that DID land inside one must still be
-		// read, which is what the synthetic guard in the guards suite pins.
+		// phrases: the child prints them on STDOUT and the harness
+		// concatenates stdout first, so a record is a SECTION of its own.
 		const RECORD = 'Unhandled error between tests';
 		const files = readSurfaces(REPO);
 		const pin = files.get(PIN_REL) ?? '';

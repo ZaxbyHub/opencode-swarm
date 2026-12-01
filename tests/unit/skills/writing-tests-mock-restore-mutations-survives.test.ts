@@ -172,7 +172,7 @@ const EXPECTED_LABELS = [
 	'skill: place the limitation paragraph directly under a heading',
 	'skill: put a one-line RAW HTML block before the limitation paragraph',
 	'AGENTS.md: put DOUBLE SPACES inside a REQUIRED PHRASE',
-	'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
+	'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)'
 ];
 
 let scratch = '';
@@ -217,10 +217,14 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 			expect(changedFiles(before, files)).toEqual(
 				mutation.expectChangedFiles ?? [],
 			);
-			// The bytes at the child's launch root are the MUTATED ones.
-			expect(readFileSync(join(scratch, 'AGENTS.md'), 'utf-8')).toBe(
-				files.get('AGENTS.md') ?? '',
-			);
+			// The bytes at the child's launch root are the MUTATED ones, for
+			// EVERY path the leg declares: reading back only one of them
+			// would let a leg that edited the other run the clean guidance.
+			for (const rel of mutation.expectChangedFiles ?? []) {
+				expect(readFileSync(join(scratch, rel), 'utf-8')).toBe(
+					files.get(rel) ?? '',
+				);
+			}
 			const run = runPin(scratch);
 			expect(run.status).toBe(0);
 			expect(run.signal).toBeNull();

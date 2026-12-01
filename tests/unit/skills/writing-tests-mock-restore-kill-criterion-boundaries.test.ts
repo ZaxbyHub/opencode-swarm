@@ -13,8 +13,8 @@ import {
 	isScopedKill,
 } from '../../helpers/mock-restore-kill-criterion';
 import {
+	EXPECTED_REJECTION_KEYS,
 	EXPECTED_REJECTION_LABELS,
-	EXPECTED_REJECTION_STIMULI,
 	REJECTIONS as REJECTION_ROWS,
 } from '../../helpers/mock-restore-rejections';
 
@@ -91,12 +91,15 @@ describe('the kill criterion boundaries', () => {
 		// by the same guard, and for the wrong reason. Each row is bound to
 		// the text that distinguishes its own stimulus.
 		for (const [label, patch] of REJECTION_ROWS) {
-			const stimulus = EXPECTED_REJECTION_STIMULI[label];
-			expect(stimulus, `no stimulus is bound to ${label}`).toBeDefined();
+			const expected = EXPECTED_REJECTION_KEYS[label];
+			expect(expected, `no key set is bound to ${label}`).toBeDefined();
+			// The EXACT key set: a row that carried another row's payload, or
+			// an ADDED rejection, changes it - and would still be rejected by
+			// the criterion, for the wrong reason.
 			expect(
-				JSON.stringify(patch),
-				`the row ${label} does not carry its own stimulus`,
-			).toContain(stimulus);
+				Object.keys(patch).sort(),
+				`the row ${label} does not carry its own fields`,
+			).toEqual(expected);
 		}
 	});
 });

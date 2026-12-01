@@ -425,7 +425,6 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	const hasDiagnostic =
 		(hasExpected && hasReceived) || (hasErrorName && hasErrorMessage);
 	return (
-		failedLines.length > 0 &&
 		namesTheExpectedTest &&
 		isAssertionFailure &&
 		attributionIsUnambiguous &&

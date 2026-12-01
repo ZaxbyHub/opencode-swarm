@@ -105,6 +105,35 @@ export const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A fence whose CLOSERS are indented by four spaces: CommonMark
+		// keeps the fence open, so the guidance stays inside it and
+		// renders as code. A scanner that trimmed the delimiter
+		// before deciding would close the fence there and accept the
+		// guidance as prose.
+		label:
+			'skill: hide the limitation paragraph in a fence with INDENTED closers',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'expected exactly one paragraph containing',
+		apply: (f) => {
+			const original = f.get(SKILL_REL) ?? '';
+			const start = original.indexOf(
+				'**Additional critical limitation (Bun v1.3.11):**',
+			);
+			const end = original.indexOf('\n', start);
+			const limitation = original.slice(start, end);
+			f.set(
+				SKILL_REL,
+				`${original.slice(0, start)}\`\`\`\n    \`\`\`\n${limitation}\n    \`\`\`\n\`\`\`\n${original.slice(end)}`,
+			);
+		},
+		expectApplied: (f) => {
+			const applied = f.get(SKILL_REL) ?? '';
+			expect(applied).toContain('    ```\n');
+		},
+	},
+	{
 		// A hidden container whose OPENING TAG SPANS two lines: the
 		// per-line scan never opened it, so the guidance inside it
 		// stayed operative and the pin passed.
@@ -128,10 +157,13 @@ export const MUTATIONS: Mutation[] = [
 		},
 		// The leg exercises a SPLIT container: the check reads the applied
 		// text, so a leg that applied another placement - one that does
-		// not split the tag - is caught.
+		// not split the tag - is caught. The opener that immediately WRAPS
+		// the limitation is what makes the placement this one.
 		expectApplied: (f) => {
 			const applied = f.get(SKILL_REL) ?? '';
-			expect(applied).toContain('<div\n hidden>');
+			expect(applied).toContain(
+				'<div\n hidden>\n\n**Additional critical limitation',
+			);
 		},
 	},
 	{
