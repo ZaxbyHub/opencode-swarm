@@ -492,8 +492,12 @@ const SRC_DIR = join(REPO_ROOT, 'src');
  * 31.1s per attempt. That ran out every retry on three merge-group builds
  * of PR 3985 (runs 46491221762, 46500926771 and 46513717022), and PR 4000's
  * build passed only on its last retry (run 46470353262). The PR changed only
- * about 10ms of that scan time. 120s keeps the order-of-magnitude margin above
- * local time that the paragraph above relies on.
+ * about 10ms of that scan time. The margin is now about 4x over the coverage
+ * time and about 5x over local time, not an order of magnitude. A quadratic
+ * regression like round 6's still overruns it, but a constant-factor slowdown
+ * of up to about 4x now passes this allowance unnoticed. The lower bound is
+ * set by coverage-run variance: 60s would leave only about 2x of headroom
+ * over a measurement that already varies by run.
  */
 export const WHOLE_TREE_SCAN_TIMEOUT_MS = 120_000;
 
