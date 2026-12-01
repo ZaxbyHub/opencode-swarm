@@ -34,7 +34,7 @@
  * probes live in `writing-tests-mock-restore-kill-criterion.test.ts`.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import {
 	assertLegDiagnostic,
 	MECHANISM,
@@ -150,10 +150,44 @@ describe('the guidance text pin bites, and only bites', () => {
 
 	/**
 	 * The number of legs the battery registers. A leg that was DELETED from
-	 * the table would simply register one fewer test, so the count is
-	 * pinned here as well as the named legs.
+	 * the table would simply register one fewer test, and a leg that was
+	 * SKIPPED by the registration loop would too — so the count that is
+	 * pinned is the number of REGISTRATIONS, not the length of the table.
 	 */
-	const LEG_COUNT = 18;
+	/**
+	 * The legs the battery MUST register, named LITERALLY.
+	 *
+	 * The count alone is not enough: a leg DELETED from the table shrinks the
+	 * table and the count together, and the two checks still agree. The names
+	 * are therefore pinned independently of the table, so a deleted leg - or a
+	 * leg replaced by a duplicate of another one - is visible.
+	 */
+	const EXPECTED_LABELS = [
+		'skill: delete the namespace-read mechanism',
+		'release fragment: hide every statement in an HTML comment',
+		'release fragment: reverse ONLY the mock.restore() claim',
+		'release fragment: delete ONLY the re-enters-itself consequence',
+		'AGENTS.md: move ONLY the capture sentence out of the invariant-7 paragraph',
+		'the canonical skill: reverse ONLY the no-live-reread instruction',
+		'release fragment: reverse ONLY the no-live-reread clause',
+		'AGENTS.md: reverse ONLY the no-live-reread instruction',
+		'AGENTS.md: delete ONLY the re-registers-poison consequence',
+		'AGENTS.md: delete ONLY the re-enters-itself consequence',
+		'AGENTS.md: delete the namespace-read mechanism',
+		'AGENTS.md: delete the explicit mock.restore() semantics',
+		'skill: delete the explicit mock.restore() semantics',
+		'skill: reword the capture shape (keeps the word mock.module)',
+		'skill: replace the capture example in ONE paragraph only',
+		'skill: delete the Rule 1 spread-versus-capture distinction',
+		'fragment: drop the scoped no-change claim',
+		'fragment: drop the namespace-read mechanism',
+		'AGENTS.md: DUPLICATE the marker paragraph (the exactly-one guard must bite)',
+		'skill: delete ONLY the re-registers-poison consequence',
+	];
+	const LEG_COUNT = 20;
+	let REGISTERED_LEGS = 0;
+	/** The legs whose BODY RAN, by label. */
+	const EXECUTED_LEGS = new Set<string>();
 
 	test('the battery registers every declared leg', () => {
 		// A leg that was DELETED from the table would simply register one
@@ -170,6 +204,38 @@ describe('the guidance text pin bites, and only bites', () => {
 			'release fragment: hide every statement in an HTML comment',
 		);
 		expect(MUTATIONS.length).toBe(LEG_COUNT);
+		// And the NAMES are pinned independently of the table, so a leg deleted
+		// from the table - which would shrink the table and the count together
+		// - is still visible.
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
+		// And the NAMES are pinned independently of the table, so a leg deleted
+		// from the table - which would shrink the table and the count together
+		// - is still visible.
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
+		// And the NAMES are pinned independently of the table, so a leg deleted
+		// from the table - which would shrink the table and the count together
+		// - is still visible.
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
+		// And the NAMES are pinned independently of the table, so a leg deleted
+		// from the table - which would shrink the table and the count together
+		// - is still visible.
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(LEG_COUNT);
+		// And the number of tests REGISTERED from that table: a leg the
+		// registration loop skipped leaves the table intact and the count
+		// short.
+		expect(REGISTERED_LEGS).toBe(LEG_COUNT);
 	});
 
 	test('the unmutated pin passes (the control)', () => {
@@ -180,11 +246,24 @@ describe('the guidance text pin bites, and only bites', () => {
 	}, 180_000);
 
 	for (const mutation of MUTATIONS) {
+		REGISTERED_LEGS += 1;
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
 			// it claims: a no-op leg would otherwise be credited with a catch,
 			// and an edit to a file the leg does not claim would slip by. The
 			// check lives in the shared runner, and the control below pins it.
+			// The leg RAN: a body that was skipped, or that returned early,
+			// must not be counted as a leg that proved anything.
+			EXECUTED_LEGS.add(mutation.label);
+			// The leg RAN: a body that was skipped, or that returned early,
+			// must not be counted as a leg that proved anything.
+			EXECUTED_LEGS.add(mutation.label);
+			// The leg RAN: a body that was skipped, or that returned early,
+			// must not be counted as a leg that proved anything.
+			EXECUTED_LEGS.add(mutation.label);
+			// The leg RAN: a body that was skipped, or that returned early,
+			// must not be counted as a leg that proved anything.
+			EXECUTED_LEGS.add(mutation.label);
 			const outcome = runMutationLeg(mutation, REPO);
 			scratch = outcome.scratch;
 			expect(outcome.rejected).toBeNull();
@@ -203,6 +282,42 @@ describe('the guidance text pin bites, and only bites', () => {
 			);
 		}, 180_000);
 	}
+
+	afterAll(() => {
+		// Every declared leg RAN, and no other leg did: a body that was
+		// skipped, or a leg that was replaced by a duplicate of another one,
+		// leaves this set short or wrong.
+		expect([...EXECUTED_LEGS].sort()).toEqual(
+			MUTATIONS.map((mutation) => mutation.label).sort(),
+		);
+	});
+
+	afterAll(() => {
+		// Every declared leg RAN, and no other leg did: a body that was
+		// skipped, or a leg that was replaced by a duplicate of another one,
+		// leaves this set short or wrong.
+		expect([...EXECUTED_LEGS].sort()).toEqual(
+			MUTATIONS.map((mutation) => mutation.label).sort(),
+		);
+	});
+
+	afterAll(() => {
+		// Every declared leg RAN, and no other leg did: a body that was
+		// skipped, or a leg that was replaced by a duplicate of another one,
+		// leaves this set short or wrong.
+		expect([...EXECUTED_LEGS].sort()).toEqual(
+			MUTATIONS.map((mutation) => mutation.label).sort(),
+		);
+	});
+
+	afterAll(() => {
+		// Every declared leg RAN, and no other leg did: a body that was
+		// skipped, or a leg that was replaced by a duplicate of another one,
+		// leaves this set short or wrong.
+		expect([...EXECUTED_LEGS].sort()).toEqual(
+			MUTATIONS.map((mutation) => mutation.label).sort(),
+		);
+	});
 
 	test('a leg that edits a file it does NOT declare is rejected before the pin runs', () => {
 		// The battery's file-binding check must be LOAD-BEARING. The control

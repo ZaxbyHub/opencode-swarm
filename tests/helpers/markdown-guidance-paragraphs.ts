@@ -153,6 +153,17 @@ const HTML_VOID_TAGS = new Set([
 	'track',
 	'wbr',
 ]);
+/**
+ * An HTML tag or an inline-code span, matched together.
+ *
+ * The two are matched in ONE scan because a tag's attribute value may carry
+ * backticks: splitting the line at the code spans first would break such a
+ * tag in half. The code span is the first alternative, so a tag inside an
+ * inline code span is consumed as part of that span.
+ */
+const TAG_OR_INLINE_CODE =
+	/(`[^`]*`)|(<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^'">])*)>)/g;
+
 /** An HTML tag in a line: the closing slash, the name, and the attributes. */
 const HTML_TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
 
@@ -457,6 +468,31 @@ function scan(text: string): Scan {
 			raw,
 			inComment,
 		);
+		/**
+		 * Strip real HTML TAG TOKENS from a line of prose.
+		 *
+		 * A tag's ATTRIBUTES are markup, not text a reader sees: a guidance
+		 * paragraph moved verbatim into `<span data-note="...">` is invisible to a
+		 * reader while a text search over the raw markup still finds it. The tag
+		 * tokens are therefore removed.
+		 *
+		 * INLINE CODE is left alone: the guidance quotes `<div hidden>` in backticks,
+		 * and that quoted text IS prose a reader sees.
+		 */
+		function stripHtmlTags(line: string): string {
+			// The line is scanned ONCE: a tag and an inline-code span are matched as
+			// alternatives, and only the TAG is removed. Splitting the line at the
+			// code spans FIRST would break a tag whose ATTRIBUTE VALUE carries
+			// backticks - `<span data-note="... `mock.restore()` ...">` - in half, and
+			// the tag would then never be recognised and its attribute text would
+			// survive as prose. Because the code span is the FIRST alternative, a tag
+			// inside an inline code span is matched as part of that span and left
+			// alone.
+			return line.replace(TAG_OR_INLINE_CODE, (match, code) =>
+				code ? match : '',
+			);
+		}
+
 		const visible = masked.trim();
 		const indent = leadingWidth(masked);
 		const trimmed = raw.trim();
@@ -563,7 +599,7 @@ function scan(text: string): Scan {
 		if (/^#{1,6}\s/.test(visible)) {
 			flush();
 			out.push({
-				text: visible,
+				text: stripHtmlTags(visible),
 				kind: 'heading',
 				hiddenBy: lineHiddenBy,
 			});
@@ -585,7 +621,13 @@ function scan(text: string): Scan {
 		// Without this, a break inserted between a marker's paragraph and the
 		// claims it carries leaves the claims in the marker's paragraph, and a
 		// paragraph-scoped search still finds them.
-		if (/^(\*\s*){3,}$/.test(visible) || /^(_\s*){3,}$/.test(visible)) {
+		//
+		// Four spaces of indentation make the line CODE, and code cannot
+		// interrupt a paragraph, so the rule does not apply there.
+		if (
+			indent < 4 &&
+			(/^(\*\s*){3,}$/.test(visible) || /^(_\s*){3,}$/.test(visible))
+		) {
 			flush();
 			continue;
 		}
@@ -594,7 +636,7 @@ function scan(text: string): Scan {
 		if (visible.startsWith('>')) {
 			flush();
 			currentKind = 'quotation';
-			current.push(visible);
+			current.push(stripHtmlTags(visible));
 			continue;
 		}
 		// A plain line after a quotation CONTINUES it. CommonMark allows a
@@ -614,7 +656,7 @@ function scan(text: string): Scan {
 			if (canInterrupt) flush();
 		}
 		currentHiddenBy = currentHiddenBy ?? lineHiddenBy;
-		current.push(visible);
+		current.push(stripHtmlTags(visible));
 	}
 	flush();
 	return { paragraphs: out, skipped };

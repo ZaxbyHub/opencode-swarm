@@ -174,6 +174,38 @@ ${SENTENCE}
 		},
 	},
 	{
+		label: 'the canonical skill: reverse ONLY the no-live-reread instruction',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "never re-read the namespace from inside the replacement or from the restore path"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'never re-read the namespace from inside the replacement or from the restore path',
+					'always re-read the namespace from inside the replacement or from the restore path',
+				),
+			),
+	},
+	{
+		label: 'release fragment: reverse ONLY the no-live-reread clause',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "never re-reading the live namespace from inside the replacement or from the restore path"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'never re-reading the live',
+					'always re-reading the live',
+				),
+			),
+	},
+	{
 		label: 'AGENTS.md: reverse ONLY the no-live-reread instruction',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
@@ -403,5 +435,21 @@ export function assertLegDiagnostic(
 ): void {
 	const block = failureBlock(run.output, expectFail);
 	expect(block).not.toBeNull();
-	expect(block).toContain(expectDiagnostic);
+	// The expected diagnostic must be a LINE of its own: the phrase may also
+	// appear in a `Received:` value or in a log line, and crediting the leg
+	// on those would let a leg that broke something ELSE be counted as the
+	// one that proved this diagnostic.
+	const lines = (block ?? '').split('\n');
+	// The phrase must be on a line that is NOT a received value: the expected
+	// fragment can also appear in the `Received:` half of the pair, and a leg
+	// that broke something ELSE would then be credited with the one that
+	// proved this diagnostic. The pin's own custom message does not START a
+	// line either, so the phrase is searched for rather than prefixed.
+	const diagnostic = lines.find((line) => {
+		const t = line.trim();
+		if (/^Received\b/.test(t)) return false;
+		if (/^Error message\b/.test(t)) return false;
+		return t.includes(expectDiagnostic);
+	});
+	expect(diagnostic).toBeDefined();
 }

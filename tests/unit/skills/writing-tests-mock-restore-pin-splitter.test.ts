@@ -25,24 +25,22 @@ describe('the Markdown paragraph splitter', () => {
 		expect(paras).toHaveLength(2);
 	});
 
-	test('a thematic break ends the paragraph above it', () => {
-		// CommonMark: a line of three or more `*` is a THEMATIC BREAK — a
-		// horizontal rule — so it is not prose and it ends the paragraph
-		// above it. Without this, a break inserted between a marker
-		// paragraph and the claims it carries leaves the claims in the
-		// marker's paragraph, and a paragraph-scoped search still finds them.
+	test('an INDENTED break cannot interrupt a paragraph', () => {
+		// Four spaces of indentation make the line CODE, and CommonMark's code
+		// block cannot INTERRUPT a paragraph: the line is a lazy continuation
+		// of the paragraph above it. A scanner that applied the thematic-break
+		// rule there would split the paragraph - and hide the claims that
+		// follow it.
 		const md = [
 			'**Additional critical limitation (Bun v1.3.11):**',
-			'***',
+			'    ***',
 			'`mock.restore()` does NOT reliably restore `mock.module` mocks.',
 			'',
 		].join('\n');
-		const paras = paragraphs(md).map((p) => p.text);
 
-		expect(paras).toHaveLength(2);
-		expect(paras[0]).toContain('Additional critical limitation');
-		expect(paras[0]).not.toContain('mock.restore()');
-		expect(paras[1]).toContain('mock.restore()');
+		expect(paragraphs(md).map((p) => p.text)).toEqual([
+			'**Additional critical limitation (Bun v1.3.11):** *** `mock.restore()` does NOT reliably restore `mock.module` mocks.',
+		]);
 	});
 
 	test("an unindented line after a list item is that item's lazy continuation", () => {
@@ -462,23 +460,6 @@ describe('the Markdown paragraph splitter', () => {
 		].join('\n');
 
 		expect(paragraphContaining(md, 'carries the marker')).toContain('item');
-	});
-
-	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
-		// A `<script>` block's content is not rendered as Markdown, so guidance
-		// inside one is not guidance - but the helper tracked HTML COMMENTS
-		// only, so the block's contents looked like ordinary prose.
-		const md = [
-			'<script>',
-			'',
-			'The script carries the marker and every fragment',
-			'',
-			'</script>',
-			'',
-			'The prose after it does not.',
-		].join('\n');
-
-		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
 	test('a marker inside an HTML COMMENT is not accepted', () => {

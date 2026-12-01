@@ -21,6 +21,41 @@ import {
 } from '../../helpers/markdown-guidance-paragraphs';
 
 describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
+	test('text in an HTML attribute is not the paragraph a reader sees', () => {
+		// A guidance paragraph moved verbatim into an ATTRIBUTE is invisible to
+		// a reader - the span's body is what renders - while a text search
+		// over the raw markup still finds it.
+		const limitation =
+			'**Additional critical limitation (Bun v1.3.11):** `mock.restore()` does NOT reliably restore `mock.module` mocks.';
+		const md = [
+			`<span data-note="${limitation}">No test-authoring rule here.</span>`,
+			'',
+		].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		// The attribute's bytes are gone, and the span's body is what is left.
+		expect(paras).toHaveLength(1);
+		expect(paras[0]).not.toContain('mock.restore()');
+		expect(paras[0]).toContain('No test-authoring rule here.');
+	});
+
+	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
+		// A `<script>` block's content is not rendered as Markdown, so guidance
+		// inside one is not guidance - but the helper tracked HTML COMMENTS
+		// only, so the block's contents looked like ordinary prose.
+		const md = [
+			'<script>',
+			'',
+			'The script carries the marker and every fragment',
+			'',
+			'</script>',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
 	test('a marker inside a SAME-LINE hidden container is not accepted', () => {
 		// A container opened and closed on ONE line hides the text between its
 		// tags just as a multi-line one does - but the container stack is

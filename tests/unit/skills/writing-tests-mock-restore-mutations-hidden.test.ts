@@ -63,6 +63,28 @@ const MUTATIONS: Mutation[] = [
 		// the file but reduces the guidance to a title - and the pin must
 		// catch that, or the guidance could be replaced by a heading that
 		// merely quotes it.
+		label: 'skill: move the limitation paragraph into an HTML attribute',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		// The marker itself moves into the attribute, so the pin cannot find
+		// the paragraph any more: the exactly-one guard is what fails, and
+		// the leg proves the placement is caught.
+		expectDiagnostic: 'expected exactly one paragraph containing',
+		apply: (f) => {
+			const original = f.get(SKILL_REL) ?? '';
+			const start = original.indexOf(
+				'**Additional critical limitation (Bun v1.3.11):**',
+			);
+			const end = original.indexOf('\n', start);
+			const limitation = original.slice(start, end);
+			f.set(
+				SKILL_REL,
+				`${original.slice(0, start)}<span data-note="${limitation}">No test-authoring rule here.</span>${original.slice(end)}`,
+			);
+		},
+	},
+	{
 		label: 'skill: turn the limitation paragraph into a HEADING',
 		expected: 'caught',
 		expectFail: SKILL_TEST,

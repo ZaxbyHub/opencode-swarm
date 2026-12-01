@@ -78,6 +78,12 @@ const CAPTURE_SHAPE =
  */
 const NO_LIVE_REREAD =
 	'never re-read the namespace from inside the replacement or from the restore path';
+/**
+ * The release fragment states the same instruction in its OWN wording, so it
+ * is pinned with the fragment's wording rather than the surfaces' phrasing.
+ */
+const FRAGMENT_NO_LIVE_REREAD =
+	'never re-reading the live namespace from inside the replacement or from the restore path';
 const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
 /**
  * The mechanism as the RELEASE FRAGMENT states it. The fragment is a separate
@@ -118,7 +124,10 @@ function read(relative: string): string {
 
 describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', () => {
 	test('AGENTS.md invariant 7 keeps every load-bearing fragment', () => {
-		const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);
+		// The paragraph is NORMALIZED before the claim matchers: the pin claims
+		// whitespace normalization, so an ordinary rewrap - including a double
+		// space inside a required phrase - must not fail it.
+		const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));
 
 		// The explicit restore semantics.
 		expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);
@@ -135,9 +144,8 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 	});
 
 	test('the canonical skill keeps every load-bearing fragment', () => {
-		const limitation = paragraphContaining(
-			read(CANONICAL_SKILL),
-			SKILL_LIMITATION_MARKER,
+		const limitation = normalize(
+			paragraphContaining(read(CANONICAL_SKILL), SKILL_LIMITATION_MARKER),
 		);
 
 		expect(limitation).toContain(RESTORE_SEMANTICS_SKILL);
@@ -146,12 +154,13 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		expect(limitation).toContain(CONSEQUENCE_RECURSION);
 		expect(limitation).toContain(CAPTURE_SHAPE);
 		expect(limitation).toContain(CAPTURE_EXAMPLE);
+		// And the instruction that forbids re-reading the live namespace.
+		expect(limitation).toContain(NO_LIVE_REREAD);
 	});
 
 	test('Rule 1 keeps the spread-versus-capture distinction', () => {
-		const rule1 = paragraphContaining(
-			read(CANONICAL_SKILL),
-			SKILL_RULE1_MARKER,
+		const rule1 = normalize(
+			paragraphContaining(read(CANONICAL_SKILL), SKILL_RULE1_MARKER),
 		);
 
 		expect(rule1).toContain(RULE1_CAPTURE_SHAPE);
@@ -165,10 +174,12 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 	});
 
 	test('the two guidance surfaces state the same restore shape', () => {
-		const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);
-		const limitation = paragraphContaining(
-			read(CANONICAL_SKILL),
-			SKILL_LIMITATION_MARKER,
+		// The paragraph is NORMALIZED before the claim matchers: the pin claims
+		// whitespace normalization, so an ordinary rewrap - including a double
+		// space inside a required phrase - must not fail it.
+		const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));
+		const limitation = normalize(
+			paragraphContaining(read(CANONICAL_SKILL), SKILL_LIMITATION_MARKER),
 		);
 
 		// The same required shape, verbatim, on both surfaces.
@@ -201,6 +212,8 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// The restore claim is a clause of its own in the same sentence as the
 		// mechanism, so it is pinned separately.
 		expect(fragment).toContain(FRAGMENT_RESTORE_SEMANTICS);
+		// And the fragment's own wording of the no-live-reread clause.
+		expect(fragment).toContain(FRAGMENT_NO_LIVE_REREAD);
 		expect(fragment).toContain(CONSEQUENCE_POISON);
 		expect(fragment).toContain(CONSEQUENCE_RECURSION);
 		// It must state the required shape.

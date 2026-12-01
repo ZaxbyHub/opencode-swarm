@@ -375,8 +375,8 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 					"throw new Error('swarm-guidance-pin: ordinary exception, not an assertion');",
 				)
 				.replace(
-					'const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);',
-					'const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);\n' +
+					'const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));',
+					'const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));\n' +
 						NOISE,
 				),
 		);
