@@ -593,7 +593,7 @@ function scan(text: string): Scan {
 		// code block, not a block opener: opening one there swallowed the
 		// VISIBLE guidance after it.
 		const rawHtmlOpen =
-			indent < 4
+			relativeIndent < 4
 				? RAW_HTML_BLOCKS.find(([open]) => open.test(visible))
 				: undefined;
 		if (rawHtmlOpen) {

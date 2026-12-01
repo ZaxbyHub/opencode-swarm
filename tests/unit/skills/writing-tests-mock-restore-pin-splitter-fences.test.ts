@@ -11,6 +11,21 @@ import { describe, expect, test } from 'bun:test';
 import { paragraphs } from '../../helpers/markdown-guidance-paragraphs';
 
 describe('the Markdown paragraph splitter, in its fence cases', () => {
+	test('a LIST-CONTAINED <pre> opens a raw HTML block', () => {
+		// Inside a list item the four spaces are the item content
+		// indentation, so a `<pre>` there is a raw HTML BLOCK - and its
+		// content is not prose a reader sees. Measuring the opener against
+		// the container is what makes that so: the absolute indentation
+		// would have read it as an indented code block and left the
+		// guidance after it operative.
+		const md = ['-   Example', '    <pre>', '', 'the marker text', ''].join(
+			'\n',
+		);
+		const paras = paragraphs(md).map((p) => p.text);
+
+		expect(paras.join(' ')).not.toContain('the marker text');
+	});
+
 	test('a LIST-CONTAINED fence closes and the guidance after it stays visible', () => {
 		// Inside a list item the four spaces are the item content, so
 		// the fence OPENS and CLOSES there - and the prose after the
