@@ -566,7 +566,10 @@ function scan(text: string): Scan {
 			// does NOT close the fence. Trimming the line first would end a
 			// fence that CommonMark keeps open, and expose the guidance
 			// inside it as prose.
-			if (indent < 4 && closesFence(trimmed, fenceChar, fenceLen))
+			// The CLOSER is measured against the container too: inside a list
+			// item the four spaces are the item content, so a closer indented by
+			// four spaces there does close the fence.
+			if (relativeIndent < 4 && closesFence(trimmed, fenceChar, fenceLen))
 				inFence = false;
 			continue;
 		}

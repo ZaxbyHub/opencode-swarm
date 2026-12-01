@@ -11,6 +11,25 @@ import { describe, expect, test } from 'bun:test';
 import { paragraphs } from '../../helpers/markdown-guidance-paragraphs';
 
 describe('the Markdown paragraph splitter, in its fence cases', () => {
+	test('a LIST-CONTAINED fence closes and the guidance after it stays visible', () => {
+		// Inside a list item the four spaces are the item content, so
+		// the fence OPENS and CLOSES there - and the prose after the
+		// list is prose a reader sees.
+		const md = [
+			'-   Example',
+			'    ```',
+			'    fenced text',
+			'    ```',
+			'',
+			'the marker text',
+			'',
+		].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		expect(paras.join(' ')).toContain('the marker text');
+		expect(paras.join(' ')).not.toContain('fenced text');
+	});
+
 	test('an INDENTED raw-HTML tag is code, and the guidance after it stays visible', () => {
 		// Four spaces of indentation make the line CODE, so it opens
 		// no block - and the prose after it is prose a reader sees.
