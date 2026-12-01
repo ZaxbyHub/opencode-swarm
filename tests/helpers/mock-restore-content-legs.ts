@@ -118,6 +118,22 @@ export const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		label: 'release fragment: reverse ONLY the mock.restore() claim',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "`mock.restore()` does not undo a `mock.module` registration"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'`mock.restore()` does not undo a `mock.module` registration',
+					'`mock.restore()` undoes a `mock.module` registration',
+				),
+			),
+	},
+	{
 		label: 'release fragment: delete ONLY the re-enters-itself consequence',
 		expectFail: FRAGMENT_TEST,
 		expectChangedFiles: [FRAGMENT_REL],

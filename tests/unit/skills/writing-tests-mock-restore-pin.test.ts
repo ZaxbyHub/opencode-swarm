@@ -81,6 +81,13 @@ const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
  */
 const FRAGMENT_MECHANISM =
 	'namespace read at call time or restore time returns the MOCK rather than the original module';
+/**
+ * The fragment's own RESTORE claim. The mechanism above and this clause live
+ * in the same sentence, so pinning the mechanism alone leaves the clause
+ * free to be reversed without any assertion noticing.
+ */
+const FRAGMENT_RESTORE_SEMANTICS =
+	'`mock.restore()` does not undo a `mock.module` registration';
 const RULE1_CAPTURE_SHAPE =
 	'Capture the real exports before registering the mock and delegate to those captures';
 const RULE1_SPREAD_ROLE = 'the spread above is for the OTHER exports';
@@ -182,6 +189,9 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// mechanism has its OWN wording in the fragment, so it is pinned by
 		// that wording rather than by the surfaces' phrasing.
 		expect(fragment).toContain(FRAGMENT_MECHANISM);
+		// The restore claim is a clause of its own in the same sentence as the
+		// mechanism, so it is pinned separately.
+		expect(fragment).toContain(FRAGMENT_RESTORE_SEMANTICS);
 		expect(fragment).toContain(CONSEQUENCE_POISON);
 		expect(fragment).toContain(CONSEQUENCE_RECURSION);
 		// It must state the required shape.
