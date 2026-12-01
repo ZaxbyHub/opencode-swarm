@@ -37,7 +37,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fragmentTextOrArchive } from '../../helpers/mock-restore-kill-criterion';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
@@ -116,6 +116,14 @@ describe('the mock-restore fragment resolution (issue #3745 class)', () => {
 			// A release body that carries the same words, but NO manifest
 			// claims the fragment: a name-blind aggregate must not satisfy it.
 			write(root, 'docs/releases/v9.9.9.md', releaseBody('the archived text'));
+			// And a manifest whose claim carries the SAME BASENAME at a
+			// DIFFERENT path: the exact-path check rejects it, and a
+			// basename check would accept it and hand back the decoy body.
+			write(
+				root,
+				'docs/releases/manifests/v9.9.9.json',
+				manifest('v9.9.9', 'docs/releases/pending/nested/' + basename(REL)),
+			);
 			expect(() => fragmentTextOrArchive(root, REL)).toThrow();
 		} finally {
 			removeTreeWithRetry(root);
@@ -131,6 +139,16 @@ describe('the mock-restore fragment resolution (issue #3745 class)', () => {
 				manifest('v1.2.3', REL),
 			);
 			expect(existsSync(join(root, 'docs/releases/v1.2.3.md'))).toBe(false);
+			// An OLDER claim, with its body, so the newest claim's missing body
+			// is the only thing that can make the resolution fail closed: a
+			// resolver that fell back to the older claim would return its text
+			// instead of throwing.
+			write(
+				root,
+				'docs/releases/manifests/v1.0.0.json',
+				manifest('v1.0.0', REL),
+			);
+			write(root, 'docs/releases/v1.0.0.md', releaseBody('the older text'));
 			expect(() => fragmentTextOrArchive(root, REL)).toThrow();
 		} finally {
 			removeTreeWithRetry(root);

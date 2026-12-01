@@ -47,8 +47,9 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fragmentTextOrArchive } from '../../helpers/mock-restore-kill-criterion';
 
 const ROOT = process.cwd();
 
@@ -99,98 +100,6 @@ import {
 
 function read(relative: string): string {
 	return readFileSync(join(ROOT, relative), 'utf-8');
-}
-
-/**
- * The release fragment's text, whichever of its two homes currently holds it
- * (issue #3745: a test must not depend on a pending fragment staying
- * pending). While it is pending it is the SOLE authority; once a release has
- * consumed it, the pull request that materializes that release deletes it and
- * the release's manifest claims it by path, naming the archived body that
- * carries the same text; the custom-release-notes block of that body is used,
- * without the release tool's own comment markers. Neither present: this
- * throws, so the pin can never pass on nothing.
- *
- * When several releases claim the fragment, the NEWEST tag wins — the rule
- * the repository's own consumption-aware resolver uses
- * (tests/unit/docs/ci-2552-fragments-closed-state.test.ts).
- *
- * This copy is PIN-LOCAL on purpose: issue #3855 charters the repository-wide
- * consumption-aware resolver, and extracting one here would collide with
- * that work. The mutation batteries read the same fragment through their own
- * copy in tests/helpers/mock-restore-kill-criterion.ts, and both copies carry
- * the same rule.
- */
-function fragmentTextOrArchive(relative: string): string {
-	const pending = join(ROOT, relative);
-	if (existsSync(pending)) return readFileSync(pending, 'utf-8');
-	const manifests = join(ROOT, 'docs/releases', 'manifests');
-	if (existsSync(manifests)) {
-		// The manifests are walked in DESCENDING TAG order and the scan
-		// STOPS at the first claim, so the common case — the newest release
-		// claims the fragment — costs one file read. The order is computed
-		// NUMERICALLY, so `v1.10.0` is newer than `v1.9.0`.
-		const entries = readdirSync(manifests)
-			.filter((entry) => entry.endsWith('.json'))
-			.map((entry) => ({ entry, order: tagOrder(entry) }))
-			.sort((a, b) => b.order - a.order);
-		for (const { entry } of entries) {
-			let parsed: unknown;
-			try {
-				parsed = JSON.parse(readFileSync(join(manifests, entry), 'utf-8'));
-			} catch {
-				continue;
-			}
-			const manifest = parsed as {
-				tag?: unknown;
-				fragments?: Array<{ path?: unknown }>;
-			};
-			if (typeof manifest.tag !== 'string') continue;
-			const claimed = (manifest.fragments ?? []).some(
-				(fragment) => fragment.path === relative,
-			);
-			if (!claimed) continue;
-			// This is the NEWEST claiming release, and it is the only one
-			// consulted: if its materialized body is missing the resolution
-			// FAILS CLOSED rather than falling back to an older release,
-			// whose body may no longer carry the fragment's text.
-			const archived = join(ROOT, 'docs/releases', `${manifest.tag}.md`);
-			if (!existsSync(archived)) break;
-			return customReleaseNotes(readFileSync(archived, 'utf-8'));
-		}
-	}
-	throw new Error(
-		`${relative} is neither pending nor claimed by a release manifest`,
-	);
-}
-
-/**
- * Parse `v?X.Y.Z` into a comparable number; an unparseable tag sorts lowest.
- *
- * The manifest FILE is named for its tag (`v7.205.19.json`), so the same
- * order works for a file name and for a tag.
- */
-function tagOrder(tag: string): number {
-	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\.json)?$/.exec(tag);
-	if (!match) return -1;
-	return (
-		Number(match[1]) * 1_000_000 + Number(match[2]) * 1_000 + Number(match[3])
-	);
-}
-
-const NOTES_START = '<!-- custom-release-notes:start -->';
-const NOTES_END = '<!-- custom-release-notes:end -->';
-
-/** The custom-release-notes block of a release body, or the body if unmarked. */
-function customReleaseNotes(body: string): string {
-	const start = body.indexOf(NOTES_START);
-	if (start === -1) return body;
-	const end = body.indexOf(NOTES_END, start + NOTES_START.length);
-	if (end === -1) return body;
-	return body
-		.slice(start + NOTES_START.length, end)
-		.replace(/^\n+/, '')
-		.replace(/\n+$/, '');
 }
 
 describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', () => {
@@ -265,7 +174,9 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// resolution follows the release's manifest claim to the archived
 		// body. A pin that read the pending file directly died with ENOENT
 		// the day release 7.205.19 was materialized (PR #4003).
-		const fragment = normalize(operativeText(fragmentTextOrArchive(FRAGMENT)));
+		const fragment = normalize(
+			operativeText(fragmentTextOrArchive(ROOT, FRAGMENT)),
+		);
 
 		// The fragment must state the mechanism and both consequences. The
 		// mechanism has its OWN wording in the fragment, so it is pinned by

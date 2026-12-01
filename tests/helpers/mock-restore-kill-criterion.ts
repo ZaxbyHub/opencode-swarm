@@ -74,6 +74,11 @@ export const FRAGMENT_REL =
 /** The Markdown machinery the pin imports. */
 export const MARKDOWN_HELPER_REL =
 	'tests/helpers/markdown-guidance-paragraphs.ts';
+/** The shared kill-criterion helper, which owns the fragment resolution. */
+export const CRITERION_HELPER_REL =
+	'tests/helpers/mock-restore-kill-criterion.ts';
+/** The temp-dir helper the criterion helper imports. */
+export const TMPDIR_HELPER_REL = 'tests/helpers/tmpdir.ts';
 
 /**
  * Every file a mutation or a criterion probe needs in its scratch tree: the
@@ -86,6 +91,11 @@ export const RELATIVES = [
 	AGENTS_REL,
 	FRAGMENT_REL,
 	MARKDOWN_HELPER_REL,
+	// The pin imports the shared resolver, so the scratch tree has to carry
+	// it — and the temp-dir helper it imports. Without these the pin could
+	// not run in the tree at all.
+	CRITERION_HELPER_REL,
+	TMPDIR_HELPER_REL,
 ];
 
 /**
