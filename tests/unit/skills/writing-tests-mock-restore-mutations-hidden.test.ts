@@ -15,7 +15,7 @@
  * files share the harness in `tests/helpers/mock-restore-kill-criterion.ts`.
  */
 
-import { afterAll, afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import { assertLegDiagnostic } from '../../helpers/mock-restore-content-legs';
 import { assertFileBindingIsLoadBearing } from '../../helpers/mock-restore-file-binding';
 import { MUTATIONS } from '../../helpers/mock-restore-hidden-legs';
@@ -97,14 +97,6 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 		expect(EXPECTED_LABELS.length).toBe(MUTATIONS.length);
 	});
 
-	afterAll(() => {
-		// Every declared leg RAN, and no other leg did.
-		assertEveryLegRan(
-			EXECUTED_LEGS,
-			MUTATIONS.map((mutation) => mutation.label),
-		);
-	});
-
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
@@ -156,4 +148,14 @@ describe('the guidance pin rejects guidance a reader cannot see', () => {
 			repo: REPO,
 		});
 	}, 180_000);
+
+	test('every hidden-placement leg RAN', () => {
+		// Every declared leg RAN, and no other leg did. The check
+		// is a NAMED test declared after the loop, so it runs after
+		// every leg - and a failure in it has a name.
+		assertEveryLegRan(
+			EXECUTED_LEGS,
+			MUTATIONS.map((mutation) => mutation.label),
+		);
+	});
 });
