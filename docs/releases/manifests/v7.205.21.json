@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.21",
+  "tagCommit": "3061c4764cc4e6af7e7ce48c70002cf5247e7632",
+  "targetCommitish": "3061c4764cc4e6af7e7ce48c70002cf5247e7632",
+  "releaseBodySha256": "2197031baca12a80acbed23de62709390f748fd97550fd76096e6e3080c4f82c",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/3974-release-fragment-observation-limit.md",
+      "sha256": "878734d3b9dae48d38e6115824bd035b9a10329d90ca6be12444e7b1beb554ee"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/preserved-stale-flip-replay.md",
+      "sha256": "e51022b8527c3e3061ec0f44164d22ccc0ce6736f7b4b6eacf16c86eaf0a25fc"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/reviewer-run-route-allocation-gap.md",
+      "sha256": "d1624fa9220e8e3c93c8ed14c6a9e9d1d0862a663e2cd35e197554b10ca6aa1d"
+    }
+  ]
+}
