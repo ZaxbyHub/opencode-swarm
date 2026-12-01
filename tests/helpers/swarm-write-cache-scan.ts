@@ -486,18 +486,24 @@ const SRC_DIR = join(REPO_ROOT, 'src');
  * harvest+scan from ~3.4s to ~5.1s locally by recognizing four more head
  * families over ~1.9x as many candidate files.
  *
- * Raised from 30s to 120s on 2026-11-30. The tree has grown since this note
- * was written. Locally the harvest and the scan now take about 25s together,
- * and under the merge queue's per-file coverage run the G2 test took 30.7 to
- * 31.1s per attempt. That ran out every retry on three merge-group builds
- * of PR 3985 (runs 46491221762, 46500926771 and 46513717022), and PR 4000's
- * build passed only on its last retry (run 46470353262). The PR changed only
- * about 10ms of that scan time. The margin is now about 4x over the coverage
- * time and about 5x over local time, not an order of magnitude. A quadratic
- * regression like round 6's still overruns it, but a constant-factor slowdown
- * of up to about 4x now passes this allowance unnoticed. The lower bound is
- * set by coverage-run variance: 60s would leave only about 2x of headroom
- * over a measurement that already varies by run.
+ * Raised from 30s to 120s on 2026-11-30; the decision record is
+ * "Whole-tree cache-scan test allowance" in docs/ci/merge-queue-policy.md.
+ * The tree has grown since this note was written: about 25s for the harvest
+ * and the scan together on a development host. In the merge queue's
+ * per-file coverage run the G2 test ran out of 30s on every attempt in five
+ * merge-group builds on 2026-11-30 (runs 46405775807, 46491221762,
+ * 46500926771, 46513717022 and 46535504241), and PR 4000's build passed only
+ * on its last retry (run 46470353262). A completed reading needed the
+ * allowance raised: probe run 46511634716 timed the file at 30.7 to 32.0s
+ * with coverage on an idle self-hosted pool slot, against 9.4 to 9.6s on a
+ * hosted runner. The change under test in three of those builds (PR 3985)
+ * cost about 10ms of that scan time. The margin is now about 4x over the
+ * coverage time and about 5x over local time, not an order of magnitude. A
+ * quadratic regression like round 6's still overruns it, but a
+ * constant-factor slowdown of up to about 4x now passes this allowance
+ * unnoticed. The lower bound is set by coverage-run variance: 60s would
+ * leave only about 2x of headroom over a measurement that already varies by
+ * run.
  */
 export const WHOLE_TREE_SCAN_TIMEOUT_MS = 120_000;
 
