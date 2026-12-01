@@ -299,8 +299,9 @@ at the allowance, so these are lower bounds on what the test needed:
 | 46535504241 (23:23Z) | 31.07 s | #4004 | `r640-linux` |
 
 The day's other merge-group builds passed the same shard, so the test lands
-either side of 30 s with the slot and the load. None of the five pull
-requests touched the scan or the cache.
+either side of 30 s with the slot and the load. Neither of the recorded
+pull requests, #3985 and #4004, touched the scan or the cache. The pull
+request behind the first build was not recorded.
 
 A completed reading exists, although the coverage runner prints only failing
 attempts: probe run 46511634716 (2026-11-30 20:57Z, Bun 1.3.13, tree
@@ -319,9 +320,13 @@ measured.
 
 **Sizing.** 120 s is about 3.7 times the slowest completed reading
 (32.01 s). The rule the two records above use — the slowest completed time
-plus about a third — gives 45 s, which leaves about 40% in hand over a
-reading taken with nothing else running, on a host where one slot
-(`r640-linux-7`) has been slower than the others. What the margin costs: a
+plus about a third — gives about 43 s (32.01 s x 4/3). That reading was
+taken on an idle slot, while a coverage shard shares its host with five
+others and one slot (`r640-linux-7`) has been slower than the rest. How
+much six busy shards add was not measured, so 43 s could land on the
+edge again. 120 s is chosen over the rule's figure to cover that unmeasured
+contention once, with the stop rule below preventing any further raise
+without a profile. What the margin costs: a
 constant-factor slowdown of up to about 3.7x now passes unnoticed. An
 algorithmic regression such as round 6's quadratic `lineOf` still overruns
 the allowance, as the helper's own note says, and the test's verdict is
