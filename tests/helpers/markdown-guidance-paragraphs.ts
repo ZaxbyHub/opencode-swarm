@@ -579,6 +579,16 @@ function scan(text: string): Scan {
 			flush();
 			continue;
 		}
+		// A THEMATIC BREAK (`***` or `___` on a line of its own) ends the
+		// paragraph above it and is NOT prose itself: CommonMark renders it
+		// as a horizontal rule, so the text after it starts a NEW paragraph.
+		// Without this, a break inserted between a marker's paragraph and the
+		// claims it carries leaves the claims in the marker's paragraph, and a
+		// paragraph-scoped search still finds them.
+		if (/^(\*\s*){3,}$/.test(visible) || /^(_\s*){3,}$/.test(visible)) {
+			flush();
+			continue;
+		}
 		// A BLOCK QUOTATION interrupts a preceding paragraph: the quotation is
 		// its own block, and it may start right after ordinary prose.
 		if (visible.startsWith('>')) {

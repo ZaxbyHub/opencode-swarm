@@ -148,6 +148,30 @@ describe('the guidance text pin bites, and only bites', () => {
 		expect(() => leg?.expectApplied?.(emptied)).toThrow();
 	});
 
+	/**
+	 * The number of legs the battery registers. A leg that was DELETED from
+	 * the table would simply register one fewer test, so the count is
+	 * pinned here as well as the named legs.
+	 */
+	const LEG_COUNT = 18;
+
+	test('the battery registers every declared leg', () => {
+		// A leg that was DELETED from the table would simply register one
+		// fewer test, so the table itself is pinned: the named leg is there,
+		// and the count is the count.
+		const labels = MUTATIONS.map((mutation) => mutation.label);
+		expect(labels).toContain(
+			'release fragment: reverse ONLY the mock.restore() claim',
+		);
+		expect(labels).toContain(
+			'AGENTS.md: reverse ONLY the no-live-reread instruction',
+		);
+		expect(labels).toContain(
+			'release fragment: hide every statement in an HTML comment',
+		);
+		expect(MUTATIONS.length).toBe(LEG_COUNT);
+	});
+
 	test('the unmutated pin passes (the control)', () => {
 		scratch = buildScratch(readSurfaces(REPO));
 		const run = runPin(scratch);

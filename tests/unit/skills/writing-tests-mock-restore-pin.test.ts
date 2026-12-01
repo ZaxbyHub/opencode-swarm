@@ -71,6 +71,13 @@ const CONSEQUENCE_RECURSION =
 	'a mock that delegates through the live namespace re-enters itself';
 const CAPTURE_SHAPE =
 	'Capture the original exports BEFORE `mock.module` and delegate to those captures';
+/**
+ * The instruction that makes the capture shape correct: the live namespace
+ * must NOT be re-read from inside the replacement or from the restore path.
+ * It is a clause of its own, so it is pinned separately.
+ */
+const NO_LIVE_REREAD =
+	'never re-read the namespace from inside the replacement or from the restore path';
 const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
 /**
  * The mechanism as the RELEASE FRAGMENT states it. The fragment is a separate
@@ -123,6 +130,8 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// The required restore shape, and the code example that names it.
 		expect(agents).toContain(CAPTURE_SHAPE);
 		expect(agents).toContain(CAPTURE_EXAMPLE);
+		// And the instruction that forbids re-reading the live namespace.
+		expect(agents).toContain(NO_LIVE_REREAD);
 	});
 
 	test('the canonical skill keeps every load-bearing fragment', () => {

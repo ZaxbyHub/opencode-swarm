@@ -174,6 +174,22 @@ ${SENTENCE}
 		},
 	},
 	{
+		label: 'AGENTS.md: reverse ONLY the no-live-reread instruction',
+		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
+		expectDiagnostic:
+			'Expected to contain: "never re-read the namespace from inside the replacement or from the restore path"',
+		apply: (f) =>
+			f.set(
+				AGENTS_REL,
+				replaceOnce(
+					f.get(AGENTS_REL) ?? '',
+					'never re-read the namespace from inside the replacement or from the restore path',
+					'always re-read the namespace from inside the replacement or from the restore path',
+				),
+			),
+	},
+	{
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],

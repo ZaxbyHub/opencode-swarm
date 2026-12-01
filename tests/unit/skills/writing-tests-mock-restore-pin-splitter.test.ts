@@ -25,6 +25,26 @@ describe('the Markdown paragraph splitter', () => {
 		expect(paras).toHaveLength(2);
 	});
 
+	test('a thematic break ends the paragraph above it', () => {
+		// CommonMark: a line of three or more `*` is a THEMATIC BREAK — a
+		// horizontal rule — so it is not prose and it ends the paragraph
+		// above it. Without this, a break inserted between a marker
+		// paragraph and the claims it carries leaves the claims in the
+		// marker's paragraph, and a paragraph-scoped search still finds them.
+		const md = [
+			'**Additional critical limitation (Bun v1.3.11):**',
+			'***',
+			'`mock.restore()` does NOT reliably restore `mock.module` mocks.',
+			'',
+		].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		expect(paras).toHaveLength(2);
+		expect(paras[0]).toContain('Additional critical limitation');
+		expect(paras[0]).not.toContain('mock.restore()');
+		expect(paras[1]).toContain('mock.restore()');
+	});
+
 	test("an unindented line after a list item is that item's lazy continuation", () => {
 		// CommonMark: a non-blank line that directly follows a list item
 		// continues that item's paragraph. The splitter follows that rule, so
