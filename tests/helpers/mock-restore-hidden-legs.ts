@@ -285,6 +285,16 @@ export const MUTATIONS: Mutation[] = [
 			lines.splice(i, 1, '<div hidden>', '', lines[i] ?? '', '', '</div>');
 			f.set(SKILL_REL, lines.join('\n'));
 		},
+		// The opener that immediately WRAPS the limitation: this leg places a
+		// SAME-LINE `<div hidden>`, and the SPLIT-TAG leg places a split one.
+		// A leg that applied the other placement would be credited for this
+		// one, so the applied text is asserted.
+		expectApplied: (f) => {
+			const applied = f.get(SKILL_REL) ?? '';
+			expect(applied).toContain(
+				'<div hidden>\n\n**Additional critical limitation',
+			);
+		},
 	},
 	{
 		// A RAW HTML BLOCK's content is not rendered as Markdown, so guidance
