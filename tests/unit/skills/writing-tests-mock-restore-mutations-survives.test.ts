@@ -172,7 +172,7 @@ const EXPECTED_LABELS = [
 	'skill: place the limitation paragraph directly under a heading',
 	'skill: put a one-line RAW HTML block before the limitation paragraph',
 	'AGENTS.md: put DOUBLE SPACES inside a REQUIRED PHRASE',
-	'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)'
+	'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
 ];
 
 let scratch = '';
