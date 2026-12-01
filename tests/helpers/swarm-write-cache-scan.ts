@@ -485,8 +485,17 @@ const SRC_DIR = join(REPO_ROOT, 'src');
  * an order of magnitude rather than by a little. Round 7's head table took the
  * harvest+scan from ~3.4s to ~5.1s locally by recognizing four more head
  * families over ~1.9x as many candidate files.
+ *
+ * Raised from 30s to 120s on 2026-11-30. The tree has grown since this note
+ * was written. Locally the harvest and the scan now take about 25s together,
+ * and under the merge queue's per-file coverage run the G2 test took 30.7 to
+ * 31.1s per attempt. That ran out every retry on three merge-group builds
+ * of PR 3985 (runs 46491221762, 46500926771 and 46513717022), and PR 4000's
+ * build passed only on its last retry (run 46470353262). The PR changed only
+ * about 10ms of that scan time. 120s keeps the order-of-magnitude margin above
+ * local time that the paragraph above relies on.
  */
-export const WHOLE_TREE_SCAN_TIMEOUT_MS = 30_000;
+export const WHOLE_TREE_SCAN_TIMEOUT_MS = 120_000;
 
 // The canonical shared helper — its own renameSync-then-invalidate body is
 // exempt because it IS the invalidation contract other writers route
