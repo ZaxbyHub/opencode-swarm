@@ -7,6 +7,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ToolContext, ToolDefinition } from '@opencode-ai/plugin/tool';
 import { z } from 'zod';
+import {
+	isReviewRouteEnforcementEnabled,
+	resolveStageBBarrierRouteEvidence,
+} from '../background/stage-b-barrier-evidence.js';
 import { loadPluginConfig } from '../config/loader';
 import type { RuntimePlan, TaskStatus } from '../config/plan-schema';
 import { stripKnownSwarmPrefix } from '../config/schema';
@@ -38,6 +42,7 @@ import { loadPlan, updateTaskStatus } from '../plan/manager';
 import { formatLegacyQaBindingRecovery } from '../qa-gate/recovery.js';
 import {
 	enforcePersistedReviewRouteReceipt,
+	enforceReviewRouteReceipt,
 	readReviewRouteReceiptSync,
 } from '../review/routing-enforcement.js';
 import {
@@ -465,6 +470,134 @@ function routeGateAllowsTask(
 	return false;
 }
 
+/**
+ * The reviewer_run "all required proof exists" wedge (2.17 / 3.15 field
+ * class): the gate-CLASS view is satisfied (one reviewer + one test
+ * engineer bound, `Missing gates: []`), but the dispatch-time review route
+ * receipt allocated MORE Stage-B slots than were dispatched — e.g.
+ * SIGNATURE_CHANGE → complexity double → 2 reviewers + 2 test engineers —
+ * and the Stage-B completeness barrier (`ROUTE_RECEIPT_INCOMPLETE`) refuses
+ * to advance the workflow past reviewer_run. The state is then HONEST, but
+ * the completion guard's contradiction message claims all proof exists and
+ * sends the architect chasing a phantom ingestion delay (field: two
+ * identical denials, then a blocked task).
+ *
+ * The diagnosis reads the same evidence the Stage-B advancement barrier
+ * reads (`resolveStageBBarrierRouteEvidence`: settled live bindings merged
+ * with durable task-gate bindings; pending reservations never count), with
+ * evidence bindings and completeness required and the durable
+ * test-engineer exemption applied. It cannot see the barrier's per-dispatch
+ * route-invalidation marker (that is keyed by a callId the completion guard
+ * does not have), so a route fault reads as uncovered slots here, or as the
+ * classic contradiction when every slot is already bound.
+ *
+ * Returns null when the route is not the holder (no receipt, enforcement
+ * disabled, or the route would advance). Returns a receipt diagnosis when
+ * the receipt exists but cannot be read or authenticated, because no other
+ * refusal arm reports that at this state and the classic contradiction
+ * would otherwise claim all proof exists.
+ */
+interface RouteAllocationDiagnosis {
+	contradiction: string;
+	nextAction: string;
+}
+
+function describeRouteAllocationGap(
+	directory: string | undefined,
+	sessionId: string | undefined,
+	taskId: string,
+): RouteAllocationDiagnosis | null {
+	if (!directory || !sessionId) return null;
+	if (!isReviewRouteEnforcementEnabled(directory)) return null;
+	let route: ReturnType<typeof readReviewRouteReceiptSync> = null;
+	try {
+		route = readReviewRouteReceiptSync({
+			projectRoot: directory,
+			sessionId,
+			taskId,
+		});
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		const code =
+			/^ROUTE_RECEIPT_[A-Z_]+/.exec(message)?.[0] ?? 'ROUTE_RECEIPT_UNREADABLE';
+		return {
+			contradiction: `the review route receipt for this task cannot be read or authenticated (${code})`,
+			nextAction:
+				'Repair or re-create the review route receipt (re-dispatch Stage B for this task), then retry completion.',
+		};
+	}
+	if (!route || route.kind !== 'review_route_receipt') return null;
+	const evidence = resolveStageBBarrierRouteEvidence(
+		directory,
+		swarmState.agentSessions.get(sessionId),
+		taskId,
+	);
+	const testEngineerExempt = (() => {
+		try {
+			return isTestEngineerDurablyExempt(
+				readTaskEvidenceRaw(directory, taskId),
+			);
+		} catch {
+			return false;
+		}
+	})();
+	// Evaluate the receipt read (and authenticated) above rather than
+	// re-reading it: a second read could fail between the two and surface as
+	// a corrupt-evidence refusal from the caller's outer catch.
+	const decision = enforceReviewRouteReceipt({
+		enforcementEnabled: true,
+		routeReceipt: route,
+		receipts: evidence,
+		sessionId,
+		taskId,
+		requireEvidenceBindings: true,
+		requireCompleteEvidence: true,
+		testEngineerExempt,
+	});
+	if (decision.canAdvance) return null;
+	const routeCheck = decision.reason ?? decision.mode;
+	const boundIdentities = new Set(
+		evidence.map((binding) => binding.identity.trim()),
+	);
+	const slots = [
+		...route.identities.reviewers.map((identity) => ({
+			identity,
+			role: 'reviewer',
+		})),
+		...(testEngineerExempt
+			? []
+			: route.identities.testEngineers.map((identity) => ({
+					identity,
+					role: 'test_engineer',
+				}))),
+	];
+	const unboundSlots = slots.filter(
+		(slot) => !boundIdentities.has(slot.identity.trim()),
+	);
+	if (unboundSlots.length === 0) {
+		return {
+			contradiction: `every allocated review route slot has bound evidence, but the route check still refuses advancement (route check: ${routeCheck})`,
+			nextAction:
+				'Fix the route mismatch named in the contradiction (role, binding or receipt); dispatching more Stage-B slots will not clear it.',
+		};
+	}
+	const testEngineerRequirement = testEngineerExempt
+		? 'no test engineer (durably exempt)'
+		: `${route.required.testEngineers} test engineer(s)`;
+	return {
+		contradiction:
+			`the review route allocation is not yet covered: the route receipt requires ` +
+			`${route.required.reviewers} reviewer(s) + ${testEngineerRequirement}` +
+			`${route.semanticRisk ? ` (${route.semanticRisk})` : ''}` +
+			`; unbound route slots: ${unboundSlots
+				.map((slot) => `${slot.identity} (${slot.role})`)
+				.join(', ')}` +
+			` (route check: ${routeCheck})`,
+		nextAction:
+			'Dispatch the remaining Stage-B route slots named in the contradiction, then retry completion.',
+	};
+}
+
 export function checkReviewerGate(
 	taskId: string,
 	workingDirectory?: string,
@@ -663,6 +796,22 @@ export function checkReviewerGate(
 						`workflow state ${workflow.state} claims completion readiness while required proof is missing`,
 					);
 				}
+				const routeAllocationGap = (() => {
+					if (
+						workflow.state === 'tests_run' ||
+						workflow.state === 'complete' ||
+						evidence.gates.pre_check == null ||
+						requiredGates.length === 0 ||
+						missingGates.length !== 0
+					) {
+						return null;
+					}
+					return describeRouteAllocationGap(
+						authoritativeDir,
+						sessionID,
+						taskId,
+					);
+				})();
 				if (
 					workflow.state !== 'tests_run' &&
 					workflow.state !== 'complete' &&
@@ -670,8 +819,17 @@ export function checkReviewerGate(
 					requiredGates.length > 0 &&
 					missingGates.length === 0
 				) {
+					// 2.17 / 3.15 wedge class: the gate-CLASS view is satisfied but
+					// the workflow stays honestly at a QA-eligible state — most
+					// commonly because the dispatch-time route receipt allocated
+					// more Stage-B slots than were dispatched and the completeness
+					// barrier refuses to advance. Name that gap when it is the
+					// cause; only claim "all required proof exists" when the route
+					// is not the holder.
 					contradictorySignals.push(
-						`all required proof exists but workflow state is ${workflow.state}`,
+						routeAllocationGap
+							? `required gate classes are satisfied but ${routeAllocationGap.contradiction}`
+							: `all required proof exists but workflow state is ${workflow.state}`,
 					);
 				}
 				// Stage B wedge fix (Class E/D): evidence stamped with a different
@@ -749,7 +907,9 @@ export function checkReviewerGate(
 						nextAction:
 							workflow.state === 'rework_required'
 								? 'Delegate the same task to coder for repair, then rerun Stage A and Stage B.'
-								: 'Complete the missing exact-task Stage A/Stage B transitions.',
+								: routeAllocationGap
+									? routeAllocationGap.nextAction
+									: 'Complete the missing exact-task Stage A/Stage B transitions.',
 					},
 					'required_gates_missing',
 					'block',
