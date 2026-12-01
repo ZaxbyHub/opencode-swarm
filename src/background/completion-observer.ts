@@ -1523,7 +1523,19 @@ export function createBackgroundCompletionObserver(opts: {
 						record.callID,
 					);
 					discardScopeForRecord(record);
-					await publishAdvisory(directory, record, terminal.eventId, 'stale');
+					// Silent-loss fence (consumer field incident 2026-12-01): the
+					// bare 'stale' outcome hid WHY the verdict was not recorded
+					// and what to do — the architect learned of the lost gate
+					// receipt only from check_gate_status missing_gates. Name the
+					// freshness reason and the re-dispatch remedy.
+					await publishAdvisory(
+						directory,
+						record,
+						terminal.eventId,
+						`stale — ${record.normalizedAgent} verdict not recorded (${
+							freshness.reason ?? 'workspace changed while the gate was running'
+						}). Remedy: re-dispatch the gate; a clean post-commit tree settles on the first attempt`,
+					);
 					return;
 				}
 			}
@@ -1629,6 +1641,30 @@ export function createBackgroundCompletionObserver(opts: {
 							| import('../hooks/review-receipt-collector.js').ReviewerReceiptValidationOptions
 							| undefined,
 					});
+					// Silent-loss fence (consumer field incident 2026-12-01): a
+					// Stage B gate verdict dropped by the workspace freshness check
+					// previously vanished without any parent-visible signal — the
+					// closeout advisories stayed pending in the flipped record and
+					// the architect learned of the loss only from check_gate_status
+					// missing_gates. Publish the drop with its reason and the
+					// re-dispatch remedy, deduped per terminal event by the
+					// eventId-keyed advisory establishment.
+					if (
+						!applied.ok &&
+						!applied.consumed &&
+						applied.stale === true &&
+						(record.normalizedAgent === 'reviewer' ||
+							record.normalizedAgent === 'test_engineer')
+					) {
+						await publishAdvisory(
+							directory,
+							record,
+							`${terminal.eventId}:stageb-stale-drop`,
+							`verdict not recorded (${
+								applied.reason ?? 'workspace changed while the gate was running'
+							}); the task stays at its current state. Remedy: re-dispatch the gate — a clean post-commit tree settles on the first attempt`,
+						);
+					}
 					const claimToken = ingestion.record.ingestion?.claimToken;
 					if (!claimToken) {
 						await publishAdvisory(

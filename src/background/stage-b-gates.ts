@@ -70,6 +70,7 @@ import {
 	resolveStageBBarrierRouteEvidence,
 } from './stage-b-barrier-evidence.js';
 import {
+	captureScopedDirtyHashesSync,
 	captureWorkspaceSnapshot,
 	changedFilesSinceSnapshot,
 	committedFilesBetween,
@@ -487,21 +488,64 @@ export function compareStageBWorkspace(
 	const committedInScope = committed.filter((file) =>
 		scopeSetContainsFile(scopeFiles, file),
 	);
-	if (committedInScope.length > 0) {
-		const shown = committedInScope.slice(0, 5).join(', ');
-		const extra =
-			committedInScope.length > 5
-				? ` (+${committedInScope.length - 5} more)`
-				: '';
-		return {
-			stale: true,
-			reason: `in-scope committed change: ${shown}${extra}`,
-		};
-	}
 	const dispatchDirty = scopeDirtySlice(expectedChanged, scopeFiles);
 	const currentDirty = scopeDirtySlice(currentChanged, scopeFiles);
+	// Identical-content adoption (consumer field incident 2026-12-01): a
+	// parent-side commit that adopts the EXACT in-scope content the gate
+	// observed — uncommitted/untracked work committed verbatim after gate
+	// completion, the architect's release commit for the verified work —
+	// moves the content's commit state only. The bytes the verdict is bound
+	// to are unchanged, so the verdict survives it: the chronologically last
+	// gate (the test_engineer) otherwise races the parent's release commit
+	// and deterministically loses its receipt (stale flip, retryable burn,
+	// no gate evidence). Adoption is proven per file: the file must have LEFT
+	// the dirty set (a clean working-tree file IS the committed blob), and
+	// re-hashing it with the dispatch-time bounded hasher must reproduce the
+	// dispatch-time changed-file identity byte-for-byte. Anything unprovable
+	// or differing keeps the stale verdict — exactly the pre-adoption
+	// fail-closed behavior.
+	const adoptedCommitted = new Set<string>();
+	if (committedInScope.length > 0) {
+		const observedIdentities = canonicalDirtyHashMap(
+			expectedWorkspace.changedFileHashes,
+		);
+		for (const file of committedInScope) {
+			const observed = observedIdentities?.get(scopeMatchKey(file));
+			if (observed === undefined || observed === 'missing') continue;
+			// A file still dirty at settlement time cannot prove its HEAD blob
+			// through the working tree (the bytes on disk are not the commit).
+			if (currentDirty.has(file)) continue;
+			const replayed = captureScopedDirtyHashesSync(
+				directory,
+				expectedWorkspace.scope ?? null,
+				[file],
+			);
+			if (replayed && replayed[file] === observed) {
+				adoptedCommitted.add(scopeMatchKey(file));
+			}
+		}
+		const unadopted = committedInScope.filter(
+			(file) => !adoptedCommitted.has(scopeMatchKey(file)),
+		);
+		if (unadopted.length > 0) {
+			const shown = unadopted.slice(0, 5).join(', ');
+			const extra =
+				unadopted.length > 5 ? ` (+${unadopted.length - 5} more)` : '';
+			return {
+				stale: true,
+				reason: `in-scope committed change: ${shown}${extra}`,
+			};
+		}
+	}
 	const dirtied = [...currentDirty].filter((file) => !dispatchDirty.has(file));
-	const cleaned = [...dispatchDirty].filter((file) => !currentDirty.has(file));
+	// A dispatch-dirty file that left the dirty set because its exact content
+	// was adopted into a commit (see above) is the same commit-state
+	// transition, not drift; every other disappearance (revert, delete) keeps
+	// the stale verdict.
+	const cleaned = [...dispatchDirty].filter(
+		(file) =>
+			!currentDirty.has(file) && !adoptedCommitted.has(scopeMatchKey(file)),
+	);
 	if (dirtied.length > 0 || cleaned.length > 0) {
 		return {
 			stale: true,
@@ -527,6 +571,17 @@ export function compareStageBWorkspace(
 			};
 		}
 		for (const file of new Set([...dispatchDirty, ...currentDirty])) {
+			// An adopted file that is now CLEAN left the dirty set through the
+			// verbatim commit proven above — there is no current dirty content
+			// to compare. A file that re-entered the dirty set after adoption
+			// is NOT skipped: its current content is compared and any
+			// deviation still rejects the verdict.
+			if (
+				adoptedCommitted.has(scopeMatchKey(file)) &&
+				!currentDirty.has(file)
+			) {
+				continue;
+			}
 			const key = scopeMatchKey(file);
 			const expectedHash = expectedHashes.get(key);
 			const currentHash = currentHashes.get(key);
