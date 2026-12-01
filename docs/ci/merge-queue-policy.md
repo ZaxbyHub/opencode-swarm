@@ -271,6 +271,86 @@ sample still presses the ceiling.
 **Rollback.** Revert the raise. The 40m ceiling, the release wait budget of
 480 polls and the release job's 80 minutes stand again unchanged.
 
+### Whole-tree cache-scan test allowance — raise (2026-12-01)
+
+**Decision: raise `WHOLE_TREE_SCAN_TIMEOUT_MS` from 30 s to 120 s.** The
+allowance is the hang guard of `tests/unit/build/swarm-write-cache-invalidation-scan.test.ts`
+("every rename/direct-write/transactFile over a cached artifact invalidates
+it"). It is declared once, in `tests/helpers/swarm-write-cache-scan.ts`,
+and shared by every whole-tree scan suite. This is a new decision record
+under "Explicit decisions": "Do not widen the timeout as an unrecorded
+workaround for a single run." This was not a single run. The repository
+owner approved the number and this record on 2026-12-01, recorded on the
+pull request that carries it (#4005).
+
+**Evidence.** The timeouts happened in the merge queue's `coverage` job,
+whose shards run on the self-hosted Linux pool. The same file also runs in
+the hosted `unit` job of every pull request. On 2026-11-30 five merge-group
+builds were removed from the queue when the test ran out of its 30 s
+allowance on all three attempts in `coverage-shard (2)`. Each time is cut
+at the allowance, so these are lower bounds on what the test needed:
+
+| run (2026-11-30) | reading | pull request | runner |
+|---|---|---|---|
+| 46405775807 (11:08Z) | 31.25 s | not recorded | not recorded |
+| 46491221762 (19:09Z) | 30.68 s | #3985 | `r640-linux-5` |
+| 46500926771 (20:49Z) | 31.10 s | #3985 | `r640-linux` |
+| 46513717022 (21:14Z) | 30.73 s | #3985 | `r640-linux-7` |
+| 46535504241 (23:23Z) | 31.07 s | #4004 | `r640-linux` |
+
+The day's other merge-group builds passed the same shard, so the test lands
+either side of 30 s with the slot and the load. Neither of the recorded
+pull requests, #3985 and #4004, touched the scan or the cache. The pull
+request behind the first build was not recorded.
+
+A completed reading exists, although the coverage runner prints only failing
+attempts: probe run 46511634716 (2026-11-30 20:57Z, Bun 1.3.13, tree
+`f8fa935cc` with the allowance temporarily raised) timed the file three
+times each way.
+
+| runner | without coverage | with coverage (the coverage job's own invocation) |
+|---|---|---|
+| `ubuntu-latest`, quiet | 9.20, 9.43, 9.62 s | 9.39, 9.54, 9.55 s |
+| pool `r640-linux-2`, idle (load 1.1 on 8 cores) | 30.12, 30.57, 30.63 s | 30.69, 31.41, 32.01 s |
+
+The scan costs about 3.2 times more on the pool than on a hosted runner
+whether or not coverage is on, so the 30 s allowance was spent on an idle
+pool slot. What a slot needs while six shards share the host was not
+measured.
+
+**Sizing.** 120 s is about 3.7 times the slowest completed reading
+(32.01 s). The rule the two records above use — the slowest completed time
+plus about a third — gives about 43 s (32.01 s x 4/3). That reading was
+taken on an idle slot, while a coverage shard shares its host with five
+others and one slot (`r640-linux-7`) has been slower than the rest. How
+much six busy shards add was not measured, so 43 s could land on the
+edge again. 120 s is chosen over the rule's figure to cover that unmeasured
+contention once, with the stop rule below preventing any further raise
+without a profile. What the margin costs: a
+constant-factor slowdown of up to about 3.7x now passes unnoticed. An
+algorithmic regression such as round 6's quadratic `lineOf` still overruns
+the allowance, as the helper's own note says, and the test's verdict is
+unchanged: it still fails on any cached-artifact write without an
+invalidation.
+
+**Rejected alternative.** Skipping the test under coverage shards only,
+where it is redundant with the hosted `unit` job, would extend the recorded
+coverage-shard test class from tests that assert wall-clock bounds to a
+static-analysis guard with a hang allowance. That is a policy amendment
+rather than a timeout change, and it is left for its own record.
+
+**Validation.** This change's own merge-group build is the canary:
+`coverage-shard (2)` must complete. The next completed reading needs a probe
+like run 46511634716, since the coverage runner prints only failing
+attempts.
+
+**Stop rule.** A timeout at 120 s is not answered with a higher number on
+this record. Profile the scan first — harvest against scan, and the slowest
+files — and bring a new record. The follow-ups it names are a cheaper scan
+or the coverage-only skip above.
+
+**Rollback.** Revert the raise. The allowance stands again at 30 s.
+
 ### Build concurrency
 
 **Decision:** retain build concurrency at 5.
