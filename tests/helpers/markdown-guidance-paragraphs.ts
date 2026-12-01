@@ -432,6 +432,44 @@ type Scan = {
  * a marker that is present in the source but absent from the paragraphs can
  * be reported by CAUSE rather than only as "not found".
  */
+/**
+ * Strip real HTML TAG TOKENS from a line of prose.
+ *
+ * A tag's ATTRIBUTES are markup, not text a reader sees: a guidance
+ * paragraph moved verbatim into `<span data-note="...">` is invisible to a
+ * reader while a text search over the raw markup still finds it. The tag
+ * tokens are therefore removed.
+ *
+ * INLINE CODE is left alone: the guidance quotes `<div hidden>` in backticks,
+ * and that quoted text IS prose a reader sees.
+ *
+ * The helper is at the MODULE level: `flush` assembles the paragraph and
+ * strips it, and a helper declared inside the per-line loop would not be
+ * in scope there.
+ */
+/**
+ * Strip real HTML TAG TOKENS from a line of prose.
+ *
+ * A tag's ATTRIBUTES are markup, not text a reader sees: a guidance
+ * paragraph moved verbatim into `<span data-note="...">` is invisible to a
+ * reader while a text search over the raw markup still finds it. The tag
+ * tokens are therefore removed.
+ *
+ * INLINE CODE is left alone: the guidance quotes `<div hidden>` in backticks,
+ * and that quoted text IS prose a reader sees.
+ */
+function stripHtmlTags(line: string): string {
+	// The line is scanned ONCE: a tag and an inline-code span are matched as
+	// alternatives, and only the TAG is removed. Splitting the line at the
+	// code spans FIRST would break a tag whose ATTRIBUTE VALUE carries
+	// backticks - `<span data-note="... `mock.restore()` ...">` - in half, and
+	// the tag would then never be recognised and its attribute text would
+	// survive as prose. Because the code span is the FIRST alternative, a tag
+	// inside an inline code span is matched as part of that span and left
+	// alone.
+	return line.replace(TAG_OR_INLINE_CODE, (match, code) => (code ? match : ''));
+}
+
 function scan(text: string): Scan {
 	const out: Paragraph[] = [];
 	const skipped: { text: string; reason: SkippedReason }[] = [];
@@ -450,7 +488,11 @@ function scan(text: string): Scan {
 	const flush = (): void => {
 		if (current.length > 0) {
 			out.push({
-				text: current.join(' '),
+				// The strip runs on the ASSEMBLED paragraph as well as on
+				// each line: a tag whose opening SPANS two lines completes
+				// only there, so a per-line strip left the whole attribute -
+				// and the paragraph inside it - searchable.
+				text: stripHtmlTags(current.join(' ')),
 				kind: currentKind,
 				hiddenBy: currentHiddenBy,
 			});
@@ -468,30 +510,6 @@ function scan(text: string): Scan {
 			raw,
 			inComment,
 		);
-		/**
-		 * Strip real HTML TAG TOKENS from a line of prose.
-		 *
-		 * A tag's ATTRIBUTES are markup, not text a reader sees: a guidance
-		 * paragraph moved verbatim into `<span data-note="...">` is invisible to a
-		 * reader while a text search over the raw markup still finds it. The tag
-		 * tokens are therefore removed.
-		 *
-		 * INLINE CODE is left alone: the guidance quotes `<div hidden>` in backticks,
-		 * and that quoted text IS prose a reader sees.
-		 */
-		function stripHtmlTags(line: string): string {
-			// The line is scanned ONCE: a tag and an inline-code span are matched as
-			// alternatives, and only the TAG is removed. Splitting the line at the
-			// code spans FIRST would break a tag whose ATTRIBUTE VALUE carries
-			// backticks - `<span data-note="... `mock.restore()` ...">` - in half, and
-			// the tag would then never be recognised and its attribute text would
-			// survive as prose. Because the code span is the FIRST alternative, a tag
-			// inside an inline code span is matched as part of that span and left
-			// alone.
-			return line.replace(TAG_OR_INLINE_CODE, (match, code) =>
-				code ? match : '',
-			);
-		}
 
 		const visible = masked.trim();
 		const indent = leadingWidth(masked);

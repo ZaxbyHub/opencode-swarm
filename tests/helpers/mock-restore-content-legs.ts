@@ -14,6 +14,7 @@ import { expect } from 'bun:test';
 import {
 	AGENTS_REL,
 	AGENTS_TEST,
+	ASSERTION_SIGNATURES,
 	FRAGMENT_REL,
 	FRAGMENT_TEST,
 	failureBlock,
@@ -435,21 +436,22 @@ export function assertLegDiagnostic(
 ): void {
 	const block = failureBlock(run.output, expectFail);
 	expect(block).not.toBeNull();
-	// The expected diagnostic must be a LINE of its own: the phrase may also
-	// appear in a `Received:` value or in a log line, and crediting the leg
-	// on those would let a leg that broke something ELSE be counted as the
-	// one that proved this diagnostic.
+	// The diagnostic must be the ASSERTION'S OWN evidence: bun prints the
+	// `error:` header, then a BLANK line, then the diagnostic. So the phrase
+	// must be on the header itself - which is where a custom message lives -
+	// or on the expected-value line that follows the blank. A line that
+	// merely MENTIONS the phrase - a log line in the SAME test's output, or
+	// the `Received:` half of the pair - is not the assertion's evidence, and
+	// crediting it would let a leg that broke something ELSE be counted as
+	// the one that proved this diagnostic.
 	const lines = (block ?? '').split('\n');
-	// The phrase must be on a line that is NOT a received value: the expected
-	// fragment can also appear in the `Received:` half of the pair, and a leg
-	// that broke something ELSE would then be credited with the one that
-	// proved this diagnostic. The pin's own custom message does not START a
-	// line either, so the phrase is searched for rather than prefixed.
-	const diagnostic = lines.find((line) => {
-		const t = line.trim();
-		if (/^Received\b/.test(t)) return false;
-		if (/^Error message\b/.test(t)) return false;
-		return t.includes(expectDiagnostic);
-	});
-	expect(diagnostic).toBeDefined();
+	const header = lines.findIndex((line) =>
+		ASSERTION_SIGNATURES.some((signature) => line.trim().startsWith(signature)),
+	);
+	expect(header).toBeGreaterThanOrEqual(0);
+	let index = header + 1;
+	while (index < lines.length && (lines[index] ?? '').trim() === '') index += 1;
+	const carries = (line: string | undefined): boolean =>
+		(line ?? '').includes(expectDiagnostic);
+	expect(carries(lines[header]) || carries(lines[index])).toBe(true);
 }

@@ -61,6 +61,36 @@ import {
 } from '../../helpers/mock-restore-kill-criterion';
 import { removeTreeWithRetry } from '../../helpers/tmpdir';
 
+/**
+ * Record that a leg RAN, AFTER its body.
+ *
+ * The marker is set after the body returns, so a body that threw or returned
+ * early is NOT counted as a leg that proved anything. The ordering is the
+ * point, so it lives in a helper a control can exercise: a body that throws
+ * leaves the set untouched.
+ */
+export function markLegRan(
+	executed: Set<string>,
+	label: string,
+	body: () => void,
+): void {
+	body();
+	executed.add(label);
+}
+
+/**
+ * Every declared leg RAN, and no other leg did.
+ *
+ * A body that was skipped, or a leg that was replaced by a duplicate of
+ * another one, leaves the set short or wrong, and the comparison says so.
+ */
+export function assertEveryLegRan(
+	executed: Set<string>,
+	labels: string[],
+): void {
+	expect([...executed].sort()).toEqual([...labels].sort());
+}
+
 /** The pin test each load-bearing mutation must break. */
 
 let scratch = '';
@@ -95,6 +125,28 @@ describe('the guidance text pin bites, and only bites', () => {
 		expect(calls).toBe(1);
 	}, 180_000);
 
+	test('a leg that returned early is NOT counted as a leg that ran', () => {
+		// The completion marker is set AFTER the leg's body, so a body
+		// that throws leaves the set untouched - and the afterAll's
+		// comparison rejects a set that is short. A marker set BEFORE
+		// the body would count such a leg, and this control would not
+		// notice.
+		const executed = new Set<string>();
+		expect(() =>
+			markLegRan(executed, 'a leg that threw', () => {
+				throw new Error('the leg threw');
+			}),
+		).toThrow();
+		expect(executed.size).toBe(0);
+		// And a set that carries every label is accepted, while a set
+		// that is missing one is rejected.
+		const labels = MUTATIONS.map((mutation) => mutation.label);
+		expect(() => assertEveryLegRan(new Set(labels), labels)).not.toThrow();
+		expect(() =>
+			assertEveryLegRan(new Set(labels.slice(0, -1)), labels),
+		).toThrow();
+	});
+
 	test('the diagnostic is read from the NAMED test own block', () => {
 		// The battery's own grading is exercised here with synthetic output
 		// in which the WHOLE output carries a diagnostic and the named
@@ -117,6 +169,55 @@ describe('the guidance text pin bites, and only bites', () => {
 		// The whole output DOES carry that diagnostic — so a whole-output
 		// search would have accepted it.
 		expect(output).toContain('Expected: true');
+	});
+
+	test('the diagnostic must be the ASSERTION own evidence', () => {
+		// A LOG line in the SAME test's own block must not be credited: the
+		// named test failed on a DIFFERENT assertion, and the phrase the leg
+		// expects appears only in what the test printed. A check that accepted
+		// any line mentioning the phrase would credit the leg.
+		const logged = [
+			'Expected to contain: "the phrase"',
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: 1',
+			'Received: 0',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(() =>
+			assertLegDiagnostic({ output: logged }, AGENTS_TEST, 'the phrase'),
+		).toThrow();
+
+		// Nor may the `Received:` half of the pair: it carries the phrase as
+		// a VALUE, not as the assertion's expectation.
+		const received = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Expected: 1',
+			'Received: "the phrase"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(() =>
+			assertLegDiagnostic({ output: received }, AGENTS_TEST, 'the phrase'),
+		).toThrow();
+
+		// And the assertion's OWN expected-value line IS credited.
+		const genuine = [
+			'error: expect(received).toContain(expected)',
+			'',
+			'Expected to contain: "the phrase"',
+			'Received: "something else"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
+		expect(() =>
+			assertLegDiagnostic({ output: genuine }, AGENTS_TEST, 'the phrase'),
+		).not.toThrow();
 	});
 
 	test('the shared control restores the spawn seam it replaced', () => {
@@ -227,29 +328,33 @@ describe('the guidance text pin bites, and only bites', () => {
 	for (const mutation of MUTATIONS) {
 		REGISTERED_LEGS += 1;
 		test(`${mutation.label} -> the pin fails in "${mutation.expectFail}"`, () => {
-			// The leg must have ACTUALLY edited what it claims, and ONLY what
-			// it claims: a no-op leg would otherwise be credited with a catch,
-			// and an edit to a file the leg does not claim would slip by. The
-			// check lives in the shared runner, and the control below pins it.
-			// The leg RAN: a body that was skipped, or that returned early,
-			// must not be counted as a leg that proved anything.
-			EXECUTED_LEGS.add(mutation.label);
-			const outcome = runMutationLeg(mutation, REPO);
-			scratch = outcome.scratch;
-			expect(outcome.rejected).toBeNull();
-			const run = outcome.run as PinRun;
-			expect(run.status).not.toBe(0);
-			expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
-			// The failure's OWN diagnostic must name the FRAGMENT this leg
-			// removed. Two legs can fail the SAME test - one that drops the
-			// poison consequence and one that drops the recursion
-			// consequence both fail the AGENTS test - so the test name
-			// alone does not say which one was caught.
-			assertLegDiagnostic(
-				run,
-				mutation.expectFail as string,
-				mutation.expectDiagnostic as string,
-			);
+			// The whole body runs INSIDE `markLegRan`, so the completion
+			// marker is set only when the body ran to the end: a body that
+			// threw or returned early is not counted as a leg that proved
+			// anything, and the afterAll's comparison rejects the set.
+			markLegRan(EXECUTED_LEGS, mutation.label, () => {
+				// The leg must have ACTUALLY edited what it claims, and ONLY
+				// what it claims: a no-op leg would otherwise be credited with
+				// a catch, and an edit to a file the leg does not claim would
+				// slip by. The check lives in the shared runner, and the
+				// control below pins it.
+				const outcome = runMutationLeg(mutation, REPO);
+				scratch = outcome.scratch;
+				expect(outcome.rejected).toBeNull();
+				const run = outcome.run as PinRun;
+				expect(run.status).not.toBe(0);
+				expect(isScopedKill(run, mutation.expectFail as string)).toBe(true);
+				// The failure's OWN diagnostic must name the FRAGMENT this leg
+				// removed. Two legs can fail the SAME test - one that drops the
+				// poison consequence and one that drops the recursion
+				// consequence both fail the AGENTS test - so the test name
+				// alone does not say which one was caught.
+				assertLegDiagnostic(
+					run,
+					mutation.expectFail as string,
+					mutation.expectDiagnostic as string,
+				);
+			});
 		}, 180_000);
 	}
 
@@ -257,8 +362,9 @@ describe('the guidance text pin bites, and only bites', () => {
 		// Every declared leg RAN, and no other leg did: a body that was
 		// skipped, or a leg that was replaced by a duplicate of another one,
 		// leaves this set short or wrong.
-		expect([...EXECUTED_LEGS].sort()).toEqual(
-			MUTATIONS.map((mutation) => mutation.label).sort(),
+		assertEveryLegRan(
+			EXECUTED_LEGS,
+			MUTATIONS.map((mutation) => mutation.label),
 		);
 	});
 

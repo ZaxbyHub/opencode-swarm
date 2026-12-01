@@ -139,6 +139,42 @@ describe('the mock-restore fragment resolution (issue #3745 class)', () => {
 		}
 	}, 180_000);
 
+	test('the pin ACCEPTS the newest claiming release when it carries the claims', () => {
+		// The INVERSE of the fixture above, and the one that makes it
+		// discriminating: a scratch tree in which the NEWEST claiming
+		// release carries every claim, while an OLDER one carries none,
+		// must make the pin PASS. A resolver that refused every
+		// multi-claim history - or that always read the oldest claim -
+		// would fail this fixture, so the negative fixture cannot be
+		// satisfied by rejecting everything.
+		const good = fragmentTextOrArchive(process.cwd(), FRAGMENT_REL);
+		const scratch = buildScratch(readSurfaces(process.cwd()));
+		try {
+			rmSync(join(scratch, FRAGMENT_REL), { force: true });
+			write(
+				scratch,
+				'docs/releases/manifests/v1.9.0.json',
+				manifest('v1.9.0', FRAGMENT_REL),
+			);
+			write(
+				scratch,
+				'docs/releases/v1.9.0.md',
+				releaseBody('the older release text, which carries no pinned claim'),
+			);
+			write(
+				scratch,
+				'docs/releases/manifests/v1.10.0.json',
+				manifest('v1.10.0', FRAGMENT_REL),
+			);
+			write(scratch, 'docs/releases/v1.10.0.md', releaseBody(good));
+			const run = runPin(scratch);
+			expect(run.status).toBe(0);
+			expect(run.output).not.toContain('(fail)');
+		} finally {
+			removeTreeWithRetry(scratch);
+		}
+	}, 180_000);
+
 	test('the pin reads the PENDING fragment, not an archived body', () => {
 		// The PENDING file is the SOLE authority while it exists. A scratch
 		// tree whose pending fragment lacks the no-live-reread clause, while

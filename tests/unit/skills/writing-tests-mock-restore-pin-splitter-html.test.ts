@@ -56,6 +56,23 @@ describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
 		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
+	test('text in a MULTI-LINE HTML attribute is not the paragraph a reader sees', () => {
+		// The attribute's opening tag SPANS two lines, so no single
+		// line carries a complete tag - and a scanner that stripped
+		// tags per LINE left the whole paragraph searchable.
+		const md = [
+			'<span data-note="**Additional critical limitation (Bun v1.3.11):**',
+			'`mock.restore()` does NOT reliably restore `mock.module` mocks.">',
+			'No test-authoring rule here.</span>',
+		].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		// The attribute's bytes are gone, and the span's body is what is left.
+		expect(paras).toHaveLength(1);
+		expect(paras[0]).not.toContain('mock.restore()');
+		expect(paras[0]).toContain('No test-authoring rule here.');
+	});
+
 	test('a marker inside a SAME-LINE hidden container is not accepted', () => {
 		// A container opened and closed on ONE line hides the text between its
 		// tags just as a multi-line one does - but the container stack is

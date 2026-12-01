@@ -85,6 +85,33 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// The attribute's opening tag SPANS two lines, so no single
+		// line carries a complete tag. A scanner that stripped tags
+		// per LINE left the whole limitation searchable, and the pin
+		// passed.
+		label:
+			'skill: move the limitation paragraph into a MULTI-LINE HTML attribute',
+		expected: 'caught',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'expected exactly one paragraph containing',
+		apply: (f) => {
+			const original = f.get(SKILL_REL) ?? '';
+			const start = original.indexOf(
+				'**Additional critical limitation (Bun v1.3.11):**',
+			);
+			const end = original.indexOf('\n', start);
+			const limitation = original.slice(start, end);
+			const split = limitation.indexOf(' `mock.restore()`');
+			const head = limitation.slice(0, split);
+			const tail = limitation.slice(split);
+			f.set(
+				SKILL_REL,
+				`${original.slice(0, start)}<span data-note="${head}\n${tail}">No test-authoring rule here.</span>${original.slice(end)}`,
+			);
+		},
+	},
+	{
 		label: 'skill: turn the limitation paragraph into a HEADING',
 		expected: 'caught',
 		expectFail: SKILL_TEST,
