@@ -49,6 +49,7 @@ import {
 	resultLineFor,
 	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
+import { REJECTIONS as REJECTION_ROWS } from '../../helpers/mock-restore-rejections';
 
 describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('the exact-result matcher matches a name EXACTLY and nothing else', () => {
@@ -316,47 +317,10 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		const GENUINE = GENUINE_OUTPUT;
 
 		const base = { status: 1, signal: null, error: null };
+		const REJECTIONS = REJECTION_ROWS;
 
 		// The positive control: a genuine assertion failure in the expected test.
 		expect(isScopedKill({ ...base, output: GENUINE }, AGENTS_TEST)).toBe(true);
-
-		const REJECTIONS: [string, Partial<PinRun>][] = [
-			['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
-			['a per-test timeout', { output: `timeout of 5000ms\n${GENUINE}` }],
-			['a termination signal', { signal: 'SIGTERM', output: GENUINE }],
-			['a spawn error', { error: 'spawnSync ETIMEDOUT', output: GENUINE }],
-			['a null status', { status: null, output: GENUINE }],
-			['a zero status', { status: 0, output: GENUINE }],
-			[
-				'an import failure',
-				{ output: `Cannot find module '../../helpers/x'\n${GENUINE}` },
-			],
-			[
-				'a missing package',
-				{ output: `Cannot find package 'proper-lockfile'\n${GENUINE}` },
-			],
-			[
-				'no matching test files',
-				{ output: `did not match any test files\n${GENUINE}` },
-			],
-			['a missing file', { output: `ENOENT\n${GENUINE}` }],
-			[
-				'a broken program',
-				{ output: `Unhandled error between tests\n${GENUINE}` },
-			],
-			[
-				'an unexpected error',
-				// The startup record is separated from the named failure by
-				// an earlier RESULT line, so the failure's own block carries
-				// exactly one error header: without the separator the block
-				// is ambiguous, and the ambiguity guard - not the
-				// unexpected-error rule - would be what rejected the run.
-				{
-					output: `error: Unexpected token\n(pass) an earlier test [0.10ms]\n${GENUINE}`,
-				},
-			],
-			['a syntax error', { output: `SyntaxError\n${GENUINE}` }],
-		];
 
 		for (const [label, patch] of REJECTIONS) {
 			expect(
