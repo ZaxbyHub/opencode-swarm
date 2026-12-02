@@ -453,6 +453,13 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			// one host and concurrent installs corrupted it (FileNotFound during
 			// cache copy in two merge-group batches), so each job gets its own.
 			expect(first.run).toContain('BUN_CACHE=$RUNNER_TEMP/bun-cache');
+			// BUN_CACHE only names the actions/cache archive path; `bun install`
+			// itself reads BUN_INSTALL_CACHE_DIR (issue #3999). Without it every
+			// job on a host still writes the live ~/.bun/install/cache even
+			// though the archive is restored elsewhere.
+			expect(first.run).toContain(
+				'BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache',
+			);
 		}
 	});
 });
