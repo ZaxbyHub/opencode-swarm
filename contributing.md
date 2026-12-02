@@ -658,6 +658,168 @@ conclusions and emits an `::error::` annotation (plus a job failure) if
 release silently behind a skipped cleanup — or if the cleanup job did not
 complete.
 
+### Amending a published release body
+
+A published release body is provenance: the cleanup step proves the custom
+notes block equals the consumed fragments and records the body's SHA-256 in
+`docs/releases/manifests/v<version>.json`. Editing
+`docs/releases/v<version>.md` alone leaves the repository copy disagreeing
+with the Release; editing the Release alone breaks that proof. A correction
+therefore goes in as a **recorded amendment**: one reviewed pull request,
+then one manual publish step.
+
+1. Before editing anything, confirm the Release and the repository agree.
+   Hash the live body's exact bytes (the JSON `body` value, with no newline
+   added by the shell), the committed copy, and read the manifest:
+
+   ```bash
+   node -e "const {execFileSync}=require('node:child_process');const {createHash}=require('node:crypto');const body=JSON.parse(execFileSync('gh',['api','repos/<owner>/<repository>/releases/tags/<tag>'],{encoding:'utf8',maxBuffer:16777216})).body;console.log(createHash('sha256').update(body,'utf8').digest('hex'))"
+   git show HEAD:docs/releases/v<version>.md | sha256sum
+   ```
+
+   All three values must match, and for a first amendment the hash must also
+   be the one the previous commit on `main` recorded. The live value is an
+   observation at the moment of the check, and the only evidence of what the
+   Release carries; nothing in the repository can supply it. If they do not
+   match, stop: the record would name a hash the Release does not carry.
+2. Edit `docs/releases/v<version>.md` on the branch. The committed bytes must
+   be what the Release will carry; `*.md text eol=lf` keeps the line endings.
+3. Rebuild the manifest from the edited copy. `buildAmendedReleaseManifest`
+   keeps the hash from step 1 as `previousBodySha256`, records `reason`,
+   `actor`, `amendedAt` and the new `bodySha256`, and moves the manifest's
+   `releaseBodySha256` to the amended body. Pass the reason through the
+   variable in single quotes, so that nothing in it is expanded; a single
+   quote inside it is written as `'\''`:
+
+   ```bash
+   REASON='<why>' node --input-type=module -e "
+   import { readFileSync, writeFileSync } from 'node:fs';
+   import { buildAmendedReleaseManifest, serializeReleaseManifest } from './scripts/release-notes-fragments.mjs';
+   const manifestPath = 'docs/releases/manifests/v<version>.json';
+   const body = readFileSync('docs/releases/v<version>.md', 'utf8');
+   writeFileSync(manifestPath, serializeReleaseManifest(buildAmendedReleaseManifest(
+     JSON.parse(readFileSync(manifestPath, 'utf8')),
+     { reason: process.env.REASON, actor: '<login>', amendedAt: '<ISO-8601 UTC>', body },
+   )));
+   "
+   ```
+
+4. Commit the history copy and the manifest together, then run the retention
+   audit locally. It is the check the drift workflow runs on the pull request,
+   and it is not part of `bun run drift:check`:
+
+   ```bash
+   node scripts/release-notes-fragments.mjs verify-retention
+   ```
+
+   It makes two checks of two different trees, and the order above matters:
+
+   - The retention audit reads the **working tree**. It validates the record
+     and requires the history copy to hash to the amended body, reporting
+     `release amendment: <N> amended release manifest(s) match their history
+     copy` for every amended release on disk.
+   - The history comparison reads the **commit** (`HEAD`) against `main`:
+     the merge-base of `HEAD` and the fetched `origin/main` whenever that is
+     not `HEAD` itself, otherwise the first parent. In CI the protected
+     branch must be found or the check fails, and on a pull request or merge
+     group a protected branch that already contains `HEAD` is refused rather
+     than compared with the first parent; outside CI its absence means the
+     first parent. The base is the branch as fetched into the checkout, not a
+     value signed by the event: the comparison covers the change between that
+     fetch and `HEAD`, and nothing more. For every amended manifest the
+     committed body at `HEAD` must be valid UTF-8 and hash to the recorded
+     amended body, whatever the working tree holds and whether or not the
+     manifest changed. For every manifest that carries a record at either
+     commit, the records at `HEAD` must be `main`'s records with zero or more
+     appended; a record may not be removed, rewritten, or hidden by deleting or
+     renaming its manifest. When `main` has no record for a manifest, its
+     first record must start from the hash `main` recorded and that its
+     history copy hashed to. It reports `release amendment history: <N>
+     amended manifest(s) compared with commit <base>`, counting the amended
+     manifests whose content differs between the two commits.
+
+   An uncommitted change is seen by the first check only, and a line saying
+   the comparison was skipped is not a pass. A unit test runs both checks
+   against the checkout, so where the unit step executes they are required
+   checks: every ordinary pull-request and merge-group checkout. A release-only
+   pull request or merge group skips the unit step, and a push to `main` runs
+   the drift job only; `drift` is listed as an intended required context but
+   is not one yet, so on those runs the checks are advisory. On a push whose
+   fetched `main` already contains `HEAD` the base is the merge commit's first
+   parent, so a push that brings more than one new commit is compared with
+   its last commit only; that is an incomplete advisory, not protection for
+   every commit the push brings.
+5. After the pull request merges, from a fresh `main` checkout and against
+   the same repository and tag as step 1: run step 1's first command. The hash
+   must be the `previousBodySha256` of the new record; if it is not, go to
+   the recovery paragraph below. Then publish the committed body through one
+   command, in which the live write runs only after the extraction succeeded
+   and the extracted file hashed to the manifest's new `releaseBodySha256`
+   (put that value in place of `<new-hash>`):
+
+   ```bash
+   git show HEAD:docs/releases/v<version>.md > /tmp/amended-body.md && [ "$(sha256sum /tmp/amended-body.md | cut -d' ' -f1)" = "<new-hash>" ] && gh release edit <tag> --repo <owner>/<repository> --notes-file /tmp/amended-body.md
+   ```
+
+   The `&&` chain stops if extraction fails or the file's hash is not the
+   recorded one, so the write never runs on a failed or unverified
+   extraction. Then run step 1's first command once more and confirm the
+   same hash again. Record the read-back hash in the pull request that
+   carried the record. These are separate calls, not one transaction. The
+   read-back shows that the body observed at that instant equals the
+   amended blob; it cannot show that nothing else changed between the check
+   before the write and the write itself, and the file is hashed and then
+   sent by name, so nothing else should write to it in between.
+
+**What CI cannot see, and how to recover.** The retention audit reads the
+repository only; it never fetches the Release. A publish step that is skipped
+or fails therefore leaves a green audit beside a stale Release body; the live
+checks in steps 1 and 5 are the only ones of the live body, and each is an
+observation at the moment it runs. If the hash in step 5 is not the one
+you expect, compare it with the manifest's chain and treat the three
+outcomes differently:
+
+- It equals the manifest's new `releaseBodySha256`: the Release already
+  carries the amendment, whatever brought it there. Do not publish again;
+  record the hash.
+- It equals the tag's first `previousBodySha256` or the `bodySha256` of an
+  earlier record: the Release carries an older recorded body. This is the
+  exception to step 5's pre-write check: skip that check, and follow step 5
+  from the extraction onward — extract the committed body, confirm it hashes
+  to the new `releaseBodySha256`, publish it, read back.
+- It equals none of the recorded hashes: the Release was changed by something
+  the record does not know. Stop and put it to the repository owner; do not
+  publish over it.
+
+A re-run of the release workflow that published an amended release can land
+in either of the last two outcomes, but only if its `update-release` step
+reaches its write; it writes nothing when the body it rebuilds equals the
+live one, nor when the fragments render to nothing. When it does write, it
+replaces the text between the block markers of the live body with the one
+built from the tag's fragments when an ordered marker pair is present, and
+prepends a block when it is not; it leaves the rest of the body as it is. Which recorded body, if any, the result equals cannot be
+predicted from where an amendment edited: it depends on the whole chain.
+The observed hash, not the history of the amendment, decides which
+outcome it is.
+
+Records chain (at most 8), each naming the body hash before and after it. A
+malformed record, a broken chain, a history copy that no longer matches, a
+manifest not named after its tag, a path spelled with another case, or a
+second manifest naming the same tag fails the audit; a manifest without
+amendments keeps its shape-only audit. The history comparison shows that a
+first record agrees with the previous commit on `main`; it does not show
+what the tag was published with, and no check in this repository can — the
+live value in step 1 is what the Release carries at that moment and nothing
+more. The comparison needs history, which every pull-request and merge-group
+checkout has; a checkout with no parent commit is reported and skipped.
+Nothing restricts an amendment to the notes block: the builder accepts any
+changed text. The exact-tag cleanup and replay modes are not aware of
+amendments at all: run for that tag, they still expect the block to match
+the consumed fragments exactly, refuse a body they cannot reconstruct, and
+refuse an amended manifest as conflicting history even when the block still
+matches. `actor` is text carried by the record, not an authenticated
+identity — the pull request shows who made the change.
+
 ---
 
 ## SHA pinning for GitHub Actions

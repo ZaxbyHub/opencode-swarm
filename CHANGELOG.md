@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.205.22](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.21...v7.205.22) (2026-12-02)
+
+
+### Bug Fixes
+
+* **tests:** name the fixture's initial branch so a branch called main can be created ([a0ffbb1](https://github.com/ZaxbyHub/opencode-swarm/commit/a0ffbb13fbe0e679269ae29d76d36e64a1afd6a5))
+
 ## [7.205.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.20...v7.205.21) (2026-12-01)
 
 
