@@ -140,7 +140,9 @@ export function commitAll(root: string, message: string) {
 /** A fresh git repository configured for commits without signing. */
 export function gitRepository() {
 	const root = newRoot('swarm-release-history-');
-	gitIn(root, ['init', '-q']);
+	// The initial branch is named: a suite creates a branch called `main`, which
+	// fails on a runner whose git already starts repositories on `main`.
+	gitIn(root, ['init', '-q', '-b', 'master']);
 	gitIn(root, ['config', 'user.email', 'test@example.invalid']);
 	gitIn(root, ['config', 'user.name', 'Fixture']);
 	gitIn(root, ['config', 'commit.gpgsign', 'false']);

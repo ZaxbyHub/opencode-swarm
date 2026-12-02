@@ -237,7 +237,8 @@ describe('the documented local command', () => {
 				stdio: 'ignore',
 				timeout: 20_000,
 			});
-		git(['init', '-q']);
+		// Initial branch named: independent of the runner's git configuration.
+		git(['init', '-q', '-b', 'master']);
 		git(['config', 'user.email', 'test@example.invalid']);
 		git(['config', 'user.name', 'Fixture']);
 		git(['config', 'commit.gpgsign', 'false']);
