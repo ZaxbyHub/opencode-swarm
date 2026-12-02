@@ -1533,7 +1533,7 @@ export function createBackgroundCompletionObserver(opts: {
 						record,
 						terminal.eventId,
 						`stale — ${record.normalizedAgent} verdict not recorded (${
-							freshness.reason ?? 'workspace changed while the gate was running'
+							freshness.reason || 'workspace changed while the gate was running'
 						}). Remedy: re-dispatch the gate; a clean post-commit tree settles on the first attempt`,
 					);
 					return;
