@@ -36,6 +36,7 @@ import {
 	mkdirSync,
 	opendirSync,
 	readFileSync,
+	readdirSync,
 	renameSync,
 	rmSync,
 	statSync,
@@ -611,12 +612,177 @@ export const MAX_RELEASE_CANDIDATES = 1_000;
 export const MAX_FRAGMENT_ENTRIES = 5_000;
 export const MAX_FRAGMENT_BYTES = 256 * 1024;
 export const MAX_FRAGMENT_SCAN_BYTES = 64 * 1024 * 1024;
+export const MAX_RELEASE_AMENDMENTS = 8;
+export const MAX_AMENDMENT_REASON_CHARS = 512;
+export const MAX_AMENDMENT_ACTOR_CHARS = 128;
+
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+function isUtf8(bytes) {
+	try {
+		UTF8_DECODER.decode(bytes);
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 function sha256(value) {
 	const hash = createHash('sha256');
 	if (typeof value === 'string') hash.update(value, 'utf8');
 	else hash.update(value);
 	return hash.digest('hex');
+}
+
+/**
+ * The on-disk text of a release manifest. One definition, so a manifest
+ * written at reconciliation and one rebuilt by an amendment serialize alike.
+ */
+export function serializeReleaseManifest(manifest) {
+	return JSON.stringify(manifest, null, 2) + '\n';
+}
+
+function releaseHistoryPath(tagName) {
+	const match = RELEASE_TAG_RE.exec(tagName ?? '');
+	if (!match) throw new Error('invalid release tag: ' + (tagName ?? ''));
+	return 'docs/releases/v' + match[1] + '.md';
+}
+
+const AMENDMENT_KEYS = [
+	'reason',
+	'actor',
+	'amendedAt',
+	'previousBodySha256',
+	'bodySha256',
+];
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+const UTC_TIMESTAMP_RE =
+	/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/;
+
+/**
+ * A UTC ISO-8601 timestamp naming a calendar second that exists. `Date.parse`
+ * alone would accept 2026-02-30 by rolling it into March.
+ */
+function isUtcCalendarTimestamp(value) {
+	const match =
+		typeof value === 'string' ? UTC_TIMESTAMP_RE.exec(value) : null;
+	if (!match) return false;
+	const [year, month, day, hour, minute, second] = match.slice(1).map(Number);
+	const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+	return (
+		date.getUTCFullYear() === year &&
+		date.getUTCMonth() === month - 1 &&
+		date.getUTCDate() === day &&
+		date.getUTCHours() === hour &&
+		date.getUTCMinutes() === minute &&
+		date.getUTCSeconds() === second
+	);
+}
+
+/**
+ * Validate the optional `amendments` array of a release manifest (issue
+ * #3966). A record is one reviewed correction of a published release body:
+ * why, by whom, when, and the body hash before and after. Records chain (each
+ * `previousBodySha256` is the prior record's `bodySha256`) and the chain ends
+ * at the manifest's `releaseBodySha256`, so the hash the release was
+ * published with stays readable after the correction. Returns the validated
+ * array — empty for a manifest that carries none, which is every manifest
+ * written before amendments existed.
+ */
+export function validateReleaseAmendments(
+	manifest,
+	name = 'release manifest',
+) {
+	const raw = manifest?.amendments;
+	if (raw === undefined) return [];
+	const malformed = () => new Error('malformed release amendment record: ' + name);
+	if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_RELEASE_AMENDMENTS) {
+		throw malformed();
+	}
+	if (typeof manifest.tag !== 'string' || !RELEASE_TAG_RE.test(manifest.tag)) {
+		throw malformed();
+	}
+	let previousBodySha256 = null;
+	for (const record of raw) {
+		if (!record || typeof record !== 'object' || Array.isArray(record)) {
+			throw malformed();
+		}
+		// Exactly the five known keys: an extra key is refused here, a missing
+		// or renamed one by the type checks below.
+		if (Object.keys(record).length !== AMENDMENT_KEYS.length) {
+			throw malformed();
+		}
+		const { reason, actor, amendedAt, previousBodySha256: before, bodySha256 } = record;
+		if (
+			typeof reason !== 'string' ||
+			reason.trim().length === 0 ||
+			reason.length > MAX_AMENDMENT_REASON_CHARS
+		) {
+			throw malformed();
+		}
+		if (
+			typeof actor !== 'string' ||
+			actor.trim().length === 0 ||
+			actor.length > MAX_AMENDMENT_ACTOR_CHARS
+		) {
+			throw malformed();
+		}
+		if (!isUtcCalendarTimestamp(amendedAt)) throw malformed();
+		// The hashes must be strings: a one-element array would coerce past a
+		// bare regular-expression test.
+		if (
+			typeof before !== 'string' ||
+			typeof bodySha256 !== 'string' ||
+			!SHA256_HEX.test(before) ||
+			!SHA256_HEX.test(bodySha256)
+		) {
+			throw malformed();
+		}
+		if (before === bodySha256) throw malformed();
+		if (previousBodySha256 !== null && before !== previousBodySha256) {
+			throw malformed();
+		}
+		previousBodySha256 = bodySha256;
+	}
+	if (previousBodySha256 !== manifest.releaseBodySha256) {
+		throw new Error(
+			'release amendment chain does not end at the recorded body hash: ' + name,
+		);
+	}
+	return raw.map((record) => ({ ...record }));
+}
+
+/**
+ * Build the manifest for one reviewed amendment of a published release body.
+ * `body` is the corrected text exactly as it will be committed and published;
+ * it must differ from the recorded body and use LF line endings, because the
+ * published body and `docs/releases/v<version>.md` have to stay byte-identical.
+ * Pure: writes nothing, never edits the Release.
+ */
+export function buildAmendedReleaseManifest(manifest, amendment) {
+	const { reason, actor, amendedAt, body } = amendment ?? {};
+	if (typeof body !== 'string') throw new Error('amended release body is required');
+	if (body.includes('\r')) {
+		throw new Error('amended release body must use LF line endings');
+	}
+	if (!RELEASE_TAG_RE.test(manifest?.tag ?? '')) {
+		throw new Error('invalid release tag: ' + (manifest?.tag ?? ''));
+	}
+	const amendments = validateReleaseAmendments(manifest);
+	const previousBodySha256 = manifest.releaseBodySha256;
+	const bodySha256 = sha256(body);
+	if (typeof previousBodySha256 !== 'string' || previousBodySha256 === bodySha256) {
+		throw new Error('amended release body does not change the recorded body');
+	}
+	const next = {
+		...manifest,
+		releaseBodySha256: bodySha256,
+		amendments: [
+			...amendments,
+			{ reason, actor, amendedAt, previousBodySha256, bodySha256 },
+		],
+	};
+	validateReleaseAmendments(next);
+	return next;
 }
 
 export function decodeFragmentBytes(bytes, filePath = 'fragment') {
@@ -807,11 +973,40 @@ export function auditFragmentRetention(
 	if (!Number.isFinite(nowMs)) throw new Error('retention audit time must be finite');
 	const pending = listPendingFragmentState(repoRoot);
 	const manifestsRoot = path.resolve(repoRoot, 'docs/releases/manifests');
+	const releasesRoot = path.dirname(manifestsRoot);
+	if (
+		!existsSync(manifestsRoot) &&
+		existsSync(releasesRoot) &&
+		readdirSync(releasesRoot).some(
+			(entry) => entry.toLowerCase() === 'manifests' && entry !== 'manifests',
+		)
+	) {
+		throw new Error(
+			'release manifests directory is not spelled exactly docs/releases/manifests',
+		);
+	}
 	const consumedHashesByPath = new Map();
 	let scannedManifestBytes = 0;
 	let scannedManifestEntries = 0;
+	let scannedHistoryBytes = 0;
+	let amendedReleases = 0;
 	if (existsSync(manifestsRoot)) {
 		assertSafeDirectoryChain(repoRoot, 'docs/releases/manifests');
+		// The history comparison lists this directory by its literal name; a
+		// checkout that spells it with other case (Windows, macOS) would show
+		// the filesystem one manifest and git none.
+		// Every segment must be spelled exactly as git lists it.
+		for (const [parent, entry] of [
+			[repoRoot, 'docs'],
+			[path.join(repoRoot, 'docs'), 'releases'],
+			[path.join(repoRoot, 'docs/releases'), 'manifests'],
+		]) {
+			if (!readdirSync(parent).includes(entry)) {
+				throw new Error(
+					'release manifests directory is not spelled exactly docs/releases/manifests',
+				);
+			}
+		}
 		const names = readDirectoryNamesBounded(
 			manifestsRoot,
 			MAX_RELEASE_MANIFEST_SCAN,
@@ -856,6 +1051,67 @@ export function auditFragmentRetention(
 				const hashes = consumedHashesByPath.get(normalized) ?? new Set();
 				hashes.add(fragment.sha256);
 				consumedHashesByPath.set(normalized, hashes);
+			}
+			// Every manifest that names a tag speaks for that tag from the file
+			// named after it: a second file, or an alias, cannot stand beside an
+			// amended release, whatever its own name. Manifests without a tag
+			// (older shape-only records) are not covered.
+			if (
+				typeof manifest.tag === 'string' &&
+				RELEASE_TAG_RE.test(manifest.tag) &&
+				name !== `v${RELEASE_TAG_RE.exec(manifest.tag)[1]}.json`
+			) {
+				throw new Error(
+					'release manifest is not named after its tag: ' +
+						name +
+						' (tag ' +
+						manifest.tag +
+						')',
+				);
+			}
+			// An amended release (issue #3966) is accepted only while its
+			// history copy still hashes to the amended body: the copy is the
+			// committed twin of the published Release body, so a later
+			// unrecorded edit to the copy must fail here. The live Release
+			// body is not visible to this audit; the procedure in
+			// contributing.md checks it by hand. Unamended manifests keep the
+			// shape-only audit they have always had.
+			if (validateReleaseAmendments(manifest, name).length > 0) {
+				const historyPath = releaseHistoryPath(manifest.tag);
+				const historyAbsolute = safeRepositoryFilePath(repoRoot, historyPath);
+				// The committed path must resolve on a case-insensitive checkout too.
+				const historyName = path.basename(historyPath);
+				if (
+					existsSync(historyAbsolute) &&
+					!readdirSync(path.dirname(historyAbsolute)).includes(historyName)
+				) {
+					throw new Error(
+						'amended release history is not spelled exactly ' + historyPath,
+					);
+				}
+				if (!existsSync(historyAbsolute)) {
+					throw new Error('amended release history is missing: ' + historyPath);
+				}
+				const historyStat = lstatSync(historyAbsolute);
+				if (historyStat.size > MAX_RELEASE_HISTORY_BYTES) {
+					throw new Error('release history size cap exceeded: ' + historyPath);
+				}
+				scannedHistoryBytes += historyStat.size;
+				if (scannedHistoryBytes > MAX_RELEASE_MANIFEST_AUDIT_BYTES) {
+					throw new Error('release history audit byte cap exceeded');
+				}
+				const historyBytes = readFileSync(historyAbsolute);
+				// The Release body is read back as text; bytes that are not
+				// UTF-8 could never round-trip through that check.
+				if (!isUtf8(historyBytes)) {
+					throw new Error('amended release history is not UTF-8 text: ' + historyPath);
+				}
+				if (sha256(historyBytes) !== manifest.releaseBodySha256) {
+					throw new Error(
+						'amended release history does not match its manifest: ' + historyPath,
+					);
+				}
+				amendedReleases += 1;
 			}
 		}
 	}
@@ -929,6 +1185,13 @@ export function auditFragmentRetention(
 			...(staleHistoricalReplay
 				? ['retention: historical replay authorization expired before completion']
 				: []),
+			...(amendedReleases > 0
+				? [
+						'release amendment: ' +
+							amendedReleases +
+							' amended release manifest(s) match their history copy',
+					]
+				: []),
 		],
 	};
 }
@@ -940,6 +1203,367 @@ async function readOptional(io, relativePath) {
 		if (error?.code === 'ENOENT') return null;
 		throw error;
 	}
+}
+
+/** One committed blob as bytes, or null when the commit does not have it. */
+function gitBlob(spec, cwd) {
+	try {
+		return execFileSync('git', ['show', spec], {
+			cwd,
+			encoding: null,
+			maxBuffer: SUBPROCESS_MAX_BUFFER,
+			timeout: GIT_TIMEOUT_MS,
+			stdio: ['ignore', 'pipe', 'ignore'],
+		});
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Amendment records only grow (issue #3966). The retention audit judges one
+ * tree: with its record removed, an amended manifest reads as an ordinary
+ * one. This compares the tree with a base commit, so a record can be appended
+ * to but never removed, rewritten, or hidden by deleting or renaming its
+ * manifest. The base is the merge-base of HEAD and `refs/remotes/origin/main`
+ * whenever that is not HEAD itself — a pull-request merge ref, a merge-group
+ * build, or a topic branch — so the comparison covers the whole change being
+ * admitted, a stacked queue group included; otherwise (a push to `main`) it is
+ * the first parent.
+ *
+ * Manifests are discovered from the tree listing and compared by blob, so
+ * nothing depends on how a key is spelled, and a failed git call is an error
+ * rather than an empty result.
+ *
+ * A first record must start from the hash the base recorded and that its
+ * history copy hashed to. That is agreement with the base, not proof of what
+ * the tag was published with: the live Release is outside this repository,
+ * and the procedure in contributing.md checks it by hand.
+ *
+ * A checkout with no parent commit (a shallow clone) is reported and skipped;
+ * every pull-request and merge-group CI checkout has full history.
+ */
+export function auditAmendmentHistory(repoRoot, options = {}) {
+	if (typeof repoRoot !== 'string' || repoRoot.length === 0) {
+		throw new Error('repoRoot is required');
+	}
+	const runGitText = options.gitText ?? gitText;
+	const runGitBlob = options.gitBlob ?? gitBlob;
+	const failed = (what, error) =>
+		new Error(
+			'release amendment history: ' +
+				what +
+				': ' +
+				(error instanceof Error ? error.message : String(error)),
+		);
+	const gitOrThrow = (what, args) => {
+		try {
+			return runGitText(args, repoRoot).trim();
+		} catch (error) {
+			throw failed(what, error);
+		}
+	};
+	const head = gitOrThrow(
+		'could not read the parent commit',
+		['rev-list', '--parents', '-n', '1', 'HEAD'],
+	)
+		.split(/\s+/)
+		.filter(Boolean);
+	if (head.length < 2) {
+		return {
+			skipped: 'HEAD has no parent commit in this checkout',
+			checked: 0,
+		};
+	}
+	// The base is the merge-base of HEAD and the protected branch when that
+	// ref exists and the merge-base is not HEAD itself (a push to main);
+	// otherwise the first parent. The exact ref is read with for-each-ref so
+	// that no tag of the same spelling can answer for it, and an ambiguous
+	// merge-base is refused rather than resolved one way.
+	const mainRef = 'refs/remotes/origin/main';
+	let base = head[1];
+	// The ref is matched by its whole name and used by its object id, so
+	// neither a longer ref the pattern also catches nor a tag can stand in.
+	const mainLine = gitOrThrow('could not read ' + mainRef, [
+		'for-each-ref',
+		'--format=%(refname) %(objectname)',
+		mainRef,
+	])
+		.split('\n')
+		.map((line) => line.trim())
+		.find((line) => line.startsWith(mainRef + ' '));
+	const mainTip = mainLine === undefined ? '' : mainLine.slice(mainRef.length + 1);
+	// CI checks out with every branch; there the protected branch must be found.
+	const requireMain = options.requireMain ?? process.env.GITHUB_ACTIONS === 'true';
+	if (mainTip === '' && requireMain) {
+		throw new Error(
+			'release amendment history: ' + mainRef + ' was not found in this checkout',
+		);
+	}
+	if (mainTip !== '') {
+		if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(mainTip)) {
+			throw new Error('release amendment history: unreadable ' + mainRef);
+		}
+		const mergeBases = gitOrThrow('could not find the merge-base with ' + mainRef, [
+			'merge-base',
+			'--all',
+			'HEAD',
+			mainTip,		])
+			.split(/\s+/)
+			.filter(Boolean);
+		if (mergeBases.length > 1) {
+			throw new Error(
+				'release amendment history: ambiguous merge-base with ' +
+					mainRef +
+					' (' +
+					mergeBases.join(', ') +
+					')',
+			);
+		}
+		if (mergeBases.length === 1 && mergeBases[0] !== head[0]) base = mergeBases[0];
+		// A protected branch that already contains HEAD gives no base for an
+		// admission event (pull request, merge group): refuse rather than
+		// compare with the first parent. A push lands on main itself.
+		if (
+			requireMain &&
+			mergeBases.length === 1 &&
+			mergeBases[0] === head[0] &&
+			process.env.GITHUB_EVENT_NAME !== 'push'
+		) {
+			throw new Error(
+				'release amendment history: ' +
+					mainRef +
+					' already contains HEAD, so the base of this change cannot be established',
+			);
+		}
+	}
+	/**
+	 * Manifest file name → blob id for the entries directly inside
+	 * docs/releases/manifests/ at one revision, the same entries the retention
+	 * audit reads. Not recursive: a nested file of the same name is not a
+	 * manifest. An unsupported listing line is refused, not skipped.
+	 */
+	const manifestBlobs = (revision) => {
+		// -z: entries end at a NUL and names are printed raw, never quoted, so
+		// nothing in a name can be mistaken for markup or trimmed away.
+		const text = gitOrThrow(
+			'could not list the manifests of ' + revision,
+			['ls-tree', '-z', revision, 'docs/releases/manifests/'],
+		);
+		const blobs = new Map();
+		for (const entry of text.split('\0')) {
+			if (entry === '') continue;
+			const tab = entry.indexOf('\t');
+			if (tab === -1) throw new Error('unreadable manifest listing: ' + entry);
+			const [mode, type, id] = entry.slice(0, tab).split(/\s+/);
+			const listed = entry.slice(tab + 1);
+			// A name is taken exactly as listed; padding or a quote is a refusal.
+			if (listed.includes('"') || listed !== listed.trim()) {
+				throw new Error('unreadable manifest listing: ' + entry);
+			}
+			// git prints the path with the host's separator (a backslash on
+			// Windows). The entry must be the expected directory followed by a
+			// plain name; anything else in the remainder is refused, so no
+			// name can collapse onto another through a separator it contains.
+			const remainder = /^(?:docs[\\/]releases[\\/]manifests[\\/])(.+)$/.exec(
+				listed,
+			)?.[1];
+			// Only a plain ASCII name is read; git prints anything else as
+			// raw bytes that this output decoding could blur into another.
+			if (remainder === undefined || !/^[A-Za-z0-9._-]+$/.test(remainder)) {
+				throw new Error('unreadable manifest listing: ' + entry);
+			}
+			const name = remainder;
+			if (type === 'tree') continue;
+			if (type !== 'blob' || !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(id ?? '')) {
+				throw new Error('unreadable manifest listing: ' + entry);
+			}
+			if (
+				name.toLowerCase().endsWith('.json') &&
+				name !== path.basename(HISTORICAL_REPLAY_STATE)
+			) {
+				blobs.set(name, id);
+			}
+		}
+		if (blobs.size > MAX_RELEASE_MANIFEST_SCAN) {
+			throw new Error('release manifest hard scan cap exceeded');
+		}
+		return blobs;
+	};
+	const atHead = manifestBlobs('HEAD');
+	const atBase = manifestBlobs(base);
+	/** Every amended release path must be spelled exactly as git lists it. */
+	const refuseCaseAliases = (revision) => {
+		for (const [directory, expected] of [
+			['', 'docs'],
+			['docs', 'releases'],
+			['docs/releases', 'manifests'],
+		]) {
+			const text = gitOrThrow(
+				'could not list ' + (directory || 'the repository root') + ' at ' + revision,
+				// A trailing slash lists a directory's entries; without it git
+				// names the directory itself.
+				directory === ''
+					? ['ls-tree', '-z', revision]
+					: ['ls-tree', '-z', revision, directory + '/'],
+			);
+			for (const entry of text.split('\0')) {
+				if (entry === '') continue;
+				const listed = entry.slice(entry.indexOf('\t') + 1);
+				// Only the entry's own name, after the last separator.
+				const name = listed.slice(
+					Math.max(listed.lastIndexOf('/'), listed.lastIndexOf('\\')) + 1,
+				);
+				if (name !== expected && name.toLowerCase() === expected.toLowerCase()) {
+					throw new Error(
+						'release path is spelled with another case at ' +
+							revision +
+							': ' + listed,
+					);
+				}
+			}
+		}
+	};
+	refuseCaseAliases('HEAD');
+	refuseCaseAliases(base);
+	/** Many blobs of one revision in a single git process; null for a missing one. */
+	const readBatch = (revision, relatives) => {
+		const out = {};
+		if (relatives.length === 0) return out;
+		let raw;
+		try {
+			raw = execFileSync('git', ['cat-file', '--batch'], {
+				cwd: repoRoot,
+				encoding: null,
+				input: relatives.map((r) => `${revision}:${r}`).join('\n') + '\n',
+				maxBuffer: SUBPROCESS_MAX_BUFFER,
+				timeout: GIT_TIMEOUT_MS,
+				stdio: ['pipe', 'pipe', 'ignore'],
+			});
+		} catch (error) {
+			throw failed('could not read blobs at ' + revision, error);
+		}
+		let offset = 0;
+		for (const relative of relatives) {
+			const eol = raw.indexOf(0x0a, offset);
+			const header = raw.toString('latin1', offset, eol);
+			if (header.endsWith(' missing')) {
+				out[relative] = null;
+				offset = eol + 1;
+				continue;
+			}
+			const size = Number(header.split(' ')[2]);
+			if (!header.includes(' blob ') || !Number.isInteger(size)) {
+				throw new Error('unreadable blob listing: ' + header);
+			}
+			out[relative] = raw.subarray(eol + 1, eol + 1 + size);
+			offset = eol + 1 + size + 1;
+		}
+		return out;
+	};
+	// A listed manifest exists at that revision, so a failed read is an error;
+	// only an unlisted name means the manifest is absent there.
+	const readListed = (revision, relative) => {
+		try {
+			return JSON.parse(runGitBlob(`${revision}:${relative}`, repoRoot).toString('utf8'));
+		} catch (error) {
+			throw failed('could not read ' + relative + ' at ' + revision, error);
+		}
+	};
+	let checked = 0;
+	const problems = [];
+	const names = [...new Set([...atHead.keys(), ...atBase.keys()])].sort();
+	// Every manifest at HEAD is read, so an amended release whose manifest
+	// did not change is still held to its committed body.
+	const headPaths = names.filter((name) => atHead.has(name));
+	const headBlobs = readBatch(
+		'HEAD',
+		headPaths.map((name) => 'docs/releases/manifests/' + name),
+	);
+	const amendedAtHead = new Map();
+	for (const name of headPaths) {
+		const bytes = headBlobs['docs/releases/manifests/' + name];
+		const manifest = bytes === null ? null : JSON.parse(bytes.toString('utf8'));
+		if (manifest !== null && validateReleaseAmendments(manifest, name).length > 0) {
+			// The committed file, not only the one on disk, is named after its tag.
+			if (name !== `v${RELEASE_TAG_RE.exec(manifest.tag)[1]}.json`) {
+				throw new Error(
+					'release manifest is not named after its tag at HEAD: ' +
+						name +
+						' (tag ' +
+						manifest.tag +
+						')',
+				);
+			}
+			amendedAtHead.set(name, manifest);
+		}
+	}
+	const headBodies = readBatch(
+		'HEAD',
+		[...amendedAtHead.values()].map((manifest) => releaseHistoryPath(manifest.tag)),
+	);
+	for (const [name, manifest] of amendedAtHead) {
+		const body = headBodies[releaseHistoryPath(manifest.tag)];
+		// What will be published is the committed body, read back as text: it
+		// must be valid UTF-8 and hash to the recorded amended body, whatever
+		// the working tree holds.
+		if (
+			body === undefined ||
+			body === null ||
+			!isUtf8(body) ||
+			sha256(body) !== manifest.releaseBodySha256
+		) {
+			problems.push(
+				name + ': committed body is not the recorded amended body as UTF-8 text',
+			);
+		}
+	}
+	for (const name of names) {
+		// The same blob on both sides carries the same records.
+		if (atHead.get(name) === atBase.get(name)) continue;
+		const relative = 'docs/releases/manifests/' + name;
+		const headManifest = atHead.has(name) ? readListed('HEAD', relative) : null;
+		const baseManifest = atBase.has(name) ? readListed(base, relative) : null;
+		const headRecords =
+			headManifest === null ? [] : validateReleaseAmendments(headManifest, name);
+		const baseRecords =
+			baseManifest === null ? [] : validateReleaseAmendments(baseManifest, name);
+		if (headRecords.length === 0 && baseRecords.length === 0) continue;
+		checked += 1;
+		if (headManifest === null) {
+			problems.push(name + ': amended release manifest deleted relative to commit ' + base);
+			continue;
+		}
+		const kept =
+			headRecords.length >= baseRecords.length &&
+			JSON.stringify(headRecords.slice(0, baseRecords.length)) ===
+				JSON.stringify(baseRecords);
+		if (!kept) {
+			problems.push(
+				name + ': amendment records removed or rewritten relative to commit ' + base,
+			);
+			continue;
+		}
+		const historyPath = releaseHistoryPath(headManifest.tag);
+		if (baseRecords.length > 0) continue;
+		const first = headRecords[0];
+		const baseHistory = runGitBlob(`${base}:${historyPath}`, repoRoot);
+		if (
+			baseManifest?.releaseBodySha256 !== first.previousBodySha256 ||
+			baseHistory === null ||
+			sha256(baseHistory) !== first.previousBodySha256
+		) {
+			problems.push(
+				name +
+					': first amendment record does not start from the body recorded and committed at ' +
+					base,
+			);
+		}
+	}
+	if (problems.length > 0) {
+		throw new Error('release amendment history: ' + problems.join('; '));
+	}
+	return { skipped: null, checked, base };
 }
 
 /**
@@ -1151,7 +1775,7 @@ export async function reconcileTaggedRelease(options) {
 				sha256: entry.contentSha256,
 			})),
 	};
-	const manifestText = JSON.stringify(manifest, null, 2) + '\n';
+	const manifestText = serializeReleaseManifest(manifest);
 	if (Buffer.byteLength(release.body, 'utf8') > MAX_RELEASE_HISTORY_BYTES) {
 		throw new Error('release history size cap exceeded: ' + historyPath);
 	}
@@ -2646,6 +3270,12 @@ function modeVerifyRetention(log, args) {
 	const repoRoot = resolveRepoRoot();
 	const result = auditFragmentRetention(repoRoot);
 	for (const message of result.diagnostics) log(message);
+	const amendmentHistory = auditAmendmentHistory(repoRoot);
+	log(
+		amendmentHistory.skipped
+			? `release amendment history: ${amendmentHistory.skipped}`
+			: `release amendment history: ${amendmentHistory.checked} amended manifest(s) compared with commit ${amendmentHistory.base}`,
+	);
 	const sinceMs = Date.now() - RETENTION_TREND_WINDOW_DAYS * 24 * 60 * 60 * 1000;
 	const addedInWindow = countPendingAddsSince(
 		repoRoot,
@@ -2667,7 +3297,7 @@ function modeVerifyRetention(log, args) {
 		log(`::warning::${warning} (pending ${result.pending}, limit ${result.limit})`);
 	}
 	process.stdout.write(
-		JSON.stringify({ ...result, trend }, null, 2) + '\n',
+		JSON.stringify({ ...result, trend, amendmentHistory }, null, 2) + '\n',
 	);
 	return result.violation ? 1 : 0;
 }
