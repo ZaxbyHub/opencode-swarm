@@ -509,17 +509,34 @@ export function compareStageBWorkspace(
 		const observedIdentities = canonicalDirtyHashMap(
 			expectedWorkspace.changedFileHashes,
 		);
+		// Collect the adoption candidates first, then replay them through ONE
+		// bounded capture call: captureScopedDirtyHashesSync shares the scoped
+		// dirty-hash byte budget and the file-count cap across every file it is
+		// given, so a large release commit cannot hash an unbounded aggregate.
+		// A candidate must have a dispatch-time identity and must have LEFT the
+		// dirty set (a clean working-tree file IS the committed blob; a file
+		// still dirty at settlement time cannot prove its HEAD blob through the
+		// working tree).
+		const adoptionCandidates: string[] = [];
 		for (const file of committedInScope) {
 			const observed = observedIdentities?.get(scopeMatchKey(file));
 			if (observed === undefined || observed === 'missing') continue;
-			// A file still dirty at settlement time cannot prove its HEAD blob
-			// through the working tree (the bytes on disk are not the commit).
 			if (currentDirty.has(file)) continue;
-			const replayed = captureScopedDirtyHashesSync(
-				directory,
-				expectedWorkspace.scope ?? null,
-				[file],
-			);
+			adoptionCandidates.push(file);
+		}
+		const replayed =
+			adoptionCandidates.length > 0
+				? captureScopedDirtyHashesSync(
+						directory,
+						expectedWorkspace.scope ?? null,
+						adoptionCandidates,
+					)
+				: null;
+		for (const file of adoptionCandidates) {
+			const observed = observedIdentities?.get(scopeMatchKey(file));
+			if (observed === undefined || observed === 'missing') continue;
+			// A null replay (over budget, over the file cap, or a read failure)
+			// adopts nothing — every candidate stays unadopted (fail-closed).
 			if (replayed && replayed[file] === observed) {
 				adoptedCommitted.add(scopeMatchKey(file));
 			}

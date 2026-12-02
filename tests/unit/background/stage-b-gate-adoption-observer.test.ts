@@ -43,7 +43,10 @@ const PARENT = 'parent_session';
 const IN_SCOPE_FILE = 'src-widget.ts';
 
 function git(dir: string, ...args: string[]): void {
-	execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
+	execFileSync('git', ['-C', dir, ...args], {
+		stdio: 'ignore',
+		timeout: 10_000,
+	});
 }
 
 function makeProject(): string {

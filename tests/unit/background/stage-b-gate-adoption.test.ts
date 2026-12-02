@@ -30,7 +30,10 @@ import {
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(dir: string, ...args: string[]): void {
-	execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
+	execFileSync('git', ['-C', dir, ...args], {
+		stdio: 'ignore',
+		timeout: 10_000,
+	});
 }
 
 function makeProject(): string {
