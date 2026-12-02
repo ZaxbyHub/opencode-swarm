@@ -36,8 +36,11 @@ bindings) match the same root cause.
 - `captureScopedDirtyHashesSync` is exported for that replay and documented.
 - The observer's pre-ingestion stale flip now publishes the freshness REASON
   and the re-dispatch remedy in the parent advisory instead of a bare
-  `stale` outcome; the ingestion-claim arm publishes the same remedy on the
-  retry path (eventId-keyed dedupe, one advisory per terminal).
+  `stale` outcome (one advisory per terminal event, eventId-keyed dedupe). The
+  retryable ingestion arm persists its failure reason durably and ends in the
+  visible `ingestion_commit`-failed give-up closeout; a second advisory there
+  would be unwired — `putPendingBackgroundAdvisory` only persists an advisory
+  whose eventId exactly matches the record's terminal eventId.
 
 ## Verification
 

@@ -997,7 +997,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writerModules: ['src/background/workspace-snapshot.ts'],
 		writerCitations: [
 			'src/background/workspace-snapshot.ts:2401 captureWorkspaceSnapshotAsync — async twin persist path: after a successful capture the content digest is written to the .swarm-contained marker (:2461-2469)',
-			'src/background/workspace-snapshot.ts:2462 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2450-2451)',
+			'src/background/workspace-snapshot.ts:2462 atomicWriteSwarmFile — validateSwarmPath(SNAPSHOT_DIGEST_MARKER_FILENAME)-contained atomic temp+rename; advisory by contract, a containment rejection or write failure never fails the capture (:2462-2463)',
 		],
 		readerCitations: [
 			'src/background/workspace-snapshot.ts:2484 shouldSkipSnapshot — single readFileSync of the marker, trim + exact compare; missing/malformed marker or candidate digest fails open to false (a skip can never suppress a capture)',
