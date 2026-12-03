@@ -71,6 +71,9 @@ APPROVE / NEEDS_REVISION / BLOCKED
 ## Scope Risk
 [Overreach, underreach, public API, migration, external service, or rollout risks.]
 
+## Findings
+[One line per finding: `PC-<n>` | class (BLOCKING, BOOKKEEPING, or CARRY with its named Phase 4.2 or 4.5 discharge) | verbatim claim. Round 1 numbers its findings from PC-1; later rounds reuse the ledger's IDs for findings it already holds and number new ones after the highest existing ID. NONE if there are no findings.]
+
 ## Required Revisions
 - [Required change or NONE]
 ```
@@ -121,7 +124,7 @@ If the critic returns `NEEDS_REVISION` or `BLOCKED`: revise `05-fix-plan.md`, re
 - Helper: a consult-mode advisor from a model family different from both the author and the plan critic; the runner's own routing names it (in ZCode, `~/.zcode/AGENTS.md` "Second opinions and wedges"). If no such family is available, use the closest helper that differs from the plan critic and disclose the shared family in the escalation. Never the Phase 4.6 final critic: it reads `06` and must stay unanchored.
 - Inputs are paths only, never a curated summary or a preferred outcome: `01`, the acceptance-check table, `05`, `06`, `06a-findings-ledger.md`, the contract, and both identities. The helper lists what it read.
 - It returns a stall class, the smallest unblock, and one class per open ID (BLOCKING, CARRY, BOOKKEEPING, CONTRADICTS a closed ID, OWNER_DECISION, NEEDS_EXPERIMENT, NOT_SHOWN when the cited evidence shows no such consequence), each with `path:line` evidence and a falsifier. It never approves, closes a finding, waives anything, or patches; record its output in `06a-findings-ledger.md` under `## Consult (round N)`.
-- One consult per set of finding IDs; no second-opinion shopping.
+- One consult per set of finding IDs; no second-opinion shopping. An earlier (round 2) consult does not stand in for the round-3 consult: when round 3 is not APPROVE, the round-3 consult covers the IDs open after round 3 that no earlier consult classed. If every such ID was already consulted, no round-3 consult runs and the Round-4 exception is unavailable.
 
 **Owner escalation.** After the consult, stop and give the owner one page: both positions, the consult's classes and unblock, and the options (a) redesign, (b) accept a quoted residual under the PR body's `## Waivers`, (c) cut scope, (d) one more round limited to named finding IDs. Quote each answer verbatim in `06a-findings-ledger.md`. Each answer authorizes one round; a standing ruling ("continue until approved", "keep going under option a") is not accepted, and no answer means stop.
 

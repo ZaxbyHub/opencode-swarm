@@ -27,12 +27,13 @@ The final-critic template (`09-final-critic.md`) gains a `## CARRY discharge`
 section: one line per CARRY ID with its discharging `path:line`, or NONE. The
 `06a-findings-ledger.md` shape is documented in `references/evidence-artifacts.md`.
 `trace-check.sh phase 4.6` gains the `final-carry-discharged` rule: every CARRY
-row of the ledger (class cell starting with CARRY, case-insensitive) needs a
+row of the ledger (class cell starting with CARRY, case-insensitive; rows inside
+a `## Consult` section are the helper's advisory classes and are skipped) needs a
 line in that section naming its ID and a `path:line`, and a CARRY row without
 a bare `PC-<n>` ID fails closed. Traces without a ledger, or with no CARRY
 rows, are unaffected.
 
 `swarm-pr-feedback` (`references/followup-dispositions.md`): ASK, follow-up,
 Improvement, and enhancement items are adjudicated by an independent
-cross-family adjudicator where the harness defines one, never by the
-ship-gate critic that gives the closeout verdict.
+cross-family adjudicator where the harness defines one; in that case the
+ship-gate critic that gives the closeout verdict is never used for them.

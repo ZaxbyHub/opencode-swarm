@@ -154,6 +154,18 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(trace(ledger, 'NONE').out).toContain(OK);
 	});
 
+	test('a CARRY row in a section after a consult section is still read', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | NOT_SHOWN | src/a.ts:1 |\n\n## Round 4 findings\n${HEADER}| PC-5 | 4 | CARRY | x | Phase 4.5 | OPEN |\n`;
+		const result = trace(ledger, 'NONE');
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('PC-5');
+	});
+
+	test('an ID followed by letters does not discharge the bare ID (PC-1extra is not PC-1)', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
+		expect(trace(ledger, '- PC-1extra at src/a.ts:4').out).toContain(FAIL);
+	});
+
 	test('a discharge cited only outside the CARRY discharge section does not count', () => {
 		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
 		const result = trace(ledger, 'NONE\n## Review Notes\nPC-2 at src/b.ts:10');
@@ -166,6 +178,8 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 			'| PC-2 | 1 | CARRY (4.2) | x | y | OPEN |',
 			'| PC-2 | 1 | **CARRY** | x | y | OPEN |',
 			'| PC-2 | 1 | Carry | x | y | OPEN |',
+			'| _PC-2_ | 1 | _CARRY_ | x | y | OPEN |',
+			'| PC-2 | 1 | __carry__ | x | y | OPEN |',
 		]) {
 			const result = trace(`${HEADER}${row}\n`, 'NONE');
 			expect(result.out).toContain(FAIL);

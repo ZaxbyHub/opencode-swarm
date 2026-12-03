@@ -51,7 +51,7 @@ Before any `ASK` item, follow-up proposal, Improvement, or enhancement idea reac
 
 - **Who the critic is.** The first available of:
   - an independent adjudicator from a model family different from the author, where the harness defines one (in ZCode, `swarm-counsel` in ADJUDICATE mode). Where the harness defines such an adjudicator, the ship-gate critic that gives the closeout APPROVE / NEEDS_REVISION / BLOCKED verdict is never used for item adjudication (in ZCode, `swarm-critic`);
-  - otherwise, the swarm's critic agent where the harness defines one, in a fresh call separate from the closeout gate call (for example the prefixed `<swarm>_critic` in OpenCode);
+  - in a harness that defines no such adjudicator, the swarm's critic agent where the harness defines one, in a fresh call separate from the closeout gate call (for example the prefixed `<swarm>_critic` in OpenCode); where the adjudicator is defined but unavailable, skip this entry and use the next one;
   - another independent critic agent the harness defines (for example a user-level `critic` agent in Claude Code);
   - a fresh-context subagent briefed as an adversarial critic.
 
