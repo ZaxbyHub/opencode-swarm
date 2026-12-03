@@ -12,21 +12,27 @@
  * the payload top level and name the child only under metadata, so the child's
  * registry entry stayed cold and the sweep fail-opened.
  *
- * Pins: the child named under metadata is noted (and blocks the sweep), the
- * parent-attributed payload sessionID keeps its historical note, a TERMINAL
- * child notice clears the open-tool window ('session_end'), and malformed
- * envelopes never crash the pump.
+ * Pins: the child named under host-labelled subagent metadata is noted (and
+ * blocks the sweep), the parent-attributed payload sessionID keeps its
+ * historical note, a TERMINAL child notice clears the open-tool window
+ * ('session_end'), an UNlabelled synthetic childID is ignored (cubic review on
+ * #4032), and malformed envelopes never crash the pump. Recency windows are
+ * wide (60 s) for "recent" assertions so scheduler pauses cannot flake them;
+ * the stale/aging assertions use the frozen clock.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	_resetChildActivityForTesting,
 	childActivityState,
 	childBlocksStaleSweep,
+	noteChildSessionEvent,
 } from '../../../../src/background/child-activity';
 import { _internals } from '../../../../src/host/v2/events';
+import { freezeClock } from '../../../helpers/test-clock.js';
 
 const PARENT = 'ses-feed-parent-0000000000000000001';
 const CHILD = 'ses-feed-child-00000000000000000001';
+const RECENT_WINDOW_MS = 60_000;
 
 beforeEach(() => {
 	_resetChildActivityForTesting();
@@ -46,11 +52,11 @@ describe('child-activity envelope feed (2026-12-03 field incident)', () => {
 				metadata: { sessionID: CHILD },
 			},
 		});
-		// The child is alive: a recent event blocks a sweep with a tiny window.
-		expect(childBlocksStaleSweep(CHILD, 5)).toBe(true);
-		expect(childActivityState(CHILD, 5)).toBe('recent');
+		// The child is alive: a recent event blocks a sweep.
+		expect(childBlocksStaleSweep(CHILD, RECENT_WINDOW_MS)).toBe(true);
+		expect(childActivityState(CHILD, RECENT_WINDOW_MS)).toBe('recent');
 		// The parent-attributed payload sessionID keeps its historical note.
-		expect(childActivityState(PARENT, 5)).toBe('recent');
+		expect(childActivityState(PARENT, RECENT_WINDOW_MS)).toBe('recent');
 	});
 
 	test('a subagent inbox idle-round notice (state=running) notes the child as live', () => {
@@ -67,20 +73,15 @@ describe('child-activity envelope feed (2026-12-03 field incident)', () => {
 				},
 			},
 		});
-		expect(childBlocksStaleSweep(CHILD, 5)).toBe(true);
+		expect(childBlocksStaleSweep(CHILD, RECENT_WINDOW_MS)).toBe(true);
 	});
 
-	test('a TERMINAL subagent notice notes the child as session_end — the sweep window applies from then', async () => {
-		// An open tool call from earlier rounds must not block forever after
-		// the child's own terminal notice.
-		_internals.noteChildActivityFromEnvelope({
-			type: 'session.tool.progress',
-			data: {
-				sessionID: PARENT,
-				id: 'call-progress-2',
-				metadata: { sessionID: CHILD },
-			},
-		});
+	test('a TERMINAL subagent notice clears an OPEN tool call — the sweep window applies from then', () => {
+		// Seed an open tool call directly: the terminal notice must clear it,
+		// and an open call alone would otherwise block the sweep forever.
+		noteChildSessionEvent(CHILD, 'tool_open');
+		expect(childBlocksStaleSweep(CHILD, RECENT_WINDOW_MS)).toBe(true);
+
 		_internals.noteChildActivityFromEnvelope({
 			type: 'session.inbox.enqueued',
 			data: {
@@ -98,11 +99,34 @@ describe('child-activity envelope feed (2026-12-03 field incident)', () => {
 				},
 			},
 		});
-		await Bun.sleep(10);
-		// Terminal note → 'session_end' semantics: no open tool call, and the
-		// small window has elapsed — the child no longer blocks the sweep.
-		expect(childBlocksStaleSweep(CHILD, 5)).toBe(false);
-		expect(childActivityState(CHILD, 5)).toBe('stale');
+		// Right after the notice (real clock, wide window): still recent.
+		const noticedAt = Date.now();
+		expect(childBlocksStaleSweep(CHILD, RECENT_WINDOW_MS)).toBe(true);
+
+		// Frozen 10 s past the notice: no open tool call, the idle window has
+		// elapsed — the child no longer blocks the sweep.
+		const restore = freezeClock({ fixedNow: noticedAt + 10_000 });
+		try {
+			expect(childBlocksStaleSweep(CHILD, 5_000)).toBe(false);
+			expect(childActivityState(CHILD, 5_000)).toBe('stale');
+		} finally {
+			restore();
+		}
+	});
+
+	test('an UNlabelled synthetic childID is ignored (host-label discipline)', () => {
+		_internals.noteChildActivityFromEnvelope({
+			type: 'session.synthetic',
+			properties: {
+				sessionID: PARENT,
+				// source is NOT 'subagent' — an ordinary synthetic message
+				// must not be able to keep a stale delegation alive.
+				metadata: { childID: CHILD, state: 'running' },
+				text: 'ordinary user-facing synthetic notice',
+			},
+		});
+		expect(childActivityState(CHILD, RECENT_WINDOW_MS)).toBe('unknown');
+		expect(childActivityState(PARENT, RECENT_WINDOW_MS)).toBe('recent');
 	});
 
 	test('envelopes without a payload sessionID and without child metadata are inert', () => {
@@ -110,8 +134,8 @@ describe('child-activity envelope feed (2026-12-03 field incident)', () => {
 			type: 'session.text.delta',
 			data: { text: 'ignored' },
 		});
-		expect(childActivityState(CHILD, 5)).toBe('unknown');
-		expect(childActivityState(PARENT, 5)).toBe('unknown');
+		expect(childActivityState(CHILD, RECENT_WINDOW_MS)).toBe('unknown');
+		expect(childActivityState(PARENT, RECENT_WINDOW_MS)).toBe('unknown');
 	});
 
 	test('malformed metadata shapes never crash the feed', () => {
@@ -133,10 +157,10 @@ describe('child-activity envelope feed (2026-12-03 field incident)', () => {
 			});
 			_internals.noteChildActivityFromEnvelope({ type: 7 });
 		}).not.toThrow();
-		expect(childActivityState(CHILD, 5)).toBe('unknown');
+		expect(childActivityState(CHILD, RECENT_WINDOW_MS)).toBe('unknown');
 	});
 
-	test('the SDK-fallback session.synthetic shape feeds the child too', () => {
+	test('the SDK-fallback session.synthetic shape feeds the child too (with the subagent label)', () => {
 		_internals.noteChildActivityFromEnvelope({
 			type: 'session.synthetic',
 			properties: {
@@ -145,6 +169,6 @@ describe('child-activity envelope feed (2026-12-03 field incident)', () => {
 				text: '<subagent sessionID="…" state="running">…</subagent>',
 			},
 		});
-		expect(childBlocksStaleSweep(CHILD, 5)).toBe(true);
+		expect(childBlocksStaleSweep(CHILD, RECENT_WINDOW_MS)).toBe(true);
 	});
 });

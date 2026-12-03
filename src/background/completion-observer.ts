@@ -3381,12 +3381,23 @@ function failedTerminalAdvisoryOutcome(
 	if (terminal.status !== 'stale') {
 		return terminal.status === 'cancelled' ? 'cancelled' : 'failed';
 	}
+	// Quote the stored reason ONLY when it IS the sweep's liveness reason
+	// (cubic review on #4032): a record that already carried a result keeps
+	// its ORIGINAL error through the sweep flip (the sweep only writes the
+	// liveness reason when there was no prior result), and quoting that
+	// unrelated error as the staleness cause would mislead the parent. The
+	// liveness reason's stable marker is its trailing clause.
 	const rawReason =
-		typeof terminal.result?.error === 'string' && terminal.result.error !== ''
+		typeof terminal.result?.error === 'string' &&
+		terminal.result.error !== ''
 			? terminal.result.error
-			: 'lane presumed stale without a terminal event';
+			: null;
 	const reason =
-		rawReason.length > 180 ? `${rawReason.slice(0, 177)}…` : rawReason;
+		rawReason?.includes('without a terminal event')
+			? rawReason.length > 180
+				? `${rawReason.slice(0, 177)}…`
+				: rawReason
+			: 'lane presumed stale without a terminal event';
 	const target =
 		record.normalizedAgent === 'coder'
 			? 'task'

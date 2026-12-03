@@ -67,7 +67,15 @@ export function guidanceCarrierId(kind: string): string {
  * tag itself is disabled (bracket-swap); all other angle-bracket content
  * (e.g. BEHAVIORAL_GUIDANCE markers) is preserved byte-for-byte.
  */
-function neutralizeFenceMarkup(text: string): string {
+/**
+ * Neutralize embedded directive-fence markup so a payload carrying the literal
+ * opening/closing tag sequences cannot break out of (or nest inside) the
+ * provenance fence. Exported since 2026-12-03: the durable advisory delivery
+ * check must compare against the SANITIZED form (an advisory whose text
+ * contains the tag sequence is inserted sanitized, and the raw-message
+ * comparison would falsely fail and roll the delivery back).
+ */
+export function neutralizeFenceMarkup(text: string): string {
 	return text.replace(
 		/<\/?swarm_system_directive/gi,
 		(match) => `[${match.slice(1)}]`,

@@ -29,6 +29,8 @@ import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
 
 const PARENT = 'ses_staleadv_parent_0000000000000001';
+// Deterministic fixture instant (test-clock discipline: no bare Date.now()).
+const FIXTURE_NOW = 1_800_000_000_000;
 
 describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
 	let directory: string;
@@ -104,8 +106,7 @@ describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
 		expect(message).not.toMatch(/task 1\.1 failed\.$/);
 	});
 
-	test('a genuine error terminal keeps the historical "failed." label', async () => {
-		await seedGateRecord('1.2', 'ses_staleadv_child_00000000002');
+	test('a genuine error terminal keeps the historical "failed." label', async () => {		await seedGateRecord('1.2', 'ses_staleadv_child_00000000002');
 		// Flip the record to error with a typed terminal via the generic
 		// transition writer, then reconcile — the advisory must keep the
 		// one-word outcome (only 'stale' is enriched).
@@ -120,7 +121,7 @@ describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
 				terminalResult: {
 					eventId: 'bgc1:error-terminal-manual-000000000000000000',
 					status: 'error',
-					recordedAt: Date.now(),
+					recordedAt: FIXTURE_NOW,
 					result: {
 						error: 'child crashed',
 						chars: 13,
@@ -149,5 +150,62 @@ describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
 		const message = after?.advisoryInbox?.message ?? '';
 		expect(message).toContain('reviewer task 1.2 failed.');
 		expect(message).not.toContain('Remedy:');
+	});
+
+	test('a stale terminal with an UNRELATED prior-result error quotes the generic liveness reason', async () => {
+		// Cubic review on #4032: the sweep only writes the liveness reason into
+		// result.error when the record had NO prior result — a swept record
+		// that already carried a result keeps its ORIGINAL error, and quoting
+		// that unrelated error as the staleness cause would mislead the
+		// parent. The advisory must fall back to the generic reason.
+		await seedGateRecord('1.3', 'ses_staleadv_child_00000000003');
+		const { appendDelegationTransition } = await import(
+			'../../../src/background/pending-delegations'
+		);
+		await appendDelegationTransition(
+			directory,
+			'ses_staleadv_child_00000000003',
+			{
+				status: 'stale',
+				terminalResult: {
+					eventId: 'bgc1:stale-terminal-manual-00000000000000000',
+					status: 'stale',
+					recordedAt: FIXTURE_NOW,
+					result: {
+						// A prior partial-transcript preview — NOT the sweep's
+						// liveness reason.
+						error: 'partial transcript preview: model output cut off',
+						chars: 41,
+						truncated: false,
+						digest: 'b'.repeat(64),
+						workflowLaneFailureClass: 'liveness',
+					},
+				},
+			},
+		);
+		const staleRecord = await findByCorrelationId(
+			directory,
+			'ses_staleadv_child_00000000003',
+		);
+		expect(staleRecord?.status).toBe('stale');
+
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.reconcilePending(staleRecord!);
+
+		const after = await findByCorrelationId(
+			directory,
+			'ses_staleadv_child_00000000003',
+		);
+		const message = after?.advisoryInbox?.message ?? '';
+		expect(message).toContain('stale — result not recorded');
+		expect(message).toContain(
+			'(lane presumed stale without a terminal event)',
+		);
+		expect(message).toContain('Remedy: re-dispatch the gate');
+		// The unrelated prior-result error is NOT quoted as the reason.
+		expect(message).not.toContain('partial transcript preview');
 	});
 });

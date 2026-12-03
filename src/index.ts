@@ -254,6 +254,7 @@ import {
 	guidanceCarrierEnvelopeTokens,
 	messageTextOf,
 	moveGuidanceCarriersToEnd,
+	neutralizeFenceMarkup,
 	prependGuidanceText,
 	type GuidanceMessage,
 } from './hooks/system-guidance-carrier.js';
@@ -2789,7 +2790,15 @@ async function initializeOpenCodeSwarm(
 				prependGuidanceText(carrier, 'background-advisories', advisoryBlock);
 			}
 			await guardrailsHooks.messagesTransform(input, output);
-			const delivered = prepared.messages.every((message) =>
+			// 2026-12-03 (cubic review on #4032): prependGuidanceText sanitizes
+			// embedded directive-fence markup before insertion, so an advisory
+			// whose text contains the tag sequence is inserted in its SANITIZED
+			// form — the delivery check must compare the same form, or such an
+			// advisory would falsely fail, roll back, and stay pending forever.
+			const sanitizedMessages = prepared.messages.map((message) =>
+				neutralizeFenceMarkup(message),
+			);
+			const delivered = sanitizedMessages.every((message) =>
 				(output.messages ?? []).some((candidate) =>
 					(candidate.parts ?? []).some(
 						(part) =>

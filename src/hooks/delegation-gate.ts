@@ -2597,7 +2597,8 @@ type FileDirectiveExtractionMode = 'enforce' | 'observe';
  *   1. the session's declared coder scope (unchanged — the coder's own
  *      declaration remains the most authoritative review scope when live);
  *   2. the dispatch prompt's FILE: directives — they name exactly the files
- *      under review (observe mode: malformed lines are skipped, never fatal);
+ *      under review (enforce mode: ANY malformed directive line nulls the set,
+ *      so a well-formed subset can never silently narrow the review scope);
  *   3. the bare task id (the historical fail-closed fallback, unchanged).
  */
 export function resolveGateWorkspaceScope(
@@ -2608,7 +2609,13 @@ export function resolveGateWorkspaceScope(
 	if (declaredCoderScope && declaredCoderScope.length > 0) {
 		return declaredCoderScope.join(',');
 	}
-	const directives = extractTaskFileDirectives(args, 'observe');
+	// Enforce mode (cubic review on #4032): a malformed directive line must
+	// NOT be silently skipped — a scope covering only the well-formed subset
+	// would let changes to the dropped files pass unvalidated (fail-open vs
+	// the historical whole-tree fallback). Enforce mode nulls the whole set
+	// on any malformed line, and the caller falls back to the task-id path
+	// (whole-tree comparison) exactly as before this fix.
+	const directives = extractTaskFileDirectives(args, 'enforce');
 	if (directives.files && directives.files.length > 0) {
 		return directives.files.join(',');
 	}
@@ -7028,15 +7035,15 @@ export function createDelegationGateHook(
 									}
 								}
 							}
-						// 2026-12-03 (consumer field incident, session 4cf2e1b2): see
-						// resolveGateWorkspaceScope — a gate dispatched without a live
-						// declared coder scope must not fall back to the bare task id
-						// while its own prompt names the files under review.
-						const scope = resolveGateWorkspaceScope(
-							session.declaredCoderScope,
-							mergedArgs,
-							evidenceTaskId,
-						);
+							// 2026-12-03 (consumer field incident, session 4cf2e1b2): see
+							// resolveGateWorkspaceScope — a gate dispatched without a live
+							// declared coder scope must not fall back to the bare task id
+							// while its own prompt names the files under review.
+							const scope = resolveGateWorkspaceScope(
+								session.declaredCoderScope,
+								mergedArgs,
+								evidenceTaskId,
+							);
 							const prHeadShaRaw =
 								mergedArgs.prHeadSha ?? mergedArgs.pr_head_sha;
 							const prHeadSha =

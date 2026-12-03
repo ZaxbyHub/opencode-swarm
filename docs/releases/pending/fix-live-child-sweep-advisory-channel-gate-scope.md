@@ -1,6 +1,6 @@
 # fix(background): live-child stale-sweep guard, durable advisory delivery channel, gate workspace scope
 
-Consumer field incident 2026-12-03 (session 4cf2e1b2, post-#4014 deployment) — three
+Consumer field incident 2026-12-03 (session 4cf2e1b2, post-#4014 deployment) — four
 root causes identified from the swarm.db delegation ledger, the session export, the
 host-side session store, and telemetry; each fix is regression-pinned with executed
 falsification (test fails on the pre-fix tree).

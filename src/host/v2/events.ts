@@ -123,15 +123,6 @@ const MAX_TRACKED_TOOL_NAMES = 512;
 const toolNameByDispatchKey = new Map<string, string>();
 
 /**
- * 2026-11-26 (task 2.15 liveness wedge): feed the child-activity registry
- * from every session-scoped host event. Metadata only — the session id and
- * the event type; never payload text. The registry is what the background
- * delegation stale sweep consults before flipping a `pending`/`running`
- * record to `stale`: a child with a recent event or an OPEN tool call (a
- * single long execution emits `session.tool.called` at its start and nothing
- * until it completes) is alive and must not be swept on store-write age.
- */
-/**
  * Extract the CHILD session id from an envelope that names one under metadata
  * (2026-12-03 consumer field incident, session 4cf2e1b2). On OpenCode 2.3 the
  * envelopes that prove a native subagent child is alive — `session.tool.progress`
@@ -155,10 +146,13 @@ function childSessionIDFromEnvelope(
 			return readProgressChildSessionID(payload);
 		}
 		if (type === 'session.inbox.enqueued' || type === 'session.synthetic') {
-			// Mirror mapV2NativeSubagentCompletion's tolerant read of the two
-			// shipped shapes without its stricter wrapper/state validation —
-			// for LIVENESS any host-labelled child id counts, and the
-			// completion observer remains the sole terminal authority.
+			// Mirror mapV2NativeSubagentCompletion's read of the two shipped
+			// shapes, INCLUDING its `metadata.source === 'subagent'` label
+			// check (cubic review on #4032): an ordinary synthetic message
+			// whose payload happens to carry a childID-shaped field must not
+			// be able to keep a stale delegation alive — only the host's own
+			// subagent notices name a child. The completion observer remains
+			// the sole terminal authority either way.
 			const item = payload.item;
 			const message =
 				type === 'session.inbox.enqueued' && isPlainObject(item)
@@ -167,6 +161,7 @@ function childSessionIDFromEnvelope(
 			if (!isPlainObject(message)) return undefined;
 			const metadata = message.metadata;
 			if (!isPlainObject(metadata)) return undefined;
+			if (metadata.source !== 'subagent') return undefined;
 			const child = metadata.childID;
 			return typeof child === 'string' && child.trim() !== ''
 				? child
@@ -179,7 +174,10 @@ function childSessionIDFromEnvelope(
 	}
 }
 
-/** True when the envelope's subagent notice carries a TERMINAL child state. */
+/**
+ * True when the envelope's subagent notice carries a TERMINAL child state.
+ * Same host-label discipline as {@link childSessionIDFromEnvelope}.
+ */
 function childNoticeIsTerminal(
 	type: string,
 	payload: Record<string, unknown>,
@@ -205,6 +203,15 @@ function childNoticeIsTerminal(
 	}
 }
 
+/**
+ * 2026-11-26 (task 2.15 liveness wedge): feed the child-activity registry
+ * from every session-scoped host event. Metadata only — the session id and
+ * the event type; never payload text. The registry is what the background
+ * delegation stale sweep consults before flipping a `pending`/`running`
+ * record to `stale`: a child with a recent event or an OPEN tool call (a
+ * single long execution emits `session.tool.called` at its start and nothing
+ * until it completes) is alive and must not be swept on store-write age.
+ */
 function noteChildActivityFromEnvelope(envelope: V2EventEnvelope): void {
 	try {
 		const type = typeof envelope?.type === 'string' ? envelope.type : undefined;

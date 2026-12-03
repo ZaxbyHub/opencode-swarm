@@ -15,7 +15,9 @@
  *
  * Pins the resolution order: declared coder scope wins; otherwise the prompt's
  * FILE: directives (including the parenthetical-annotation form observed in
- * the field prompts); otherwise the historical bare-task-id fallback.
+ * the field prompts); ANY malformed directive line fails closed to the bare
+ * task-id fallback (enforce mode — a well-formed subset must never silently
+ * narrow the review scope); without directives the fallback survives.
  * Falsification: the pre-fix composition returned the bare task id whenever
  * declaredCoderScope was empty, regardless of FILE: directives.
  */
@@ -63,9 +65,12 @@ describe('resolveGateWorkspaceScope (2026-12-03 field incident)', () => {
 		).toBe('AGENTS.md');
 	});
 
-	test('malformed directive lines are skipped, valid ones still apply (observe mode)', () => {
-		// A comma-multi-file line is not a single path — the observe-mode
-		// extraction skips it instead of failing the whole dispatch.
+	test('ANY malformed directive line fails closed to the task-id fallback (enforce mode)', () => {
+		// Cubic review on #4032: silently skipping the malformed comma-multi
+		// file line would narrow the review scope to the well-formed subset —
+		// changes to the dropped files would no longer invalidate the verdict
+		// (fail-open vs the historical whole-tree fallback). Enforce mode
+		// nulls the whole set and the caller falls back to the bare task id.
 		expect(
 			resolveGateWorkspaceScope(
 				null,
@@ -77,7 +82,7 @@ describe('resolveGateWorkspaceScope (2026-12-03 field incident)', () => {
 				},
 				'3.22',
 			),
-		).toBe('doc/d.py');
+		).toBe('3.22');
 	});
 
 	test('without directives and without a declared scope the bare task id fallback survives', () => {
