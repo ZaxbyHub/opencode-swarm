@@ -144,9 +144,7 @@ describe('durable background advisory delivery', () => {
 		});
 		const record = findByCorrelationId(directory, 'orphan-child');
 		expect(record?.advisoryInbox?.state).toBe('pending');
-		expect(record?.advisoryInbox?.message).toContain(
-			'test_engineer task 3.21',
-		);
+		expect(record?.advisoryInbox?.message).toContain('test_engineer task 3.21');
 
 		const output = {
 			messages: [

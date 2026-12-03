@@ -195,9 +195,7 @@ function childNoticeIsTerminal(
 			return false;
 		}
 		const state = message.metadata.state;
-		return (
-			state === 'completed' || state === 'error' || state === 'cancelled'
-		);
+		return state === 'completed' || state === 'error' || state === 'cancelled';
 	} catch {
 		return false;
 	}

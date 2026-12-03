@@ -106,7 +106,8 @@ describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
 		expect(message).not.toMatch(/task 1\.1 failed\.$/);
 	});
 
-	test('a genuine error terminal keeps the historical "failed." label', async () => {		await seedGateRecord('1.2', 'ses_staleadv_child_00000000002');
+	test('a genuine error terminal keeps the historical "failed." label', async () => {
+		await seedGateRecord('1.2', 'ses_staleadv_child_00000000002');
 		// Flip the record to error with a typed terminal via the generic
 		// transition writer, then reconcile — the advisory must keep the
 		// one-word outcome (only 'stale' is enriched).
@@ -201,9 +202,7 @@ describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
 		);
 		const message = after?.advisoryInbox?.message ?? '';
 		expect(message).toContain('stale — result not recorded');
-		expect(message).toContain(
-			'(lane presumed stale without a terminal event)',
-		);
+		expect(message).toContain('(lane presumed stale without a terminal event)');
 		expect(message).toContain('Remedy: re-dispatch the gate');
 		// The unrelated prior-result error is NOT quoted as the reason.
 		expect(message).not.toContain('partial transcript preview');

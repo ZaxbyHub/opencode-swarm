@@ -181,14 +181,14 @@ import {
 	resetGateDenialStreaks,
 } from './hooks/gate-denial-tracker.js';
 import {
+	ADVISORY_TRUNCATION_NOTE,
+	boundAdvisoryBytes,
+	MAX_ADVISORY_BLOCK_BYTES,
+} from './hooks/guardrails/messages-transform.js';
+import {
 	deleteStoredInputArgs,
 	setStoredInputArgs,
 } from './hooks/guardrails.js';
-import {
-	ADVISORY_TRUNCATION_NOTE,
-	MAX_ADVISORY_BLOCK_BYTES,
-	boundAdvisoryBytes,
-} from './hooks/guardrails/messages-transform.js';
 import { createHivePromoterHook } from './hooks/hive-promoter.js';
 import {
 	isSessionBoundArchitect,
@@ -251,12 +251,12 @@ import {
 	appendGuidanceCarrier,
 	deliveredGuidanceDelta,
 	ensureGuidanceCarrier,
+	type GuidanceMessage,
 	guidanceCarrierEnvelopeTokens,
 	messageTextOf,
 	moveGuidanceCarriersToEnd,
 	neutralizeFenceMarkup,
 	prependGuidanceText,
-	type GuidanceMessage,
 } from './hooks/system-guidance-carrier.js';
 import { createSystemRenderBoundaryHook } from './hooks/system-render-boundary.js';
 import {

@@ -3388,21 +3388,19 @@ function failedTerminalAdvisoryOutcome(
 	// unrelated error as the staleness cause would mislead the parent. The
 	// liveness reason's stable marker is its trailing clause.
 	const rawReason =
-		typeof terminal.result?.error === 'string' &&
-		terminal.result.error !== ''
+		typeof terminal.result?.error === 'string' && terminal.result.error !== ''
 			? terminal.result.error
 			: null;
-	const reason =
-		rawReason?.includes('without a terminal event')
-			? rawReason.length > 180
-				? `${rawReason.slice(0, 177)}…`
-				: rawReason
-			: 'lane presumed stale without a terminal event';
+	const reason = rawReason?.includes('without a terminal event')
+		? rawReason.length > 180
+			? `${rawReason.slice(0, 177)}…`
+			: rawReason
+		: 'lane presumed stale without a terminal event';
 	const target =
 		record.normalizedAgent === 'coder'
 			? 'task'
 			: record.normalizedAgent === 'reviewer' ||
-				  record.normalizedAgent === 'test_engineer'
+					record.normalizedAgent === 'test_engineer'
 				? 'gate'
 				: 'delegation';
 	return `stale — result not recorded (${reason}). Remedy: re-dispatch the ${target} if its result is still needed; a completion arriving after a stale flip can no longer settle this record`;
