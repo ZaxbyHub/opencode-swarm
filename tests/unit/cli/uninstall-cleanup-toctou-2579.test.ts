@@ -11,6 +11,8 @@ afterEach(() => {
 	for (const root of roots.splice(0)) safeRmRecursive(root);
 	_test_exports.cleanupFs.lstatSync = (target) => fs.lstatSync(target);
 	_test_exports.cleanupFs.readdirSync = (target) => fs.readdirSync(target);
+	_test_exports.cleanupFs.renameSync = (from, to) => fs.renameSync(from, to);
+	_test_exports.cleanupFs.unlinkSync = (target) => fs.unlinkSync(target);
 });
 
 function makeTarget(): { configDir: string; target: string } {
@@ -106,15 +108,12 @@ describe('plain-prompts directory delete is never recursive', () => {
 
 	test('an entry that appears after the shape check is kept, not deleted', () => {
 		const { root, prompts } = makePrompts();
-		const late = path.join(prompts, 'src');
 		// Simulate the race: the entry appears between the caller's shape
-		// check and the delete.
+		// check and the delete, in the directory being listed.
 		const realReaddir = _test_exports.cleanupFs.readdirSync;
 		_test_exports.cleanupFs.readdirSync = (target) => {
-			if (!fs.existsSync(late)) {
-				fs.mkdirSync(late);
-				fs.writeFileSync(path.join(late, 'work.ts'), 'keep');
-			}
+			fs.mkdirSync(path.join(target, 'src'));
+			fs.writeFileSync(path.join(target, 'src', 'work.ts'), 'keep');
 			return realReaddir(target);
 		};
 		const result = _test_exports.removeBoundCleanupTarget(
@@ -125,8 +124,10 @@ describe('plain-prompts directory delete is never recursive', () => {
 		);
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('not a prompts directory (found src)');
-		expect(fs.readFileSync(path.join(late, 'work.ts'), 'utf8')).toBe('keep');
-		// Refused before anything was removed.
+		// Refused before anything was removed, and put back where it was.
+		expect(fs.readFileSync(path.join(prompts, 'src', 'work.ts'), 'utf8')).toBe(
+			'keep',
+		);
 		expect(fs.existsSync(path.join(prompts, 'coder.md'))).toBe(true);
 	});
 
@@ -157,12 +158,11 @@ describe('plain-prompts directory delete is never recursive', () => {
 
 	test('an entry added after the listing makes rmdir fail and survives', () => {
 		const { root, prompts } = makePrompts();
-		const late = path.join(prompts, 'late', 'keep.ts');
 		const realReaddir = _test_exports.cleanupFs.readdirSync;
 		_test_exports.cleanupFs.readdirSync = (target) => {
 			const names = realReaddir(target);
-			fs.mkdirSync(path.dirname(late));
-			fs.writeFileSync(late, 'keep');
+			fs.mkdirSync(path.join(target, 'late'));
+			fs.writeFileSync(path.join(target, 'late', 'keep.ts'), 'keep');
 			return names;
 		};
 		const result = _test_exports.removeBoundCleanupTarget(
@@ -172,6 +172,124 @@ describe('plain-prompts directory delete is never recursive', () => {
 			true,
 		);
 		expect(result.ok).toBe(false);
-		expect(fs.readFileSync(late, 'utf8')).toBe('keep');
+		expect(fs.readFileSync(path.join(prompts, 'late', 'keep.ts'), 'utf8')).toBe(
+			'keep',
+		);
+	});
+
+	test('a link swapped in after validation is never followed', () => {
+		const { root, prompts } = makePrompts();
+		const outside = path.join(root, 'outside');
+		fs.mkdirSync(outside);
+		fs.writeFileSync(path.join(outside, 'victim.md'), 'keep');
+		const realRename = _test_exports.cleanupFs.renameSync;
+		let swapped = false;
+		_test_exports.cleanupFs.renameSync = (from, to) => {
+			if (!swapped) {
+				// The validated directory is replaced by a link to another
+				// directory of *.md files just before the delete starts.
+				swapped = true;
+				realRename(from, path.join(root, 'moved-aside'));
+				fs.symlinkSync(outside, from, 'junction');
+			}
+			realRename(from, to);
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('target changed before deletion');
+		expect(fs.readFileSync(path.join(outside, 'victim.md'), 'utf8')).toBe(
+			'keep',
+		);
+	});
+
+	test('a real directory swapped in fails the identity check', () => {
+		const { root, prompts } = makePrompts();
+		const realRename = _test_exports.cleanupFs.renameSync;
+		let swapped = false;
+		_test_exports.cleanupFs.renameSync = (from, to) => {
+			if (!swapped) {
+				swapped = true;
+				realRename(from, path.join(root, 'moved-aside'));
+				fs.mkdirSync(from);
+				fs.writeFileSync(path.join(from, 'victim.md'), 'keep');
+			}
+			realRename(from, to);
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('target changed before deletion');
+		expect(fs.readFileSync(path.join(prompts, 'victim.md'), 'utf8')).toBe(
+			'keep',
+		);
+	});
+
+	test('an error after the rename puts the directory back', () => {
+		const { root, prompts } = makePrompts();
+		const realLstat = _test_exports.cleanupFs.lstatSync;
+		_test_exports.cleanupFs.lstatSync = (candidate) => {
+			if (candidate.includes('.uninstall-') && candidate.endsWith('coder.md')) {
+				throw Object.assign(new Error('ENOENT: vanished'), { code: 'ENOENT' });
+			}
+			return realLstat(candidate);
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('vanished');
+		expect(fs.existsSync(path.join(prompts, 'coder.md'))).toBe(true);
+		expect(fs.readdirSync(root)).toEqual(['opencode-swarm']);
+	});
+
+	test('an unlink error puts the remaining files back', () => {
+		const { root, prompts } = makePrompts();
+		fs.writeFileSync(path.join(prompts, 'zz.md'), 'x');
+		const realUnlink = _test_exports.cleanupFs.unlinkSync;
+		_test_exports.cleanupFs.unlinkSync = (target) => {
+			if (target.endsWith('zz.md')) throw new Error('EBUSY: locked');
+			realUnlink(target);
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('EBUSY');
+		expect(fs.existsSync(path.join(prompts, 'zz.md'))).toBe(true);
+	});
+
+	test('put-back never replaces something at the original name', () => {
+		const { root, prompts } = makePrompts();
+		fs.mkdirSync(path.join(prompts, 'sub'));
+		const realReaddir = _test_exports.cleanupFs.readdirSync;
+		_test_exports.cleanupFs.readdirSync = (target) => {
+			fs.writeFileSync(prompts, 'precious');
+			return realReaddir(target);
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('not a prompts directory (found sub)');
+		expect(result.error).toContain('left at');
+		expect(fs.readFileSync(prompts, 'utf8')).toBe('precious');
 	});
 });

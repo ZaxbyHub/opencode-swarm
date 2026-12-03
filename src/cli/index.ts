@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -398,6 +399,7 @@ const cleanupFs = {
 	rmSync: (target: string) => fs.rmSync(target, { recursive: true }),
 	readdirSync: (target: string) => fs.readdirSync(target),
 	rmdirSync: (target: string) => fs.rmdirSync(target),
+	renameSync: (from: string, to: string) => fs.renameSync(from, to),
 	existsSync: (target: string) => fs.existsSync(target),
 };
 
@@ -443,6 +445,83 @@ function snapshotCleanupTarget(
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Delete a validated prompts directory without ever following a link.
+ * readdir and unlink resolve the path again, so the directory is first
+ * renamed to an unpredictable (not secret) sibling name: rename moves
+ * whatever sits at the path, so a link swapped in after validation moves as
+ * a link, never its target, and the moved entry must still be the validated
+ * real directory before it is scanned. Every entry is then checked before
+ * any is removed: anything but a regular *.md file refuses the delete. The
+ * final rmdir is not recursive, so an entry added after the listing makes it
+ * fail. On any refusal or error the directory is renamed back, unless
+ * something now occupies the original name, in which case it is left where
+ * it is and the error says where. Residual: a swap of the renamed directory
+ * between the last identity check and an unlink is still possible, because
+ * Node has no handle-relative unlink.
+ */
+function removePlainPromptsDirectory(
+	canonicalTarget: string,
+	validated: fs.Stats,
+): { ok: boolean; error?: string } {
+	const quarantine = path.join(
+		path.dirname(canonicalTarget),
+		`.${path.basename(canonicalTarget)}.uninstall-${randomBytes(6).toString('hex')}`,
+	);
+	cleanupFs.renameSync(canonicalTarget, quarantine);
+	const putBack = (error: string): { ok: false; error: string } => {
+		const leftAt = {
+			ok: false as const,
+			error: `${error}; left at ${quarantine}`,
+		};
+		try {
+			// Never rename over something that appeared at the original name:
+			// on Windows a directory rename replaces an existing file.
+			cleanupFs.lstatSync(canonicalTarget);
+			return leftAt;
+		} catch (lstatError) {
+			if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') {
+				return leftAt;
+			}
+		}
+		try {
+			cleanupFs.renameSync(quarantine, canonicalTarget);
+		} catch {
+			return leftAt;
+		}
+		return { ok: false, error };
+	};
+	try {
+		const stillValidated = (): boolean => {
+			const current = cleanupFs.lstatSync(quarantine);
+			return (
+				!current.isSymbolicLink() &&
+				current.isDirectory() &&
+				sameFileIdentity(validated, current)
+			);
+		};
+		if (!stillValidated()) {
+			return putBack('target changed before deletion');
+		}
+		const entries = cleanupFs
+			.readdirSync(quarantine)
+			.map((name) => ({ name, entry: path.join(quarantine, name) }));
+		for (const { name, entry } of entries) {
+			if (!name.endsWith('.md') || !cleanupFs.lstatSync(entry).isFile()) {
+				return putBack(`not a prompts directory (found ${name})`);
+			}
+		}
+		if (!stillValidated()) {
+			return putBack('target changed before deletion');
+		}
+		for (const { entry } of entries) cleanupFs.unlinkSync(entry);
+		cleanupFs.rmdirSync(quarantine);
+	} catch (error) {
+		return putBack(error instanceof Error ? error.message : String(error));
+	}
+	return { ok: true };
 }
 
 function removeBoundCleanupTarget(
@@ -510,23 +589,13 @@ function removeBoundCleanupTarget(
 		if (kind === 'file') {
 			cleanupFs.unlinkSync(canonicalTarget);
 		} else if (plainPromptsOnly) {
-			// Never recursive: check every entry, then remove each regular *.md
-			// file and the directory itself. Any other entry refuses the whole
-			// delete before anything is removed, and one added after this listing
-			// makes rmdir fail (ENOTEMPTY), so nothing but prompt files is removed.
-			const entries = cleanupFs
-				.readdirSync(canonicalTarget)
-				.map((name) => ({ name, entry: path.join(canonicalTarget, name) }));
-			for (const { name, entry } of entries) {
-				if (!name.endsWith('.md') || !cleanupFs.lstatSync(entry).isFile()) {
-					return {
-						ok: false,
-						error: `not a prompts directory (found ${name})`,
-					};
-				}
-			}
-			for (const { entry } of entries) cleanupFs.unlinkSync(entry);
-			cleanupFs.rmdirSync(canonicalTarget);
+			const removed = removePlainPromptsDirectory(
+				canonicalTarget,
+				before.target,
+			);
+			// A successful rmdir of the renamed directory is the postcondition;
+			// the original name is already gone.
+			return removed;
 		} else {
 			cleanupFs.rmSync(canonicalTarget);
 		}
