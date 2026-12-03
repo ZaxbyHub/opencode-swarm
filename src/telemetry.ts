@@ -445,7 +445,7 @@ function syncDefaultVars(entry: TelemetryProjectStreamEntry | null): void {
 function resolveStreamEntry(
 	data: Record<string, unknown>,
 ): TelemetryProjectStreamEntry | null {
-	const directory = data['directory'];
+	const directory = data.directory;
 	if (typeof directory === 'string' && directory.length > 0) {
 		let key: string;
 		try {
@@ -458,7 +458,7 @@ function resolveStreamEntry(
 			if (byDirectory) return byDirectory;
 		}
 	}
-	const sessionId = data['sessionId'];
+	const sessionId = data.sessionId;
 	if (typeof sessionId === 'string' && sessionId.length > 0) {
 		const rootKey = _sessionProjectRoots.get(sessionId);
 		if (rootKey) {
