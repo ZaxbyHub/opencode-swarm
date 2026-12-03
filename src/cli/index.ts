@@ -396,6 +396,8 @@ const cleanupFs = {
 	closeSync: (descriptor: number) => fs.closeSync(descriptor),
 	unlinkSync: (target: string) => fs.unlinkSync(target),
 	rmSync: (target: string) => fs.rmSync(target, { recursive: true }),
+	readdirSync: (target: string) => fs.readdirSync(target),
+	rmdirSync: (target: string) => fs.rmdirSync(target),
 	existsSync: (target: string) => fs.existsSync(target),
 };
 
@@ -447,6 +449,7 @@ function removeBoundCleanupTarget(
 	canonicalTarget: string,
 	configuredDir: string,
 	kind: CleanupTargetKind,
+	plainPromptsOnly = false,
 ): { ok: boolean; error?: string } {
 	const before = snapshotCleanupTarget(canonicalTarget, configuredDir, kind);
 	if (before === null) {
@@ -506,6 +509,24 @@ function removeBoundCleanupTarget(
 		}
 		if (kind === 'file') {
 			cleanupFs.unlinkSync(canonicalTarget);
+		} else if (plainPromptsOnly) {
+			// Never recursive: check every entry, then remove each regular *.md
+			// file and the directory itself. Any other entry refuses the whole
+			// delete before anything is removed, and one added after this listing
+			// makes rmdir fail (ENOTEMPTY), so nothing but prompt files is removed.
+			const entries = cleanupFs
+				.readdirSync(canonicalTarget)
+				.map((name) => ({ name, entry: path.join(canonicalTarget, name) }));
+			for (const { name, entry } of entries) {
+				if (!name.endsWith('.md') || !cleanupFs.lstatSync(entry).isFile()) {
+					return {
+						ok: false,
+						error: `not a prompts directory (found ${name})`,
+					};
+				}
+			}
+			for (const { entry } of entries) cleanupFs.unlinkSync(entry);
+			cleanupFs.rmdirSync(canonicalTarget);
 		} else {
 			cleanupFs.rmSync(canonicalTarget);
 		}
@@ -1399,7 +1420,12 @@ function cleanupBoundArtifact(spec: {
 		);
 		return 'refused';
 	}
-	const removal = removeBoundCleanupTarget(canonical, spec.root, spec.kind);
+	const removal = removeBoundCleanupTarget(
+		canonical,
+		spec.root,
+		spec.kind,
+		spec.requirePlainPromptsDir === true,
+	);
 	if (removal.ok) {
 		console.log(`✓ Removed ${spec.label}: ${canonical}`);
 		return 'removed';

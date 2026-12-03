@@ -14,7 +14,8 @@ import { canonicalMkdtemp } from './tmpdir';
 /**
  * The 8.3 short form of an existing path via cmd's `%~s` modifier. The path
  * is passed through the environment, never spliced into the command line.
- * Returns the input when cmd fails or is unavailable. Async on purpose:
+ * Throws when cmd fails, times out or prints nothing, so a broken probe
+ * fails the suite instead of silently skipping it. Async on purpose:
  * node:child_process spawnSync reported a spurious ETIMEDOUT under Bun once
  * other children had run in the same test process.
  */
@@ -42,7 +43,13 @@ export async function shortPathOf(target: string): Promise<string> {
 			proc.exited,
 			new Response(proc.stdout).text(),
 		]);
-		return exitCode === 0 ? stdout.trim() : target;
+		const short = stdout.trim();
+		if (exitCode !== 0 || short === '') {
+			throw new Error(
+				`8.3 short-name probe failed for ${target} (cmd exit ${exitCode})`,
+			);
+		}
+		return short;
 	} finally {
 		try {
 			proc.kill();
@@ -50,7 +57,10 @@ export async function shortPathOf(target: string): Promise<string> {
 	}
 }
 
-/** True when the temp volume generates 8.3 short names (Windows only). */
+/**
+ * True when the temp volume generates 8.3 short names (Windows only). A probe
+ * that cannot run throws (see shortPathOf) rather than reporting false.
+ */
 export async function tempVolumeHasShortNames(): Promise<boolean> {
 	if (process.platform !== 'win32') return false;
 	const dir = canonicalMkdtemp('opencode-swarm-8dot3-probe-');
