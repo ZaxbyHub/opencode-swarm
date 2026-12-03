@@ -2581,6 +2581,40 @@ function normalizeFileDirectiveValue(rawValue: string): string | null {
 
 type FileDirectiveExtractionMode = 'enforce' | 'observe';
 
+/**
+ * Compose the workspace scope string for a delegation record (2026-12-03
+ * consumer field incident, session 4cf2e1b2).
+ *
+ * A Stage-B gate dispatched without a live declared coder scope used to store
+ * the BARE task id as its workspace scope. deriveScopeFiles drops bare task
+ * ids, so the gate's freshness comparison fell back to the strict whole-tree
+ * legs — and the gates' own/sibling scratch writes flipped fresh verdicts
+ * stale (observed live: the 3.17 morning reviewer ×2 + TE triple-stale on a
+ * dirtyHash drift with an unchanged gitHead, plus changedFileHashes captured
+ * for nothing because no dirty file is named "3.17").
+ *
+ * Resolution order:
+ *   1. the session's declared coder scope (unchanged — the coder's own
+ *      declaration remains the most authoritative review scope when live);
+ *   2. the dispatch prompt's FILE: directives — they name exactly the files
+ *      under review (observe mode: malformed lines are skipped, never fatal);
+ *   3. the bare task id (the historical fail-closed fallback, unchanged).
+ */
+export function resolveGateWorkspaceScope(
+	declaredCoderScope: string[] | null | undefined,
+	args: Record<string, unknown>,
+	evidenceTaskId: string | null,
+): string | null {
+	if (declaredCoderScope && declaredCoderScope.length > 0) {
+		return declaredCoderScope.join(',');
+	}
+	const directives = extractTaskFileDirectives(args, 'observe');
+	if (directives.files && directives.files.length > 0) {
+		return directives.files.join(',');
+	}
+	return evidenceTaskId;
+}
+
 function extractTaskFileDirectives(
 	args: Record<string, unknown>,
 	mode?: FileDirectiveExtractionMode,
@@ -6994,11 +7028,15 @@ export function createDelegationGateHook(
 									}
 								}
 							}
-							const scope =
-								session.declaredCoderScope &&
-								session.declaredCoderScope.length > 0
-									? session.declaredCoderScope.join(',')
-									: evidenceTaskId;
+						// 2026-12-03 (consumer field incident, session 4cf2e1b2): see
+						// resolveGateWorkspaceScope — a gate dispatched without a live
+						// declared coder scope must not fall back to the bare task id
+						// while its own prompt names the files under review.
+						const scope = resolveGateWorkspaceScope(
+							session.declaredCoderScope,
+							mergedArgs,
+							evidenceTaskId,
+						);
 							const prHeadShaRaw =
 								mergedArgs.prHeadSha ?? mergedArgs.pr_head_sha;
 							const prHeadSha =

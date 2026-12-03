@@ -565,7 +565,9 @@ export function createBackgroundCompletionObserver(opts: {
 				replacement.replacedMessage,
 			]);
 		}
-		pushAdvisory(session, replacement.advisory.message);
+		// 2026-12-03: no pushAdvisory here — the corrected advisory lives in the
+		// durable advisoryInbox slot and is injected directly by the durable
+		// background advisory transform (single delivery channel).
 	};
 
 	const event = async (
@@ -999,7 +1001,7 @@ export function createBackgroundCompletionObserver(opts: {
 							directory,
 							record,
 							terminal.eventId,
-							terminal.status === 'cancelled' ? 'cancelled' : 'failed',
+							failedTerminalAdvisoryOutcome(record, terminal),
 							putAdvisory,
 						),
 					);
@@ -1104,7 +1106,7 @@ export function createBackgroundCompletionObserver(opts: {
 							directory,
 							record,
 							terminal.eventId,
-							`${terminal.status === 'cancelled' ? 'cancelled' : 'failed'}; legacy coder settlement transfer is pending; durable reconciliation will retry`,
+							`${failedTerminalAdvisoryOutcome(record, terminal)}; legacy coder settlement transfer is pending; durable reconciliation will retry`,
 						);
 					}
 				} else {
@@ -1117,10 +1119,8 @@ export function createBackgroundCompletionObserver(opts: {
 							record,
 							terminal.eventId,
 							legacyTransferRequiresManualRecovery
-								? `${terminal.status === 'cancelled' ? 'cancelled' : 'failed'}; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)`
-								: terminal.status === 'cancelled'
-									? 'cancelled'
-									: 'failed',
+								? `${failedTerminalAdvisoryOutcome(record, terminal)}; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)`
+								: failedTerminalAdvisoryOutcome(record, terminal),
 							putAdvisory,
 						),
 					);
@@ -1371,7 +1371,10 @@ export function createBackgroundCompletionObserver(opts: {
 								};
 							}
 							if (session) {
-								pushAdvisory(session, stored.message);
+								// 2026-12-03: the verdict rides the durable closeout
+								// advisory slot (injected directly by the durable
+								// background advisory transform); only the session
+								// reason flag is set here.
 								session.lastDelegationReason = 'critic_consultation';
 							}
 							return { status: 'persisted' };
@@ -1419,12 +1422,9 @@ export function createBackgroundCompletionObserver(opts: {
 									reason: `pipeline advisory could not be durably established for ${record.correlationId}`,
 								};
 							}
-							const session = swarmState.agentSessions.get(
-								record.parentSessionId,
-							);
-							if (session) {
-								pushAdvisory(session, stored.message);
-							}
+							// 2026-12-03: the continuation rides the durable closeout
+							// advisory slot (injected directly by the durable
+							// background advisory transform) — no session-queue push.
 							return { status: 'persisted' };
 						},
 					);
@@ -3276,8 +3276,19 @@ async function establishBackgroundAdvisory(
 }
 
 /**
- * Best-effort in-memory delivery of an established advisory to a live parent
- * session (fast path only — the durable store is the obligation).
+ * Best-effort in-memory cleanup of an established advisory's legacy
+ * session-queue remnants (fast path only — the durable store is the
+ * obligation).
+ *
+ * 2026-12-03 (consumer field incident, session 4cf2e1b2): this used to ALSO
+ * pushAdvisory the message onto the parent session's pendingAdvisoryMessages
+ * for the guardrails drain to deliver. That channel requires an in-memory
+ * agentSessions entry AND an architect-classified session — the incident
+ * session had neither, so nothing was ever delivered. Durable advisories now
+ * inject DIRECTLY in the durable background advisory transform
+ * (src/index.ts), which depends on neither; pushing here as well would
+ * double-deliver whenever the old channel does work. Only the legacy-transfer
+ * queue cleanup remains.
  */
 function deliverAdvisoryToSession(
 	record: BackgroundDelegationRecord,
@@ -3302,7 +3313,6 @@ function deliverAdvisoryToSession(
 				]);
 			}
 		}
-		pushAdvisory(session, message);
 	}
 }
 
@@ -3353,6 +3363,38 @@ function parentAdvisoryEffect(
 		deliverAdvisoryToSession(record, eventId, establishment);
 		return { status: 'persisted' };
 	};
+}
+
+/**
+ * 2026-12-03 (consumer field incident, session 4cf2e1b2): a sweep-flipped
+ * 'stale' terminal published the bare outcome "failed." — the parent learned
+ * neither WHY the result was not recorded nor what to do (the #4014
+ * reason+remedy enrichment only covered the freshness pre-flip arm; the
+ * sweep's own liveness reason lives in the typed terminal's result.error).
+ * Name that reason and the re-dispatch remedy for stale terminals; every
+ * other non-completed status keeps its historical one-word label.
+ */
+function failedTerminalAdvisoryOutcome(
+	record: BackgroundDelegationRecord,
+	terminal: { status: string; result?: BackgroundDelegationResult | null },
+): string {
+	if (terminal.status !== 'stale') {
+		return terminal.status === 'cancelled' ? 'cancelled' : 'failed';
+	}
+	const rawReason =
+		typeof terminal.result?.error === 'string' && terminal.result.error !== ''
+			? terminal.result.error
+			: 'lane presumed stale without a terminal event';
+	const reason =
+		rawReason.length > 180 ? `${rawReason.slice(0, 177)}…` : rawReason;
+	const target =
+		record.normalizedAgent === 'coder'
+			? 'task'
+			: record.normalizedAgent === 'reviewer' ||
+				  record.normalizedAgent === 'test_engineer'
+				? 'gate'
+				: 'delegation';
+	return `stale — result not recorded (${reason}). Remedy: re-dispatch the ${target} if its result is still needed; a completion arriving after a stale flip can no longer settle this record`;
 }
 
 function errorCode(error: unknown): string | null {

@@ -184,6 +184,11 @@ import {
 	deleteStoredInputArgs,
 	setStoredInputArgs,
 } from './hooks/guardrails.js';
+import {
+	ADVISORY_TRUNCATION_NOTE,
+	MAX_ADVISORY_BLOCK_BYTES,
+	boundAdvisoryBytes,
+} from './hooks/guardrails/messages-transform.js';
 import { createHivePromoterHook } from './hooks/hive-promoter.js';
 import {
 	isSessionBoundArchitect,
@@ -242,13 +247,15 @@ import { createSteeringConsumedHook } from './hooks/steering-consumed.js';
 // the hook factories; the dispose-fence helper is a lifecycle utility used
 // solely by this file's dispose block (PR #2588 bot finding 7).
 import { cancelDeferredMaintenanceScans } from './hooks/system-enhancer';
-import type { GuidanceMessage } from './hooks/system-guidance-carrier.js';
 import {
 	appendGuidanceCarrier,
 	deliveredGuidanceDelta,
+	ensureGuidanceCarrier,
 	guidanceCarrierEnvelopeTokens,
 	messageTextOf,
 	moveGuidanceCarriersToEnd,
+	prependGuidanceText,
+	type GuidanceMessage,
 } from './hooks/system-guidance-carrier.js';
 import { createSystemRenderBoundaryHook } from './hooks/system-render-boundary.js';
 import {
@@ -2721,9 +2728,6 @@ async function initializeOpenCodeSwarm(
 			return;
 		}
 		const session = swarmState.agentSessions.get(mctx.sessionID);
-		const pendingBefore = session
-			? [...(session.pendingAdvisoryMessages ?? [])]
-			: undefined;
 		// Snapshot guardrails-affected session flags so a failed advisory
 		// injection can fully undo guardrails' one-shot side effects (e.g.
 		// resumeModelAdvisoryDone, configModelAdvisoryDone). Without this,
@@ -2746,10 +2750,43 @@ async function initializeOpenCodeSwarm(
 			? structuredClone(output.messages)
 			: undefined;
 		try {
-			if (session) {
-				for (const message of prepared.messages) {
-					pushAdvisory(session, message);
-				}
+			// 2026-12-03 (consumer field incident, session 4cf2e1b2): inject the
+			// prepared advisories DIRECTLY into this request. The old path pushed
+			// them onto the parent session's pendingAdvisoryMessages and relied
+			// on the guardrails drain — which requires an in-memory
+			// agentSessions entry AND an architect-classified session. The
+			// incident session (a v2 host main session whose seeding events were
+			// never observed by this process) had neither, so every durable
+			// advisory — including the #4014 stale reason+remedy notices — sat
+			// at state=pending forever and the parent only learned of lost
+			// verdicts by polling check_gate_status. The durable record itself
+			// proves this session is a swarm parent; the injection no longer
+			// depends on session-state identity or classification.
+			const carrier = ensureGuidanceCarrier(
+				(output.messages ?? []) as unknown as GuidanceMessage[],
+				'background-advisories',
+			);
+			// Same hygiene the guardrails drain applies at its choke point: drop
+			// blank entries, collapse exact duplicates, and bound the block
+			// keep-latest by bytes. The [ADVISORIES] wrapper format is
+			// load-bearing — acknowledgeObservedBackgroundAdvisories parses it to
+			// commit delivery once a later request reflects the text back.
+			const seenAdvisories = new Set<string>();
+			const cleanedAdvisories: string[] = [];
+			for (const message of prepared.messages) {
+				if (!message.trim()) continue;
+				if (seenAdvisories.has(message)) continue;
+				seenAdvisories.add(message);
+				cleanedAdvisories.push(message);
+			}
+			const { kept, truncated } = boundAdvisoryBytes(
+				cleanedAdvisories,
+				MAX_ADVISORY_BLOCK_BYTES,
+			);
+			if (kept.length > 0) {
+				const headerNote = truncated ? `${ADVISORY_TRUNCATION_NOTE}\n` : '';
+				const advisoryBlock = `[ADVISORIES]\n${headerNote}${kept.join('\n---\n')}\n[/ADVISORIES]\n`;
+				prependGuidanceText(carrier, 'background-advisories', advisoryBlock);
 			}
 			await guardrailsHooks.messagesTransform(input, output);
 			const delivered = prepared.messages.every((message) =>
@@ -2766,9 +2803,6 @@ async function initializeOpenCodeSwarm(
 				throw new Error('durable background advisory insertion failed');
 			}
 		} catch (error) {
-			if (session && pendingBefore) {
-				session.pendingAdvisoryMessages = pendingBefore;
-			}
 			// Restore guardrails-specific session flags to their pre-guardrails
 			// state so a retry does not skip one-shot advisories (PRR-001).
 			if (session && guardrailsSnapshot) {
