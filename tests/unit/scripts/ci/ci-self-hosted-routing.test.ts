@@ -457,8 +457,13 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			// itself reads BUN_INSTALL_CACHE_DIR (issue #3999). Without it every
 			// job on a host still writes the live ~/.bun/install/cache even
 			// though the archive is restored elsewhere.
-			expect(first.run).toContain(
-				'BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache',
+			// Pin the whole line: a substring check also passes for a longer path
+			// or for an echo that never reaches GITHUB_ENV.
+			const runLines = String(first.run)
+				.split('\n')
+				.map((l) => l.trim());
+			expect(runLines, `${name} exports BUN_INSTALL_CACHE_DIR`).toContain(
+				'echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
 			);
 		}
 	});

@@ -1,4 +1,4 @@
-# `ci`: every pool-routed job exports `BUN_INSTALL_CACHE_DIR`, the cache variable `bun install` reads
+# `ci`: every pool-routed `ci.yml` job exports `BUN_INSTALL_CACHE_DIR`, the cache variable `bun install` reads
 
 ## What changed
 
