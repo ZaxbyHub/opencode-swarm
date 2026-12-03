@@ -2256,7 +2256,7 @@ documented under [Real-Time Learning Nudges](#real-time-learning-nudges).
 | `contradiction_quarantine_window_days` | integer | `30` | > 0 | Window, in days, for counting `contradicted` events. |
 | `promoted_demotion_min_negative_phases` | integer | `3` | > 0 | Consecutive net-negative phase evaluations required to demote a `promoted` entry to `established`. |
 | `promoted_demotion_signal_threshold` | number | `-0.3` | -1–1 | Outcome-signal threshold at or below which a promoted entry's negative-phase count increments. Defaults to `OUTCOME_BLOCK_THRESHOLD`, the same value that blocks promotion. |
-| `promotion_min_terminal_applications` | number | `1` | 0–100 | Minimum validated terminal-application receipts for the `validated_terminal_applications` promotion gate. The default `1` activates the gate; `0` opts out (neither credits nor blocks). |
+| `promotion_min_terminal_applications` | number | `1` | 0–100 | Minimum independent validated terminal-application receipts for the `validated_terminal_applications` promotion gate. The default `1` activates the gate; `0` opts out (neither credits nor blocks). |
 | `promotion_min_distinct_cohorts` | number | `0` | 0–50 | Minimum distinct canonical cohort ids among those receipts. |
 | `promotion_require_actionable` | boolean | `true` | — | Require an actionable directive before promotion; see the [Real-Time Learning Nudges](#real-time-learning-nudges) table below. |
 | `realtime_learning_nudge.*` | object | see section | — | Architect-only in-session learning nudge (`enabled`, `first_after_tool_calls`, `repeat_after_tool_calls`). |

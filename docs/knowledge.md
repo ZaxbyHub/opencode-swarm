@@ -290,7 +290,7 @@ All keys live under `knowledge.*` in your config (see `KnowledgeConfigSchema` in
 | `contradiction_quarantine_window_days` | int | 30 | Window in days for counting `contradicted` events |
 | `promoted_demotion_min_negative_phases` | int | 3 | Consecutive net-negative phase evaluations before a `promoted` entry is demoted to `established` |
 | `promoted_demotion_signal_threshold` | float | -0.3 (`OUTCOME_BLOCK_THRESHOLD`) | Outcome-signal level at or below which a promoted entry's negative-phase counter increments |
-| `promotion_min_terminal_applications` | int | 0 | Validated terminal-application receipts required for the `validated_terminal_applications` promotion gate |
+| `promotion_min_terminal_applications` | int | 1 | Independent validated terminal-application receipts required for the `validated_terminal_applications` promotion gate; `0` opts out |
 | `promotion_min_distinct_cohorts` | int | 0 | Distinct canonical cohort ids required among those receipts |
 | `promotion_require_actionable` | bool | `true` | Require an actionable directive before promotion; prose-only lessons stay in the swarm tier |
 | `realtime_learning_nudge.enabled` | bool | `true` | Architect-only in-session nudge to capture durable lessons |

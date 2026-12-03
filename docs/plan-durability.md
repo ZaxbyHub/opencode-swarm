@@ -155,8 +155,10 @@ in-tree producer today and are accepted by the reader only), and each line is an
 independent example, so every line shows `"seq":1`; in a real ledger `seq` increases by
 one per appended event. The reader does not recompute or compare the hashes: it accepts
 any line that parses and passes the structural checks above, so a structurally valid
-hand-edited line is not rejected on read. Writers compare only the tail event's
-`plan_hash_after` with the hash they expect before appending.
+hand-edited line is not rejected on read. Writers guard appends with separate
+optional checks in `appendLedgerEvent`: `expectedSeq` against the tail `seq`,
+`expectedHash` against the current `plan.json` hash, and, for stale-projection
+recovery only, `expectedLedgerHash` against the tail event's `plan_hash_after`.
 
 ```json
 {"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_created","source":"initLedger","payload":{"plan_epoch":"<uuid>","plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
