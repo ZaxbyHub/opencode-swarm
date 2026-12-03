@@ -156,8 +156,11 @@ independent example, so every line shows `"seq":1`; in a real ledger `seq` incre
 one per appended event. Line parsing (`isStructurallyValidLedgerEvent`) checks structure only and
 does not verify the hash chain line by line. Hand edits are still not safe: after
 cutover the JSONL is rewritten from SQLite, in `file_shadow` mode a divergent file is
-recorded as parity `diverged`, and startup `loadPlan` rebuilds when the tail hash does
-not match `plan.json`. Writers guard appends with separate
+recorded as parity `diverged`, and the first `loadPlan` for a workspace in a process rebuilds
+`plan.json` from the ledger when the tail hash does not match it, unless the ledger
+belongs to a different plan identity (treated as a migration; no rebuild) or replay
+stops at a malformed line (`plan.json` is kept and marked stale instead;
+`src/plan/manager.ts:889-940`). Writers guard appends with separate
 optional checks in `appendLedgerEvent`: `expectedSeq` against the tail `seq`,
 `expectedHash` against the current `plan.json` hash, and, for stale-projection
 recovery only, `expectedLedgerHash` against the tail event's `plan_hash_after`.
