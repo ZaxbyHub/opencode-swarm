@@ -475,7 +475,8 @@ function snapshotCleanupTarget(
  * something now occupies the original name, in which case it is left where
  * it is and the error says where. Residual: a swap of the renamed directory
  * between the last identity check and an unlink is still possible, because
- * Node has no handle-relative unlink.
+ * Node has no handle-relative unlink; the unlink retry schedule (up to about
+ * 385ms per locked file) widens that window.
  */
 function removePlainPromptsDirectory(
 	canonicalTarget: string,

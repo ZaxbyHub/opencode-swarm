@@ -11,11 +11,13 @@ const roots: string[] = [];
 // wrappers), not raw fs stand-ins, so later tests run the real code.
 const originalSeams = { ..._test_exports.cleanupFs };
 const originalAtomicUnlink = atomicInternals.unlinkSync;
+const originalAtomicRename = atomicInternals.renameSync;
 
 afterEach(() => {
 	for (const root of roots.splice(0)) safeRmRecursive(root);
 	Object.assign(_test_exports.cleanupFs, originalSeams);
 	atomicInternals.unlinkSync = originalAtomicUnlink;
+	atomicInternals.renameSync = originalAtomicRename;
 });
 
 function makeTarget(): { configDir: string; target: string } {
@@ -338,5 +340,28 @@ describe('plain-prompts directory delete is never recursive', () => {
 			'ENOTEMPTY: directory not empty (after removing 2 prompt file(s)); left at ',
 		);
 		expect(fs.readFileSync(prompts, 'utf8')).toBe('appeared');
+	});
+
+	test('put-back is a single rename attempt', () => {
+		const { root, prompts } = makePrompts();
+		fs.writeFileSync(path.join(prompts, 'notes.txt'), 'x');
+		const calls: string[] = [];
+		atomicInternals.renameSync = (from, to) => {
+			calls.push(to);
+			if (calls.length === 1) return fs.renameSync(from, to);
+			const error = new Error('EBUSY: locked') as NodeJS.ErrnoException;
+			error.code = 'EBUSY';
+			throw error;
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toContain('not a prompts directory (found notes.txt)');
+		expect(result.error).toContain('left at');
+		expect(calls).toEqual([calls[0], prompts]);
 	});
 });
