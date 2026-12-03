@@ -274,7 +274,7 @@ export function isSafeLockFilePath(p: string): boolean {
 /**
  * Safety guard for the `uninstall --clean` deletion of PROMPTS_DIR
  * (`<PLUGIN_CONFIG_DIR>/opencode-swarm`, a DIRECTORY removed recursively) and
- * of the legacy `<HOST_CONFIG_DIR>/opencode-swarm` left by older installers.
+ * of the legacy `<HOST_CONFIG_DIR>/opencode-swarm`, where older installers wrote custom prompts.
  *
  * This is a SEPARATE guard from isSafeCachePath — it is NOT reused because
  * isSafeCachePath's layer-4 requires parent ∈ {packages, node_modules} and
@@ -717,17 +717,16 @@ function sortKeysDeep(value: unknown): unknown {
  * True when two config-directory paths name the same directory, either
  * lexically or (when both exist) after canonicalization, so a symlink or
  * junction alias of the plugin dir is not mistaken for a separate host dir.
+ * Canonicalized with canonicalForContainment, so a Windows 8.3 short-name
+ * alias of the plugin dir also compares equal to it.
  */
 function isSameConfigDir(left: string, right: string): boolean {
 	if (normalizePathForComparison(left) === normalizePathForComparison(right)) {
 		return true;
 	}
-	const canonicalLeft = safeRealpathSync(left, left);
-	const canonicalRight = safeRealpathSync(right, right);
-	if (canonicalLeft === null || canonicalRight === null) return false;
 	return (
-		normalizePathForComparison(canonicalLeft) ===
-		normalizePathForComparison(canonicalRight)
+		normalizePathForComparison(canonicalForContainment(left)) ===
+		normalizePathForComparison(canonicalForContainment(right))
 	);
 }
 
@@ -736,7 +735,8 @@ function isSameConfigDir(left: string, right: string): boolean {
  * `<project>/.opencode/opencode-swarm.json` as the project config
  * (src/config/loader.ts), so a plugin config there is live, not a leftover.
  * `~/.opencode` is OpenCode's user-level tree, not a project dir, so it is
- * excluded. Windows folds case, matching normalizePathForComparison.
+ * excluded, including through a link alias that is itself named `.opencode`.
+ * Windows folds case, matching normalizePathForComparison.
  */
 function isProjectOpencodeDir(dir: string): boolean {
 	const resolved = path.resolve(dir);
@@ -746,15 +746,22 @@ function isProjectOpencodeDir(dir: string): boolean {
 			? base.toLowerCase() === '.opencode'
 			: base === '.opencode';
 	if (!isOpencode) return false;
-	return (
-		normalizePathForComparison(resolved) !==
-		normalizePathForComparison(path.join(os.homedir(), '.opencode'))
-	);
+	return !isHomeOpencodeDir(resolved);
 }
 
 /**
- * Plugin-owned artifacts an OLDER installer wrote into the host config dir
- * when OPENCODE_CONFIG_DIR was set. The plugin never reads them (its global
+ * True when `dir` is `~/.opencode`, lexically or through a symlink/junction
+ * alias. The plugin still reads `~/.opencode/opencode-swarm.json` as a
+ * project config when OpenCode runs from the home directory itself.
+ */
+function isHomeOpencodeDir(dir: string): boolean {
+	return isSameConfigDir(dir, path.join(os.homedir(), '.opencode'));
+}
+
+/**
+ * Plugin artifact paths in the host config dir, where an OLDER installer
+ * wrote them when OPENCODE_CONFIG_DIR was set (the paths alone do not prove
+ * who created what is there). The plugin never reads them (its global
  * readers use PLUGIN_CONFIG_DIR only). Returns null when the host dir IS the
  * plugin dir, because then these paths are the live artifacts, not legacy
  * copies. `pluginConfigPath` is null when the host dir is a project's
@@ -784,27 +791,65 @@ function isNonEmptyDirectory(dir: string): boolean {
 
 /**
  * True when both paths exist and resolve to the same filesystem entry, e.g.
- * a user linked the live plugin-dir path to the legacy host-dir copy.
+ * a user linked the live plugin-dir path to the legacy host-dir copy, or the
+ * override is a Windows 8.3 short-name alias (see canonicalForContainment).
  */
 function isSameExistingPath(left: string, right: string): boolean {
 	if (!fs.existsSync(left) || !fs.existsSync(right)) return false;
-	const canonicalLeft = safeRealpathSync(left, left);
-	const canonicalRight = safeRealpathSync(right, right);
-	if (canonicalLeft === null || canonicalRight === null) return false;
 	return (
-		normalizePathForComparison(canonicalLeft) ===
-		normalizePathForComparison(canonicalRight)
+		normalizePathForComparison(canonicalForContainment(left)) ===
+		normalizePathForComparison(canonicalForContainment(right))
 	);
 }
 
 /**
- * True when `dir` (canonicalized when it exists) is `target` or lies inside it.
+ * True when `dir` holds only regular `*.md` files (or nothing): the shape of a
+ * custom prompts directory, whose files the prompt loader reads as
+ * `<agent>.md` / `<agent>_append.md`. A subdirectory, a link, any other file,
+ * or an unreadable entry means it is something else (for example a repository
+ * clone that happens to be named `opencode-swarm`).
+ */
+function isPlainPromptsDirectory(dir: string): boolean {
+	let names: string[];
+	try {
+		names = fs.readdirSync(dir);
+	} catch {
+		return false;
+	}
+	for (const name of names) {
+		if (!name.endsWith('.md')) return false;
+		try {
+			// lstat: a symlink to a regular file is still refused.
+			if (!fs.lstatSync(path.join(dir, name)).isFile()) return false;
+		} catch {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Canonical form for containment checks. The native realpath expands Windows
+ * 8.3 short names (`OPENCO~1`) and normalizes case, which the JS realpath
+ * keeps as given; a short-name alias of a directory must compare equal to
+ * its long form. Falls back to the JS realpath, then to the input.
+ */
+function canonicalForContainment(p: string): string {
+	return (
+		safeRealpathSync(p, p, (target) => fs.realpathSync.native(target)) ??
+		safeRealpathSync(p, p) ??
+		p
+	);
+}
+
+/**
+ * True when `dir` is `target` or lies inside it, with both sides
+ * canonicalized (when they exist) by canonicalForContainment.
  */
 function containsConfigDir(target: string, dir: string): boolean {
-	const canonicalDir = safeRealpathSync(dir, dir) ?? dir;
 	const rel = path.relative(
-		normalizePathForComparison(target),
-		normalizePathForComparison(canonicalDir),
+		normalizePathForComparison(canonicalForContainment(target)),
+		normalizePathForComparison(canonicalForContainment(dir)),
 	);
 	if (rel === '') return true;
 	if (path.isAbsolute(rel)) return false;
@@ -813,10 +858,12 @@ function containsConfigDir(target: string, dir: string): boolean {
 }
 
 /**
- * Install-time notice for legacy plugin artifacts in the OPENCODE_CONFIG_DIR
- * host dir. Deliberately read-only: the user may have edited either copy, so
- * moving or merging is left to them; the warning names both paths. A legacy
- * path the live path already resolves to (a user-made link) is not reported.
+ * Install-time notice for plugin artifacts in the OPENCODE_CONFIG_DIR host
+ * dir. Deliberately read-only: the user may have edited either copy, so
+ * moving or merging is left to them; the warning names both paths. It does
+ * not claim an older installer wrote them, because the installer cannot tell.
+ * A legacy path the live path already resolves to (a user-made link) is not
+ * reported.
  */
 function warnAboutLegacyHostPluginArtifacts(): void {
 	const legacy = getLegacyHostPluginArtifacts();
@@ -828,26 +875,41 @@ function warnAboutLegacyHostPluginArtifacts(): void {
 	) {
 		console.warn(
 			[
-				`⚠ Found a plugin config left by an older installer at: ${legacy.pluginConfigPath}`,
-				'  opencode-swarm does not read plugin config from OPENCODE_CONFIG_DIR, so that file has no effect.',
+				`⚠ Found a plugin config at: ${legacy.pluginConfigPath}`,
+				'  opencode-swarm does not read its global plugin config from OPENCODE_CONFIG_DIR.',
+				...(isHomeOpencodeDir(HOST_CONFIG_DIR)
+					? [
+							'  It still applies as a project config when OpenCode runs from your home directory.',
+						]
+					: []),
 				`  To keep its settings, move or merge it into: ${PLUGIN_CONFIG_PATH}`,
 				'  (The installer did not change or move it.)',
 			].join('\n'),
 		);
 	}
 	// Older installers always created this directory, usually empty; only a
-	// directory that holds something is worth a warning.
+	// directory that holds something is worth a warning. A directory holding
+	// anything but regular *.md files is not treated as prompts, and
+	// uninstall --clean refuses to delete it (cleanupPluginOwnedFiles).
 	if (
 		isNonEmptyDirectory(legacy.promptsDir) &&
 		!isSameExistingPath(PROMPTS_DIR, legacy.promptsDir)
 	) {
 		console.warn(
-			[
-				`⚠ Found a custom prompts directory left by an older installer at: ${legacy.promptsDir}`,
-				'  opencode-swarm does not read custom prompts from OPENCODE_CONFIG_DIR, so those prompts have no effect.',
-				`  To keep them, move its files into: ${PROMPTS_DIR}`,
-				'  (The installer did not change or move it.)',
-			].join('\n'),
+			(isPlainPromptsDirectory(legacy.promptsDir)
+				? [
+						`⚠ Found a custom prompts directory at: ${legacy.promptsDir}`,
+						`  opencode-swarm reads custom prompts only from: ${PROMPTS_DIR}`,
+						'  Move any prompt files you want to keep there.',
+						'  (The installer did not change or move it.)',
+					]
+				: [
+						`⚠ Found a directory named opencode-swarm at: ${legacy.promptsDir}`,
+						'  It holds entries other than regular *.md files (for example a subdirectory or an OS metadata file), so it is not treated as a custom prompts directory and uninstall --clean leaves it in place.',
+						`  opencode-swarm reads custom prompts only from: ${PROMPTS_DIR}`,
+						'  (The installer did not change or move it.)',
+					]
+			).join('\n'),
 		);
 	}
 }
@@ -1296,6 +1358,12 @@ function cleanupBoundArtifact(spec: {
 	root: string;
 	kind: CleanupTargetKind;
 	guard: (canonical: string, root: string) => boolean;
+	/**
+	 * Refuse the recursive delete unless the directory holds only regular
+	 * `*.md` files. Set for the legacy host-dir prompts directory, whose
+	 * name alone does not prove the installer made it.
+	 */
+	requirePlainPromptsDir?: boolean;
 }): CleanupOutcome {
 	if (!fs.existsSync(spec.target)) return 'absent';
 	const canonical = safeRealpathSync(spec.target, spec.target);
@@ -1315,6 +1383,19 @@ function cleanupBoundArtifact(spec: {
 	) {
 		console.log(
 			`✗ Refused to remove ${spec.label} (contains a config directory): ${canonical}`,
+		);
+		return 'refused';
+	}
+	// <OPENCODE_CONFIG_DIR>/opencode-swarm may be anything the user keeps
+	// there (e.g. a repository clone when the override is a projects folder),
+	// so the legacy prompts delete requires the shape of a prompts directory.
+	if (
+		spec.kind === 'directory' &&
+		spec.requirePlainPromptsDir === true &&
+		!isPlainPromptsDirectory(canonical)
+	) {
+		console.log(
+			`✗ Refused to remove ${spec.label} (not a prompts directory): ${canonical}`,
 		);
 		return 'refused';
 	}
@@ -1349,9 +1430,10 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 		},
 	];
 
-	// Legacy copies an older installer wrote into the OPENCODE_CONFIG_DIR host
-	// dir. Only considered when that dir differs from the plugin dir, and bound
-	// to the host dir, never to the plugin dir.
+	// Legacy copies an older installer may have written into the
+	// OPENCODE_CONFIG_DIR host dir. Only considered when that dir differs from
+	// the plugin dir, and bound to the host dir, never to the plugin dir. The
+	// prompts directory is removed only when it holds nothing but *.md files.
 	const legacy = getLegacyHostPluginArtifacts();
 	if (legacy !== null) {
 		if (legacy.pluginConfigPath !== null) {
@@ -1369,6 +1451,7 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 			root: HOST_CONFIG_DIR,
 			kind: 'directory',
 			guard: isSafePromptsDir,
+			requirePlainPromptsDir: true,
 		});
 	}
 

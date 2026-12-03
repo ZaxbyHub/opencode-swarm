@@ -13,11 +13,17 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cliChildEnv } from '../../helpers/cli-child-env';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import {
+	shortPathOf,
+	tempVolumeHasShortNames,
+} from '../../helpers/win-short-path';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 const CLI_PATH = join(REPO_ROOT, 'src', 'cli', 'index.ts');
 const CLI_TIMEOUT_MS = 30_000;
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
+
+const SHORT_NAMES_SUPPORTED = await tempVolumeHasShortNames();
 
 async function runCLI(
 	args: string[],
@@ -269,5 +275,138 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 			'Refused to remove custom prompts (contains a config directory)',
 		);
 		expect(existsSync(join(nestedHost, 'opencode.json'))).toBe(true);
+	});
+
+	describe('regression: legacy prompts delete took any dir named opencode-swarm (P29-03)', () => {
+		test('a non-prompts directory (a repository clone) is refused and survives', async () => {
+			// Previous code recursively deleted <override>/opencode-swarm after
+			// only name/depth/parent checks, so a repository clone there (e.g.
+			// override = a projects folder) was destroyed by --clean.
+			const p = paths();
+			await mkdir(join(p.legacyPrompts, '.git'), { recursive: true });
+			await writeFile(join(p.legacyPrompts, '.git', 'HEAD'), 'ref: main\n');
+			await writeFile(join(p.legacyPrompts, 'README.md'), '# clone\n');
+
+			const result = await runCLI(['uninstall', '--clean'], env());
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toContain(
+				`Refused to remove legacy custom prompts (not a prompts directory): ${p.legacyPrompts}`,
+			);
+			expect(
+				await readFile(join(p.legacyPrompts, '.git', 'HEAD'), 'utf8'),
+			).toBe('ref: main\n');
+			expect(await readFile(join(p.legacyPrompts, 'README.md'), 'utf8')).toBe(
+				'# clone\n',
+			);
+		});
+
+		test('an empty legacy prompts directory is still removed', async () => {
+			const p = paths();
+			await mkdir(p.legacyPrompts, { recursive: true });
+
+			const result = await runCLI(['uninstall', '--clean'], env());
+
+			expect(result.stdout).toContain(
+				`Removed legacy custom prompts: ${p.legacyPrompts}`,
+			);
+			expect(existsSync(p.legacyPrompts)).toBe(false);
+		});
+	});
+
+	test('regression: refuses legacy prompts that contain the plugin dir (P29-17)', async () => {
+		// Only the PLUGIN_CONFIG_DIR half of the containment check covers this:
+		// XDG_CONFIG_HOME=<host>/opencode-swarm puts the live plugin dir inside
+		// the legacy prompts directory.
+		const p = paths();
+		const xdgInside = p.legacyPrompts;
+		const livePluginDir = join(xdgInside, 'opencode');
+		await mkdir(livePluginDir, { recursive: true });
+		await writeFile(join(livePluginDir, 'keep.txt'), 'keep\n');
+
+		const result = await runCLI(['uninstall', '--clean'], {
+			...env(),
+			XDG_CONFIG_HOME: xdgInside,
+		});
+
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toContain(
+			`Refused to remove legacy custom prompts (contains a config directory): ${p.legacyPrompts}`,
+		);
+		expect(await readFile(join(livePluginDir, 'keep.txt'), 'utf8')).toBe(
+			'keep\n',
+		);
+	});
+
+	// P29-15: the JS realpath keeps 8.3 short names, so a short-form override
+	// nested in the prompts dir escaped the containment check and its
+	// opencode.json was deleted with the prompts directory.
+	test.skipIf(!SHORT_NAMES_SUPPORTED)(
+		'regression: refuses a prompts directory holding an 8.3 short-name override (P29-15)',
+		async () => {
+			const p = paths();
+			await mkdir(join(p.prompts, 'host'), { recursive: true });
+			await writeFile(
+				join(p.prompts, 'host', 'opencode.json'),
+				'{"plugin":["opencode-swarm"]}\n',
+			);
+			const shortPrompts = await shortPathOf(p.prompts);
+			expect(shortPrompts.toLowerCase()).not.toBe(p.prompts.toLowerCase());
+
+			const result = await runCLI(
+				['uninstall', '--clean'],
+				env(join(shortPrompts, 'host')),
+			);
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).toContain(
+				'Refused to remove custom prompts (contains a config directory)',
+			);
+			expect(existsSync(join(p.prompts, 'host', 'opencode.json'))).toBe(true);
+		},
+	);
+
+	describe('regression: ~/.opencode override classified as a project dir (P29-02, P29-16)', () => {
+		// <home>/.opencode is OpenCode's user-level tree, so its
+		// opencode-swarm.json is a leftover that --clean removes. Previous code
+		// compared only the lexical path, so a link alias named .opencode was
+		// treated as a project dir and its plugin config was left behind.
+		let homeDir: string;
+		let homeOpencode: string;
+
+		beforeEach(async () => {
+			homeDir = canonicalMkdtemp('opencode-swarm-unsplit-home-');
+			homeOpencode = join(homeDir, '.opencode');
+			await mkdir(homeOpencode, { recursive: true });
+			await writeFile(join(homeOpencode, 'opencode-swarm.json'), '{}\n');
+		});
+
+		afterEach(async () => {
+			await rm(homeDir, { recursive: true, force: true });
+		});
+
+		for (const viaAlias of [false, true]) {
+			test(`${viaAlias ? 'a link alias of' : 'the lexical'} ~/.opencode: --clean removes its plugin config`, async () => {
+				let override = homeOpencode;
+				if (viaAlias) {
+					override = join(hostDir, '.opencode');
+					symlinkSync(homeOpencode, override, DIR_LINK_TYPE);
+				}
+
+				const result = await runCLI(['uninstall', '--clean'], {
+					...env(override),
+					HOME: homeDir,
+					USERPROFILE: homeDir,
+				});
+
+				expect(result.exitCode).toBe(0);
+				expect(result.stdout).toContain(
+					`Removed legacy plugin config: ${join(homeOpencode, 'opencode-swarm.json')}`,
+				);
+				expect(existsSync(join(homeOpencode, 'opencode-swarm.json'))).toBe(
+					false,
+				);
+			});
+		}
 	});
 });

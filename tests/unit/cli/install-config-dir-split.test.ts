@@ -6,11 +6,11 @@
  * (`opencode-swarm.json`) and custom prompts directory are read only from
  * `$XDG_CONFIG_HOME/opencode` by src/config/loader.ts. These tests pin that
  * the installer writes each file where its reader looks, and that legacy
- * plugin files an older installer left in the override dir are reported, not
- * moved.
+ * plugin files found in the override dir (where older installers wrote them)
+ * are reported, not moved.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, symlinkSync } from 'node:fs';
+import { existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadAgentPrompt, loadPluginConfig } from '../../../src/config/loader';
@@ -20,6 +20,26 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 const CLI_PATH = join(REPO_ROOT, 'src', 'cli', 'index.ts');
 const CLI_TIMEOUT_MS = 30_000;
+const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
+// Every legacy-artifact warning variant ends with this line, so its absence
+// proves no such warning was printed.
+const LEGACY_NOTICE = 'The installer did not change or move it';
+
+/** File symlinks need a privilege on Windows (EPERM without it). */
+function canCreateFileSymlink(): boolean {
+	const dir = canonicalMkdtemp('opencode-swarm-split-symprobe-');
+	try {
+		writeFileSync(join(dir, 'target'), '');
+		symlinkSync(join(dir, 'target'), join(dir, 'link'), 'file');
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EPERM') return false;
+		throw error;
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 
 async function runCLI(
 	args: string[],
@@ -109,7 +129,7 @@ describe('CLI install — host vs plugin config directories', () => {
 		expect(existsSync(join(pluginDir, 'opencode-swarm.json'))).toBe(true);
 		expect(existsSync(join(pluginDir, 'opencode-swarm'))).toBe(true);
 		expect(existsSync(join(hostDir, 'opencode.json'))).toBe(false);
-		expect(result.stderr).not.toContain('older installer');
+		expect(result.stderr).not.toContain(LEGACY_NOTICE);
 		expect(printedPath(result.stdout, 'OpenCode config:')).toBe(
 			join(pluginDir, 'opencode.json'),
 		);
@@ -229,20 +249,24 @@ describe('CLI install — host vs plugin config directories', () => {
 			const result = await runCLI(['install'], env(true));
 
 			expect(result.exitCode).toBe(0);
+			// The installer cannot tell who created these, so it must not claim
+			// an older installer did (P29-03).
+			expect(result.stderr).not.toContain('older installer');
 			expect(result.stderr).toContain(
-				`Found a plugin config left by an older installer at: ${legacyConfig}`,
+				`Found a plugin config at: ${legacyConfig}`,
 			);
 			expect(result.stderr).toContain(
-				'does not read plugin config from OPENCODE_CONFIG_DIR',
+				'does not read its global plugin config from OPENCODE_CONFIG_DIR',
 			);
+			expect(result.stderr).not.toContain('runs from your home directory');
 			expect(result.stderr).toContain(
 				`move or merge it into: ${join(pluginDir, 'opencode-swarm.json')}`,
 			);
 			expect(result.stderr).toContain(
-				`Found a custom prompts directory left by an older installer at: ${legacyPrompts}`,
+				`Found a custom prompts directory at: ${legacyPrompts}`,
 			);
 			expect(result.stderr).toContain(
-				`move its files into: ${join(pluginDir, 'opencode-swarm')}`,
+				`reads custom prompts only from: ${join(pluginDir, 'opencode-swarm')}`,
 			);
 
 			// Untouched in place, and nothing copied across.
@@ -259,6 +283,25 @@ describe('CLI install — host vs plugin config directories', () => {
 			).toBe(false);
 		});
 
+		test('a non-prompts directory named opencode-swarm is not called a prompts directory', async () => {
+			// E.g. a repository clone when the override is a projects folder.
+			const clone = join(hostDir, 'opencode-swarm');
+			await mkdir(join(clone, '.git'), { recursive: true });
+			await writeFile(join(clone, 'README.md'), '# clone\n');
+
+			const result = await runCLI(['install'], env(true));
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stderr).not.toContain('Found a custom prompts directory');
+			expect(result.stderr).toContain(
+				`Found a directory named opencode-swarm at: ${clone}`,
+			);
+			expect(result.stderr).toContain('uninstall --clean leaves it in place');
+			expect(await readFile(join(clone, 'README.md'), 'utf8')).toBe(
+				'# clone\n',
+			);
+		});
+
 		test('no warning when the override names the plugin dir itself', async () => {
 			await mkdir(pluginDir, { recursive: true });
 			await writeFile(join(pluginDir, 'opencode-swarm.json'), '{}\n');
@@ -269,7 +312,7 @@ describe('CLI install — host vs plugin config directories', () => {
 			});
 
 			expect(result.exitCode).toBe(0);
-			expect(result.stderr).not.toContain('older installer');
+			expect(result.stderr).not.toContain(LEGACY_NOTICE);
 			expect(existsSync(join(pluginDir, 'opencode.json'))).toBe(true);
 		});
 
@@ -277,11 +320,7 @@ describe('CLI install — host vs plugin config directories', () => {
 			await mkdir(pluginDir, { recursive: true });
 			await writeFile(join(pluginDir, 'opencode-swarm.json'), '{}\n');
 			const alias = join(hostDir, 'plugin-dir-alias');
-			symlinkSync(
-				pluginDir,
-				alias,
-				process.platform === 'win32' ? 'junction' : 'dir',
-			);
+			symlinkSync(pluginDir, alias, DIR_LINK_TYPE);
 
 			const result = await runCLI(['install'], {
 				...env(false),
@@ -289,7 +328,7 @@ describe('CLI install — host vs plugin config directories', () => {
 			});
 
 			expect(result.exitCode).toBe(0);
-			expect(result.stderr).not.toContain('older installer');
+			expect(result.stderr).not.toContain(LEGACY_NOTICE);
 		});
 
 		test('an empty leftover prompts directory is not reported', async () => {
@@ -298,7 +337,7 @@ describe('CLI install — host vs plugin config directories', () => {
 			const result = await runCLI(['install'], env(true));
 
 			expect(result.exitCode).toBe(0);
-			expect(result.stderr).not.toContain('custom prompts directory left by');
+			expect(result.stderr).not.toContain(LEGACY_NOTICE);
 		});
 
 		test('a project .opencode override: its live config is not reported, its unread prompts are', async () => {
@@ -316,9 +355,9 @@ describe('CLI install — host vs plugin config directories', () => {
 			});
 
 			expect(result.exitCode).toBe(0);
-			expect(result.stderr).not.toContain('plugin config left by');
+			expect(result.stderr).not.toContain('Found a plugin config at');
 			expect(result.stderr).toContain(
-				`custom prompts directory left by an older installer at: ${join(projectOpencode, 'opencode-swarm')}`,
+				`Found a custom prompts directory at: ${join(projectOpencode, 'opencode-swarm')}`,
 			);
 			expect(
 				await readFile(join(projectOpencode, 'opencode-swarm.json'), 'utf8'),
@@ -333,13 +372,78 @@ describe('CLI install — host vs plugin config directories', () => {
 			symlinkSync(
 				legacyPrompts,
 				join(pluginDir, 'opencode-swarm'),
-				process.platform === 'win32' ? 'junction' : 'dir',
+				DIR_LINK_TYPE,
 			);
 
 			const result = await runCLI(['install'], env(true));
 
 			expect(result.exitCode).toBe(0);
-			expect(result.stderr).not.toContain('custom prompts directory left by');
+			expect(result.stderr).not.toContain(LEGACY_NOTICE);
 		});
+
+		// P29-18: the file half of the link suppression. Skipped where file
+		// symlinks need a privilege the runner lacks (Windows EPERM).
+		test.skipIf(!FILE_SYMLINKS_SUPPORTED)(
+			'a leftover plugin config file that links to the live one is not reported',
+			async () => {
+				await mkdir(pluginDir, { recursive: true });
+				const live = join(pluginDir, 'opencode-swarm.json');
+				await writeFile(live, '{}\n');
+				symlinkSync(live, join(hostDir, 'opencode-swarm.json'), 'file');
+
+				const result = await runCLI(['install'], env(true));
+
+				expect(result.exitCode).toBe(0);
+				expect(result.stdout).toContain('Plugin config already exists at:');
+				expect(result.stderr).not.toContain('Found a plugin config at');
+			},
+		);
+	});
+
+	describe('regression: ~/.opencode override classified as a project dir (P29-02, P29-16)', () => {
+		// The child's home is pinned per test, so <home>/.opencode is the
+		// user-level tree, whose opencode-swarm.json is a leftover, not a live
+		// project config. Previous code compared only the lexical path, so a
+		// link alias named .opencode was treated as a project dir and its
+		// leftover plugin config was never reported.
+		let homeDir: string;
+		let homeOpencode: string;
+
+		beforeEach(async () => {
+			homeDir = canonicalMkdtemp('opencode-swarm-split-home-');
+			homeOpencode = join(homeDir, '.opencode');
+			await mkdir(homeOpencode, { recursive: true });
+			await writeFile(join(homeOpencode, 'opencode-swarm.json'), '{}\n');
+		});
+
+		afterEach(async () => {
+			await rm(homeDir, { recursive: true, force: true });
+		});
+
+		for (const viaAlias of [false, true]) {
+			test(`${viaAlias ? 'a link alias of' : 'the lexical'} ~/.opencode: its plugin config is reported`, async () => {
+				let override = homeOpencode;
+				if (viaAlias) {
+					override = join(hostDir, '.opencode');
+					symlinkSync(homeOpencode, override, DIR_LINK_TYPE);
+				}
+
+				const result = await runCLI(['install'], {
+					...env(false),
+					HOME: homeDir,
+					USERPROFILE: homeDir,
+					OPENCODE_CONFIG_DIR: override,
+				});
+
+				expect(result.exitCode).toBe(0);
+				expect(result.stderr).toContain(
+					`Found a plugin config at: ${join(override, 'opencode-swarm.json')}`,
+				);
+				// P29-04: it is still read when OpenCode runs from home.
+				expect(result.stderr).toContain(
+					'It still applies as a project config when OpenCode runs from your home directory.',
+				);
+			});
+		}
 	});
 });
