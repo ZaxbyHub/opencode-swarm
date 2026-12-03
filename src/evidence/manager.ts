@@ -249,7 +249,9 @@ export async function saveEvidence(
 				undefined,
 				_internals.readEvidenceFile,
 				false,
-			);
+			).catch(() => {
+				throw new EvidenceBundleRecoveryError(evidencePath);
+			});
 			if (existingContent === null) {
 				// The optional-artifact reader also returns null on read failures.
 				// A writer may initialize a bundle only when the target is absent.
@@ -271,8 +273,15 @@ export async function saveEvidence(
 							? _internals.wrapFlatRetrospective(parsed, sanitizedTaskId)
 							: parsed,
 					);
-				} catch {
-					throw new EvidenceBundleRecoveryError(evidencePath);
+				} catch (error) {
+					throw new EvidenceBundleRecoveryError(
+						evidencePath,
+						new Error(
+							error instanceof SyntaxError
+								? 'Invalid evidence JSON'
+								: 'Invalid evidence schema',
+						),
+					);
 				}
 			} else {
 				// Create new bundle
