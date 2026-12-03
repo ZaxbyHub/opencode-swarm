@@ -113,6 +113,12 @@ describe('CLI install idempotency (issue #2493)', () => {
 			expect(existsSync(join(tempDir, 'opencode', 'opencode.json'))).toBe(
 				false,
 			);
+			// The plugin's own config is read from $XDG_CONFIG_HOME/opencode only,
+			// so the installer writes it there, never into the override.
+			expect(existsSync(join(tempDir, 'opencode', 'opencode-swarm.json'))).toBe(
+				true,
+			);
+			expect(existsSync(join(altDir, 'opencode-swarm.json'))).toBe(false);
 		} finally {
 			await rm(altDir, { recursive: true, force: true });
 		}
