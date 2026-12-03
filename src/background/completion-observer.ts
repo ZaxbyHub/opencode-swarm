@@ -1523,7 +1523,19 @@ export function createBackgroundCompletionObserver(opts: {
 						record.callID,
 					);
 					discardScopeForRecord(record);
-					await publishAdvisory(directory, record, terminal.eventId, 'stale');
+					// Silent-loss fence (consumer field incident 2026-12-01): the
+					// bare 'stale' outcome hid WHY the verdict was not recorded
+					// and what to do — the architect learned of the lost gate
+					// receipt only from check_gate_status missing_gates. Name the
+					// freshness reason and the re-dispatch remedy.
+					await publishAdvisory(
+						directory,
+						record,
+						terminal.eventId,
+						`stale — ${record.normalizedAgent} verdict not recorded (${
+							freshness.reason || 'workspace changed while the gate was running'
+						}). Remedy: re-dispatch the gate; a clean post-commit tree settles on the first attempt`,
+					);
 					return;
 				}
 			}
@@ -1629,6 +1641,16 @@ export function createBackgroundCompletionObserver(opts: {
 							| import('../hooks/review-receipt-collector.js').ReviewerReceiptValidationOptions
 							| undefined,
 					});
+					// NOTE: a stale Stage B gate verdict is published parent-visibly
+					// by the pre-ingestion freshness flip above (reason + re-dispatch
+					// remedy, consumer field incident 2026-12-01). There is no second
+					// advisory here: putPendingBackgroundAdvisory only persists an
+					// advisory whose eventId EXACTLY matches the record's terminal
+					// eventId (one-advisory-per-event contract), so a suffixed key
+					// would be unwired; the retryable arm instead persists the failure
+					// reason durably (recordDelegationIngestionResult below, F3) and
+					// the bounded re-drive ends in the visible ingestion_commit-failed
+					// give-up closeout.
 					const claimToken = ingestion.record.ingestion?.claimToken;
 					if (!claimToken) {
 						await publishAdvisory(
