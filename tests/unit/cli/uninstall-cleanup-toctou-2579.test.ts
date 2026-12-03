@@ -11,7 +11,7 @@ afterEach(() => {
 	for (const root of roots.splice(0)) safeRmRecursive(root);
 	_test_exports.cleanupFs.lstatSync = (target) => fs.lstatSync(target);
 	_test_exports.cleanupFs.readdirSync = (target) => fs.readdirSync(target);
-	_test_exports.cleanupFs.renameSync = (from, to) => fs.renameSync(from, to);
+	_test_exports.cleanupFs.rename = (from, to) => fs.renameSync(from, to);
 	_test_exports.cleanupFs.unlinkSync = (target) => fs.unlinkSync(target);
 });
 
@@ -182,9 +182,9 @@ describe('plain-prompts directory delete is never recursive', () => {
 		const outside = path.join(root, 'outside');
 		fs.mkdirSync(outside);
 		fs.writeFileSync(path.join(outside, 'victim.md'), 'keep');
-		const realRename = _test_exports.cleanupFs.renameSync;
+		const realRename = _test_exports.cleanupFs.rename;
 		let swapped = false;
-		_test_exports.cleanupFs.renameSync = (from, to) => {
+		_test_exports.cleanupFs.rename = (from, to) => {
 			if (!swapped) {
 				// The validated directory is replaced by a link to another
 				// directory of *.md files just before the delete starts.
@@ -209,9 +209,9 @@ describe('plain-prompts directory delete is never recursive', () => {
 
 	test('a real directory swapped in fails the identity check', () => {
 		const { root, prompts } = makePrompts();
-		const realRename = _test_exports.cleanupFs.renameSync;
+		const realRename = _test_exports.cleanupFs.rename;
 		let swapped = false;
-		_test_exports.cleanupFs.renameSync = (from, to) => {
+		_test_exports.cleanupFs.rename = (from, to) => {
 			if (!swapped) {
 				swapped = true;
 				realRename(from, path.join(root, 'moved-aside'));
@@ -270,6 +270,7 @@ describe('plain-prompts directory delete is never recursive', () => {
 		);
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('EBUSY');
+		expect(result.error).toContain('after removing 1 prompt file(s)');
 		expect(fs.existsSync(path.join(prompts, 'zz.md'))).toBe(true);
 	});
 

@@ -25,6 +25,7 @@ import {
 import { DEFAULT_AGENT_CONFIGS } from '../config/constants.js';
 import { CONFIG_SCHEMA_REF } from '../config/project-init.js';
 import { safeRealpathSync } from '../tools/repo-graph/safe-realpath.js';
+import { renameSyncWithRetry } from '../utils/atomic-write.js';
 
 const { version } = packageJson;
 
@@ -399,7 +400,9 @@ const cleanupFs = {
 	rmSync: (target: string) => fs.rmSync(target, { recursive: true }),
 	readdirSync: (target: string) => fs.readdirSync(target),
 	rmdirSync: (target: string) => fs.rmdirSync(target),
-	renameSync: (from: string, to: string) => fs.renameSync(from, to),
+	// Bounded retry on the transient Windows EPERM/EBUSY a scanner or indexer
+	// can cause while it holds a file in the directory being moved.
+	rename: (from: string, to: string) => renameSyncWithRetry(from, to),
 	existsSync: (target: string) => fs.existsSync(target),
 };
 
@@ -456,7 +459,9 @@ function snapshotCleanupTarget(
  * real directory before it is scanned. Every entry is then checked before
  * any is removed: anything but a regular *.md file refuses the delete. The
  * final rmdir is not recursive, so an entry added after the listing makes it
- * fail. On any refusal or error the directory is renamed back, unless
+ * fail. If an unlink fails partway, the *.md files already unlinked stay
+ * deleted (the error says how many) and the rest are kept. On any refusal
+ * or error the directory is renamed back, unless
  * something now occupies the original name, in which case it is left where
  * it is and the error says where. Residual: a swap of the renamed directory
  * between the last identity check and an unlink is still possible, because
@@ -470,7 +475,7 @@ function removePlainPromptsDirectory(
 		path.dirname(canonicalTarget),
 		`.${path.basename(canonicalTarget)}.uninstall-${randomBytes(6).toString('hex')}`,
 	);
-	cleanupFs.renameSync(canonicalTarget, quarantine);
+	cleanupFs.rename(canonicalTarget, quarantine);
 	const putBack = (error: string): { ok: false; error: string } => {
 		const leftAt = {
 			ok: false as const,
@@ -487,12 +492,13 @@ function removePlainPromptsDirectory(
 			}
 		}
 		try {
-			cleanupFs.renameSync(quarantine, canonicalTarget);
+			cleanupFs.rename(quarantine, canonicalTarget);
 		} catch {
 			return leftAt;
 		}
 		return { ok: false, error };
 	};
+	let unlinked = 0;
 	try {
 		const stillValidated = (): boolean => {
 			const current = cleanupFs.lstatSync(quarantine);
@@ -516,10 +522,18 @@ function removePlainPromptsDirectory(
 		if (!stillValidated()) {
 			return putBack('target changed before deletion');
 		}
-		for (const { entry } of entries) cleanupFs.unlinkSync(entry);
+		for (const { entry } of entries) {
+			cleanupFs.unlinkSync(entry);
+			unlinked += 1;
+		}
 		cleanupFs.rmdirSync(quarantine);
 	} catch (error) {
-		return putBack(error instanceof Error ? error.message : String(error));
+		const message = error instanceof Error ? error.message : String(error);
+		return putBack(
+			unlinked > 0
+				? `${message} (after removing ${unlinked} prompt file(s))`
+				: message,
+		);
 	}
 	return { ok: true };
 }
