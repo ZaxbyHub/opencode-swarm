@@ -143,6 +143,17 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(result.out).toContain(FAIL);
 	});
 
+	test('a time of day is not a path:line', () => {
+		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
+		const result = trace(ledger, '- PC-2: NOT discharged (time 12:30)');
+		expect(result.out).toContain(FAIL);
+	});
+
+	test('consult tables are advisory and not read as ledger rows', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| ID | stall | class | evidence |\n|---|---|---|---|\n| PC-3 | x | CARRY | src/a.ts:1 |\n`;
+		expect(trace(ledger, 'NONE').out).toContain(OK);
+	});
+
 	test('a discharge cited only outside the CARRY discharge section does not count', () => {
 		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
 		const result = trace(ledger, 'NONE\n## Review Notes\nPC-2 at src/b.ts:10');
