@@ -2,7 +2,7 @@
 
 Thank you to everyone who has contributed to OpenCode Swarm. This list is curated by hand and updated each release.
 
-To be listed, contribute a merged pull request, or file a report that leads to a fix. See [CONTRIBUTING.md](../contributing.md) for how to get started.
+To be listed, contribute a merged pull request, or report three or more issues that are closed as completed. See [CONTRIBUTING.md](../contributing.md) for how to get started.
 
 ## Code
 

@@ -422,7 +422,7 @@ No. "Plan mode" in OpenCode is a built-in OpenCode feature that has nothing to d
 
 **Will Swarm read my project's `.claude/skills/`?**
 
-No. `.claude/skills/` is Claude Code's skill system, not OpenCode's. OpenCode Swarm does not read it. Swarm reads your project's source code, `package.json`, and other config files automatically during CONTEXT SCAN. If you want to give Swarm custom instructions — for example, to prefer a specific library or enforce a naming convention — add a prompt-append file named `{agent}_append.md` (for example `architect_append.md`) in the custom prompts directory `~/.config/opencode/opencode-swarm/`, which is appended to that agent's default prompt. There is no per-agent `instructions` config field.
+No. `.claude/skills/` is Claude Code's skill system, not OpenCode's. OpenCode Swarm does not read it. Swarm reads your project's source code, `package.json`, and other config files automatically during CONTEXT SCAN. If you want to give Swarm custom instructions — for example, to prefer a specific library or enforce a naming convention — add a prompt-append file named `{agent}_append.md` (for example `architect_append.md`) in the custom prompts directory `$XDG_CONFIG_HOME/opencode/opencode-swarm/` (`~/.config/opencode/opencode-swarm/` when `XDG_CONFIG_HOME` is unset), which is appended to that agent's default prompt. There is no per-agent `instructions` config field.
 
 **Do I need to run `/swarm show-plan` manually?**
 

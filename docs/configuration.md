@@ -2225,7 +2225,7 @@ documented under [Real-Time Learning Nudges](#real-time-learning-nudges).
 | `max_inject_count` | number | `5` | 0–50 | Maximum knowledge entries injected into context per phase. |
 | `delegate_max_inject_count` | number | `8` | 0–50 | Maximum knowledge directives injected into a delegated subagent's prompt. |
 | `inject_char_budget` | number | `2000` | 200–10000 | Maximum total characters for the whole injection block (preamble, lessons, run memory, rejected warnings). |
-| `context_budget_threshold` | integer | unset | > 0 | Maximum headroom characters required before knowledge injection activates. |
+| `context_budget_threshold` | integer | unset | > 0 | Minimum headroom, in characters, required for knowledge injection; injection is skipped when remaining headroom is below it. Unset uses 300. |
 | `max_lesson_display_chars` | number | `120` | 40–280 | Maximum display characters per lesson at injection time; truncation only, the stored lesson is never modified. |
 | `dedup_threshold` | number | `0.6` | 0–1 | Jaccard bigram threshold for near-duplicate detection. |
 | `scope_filter` | string[] | `["global"]` | — | Scope tags included when filtering lessons for injection. |
@@ -2256,7 +2256,7 @@ documented under [Real-Time Learning Nudges](#real-time-learning-nudges).
 | `contradiction_quarantine_window_days` | integer | `30` | > 0 | Window, in days, for counting `contradicted` events. |
 | `promoted_demotion_min_negative_phases` | integer | `3` | > 0 | Consecutive net-negative phase evaluations required to demote a `promoted` entry to `established`. |
 | `promoted_demotion_signal_threshold` | number | `-0.3` | -1–1 | Outcome-signal threshold at or below which a promoted entry's negative-phase count increments. Defaults to `OUTCOME_BLOCK_THRESHOLD`, the same value that blocks promotion. |
-| `promotion_min_terminal_applications` | number | `0` | 0–100 | Minimum validated terminal-application receipts for the `validated_terminal_applications` promotion gate. `0` neither credits nor blocks. |
+| `promotion_min_terminal_applications` | number | `1` | 0–100 | Minimum validated terminal-application receipts for the `validated_terminal_applications` promotion gate. The default `1` activates the gate; `0` opts out (neither credits nor blocks). |
 | `promotion_min_distinct_cohorts` | number | `0` | 0–50 | Minimum distinct canonical cohort ids among those receipts. |
 | `promotion_require_actionable` | boolean | `true` | — | Require an actionable directive before promotion; see the [Real-Time Learning Nudges](#real-time-learning-nudges) table below. |
 | `realtime_learning_nudge.*` | object | see section | — | Architect-only in-session learning nudge (`enabled`, `first_after_tool_calls`, `repeat_after_tool_calls`). |

@@ -137,20 +137,26 @@ even when two processes or background workers try to append at the same time.
 
 Each line of `.swarm/plan-ledger.jsonl` is one JSON object matching the
 `LedgerEvent` interface (`src/plan/ledger.ts:74`). The reader
-(`isStructurallyValidLedgerEvent`, `src/plan/ledger.ts:452`) requires a
+(`isStructurallyValidLedgerEvent`, `src/plan/ledger.ts:458`) requires a
 positive-integer `seq` and string `timestamp`, `plan_id`, `event_type`,
 `source`, `plan_hash_before`, `plan_hash_after`, and `schema_version`.
 `task_id`, `phase_id`, `from_status`, `to_status`, and `payload` are
 optional. `seq`, `timestamp`, the two hashes, and `schema_version`
 (`LEDGER_SCHEMA_VERSION`, `1.1.0`) are assigned by `appendLedgerEvent`; callers
-supply the rest (`LedgerEventInput`).
+supply the rest (`LedgerEventInput`). The initial `plan_created` event is the
+exception: `initLedger` builds it directly with `seq: 1` and an empty
+`plan_hash_before`.
 
 The accepted `event_type` values are `LEDGER_EVENT_TYPES`
 (`src/plan/ledger.ts:52`). The lines below are illustrative: each is shown as
 valid JSON, but `<sha256>`/`<plan-id>`/`<uuid>` are placeholders, embedded plan
 bodies are elided as `{}`, `source` identifies the writer (`<caller>` marks event types that have no
-in-tree producer today and are accepted by the reader only), and the hashes of real events chain across lines so hand-edited lines
-will fail ledger verification.
+in-tree producer today and are accepted by the reader only), and each line is an
+independent example, so every line shows `"seq":1`; in a real ledger `seq` increases by
+one per appended event. The reader does not recompute or compare the hashes: it accepts
+any line that parses and passes the structural checks above, so a structurally valid
+hand-edited line is not rejected on read. Writers compare only the tail event's
+`plan_hash_after` with the hash they expect before appending.
 
 ```json
 {"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_created","source":"initLedger","payload":{"plan_epoch":"<uuid>","plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"","plan_hash_after":"<sha256>","schema_version":"1.1.0"}

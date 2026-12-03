@@ -253,7 +253,7 @@ Show current resolved configuration
 
 Run config doctor checks
 
-**Args:** `--fix, -f (human-only)`
+**Args:** `--fix, -f (not available through swarm_command; run the CLI)`
 
 ### `/swarm sync-plan`
 

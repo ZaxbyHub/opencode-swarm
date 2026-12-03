@@ -13,7 +13,8 @@ plus a few small message and help-text corrections found along the way.
   (up to 5 minutes after a recent break attempt), and an empty or unreadable
   lock file is broken automatically once it is more than 5 minutes old.
   `/swarm help` and `docs/commands.md` now list `--fix, -f` for
-  `/swarm config doctor`, marked human-only (agents cannot pass it). The `swarms`
+  `/swarm config doctor`, noting it is not available through `swarm_command`
+  (run the CLI instead). The `swarms`
   and `council` config descriptions (editor schema and generated config docs)
   now say only a swarm keyed `default` is unprefixed and the council is
   five-member.

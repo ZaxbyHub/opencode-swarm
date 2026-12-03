@@ -33,7 +33,7 @@ bunx opencode-swarm install
 
 ### 2. Configure Models
 
-Edit `~/.config/opencode/opencode-swarm.json`. If you used the installer above, this file already exists (it sets `auto_select_architect: true` and default model fallbacks) -- merge the `agents` entries below into it rather than replacing the file. Create it only if you did not run the installer:
+Edit `~/.config/opencode/opencode-swarm.json`. If you used the installer above, this file already exists. On a fresh install the installer creates it with `auto_select_architect: true` and default model fallbacks; an existing config is left unchanged, so an upgrade does not add those defaults. Merge the `agents` entries below into it rather than replacing the file. Create it only if you did not run the installer:
 
 ```json
 {

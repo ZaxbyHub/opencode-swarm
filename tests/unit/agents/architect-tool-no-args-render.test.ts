@@ -33,7 +33,9 @@ describe('architect prompt hides args for toolNoArgs commands', () => {
 
 	test('config doctor documents --fix but is not agent-arg-capable', () => {
 		const entry = COMMAND_REGISTRY['config doctor'] as CommandEntry;
-		expect(entry.args).toBe('--fix, -f (human-only)');
+		expect(entry.args).toBe(
+			'--fix, -f (not available through swarm_command; run the CLI)',
+		);
 		expect(entry.toolNoArgs).toBe(true);
 	});
 
