@@ -259,8 +259,9 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 		if (!pin.includes(TARGET) || !pin.includes(ANCHOR)) {
 			throw new Error('the pin no longer contains the target assertion');
 		}
+		const EARLIER = 'an earlier test that fails with an assertion';
 		const PRECEDING = [
-			"\ttest('an earlier test that fails with an assertion', () => {",
+			`\ttest('${EARLIER}', () => {`,
 			"\t\texpect('decoy').toBe('a different value');",
 			'\t});',
 			'',
@@ -280,7 +281,15 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 		expect(run.status).not.toBe(0);
 		expect(resultLineFor(run.output, '(fail)', AGENTS_TEST)).not.toBeNull();
-		// The earlier failure's diagnostic is not the named test's evidence.
+		// The earlier failure's diagnostic is not this named test's evidence:
+		// the named test's own block carries no diagnostic pair, and only
+		// the failed-result reset can arrange that.
+		expect(failureBlock(run.output, AGENTS_TEST)).not.toContain('Expected:');
+		// The earlier test really did FAIL, and with a pair of its own: the
+		// RESULT line is the evidence - its NAME appearing anywhere in the
+		// output would prove nothing about its result.
+		expect(resultLineFor(run.output, '(fail)', EARLIER)).not.toBeNull();
+		expect(failureBlock(run.output, EARLIER)).toContain('Expected:');
 		expect(isScopedKill(run, AGENTS_TEST)).toBe(false);
 	}, 180_000);
 
@@ -375,8 +384,8 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 					"throw new Error('swarm-guidance-pin: ordinary exception, not an assertion');",
 				)
 				.replace(
-					'const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);',
-					'const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);\n' +
+					'const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));',
+					'const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));\n' +
 						NOISE,
 				),
 		);
@@ -450,16 +459,8 @@ describe('the kill criterion rejects a failure that is not a scoped assertion', 
 
 	test("a REAL child's own record is seen, and it cannot land inside a diagnostic", () => {
 		// The criterion reads the child's RECORDS for the process-failure
-		// phrases. This probe establishes, against a REAL child, that such a
-		// record is reachable and that it survives the removal of the
-		// assertion's diagnostic.
-		//
-		// The child prints the record on its STDOUT and bun prints the test
-		// results on its STDERR, and the harness concatenates the two - stdout
-		// first. So the child's own record is a separate SECTION of the output
-		// and can never sit inside a diagnostic region. The criterion must
-		// not DEPEND on that: a record that DID land inside one must still be
-		// read, which is what the synthetic guard in the guards suite pins.
+		// phrases: the child prints them on STDOUT and the harness
+		// concatenates stdout first, so a record is a SECTION of its own.
 		const RECORD = 'Unhandled error between tests';
 		const files = readSurfaces(REPO);
 		const pin = files.get(PIN_REL) ?? '';

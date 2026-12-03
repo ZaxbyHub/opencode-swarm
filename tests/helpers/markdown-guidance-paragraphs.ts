@@ -153,6 +153,17 @@ const HTML_VOID_TAGS = new Set([
 	'track',
 	'wbr',
 ]);
+/**
+ * An HTML tag or an inline-code span, matched together.
+ *
+ * The two are matched in ONE scan because a tag's attribute value may carry
+ * backticks: splitting the line at the code spans first would break such a
+ * tag in half. The code span is the first alternative, so a tag inside an
+ * inline code span is consumed as part of that span.
+ */
+const TAG_OR_INLINE_CODE =
+	/(`[^`]*`)|(<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^'">])*)>)/g;
+
 /** An HTML tag in a line: the closing slash, the name, and the attributes. */
 const HTML_TAG = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^'">])*)>/g;
 
@@ -421,6 +432,60 @@ type Scan = {
  * a marker that is present in the source but absent from the paragraphs can
  * be reported by CAUSE rather than only as "not found".
  */
+/**
+ * Strip real HTML TAG TOKENS from a line of prose.
+ *
+ * A tag's ATTRIBUTES are markup, not text a reader sees: a guidance
+ * paragraph moved verbatim into `<span data-note="...">` is invisible to a
+ * reader while a text search over the raw markup still finds it. The tag
+ * tokens are therefore removed.
+ *
+ * INLINE CODE is left alone: the guidance quotes `<div hidden>` in backticks,
+ * and that quoted text IS prose a reader sees.
+ *
+ * The helper is at the MODULE level: `flush` assembles the paragraph and
+ * strips it, and a helper declared inside the per-line loop would not be
+ * in scope there.
+ */
+/**
+ * Strip real HTML TAG TOKENS from a line of prose.
+ *
+ * A tag's ATTRIBUTES are markup, not text a reader sees: a guidance
+ * paragraph moved verbatim into `<span data-note="...">` is invisible to a
+ * reader while a text search over the raw markup still finds it. The tag
+ * tokens are therefore removed.
+ *
+ * INLINE CODE is left alone: the guidance quotes `<div hidden>` in backticks,
+ * and that quoted text IS prose a reader sees.
+ */
+function stripHtmlTags(line: string): string {
+	// The line is scanned ONCE: a tag and an inline-code span are matched as
+	// alternatives, and only the TAG is removed. Splitting the line at the
+	// code spans FIRST would break a tag whose ATTRIBUTE VALUE carries
+	// backticks - `<span data-note="... `mock.restore()` ...">` - in half, and
+	// the tag would then never be recognised and its attribute text would
+	// survive as prose. Because the code span is the FIRST alternative, a tag
+	// inside an inline code span is matched as part of that span and left
+	// alone.
+	return line.replace(TAG_OR_INLINE_CODE, (match, code) => (code ? match : ''));
+}
+
+/**
+ * Join an HTML tag whose opening SPANS lines.
+ *
+ * A tag split across lines - `<div` then ` hidden>` - is not a tag the
+ * per-line scan can see, so the container it opens never opens and the
+ * guidance inside it stays operative. The tag is joined here, before the
+ * scan, so the container is recognised. Only a tag that opens on one line
+ * and closes on the next is joined, and the line break becomes a space, so
+ * the prose around it is untouched.
+ */
+function joinSplitTags(text: string): string {
+	return text.replace(/<[A-Za-z][^>\n]*(?:\n[^>\n]*){1,3}>/g, (match) =>
+		match.replace(/\n/g, ' '),
+	);
+}
+
 function scan(text: string): Scan {
 	const out: Paragraph[] = [];
 	const skipped: { text: string; reason: SkippedReason }[] = [];
@@ -433,13 +498,19 @@ function scan(text: string): Scan {
 	let inComment = false;
 	let inIndentedCode = false;
 	let inRawHtml = false;
+	// The content indentation of the list item the scan is inside, or 0.
+	let listContentIndent = 0;
 	let rawHtmlClose: RegExp = /$/;
 	const hiddenHtml = new HiddenHtml();
 
 	const flush = (): void => {
 		if (current.length > 0) {
 			out.push({
-				text: current.join(' '),
+				// The strip runs on the ASSEMBLED paragraph as well as on
+				// each line: a tag whose opening SPANS two lines completes
+				// only there, so a per-line strip left the whole attribute -
+				// and the paragraph inside it - searchable.
+				text: stripHtmlTags(current.join(' ')),
 				kind: currentKind,
 				hiddenBy: currentHiddenBy,
 			});
@@ -449,7 +520,7 @@ function scan(text: string): Scan {
 		}
 	};
 
-	for (const raw of text.split(/\r?\n/)) {
+	for (const raw of joinSplitTags(text).split(/\r?\n/)) {
 		// The comment regions are found FIRST: a fence or an HTML tag inside a
 		// comment is not a fence and not a tag, so every context transition
 		// below is decided on the masked line.
@@ -457,8 +528,23 @@ function scan(text: string): Scan {
 			raw,
 			inComment,
 		);
+
 		const visible = masked.trim();
 		const indent = leadingWidth(masked);
+		// The list item's CONTENT indentation is known BEFORE the fence
+		// is read: inside a list item the four spaces are the item's
+		// content, so a delimiter indented by four spaces there is a
+		// delimiter.
+		const itemMarker = /^([-*+]|\d+[.)])\s/.exec(visible);
+		if (itemMarker) {
+			const marker = itemMarker[0];
+			listContentIndent =
+				indent + marker.length - 1 + (marker.length - marker.trimEnd().length);
+		} else if (listContentIndent > 0 && indent < listContentIndent) {
+			// The list ended: an unindented line closes it.
+			listContentIndent = 0;
+		}
+		const relativeIndent = indent - listContentIndent;
 		const trimmed = raw.trim();
 		// A line whose comment region carried the text is SKIPPED: the comment's
 		// content is not rendered at all, so a marker inside it is not prose.
@@ -475,7 +561,16 @@ function scan(text: string): Scan {
 				text: trimmed,
 				reason: fenceChar === '`' ? 'fence-backtick' : 'fence-tilde',
 			});
-			if (closesFence(trimmed, fenceChar, fenceLen)) inFence = false;
+			// A closing fence may be indented by at most three spaces: a
+			// delimiter indented by four or more is CODE in CommonMark and
+			// does NOT close the fence. Trimming the line first would end a
+			// fence that CommonMark keeps open, and expose the guidance
+			// inside it as prose.
+			// The CLOSER is measured against the container too: inside a list
+			// item the four spaces are the item content, so a closer indented by
+			// four spaces there does close the fence.
+			if (relativeIndent < 4 && closesFence(trimmed, fenceChar, fenceLen))
+				inFence = false;
 			continue;
 		}
 		// A RAW HTML BLOCK: `<script>`, `<pre>`, `<style>` or `<textarea>` and
@@ -494,7 +589,13 @@ function scan(text: string): Scan {
 			if (rawHtmlClose.test(visible)) inRawHtml = false;
 			continue;
 		}
-		const rawHtmlOpen = RAW_HTML_BLOCKS.find(([open]) => open.test(visible));
+		// A raw-HTML OPENER indented by four or more spaces is an indented
+		// code block, not a block opener: opening one there swallowed the
+		// VISIBLE guidance after it.
+		const rawHtmlOpen =
+			relativeIndent < 4
+				? RAW_HTML_BLOCKS.find(([open]) => open.test(visible))
+				: undefined;
 		if (rawHtmlOpen) {
 			flush();
 			rawHtmlClose = rawHtmlOpen[1];
@@ -509,7 +610,9 @@ function scan(text: string): Scan {
 		// that opened it. Only the backtick form was recognised, so a guidance
 		// paragraph wrapped in a `~~~` fence read as prose while rendering as
 		// example code.
-		const opened = opensFence(visible);
+		// A fence OPENER indented by four or more spaces is an indented code
+		// block, not a delimiter.
+		const opened = relativeIndent < 4 ? opensFence(visible) : null;
 		if (opened) {
 			flush();
 			inFence = true;
@@ -563,7 +666,7 @@ function scan(text: string): Scan {
 		if (/^#{1,6}\s/.test(visible)) {
 			flush();
 			out.push({
-				text: visible,
+				text: stripHtmlTags(visible),
 				kind: 'heading',
 				hiddenBy: lineHiddenBy,
 			});
@@ -579,12 +682,28 @@ function scan(text: string): Scan {
 			flush();
 			continue;
 		}
+		// A THEMATIC BREAK (`***` or `___` on a line of its own) ends the
+		// paragraph above it and is NOT prose itself: CommonMark renders it
+		// as a horizontal rule, so the text after it starts a NEW paragraph.
+		// Without this, a break inserted between a marker's paragraph and the
+		// claims it carries leaves the claims in the marker's paragraph, and a
+		// paragraph-scoped search still finds them.
+		//
+		// Four spaces of indentation make the line CODE, and code cannot
+		// interrupt a paragraph, so the rule does not apply there.
+		if (
+			indent < 4 &&
+			(/^(\*\s*){3,}$/.test(visible) || /^(_\s*){3,}$/.test(visible))
+		) {
+			flush();
+			continue;
+		}
 		// A BLOCK QUOTATION interrupts a preceding paragraph: the quotation is
 		// its own block, and it may start right after ordinary prose.
 		if (visible.startsWith('>')) {
 			flush();
 			currentKind = 'quotation';
-			current.push(visible);
+			current.push(stripHtmlTags(visible));
 			continue;
 		}
 		// A plain line after a quotation CONTINUES it. CommonMark allows a
@@ -602,9 +721,19 @@ function scan(text: string): Scan {
 			const ordered = /^(\d+)[.)]\s/.exec(visible);
 			const canInterrupt = !ordered || ordered[1] === '1';
 			if (canInterrupt) flush();
+			// The item's CONTENT indentation: the marker plus the spaces
+			// after it. Indentation inside the item is measured from here,
+			// so four spaces inside a list item are the item's content and
+			// not an indented code block.
+			const marker = listMarker[0];
+			listContentIndent =
+				indent + marker.length - 1 + (marker.length - marker.trimEnd().length);
+		} else if (listContentIndent > 0 && indent < listContentIndent) {
+			// The list ended: an unindented line closes it.
+			listContentIndent = 0;
 		}
 		currentHiddenBy = currentHiddenBy ?? lineHiddenBy;
-		current.push(visible);
+		current.push(stripHtmlTags(visible));
 	}
 	flush();
 	return { paragraphs: out, skipped };

@@ -35,16 +35,19 @@ import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 const PROBE_SOURCE = [
 	"import { describe, expect, mock, spyOn, test } from 'bun:test';",
 	"import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';",
+	"import { randomUUID } from 'node:crypto';",
 	"import { tmpdir } from 'node:os';",
 	"import { join } from 'node:path';",
 	"import * as fsReal from 'node:fs';",
 	'const REAL = { ...fsReal };',
+	'const capturedPaths = [];',
+	'const capturedRead = (p, o) => { capturedPaths.push(p); return REAL.readFileSync(p, o); };',
 	"const dir = realpathSync(mkdtempSync(join(process.env.PROBE_ROOT ?? tmpdir(), 'probe-')));",
 	"const sample = join(dir, 'sample.txt');",
-	"const REAL_CONTENT = 'the-real-content';",
+	"const REAL_CONTENT = 'the-real-content-' + randomUUID();",
 	"writeFileSync(sample, REAL_CONTENT, 'utf-8');",
 	"const other = join(dir, 'other.txt');",
-	"const OTHER_CONTENT = 'the-other-content';",
+	"const OTHER_CONTENT = 'the-other-content-' + randomUUID();",
 	"writeFileSync(other, OTHER_CONTENT, 'utf-8');",
 	"const POISON = 'the-poisoned-content';",
 	"describe('probe', () => {",
@@ -62,7 +65,11 @@ const PROBE_SOURCE = [
 	'    const witnessAfterRestore = witness.read();',
 	"    const afterRestore = fsReal.readFileSync(sample, 'utf-8');",
 	'    const restoreRan = witnessBeforeRestore === "spied" && witnessAfterRestore === "original";',
-	'    results.P1 = { afterRestore, stillMocked: afterRestore === POISON, restoreRan, holds: afterRestore === POISON && restoreRan };',
+	'    // The namespace was ALREADY poisoned BEFORE the restore: a registration',
+	'    // moved after `mock.restore()` would leave the pre-restore read clean,',
+	'    // and the claim would still hold on the post-restore read alone.',
+	'    const poisonedBeforeRestore = afterRegister === POISON;',
+	'    results.P1 = { afterRegister, afterRestore, stillMocked: afterRestore === POISON, poisonedBeforeRestore, restoreRan, holds: poisonedBeforeRestore && afterRestore === POISON && restoreRan };',
 	"    console.log('PROBE ' + JSON.stringify({ probe: 'P1', ...results.P1 }));",
 	"    const fsLive = await import('node:fs');",
 	'    const poisonedSpread = { ...fsLive };',
@@ -88,8 +95,11 @@ const PROBE_SOURCE = [
 	"    results.P3 = { depth, bound, selfRecursed: bound === 'RECURSION_BOUND_REACHED', holds: bound === 'RECURSION_BOUND_REACHED' };",
 	"    console.log('PROBE ' + JSON.stringify({ probe: 'P3', ...results.P3 }));",
 	'    const CAPTURED = REAL;',
+	'    let delegateCalls = 0;',
+	'    const delegatePaths = [];',
+	"    const captureDelegate = mock((p) => { delegateCalls += 1; delegatePaths.push(p); return capturedRead(p, 'utf-8'); });",
 	'    await mock.' +
-		"module('node:fs', () => ({ ...CAPTURED, readFileSync: mock((p) => CAPTURED.readFileSync(p, 'utf-8')) }));",
+		"module('node:fs', () => ({ ...CAPTURED, readFileSync: captureDelegate }));",
 	"    let delegateResult = '';",
 	"    try { delegateResult = fsReal.readFileSync(sample, 'utf-8'); } catch (err) { void err; }",
 	'    const delegateWorked = delegateResult === REAL_CONTENT;',
@@ -110,7 +120,25 @@ const PROBE_SOURCE = [
 	'    // its return value. The installed export must BE the captured',
 	'    // original, so its identity is checked too.',
 	'    const restoredIsOriginal = fsLive.readFileSync === CAPTURED.readFileSync;',
-	'    results.P4 = { delegateResult, delegateWorked, delegateOther, delegateUsedTheCapture, afterCaptured, realContentSurvived, restoredIsOriginal, holds: delegateWorked && delegateUsedTheCapture && realContentSurvived && restoredIsOriginal };',
+	'    // The CONTENT alone does not prove the DELEGATE was installed: the',
+	'    // captured original returns the same bytes, so the delegate itself',
+	'    // must have received the reads. A delegate that was never installed',
+	'    // is never called.',
+	'    const delegateWasCalled = delegateCalls >= 2;',
+	'    // The CALL count is not a separate claim: the path list IS the count,',
+	'    // so a second predicate on the count would be implied by it rather',
+	'    // than witnessed independently. It is still reported.',
+	'    // The CALLS alone do not say WHICH files went through the delegate:',
+	'    // a delegate called twice with the same file satisfies the count while',
+	'    // the second file never reached it.',
+	'    const delegateReadBoth = delegatePaths.length === 2 && delegatePaths[0] === sample && delegatePaths[1] === other;',
+	'    // And the reads went through the CAPTURED function: a delegate that',
+	'    // returned the right bytes without reading anything would not.',
+	'    // The EXACT paths the capture served: a delegate that returned the',
+	'    // right bytes without reading them, or that read a DIFFERENT file,',
+	'    // is not the capture being used.',
+	'    const readsWentThroughTheCapture = capturedPaths.length === 2 && capturedPaths[0] === sample && capturedPaths[1] === other;',
+	'    results.P4 = { delegateResult, delegateWorked, delegateOther, delegateUsedTheCapture, afterCaptured, realContentSurvived, restoredIsOriginal, delegateWasCalled, delegateReadBoth, holds: delegateWorked && delegateUsedTheCapture && realContentSurvived && restoredIsOriginal && delegateReadBoth && readsWentThroughTheCapture };',
 	"    console.log('PROBE ' + JSON.stringify({ probe: 'P4', ...results.P4 }));",
 	'    const allHold = Object.values(results).every((r) => r.holds === true);',
 	"    console.log('PROBE ' + JSON.stringify({ probe: 'SUMMARY', allHold }));",
@@ -166,6 +194,12 @@ describe('Bun mock.module restore semantics (the claims this PR documents)', () 
 
 		const byProbe = new Map(probes.map((p) => [p.probe as string, p]));
 		expect(byProbe.get('P1')?.holds).toBe(true);
+		// And the namespace was poisoned BEFORE the restore, so the claim is
+		// not carried by the post-restore read alone.
+		expect(byProbe.get('P1')?.poisonedBeforeRestore).toBe(true);
+		// And the namespace was poisoned BEFORE the restore, so the claim is
+		// not carried by the post-restore read alone.
+		expect(byProbe.get('P1')?.poisonedBeforeRestore).toBe(true);
 		expect(byProbe.get('P2')?.holds).toBe(true);
 		expect(byProbe.get('P3')?.holds).toBe(true);
 		expect(byProbe.get('P4')?.holds).toBe(true);

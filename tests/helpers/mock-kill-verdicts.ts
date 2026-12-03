@@ -229,7 +229,7 @@ export const STARTUP_TEXT_AFTER_A_PASSING_RESULT_OUTPUT: string = [
 export const INTERVENING_RECORD_OUTPUT: string = [
 	'error: expect(received).toBe(expected)',
 	'',
-	'error: an intermediate child record',
+	'note: an intermediate child record',
 	'',
 	'Expected: true',
 	'Received: false',
