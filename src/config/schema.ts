@@ -4087,7 +4087,7 @@ export const PluginConfigSchema = z.object({
 
 	// Multiple swarms support
 	// Keys are swarm IDs (e.g., "cloud", "local", "fast")
-	// First swarm or one named "default" becomes the primary architect
+	// Only a swarm keyed "default" is unprefixed; other swarms prefix agent names with their ID
 	swarms: z
 		.record(
 			z.string().regex(/^[^_]+$/, 'Swarm ID must not contain underscores'),
