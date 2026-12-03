@@ -108,6 +108,7 @@ See [Archive](archive/ARCHIVE.md) for:
 - **[README.md](../README.md)** — project overview, feature summary, configuration quick ref
 - **[CONTRIBUTING.md](../contributing.md)** — how to contribute, commit format, PR workflow
 - **[TESTING.md](../TESTING.md)** — test framework (bun:test), mock isolation, CI pipeline
+- **[Credits](credits.md)** — the contributors and reporters who helped build OpenCode Swarm
 
 ---
 

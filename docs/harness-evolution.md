@@ -60,7 +60,7 @@ subsequent activation.
 ## Commands
 
 The blueprint and harness-candidate command families are read-only. See
-[Commands](commands.md#declarative-harness-inspection) for exact syntax. In
+[Commands](commands.md#swarm-blueprint-validate) for exact syntax. In
 particular, candidate `show` and `diff` return metadata and hashes rather than
 raw source patch content. The explicit package API is the frozen callable
 `harnessMutationV1` namespace with `validateBlueprint`,

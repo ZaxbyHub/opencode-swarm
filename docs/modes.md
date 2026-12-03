@@ -105,7 +105,7 @@ All tuning still lives in config (every field optional):
 }
 ```
 
-> **Defaults note:** `locked` defaults to `false` (runtime toggle available). `permission_policy.protected_paths` has 20 defaults including `.github/workflows`, `.swarm/`, lockfiles, `CHANGELOG.md`, and guardrail paths; the two shown above are the minimal override.
+> **Defaults note:** `locked` defaults to `false` (runtime toggle available). `permission_policy.protected_paths` has 21 defaults including `.github/workflows`, `.swarm/`, lockfiles, `CHANGELOG.md`, and guardrail paths; the two shown above are the minimal override.
 
 #### Modes
 
@@ -242,6 +242,8 @@ Persistent. Controls hook overhead at session init.
 ### `strict`
 
 Enables slop-detector and incremental-verify hooks. Maximum safety for security-sensitive projects or production deploys. Higher latency per message due to added validation passes.
+
+`strict` also selects the **strict planning ceremony** as the repository default planning profile (`src/plan/planning-profile.ts:resolveRepositoryDefaultPlanningProfile`; the mode is passed in from `src/agents/index.ts` when the architect prompt is built). Under the strict ceremony the architect must require an effective spec, run the complete clarification funnel, present the unified QA/execution questionnaire, wait for your answers, exact-bind those choices, and persist `planning_profile: "strict"` in the plan's execution profile. Every other `execution_mode` resolves to the `balanced` planning profile (no full questionnaire, no spec required solely as ceremony). The mode is only a default: a `planning_profile` supplied on `save_plan`, or one already persisted in the plan's execution profile, takes precedence, and a locked legacy execution profile with no `planning_profile` field is treated as strict.
 
 ### `balanced` (default)
 
@@ -676,8 +678,8 @@ The same fields are also available under `worktree.runtime_isolation` with ident
 
 ### See also
 
-- [Configuration — `runtime_isolation`](configuration.md#turbolean-runtime_isolation--per-lane-runtime-isolation-settings)
-- [`/swarm lanes` — Runtime profile state](commands.md#swarm-lanes---runtime-profile-state)
+- [Configuration — `runtime_isolation`](configuration.md#turboleanruntime_isolation--per-lane-runtime-isolation-settings)
+- [`/swarm lanes` — Runtime profile state](commands.md#swarm-lanes)
 
 ---
 

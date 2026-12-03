@@ -22,11 +22,17 @@ import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:
 # Single file (always safe)
 bun --smol test tests/unit/tools/diff.test.ts --timeout 30000
 
-# Per-file loop (required for tools, services, agents — prevents mock poisoning)
+# Per-file loop (matches CI, which runs every unit file in its own process; prevents mock poisoning)
 for f in tests/unit/tools/*.test.ts; do bun --smol test "$f" --timeout 30000; done
+for f in tests/unit/hooks/*.test.ts; do bun --smol test "$f" --timeout 30000; done
 
-# Batch run (safe only for directories without mock conflicts)
-bun --smol test tests/unit/hooks --timeout 120000
+# Scoped, bounded unit run of the files you touched (per-file isolation, writes a report under .swarm/)
+bun run validate:repo -- --surface unit tests/unit/tools/diff.test.ts
+
+# Full local unit suite, closest to CI (one validateRepository per file, quarantine lists, up to 2 retries)
+bun run test:unit:ci
+
+# Batch run (local convenience only, for small directories you know have no mock conflicts)
 bun --smol test tests/unit/cli --timeout 120000
 ```
 
@@ -91,7 +97,9 @@ reproducible current validation result. New reports retain the raw per-item
 terminal statuses, timing, signal, bounded redacted output, and cleanup
 outcome needed to audit a run.
 
-**Do not run `bun --smol test tests/unit/tools` or `tests/unit/hooks` as a single batch.** Mock modules leak across files in Bun's `--smol` mode, causing false failures. The CI uses per-file isolation loops for the 15 mock.module hook files (step 1a) and steps 4-6 (tools, services, state/agents), while other hook tests remain in batch groups (step 1b).
+**Do not run `bun --smol test tests/unit/tools` or `tests/unit/hooks` as a single batch.** Mock modules leak across files in Bun's `--smol` mode, causing false failures. CI never batches unit tests: the `unit` job runs **every** discovered unit test file in its own process (see [CI Pipeline Steps](#ci-pipeline-steps)), so a locally batched run can fail or pass differently from CI.
+
+`bun run test:unit:ci` (`scripts/ci/run-unit-tests-local.ts`) is the full-suite local equivalent of the CI `unit` job: it discovers the same unit files, skips the quarantine lists, and runs one `validateRepository` call per file with up to 2 retries (`MAX_RETRIES`). It also accepts explicit file paths. `bun run validate:repo -- --surface unit` (no file arguments) is **not** equivalent: it runs every unit file in a single call under the default 900,000 ms whole-run timeout, applies no quarantine lists, and does no retries, so it can time out or fail on quarantined files. Use `validate:repo -- --surface unit <files>` for scoped runs of the files you touched.
 
 **Bun v1.3.13+:** The `--isolate` flag is available for local development to run each test file in a fresh global environment. However, CI currently uses `--smol` with per-file isolation loops, which achieves the same mock isolation goal. You may use `--isolate` locally, but the CI pipeline will continue using `--smol` with per-file loops for consistency.
 
@@ -153,15 +161,19 @@ import { execFileSync } from 'node:child_process';
 
 ### CI Pipeline Steps
 
-| Step | Directories | Isolation |
-|------|-------------|-----------|
-| 1a | hooks (mock.module files — 15 files) | Per-file isolation (dedicated step) |
-| 1b | hooks (remaining groups) | Per-file loop per group |
-| 2 | cli | Batch |
-| 3 | commands, config | Batch |
-| 4 | tools | Per-file loop |
-| 5 | services, build, quality, sast, sbom, scripts | Per-file loop |
-| 6 | adversarial, agents, background, context, diff, evidence, git, helpers, knowledge, lang, output, parallel, plan, session, skills, types, utils | Per-file loop |
+CI (`.github/workflows/ci.yml`) no longer has per-directory test steps. The jobs relevant to tests are:
+
+| CI job | Tests it runs | Isolation |
+|--------|---------------|-----------|
+| `quality` | typecheck, biome, and the `check:*` ratchets (e.g. `check:mock-cleanup`, `check:test-file-cap`) | n/a |
+| `unit` | Every `*.test.ts` under `src/`, `tests/unit`, `tests/adversarial`, `tests/architect`, `tests/cli`, `tests/tools`, `tests/helpers`, plus top-level `tests/*.test.ts`, minus the quarantine lists in `scripts/ci/` | A matrix of 6 shards (round-robin over the sorted file list; Ubuntu always, plus macOS and Windows on `merge_group` or platform-path changes). Each file runs alone through `scripts/ci/repository-validation.ts --surface unit` with a 120 s test timeout and up to 2 retries |
+| `integration` | `tests/integration` and top-level `test/` | One file per process, same runner (`--surface integration`) |
+| `security` | `tests/security` | One batch (`bun test tests/security`) |
+| `coverage-shard` / `coverage` | The unit file set, measured per file under coverage; the aggregator merges lcov and enforces the threshold (`merge_group` only) | 6 shards |
+| `smoke` | `tests/smoke` after a build | Batch |
+| `package-check`, `php-validation`, `rust-sandbox-runner` | Packaging, PHP profile, and Rust sandbox checks | n/a |
+
+Local equivalent of the `unit` job: `bun run test:unit:ci` (all files, with quarantine and retries), or a per-file loop / `bun run validate:repo -- --surface unit <files>` over the files you touched.
 
 ### Test File Size Limits
 

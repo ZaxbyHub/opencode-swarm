@@ -101,7 +101,7 @@
       ]
     },
     "swarms": {
-      "description": "Multiple swarms keyed by swarm ID (no underscores allowed). The first swarm, or one named \"default\", provides the primary architect.",
+      "description": "Multiple swarms keyed by swarm ID (no underscores allowed). Only a swarm keyed \"default\" gets unprefixed agent names; agents of every other swarm are prefixed with its ID (for example local_architect).",
       "type": "object",
       "propertyNames": {
         "type": "string",
@@ -4109,7 +4109,7 @@
       }
     },
     "council": {
-      "description": "Work Complete Council — parallel four-member verification gate, off by default.",
+      "description": "Work Complete Council — parallel five-member verification gate, off by default.",
       "type": "object",
       "properties": {
         "enabled": {

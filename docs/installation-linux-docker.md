@@ -12,7 +12,7 @@ Full install steps for `opencode-swarm` on:
 ## Prerequisites
 
 - OpenCode CLI installed and working
-- Node.js 20+ and npm
+- Node.js >= 22.13 and npm
 - Bun (recommended for build/test workflows)
 - For Docker path: Docker Desktop with Linux containers enabled
 
@@ -40,9 +40,9 @@ Create or update your OpenCode config (project-level or user-level):
 }
 ```
 
-### 1.3 Create swarm config
+### 1.3 Edit swarm config
 
-Create `~/.config/opencode/opencode-swarm.json`:
+Edit `~/.config/opencode/opencode-swarm.json`. If you ran `opencode-swarm install`, the installer already created it (with `auto_select_architect: true` and default model fallbacks), so merge the settings below into it instead of overwriting it. Create it only if it does not exist. Note that a swarm key other than `default` prefixes agent names (for example `mega` gives `mega_architect`):
 
 ```json
 {
@@ -174,9 +174,9 @@ Create or update `opencode.json` in the target project:
 }
 ```
 
-### 2.3 Create swarm config
+### 2.3 Edit swarm config
 
-Create `C:\Users\<you>\.config\opencode\opencode-swarm.json` and add your swarm configuration (same schema as Linux).
+Edit `C:\Users\<you>\.config\opencode\opencode-swarm.json` (same schema as Linux). If you ran `opencode-swarm install`, the installer already created it (with `auto_select_architect: true` and default model fallbacks), so merge your swarm configuration into it instead of overwriting it. Create it only if it does not exist.
 
 ### 2.4 Run OpenCode
 
@@ -211,13 +211,13 @@ docker run --rm -it \
   -v "C:/dev/my-project:/workspace" \
   -v "C:/Users/<you>/.config/opencode:/root/.config/opencode" \
   -w /workspace \
-  node:20-bullseye bash
+  node:22-bookworm bash
 ```
 
 Inside the container:
 
 ```bash
-npm i -g bun opencode opencode-swarm
+npm i -g bun opencode-ai opencode-swarm
 ```
 
 ### 3.3 Enable plugin in project config
@@ -249,9 +249,9 @@ Run these in OpenCode:
 ## 4) Optional Dockerfile (repeatable local image)
 
 ```dockerfile
-FROM node:20-bullseye
+FROM node:22-bookworm
 
-RUN npm i -g bun opencode opencode-swarm
+RUN npm i -g bun opencode-ai opencode-swarm
 
 WORKDIR /workspace
 CMD ["bash"]

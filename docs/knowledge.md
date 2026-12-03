@@ -245,7 +245,7 @@ Defaults:
 
 ## Configuration
 
-All keys live under `knowledge.*` in your config (see `src/config/schema.ts:1043`):
+All keys live under `knowledge.*` in your config (see `KnowledgeConfigSchema` in `src/config/schema.ts`, ~line 1651). Related blocks `learning.realtime_admission`, `learning.prm_persistence`, and `learning.dedup_sweep` are a separate top-level `learning.*` config (`LearningConfigSchema`), not part of this table.
 
 | Key | Type | Default | Purpose |
 |-----|------|:---:|---------|
@@ -271,6 +271,36 @@ All keys live under `knowledge.*` in your config (see `src/config/schema.ts:1043
 | `cross_project_weight` | float | 0.5 | Encounter score (other projects) |
 | `enrichment.max_calls_per_day` | int | 30 | Dedicated daily quota for curator/close-time/unactionable-hardening LLM enrichment of plain prose into actionable directives |
 | `enrichment.quota_window` | `"utc"`/`"local"` | `"utc"` | Calendar window for the enrichment quota |
+| `enrichment.batch_size` | int | unset | Optional enrichment batch size (1-100) |
+| `delegate_max_inject_count` | int | 8 | Max knowledge directives injected into a delegated subagent's prompt (0-50) |
+| `context_budget_threshold` | int | unset | Headroom chars required before knowledge injection activates |
+| `rejected_max_entries` | int | 20 | Max rejected lessons kept in the rejected log (1-1000) |
+| `schema_version` | int | 1 | Schema version of the knowledge store format |
+| `directive_min_confidence` | float | 0.75 | Confidence above which a tool/agent match strongly boosts ranking |
+| `min_encounter_score` | float | 0.1 | Encounter-score floor |
+| `initial_encounter_score` | float | 1.0 | Initial encounter score for newly promoted hive entries |
+| `encounter_increment` | float | 0.1 | Score increment per encounter |
+| `max_encounter_score` | float | 10.0 | Encounter-score cap |
+| `sweep_enabled` | bool | `true` | Age-based sweep of stale entries |
+| `confidence_floor_action` | `"none"`/`"demote"`/`"quarantine"` | `"demote"` | Action for an entry at the confidence floor with a net-negative outcome signal |
+| `confidence_floor_min_outcomes` | int | 3 | Minimum outcome evidence before acting on a floor entry |
+| `confidence_floor_signal_threshold` | float | 0 | Outcome-signal threshold below which a floor entry is acted on (-1 to 1) |
+| `contradiction_threshold_action` | `"tag_only"`/`"quarantine"` | `"quarantine"` | Action when the contradicted count crosses the threshold in the window |
+| `contradiction_quarantine_threshold` | int | 3 | `contradicted` events within the window required to fire the action |
+| `contradiction_quarantine_window_days` | int | 30 | Window in days for counting `contradicted` events |
+| `promoted_demotion_min_negative_phases` | int | 3 | Consecutive net-negative phase evaluations before a `promoted` entry is demoted to `established` |
+| `promoted_demotion_signal_threshold` | float | -0.3 (`OUTCOME_BLOCK_THRESHOLD`) | Outcome-signal level at or below which a promoted entry's negative-phase counter increments |
+| `promotion_min_terminal_applications` | int | 0 | Validated terminal-application receipts required for the `validated_terminal_applications` promotion gate |
+| `promotion_min_distinct_cohorts` | int | 0 | Distinct canonical cohort ids required among those receipts |
+| `promotion_require_actionable` | bool | `true` | Require an actionable directive before promotion; prose-only lessons stay in the swarm tier |
+| `realtime_learning_nudge.enabled` | bool | `true` | Architect-only in-session nudge to capture durable lessons |
+| `realtime_learning_nudge.first_after_tool_calls` | int | 10 | First session tool-call count at which to nudge (1-1000) |
+| `realtime_learning_nudge.repeat_after_tool_calls` | int | 25 | Additional tool calls before repeating the nudge (1-1000) |
+| `retrieval.mmr_lambda` | float | 0.5 | MMR trade-off: 1 = pure relevance, 0 = pure diversity |
+| `retrieval.cold_start_bonus` | float | 0.08 | Exploration bonus for brand-new, never-applied entries (0-0.5) |
+| `retrieval.cold_start_max_age_phases` | int | 3 | Max age in phases for the cold-start bonus |
+| `retrieval.synonym_min_cooccurrence` | int | 3 | Tag co-occurrence count at which a pair is treated as synonyms |
+| `retrieval.synonym_map_max_pairs` | int | 500 | Cap on retained synonym pairs (LRU-evicted) |
 
 ---
 

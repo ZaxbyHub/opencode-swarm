@@ -827,6 +827,7 @@ export const COMMAND_REGISTRY = {
 	'config doctor': {
 		handler: (ctx) => handleDoctorCommand(ctx.directory, ctx.args),
 		description: 'Run config doctor checks',
+		args: '--fix, -f (human-only)',
 		subcommandOf: 'config',
 		category: 'diagnostics',
 		toolPolicy: 'agent',

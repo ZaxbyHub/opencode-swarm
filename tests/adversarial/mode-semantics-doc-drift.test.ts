@@ -259,8 +259,8 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 	// ============================================================
 	describe('ATTACK 5: PlanSyncWorker behavior drift', () => {
 		it('README documents correct debounce timing', () => {
-			// Implementation default: 300ms
-			const expectedDebounce = 300;
+			// Implementation default: 500ms (src/background/plan-sync-worker.ts)
+			const expectedDebounce = 500;
 
 			const readmeSection =
 				readmeContent.split('### Automation')[1]?.split('---')[0] || '';

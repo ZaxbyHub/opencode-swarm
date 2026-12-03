@@ -135,24 +135,48 @@ even when two processes or background workers try to append at the same time.
 
 ### Ledger Event Types
 
+Each line of `.swarm/plan-ledger.jsonl` is one JSON object matching the
+`LedgerEvent` interface (`src/plan/ledger.ts:74`). The reader
+(`isStructurallyValidLedgerEvent`, `src/plan/ledger.ts:452`) requires a
+positive-integer `seq` and string `timestamp`, `plan_id`, `event_type`,
+`source`, `plan_hash_before`, `plan_hash_after`, and `schema_version`.
+`task_id`, `phase_id`, `from_status`, `to_status`, and `payload` are
+optional. `seq`, `timestamp`, the two hashes, and `schema_version`
+(`LEDGER_SCHEMA_VERSION`, `1.1.0`) are assigned by `appendLedgerEvent`; callers
+supply the rest (`LedgerEventInput`).
+
+The accepted `event_type` values are `LEDGER_EVENT_TYPES`
+(`src/plan/ledger.ts:52`). The lines below are illustrative: each is shown as
+valid JSON, but `<sha256>`/`<plan-id>`/`<uuid>` are placeholders, embedded plan
+bodies are elided as `{}`, `source` identifies the writer (`<caller>` marks event types that have no
+in-tree producer today and are accepted by the reader only), and the hashes of real events chain across lines so hand-edited lines
+will fail ledger verification.
+
 ```json
-{"type":"plan_created","phase":1,"data":{...},"ts":"ISO8601"}
-{"type":"task_added","taskId":"1.1","data":{...},"ts":"ISO8601"}
-{"type":"task_removed","taskId":"1.1","phase_id":1,"from_status":"pending","source":"save_plan_tool","payload":{"reason":"...","source":"..."},"ts":"ISO8601"}
-{"type":"task_updated","taskId":"1.1","status":"completed","ts":"ISO8601"}
-{"type":"task_status_changed","taskId":"1.1","status":"completed","ts":"ISO8601"}
-{"type":"task_reordered","taskId":"1.1","afterTaskId":"1.2","ts":"ISO8601"}
-{"type":"phase_completed","phase":1,"source":"phase_complete","ts":"ISO8601"}
-{"type":"snapshot","data":{"plan":{...},"payload_hash":"abc123"},"ts":"ISO8601"}
-{"type":"plan_rebuilt","source":"rebuildPlan","plan_id":"...","payload":{"reason":"ledger_replay_recovery | approved_snapshot_fallback | validation_failure_recovery | ...","phases_count":1,"tasks_count":3},"ts":"ISO8601"}
-{"type":"plan_exported","path":".swarm/plan-export/SWARM_PLAN.json","ts":"ISO8601"}
-{"type":"plan_reset","ts":"ISO8601"}
-{"type":"execution_profile_set","data":{"execution_profile":{...}},"ts":"ISO8601"}
-{"type":"execution_profile_locked","ts":"ISO8601"}
-{"type":"task_status_changed","taskId":"1.1","from_status":"in_progress","to_status":"closed","source":"close_terminal","ts":"ISO8601"}
-{"type":"phase_completed","phase":1,"source":"close_terminal","ts":"ISO8601"}
-{"type":"snapshot","source":"close_terminal","data":{"plan":{...},"payload_hash":"abc123"},"ts":"ISO8601"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_created","source":"initLedger","payload":{"plan_epoch":"<uuid>","plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_added","task_id":"1.1","phase_id":1,"source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_removed","task_id":"1.1","phase_id":1,"from_status":"pending","source":"save_plan_tool","payload":{"reason":"...","source":"save_plan_tool"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_updated","task_id":"1.1","phase_id":1,"source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_status_changed","task_id":"1.1","phase_id":1,"from_status":"in_progress","to_status":"completed","source":"savePlan","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_reordered","task_id":"1.1","phase_id":1,"source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"phase_completed","phase_id":1,"source":"phase_complete","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"snapshot","source":"takeSnapshotEvent","payload":{"plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_rebuilt","source":"rebuildPlan","payload":{"reason":"ledger_replay_recovery","phases_count":1,"tasks_count":3},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_exported","source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_reset","source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"execution_profile_set","source":"save_plan","payload":{"execution_profile":{}},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"execution_profile_locked","source":"save_plan","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_status_changed","task_id":"1.1","phase_id":1,"from_status":"in_progress","to_status":"closed","source":"close_terminal","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"phase_completed","phase_id":1,"source":"close_terminal","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"snapshot","source":"close_terminal","payload":{"plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
 ```
+
+Replay notes (`applyEventToPlan`, `src/plan/ledger.ts:2345`): `task_status_changed`
+applies `to_status` to `task_id`; `phase_completed` marks `phase_id` complete;
+`task_removed` drops `task_id`; `plan_reset` clears the plan;
+`execution_profile_set` / `execution_profile_locked` update the plan's
+`execution_profile`; `task_added`, `task_updated`, `task_reordered`,
+`plan_rebuilt`, `plan_exported`, and `snapshot` are audit-only on replay.
 
 ### phase_completed provenance (#3770)
 

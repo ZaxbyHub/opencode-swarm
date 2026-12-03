@@ -253,6 +253,8 @@ Show current resolved configuration
 
 Run config doctor checks
 
+**Args:** `--fix, -f (human-only)`
+
 ### `/swarm sync-plan`
 
 Ensure plan.json and plan.md are synced

@@ -390,7 +390,7 @@ createPhaseMonitorHook() → Detects phase transitions → Triggers preflight
 // src/background/plan-sync-worker.ts
 PlanSyncWorker {
   fs.watch(plan.json) + 2s polling fallback
-  300ms debounce
+  500ms debounce
   Overlap lock (reader/writer pattern)
   Graceful shutdown
 }
@@ -510,15 +510,15 @@ When you combine all these decisions:
 
 **The reality:** Soft warnings accumulate. A model mid-session will suppress or ignore prior warnings as context compresses. Repeated soft warnings are noise; the architect learns to expect them and continues the violation.
 
-**Swarm's approach:** Escalate to hard blocks at an explicit threshold.
+**Swarm's approach:** Escalate from soft warnings to hard blocks where the runtime can verify the condition (task completion, below). Architect self-coding remains advisory: it is counted and surfaced to the model, not thrown.
 
-| Behavior | Before v6.21 | v6.21 |
-|----------|-------------|-------|
-| Architect writes files directly | Warning for every write | Warning for writes 1–2; Error thrown at write ≥ 3 (`SELF_CODING_BLOCK`) |
-| Task completion without review | Always accepted | Rejected unless state machine is in `tests_run` or `complete` |
+| Behavior | Before v6.21 | Current |
+|----------|-------------|---------|
+| Architect writes files directly | Warning for every write | Each direct write to non-`.swarm/` source increments `architectWriteCount` and logs a warning (`tool-before.ts`); a model-only `SELF-CODING DETECTED` advisory is injected whenever the count has grown since the last warning (`messages-transform.ts`), and a `[DELEGATION VIOLATION]` warning is injected when code was modified for a task with zero coder delegations (`delegation-gate.ts`). No error is thrown |
+| Task completion without review | Always accepted | On the standard Stage B path, rejected unless the required gates' durable evidence is complete and the durable workflow state is `tests_run` or `complete` (council mode, QA-exempt phases without `reviewer`, and `external_git` tasks skip this gate) |
 | QA skip count | Reset on first gate agent | Reset only when BOTH reviewer AND test_engineer seen |
 
-**Why Error and not return value?** An `Error` with `SELF_CODING_BLOCK` in the message propagates through every layer that might silently discard a structured return value. It surfaces in logs, in tool output, and in the LLM's context — it cannot be ignored.
+**Why advisory injection for self-coding?** The architect prompt already forbids it ("Do not write the code yourself", `src/agents/architect.ts`), and the runtime's detection is advisory: direct writes are counted (`architectWriteCount`) and surfaced in the model's context where the architect and operator can see them. Task completion, where the condition is mechanically checkable, is the hard block.
 
 ---
 
@@ -534,7 +534,9 @@ When you combine all these decisions:
 idle → coder_delegated → pre_check_passed → reviewer_run → tests_run → complete
 ```
 
-`update_task_status` refuses `status='completed'` unless the task is in `tests_run` state. The state machine is session-local — it cannot be written from the plan file or manipulated by prompt. An illegal transition attempt throws `INVALID_TASK_STATE_TRANSITION` and stops execution.
+The full state set (`TaskWorkflowState`, `src/state.ts`) also includes `rework_required`, `blocked`, and `closed`; `complete`, `blocked`, and `closed` are terminal, and `rework_required` is driven by gate-evidence transitions. The chain above is the happy path.
+
+On the standard Stage B path, `update_task_status` accepts `status='completed'` only when the required gates' durable evidence is complete AND the durable workflow state recorded in the task evidence is `tests_run` or `complete` (or the derived read-only-no-mutation gate applies), with no contradictory signals and (except on the read-only-no-mutation path) a valid review route receipt (the `durable_evidence_complete` decision). In-memory session state can neither satisfy nor poison this gate. Otherwise it refuses (`src/tools/update-task-status.ts` ~458-738). That reviewer gate is skipped for council mode (an approving, quorate council verdict at `pre_check_passed` is accepted), QA-exempt phases whose `required_agents` omits `reviewer` (recorded as `forcedCompletion`), and `external_git` tasks (attestation). The in-memory session map is a bounded cache: durable task evidence remains authoritative (`src/state.ts` `taskWorkflowCache`), and the state cannot be written from the plan file or manipulated by prompt. An illegal transition attempt throws `INVALID_TASK_STATE_TRANSITION` and stops execution.
 
 **Why forward-only?** Backward transitions indicate a bug in the workflow, not a legitimate retry. If tests fail, the task returns to `coder_delegated` by starting a new coder delegation (resetting the task state naturally) — not by walking back the state machine.
 
@@ -548,13 +550,11 @@ idle → coder_delegated → pre_check_passed → reviewer_run → tests_run →
 
 **Swarm's approach:** Runtime scope tracking with violation detection.
 
-The FILE: directive in a coder delegation is extracted at runtime and stored as the declared coder scope. After the coder task completes, the actual modified files are compared against the declared scope. More than 2 out-of-scope files triggers a warning in the next architect turn.
+The FILE: directive in a coder delegation is extracted at runtime and stored as the declared coder scope. After the coder task completes, the actual modified files are compared against the declared scope. Any out-of-scope file (one or more; the check is `undeclaredFiles.length >= 1` in `guardrails/index.ts`) triggers a scope-violation warning in the next architect turn.
 
 The `declare_scope` tool lets the architect pre-declare scope before composing a delegation, providing an explicit alternative to automatic FILE: extraction.
 
-**Why a warning and not a hard block?** The coder may legitimately modify a shared utility file not listed in FILE: (e.g., adding an export). A hard block at any out-of-scope write would be too strict. Two files of tolerance handles the common legitimate case while catching broad scope drift.
-
-**Why 2 files?** Empirical: legitimate adjacent edits (adding an export, fixing a type) rarely exceed 2 files. Three or more undeclared files almost always indicates scope creep or a misunderstood task boundary.
+**Why a warning at this layer?** The coder may legitimately modify a shared utility file not listed in FILE: (e.g., adding an export), so the post-task containment check warns rather than rolling anything back. There is no file-count tolerance: a single undeclared file raises the warning. Some individual write paths are stricter and block outright. For example, `swarm_apply_patch` refuses a patch whose targets are not listed in the call's own `files[]` argument (`src/tools/apply-patch.ts`); that check is against the call's arguments, not against `declare_scope`.
 
 ---
 
