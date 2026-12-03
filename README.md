@@ -975,7 +975,7 @@ When two calls contend for `plan.json`:
   "success": false,
   "message": "Task status write blocked: plan.json is locked by another agent (task: unknown)",
   "errors": ["Concurrent plan write detected — retry after the current write completes"],
-  "recovery_guidance": "Wait a moment and retry update_task_status. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty or unreadable lock file is broken automatically once it is more than 5 minutes old."
+  "recovery_guidance": "Wait a moment and retry update_task_status. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty, unreadable or malformed lock file is broken automatically once it is more than 5 minutes old."
 }
 ```
 
@@ -992,7 +992,7 @@ The `events.jsonl` completion event is appended after the phase transition commi
 
 ### Lock Recovery
 
-If a lock-holding process crashes, its lock is broken on a later acquire attempt once its owner pid is provably dead. A lock file that is empty or unreadable (for example, left by a crash before its owner was written) is broken on a later acquire attempt once it is more than 5 minutes old. A lock whose owner pid is alive is never expired by age, so a hung (but still running) holder keeps the lock until it releases it or the process exits. Beyond the internal 5-attempt acquire loop, Swarm does not retry on lock contention — the architect receives the error and decides when to retry.
+If a lock-holding process crashes, its lock is broken on a later acquire attempt once its owner pid is provably dead. A lock file that is empty, unreadable or malformed (for example, left by a crash before its owner was written) is broken on a later acquire attempt once it is more than 5 minutes old. A lock whose owner pid is alive is never expired by age, so a hung (but still running) holder keeps the lock until it releases it or the process exits. Beyond the internal 5-attempt acquire loop, Swarm does not retry on lock contention — the architect receives the error and decides when to retry.
 
 </details>
 

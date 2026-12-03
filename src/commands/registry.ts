@@ -827,7 +827,7 @@ export const COMMAND_REGISTRY = {
 	'config doctor': {
 		handler: (ctx) => handleDoctorCommand(ctx.directory, ctx.args),
 		description: 'Run config doctor checks',
-		args: '--fix, -f (not available through swarm_command; run the CLI)',
+		args: '--fix, -f, --integrity, --quarantine-residue, --rollback-residue-quarantine[=<batch>] (none available through swarm_command; run the CLI)',
 		subcommandOf: 'config',
 		category: 'diagnostics',
 		toolPolicy: 'agent',

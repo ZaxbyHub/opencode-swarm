@@ -10,12 +10,14 @@ plus a few small message and help-text corrections found along the way.
   `update_task_status` or `save_plan` hits a held plan lock no longer claims the
   lock "will expire automatically"; it now says a lock held by a running process
   never expires, a lock whose owner has exited is normally broken automatically
-  (up to 5 minutes after a recent break attempt), and an empty or unreadable
-  lock file is broken automatically once it is more than 5 minutes old.
-  `/swarm help` and `docs/commands.md` now list `--fix, -f` for
-  `/swarm config doctor`, noting it is not available through `swarm_command`
-  (run the CLI instead). The `swarms`
-  and `council` config descriptions (editor schema and generated config docs)
+  (up to 5 minutes after a recent break attempt), and an empty, unreadable or
+  malformed lock file is broken automatically once it is more than 5 minutes old.
+  `/swarm help` and `docs/commands.md` now list the `/swarm config doctor`
+  flags (`--fix`, `--integrity`, `--quarantine-residue`,
+  `--rollback-residue-quarantine`), noting none is available through
+  `swarm_command` (run the CLI instead), and the architect prompt no longer
+  shows args for commands that agents cannot pass args to. The `swarms` and
+  `council` config descriptions (editor schema and generated config docs)
   now say only a swarm keyed `default` is unprefixed and the council is
   five-member.
 
@@ -26,8 +28,8 @@ plus a few small message and help-text corrections found along the way.
   (the npm package is `opencode-ai`; Node.js 22.13 or newer is required).
 - **File locking** — the README now describes the real locking semantics: a
   lock whose owner process is alive is never expired by age, only a lock whose
-  owner is provably dead (or whose lock file is empty or unreadable and more than
-  5 minutes old) is broken, the lock-contention message does not name
+  owner is provably dead (or whose lock file is empty, unreadable or malformed and
+  more than 5 minutes old) is broken, the lock-contention message does not name
   the holder, and the `phase_complete` completion event is appended after the
   plan lock is released under its own event-store lock.
 - **Defaults** — corrected the documented file-authority defaults, the
@@ -77,7 +79,9 @@ broken links. The docs should be a reliable reference for what the plugin does.
 ## Migration steps
 
 None. No config keys, defaults, or tool behavior changed; only message text,
-help text, and schema descriptions were corrected.
+help text, and schema descriptions were corrected. The architect prompt now
+hides args for commands agents cannot pass args to; today that affects only
+`/swarm config doctor`, whose args were newly added in this change.
 
 ## Breaking changes
 

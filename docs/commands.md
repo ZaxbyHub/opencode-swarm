@@ -253,7 +253,7 @@ Show current resolved configuration
 
 Run config doctor checks
 
-**Args:** `--fix, -f (not available through swarm_command; run the CLI)`
+**Args:** `--fix, -f, --integrity, --quarantine-residue, --rollback-residue-quarantine[=<batch>] (none available through swarm_command; run the CLI)`
 
 ### `/swarm sync-plan`
 
