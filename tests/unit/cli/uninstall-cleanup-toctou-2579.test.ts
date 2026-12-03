@@ -263,9 +263,17 @@ describe('plain-prompts directory delete is never recursive', () => {
 		const { root, prompts } = makePrompts();
 		fs.writeFileSync(path.join(prompts, 'zz.md'), 'x');
 		const realUnlink = _test_exports.cleanupFs.unlinkSync;
+		// Fail the SECOND unlink, not a named file: readdir order differs by
+		// filesystem (APFS lists zz.md first), so a name-based failure is flaky.
+		const removed: string[] = [];
+		let kept = '';
 		_test_exports.cleanupFs.unlinkPrompt = (target) => {
-			if (target.endsWith('zz.md')) throw new Error('EBUSY: locked');
+			if (removed.length === 1) {
+				kept = path.basename(target);
+				throw new Error('EBUSY: locked');
+			}
 			realUnlink(target);
+			removed.push(path.basename(target));
 		};
 		const result = _test_exports.removeBoundCleanupTarget(
 			prompts,
@@ -276,7 +284,9 @@ describe('plain-prompts directory delete is never recursive', () => {
 		expect(result.ok).toBe(false);
 		expect(result.error).toContain('EBUSY');
 		expect(result.error).toContain('after removing 1 prompt file(s)');
-		expect(fs.existsSync(path.join(prompts, 'zz.md'))).toBe(true);
+		expect(fs.readdirSync(prompts)).toEqual([kept]);
+		expect(removed).toHaveLength(1);
+		expect(removed[0]).not.toBe(kept);
 	});
 
 	test('put-back never replaces something at the original name', () => {
