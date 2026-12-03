@@ -1,0 +1,1 @@
+- Evidence writes now preserve an unreadable or unsupported task bundle and report the original file path for recovery. Compatible legacy retrospectives remain appendable.
