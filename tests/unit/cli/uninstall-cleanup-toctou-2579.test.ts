@@ -2,17 +2,20 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { _test_exports } from '../../../src/cli/index.js';
+import { _internals as atomicInternals } from '../../../src/utils/atomic-write.js';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const roots: string[] = [];
+// Restore the production seams (rename and unlinkPrompt carry the retry
+// wrappers), not raw fs stand-ins, so later tests run the real code.
+const originalSeams = { ..._test_exports.cleanupFs };
+const originalAtomicUnlink = atomicInternals.unlinkSync;
 
 afterEach(() => {
 	for (const root of roots.splice(0)) safeRmRecursive(root);
-	_test_exports.cleanupFs.lstatSync = (target) => fs.lstatSync(target);
-	_test_exports.cleanupFs.readdirSync = (target) => fs.readdirSync(target);
-	_test_exports.cleanupFs.rename = (from, to) => fs.renameSync(from, to);
-	_test_exports.cleanupFs.unlinkSync = (target) => fs.unlinkSync(target);
+	Object.assign(_test_exports.cleanupFs, originalSeams);
+	atomicInternals.unlinkSync = originalAtomicUnlink;
 });
 
 function makeTarget(): { configDir: string; target: string } {
@@ -258,7 +261,7 @@ describe('plain-prompts directory delete is never recursive', () => {
 		const { root, prompts } = makePrompts();
 		fs.writeFileSync(path.join(prompts, 'zz.md'), 'x');
 		const realUnlink = _test_exports.cleanupFs.unlinkSync;
-		_test_exports.cleanupFs.unlinkSync = (target) => {
+		_test_exports.cleanupFs.unlinkPrompt = (target) => {
 			if (target.endsWith('zz.md')) throw new Error('EBUSY: locked');
 			realUnlink(target);
 		};
@@ -292,5 +295,48 @@ describe('plain-prompts directory delete is never recursive', () => {
 		expect(result.error).toContain('not a prompts directory (found sub)');
 		expect(result.error).toContain('left at');
 		expect(fs.readFileSync(prompts, 'utf8')).toBe('precious');
+	});
+
+	test('a transient unlink lock is retried, not reported', () => {
+		const { root, prompts } = makePrompts();
+		let locked = 0;
+		atomicInternals.unlinkSync = (target) => {
+			if (locked === 0) {
+				locked += 1;
+				const error = new Error('EBUSY: locked') as NodeJS.ErrnoException;
+				error.code = 'EBUSY';
+				throw error;
+			}
+			fs.unlinkSync(target);
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result).toEqual({ ok: true });
+		expect(locked).toBe(1);
+		expect(fs.readdirSync(root)).toEqual([]);
+	});
+
+	test('an rmdir failure after every unlink reports the count and where it was left', () => {
+		const { root, prompts } = makePrompts();
+		fs.writeFileSync(path.join(prompts, 'zz.md'), 'x');
+		_test_exports.cleanupFs.rmdirSync = () => {
+			fs.writeFileSync(prompts, 'appeared');
+			throw new Error('ENOTEMPTY: directory not empty');
+		};
+		const result = _test_exports.removeBoundCleanupTarget(
+			prompts,
+			root,
+			'directory',
+			true,
+		);
+		expect(result.ok).toBe(false);
+		expect(result.error).toStartWith(
+			'ENOTEMPTY: directory not empty (after removing 2 prompt file(s)); left at ',
+		);
+		expect(fs.readFileSync(prompts, 'utf8')).toBe('appeared');
 	});
 });

@@ -25,7 +25,10 @@ import {
 import { DEFAULT_AGENT_CONFIGS } from '../config/constants.js';
 import { CONFIG_SCHEMA_REF } from '../config/project-init.js';
 import { safeRealpathSync } from '../tools/repo-graph/safe-realpath.js';
-import { renameSyncWithRetry } from '../utils/atomic-write.js';
+import {
+	renameSyncWithRetry,
+	unlinkSyncWithRetry,
+} from '../utils/atomic-write.js';
 
 const { version } = packageJson;
 
@@ -397,12 +400,18 @@ const cleanupFs = {
 	fstatSync: (descriptor: number) => fs.fstatSync(descriptor),
 	closeSync: (descriptor: number) => fs.closeSync(descriptor),
 	unlinkSync: (target: string) => fs.unlinkSync(target),
+	// Prompt-file deletes retry transient Windows locks (AV scanner, indexer)
+	// on the same schedule as the quarantine rename.
+	unlinkPrompt: (target: string) => unlinkSyncWithRetry(target),
 	rmSync: (target: string) => fs.rmSync(target, { recursive: true }),
 	readdirSync: (target: string) => fs.readdirSync(target),
 	rmdirSync: (target: string) => fs.rmdirSync(target),
 	// Bounded retry on the transient Windows EPERM/EBUSY a scanner or indexer
 	// can cause while it holds a file in the directory being moved.
 	rename: (from: string, to: string) => renameSyncWithRetry(from, to),
+	// Put-back is a single attempt: retrying would widen the window between
+	// the "original name is free" check and the rename.
+	renameOnce: (from: string, to: string) => renameSyncWithRetry(from, to, []),
 	existsSync: (target: string) => fs.existsSync(target),
 };
 
@@ -459,8 +468,9 @@ function snapshotCleanupTarget(
  * real directory before it is scanned. Every entry is then checked before
  * any is removed: anything but a regular *.md file refuses the delete. The
  * final rmdir is not recursive, so an entry added after the listing makes it
- * fail. If an unlink fails partway, the *.md files already unlinked stay
- * deleted (the error says how many) and the rest are kept. On any refusal
+ * fail. Each unlink retries transient Windows locks (EPERM/EBUSY/EACCES) on
+ * a short bounded schedule. If an unlink still fails, the *.md files already
+ * unlinked stay deleted (the error says how many) and the rest are kept. On any refusal
  * or error the directory is renamed back, unless
  * something now occupies the original name, in which case it is left where
  * it is and the error says where. Residual: a swap of the renamed directory
@@ -492,7 +502,7 @@ function removePlainPromptsDirectory(
 			}
 		}
 		try {
-			cleanupFs.rename(quarantine, canonicalTarget);
+			cleanupFs.renameOnce(quarantine, canonicalTarget);
 		} catch {
 			return leftAt;
 		}
@@ -523,7 +533,7 @@ function removePlainPromptsDirectory(
 			return putBack('target changed before deletion');
 		}
 		for (const { entry } of entries) {
-			cleanupFs.unlinkSync(entry);
+			cleanupFs.unlinkPrompt(entry);
 			unlinked += 1;
 		}
 		cleanupFs.rmdirSync(quarantine);
