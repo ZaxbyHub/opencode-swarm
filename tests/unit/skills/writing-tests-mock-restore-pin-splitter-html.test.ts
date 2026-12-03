@@ -21,6 +21,98 @@ import {
 } from '../../helpers/markdown-guidance-paragraphs';
 
 describe('the Markdown paragraph splitter, in its HTML-container cases', () => {
+	test('text in an HTML attribute is not the paragraph a reader sees', () => {
+		// A guidance paragraph moved verbatim into an ATTRIBUTE is invisible to
+		// a reader - the span's body is what renders - while a text search
+		// over the raw markup still finds it.
+		const limitation =
+			'**Additional critical limitation (Bun v1.3.11):** `mock.restore()` does NOT reliably restore `mock.module` mocks.';
+		const md = [
+			`<span data-note="${limitation}">No test-authoring rule here.</span>`,
+			'',
+		].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		// The attribute's bytes are gone, and the span's body is what is left.
+		expect(paras).toHaveLength(1);
+		expect(paras[0]).not.toContain('mock.restore()');
+		expect(paras[0]).toContain('No test-authoring rule here.');
+	});
+
+	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
+		// A `<script>` block's content is not rendered as Markdown, so guidance
+		// inside one is not guidance - but the helper tracked HTML COMMENTS
+		// only, so the block's contents looked like ordinary prose.
+		const md = [
+			'<script>',
+			'',
+			'The script carries the marker and every fragment',
+			'',
+			'</script>',
+			'',
+			'The prose after it does not.',
+		].join('\n');
+
+		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
+	});
+
+	test('text in a MULTI-LINE HTML attribute is not the paragraph a reader sees', () => {
+		// The attribute's opening tag SPANS two lines, so no single
+		// line carries a complete tag - and a scanner that stripped
+		// tags per LINE left the whole paragraph searchable.
+		const md = [
+			'<span data-note="**Additional critical limitation (Bun v1.3.11):**',
+			'`mock.restore()` does NOT reliably restore `mock.module` mocks.">',
+			'No test-authoring rule here.</span>',
+		].join('\n');
+		const paras = paragraphs(md).map((p) => p.text);
+
+		// The attribute's bytes are gone, and the span's body is what is left.
+		expect(paras).toHaveLength(1);
+		expect(paras[0]).not.toContain('mock.restore()');
+		expect(paras[0]).toContain('No test-authoring rule here.');
+	});
+
+	test('a SPLIT tag that hides nothing keeps the prose around it', () => {
+		// The join that recognises a split tag must not eat the prose
+		// around it: a tag that opens on one line and closes on the
+		// next, and hides nothing, leaves the text either side of it
+		// readable.
+		const md = ['before', '<span', ' data-note="x">', 'after', ''].join('\n');
+		const text = paragraphs(md)
+			.map((p) => p.text)
+			.join(' ');
+
+		expect(text).toContain('before');
+		expect(text).toContain('after');
+		// And the prose is OPERATIVE: a scanner that hid it would make the
+		// marker unfindable, and the substring checks above would still
+		// pass.
+		expect(() => paragraphContaining(md, 'before')).not.toThrow();
+		expect(() => paragraphContaining(md, 'after')).not.toThrow();
+	});
+
+	test('a hidden container whose tag spans THREE lines hides its prose', () => {
+		// The container opens only when the whole tag is joined: a
+		// join that recognises a TWO-line tag but not a three-line
+		// one leaves the container unopened, and the guidance inside
+		// it stays operative.
+		const md = [
+			'<div',
+			' hidden',
+			' data-note="x">',
+			'',
+			'the marker text',
+			'',
+			'</div>',
+			'',
+		].join('\n');
+
+		// The marker is INSIDE a hidden container, so it is not
+		// operative prose and must not be found.
+		expect(() => paragraphContaining(md, 'the marker text')).toThrow();
+	});
+
 	test('a marker inside a SAME-LINE hidden container is not accepted', () => {
 		// A container opened and closed on ONE line hides the text between its
 		// tags just as a multi-line one does - but the container stack is

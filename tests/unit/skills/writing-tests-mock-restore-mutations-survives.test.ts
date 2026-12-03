@@ -15,8 +15,11 @@
  */
 
 import { afterEach, describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
 	AGENTS_REL,
+	assertEveryLegRan,
 	buildScratch,
 	changedFiles,
 	readSurfaces,
@@ -122,6 +125,22 @@ const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		// A double space INSIDE a required phrase: the pin normalizes the
+		// paragraph it reads, so the phrase still matches. A pin that read
+		// the paragraph raw would refuse an ordinary rewrap.
+		label: 'AGENTS.md: put DOUBLE SPACES inside a REQUIRED PHRASE',
+		expectChangedFiles: [AGENTS_REL],
+		apply: (f) =>
+			f.set(
+				AGENTS_REL,
+				replaceOnce(
+					f.get(AGENTS_REL) ?? '',
+					'does NOT undo a `mock.module` registration',
+					'does  NOT undo a `mock.module` registration',
+				),
+			),
+	},
+	{
 		// This spaces the MARKER itself - the AGENTS.md bullet heading, which
 		// is what the pin locates a paragraph by. The pin normalizes both
 		// the paragraph and the marker, so the paragraph still resolves and
@@ -141,6 +160,21 @@ const MUTATIONS: Mutation[] = [
 	},
 ];
 
+/**
+ * The legs this battery MUST register, named LITERALLY.
+ *
+ * A leg DELETED from the table would shrink the table and the count
+ * together, so the names are pinned independently of it.
+ */
+const EXPECTED_LABELS = [
+	'AGENTS.md: REWRAP the bullet across two source lines',
+	'skill: REWRAP the limitation paragraph across two lines',
+	'skill: place the limitation paragraph directly under a heading',
+	'skill: put a one-line RAW HTML block before the limitation paragraph',
+	'AGENTS.md: put DOUBLE SPACES inside a REQUIRED PHRASE',
+	'AGENTS.md: put DOUBLE SPACES inside the MARKER (the bullet heading)',
+];
+
 let scratch = '';
 
 afterEach(() => {
@@ -158,6 +192,16 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 		expect(run.output).not.toContain('(fail)');
 	}, 180_000);
 
+	test('the ordinary-edit battery registers every declared leg', () => {
+		expect([...MUTATIONS.map((mutation) => mutation.label)].sort()).toEqual(
+			[...EXPECTED_LABELS].sort(),
+		);
+		expect(EXPECTED_LABELS.length).toBe(MUTATIONS.length);
+	});
+
+	/** The legs whose body RAN, by label. */
+	const EXECUTED_LEGS = new Set<string>();
+
 	for (const mutation of MUTATIONS) {
 		test(`${mutation.label} -> the pin still passes`, () => {
 			const files = readSurfaces(REPO);
@@ -167,14 +211,37 @@ describe('the guidance text pin does NOT trip on an ordinary edit', () => {
 			// The leg must have ACTUALLY edited what it claims, and ONLY what
 			// it claims: a no-op leg would otherwise be credited, and an edit
 			// to a file the leg does not claim would slip by unremarked.
+			// And the bytes the CHILD will read are the MUTATED ones: a
+			// battery that built the child's tree from the unmutated files
+			// would run the clean guidance and still count the leg.
 			expect(changedFiles(before, files)).toEqual(
 				mutation.expectChangedFiles ?? [],
 			);
+			// The bytes at the child's launch root are the MUTATED ones, for
+			// EVERY path the leg declares: reading back only one of them
+			// would let a leg that edited the other run the clean guidance.
+			for (const rel of mutation.expectChangedFiles ?? []) {
+				expect(readFileSync(join(scratch, rel), 'utf-8')).toBe(
+					files.get(rel) ?? '',
+				);
+			}
 			const run = runPin(scratch);
 			expect(run.status).toBe(0);
 			expect(run.signal).toBeNull();
 			expect(run.error).toBeNull();
 			expect(run.output).not.toContain('(fail)');
+			// The body completed.
+			EXECUTED_LEGS.add(mutation.label);
 		}, 180_000);
 	}
+
+	test('every ordinary-edit leg RAN', () => {
+		// Every declared leg RAN, and no other leg did. The check
+		// is a NAMED test declared after the loop, so it runs after
+		// every leg - and a failure in it has a name.
+		assertEveryLegRan(
+			EXECUTED_LEGS,
+			MUTATIONS.map((mutation) => mutation.label),
+		);
+	});
 });

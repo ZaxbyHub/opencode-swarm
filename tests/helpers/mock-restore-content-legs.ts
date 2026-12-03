@@ -14,6 +14,7 @@ import { expect } from 'bun:test';
 import {
 	AGENTS_REL,
 	AGENTS_TEST,
+	ASSERTION_SIGNATURES,
 	FRAGMENT_REL,
 	FRAGMENT_TEST,
 	failureBlock,
@@ -118,6 +119,22 @@ export const MUTATIONS: Mutation[] = [
 		},
 	},
 	{
+		label: 'release fragment: reverse ONLY the mock.restore() claim',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "`mock.restore()` does not undo a `mock.module` registration"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'`mock.restore()` does not undo a `mock.module` registration',
+					'`mock.restore()` undoes a `mock.module` registration',
+				),
+			),
+	},
+	{
 		label: 'release fragment: delete ONLY the re-enters-itself consequence',
 		expectFail: FRAGMENT_TEST,
 		expectChangedFiles: [FRAGMENT_REL],
@@ -158,6 +175,54 @@ ${SENTENCE}
 		},
 	},
 	{
+		label: 'the canonical skill: reverse ONLY the no-live-reread instruction',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "never re-read the namespace from inside the replacement or from the restore path"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'never re-read the namespace from inside the replacement or from the restore path',
+					'always re-read the namespace from inside the replacement or from the restore path',
+				),
+			),
+	},
+	{
+		label: 'release fragment: reverse ONLY the no-live-reread clause',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "never re-reading the live namespace from inside the replacement or from the restore path"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'never re-reading the live',
+					'always re-reading the live',
+				),
+			),
+	},
+	{
+		label: 'AGENTS.md: reverse ONLY the no-live-reread instruction',
+		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
+		expectDiagnostic:
+			'Expected to contain: "never re-read the namespace from inside the replacement or from the restore path"',
+		apply: (f) =>
+			f.set(
+				AGENTS_REL,
+				replaceOnce(
+					f.get(AGENTS_REL) ?? '',
+					'never re-read the namespace from inside the replacement or from the restore path',
+					'always re-read the namespace from inside the replacement or from the restore path',
+				),
+			),
+	},
+	{
 		label: 'AGENTS.md: delete ONLY the re-registers-poison consequence',
 		expectFail: AGENTS_TEST,
 		expectChangedFiles: [AGENTS_REL],
@@ -170,6 +235,147 @@ ${SENTENCE}
 					f.get(AGENTS_REL) ?? '',
 					POISON,
 					'spreading the live namespace can be troublesome',
+				),
+			),
+	},
+	{
+		// The pin asserts the re-enters-itself consequence on the SKILL too,
+		// and no leg deleted it from that surface alone.
+		label: 'skill: delete ONLY the re-enters-itself consequence',
+		expectFail: SKILL_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					RECURSION,
+					'a delegating mock can behave badly',
+				),
+			),
+	},
+	{
+		// The AGENTS.md copy of the example: the skill's own example leg
+		// cannot see it, so removing this one left every leg green.
+		label:
+			'AGENTS.md: replace the capture example in the invariant-7 paragraph',
+		expectFail: AGENTS_TEST,
+		expectChangedFiles: [AGENTS_REL],
+		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
+		apply: (f) =>
+			f.set(
+				AGENTS_REL,
+				replaceOnce(
+					f.get(AGENTS_REL) ?? '',
+					EXAMPLE,
+					'const realRm = fsReal.rm;',
+				),
+			),
+	},
+	{
+		// The Rule 1 paragraph's own capture shape. The leg keeps the
+		// paragraph's LOCATOR intact, so the locator cannot mask the
+		// assertion it is meant to prove.
+		label: 'skill: reword the Rule 1 capture shape',
+		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "Capture the real exports before registering the mock and delegate to those captures"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'Capture the real exports before registering the mock and delegate to those captures',
+					'Capture the real exports before registering the mock and delegate to those snapshots',
+				),
+			),
+	},
+	{
+		label: 'skill: reword the Rule 1 capture role',
+		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic:
+			'Expected to contain: "the capture is for the ones you override"',
+		apply: (f) =>
+			f.set(
+				SKILL_REL,
+				replaceOnce(
+					f.get(SKILL_REL) ?? '',
+					'the capture is for the ones you override',
+					'the capture is for the others',
+				),
+			),
+	},
+	{
+		// The Rule 1 paragraph's own copy of the example: the limitation
+		// paragraph's example leg cannot see it.
+		label: 'skill: replace the capture example in the Rule 1 paragraph',
+		expectFail: RULE1_TEST,
+		expectChangedFiles: [SKILL_REL],
+		expectDiagnostic: 'Expected to contain: "const realRm = realFs.rm;"',
+		apply: (f) => {
+			const lines = (f.get(SKILL_REL) ?? '').split('\n');
+			const i = lines.findIndex((line) =>
+				line.includes('Capture the real exports before registering the mock'),
+			);
+			if (i < 0) throw new Error('the Rule 1 paragraph not found');
+			lines[i] = lines[i]?.replace(EXAMPLE, 'const realRm = fsReal.rm;') ?? '';
+			f.set(SKILL_REL, lines.join('\n'));
+		},
+	},
+	{
+		// The fragment's own poison consequence: the AGENTS.md leg cannot
+		// see it.
+		label: 'fragment: delete ONLY the re-registers-poison consequence',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "spreading the live namespace at restore time re-registers the poisoned export"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					're-registers the poisoned export',
+					'is troublesome',
+				),
+			),
+	},
+	{
+		// The fragment's own recursion consequence.
+		label: 'fragment: delete ONLY the re-enters-itself consequence',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "a mock that delegates through the live namespace re-enters itself"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					're-enters itself',
+					'misbehaves',
+				),
+			),
+	},
+	{
+		// The fragment's own capture shape: the phrase wraps across lines
+		// in the archived body, so the leg rewrites the part that does not.
+		label: 'fragment: reword the required capture shape',
+		expectFail: FRAGMENT_TEST,
+		expectChangedFiles: [FRAGMENT_REL],
+		expectDiagnostic:
+			'Expected to contain: "capture the original exports BEFORE `mock.module` and delegate to those captures"',
+		apply: (f) =>
+			f.set(
+				FRAGMENT_REL,
+				replaceOnce(
+					f.get(FRAGMENT_REL) ?? '',
+					'delegate to those captures',
+					'delegate to those snapshots',
 				),
 			),
 	},
@@ -371,5 +577,30 @@ export function assertLegDiagnostic(
 ): void {
 	const block = failureBlock(run.output, expectFail);
 	expect(block).not.toBeNull();
-	expect(block).toContain(expectDiagnostic);
+	// The diagnostic must be the ASSERTION'S OWN evidence: bun prints the
+	// `error:` header, then a BLANK line, then the diagnostic. So the phrase
+	// must be on the header itself - which is where a custom message lives -
+	// or on the expected-value line that follows the blank. A line that
+	// merely MENTIONS the phrase - a log line in the SAME test's output, or
+	// the `Received:` half of the pair - is not the assertion's evidence, and
+	// crediting it would let a leg that broke something ELSE be counted as
+	// the one that proved this diagnostic.
+	const lines = (block ?? '').split('\n');
+	const header = lines.findIndex((line) =>
+		ASSERTION_SIGNATURES.some((signature) => line.trim().startsWith(signature)),
+	);
+	expect(header).toBeGreaterThanOrEqual(0);
+	let index = header + 1;
+	while (index < lines.length && (lines[index] ?? '').trim() === '') index += 1;
+	const carries = (line: string | undefined): boolean =>
+		(line ?? '').includes(expectDiagnostic);
+	// The line after the blank must be an EXPECTED record: a pair whose
+	// `Received:` half comes first is not the assertion's expectation, and a
+	// pair without an expectation at all is not a diagnostic.
+	const isExpectedRecord = (line: string | undefined): boolean =>
+		/^(Expected\b|Error name:|Error message:)/.test((line ?? '').trim());
+	expect(
+		carries(lines[header]) ||
+			(isExpectedRecord(lines[index]) && carries(lines[index])),
+	).toBe(true);
 }

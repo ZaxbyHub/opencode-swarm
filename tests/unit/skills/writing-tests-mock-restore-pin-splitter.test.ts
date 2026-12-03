@@ -25,6 +25,24 @@ describe('the Markdown paragraph splitter', () => {
 		expect(paras).toHaveLength(2);
 	});
 
+	test('an INDENTED break cannot interrupt a paragraph', () => {
+		// Four spaces of indentation make the line CODE, and CommonMark's code
+		// block cannot INTERRUPT a paragraph: the line is a lazy continuation
+		// of the paragraph above it. A scanner that applied the thematic-break
+		// rule there would split the paragraph - and hide the claims that
+		// follow it.
+		const md = [
+			'**Additional critical limitation (Bun v1.3.11):**',
+			'    ***',
+			'`mock.restore()` does NOT reliably restore `mock.module` mocks.',
+			'',
+		].join('\n');
+
+		expect(paragraphs(md).map((p) => p.text)).toEqual([
+			'**Additional critical limitation (Bun v1.3.11):** *** `mock.restore()` does NOT reliably restore `mock.module` mocks.',
+		]);
+	});
+
 	test("an unindented line after a list item is that item's lazy continuation", () => {
 		// CommonMark: a non-blank line that directly follows a list item
 		// continues that item's paragraph. The splitter follows that rule, so
@@ -442,23 +460,6 @@ describe('the Markdown paragraph splitter', () => {
 		].join('\n');
 
 		expect(paragraphContaining(md, 'carries the marker')).toContain('item');
-	});
-
-	test('a marker inside a RAW HTML BLOCK is not accepted', () => {
-		// A `<script>` block's content is not rendered as Markdown, so guidance
-		// inside one is not guidance - but the helper tracked HTML COMMENTS
-		// only, so the block's contents looked like ordinary prose.
-		const md = [
-			'<script>',
-			'',
-			'The script carries the marker and every fragment',
-			'',
-			'</script>',
-			'',
-			'The prose after it does not.',
-		].join('\n');
-
-		expect(() => paragraphContaining(md, 'carries the marker')).toThrow();
 	});
 
 	test('a marker inside an HTML COMMENT is not accepted', () => {
