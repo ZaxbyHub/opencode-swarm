@@ -150,6 +150,19 @@ describe('trace-check.sh phase 3 progress record (plan-progress-recorded)', () =
 		);
 	});
 
+	test('a "## Round 2 responses" sub-heading is not a duplicate round', () => {
+		const rounds = `## Round 1\nx\n## Round 2\n${P2}\n## Round 2 responses\nx\n`;
+		expect(phase3(rounds, ledgerWith(`${P2} — CONVERGING`)).out).toContain(OK);
+	});
+
+	test('a result word extended by letters does not count as the result', () => {
+		const result = phase3(
+			`## Round 1\nx\n## Round 2\n${P2}\n`,
+			ledgerWith(`${P2} -> CONVERGINGX`),
+		);
+		expect(result.out).toContain(FAIL);
+	});
+
 	test('a suffixed round heading is still checked', () => {
 		const result = phase3(
 			'## Round 1\nx\n## Round 2 (delta)\nno progress line here\n',

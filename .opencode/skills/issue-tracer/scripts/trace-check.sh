@@ -1043,7 +1043,7 @@ final_ledger_discharged() {
   section="$(normalize_terminal_cr "$final" | H="$heading" awk '$0 == ENVIRON["H"] { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
     lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
-    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | grep -Eiq '(^|[^A-Za-z])((still[[:space:]]+)?open[[:space:]]*[:|-]|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
+    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | grep -Eiq '(^|[^A-Za-z])((still[[:space:]]+)?open[[:space:]]*(:|\||-([[:space:]]|$))|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
     grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' <<< "$lines" || missing="$missing $id"
   done <<< "$ids"
   if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi
@@ -1051,14 +1051,16 @@ final_ledger_discharged() {
 }
 # Phase 3 progress check (references/critic-gate.md "Progress check"): every
 # "## Round N" with N >= 2 in 06-critic-review.md (a heading suffix such as
-# "## Round 2 (delta)" is allowed; a round number may appear only once) must
+# "## Round 2 (delta)" is allowed; a round number may appear only once, and a
+# heading such as "## Round 2 responses" is not a round heading) must
 # carry the critic's "progress:" line with a non-empty body: the first line in
 # that round's section, up to the next "## Round" heading, that starts with
 # "progress:" (case-insensitive) once list markers, blockquote markers,
 # numbering, emphasis and backticks are removed. That line must be copied
 # verbatim under the "## Progress" section of 06a-findings-ledger.md (lines
 # normalized the same way). After the copied text the line may hold only the
-# CONVERGING/STALLED result (optionally after "->", "|", "-", ":" or "("), so
+# CONVERGING/STALLED result (optionally after "->", "=>", "|", "-", ":", "(",
+# ",", an em dash or an arrow), so
 # a copy that extends the text ("open=1" vs "open=10", or extra fields) does
 # not count. Two rounds with the same progress text need two copies. Round 1
 # is never judged. A trace with rounds 2+ but no 06a-findings-ledger.md
@@ -1068,7 +1070,7 @@ plan_progress_recorded() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n state text seen="" need have missing=""
   rounds="$(normalize_terminal_cr "$review" | awk '
     function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
-    /^## Round [0-9]+([^0-9]|$)/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
+    /^## Round [0-9]+([ \t]*\(.*\))?$/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
     cur >= 2 && !(cur in got) { l = norm($0); if (tolower(substr(l, 1, 9)) == "progress:") { body = substr(l, 10); sub(/^[ \t]+/, "", body); got[cur] = (body == "") ? "" : "progress: " body; empty[cur] = (body == "") } }
     END { for (i = 1; i <= k; i++) { r = order[i]; st = (r in dup) ? "DUP" : !(r in got) ? "NONE" : empty[r] ? "EMPTY" : "OK"; print r "\t" st "\t" got[r] } }')"
   [ -n "$rounds" ] || { rule_ok plan-progress-recorded; return; }
@@ -1084,7 +1086,7 @@ plan_progress_recorded() {
     esac
     seen="$seen$text"$'\n'
     need="$(grep -cxF -- "$text" <<< "$seen" || true)"
-    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; i = index(tolower(s), tolower(t)); if (i == 0) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,)?[ \t]*(converging|stalled)/) c++ } END { print c + 0 }' <<< "$section")"
+    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; i = index(tolower(s), tolower(t)); if (i == 0) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,|—|→)?[ \t]*(converging|stalled)([^a-z]|$)/) c++ } END { print c + 0 }' <<< "$section")"
     [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"

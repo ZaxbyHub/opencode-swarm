@@ -128,10 +128,10 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 		}
 	}, 300_000);
 
-	test('a true line that mentions the open count is not read as open', () => {
+	test('a true line that mentions the open count or an open- path is not read as open', () => {
 		const result = phase46(
 			LEDGER,
-			'- PC-3 true: the open count now reads 7 at 10-pr-body.md:12\n- PC-7 true at state.md:3',
+			'- PC-3 true: the open count now reads 7 at 10-pr-body.md:12\n- PC-7 true at docs/open-questions.md:3',
 		);
 		expect(result.out).toContain(OK);
 	});
