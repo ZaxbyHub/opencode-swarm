@@ -153,9 +153,11 @@ valid JSON, but `<sha256>`/`<plan-id>`/`<uuid>` are placeholders, embedded plan
 bodies are elided as `{}`, `source` identifies the writer (`<caller>` marks event types that have no
 in-tree producer today and are accepted by the reader only), and each line is an
 independent example, so every line shows `"seq":1`; in a real ledger `seq` increases by
-one per appended event. The reader does not recompute or compare the hashes: it accepts
-any line that parses and passes the structural checks above, so a structurally valid
-hand-edited line is not rejected on read. Writers guard appends with separate
+one per appended event. Line parsing (`isStructurallyValidLedgerEvent`) checks structure only and
+does not verify the hash chain line by line. Hand edits are still not safe: after
+cutover the JSONL is rewritten from SQLite, in `file_shadow` mode a divergent file is
+recorded as parity `diverged`, and startup `loadPlan` rebuilds when the tail hash does
+not match `plan.json`. Writers guard appends with separate
 optional checks in `appendLedgerEvent`: `expectedSeq` against the tail `seq`,
 `expectedHash` against the current `plan.json` hash, and, for stale-projection
 recovery only, `expectedLedgerHash` against the tail event's `plan_hash_after`.

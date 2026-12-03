@@ -1346,7 +1346,7 @@ Epic Mode's planner regression harness: `bun scripts/epic-bench.ts`.
 
 ## Contributors
 
-Thank you to everyone who has contributed to OpenCode Swarm. Below are the most active contributors and reporters, copied from [docs/credits.md](docs/credits.md), which holds the full list and is the one to update.
+Thank you to everyone who has contributed to OpenCode Swarm. Below is a selection of code contributors, copied from [docs/credits.md](docs/credits.md), which holds the full list and is the one to update.
 
 - [@thehaven](https://github.com/thehaven): scope-binding admission-map age cap ([#3890](https://github.com/ZaxbyHub/opencode-swarm/pull/3890)), OpenCode 2 host fixes including lane sessions and Full-Auto support ([#3559](https://github.com/ZaxbyHub/opencode-swarm/pull/3559), [#3447](https://github.com/ZaxbyHub/opencode-swarm/pull/3447)), and sandbox and guardrail fixes ([#3465](https://github.com/ZaxbyHub/opencode-swarm/pull/3465), [#3368](https://github.com/ZaxbyHub/opencode-swarm/pull/3368)).
 - [@acd17sk](https://github.com/acd17sk): epic mode v2 with plan-bound epics and gate-enforced waves ([#3066](https://github.com/ZaxbyHub/opencode-swarm/pull/3066)), turbo check and Stage B fixes ([#3638](https://github.com/ZaxbyHub/opencode-swarm/pull/3638), [#3633](https://github.com/ZaxbyHub/opencode-swarm/pull/3633)), and plugin runtime hardening ([#3146](https://github.com/ZaxbyHub/opencode-swarm/pull/3146)).

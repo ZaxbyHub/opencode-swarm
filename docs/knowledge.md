@@ -273,7 +273,7 @@ All keys live under `knowledge.*` in your config (see `KnowledgeConfigSchema` in
 | `enrichment.quota_window` | `"utc"`/`"local"` | `"utc"` | Calendar window for the enrichment quota |
 | `enrichment.batch_size` | int | unset | Optional enrichment batch size (1-100) |
 | `delegate_max_inject_count` | int | 8 | Max knowledge directives injected into a delegated subagent's prompt (0-50) |
-| `context_budget_threshold` | int | unset | Headroom chars required before knowledge injection activates |
+| `context_budget_threshold` | int | unset | Minimum headroom, in characters, required for knowledge injection; injection is skipped below it. Unset uses 300 |
 | `rejected_max_entries` | int | 20 | Max rejected lessons kept in the rejected log (1-1000) |
 | `schema_version` | int | 1 | Schema version of the knowledge store format |
 | `directive_min_confidence` | float | 0.75 | Confidence above which a tool/agent match strongly boosts ranking |
