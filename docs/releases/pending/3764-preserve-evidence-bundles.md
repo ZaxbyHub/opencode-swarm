@@ -2,7 +2,7 @@
 
 ## What changed
 
-An append to an unreadable or unsupported bundle now returns the original file path for recovery. Copy the original from that path before repairing the bundle and retrying. Compatible legacy retrospectives remain appendable.
+When an append encounters an unreadable or unsupported bundle, it rejects with a recovery error whose `recoveryPath` points to the original file. Copy the original from that path before repairing the bundle and retrying. Compatible legacy retrospectives remain appendable.
 
 ## Why
 
