@@ -141,11 +141,18 @@ describe('async lifecycle integration matrix (r11-r13)', () => {
 			'pending',
 		);
 		const session = swarmState.agentSessions.get(PARENT);
-		const completions =
-			session?.pendingAdvisoryMessages?.filter((m) =>
-				m.includes('[BACKGROUND COMPLETION'),
-			) ?? [];
 		// The durable advisory inbox replaces on the same eventId: exactly one.
+		// 2026-12-03 (#4032): the completion notice is durable — it lives on
+		// the record, not on the session queue.
+		const durableRecord = findByCorrelationId(directory, 'ses_m_ok');
+		const completions = [
+			...(durableRecord?.advisoryInbox?.state === 'pending'
+				? [durableRecord.advisoryInbox.message]
+				: []),
+			...(durableRecord?.closeoutAdvisories ?? [])
+				.filter((entry) => entry.state === 'pending')
+				.map((entry) => entry.message),
+		].filter((message) => message.includes('[BACKGROUND COMPLETION'));
 		expect(completions.length).toBe(1);
 	});
 
