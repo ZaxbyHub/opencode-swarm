@@ -261,6 +261,10 @@ trace already under implementation must not silently regenerate its anchor.
 
 Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records exactly two lines - `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` - and `trace-check.sh` requires both to equal the `plan-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
 
+## `06a-findings-ledger.md`
+
+The plan-critic findings ledger (`references/critic-gate.md`, Revision Rules). One table row per finding, in this column order: `| ID | round opened | class | verbatim claim | response | status |`. The ID cell is the bare `PC-<n>`; the class cell starts with BLOCKING, BOOKKEEPING, or CARRY (a CARRY row may add its named Phase 4.2 or 4.5 discharge after the class word); status is OPEN, CLOSED, or REOPENED. Consult output goes under `## Consult (round N)`, and quoted owner answers are recorded here verbatim. `trace-check.sh phase 4.6` reads every row whose class cell starts with CARRY (case-insensitive, Markdown emphasis and backticks ignored) and fails closed when such a row has no parseable `PC-<n>` ID.
+
 ## `07-approved-plan.md`
 
 ```markdown
@@ -371,7 +375,7 @@ Use `references/critic-gate.md` (Implementation Review section). The `## Reviewe
 
 ## `09-final-critic.md`
 
-Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records exactly two lines - `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` - confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. The artifact also records a verdict, `## Acceptance criteria evidence`, and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
+Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records exactly two lines - `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` - confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. The artifact also records a verdict, `## Acceptance criteria evidence`, `## CARRY discharge` (one line per CARRY ID of `06a-findings-ledger.md` with its discharging `path:line`; `trace-check.sh phase 4.6` rule `final-carry-discharged` requires it whenever the ledger has CARRY rows), and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
 
 ## `10-pr-body.md`
 

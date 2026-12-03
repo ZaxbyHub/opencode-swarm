@@ -91,7 +91,14 @@ describe('issue-tracer plan-critic loop', () => {
 	});
 
 	test('canonical text names no ZCode-only agent outside an "in ZCode" clause', () => {
-		for (const name of ['SolCritic', 'swarm-counsel', 'swarm-reviewer']) {
+		for (const name of [
+			'SolCritic',
+			'swarm-counsel',
+			'swarm-reviewer',
+			'swarm-critic',
+			'Kimi',
+			'GPT',
+		]) {
 			expect(gate).not.toContain(name);
 			expect(skill).not.toContain(name);
 		}

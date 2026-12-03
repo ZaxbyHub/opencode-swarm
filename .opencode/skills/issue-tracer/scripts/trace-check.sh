@@ -1007,22 +1007,26 @@ phase46() {
   done < <(acceptance_ids)
   final_carry_discharged "$file"
 }
-# Every CARRY row of 06a-findings-ledger.md (| ID | round | class | ... with
-# class CARRY) must be named in the final critic's
-# "## Deferred / Scoped-Out / Unwired" section; an undischarged CARRY ID is a
-# NEEDS_REVISION item (references/critic-gate.md "What blocks"). No ledger, or
-# a ledger with no CARRY rows, passes.
+# Every CARRY row of 06a-findings-ledger.md (| ID | round | class | ... whose
+# class cell starts with CARRY, case-insensitive, emphasis/backticks ignored)
+# must have a line under the final critic's "## CARRY discharge" section that
+# names the ID and a discharging path:line; an undischarged CARRY ID is a
+# NEEDS_REVISION item (references/critic-gate.md "What blocks"). A CARRY row
+# whose ID is not a bare PC-<n> fails closed. No ledger, or a ledger with no
+# CARRY rows, passes.
 final_carry_discharged() {
-  local final="$1" ledger="$trace/06a-findings-ledger.md" ids id section missing=""
-  [ -e "$ledger" ] || { rule_ok final-carry-discharged; return; }
+  local final="$1" ledger="$trace/06a-findings-ledger.md" ids id section missing="" bad
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then rule_ok final-carry-discharged; return; fi
   trace_path_safe "$ledger" file || { rule_bad final-carry-discharged "unsafe 06a-findings-ledger.md"; return; }
-  ids="$(normalize_terminal_cr "$ledger" | awk -F'|' '/^\|/ { id=$2; cls=$4; gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (id ~ /^PC-[0-9]+$/ && cls == "CARRY") print id }' | sort -u)"
+  ids="$(normalize_terminal_cr "$ledger" | awk -F'|' '/^\|/ { id=$2; cls=$4; gsub(/[`*]/, "", id); gsub(/[`*]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ /^CARRY([^A-Z]|$)/) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u)"
+  bad="$(printf '%s\n' "$ids" | grep '^BAD:' || true)"
+  if [ -n "$bad" ]; then rule_bad final-carry-discharged "CARRY row(s) in 06a-findings-ledger.md without a bare PC-<n> ID: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
   [ -n "$ids" ] || { rule_ok final-carry-discharged; return; }
-  section="$(normalize_terminal_cr "$final" | awk '/^## Deferred \/ Scoped-Out \/ Unwired$/ { on=1; next } /^## / { on=0 } on')"
+  section="$(normalize_terminal_cr "$final" | awk '/^## CARRY discharge$/ { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
-    printf '%s\n' "$section" | grep -Eq "(^|[^A-Za-z0-9-])${id}([^0-9]|\$)" || missing="$missing $id"
+    printf '%s\n' "$section" | grep -E "(^|[^A-Za-z0-9-])${id}([^0-9]|\$)" | grep -Eq '[A-Za-z0-9_./-]+:[0-9]+' || missing="$missing $id"
   done <<< "$ids"
-  [ -z "$missing" ] && rule_ok final-carry-discharged || rule_bad final-carry-discharged "CARRY ID(s) not discharged under ## Deferred / Scoped-Out / Unwired in 09-final-critic.md:$missing"
+  [ -z "$missing" ] && rule_ok final-carry-discharged || rule_bad final-carry-discharged "CARRY ID(s) without a discharging path:line under ## CARRY discharge in 09-final-critic.md:$missing"
 }
 phase5() {
   if is_already_fixed; then rule_ok obe-subset; return; fi

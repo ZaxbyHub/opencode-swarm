@@ -290,6 +290,9 @@ APPROVE / NEEDS_REVISION / BLOCKED
 ## Acceptance criteria evidence
 [For every numbered AC: the exact evidence (command + output, or test name) that closes it. An AC with no evidence blocks APPROVE.]
 
+## CARRY discharge
+[One line per CARRY ID in 06a-findings-ledger.md: the `PC-<n>` ID and the discharging `path:line` (in the diff, 08a, or 08b). NONE if the ledger has no CARRY rows. `trace-check.sh phase 4.6` (rule `final-carry-discharged`) fails when a CARRY ID has no line here carrying a `path:line`.]
+
 ## Deferred / Scoped-Out / Unwired
 [Any work silently deferred, scoped out, or left unwired. State NONE only if truly none.]
 

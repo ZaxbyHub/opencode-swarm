@@ -23,10 +23,14 @@ Rules) is now bounded by a findings ledger instead of a bare three-round cap:
 - The Phase 4.5/4.6 and post-approval loop bounds now consult a cross-family
   helper before escalating, and each owner answer authorizes one more cycle.
 
+The final-critic template (`09-final-critic.md`) gains a `## CARRY discharge`
+section: one line per CARRY ID with its discharging `path:line`, or NONE. The
+`06a-findings-ledger.md` shape is documented in `references/evidence-artifacts.md`.
 `trace-check.sh phase 4.6` gains the `final-carry-discharged` rule: every CARRY
-ID in `06a-findings-ledger.md` must be named under the final critic's
-`## Deferred / Scoped-Out / Unwired` section. Traces without a ledger, or with
-no CARRY rows, are unaffected.
+row of the ledger (class cell starting with CARRY, case-insensitive) needs a
+line in that section naming its ID and a `path:line`, and a CARRY row without
+a bare `PC-<n>` ID fails closed. Traces without a ledger, or with no CARRY
+rows, are unaffected.
 
 `swarm-pr-feedback` (`references/followup-dispositions.md`): ASK, follow-up,
 Improvement, and enhancement items are adjudicated by an independent

@@ -7,8 +7,8 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 // issue-tracer critic-gate.md "What blocks": every CARRY finding in
 // 06a-findings-ledger.md must be discharged, and an undischarged CARRY ID is a
 // NEEDS_REVISION item at the final critic. `trace-check.sh phase 4.6` enforces
-// that each CARRY ID is named under the final critic's
-// "## Deferred / Scoped-Out / Unwired" section (rule final-carry-discharged).
+// that each CARRY ID has a line under the final critic's "## CARRY discharge"
+// section carrying a discharging path:line (rule final-carry-discharged).
 const SCRIPT = path.resolve(
 	process.cwd(),
 	'.opencode/skills/issue-tracer/scripts/trace-check.sh',
@@ -42,7 +42,11 @@ function run(cwd: string, args: string[]) {
 	});
 	return { code: p.exitCode, out: p.stdout.toString() };
 }
-function trace(ledger: string | null, deferredSection: string) {
+function trace(
+	ledger: string | null,
+	carrySection: string,
+	opts: { crlf?: boolean } = {},
+) {
 	const worktree = canonicalMkdtemp('trace-check-carry-');
 	roots.push(worktree);
 	git(worktree, 'init', '-q', '-b', 'main');
@@ -68,15 +72,18 @@ function trace(ledger: string | null, deferredSection: string) {
 		path.join(dir, '01-issue-summary.md'),
 		'## Source\nx\n## Observed Behavior\nx\n## Expected Behavior\nx\n## Acceptance Criteria\n- [ ] AC1: works\n## Classification\nVALID\n## Related Issues\nx\n',
 	);
+	const final = `## Reviewed SHA / diff hash\nreviewed-commit: ${head}\ntree-id: ${tree}\n## Verdict\nAPPROVE\n## Review Freshness\nx\n## Acceptance criteria evidence\nAC1 ok\n## CARRY discharge\n${carrySection}\n## Deferred / Scoped-Out / Unwired\nNONE\n`;
 	fs.writeFileSync(
 		path.join(dir, '09-final-critic.md'),
-		`## Reviewed SHA / diff hash\nreviewed-commit: ${head}\ntree-id: ${tree}\n## Verdict\nAPPROVE\n## Review Freshness\nx\n## Deferred / Scoped-Out / Unwired\n${deferredSection}\n## Acceptance criteria evidence\nAC1 ok\n`,
+		opts.crlf ? final.replace(/\n/g, '\r\n') : final,
 	);
 	if (ledger !== null)
 		fs.writeFileSync(path.join(dir, '06a-findings-ledger.md'), ledger);
 	return run(worktree, ['phase', '4.6', '--slug', 'issue-1']);
 }
 
+const HEADER =
+	'| ID | round opened | class | verbatim claim | response | status |\n|---|---|---|---|---|---|\n';
 const LEDGER = [
 	'# Findings ledger',
 	'',
@@ -90,55 +97,84 @@ const LEDGER = [
 	'| PC-1 | NOT_SHOWN | x |',
 	'',
 ].join('\n');
+const OK = 'OK final-carry-discharged';
+const FAIL = 'FAIL final-carry-discharged';
 
 describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', () => {
 	test('passes when no findings ledger exists', () => {
-		const result = trace(null, 'none');
-		expect(result.out).toContain('OK final-carry-discharged');
+		expect(trace(null, 'NONE').out).toContain(OK);
 	});
 
 	test('passes when the ledger has no CARRY rows', () => {
-		const result = trace(
-			'| ID | round opened | class | verbatim claim | response | status |\n|---|---|---|---|---|---|\n| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n',
-			'none',
-		);
-		expect(result.out).toContain('OK final-carry-discharged');
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		expect(trace(ledger, 'NONE').out).toContain(OK);
 	});
 
-	test('passes when every CARRY ID is discharged in the Deferred section', () => {
+	test('passes when every CARRY ID has a discharging path:line', () => {
 		const result = trace(
 			LEDGER,
 			'- PC-2 discharged at src/b.ts:10\n- PC-12 discharged at src/guard.ts:4',
 		);
-		expect(result.out).toContain('OK final-carry-discharged');
+		expect(result.out).toContain(OK);
 	});
 
-	test('fails naming the CARRY ID missing from the Deferred section', () => {
+	test('a NONE section fails while the ledger has CARRY rows', () => {
+		const result = trace(LEDGER, 'NONE');
+		expect(result.code).toBe(1);
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('PC-2');
+		expect(result.out).toContain('PC-12');
+	});
+
+	test('fails naming the CARRY ID that has no discharge line', () => {
 		const result = trace(LEDGER, '- PC-2 discharged at src/b.ts:10');
 		expect(result.code).toBe(1);
-		expect(result.out).toContain('FAIL final-carry-discharged');
-		expect(result.out).toContain('PC-12');
+		expect(result.out).toMatch(/FAIL final-carry-discharged: .* PC-12$/m);
 	});
 
-	test('a prefix ID does not discharge a longer ID (PC-1 is not PC-12)', () => {
-		const result = trace(LEDGER, '- PC-1 and PC-2 discharged');
-		expect(result.out).toContain('FAIL final-carry-discharged');
-		expect(result.out).toContain('PC-12');
+	test('a longer ID does not discharge its prefix (PC-12 is not PC-1)', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
+		expect(trace(ledger, '- PC-12 at src/b.ts:10').out).toContain(FAIL);
 	});
 
-	test('a CARRY ID cited only outside the Deferred section is not a discharge', () => {
-		const ledger =
-			'| ID | round opened | class | verbatim claim | response | status |\n|---|---|---|---|---|---|\n| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n';
-		const result = trace(ledger, 'none\n## Review Notes\nPC-2 at src/b.ts:10');
-		expect(result.out).toContain('FAIL final-carry-discharged');
+	test('a mention without a path:line is not a discharge', () => {
+		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
+		const result = trace(ledger, '- PC-2: NOT discharged, no path:line found');
+		expect(result.out).toContain(FAIL);
 	});
 
-	test('CRLF ledgers are parsed', () => {
+	test('a discharge cited only outside the CARRY discharge section does not count', () => {
+		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
+		const result = trace(ledger, 'NONE\n## Review Notes\nPC-2 at src/b.ts:10');
+		expect(result.out).toContain(FAIL);
+	});
+
+	test('emphasis, backticks, case and a trailing note in the class cell still read as CARRY', () => {
+		for (const row of [
+			'| `PC-2` | 1 | CARRY | x | y | OPEN |',
+			'| PC-2 | 1 | CARRY (4.2) | x | y | OPEN |',
+			'| PC-2 | 1 | **CARRY** | x | y | OPEN |',
+			'| PC-2 | 1 | Carry | x | y | OPEN |',
+		]) {
+			const result = trace(`${HEADER}${row}\n`, 'NONE');
+			expect(result.out).toContain(FAIL);
+			expect(result.out).toContain('PC-2');
+		}
+	});
+
+	test('a CARRY row without a bare PC-<n> ID fails closed', () => {
+		const ledger = `${HEADER}| finding 2 | 1 | CARRY | x | y | OPEN |\n`;
+		const result = trace(ledger, 'NONE');
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('without a bare PC-<n> ID');
+	});
+
+	test('CRLF ledger and CRLF final-critic artifact are parsed', () => {
 		const result = trace(
 			LEDGER.replace(/\n/g, '\r\n'),
-			'- PC-2 at src/b.ts:10',
+			'- PC-2 at src/b.ts:10\n- PC-12 at src/guard.ts:4',
+			{ crlf: true },
 		);
-		expect(result.out).toContain('FAIL final-carry-discharged');
-		expect(result.out).toContain('PC-12');
+		expect(result.out).toContain(OK);
 	});
 });

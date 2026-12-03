@@ -50,8 +50,8 @@ ragappv3#1201 and ragappv3#1202.
 Before any `ASK` item, follow-up proposal, Improvement, or enhancement idea reaches the user, and before any Priority `FILE` item is filed, an independent critic adjudicates it (for a Priority item whose critic is unavailable, see "Priority items" below). The critic may kill, downgrade, reframe, split, or endorse each item. Its verdict and one-line rationale travel with the question, and the user decides with the critic's input in hand, never on a bare ask.
 
 - **Who the critic is.** The first available of:
-  - an independent adjudicator from a model family different from the author, where the harness defines one (in ZCode, `swarm-counsel` in ADJUDICATE mode). The ship-gate critic, the agent that gives the closeout APPROVE / NEEDS_REVISION / BLOCKED verdict, is never used for item adjudication (in ZCode, `swarm-critic`);
-  - otherwise, the swarm's critic agent where the harness defines one and it is not the ship gate (for example the prefixed `<swarm>_critic` in OpenCode);
+  - an independent adjudicator from a model family different from the author, where the harness defines one (in ZCode, `swarm-counsel` in ADJUDICATE mode). Where the harness defines such an adjudicator, the ship-gate critic that gives the closeout APPROVE / NEEDS_REVISION / BLOCKED verdict is never used for item adjudication (in ZCode, `swarm-critic`);
+  - otherwise, the swarm's critic agent where the harness defines one, in a fresh call separate from the closeout gate call (for example the prefixed `<swarm>_critic` in OpenCode);
   - another independent critic agent the harness defines (for example a user-level `critic` agent in Claude Code);
   - a fresh-context subagent briefed as an adversarial critic.
 
