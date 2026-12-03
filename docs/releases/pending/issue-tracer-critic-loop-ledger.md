@@ -1,7 +1,8 @@
 # docs(skills): bounded plan-critic loop with a findings ledger, and cross-family item adjudication
 
 The `issue-tracer` plan-critic loop (`references/critic-gate.md`, Revision
-Rules) is now bounded by a findings ledger instead of a bare three-round cap:
+Rules) now keeps a findings ledger instead of a bare three-round cap (how the
+loop escalates is described in `issue-tracer-escalation-ladder.md`):
 
 - **Findings ledger.** `06a-findings-ledger.md` keeps one row per critic
   finding under a stable `PC-<n>` ID. Only BLOCKING and BOOKKEEPING findings
@@ -11,17 +12,11 @@ Rules) is now bounded by a findings ledger instead of a bare three-round cap:
   CARRY ID is NEEDS_REVISION.
 - **Delta rounds.** Round 1 is a full review; later rounds judge whether each
   named ID closed and what the plan diff introduced.
-- **Round-3 consult.** When round 3 is not APPROVE (or an ID stays open two
-  rounds running), a consult-mode helper from a model family different from
-  both the author and the plan critic classes every open ID (including
-  `NOT_SHOWN`) from paths only, and never approves.
-- **Owner escalation.** The owner picks (a) redesign, (b) a quoted waiver,
-  (c) scope cut, or (d) one more round limited to named IDs. Each quoted answer
-  authorizes one round; no answer means stop. A single round 4 may run under a
-  bounded exception checked against the consult's recorded output. Round 6 is a
-  hard stop.
+- **Consult.** A consult-mode helper from a model family different from both
+  the author and the plan critic classes open IDs (including `NOT_SHOWN`) from
+  paths only, and never approves.
 - The Phase 4.5/4.6 and post-approval loop bounds now consult a cross-family
-  helper before escalating, and each owner answer authorizes one more cycle.
+  helper before escalating to the owner.
 
 The final-critic template (`09-final-critic.md`) gains a `## CARRY discharge`
 section: one line per CARRY ID with its discharging `path:line`, or NONE. The

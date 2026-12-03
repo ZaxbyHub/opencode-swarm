@@ -743,6 +743,7 @@ phase3() {
   trace_path_safe "$trace/06-critic-review.md" file || return
   awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## Round [0-9]+$/) found=1 } END { exit !found }' "$trace/06-critic-review.md" 2>/dev/null && rule_ok heading-round || rule_bad heading-round "missing ## Round N heading in $(basename "$trace/06-critic-review.md")"
   artifact_verdict_approved "$trace/06-critic-review.md" && rule_ok critic-verdict || rule_bad critic-verdict "06-critic-review.md Verdict section must be exactly APPROVE"
+  plan_progress_recorded
   trace_path_safe "$trace/07-approved-plan.md" file && rule_ok approved-plan || rule_bad approved-plan "missing or unsafe"
   # The checkpoint tree may be dirty relative to HEAD at Phase 3 (the fix is
   # not implemented yet), so the plan-critic gate row is bound to the current
@@ -1005,31 +1006,88 @@ phase46() {
     evidence_count="$(normalize_terminal_cr "$file" | grep -A100 '^## Acceptance criteria evidence$' | grep -c "$ac" || true)"
     [ "${evidence_count:-0}" -gt 0 ] && rule_ok "final-$ac" || rule_bad "final-$ac" "missing evidence"
   done < <(acceptance_ids)
-  final_carry_discharged "$file"
+  final_ledger_discharged "$file" final-carry-discharged CARRY '^CARRY([^A-Z]|$)' '## CARRY discharge' no
+  final_ledger_discharged "$file" final-trace-record-discharged TRACE_RECORD '^TRACE[ -]?RECORD([^A-Z]|$)' '## TRACE_RECORD discharge' yes
 }
-# Every CARRY row of 06a-findings-ledger.md (| ID | round | class | ... whose
-# class cell starts with CARRY, case-insensitive, emphasis/backticks ignored)
-# must have a line under the final critic's "## CARRY discharge" section that
-# names the ID and a discharging path:line; an undischarged CARRY ID is a
-# NEEDS_REVISION item (references/critic-gate.md "What blocks"). A CARRY row
-# whose ID is not a bare PC-<n> fails closed. Rows inside a "## Consult ..."
-# section (up to the next "## " heading) are the helper's advisory classes
-# and are not read; rows in any later section are. The path:line
-# must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not count.
-# No ledger, or a ledger with no CARRY rows, passes.
-final_carry_discharged() {
-  local final="$1" ledger="$trace/06a-findings-ledger.md" ids id section missing="" bad
-  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then rule_ok final-carry-discharged; return; fi
-  trace_path_safe "$ledger" file || { rule_bad final-carry-discharged "unsafe 06a-findings-ledger.md"; return; }
-  ids="$(normalize_terminal_cr "$ledger" | awk -F'|' '/^## / { skip = ($0 ~ /^## Consult/) } !skip && /^\|/ { id=$2; cls=$4; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ /^CARRY([^A-Z]|$)/) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u)"
-  bad="$(printf '%s\n' "$ids" | grep '^BAD:' || true)"
-  if [ -n "$bad" ]; then rule_bad final-carry-discharged "CARRY row(s) in 06a-findings-ledger.md without a bare PC-<n> ID: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
-  [ -n "$ids" ] || { rule_ok final-carry-discharged; return; }
-  section="$(normalize_terminal_cr "$final" | awk '/^## CARRY discharge$/ { on=1; next } /^## / { on=0 } on')"
+# Print the IDs of the 06a-findings-ledger.md rows (| ID | round | class | ...)
+# whose class cell, uppercased with Markdown emphasis, backticks and
+# underscores removed, matches the ERE in $2 (so TRACE_RECORD is matched as
+# TRACERECORD). A matching row whose ID is not a bare PC-<n> prints
+# "BAD:<id>". Rows inside a "## Consult ..." section (up to the next "## "
+# heading) are the helper's advisory classes and are not read; rows in any
+# later section are.
+ledger_class_ids() {
+  normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^## / { skip = ($0 ~ /^## Consult/) } !skip && /^\|/ { id=$2; cls=$4; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
+}
+# final_ledger_discharged <09 file> <rule> <class label> <class ERE> <section heading> <reject-open yes|no>
+# Every ledger row of the class (see ledger_class_ids) must have a line under
+# the final critic's discharge section that names the ID and carries a
+# path:line; an undischarged ID is a NEEDS_REVISION item
+# (references/critic-gate.md "What blocks" and "Trace-record findings").
+# - final-carry-discharged: CARRY rows, "## CARRY discharge".
+# - final-trace-record-discharged: TRACE_RECORD rows, "## TRACE_RECORD
+#   discharge"; a line for the ID marked "open:" (case-insensitive) fails
+#   even when it also cites a path:line.
+# A matching row whose ID is not a bare PC-<n> fails closed. The path:line
+# must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not
+# count. No ledger, or a ledger with no rows of the class, passes.
+final_ledger_discharged() {
+  local final="$1" rule="$2" label="$3" want="$4" heading="$5" reject_open="$6"
+  local ledger="$trace/06a-findings-ledger.md" ids id section lines missing="" open="" bad
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then rule_ok "$rule"; return; fi
+  trace_path_safe "$ledger" file || { rule_bad "$rule" "unsafe 06a-findings-ledger.md"; return; }
+  ids="$(ledger_class_ids "$ledger" "$want")"
+  bad="$(grep '^BAD:' <<< "$ids" || true)"
+  if [ -n "$bad" ]; then rule_bad "$rule" "$label row(s) in 06a-findings-ledger.md without a bare PC-<n> ID: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
+  [ -n "$ids" ] || { rule_ok "$rule"; return; }
+  section="$(normalize_terminal_cr "$final" | H="$heading" awk '$0 == ENVIRON["H"] { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
-    printf '%s\n' "$section" | grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" | grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' || missing="$missing $id"
+    lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
+    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | grep -Eiq '(^|[^A-Za-z])((still[[:space:]]+)?open[[:space:]]*[:|-]|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
+    grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' <<< "$lines" || missing="$missing $id"
   done <<< "$ids"
-  [ -z "$missing" ] && rule_ok final-carry-discharged || rule_bad final-carry-discharged "CARRY ID(s) without a discharging path:line under ## CARRY discharge in 09-final-critic.md:$missing"
+  if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi
+  rule_bad "$rule" "$label ID(s) under $heading in 09-final-critic.md:${missing:+ without a discharging path:line:$missing}${open:+ marked open:$open}"
+}
+# Phase 3 progress check (references/critic-gate.md "Progress check"): every
+# "## Round N" with N >= 2 in 06-critic-review.md (a heading suffix such as
+# "## Round 2 (delta)" is allowed; a round number may appear only once) must
+# carry the critic's "progress:" line with a non-empty body: the first line in
+# that round's section, up to the next "## Round" heading, that starts with
+# "progress:" (case-insensitive) once list markers, blockquote markers,
+# numbering, emphasis and backticks are removed. That line must be copied
+# verbatim under the "## Progress" section of 06a-findings-ledger.md (lines
+# normalized the same way). After the copied text the line may hold only the
+# CONVERGING/STALLED result (optionally after "->", "|", "-", ":" or "("), so
+# a copy that extends the text ("open=1" vs "open=10", or extra fields) does
+# not count. Two rounds with the same progress text need two copies. Round 1
+# is never judged. A trace with rounds 2+ but no 06a-findings-ledger.md
+# predates the ledger protocol: WARN, not FAIL (same precedent as the
+# claim-recorded gate); a trace that has a ledger is held to the rule.
+plan_progress_recorded() {
+  local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n state text seen="" need have missing=""
+  rounds="$(normalize_terminal_cr "$review" | awk '
+    function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    /^## Round [0-9]+([^0-9]|$)/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
+    cur >= 2 && !(cur in got) { l = norm($0); if (tolower(substr(l, 1, 9)) == "progress:") { body = substr(l, 10); sub(/^[ \t]+/, "", body); got[cur] = (body == "") ? "" : "progress: " body; empty[cur] = (body == "") } }
+    END { for (i = 1; i <= k; i++) { r = order[i]; st = (r in dup) ? "DUP" : !(r in got) ? "NONE" : empty[r] ? "EMPTY" : "OK"; print r "\t" st "\t" got[r] } }')"
+  [ -n "$rounds" ] || { rule_ok plan-progress-recorded; return; }
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-progress-recorded: 06-critic-review.md has round 2 or later but no 06a-findings-ledger.md (trace predates the findings ledger)"; return; fi
+  trace_path_safe "$ledger" file || { rule_bad plan-progress-recorded "unsafe 06a-findings-ledger.md"; return; }
+  section="$(normalize_terminal_cr "$ledger" | awk '/^## Progress([ \t]|$)/ { on=1; next } /^## / { on=0 } on { gsub(/[*`]/, ""); print }')"
+  while IFS=$'\t' read -r n state text; do
+    [ -n "$n" ] || continue
+    case "$state" in
+      DUP) missing="$missing round-$n(duplicate ## Round $n heading in 06-critic-review.md)"; continue ;;
+      NONE) missing="$missing round-$n(no progress: line in 06-critic-review.md)"; continue ;;
+      EMPTY) missing="$missing round-$n(empty progress: line in 06-critic-review.md)"; continue ;;
+    esac
+    seen="$seen$text"$'\n'
+    need="$(grep -cxF -- "$text" <<< "$seen" || true)"
+    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; i = index(tolower(s), tolower(t)); if (i == 0) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,)?[ \t]*(converging|stalled)/) c++ } END { print c + 0 }' <<< "$section")"
+    [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
+  done <<< "$rounds"
+  [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
 }
 phase5() {
   if is_already_fixed; then rule_ok obe-subset; return; fi

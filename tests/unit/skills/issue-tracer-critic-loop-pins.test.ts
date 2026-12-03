@@ -23,7 +23,9 @@ describe('issue-tracer plan-critic loop', () => {
 			'**Findings ledger.** Keep `06a-findings-ledger.md`',
 		);
 		expect(gate).toContain("IDs are the critic's `PC-<n>`");
-		expect(gate).toContain('the author never reclassifies a finding');
+		expect(gate).toContain(
+			'Only the critic assigns or changes a class; neither the author nor a consult writes the class cell.',
+		);
 	});
 
 	test('only BLOCKING and BOOKKEEPING block; CARRY is discharged and checked at 4.5/4.6', () => {
@@ -41,7 +43,7 @@ describe('issue-tracer plan-critic loop', () => {
 		);
 	});
 
-	test('round-3 consult uses a cross-family helper that never approves', () => {
+	test('consult uses a cross-family helper that never approves or writes a class', () => {
 		expect(gate).toContain(
 			'a consult-mode advisor from a model family different from both the author and the plan critic',
 		);
@@ -52,39 +54,90 @@ describe('issue-tracer plan-critic loop', () => {
 			'It never approves, closes a finding, waives anything, or patches',
 		);
 		expect(gate).toContain('Never the Phase 4.6 final critic');
-	});
-
-	test('owner escalation: options (a)-(d), one round per quoted answer, no answer means stop', () => {
 		expect(gate).toContain(
-			"(a) redesign, (b) accept a quoted residual under the PR body's `## Waivers`, (c) cut scope, (d) one more round limited to named finding IDs",
-		);
-		expect(gate).toContain(
-			'Each answer authorizes one round; a standing ruling ("continue until approved", "keep going under option a") is not accepted, and no answer means stop.',
+			"never in a row's class cell. No second-opinion shopping: never re-ask another helper on IDs already consulted.",
 		);
 	});
 
-	test('round-4 exception is bounded and checked against the recorded consult', () => {
+	test('the retired owner-per-round stop rules are gone', () => {
+		for (const retired of [
+			'Round-4 exception',
+			'Hard stop at round 6',
+			'round 6 is a hard stop',
+			'Round-3 consult',
+			'Each answer authorizes one round',
+		]) {
+			expect(gate).not.toContain(retired);
+			expect(skill).not.toContain(retired);
+		}
+	});
+
+	test('progress check: critic-reported progress line, CONVERGING vs STALLED, enforced at phase 3', () => {
 		expect(gate).toContain(
-			"each checked against the consult's recorded output, not the author's judgment",
+			'The critic reports progress itself, in its `progress:` line (template above).',
 		);
 		expect(gate).toContain(
-			"the consult ran on round 3's output (a consult from an earlier round does not qualify)",
+			'A round that closes one ID and opens another on changed text is STALLED, so a one-in, one-out treadmill does not count as progress.',
 		);
 		expect(gate).toContain(
-			'The exception never applies to round 5 or later, never applies twice in one trace',
+			'`trace-check.sh phase 3` (rule `plan-progress-recorded`) fails',
 		);
 	});
 
-	test('hard stop at round 6', () => {
-		expect(gate).toContain('**Hard stop at round 6.**');
-		expect(gate).toContain('After round 6, option (d) is gone');
+	test('escalation ladder: agents before the owner, breaker, options (a)-(e)', () => {
+		expect(gate).toContain(
+			'The loop climbs to other agents before it reaches the owner, and stops only when an agent cannot unblock it.',
+		);
+		expect(gate).toContain(
+			'0. The breaker: round 12, or the last round an option-(d) answer granted, whichever is later.',
+		);
+		expect(gate).toContain(
+			'1. CONVERGING: run the next round. No consult and no owner question.',
+		);
+		expect(gate).toContain(
+			'The critic must show the observation that proves the consult wrong, or reclassify or close the finding itself.',
+		);
+		expect(gate).toContain(
+			"(a) redesign, (b) accept a quoted residual under the PR body's `## Waivers`, (c) cut scope, (d) continue, (e) answer the owner question asked",
+		);
+		expect(gate).toContain(
+			'A message that does not answer the escalation ("continue the work" after a restart, "keep going") is not an answer; with no answer, stop.',
+		);
+	});
+
+	test('TRACE_RECORD findings do not extend the loop but are checked at 4.6 and before publication', () => {
+		expect(gate).toContain('The list is complete.');
+		expect(gate).toContain(
+			'TRACE_RECORD does not block plan APPROVE and does not count in the progress check.',
+		);
+		expect(gate).toContain(
+			'A trace-record error that hides a product defect is BLOCKING.',
+		);
+		expect(gate).toContain(
+			'every TRACE_RECORD ID in 06a-findings-ledger.md names a record that is now true; an open one means NEEDS_REVISION',
+		);
+		expect(gate).toContain('rule `final-trace-record-discharged`');
+		expect(skill).toContain(
+			'Before publishing, re-read `10-pr-body.md` against every TRACE_RECORD row of `06a-findings-ledger.md`',
+		);
+	});
+
+	test('4.5/4.6 loop bound applies a READ/EXPERIMENT unblock before asking the owner', () => {
+		expect(gate).toContain(
+			"When the consult's unblock is READ or EXPERIMENT and no finding needs an owner decision, apply it and run one more cycle without asking;",
+		);
 	});
 
 	test('SKILL.md Phase 3 and escalation triggers point at the loop rules', () => {
 		expect(skill).toContain(
 			'Keep the `06a-findings-ledger.md` findings ledger',
 		);
-		expect(skill).toContain('round 6 is a hard stop');
+		expect(skill).toContain(
+			'the owner is asked only when an agent cannot unblock it',
+		);
+		expect(skill).toContain(
+			'See the escalation ladder in `references/critic-gate.md`.',
+		);
 		expect(skill).toContain(
 			'consult a cross-family helper first and include its output, per `references/critic-gate.md` Revision Rules',
 		);
