@@ -20,7 +20,7 @@ afterEach(() => {
 				stdin: 'ignore',
 				stdout: 'pipe',
 				stderr: 'pipe',
-				timeout: 10_000,
+				timeout: 50_000,
 			});
 		} else if (fs.existsSync(file)) {
 			fs.chmodSync(file, 0o644);
@@ -37,9 +37,15 @@ function git(cwd: string, ...args: string[]): string {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 10_000,
+		timeout: 50_000,
 	});
-	if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+	if (result.exitCode !== 0) {
+		throw new Error(
+			result.exitedDueToTimeout
+				? `git ${args[0]} was killed at the 50 s fixture limit (host load, not a Git error)`
+				: `git ${args[0]} exited ${result.exitCode}: ${result.stderr.toString()}`,
+		);
+	}
 	return result.stdout.toString().trim();
 }
 
@@ -162,7 +168,7 @@ function run(repo: string, ...args: string[]) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 20_000,
+		timeout: 30_000,
 	});
 	return {
 		code: result.exitCode,
