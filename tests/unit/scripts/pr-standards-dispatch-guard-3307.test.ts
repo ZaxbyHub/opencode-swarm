@@ -41,11 +41,22 @@ function stepRun(jobName: string, stepName: string): string {
 	return step.run;
 }
 
-/** Runs an extracted dispatch block with the stubbed gh and given PR_NUMBER. */
+const fixtureBodyStart = [
+	'Closes #4031',
+	'## Summary',
+	'Validation fixture',
+	'## Invariant audit',
+	'- 1: not touched - fixture',
+	'## Test plan',
+	'',
+].join('\n');
+
+/** Runs an extracted workflow block with a fixture PR and stubbed gh. */
 function runDispatchBlock(
 	block: string,
 	prNumber: string,
 	rawChangedFiles?: string,
+	body = fixtureBodyStart + '- [x] Ran the fixture',
 ): { exitCode: number; stdout: string; ghCalls: string } {
 	const dir = canonicalMkdtemp('dispatch-guard-3307-');
 	createdTempDirs.push(dir);
@@ -53,7 +64,7 @@ function runDispatchBlock(
 	const prJson =
 		'{"title":"fix: seeded title","state":"open","base":{"ref":"main"},' +
 		`"changed_files":${rawChangedFiles ?? 2},` +
-		'"head":{"sha":"deadbeefcafe"},"body":"## Summary\\n\\n## Invariant audit\\n\\n## Test plan\\n"}';
+		`"head":{"sha":"deadbeefcafe"},"body":${JSON.stringify(body)}}`;
 	const script = [
 		'set -uo pipefail',
 		`PR_NUMBER='${prNumber.replace(/'/g, "'\\''")}'`,
@@ -76,6 +87,7 @@ function runDispatchBlock(
 	const proc = Bun.spawnSync({
 		cmd: bashCommand('-c', script),
 		cwd: root,
+		env: { ...process.env, PR_BODY: body, PR_AUTHOR: 'contributor' },
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -137,4 +149,36 @@ describe('dispatched pr_number guard (#3307, both surfaces)', () => {
 			expect(result.stdout).toContain('non-integer changed_files');
 		}
 	});
+});
+
+test('body checks count visible validation items around HTML comments', () => {
+	const automatic = stepRun('pr-standards', 'Validate PR body contract');
+	const dispatch = stepRun('pr-standards', 'Validate dispatched PR contract');
+	const dispatchBodyEnd = dispatch.indexOf('# Path classification is owned');
+	expect(dispatchBodyEnd).toBeGreaterThan(0);
+
+	for (const block of [automatic, dispatch.slice(0, dispatchBodyEnd)]) {
+		for (const plan of [
+			'<!--\nDescribe validation here\n-->',
+			'- <validation item> <!-- replace this -->',
+		]) {
+			const result = runDispatchBlock(
+				block,
+				'4031',
+				undefined,
+				fixtureBodyStart + plan,
+			);
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).toContain(
+				'Test plan must include at least one non-empty validation item',
+			);
+		}
+		const result = runDispatchBlock(
+			block,
+			'4031',
+			undefined,
+			fixtureBodyStart + '<!--\nNote\n-->\n- [x] Ran tests',
+		);
+		expect(result.exitCode).toBe(0);
+	}
 });

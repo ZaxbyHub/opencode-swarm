@@ -138,6 +138,50 @@ jobs:
             fi
           fi
 
+          if [ "$missing" -eq 0 ]; then
+            # Keep the content check in sync with Validate dispatched PR contract.
+            awk -v audit_line="$audit_ln" -v test_line="$test_ln" '
+              NR == audit_line { section = "audit"; next }
+              NR == test_line { section = "test"; next }
+              !in_comment && /^ ? ? ?##([[:space:]]|$)/ { section = ""; next }
+              section == "audit" && (index($0, "touched / not touched") || /<evidence>[[:space:]]*$/) {
+                audit_placeholder = 1
+              }
+              section == "test" {
+                line = $0
+                visible = ""
+                # Continuations may span lines; only rendered text counts.
+                while (length(line)) {
+                  if (in_comment) {
+                    delimiter = index(line, "-->")
+                    if (!delimiter) break
+                    line = substr(line, delimiter + 3)
+                    in_comment = 0
+                  } else {
+                    delimiter = index(line, "<!--")
+                    if (!delimiter) { visible = visible line; break }
+                    visible = visible substr(line, 1, delimiter - 1)
+                    line = substr(line, delimiter + 4)
+                    in_comment = 1
+                  }
+                }
+                line = visible
+                sub(/^[[:space:]]+/, "", line)
+                sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
+                sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
+                if (line !~ /^([[:space:]]*|<validation item>[[:space:]]*|#+([[:space:]].*)?)$/)
+                  test_item = 1
+              }
+              END {
+                if (audit_placeholder)
+                  print "::error::Invariant audit contains an unfilled placeholder."
+                if (!test_item)
+                  print "::error::Test plan must include at least one non-empty validation item."
+                exit (audit_placeholder || !test_item)
+              }
+            ' <<< "$body" || missing=1
+          fi
+
           # 'Closes #<n>' must be the FIRST body line when the PR resolves an
           # issue. It is conditional, so a miss is a warning, not a failure.
           if ! grep -Eq '^Closes #[0-9]+' <<< "$(head -n1 <<< "$body")"; then
@@ -298,6 +342,48 @@ jobs:
             echo "::error::PR body must contain Summary, Invariant audit, and Test plan in order."
             exit 1
           fi
+
+          # Keep the content check in sync with Validate PR body contract.
+          awk -v audit_line="$audit_ln" -v test_line="$test_ln" '
+            NR == audit_line { section = "audit"; next }
+            NR == test_line { section = "test"; next }
+            !in_comment && /^ ? ? ?##([[:space:]]|$)/ { section = ""; next }
+            section == "audit" && (index($0, "touched / not touched") || /<evidence>[[:space:]]*$/) {
+              audit_placeholder = 1
+            }
+            section == "test" {
+              line = $0
+              visible = ""
+              # Continuations may span lines; only rendered text counts.
+              while (length(line)) {
+                if (in_comment) {
+                  delimiter = index(line, "-->")
+                  if (!delimiter) break
+                  line = substr(line, delimiter + 3)
+                  in_comment = 0
+                } else {
+                  delimiter = index(line, "<!--")
+                  if (!delimiter) { visible = visible line; break }
+                  visible = visible substr(line, 1, delimiter - 1)
+                  line = substr(line, delimiter + 4)
+                  in_comment = 1
+                }
+              }
+              line = visible
+              sub(/^[[:space:]]+/, "", line)
+              sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
+              sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
+              if (line !~ /^([[:space:]]*|<validation item>[[:space:]]*|#+([[:space:]].*)?)$/)
+                test_item = 1
+            }
+            END {
+              if (audit_placeholder)
+                print "::error::Invariant audit contains an unfilled placeholder."
+              if (!test_item)
+                print "::error::Test plan must include at least one non-empty validation item."
+              exit (audit_placeholder || !test_item)
+            }
+          ' <<< "$body"
 
           # Path classification is owned by scripts/user-visible-paths.ts
           # (issue #2955). Listing integrity (issue #3290): ONE paginated
