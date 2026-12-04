@@ -164,9 +164,12 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 			'reviewer',
 			'test_engineer',
 		]);
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
-		expect(session.pendingAdvisoryMessages?.[0]).toContain('coder');
-		expect(session.pendingAdvisoryMessages?.[0]).not.toContain('stale');
+		// The advisory is durable on the coder's own record.
+		const advisory = (await findByCorrelationId(directory, 'own-commit-coder'))
+			?.advisoryInbox?.message;
+		expect(advisory).toBeDefined();
+		expect(advisory).toContain('coder');
+		expect(advisory).not.toContain('stale');
 	});
 
 	test('a mixed commit range (in-scope plus out-of-scope file) still fails closed as stale', async () => {
@@ -201,8 +204,12 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 		expect(getTaskState(session, '2.1')).toBe('idle');
 		expect(session.modifiedFilesThisCoderTask).toEqual([]);
 		expect(await readTaskEvidence(directory, '2.1')).toBeNull();
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
-		expect(session.pendingAdvisoryMessages?.[0]).toContain('stale');
+		// The advisory is durable on the coder's own record.
+		const advisory = (
+			await findByCorrelationId(directory, 'mixed-commit-coder')
+		)?.advisoryInbox?.message;
+		expect(advisory).toBeDefined();
+		expect(advisory).toContain('stale');
 	});
 
 	test('own in-scope commit plus unrelated uncommitted dirt settles with scoped attribution', async () => {
@@ -271,8 +278,12 @@ describe('shared-root coder settlement — own in-scope commit (regression)', ()
 		expect(getTaskState(session, '4.1')).toBe('idle');
 		expect(session.modifiedFilesThisCoderTask).toEqual([]);
 		expect(await readTaskEvidence(directory, '4.1')).toBeNull();
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
-		expect(session.pendingAdvisoryMessages?.[0]).toContain('stale');
+		// The advisory is durable on the coder's own record.
+		const advisory = (
+			await findByCorrelationId(directory, 'external-commit-coder')
+		)?.advisoryInbox?.message;
+		expect(advisory).toBeDefined();
+		expect(advisory).toContain('stale');
 	});
 
 	test('an empty declared scope fails closed as stale even for a committed file that would otherwise look in scope', async () => {
