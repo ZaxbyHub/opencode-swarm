@@ -274,7 +274,7 @@ describe('trace-check.sh phase 3 owner line (plan-owner-line)', () => {
 		const result = phase3('## Round 1\nfirst pass\n', null);
 		expect(result.out).not.toContain(OWNER_FAIL);
 		expect(result.out).toContain(
-			'WARN plan-owner-line: no OWNER: line in 06-critic-review.md for round-1',
+			'WARN plan-owner-line: no non-empty OWNER: line in 06-critic-review.md for round-1 (trace predates the findings ledger)',
 		);
 	});
 
@@ -296,15 +296,48 @@ describe('trace-check.sh phase 3 owner line (plan-owner-line)', () => {
 		const result = phase3(rounds, ledger);
 		expect(result.code).toBe(1);
 		expect(result.out).toMatch(
-			/FAIL plan-owner-line: .*\(unclosed code fence\)$/m,
+			/FAIL plan-owner-line: unclosed code fence; ## Round heading inside a code fence in 06-critic-review\.md$/m,
 		);
 	});
+
+	test('a round heading inside a closed fence fails', () => {
+		const rounds = `## Round 1\nOWNER: None\n\`\`\`markdown\n## Round 2\n${P2}\n\`\`\`\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(
+			/FAIL plan-owner-line: ## Round heading inside a code fence in 06-critic-review\.md$/m,
+		);
+	});
+
+	const ONLY_ROUND_1 =
+		/FAIL plan-owner-line: no non-empty OWNER: line in 06-critic-review\.md for round-1$/m;
 
 	test('a fence closes only on its own marker, at least as long', () => {
 		const rounds = `## Round 1\n\`\`\`\`\n~~~\nOWNER: None\n\`\`\`\nOWNER: None\n\`\`\`\`\n`;
 		const result = phase3(rounds, ledger);
 		expect(result.code).toBe(1);
-		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
+		expect(result.out).toMatch(ONLY_ROUND_1);
+	});
+
+	test('a fence of the other character does not close it', () => {
+		const rounds = `## Round 1\n\`\`\`\n~~~\nOWNER: None\n\`\`\`\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.out).toMatch(ONLY_ROUND_1);
+	});
+
+	test('a closer with trailing text does not close the fence', () => {
+		const rounds = `## Round 1\n\`\`\`\nx\n\`\`\` trailing\nOWNER: None\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(
+			/FAIL plan-owner-line: no non-empty OWNER: line in 06-critic-review\.md for round-1; unclosed code fence in 06-critic-review\.md$/m,
+		);
+	});
+
+	test('inline code and 4-space indented backticks are not fences', () => {
+		const rounds = `## Round 1\n\`\`\`x\`\`\` is inline code\n    \`\`\`\nOWNER: None\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.out).toContain(OWNER_OK);
 	});
 
 	test('a round heading with trailing whitespace is still a round', () => {
@@ -327,5 +360,17 @@ describe('trace-check.sh phase 3 progress copy result in parentheses', () => {
 		const result = phase3(rounds, ledgerWith(`${P2} (CONVERGING)`));
 		expect(result.out).toContain('OK plan-progress-recorded');
 		expect(result.out).toContain('OK plan-owner-line');
+	});
+
+	test('an unbalanced "CONVERGING)" does not count', () => {
+		const rounds = `## Round 1\nOWNER: None\n## Round 2\n${P2}\nOWNER: None\n`;
+		const result = phase3(rounds, ledgerWith(`${P2} CONVERGING)`));
+		expect(result.out).toContain('FAIL plan-progress-recorded');
+	});
+
+	test('a round heading with trailing whitespace still needs its copy', () => {
+		const rounds = `## Round 1\nOWNER: None\n## Round 2\t\n${P2}\nOWNER: None\n`;
+		const result = phase3(rounds, ledgerWith(''));
+		expect(result.out).toMatch(/FAIL plan-progress-recorded: .* round-2$/m);
 	});
 });

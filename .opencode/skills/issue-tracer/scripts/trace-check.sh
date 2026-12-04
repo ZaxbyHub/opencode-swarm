@@ -741,7 +741,7 @@ phase3() {
   check_headings "$trace/06-critic-review.md" '## Reviewed SHA / diff hash' '## Verdict' '## Check replay'
   trace_path_safe "$trace/05-fix-plan.md" file || return
   trace_path_safe "$trace/06-critic-review.md" file || return
-  awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## Round [0-9]+$/) found=1 } END { exit !found }' "$trace/06-critic-review.md" 2>/dev/null && rule_ok heading-round || rule_bad heading-round "missing ## Round N heading in $(basename "$trace/06-critic-review.md")"
+  awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## Round [0-9]+[ \t]*$/) found=1 } END { exit !found }' "$trace/06-critic-review.md" 2>/dev/null && rule_ok heading-round || rule_bad heading-round "missing ## Round N heading in $(basename "$trace/06-critic-review.md")"
   artifact_verdict_approved "$trace/06-critic-review.md" && rule_ok critic-verdict || rule_bad critic-verdict "06-critic-review.md Verdict section must be exactly APPROVE"
   plan_progress_recorded
   plan_owner_line
@@ -1096,7 +1096,7 @@ plan_progress_recorded() {
     esac
     seen="$seen$text"$'\n'
     need="$(grep -cxF -- "$text" <<< "$seen" || true)"
-    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; sub(/^[-+> \t]*/, "", s); sub(/^[0-9]+[.)][ \t]*/, "", s); i = index(tolower(s), tolower(t)); if (i != 1) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,|—|→)?[ \t]*(converging|stalled)\)?[ \t.]*$/) c++ } END { print c + 0 }' <<< "$section")"
+    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; sub(/^[-+> \t]*/, "", s); sub(/^[0-9]+[.)][ \t]*/, "", s); i = index(tolower(s), tolower(t)); if (i != 1) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|,|—|→)?[ \t]*(converging|stalled)[ \t.]*$/ || r ~ /^\([ \t]*(converging|stalled)[ \t]*\)[ \t.]*$/) c++ } END { print c + 0 }' <<< "$section")"
     [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
@@ -1106,9 +1106,13 @@ plan_progress_recorded() {
 # question only the owner can answer>" or "OWNER: None"), so an owner question
 # cannot be dropped by leaving the line out. Emphasis, backticks and list,
 # blockquote or numbering markers are ignored. Round headings may carry
-# trailing whitespace. Lines inside a code fence (closed only by a fence of
-# the same character and at least the opener's length) do not count, and an
-# unclosed fence fails the rule. Lines under a "## Round N <suffix>" heading
+# trailing whitespace. A code fence opens on ``` or ~~~ indented at most
+# three spaces (a backtick opener whose info string holds a backtick is
+# inline code, not a fence) and closes only on the same character, at
+# least the opener's length, with nothing after it but whitespace. Lines
+# inside a fence do not count; an unclosed fence, or a round heading inside
+# a fence (which the other phase 3 rules still read as a round), fails the
+# rule. Lines under a "## Round N <suffix>" heading
 # that is not a round (such as "## Round 1 responses") do not count, up to
 # the next "## " heading. Best effort: an OWNER: line quoted in prose, or
 # under any other later "## " heading, still counts. A trace without
@@ -1117,20 +1121,27 @@ plan_progress_recorded() {
 # apart from a legacy one, so it gets the same WARN.
 plan_owner_line() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
-  missing="$(normalize_terminal_cr "$review" | awk '
+  local out problems msg
+  out="$(normalize_terminal_cr "$review" | awk '
     function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
-    /^[ \t]*(```|~~~)/ { s = $0; sub(/^[ \t]+/, "", s); c = substr(s, 1, 1); n = 0; while (substr(s, n + 1, 1) == c) n++; r = substr(s, n + 1)
-      if (!fence) { fence = 1; fc = c; fl = n; next }
+    /^(   |  | )?(```|~~~)/ { s = $0; sub(/^ +/, "", s); c = substr(s, 1, 1); n = 0; while (substr(s, n + 1, 1) == c) n++; r = substr(s, n + 1)
+      if (!fence) { if (c == "`" && index(r, "`")) next; fence = 1; fc = c; fl = n; next }
       if (c == fc && n >= fl && r ~ /^[ \t]*$/) { fence = 0; next } }
-    fence { next }
+    fence { if ($0 ~ /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/) fround = 1; next }
     /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { order[++k] = $3 + 0; off = 0; next }
     /^## Round [0-9]+/ { off = 1; next }
     /^## / { off = 0 }
     k && !off { l = norm($0); if (tolower(substr(l, 1, 6)) == "owner:") { b = substr(l, 7); sub(/^[ \t]+/, "", b); if (b != "") got[k] = 1 } }
-    END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i]; if (fence) printf " (unclosed code fence)" }')"
-  [ -n "$missing" ] || { rule_ok plan-owner-line; return; }
-  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: no OWNER: line in 06-critic-review.md for$missing (trace predates the findings ledger)"; return; fi
-  rule_bad plan-owner-line "no non-empty OWNER: line in 06-critic-review.md for$missing"
+    END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i]
+      if (fence) printf "|unclosed code fence"; if (fround) printf "|## Round heading inside a code fence" }')"
+  missing="${out%%|*}"; problems=""
+  [ "$out" = "$missing" ] || problems="${out#*|}"
+  [ -n "$out" ] || { rule_ok plan-owner-line; return; }
+  msg=""
+  [ -z "$missing" ] || msg="no non-empty OWNER: line in 06-critic-review.md for$missing"
+  [ -z "$problems" ] || msg="${msg:+$msg; }${problems//|/; } in 06-critic-review.md"
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: $msg (trace predates the findings ledger)"; return; fi
+  rule_bad plan-owner-line "$msg"
 }
 phase5() {
   if is_already_fixed; then rule_ok obe-subset; return; fi

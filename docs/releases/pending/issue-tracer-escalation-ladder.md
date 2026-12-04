@@ -64,7 +64,10 @@ fails for any round with no `OWNER:` line, and for any round 2+ whose
 a ledger, and a trace that was already mid-loop when this change landed.
 A new trace approved in round 1 with no findings has no ledger either, so a
 missing `OWNER:` line there only gets the WARN. `plan-owner-line` ignores
-lines inside code fences (an unclosed fence fails the rule), and lines under
-a `## Round N <suffix>` heading that is not a round, such as
-`## Round 1 responses`, up to the next `## ` heading. An `OWNER:` line under
-any other heading still counts.
+lines inside code fences, and lines under a `## Round N <suffix>` heading
+that is not a round, such as `## Round 1 responses`, up to the next `## `
+heading. An `OWNER:` line under any other heading still counts. A fence
+opens on ```` ``` ```` or `~~~` indented at most three spaces and closes
+only on the same character, at least as long, with nothing after it. An
+unclosed fence, or a `## Round N` heading inside a fence, fails the rule.
+All phase 3 round rules accept a round heading with trailing whitespace.
