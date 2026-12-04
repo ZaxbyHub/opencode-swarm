@@ -175,7 +175,7 @@ export function computeNextMode(
 			return {
 				nextMode: null,
 				directive:
-					'Merge approval recorded for this trace, bound to the PR head SHA in .swarm/merge-approval.json. The merge decision is human-enforced: the human user owns and executes it through the host. This plugin records the approval verbatim for audit; it does not drive, gate, or green-light the merge itself.',
+					'Merge approval recorded for this trace, bound to the PR head SHA in .swarm/merge-approval.json. The merge decision is human-enforced: the human user owns and executes it through the host. This plugin records the approval with credentials redacted for audit; it does not drive, gate, or green-light the merge itself.',
 				nextLastTransition: 'MERGE_APPROVAL_RECORDED',
 				nextStatus: 'merge_approval_recorded',
 			};
@@ -262,7 +262,7 @@ export function computeNextMode(
 				return {
 					nextMode: 'ISSUE_INGEST',
 					directive:
-						'Branch freshness is not established for this trace (behind, or fetch failed without a recorded user override). Re-sync with the default branch (git fetch + rebase/merge), then call record_branch_freshness (issueNumber, freshness: "synced") — or, when the fetch genuinely failed and the user has accepted proceeding on the stale base, record freshness: "fetch-failed:<reason>" together with the verbatim override string the user provided. The trace will not transition to PLAN until this receipt permits.',
+						'Branch freshness is not established for this trace (behind, or fetch failed without a recorded user override). Re-sync with the default branch (git fetch + rebase/merge), then call record_branch_freshness (issueNumber, freshness: "synced") — or, when the fetch genuinely failed and the user has accepted proceeding on the stale base, record freshness: "fetch-failed:<reason>" together with the override string the user provided (credentials are redacted before storage). The trace will not transition to PLAN until this receipt permits.',
 					nextLastTransition: 'FRESHNESS_GATE',
 					nextStatus: 'in_progress',
 				};

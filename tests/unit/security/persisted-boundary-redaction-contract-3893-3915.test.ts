@@ -303,15 +303,6 @@ describe('persisted-boundary redaction contract (#3893/#3915 guardrail v2)', () 
 
 	test('the record-* deferral list stays empty', () => {
 		expect(DEFERRED_RECORD_TOOLS).toEqual([]);
-		for (const file of DEFERRED_RECORD_TOOLS) {
-			expect(file.startsWith('src/tools/record-')).toBe(true);
-		}
-		// Still unredacted: when one gains redaction, remove it here in the
-		// same change so the deferral cannot go stale in either direction.
-		const drifted = DEFERRED_RECORD_TOOLS.filter(
-			(file) => countRedactRefs(file) > 0,
-		);
-		expect(drifted).toEqual([]);
 	});
 
 	test('every discovered persisted writer is explicitly classified (discovery ratchet)', () => {

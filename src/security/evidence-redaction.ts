@@ -665,12 +665,25 @@ export const EVIDENCE_FINDING_FILE_MAX = 500;
  * evidence copy and the receipt copy of one finding must be byte-identical,
  * so the value has to be stable under re-application.
  */
-export function redactEvidenceField(value: string, max: number): string {
+export function redactEvidenceField(
+	value: string,
+	max: number,
+	options?: { markTruncation?: boolean },
+): string {
+	const marker = '[REDACTED:truncated] ';
+	let truncated = false;
 	let current = value;
 	for (let pass = 0; pass < MAX_REDACTION_PASSES; pass++) {
-		const next = clampRedactedText(redactEvidenceText(current), max);
-		if (next === current) return current;
+		const redacted = redactEvidenceText(current);
+		truncated ||= Boolean(
+			options?.markTruncation && max > marker.length && redacted.length > max,
+		);
+		const next = clampRedactedText(
+			redacted,
+			truncated ? max - marker.length : max,
+		);
+		if (next === current) break;
 		current = next;
 	}
-	return current;
+	return truncated ? marker + current : current;
 }
