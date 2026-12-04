@@ -10,6 +10,13 @@ Global config:
 ~/.config/opencode/opencode-swarm.json
 ```
 
+The global config and the custom prompts directory (`opencode-swarm/`) live in
+`$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is set, otherwise
+`~/.config/opencode`. `OPENCODE_CONFIG_DIR` does not move them: it makes OpenCode
+also read its own config (including `opencode.json`) from that directory, so with it set,
+`bunx opencode-swarm install` writes `opencode.json` to that directory and
+`opencode-swarm.json` plus `opencode-swarm/` to the XDG directory above.
+
 Project config:
 
 ```text

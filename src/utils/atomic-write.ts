@@ -650,6 +650,9 @@ export const MAX_ATOMIC_WRITE_BYTES = 256 * 1024 * 1024;
 
 const RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EEXIST']);
+/** Transient Windows lock codes for unlink. EEXIST cannot come from unlink,
+ *  and ENOENT/EISDIR are permanent, so they are rethrown at once. */
+const RETRYABLE_UNLINK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Recent-write intent tracking (issue #2472 W3 / PERF-1)
@@ -811,6 +814,34 @@ export function renameSyncWithRetry(
 			lastError = err;
 			const code = (err as NodeJS.ErrnoException)?.code;
 			if (!code || !RETRYABLE_RENAME_CODES.has(code)) throw err;
+			if (attempt < delays.length) {
+				syncSleep(delays[attempt] ?? 0);
+			}
+		}
+	}
+	throw lastError;
+}
+
+/** Bounded unlink with the same delay schedule as renameSyncWithRetry, for
+ *  deletes that can hit a transient Windows lock (an AV scanner or indexer
+ *  holding the file). Retries EPERM/EBUSY/EACCES only, rethrows any other
+ *  error at once and the last error on exhaustion. A file that is
+ *  permanently undeletable (for example read-only on Windows) costs the full
+ *  schedule (385ms) before the error surfaces. Routes through the
+ *  `_internals.unlinkSync` seam. */
+export function unlinkSyncWithRetry(
+	targetPath: string,
+	delays: readonly number[] = RENAME_RETRY_DELAYS_MS,
+): void {
+	let lastError: unknown;
+	for (let attempt = 0; attempt <= delays.length; attempt++) {
+		try {
+			_internals.unlinkSync(targetPath);
+			return;
+		} catch (err) {
+			lastError = err;
+			const code = (err as NodeJS.ErrnoException)?.code;
+			if (!code || !RETRYABLE_UNLINK_CODES.has(code)) throw err;
 			if (attempt < delays.length) {
 				syncSleep(delays[attempt] ?? 0);
 			}
