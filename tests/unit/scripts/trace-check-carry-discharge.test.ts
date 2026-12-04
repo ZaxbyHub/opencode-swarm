@@ -16,7 +16,7 @@ const SCRIPT = path.resolve(
 const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 function git(cwd: string, ...args: string[]) {
 	const p = Bun.spawnSync({
