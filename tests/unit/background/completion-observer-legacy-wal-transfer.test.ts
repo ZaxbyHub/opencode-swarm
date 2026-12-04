@@ -317,19 +317,19 @@ describe('issue #2402 legacy coder WAL ownership transfer', () => {
 
 		await deliverTerminal(directory, 'completed');
 
-		const session = ensureAgentSession('parent', 'architect', directory);
-		expect(session.pendingAdvisoryMessages.at(-1)).toContain(
-			'legacy coder settlement requires manual recovery',
-		);
 		const pending = await findDelegationForCompletion(
 			directory,
 			'coder-session',
 		);
+		// 2026-12-03 (#4032): durable advisories live in the record's
+		// advisoryInbox, not on the session queue.
+		const inboxMessage = pending?.record.advisoryInbox?.message ?? '';
 		expect(pending?.record.legacyCoderSettlementTransfer).toBeUndefined();
-		expect(session.pendingAdvisoryMessages.at(-1)).not.toContain(walPath);
-		expect(session.pendingAdvisoryMessages.at(-1)).not.toContain(
-			'CODER_SETTLEMENT_WAL',
+		expect(inboxMessage).toContain(
+			'legacy coder settlement requires manual recovery',
 		);
+		expect(inboxMessage).not.toContain(walPath);
+		expect(inboxMessage).not.toContain('CODER_SETTLEMENT_WAL');
 	});
 
 	test('retries a transient Windows EPERM transfer failure before succeeding', async () => {
@@ -368,13 +368,12 @@ describe('issue #2402 legacy coder WAL ownership transfer', () => {
 
 		await deliverTerminal(directory, 'completed');
 
-		const session = ensureAgentSession('parent', 'architect', directory);
 		const pending = await findDelegationForCompletion(
 			directory,
 			'coder-session',
 		);
 		expect(pending?.record.legacyCoderSettlementTransfer).toBeUndefined();
-		expect(session.pendingAdvisoryMessages.at(-1)).toContain(
+		expect(pending?.record.advisoryInbox?.message).toContain(
 			'legacy coder settlement requires manual recovery',
 		);
 	});
@@ -404,7 +403,7 @@ describe('issue #2402 legacy coder WAL ownership transfer', () => {
 			taskId: '1.1',
 			transitionId: 'coder:coder-call',
 		});
-		expect(session.pendingAdvisoryMessages.at(-1)).toContain(
+		expect(pending?.record.advisoryInbox?.message).toContain(
 			'legacy coder settlement transfer is pending',
 		);
 	});
@@ -424,14 +423,13 @@ describe('issue #2402 legacy coder WAL ownership transfer', () => {
 
 		await deliverTerminal(directory, 'completed');
 
-		const session = ensureAgentSession('parent', 'architect', directory);
 		const pending = await findDelegationForCompletion(
 			directory,
 			'coder-session',
 		);
 		expect(sleeps).toBe(0);
 		expect(pending?.record.legacyCoderSettlementTransfer).toBeUndefined();
-		expect(session.pendingAdvisoryMessages.at(-1)).toContain(
+		expect(pending?.record.advisoryInbox?.message).toContain(
 			'legacy coder settlement requires manual recovery',
 		);
 	});
@@ -469,13 +467,11 @@ describe('issue #2402 legacy coder WAL ownership transfer', () => {
 			'legacy coder settlement transfer is pending',
 		);
 		expect(recovered?.record.advisoryInbox?.message).toContain('cancelled');
-		expect(session.pendingAdvisoryMessages).toContain('[OTHER] keep me');
-		expect(
-			session.pendingAdvisoryMessages.some((message) =>
-				message.includes('legacy coder settlement transfer is pending'),
-			),
-		).toBe(false);
-		expect(session.pendingAdvisoryMessages.at(-1)).toContain('cancelled');
+		// 2026-12-03 (#4032): the durable advisory replacement happens in the
+		// record's advisoryInbox (asserted above); the session queue keeps only
+		// foreign entries — the '[OTHER] keep me' message survives untouched
+		// and no background advisory is queued anymore.
+		expect(session.pendingAdvisoryMessages).toEqual(['[OTHER] keep me']);
 	});
 
 	test('durable terminal replay transfers without call-scoped in-memory state', async () => {

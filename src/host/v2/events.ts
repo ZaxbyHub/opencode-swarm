@@ -123,6 +123,85 @@ const MAX_TRACKED_TOOL_NAMES = 512;
 const toolNameByDispatchKey = new Map<string, string>();
 
 /**
+ * Extract the CHILD session id from an envelope that names one under metadata
+ * (2026-12-03 consumer field incident, session 4cf2e1b2). On OpenCode 2.3 the
+ * envelopes that prove a native subagent child is alive — `session.tool.progress`
+ * and the subagent `session.inbox.enqueued` idle-round notices — carry the
+ * PARENT's sessionID at the payload top level and name the child only under
+ * metadata (`metadata.sessionID` / `item.payload.metadata.childID`). The
+ * registry used to note only the payload sessionID, so the child's entry
+ * stayed cold and the 30-minute stale sweep fail-opened and terminalized a
+ * coder that was still working (observed live: flipped at the 31-minute mark
+ * mid-run; host-side child messages continued for 11 more minutes; the
+ * settlement stranded). Metadata only — the id string, never payload text.
+ */
+function childSessionIDFromEnvelope(
+	type: string,
+	payload: Record<string, unknown>,
+): string | undefined {
+	try {
+		if (type === 'session.tool.progress') {
+			// The shared guarded reader (#3401): metadata.sessionID names the
+			// distinct child the host reports progress for.
+			return readProgressChildSessionID(payload);
+		}
+		if (type === 'session.inbox.enqueued' || type === 'session.synthetic') {
+			// Mirror mapV2NativeSubagentCompletion's read of the two shipped
+			// shapes, INCLUDING its `metadata.source === 'subagent'` label
+			// check (cubic review on #4032): an ordinary synthetic message
+			// whose payload happens to carry a childID-shaped field must not
+			// be able to keep a stale delegation alive — only the host's own
+			// subagent notices name a child. The completion observer remains
+			// the sole terminal authority either way.
+			const item = payload.item;
+			const message =
+				type === 'session.inbox.enqueued' && isPlainObject(item)
+					? item.payload
+					: payload;
+			if (!isPlainObject(message)) return undefined;
+			const metadata = message.metadata;
+			if (!isPlainObject(metadata)) return undefined;
+			if (metadata.source !== 'subagent') return undefined;
+			const child = metadata.childID;
+			return typeof child === 'string' && child.trim() !== ''
+				? child
+				: undefined;
+		}
+		return undefined;
+	} catch {
+		// A throwing accessor must not escape into the pump loop.
+		return undefined;
+	}
+}
+
+/**
+ * True when the envelope's subagent notice carries a TERMINAL child state.
+ * Same host-label discipline as {@link childSessionIDFromEnvelope}.
+ */
+function childNoticeIsTerminal(
+	type: string,
+	payload: Record<string, unknown>,
+): boolean {
+	if (type !== 'session.inbox.enqueued' && type !== 'session.synthetic') {
+		return false;
+	}
+	try {
+		const item = payload.item;
+		const message =
+			type === 'session.inbox.enqueued' && isPlainObject(item)
+				? item.payload
+				: payload;
+		if (!isPlainObject(message) || !isPlainObject(message.metadata)) {
+			return false;
+		}
+		const state = message.metadata.state;
+		return state === 'completed' || state === 'error' || state === 'cancelled';
+	} catch {
+		return false;
+	}
+}
+
+/**
  * 2026-11-26 (task 2.15 liveness wedge): feed the child-activity registry
  * from every session-scoped host event. Metadata only — the session id and
  * the event type; never payload text. The registry is what the background
@@ -136,6 +215,16 @@ function noteChildActivityFromEnvelope(envelope: V2EventEnvelope): void {
 		const type = typeof envelope?.type === 'string' ? envelope.type : undefined;
 		if (type === undefined) return;
 		const payload = envelopePayload(envelope);
+		// 2026-12-03: note the CHILD named under metadata (see
+		// childSessionIDFromEnvelope) — a terminal notice clears its open-tool
+		// counter ('session_end'), everything else is live activity.
+		const childID = childSessionIDFromEnvelope(type, payload);
+		if (childID !== undefined) {
+			noteChildSessionEvent(
+				childID,
+				childNoticeIsTerminal(type, payload) ? 'session_end' : 'event',
+			);
+		}
 		const sessionID =
 			typeof payload.sessionID === 'string' ? payload.sessionID : undefined;
 		if (!sessionID) return;
@@ -281,6 +370,10 @@ export function clearToolNameRegistry(): void {
 
 export const _internals = {
 	clearToolNameRegistry,
+	// Test seam for the child-activity envelope feed (2026-12-03 field
+	// incident): the pump calls this per envelope; tests drive it directly to
+	// pin the child-metadata extraction without a live host stream.
+	noteChildActivityFromEnvelope,
 };
 
 /**

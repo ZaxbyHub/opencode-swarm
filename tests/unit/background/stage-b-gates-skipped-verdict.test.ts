@@ -246,7 +246,18 @@ describe('completion observer publishes the dedicated skip advisory (#2756, PRR-
 		});
 		await observer.event(completedEnvelope());
 
-		const advisories = session.pendingAdvisoryMessages ?? [];
+		const record = findByCorrelationId(directory, CORRELATION_ID);
+		// 2026-12-03 (#4032): the skipped-verdict advisory is durable — it
+		// lives on the record (advisoryInbox slot + bounded closeout list),
+		// not on the session queue.
+		const advisories = [
+			...(record?.advisoryInbox?.state === 'pending'
+				? [record.advisoryInbox.message]
+				: []),
+			...(record?.closeoutAdvisories ?? [])
+				.filter((entry) => entry.state === 'pending')
+				.map((entry) => entry.message),
+		];
 		expect(
 			advisories.some((message) => message.includes('skipped (tests not run)')),
 		).toBe(true);
@@ -254,7 +265,6 @@ describe('completion observer publishes the dedicated skip advisory (#2756, PRR-
 			advisories.some((message) => message.includes('ingestion failed')),
 		).toBe(false);
 
-		const record = findByCorrelationId(directory, CORRELATION_ID);
 		expect(record?.status).not.toBe('stale');
 
 		expect(session.taskWorkflowStates.get(TASK_ID)).toBe('reviewer_run');

@@ -128,9 +128,16 @@ describe('background coder completion integration', () => {
 			'reviewer',
 			'test_engineer',
 		]);
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
-		expect(session.pendingAdvisoryMessages?.[0]).toContain('coder');
-		expect(session.pendingAdvisoryMessages?.[0]).toContain('1.1');
+		// 2026-12-03 (#4032): durable advisories live in the record's
+		// advisoryInbox (delivered by the durable background advisory
+		// transform), no longer on the session queue.
+		const inbox = findByCorrelationId(
+			directory,
+			'coder-session',
+		)?.advisoryInbox;
+		expect(inbox?.state).toBe('pending');
+		expect(inbox?.message).toContain('coder');
+		expect(inbox?.message).toContain('1.1');
 	});
 
 	test('HEAD drift is stale and cannot publish coder state or evidence', async () => {
@@ -168,8 +175,12 @@ describe('background coder completion integration', () => {
 		expect(getTaskState(session, '2.1')).toBe('idle');
 		expect(session.modifiedFilesThisCoderTask).toEqual([]);
 		expect(await readTaskEvidence(directory, '2.1')).toBeNull();
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
-		expect(session.pendingAdvisoryMessages?.[0]).toContain('stale');
+		const staleInbox = findByCorrelationId(
+			directory,
+			'stale-coder',
+		)?.advisoryInbox;
+		expect(staleInbox?.state).toBe('pending');
+		expect(staleInbox?.message).toContain('stale');
 	});
 
 	test('duplicate trusted terminal delivery queues one advisory', async () => {
@@ -199,7 +210,15 @@ describe('background coder completion integration', () => {
 		await observer.event(completedEvent('duplicate-coder'));
 		await observer.event(completedEvent('duplicate-coder'));
 
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
+		// Exactly one pending durable advisory survives the duplicate delivery
+		// (the inbox slot replaces on the same eventId).
+		const duplicateRecord = findByCorrelationId(directory, 'duplicate-coder');
+		const pendingDurable =
+			(duplicateRecord?.advisoryInbox?.state === 'pending' ? 1 : 0) +
+			(duplicateRecord?.closeoutAdvisories ?? []).filter(
+				(entry) => entry.state === 'pending',
+			).length;
+		expect(pendingDurable).toBe(1);
 	});
 
 	test('late coder completion cannot overwrite a task already in reviewer state', async () => {
@@ -471,9 +490,11 @@ describe('background coder completion integration', () => {
 		expect(getTaskState(session, 'unrelated')).toBe('idle');
 		expect(getModifiedFilesForTask(session, 'unrelated')).toEqual([]);
 		expect(await readTaskEvidence(directory, 'unrelated')).toBeNull();
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
-		expect(session.pendingAdvisoryMessages?.[0]).toContain(
-			'completed and settled',
-		);
+		const tasklessInbox = findByCorrelationId(
+			directory,
+			'taskless-coder',
+		)?.advisoryInbox;
+		expect(tasklessInbox?.state).toBe('pending');
+		expect(tasklessInbox?.message).toContain('completed and settled');
 	});
 });
