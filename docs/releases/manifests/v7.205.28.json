@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.28",
+  "tagCommit": "85f581c4ab67c2ed8a4c2c1f038b4530d3f242ee",
+  "targetCommitish": "85f581c4ab67c2ed8a4c2c1f038b4530d3f242ee",
+  "releaseBodySha256": "8311ff40cc0ecff89e69a61f16f8c485d0e8b238b701ad2bd92461570edb0a89",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/issue-tracer-critic-loop-ledger.md",
+      "sha256": "c5009be4e39953bd511b40dcf581dc51c04b816d28936f2801c3d8d3c2c457db"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/issue-tracer-trace-record-open-markers.md",
+      "sha256": "04a7edb7ce69e8d394d2d6419ef04ea69e31cba6c6abcda09935d61eb7d3e886"
+    }
+  ]
+}
