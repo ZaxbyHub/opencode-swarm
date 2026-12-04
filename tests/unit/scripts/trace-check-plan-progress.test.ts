@@ -277,4 +277,26 @@ describe('trace-check.sh phase 3 owner line (plan-owner-line)', () => {
 			'WARN plan-owner-line: no OWNER: line in 06-critic-review.md for round-1',
 		);
 	});
+
+	test('a round-1 trace with a ledger fails when round 1 has no OWNER line', () => {
+		const result = phase3('## Round 1\nfirst pass\n', ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
+	});
+
+	test('an OWNER line in a code fence or a responses section does not count', () => {
+		const rounds = `## Round 1\n\`\`\`\nOWNER: None\n\`\`\`\n## Round 1 responses\nOWNER: None\n## Round 2\n${P2}\nOWNER: None\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
+	});
+});
+
+describe('trace-check.sh phase 3 progress copy result in parentheses', () => {
+	test('a copy ending "(CONVERGING)" counts', () => {
+		const rounds = `## Round 1\nOWNER: None\n## Round 2\n${P2}\nOWNER: None\n`;
+		const result = phase3(rounds, ledgerWith(`${P2} (CONVERGING)`));
+		expect(result.out).toContain('OK plan-progress-recorded');
+		expect(result.out).toContain('OK plan-owner-line');
+	});
 });

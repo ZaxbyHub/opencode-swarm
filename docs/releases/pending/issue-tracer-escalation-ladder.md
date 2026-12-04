@@ -34,8 +34,9 @@ replaced by an escalation ladder that tries other agents first:
 `trace-check.sh` enforces three of these rules:
 
 - `phase 3`, rule `plan-owner-line`: every `## Round N` in
-  `06-critic-review.md` needs a non-empty `OWNER:` line (a question for the
-  owner, or `OWNER: None`), which the ladder's step 0a routes on.
+  `06-critic-review.md` needs a non-empty `OWNER:` line: a question for the
+  owner, or `OWNER: None`. Step 0a of the ladder routes only a real question
+  (never `OWNER: None`), and only to a consult first.
 - `phase 3`, rule `plan-progress-recorded`: every `## Round N` (N of 2 or
   more) in `06-critic-review.md` needs a `progress:` line, copied verbatim
   under `## Progress` in `06a-findings-ledger.md`.
@@ -53,9 +54,15 @@ section are skipped. Before, every row from a
 appended after a consult under a `###` heading or no heading, and indented
 rows, were never read and an undischarged CARRY row could pass phase 4.6.
 
-Traces whose plan critic approved in round 1, and ledgers with no
-TRACE_RECORD rows, are unaffected. A trace with plan-critic rounds 2+ but no
-`06a-findings-ledger.md` predates the ledger and gets a WARN from
-`plan-progress-recorded` and `plan-owner-line`, not a FAIL; once a trace has a ledger, a round 2+
-with no copied `progress:` line fails phase 3, including a trace that was
-already mid-loop when this change landed.
+`plan-progress-recorded` does not affect traces whose plan critic approved
+in round 1, and `final-trace-record-discharged` does not affect ledgers with
+no TRACE_RECORD rows. `plan-owner-line` checks every round, round 1
+included. A trace with no `06a-findings-ledger.md` predates the ledger, so
+both phase 3 rules only WARN for it. Once a trace has a ledger, phase 3
+fails for any round with no `OWNER:` line, and for any round 2+ whose
+`progress:` line was not copied. That includes a round-1 approval that kept
+a ledger, and a trace that was already mid-loop when this change landed.
+A new trace approved in round 1 with no findings has no ledger either, so a
+missing `OWNER:` line there only gets the WARN. `plan-owner-line` ignores
+lines in code fences and under non-round headings such as
+`## Round 1 responses`.

@@ -1096,7 +1096,7 @@ plan_progress_recorded() {
     esac
     seen="$seen$text"$'\n'
     need="$(grep -cxF -- "$text" <<< "$seen" || true)"
-    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; sub(/^[-+> \t]*/, "", s); sub(/^[0-9]+[.)][ \t]*/, "", s); i = index(tolower(s), tolower(t)); if (i != 1) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,|—|→)?[ \t]*(converging|stalled)[ \t.]*$/) c++ } END { print c + 0 }' <<< "$section")"
+    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; sub(/^[-+> \t]*/, "", s); sub(/^[0-9]+[.)][ \t]*/, "", s); i = index(tolower(s), tolower(t)); if (i != 1) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,|—|→)?[ \t]*(converging|stalled)\)?[ \t.]*$/) c++ } END { print c + 0 }' <<< "$section")"
     [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
@@ -1105,14 +1105,22 @@ plan_progress_recorded() {
 # non-empty "OWNER:" line (critic-gate.md findings template: "OWNER: <the one
 # question only the owner can answer>" or "OWNER: None"), so an owner question
 # cannot be dropped by leaving the line out. Emphasis, backticks and list,
-# blockquote or numbering markers are ignored. A trace without
-# 06a-findings-ledger.md predates the line and only gets a WARN.
+# blockquote or numbering markers are ignored. Lines inside code fences, and
+# lines under a "## Round N <suffix>" heading that is not a round (such as
+# "## Round 1 responses"), do not count. Best effort: an OWNER: line quoted
+# in prose, or in a later non-round section, still counts. A trace without
+# 06a-findings-ledger.md predates the line and only gets a WARN; a new
+# round-1 trace with no findings has no ledger either, and cannot be told
+# apart from a legacy one, so it gets the same WARN.
 plan_owner_line() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
   missing="$(normalize_terminal_cr "$review" | awk '
     function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
-    /^## Round [0-9]+([ \t]*\(.*\))?$/ { order[++k] = $3 + 0; next }
-    k { l = norm($0); if (tolower(substr(l, 1, 6)) == "owner:") { b = substr(l, 7); sub(/^[ \t]+/, "", b); if (b != "") got[k] = 1 } }
+    /^[ \t]*(```|~~~)/ { fence = !fence; next }
+    fence { next }
+    /^## Round [0-9]+([ \t]*\(.*\))?$/ { order[++k] = $3 + 0; off = 0; next }
+    /^## Round [0-9]+/ { off = 1; next }
+    k && !off { l = norm($0); if (tolower(substr(l, 1, 6)) == "owner:") { b = substr(l, 7); sub(/^[ \t]+/, "", b); if (b != "") got[k] = 1 } }
     END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i] }')"
   [ -n "$missing" ] || { rule_ok plan-owner-line; return; }
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: no OWNER: line in 06-critic-review.md for$missing (trace predates the findings ledger)"; return; fi
