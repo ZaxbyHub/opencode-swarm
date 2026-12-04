@@ -294,6 +294,7 @@ test('empty fenced plans do not count as validation items', () => {
 		'TODO',
 		'# Record test results.',
 		'<!-- test placeholder -->',
+		'/*\nRecord test results.\n*/',
 	]) {
 		const body = fixtureBodyStart + ['```sh', line, '```'].join('\n');
 		for (const result of runBodyOnBothPaths(body)) {
@@ -302,5 +303,12 @@ test('empty fenced plans do not count as validation items', () => {
 				'Test plan must include at least one non-empty validation item',
 			);
 		}
+	}
+
+	const body =
+		fixtureBodyStart +
+		['```c', '/*', 'Validation command:', '*/ bun test', '```'].join('\n');
+	for (const result of runBodyOnBothPaths(body)) {
+		expect(result.exitCode).toBe(0);
 	}
 }, 60_000);

@@ -160,6 +160,7 @@ jobs:
                   if (fence == marker && n >= fence_length && rest ~ /^[[:space:]]*$/) {
                     fence = ""
                     comment = 0
+                    fenced_block_comment = 0
                     next
                   }
                 }
@@ -184,6 +185,12 @@ jobs:
               line = visible
 
               if (fence) {
+                while (fenced_block_comment || sub(/^[[:space:]]*\/\*/, "", line)) {
+                  delimiter = index(line, "*/")
+                  fenced_block_comment = (delimiter == 0)
+                  if (fenced_block_comment) next
+                  line = substr(line, delimiter + 2)
+                }
                 if (section == "test" && line !~ /^[[:space:]]*(#|\/\/|\/\*|\*\/)/ &&
                     validation_item(line)) test_item = 1
                 next
@@ -434,6 +441,7 @@ jobs:
                   if (fence == marker && n >= fence_length && rest ~ /^[[:space:]]*$/) {
                     fence = ""
                     comment = 0
+                    fenced_block_comment = 0
                     next
                   }
                 }
@@ -458,6 +466,12 @@ jobs:
               line = visible
 
               if (fence) {
+                while (fenced_block_comment || sub(/^[[:space:]]*\/\*/, "", line)) {
+                  delimiter = index(line, "*/")
+                  fenced_block_comment = (delimiter == 0)
+                  if (fenced_block_comment) next
+                  line = substr(line, delimiter + 2)
+                }
                 if (section == "test" && line !~ /^[[:space:]]*(#|\/\/|\/\*|\*\/)/ &&
                     validation_item(line)) test_item = 1
                 next
