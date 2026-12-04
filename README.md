@@ -8,7 +8,7 @@
 
 [![npm version](https://img.shields.io/npm/v/opencode-swarm?color=brightgreen&label=npm)](https://www.npmjs.com/package/opencode-swarm)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-6000%2B-success)](https://github.com/zaxbysauce/opencode-swarm)
+[![CI](https://github.com/ZaxbyHub/opencode-swarm/actions/workflows/ci.yml/badge.svg)](https://github.com/ZaxbyHub/opencode-swarm/actions/workflows/ci.yml)
 
 [Website](https://swarmai.site/) · [Getting Started](docs/getting-started.md) · [Configuration](docs/configuration.md) · [Architecture](docs/architecture.md)
 
@@ -24,7 +24,7 @@ bunx opencode-swarm install
 
 > This single command installs the package, registers it as an OpenCode plugin, disables conflicting default agents, and creates a ready-to-edit config at `~/.config/opencode/opencode-swarm.json`. Requires [Bun](https://bun.sh) >= 1.3.13 (`bun --version` to check), or Node.js >= 22.13 for npm installs (the Node-hosted sidecar uses the built-in `node:sqlite`). If you must use npm: `npm install -g opencode-swarm && opencode-swarm install`.
 
-> **First-run note:** the installer registers the plugin, writes the global plugin config, creates a project override when missing, and disables the native `explore` and `general` agents in `opencode.json`. If you are not using a Swarm architect, the Swarm gates, reviewers, and test agents are bypassed. Open the OpenCode agent or mode picker and choose the Swarm architect when needed.
+> **First-run note:** the installer registers the plugin, creates the global plugin config if it is missing, and disables the native `explore` and `general` agents in `opencode.json`. If you are not using a Swarm architect, the Swarm gates, reviewers, and test agents are bypassed. Open the OpenCode agent or mode picker and choose the Swarm architect when needed.
 
 ### Why Swarm?
 
@@ -47,7 +47,7 @@ Most AI coding tools let one model write code and ask that same model whether th
 - 🔄 **Phase completion gates** — completion-verify and drift verifier gates enforced before phase completion
 - 🔁 **Resumable sessions** — all state saved to `.swarm/`; pick up any project any day
 - 🔀 **GitLab as a first-class forge** (#2733) — MR and issue URLs (`https://<gitlab-host>/owner/repo/-/merge_requests/N`, `/-/issues/N`) are accepted by `/swarm pr-review`, `pr-feedback`, `pr subscribe/unsubscribe`, `ci-monitor`, publication recording, and issue ingestion, with self-hosted instance hosts derived from the remote or `forge.base_url` (config `forge: { provider, base_url }`, default `auto`; ambiguous remotes fail closed). Every URL-security control (HTTPS-only, private/localhost rejection, IDN protection, credential stripping) applies identically to GitLab. The `glab` binary resolves through the same hardened resolver contract as `gh` (`OPENCODE_SWARM_GLAB_BINARY` env override). Honest capability reporting: GitLab does not synthesize GitHub's `statusCheckRollup`/`reviewDecision`/`mergeStateStatus` — those surface an explicit unavailable result instead of a fabricated value, and glab-backed live MR polling is tracked as follow-up issue [#2882](https://github.com/ZaxbyHub/opencode-swarm/issues/2882).
-- 🖥️ **PR Monitor** — GitHub PR subscription and background polling via `gh` CLI; delivers real-time CI, review, and merge status updates via the AutomationEventBus (FR-001, opt-in via `pr_monitor.enabled: true`). Subscribe with `/swarm pr subscribe <pr-url|owner/repo#N|N>`; unsubscribe with `/swarm pr unsubscribe <pr-url|owner/repo#N|N>`; check status with `/swarm pr status`. With `auto_pr_feedback: true`, CI failures and merge conflicts mechanically activate PR_FEEDBACK only when no other workflow owns the session; otherwise they are durably queued for a later round.
+- 🖥️ **PR Monitor** — GitHub PR subscription and background polling via `gh` CLI; delivers real-time CI, review, and merge status updates via the AutomationEventBus (FR-001, opt-in via `pr_monitor.enabled: true`). Subscribe with `/swarm pr subscribe <pr-url|owner/repo#N|N>`; unsubscribe with `/swarm pr unsubscribe <pr-url|owner/repo#N|N>`; check status with `/swarm pr status`. With `pr_monitor.auto_pr_feedback: true`, CI failures and merge conflicts mechanically activate PR_FEEDBACK only when no other workflow owns the session; otherwise they are durably queued for a later round.
 - 🌐 **13 full language profiles** (TypeScript, JavaScript, Python, Go, Rust, Java, Kotlin, C/C++, C#, Ruby, Swift, Dart, PHP) with **tree-sitter parse validation across 20 grammars** (adds CSS, Bash, PowerShell, INI, Regex — and `.tsx` / `.c` aliases) — extending: see [docs/adding-a-language.md](docs/adding-a-language.md)
 - 🛡️ **Built-in security** — SAST, secrets scanning, dependency audit per task
 - 🔒 **Scope enforcement** — Validates write targets against declared scope with cross-process persistence, TTL expiry, and scope-aware destructive command blocking. **Handles both single-string and array-based path arguments** (`files[]`, `paths[]`, `targetFiles[]`) to prevent scope bypass via multi-file tool calls.
@@ -157,7 +157,7 @@ Epic binds to the current plan and runs fully on OpenCode 1.x and OpenCode 2 (7.
 
 | Value | Effect |
 |-------|--------|
-| `strict` | Maximum safety — adds slop-detector and incremental-verify hooks |
+| `strict` | Maximum safety — adds slop-detector and incremental-verify hooks, and selects the **strict planning ceremony** as the repository default (the architect requires an effective spec, runs the full clarification funnel, and waits for your answers to the QA/execution questionnaire before `save_plan`). Every other value uses the balanced ceremony. |
 | `balanced` (default) | Standard hooks |
 | `fast` | Skips compaction service — for short sessions under context pressure |
 
@@ -185,7 +185,7 @@ It does **not** create a project config. `.opencode/opencode-swarm.json` is opt-
 
 ## 30-Second Demo
 
-No animated GIF is shipped in the repo — instead, here is the exact terminal session you can record yourself with `asciinema rec demo.cast` (or any screen recorder). Every command below is real and runs against this repo as published.
+No animated GIF is shipped in the repo — instead, here is the exact terminal session you can record yourself with `asciinema rec demo.cast` (or any screen recorder). The commands below are real `/swarm` commands; the storyboard output further down is illustrative, not captured output.
 
 **Recording script (copy/paste-able, ~30 seconds):**
 
@@ -233,7 +233,7 @@ Build me a JWT auth helper with tests.
 └──────────────────────────────────────────────────────────────┘
 ```
 
-Each row corresponds to a real gate documented further down this README — none are simulated.
+The storyboard is illustrative: the exact wording of messages and evidence rows will differ in a live session. Each row corresponds to a gate documented further down this README.
 
 ---
 
@@ -574,10 +574,14 @@ Limits reset per task. Per-agent overrides available in config.
 
 Each agent can only write to specific paths:
 
-- **architect** — Everything (except `.swarm/plan.md`, `.swarm/plan.json`)
-- **coder** — `src/`, `tests/`, `docs/`, `scripts/`
-- **reviewer** — `.swarm/evidence/`
-- **test_engineer** — `tests/`, `.swarm/evidence/`
+Defaults (`src/hooks/guardrails/file-authority.ts`):
+
+- **architect** — Everything except `.swarm/plan.md`, `.swarm/plan.json`, generated and config-zone files (linter/formatter configs)
+- **coder** — No allowlist: anywhere except `.swarm/` and the generated and config zones
+- **reviewer** — `.swarm/evidence/`, `.swarm/outputs/` only (`src/` and `.swarm/plan.*` blocked)
+- **test_engineer** — `tests/` and test-file conventions at any depth, `.swarm/evidence/` (`src/` otherwise blocked)
+- **docs, docs_design, designer** — `docs/`, Markdown/RST files, `.swarm/outputs/`
+- **critic** — `.swarm/evidence/`
 - **explorer, sme** — Read-only
 
 Override via `authority.rules` in config.
@@ -828,7 +832,6 @@ Every candidate passes a 3-gate pipeline before entering quarantine:
     "recent_window": 10,
     "tracked_agents": ["architect"],
     "enforce_on_agent_switch": true,
-    "model_limits": { "default": 128000 },
     "tool_output_mask_threshold": 2000,
     "scoring": {
       "enabled": false,
@@ -839,9 +842,9 @@ Every candidate passes a 3-gate pipeline before entering quarantine:
 }
 ```
 
-(Omitted keys — `weights` above — take the schema defaults listed in the table; only the eight documented weight keys are read.)
+(`model_limits` is omitted on purpose: its default is `{}`, so the budget follows your live model's real window. Omitted keys — `weights` above — take the schema defaults listed in the table; only the eight documented weight keys are read.)
 
-**Aggressive (for long-running sessions):**
+**Aggressive (for long-running sessions)** — the `model_limits` entry below is an intentional 128k working-budget cap, not a default; drop it to use your model's real window:
 ```json
 {
   "context_budget": {
@@ -941,11 +944,11 @@ Optional enhancement: Semgrep (if on PATH).
 <details>
 <summary><strong>File Locking for Concurrent Write Safety</strong></summary>
 
-Swarm uses file locking to protect shared state files from concurrent write corruption. The locking strategy differs by file: `plan.json` uses hard locking (write blocked on contention), while `events.jsonl` uses advisory locking (write proceeds with a warning on contention).
+Swarm uses file locking to protect shared state files from concurrent write corruption. Both `update_task_status` and `phase_complete` hard-lock `plan.json`: on contention the call returns `success: false` and nothing is written.
 
 ### Locking Implementation
 
-- **Library**: `proper-lockfile` with automatic retries (F-09): 5 retries with exponential backoff (10ms→500ms, factor 2); a held lock is treated as stale after `LOCK_TIMEOUT_MS` (5 minutes)
+- **Mechanism**: an exclusive-create (`wx`) `<sha256>.lck` file under the locks directory that holds an owner payload (owner pid and nonce), in `src/parallel/file-locks.ts`; up to 5 acquire attempts with short backoff (10ms→80ms between attempts); acquisition breaks only a lock whose owner pid is provably dead. A lock whose owner process is still alive is never removed because of its age. All agents run inside the same plugin process, so they share one pid. Release is identity-fenced so a lock is only unlinked by its owner.
 - **Scope**: Each tool acquires an exclusive lock on the target file before writing
 - **Agents**: Lock is tagged with the current agent name and task context for diagnostics
 
@@ -954,42 +957,42 @@ Swarm uses file locking to protect shared state files from concurrent write corr
 | File | Tool | Lock Key |
 |------|------|----------|
 | `.swarm/plan.json` | `update_task_status` | `plan.json` |
-| `.swarm/events.jsonl` | `phase_complete` | `events.jsonl` |
+| `.swarm/plan.json` | `phase_complete` | `plan.json` |
 
 ### Lock Semantics
 
-The two protected tools use different strategies:
+Both protected tools take a hard lock on `plan.json`:
 
 **`update_task_status` — Hard lock on `plan.json`**
 
 When two calls contend for `plan.json`:
 1. **Exactly one call wins** — only the first to acquire the lock proceeds
 2. **Winner writes** — the lock holder writes to the file, then releases the lock
-3. **Losers receive `success: false`** — with `recovery_guidance: "retry"` and an error message identifying the lock holder
+3. **Losers receive `success: false`** — with retry guidance in `recovery_guidance` and an error message that does not name the lock holder (it always reads "another agent (task: unknown)")
 
 ```json
 {
   "success": false,
-  "message": "Task status write blocked: plan.json is locked by architect (task: update-task-status-1.1-1234567890)",
+  "message": "Task status write blocked: plan.json is locked by another agent (task: unknown)",
   "errors": ["Concurrent plan write detected — retry after the current write completes"],
-  "recovery_guidance": "Wait a moment and retry update_task_status. The lock will expire automatically if the holding agent fails."
+  "recovery_guidance": "Wait a moment and retry update_task_status. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty, unreadable or malformed lock file is broken automatically once it is more than 5 minutes old."
 }
 ```
 
 **What the caller should do**: Retry `update_task_status` after a short delay.
 
-**`phase_complete` — Advisory lock on `events.jsonl`**
+**`phase_complete` — Hard lock on `plan.json`**
 
-When two calls contend for `events.jsonl`:
-1. **Lock is attempted** — if acquired, write is serialized
-2. **If lock unavailable** — a warning is added to the result and the write proceeds anyway
-3. **Both callers return `success: true`** — duplicate concurrent appends are possible but `events.jsonl` is an append-only log and duplicate phase entries do not corrupt state
+`phase_complete` acquires the `plan.json` lock before committing the phase transition (`src/tools/phase-complete.ts`). When the lock is held by another writer:
+1. **No phase transition or completion event is committed**
+2. **The call returns `success: false`** with `reason: "PHASE_COMMIT_LOCKED"` and `recovery: { kind: "retry", action: "phase_complete" }`
+3. **A lock-acquisition filesystem error** returns `reason: "PHASE_COMMIT_LOCK_ERROR"` instead
 
-This asymmetry is intentional: `plan.json` stores mutable structured JSON where concurrent overwrites produce malformed files; `events.jsonl` is an append-only log where a duplicate entry is a recoverable nuisance.
+The `events.jsonl` completion event is appended after the phase transition commits and the `plan.json` lock has been released. The append takes its own event-store lock and fails with `CORE_EVENT_STORE_LOCKED` on contention; a failed append does not undo the phase transition and is reported as a warning in the `phase_complete` result.
 
 ### Lock Recovery
 
-If a lock-holding agent crashes or hangs, the lock file will eventually expire (handled by `proper-lockfile` stale-lock cleanup). On the next retry, the call will succeed. Swarm does not auto-retry on lock contention — the architect receives the error and decides when to retry.
+If a lock-holding process crashes, its lock is broken on a later acquire attempt once its owner pid is provably dead. A lock file that is empty, unreadable or malformed (for example, left by a crash before its owner was written) is broken on a later acquire attempt once it is more than 5 minutes old. A lock whose owner pid is alive is never expired by age, so a hung (but still running) holder keeps the lock until it releases it or the process exits. Beyond the internal 5-attempt acquire loop, Swarm does not retry on lock contention — the architect receives the error and decides when to retry.
 
 </details>
 
@@ -1073,18 +1076,6 @@ Tip: add `"$schema": "https://unpkg.com/opencode-swarm/opencode-swarm.schema.jso
 
 ### Automation
 
-## Mode Detection (v6.13)
-
-Swarm now explicitly distinguishes five architect modes:
-
-- **`DISCOVER`** — After the explorer finishes scanning the codebase.
-- **`PLAN`** — When the architect writes or updates the plan.
-- **`EXECUTE`** — During task implementation (the normal pipeline).
-- **`PHASE-WRAP`** — After all tasks in a phase are completed, before docs are updated.
-- **`UNKNOWN`** — Fallback when the current state does not match any known mode.
-
-Each mode determines which injection blocks are added to the LLM prompt (e.g., plan cursor is injected in `PLAN`, tool output truncation in `EXECUTE`, etc.).
-
 Default mode: `manual`. No background automation — all actions require explicit slash commands.
 
 Modes:
@@ -1095,12 +1086,26 @@ Modes:
 
 Capability defaults:
 
-- `plan_sync`: `true` — Background plan synchronization using `fs.watch` with debounced writes (300ms) and 2-second polling fallback
+- `plan_sync`: `true` — Background plan synchronization using `fs.watch` with debounced writes (500ms) and 2-second polling fallback
 - `phase_preflight`: `false` — Phase preflight checks before agent execution (opt-in)
 - `config_doctor_on_startup`: `false` — Validate configuration on startup
 - `config_doctor_autofix`: `false` — Auto-fix for config doctor (opt-in, security-sensitive)
 - `evidence_auto_summaries`: `true` — Automatic summaries for evidence bundles
 - `decision_drift_detection`: `true` — Detect drift between planned and actual decisions
+
+---
+
+## Mode Detection
+
+Swarm derives which of five architect modes the session is in from the current plan state:
+
+- **`DISCOVER`** — No plan exists yet.
+- **`EXECUTE`** — Any task in the plan is `in_progress`.
+- **`PHASE-WRAP`** — A plan exists, no task is `in_progress`, and no task is `pending`.
+- **`PLAN`** — Otherwise: a plan exists, no task is `in_progress`, and at least one task is `pending`.
+- **`UNKNOWN`** — Fallback when the plan cannot be read or parsed.
+
+In practice the detected mode only gates prompt injection: plan and context injection blocks are suppressed during `DISCOVER` and applied in every other mode (`src/hooks/system-enhancer.ts`). Mode detection has no effect on tool output truncation, which runs independently after each tool call.
 
 ## Plan Cursor (v6.13)
 
@@ -1151,15 +1156,18 @@ Control the size of tool outputs that are sent back to the LLM.
 }
 ```
 
-- **truncation_enabled** – Global switch (default true).
-- **max_lines** – Default line limit for any tool output.
-- **per_tool** – Overrides `max_lines` for specific tools. The `diff` and `symbols` tools are truncated by default because their outputs can be very large.
+- **Truncation only runs when a `tool_output` block is present in your config.** The block has no default; without it no tool output is truncated.
+- **truncation_enabled** – Global switch (default true once the `tool_output` block exists).
+- **max_lines** – Default line limit for any tool output (default 150).
+- **per_tool** – Overrides `max_lines` for specific tools. It only takes effect for tools that are in the effective truncation set (see `truncation_tools` below); a `per_tool` entry for a tool that is not truncated has no effect.
+- **truncation_tools** – Which tools are truncated. Defaults to `diff`, `symbols`, `bash`, `shell`, `test_runner`, `lint`, `pre_check_batch`, `complexity_hotspots`, `pkg_audit`, `sbom_generate`, and `schema_drift`.
 
-When truncation is active, a footer is appended:
+When a tool's output is truncated, the head lines plus a 10-line tail are kept and a footer is appended:
 
 ```
----
-[output truncated to {maxLines} lines – use `tool_output.per_tool.<tool>` to adjust]
+[... N lines omitted ...]
+Tool: <tool name>
+Use /swarm retrieve <id> to get the full content
 ```
 
 ## Summarization Settings
@@ -1169,7 +1177,7 @@ Control how tool outputs are summarized for LLM context.
 ```json
 {
   "summaries": {
-    "threshold_bytes": 102400,
+    "threshold_bytes": 16384,
     "exempt_tools": [
       "retrieve_summary",
       "retrieve_lane_output",
@@ -1184,7 +1192,7 @@ Control how tool outputs are summarized for LLM context.
 }
 ```
 
-- **threshold_bytes** – Output size threshold in bytes before summarization is triggered (default 102400 = 100KB).
+- **threshold_bytes** – Output size threshold in bytes before summarization is triggered (default 16384 = 16KB; allowed range 1024-1048576).
 - **exempt_tools** – Tools whose outputs are never summarized. Defaults to `["retrieve_summary", "retrieve_lane_output", "task", "read", "dispatch_lanes", "dispatch_lanes_async", "collect_lane_results", "parse_lane_candidates"]`. Retrieval and lane tools are always exempt—summarizing them would destroy the references needed to recover their full outputs.
 
 > **Note:** The `retrieve_summary` tool supports paginated retrieval via `offset` and `limit` parameters to fetch large summarized outputs in chunks.
@@ -1195,9 +1203,11 @@ Control how tool outputs are summarized for LLM context.
 
 ```json
 {
-  "sme": { "disabled": true },
-  "designer": { "disabled": true },
-  "test_engineer": { "disabled": true }
+  "agents": {
+    "sme": { "disabled": true },
+    "designer": { "disabled": true },
+    "test_engineer": { "disabled": true }
+  }
 }
 ```
 
@@ -1331,6 +1341,25 @@ Epic Mode's planner regression harness: `bun scripts/epic-bench.ts`.
 - [Configuration](docs/configuration.md) — all config keys and examples
 - [Planning Guide](docs/planning.md) — task format, phase structure, sizing
 - [Epic Mode maintainer guide](src/epic/README.md) — module map, invariants, shared-file seams
+
+---
+
+## Contributors
+
+Thank you to everyone who has contributed to OpenCode Swarm. Below is a selection of code contributors, copied from [docs/credits.md](docs/credits.md), which holds the full list and is the one to update.
+
+- [@thehaven](https://github.com/thehaven): scope-binding admission-map age cap ([#3890](https://github.com/ZaxbyHub/opencode-swarm/pull/3890)), OpenCode 2 host fixes including lane sessions and Full-Auto support ([#3559](https://github.com/ZaxbyHub/opencode-swarm/pull/3559), [#3447](https://github.com/ZaxbyHub/opencode-swarm/pull/3447)), and sandbox and guardrail fixes ([#3465](https://github.com/ZaxbyHub/opencode-swarm/pull/3465), [#3368](https://github.com/ZaxbyHub/opencode-swarm/pull/3368)).
+- [@acd17sk](https://github.com/acd17sk): epic mode v2 with plan-bound epics and gate-enforced waves ([#3066](https://github.com/ZaxbyHub/opencode-swarm/pull/3066)), turbo check and Stage B fixes ([#3638](https://github.com/ZaxbyHub/opencode-swarm/pull/3638), [#3633](https://github.com/ZaxbyHub/opencode-swarm/pull/3633)), and plugin runtime hardening ([#3146](https://github.com/ZaxbyHub/opencode-swarm/pull/3146)).
+- [@CrystalMethod](https://github.com/CrystalMethod): first-class Java backend with symbols routing ([#2914](https://github.com/ZaxbyHub/opencode-swarm/pull/2914)) and Maven and Gradle test-runner target fixes ([#3021](https://github.com/ZaxbyHub/opencode-swarm/pull/3021), [#3073](https://github.com/ZaxbyHub/opencode-swarm/pull/3073)).
+- [@celsopitta](https://github.com/celsopitta): Linux sandbox read-only workspace mount and nested bwrap refusal ([#3059](https://github.com/ZaxbyHub/opencode-swarm/pull/3059)), and `/dev/null` redirect handling in guardrails ([#3058](https://github.com/ZaxbyHub/opencode-swarm/pull/3058)).
+- [@deuriib](https://github.com/deuriib): configurable per-agent file write authority rules ([#378](https://github.com/ZaxbyHub/opencode-swarm/pull/378)) and glob pattern support for file authority ([#437](https://github.com/ZaxbyHub/opencode-swarm/pull/437)).
+- [@mattv8](https://github.com/mattv8): restored the native `apply_patch` tool name ([#1511](https://github.com/ZaxbyHub/opencode-swarm/pull/1511)) and linked advisory lane sessions to their parent ([#1567](https://github.com/ZaxbyHub/opencode-swarm/pull/1567)).
+- [@KGKallasmaa](https://github.com/KGKallasmaa): Keenable as an optional council web search provider ([#3753](https://github.com/ZaxbyHub/opencode-swarm/pull/3753)).
+- [@MonolithBeta](https://github.com/MonolithBeta): task-gate evidence keyed by plan identity ([#3468](https://github.com/ZaxbyHub/opencode-swarm/pull/3468)).
+- [@XGGMasterX](https://github.com/XGGMasterX): own-key lookups for web-fetch entities, lean-turbo scopes and concurrency presets ([#3433](https://github.com/ZaxbyHub/opencode-swarm/pull/3433)).
+- [@IvanWeissVanDerPol](https://github.com/IvanWeissVanDerPol): fixed the `knowledge_recall` boolean enum that broke Gemini API providers ([#2354](https://github.com/ZaxbyHub/opencode-swarm/pull/2354)).
+
+Reports: [@suse-coder](https://github.com/suse-coder), [@CrystalMethod](https://github.com/CrystalMethod), [@dalemarchand](https://github.com/dalemarchand), [@TommyC81](https://github.com/TommyC81), [@thehaven](https://github.com/thehaven), [@woss](https://github.com/woss), [@skerit](https://github.com/skerit), [@lordvandal76](https://github.com/lordvandal76), [@Moeinich](https://github.com/Moeinich), [@andrewjfiore](https://github.com/andrewjfiore). See [docs/credits.md](docs/credits.md) for the full list.
 
 ---
 

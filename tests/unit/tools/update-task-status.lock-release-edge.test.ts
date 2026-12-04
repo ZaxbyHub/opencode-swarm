@@ -127,11 +127,16 @@ describe('executeUpdateTaskStatus guaranteed lock release', () => {
 	test('does not release when lock acquisition returns acquired=false', async () => {
 		const mockRelease = vi.fn().mockResolvedValue(undefined);
 		mockTryAcquireLock.mockResolvedValue({ acquired: false });
-		await executeUpdateTaskStatus(
+		const result = await executeUpdateTaskStatus(
 			{ task_id: '1.1', status: 'in_progress' },
 			tempDir,
 		);
 		expect(mockRelease).not.toHaveBeenCalled();
+		// The guidance must match the lock code: a live owner's lock never
+		// expires, so it must not promise automatic expiry.
+		expect(result.recovery_guidance).toContain('never expires');
+		expect(result.recovery_guidance).toContain('malformed lock file');
+		expect(result.recovery_guidance).not.toContain('expire automatically');
 	});
 
 	test('does not release when lock acquisition throws', async () => {

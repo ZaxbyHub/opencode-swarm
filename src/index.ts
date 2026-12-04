@@ -3164,7 +3164,7 @@ async function initializeOpenCodeSwarm(
 			try {
 				planSyncWorker = new PlanSyncWorker({
 					directory: bootstrapRoot,
-					// Using defaults: debounceMs=300, pollIntervalMs=2000
+					// Using defaults: debounceMs=500, pollIntervalMs=2000
 				});
 				planSyncWorker.start();
 				log('PlanSyncWorker initialized', { directory: bootstrapRoot });

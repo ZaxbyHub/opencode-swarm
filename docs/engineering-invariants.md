@@ -1083,18 +1083,18 @@ mock.module('node:fs', () => ({
 
 **Delegation-gate split pattern (FR-006 SC-006.1):**
 
-`tests/unit/agents/delegation-gate.test.ts` (2835 lines) was split into 45 focused files, each under 500 lines:
+The original monolithic `delegation-gate.test.ts` (2835 lines) was split into focused files. The split files live flat in `tests/unit/hooks/` as `delegation-gate-*.test.ts` (the family has since grown well past the original 45 files):
 
 ```
-tests/unit/agents/delegation-gate/
-  delegation-gate-authority.test.ts        # primary agent authority
-  delegation-gate-session-keying.test.ts   # sessionID-based isolation
-  delegation-gate-cooldown.test.ts        # spiral-detection cooldown
-  delegation-gate-circuit-breaker.test.ts # consecutiveErrors accounting
-  ... (41 more focused files)
+tests/unit/hooks/
+  delegation-gate-acceptance-field.test.ts       # one behavioral aspect per file
+  delegation-gate-acceptance-injection.test.ts
+  delegation-gate-agent-model-preflight-2680.test.ts
+  ... (more delegation-gate-*.test.ts files)
+  _delegation-gate-helpers.ts                    # shared test utilities
 ```
 
-Split criteria: one behavioral aspect per file, shared test utilities extracted to `tests/unit/agents/delegation-gate/_fixtures.ts`.
+Split criteria: one behavioral aspect per file, shared test utilities extracted to `tests/unit/hooks/_delegation-gate-helpers.ts`.
 
 **Verification:**
 

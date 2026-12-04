@@ -26,11 +26,11 @@ For new projects, just gather your requirements, architecture notes, and stack d
 
 ### 2. Brief Every Model on the Swarm
 
-Paste the [opencode-swarm README](https://github.com/zaxbysauce/opencode-swarm) into each model. The README covers the workflow, task format, and QA gates — that's all they need to structure a plan correctly. You don't need the full plugin codebase unless you're planning changes to the swarm itself.
+Paste the [opencode-swarm README](https://github.com/ZaxbyHub/opencode-swarm) into each model. The README covers the workflow, task format, and QA gates — that's all they need to structure a plan correctly. You don't need the full plugin codebase unless you're planning changes to the swarm itself.
 
 Each model needs to know:
 - The Architect delegates all coding to the Coder — it never writes code itself
-- Each task runs through a full 15-step QA gate
+- Each task runs through a tiered QA gate: Tier 3 runs the full 15-step QA gate, Tier 2 the same sequence without step 13 (adversarial; step 13 also depends on `adversarial_testing.enabled`/`scope`), and Tier 0/1 a subset (Tier 0-3; see [swarm-briefing.md](./swarm-briefing.md))
 - Tasks must be atomic: one file, one concern, one logical change
 - Tasks need `description`, `files_touched`, and verifiable `acceptance` fields; use `depends` and `fr_refs` when applicable
 - The Critic reviews the plan before implementation starts
@@ -90,7 +90,7 @@ Each task in the swarm follows a per-task state machine. The Architect advances 
 | `coder_delegated` | An accepted coder mutation created fresh verification debt | A coder settlement proves an in-scope mutation and rotates the workflow generation |
 | `pre_check_passed` | Automated gates passed | `pre_check_batch` returns `gates_passed: true`. Recovery entry modes (audited, marked in the evidence): `recover_rework_task` writes a supervised `stage_a_passed` from `rework_required` (#2755), and `/swarm recover` or the `recover_stage_a_task` tool write a settlement-backed `stage_a_passed` from `idle`/`blocked` when a COMMITTED accepted settlement plus green post-settlement pre-check proof still justify Stage A (#2828) |
 | `reviewer_run` | Human-style review complete | Reviewer delegation returns APPROVED |
-| `tests_run` | Verification tests passed | Test engineer delegation returns PASS |
+| `tests_run` | All required Stage B dispatches completed | The reviewer dispatch and, unless the task is durably exempt from the test_engineer gate (`isTestEngineerDurablyExempt`), the test_engineer dispatch have completed (order-independent barrier) |
 | `rework_required` | Current-generation verification failed and same-task repair is required | Stage A fails, or reviewer/test engineer returns a negative or malformed verdict. A TESTED `SKIPPED` verdict (tests not run) is the exception: it stays Stage B eligible for test-gate re-dispatch instead of entering `rework_required` (#2756) |
 | `blocked` | Task ended without completion and no verification debt remains | `update_task_status(status: 'blocked')` commits the terminal transaction |
 | `closed` | A session ended with unfinished work; this is not successful completion | `/swarm close` commits a plan-bound `task_closed` transition |
@@ -365,7 +365,7 @@ The spec deliberately contains NO technology choices, file paths, or implementat
 
 ### Relationship to the Existing Multi-Model Approach
 
-The built-in spec pipeline is an **alternative path**, not a replacement. The [multi-model planning approach](./planning.md) using external tools (Claude.ai, ChatGPT) remains fully supported and is often the right choice for complex features where you want to iterate on requirements before opening OpenCode.
+The built-in spec pipeline is an **alternative path**, not a replacement. The multi-model planning approach described earlier in this guide, using external tools (Claude.ai, ChatGPT) remains fully supported and is often the right choice for complex features where you want to iterate on requirements before opening OpenCode.
 
 Use the built-in pipeline when:
 - You want a fast spec without switching tools
@@ -502,4 +502,4 @@ interface DriftReport {
 | `min_skill_confidence` | `0.7` | Minimum confidence for generated skill candidates |
 | `min_skill_confirmations` | `2` | Minimum confirmations before skill promotion |
 
-See the [Curator section in README.md](../README.md#curator) for full configuration details.
+See the [Curator Agents section in architecture.md](./architecture.md#curator-agents) for the curator agents and the [configuration reference](./configuration.md) for the full key list.
