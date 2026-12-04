@@ -49,8 +49,9 @@ than executing reviewed code directly or certifying without evidence. Class (c)
 reviewer-executed probes are not available to a pinned read-only lane; this
 runner-mediated route replaces them.
 
-A Probe request names the reviewed revision (the pinned `pr_head_sha` or the
-trace's reviewed tree-id), the exact command, the cwd, and the inputs. The
+A Probe request names the revision to execute (the pinned `pr_head_sha` or the
+trace's reviewed tree-id; for contrast and mutation legs, the declared pre-fix
+base or a mutant derived from the reviewed head), the exact command, the cwd, and the inputs. The
 isolated executor is authorized by the workflow owner (the user or the
 orchestrating session) and is never the implementer or producer of the change
 under review. The lane takes the receipt from the runner directly, not relayed
