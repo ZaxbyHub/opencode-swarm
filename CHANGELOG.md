@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.205.26](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.25...v7.205.26) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ci:** exclude image-only test plans and clarify PR guidance ([c671d24](https://github.com/ZaxbyHub/opencode-swarm/commit/c671d24d714d49db52bcdca297ab260c1e3fe693))
+* **ci:** reject unfilled PR body placeholders ([5af4e69](https://github.com/ZaxbyHub/opencode-swarm/commit/5af4e6937a5c78cea9863305bbca3d8f68dc56e0))
+* **cli:** write the plugin config where the plugin reads it under OPENCODE_CONFIG_DIR ([10351a4](https://github.com/ZaxbyHub/opencode-swarm/commit/10351a4a09b8a13609a82c71b1e5c855bdfb1a2e))
+
 ## [7.205.25](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.24...v7.205.25) (2026-12-04)
 
 
