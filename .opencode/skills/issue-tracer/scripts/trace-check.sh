@@ -1022,7 +1022,9 @@ phase46() {
 # outside a code fence), shorter rows without a ledger status are the
 # helper's advisory output (critic-gate.md: consult classes are recorded
 # under "## Consult (round N)", never in a row's class cell) and are not
-# read. Rows inside code fences are read.
+# read. Rows inside code fences are read. Known limits: a row with no
+# leading "|" is not read, and a row of five or fewer cells with no status
+# inside a Consult section is skipped (neither matches the six-column schema).
 ledger_class_ids() {
   normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^[ \t]*(```|~~~)/ { fence = !fence; next } !fence && /^[ \t]*#+[ \t]/ { consult = (toupper($0) ~ /^[ \t]*#+[ \t]+CONSULT([ \t(:]|$)/); next } /^[ \t]*\|/ { id=$2; cls=$4; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; cells = n - 1; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", st); if (consult && cells < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
 }
