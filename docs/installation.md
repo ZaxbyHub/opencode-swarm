@@ -33,7 +33,7 @@ bunx opencode-swarm install
 
 ### 2. Configure Models
 
-Edit `$XDG_CONFIG_HOME/opencode/opencode-swarm.json` (`~/.config/opencode/opencode-swarm.json` when `XDG_CONFIG_HOME` is unset); that is the only user-level path the plugin reads. Note: when `OPENCODE_CONFIG_DIR` is set, the installer writes the file there instead (it prints the path it used), but the plugin does not read that location, so move or copy the file to the path above. If you used the installer above, this file already exists. On a fresh install the installer creates it with `auto_select_architect: true` and default model fallbacks; an existing config is left unchanged, so an upgrade does not add those defaults. Merge the `agents` entries below into it rather than replacing the file. Create it only if you did not run the installer:
+Edit `$XDG_CONFIG_HOME/opencode/opencode-swarm.json` (`~/.config/opencode/opencode-swarm.json` when `XDG_CONFIG_HOME` is unset); that is the only user-level path the plugin reads. The installer writes it there even when `OPENCODE_CONFIG_DIR` is set; if an older installer left a copy in `OPENCODE_CONFIG_DIR`, `install` warns and names the path to move it to. If you used the installer above, this file already exists. On a fresh install the installer creates it with `auto_select_architect: true` and default model fallbacks; an existing config is left unchanged, so an upgrade does not add those defaults. Merge the `agents` entries below into it rather than replacing the file. Create it only if you did not run the installer:
 
 ```json
 {
