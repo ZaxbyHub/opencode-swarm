@@ -74,7 +74,7 @@ Before declaring the issue ready:
 - [ ] Suspected pre-existing or host-specific failures are compared against clean `origin/<default-branch>`, or explicitly documented as unverified.
 - [ ] Independent plan critic completed before user approval, and independently replayed every frozen check.
 - [ ] User approval obtained before implementation (except `approved implementation` mode).
-- [ ] Independent implementation review (Phase 4.5) completed on the real diff and evidence, independently re-running every check and the checkpoint verification; blockers resolved; reviewed identities recorded.
+- [ ] Independent implementation review (Phase 4.5) completed on the real diff and evidence, independently verifying every check and the checkpoint verification (a pinned read-only reviewer through runner receipts from an authorized isolated executor); blockers resolved; reviewed identities recorded.
 - [ ] Final critic review (Phase 4.6) approved the latest diff after implementation review; reviewed identities recorded.
 - [ ] No work was silently deferred, scoped out, or left unwired.
 - [ ] No edit occurred after the latest reviewer and critic approvals; the final-approval identities equal shipped HEAD (clause 7).

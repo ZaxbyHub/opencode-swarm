@@ -190,10 +190,10 @@ Find, with concrete evidence:
 - any defect-class sibling the Phase 4.2 sweep missed or misdispositioned
 - any regressed public API, CLI, UI, config, persistence, or concurrency contract
 - any "passed"/"validated" claim not backed by a shown command + output
-- if the fix depends on CLI/subprocess/flag semantics, independently re-run the exact invocation yourself and confirm the observed behavior matches the claim
+- if the fix depends on CLI/subprocess/flag semantics, independently verify the exact invocation and confirm the observed behavior matches the claim (for a pinned read-only reviewer, request the run from an authorized isolated executor and adjudicate the runner receipt per `../../swarm-pr-review/references/probe-provenance.md`, or report `BLOCKED` if no isolated runner or complete receipt exists — never execute reviewed code in the pinned read-only lane)
 - if the fix scopes a destructive/broad-acting operation, independently re-check it against the real target's full blast radius
-- independently re-run every acceptance check yourself with `repro-check.sh run` on both the pre-fix and current trees
-- verify `repro-check.sh verify-checkpoint`, scan for tautological checks, and (at tier M/L, any risk trigger, or any NEW-SURFACE row) run the revert/mutation probe from `references/acceptance-checks.md`
+- independently re-run every acceptance check with `repro-check.sh run` on both the pre-fix and current trees; when running as a pinned read-only reviewer, never execute reviewed code in the lane — request the `repro-check.sh run` execution from an authorized isolated executor and cite the runner receipt (per `../../swarm-pr-review/references/probe-provenance.md`), or report `BLOCKED` if no isolated runner or complete receipt exists
+- verify `repro-check.sh verify-checkpoint`, scan for tautological checks, and (at tier M/L, any risk trigger, or any NEW-SURFACE row) run the revert/mutation probe from `references/acceptance-checks.md` (via an authorized isolated executor when pinned read-only; `verify-checkpoint` only hashes the frozen checkpoint files and the tautology scan only reads check text, so neither executes reviewed code and both stay in-lane)
 
 When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'`; this verifies the local manifest/table/tree digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began.
 
@@ -209,7 +209,7 @@ tree-id: <40-hex tree-id from `trace-check.sh tree-id`>
 APPROVE / NEEDS_REVISION / BLOCKED
 
 ## Independently re-run
-[Your own repro-check.sh run output for every check, on pre-fix and current trees - not the implementer's recorded results.]
+[Your own repro-check.sh run output — or, for a pinned read-only reviewer, the runner-originated receipt from an authorized isolated executor (or BLOCKED if no isolated runner or complete receipt exists) — for every check, on pre-fix and current trees; not the implementer's recorded results.]
 
 ## Check integrity
 [verify-checkpoint output; tautology scan result; revert/mutation probe result where required.]
