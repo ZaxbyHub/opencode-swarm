@@ -24,7 +24,7 @@ breadth stays fast and cheap. It complements — never replaces — the gates in
 |---|---|---|---|
 | Explorer (mapping, candidate findings) | `Explore` when read-only suffices | Cheaper/faster tier acceptable; low–medium effort | Recall-bound, not reasoning-bound; the reviewer gate catches misses |
 | Implementer (scoped edits) | general-purpose | Session model; medium–high effort | Edits need project conventions (CLAUDE.md context) |
-| Reviewer (independent validation) | general-purpose, **fresh context** | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
+| Reviewer (independent validation) | Host's pinned reviewer agent type when provided, **fresh context**; fallback: disclosed fresh-context `general-purpose` or `BLOCKED` | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
 | Critic (final challenge) | general-purpose, **fresh context** | Session (strongest) model; high effort | Same — this is the last line of defense |
 
 Hard rule: economize on explorers, never on reviewers or critics. If the
@@ -32,6 +32,15 @@ harness exposes model or effort overrides for subagents, tier explorers down;
 do not tier the reviewer or critic below the session model or below high
 effort. If no override is available, tier by agent type (`Explore` is
 lightweight: read-only tools, skips CLAUDE.md) and by prompt scope.
+
+Pinned reviewer selection: when the host provides a pinned reviewer agent type,
+select that pinned reviewer type rather than `general-purpose` while retaining
+the strongest-model, high-effort, and **fresh context** requirements. When the
+pinned reviewer type is missing on the host or does not meet the required
+strongest-model / high-effort tier, fall back to a **disclosed** fresh-context
+`general-purpose` reviewer at strongest model and high effort, or return
+`BLOCKED` if no compliant independent reviewer can be dispatched. Never silently
+substitute `general-purpose` when a compliant pinned reviewer type is available.
 
 ## Fan-out discipline
 

@@ -37,6 +37,43 @@ reviewer's standing prohibitions (no edits, no rewrites, no app launches, no
 scenario reruns, no takeover) — the carve-out ADDS a bounded execution path, it
 does not replace the default saved-evidence rule.
 
+## Runner-mediated probe receipt (pinned read-only lanes)
+
+When a workflow (such as `issue-tracer` Phase 4.5 or `swarm-pr-feedback`
+Stage B) requires a probe from a pinned read-only reviewer or read-only
+test-engineer lane, the lane does not execute reviewed code itself. Instead, it
+issues a **Probe request** routed through an authorized isolated executor and
+adjudicates the resulting **runner-originated receipt**. When no approved
+executor or no complete runner receipt exists, mark the claim `BLOCKED` rather
+than executing reviewed code directly or certifying without evidence.
+
+Every runner-originated receipt MUST be written by the runner or authorized
+isolated executor outside the reviewed tree and MUST carry all of the following
+fields:
+
+- **revision** — exact commit SHA or tree-id that was executed;
+- **command** — exact argv/command string invoked;
+- **cwd** — working directory of the execution;
+- **inputs** — explicit input files, flags, fixtures, or stdin bound to the probe;
+- **interpreter and environment identity** — runtime/interpreter version and
+  execution environment identity;
+- **exit status** — numeric exit code (or terminating signal);
+- **separate stdout and stderr** — distinct captured streams carrying the
+  decisive output;
+- **timeout/truncation state** — whether timeout or output truncation occurred
+  and the applied limits;
+- **redaction status** — whether redaction was applied (and what was redacted,
+  or explicit `none`);
+- **complete attempt inventory** — every execution attempt made for the probe
+  (count, retries, and outcomes; no omitted failed attempts).
+
+In answer to a Probe request, refuse to certify any incomplete receipt (missing
+any required field above) or any producer-controlled capture; treat an
+incomplete or producer-controlled capture supplied for a Probe request as
+uncertified (`BLOCKED` / `UNVERIFIED`, never `EXECUTION_PROVEN`). This rule
+governs Probe requests from pinned read-only lanes and does not alter class
+`(b) packet-supplied` default producer transcripts.
+
 ## Dispatch note
 
 Dispatch identity and probe authority are independent controls: an allowed

@@ -108,7 +108,7 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 - Convert every numbered acceptance criterion into one typed, executable check (DISCRIMINATING, PRESERVING, NEW-SURFACE) or a justified NON-EXECUTABLE row.
 - Run `repro-check.sh run` against the pre-fix base for each executable check; reject vacuous checks that also pass on the buggy tree.
 - Freeze the checks with `repro-check.sh checkpoint` before any fix code exists; record the checkpoint tree-id.
-- Author checks at arm's length from the implementer when subagent dispatch is available (tiers M/L required, S optional); disclose the limitation otherwise. Check authoring is mechanical work: use the runner's lowest-cost tier that can plausibly succeed.
+- Author checks at arm's length from the implementer when subagent dispatch is available (tiers M/L required, S optional); select an independent check author whose model is not the implementer's model and whose tier is the strongest tier available to the session (a stated rule, not a cost default), record the author's agent type and model in the trace, and disclose the limitation when dispatch is unavailable.
 - Before publishing the anchor comment, re-fetch the issue thread: a rival checkpoint anchor from a trusted author (identify your own by the comment URL your trace recorded, not by digest), or an active claim that is not yours, means a parallel trace is live - halt and surface it to the user instead of publishing.
 - Reference: `references/acceptance-checks.md`.
 
@@ -137,7 +137,7 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 ### Phase 4.5: Independent Implementation Review
 
 - Delegate to a fresh, independent context; it receives only the diff and the objective artifacts, never the implementer's reasoning narrative.
-- The reviewer independently re-runs every check and the checkpoint verification, and probes for tautologies and overfitting.
+- The reviewer independently verifies every check and the checkpoint verification, and probes for tautologies and overfitting; when the reviewer is a pinned read-only lane, route execution probes through an authorized isolated executor and adjudicate the resulting runner receipt instead of executing reviewed code itself (per `../swarm-pr-review/references/probe-provenance.md`), marking the claim `BLOCKED` when no approved executor or no complete receipt exists.
 - Any edit after approval invalidates it; re-run on the latest diff.
 - Reference: `references/critic-gate.md`.
 

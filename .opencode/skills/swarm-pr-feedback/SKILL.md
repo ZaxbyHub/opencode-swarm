@@ -13,7 +13,7 @@ description: >
   this process.
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "4f59be094d9b"
+  swarm-contract-digest: "b80c0aeb84d3"
 ---
 
 # Swarm PR Feedback
@@ -625,15 +625,15 @@ first**, then **test_engineer**. The reviewer validates the fixes before the
 test_engineer writes falsification probes against them; running them in parallel
 risks the test_engineer pinning a not-yet-approved fix shape.
 
-- **reviewer** — independent (fresh context, not the implementer, not a continued
-  conversation). Validates each fix on the current diff against the feedback
-  item it closes. Verdict per item: APPROVE / NEEDS_REVISION / BLOCKED.
-- **test_engineer** — independently designs and runs the falsification probe or
-  regression test that proves each fix resolves its item (tests for changed
-  behavior or newly covered gaps). The structured gate lane is read-only: if a
-  missing test must be authored, return `FAIL` with the exact requested probe so
-  implementation can add it before the sequence restarts. Verdict per item:
-  PASS / FAIL / BLOCKED.
+- **reviewer** — independent (fresh context, not the implementer or a continued
+  conversation). Validates each fix on the diff; verdict: APPROVE / NEEDS_REVISION / BLOCKED.
+- **test_engineer** — independently designs the falsification probe or regression
+  test proving each fix resolves its item. Pinned read-only reviewers and this
+  read-only gate lane never execute reviewed code: route probes via an authorized
+  isolated executor and adjudicate the runner receipt per
+  `.opencode/skills/swarm-pr-review/references/probe-provenance.md`, or mark
+  `BLOCKED` when no approved executor or complete receipt exists (return `FAIL`
+  with the requested probe to add a missing test). Verdict: PASS / FAIL / BLOCKED.
 
 Address every NEEDS_REVISION / BLOCKED / FAIL, then restart at Stage A on the
 current diff. When implementation authors or modifies test files requested by
