@@ -34,7 +34,11 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveWorktreeRepoOwnership } from '../config/lane-context';
 import { collectGarbageBestEffort, sleep } from '../utils/bun-compat';
-import { isPathUnderSwarmWorktreeBase, removeWorktree } from './core';
+import {
+	isPathUnderSwarmWorktreeBase,
+	removeDirWithWindowsLockRetry,
+	removeWorktree,
+} from './core';
 import {
 	assertSettlementArtifactsRemovable,
 	withSettlementArtifactLifecycle,
@@ -46,13 +50,6 @@ export type OwnedRemovalOutcome =
 	| { status: 'refused'; reason: string };
 
 export type GitMarkerProbe = 'gitless' | 'present' | 'uncertain';
-
-const REMNANT_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
-
-function isWindowsLockErrno(error: unknown): boolean {
-	const code = (error as NodeJS.ErrnoException | null)?.code;
-	return code === 'EBUSY' || code === 'EPERM' || code === 'ENOTEMPTY';
-}
 
 export const _internals = {
 	withSettlementArtifactLifecycle,
@@ -67,33 +64,18 @@ export const _internals = {
 	sleep,
 };
 
-async function removeRemnantDirWithRetry(
+function removeRemnantDirWithRetry(
 	worktreePath: string,
 	projectRoot: string,
 ): Promise<void> {
-	for (let attempt = 0; ; attempt += 1) {
-		if (
-			probeGitMarker(path.join(worktreePath, '.git')) !== 'gitless' ||
-			!_internals.isPathUnderSwarmWorktreeBase(worktreePath, projectRoot)
-		) {
-			throw new Error('worktree marker changed during removal retry');
-		}
-		try {
-			_internals.rmSync(worktreePath, { recursive: true, force: true });
-			return;
-		} catch (error) {
-			const delay = REMNANT_RM_RETRY_DELAYS_MS[attempt];
-			if (
-				_internals.platform !== 'win32' ||
-				!isWindowsLockErrno(error) ||
-				delay === undefined
-			) {
-				throw error;
-			}
-			_internals.collectGarbageBestEffort();
-			await _internals.sleep(delay);
-		}
-	}
+	return removeDirWithWindowsLockRetry(
+		worktreePath,
+		() =>
+			probeGitMarker(path.join(worktreePath, '.git')) === 'gitless' &&
+			_internals.isPathUnderSwarmWorktreeBase(worktreePath, projectRoot),
+		'worktree marker changed during removal retry',
+		_internals,
+	);
 }
 
 /**

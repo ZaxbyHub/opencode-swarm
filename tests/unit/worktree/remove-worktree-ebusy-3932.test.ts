@@ -1,8 +1,10 @@
 /**
  * Issue #3932 F-a: Windows lane-teardown EBUSY recovery (GC-assisted bounded
  * retry in `removeWorktree` and `removeOwnedWorktreeDir`) plus an end-to-end
- * `reclaimDeadLanes` regression proving lane teardown leaves no retained
- * directory after ≥25 `db.query` statements and unfinalized `db.prepare`.
+ * `reclaimDeadLanes` smoke test that lane teardown leaves no retained
+ * directory after ≥25 `db.query` statements and unfinalized `db.prepare`
+ * (the real lock path only exists on a native Windows runner). Also pins the
+ * bounded-retry exhaustion, non-lock rethrow, and per-attempt marker recheck.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -72,6 +74,23 @@ function makeSpawnResult(exitCode: number, stderr = '') {
 	};
 }
 
+/** Create a lane-shaped directory holding a simulated `swarm.db` file. */
+function makeLockedLaneDir(dir: string): void {
+	mkdirSync(path.join(dir, '.swarm'), { recursive: true });
+	writeFileSync(path.join(dir, '.swarm', 'swarm.db'), 'lock-sim');
+}
+
+/** Stub the core lifecycle seams so `removeWorktree` reaches residual cleanup. */
+function stubCoreForResidualCleanup(): void {
+	coreInternals.platform = 'win32';
+	coreInternals.sleep = async () => {};
+	coreInternals.withSettlementArtifactLifecycle = async (_root, fn) => fn();
+	coreInternals.assertSettlementArtifactsRemovable = async () => {};
+	coreInternals.clearLiveLaneOwner = () => {};
+	coreInternals.bunSpawn = (() =>
+		makeSpawnResult(0)) as unknown as typeof coreInternals.bunSpawn;
+}
+
 function git(cwd: string, args: string[]): string {
 	return execFileSync('git', args, {
 		cwd,
@@ -137,16 +156,8 @@ describe('worktree teardown — regression: Windows EBUSY GC-assisted retry leav
 		// unregistered the worktree but left a residual directory holding
 		// swarm.db on Windows.
 		const lanePath = path.join(rootDir, '.swarm-worktrees', 'ses-1', 'lane-2');
-		mkdirSync(path.join(lanePath, '.swarm'), { recursive: true });
-		writeFileSync(path.join(lanePath, '.swarm', 'swarm.db'), 'lock-sim');
-
-		coreInternals.platform = 'win32';
-		coreInternals.sleep = async () => {};
-		coreInternals.withSettlementArtifactLifecycle = async (_root, fn) => fn();
-		coreInternals.assertSettlementArtifactsRemovable = async () => {};
-		coreInternals.clearLiveLaneOwner = () => {};
-		coreInternals.bunSpawn = (() =>
-			makeSpawnResult(0)) as unknown as typeof coreInternals.bunSpawn;
+		makeLockedLaneDir(lanePath);
+		stubCoreForResidualCleanup();
 
 		let gcCalls = 0;
 		let rmAttempts = 0;
@@ -178,8 +189,7 @@ describe('worktree teardown — regression: Windows EBUSY GC-assisted retry leav
 			'ses-1',
 			'remnant',
 		);
-		mkdirSync(path.join(remnantPath, '.swarm'), { recursive: true });
-		writeFileSync(path.join(remnantPath, '.swarm', 'swarm.db'), 'lock-sim');
+		makeLockedLaneDir(remnantPath);
 
 		let gcCalls = 0;
 		let rmAttempts = 0;
@@ -204,7 +214,159 @@ describe('worktree teardown — regression: Windows EBUSY GC-assisted retry leav
 		expect(existsSync(remnantPath)).toBe(false);
 	});
 
-	test('real lane teardown via reclaimDeadLanes leaves no retained directory after >=25 queries and db.prepare', async () => {
+	test('removeWorktree residual cleanup gives up after the bounded Windows retry budget and returns an error', async () => {
+		const lanePath = path.join(rootDir, '.swarm-worktrees', 'ses-1', 'lane-3');
+		makeLockedLaneDir(lanePath);
+		stubCoreForResidualCleanup();
+
+		let gcCalls = 0;
+		let rmAttempts = 0;
+		coreInternals.collectGarbageBestEffort = () => {
+			gcCalls += 1;
+		};
+		coreInternals.rmSync = (() => {
+			rmAttempts += 1;
+			throw makeErrno('EBUSY', 'EBUSY: resource busy or locked');
+		}) as typeof coreOriginals.rmSync;
+
+		const result = await removeWorktree(lanePath, rootDir);
+
+		expect(result).toEqual({
+			error:
+				'git removed the worktree registration but residual directory cleanup failed: EBUSY: resource busy or locked',
+		});
+		// One initial attempt plus three bounded retries, each preceded by GC.
+		expect(rmAttempts).toBe(4);
+		expect(gcCalls).toBe(3);
+		expect(existsSync(lanePath)).toBe(true);
+	});
+
+	test('removeWorktree residual cleanup rethrows a non-lock error immediately without GC or retry', async () => {
+		const lanePath = path.join(rootDir, '.swarm-worktrees', 'ses-1', 'lane-4');
+		makeLockedLaneDir(lanePath);
+		stubCoreForResidualCleanup();
+
+		let gcCalls = 0;
+		let rmAttempts = 0;
+		coreInternals.collectGarbageBestEffort = () => {
+			gcCalls += 1;
+		};
+		coreInternals.rmSync = (() => {
+			rmAttempts += 1;
+			throw makeErrno('EACCES', 'EACCES: permission denied');
+		}) as typeof coreOriginals.rmSync;
+
+		const result = await removeWorktree(lanePath, rootDir);
+
+		expect(result).toEqual({
+			error:
+				'git removed the worktree registration but residual directory cleanup failed: EACCES: permission denied',
+		});
+		expect(rmAttempts).toBe(1);
+		expect(gcCalls).toBe(0);
+	});
+
+	test('removeOwnedWorktreeDir skips a remnant that stays locked past the bounded Windows retry budget', async () => {
+		const remnantPath = path.join(
+			rootDir,
+			'.swarm-worktrees',
+			'ses-1',
+			'remnant-locked',
+		);
+		makeLockedLaneDir(remnantPath);
+
+		let gcCalls = 0;
+		let rmAttempts = 0;
+		ownershipInternals.platform = 'win32';
+		ownershipInternals.sleep = async () => {};
+		ownershipInternals.collectGarbageBestEffort = () => {
+			gcCalls += 1;
+		};
+		ownershipInternals.rmSync = (() => {
+			rmAttempts += 1;
+			throw makeErrno('EPERM', 'EPERM: operation not permitted');
+		}) as typeof ownershipOriginals.rmSync;
+
+		const outcome = await removeOwnedWorktreeDir(remnantPath, rootDir);
+
+		expect(outcome).toEqual({
+			status: 'skipped',
+			reason:
+				'gitless internal remnant removal failed: EPERM: operation not permitted',
+		});
+		expect(rmAttempts).toBe(4);
+		expect(gcCalls).toBe(3);
+		expect(existsSync(remnantPath)).toBe(true);
+	});
+
+	test('removeOwnedWorktreeDir rethrows a non-lock error on the first attempt and skips', async () => {
+		const remnantPath = path.join(
+			rootDir,
+			'.swarm-worktrees',
+			'ses-1',
+			'remnant-eacces',
+		);
+		makeLockedLaneDir(remnantPath);
+
+		let gcCalls = 0;
+		let rmAttempts = 0;
+		ownershipInternals.platform = 'win32';
+		ownershipInternals.sleep = async () => {};
+		ownershipInternals.collectGarbageBestEffort = () => {
+			gcCalls += 1;
+		};
+		ownershipInternals.rmSync = (() => {
+			rmAttempts += 1;
+			throw makeErrno('EACCES', 'EACCES: permission denied');
+		}) as typeof ownershipOriginals.rmSync;
+
+		const outcome = await removeOwnedWorktreeDir(remnantPath, rootDir);
+
+		expect(outcome).toEqual({
+			status: 'skipped',
+			reason:
+				'gitless internal remnant removal failed: EACCES: permission denied',
+		});
+		expect(rmAttempts).toBe(1);
+		expect(gcCalls).toBe(0);
+	});
+
+	test('removeOwnedWorktreeDir re-checks the .git marker before each retry and never removes a directory that gained one', async () => {
+		const remnantPath = path.join(
+			rootDir,
+			'.swarm-worktrees',
+			'ses-1',
+			'remnant-marker',
+		);
+		makeLockedLaneDir(remnantPath);
+
+		let rmAttempts = 0;
+		ownershipInternals.platform = 'win32';
+		ownershipInternals.sleep = async () => {};
+		ownershipInternals.collectGarbageBestEffort = () => {};
+		ownershipInternals.rmSync = (() => {
+			rmAttempts += 1;
+			// A worktree is published at this path while the first attempt is
+			// locked; the retry must see the new marker and stop.
+			mkdirSync(path.join(remnantPath, '.git'));
+			throw makeErrno('EBUSY', 'EBUSY: resource busy or locked');
+		}) as typeof ownershipOriginals.rmSync;
+
+		const outcome = await removeOwnedWorktreeDir(remnantPath, rootDir);
+
+		expect(outcome).toEqual({
+			status: 'skipped',
+			reason:
+				'gitless internal remnant removal failed: worktree marker changed during removal retry',
+		});
+		expect(rmAttempts).toBe(1);
+		expect(existsSync(path.join(remnantPath, '.git'))).toBe(true);
+	});
+
+	test('real lane teardown via reclaimDeadLanes removes the lane after >=25 queries and db.prepare (no simulated lock)', async () => {
+		// Smoke test of the real close-then-remove path. It injects no EBUSY, so
+		// on Linux and macOS it does not reach the Windows retry branch; on a
+		// native Windows runner it exercises the real SQLite handle release.
 		const repoDir = path.join(rootDir, 'repo');
 		mkdirSync(repoDir, { recursive: true });
 		git(repoDir, ['init']);

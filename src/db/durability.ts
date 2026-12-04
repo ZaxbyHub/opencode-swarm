@@ -17,7 +17,7 @@
  */
 
 import type { Database } from 'bun:sqlite';
-import { warn } from '../utils/logger.js';
+import { criticalWarn } from '../utils/logger.js';
 
 /** The durability class of every table in `.swarm/swarm.db`. */
 export const DURABILITY_CLASSES: Readonly<Record<string, 'full' | 'normal'>> = {
@@ -108,9 +108,9 @@ type TransactionOwner = {
 
 const transactionOwners = new WeakMap<Database, TransactionOwner>();
 
-export type PostCommitErrorStep = 'restore_synchronous' | 'after_outer_commit';
+type PostCommitErrorStep = 'restore_synchronous' | 'after_outer_commit';
 
-export interface PostCommitFailure {
+interface PostCommitFailure {
 	readonly step: PostCommitErrorStep;
 	readonly error: unknown;
 }
@@ -118,17 +118,24 @@ export interface PostCommitFailure {
 export interface ImmediateTransactionHooks {
 	beforeBegin?: (db: Database) => void;
 	beforeOuterCommit?: (db: Database) => void;
-	afterOuterCommit?: (db: Database) => void;
 	/**
-	 * Invoked for each failure that occurs AFTER a durable outer COMMIT
-	 * (`restore_synchronous` or `after_outer_commit`). Post-commit errors are
-	 * isolated so `withImmediateTransaction` never surfaces a durable commit as
-	 * a thrown failure (issue #3932 F-b).
+	 * Runs once after the durable outer COMMIT, after transaction ownership has
+	 * been released and `PRAGMA synchronous` has been restored to NORMAL, so a
+	 * transaction opened from inside this hook starts as a new outer owner. A
+	 * throw from this hook is isolated and reported as a post-commit failure;
+	 * it never turns the durable commit into a thrown failure (issue #3932 F-b).
 	 */
-	onPostCommitError?: (failure: PostCommitFailure) => void;
+	afterOuterCommit?: (db: Database) => void;
 }
 
-export type ImmediateTransactionOutcome<T> =
+/**
+ * Typed result of an immediate transaction (issue #3932 F-b).
+ *
+ * `committed` from a NESTED call (one running inside an existing outer owner)
+ * only means the inner savepoint was released. Nothing is durable until the
+ * outer owner's COMMIT succeeds, and the outer call can still roll it back.
+ */
+type ImmediateTransactionOutcome<T> =
 	| {
 			readonly status: 'committed';
 			readonly value: T;
@@ -144,13 +151,39 @@ export type ImmediateTransactionOutcome<T> =
 			readonly pragmaRestoreError?: unknown;
 	  };
 
+function describeError(error: unknown): string {
+	try {
+		return error instanceof Error ? error.message : String(error);
+	} catch {
+		return '<unprintable error>';
+	}
+}
+
+/**
+ * Always-visible report of a failure that happened after a durable COMMIT, or
+ * of a failed `PRAGMA synchronous` restore on the rollback path. Before #3932
+ * these surfaced as a thrown error; they are now isolated, so they must stay
+ * visible outside debug runs. Reporting is best-effort and never throws.
+ */
+function reportTransactionCleanupFailure(
+	context: string,
+	error: unknown,
+): void {
+	try {
+		criticalWarn(`[durability] ${context}: ${describeError(error)}`);
+	} catch {
+		// Reporting must never turn a durable commit into a thrown failure.
+	}
+}
+
 /**
  * Run a synchronous immediate transaction and return a typed outcome that
  * distinguishes a clean commit, a durable commit whose post-commit work
  * (`PRAGMA synchronous = NORMAL` restore or `afterOuterCommit`) failed, and a
- * rolled-back pre-commit failure (issue #3932 F-b).
+ * rolled-back pre-commit failure (issue #3932 F-b). Module-internal: the only
+ * production entry point is `withImmediateTransaction`.
  */
-export function withImmediateTransactionOutcome<T>(
+function withImmediateTransactionOutcome<T>(
 	db: Database,
 	cls: 'full' | 'normal',
 	fn: () => T,
@@ -250,18 +283,10 @@ export function withImmediateTransactionOutcome<T>(
 
 	if (postCommitErrors.length > 0) {
 		for (const failure of postCommitErrors) {
-			warn(
-				`[durability] post-commit ${failure.step} failed after durable COMMIT: ${
-					failure.error instanceof Error
-						? failure.error.message
-						: String(failure.error)
-				}`,
+			reportTransactionCleanupFailure(
+				`post-commit ${failure.step} failed after durable COMMIT`,
+				failure.error,
 			);
-			try {
-				hooks.onPostCommitError?.(failure);
-			} catch {
-				// Never let a post-commit error observer turn a durable commit into a throw.
-			}
 		}
 		return {
 			status: 'committed_with_post_commit_error',
@@ -277,11 +302,11 @@ export function withImmediateTransactionOutcome<T>(
  * Run a synchronous immediate transaction without allowing a nested call to
  * lower the connection durability before the real outer commit (#2481).
  *
- * Pre-commit failures roll back and throw. Once `COMMIT` succeeds durably,
- * post-commit failures (`PRAGMA synchronous = NORMAL` restore or
- * `afterOuterCommit`) are isolated and reported via `hooks.onPostCommitError`
- * rather than thrown (issue #3932 F-b); callers that need the full
- * discriminated outcome directly can use `withImmediateTransactionOutcome`.
+ * Pre-commit failures roll back and throw the original error. Once `COMMIT`
+ * succeeds durably, post-commit failures (`PRAGMA synchronous = NORMAL`
+ * restore or `afterOuterCommit`) are isolated: the committed value is
+ * returned and each failure is reported with an always-visible warning
+ * instead of being thrown (issue #3932 F-b).
  */
 export function withImmediateTransaction<T>(
 	db: Database,
@@ -291,6 +316,12 @@ export function withImmediateTransaction<T>(
 ): T {
 	const outcome = withImmediateTransactionOutcome(db, cls, fn, hooks);
 	if (outcome.status === 'rolled_back') {
+		if (outcome.pragmaRestoreError !== undefined) {
+			reportTransactionCleanupFailure(
+				'PRAGMA synchronous restore failed after rollback',
+				outcome.pragmaRestoreError,
+			);
+		}
 		throw outcome.error;
 	}
 	return outcome.value;
@@ -298,4 +329,5 @@ export function withImmediateTransaction<T>(
 
 export const _transactionInternals = {
 	transactionOwners,
+	withImmediateTransactionOutcome,
 };

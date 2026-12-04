@@ -1062,9 +1062,14 @@ export async function provisionWorktree(
  * Removes a git worktree, **without** `--force` by default.
  *
  * On Windows (`process.platform === 'win32'`), retries up to 3 times with a
- * 2-second delay when the error contains `EBUSY` or `EPERM` (DD-10). After
- * exhausting retries the worktree is abandoned — the function returns an
- * error but does NOT throw.
+ * 2-second delay when git's output reports a file lock: `EBUSY`, `EPERM`,
+ * `Device or resource busy`, or `Permission denied` (DD-10; Git for Windows
+ * reports a held handle as `Permission denied`). A best-effort GC runs before
+ * each retry so evicted Bun SQLite statements release `swarm.db` (issue #3932
+ * F-a). After exhausting retries the worktree is abandoned — the function
+ * returns an error but does NOT throw. A residual directory left after git
+ * unregisters the worktree is removed with the same kind of bounded,
+ * GC-assisted lock retry, re-checking containment before every attempt.
  *
  * When `options.force` is set, the removal is escalated (issue #1708): if the
  * default non-forced removal gives up (either a non-retryable error such as the
@@ -1115,7 +1120,7 @@ export async function removeWorktree(
 	}
 }
 
-const RESIDUAL_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
+const WINDOWS_LOCK_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
 
 function isWindowsLockErrno(error: unknown): boolean {
 	const code = (error as NodeJS.ErrnoException | null)?.code;
@@ -1132,36 +1137,66 @@ function isWindowsGitLockError(message: string): boolean {
 }
 
 /**
- * Bounded Windows EBUSY/EPERM residual-directory removal with best-effort GC
- * (issue #3932 F-a): evicted SQLite Statement wrappers in Bun can briefly keep
- * `.swarm/swarm.db` locked on Windows even after `closeProjectDb`.
+ * Seams used by {@link removeDirWithWindowsLockRetry}. Each caller passes its
+ * own module `_internals` object so tests can stub the module they exercise.
  */
-async function removeResidualWorktreeDir(
-	worktreePath: string,
-	checkTrusted: () => boolean,
+export interface WindowsLockRetryDeps {
+	readonly platform: string;
+	readonly rmSync: typeof fs.rmSync;
+	readonly collectGarbageBestEffort: () => void;
+	readonly sleep: (ms: number) => Promise<void>;
+}
+
+/**
+ * Remove a directory with a bounded Windows EBUSY/EPERM/ENOTEMPTY retry that
+ * runs a best-effort GC before each retry (issue #3932 F-a): evicted SQLite
+ * Statement wrappers in Bun can briefly keep `.swarm/swarm.db` locked on
+ * Windows even after `closeProjectDb`.
+ *
+ * `isStillTrusted` is re-checked before EVERY attempt, so a directory that
+ * stops being a safe removal target between retries (containment or marker
+ * change) is never removed; it throws `untrustedMessage` instead. Non-lock
+ * errors, non-Windows hosts, and an exhausted retry budget rethrow the last
+ * `rmSync` error.
+ */
+export async function removeDirWithWindowsLockRetry(
+	dirPath: string,
+	isStillTrusted: () => boolean,
+	untrustedMessage: string,
+	deps: WindowsLockRetryDeps,
 ): Promise<void> {
 	for (let attempt = 0; ; attempt += 1) {
-		if (!checkTrusted()) {
-			throw new Error(
-				'residual directory is outside the trusted swarm worktree base',
-			);
+		if (!isStillTrusted()) {
+			throw new Error(untrustedMessage);
 		}
 		try {
-			_internals.rmSync(worktreePath, { recursive: true, force: true });
+			deps.rmSync(dirPath, { recursive: true, force: true });
 			return;
 		} catch (error) {
-			const delay = RESIDUAL_RM_RETRY_DELAYS_MS[attempt];
+			const delay = WINDOWS_LOCK_RM_RETRY_DELAYS_MS[attempt];
 			if (
-				_internals.platform !== 'win32' ||
+				deps.platform !== 'win32' ||
 				!isWindowsLockErrno(error) ||
 				delay === undefined
 			) {
 				throw error;
 			}
-			_internals.collectGarbageBestEffort();
-			await _internals.sleep(delay);
+			deps.collectGarbageBestEffort();
+			await deps.sleep(delay);
 		}
 	}
+}
+
+function removeResidualWorktreeDir(
+	worktreePath: string,
+	checkTrusted: () => boolean,
+): Promise<void> {
+	return removeDirWithWindowsLockRetry(
+		worktreePath,
+		checkTrusted,
+		'residual directory is outside the trusted swarm worktree base',
+		_internals,
+	);
 }
 
 /** Caller holds artifact lifecycle admission across every Git and residual removal. */

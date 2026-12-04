@@ -569,7 +569,11 @@ function bindAlias(
 /**
  * Release the underlying SQLite connection eagerly.
  *
- * Returns `true` if a best-effort GC pass was already invoked during recovery.
+ * Returns `true` only when a best-effort GC pass ran during recovery AND the
+ * strict retry then closed the connection, so no further GC is needed. When
+ * both strict attempts fail and the final `db.close(false)` fallback leaves a
+ * `sqlite3_close_v2` zombie, it returns `false` so the caller still runs its
+ * post-drop GC pass after the zombie exists.
  * In Bun, `db.close()` defaults to `sqlite3_close_v2`, which leaves the
  * database and WAL/SHM OS handles open as a zombie whenever unfinalized
  * `db.prepare()` statements or statements evicted from `db.query()`'s cache
@@ -594,7 +598,7 @@ function closeDatabaseHandle(db: Database): boolean {
 			} catch {
 				// Best-effort: close must never throw during teardown.
 			}
-			return true;
+			return false;
 		}
 	}
 }
@@ -607,8 +611,8 @@ function closeRecord(physicalKey: string, record: ProjectDbRecord): void {
 	// On Windows, Bun releases whose close path still defers evicted Statement
 	// wrapper finalization until GC leave `swarm.db` locked on an immediate
 	// close-then-remove (lane teardown, #3932 F-a). Run one bounded GC pass
-	// after cache references are dropped if strict-close recovery did not
-	// already run one.
+	// after cache references are dropped unless strict-close recovery already
+	// ran one and then closed the connection cleanly.
 	if (!collected && _internals.platform() === 'win32') {
 		_internals.collectGarbageBestEffort();
 	}
