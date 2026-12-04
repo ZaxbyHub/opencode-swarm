@@ -10,11 +10,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+	_transactionInternals,
 	applySynchronousForClass,
 	batchDurabilityClass,
 	DURABILITY_CLASSES,
+	type PostCommitFailure,
 	withDurabilityClass,
 	withImmediateTransaction,
+	withImmediateTransactionOutcome,
 } from '../../../src/db/durability.js';
 import { closeProjectDb, getProjectDb } from '../../../src/db/project-db.js';
 import {
@@ -103,27 +106,192 @@ describe('withDurabilityClass', () => {
 	});
 });
 
-describe('withImmediateTransaction post-commit behavior', () => {
-	test('does not attempt rollback when a post-commit observer throws', () => {
+describe('withImmediateTransaction post-commit behavior — regression: durable commit never misreported as thrown failure (F-b)', () => {
+	test('isolates a throwing post-commit observer without throwing or rolling back', () => {
+		// Previous code let hooks.afterOuterCommit throw after COMMIT succeeded,
+		// surfacing a durable commit to the caller identically to a rollback.
 		const db = new Database(':memory:');
 		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
-		expect(() =>
-			withImmediateTransaction(
-				db,
-				'full',
-				() => db.run("INSERT INTO probe (value) VALUES ('committed')"),
-				{
-					afterOuterCommit: () => {
-						throw new Error('observer failed');
-					},
+		const reported: PostCommitFailure[] = [];
+
+		const result = withImmediateTransaction(
+			db,
+			'full',
+			() => {
+				db.run("INSERT INTO probe (value) VALUES ('committed')");
+				return 'committed-ok';
+			},
+			{
+				afterOuterCommit: () => {
+					throw new Error('observer failed');
 				},
-			),
-		).toThrow('observer failed');
+				onPostCommitError: (failure) => {
+					reported.push(failure);
+				},
+			},
+		);
+
+		expect(result).toBe('committed-ok');
+		expect(reported).toHaveLength(1);
+		expect(reported[0]?.step).toBe('after_outer_commit');
+		expect((reported[0]?.error as Error).message).toBe('observer failed');
 		expect(
 			db
 				.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
 				.get()?.count,
 		).toBe(1);
+		expect(
+			db.query<{ synchronous: number }, []>('PRAGMA synchronous').get()
+				?.synchronous,
+		).toBe(1);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
+		db.close();
+	});
+
+	test('mutation-killed: faults post-commit PRAGMA synchronous restore at the real site without misreporting durable commit', () => {
+		// Previous code called `applySynchronousForClass(db, 'normal')` unguarded
+		// in `finally`, so a throw from the real pragma restore overrode the
+		// returned result and surfaced a durable COMMIT as a thrown failure.
+		const db = new Database(':memory:');
+		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
+		const realRun = db.run.bind(db);
+		let restoreFaultHits = 0;
+		db.run = ((sql: string, ...bindings: unknown[]) => {
+			if (sql.includes('PRAGMA synchronous = NORMAL')) {
+				restoreFaultHits += 1;
+				throw new Error('simulated post-commit pragma restore failure');
+			}
+			return realRun(sql, ...(bindings as []));
+		}) as typeof db.run;
+
+		const reported: PostCommitFailure[] = [];
+		const result = withImmediateTransaction(
+			db,
+			'full',
+			() => {
+				db.run("INSERT INTO probe (value) VALUES ('durable')");
+				return 'durable-return';
+			},
+			{
+				onPostCommitError: (failure) => {
+					reported.push(failure);
+				},
+			},
+		);
+
+		expect(restoreFaultHits).toBe(1);
+		expect(result).toBe('durable-return');
+		expect(reported).toHaveLength(1);
+		expect(reported[0]?.step).toBe('restore_synchronous');
+		expect((reported[0]?.error as Error).message).toBe(
+			'simulated post-commit pragma restore failure',
+		);
+		expect(
+			db
+				.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
+				.get()?.count,
+		).toBe(1);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
+		db.close();
+	});
+
+	test('withImmediateTransactionOutcome returns distinct typed outcomes for committed, committed_with_post_commit_error, and rolled_back', () => {
+		const db = new Database(':memory:');
+		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
+
+		// 1. Clean commit
+		const clean = withImmediateTransactionOutcome(db, 'full', () => {
+			db.run("INSERT INTO probe (value) VALUES ('clean')");
+			return 1;
+		});
+		expect(clean).toEqual({ status: 'committed', value: 1 });
+
+		// 2. Durable commit with both pragma restore and observer faulting
+		const realRun = db.run.bind(db);
+		let restoreFaultEnabled = true;
+		let restoreFaultHits = 0;
+		db.run = ((sql: string, ...bindings: unknown[]) => {
+			if (restoreFaultEnabled && sql.includes('PRAGMA synchronous = NORMAL')) {
+				restoreFaultHits += 1;
+				throw new Error('restore fault');
+			}
+			return realRun(sql, ...(bindings as []));
+		}) as typeof db.run;
+
+		const partial = withImmediateTransactionOutcome(
+			db,
+			'full',
+			() => {
+				db.run("INSERT INTO probe (value) VALUES ('with-post-err')");
+				return 2;
+			},
+			{
+				afterOuterCommit: () => {
+					throw new Error('observer fault');
+				},
+			},
+		);
+
+		expect(restoreFaultHits).toBe(1);
+		expect(partial.status).toBe('committed_with_post_commit_error');
+		if (partial.status === 'committed_with_post_commit_error') {
+			expect(partial.value).toBe(2);
+			expect(partial.postCommitErrors.map((e) => e.step)).toEqual([
+				'restore_synchronous',
+				'after_outer_commit',
+			]);
+			expect((partial.postCommitErrors[0]?.error as Error).message).toBe(
+				'restore fault',
+			);
+			expect((partial.postCommitErrors[1]?.error as Error).message).toBe(
+				'observer fault',
+			);
+		}
+		expect(
+			db
+				.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
+				.get()?.count,
+		).toBe(2);
+
+		// 3. Pre-commit throw rolls back and preserves the original error even if
+		//    pragma restore also throws during rollback cleanup.
+		const rolledBack = withImmediateTransactionOutcome(db, 'full', () => {
+			db.run("INSERT INTO probe (value) VALUES ('rolled-back')");
+			throw new Error('pre-commit failure');
+		});
+
+		expect(rolledBack.status).toBe('rolled_back');
+		if (rolledBack.status === 'rolled_back') {
+			expect((rolledBack.error as Error).message).toBe('pre-commit failure');
+			expect((rolledBack.pragmaRestoreError as Error).message).toBe(
+				'restore fault',
+			);
+		}
+		expect(
+			db
+				.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
+				.get()?.count,
+		).toBe(2);
+
+		// 4. Clean rollback restores NORMAL and throws the original error via
+		//    withImmediateTransaction.
+		restoreFaultEnabled = false;
+		expect(() =>
+			withImmediateTransaction(db, 'full', () => {
+				db.run("INSERT INTO probe (value) VALUES ('never-committed')");
+				throw new Error('rollback me');
+			}),
+		).toThrow('rollback me');
+		expect(
+			db
+				.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
+				.get()?.count,
+		).toBe(2);
+		expect(
+			db.query<{ synchronous: number }, []>('PRAGMA synchronous').get()
+				?.synchronous,
+		).toBe(1);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
 		db.close();
 	});
 });

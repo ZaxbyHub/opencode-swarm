@@ -3610,7 +3610,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		pathGrammar: '<worktree>/.swarm/lanes/{laneIndex}.env',
 		canonicalRoot: 'worktree',
 		writerModules: ['src/worktree/core.ts'],
-		writerCitations: ['src/worktree/core.ts:189 writeLaneProfileToDiskReal (fs.promises.writeFile :218); :234 removeLaneProfileFromDiskReal'],
+		writerCitations: ['src/worktree/core.ts:195 writeLaneProfileToDiskReal (fs.promises.writeFile :224); :240 removeLaneProfileFromDiskReal'],
 		readerCitations: ['consumed by child processes (no plugin reader)'],
 		schemaVersion: 'env key=value',
 		stateClass: 'operational',

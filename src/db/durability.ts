@@ -17,6 +17,7 @@
  */
 
 import type { Database } from 'bun:sqlite';
+import { warn } from '../utils/logger.js';
 
 /** The durability class of every table in `.swarm/swarm.db`. */
 export const DURABILITY_CLASSES: Readonly<Record<string, 'full' | 'normal'>> = {
@@ -107,15 +108,180 @@ type TransactionOwner = {
 
 const transactionOwners = new WeakMap<Database, TransactionOwner>();
 
+export type PostCommitErrorStep = 'restore_synchronous' | 'after_outer_commit';
+
+export interface PostCommitFailure {
+	readonly step: PostCommitErrorStep;
+	readonly error: unknown;
+}
+
 export interface ImmediateTransactionHooks {
 	beforeBegin?: (db: Database) => void;
 	beforeOuterCommit?: (db: Database) => void;
 	afterOuterCommit?: (db: Database) => void;
+	/**
+	 * Invoked for each failure that occurs AFTER a durable outer COMMIT
+	 * (`restore_synchronous` or `after_outer_commit`). Post-commit errors are
+	 * isolated so `withImmediateTransaction` never surfaces a durable commit as
+	 * a thrown failure (issue #3932 F-b).
+	 */
+	onPostCommitError?: (failure: PostCommitFailure) => void;
+}
+
+export type ImmediateTransactionOutcome<T> =
+	| {
+			readonly status: 'committed';
+			readonly value: T;
+	  }
+	| {
+			readonly status: 'committed_with_post_commit_error';
+			readonly value: T;
+			readonly postCommitErrors: readonly PostCommitFailure[];
+	  }
+	| {
+			readonly status: 'rolled_back';
+			readonly error: unknown;
+			readonly pragmaRestoreError?: unknown;
+	  };
+
+/**
+ * Run a synchronous immediate transaction and return a typed outcome that
+ * distinguishes a clean commit, a durable commit whose post-commit work
+ * (`PRAGMA synchronous = NORMAL` restore or `afterOuterCommit`) failed, and a
+ * rolled-back pre-commit failure (issue #3932 F-b).
+ */
+export function withImmediateTransactionOutcome<T>(
+	db: Database,
+	cls: 'full' | 'normal',
+	fn: () => T,
+	hooks: ImmediateTransactionHooks = {},
+): ImmediateTransactionOutcome<T> {
+	const owner = transactionOwners.get(db);
+	if (owner) {
+		if (cls === 'full' && owner.durability !== 'full') {
+			return {
+				status: 'rolled_back',
+				error: new Error(
+					'Cannot nest a FULL coordination transaction inside a NORMAL owner',
+				),
+			};
+		}
+		owner.depth += 1;
+		try {
+			const value = db.transaction(fn)();
+			return { status: 'committed', value };
+		} catch (error) {
+			return { status: 'rolled_back', error };
+		} finally {
+			owner.depth -= 1;
+		}
+	}
+	if (db.inTransaction) {
+		return {
+			status: 'rolled_back',
+			error: new Error(
+				'Refusing to nest inside an unknown non-coordination-owned transaction',
+			),
+		};
+	}
+
+	let syncEscalated = false;
+	let ownerRegistered = false;
+	let began = false;
+	let committed = false;
+	let value!: T;
+
+	try {
+		hooks.beforeBegin?.(db);
+		applySynchronousForClass(db, cls);
+		syncEscalated = true;
+		transactionOwners.set(db, { durability: cls, depth: 1 });
+		ownerRegistered = true;
+		db.run('BEGIN IMMEDIATE');
+		began = true;
+		value = fn();
+		hooks.beforeOuterCommit?.(db);
+		db.run('COMMIT');
+		committed = true;
+	} catch (error) {
+		if (began && !committed) {
+			try {
+				db.run('ROLLBACK');
+			} catch {
+				// Preserve the original transaction failure.
+			}
+		}
+		if (ownerRegistered) {
+			transactionOwners.delete(db);
+		}
+		let pragmaRestoreError: unknown;
+		if (syncEscalated) {
+			try {
+				applySynchronousForClass(db, 'normal');
+			} catch (restoreErr) {
+				pragmaRestoreError = restoreErr;
+			}
+		}
+		return pragmaRestoreError === undefined
+			? { status: 'rolled_back', error }
+			: { status: 'rolled_back', error, pragmaRestoreError };
+	}
+
+	// Durable commit succeeded (`committed === true`). Release transaction
+	// ownership immediately and isolate every post-commit step so a failure
+	// after COMMIT can never surface a durable commit as a thrown failure.
+	transactionOwners.delete(db);
+
+	const postCommitErrors: PostCommitFailure[] = [];
+
+	try {
+		applySynchronousForClass(db, 'normal');
+	} catch (error) {
+		postCommitErrors.push({ step: 'restore_synchronous', error });
+	}
+
+	if (hooks.afterOuterCommit) {
+		try {
+			hooks.afterOuterCommit(db);
+		} catch (error) {
+			postCommitErrors.push({ step: 'after_outer_commit', error });
+		}
+	}
+
+	if (postCommitErrors.length > 0) {
+		for (const failure of postCommitErrors) {
+			warn(
+				`[durability] post-commit ${failure.step} failed after durable COMMIT: ${
+					failure.error instanceof Error
+						? failure.error.message
+						: String(failure.error)
+				}`,
+			);
+			try {
+				hooks.onPostCommitError?.(failure);
+			} catch {
+				// Never let a post-commit error observer turn a durable commit into a throw.
+			}
+		}
+		return {
+			status: 'committed_with_post_commit_error',
+			value,
+			postCommitErrors,
+		};
+	}
+
+	return { status: 'committed', value };
 }
 
 /**
  * Run a synchronous immediate transaction without allowing a nested call to
  * lower the connection durability before the real outer commit (#2481).
+ *
+ * Pre-commit failures roll back and throw. Once `COMMIT` succeeds durably,
+ * post-commit failures (`PRAGMA synchronous = NORMAL` restore or
+ * `afterOuterCommit`) are isolated and reported via `hooks.onPostCommitError`
+ * rather than thrown (issue #3932 F-b); callers that need the full
+ * discriminated outcome directly can use `withImmediateTransactionOutcome`.
  */
 export function withImmediateTransaction<T>(
 	db: Database,
@@ -123,53 +289,11 @@ export function withImmediateTransaction<T>(
 	fn: () => T,
 	hooks: ImmediateTransactionHooks = {},
 ): T {
-	const owner = transactionOwners.get(db);
-	if (owner) {
-		if (cls === 'full' && owner.durability !== 'full') {
-			throw new Error(
-				'Cannot nest a FULL coordination transaction inside a NORMAL owner',
-			);
-		}
-		owner.depth += 1;
-		try {
-			return db.transaction(fn)();
-		} finally {
-			owner.depth -= 1;
-		}
+	const outcome = withImmediateTransactionOutcome(db, cls, fn, hooks);
+	if (outcome.status === 'rolled_back') {
+		throw outcome.error;
 	}
-	if (db.inTransaction) {
-		throw new Error(
-			'Refusing to nest inside an unknown non-coordination-owned transaction',
-		);
-	}
-
-	hooks.beforeBegin?.(db);
-	applySynchronousForClass(db, cls);
-	transactionOwners.set(db, { durability: cls, depth: 1 });
-	db.run('BEGIN IMMEDIATE');
-	let committed = false;
-	try {
-		const result = fn();
-		hooks.beforeOuterCommit?.(db);
-		db.run('COMMIT');
-		committed = true;
-		// Post-commit observers cannot make the durable operation un-happen. Let
-		// their error propagate, but never misreport the commit as rolled back.
-		hooks.afterOuterCommit?.(db);
-		return result;
-	} catch (err) {
-		if (!committed) {
-			try {
-				db.run('ROLLBACK');
-			} catch {
-				// Preserve the original transaction failure.
-			}
-		}
-		throw err;
-	} finally {
-		transactionOwners.delete(db);
-		applySynchronousForClass(db, 'normal');
-	}
+	return outcome.value;
 }
 
 export const _transactionInternals = {
