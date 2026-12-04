@@ -1013,11 +1013,14 @@ phase46() {
 # whose class cell, uppercased with Markdown emphasis, backticks and
 # underscores removed, matches the ERE in $2 (so TRACE_RECORD is matched as
 # TRACERECORD). A matching row whose ID is not a bare PC-<n> prints
-# "BAD:<id>". Rows inside a "## Consult ..." section (up to the next "## "
-# heading) are the helper's advisory classes and are not read; rows in any
-# later section are.
+# "BAD:<id>". Rows may be indented. The first table under a "Consult ..."
+# heading (any level) holds the helper's advisory classes and is not read
+# (critic-gate.md: consult classes are recorded under "## Consult (round N)",
+# never in a row's class cell). The skip ends at the next heading or at the
+# first non-table line after that table, so ledger rows appended later, with
+# or without a heading, are still read.
 ledger_class_ids() {
-  normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^## / { skip = ($0 ~ /^## Consult/) } !skip && /^\|/ { id=$2; cls=$4; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
+  normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^#+[ \t]/ { skip = ($0 ~ /^#+[ \t]+Consult/); seen = 0; next } skip { if ($0 ~ /^[ \t]*\|/) seen = 1; else if (seen) skip = 0 } !skip && /^[ \t]*\|/ { id=$2; cls=$4; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
 }
 # final_ledger_discharged <09 file> <rule> <class label> <class ERE> <section heading> <reject-open yes|no>
 # Every ledger row of the class (see ledger_class_ids) must have a line under

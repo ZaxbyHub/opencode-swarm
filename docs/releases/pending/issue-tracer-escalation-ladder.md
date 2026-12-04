@@ -42,6 +42,11 @@ replaced by an escalation ladder that tries other agents first:
   cell, `still open`, or `not true`; emphasis is ignored). It reads the ledger
   the same way as `final-carry-discharged`.
 
+Both ledger rules now skip only the first table under a `Consult` heading.
+Before, rows appended after a consult table under a `###` heading or no
+heading, and indented rows, were silently skipped, so an undischarged CARRY
+row could pass phase 4.6.
+
 Traces whose plan critic approved in round 1, and ledgers with no
 TRACE_RECORD rows, are unaffected. A trace with plan-critic rounds 2+ but no
 `06a-findings-ledger.md` predates the ledger and gets a WARN from

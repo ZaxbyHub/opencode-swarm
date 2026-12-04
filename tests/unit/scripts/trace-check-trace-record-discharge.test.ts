@@ -164,6 +164,19 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 		expect(phase46(ledger, 'NONE').out).toContain(OK);
 	});
 
+	test('ledger rows after a consult table, under ###, with no heading or indented, are still read', () => {
+		const consult = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | TRACE_RECORD | 10-pr-body.md:1 |\n`;
+		for (const tail of [
+			`\n### Round 4 rows\n| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
+			`\n| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
+			`\n\t| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
+		]) {
+			const result = phase46(`${consult}${tail}`, 'NONE');
+			expect(result.out).toContain(FAIL);
+			expect(result.out).toContain('PC-9');
+		}
+	}, 300_000);
+
 	test('a TRACE_RECORD row without a bare PC-<n> ID fails closed', () => {
 		const result = phase46(
 			`${HEADER}| finding 3 | 2 | TRACE_RECORD | x | y | OPEN |\n`,
