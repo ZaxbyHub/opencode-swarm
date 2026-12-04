@@ -117,80 +117,125 @@ jobs:
           body="${PR_BODY:-}"
           missing=0
 
-          # Required sections must be present AND in this order, per commit-pr
-          # SKILL Step 6. Match each heading on its own line and compare positions.
-          summary_ln="$(grep -n -m1 '^## Summary[[:space:]]*$' <<< "$body" | cut -d: -f1 || true)"
-          audit_ln="$(grep -n -m1 '^## Invariant audit[[:space:]]*$' <<< "$body" | cut -d: -f1 || true)"
-          test_ln="$(grep -n -m1 '^## Test plan[[:space:]]*$' <<< "$body" | cut -d: -f1 || true)"
+          # Keep this validator in sync with the dispatched PR contract.
+          awk '
+            {
+              raw = $0
+              sub(/\r$/, "", raw)
 
-          for pair in "Summary:$summary_ln" "Invariant audit:$audit_ln" "Test plan:$test_ln"; do
-            name="${pair%%:*}"; ln="${pair##*:}"
-            if [ -z "$ln" ]; then
-              echo "::error::PR body is missing required section: ## $name"
-              missing=1
-            fi
-          done
-
-          if [ "$missing" -eq 0 ]; then
-            if [ "$summary_ln" -ge "$audit_ln" ] || [ "$audit_ln" -ge "$test_ln" ]; then
-              echo "::error::PR body sections must appear in order: ## Summary, then ## Invariant audit, then ## Test plan."
-              missing=1
-            fi
-          fi
-
-          if [ "$missing" -eq 0 ]; then
-            # Keep the content check in sync with Validate dispatched PR contract.
-            awk -v audit_line="$audit_ln" -v test_line="$test_ln" '
-              NR == audit_line { section = "audit"; next }
-              NR == test_line { section = "test"; next }
-              # The review integration appends its buttons inside the last body section.
-              section == "test" && !in_comment && /^<!--[[:space:]]+This is an auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/ {
-                review_footer = 1
+              # Ignore the known bot footer, including its generated image links.
+              if (section == "test" && !comment && !fence &&
+                  raw ~ /^<!--[[:space:]]+This is an auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/) {
+                footer = 1
                 next
               }
-              review_footer {
-                if (/^<!--[[:space:]]+End of auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/)
-                  review_footer = 0
+              if (footer) {
+                if (raw ~ /^<!--[[:space:]]+End of auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/)
+                  footer = 0
                 next
               }
-              !in_comment && /^ ? ? ?##([[:space:]]|$)/ { section = ""; next }
-              section == "audit" && (index($0, "touched / not touched") || /<evidence>[[:space:]]*$/) {
-                audit_placeholder = 1
-              }
-              section == "test" {
-                line = $0
-                visible = ""
-                # Continuations may span lines; only rendered text counts.
-                while (length(line)) {
-                  if (in_comment) {
-                    delimiter = index(line, "-->")
-                    if (!delimiter) break
-                    line = substr(line, delimiter + 3)
-                    in_comment = 0
-                  } else {
-                    delimiter = index(line, "<!--")
-                    if (!delimiter) { visible = visible line; break }
-                    visible = visible substr(line, 1, delimiter - 1)
-                    line = substr(line, delimiter + 4)
-                    in_comment = 1
+
+              # Fence delimiters and their contents cannot introduce section headings.
+              trimmed = raw
+              sub(/^ ? ? ?/, "", trimmed)
+              marker = substr(trimmed, 1, 1)
+              if (!comment && (marker == sprintf("%c", 96) || marker == "~")) {
+                n = 0
+                while (substr(trimmed, n + 1, 1) == marker) n++
+                if (n >= 3) {
+                  rest = substr(trimmed, n + 1)
+                  if (!fence) { fence = marker; fence_length = n; next }
+                  if (fence == marker && n >= fence_length && rest ~ /^[[:space:]]*$/) {
+                    fence = ""
+                    next
                   }
                 }
-                line = visible
+              }
+              if (fence) {
+                if (section == "test" && raw ~ /[^[:space:]]/) test_item = 1
+                next
+              }
+
+              # Strip HTML comments across lines before using headings or audit entries.
+              line = raw
+              visible = ""
+              while (length(line)) {
+                if (comment) {
+                  delimiter = index(line, "-->")
+                  if (!delimiter) break
+                  line = substr(line, delimiter + 3)
+                  comment = 0
+                } else {
+                  delimiter = index(line, "<!--")
+                  if (!delimiter) { visible = visible line; break }
+                  visible = visible substr(line, 1, delimiter - 1)
+                  line = substr(line, delimiter + 4)
+                  comment = 1
+                }
+              }
+              line = visible
+
+              if (line ~ /^## Summary[[:space:]]*$/) {
+                if (!summary_line) summary_line = NR
+                section = "summary"
+                next
+              }
+              if (line ~ /^## Invariant audit[[:space:]]*$/) {
+                if (!audit_line) audit_line = NR
+                section = "audit"
+                next
+              }
+              if (line ~ /^## Test plan[[:space:]]*$/) {
+                if (!test_line) test_line = NR
+                section = "test"
+                next
+              }
+              if (line ~ /^ ? ? ?##([[:space:]]|$)/) {
+                section = ""
+                next
+              }
+
+              if (section == "audit") {
+                # Inspect audit values, without matching incidental quoted prose.
+                audit_value = tolower(line)
+                sub(/^[[:space:]]*[-*+][[:space:]]+/, "", audit_value)
+                sub(/^[^:]*:[[:space:]]*/, "", audit_value)
+                if (audit_value ~ /^touched[[:space:]]*\/[[:space:]]*not[[:space:]]+touched([[:space:]]|$)/ ||
+                    audit_value ~ /^(not[[:space:]]+)?touched[[:space:]]*[-—][[:space:]]*<evidence>([[:space:].(]|$)/ ||
+                    audit_value ~ /<evidence>[[:space:]]*$/)
+                  audit_placeholder = 1
+              }
+              if (section == "test") {
                 sub(/^[[:space:]]+/, "", line)
                 sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
                 sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
-                if (line !~ /^([[:space:]]*|<validation item>[[:space:]]*|#+([[:space:]].*)?)$/)
+                # Empty list markers, common template tokens, and markup do not describe validation.
+                gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", line)
+                gsub(/[​ ]/, "", line)
+                normalized = tolower(line)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
+                if (normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
+                    normalized ~ /[[:alnum:]]/)
                   test_item = 1
               }
-              END {
-                if (audit_placeholder)
-                  print "::error::Invariant audit contains an unfilled placeholder."
-                if (!test_item)
-                  print "::error::Test plan must include at least one non-empty validation item."
-                exit (audit_placeholder || !test_item)
+            }
+            END {
+              if (!summary_line || !audit_line || !test_line ||
+                  summary_line >= audit_line || audit_line >= test_line) {
+                print "::error::PR body must contain Summary, Invariant audit, and Test plan in order."
+                failed = 1
               }
-            ' <<< "$body" || missing=1
-          fi
+              if (audit_placeholder) {
+                print "::error::Invariant audit contains an unfilled placeholder: touched / not touched or <evidence>."
+                failed = 1
+              }
+              if (!test_item) {
+                print "::error::Test plan must include at least one non-empty validation item."
+                failed = 1
+              }
+              exit failed
+            }
+          ' <<< "$body" || missing=1
 
           # 'Closes #<n>' must be the FIRST body line when the PR resolves an
           # issue. It is conditional, so a miss is a warning, not a failure.
@@ -344,64 +389,123 @@ jobs:
             exit 1
           fi
 
-          summary_ln="$(grep -n -m1 '^## Summary[[:space:]]*$' <<< "$body" | cut -d: -f1 || true)"
-          audit_ln="$(grep -n -m1 '^## Invariant audit[[:space:]]*$' <<< "$body" | cut -d: -f1 || true)"
-          test_ln="$(grep -n -m1 '^## Test plan[[:space:]]*$' <<< "$body" | cut -d: -f1 || true)"
-          if [ -z "$summary_ln" ] || [ -z "$audit_ln" ] || [ -z "$test_ln" ] || \
-             [ "$summary_ln" -ge "$audit_ln" ] || [ "$audit_ln" -ge "$test_ln" ]; then
-            echo "::error::PR body must contain Summary, Invariant audit, and Test plan in order."
-            exit 1
-          fi
+          # Keep this validator in sync with the pull_request body contract.
+          awk '
+            {
+              raw = $0
+              sub(/\r$/, "", raw)
 
-          # Keep the content check in sync with Validate PR body contract.
-          awk -v audit_line="$audit_ln" -v test_line="$test_ln" '
-            NR == audit_line { section = "audit"; next }
-            NR == test_line { section = "test"; next }
-            # The review integration appends its buttons inside the last body section.
-            section == "test" && !in_comment && /^<!--[[:space:]]+This is an auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/ {
-              review_footer = 1
-              next
-            }
-            review_footer {
-              if (/^<!--[[:space:]]+End of auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/)
-                review_footer = 0
-              next
-            }
-            !in_comment && /^ ? ? ?##([[:space:]]|$)/ { section = ""; next }
-            section == "audit" && (index($0, "touched / not touched") || /<evidence>[[:space:]]*$/) {
-              audit_placeholder = 1
-            }
-            section == "test" {
-              line = $0
+              # Ignore the known bot footer, including its generated image links.
+              if (section == "test" && !comment && !fence &&
+                  raw ~ /^<!--[[:space:]]+This is an auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/) {
+                footer = 1
+                next
+              }
+              if (footer) {
+                if (raw ~ /^<!--[[:space:]]+End of auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/)
+                  footer = 0
+                next
+              }
+
+              # Fence delimiters and their contents cannot introduce section headings.
+              trimmed = raw
+              sub(/^ ? ? ?/, "", trimmed)
+              marker = substr(trimmed, 1, 1)
+              if (!comment && (marker == sprintf("%c", 96) || marker == "~")) {
+                n = 0
+                while (substr(trimmed, n + 1, 1) == marker) n++
+                if (n >= 3) {
+                  rest = substr(trimmed, n + 1)
+                  if (!fence) { fence = marker; fence_length = n; next }
+                  if (fence == marker && n >= fence_length && rest ~ /^[[:space:]]*$/) {
+                    fence = ""
+                    next
+                  }
+                }
+              }
+              if (fence) {
+                if (section == "test" && raw ~ /[^[:space:]]/) test_item = 1
+                next
+              }
+
+              # Strip HTML comments across lines before using headings or audit entries.
+              line = raw
               visible = ""
-              # Continuations may span lines; only rendered text counts.
               while (length(line)) {
-                if (in_comment) {
+                if (comment) {
                   delimiter = index(line, "-->")
                   if (!delimiter) break
                   line = substr(line, delimiter + 3)
-                  in_comment = 0
+                  comment = 0
                 } else {
                   delimiter = index(line, "<!--")
                   if (!delimiter) { visible = visible line; break }
                   visible = visible substr(line, 1, delimiter - 1)
                   line = substr(line, delimiter + 4)
-                  in_comment = 1
+                  comment = 1
                 }
               }
               line = visible
-              sub(/^[[:space:]]+/, "", line)
-              sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
-              sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
-              if (line !~ /^([[:space:]]*|<validation item>[[:space:]]*|#+([[:space:]].*)?)$/)
-                test_item = 1
+
+              if (line ~ /^## Summary[[:space:]]*$/) {
+                if (!summary_line) summary_line = NR
+                section = "summary"
+                next
+              }
+              if (line ~ /^## Invariant audit[[:space:]]*$/) {
+                if (!audit_line) audit_line = NR
+                section = "audit"
+                next
+              }
+              if (line ~ /^## Test plan[[:space:]]*$/) {
+                if (!test_line) test_line = NR
+                section = "test"
+                next
+              }
+              if (line ~ /^ ? ? ?##([[:space:]]|$)/) {
+                section = ""
+                next
+              }
+
+              if (section == "audit") {
+                # Inspect audit values, without matching incidental quoted prose.
+                audit_value = tolower(line)
+                sub(/^[[:space:]]*[-*+][[:space:]]+/, "", audit_value)
+                sub(/^[^:]*:[[:space:]]*/, "", audit_value)
+                if (audit_value ~ /^touched[[:space:]]*\/[[:space:]]*not[[:space:]]+touched([[:space:]]|$)/ ||
+                    audit_value ~ /^(not[[:space:]]+)?touched[[:space:]]*[-—][[:space:]]*<evidence>([[:space:].(]|$)/ ||
+                    audit_value ~ /<evidence>[[:space:]]*$/)
+                  audit_placeholder = 1
+              }
+              if (section == "test") {
+                sub(/^[[:space:]]+/, "", line)
+                sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
+                sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
+                # Empty list markers, common template tokens, and markup do not describe validation.
+                gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", line)
+                gsub(/[​ ]/, "", line)
+                normalized = tolower(line)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
+                if (normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
+                    normalized ~ /[[:alnum:]]/)
+                  test_item = 1
+              }
             }
             END {
-              if (audit_placeholder)
-                print "::error::Invariant audit contains an unfilled placeholder."
-              if (!test_item)
+              if (!summary_line || !audit_line || !test_line ||
+                  summary_line >= audit_line || audit_line >= test_line) {
+                print "::error::PR body must contain Summary, Invariant audit, and Test plan in order."
+                failed = 1
+              }
+              if (audit_placeholder) {
+                print "::error::Invariant audit contains an unfilled placeholder: touched / not touched or <evidence>."
+                failed = 1
+              }
+              if (!test_item) {
                 print "::error::Test plan must include at least one non-empty validation item."
-              exit (audit_placeholder || !test_item)
+                failed = 1
+              }
+              exit failed
             }
           ' <<< "$body"
 
