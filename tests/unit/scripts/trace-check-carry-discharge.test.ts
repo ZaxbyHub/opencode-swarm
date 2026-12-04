@@ -16,7 +16,7 @@ const SCRIPT = path.resolve(
 const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 function git(cwd: string, ...args: string[]) {
 	const p = Bun.spawnSync({
@@ -25,8 +25,10 @@ function git(cwd: string, ...args: string[]) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 10_000,
+		timeout: 60_000,
 	});
+	if (p.exitCode === null)
+		throw new Error(`git ${args.join(' ')} was killed (timeout or signal)`);
 	if (p.exitCode !== 0) throw new Error(p.stderr.toString());
 	return p.stdout.toString().trim();
 }

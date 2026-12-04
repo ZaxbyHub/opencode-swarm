@@ -41,7 +41,11 @@ const ENTRY_SKILL_BASELINES: Record<string, number> = {
 	// v3.0.3 adds the Phase 4.2 generate-recurrence-table.sh bullet (#3605 AC2);
 	// the Phase 0 cluster-preflight clause and the gate-table cell are in-place
 	// edits to existing lines (no line growth).
-	'.opencode/skills/issue-tracer/SKILL.md': 202,
+	// 203 (was 202): the escalation-ladder port adds the Phase 5 pre-publication
+	// re-read of 10-pr-body.md against TRACE_RECORD rows (owner's live text,
+	// kept byte-identical; detail in references/critic-gate.md); binding-policy
+	// growth, same one-way precedent as above.
+	'.opencode/skills/issue-tracer/SKILL.md': 203,
 	'.claude/skills/graphify/SKILL.md': 420,
 	// #3756: 478 -> 479 — the commit-pr skill's Tier-1 battery gains the wired
 	// vendored-surface gate line (one line; same binding-policy precedent as the
