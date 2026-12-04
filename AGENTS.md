@@ -153,7 +153,7 @@ Every PR that touches a relevant area must list which of these invariants it tou
 
 ## Invariant audit required in PRs
 
-Every PR that touches a relevant area must include a `## Invariant audit` section in its description (see `.claude/skills/commit-pr/SKILL.md`). PR Standards rejects unfilled audit placeholders and test plans without a validation item. The required format is:
+Every PR that touches a relevant area must include a `## Invariant audit` section in its description (see `.claude/skills/commit-pr/SKILL.md`). PR Standards rejects unfilled audit placeholders and test plans without a validation item. On automatic pull-request events, PR Standards skips body validation for bot accounts and Copilot. The required format is:
 
 ```
 ## Invariant audit

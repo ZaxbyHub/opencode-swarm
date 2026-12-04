@@ -126,6 +126,8 @@ jobs:
               # Empty list markers, common template tokens, and markup do not describe validation.
               gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", candidate)
               gsub(/[​ ]/, "", candidate)
+              # Ignore tags so an image or other HTML decoration alone is not evidence.
+              gsub(/<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]][^>]*)?\/?>/, "", candidate)
               normalized = tolower(candidate)
               gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
               return normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
@@ -407,6 +409,8 @@ jobs:
               # Empty list markers, common template tokens, and markup do not describe validation.
               gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", candidate)
               gsub(/[​ ]/, "", candidate)
+              # Ignore tags so an image or other HTML decoration alone is not evidence.
+              gsub(/<\/?[A-Za-z][A-Za-z0-9-]*([[:space:]][^>]*)?\/?>/, "", candidate)
               normalized = tolower(candidate)
               gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
               return normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&

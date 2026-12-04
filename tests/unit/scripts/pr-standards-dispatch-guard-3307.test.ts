@@ -170,6 +170,7 @@ test('body checks count visible validation items around HTML comments', () => {
 			'1. TODO',
 			'- [ ] <test name>',
 			'&nbsp;',
+			'<img alt="Review" src="button.svg">',
 			'---',
 			'- [ ]\n<!-- This is an auto-generated description by cubic. -->\n<a\n href="https://example.com">\n<img alt="Review" src="button.svg">\n</a>\n<!-- End of auto-generated description by cubic. -->',
 		]) {

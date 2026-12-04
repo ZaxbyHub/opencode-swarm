@@ -346,7 +346,7 @@ PR body requirements:
 - `## Invariant audit`
 - `## Test plan`
 
-CI enforces the section order (Summary, then Invariant audit, then Test plan) and requires each heading on its own line. Replace the audit template placeholders with evidence and include at least one validation item in the test plan. See `.github/workflows/pr-standards.yml`.
+CI enforces the section order (Summary, then Invariant audit, then Test plan) and requires each visible heading on its own line, with only whitespace after the heading text. Replace the audit template placeholders with evidence and include at least one validation item in the test plan. See `.github/workflows/pr-standards.yml`.
 
 ### Publication-gate evidence
 
