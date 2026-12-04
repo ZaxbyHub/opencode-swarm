@@ -128,6 +128,12 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 			'- PC-3: still open - count stale at 10-pr-body.md:12',
 			'- PC-3: Open - count stale at 10-pr-body.md:12',
 			'- PC-3: NOT true, 10-pr-body.md:12 still says 5',
+			// "still open" with no delimiter after it (#4038 review F-001).
+			'- PC-3 still open, see 10-pr-body.md:12',
+			'- PC-3 still open at 10-pr-body.md:12',
+			'- PC-3 (still open): 10-pr-body.md:12',
+			// An OPEN last cell with no closing pipe.
+			'| PC-3 | 10-pr-body.md:12 | OPEN',
 		]) {
 			const result = phase46(LEDGER, `${line}\n- PC-7 true at state.md:3`);
 			expect(result.out).toContain('marked open: PC-3');
@@ -137,7 +143,7 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 	test('a true line that mentions the open count or an open- path is not read as open', () => {
 		const result = phase46(
 			LEDGER,
-			'- PC-3 true: the open count now reads 7 at 10-pr-body.md:12\n- PC-7 true at docs/open-questions.md:3',
+			'- PC-3 true: the open count now reads 7 at 10-pr-body.md:12, was reopened, no longer open, not still open, still open-source\n- PC-7 true at docs/open-questions.md:3',
 		);
 		expect(result.out).toContain(OK);
 	});
