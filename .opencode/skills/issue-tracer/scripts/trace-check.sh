@@ -1080,7 +1080,7 @@ plan_progress_recorded() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n state text seen="" need have missing=""
   rounds="$(normalize_terminal_cr "$review" | awk '
     function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
-    /^## Round [0-9]+([ \t]*\(.*\))?$/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
+    /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
     cur >= 2 && !(cur in got) { l = norm($0); if (tolower(substr(l, 1, 9)) == "progress:") { body = substr(l, 10); sub(/^[ \t]+/, "", body); got[cur] = (body == "") ? "" : "progress: " body; empty[cur] = (body == "") } }
     END { for (i = 1; i <= k; i++) { r = order[i]; st = (r in dup) ? "DUP" : !(r in got) ? "NONE" : empty[r] ? "EMPTY" : "OK"; print r "\t" st "\t" got[r] } }')"
   [ -n "$rounds" ] || { rule_ok plan-progress-recorded; return; }
@@ -1105,10 +1105,13 @@ plan_progress_recorded() {
 # non-empty "OWNER:" line (critic-gate.md findings template: "OWNER: <the one
 # question only the owner can answer>" or "OWNER: None"), so an owner question
 # cannot be dropped by leaving the line out. Emphasis, backticks and list,
-# blockquote or numbering markers are ignored. Lines inside code fences, and
-# lines under a "## Round N <suffix>" heading that is not a round (such as
-# "## Round 1 responses"), do not count. Best effort: an OWNER: line quoted
-# in prose, or in a later non-round section, still counts. A trace without
+# blockquote or numbering markers are ignored. Round headings may carry
+# trailing whitespace. Lines inside a code fence (closed only by a fence of
+# the same character and at least the opener's length) do not count, and an
+# unclosed fence fails the rule. Lines under a "## Round N <suffix>" heading
+# that is not a round (such as "## Round 1 responses") do not count, up to
+# the next "## " heading. Best effort: an OWNER: line quoted in prose, or
+# under any other later "## " heading, still counts. A trace without
 # 06a-findings-ledger.md predates the line and only gets a WARN; a new
 # round-1 trace with no findings has no ledger either, and cannot be told
 # apart from a legacy one, so it gets the same WARN.
@@ -1116,12 +1119,15 @@ plan_owner_line() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
   missing="$(normalize_terminal_cr "$review" | awk '
     function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
-    /^[ \t]*(```|~~~)/ { fence = !fence; next }
+    /^[ \t]*(```|~~~)/ { s = $0; sub(/^[ \t]+/, "", s); c = substr(s, 1, 1); n = 0; while (substr(s, n + 1, 1) == c) n++; r = substr(s, n + 1)
+      if (!fence) { fence = 1; fc = c; fl = n; next }
+      if (c == fc && n >= fl && r ~ /^[ \t]*$/) { fence = 0; next } }
     fence { next }
-    /^## Round [0-9]+([ \t]*\(.*\))?$/ { order[++k] = $3 + 0; off = 0; next }
+    /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { order[++k] = $3 + 0; off = 0; next }
     /^## Round [0-9]+/ { off = 1; next }
+    /^## / { off = 0 }
     k && !off { l = norm($0); if (tolower(substr(l, 1, 6)) == "owner:") { b = substr(l, 7); sub(/^[ \t]+/, "", b); if (b != "") got[k] = 1 } }
-    END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i] }')"
+    END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i]; if (fence) printf " (unclosed code fence)" }')"
   [ -n "$missing" ] || { rule_ok plan-owner-line; return; }
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: no OWNER: line in 06-critic-review.md for$missing (trace predates the findings ledger)"; return; fi
   rule_bad plan-owner-line "no non-empty OWNER: line in 06-critic-review.md for$missing"

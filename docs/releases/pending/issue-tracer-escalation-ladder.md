@@ -64,5 +64,7 @@ fails for any round with no `OWNER:` line, and for any round 2+ whose
 a ledger, and a trace that was already mid-loop when this change landed.
 A new trace approved in round 1 with no findings has no ledger either, so a
 missing `OWNER:` line there only gets the WARN. `plan-owner-line` ignores
-lines in code fences and under non-round headings such as
-`## Round 1 responses`.
+lines inside code fences (an unclosed fence fails the rule), and lines under
+a `## Round N <suffix>` heading that is not a round, such as
+`## Round 1 responses`, up to the next `## ` heading. An `OWNER:` line under
+any other heading still counts.

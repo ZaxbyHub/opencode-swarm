@@ -290,6 +290,35 @@ describe('trace-check.sh phase 3 owner line (plan-owner-line)', () => {
 		expect(result.code).toBe(1);
 		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
 	});
+
+	test('an unclosed fence fails instead of hiding later rounds', () => {
+		const rounds = `## Round 1\nOWNER: None\n\`\`\`\n## Round 2\n${P2}\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(
+			/FAIL plan-owner-line: .*\(unclosed code fence\)$/m,
+		);
+	});
+
+	test('a fence closes only on its own marker, at least as long', () => {
+		const rounds = `## Round 1\n\`\`\`\`\n~~~\nOWNER: None\n\`\`\`\nOWNER: None\n\`\`\`\`\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
+	});
+
+	test('a round heading with trailing whitespace is still a round', () => {
+		const rounds = `## Round 1 \nOWNER: None\n## Round 2\t\n${P2}\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-2$/m);
+	});
+
+	test('the next ## heading ends a responses section', () => {
+		const rounds = `## Round 1\nfirst pass\n## Round 1 responses\nnotes\n## Verdict\nOWNER: None\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.out).toContain(OWNER_OK);
+	});
 });
 
 describe('trace-check.sh phase 3 progress copy result in parentheses', () => {
