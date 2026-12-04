@@ -143,6 +143,16 @@ jobs:
             awk -v audit_line="$audit_ln" -v test_line="$test_ln" '
               NR == audit_line { section = "audit"; next }
               NR == test_line { section = "test"; next }
+              # The review integration appends its buttons inside the last body section.
+              section == "test" && !in_comment && /^<!--[[:space:]]+This is an auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/ {
+                review_footer = 1
+                next
+              }
+              review_footer {
+                if (/^<!--[[:space:]]+End of auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/)
+                  review_footer = 0
+                next
+              }
               !in_comment && /^ ? ? ?##([[:space:]]|$)/ { section = ""; next }
               section == "audit" && (index($0, "touched / not touched") || /<evidence>[[:space:]]*$/) {
                 audit_placeholder = 1
@@ -347,6 +357,16 @@ jobs:
           awk -v audit_line="$audit_ln" -v test_line="$test_ln" '
             NR == audit_line { section = "audit"; next }
             NR == test_line { section = "test"; next }
+            # The review integration appends its buttons inside the last body section.
+            section == "test" && !in_comment && /^<!--[[:space:]]+This is an auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/ {
+              review_footer = 1
+              next
+            }
+            review_footer {
+              if (/^<!--[[:space:]]+End of auto-generated description by cubic[.][[:space:]]+-->[[:space:]]*$/)
+                review_footer = 0
+              next
+            }
             !in_comment && /^ ? ? ?##([[:space:]]|$)/ { section = ""; next }
             section == "audit" && (index($0, "touched / not touched") || /<evidence>[[:space:]]*$/) {
               audit_placeholder = 1

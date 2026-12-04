@@ -161,6 +161,7 @@ test('body checks count visible validation items around HTML comments', () => {
 		for (const plan of [
 			'<!--\nDescribe validation here\n-->',
 			'- <validation item> <!-- replace this -->',
+			'- [ ]\n<!-- This is an auto-generated description by cubic. -->\n<a\n href="https://example.com">\n<img alt="Review" src="button.svg">\n</a>\n<!-- End of auto-generated description by cubic. -->',
 		]) {
 			const result = runDispatchBlock(
 				block,
