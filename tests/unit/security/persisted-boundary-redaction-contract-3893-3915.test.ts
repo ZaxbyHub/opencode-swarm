@@ -7,8 +7,7 @@
  *  - FREE_TEXT_CENSUS: persists model/user free text -> MUST compose a
  *    redaction helper (a `redact` reference is the mechanical witness;
  *    behavioral proof lives in the boundary suites).
- *  - DEFERRED_RECORD_TOOLS: the record-* family (owner-approved deferral,
- *    2026-11-26; follow-up issue owns their composition). Count-pinned.
+ *  - DEFERRED_RECORD_TOOLS: the owner-approved deferral list, now empty.
  *  - SPECIAL_CLASSIFIED: reasoned per-file dispositions (see comments).
  *  - TRIAGED_OUT: state/plan/ledger/knowledge-machinery writers with no
  *    #3844-census free-text boundary; a prose-bearing change to one of them
@@ -47,21 +46,16 @@ const FREE_TEXT_CENSUS: readonly string[] = [
 	'src/hooks/knowledge-store.ts',
 	// F-004 discovery expansion: files discovered by the widened predicate
 	'src/evidence/documents.ts',
-];
-
-/** Owner-approved deferral (2026-11-26): the record-* family, pinned at 5. */
-const DEFERRED_RECORD_TOOLS: readonly string[] = [
-	// record-* evidence tools persisting agent/user free text (the five
-	// the owner approved for deferral on 2026-11-26). record-issue-
-	// publication and record-trace-validation are STRUCTURED receipts
-	// (no free text — 4.5 round-4 verification) and sit in TRIAGED_OUT.
-	// Grow ONLY with an owner-approved deferral recorded in the follow-up.
+	// #3953: issue-tracer receipts with user or agent prose.
 	'src/tools/record-implementation-review.ts',
 	'src/tools/record-issue-reproduction.ts',
 	'src/tools/record-recurrence-sweep.ts',
 	'src/tools/record-merge-approval.ts',
 	'src/tools/record-branch-freshness.ts',
 ];
+
+/** #3953 closed all five owner-approved deferrals. */
+const DEFERRED_RECORD_TOOLS: readonly string[] = [];
 
 /** Reasoned per-file dispositions outside the census/deferral dichotomy. */
 const SPECIAL_CLASSIFIED: ReadonlyMap<string, string> = new Map([
@@ -307,8 +301,8 @@ describe('persisted-boundary redaction contract (#3893/#3915 guardrail v2)', () 
 		expect(offenders).toEqual([]);
 	});
 
-	test('the deferred record-* family is pinned at five (no silent growth or shrinkage)', () => {
-		expect(DEFERRED_RECORD_TOOLS).toHaveLength(5);
+	test('the record-* deferral list stays empty', () => {
+		expect(DEFERRED_RECORD_TOOLS).toEqual([]);
 		for (const file of DEFERRED_RECORD_TOOLS) {
 			expect(file.startsWith('src/tools/record-')).toBe(true);
 		}

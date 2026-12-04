@@ -13,6 +13,7 @@
 
 import { z } from 'zod';
 import { validateSwarmPath } from '../hooks/utils';
+import { redactEvidenceField } from '../security/evidence-redaction';
 import { atomicWriteSwarmFile } from '../utils/atomic-write';
 import { createSwarmTool } from './create-tool';
 
@@ -59,7 +60,7 @@ export async function executeRecordMergeApproval(
 		issueNumber: data.issueNumber,
 		prHeadSha: data.prHeadSha,
 		finalCriticReviewedCommit: data.finalCriticReviewedCommit,
-		userApprovalVerbatim: data.userApprovalVerbatim,
+		userApprovalVerbatim: redactEvidenceField(data.userApprovalVerbatim, 8000),
 		timestamp: new Date().toISOString(),
 	};
 	if (context.sessionID?.trim()) receipt.sessionId = context.sessionID.trim();
@@ -81,7 +82,7 @@ export async function executeRecordMergeApproval(
 			success: true,
 			issueNumber: data.issueNumber,
 			path: '.swarm/merge-approval.json',
-			message: `Merge approval recorded for issue #${data.issueNumber}, bound to PR head ${data.prHeadSha}. The approval is captured verbatim for audit; the merge itself is human-enforced and this plugin neither drives nor certifies it.`,
+			message: `Merge approval recorded for issue #${data.issueNumber}, bound to PR head ${data.prHeadSha}. The approval is stored for audit with credentials redacted; the merge itself is human-enforced and this plugin neither drives nor certifies it.`,
 		});
 	} catch (error) {
 		return JSON.stringify({
@@ -94,7 +95,7 @@ export async function executeRecordMergeApproval(
 export const record_merge_approval: ReturnType<typeof createSwarmTool> =
 	createSwarmTool({
 		description:
-			'Record the human merge approval for the current traced issue (issue #2564): prHeadSha and finalCriticReviewedCommit must be the same 40-hex SHA (the final critic approval bound to the exact PR head), and userApprovalVerbatim is the user approval quoted verbatim. The receipt is recorded for audit only — the merge stays human-enforced and the plugin never certifies or drives it.',
+			'Record the human merge approval for the current traced issue (issue #2564): prHeadSha and finalCriticReviewedCommit must be the same 40-hex SHA (the final critic approval bound to the exact PR head), and userApprovalVerbatim is the user approval quoted verbatim with credentials redacted before storage. The receipt is recorded for audit only — the merge stays human-enforced and the plugin never certifies or drives it.',
 		args: {
 			issueNumber: RecordMergeApprovalArgsSchema.shape.issueNumber,
 			prHeadSha: RecordMergeApprovalArgsSchema.shape.prHeadSha,

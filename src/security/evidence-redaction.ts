@@ -94,7 +94,7 @@ const URL_CREDENTIALS_PATTERN =
  * value.
  */
 const EVIDENCE_CREDENTIAL_KV_PATTERN =
-	/(^|[\s,;"'([{])([A-Za-z0-9_ -]{0,40}(?:token|secret|password|passwd|authorization|credential|bearer|api[-_ ]?key|access[-_ ]?key)[A-Za-z0-9_ -]{0,40}\s*[=:]\s*)(?:bearer|basic|digest|negotiate|apikey)?\s*("[^"'\n]*"|'[^'\n]*'|(?:\[REDACTED[^\]\s]{0,64}\]|<redacted[^>\s]{0,64}>|[^\s,;"'}\]])(?:\[REDACTED[^\]\s]{0,64}\]|<redacted[^>\s]{0,64}>|[^\s,;"'}\]])*)/gi;
+	/(^|[\s,;:"'([{])([A-Za-z0-9_ -]{0,40}(?:token|secret|password|passwd|authorization|credential|bearer|api[-_ ]?key|access[-_ ]?key)[A-Za-z0-9_ -]{0,40}\s*[=:]\s*)(?:bearer|basic|digest|negotiate|apikey)?\s*("[^"'\n]*"|'[^'\n]*'|(?:\[REDACTED[^\]\s]{0,64}\]|<redacted[^>\s]{0,64}>|[^\s,;"'}\]])(?:\[REDACTED[^\]\s]{0,64}\]|<redacted[^>\s]{0,64}>|[^\s,;"'}\]])*)/gi;
 
 /**
  * One character of plain KV value content — the exact class the value
@@ -151,7 +151,7 @@ const OVERSIZED_KV_VALUE_THRESHOLD = 100_000;
  * itself would claim.
  */
 const EVIDENCE_CREDENTIAL_KV_ANCHOR_PATTERN =
-	/(^|[\s,;"'([{])([A-Za-z0-9_ -]{0,40}(?:token|secret|password|passwd|authorization|credential|bearer|api[-_ ]?key|access[-_ ]?key)[A-Za-z0-9_ -]{0,40}\s*[=:]\s*)(?:bearer|basic|digest|negotiate|apikey)?\s*/gi;
+	/(^|[\s,;:"'([{])([A-Za-z0-9_ -]{0,40}(?:token|secret|password|passwd|authorization|credential|bearer|api[-_ ]?key|access[-_ ]?key)[A-Za-z0-9_ -]{0,40}\s*[=:]\s*)(?:bearer|basic|digest|negotiate|apikey)?\s*/gi;
 
 /**
  * #3915 AC8 pre-scan: redact `key=`-anchored values longer than
@@ -241,6 +241,8 @@ const EVIDENCE_SCHEME_TOKEN_PATTERN =
 const URL_QUERY_CREDENTIALS_PATTERN =
 	/([?&#])((?:access_token|api_key|apikey|api-key|x-api-key|token|secret|password|passwd|pass|pwd|credential|signature|sig|auth|jwt|client_secret|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential)=)([^\s&"<>#]+)/gi;
 
+const BASE64_LABEL = '[REDACTED:base64]';
+
 const EVIDENCE_BARE_TOKEN_VALUE_PATTERNS: ReadonlyArray<{
 	label: string;
 	re: RegExp;
@@ -299,7 +301,7 @@ const EVIDENCE_BARE_TOKEN_VALUE_PATTERNS: ReadonlyArray<{
 		// the display families below match it. The guard keeps hex-only SHA
 		// digests, uppercase-hex runs and sub-80 payloads visible (the same
 		// #3712 F-013 rule the training path applies).
-		label: '[REDACTED:base64]',
+		label: BASE64_LABEL,
 		re: /[A-Za-z0-9+/]{80,}={0,2}/g,
 		guard: (match) =>
 			/[A-Z]/.test(match) && /[a-z]/.test(match) && /[0-9]/.test(match),
@@ -371,7 +373,10 @@ function mergePlannedRanges(raw: Replacement[]): Replacement[] {
 	return merged;
 }
 
-function redactBareAndScanner(content: string): EvidenceRedactionResult {
+function redactBareAndScanner(
+	content: string,
+	includeBase64: boolean,
+): EvidenceRedactionResult {
 	const raw: Replacement[] = findRedactableTokenSpans(content).map((span) => ({
 		start: span.start,
 		end: span.end,
@@ -379,6 +384,7 @@ function redactBareAndScanner(content: string): EvidenceRedactionResult {
 		origin: 'scanner',
 	}));
 	for (const arm of EVIDENCE_BARE_TOKEN_VALUE_PATTERNS) {
+		if (!includeBase64 && arm.label === BASE64_LABEL) continue;
 		arm.re.lastIndex = 0;
 		for (const match of content.matchAll(arm.re)) {
 			if (!match[0]) continue;
@@ -501,9 +507,9 @@ export function clampRedactedText(value: string, max: number): string {
  * then the persisted-store context corpus runs over the whole
  * placeholder-bearing output, then the credential PLACEMENT shapes run.
  */
-function redactEvidenceOnce(text: string): string {
+function redactEvidenceOnce(text: string, includeBase64: boolean): string {
 	// Span-union pass FIRST, on the ORIGINAL text: computing scanner spans
-	const bare = redactBareAndScanner(text);
+	const bare = redactBareAndScanner(text, includeBase64);
 	let working = bare.text;
 	// Context corpus (private-key blocks, KV shapes, bearer, etc.) runs
 	// over the placeholder-bearing union output — over the WHOLE text,
@@ -571,11 +577,25 @@ const MAX_REDACTION_PASSES = 4;
  * byte-identical.
  */
 export function redactEvidenceText(text: string): string {
+	return redactEvidenceWithPolicy(text, true);
+}
+
+/** True only when no specific credential matcher changes the verified location. */
+export function verifiedEvidenceLocationIsSafe(location: string): boolean {
+	// Whole paths can look like a base64 value; the remaining arms still
+	// check the original text before any overlapping span can hide a match.
+	return redactEvidenceWithPolicy(location, false) === location;
+}
+
+function redactEvidenceWithPolicy(
+	text: string,
+	includeBase64: boolean,
+): string {
 	if (typeof text !== 'string' || text.length === 0) return text;
 	try {
 		let working = text;
 		for (let pass = 0; pass < MAX_REDACTION_PASSES; pass++) {
-			const next = redactEvidenceOnce(working);
+			const next = redactEvidenceOnce(working, includeBase64);
 			if (next === working) return working;
 			working = next;
 		}

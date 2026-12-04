@@ -13,6 +13,11 @@
 
 import { z } from 'zod';
 import { validateSwarmPath } from '../hooks/utils';
+import { redactLocationPath } from '../review/review-file-path';
+import {
+	redactEvidenceField,
+	verifiedEvidenceLocationIsSafe,
+} from '../security/evidence-redaction';
 import { atomicWriteSwarmFile } from '../utils/atomic-write';
 import { createSwarmTool } from './create-tool';
 
@@ -77,6 +82,33 @@ const RecordRecurrenceSweepArgsSchema = z
 	})
 	.strict();
 
+function redactReference<T extends { ref: string; note?: string }>(
+	entry: T,
+	directory: string,
+): T {
+	const redactedRef = redactEvidenceField(entry.ref, 500);
+	// A long relative location can resemble base64. Only consult the
+	// path-aware redactor for that ambiguous shape; other marker families
+	// and unchanged references do not trigger a filesystem lookup.
+	const base64Marker = '[REDACTED:base64]';
+	const onlyBase64WasRedacted =
+		redactedRef.includes(base64Marker) &&
+		!/\[REDACTED|<redacted/i.test(redactedRef.replaceAll(base64Marker, ''));
+	const ref =
+		onlyBase64WasRedacted &&
+		redactLocationPath(directory, entry.ref) === entry.ref &&
+		verifiedEvidenceLocationIsSafe(entry.ref)
+			? entry.ref
+			: redactedRef;
+	return {
+		...entry,
+		ref,
+		...(entry.note !== undefined
+			? { note: redactEvidenceField(entry.note, 1000) }
+			: {}),
+	};
+}
+
 export async function executeRecordRecurrenceSweep(
 	args: unknown,
 	directory: string,
@@ -117,14 +149,34 @@ export async function executeRecordRecurrenceSweep(
 
 	const receipt: Record<string, unknown> = {
 		issueNumber: data.issueNumber,
-		defectClass: data.defectClass,
+		defectClass: noDefectClass
+			? data.defectClass
+			: redactEvidenceField(data.defectClass, 1000),
 		timestamp: new Date().toISOString(),
 	};
-	if (data.justification) receipt.justification = data.justification;
-	if (data.predicates) receipt.predicates = data.predicates;
-	if (data.dispositions) receipt.dispositions = data.dispositions;
-	if (data.guardrail) receipt.guardrail = data.guardrail;
-	receipt.relatedProblems = data.relatedProblems;
+	if (data.justification) {
+		receipt.justification = redactEvidenceField(data.justification, 1000);
+	}
+	if (data.predicates) {
+		receipt.predicates = data.predicates.map((predicate) =>
+			redactEvidenceField(predicate, 500),
+		);
+	}
+	if (data.dispositions) {
+		receipt.dispositions = data.dispositions.map((entry) =>
+			redactReference(entry, directory),
+		);
+	}
+	if (data.guardrail) {
+		receipt.guardrail = {
+			kind: data.guardrail.kind,
+			description: redactEvidenceField(data.guardrail.description, 2000),
+			proof: redactEvidenceField(data.guardrail.proof, 4000),
+		};
+	}
+	receipt.relatedProblems = data.relatedProblems.map((entry) =>
+		redactReference(entry, directory),
+	);
 	if (context.sessionID?.trim()) receipt.sessionId = context.sessionID.trim();
 
 	let validatedPath: string;
