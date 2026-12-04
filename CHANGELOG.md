@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.205.27](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.26...v7.205.27) (2026-12-04)
+
+
+### Bug Fixes
+
+* **db,worktree:** fix windows close-lock test and narrow post-commit reporting ([#3932](https://github.com/ZaxbyHub/opencode-swarm/issues/3932)) ([27ccbf1](https://github.com/ZaxbyHub/opencode-swarm/commit/27ccbf16b49a0c68e86487cbc6db0f13c1b027a3))
+* **db,worktree:** release closed DB handles eagerly on Windows and isolate post-commit transaction errors ([#3932](https://github.com/ZaxbyHub/opencode-swarm/issues/3932)) ([936e7f0](https://github.com/ZaxbyHub/opencode-swarm/commit/936e7f0aa4044d24738078675ec1b21757799f53))
+* **issue-trace:** address receipt redaction review findings ([1ddc194](https://github.com/ZaxbyHub/opencode-swarm/commit/1ddc1941e07b56728f6ce977bc8f7766bfdcec46))
+* **issue-trace:** complete receipt review follow-ups ([b4969d1](https://github.com/ZaxbyHub/opencode-swarm/commit/b4969d166ac31fb1936140bf4f6011c8f4e55a0b))
+* **issue-trace:** redact credentials in persisted receipts ([dca1ca0](https://github.com/ZaxbyHub/opencode-swarm/commit/dca1ca0350c5e1539e58e88c426fa98b8c01b06d))
+
 ## [7.205.26](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.25...v7.205.26) (2026-12-04)
 
 
