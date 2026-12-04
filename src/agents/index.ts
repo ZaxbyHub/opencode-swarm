@@ -173,10 +173,10 @@ function getModelForAgent(
 	const explicit = swarmAgents?.[baseAgentName]?.model;
 	if (explicit) return explicit;
 
-	// NOTE: fallback_models resolution happens at runtime in guardrails (toolAfter),
-	// not here. getModelForAgent runs once at agent creation. The guardrails hook
-	// modifies the swarmAgents config in _swarmAgentsMap directly when session.model_fallback_index > 0.
-	// The config's fallback_models array is read by guardrails to select the fallback.
+	// NOTE: fallback_models resolution happens at runtime, not here (getModelForAgent
+	// runs once at agent creation): Task routes advance via advancePendingTaskModelRoute
+	// and the primary session via advanceSessionFallbackSelection
+	// (src/models/task-model-routing.ts); neither mutates _swarmAgentsMap.
 
 	// 2. Default from constants — warn once per agent if not in config
 	const resolvedModel = DEFAULT_MODELS[baseAgentName] ?? DEFAULT_MODELS.default;

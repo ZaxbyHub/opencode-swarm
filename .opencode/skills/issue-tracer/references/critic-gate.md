@@ -25,6 +25,7 @@ Read these artifacts:
 - 03-localization-log.md
 - 04-root-cause.md
 - 05-fix-plan.md
+- 06a-findings-ledger.md (rounds 2+; reuse its finding IDs and judge only whether each named ID closed and what the plan diff introduced)
 - repro/checkpoint.manifest and every check/fixture/helper file it lists
 - both identities (`reviewed-commit`, `tree-id`) from state.md
 
@@ -70,6 +71,9 @@ APPROVE / NEEDS_REVISION / BLOCKED
 ## Scope Risk
 [Overreach, underreach, public API, migration, external service, or rollout risks.]
 
+## Findings
+[One line per finding: `PC-<n>` | class (BLOCKING, BOOKKEEPING, or CARRY with its named Phase 4.2 or 4.5 discharge) | verbatim claim. Round 1 numbers its findings from PC-1; later rounds reuse the ledger's IDs for findings it already holds and number new ones after the highest existing ID. NONE if there are no findings.]
+
 ## Required Revisions
 - [Required change or NONE]
 ```
@@ -108,7 +112,25 @@ The critic must answer:
 
 ### Revision Rules
 
-If the critic returns `NEEDS_REVISION` or `BLOCKED`: revise `05-fix-plan.md`, record the response to every critic item, and re-run the critic, appending a new `## Round N` section for each cycle. Do not present the plan as ready until blockers are resolved or explicitly escalated. **Loop bound:** after three `## Round N` sections without convergence, stop and escalate to the user with both positions and the evidence, or record the user's explicit instruction to continue past the bound, quoted verbatim. Never resolve a deadlock by rewording a blocker.
+If the critic returns `NEEDS_REVISION` or `BLOCKED`: revise `05-fix-plan.md`, record the response to every critic item, and re-run the critic, appending a new `## Round N` section for each cycle. Do not present the plan as ready until blockers are resolved or explicitly escalated. Never resolve a deadlock by rewording a blocker.
+
+**Findings ledger.** Keep `06a-findings-ledger.md` with one row per finding: `| ID | round opened | class | verbatim claim | response | status |`, where status is OPEN, CLOSED, or REOPENED. IDs are the critic's `PC-<n>`, stable for the life of the trace; pass the ledger to every round after the first. Only the critic (or a consult, below) assigns a class; the author never reclassifies a finding.
+
+**What blocks.** Only BLOCKING findings (fails AC n, data loss, regression, an unsatisfiable frozen check, or a stated plan claim shown false) and BOOKKEEPING findings prevent APPROVE. CARRY findings (real, but verifiable only against code) do not block: each names its Phase 4.2 or 4.5 discharge, its ledger ID must appear with the discharging `path:line` in `08a-recurrence-sweep.md` or `08b-implementation-review.md`, and both the Phase 4.5 reviewer and the Phase 4.6 final critic receive the CARRY rows and check each one (their prompts below say so). An undischarged CARRY row is a NEEDS_REVISION item at 4.5/4.6, never silently closed. A static-guard, sweep-breadth, mutation or test-net finding blocks at plan time only if it shows a plan claim false or an AC uncovered. When a mechanism draws findings in two rounds, prototype it in a scratch worktree before revising the prose again, and have Phase 4 port the prototype by name. Narrowing a plan claim is allowed, but map each non-claim to its AC; losing AC coverage is a scope cut, which only the owner can make.
+
+**Round 1 is full, later rounds are deltas.** Round 2 onward, send the ledger, the responses, the plan diff, and the files it references; the critic judges whether each named ID closed and whether the diff introduced new findings, and replays the frozen checks again. Every critic dispatch on a changed plan counts as a round, and the count is kept per issue number, not per slug.
+
+**Round-3 consult.** Consult an independent helper when round 3 is not APPROVE, or earlier if the same ID stays open in two consecutive rounds or a round contradicts a CLOSED ID. The orchestrator computes this trigger from `06a-findings-ledger.md`; a critic's own consult hint, when its runner emits one, is advisory only.
+- Helper: a consult-mode advisor from a model family different from both the author and the plan critic; the runner's own routing names it (in ZCode, `~/.zcode/AGENTS.md` "Second opinions and wedges"). If no such family is available, use the closest helper that differs from the plan critic and disclose the shared family in the escalation. Never the Phase 4.6 final critic: it reads `06` and must stay unanchored.
+- Inputs are paths only, never a curated summary or a preferred outcome: `01`, the acceptance-check table, `05`, `06`, `06a-findings-ledger.md`, the contract, and both identities. The helper lists what it read.
+- It returns a stall class, the smallest unblock, and one class per open ID (BLOCKING, CARRY, BOOKKEEPING, CONTRADICTS a closed ID, OWNER_DECISION, NEEDS_EXPERIMENT, NOT_SHOWN when the cited evidence shows no such consequence), each with `path:line` evidence and a falsifier. It never approves, closes a finding, waives anything, or patches; record its output in `06a-findings-ledger.md` under `## Consult (round N)`.
+- One consult per set of finding IDs; no second-opinion shopping. An earlier (round 2) consult does not stand in for the round-3 consult: when round 3 is not APPROVE, the round-3 consult covers the IDs open after round 3 that no earlier consult classed. If every such ID was already consulted, no round-3 consult runs and the Round-4 exception is unavailable.
+
+**Owner escalation.** After the consult, stop and give the owner one page: both positions, the consult's classes and unblock, and the options (a) redesign, (b) accept a quoted residual under the PR body's `## Waivers`, (c) cut scope, (d) one more round limited to named finding IDs. Quote each answer verbatim in `06a-findings-ledger.md`. Each answer authorizes one round; a standing ruling ("continue until approved", "keep going under option a") is not accepted, and no answer means stop.
+
+**Round-4 exception.** Round 4 alone may run without waiting for an owner answer when all of these hold, each checked against the consult's recorded output, not the author's judgment: the consult ran on round 3's output (a consult from an earlier round does not qualify); it classed every open ID as BLOCKING, BOOKKEEPING, or CARRY (none CONTRADICTS, OWNER_DECISION, NEEDS_EXPERIMENT, or NOT_SHOWN); its smallest-unblock action is READ or EXPERIMENT (not DECIDE or ASK_USER); and the revision applies that unblock only. Send the owner the escalation page anyway, marked "round 4 running under the exception", and record that in `06a-findings-ledger.md`. The exception never applies to round 5 or later, never applies twice in one trace, and does not run if the owner has answered or objected; if round 4 is not APPROVE, stop and wait for an owner answer as above.
+
+**Hard stop at round 6.** A second consult is allowed only at round 6, only on new IDs, and only with the owner's approval. After round 6, option (d) is gone: the owner chooses redesign, scope cut, split, or waiver.
 
 ### Delegation failure
 
@@ -135,7 +157,7 @@ Find a concrete case where the implemented patch is wrong, incomplete, overfits 
 
 ### Reviewer Inputs (strict)
 
-The reviewer receives ONLY: the full diff, `04-root-cause.md`, `07-approved-plan.md`, `08-test-results.md`, `08a-recurrence-sweep.md`, and the files the diff touches. It is NOT given the implementer's `05-fix-plan.md` reasoning or `06-critic-review.md` narrative - those can anchor the reviewer to the implementer's framing. Open the touched files; do not trust summaries.
+The reviewer receives ONLY: the full diff, `04-root-cause.md`, `07-approved-plan.md`, `08-test-results.md`, `08a-recurrence-sweep.md`, the CARRY rows of `06a-findings-ledger.md` (ID, verbatim claim, named discharge point; not the rest of the ledger), and the files the diff touches. It is NOT given the implementer's `05-fix-plan.md` reasoning or `06-critic-review.md` narrative - those can anchor the reviewer to the implementer's framing. Open the touched files; do not trust summaries.
 
 ### Preferred Invocation
 
@@ -147,6 +169,7 @@ You are an independent implementation reviewer for an issue-tracer fix that has 
 Inputs (and only these):
 - the full diff (e.g. `git diff origin/<default-branch>...HEAD`)
 - 04-root-cause.md, 07-approved-plan.md, 08-test-results.md, 08a-recurrence-sweep.md
+- the CARRY rows of 06a-findings-ledger.md: for each CARRY ID, confirm it is discharged with a `path:line` in the diff, 08a, or 08b; an undischarged CARRY ID is a NEEDS_REVISION item
 - the files the diff touches (open them; do not trust summaries)
 
 Find, with concrete evidence:
@@ -217,7 +240,7 @@ If no independent subagent is available, write `08b-implementation-review.md` us
 
 ### Revision Rules
 
-Resolve every `NEEDS_REVISION`/`BLOCKED` item by changing code or capturing real evidence, then re-review. Do not downgrade a blocker by rewording it. Record the response to every reviewer item in `08b-implementation-review.md`. **Loop bound:** after three reviewer/critic revision cycles without convergence, stop and escalate to the user with both positions and evidence.
+Resolve every `NEEDS_REVISION`/`BLOCKED` item by changing code or capturing real evidence, then re-review. Do not downgrade a blocker by rewording it. Record the response to every reviewer item in `08b-implementation-review.md`. **Loop bound:** after three reviewer/critic revision cycles without convergence, consult first, then stop and escalate to the user with both positions, the evidence and the consult. The helper is a consult-mode advisor from a model family different from both the author and the gate you are stuck against, as the runner's routing names it (in ZCode, `~/.zcode/AGENTS.md` "Second opinions and wedges"); give paths only, one consult per set of findings, and never treat the consult as an approval. Each owner answer authorizes one more cycle, and no answer means stop.
 
 ## Final Critic (Phase 4.6)
 
@@ -239,6 +262,7 @@ Inputs:
 Check:
 - the reviewer approval is on the latest diff (matching SHA/hash), not an earlier state
 - every NEEDS_REVISION/BLOCKED reviewer item was actually fixed and re-reviewed
+- every CARRY ID in 06a-findings-ledger.md is discharged with a `path:line` in the diff, 08a, or 08b; an undischarged CARRY ID means NEEDS_REVISION
 - docs, release notes, package metadata, CLI/API claims, and tests match the implemented behavior
 - the Phase 4.2 guardrail exists and demonstrably bites
 - every acceptance criterion maps to concrete evidence
@@ -269,6 +293,9 @@ APPROVE / NEEDS_REVISION / BLOCKED
 ## Acceptance criteria evidence
 [For every numbered AC: the exact evidence (command + output, or test name) that closes it. An AC with no evidence blocks APPROVE.]
 
+## CARRY discharge
+[One line per CARRY ID in 06a-findings-ledger.md: the `PC-<n>` ID and the discharging `path:line` (in the diff, 08a, or 08b). NONE if the ledger has no CARRY rows. `trace-check.sh phase 4.6` (rule `final-carry-discharged`) fails when a CARRY ID has no line here carrying a `path:line`.]
+
 ## Deferred / Scoped-Out / Unwired
 [Any work silently deferred, scoped out, or left unwired. State NONE only if truly none.]
 
@@ -289,4 +316,4 @@ If no independent critic is available, write `09-final-critic.md` with the same 
 - `NEEDS_REVISION`: one or more code, docs, tests, or evidence changes are required before closure.
 - `BLOCKED`: the completion claim depends on missing context or an unresolved decision.
 
-Any edit after final critic approval invalidates the approval. Re-run implementation review when the edit changes the diff, then re-run the final critic. **Loop bound:** after three reviewer/critic revision cycles without convergence, stop and escalate to the user with both positions and evidence.
+Any edit after final critic approval invalidates the approval. Re-run implementation review when the edit changes the diff, then re-run the final critic. **Loop bound:** after three reviewer/critic revision cycles without convergence, consult first, then stop and escalate to the user with both positions, the evidence and the consult. The helper is a consult-mode advisor from a model family different from both the author and the gate you are stuck against, as the runner's routing names it (in ZCode, `~/.zcode/AGENTS.md` "Second opinions and wedges"); give paths only, one consult per set of findings, and never treat the consult as an approval. Each owner answer authorizes one more cycle, and no answer means stop.

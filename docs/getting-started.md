@@ -103,7 +103,7 @@ The OpenCode GUI or TUI will open. You're now ready to use a Swarm architect.
 
 ## Step 4 — Confirm the Architect Agent
 
-The installer reduces native-agent conflicts, but you should still confirm that the active agent is a Swarm architect before starting work.
+Fresh installs set `auto_select_architect: true`, so the architect is normally selected for you. Still confirm that the active agent is a Swarm architect before starting work (if you set `auto_select_architect` to `false` or wrote your config by hand, select it yourself).
 
 **On OpenCode desktop (GUI):**
 1. Look for an **agent/mode dropdown** in the top toolbar or sidebar (usually labeled "Agent" or "Mode")
@@ -312,7 +312,7 @@ adding `opencode-swarm` to your plugin list, update to the latest published
 version (`bunx opencode-swarm update`). The pre-fix sidecar ran a synchronous
 workspace scan during plugin init that blocked Desktop's `await server(...)`
 forever. The TUI/CLI was unaffected because it tolerates the blocking init.
-Issue [#704](https://github.com/zaxbysauce/opencode-swarm/issues/704).
+Issue [#704](https://github.com/ZaxbyHub/opencode-swarm/issues/704).
 
 ### "I'm stuck or something seems broken"
 
@@ -334,7 +334,7 @@ ls -la .swarm/
 
 ### "How do I disable swarm mode?"
 
-Swarm only runs if you explicitly select a Swarm architect. Selecting the default `Build` or `Plan` modes bypasses the plugin entirely.
+Swarm only runs when a Swarm architect is the active agent (automatic on fresh installs with `auto_select_architect: true`; otherwise select it explicitly). Selecting the default `Build` or `Plan` modes bypasses the plugin entirely.
 
 ### "Where can I ask for help?"
 
