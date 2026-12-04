@@ -24,16 +24,17 @@ breadth stays fast and cheap. It complements — never replaces — the gates in
 |---|---|---|---|
 | Explorer (mapping, candidate findings) | `Explore` when read-only suffices | Cheaper/faster tier acceptable; low–medium effort | Recall-bound, not reasoning-bound; the reviewer gate catches misses |
 | Implementer (scoped edits) | `general-purpose` | Medium–high effort | Edits need project conventions (CLAUDE.md context) |
-| Plan critic (Phase 3) | `swarm-plan-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Independently challenges the plan before approval |
-| Reviewer (independent validation) | `swarm-reviewer` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Precision-bound; false approvals are the expensive failure |
-| Critic (final challenge) | `swarm-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Last line of defense |
-| Counsel | `swarm-counsel` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the dispatch record carrying the type used and reason | Independent counsel role |
+| Plan critic (Phase 3) | `swarm-plan-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Independently challenges the plan before approval |
+| Reviewer (independent validation) | `swarm-reviewer` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Precision-bound; false approvals are the expensive failure |
+| Critic (final challenge) | `swarm-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Last line of defense |
+| Counsel | `swarm-counsel` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Independent counsel role |
 
 Hard rule: economize on explorers, never on gate roles. Do not put a gate
 role on the implementer's model or below high effort. Use each harness's
-dedicated role agent type; `general-purpose` is only a disclosed fallback,
-and the dispatch record carries the type actually used and the reason. If no
-role type is available, stop rather than silently weakening the gate.
+dedicated role agent type; `general-purpose` is only a disclosed fallback.
+Record the reason under `## Delegation failure`; the dispatch record carries the
+type actually used. If no role type is available, stop rather than silently
+weakening the gate.
 
 ## Fan-out discipline
 

@@ -2,7 +2,7 @@
 
 This reference drives three independent gates: the Phase 3 plan critic, the Phase 4.5 implementation review, and the Phase 4.6 final critic. Each is adversarial and independent - it does not improve wording; it tries to prove the work is not done. None of them writes production code.
 
-Every verdict artifact records two identity lines, `reviewed-commit:` and `tree-id:`, under `## Reviewed SHA / diff hash`; under protocol `3.1.0`, the orchestrator adds its dispatch line immediately after them (three lines total), while protocol `3.0.0` keeps the two identity lines. `trace-check.sh` requires the identity values to equal the corresponding `## Gates` row's `reviewed-commit`/`tree-id` cells for that gate (plan-critic for `06-critic-review.md`, implementation-review for `08b-implementation-review.md`, final-critic for `09-final-critic.md`). Closure requires the final-approval identities to equal the shipped HEAD; a later edit invalidates the approval and re-runs the affected gate. Freshness is checked by comparing identities, never by recollection.
+Every verdict artifact records two identity lines, `reviewed-commit:` and `tree-id:`, under `## Reviewed SHA / diff hash`; under protocol `3.1.0`, the orchestrator adds its dispatch line in the Reviewed section (the validator requires exactly one valid record there, and placing it immediately after `tree-id:` is the convention), while protocol `3.0.0` keeps the two identity lines. `trace-check.sh` requires the identity values to equal the corresponding `## Gates` row's `reviewed-commit`/`tree-id` cells for that gate (plan-critic for `06-critic-review.md`, implementation-review for `08b-implementation-review.md`, final-critic for `09-final-critic.md`). Closure requires the final-approval identities to equal the shipped HEAD; a later edit invalidates the approval and re-runs the affected gate. Freshness is checked by comparing identities, never by recollection.
 
 The invocation id is the dispatch tool's identifier returned at launch (on ZCode, the `Agent` launch result's `agentId`, form `agent_<uuid>`; other runners use their agent/task/session id, not verified here). If the runner returns no identifier, no record is written and the gate fails. Before any fallback pass, attempt delegation and record the verbatim tool-call error, or quote the user/session text forbidding subagents. If authorization is merely unclear and the session is interactive, ask the user. Under protocol `3.1.0`, a self-pass cannot carry a dispatch record and therefore cannot pass; it is available to `3.0.0` traces only. With no independent subagent available on `3.1.0`, stop the trace and record why in `state.md`. A failed `general-purpose` attempt is never recorded as the producer of an artifact it did not produce.
 
@@ -116,7 +116,7 @@ If the critic returns `NEEDS_REVISION` or `BLOCKED`: revise `05-fix-plan.md`, re
 
 If delegation genuinely fails, the artifact must contain `## Delegation failure` with a fenced block holding the verbatim tool-call error. Under protocol `3.1.0`, a self-pass cannot carry a dispatch record and cannot pass; fallback self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as artifact producer. The validator checks only that the section and fenced block are present; distinguishing real tool-call output from invented prose is a reviewer/critic judgment, not something a grep can certify.
 
-The orchestrator saves the returned document as `06-critic-review.md` and, while saving, inserts `dispatch: subagent_type=<type> invocation=<id>` on the line immediately after `tree-id:` in the Reviewed section, copied verbatim from its own dispatch call. The dispatched agent is given nothing to copy and never writes the record; the record is the orchestrator's account of its call, not proof of routing.
+The orchestrator saves the returned document as `06-critic-review.md` and, while saving, inserts `dispatch: subagent_type=<type> invocation=<id>` in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention), copied verbatim from its own dispatch call. The dispatched agent is given nothing to copy and never writes the record; the record is the orchestrator's account of its call, not proof of routing.
 
 ### Cross-CLI invocation
 
@@ -169,7 +169,7 @@ Find, with concrete evidence:
 - independently re-run every acceptance check yourself with `repro-check.sh run` on both the pre-fix and current trees
 - verify `repro-check.sh verify-checkpoint`, scan for tautological checks, and (at tier M/L, any risk trigger, or any NEW-SURFACE row) run the revert/mutation probe from `references/acceptance-checks.md`
 
-When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'; this verifies the local manifest/table/tree digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began.
+When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'`; this verifies the local manifest/table/tree digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began.
 
 Return exactly:
 
@@ -213,7 +213,7 @@ APPROVE / NEEDS_REVISION / BLOCKED
 - [Required change or NONE]
 ```
 
-The orchestrator writes `08b-implementation-review.md` and inserts the dispatch line immediately after `tree-id:` in Reviewed from its own call. The dispatched agent has nothing to copy and never writes the record; it is the orchestrator's account, not proof of routing. No returned identifier means no record and a failed gate.
+The orchestrator writes `08b-implementation-review.md` and inserts the dispatch line in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention) from its own call. The dispatched agent has nothing to copy and never writes the record; it is the orchestrator's account, not proof of routing. No returned identifier means no record and a failed gate.
 
 ### Fallback Invocation
 
@@ -291,7 +291,7 @@ APPROVE / NEEDS_REVISION / BLOCKED
 - [Required change or NONE]
 ```
 
-The orchestrator saves the returned document as `09-final-critic.md` and, while saving, inserts `dispatch: subagent_type=<type> invocation=<id>` immediately after `tree-id:` in Reviewed, copied verbatim from its call. The agent receives nothing to copy and never writes the record; it is the orchestrator's account, not proof of routing. No returned identifier means no record and a failed gate.
+The orchestrator saves the returned document as `09-final-critic.md` and, while saving, inserts `dispatch: subagent_type=<type> invocation=<id>` in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention), copied verbatim from its call. The agent receives nothing to copy and never writes the record; it is the orchestrator's account, not proof of routing. No returned identifier means no record and a failed gate.
 
 ### Fallback Invocation
 
