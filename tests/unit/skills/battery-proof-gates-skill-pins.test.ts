@@ -57,7 +57,7 @@ describe('issue-tracer cluster-preflight + generator skill pins (#3605 AC2/AC3)'
 			'.claude/skills/issue-tracer/SKILL.md',
 			'.agents/skills/issue-tracer/SKILL.md',
 		]) {
-			expect(read(relative)).toContain('version: 3.0.4');
+			expect(read(relative)).toMatch(/^\s*version: 3\.0\.4\s*$/m);
 		}
 	}, 30_000);
 });
