@@ -1095,7 +1095,7 @@ plan_progress_recorded() {
     esac
     seen="$seen$text"$'\n'
     need="$(grep -cxF -- "$text" <<< "$seen" || true)"
-    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; i = index(tolower(s), tolower(t)); if (i == 0) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,|—|→)?[ \t]*(converging|stalled)([^a-z]|$)/) c++ } END { print c + 0 }' <<< "$section")"
+    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; sub(/^[-+> \t]*/, "", s); sub(/^[0-9]+[.)][ \t]*/, "", s); i = index(tolower(s), tolower(t)); if (i != 1) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|\(|,|—|→)?[ \t]*(converging|stalled)[ \t.]*$/) c++ } END { print c + 0 }' <<< "$section")"
     [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"

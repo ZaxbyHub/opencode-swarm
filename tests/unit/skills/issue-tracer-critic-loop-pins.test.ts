@@ -92,7 +92,7 @@ describe('issue-tracer plan-critic loop', () => {
 			'0. The breaker: round 12, or the last round an option-(d) answer granted, whichever is later.',
 		);
 		expect(gate).toContain(
-			'1. CONVERGING: run the next round. No consult and no owner question.',
+			'1. CONVERGING, unless this is round 6 or later and no step-2 consult has run yet in this trace: run the next round. No consult and no owner question.',
 		);
 		expect(gate).toContain(
 			'The critic must show the observation that proves the consult wrong, or reclassify or close the finding itself.',

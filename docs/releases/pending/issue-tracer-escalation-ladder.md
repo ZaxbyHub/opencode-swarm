@@ -43,8 +43,9 @@ replaced by an escalation ladder that tries other agents first:
   the same way as `final-carry-discharged`.
 
 Both ledger rules now tell ledger rows from consult output by shape: a row
-with a status cell (OPEN, CLOSED or REOPENED) is always read, and only rows
-without one inside a `Consult` section are skipped. Before, every row from a
+with six or more cells, or a status cell (OPEN, CLOSED or REOPENED), is
+always read, and only shorter rows without a status inside a `Consult`
+section are skipped. Before, every row from a
 `## Consult` heading to the next `## ` heading was skipped, so ledger rows
 appended after a consult under a `###` heading or no heading, and indented
 rows, were never read and an undischarged CARRY row could pass phase 4.6.

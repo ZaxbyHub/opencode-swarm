@@ -161,6 +161,23 @@ describe('trace-check.sh phase 3 progress record (plan-progress-recorded)', () =
 		expect(phase3(rounds, ledgerWith(`${P2} — CONVERGING`)).out).toContain(OK);
 	});
 
+	test('a prefixed copy, or fields after the result word, do not count', () => {
+		for (const copy of [
+			`note: ${P2} -> CONVERGING`,
+			`${P2} -> CONVERGING extra=1`,
+		]) {
+			const result = phase3(
+				`## Round 1
+x
+## Round 2
+${P2}
+`,
+				ledgerWith(copy),
+			);
+			expect(result.out).toMatch(/FAIL plan-progress-recorded: .* round-2$/m);
+		}
+	}, 300_000);
+
 	test('a result word extended by letters does not count as the result', () => {
 		const result = phase3(
 			`## Round 1\nx\n## Round 2\n${P2}\n`,
