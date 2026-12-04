@@ -70,7 +70,6 @@ const CLASSIFIED: Record<string, string> = {
 		'ordering: leanRunnerFallbackScopeRunSeq gives each runner instance its own run ordinal for the scoped model-fallback key; scoped overrides are in-memory only (MAX_SCOPED_MODEL_OVERRIDES=256, 30-min TTL, src/models/model-override-state.ts), never persisted, never cross a restart',
 	'src/hooks/shell-write-detect.ts':
 		'bound: procsubRecursionDepth caps synchronous process-substitution body recursion (#3569, 8-level cap, restored in try/finally) — a call-stack depth guard, never persisted, never an identity',
-	'src/telemetry.ts': 'metrics: _emitCount (emit budget telemetry)',
 	'src/index.ts':
 		'metrics: instanceExitCleanupCounter / serverInitInvocations (init telemetry)',
 	'src/state.ts':
