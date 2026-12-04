@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { normalizedRelativePath } from '../../../src/review/review-file-path';
 import {
 	redactEvidenceField,
 	redactEvidenceText,
@@ -273,6 +274,65 @@ test('F-6 denied freshness read-back stores sanitized failure without override',
 	expect(receipt.freshness).toBe('fetch-failed:token=[REDACTED]');
 	expect(receipt).not.toHaveProperty('override');
 	expect(JSON.stringify(receipt)).not.toContain('fixture-secret');
+});
+
+test('normalizedRelativePath rejects Windows drive-relative segments', () => {
+	expect(normalizedRelativePath('C:top-level.ts')).toBeNull();
+	expect(normalizedRelativePath('src/C:nested.ts')).toBeNull();
+});
+
+test('F-3 recurrence writer preserves a truncation marker on near-cap proof', async () => {
+	// Before truncation marking, redaction growth silently dropped the proof's trailing sentinel.
+	const dir = makeDir();
+	const sentinel = 'PROOF_SENTINEL';
+	const prefix = 'token=synth123 ';
+	const proof =
+		prefix + 'x'.repeat(3999 - prefix.length - sentinel.length) + sentinel;
+	const result = JSON.parse(
+		await executeRecordRecurrenceSweep(
+			{
+				issueNumber: 3953,
+				defectClass: 'Credential-bearing evidence',
+				predicates: ['Inspect evidence writers'],
+				dispositions: [{ ref: 'src/evidence.ts:12', disposition: 'FIX' }],
+				relatedProblems: [{ ref: 'src/evidence.ts' }],
+				guardrail: {
+					kind: 'ci-check',
+					description: 'Check the receipt',
+					proof,
+				},
+			},
+			dir,
+		),
+	);
+	expect(result.success).toBe(true);
+	const receipt = JSON.parse(
+		readFileSync(path.join(dir, '.swarm', 'recurrence-sweep.json'), 'utf8'),
+	);
+	expect(receipt.guardrail.proof).toContain('[REDACTED:truncated]');
+	expect(receipt.guardrail.proof.length).toBeLessThanOrEqual(4000);
+	expect(receipt.guardrail.proof).not.toContain('synth123');
+});
+
+test('F-6 approved failed-fetch override persists exact sanitized value', async () => {
+	// Before receipt read-back coverage, the sanitized override suffix could be lost without a test noticing.
+	const dir = makeDir();
+	const result = JSON.parse(
+		await executeRecordBranchFreshness(
+			{
+				issueNumber: 3953,
+				freshness: 'fetch-failed:token=synth123',
+				override: 'approved token=synth123 retained-suffix',
+			},
+			dir,
+		),
+	);
+	expect(result.success).toBe(true);
+	expect(result.permits).toBe(true);
+	const receipt = JSON.parse(
+		readFileSync(path.join(dir, '.swarm', 'branch-freshness.json'), 'utf8'),
+	);
+	expect(receipt.override).toBe('approved token=[REDACTED] retained-suffix');
 });
 
 test('colon-delimited credential matching preserves clean URLs and is a fixed point', () => {

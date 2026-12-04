@@ -104,7 +104,9 @@ function redactReference<T extends { ref: string; note?: string }>(
 		...entry,
 		ref,
 		...(entry.note !== undefined
-			? { note: redactEvidenceField(entry.note, 1000) }
+			? {
+					note: redactEvidenceField(entry.note, 1000, { markTruncation: true }),
+				}
 			: {}),
 	};
 }
@@ -151,15 +153,17 @@ export async function executeRecordRecurrenceSweep(
 		issueNumber: data.issueNumber,
 		defectClass: noDefectClass
 			? data.defectClass
-			: redactEvidenceField(data.defectClass, 1000),
+			: redactEvidenceField(data.defectClass, 1000, { markTruncation: true }),
 		timestamp: new Date().toISOString(),
 	};
 	if (data.justification) {
-		receipt.justification = redactEvidenceField(data.justification, 1000);
+		receipt.justification = redactEvidenceField(data.justification, 1000, {
+			markTruncation: true,
+		});
 	}
 	if (data.predicates) {
 		receipt.predicates = data.predicates.map((predicate) =>
-			redactEvidenceField(predicate, 500),
+			redactEvidenceField(predicate, 500, { markTruncation: true }),
 		);
 	}
 	if (data.dispositions) {
@@ -170,8 +174,12 @@ export async function executeRecordRecurrenceSweep(
 	if (data.guardrail) {
 		receipt.guardrail = {
 			kind: data.guardrail.kind,
-			description: redactEvidenceField(data.guardrail.description, 2000),
-			proof: redactEvidenceField(data.guardrail.proof, 4000),
+			description: redactEvidenceField(data.guardrail.description, 2000, {
+				markTruncation: true,
+			}),
+			proof: redactEvidenceField(data.guardrail.proof, 4000, {
+				markTruncation: true,
+			}),
 		};
 	}
 	receipt.relatedProblems = data.relatedProblems.map((entry) =>

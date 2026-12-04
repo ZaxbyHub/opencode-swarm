@@ -2397,7 +2397,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/commands/issue.ts',
 		],
 		writerCitations: [
-			'record-implementation-review.ts:85 / record-issue-publication.ts:115 / record-issue-reproduction.ts:84 / record-recurrence-sweep.ts:194 — atomic single JSONs with Zod-bounded fields, persisted via atomicWriteSwarmFile (issue #2788)',
+			'record-implementation-review.ts:85 / record-issue-publication.ts:115 / record-issue-reproduction.ts:84 / record-recurrence-sweep.ts:202 — atomic single JSONs with Zod-bounded fields, persisted via atomicWriteSwarmFile (issue #2788)',
 			'record-branch-freshness.ts:109 / record-trace-validation.ts:159 / record-merge-approval.ts:82 — issue #2564 v3 receipts: atomic single JSONs via atomicWriteSwarmFile (issue #2788); trace-validation upserts one bounded entry per phase under the per-file receipt lock (tryAcquireLock, src/parallel/file-locks.ts:713)',
 			'issue-trace-state.ts:459 writeTraceState + issue.ts:361-419 — transactional trace-gated write with rollback (:375-419)',
 		],
