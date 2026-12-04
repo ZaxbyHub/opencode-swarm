@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.205.28](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.27...v7.205.28) (2026-12-04)
+
+
+### Bug Fixes
+
+* **issue-tracer:** read "still open" and a trailing OPEN cell as open in phase 4.6 ([6e85fc2](https://github.com/ZaxbyHub/opencode-swarm/commit/6e85fc20d92c1ae02929c193a30694513dcf2575))
+
 ## [7.205.27](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.26...v7.205.27) (2026-12-04)
 
 
