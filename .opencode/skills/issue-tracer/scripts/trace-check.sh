@@ -1013,14 +1013,18 @@ phase46() {
 # whose class cell, uppercased with Markdown emphasis, backticks and
 # underscores removed, matches the ERE in $2 (so TRACE_RECORD is matched as
 # TRACERECORD). A matching row whose ID is not a bare PC-<n> prints
-# "BAD:<id>". Rows may be indented. The first table under a "Consult ..."
-# heading (any level) holds the helper's advisory classes and is not read
-# (critic-gate.md: consult classes are recorded under "## Consult (round N)",
-# never in a row's class cell). The skip ends at the next heading or at the
-# first non-table line after that table, so ledger rows appended later, with
-# or without a heading, are still read.
+# "BAD:<id>". Rows are told apart by shape, not by where they sit: a row with
+# six or more cells, or whose last cell (the status) starts with OPEN, CLOSED
+# or REOPENED, is a ledger row and is always read, indented or not, in any
+# section. The status is read from the last cell, so a "|" inside a claim
+# does not hide it. Inside a "Consult" section (a heading of any level whose
+# text starts with "Consult", case-insensitive, up to the next heading
+# outside a code fence), shorter rows without a ledger status are the
+# helper's advisory output (critic-gate.md: consult classes are recorded
+# under "## Consult (round N)", never in a row's class cell) and are not
+# read. Rows inside code fences are read.
 ledger_class_ids() {
-  normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^#+[ \t]/ { skip = ($0 ~ /^#+[ \t]+Consult/); seen = 0; next } skip { if ($0 ~ /^[ \t]*\|/) seen = 1; else if (seen) skip = 0 } !skip && /^[ \t]*\|/ { id=$2; cls=$4; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
+  normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^[ \t]*(```|~~~)/ { fence = !fence; next } !fence && /^[ \t]*#+[ \t]/ { consult = (toupper($0) ~ /^[ \t]*#+[ \t]+CONSULT([ \t(:]|$)/); next } /^[ \t]*\|/ { id=$2; cls=$4; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; cells = n - 1; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", st); if (consult && cells < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
 }
 # final_ledger_discharged <09 file> <rule> <class label> <class ERE> <section heading> <reject-open yes|no>
 # Every ledger row of the class (see ledger_class_ids) must have a line under

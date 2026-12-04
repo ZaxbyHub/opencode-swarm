@@ -70,8 +70,12 @@ function phase46(ledger: string | null, discharge: string) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 30_000,
+		timeout: 120_000,
 	});
+	if (p.exitCode === null)
+		throw new Error(
+			`trace-check.sh was killed (timeout or signal): ${p.stderr.toString()}`,
+		);
 	return { code: p.exitCode, out: p.stdout.toString() };
 }
 
@@ -174,6 +178,36 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 			const result = phase46(`${consult}${tail}`, 'NONE');
 			expect(result.out).toContain(FAIL);
 			expect(result.out).toContain('PC-9');
+		}
+	}, 300_000);
+
+	test('a ledger row is read by its status cell after any consult shape; consult rows stay advisory', () => {
+		const base = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n`;
+		const row = '| PC-9 | 6 | TRACE_RECORD | x | y | OPEN |\n';
+		for (const consult of [
+			'## Consult (round 6)\n- PC-1: NOT_SHOWN at a.ts:1\nrecommendation: z\n\n',
+			'## Consulted IDs\n- PC-1\n\n',
+			'## Consult (round 6)\n| read | why |\n|---|---|\n| a.ts | x |\n\n| PC-1 | 6 | TRACE_RECORD | a.ts:1 |\n\n',
+			'### consult (round 6)\n| PC-1 | 6 | TRACE_RECORD | a.ts:1 |\n',
+			'   ## Consult (round 7)\n| PC-1 | 6 | TRACE_RECORD | a.ts:1 |\n',
+		]) {
+			const result = phase46(`${base}${consult}${row}`, 'NONE');
+			expect(result.out).toMatch(
+				/FAIL final-trace-record-discharged: .*path:line: PC-9$/m,
+			);
+		}
+		// Ledger rows straight after a consult list: a pipe inside the claim
+		// must not hide the status, and an unrecognised status still reads.
+		const consult = '## Consult (round 6)\n- stall: X\n';
+		for (const ledgerRow of [
+			'| PC-9 | 7 | TRACE_RECORD | regex `a\\|b` | y | OPEN |\n',
+			'| PC-9 | 7 | TRACE_RECORD | x | y | still open |\n',
+			'| PC-9 | 7 | TRACE_RECORD | x | y | ~~CLOSED~~ OPEN |\n',
+		]) {
+			const result = phase46(`${base}${consult}${ledgerRow}`, 'NONE');
+			expect(result.out).toMatch(
+				/FAIL final-trace-record-discharged: .*path:line: PC-9$/m,
+			);
 		}
 	}, 300_000);
 

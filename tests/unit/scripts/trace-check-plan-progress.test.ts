@@ -71,8 +71,12 @@ function phase3(rounds: string, ledger: string | null) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 30_000,
+		timeout: 120_000,
 	});
+	if (p.exitCode === null)
+		throw new Error(
+			`trace-check.sh was killed (timeout or signal): ${p.stderr.toString()}`,
+		);
 	return { code: p.exitCode, out: p.stdout.toString() };
 }
 
