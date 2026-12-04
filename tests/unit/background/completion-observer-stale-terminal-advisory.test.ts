@@ -29,7 +29,7 @@ import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
 
 const PARENT = 'ses_staleadv_parent_0000000000000001';
-// Deterministic fixture instant (test-clock discipline: no bare Date.now()).
+// Deterministic fixture instant; no real clock is read anywhere in this file.
 const FIXTURE_NOW = 1_800_000_000_000;
 
 describe('stale-terminal parent advisory (2026-12-03 field incident)', () => {
