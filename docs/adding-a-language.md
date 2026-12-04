@@ -10,7 +10,7 @@ This guide explains how to add first-class language support to opencode-swarm. T
 The repo already ships:
 - 13 profiles (TypeScript, JavaScript, Python, Rust, Go, Java, Kotlin, C#, C/C++, Swift, Dart, Ruby, PHP) in `src/lang/profiles.ts`.
 - 20 tree-sitter parser entries in `src/lang/registry.ts`.
-- 3 concrete backends (TypeScript, Python, Go) in `src/lang/backends/`.
+- 5 concrete backends (TypeScript, Python, Go, Java, PHP) in `src/lang/backends/`.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ Three registries collaborate:
 |---|---|---|---|
 | `LANGUAGE_REGISTRY` | `src/lang/profiles.ts` | High-level language profiles: build commands, test frameworks, linters, audit tooling, SAST rules, prompt constraints, tree-sitter grammar id. | 13 |
 | `languageDefinitions` | `src/lang/registry.ts` | Fine-grained tree-sitter parser entries. Intentionally has a different id space (e.g. `.tsx` → `'tsx'`, `.c` → `'c'`) because parsers are grammar-specific while profiles are dispatch-target-specific. | 20 |
-| `LANGUAGE_BACKEND_REGISTRY` | `src/lang/registry-backend.ts` | Per-language behavior overrides — `selectTestFramework`, `extractImports`, etc. When no backend is registered for a language id, the default backend (`src/lang/default-backend.ts`) is synthesized from the profile. | 3 |
+| `LANGUAGE_BACKEND_REGISTRY` | `src/lang/registry-backend.ts` | Per-language behavior overrides — `selectTestFramework`, `extractImports`, etc. When no backend is registered for a language id, the default backend (`src/lang/default-backend.ts`) is synthesized from the profile. | 5 |
 
 When the two id spaces diverge for an extension, parse identity follows the fine-grained registry id
 (e.g. `.tsx` parses with the `tsx` grammar via `resolveGrammarIdForFile` in `src/tools/syntax-check.ts`),

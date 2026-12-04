@@ -2249,7 +2249,20 @@ async function hashScopedDirtyFileAsync(
 	}
 }
 
-function captureScopedDirtyHashesSync(
+/**
+ * Capture the scoped-dirty content identities for the named files with the
+ * EXACT bounded read + stat-mode hashing the dispatch-time snapshot used.
+ *
+ * Exported for the Stage B freshness predicate's identical-content adoption
+ * check (consumer field incident 2026-12-01): for a file that is CLEAN in the
+ * working tree at settlement time, the working-tree bytes ARE the committed
+ * blob, so re-hashing it here and comparing against the dispatch-time
+ * `changedFileHashes` entry proves the current head ADOPTED the dispatch-time
+ * in-scope content verbatim (uncommitted/untracked work committed unchanged)
+ * rather than changed it. Any read failure, symlink, or over-budget file
+ * returns null and the caller keeps its fail-closed stale verdict.
+ */
+export function captureScopedDirtyHashesSync(
 	directory: string,
 	scope: string | null,
 	files: readonly string[] | null | undefined,

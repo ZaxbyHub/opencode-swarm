@@ -248,16 +248,18 @@ Activates when delegated with "Integration impact analysis" or INPUT lists contr
 
 Automatically activates during codebase reality check at plan ingestion. Uses `doc_scan` to build a manifest index of project docs, then `doc_extract` to surface relevant constraints per task using Jaccard bigram similarity scoring.
 
-#### Curator Modes
+#### Curator Agents
 
-Explorer also operates in two curator modes for phase boundary consolidation:
+Curators are four dedicated, read-only agents (`curator_init`, `curator_phase`, `curator_postmortem`, `curator_consolidation`), registered in `ALL_SUBAGENT_NAMES` (`src/config/agent-names.ts`) and built from per-role configs in `src/agents/curator-agent.ts`. They are not Explorer modes and are not dispatched by the architect via `MODE: EXPLORER`; the plugin's curator hooks invoke them at phase boundaries. Their prompts are defined in `src/agents/explorer.ts` (for example, the init prompt opens "You are Explorer in CURATOR_INIT mode"), so they share Explorer's observational persona.
 
-| Mode | Trigger | Purpose |
-|------|---------|---------|
-| `CURATOR_INIT` | Session start | Consolidates prior session knowledge into architect briefing; flags contradictions |
-| `CURATOR_PHASE` | Phase complete | Extends running digest with phase outcomes; observes workflow deviations and knowledge update candidates |
+| Agent | Trigger | Purpose |
+|-------|---------|---------|
+| `curator_init` | Session start | Consolidates prior session knowledge into architect briefing; flags contradictions |
+| `curator_phase` | Phase complete | Extends running digest with phase outcomes; observes workflow deviations and knowledge update candidates |
+| `curator_postmortem` | Project end | Synthesizes project-end evidence into an improvement agenda; consolidates knowledge and triages pending proposals |
+| `curator_consolidation` | Phase boundaries | Distills clusters of episodic memory into durable semantic facts; flags contradictions |
 
-Both curator modes are dispatched via the standard `MODE: EXPLORER` with the appropriate curator mode trigger (`CURATOR_INIT` or `CURATOR_PHASE`). Explorer uses `OBSERVATIONS` (not `KNOWLEDGE_UPDATES`) and reports with observational language — no directives.
+`curator_init` and `curator_phase` use `OBSERVATIONS` (not `KNOWLEDGE_UPDATES`) and report with observational language in the Explorer persona — no directives (`src/agents/explorer.ts`). `curator_consolidation` outputs strict JSON, and `curator_postmortem` has its own output format.
 
 #### Role Boundary Hardening (Phase 3–5)
 
@@ -406,8 +408,21 @@ MODE: CRITIC-GATE
 
 ### MODE: EXECUTE
 
+The pipeline below is the full Stage A + Stage B sequence. It is not run in full for every task: the architect prompt (`src/agents/architect.ts`, "TIERED QA GATE") classifies each task into one tier by files changed (multi-tier uses the highest; a reviewer-flagged risk escalates, never downgrades) and runs the tier's subset.
+
+| Tier | Match | Pipeline |
+|------|-------|----------|
+| 0 - Metadata | `plan.json`, `plan.md`, `context.md`, `.swarm/evidence/*`, status updates | lint + diff only. No agent, no Stage B |
+| 1 - Documentation | `*.md` outside `.swarm/`, comment-only, prompt text, README, CHANGELOG | Stage A, then Stage B = reviewer x1. No security pass, test_engineer, or adversarial pass |
+| 2 - Standard code | `src/` files not in Tier 3, tests, config, `package.json` | Full Stage A, then Stage B = reviewer x1 + test_engineer x1 (verification) |
+| 3 - Critical | `architect*.ts`, `delegation*.ts`, `guardrails*.ts`, `adversarial*.ts`, `sanitiz*.ts`, `auth*`, `permission*`, `crypto*`, `secret*`, security files | Full Stage A, then Stage B = reviewer x2 + test_engineer x2 |
+
+**Stage A** (automated tool gates, sequential: diff, syntax_check, placeholder_scan, imports, lint, build_check, pre_check_batch) and **Stage B** (agent review gates) are distinct. The architect is instructed to dispatch the reviewer and test_engineer together so Stage B runs in parallel; the runtime barrier is order-independent and advances the task to `tests_run` only when both have completed (`src/hooks/delegation-gate.ts`, Stage B parallel path ~7188-7203). When `council_mode` is enabled, Stage B is replaced by the council verdict path.
+
+**What the prompt instructs vs what the runtime enforces.** The tier classification itself is prompt-level guidance (misclassification is reported as `GATE_DELEGATION_BYPASS` by the prompt, not computed by code). The runtime enforces the per-task `required_gates` recorded in task evidence (`.swarm/evidence/{taskId}`) and the task workflow state: on the standard Stage B path, `update_task_status` with `completed` is accepted only when the required gates' durable evidence is complete AND the durable workflow state recorded in the task evidence is `tests_run` or `complete` (or the derived read-only-no-mutation gate applies), with no contradictory signals and (except on the read-only-no-mutation path) a valid review route receipt (`durable_evidence_complete`). In-memory session state can neither satisfy nor poison this gate; it is refused otherwise (`src/tools/update-task-status.ts` ~458-738). That reviewer gate is skipped in three cases: council mode (an approving, quorate council verdict at `pre_check_passed` is accepted instead), a QA-exempt phase whose `required_agents` omits `reviewer` (recorded as `forcedCompletion`), and `external_git` tasks, which complete through attestation.
+
 ```
-For each task in current phase:
+For each task in current phase (steps below show the superset across Tier 2/3; the adversarial test_engineer step is Tier 3 only and also depends on `adversarial_testing.enabled`/`scope` (default scope `all`; `security-only` runs it only for security-sensitive work), and only the reviewer and test_engineer dispatches are Stage B):
     │
     ├── Check dependencies complete
     │   └── If blocked → Skip, mark [BLOCKED]
@@ -451,7 +466,7 @@ For each task in current phase:
     │
     ├── 5h. pre_check_batch runs parallel verification (v6.10.0)
     │       ├── Runs 4 tools in parallel with p-limit (max 4 concurrent):
-    │       │   ├── lint:check (code quality verification - hard gate)
+    │       │   ├── lint:check (code quality verification - informational, does not block gates_passed)
     │       │   ├── secretscan (secret detection - hard gate)
     │       │   ├── sast_scan (security analysis - hard gate)
     │       │   └── quality_budget (maintainability metrics)
@@ -461,7 +476,7 @@ For each task in current phase:
 
     ├── 5i. @reviewer reviews (correctness, edge-cases, performance)
     │       ├── APPROVED → Continue
-    │       └── REJECTED → Retry from 5a (max 5)
+    │       └── REJECTED → Retry from 5a (up to `qa_retry_limit` rounds, default 3, range 1-10; on reaching the limit the architect consults the critic, replans or simplifies once, then escalates)
     │       └── → REQUIRED: Print approval decision
     │
     ├── 5j. @reviewer security-only pass (if file matches security globs
@@ -538,7 +553,9 @@ All tasks in phase done
 │         - Gate 4: mutation gate — reads mutation-gate.json for pass/warn/fail verdict (if enabled)
 │         - Gate 5: phase council — reads phase-council.json for approved verdict (if phase_council enabled)
 │         - Todo gate: checks each task's recorded high-priority TODO count against todo_gate.max_high_priority (blocks when exceeded and todo_gate.block_on_threshold is true; otherwise warns)
-│         - Gate 5b: architecture supervisor — reads architecture-supervisor.json (if enabled, never turbo-bypassed)
+│         - Gate 5b: architecture supervisor — reads architecture-supervisor.json (only when enabled AND mode is `gate`; never turbo-bypassed)
+│         - Full-Auto approval — requires oversight evidence when a Full-Auto v2 run is active (never turbo-bypassed)
+│         - Lean Turbo readiness — phase reviewer/critic/integrated-diff evidence while Lean Turbo is active (never turbo-bypassed)
 │         - Final review: verifies complete content-addressed auto-review evidence (gate mode only, never turbo-bypassed)
 │         - Gate 6: final council — reads final-council.json for approved verdict (if final_council enabled, last phase only, never turbo-bypassed)
 │         - Epic phase readiness — reads epic-phase-review.json for APPROVED reviewer + critic (only while an epic is open; Epic keeps Turbo off)
@@ -560,10 +577,14 @@ Every invocation first returns a versioned structured gate report containing eve
 | `mutation-test` | Evidence-based check that mutation tests achieved a passing kill rate | `MUTATION_GATE_MISSING` or `MUTATION_GATE_FAIL` | Yes |
 | `phase-council` | Evidence-based check that `submit_phase_council_verdicts` ran and approved (if `phase_council` enabled) | `PHASE_COUNCIL_REQUIRED` — no approved phase-council evidence | Yes |
 | `todo-gate` | Evidence-based check of each task's recorded high-priority TODO count against `todo_gate.max_high_priority` (blocks only when `todo_gate.block_on_threshold` is true; passes when no task has TODO evidence) | `TODO_GATE_THRESHOLD_EXCEEDED` | Yes |
-| `architecture-supervisor` (5b) | Evidence-based check that `critic_architecture_supervisor` approved cross-task coherence | `ARCHITECTURE_SUPERVISION_BLOCKED` | **No** |
+| `architecture-supervisor` (5b) | Evidence-based check that `critic_architecture_supervisor` approved cross-task coherence. Applies only when `architectural_supervision.enabled` is true AND `architectural_supervision.mode` is `gate` | `ARCHITECTURE_SUPERVISION_BLOCKED` | **No** |
 | `final-review` | Evidence-only check that the phase body persisted complete, current structured review and independent validation evidence | `FINAL_REVIEW_*` — missing/stale/incomplete evidence or confirmed anchored HIGH/CRITICAL findings | **No in gate mode** |
 | `final-council` (Gate 6) | Evidence-based check that `write_final_council_evidence` approved project completion | `FINAL_COUNCIL_REQUIRED` — no approved final-council evidence | **No** |
+| `full_auto_approval` | Full-Auto v2 only: when a Full-Auto run is active for the session, `.swarm/evidence/{phase}/` must contain approving oversight evidence (fail-closed unless `full_auto.fail_closed` is false); passes trivially when no run is active (`src/full-auto/phase-approval.ts`) | `FULL_AUTO_APPROVAL_REQUIRED` (recovery: dispatch `critic_oversight` at the phase boundary) | **No** (not part of the turbo-bypassed standard set) |
+| `lean_turbo_readiness` | Applies only while Lean Turbo is active and no epic is open: `verifyLeanTurboPhaseReady` checks the phase reviewer/critic and (by default) integrated-diff evidence per `turbo.lean.*` | `LEAN_TURBO_PHASE_NOT_READY` (opt-out: `turbo.lean.integrated_diff_required: false`) | **No** |
 | `epic_phase_readiness` | Epic Mode only (present while an epic is open): `epic_phase_review` recorded an APPROVED phase reviewer, then an APPROVED phase critic, bound to the current plan and phase evidence | `EPIC_PHASE_REVIEW_MISSING`, `EPIC_PHASE_REVIEWER_NOT_APPROVED`, `EPIC_PHASE_CRITIC_NOT_APPROVED`, `EPIC_PHASE_REVIEW_STALE`, … | **No** (Epic keeps Turbo off) |
+
+The preflight report also contains structural checks that are not listed in the table above: `critical_directives` (knowledge-enabled only), `retrospective`, `required_agents`, and `snapshot_identity` (the byte-identical snapshot check under the plan lock). See `src/tools/phase-complete.ts` for each check's reason codes.
 
 **Gate 1: Completion Verify**
 - Parses plan task descriptions for identifiers (backtick, camelCase, PascalCase, config keys)
@@ -682,13 +703,15 @@ Controls the size of tool outputs sent back to the LLM.
 
 - **truncation_enabled** – Global switch (default true).
 - **max_lines** – Default line limit for any tool output.
-- **per_tool** – Overrides `max_lines` for specific tools. `diff`, `symbols`, `search`, and `batch_symbols` are truncated by default because their outputs can be very large. `suggest_patch` uses a conservative limit since patch output is typically compact.
+- **per_tool** – Overrides `max_lines` for specific tools (it changes the limit; it does not by itself add a tool to the truncated set, and `suggest_patch` is not in the default truncated set). `suggest_patch` uses a conservative limit since patch output is typically compact.
+- **truncation_tools** – Optional list of tool names to truncate. When omitted or empty, the default set is used: `diff`, `symbols`, `bash`, `shell`, `test_runner`, `lint`, `pre_check_batch`, `complexity_hotspots`, `pkg_audit`, `sbom_generate`, `schema_drift` (`src/index.ts` `defaultTruncatableTools`). A non-empty list replaces the defaults rather than extending them. Summarizer-exempt tools are always removed from the effective set (`computeEffectiveTruncatableTools`). Note that `search` and `batch_symbols` are not in the default set, so the per-tool limits shown in the example above only take effect for them if they are added via `truncation_tools`.
 
-When truncation is active, a footer is appended to the output:
+Truncation only runs when a `tool_output` block exists in the config (`src/index.ts`, the guard just above `defaultTruncatableTools`); without it no tool output is truncated. When a tool's output is truncated, the head lines plus a 10-line tail are kept and a footer is appended (`src/utils/tool-output.ts`):
 
 ```
----
-[output truncated to {maxLines} lines – use `tool_output.per_tool.<tool>` to adjust]
+[... N lines omitted ...]
+Tool: <tool name>
+Use /swarm retrieve <id> to get the full content
 ```
 
 ### Structured Search Tool — `search` (v6.45.0)
@@ -774,15 +797,17 @@ Replaces 13 inline `replace(/^[^:]+[:.]/, '')` regex patterns that were duplicat
 
 ### Mode Detection (v6.13)
 
-Swarm now explicitly distinguishes five architect modes, which affect what injection blocks are added to the LLM prompt.
+Swarm derives which of five architect modes the session is in from the current plan state (`detectArchitectMode`, `src/hooks/system-enhancer.ts`):
 
-| Mode | When Injected |
+| Mode | Detected when |
 |------|----------------|
-| `DISCOVER` | After the explorer finishes scanning the codebase. |
-| `PLAN` | When the architect writes or updates the plan. |
-| `EXECUTE` | During task implementation (the normal pipeline). |
-| `PHASE-WRAP` | After all tasks in a phase are completed, before docs are updated. |
-| `UNKNOWN` | Fallback when the current state does not match any known mode. |
+| `DISCOVER` | No plan exists yet. |
+| `EXECUTE` | Any task in the plan is `in_progress`. |
+| `PHASE-WRAP` | A plan exists, no task is `in_progress`, and no task is `pending`. |
+| `PLAN` | Otherwise: a plan exists, no task is `in_progress`, and at least one task is `pending`. |
+| `UNKNOWN` | Fallback when the plan cannot be read or parsed. |
+
+In practice the detected mode only gates prompt injection: plan and context injection blocks are suppressed during `DISCOVER` and applied in every other mode. Mode detection has no effect on tool output truncation, which runs independently after each tool call.
 
 
 The Architect workflow uses explicit **MODE** labels internally to distinguish architect execution phases from project plan phases:
@@ -820,14 +845,14 @@ This ensures:
 On gate failure, emit structured rejection:
 
 ```
-RETRY #{count}/5
+RETRY #{count}/{qa_retry_limit}
 FAILED GATE: {gate_name}
 REASON: {specific failure}
 REQUIRED FIX: {actionable instruction}
 RESUME AT: {step_5x}
 ```
 
-**Failure Counting**: Track retry count, escalate to user after 5 failures.
+**Failure Counting**: Track retry count against `qa_retry_limit` (config default 3, range 1-10; `src/config/schema.ts`). On reaching the limit the architect prompt says to consult the critic, replan or simplify once, then escalate to the user with the full failure history. The limit is injected into the architect prompt as `QA_RETRY_LIMIT`; it is prompt-level, not a hard runtime counter.
 
 ### Anti-Exemption Rules (v6.11)
 
@@ -1034,32 +1059,33 @@ Swarm uses file locking to prevent concurrent writes from corrupting shared stat
 
 ### Implementation
 
-- **Library**: `proper-lockfile` with automatic retries (F-09): `retries: { retries: 5, minTimeout: 10, maxTimeout: 500, factor: 2 }` — 5 retries with exponential backoff from 10ms to 500ms; a held lock is considered stale after `LOCK_TIMEOUT_MS` (5 minutes)
+- **Mechanism**: an exclusive-create (`wx`) `<sha256>.lck` file under the locks directory that holds an owner payload (owner pid and nonce), in `src/parallel/file-locks.ts`; up to 5 acquire attempts with short backoff (10ms→80ms between attempts); acquisition breaks only a lock whose owner pid is provably dead. A lock whose owner process is still alive is never removed because of its age. All agents run inside the same plugin process, so they share one pid. Release is identity-fenced so a lock is only unlinked by its owner.
 - **Lock acquisition**: `tryAcquireLock(directory, filename, agentName, taskId)` before every write to a shared state file
-- **Lock release**: `_release()` called in a `finally` block to ensure cleanup even on error
+- **Lock release**: the release callback is called in a `finally` block to ensure cleanup even on error
 - **Tagging**: Each lock records the agent name and task context for diagnostics
 
 ### Protected Files
 
 | File | Tool | Lock Behavior |
 |------|------|---------------|
-| `.swarm/plan.json` | `update_task_status` | Exclusive lock acquired before calling `updateTaskStatus()`. Lock losers return `success: false` with `recovery_guidance: "retry"`. |
+| `.swarm/plan.json` | `update_task_status` | Exclusive lock acquired before calling `updateTaskStatus()`. Lock losers return `success: false` with retry guidance in `recovery_guidance`. |
+| `.swarm/plan.json` | `phase_complete` | Exclusive lock acquired before the phase transition is committed. On contention nothing is committed and the call returns `success: false` with `reason: "PHASE_COMMIT_LOCKED"` and `recovery: { kind: "retry", action: "phase_complete" }`; a lock-acquisition filesystem error returns `PHASE_COMMIT_LOCK_ERROR` (`src/tools/phase-complete.ts`). |
 | `.swarm/events.jsonl` | `phase_complete` (and every other core event producer) | Appends go through the core event store seam (`src/events/core-events.ts`), which holds the exclusive `.swarm/events.lock` (`wx` create, 5-min stale-break, bounded ~100 ms retry) for EVERY write — appends, compaction, and the authority-index update. On sustained contention the seam throws a typed `CORE_EVENT_STORE_LOCKED` that producers map onto their own contracts (operational producers catch+warn; the retry-escalation and repair-audit producers hard-fail with their pre-existing audit-locked codes). No producer ever appends without the store lock (issue #2039). |
 
 ### `update_task_status` Lock Semantics
 
 ```
-Caller A: tryAcquireLock(plan.json) → acquired=true → write → _release()
-Caller B: tryAcquireLock(plan.json) → acquired=false → returns { success: false, recovery_guidance: "retry" }
+Caller A: tryAcquireLock(plan.json) → acquired=true → write → release
+Caller B: tryAcquireLock(plan.json) → acquired=false → returns { success: false, recovery_guidance: <retry guidance> }
 ```
 
-Only one call wins. The loser receives:
+Only one call wins. The loser receives (the holder is named only generically):
 ```json
 {
   "success": false,
-  "message": "Task status write blocked: plan.json is locked by architect (task: update-task-status-1.1-1234567890)",
+  "message": "Task status write blocked: plan.json is locked by another agent (task: unknown)",
   "errors": ["Concurrent plan write detected — retry after the current write completes"],
-  "recovery_guidance": "Wait a moment and retry update_task_status. The lock will expire automatically if the holding agent fails."
+  "recovery_guidance": "Wait a moment and retry update_task_status. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty, unreadable or malformed lock file is broken automatically once it is more than 5 minutes old."
 }
 ```
 
@@ -1070,12 +1096,12 @@ The architect should retry after a short delay. Sequential calls (no contention)
 Tasks execute serially by default (concurrent coders run only for provably disjoint v8 task groups or an Epic Mode wave, each in its own worktree), but the architect may dispatch multiple concurrent agent sessions or tool calls that race on plan/event file writes. Locking provides a second layer of protection against corruption from:
 
 1. Concurrent `update_task_status` calls from different sessions
-2. `phase_complete` concurrent appends to `events.jsonl`
+2. `phase_complete` concurrent `plan.json` commits and `events.jsonl` appends
 3. Race conditions during session rehydration or recovery
 
 ### Lock Recovery
 
-If the lock holder crashes, the OS or lock library will eventually clean up the stale lock file. On retry, the next call will acquire the lock and proceed. Swarm does not auto-retry on lock contention — the architect receives the error and decides when to retry.
+If a lock-holding process crashes, its lock is broken on a later acquire attempt once its owner pid is provably dead. A lock file that is empty, unreadable or malformed (for example, left by a crash before its owner was written) is broken on a later acquire attempt once it is more than 5 minutes old. A lock whose owner pid is alive is never expired by age, so a hung (but still running) holder keeps the lock until it releases it or the process exits. Beyond the internal 5-attempt acquire loop, Swarm does not retry on lock contention — the architect receives the error and decides when to retry. The `events.jsonl` completion event for `phase_complete` is appended after the phase transition commits and the `plan.json` lock is released; a failed append does not undo the transition and is reported as a warning.
 
 ---
 
@@ -1147,23 +1173,13 @@ Agent times out or errors:
 
 ### Model Fallback (v6.33)
 
-When an agent encounters a transient model error (rate limit, 429, 503, timeout, overloaded, model not found), the guardrails hook detects the failure and triggers fallback behavior:
+When a provider returns a transient model error (rate limit, 429, 503, timeout, overloaded, model not found, quota), fallback advancement is performed by the event handler in `src/index.ts` (~4097-4165), not by the guardrails `toolAfter` hook:
 
-**Detection:** The `toolAfter` hook in `guardrails/index.ts` checks for null/undefined tool output combined with error messages matching `TRANSIENT_MODEL_ERROR_PATTERN`:
+1. The error text is classified with `classifyProviderFailure` / `isRetryableProviderFailure` (`TRANSIENT_MODEL_ERROR_PATTERN` lives in `src/utils/provider-error-classification.ts`).
+2. For a subagent Task dispatch that has a registered route, the handler calls `advancePendingTaskModelRoute` (`src/models/task-model-routing.ts`, `src/index.ts` ~4025-4036) to advance the route's chain; this routed branch pushes no `MODEL FALLBACK` advisory (on v2 hosts it may rewrite the registered agent's model for sticky-eligible errors). Otherwise, for a role with configured `fallback_models` on the primary session, `advanceSessionFallbackSelection` (`src/models/task-model-routing.ts`) advances a per-session, role-scoped fallback chain.
+3. On that primary-session branch only (`src/index.ts` ~4136, ~4162), a `MODEL FALLBACK: [primary-model-fallback:<role>]` (or `...-exhausted:<role>`) advisory is pushed to `session.pendingAdvisoryMessages`, and the advanced model is applied at the next chat-message boundary (or by rewriting the registered agent's model on v2 hosts).
 
-```typescript
-const TRANSIENT_MODEL_ERROR_PATTERN =
-  /rate.?limit|429|503|timeout|overloaded|model.?not.?found|temporarily unavailable|server error/i;
-```
-
-**Behavior on transient error:**
-1. Increment `session.model_fallback_index` (position in fallback_models array)
-2. Set `session.modelFallbackExhausted = true` (prevents advisory spam)
-3. Inject `MODEL FALLBACK` advisory into `session.pendingAdvisoryMessages`
-
-**Behavior on success:**
-- Reset `session.model_fallback_index = 0`
-- Reset `session.modelFallbackExhausted = false`
+**Not currently wired:** the session fields `model_fallback_index` and `modelFallbackExhausted` (`src/state.ts`) are never incremented or set to `true` by any production code path. The only writers are initialization, snapshot restore, and the reset to `0`/`false` at `src/hooks/guardrails/index.ts` ~1865-1867, so `model_fallback_index` is always `0`. Earlier versions of this document described a counter-based advancement driven by those fields; that does not happen. The fallback chain state lives in the task-model-routing session selection instead.
 
 **Configuration:** Per-agent `fallback_models` array (max 3) in `AgentOverrideConfigSchema`:
 
@@ -1891,8 +1907,8 @@ Architect-only tool that pre-declares which files a coder delegation is allowed 
 - When a coder Task delegation is dispatched, `modifiedFilesThisCoderTask` resets to `[]`.
 
 **Checking (`guardrails/index.ts` toolAfter):**
-- After a coder Task delegation completes, `modifiedFilesThisCoderTask` is compared against `declaredCoderScope`.
-- If `declaredCoderScope` is non-null and more than 2 files in `modifiedFilesThisCoderTask` are outside the declared scope: `session.lastScopeViolation` is set to a message listing the undeclared file paths.
+- After a coder Task delegation completes, the files modified in that coder generation (`exactGenerationFiles`, `guardrails/index.ts` ~1532) are compared against `declaredCoderScope`.
+- If `declaredCoderScope` is non-null and at least one (`>= 1`, no tolerance) of those files is outside the declared scope: `session.lastScopeViolation` is set to a message listing the undeclared file paths, `scopeViolationDetected` is set, and a `scopeViolation` telemetry event is emitted (~1536-1553).
 - `modifiedFilesThisCoderTask` resets to `[]` after the check.
 
 **Warning injection (`guardrails/messages-transform.ts`):**
@@ -1915,11 +1931,11 @@ Agent awareness tracks what each agent is doing and shares relevant context acro
   - `taskWorkflowStates: Map<string, TaskWorkflowState>` — Bounded diagnostic projection of the authoritative exact-task state machine. States: `'idle' | 'coder_delegated' | 'pre_check_passed' | 'reviewer_run' | 'tests_run' | 'rework_required' | 'complete' | 'blocked' | 'closed'`. Normal verification transitions are generation-bound; `complete`, `blocked`, and `closed` are terminal, and only the audited exact-CAS repair path returns a settled non-success task to `idle`.
   - `lastGateOutcome: { gate, taskId, passed, timestamp } | null` — Most recent gate result, populated by `guardrails/index.ts` toolAfter. Used for deliberation preamble injection in Phase 4 context engineering.
   - `declaredCoderScope: string[] | null` — Compatibility projection of the current identity-bound scope for this session. It is not independently authoritative.
-  - `lastScopeViolation: string | null` — Last scope containment violation message (Phase 5). Set when coder modifies >2 files outside declared scope; cleared after warning is injected.
+  - `lastScopeViolation: string | null` — Last scope containment violation message (Phase 5). Set when the coder modifies one or more files outside declared scope; cleared after warning is injected.
   - `modifiedFilesThisCoderTask: string[]` — File paths the architect has written during the current coder task (Phase 5). Reset to `[]` when the next coder delegation starts.
   - `scopeViolationDetected?: boolean` — One-shot flag (Phase 5). Set when a scope violation is found; cleared immediately after the warning is injected into the next architect message.
-  - `model_fallback_index: number` — Current index into the fallback_models array (v6.33). Incremented on transient model failure; resets to 0 on success.
-  - `modelFallbackExhausted: boolean` — Flag set when all fallback models have been exhausted (v6.33). Prevents advisory spam on consecutive transient errors.
+  - `model_fallback_index: number` — Reserved index into the fallback_models array (v6.33). Not currently wired: nothing increments it, so it is always 0 (see Model Fallback above); `messages-transform.ts` reads it.
+  - `modelFallbackExhausted: boolean` — Reserved exhaustion flag (v6.33). Not currently wired: nothing sets it to `true`.
 - `eventCounter: number` — Tracks events for flush threshold
 - `flushLock: Promise | null` — Serializes context.md writes
 - `resetSwarmState()` — Clears all state (used in tests)
@@ -1971,8 +1987,9 @@ Injected text is truncated to `hooks.agent_awareness_max_chars` (default: 300 ch
 plan-execution channels (plan cursor, parallel pre-check hint) are suppressed; under
 `PR_FEEDBACK`, with no gate, or when the gate belongs to a different session, everything is
 emitted. The swarm-command banner and the delegation `[NEXT]` steering are registered as
-never-suppress channels. See `docs/releases/pending/3100-gate-aware-injection-policy.md`
-for the proposed matrix (maintainer gate) and the channels left ungated.
+never-suppress channels. The proposed matrix and the channels left ungated were described in
+a pending release fragment (`3100-gate-aware-injection-policy.md`) that no longer exists in
+`docs/releases/pending/`; see the release notes under `docs/releases/` for the shipped behavior.
 
 ---
 
@@ -2130,7 +2147,7 @@ Startup service that validates and fixes configuration:
 
 **Security:** Defaults to scan-only mode. Autofix requires explicit `automation.capabilities.config_doctor_autofix = true`.
 
-**Backups:** Creates encrypted backups in `.swarm/` before auto-fix. Supports restore via `/swarm config doctor --restore <backup-id>`.
+**Backups:** Writes plaintext (unencrypted) JSON backups to `.swarm/config-backup-<timestamp>.json` before auto-fix (`writeBackupArtifact`, `src/services/config-doctor.ts` ~1150-1180). The artifact holds the full prior config content plus a hash and a preview, so treat it as sensitive as the config itself. There is no `--restore` flag on `/swarm config doctor` (`src/commands/doctor.ts` handles `--fix` only for this purpose); to roll back, restore the config from the backup file manually. `restoreFromBackup` exists as a service function but is not exposed through a doctor flag.
 
 **Startup advisory:** When the doctor runs on startup (via `config_doctor_on_startup`) and finds auto-fixable issues without autofix enabled, it emits a console-visible advisory to the user suggesting `/swarm config doctor --fix`. When autofix is enabled and fixes are applied, a confirmation advisory is shown instead.
 
@@ -2163,7 +2180,7 @@ Commands expose service functionality without blocking UI:
 | Command | Function | Security |
 |---------|----------|----------|
 | `/swarm preflight` | Run preflight checks on current plan | Safe - validation-only |
-| `/swarm config doctor [--fix] [--restore <id>]` | Config Doctor with optional auto-fix and restore | Moderate - auto-fix opt-in |
+| `/swarm config doctor [--fix]` | Config Doctor with optional auto-fix | Moderate - auto-fix opt-in |
 | `/swarm doctor tools` | Tool registration coherence, AGENT_TOOL_MAP alignment, and Class 3 binary readiness check | Safe - validation-only |
 | `/swarm sync-plan` | Force plan.md regeneration from plan.json | Safe - read-only |
 
@@ -2245,7 +2262,7 @@ Benefits:
 - 2-second polling fallback if `fs.watch` fails (network/mount issues)
 
 **Debouncing:**
-- 300ms debounce before processing changes
+- 500ms debounce (default `debounceMs`, `src/background/plan-sync-worker.ts`) before processing changes
 - Prevents multiple rapid updates from triggering unnecessary regenerations
 - Batch writes for better performance
 

@@ -20,6 +20,7 @@
  * through the mutations that happen to trip it.
  */
 
+import { expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
 	existsSync,
@@ -74,6 +75,11 @@ export const FRAGMENT_REL =
 /** The Markdown machinery the pin imports. */
 export const MARKDOWN_HELPER_REL =
 	'tests/helpers/markdown-guidance-paragraphs.ts';
+/** The shared kill-criterion helper, which owns the fragment resolution. */
+export const CRITERION_HELPER_REL =
+	'tests/helpers/mock-restore-kill-criterion.ts';
+/** The temp-dir helper the criterion helper imports. */
+export const TMPDIR_HELPER_REL = 'tests/helpers/tmpdir.ts';
 
 /**
  * Every file a mutation or a criterion probe needs in its scratch tree: the
@@ -86,6 +92,11 @@ export const RELATIVES = [
 	AGENTS_REL,
 	FRAGMENT_REL,
 	MARKDOWN_HELPER_REL,
+	// The pin imports the shared resolver, so the scratch tree has to carry
+	// it — and the temp-dir helper it imports. Without these the pin could
+	// not run in the tree at all.
+	CRITERION_HELPER_REL,
+	TMPDIR_HELPER_REL,
 ];
 
 /**
@@ -414,7 +425,6 @@ export function isScopedKill(run: PinRun, expectedTest: string): boolean {
 	const hasDiagnostic =
 		(hasExpected && hasReceived) || (hasErrorName && hasErrorMessage);
 	return (
-		failedLines.length > 0 &&
 		namesTheExpectedTest &&
 		isAssertionFailure &&
 		attributionIsUnambiguous &&
@@ -720,6 +730,35 @@ export const _internals = {
 		};
 	},
 };
+
+/**
+ * Record that a leg RAN, and only if its body completed.
+ *
+ * The body REPORTS whether it completed, so a body that returned early - not
+ * only one that threw - leaves the set untouched. The ordering is the point,
+ * so it lives here, where all three batteries can reach it and a control can
+ * exercise it.
+ */
+export function markLegRan(
+	executed: Set<string>,
+	label: string,
+	body: () => boolean,
+): void {
+	if (body() === true) executed.add(label);
+}
+
+/**
+ * Every declared leg RAN, and no other leg did.
+ *
+ * A body that was skipped, or a leg that was replaced by a duplicate of
+ * another one, leaves the set short or wrong, and the comparison says so.
+ */
+export function assertEveryLegRan(
+	executed: Set<string>,
+	labels: string[],
+): void {
+	expect([...executed].sort()).toEqual([...labels].sort());
+}
 
 /** Run the pin in a child process against the given scratch tree. */
 export function runPin(root: string): PinRun {

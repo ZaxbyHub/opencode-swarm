@@ -1984,7 +1984,8 @@ function buildSlashCommandsList(): string {
 			if (entry.details) {
 				lines.push(`  ${entry.details}`);
 			}
-			if (entry.args) {
+			// toolNoArgs: the swarm_command tool rejects args, so don't advertise them.
+			if (entry.args && !entry.toolNoArgs) {
 				lines.push(`  Args: ${entry.args}`);
 			}
 		}
@@ -2015,7 +2016,7 @@ function buildSlashCommandsList(): string {
 				if (subEntry.details) {
 					lines.push(`    ${subEntry.details}`);
 				}
-				if (subEntry.args) {
+				if (subEntry.args && !subEntry.toolNoArgs) {
 					lines.push(`    Args: ${subEntry.args}`);
 				}
 			}

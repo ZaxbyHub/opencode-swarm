@@ -2917,8 +2917,8 @@ export const GeneralCouncilConfigSchema = z
 export type GeneralCouncilConfig = z.infer<typeof GeneralCouncilConfigSchema>;
 
 // Work Complete Council configuration
-// v1 — off by default. When enabled, the architect convenes a parallel four-member
-// verification gate (critic, reviewer, sme, test_engineer) before update_task_status
+// v1 — off by default. When enabled, the architect convenes a parallel five-member
+// verification gate (critic, reviewer, sme, test_engineer, explorer) before update_task_status
 // may advance a task to complete.
 export const CouncilConfigSchema = z
 	.object({
@@ -4087,7 +4087,7 @@ export const PluginConfigSchema = z.object({
 
 	// Multiple swarms support
 	// Keys are swarm IDs (e.g., "cloud", "local", "fast")
-	// First swarm or one named "default" becomes the primary architect
+	// Only a swarm keyed "default" is unprefixed; other swarms prefix agent names with their ID
 	swarms: z
 		.record(
 			z.string().regex(/^[^_]+$/, 'Swarm ID must not contain underscores'),
@@ -4095,7 +4095,7 @@ export const PluginConfigSchema = z.object({
 		)
 		.optional()
 		.describe(
-			'Multiple swarms keyed by swarm ID (no underscores allowed). The first swarm, or one named "default", provides the primary architect.',
+			'Multiple swarms keyed by swarm ID (no underscores allowed). Only a swarm keyed "default" gets unprefixed agent names; agents of every other swarm are prefixed with its ID (for example local_architect).',
 		),
 
 	// Pipeline settings
@@ -4496,9 +4496,9 @@ export const PluginConfigSchema = z.object({
 		'PRM (Process Remediation Manager) settings.',
 	),
 
-	// Work Complete Council configuration — parallel four-member verification gate (off by default)
+	// Work Complete Council configuration — parallel five-member verification gate (off by default)
 	council: CouncilConfigSchema.optional().describe(
-		'Work Complete Council — parallel four-member verification gate, off by default.',
+		'Work Complete Council — parallel five-member verification gate, off by default.',
 	),
 
 	// Parallelization configuration (PR 1 dark foundation — disabled by default)

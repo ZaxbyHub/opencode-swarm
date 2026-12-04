@@ -332,22 +332,22 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 				? stripKnownSwarmPrefix(session.agentName) === ORCHESTRATOR_NAME
 				: false;
 
-		// #1896: model-divergence detection, scoped to the ARCHITECT/primary session
-		// (its model is the UI-driven one; swarm fallback only mutates SUBAGENT
-		// models, so this scoping avoids a false positive on a swarm-initiated
-		// switch). Two one-shot advisories: (a) a model that silently changed across
-		// an interrupt/resume, and (b) a configured architect model that the UI has
-		// overridden (expected, since the primary's configured model is intentionally
-		// not applied — surfaced so the mismatch does not silently confuse the run).
+		// #1896: model-divergence detection, scoped to the ARCHITECT/primary session.
+		// NOTE: since #2989 the primary session has its own fallback chain
+		// (advanceSessionFallbackSelection + the chat.message override in index.ts)
+		// and model_fallback_index is never incremented, so the `=== 0` gates below
+		// do NOT detect an active primary-session fallback. Two one-shot advisories:
+		// (a) a model that silently changed across an interrupt/resume, and (b) a
+		// configured architect model that the UI has overridden.
 		if (isArchitectSession && session) {
 			const { modelID, providerID } = extractModelInfo(messages);
 			if (modelID) {
 				const observedFull = providerID ? `${providerID}/${modelID}` : modelID;
 				const previousObserved = session.lastObservedModel;
 
-				// (a) Silent switch across a resume — compare like-with-like across the
-				// interrupt, gated on no swarm fallback being in play (fallback resets
-				// model_fallback_index to 0 on rehydrate, and never targets the primary).
+				// (a) Silent switch across a resume. The model_fallback_index gate is
+				// vestigial (always 0) and does not exclude a primary-session fallback
+				// switch (see NOTE above).
 				if (
 					session.sessionRehydratedAt > 0 &&
 					session.model_fallback_index === 0 &&
@@ -362,11 +362,11 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 					session.resumeModelAdvisoryDone = true;
 				}
 
-				// (b) Config-vs-UI clarification (fires once per session). Gated on
-				// no fallback in play: the guardrails toolAfter path can mutate the
-				// architect's swarmAgents model to a fallback value, and the observed
-				// model would also be that fallback — both unreliable for a
-				// "config vs UI" comparison while a fallback is active.
+				// (b) Config-vs-UI clarification (fires once per session). The
+				// model_fallback_index gate is vestigial (always 0), so this can fire
+				// while a primary-session fallback is active and report the fallback
+				// model as a UI selection (see NOTE above). Re-keying this gate on the
+				// scoped fallback selection is a separate behavior change.
 				if (
 					!session.configModelAdvisoryDone &&
 					session.model_fallback_index === 0

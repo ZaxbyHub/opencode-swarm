@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.25",
+  "tagCommit": "c9786a1c915aa15345eb6eb1fe51d6a8608b9732",
+  "targetCommitish": "c9786a1c915aa15345eb6eb1fe51d6a8608b9732",
+  "releaseBodySha256": "868a7064fa4b969a457e9e2cad47d26b5dc6699b113ea1d0645b8589a4f01519",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/fix-live-child-sweep-advisory-channel-gate-scope.md",
+      "sha256": "2f9ab8d0eb38c8b07a402aa9ce2e1d318573e7959e3d79dd7f5d1c4e27658cc6"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/telemetry-multi-project-stream-routing.md",
+      "sha256": "cac72b4fe1555f66f086a1da87893c001567f5a814e31b8a88c795139268ca22"
+    }
+  ]
+}

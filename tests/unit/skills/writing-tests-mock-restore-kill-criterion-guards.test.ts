@@ -49,6 +49,10 @@ import {
 	resultLineFor,
 	runPin,
 } from '../../helpers/mock-restore-kill-criterion';
+import {
+	EXPECTED_REJECTION_STIMULI,
+	REJECTIONS as REJECTION_ROWS,
+} from '../../helpers/mock-restore-rejections';
 
 describe('every rejection guard of the kill criterion is load-bearing', () => {
 	test('the exact-result matcher matches a name EXACTLY and nothing else', () => {
@@ -137,6 +141,22 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 		// stopped at the record would credit the wrong text.
 		const output = INTERVENING_RECORD_OUTPUT;
 
+		expectNotAKill(output);
+	});
+
+	test('the ALTERNATE pair grammar needs BOTH of its halves', () => {
+		// The criterion accepts bun's ALTERNATE diagnostic form - `Error name:`
+		// and `Error message:` - but only as a PAIR: the two lines together
+		// carry the exception's name and message. A block that carries only
+		// the message is not the diagnostic either.
+		const output = [
+			'error: expect(received).toBe(expected)',
+			'',
+			'Error message: "the message"',
+			'',
+			'      at <anonymous>',
+			`(fail) ${AGENTS_TEST} [0.50ms]`,
+		].join('\n');
 		expectNotAKill(output);
 	});
 
@@ -317,39 +337,10 @@ describe('every rejection guard of the kill criterion is load-bearing', () => {
 
 		const base = { status: 1, signal: null, error: null };
 
+		const REJECTIONS = REJECTION_ROWS;
+
 		// The positive control: a genuine assertion failure in the expected test.
 		expect(isScopedKill({ ...base, output: GENUINE }, AGENTS_TEST)).toBe(true);
-
-		const REJECTIONS: [string, Partial<PinRun>][] = [
-			['a timeout', { output: `timed out after 120000ms\n${GENUINE}` }],
-			['a per-test timeout', { output: `timeout of 5000ms\n${GENUINE}` }],
-			['a termination signal', { signal: 'SIGTERM', output: GENUINE }],
-			['a spawn error', { error: 'spawnSync ETIMEDOUT', output: GENUINE }],
-			['a null status', { status: null, output: GENUINE }],
-			['a zero status', { status: 0, output: GENUINE }],
-			[
-				'an import failure',
-				{ output: `Cannot find module '../../helpers/x'\n${GENUINE}` },
-			],
-			[
-				'a missing package',
-				{ output: `Cannot find package 'proper-lockfile'\n${GENUINE}` },
-			],
-			[
-				'no matching test files',
-				{ output: `did not match any test files\n${GENUINE}` },
-			],
-			['a missing file', { output: `ENOENT\n${GENUINE}` }],
-			[
-				'a broken program',
-				{ output: `Unhandled error between tests\n${GENUINE}` },
-			],
-			[
-				'an unexpected error',
-				{ output: `error: Unexpected token\n${GENUINE}` },
-			],
-			['a syntax error', { output: `SyntaxError\n${GENUINE}` }],
-		];
 
 		for (const [label, patch] of REJECTIONS) {
 			expect(

@@ -257,11 +257,13 @@ describe('event hook delivers trusted completions through the isolated fan-out (
 		});
 
 		// The isolated observer dispatch durably claimed and settled the
-		// completion, and the parent advisory was queued.
+		// completion; the parent advisory is durably established for the
+		// direct-injection transform (#4032 — no session-queue push).
 		const record = findByCorrelationId(directory, 'fanout-explorer');
 		expect(record?.status).toBe('completed');
 		expect(record?.terminalResult).toBeDefined();
-		expect(session.pendingAdvisoryMessages?.length).toBeGreaterThan(0);
+		expect(record?.advisoryInbox?.state).toBe('pending');
+		expect(record?.advisoryInbox?.parentSessionId).toBe('fanout-parent');
 	});
 
 	test('r14 P1-7: stage-1 consumers run in parallel — a hanging sibling does not delay a same-stage consumer', async () => {

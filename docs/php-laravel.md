@@ -125,7 +125,7 @@ When the `test_engineer` agent works on Laravel projects, it receives these cons
 
 ## Issue #308
 
-This release closes [GitHub Issue #308](https://github.com/zaxbysauce/opencode-swarm/issues/308) — PHP/Laravel Support? — with verified, CI-tested first-class PHP support and a meaningful Laravel baseline.
+This release closes [GitHub Issue #308](https://github.com/ZaxbyHub/opencode-swarm/issues/308) — PHP/Laravel Support? — with verified, CI-tested first-class PHP support and a meaningful Laravel baseline.
 
 ## Symbol-graph and `symbols` coverage for PHP (issue #1531)
 

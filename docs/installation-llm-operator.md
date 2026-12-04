@@ -85,7 +85,7 @@ If file exists:
 
 ### Step A4: Write swarm config
 
-Target file: `~/.config/opencode/opencode-swarm.json`
+Target file: `~/.config/opencode/opencode-swarm.json` (if `opencode-swarm install` already created it, merge into it and keep `auto_select_architect: true`; do not overwrite it)
 
 Use the user-approved config. If not provided, use this minimum valid config:
 
@@ -216,13 +216,13 @@ docker run --rm -it \
   -v "C:/dev/my-project:/workspace" \
   -v "C:/Users/<user>/.config/opencode:/root/.config/opencode" \
   -w /workspace \
-  node:20-bullseye bash
+  node:22-bookworm bash
 ```
 
 ### Step C2: Install runtime + plugin inside container
 
 ```bash
-npm i -g bun opencode opencode-swarm
+npm i -g bun opencode-ai opencode-swarm
 ```
 
 ### Step C3: Ensure `/workspace/opencode.json`

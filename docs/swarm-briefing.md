@@ -8,16 +8,39 @@ This document tells you — an AI model — everything you need to author a vali
 ## What Is the Swarm
 
 The Architect orchestrates a plan and delegates every coding task to the Coder.
-The Coder implements one atomic task at a time. After every task a 15-step QA
-gate verifies quality, security, and correctness before progress continues.
+The Coder implements one atomic task at a time. After every task a tiered QA
+gate verifies (Tier 3 runs a 15-step QA gate; Tier 2 runs the same sequence
+without step 13 (adversarial; step 13 also depends on `adversarial_testing.enabled`/`scope`); Tier 0/1 run a subset of the steps below), checking quality, security,
+and correctness before progress continues.
 The task must also advance through a per-task state machine — `update_task_status`
-will reject `status='completed'` unless the state has reached `tests_run`.
+will, on the standard Stage B path, reject `status='completed'` unless the required gates' durable evidence is complete and the durable workflow state is `tests_run` or `complete` (council mode, QA-exempt phases without `reviewer` in `required_agents`, and `external_git` tasks are the exceptions).
 
 ---
 
 ## Pipeline (15 Steps)
 
-Each step must pass before the next begins:
+The tier selects which of these steps run for a given task (see the tier table below).
+
+The architect classifies each task into one tier by files changed (multi-tier uses
+the highest; source of truth is the "TIERED QA GATE" section of `src/agents/architect.ts`):
+
+| Tier | Match | Pipeline |
+|------|-------|----------|
+| 0 - Metadata | `plan.json`, `plan.md`, `context.md`, `.swarm/evidence/*` | lint + diff only; no agent, no Stage B |
+| 1 - Documentation | `*.md` outside `.swarm/`, comment-only, prompt text | Stage A, then reviewer x1 only |
+| 2 - Standard code | `src/` (non-critical), tests, config, `package.json` | Full Stage A, then reviewer x1 + test_engineer x1 |
+| 3 - Critical | `architect*`, `delegation*`, `guardrails*`, `adversarial*`, `sanitiz*`, `auth*`, `permission*`, `crypto*`, `secret*`, security files | Full Stage A, then reviewer x2 + test_engineer x2 |
+
+The tier is prompt-level guidance; the runtime enforces the task's recorded
+`required_gates` and the state machine. Steps 1-7 are Stage A (automated tool
+gates, run in order). Steps 8-15 are the post-Stage-A gates; of these, the
+`reviewer` and `test_engineer` dispatches are Stage B (agent gates). The architect
+dispatches them together so they run in parallel, and the
+task reaches `tests_run` once both have completed, in either order. The adversarial
+step (13) is Tier 3 only (`src/agents/architect.ts`, "TIERED QA GATE") and is also
+controlled by `adversarial_testing.enabled`/`scope` (default scope `all`;
+`security-only` runs it only for security-sensitive work; `enabled: false` omits it). The
+sequence below is the superset across Tier 2/3; Tier 2 omits step 13:
 
 1. `diff` — detect contract changes in the git diff
 2. `syntax_check` — parse changed files; reject syntax errors
@@ -235,10 +258,15 @@ Every task now moves through a tracked workflow state:
 | `coder_delegated` | Coder Task delegation detected by `delegation-gate.ts` |
 | `pre_check_passed` | `pre_check_batch` returns `gates_passed: true` |
 | `reviewer_run` | Reviewer agent returns a verdict |
-| `tests_run` | Test engineer completes both verification and adversarial passes |
+| `tests_run` | Both the reviewer and test_engineer Stage B dispatches have completed (order-independent barrier) |
+| `rework_required` | Gate evidence shows a required gate failed; the task must be reworked |
 | `complete` | `update_task_status` accepts `status='completed'` |
+| `blocked` | Terminal: the task was blocked |
+| `closed` | Terminal: the task was closed without completing the normal path |
 
-Calling `update_task_status` with `status='completed'` will be **rejected** unless the task is in `tests_run` or `complete` state. This is a hard enforcement — not advisory.
+The authoritative type is `TaskWorkflowState` in `src/state.ts`. The in-memory session map is a cache: durable task evidence under `.swarm/evidence/` remains authoritative, so the state is not purely session-local.
+
+On the standard Stage B path, calling `update_task_status` with `status='completed'` will be **rejected** unless the required gates' durable evidence is complete AND the durable workflow state recorded in the task evidence is `tests_run` or `complete` (or the derived read-only/no-mutation gate applies), with no contradictory signals and (except on the read-only-no-mutation path) a valid review route receipt (`src/tools/update-task-status.ts` ~458-738). In-memory session state can neither satisfy nor poison this gate. This is a hard enforcement — not advisory — on that path. `update_task_status` skips this reviewer gate in three cases: council mode (an approving, quorate council verdict at `pre_check_passed` is accepted instead), a QA-exempt phase whose `required_agents` omits `reviewer` (recorded as `forcedCompletion`), and `external_git` tasks, which complete through attestation.
 
 Transitions are forward-only: attempting to go from `tests_run` back to `coder_delegated` throws `INVALID_TASK_STATE_TRANSITION`.
 
@@ -246,7 +274,7 @@ Transitions are forward-only: attempting to go from `tests_run` back to `coder_d
 
 ## Scope Enforcement (v6.21)
 
-The `FILE:` directive in a coder delegation has **runtime significance** beyond documentation: the swarm extracts its value and stores it as `session.declaredCoderScope`. After the coder task completes, if more than 2 files outside the declared scope were written, a scope violation warning fires in the next architect turn.
+The `FILE:` directive in a coder delegation has **runtime significance** beyond documentation: the swarm extracts its value and stores it as `session.declaredCoderScope`. After the coder task completes, if any file (one or more) outside the declared scope was written, a scope violation warning fires in the next architect turn.
 
 The architect can also call the `declare_scope` tool explicitly to pre-declare scope before composing the delegation text. Scope entries may be individual file paths or directory paths (all files below a directory are considered in-scope).
 

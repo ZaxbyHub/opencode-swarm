@@ -47,8 +47,9 @@
  */
 
 import { describe, expect, test } from 'bun:test';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fragmentTextOrArchive } from '../../helpers/mock-restore-kill-criterion';
 
 const ROOT = process.cwd();
 
@@ -70,6 +71,19 @@ const CONSEQUENCE_RECURSION =
 	'a mock that delegates through the live namespace re-enters itself';
 const CAPTURE_SHAPE =
 	'Capture the original exports BEFORE `mock.module` and delegate to those captures';
+/**
+ * The instruction that makes the capture shape correct: the live namespace
+ * must NOT be re-read from inside the replacement or from the restore path.
+ * It is a clause of its own, so it is pinned separately.
+ */
+const NO_LIVE_REREAD =
+	'never re-read the namespace from inside the replacement or from the restore path';
+/**
+ * The release fragment states the same instruction in its OWN wording, so it
+ * is pinned with the fragment's wording rather than the surfaces' phrasing.
+ */
+const FRAGMENT_NO_LIVE_REREAD =
+	'never re-reading the live namespace from inside the replacement or from the restore path';
 const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
 /**
  * The mechanism as the RELEASE FRAGMENT states it. The fragment is a separate
@@ -80,6 +94,13 @@ const CAPTURE_EXAMPLE = 'const realRm = realFs.rm;';
  */
 const FRAGMENT_MECHANISM =
 	'namespace read at call time or restore time returns the MOCK rather than the original module';
+/**
+ * The fragment's own RESTORE claim. The mechanism above and this clause live
+ * in the same sentence, so pinning the mechanism alone leaves the clause
+ * free to be reversed without any assertion noticing.
+ */
+const FRAGMENT_RESTORE_SEMANTICS =
+	'`mock.restore()` does not undo a `mock.module` registration';
 const RULE1_CAPTURE_SHAPE =
 	'Capture the real exports before registering the mock and delegate to those captures';
 const RULE1_SPREAD_ROLE = 'the spread above is for the OTHER exports';
@@ -101,101 +122,12 @@ function read(relative: string): string {
 	return readFileSync(join(ROOT, relative), 'utf-8');
 }
 
-/**
- * The release fragment's text, whichever of its two homes currently holds it
- * (issue #3745: a test must not depend on a pending fragment staying
- * pending). While it is pending it is the SOLE authority; once a release has
- * consumed it, the pull request that materializes that release deletes it and
- * the release's manifest claims it by path, naming the archived body that
- * carries the same text; the custom-release-notes block of that body is used,
- * without the release tool's own comment markers. Neither present: this
- * throws, so the pin can never pass on nothing.
- *
- * When several releases claim the fragment, the NEWEST tag wins — the rule
- * the repository's own consumption-aware resolver uses
- * (tests/unit/docs/ci-2552-fragments-closed-state.test.ts).
- *
- * This copy is PIN-LOCAL on purpose: issue #3855 charters the repository-wide
- * consumption-aware resolver, and extracting one here would collide with
- * that work. The mutation batteries read the same fragment through their own
- * copy in tests/helpers/mock-restore-kill-criterion.ts, and both copies carry
- * the same rule.
- */
-function fragmentTextOrArchive(relative: string): string {
-	const pending = join(ROOT, relative);
-	if (existsSync(pending)) return readFileSync(pending, 'utf-8');
-	const manifests = join(ROOT, 'docs/releases', 'manifests');
-	if (existsSync(manifests)) {
-		// The manifests are walked in DESCENDING TAG order and the scan
-		// STOPS at the first claim, so the common case — the newest release
-		// claims the fragment — costs one file read. The order is computed
-		// NUMERICALLY, so `v1.10.0` is newer than `v1.9.0`.
-		const entries = readdirSync(manifests)
-			.filter((entry) => entry.endsWith('.json'))
-			.map((entry) => ({ entry, order: tagOrder(entry) }))
-			.sort((a, b) => b.order - a.order);
-		for (const { entry } of entries) {
-			let parsed: unknown;
-			try {
-				parsed = JSON.parse(readFileSync(join(manifests, entry), 'utf-8'));
-			} catch {
-				continue;
-			}
-			const manifest = parsed as {
-				tag?: unknown;
-				fragments?: Array<{ path?: unknown }>;
-			};
-			if (typeof manifest.tag !== 'string') continue;
-			const claimed = (manifest.fragments ?? []).some(
-				(fragment) => fragment.path === relative,
-			);
-			if (!claimed) continue;
-			// This is the NEWEST claiming release, and it is the only one
-			// consulted: if its materialized body is missing the resolution
-			// FAILS CLOSED rather than falling back to an older release,
-			// whose body may no longer carry the fragment's text.
-			const archived = join(ROOT, 'docs/releases', `${manifest.tag}.md`);
-			if (!existsSync(archived)) break;
-			return customReleaseNotes(readFileSync(archived, 'utf-8'));
-		}
-	}
-	throw new Error(
-		`${relative} is neither pending nor claimed by a release manifest`,
-	);
-}
-
-/**
- * Parse `v?X.Y.Z` into a comparable number; an unparseable tag sorts lowest.
- *
- * The manifest FILE is named for its tag (`v7.205.19.json`), so the same
- * order works for a file name and for a tag.
- */
-function tagOrder(tag: string): number {
-	const match = /^v?(\d+)\.(\d+)\.(\d+)(?:\.json)?$/.exec(tag);
-	if (!match) return -1;
-	return (
-		Number(match[1]) * 1_000_000 + Number(match[2]) * 1_000 + Number(match[3])
-	);
-}
-
-const NOTES_START = '<!-- custom-release-notes:start -->';
-const NOTES_END = '<!-- custom-release-notes:end -->';
-
-/** The custom-release-notes block of a release body, or the body if unmarked. */
-function customReleaseNotes(body: string): string {
-	const start = body.indexOf(NOTES_START);
-	if (start === -1) return body;
-	const end = body.indexOf(NOTES_END, start + NOTES_START.length);
-	if (end === -1) return body;
-	return body
-		.slice(start + NOTES_START.length, end)
-		.replace(/^\n+/, '')
-		.replace(/\n+$/, '');
-}
-
 describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', () => {
 	test('AGENTS.md invariant 7 keeps every load-bearing fragment', () => {
-		const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);
+		// The paragraph is NORMALIZED before the claim matchers: the pin claims
+		// whitespace normalization, so an ordinary rewrap - including a double
+		// space inside a required phrase - must not fail it.
+		const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));
 
 		// The explicit restore semantics.
 		expect(agents).toContain(RESTORE_SEMANTICS_AGENTS);
@@ -207,12 +139,13 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// The required restore shape, and the code example that names it.
 		expect(agents).toContain(CAPTURE_SHAPE);
 		expect(agents).toContain(CAPTURE_EXAMPLE);
+		// And the instruction that forbids re-reading the live namespace.
+		expect(agents).toContain(NO_LIVE_REREAD);
 	});
 
 	test('the canonical skill keeps every load-bearing fragment', () => {
-		const limitation = paragraphContaining(
-			read(CANONICAL_SKILL),
-			SKILL_LIMITATION_MARKER,
+		const limitation = normalize(
+			paragraphContaining(read(CANONICAL_SKILL), SKILL_LIMITATION_MARKER),
 		);
 
 		expect(limitation).toContain(RESTORE_SEMANTICS_SKILL);
@@ -221,12 +154,13 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		expect(limitation).toContain(CONSEQUENCE_RECURSION);
 		expect(limitation).toContain(CAPTURE_SHAPE);
 		expect(limitation).toContain(CAPTURE_EXAMPLE);
+		// And the instruction that forbids re-reading the live namespace.
+		expect(limitation).toContain(NO_LIVE_REREAD);
 	});
 
 	test('Rule 1 keeps the spread-versus-capture distinction', () => {
-		const rule1 = paragraphContaining(
-			read(CANONICAL_SKILL),
-			SKILL_RULE1_MARKER,
+		const rule1 = normalize(
+			paragraphContaining(read(CANONICAL_SKILL), SKILL_RULE1_MARKER),
 		);
 
 		expect(rule1).toContain(RULE1_CAPTURE_SHAPE);
@@ -240,10 +174,12 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 	});
 
 	test('the two guidance surfaces state the same restore shape', () => {
-		const agents = paragraphContaining(read(AGENTS), AGENTS_MARKER);
-		const limitation = paragraphContaining(
-			read(CANONICAL_SKILL),
-			SKILL_LIMITATION_MARKER,
+		// The paragraph is NORMALIZED before the claim matchers: the pin claims
+		// whitespace normalization, so an ordinary rewrap - including a double
+		// space inside a required phrase - must not fail it.
+		const agents = normalize(paragraphContaining(read(AGENTS), AGENTS_MARKER));
+		const limitation = normalize(
+			paragraphContaining(read(CANONICAL_SKILL), SKILL_LIMITATION_MARKER),
 		);
 
 		// The same required shape, verbatim, on both surfaces.
@@ -265,12 +201,19 @@ describe('writing-tests: Bun mock.module restore-semantics guidance (FB-108)', (
 		// resolution follows the release's manifest claim to the archived
 		// body. A pin that read the pending file directly died with ENOENT
 		// the day release 7.205.19 was materialized (PR #4003).
-		const fragment = normalize(operativeText(fragmentTextOrArchive(FRAGMENT)));
+		const fragment = normalize(
+			operativeText(fragmentTextOrArchive(ROOT, FRAGMENT)),
+		);
 
 		// The fragment must state the mechanism and both consequences. The
 		// mechanism has its OWN wording in the fragment, so it is pinned by
 		// that wording rather than by the surfaces' phrasing.
 		expect(fragment).toContain(FRAGMENT_MECHANISM);
+		// The restore claim is a clause of its own in the same sentence as the
+		// mechanism, so it is pinned separately.
+		expect(fragment).toContain(FRAGMENT_RESTORE_SEMANTICS);
+		// And the fragment's own wording of the no-live-reread clause.
+		expect(fragment).toContain(FRAGMENT_NO_LIVE_REREAD);
 		expect(fragment).toContain(CONSEQUENCE_POISON);
 		expect(fragment).toContain(CONSEQUENCE_RECURSION);
 		// It must state the required shape.

@@ -35,7 +35,7 @@ Each bundle is a versioned container (`src/config/evidence-schema.ts:343`):
 
 ### Evidence Types
 
-Thirteen types, each with type-specific fields. Common fields: `task_id`, `type`, `timestamp`, `agent`, `verdict`, `summary`, `metadata`.
+Sixteen types, each with type-specific fields. Common fields: `task_id`, `type`, `timestamp`, `agent`, `verdict`, `summary`, `metadata`.
 
 | Type | Writer | Key fields |
 |------|--------|------------|
@@ -52,6 +52,11 @@ Thirteen types, each with type-specific fields. Common fields: `task_id`, `type`
 | `build` | quality gates | `run_type` (build/typecheck/test), `exit_code`, `duration_ms` |
 | `quality_budget` | quality gates | complexity, API, duplication, test ratios + violations |
 | `secretscan` | quality gates | secret-like patterns found |
+| `mutation-gate` | architect (`write_mutation_evidence`) | `verdict` (pass/warn/fail/skip), `killRate`, `adjustedKillRate`, `survivedMutants` |
+| `drift-verification` | architect (`write_drift_evidence`), recording the drift verifier's verdict | `verdict` (approved/rejected), `requirementCoverage` |
+| `hallucination-verification` | architect (`write_hallucination_evidence`), recording the hallucination verifier's verdict | `verdict` (approved/rejected), `findings` |
+
+The three gate types are phase-scoped, not task-scoped. They are architect-only writes, stored at `.swarm/evidence/{phase}/mutation-gate.json`, `drift-verifier.json`, and `hallucination-guard.json`. The common-fields sentence above does not apply to them: `task_id` and `agent` are optional (`GateEvidenceBaseSchema` in `src/config/evidence-schema.ts`).
 
 Full field definitions live in `src/config/evidence-schema.ts`.
 
@@ -388,7 +393,7 @@ No DSL. Use standard tools:
 grep '"event":"gate_failed"' .swarm/telemetry.jsonl | wc -l
 
 # Find all tasks with a reviewer rejection
-jq 'select(.entries[] | select(.type == "review" and .verdict == "reject")) | .task_id' \
+jq 'select(.entries[] | select(.type == "review" and .verdict == "rejected")) | .task_id' \
   .swarm/evidence/*/evidence.json
 
 # Pull the PRM pattern timeline
