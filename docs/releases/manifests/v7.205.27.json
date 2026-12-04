@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.27",
+  "tagCommit": "d41433222f415c8bb8fc583f6bd5089eb6b24adf",
+  "targetCommitish": "d41433222f415c8bb8fc583f6bd5089eb6b24adf",
+  "releaseBodySha256": "68909c709d0f27768cd76aa0ce1d1c778b7fa9cdc6a7b3069d780e4508389476",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/3953-record-evidence-redaction.md",
+      "sha256": "02372b136f6a8f27adeb2a32ae966a5c384b60299a919e1743bfa17f440be4f5"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/issue-3932-windows-db-lock-and-post-commit-transaction.md",
+      "sha256": "841695089f330d2da2e830ad01733c56f65c83d31c535b4b843c64665cbbbe6e"
+    }
+  ]
+}
