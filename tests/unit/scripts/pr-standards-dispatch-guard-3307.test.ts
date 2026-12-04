@@ -57,7 +57,7 @@ function runDispatchBlock(
 	prNumber: string,
 	rawChangedFiles?: string,
 	body = fixtureBodyStart + '- [x] Ran the fixture',
-): { exitCode: number; stdout: string; ghCalls: string } {
+): { exitCode: number; stdout: string; stderr: string; ghCalls: string } {
 	const dir = canonicalMkdtemp('dispatch-guard-3307-');
 	createdTempDirs.push(dir);
 	const ghLog = path.join(dir, 'gh-calls.log');
@@ -84,8 +84,10 @@ function runDispatchBlock(
 		'set +e',
 		block,
 	].join('\n');
+	const scriptPath = path.join(dir, 'workflow-step.sh');
+	writeFileSync(scriptPath, script);
 	const proc = Bun.spawnSync({
-		cmd: bashCommand('-c', script),
+		cmd: bashCommand(scriptPath),
 		cwd: root,
 		env: { ...process.env, PR_BODY: body, PR_AUTHOR: 'contributor' },
 		stdin: 'ignore',
@@ -96,6 +98,7 @@ function runDispatchBlock(
 	return {
 		exitCode: proc.exitCode ?? 1,
 		stdout: proc.stdout.toString(),
+		stderr: proc.stderr.toString(),
 		ghCalls: readFileSync(ghLog, 'utf8'),
 	};
 }
@@ -146,6 +149,7 @@ describe('dispatched pr_number guard (#3307, both surfaces)', () => {
 		for (const raw of ['3.5', '-1']) {
 			const result = runDispatchBlock(prStandardsBlock, '4321', raw);
 			expect(result.exitCode).not.toBe(0);
+			expect(result.stderr).toBe('');
 			expect(result.stdout).toContain('non-integer changed_files');
 		}
 	});
@@ -283,3 +287,20 @@ test('body validators share the same AWK content scanner', () => {
 	};
 	expect(scanner(bodyChecks[0]!)).toBe(scanner(bodyChecks[1]!));
 });
+
+test('empty fenced plans do not count as validation items', () => {
+	for (const line of [
+		'- [ ]',
+		'TODO',
+		'# Record test results.',
+		'<!-- test placeholder -->',
+	]) {
+		const body = fixtureBodyStart + ['```sh', line, '```'].join('\n');
+		for (const result of runBodyOnBothPaths(body)) {
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).toContain(
+				'Test plan must include at least one non-empty validation item',
+			);
+		}
+	}
+}, 60_000);

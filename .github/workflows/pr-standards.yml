@@ -119,6 +119,18 @@ jobs:
 
           # Keep this validator in sync with the dispatched PR contract.
           awk '
+            function validation_item(candidate, normalized) {
+              sub(/^[[:space:]]+/, "", candidate)
+              sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", candidate)
+              sub(/^\[[ xX]\]([[:space:]]+|$)/, "", candidate)
+              # Empty list markers, common template tokens, and markup do not describe validation.
+              gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", candidate)
+              gsub(/[​ ]/, "", candidate)
+              normalized = tolower(candidate)
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
+              return normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
+                  normalized ~ /[[:alnum:]]/
+            }
             {
               raw = $0
               sub(/\r$/, "", raw)
@@ -139,7 +151,7 @@ jobs:
               trimmed = raw
               sub(/^ ? ? ?/, "", trimmed)
               marker = substr(trimmed, 1, 1)
-              if (!comment && (marker == sprintf("%c", 96) || marker == "~")) {
+              if ((!comment || fence) && (marker == sprintf("%c", 96) || marker == "~")) {
                 n = 0
                 while (substr(trimmed, n + 1, 1) == marker) n++
                 if (n >= 3) {
@@ -147,15 +159,11 @@ jobs:
                   if (!fence) { fence = marker; fence_length = n; next }
                   if (fence == marker && n >= fence_length && rest ~ /^[[:space:]]*$/) {
                     fence = ""
+                    comment = 0
                     next
                   }
                 }
               }
-              if (fence) {
-                if (section == "test" && raw ~ /[^[:space:]]/) test_item = 1
-                next
-              }
-
               # Strip HTML comments across lines before using headings or audit entries.
               line = raw
               visible = ""
@@ -174,6 +182,12 @@ jobs:
                 }
               }
               line = visible
+
+              if (fence) {
+                if (section == "test" && line !~ /^[[:space:]]*(#|\/\/|\/\*|\*\/)/ &&
+                    validation_item(line)) test_item = 1
+                next
+              }
 
               if (line ~ /^## Summary[[:space:]]*$/) {
                 if (!summary_line) summary_line = NR
@@ -205,19 +219,7 @@ jobs:
                     audit_value ~ /<evidence>[[:space:]]*$/)
                   audit_placeholder = 1
               }
-              if (section == "test") {
-                sub(/^[[:space:]]+/, "", line)
-                sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
-                sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
-                # Empty list markers, common template tokens, and markup do not describe validation.
-                gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", line)
-                gsub(/[​ ]/, "", line)
-                normalized = tolower(line)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
-                if (normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
-                    normalized ~ /[[:alnum:]]/)
-                  test_item = 1
-              }
+              if (section == "test" && validation_item(line)) test_item = 1
             }
             END {
               if (!summary_line || !audit_line || !test_line ||
@@ -391,6 +393,18 @@ jobs:
 
           # Keep this validator in sync with the pull_request body contract.
           awk '
+            function validation_item(candidate, normalized) {
+              sub(/^[[:space:]]+/, "", candidate)
+              sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", candidate)
+              sub(/^\[[ xX]\]([[:space:]]+|$)/, "", candidate)
+              # Empty list markers, common template tokens, and markup do not describe validation.
+              gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", candidate)
+              gsub(/[​ ]/, "", candidate)
+              normalized = tolower(candidate)
+              gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
+              return normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
+                  normalized ~ /[[:alnum:]]/
+            }
             {
               raw = $0
               sub(/\r$/, "", raw)
@@ -411,7 +425,7 @@ jobs:
               trimmed = raw
               sub(/^ ? ? ?/, "", trimmed)
               marker = substr(trimmed, 1, 1)
-              if (!comment && (marker == sprintf("%c", 96) || marker == "~")) {
+              if ((!comment || fence) && (marker == sprintf("%c", 96) || marker == "~")) {
                 n = 0
                 while (substr(trimmed, n + 1, 1) == marker) n++
                 if (n >= 3) {
@@ -419,15 +433,11 @@ jobs:
                   if (!fence) { fence = marker; fence_length = n; next }
                   if (fence == marker && n >= fence_length && rest ~ /^[[:space:]]*$/) {
                     fence = ""
+                    comment = 0
                     next
                   }
                 }
               }
-              if (fence) {
-                if (section == "test" && raw ~ /[^[:space:]]/) test_item = 1
-                next
-              }
-
               # Strip HTML comments across lines before using headings or audit entries.
               line = raw
               visible = ""
@@ -446,6 +456,12 @@ jobs:
                 }
               }
               line = visible
+
+              if (fence) {
+                if (section == "test" && line !~ /^[[:space:]]*(#|\/\/|\/\*|\*\/)/ &&
+                    validation_item(line)) test_item = 1
+                next
+              }
 
               if (line ~ /^## Summary[[:space:]]*$/) {
                 if (!summary_line) summary_line = NR
@@ -477,19 +493,7 @@ jobs:
                     audit_value ~ /<evidence>[[:space:]]*$/)
                   audit_placeholder = 1
               }
-              if (section == "test") {
-                sub(/^[[:space:]]+/, "", line)
-                sub(/^([-+*]|[0-9]+[.)])([[:space:]]+|$)/, "", line)
-                sub(/^\[[ xX]\]([[:space:]]+|$)/, "", line)
-                # Empty list markers, common template tokens, and markup do not describe validation.
-                gsub(/&nbsp;|&#160;|&#x[aA]0;/, "", line)
-                gsub(/[​ ]/, "", line)
-                normalized = tolower(line)
-                gsub(/^[[:space:]]+|[[:space:]]+$/, "", normalized)
-                if (normalized !~ /^([[:space:]]*|<validation item>|<test name>|todo|tbd|#+([[:space:]].*)?|[-|:>]+)$/ &&
-                    normalized ~ /[[:alnum:]]/)
-                  test_item = 1
-              }
+              if (section == "test" && validation_item(line)) test_item = 1
             }
             END {
               if (!summary_line || !audit_line || !test_line ||
