@@ -27,11 +27,33 @@ The final-critic template (`09-final-critic.md`) gains a `## CARRY discharge`
 section: one line per CARRY ID with its discharging `path:line`, or NONE. The
 `06a-findings-ledger.md` shape is documented in `references/evidence-artifacts.md`.
 `trace-check.sh phase 4.6` gains the `final-carry-discharged` rule: every CARRY
-row of the ledger (class cell starting with CARRY, case-insensitive; rows inside
-a `## Consult` section are the helper's advisory classes and are skipped) needs a
-line in that section naming its ID and a `path:line`, and a CARRY row without
-a bare `PC-<n>` ID fails closed. Traces without a ledger, or with no CARRY
-rows, are unaffected.
+row of the ledger, in any section including `## Consult` (a consult's classes
+bind), needs a line in that section naming its ID and a `path:line`. A
+`PC-<n>` row is CARRY when its second cell starts with CARRY, or its third
+cell does and the second is not another class word (case-insensitive; a class
+word in the second cell with CARRY in the third fails closed), which covers the ledger shape and the critic's
+`PC-<n> | class | claim` shape; rows may be indented with spaces or tabs and
+may omit the leading pipe. A CARRY row without a bare `PC-<n>` ID (`PC-2 (r2)`,
+a `-` or numbered bullet), or a class cell in either shape that mentions CARRY
+but is not CARRY (`CARRY_FORWARD`, `CARRYOVER`, `BLOCKING, CARRY`), fails closed, as do a non-table line (a consult bullet, even one whose quote contains `|`) naming a `PC-<n>` ID and CARRY
+(classes, consult output included, are recorded as table rows) and an
+unreadable ledger; a discharge line must
+name exactly one CARRY ID. The rule
+checks shape only; the final critic judges whether the `path:line` discharges
+the item. A trace with no ledger fails the rule when `06-critic-review.md`
+names a `PC-<n>` ID together with CARRY, so a round-1 APPROVE whose findings
+are all CARRY still records the ledger, and every `PC-<n>` ID on a `06` line
+naming CARRY must have a ledger row, so the approving round's findings are
+recorded too; an ID whose latest `06` finding is CARRY (the class is read
+from a `PC-<n> | class | claim` row, from the third cell when the second is
+not a class word, as in the ledger's `| PC-<n> | round | class |` shape, or
+from a `#### PC-<n> [CLASS]` heading; prose bullets and other heading shapes
+are not read; a class that starts
+with other words, such as `Phase 4.5 CARRY` or `Phase 4.5 BLOCKING`, takes its first
+class word, and any other mention of CARRY, `NOT CARRY` included, counts as CARRY) must be a CARRY row
+of the ledger, so a later reclassification updates the row's class, and a
+`06` file the rule cannot parse fails closed. issue-tracer is now v3.0.4. Traces with
+no ledger and no CARRY finding, or with no CARRY rows, are unaffected.
 
 `swarm-pr-feedback` (`references/followup-dispositions.md`): ASK, follow-up,
 Improvement, and enhancement items are adjudicated by an independent

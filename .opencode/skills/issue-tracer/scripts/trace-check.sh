@@ -1007,27 +1007,86 @@ phase46() {
   done < <(acceptance_ids)
   final_carry_discharged "$file"
 }
-# Every CARRY row of 06a-findings-ledger.md (| ID | round | class | ... whose
-# class cell starts with CARRY, case-insensitive, emphasis/backticks ignored)
-# must have a line under the final critic's "## CARRY discharge" section that
-# names the ID and a discharging path:line; an undischarged CARRY ID is a
-# NEEDS_REVISION item (references/critic-gate.md "What blocks"). A CARRY row
-# whose ID is not a bare PC-<n> fails closed. Rows inside a "## Consult ..."
-# section (up to the next "## " heading) are the helper's advisory classes
-# and are not read; rows in any later section are. The path:line
+# Every CARRY row of 06a-findings-ledger.md must have a line under the final
+# critic's "## CARRY discharge" section that names the ID and a discharging
+# path:line; an undischarged CARRY ID is a NEEDS_REVISION item
+# (references/critic-gate.md "What blocks"). Every line containing '|' is read,
+# in every section: a consult's classes are binding (critic-gate.md "Only the
+# critic (or a consult) assigns a class"), so "## Consult" rows count too.
+# Leading spaces or tabs and the leading pipe are optional. A row whose first
+# cell is a PC-<n> ID is CARRY when its second cell starts with the word CARRY,
+# or its third cell does and the second is not another class word such as
+# BLOCKING; when the second cell is a class word and the third starts with the
+# word CARRY, the row has two classes and fails closed (so record a critic
+# finding whose claim begins with "carry" in the ledger shape) (case-insensitive, emphasis/backticks ignored), which covers both
+# the ledger shape (| ID | round | class | ...) and the critic's findings shape
+# (PC-<n> | class | claim). A line that is not a table row (no '|', or no
+# leading '|' and no bare PC-<n> first cell, such as a consult bullet whose
+# quote contains '||') that names a PC-<n> ID and CARRY fails closed
+# (classes must be table rows). A PC row whose class cell
+# (the second cell when it holds another class word such as BLOCKING or
+# mentions CARRY, else the third)
+# mentions CARRY without starting with it (CARRY_FORWARD, CARRYOVER,
+# "BLOCKING, CARRY") fails closed,
+# as does a row whose second or third cell is exactly CARRY but whose ID is not
+# a bare PC-<n> (or, for a piped row, whose third cell mentions CARRY), and a
+# line naming a PC-<n> ID whose second or third cell starts with CARRY but
+# whose first cell is not a bare ID ("PC-2 (r2)", "- PC-2", "1. PC-2"). Prose
+# with pipes ("we carry | on | carry it") is not a row. The path:line
 # must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not count.
-# No ledger, or a ledger with no CARRY rows, passes.
+# A discharge line
+# must name exactly one PC-<n>; a line naming several discharges none of them.
+# The check is shape-only: whether the path:line really discharges the item
+# stays with the final critic.
+# Every PC-<n> ID on a 06-critic-review.md line that mentions carry needs a
+# ledger row (any class), so the approving round's CARRY findings cannot be
+# left out of the ledger, and an ID whose latest 06 finding (a
+# PC-<n> | class | claim row or a #### PC-<n> [CLASS] heading) is CARRY must
+# be a CARRY row of the ledger, so a reclassification cannot leave a stale class
+# (emphasis and underscores are ignored, a second cell that is not a class word
+# hands over to the third, as in the ledger's own | PC-<n> | round | class |
+# shape, and a row with no class word in either cell is skipped; prose
+# bullets and headings of other shapes are not read; any class starting with CARRY, CARRY_FORWARD included, counts,
+# a class that starts with other words, such as Phase 4.5 CARRY, takes its first
+# class word, and any other mention of CARRY in the class counts as CARRY). A ledger with no CARRY rows passes. With no ledger the rule passes only when
+# 06-critic-review.md names no PC-<n> ID together with CARRY: a round-1
+# APPROVE whose findings are all CARRY still needs the ledger, or its CARRY
+# IDs would never be checked.
 final_carry_discharged() {
-  local final="$1" ledger="$trace/06a-findings-ledger.md" ids id section missing="" bad
-  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then rule_ok final-carry-discharged; return; fi
+  local final="$1" ledger="$trace/06a-findings-ledger.md" review="$trace/06-critic-review.md" ids id section missing="" bad text review_ids="" rows unrecorded="" latest="" stale=""
+  if [ -e "$review" ] || [ -L "$review" ]; then
+    trace_path_safe "$review" file || { rule_bad final-carry-discharged "unsafe 06-critic-review.md"; return; }
+    text="$(normalize_terminal_cr "$review")" || { rule_bad final-carry-discharged "could not read 06-critic-review.md"; return; }
+    review_ids="$(printf '%s\n' "$text" | grep -E 'PC-[0-9]' | grep -Ei 'carry' | grep -Eo 'PC-[0-9]+' | sort -u || true)"
+    latest="$(set -o pipefail; printf '%s\n' "$text" | awk -F'|' 'function clean(x) { gsub(/[`*_]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return x } function norm(k) { k=toupper(k); if (k ~ /^(CARRY|(BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$))/) return k; if (match(k, /(^|[^A-Z0-9])(CARRY|BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$)/)) { k=substr(k, RSTART); sub(/^[^A-Z0-9]/, "", k); return k } if (k ~ /CARRY/) return "CARRY"; return "" } { line=$0; sub(/^[ \t]*([-*+][ \t]+|[0-9]+\.[ \t]+)?/, "", line); gsub(/[`*_]/, "", line); if (line ~ /^#+[ \t]+PC-[0-9]+[ \t]+\[[^]]+\]/) { id=line; sub(/^#+[ \t]+/, "", id); cls=id; sub(/[ \t].*/, "", id); sub(/^[^[]*\[/, "", cls); sub(/\].*/, "", cls); if (norm(clean(cls)) != "") last[id]=norm(clean(cls)); next } if (line !~ /\|/) next; sub(/^\|/, "", line); n=split(line, c, "|"); id=clean(c[1]); k=norm(clean(c[2])); if (k == "" && n >= 3) k=norm(clean(c[3])); if (id ~ /^PC-[0-9]+$/ && n >= 2 && k != "") last[id]=k } END { for (i in last) if (toupper(last[i]) ~ /^CARRY/) print i }' | sort -u)" || { rule_bad final-carry-discharged "could not parse 06-critic-review.md"; return; }
+  fi
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then
+    if [ -n "$review_ids" ]; then
+      rule_bad final-carry-discharged "06-critic-review.md names a PC-<n> ID with CARRY but 06a-findings-ledger.md is missing: record the findings ledger so its CARRY IDs are checked"; return
+    fi
+    rule_ok final-carry-discharged; return
+  fi
   trace_path_safe "$ledger" file || { rule_bad final-carry-discharged "unsafe 06a-findings-ledger.md"; return; }
-  ids="$(normalize_terminal_cr "$ledger" | awk -F'|' '/^## / { skip = ($0 ~ /^## Consult/) } !skip && /^\|/ { id=$2; cls=$4; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); if (toupper(cls) ~ /^CARRY([^A-Z]|$)/) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u)"
+  ids="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' 'function clean(x) { gsub(/[`*_]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return x } function iscarry(x) { return toupper(x) ~ /^CARRY([^A-Z0-9]|$)/ } !/\|/ { if (toupper($0) ~ /CARRY/ && $0 ~ /PC-[0-9]/) print "BAD:unpiped line naming a PC ID and CARRY"; next } { line=$0; sub(/^[ \t]+/, "", line); s = (line ~ /^\|/) ? 2 : 1; id=clean($s); a=clean($(s+1)); b=clean($(s+2)); cls = (toupper(a) ~ /^(BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)/ || toupper(a) ~ /CARRY/) ? a : b; if (id ~ /^PC-[0-9]+$/) { if (iscarry(a) || (cls == b && iscarry(b))) print id; else if (iscarry(b)) print "BAD:" id " (two classes " a " and " b ")"; else if (toupper(cls) ~ /CARRY/) print "BAD:" id " (class " cls ")" } else if (($0 ~ /PC-[0-9]/ && (iscarry(a) || iscarry(b))) || toupper(a) == "CARRY" || toupper(b) == "CARRY" || (s == 2 && toupper(b) ~ /CARRY/) || (s == 1 && $0 ~ /PC-[0-9]/ && toupper($0) ~ /CARRY/) || (id ~ /PC-[0-9]/ && toupper(id) ~ /CARRY/)) print "BAD:" id }' | sort -u)" || { rule_bad final-carry-discharged "could not parse 06a-findings-ledger.md"; return; }
   bad="$(printf '%s\n' "$ids" | grep '^BAD:' || true)"
-  if [ -n "$bad" ]; then rule_bad final-carry-discharged "CARRY row(s) in 06a-findings-ledger.md without a bare PC-<n> ID: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
+  if [ -n "$bad" ]; then rule_bad final-carry-discharged "CARRY row(s) in 06a-findings-ledger.md without a bare PC-<n> ID or with a class that is not exactly CARRY: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
+  if [ -n "$review_ids" ]; then
+    rows="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' '/\|/ { line=$0; sub(/^[ \t]+/, "", line); s = (line ~ /^\|/) ? 2 : 1; id=$s; gsub(/[`*_]/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", id); if (id ~ /^PC-[0-9]+$/) print id }' | sort -u)" || { rule_bad final-carry-discharged "could not parse 06a-findings-ledger.md"; return; }
+    while IFS= read -r id; do
+      printf '%s\n' "$rows" | grep -Fxq "$id" || unrecorded="$unrecorded $id"
+    done <<< "$review_ids"
+    [ -z "$unrecorded" ] || { rule_bad final-carry-discharged "06-critic-review.md names CARRY on a line with ID(s) that have no row in 06a-findings-ledger.md (record every round's findings, the approving round included):$unrecorded"; return; }
+  fi
+  if [ -n "$latest" ]; then
+    while IFS= read -r id; do
+      printf '%s\n' "$ids" | grep -Fxq "$id" || stale="$stale $id"
+    done <<< "$latest"
+    [ -z "$stale" ] || { rule_bad final-carry-discharged "06-critic-review.md classes ID(s) CARRY in their latest finding but the 06a-findings-ledger.md row is not CARRY (update the class cell to the critic's latest class):$stale"; return; }
+  fi
   [ -n "$ids" ] || { rule_ok final-carry-discharged; return; }
   section="$(normalize_terminal_cr "$final" | awk '/^## CARRY discharge$/ { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
-    printf '%s\n' "$section" | grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" | grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' || missing="$missing $id"
+    printf '%s\n' "$section" | grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" | grep -Ev 'PC-[0-9]+.*PC-[0-9]+' | grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' || missing="$missing $id"
   done <<< "$ids"
   [ -z "$missing" ] && rule_ok final-carry-discharged || rule_bad final-carry-discharged "CARRY ID(s) without a discharging path:line under ## CARRY discharge in 09-final-critic.md:$missing"
 }
