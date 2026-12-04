@@ -139,8 +139,15 @@ describe('issue-tracer plan-critic loop', () => {
 			'See the escalation ladder in `references/critic-gate.md`.',
 		);
 		expect(skill).toContain(
-			'consult a cross-family helper first and include its output, per `references/critic-gate.md` Revision Rules',
+			'the Phase 3 escalation ladder reaches its owner step (a `BLOCKED` verdict goes to a consult first',
 		);
+		expect(skill).toContain(
+			'Phase 4.5/4.6 review cycles still do not converge after the consult and the extra cycle their loop bound allows',
+		);
+		expect(skill).toContain(
+			'From round 2 on, whatever the verdict, copy the critic',
+		);
+		expect(skill).not.toContain('a critic returns `BLOCKED`;');
 	});
 
 	test('canonical text names no ZCode-only agent outside an "in ZCode" clause', () => {
