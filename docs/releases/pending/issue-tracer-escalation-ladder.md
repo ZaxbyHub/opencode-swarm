@@ -68,6 +68,6 @@ lines inside code fences, and lines under a `## Round N <suffix>` heading
 that is not a round, such as `## Round 1 responses`, up to the next `## `
 heading. An `OWNER:` line under any other heading still counts. A fence
 opens on ```` ``` ```` or `~~~` indented at most three spaces and closes
-only on the same character, at least as long, with nothing after it. An
+only on the same character, at least as long, with nothing after it but whitespace. An
 unclosed fence, or a `## Round N` heading inside a fence, fails the rule.
 All phase 3 round rules accept a round heading with trailing whitespace.

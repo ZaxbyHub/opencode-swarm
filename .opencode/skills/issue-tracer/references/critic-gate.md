@@ -42,7 +42,7 @@ reviewed-commit: <40-hex sha you examined>
 tree-id: <40-hex tree-id from `trace-check.sh tree-id`>
 
 ## Round 1
-[The first round of this critic loop uses "## Round 1"; a second round appends "## Round 2", a third "## Round 3", and so on - one heading per round, never renumbered. `trace-check.sh` requires at least one heading matching `^## Round [0-9]+$`. Summarize what changed since the prior round, or state this is the first pass.]
+[The first round of this critic loop uses "## Round 1"; a second round appends "## Round 2", a third "## Round 3", and so on - one heading per round, never renumbered. `trace-check.sh` requires at least one heading matching `^## Round [0-9]+$`, optionally followed by trailing whitespace. Summarize what changed since the prior round, or state this is the first pass.]
 
 ## Verdict
 APPROVE / NEEDS_REVISION / BLOCKED
