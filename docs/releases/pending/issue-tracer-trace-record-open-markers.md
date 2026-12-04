@@ -6,8 +6,8 @@ open" counted only when a `:`, `|` or `- ` followed it, and an `OPEN` cell
 counted only when a closing `|` followed it. So `PC-3 still open, see
 10-pr-body.md:12` and a row ending in `| OPEN` passed, although
 `references/critic-gate.md` lists both as open markers. Both now fail, as do
-`still open at`, `(still open):` and an `open` that ends the line. Lines that
-only mention an open count, a reopened item or an `open-` path still pass.
+`still open at` and `(still open):`. Lines that only mention an open count, a
+reopened item, an `open-` path or prose ending in "no longer open" still pass.
 
 The issue-tracer `metadata.version` moves from 3.0.3 to 3.0.4 in the canonical
 `SKILL.md` and both adapter shims. The maintainer rule in
