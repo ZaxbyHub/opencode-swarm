@@ -33,7 +33,7 @@ bunx opencode-swarm install
 
 ### 2. Configure Models
 
-Create `~/.config/opencode/opencode-swarm.json`:
+Edit `$XDG_CONFIG_HOME/opencode/opencode-swarm.json` (`~/.config/opencode/opencode-swarm.json` when `XDG_CONFIG_HOME` is unset); that is the only user-level path the plugin reads. Note: when `OPENCODE_CONFIG_DIR` is set, the installer writes the file there instead (it prints the path it used), but the plugin does not read that location, so move or copy the file to the path above. If you used the installer above, this file already exists. On a fresh install the installer creates it with `auto_select_architect: true` and default model fallbacks; an existing config is left unchanged, so an upgrade does not add those defaults. Merge the `agents` entries below into it rather than replacing the file. Create it only if you did not run the installer:
 
 ```json
 {
@@ -59,9 +59,9 @@ opencode
 
 ### 4. Select a Swarm Architect
 
-> **Required:** You must select a Swarm architect from the agent/mode dropdown in the OpenCode GUI before starting. Using the default `Build` or `Plan` modes bypasses the Swarm plugin entirely.
+> **Note:** Fresh installs via `bunx opencode-swarm install` set `auto_select_architect: true`, so the architect is selected automatically when exactly one architect is primary. If you run several swarms (several primary architects), `true` selects none and logs a warning; set `auto_select_architect` to a specific architect name such as `"premium_architect"` instead. If you wrote your config by hand (or set `auto_select_architect` to `false`), you must select a Swarm architect from the agent/mode dropdown in the OpenCode GUI yourself. Using the default `Build` or `Plan` modes bypasses the Swarm plugin entirely.
 
-In the OpenCode GUI, open the agent/mode selector and choose the architect that matches your config (e.g., `architect`, or a prefixed name like `local_architect` if you defined multiple swarms). The exact names shown in the dropdown come from your configuration.
+Confirm the active architect in the OpenCode GUI agent/mode selector. If you need to choose one, pick the architect that matches your config (e.g., `architect` for the `default` swarm, or a prefixed name like `local_architect` if you defined named swarms). The exact names shown in the dropdown come from your configuration.
 
 You do **not** manually switch between the other internal agents (`coder`, `reviewer`, `critic`, etc.) — the architect coordinates them automatically.
 
@@ -224,8 +224,8 @@ Run multiple independent swarms with different model configurations.
 }
 ```
 
-This creates:
-- `architect` (Premium)
+This creates (only a swarm keyed `default` is unprefixed, so every swarm here is prefixed):
+- `premium_architect` (Premium)
 - `balanced_architect` (Balanced)
 - `local_architect` (Local)
 
@@ -493,25 +493,32 @@ Control which hooks are active:
     "delegation_tracker": false,
     "agent_awareness_max_chars": 300
   }
-},
-"knowledge": {
-  "enabled": true,
-  "swarm_max_entries": 100,
-  "hive_max_entries": 200,
-  "auto_promote_days": 90,
-  "max_inject_count": 5,
-  "inject_char_budget": 2000,
-  "max_lesson_display_chars": 120,
-  "dedup_threshold": 0.6,
-  "scope_filter": ["global"],
-  "hive_enabled": true,
-  "rejected_max_entries": 20,
-  "validation_enabled": true,
-  "evergreen_confidence": 0.9,
-  "evergreen_utility": 0.8,
-  "low_utility_threshold": 0.3,
-  "min_retrievals_for_utility": 3,
-  "schema_version": 1
+}
+```
+
+Knowledge settings live in a separate top-level `knowledge` block:
+
+```json
+{
+  "knowledge": {
+    "enabled": true,
+    "swarm_max_entries": 100,
+    "hive_max_entries": 200,
+    "auto_promote_days": 90,
+    "max_inject_count": 5,
+    "inject_char_budget": 2000,
+    "max_lesson_display_chars": 120,
+    "dedup_threshold": 0.6,
+    "scope_filter": ["global"],
+    "hive_enabled": true,
+    "rejected_max_entries": 20,
+    "validation_enabled": true,
+    "evergreen_confidence": 0.9,
+    "evergreen_utility": 0.8,
+    "low_utility_threshold": 0.3,
+    "min_retrievals_for_utility": 3,
+    "schema_version": 1
+  }
 }
 ```
 
@@ -522,6 +529,8 @@ Control which hooks are active:
 | `agent_activity` | boolean | `true` | Track tool usage per agent, flush activity summary to context.md |
 | `delegation_tracker` | boolean | `false` | Log delegation chains in chat.message hook (diagnostic, opt-in) |
 | `agent_awareness_max_chars` | number | `300` | Max characters for cross-agent context injection in system prompts |
+| `delegation_gate` | boolean | `true` | Enable the delegation gate hook |
+| `delegation_max_chars` | number | `4000` | Max characters of a delegation envelope (500-20000) |
 
 ---
 
@@ -637,7 +646,7 @@ Control agent execution limits:
     "max_duration_minutes": 30,
     "max_repetitions": 10,
     "max_consecutive_errors": 5,
-    "warning_threshold": 0.5,
+    "warning_threshold": 0.75,
     "qa_gates": {
       "required_tools": ["diff", "syntax_check", "placeholder_scan", "lint", "pre_check_batch"],
       "require_reviewer_test_engineer": true
@@ -657,10 +666,12 @@ Control agent execution limits:
 | `max_duration_minutes` | number | `30` | Maximum minutes per agent task |
 | `max_repetitions` | number | `10` | Maximum repetitions of similar tool calls |
 | `max_consecutive_errors` | number | `5` | Maximum consecutive tool errors before circuit break |
-| `warning_threshold` | number | `0.5` | Inject warning at this percentage of any limit |
+| `warning_threshold` | number | `0.75` | Inject warning at this percentage of any limit |
 | `profiles` | object | — | Per-agent overrides. Keys are agent names, values override base settings. |
 | `qa_gates.required_tools` | string[] | `diff,syntax_check,placeholder_scan,lint,pre_check_batch` | Tool gates that must be observed before task completion to avoid partial QA warning. |
 | `qa_gates.require_reviewer_test_engineer` | boolean | `true` | Require reviewer/test_engineer delegation evidence in the active phase for QA completion. |
+
+Note: built-in per-role profiles override these base values for known roles; see [Guardrails core limits](./configuration.md#guardrails-core-limits-guardrails).
 
 **Default behavior (important):** `qa_gates` is optional. If you omit `guardrails.qa_gates`, opencode-swarm preserves the existing full QA-gate behavior (`diff`, `syntax_check`, `placeholder_scan`, `lint`, `pre_check_batch`) and still requires reviewer/test_engineer delegation evidence. Configure `qa_gates` only when you intentionally want to customize these enforcement rules.
 
@@ -766,17 +777,19 @@ Control background-first automation and feature flags:
       "config_doctor_on_startup": false,
       "config_doctor_autofix": false,
       "evidence_auto_summaries": true,
-      "decision_drift_detection": false
+      "decision_drift_detection": true
     }
   }
 }
 ```
 
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
 | `mode` | string | `"manual"` | Automation mode: `"manual"` (no background automation), `"hybrid"` (safe ops only), `"auto"` (full automation). **Default: `manual`** for backward compatibility. |
 | `plan_sync` | boolean | `true` | Enable automatic plan synchronization. When enabled, Swarm regenerates plan.md from canonical plan.json when they're out of sync. Safe - read-only operation. **Default changed to `true` in v6.8**. |
 | `phase_preflight` | boolean | `false` | Enable phase-boundary preflight checks before agent execution. Validates plan completeness, evidence requirements, and blockers. Returns actionable findings. |
 | `evidence_auto_summaries` | boolean | `true` | Generate automatic evidence summaries for long-running tasks. Aggregates evidence per task and phase, producing machine-readable JSON and human-readable markdown. **Default changed to `true` in v6.8**. |
-| `decision_drift_detection` | boolean | `false` | Detect drift between planned and actual decisions. Caches decisions from `## Decisions` section in context.md, identifies stale decisions and contradictions. |
+| `decision_drift_detection` | boolean | `true` | Detect drift between planned and actual decisions. Caches decisions from `## Decisions` section in context.md, identifies stale decisions and contradictions. |
 
 ### How Automation Modes Work
 
@@ -825,9 +838,9 @@ Every automation capability has its own feature flag, individually defaulted
 #### Config Doctor security
 
 - Defaults to scan-only mode (`autoFix: false`)
-- Only runs auto-fix when explicitly enabled via `config_doctor_autofix: true`
-- Creates encrypted backups in `.swarm/` before applying fixes
-- Supports restore via `/swarm config doctor --restore <backup-id>`
+- Auto-fix applies only when you run `/swarm config doctor --fix` (or `-f`), or when `config_doctor_on_startup: true` is combined with `config_doctor_autofix: true` and the automation `mode` is not `manual` (startup runs are skipped in `manual` mode); both capabilities default to `false`
+- Creates **plaintext** JSON backups at `.swarm/config-backup-<timestamp>.json` before applying fixes. A backup contains the full config content, so it may include secrets (for example observability export headers) -- do not commit or share it
+- There is no `--restore` flag; to roll back, decode the backup's `content` field (a JSON-encoded string) and write it over your config, for example `jq -r .content .swarm/config-backup-<timestamp>.json > <your config file>`
 
 ### Compatibility Matrix
 
@@ -877,7 +890,7 @@ GUI can read this file to show automation status, current phase, and pending act
 | Command | Function | Use Case |
 |---------|----------|----------|
 | `/swarm preflight` | Run preflight checks on current plan | Validate before starting phase |
-| `/swarm config doctor [--fix] [--restore <id>]` | Config Doctor with optional auto-fix and restore | Fix configuration issues |
+| `/swarm config doctor [--fix]` | Config Doctor with optional auto-fix | Fix configuration issues |
 | `/swarm sync-plan` | Force plan.md regeneration from plan.json | Sync plan files |
 
 All automation commands:

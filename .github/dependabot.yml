@@ -1,24 +1,19 @@
 version: 2
 updates:
-  # This project is managed by Bun (bun.lock, no package-lock.json). The `npm`
-  # ecosystem cannot update a bun.lockfile, so use the `bun` ecosystem here.
-  - package-ecosystem: "bun"
-    directory: "/"
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-    # The host contract is pinned deliberately: tests/helpers/host-contract-v1_18_3.ts
-    # asserts the exact installed version, and a bump requires re-verifying the
-    # v1 message-converter contract by hand. No Dependabot PR opens for these at
-    # all (version or advisory-driven); security alerts still surface on the
-    # Security tab, and host-contract-check.yml is the re-verification trigger.
-    ignore:
-      - dependency-name: "@opencode-ai/*"
-    groups:
-      dev-dependencies:
-        dependency-type: development
+  # No `bun` ecosystem entry on purpose. This project is managed by Bun (bun.lock,
+  # no package-lock.json), and a Dependabot bump that edits package.json cannot merge as opened:
+  # `release-owner-guard` authorizes an edit to that file only through the
+  # dependency-bump channel (.github/workflows/dependency-bump.yml), which needs
+  # one github-actions[bot]-authored commit on a `dep-bump--*` branch. Dependabot
+  # pull requests were therefore closed without merging every time (#3657, #3748,
+  # #3941, #4020), each after a full CI run (issue #3886). Approved bumps are
+  # landed through the channel instead; security alerts still surface on the
+  # Security tab.
+  #
+  # The host contract packages (@opencode-ai/*) stay pinned deliberately either
+  # way: tests/helpers/host-contract-v1_18_3.ts asserts the exact installed
+  # version, and a bump requires re-verifying the v1 message-converter contract by
+  # hand; host-contract-check.yml is the re-verification trigger.
 
   - package-ecosystem: "github-actions"
     directory: "/"

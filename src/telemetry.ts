@@ -16,7 +16,10 @@ import { log } from './utils';
 // (issue #2472 / PR #2588 PRR-019): raw string === mis-fires on Windows case
 // differences and symlink/junction spellings of the SAME root, churning the
 // stream. canonical-root.ts imports only node:* builtins — cycle-safe here.
-import { sameProjectRoot } from './utils/canonical-root.js';
+// canonicalRootKey is the MEMOIZED form — the multi-project emit router
+// (issue: telemetry single-home misfiling) may not pay a fresh fs resolution
+// per emitted event; sameProjectRoot (fresh) stays on cold paths only.
+import { canonicalRootKey, sameProjectRoot } from './utils/canonical-root.js';
 import { isBlankDirectory } from './utils/path-security.js';
 
 // ============================================================================
@@ -328,30 +331,183 @@ export function resetHeartbeatTrackingForTesting(): void {
 }
 
 /**
- * Emit counter for rotation throttling. Rotation is checked every
- * `ROTATION_CHECK_INTERVAL` emits so the hot path never pays a `statSync`
- * on every call — satisfying the "no per-tool-call hot-path cost" contract.
- */
-let _emitCount = 0;
-
-/**
  * Number of emits between rotation checks. 50 keeps the overhead at one
  * `statSync` per 50 telemetry writes (~once per few seconds in a busy
- * session, roughly once per minute in a quiet one).
+ * session, roughly once per minute in a quiet one). Counted per project
+ * stream entry since the multi-project routing fix.
  */
 export const ROTATION_CHECK_INTERVAL = 50;
+
+/** Default rotation ceiling per project telemetry file (10 MiB). */
+const DEFAULT_TELEMETRY_ROTATION_MAX_BYTES = 10 * 1024 * 1024;
+
+// ============================================================================
+// Multi-project stream routing (field defect 2026-12-03: telemetry misfiling)
+// ============================================================================
+//
+// A single plugin process (opencode serve --service) hosts sessions for
+// MULTIPLE project roots. The pre-fix module state held exactly ONE live
+// telemetry stream: every `initTelemetry(root)` re-home captured the stream
+// for the newest root, and every `emit()` — from ANY project — appended to
+// that last-homed project's `.swarm/telemetry.jsonl`. Field evidence: a serve
+// hosting sessions for the consumer project and the plugin repo wrote 4199
+// consumer-origin events (evidence locks, heartbeats, delegation telemetry)
+// into the PLUGIN repo's telemetry file while the consumer's own file went
+// silent from the re-home moment on — and every telemetry-based field
+// diagnosis for the silenced project returned false negatives.
+//
+// Fix: one stream PER project root (bounded), plus emit-time routing.
+// Resolution order: (1) an explicit `data.directory` that canonical-matches a
+// known root (evidence locks and every directory-aware emitter carry it);
+// (2) `data.sessionId` via the bounded session→root registry populated at the
+// session-seeding choke point (`ensureAgentSession`); (3) the default entry
+// (last-initialized root) — preserving single-project behavior byte-for-byte.
+// Unresolvable events keep today's fail-open semantics.
+
+/** Live per-root telemetry stream state. */
+type TelemetryProjectStreamEntry = {
+	/** The project directory as given to initTelemetry (path joins use it). */
+	root: string;
+	/** canonicalRootKey(root) — the map key; memoized, no per-emit fs cost. */
+	canonicalKey: string;
+	stream: ReturnType<typeof createWriteStream> | null;
+	disabled: boolean;
+	emitCount: number;
+};
+
+/**
+ * Bounded per-process map of canonical root key → live stream entry
+ * (invariant 8: bounded with explicit FIFO eviction, never evicting the
+ * default entry). A serve realistically hosts a handful of project roots;
+ * the cap keeps descriptor usage bounded even under pathological churn.
+ */
+const _projectStreams = new Map<string, TelemetryProjectStreamEntry>();
+const MAX_TELEMETRY_PROJECT_STREAMS = 8;
+
+/** The last-initialized root's entry — the routing fallback. */
+let _defaultEntry: TelemetryProjectStreamEntry | null = null;
+
+/**
+ * Bounded sessionId → canonical root key registry (invariant 8: FIFO with
+ * re-note refresh). Populated via noteTelemetrySessionProject from the
+ * session-seeding choke point so session-bound events (heartbeats,
+ * delegation telemetry, gate events) route to the owning project's file.
+ */
+const _sessionProjectRoots = new Map<string, string>();
+const MAX_TELEMETRY_SESSION_ROOTS = 512;
+
+/**
+ * Record that `sessionId` belongs to the project at `root` so its
+ * session-bound telemetry events route to that root's stream. Cold path
+ * (seeding); the canonical key is computed once here, never per emit.
+ */
+export function noteTelemetrySessionProject(
+	sessionId: string,
+	root: string,
+): void {
+	if (typeof sessionId !== 'string' || sessionId.length === 0) return;
+	if (typeof root !== 'string' || root.length === 0) return;
+	let key: string;
+	try {
+		key = canonicalRootKey(root);
+	} catch {
+		return; // unresolvable root (e.g. vanished path) — fail open
+	}
+	// Re-note refreshes FIFO position so long-lived sessions survive churn.
+	_sessionProjectRoots.delete(sessionId);
+	_sessionProjectRoots.set(sessionId, key);
+	while (_sessionProjectRoots.size > MAX_TELEMETRY_SESSION_ROOTS) {
+		const oldest = _sessionProjectRoots.keys().next().value;
+		if (oldest === undefined) break;
+		_sessionProjectRoots.delete(oldest);
+	}
+}
+
+/** Sync the legacy module vars with the default entry's current state. */
+function syncDefaultVars(entry: TelemetryProjectStreamEntry | null): void {
+	_defaultEntry = entry;
+	if (entry === null) {
+		_writeStream = null;
+		_projectDirectory = null;
+		_disabled = false;
+		return;
+	}
+	_writeStream = entry.stream;
+	_projectDirectory = entry.root;
+	_disabled = entry.disabled;
+}
+
+/**
+ * Resolve the stream entry an emit must land on. Directory routing first,
+ * then session routing, then the default entry. Returns null when nothing
+ * is initialized (today's drop semantics).
+ */
+function resolveStreamEntry(
+	data: Record<string, unknown>,
+): TelemetryProjectStreamEntry | null {
+	const directory = data.directory;
+	if (typeof directory === 'string' && directory.length > 0) {
+		let key: string;
+		try {
+			key = canonicalRootKey(directory);
+		} catch {
+			key = '';
+		}
+		if (key !== '') {
+			const byDirectory = _projectStreams.get(key);
+			if (byDirectory) return byDirectory;
+		}
+	}
+	const sessionId = data.sessionId;
+	if (typeof sessionId === 'string' && sessionId.length > 0) {
+		const rootKey = _sessionProjectRoots.get(sessionId);
+		if (rootKey) {
+			const bySession = _projectStreams.get(rootKey);
+			if (bySession) return bySession;
+		}
+	}
+	return _defaultEntry;
+}
+
+/** End and drop the oldest non-default entry past the cap. */
+function evictOverflowProjectStreams(): void {
+	while (_projectStreams.size > MAX_TELEMETRY_PROJECT_STREAMS) {
+		let evicted: TelemetryProjectStreamEntry | undefined;
+		for (const entry of _projectStreams.values()) {
+			if (entry === _defaultEntry) continue;
+			evicted = entry;
+			break;
+		}
+		if (evicted === undefined) break;
+		_projectStreams.delete(evicted.canonicalKey);
+		try {
+			evicted.stream?.end();
+		} catch {
+			// best-effort close
+		}
+	}
+}
 
 /** @internal - For testing only */
 export function resetTelemetryForTesting(): void {
 	_disabled = false;
 	_projectDirectory = null;
 	_listeners.length = 0;
-	_emitCount = 0;
 	resetHeartbeatTrackingForTesting();
 	if (_writeStream !== null) {
 		_writeStream.end();
 		_writeStream = null;
 	}
+	for (const entry of _projectStreams.values()) {
+		try {
+			entry.stream?.end();
+		} catch {
+			// best-effort close
+		}
+	}
+	_projectStreams.clear();
+	_sessionProjectRoots.clear();
+	_defaultEntry = null;
 }
 
 // ============================================================================
@@ -405,7 +561,22 @@ export function initTelemetry(projectDirectory: string): void {
 	) {
 		return;
 	}
-	const oldStream = _writeStream;
+	// Multi-project routing: when this root already owns a PARKED stream
+	// (another root currently holds the default slot), revive that entry as
+	// the default instead of opening a duplicate descriptor. Reviving keeps
+	// every other root's parked entry alive — no stream is ever ended here.
+	let parked: TelemetryProjectStreamEntry | undefined;
+	try {
+		parked = _projectStreams.get(canonicalRootKey(projectDirectory));
+	} catch {
+		parked = undefined;
+	}
+	if (parked !== undefined) {
+		if (parked !== _defaultEntry) {
+			syncDefaultVars(parked);
+		}
+		return;
+	}
 	try {
 		const swarmDir = path.join(projectDirectory, '.swarm');
 
@@ -416,24 +587,39 @@ export function initTelemetry(projectDirectory: string): void {
 		const telemetryPath = path.join(swarmDir, 'telemetry.jsonl');
 		const stream = createWriteStream(telemetryPath, { flags: 'a' });
 
-		// Guard on stream identity: a stale stream that was already replaced (by
-		// rotation or re-home) or ended (by resetTelemetryForTesting) must NOT
-		// clobber the currently-active stream's state when it emits a late
-		// 'error' — otherwise one dead stream permanently disables telemetry
+		const entry: TelemetryProjectStreamEntry = {
+			root: projectDirectory,
+			canonicalKey: canonicalRootKey(projectDirectory),
+			stream,
+			disabled: false,
+			emitCount: 0,
+		};
+
+		// Guard on stream identity, per entry: a stale stream that was already
+		// replaced (by rotation or re-home) or ended (by resetTelemetryForTesting)
+		// must NOT clobber the currently-active stream's state when it emits a
+		// late 'error' — otherwise one dead stream permanently disables telemetry
 		// for the live one.
 		stream.on('error', () => {
-			if (_writeStream === stream) {
-				_disabled = true;
-				_writeStream = null;
+			if (entry.stream === stream) {
+				entry.disabled = true;
+				if (_defaultEntry === entry) {
+					syncDefaultVars(entry);
+				}
 			}
 		});
 
-		// Publish the NEW stream BEFORE closing the old handle (the
+		// Publish the NEW entry BEFORE making it the default (the
 		// rotateTelemetryIfNeeded / flushAndDrainTelemetry ordering): every
 		// emit after the swap lands on the new project's stream — there is no
 		// `_writeStream === null` window in which racing emits are dropped.
-		_writeStream = stream;
-		_projectDirectory = projectDirectory;
+		_projectStreams.set(entry.canonicalKey, entry);
+		// The previous default is PARKED, not ended (multi-project misfiling
+		// fix): its project's events keep flowing to its own file through the
+		// map. Overflow past MAX_TELEMETRY_PROJECT_STREAMS ends the oldest
+		// non-default entry (never the default).
+		evictOverflowProjectStreams();
+		syncDefaultVars(entry);
 	} catch (error) {
 		// Fail-open ownership retention: keep the OLD stream latched (when one
 		// exists) and do NOT re-home. Logging only — a failed re-home must not
@@ -444,23 +630,6 @@ export function initTelemetry(projectDirectory: string): void {
 			}`,
 		);
 		return;
-	}
-	if (oldStream !== null) {
-		// Directory change: drain the old project's buffer to the OS and close
-		// it. Best-effort — a close failure is logged non-fatally and the
-		// re-home itself has already succeeded. The old stream's late 'error'
-		// events cannot disable the new stream: the per-stream identity guard
-		// installed at creation only acts when `_writeStream === stream` still
-		// holds.
-		try {
-			oldStream.end();
-		} catch (error) {
-			log(
-				`[telemetry] failed to close the previous project's stream during re-home (non-fatal): ${
-					error instanceof Error ? error.message : String(error)
-				}`,
-			);
-		}
 	}
 }
 
@@ -476,7 +645,14 @@ export function emit(
 	data: Record<string, unknown>,
 ): void {
 	try {
-		if (_disabled || _writeStream === null) {
+		// Multi-project routing (telemetry misfiling fix): resolve the owning
+		// project's stream entry — explicit `data.directory` first, then the
+		// session→root registry, then the default (last-initialized) entry.
+		// A resolved entry that is disabled or streamless drops the event:
+		// the pre-routing process-wide `_disabled || _writeStream === null`
+		// fail-open guard, now per project instead of per process.
+		const entry = resolveStreamEntry(data);
+		if (entry === null || entry.disabled || entry.stream === null) {
 			return;
 		}
 
@@ -502,12 +678,14 @@ export function emit(
 		const content = _internals.canonicalLineContent(canonical);
 		const line = content + os.EOL;
 
-		const stream = _writeStream;
+		const stream = entry.stream;
 		stream.write(line, (err) => {
-			// Only disable on write error if this is still the active stream.
-			if (err && _writeStream === stream) {
-				_disabled = true;
-				_writeStream = null;
+			// Only disable on write error if this entry still owns the stream.
+			if (err && entry.stream === stream) {
+				entry.disabled = true;
+				if (_defaultEntry === entry) {
+					syncDefaultVars(entry);
+				}
 			}
 		});
 
@@ -521,12 +699,25 @@ export function emit(
 
 		// Throttled rotation check — only every ROTATION_CHECK_INTERVAL emits,
 		// so the hot path pays a single integer increment per call and the
-		// statSync only fires occasionally. rotateTelemetryIfNeeded is safe
-		// to call opportunistically: it guards on size and swallows errors.
-		_emitCount++;
-		if (_emitCount >= ROTATION_CHECK_INTERVAL) {
-			_emitCount = 0;
-			_internals.rotateTelemetryIfNeeded();
+		// statSync only fires occasionally. Per-entry: each project's stream
+		// rotates its own file. Safe to call opportunistically: it guards on
+		// size and swallows errors.
+		entry.emitCount++;
+		if (entry.emitCount >= ROTATION_CHECK_INTERVAL) {
+			entry.emitCount = 0;
+			if (entry === _defaultEntry) {
+				// Default entry: keep the #1273 spyable wiring — tests and the
+				// close pipeline observe rotation through this indirection;
+				// rotateTelemetryIfNeeded delegates to the same per-entry path.
+				_internals.rotateTelemetryIfNeeded(
+					DEFAULT_TELEMETRY_ROTATION_MAX_BYTES,
+				);
+			} else {
+				rotateProjectStreamIfNeeded(
+					entry,
+					DEFAULT_TELEMETRY_ROTATION_MAX_BYTES,
+				);
+			}
 		}
 	} catch {
 		// emit() must never throw to the caller
@@ -558,24 +749,32 @@ export function removeTelemetryListener(callback: TelemetryListener): void {
 }
 
 /**
- * Rotate telemetry file if it exceeds maxBytes.
+ * Rotate the DEFAULT project's telemetry file if it exceeds maxBytes.
  * Renames `telemetry.jsonl` → `telemetry.jsonl.1` and reopens a fresh stream.
  * Errors are silently swallowed.
  * @param maxBytes - Size threshold in bytes (default: 10MB)
  */
 export function rotateTelemetryIfNeeded(
-	maxBytes: number = 10 * 1024 * 1024,
+	maxBytes: number = DEFAULT_TELEMETRY_ROTATION_MAX_BYTES,
+): void {
+	if (_defaultEntry === null) {
+		return;
+	}
+	rotateProjectStreamIfNeeded(_defaultEntry, maxBytes);
+}
+
+/**
+ * Rotate one project entry's telemetry file if it exceeds maxBytes.
+ * Renames that root's `telemetry.jsonl` → `telemetry.jsonl.1` and reopens a
+ * fresh stream on the SAME entry (identity-guarded, default vars kept in
+ * lockstep when this entry is the default). Errors are silently swallowed.
+ */
+function rotateProjectStreamIfNeeded(
+	entry: TelemetryProjectStreamEntry,
+	maxBytes: number,
 ): void {
 	try {
-		if (_projectDirectory === null) {
-			return;
-		}
-
-		const telemetryPath = path.join(
-			_projectDirectory,
-			'.swarm',
-			'telemetry.jsonl',
-		);
+		const telemetryPath = path.join(entry.root, '.swarm', 'telemetry.jsonl');
 
 		if (!fs.existsSync(telemetryPath)) {
 			return;
@@ -586,25 +785,31 @@ export function rotateTelemetryIfNeeded(
 			return;
 		}
 
-		const rotatedPath = path.join(
-			_projectDirectory,
-			'.swarm',
-			'telemetry.jsonl.1',
-		);
+		const rotatedPath = path.join(entry.root, '.swarm', 'telemetry.jsonl.1');
 		fs.renameSync(telemetryPath, rotatedPath);
 
-		if (_writeStream !== null) {
-			_writeStream.end();
+		const oldStream = entry.stream;
+		if (oldStream !== null) {
+			// Publish the fresh stream on the entry BEFORE ending the old
+			// handle (the initTelemetry / flushAndDrainTelemetry no-drop
+			// ordering) — a racing emit lands on the live stream.
 			const stream = createWriteStream(telemetryPath, { flags: 'a' });
-			// Same identity guard as initTelemetry: the just-ended old stream must
-			// not disable telemetry for this fresh post-rotation stream.
+			// Same per-entry identity guard as initTelemetry: the just-ended
+			// old stream must not disable telemetry for this fresh
+			// post-rotation stream.
 			stream.on('error', () => {
-				if (_writeStream === stream) {
-					_disabled = true;
-					_writeStream = null;
+				if (entry.stream === stream) {
+					entry.disabled = true;
+					if (_defaultEntry === entry) {
+						syncDefaultVars(entry);
+					}
 				}
 			});
-			_writeStream = stream;
+			entry.stream = stream;
+			if (_defaultEntry === entry) {
+				syncDefaultVars(entry);
+			}
+			oldStream.end();
 		}
 	} catch {
 		// Rotation errors must be silent
@@ -658,10 +863,20 @@ export async function flushAndDrainTelemetry(): Promise<void> {
 			}
 		});
 		_writeStream = next;
+		// Multi-project routing: keep the default entry's stream handle in
+		// lockstep — a routed emit resolving to this entry must never write
+		// into the just-ended old stream (that would latch the entry
+		// disabled via ERR_STREAM_WRITE_AFTER_END).
+		if (_defaultEntry !== null && _defaultEntry.stream === stream) {
+			_defaultEntry.stream = next;
+		}
 	} catch {
 		// Reopen failed — leave telemetry disabled rather than throwing.
 		_disabled = true;
 		_writeStream = null;
+		if (_defaultEntry !== null && _defaultEntry.stream === stream) {
+			_defaultEntry.disabled = true;
+		}
 		return;
 	}
 	// Now drain the old handle. Racing emits go to `next` (already installed).

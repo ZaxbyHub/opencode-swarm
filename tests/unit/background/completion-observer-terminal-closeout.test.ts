@@ -147,6 +147,12 @@ function captureDelegationEnds(): {
 	};
 }
 
+/** Durable closeout advisories of the child record, in order. */
+async function closeoutMessages(directory: string): Promise<string[]> {
+	const record = await findByCorrelationId(directory, 'ses_closeout_child');
+	return (record?.closeoutAdvisories ?? []).map((entry) => entry.message);
+}
+
 describe('background completion observer — shared terminal closeout (F2/F3/F4, r12)', () => {
 	let directory: string;
 	let cleanup: () => void;
@@ -390,7 +396,7 @@ describe('background completion observer — shared terminal closeout (F2/F3/F4,
 		);
 		const session = swarmState.agentSessions.get('ses_closeout_parent');
 		expect(session).toBeDefined();
-		const advisory = session?.pendingAdvisoryMessages?.find((message) =>
+		const advisory = (await closeoutMessages(directory)).find((message) =>
 			message.includes('[SOUNDING_BOARD] Verdict: APPROVED'),
 		);
 		expect(advisory).toBeDefined();
@@ -411,7 +417,7 @@ describe('background completion observer — shared terminal closeout (F2/F3/F4,
 			),
 		);
 		const session = swarmState.agentSessions.get('ses_closeout_parent');
-		const advisory = session?.pendingAdvisoryMessages?.find((message) =>
+		const advisory = (await closeoutMessages(directory)).find((message) =>
 			message.includes('[SOUNDING_BOARD] WARNING'),
 		);
 		expect(advisory).toBeDefined();
@@ -432,7 +438,7 @@ describe('background completion observer — shared terminal closeout (F2/F3/F4,
 		await observer.event(event);
 		await observer.event(event);
 		const session = swarmState.agentSessions.get('ses_closeout_parent');
-		const pipeline = session?.pendingAdvisoryMessages?.filter((message) =>
+		const pipeline = (await closeoutMessages(directory)).filter((message) =>
 			message.includes('[PIPELINE] reviewer delegation complete'),
 		);
 		expect(pipeline?.length).toBe(1);

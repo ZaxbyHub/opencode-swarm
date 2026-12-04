@@ -1,5 +1,26 @@
 # Changelog
 
+## [7.205.25](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.24...v7.205.25) (2026-12-04)
+
+
+### Bug Fixes
+
+* **background:** live-child stale-sweep guard, durable advisory delivery channel, gate workspace scope ([37c3331](https://github.com/ZaxbyHub/opencode-swarm/commit/37c3331675186d12698cc7d22bf0ead0c47d841d))
+* **observability:** repoint delegation_cost_* producer citations, apply biome check formatting ([245d2ce](https://github.com/ZaxbyHub/opencode-swarm/commit/245d2cef873833c1c9283ea45a0f4a7cf7d24004))
+* **telemetry:** route emits per project root — cross-project misfiling ([00137b9](https://github.com/ZaxbyHub/opencode-swarm/commit/00137b929880199bf3206b725d98e8e911b6f2c4))
+* **telemetry:** route emits per project root — cross-project misfiling ([3b7b4af](https://github.com/ZaxbyHub/opencode-swarm/commit/3b7b4afa547b56e3cff5a4890c1f7a4c77cf7105))
+
+## [7.205.24](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.23...v7.205.24) (2026-12-03)
+
+
+### Bug Fixes
+
+* **background:** keep stage-b gate receipts through the parent's release commit ([21b8600](https://github.com/ZaxbyHub/opencode-swarm/commit/21b860082b794cbb1ebe277d809c9d8bf3d9d80d))
+* **evidence:** close recovery review findings ([1e13ae4](https://github.com/ZaxbyHub/opencode-swarm/commit/1e13ae43542a19bc61648fa0cef3d2a762f0d0d4))
+* **evidence:** preserve unsupported task bundles ([#3764](https://github.com/ZaxbyHub/opencode-swarm/issues/3764)) ([eb474ab](https://github.com/ZaxbyHub/opencode-swarm/commit/eb474abc84441fe5bf5d5ed9c64eee6ba05ff384))
+* **evidence:** preserve unsupported task bundles ([#3764](https://github.com/ZaxbyHub/opencode-swarm/issues/3764)) ([4a383c3](https://github.com/ZaxbyHub/opencode-swarm/commit/4a383c3455f0feee1be19c6831448e27bcbe168a))
+* **evidence:** refresh atomic-write producer citations ([6ba5a65](https://github.com/ZaxbyHub/opencode-swarm/commit/6ba5a65f06c62be9c1b334a0cd21edf826f7f31b))
+
 ## [7.205.23](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.22...v7.205.23) (2026-12-03)
 
 

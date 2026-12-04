@@ -23,6 +23,7 @@ import * as path from 'node:path';
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
 import {
 	type BackgroundDelegationRecord,
+	findByCorrelationId,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
 import {
@@ -140,12 +141,15 @@ async function runFieldRace(mode: ReleaseMode) {
 		await obs.event(partEvent(envelope('ses_tst')));
 
 		const evidence = await readTaskEvidence(dir, TASK);
+		// Advisories are durable: each gate's record carries its own inbox
+		// entry, addressed to the parent session.
 		const advisoryText = (
-			ensureAgentSession(PARENT).pendingAdvisoryMessages ?? []
-		)
-			.map((entry) =>
-				typeof entry === 'string' ? entry : JSON.stringify(entry),
+			await Promise.all(
+				['ses_rev', 'ses_tst'].map((id) => findByCorrelationId(dir, id)),
 			)
+		)
+			.map((record) => record?.advisoryInbox?.message ?? '')
+			.filter((message) => message !== '')
 			.join('\n');
 		return {
 			gates: evidence?.gates ? Object.keys(evidence.gates).sort() : [],

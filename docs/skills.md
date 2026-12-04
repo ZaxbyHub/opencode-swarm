@@ -185,7 +185,7 @@ During phase execution, knowledge is **retrieved and injected** into the archite
    - Chat-visible `KNOWLEDGE_*` markers are the enforcement gate
    - `knowledge_receipt` tool records outcomes to `.swarm/knowledge-events.jsonl`
     - Counters: `shown_count`, `acknowledged_count`, `applied_explicit_count`, `ignored_count`, `violated_count`, `succeeded_after_shown_count`, `failed_after_shown_count`
-    - See [Knowledge System](knowledge.md#retrieval-outcome-counters) for the counter schema.
+    - See [Knowledge System](knowledge.md#actionable-directives-v2) for the counter schema.
 
 ### Phase 3: Feedback & Learning
 
