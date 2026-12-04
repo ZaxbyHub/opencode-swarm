@@ -906,7 +906,7 @@ gh api repos/{owner}/{repo}/git/ref/tags/{tag} --jq '.object.sha'
 ## Summary checklist for any PR
 
 - [ ] [`AGENTS.md`](./AGENTS.md) read; touched invariants identified
-- [ ] PR body has `## Summary`, `## Invariant audit`, and `## Test plan` headings, in that order (the `pr-standards` check fails the PR otherwise; `.github/pull_request_template.md` pre-fills them). The Invariant audit is required on **every** PR, in the format from `AGENTS.md` — mark untouched invariants "not touched"
+- [ ] PR body has `## Summary`, `## Invariant audit`, and `## Test plan` headings, in that order (the `pr-standards` check fails the PR otherwise; `.github/pull_request_template.md` pre-fills them). The Invariant audit is required on **every** PR, in the format from `AGENTS.md` — mark untouched invariants "not touched". The check rejects unfilled audit placeholders and requires at least one validation item in the test plan.
 - [ ] OpenCode `test_runner` was NOT used with `scope: 'all'` or broad `'graph'` / `'impact'` scope to validate this repo (use shell commands instead)
 - [ ] If invariants 1, 2, or 3 (plugin init / runtime portability / subprocesses) are touched: ran `bun run build`, `node scripts/repro-704.mjs`, and `node --input-type=module -e "await import('./dist/index.js'); console.log('dist import OK')"` cleanly
 - [ ] Branch created from latest `main`

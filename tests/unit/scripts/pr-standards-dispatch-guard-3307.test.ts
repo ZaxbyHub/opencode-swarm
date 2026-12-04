@@ -41,19 +41,30 @@ function stepRun(jobName: string, stepName: string): string {
 	return step.run;
 }
 
-/** Runs an extracted dispatch block with the stubbed gh and given PR_NUMBER. */
+const fixtureBodyStart = [
+	'Closes #4031',
+	'## Summary',
+	'Validation fixture',
+	'## Invariant audit',
+	'- 1: not touched - fixture',
+	'## Test plan',
+	'',
+].join('\n');
+
+/** Runs an extracted workflow block with a fixture PR and stubbed gh. */
 function runDispatchBlock(
 	block: string,
 	prNumber: string,
 	rawChangedFiles?: string,
-): { exitCode: number; stdout: string; ghCalls: string } {
+	body = fixtureBodyStart + '- [x] Ran the fixture',
+): { exitCode: number; stdout: string; stderr: string; ghCalls: string } {
 	const dir = canonicalMkdtemp('dispatch-guard-3307-');
 	createdTempDirs.push(dir);
 	const ghLog = path.join(dir, 'gh-calls.log');
 	const prJson =
 		'{"title":"fix: seeded title","state":"open","base":{"ref":"main"},' +
 		`"changed_files":${rawChangedFiles ?? 2},` +
-		'"head":{"sha":"deadbeefcafe"},"body":"## Summary\\n\\n## Invariant audit\\n\\n## Test plan\\n"}';
+		`"head":{"sha":"deadbeefcafe"},"body":${JSON.stringify(body)}}`;
 	const script = [
 		'set -uo pipefail',
 		`PR_NUMBER='${prNumber.replace(/'/g, "'\\''")}'`,
@@ -73,9 +84,12 @@ function runDispatchBlock(
 		'set +e',
 		block,
 	].join('\n');
+	const scriptPath = path.join(dir, 'workflow-step.sh');
+	writeFileSync(scriptPath, script);
 	const proc = Bun.spawnSync({
-		cmd: bashCommand('-c', script),
+		cmd: bashCommand(scriptPath),
 		cwd: root,
+		env: { ...process.env, PR_BODY: body, PR_AUTHOR: 'contributor' },
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -84,6 +98,7 @@ function runDispatchBlock(
 	return {
 		exitCode: proc.exitCode ?? 1,
 		stdout: proc.stdout.toString(),
+		stderr: proc.stderr.toString(),
 		ghCalls: readFileSync(ghLog, 'utf8'),
 	};
 }
@@ -134,7 +149,167 @@ describe('dispatched pr_number guard (#3307, both surfaces)', () => {
 		for (const raw of ['3.5', '-1']) {
 			const result = runDispatchBlock(prStandardsBlock, '4321', raw);
 			expect(result.exitCode).not.toBe(0);
+			expect(result.stderr).toBe('');
 			expect(result.stdout).toContain('non-integer changed_files');
 		}
 	});
 });
+
+test('body checks count visible validation items around HTML comments', () => {
+	const automatic = stepRun('pr-standards', 'Validate PR body contract');
+	const dispatch = stepRun('pr-standards', 'Validate dispatched PR contract');
+	const dispatchBodyEnd = dispatch.indexOf('# Path classification is owned');
+	expect(dispatchBodyEnd).toBeGreaterThan(0);
+	const bodyChecks = [automatic, dispatch.slice(0, dispatchBodyEnd)];
+
+	for (const block of bodyChecks) {
+		for (const plan of [
+			'<!--\nDescribe validation here\n-->',
+			'- <validation item> <!-- replace this -->',
+			'1. [ ]',
+			'1. TODO',
+			'- [ ] <test name>',
+			'&nbsp;',
+			'<img alt="Review" src="button.svg">',
+			'---',
+			'- [ ]\n<!-- This is an auto-generated description by cubic. -->\n<a\n href="https://example.com">\n<img alt="Review" src="button.svg">\n</a>\n<!-- End of auto-generated description by cubic. -->',
+		]) {
+			const result = runDispatchBlock(
+				block,
+				'4031',
+				undefined,
+				fixtureBodyStart + plan.replaceAll('\n', '\r\n'),
+			);
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).toContain(
+				'Test plan must include at least one non-empty validation item',
+			);
+		}
+		const result = runDispatchBlock(
+			block,
+			'4031',
+			undefined,
+			fixtureBodyStart + '<!--\nNote\n-->\n- [x] Ran tests',
+		);
+		expect(result.exitCode).toBe(0);
+	}
+}, 60_000);
+
+function runBodyOnBothPaths(body: string) {
+	const automatic = stepRun('pr-standards', 'Validate PR body contract');
+	const dispatch = stepRun('pr-standards', 'Validate dispatched PR contract');
+	const dispatchBodyEnd = dispatch.indexOf('# Path classification is owned');
+	expect(dispatchBodyEnd).toBeGreaterThan(0);
+	return [automatic, dispatch.slice(0, dispatchBodyEnd)].map((block) =>
+		runDispatchBlock(block, '4031', undefined, body),
+	);
+}
+
+test('audit placeholders are rejected in visible audit content', () => {
+	for (const auditLine of [
+		'- 1 (plugin init): touched / not touched',
+		'- 1 (plugin init): not touched - <evidence> with explanation',
+		'- 1 (plugin init): Touched/Not Touched',
+	]) {
+		const body = [
+			'Closes #4031',
+			'## Summary',
+			'Validate the body.',
+			'## Invariant audit',
+			auditLine,
+			'## Test plan',
+			'- [x] Run the focused checks.',
+		].join('\r\n');
+		for (const result of runBodyOnBothPaths(body)) {
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).toContain(
+				'Invariant audit contains an unfilled placeholder',
+			);
+		}
+	}
+}, 30_000);
+
+test('hidden headings and audit placeholders do not affect visible sections', () => {
+	const body = [
+		'Closes #4031',
+		'## Summary',
+		'Validate the body.',
+		'<!--',
+		'## Invariant audit',
+		'- 1 (plugin init): touched / not touched',
+		'## Test plan',
+		'- [ ] hidden placeholder',
+		'-->',
+		'## Invariant audit',
+		'- 1 (plugin init): not touched - this checks the touched / not touched placeholder text.',
+		'## Test plan',
+		'```sh',
+		'bun test tests/unit/scripts/pr-standards-dispatch-guard-3307.test.ts',
+		'```',
+	].join('\n');
+	for (const result of runBodyOnBothPaths(body)) {
+		expect(result.exitCode).toBe(0);
+	}
+}, 30_000);
+
+test('headings inside comments cannot satisfy required visible sections', () => {
+	const body = [
+		'Closes #4031',
+		'## Summary',
+		'Validate the body.',
+		'<!--',
+		'## Invariant audit',
+		'- 1 (plugin init): not touched - hidden fixture.',
+		'## Test plan',
+		'- [x] Hidden fixture.',
+		'-->',
+	].join('\n');
+	for (const result of runBodyOnBothPaths(body)) {
+		expect(result.exitCode).toBe(1);
+		expect(result.stdout).toContain(
+			'PR body must contain Summary, Invariant audit, and Test plan in order.',
+		);
+	}
+}, 30_000);
+
+test('body validators share the same AWK content scanner', () => {
+	const automatic = stepRun('pr-standards', 'Validate PR body contract');
+	const dispatch = stepRun('pr-standards', 'Validate dispatched PR contract');
+	const dispatchBodyEnd = dispatch.indexOf('# Path classification is owned');
+	expect(dispatchBodyEnd).toBeGreaterThan(0);
+	const bodyChecks = [automatic, dispatch.slice(0, dispatchBodyEnd)];
+	const scanner = (block: string) => {
+		const match = block.match(/awk '\n([\s\S]*?)\n[ ]*' <<< "\$body"/);
+		if (!match) throw new Error('AWK body scanner was not found');
+		return match[1]
+			.split('\n')
+			.map((line) => line.replace(/^[ ]{2,}/, ''))
+			.join('\n');
+	};
+	expect(scanner(bodyChecks[0]!)).toBe(scanner(bodyChecks[1]!));
+});
+
+test('empty fenced plans do not count as validation items', () => {
+	for (const line of [
+		'- [ ]',
+		'TODO',
+		'# Record test results.',
+		'<!-- test placeholder -->',
+		'/*\nRecord test results.\n*/',
+	]) {
+		const body = fixtureBodyStart + ['```sh', line, '```'].join('\n');
+		for (const result of runBodyOnBothPaths(body)) {
+			expect(result.exitCode).toBe(1);
+			expect(result.stdout).toContain(
+				'Test plan must include at least one non-empty validation item',
+			);
+		}
+	}
+
+	const body =
+		fixtureBodyStart +
+		['```c', '/*', 'Validation command:', '*/ bun test', '```'].join('\n');
+	for (const result of runBodyOnBothPaths(body)) {
+		expect(result.exitCode).toBe(0);
+	}
+}, 60_000);
