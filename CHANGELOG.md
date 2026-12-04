@@ -1,5 +1,15 @@
 # Changelog
 
+## [7.205.25](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.24...v7.205.25) (2026-12-04)
+
+
+### Bug Fixes
+
+* **background:** live-child stale-sweep guard, durable advisory delivery channel, gate workspace scope ([37c3331](https://github.com/ZaxbyHub/opencode-swarm/commit/37c3331675186d12698cc7d22bf0ead0c47d841d))
+* **observability:** repoint delegation_cost_* producer citations, apply biome check formatting ([245d2ce](https://github.com/ZaxbyHub/opencode-swarm/commit/245d2cef873833c1c9283ea45a0f4a7cf7d24004))
+* **telemetry:** route emits per project root — cross-project misfiling ([00137b9](https://github.com/ZaxbyHub/opencode-swarm/commit/00137b929880199bf3206b725d98e8e911b6f2c4))
+* **telemetry:** route emits per project root — cross-project misfiling ([3b7b4af](https://github.com/ZaxbyHub/opencode-swarm/commit/3b7b4afa547b56e3cff5a4890c1f7a4c77cf7105))
+
 ## [7.205.24](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.23...v7.205.24) (2026-12-03)
 
 
