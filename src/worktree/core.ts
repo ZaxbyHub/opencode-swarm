@@ -21,7 +21,7 @@ import {
 import { clearLiveLaneOwner } from '../parallel/lane-owners';
 import { advisoryWarn } from '../services/warning-buffer';
 import { log } from '../utils';
-import { bunSpawn } from '../utils/bun-compat';
+import { bunSpawn, collectGarbageBestEffort } from '../utils/bun-compat';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import {
 	assertSettlementArtifactsRemovable,
@@ -112,12 +112,18 @@ export const _internals: {
 	 * resolver against a mocked `bunSpawn`.
 	 */
 	resolveGitExecutable: typeof resolveGitExecutable;
+	/** Test seam for GC-assisted Windows EBUSY teardown retry (issue #3932 F-a). */
+	collectGarbageBestEffort: typeof collectGarbageBestEffort;
+	/** Test seam for residual worktree directory removal (issue #3932 F-a). */
+	rmSync: typeof fs.rmSync;
 } = {
 	withSettlementArtifactLifecycle,
 	assertSettlementArtifactsRemovable,
 	clearLiveLaneOwner,
 	bunSpawn,
 	resolveGitExecutable,
+	collectGarbageBestEffort,
+	rmSync: fs.rmSync.bind(fs),
 	platform: process.platform,
 	sleep: (ms: number) =>
 		new Promise<void>((resolve) => setTimeout(resolve, ms)),
@@ -1056,9 +1062,14 @@ export async function provisionWorktree(
  * Removes a git worktree, **without** `--force` by default.
  *
  * On Windows (`process.platform === 'win32'`), retries up to 3 times with a
- * 2-second delay when the error contains `EBUSY` or `EPERM` (DD-10). After
- * exhausting retries the worktree is abandoned — the function returns an
- * error but does NOT throw.
+ * 2-second delay when git's output reports a file lock: `EBUSY`, `EPERM`,
+ * `Device or resource busy`, or `Permission denied` (DD-10; Git for Windows
+ * reports a held handle as `Permission denied`). A best-effort GC runs before
+ * each retry so evicted Bun SQLite statements release `swarm.db` (issue #3932
+ * F-a). After exhausting retries the worktree is abandoned — the function
+ * returns an error but does NOT throw. A residual directory left after git
+ * unregisters the worktree is removed with the same kind of bounded,
+ * GC-assisted lock retry, re-checking containment before every attempt.
  *
  * When `options.force` is set, the removal is escalated (issue #1708): if the
  * default non-forced removal gives up (either a non-retryable error such as the
@@ -1109,6 +1120,85 @@ export async function removeWorktree(
 	}
 }
 
+const WINDOWS_LOCK_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
+
+function isWindowsLockErrno(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return code === 'EBUSY' || code === 'EPERM' || code === 'ENOTEMPTY';
+}
+
+function isWindowsGitLockError(message: string): boolean {
+	return (
+		message.includes('EBUSY') ||
+		message.includes('EPERM') ||
+		message.includes('Device or resource busy') ||
+		message.includes('Permission denied')
+	);
+}
+
+/**
+ * Seams used by {@link removeDirWithWindowsLockRetry}. Each caller passes its
+ * own module `_internals` object so tests can stub the module they exercise.
+ */
+export interface WindowsLockRetryDeps {
+	readonly platform: string;
+	readonly rmSync: typeof fs.rmSync;
+	readonly collectGarbageBestEffort: () => void;
+	readonly sleep: (ms: number) => Promise<void>;
+}
+
+/**
+ * Remove a directory with a bounded Windows EBUSY/EPERM/ENOTEMPTY retry that
+ * runs a best-effort GC before each retry (issue #3932 F-a): evicted SQLite
+ * Statement wrappers in Bun can briefly keep `.swarm/swarm.db` locked on
+ * Windows even after `closeProjectDb`.
+ *
+ * `isStillTrusted` is re-checked before EVERY attempt, so a directory that
+ * stops being a safe removal target between retries (containment or marker
+ * change) is never removed; it throws `untrustedMessage` instead. Non-lock
+ * errors, non-Windows hosts, and an exhausted retry budget rethrow the last
+ * `rmSync` error.
+ */
+export async function removeDirWithWindowsLockRetry(
+	dirPath: string,
+	isStillTrusted: () => boolean,
+	untrustedMessage: string,
+	deps: WindowsLockRetryDeps,
+): Promise<void> {
+	for (let attempt = 0; ; attempt += 1) {
+		if (!isStillTrusted()) {
+			throw new Error(untrustedMessage);
+		}
+		try {
+			deps.rmSync(dirPath, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			const delay = WINDOWS_LOCK_RM_RETRY_DELAYS_MS[attempt];
+			if (
+				deps.platform !== 'win32' ||
+				!isWindowsLockErrno(error) ||
+				delay === undefined
+			) {
+				throw error;
+			}
+			deps.collectGarbageBestEffort();
+			await deps.sleep(delay);
+		}
+	}
+}
+
+function removeResidualWorktreeDir(
+	worktreePath: string,
+	checkTrusted: () => boolean,
+): Promise<void> {
+	return removeDirWithWindowsLockRetry(
+		worktreePath,
+		checkTrusted,
+		'residual directory is outside the trusted swarm worktree base',
+		_internals,
+	);
+}
+
 /** Caller holds artifact lifecycle admission across every Git and residual removal. */
 async function removeWorktreeUnderLifecycleLock(
 	worktreePath: string,
@@ -1144,7 +1234,13 @@ async function removeWorktreeUnderLifecycleLock(
 					};
 				}
 				try {
-					fs.rmSync(worktreePath, { recursive: true, force: true });
+					await removeResidualWorktreeDir(worktreePath, () =>
+						isPathUnderSwarmWorktreeBase(
+							worktreePath,
+							projectRoot,
+							options?.worktreeDir ? [options.worktreeDir] : [],
+						),
+					);
 				} catch (error) {
 					return {
 						error: `git removed the worktree registration but residual directory cleanup failed: ${
@@ -1164,12 +1260,14 @@ async function removeWorktreeUnderLifecycleLock(
 
 		lastError = result.stderr.trim() || result.stdout.trim();
 
-		// On Windows, retry only for EBUSY / EPERM file-lock errors
+		// On Windows, trigger best-effort GC (for evicted Bun SQLite statements)
+		// and retry boundedly for EBUSY / EPERM file-lock errors (issue #3932 F-a).
 		if (
 			isWindows &&
-			(lastError.includes('EBUSY') || lastError.includes('EPERM')) &&
+			isWindowsGitLockError(lastError) &&
 			attempt < MAX_RETRIES - 1
 		) {
+			_internals.collectGarbageBestEffort();
 			await _internals.sleep(RETRY_DELAY_MS);
 			continue;
 		}
@@ -1197,7 +1295,13 @@ async function removeWorktreeUnderLifecycleLock(
 				_internals.clearLiveLaneOwner(projectRoot, worktreePath);
 				if (fs.existsSync(worktreePath)) {
 					try {
-						fs.rmSync(worktreePath, { recursive: true, force: true });
+						await removeResidualWorktreeDir(worktreePath, () =>
+							isPathUnderSwarmWorktreeBase(
+								worktreePath,
+								projectRoot,
+								options.worktreeDir ? [options.worktreeDir] : [],
+							),
+						);
 					} catch (error) {
 						return {
 							error: `git force-removed the worktree registration but residual directory cleanup failed: ${

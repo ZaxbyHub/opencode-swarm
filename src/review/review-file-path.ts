@@ -39,7 +39,6 @@ export function normalizedRelativePath(file: string): string | null {
 		file.length === 0 ||
 		file.length > 500 ||
 		hasControlCharacter(file) ||
-		/^[A-Za-z]:[\\/]/.test(file) ||
 		file.startsWith('\\\\') ||
 		file.startsWith('//') ||
 		path.isAbsolute(file)
@@ -49,7 +48,10 @@ export function normalizedRelativePath(file: string): string | null {
 	const normalized = file.replaceAll('\\', '/');
 	const segments = normalized.split('/');
 	if (
-		segments.some((segment) => segment === '..' || segment === '') ||
+		segments.some(
+			(segment) =>
+				segment === '..' || segment === '' || /^[A-Za-z]:/.test(segment),
+		) ||
 		normalized.startsWith('/')
 	) {
 		return null;

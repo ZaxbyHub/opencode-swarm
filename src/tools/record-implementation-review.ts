@@ -15,6 +15,7 @@
 
 import { z } from 'zod';
 import { validateSwarmPath } from '../hooks/utils';
+import { redactEvidenceField } from '../security/evidence-redaction';
 import { atomicWriteSwarmFile } from '../utils/atomic-write';
 import { createSwarmTool } from './create-tool';
 
@@ -64,7 +65,7 @@ export async function executeRecordImplementationReview(
 		criticVerdict: data.criticVerdict,
 		diffBase: data.diffBase,
 		diffHead: data.diffHead,
-		notes: data.notes,
+		notes: redactEvidenceField(data.notes, 4000, { markTruncation: true }),
 		timestamp: new Date().toISOString(),
 	};
 	if (context.sessionID?.trim()) receipt.sessionId = context.sessionID.trim();
