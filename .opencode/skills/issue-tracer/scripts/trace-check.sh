@@ -744,6 +744,7 @@ phase3() {
   awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## Round [0-9]+$/) found=1 } END { exit !found }' "$trace/06-critic-review.md" 2>/dev/null && rule_ok heading-round || rule_bad heading-round "missing ## Round N heading in $(basename "$trace/06-critic-review.md")"
   artifact_verdict_approved "$trace/06-critic-review.md" && rule_ok critic-verdict || rule_bad critic-verdict "06-critic-review.md Verdict section must be exactly APPROVE"
   plan_progress_recorded
+  plan_owner_line
   trace_path_safe "$trace/07-approved-plan.md" file && rule_ok approved-plan || rule_bad approved-plan "missing or unsafe"
   # The checkpoint tree may be dirty relative to HEAD at Phase 3 (the fix is
   # not implemented yet), so the plan-critic gate row is bound to the current
@@ -1099,6 +1100,23 @@ plan_progress_recorded() {
     [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
+}
+# plan-owner-line: every "## Round N" of 06-critic-review.md carries a
+# non-empty "OWNER:" line (critic-gate.md findings template: "OWNER: <the one
+# question only the owner can answer>" or "OWNER: None"), so an owner question
+# cannot be dropped by leaving the line out. Emphasis, backticks and list,
+# blockquote or numbering markers are ignored. A trace without
+# 06a-findings-ledger.md predates the line and only gets a WARN.
+plan_owner_line() {
+  local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
+  missing="$(normalize_terminal_cr "$review" | awk '
+    function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    /^## Round [0-9]+([ \t]*\(.*\))?$/ { order[++k] = $3 + 0; next }
+    k { l = norm($0); if (tolower(substr(l, 1, 6)) == "owner:") { b = substr(l, 7); sub(/^[ \t]+/, "", b); if (b != "") got[k] = 1 } }
+    END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i] }')"
+  [ -n "$missing" ] || { rule_ok plan-owner-line; return; }
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: no OWNER: line in 06-critic-review.md for$missing (trace predates the findings ledger)"; return; fi
+  rule_bad plan-owner-line "no non-empty OWNER: line in 06-critic-review.md for$missing"
 }
 phase5() {
   if is_already_fixed; then rule_ok obe-subset; return; fi

@@ -244,3 +244,37 @@ ${P2}
 		expect(result.out).toContain(OK);
 	});
 });
+
+// critic-gate.md findings template: every round ends with "OWNER: <question>"
+// or "OWNER: None"; step 0a of the escalation ladder routes on it, so
+// `trace-check.sh phase 3` (rule plan-owner-line) fails a round without one.
+describe('trace-check.sh phase 3 owner line (plan-owner-line)', () => {
+	const OWNER_OK = 'OK plan-owner-line';
+	const OWNER_FAIL = 'FAIL plan-owner-line';
+	const ledger = ledgerWith(`${P2} -> CONVERGING`);
+
+	test('passes when every round has an OWNER line, in any emphasis or list form', () => {
+		const rounds = `## Round 1\nfirst pass\nOWNER: None\n## Round 2\n${P2}\n- **OWNER:** is the API public?\n`;
+		const result = phase3(rounds, ledger);
+		expect(result.out).toContain(OWNER_OK);
+		expect(result.code).toBe(0);
+	});
+
+	test('fails naming each round with no OWNER line or an empty one', () => {
+		const rounds = `## Round 1\nOWNER: None\n## Round 2\n${P2}\n## Round 3\n${P3}\nOWNER:\n`;
+		const result = phase3(
+			rounds,
+			ledgerWith(`${P2} -> CONVERGING\n${P3} -> CONVERGING`),
+		);
+		expect(result.code).toBe(1);
+		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-2 round-3$/m);
+	});
+
+	test('a pre-ledger trace warns instead of failing', () => {
+		const result = phase3('## Round 1\nfirst pass\n', null);
+		expect(result.out).not.toContain(OWNER_FAIL);
+		expect(result.out).toContain(
+			'WARN plan-owner-line: no OWNER: line in 06-critic-review.md for round-1',
+		);
+	});
+});

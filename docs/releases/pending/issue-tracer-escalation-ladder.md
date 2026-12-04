@@ -31,8 +31,11 @@ replaced by an escalation ladder that tries other agents first:
   for one more cycle before asking the owner; each owner answer then
   authorizes up to two more cycles.
 
-`trace-check.sh` enforces two of these rules:
+`trace-check.sh` enforces three of these rules:
 
+- `phase 3`, rule `plan-owner-line`: every `## Round N` in
+  `06-critic-review.md` needs a non-empty `OWNER:` line (a question for the
+  owner, or `OWNER: None`), which the ladder's step 0a routes on.
 - `phase 3`, rule `plan-progress-recorded`: every `## Round N` (N of 2 or
   more) in `06-critic-review.md` needs a `progress:` line, copied verbatim
   under `## Progress` in `06a-findings-ledger.md`.
@@ -53,6 +56,6 @@ rows, were never read and an undischarged CARRY row could pass phase 4.6.
 Traces whose plan critic approved in round 1, and ledgers with no
 TRACE_RECORD rows, are unaffected. A trace with plan-critic rounds 2+ but no
 `06a-findings-ledger.md` predates the ledger and gets a WARN from
-`plan-progress-recorded`, not a FAIL; once a trace has a ledger, a round 2+
+`plan-progress-recorded` and `plan-owner-line`, not a FAIL; once a trace has a ledger, a round 2+
 with no copied `progress:` line fails phase 3, including a trace that was
 already mid-loop when this change landed.
