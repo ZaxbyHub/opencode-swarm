@@ -45,7 +45,16 @@ test-engineer lane, the lane does not execute reviewed code itself. Instead, it
 issues a **Probe request** routed through an authorized isolated executor and
 adjudicates the resulting **runner-originated receipt**. When no approved
 executor or no complete runner receipt exists, mark the claim `BLOCKED` rather
-than executing reviewed code directly or certifying without evidence.
+than executing reviewed code directly or certifying without evidence. Class (c)
+reviewer-executed probes are not available to a pinned read-only lane; this
+runner-mediated route replaces them.
+
+A Probe request names the reviewed revision (the pinned `pr_head_sha` or the
+trace's reviewed tree-id), the exact command, the cwd, and the inputs. The
+isolated executor is authorized by the workflow owner (the user or the
+orchestrating session) and is never the implementer or producer of the change
+under review. The lane takes the receipt from the runner directly, not relayed
+through the producer's packet.
 
 Every runner-originated receipt MUST be written by the runner or authorized
 isolated executor outside the reviewed tree and MUST carry all of the following
@@ -70,9 +79,12 @@ fields:
 In answer to a Probe request, refuse to certify any incomplete receipt (missing
 any required field above) or any producer-controlled capture; treat an
 incomplete or producer-controlled capture supplied for a Probe request as
-uncertified (`BLOCKED` / `UNVERIFIED`, never `EXECUTION_PROVEN`). This rule
-governs Probe requests from pinned read-only lanes and does not alter class
-`(b) packet-supplied` default producer transcripts.
+uncertified (`BLOCKED` / `UNVERIFIED`, never `EXECUTION_PROVEN`). A complete
+receipt whose `revision`, `command`, `cwd`, or `inputs` differ from the Probe
+request is uncertified in the same way. When no probe can run at all, record
+class (d) with the reason. This rule governs Probe requests from pinned
+read-only lanes and does not alter class `(b) packet-supplied` default producer
+transcripts.
 
 ## Dispatch note
 

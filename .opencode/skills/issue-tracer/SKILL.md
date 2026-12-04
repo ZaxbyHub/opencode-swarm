@@ -99,7 +99,7 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 
 - Reproduce with the smallest faithful command; capture exact command, exit code, and output in `02-reproduction.md`.
 - Localize with reasoning-guided hierarchical search: graph/semantic search before exact search before reading; file to element to line/condition.
-- Fan out to disjoint-scope explorer subagents on ambiguous or broad surfaces; explorers return candidates with file:line evidence, never verdicts. Use the runner's lowest-cost tier that can plausibly succeed for this breadth work; reserve the strongest independent tier for the critic and reviewer roles.
+- Fan out to disjoint-scope explorer subagents on ambiguous or broad surfaces; explorers return candidates with file:line evidence, never verdicts. Use the runner's lowest-cost tier that can plausibly succeed for this breadth work; reserve the strongest independent tier for the critic, reviewer, and Phase 2.5 check-author roles.
 - Write a bug-specific causal explanation for each surviving candidate; run a second blind pass on high-risk or close-call faults.
 - Reference: `references/localization-playbook.md`.
 
@@ -108,7 +108,7 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 - Convert every numbered acceptance criterion into one typed, executable check (DISCRIMINATING, PRESERVING, NEW-SURFACE) or a justified NON-EXECUTABLE row.
 - Run `repro-check.sh run` against the pre-fix base for each executable check; reject vacuous checks that also pass on the buggy tree.
 - Freeze the checks with `repro-check.sh checkpoint` before any fix code exists; record the checkpoint tree-id.
-- Author checks at arm's length from the implementer when subagent dispatch is available (tiers M/L required, S optional); select an independent check author whose model is not the implementer's model and whose tier is the strongest tier available to the session (a stated rule, not a cost default), record the author's agent type and model in the trace, and disclose the limitation when dispatch is unavailable.
+- Author checks at arm's length from the implementer when subagent dispatch is available (trace tiers M/L required, S optional); select an independent check author whose model is not the implementer's model and whose tier is the strongest tier available to the session (a stated rule, not a cost default), record the author's agent type and model in the trace, and disclose the limitation when dispatch is unavailable. When every routable author runs the implementer's model, use a disclosed fresh-context author on that model or report `BLOCKED`.
 - Before publishing the anchor comment, re-fetch the issue thread: a rival checkpoint anchor from a trusted author (identify your own by the comment URL your trace recorded, not by digest), or an active claim that is not yours, means a parallel trace is live - halt and surface it to the user instead of publishing.
 - Reference: `references/acceptance-checks.md`.
 

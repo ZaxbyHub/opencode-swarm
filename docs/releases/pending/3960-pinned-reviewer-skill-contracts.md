@@ -19,7 +19,10 @@ Addresses the five canonical skill contract mismatches reported in issue #3960:
   `timeout/truncation state`, `redaction status`, and `complete attempt inventory`,
   and refusing to certify incomplete receipts or producer-controlled captures
   supplied in answer to a Probe request (without altering class `(b)` default
-  packet-supplied transcripts).
+  packet-supplied transcripts). The receipt's `revision`, `command`, `cwd`, and
+  `inputs` must match the Probe request, the executor must not be the
+  implementer or producer of the change under review, and the lane takes the
+  receipt from the runner directly rather than through the producer's packet.
 - **Host-neutral pinned reviewer selection (`orchestrating-subagents`):**
   `.opencode/skills/orchestrating-subagents/SKILL.md` and its byte-identical
   mirror `.claude/skills/orchestrating-subagents/SKILL.md` update the Reviewer
@@ -37,10 +40,24 @@ Addresses the five canonical skill contract mismatches reported in issue #3960:
   `.opencode/skills/issue-tracer/references/acceptance-checks.md` reconcile
   check-author selection to require an independent author off the implementer's
   model at the strongest tier available to the session (a stated rule, not a
-  cost default) and record the author's agent type and model in the trace,
-  without changing Phase 2 explorer tiering.
+  cost default), record the author's agent type and model in
+  `02-reproduction.md`, and use a disclosed same-model fresh-context author or
+  `BLOCKED` when only the implementer's model is routable, without changing
+  Phase 2 explorer tiering.
 
 ## Migration / breaking changes
 
-None. Existing skill mirror contracts and progressive-disclosure line-count
-ratchets remain satisfied.
+No migration step and no configuration change. Two behavior changes are
+visible in skill-driven sessions:
+
+- A pinned read-only reviewer or test-engineer lane no longer runs a probe
+  itself. It asks an authorized isolated executor for a runner receipt and
+  reports `BLOCKED` when no executor or complete receipt exists. In
+  `swarm-pr-feedback` Stage B that `BLOCKED` is surfaced to the user as
+  `NEEDS_USER_DECISION` instead of restarting the Stage A/B loop.
+- `swarm-implement` no longer stalls when the runtime lacks `declare_scope`:
+  it uses the host's native scope mechanism, or exact allowed files and
+  non-goals in the delegation prompt plus a mechanical diff check.
+
+Existing skill mirror contracts and progressive-disclosure line-count ratchets
+remain satisfied.

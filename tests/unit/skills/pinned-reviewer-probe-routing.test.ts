@@ -43,7 +43,9 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 		expect(phase45).toContain(
 			'../swarm-pr-review/references/probe-provenance.md',
 		);
-		expect(phase45).toContain('`BLOCKED`');
+		expect(phase45).toContain(
+			'marking the claim `BLOCKED` when no approved executor or no complete receipt exists',
+		);
 		expect(phase45).not.toContain('independently re-runs every check');
 	});
 
@@ -59,7 +61,20 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 		expect(phase45).toContain(
 			'../../swarm-pr-review/references/probe-provenance.md',
 		);
-		expect(phase45).toContain('`BLOCKED`');
+		// Each of the three routing clauses is pinned on its own: a section-wide
+		// `BLOCKED` match is already satisfied by the Verdict Semantics bullet.
+		expect(phase45).toContain(
+			'request the run from an authorized isolated executor and adjudicate the runner receipt per `../../swarm-pr-review/references/probe-provenance.md`, or report `BLOCKED` if no isolated runner or complete receipt exists',
+		);
+		expect(phase45).toContain(
+			'request the `repro-check.sh run` execution from an authorized isolated executor and cite the runner receipt (per `../../swarm-pr-review/references/probe-provenance.md`), or report `BLOCKED` if no isolated runner or complete receipt exists',
+		);
+		expect(phase45).toContain(
+			'the runner-originated receipt from an authorized isolated executor (or BLOCKED if no isolated runner or complete receipt exists)',
+		);
+		expect(phase45).toContain(
+			'neither executes reviewed code and both stay in-lane',
+		);
 		expect(phase45).not.toContain(
 			'independently re-run every acceptance check yourself',
 		);
@@ -76,10 +91,18 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 		expect(stageB).toContain('authorized isolated executor');
 		expect(stageB).toContain('adjudicate the runner receipt');
 		expect(stageB).toContain(
-			'.opencode/skills/swarm-pr-review/references/probe-provenance.md',
+			'per `../swarm-pr-review/references/probe-provenance.md`',
 		);
-		expect(stageB).toContain('`BLOCKED`');
-		expect(stageB).toContain('no approved executor or complete receipt exists');
+		expect(stageB).toContain(
+			'Mark `BLOCKED` when no approved executor or complete receipt exists; return `FAIL` with the exact requested probe only when a missing test must be authored',
+		);
+		expect(stageB).toContain(
+			'surface it to the user as `NEEDS_USER_DECISION` instead of restarting',
+		);
+		expect(stageB).toContain(
+			'Validates each fix on the current diff against the feedback item it closes. Verdict per item: APPROVE / NEEDS_REVISION / BLOCKED.',
+		);
+		expect(stageB).toContain('Verdict per item: PASS / FAIL / BLOCKED.');
 		expect(stageB).not.toContain(
 			'independently designs and runs the falsification probe',
 		);
@@ -98,5 +121,17 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 		expect(route).toContain('authorized isolated executor');
 		expect(route).toContain('runner-originated receipt');
 		expect(route).toContain('mark the claim `BLOCKED`');
+		expect(route).toContain(
+			'Class (c) reviewer-executed probes are not available to a pinned read-only lane',
+		);
+		expect(route).toContain(
+			'is never the implementer or producer of the change under review',
+		);
+		expect(route).toContain(
+			"The lane takes the receipt from the runner directly, not relayed through the producer's packet.",
+		);
+		expect(route).toContain(
+			'A complete receipt whose `revision`, `command`, `cwd`, or `inputs` differ from the Probe request is uncertified in the same way.',
+		);
 	});
 });

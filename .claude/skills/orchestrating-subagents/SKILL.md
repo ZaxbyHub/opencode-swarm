@@ -41,6 +41,9 @@ strongest-model / high-effort tier, fall back to a **disclosed** fresh-context
 `general-purpose` reviewer at strongest model and high effort, or return
 `BLOCKED` if no compliant independent reviewer can be dispatched. Never silently
 substitute `general-purpose` when a compliant pinned reviewer type is available.
+A pinned reviewer is a read-only lane: it does not edit files or execute
+reviewed code, and it routes execution probes through the runner-mediated
+receipt contract in the swarm-pr-review skill's probe-provenance reference.
 
 ## Fan-out discipline
 

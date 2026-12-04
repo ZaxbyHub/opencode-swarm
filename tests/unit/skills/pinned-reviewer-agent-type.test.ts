@@ -36,12 +36,24 @@ describe('issue #3960 AC2 — pinned reviewer agent type in orchestrating-subage
 			.split(/\r?\n/)
 			.find((line) => line.startsWith('| Reviewer (independent validation) |'));
 		expect(reviewerRow).toBeDefined();
-		expect(reviewerRow).toContain('pinned reviewer agent type');
-		expect(reviewerRow).toContain('**fresh context**');
-		expect(reviewerRow).toContain('Session (strongest) model; high effort');
-		expect(reviewerRow).not.toContain(
-			'| Reviewer (independent validation) | general-purpose, **fresh context** |',
+		// Cells: ['', role, agent type, model/effort, rationale, ''].
+		const cells = (reviewerRow ?? '').split('|').map((cell) => cell.trim());
+		const agentType = cells[2] ?? '';
+		expect(
+			agentType.startsWith("Host's pinned reviewer agent type when provided"),
+		).toBe(true);
+		expect(agentType).toContain('**fresh context**');
+		expect(agentType).toContain(
+			'fallback: disclosed fresh-context `general-purpose` or `BLOCKED`',
 		);
+		expect(cells[3]).toBe('Session (strongest) model; high effort');
+	});
+
+	test('defines a pinned reviewer as a read-only lane that routes probes through runner receipts', () => {
+		expect(flat).toContain(
+			'A pinned reviewer is a read-only lane: it does not edit files or execute reviewed code',
+		);
+		expect(flat).toContain('runner-mediated receipt contract');
 	});
 
 	test('states strongest-model, high-effort, fresh-context requirements and disclosed fallback / BLOCKED rule', () => {

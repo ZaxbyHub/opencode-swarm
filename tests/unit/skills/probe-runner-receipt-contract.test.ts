@@ -32,7 +32,16 @@ describe('issue #3960 AC5 — runner-originated probe receipt contract', () => {
 		expect(receiptSection).toContain('**Probe request**');
 		expect(receiptSection).toContain('**runner-originated receipt**');
 		expect(receiptSection).toContain(
-			'written by the runner or authorized isolated executor outside the reviewed tree',
+			'Every runner-originated receipt MUST be written by the runner or authorized isolated executor outside the reviewed tree and MUST carry all of the following fields',
+		);
+	});
+
+	test('pins the numeric exit status and separate-stream wording', () => {
+		expect(receiptSection).toContain(
+			'**exit status** — numeric exit code (or terminating signal)',
+		);
+		expect(receiptSection).toContain(
+			'**separate stdout and stderr** — distinct captured streams carrying the decisive output',
 		);
 	});
 
