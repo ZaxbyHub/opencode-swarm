@@ -14,6 +14,7 @@ words "not still open" still pass. A word that only ends in "not", as in
 now fails; write the discharge as `true (path:line)`.
 
 The pending release note for the CARRY ledger rule now describes the Consult
-section the way the shared parser reads it. Short rows whose status cell is not
-OPEN, CLOSED or REOPENED under a Consult heading are the helper's advisory
-output and are skipped. Ledger-shaped rows there are still read.
+section the way the shared parser reads it. Under a Consult heading, a row with
+fewer than six cells whose status cell does not start with the word OPEN,
+CLOSED or REOPENED is the helper's advisory output and is skipped. Every other
+row there is read as a ledger row.
