@@ -591,6 +591,15 @@ export interface CollectLaneDelegateAcksResult
 export async function collectLaneDelegateAcks(params: {
 	directory: string;
 	sessionId: string;
+	/**
+	 * 2026-12-05 (consumer field incident, 3.22-TE): subagent-tool dispatches
+	 * stamp delegate_directive memberships with the PARENT session (the
+	 * dispatch-side injector runs in the parent's transform context), while
+	 * lane dispatches stamp the child. When the child-session query returns
+	 * zero delegate_directive memberships, the reconciliation retries with the
+	 * parent so the delegate's textual ack markers are not silently dropped.
+	 */
+	parentSessionId?: string;
 	agent: string;
 	transcript: string;
 	/**
@@ -607,12 +616,34 @@ export async function collectLaneDelegateAcks(params: {
 		phases: [],
 	};
 	try {
-		const memberships = await queryLiveMemberships(params.directory, {
+		let memberships = await queryLiveMemberships(params.directory, {
 			session_id: params.sessionId,
 			exposure_kind: 'delegate_directive',
 			include_terminal: true,
 		});
+		if (
+			memberships.ok &&
+			memberships.memberships.length === 0 &&
+			params.parentSessionId &&
+			params.parentSessionId !== params.sessionId
+		) {
+			memberships = await queryLiveMemberships(params.directory, {
+				session_id: params.parentSessionId,
+				exposure_kind: 'delegate_directive',
+				include_terminal: true,
+			});
+		}
 		if (!memberships.ok) return empty;
+		// File under the session the memberships are STAMPED with (the lane
+		// child, or the parent for subagent-tool dispatches) — the shared
+		// validator accepts a receipt only from the membership's session, so
+		// routing parent-stamped rows through the child id would wrong_session
+		// every ack.
+		const membershipSessionId = memberships.memberships.some(
+			(m) => m.session_id === params.parentSessionId,
+		)
+			? (params.parentSessionId as string)
+			: params.sessionId;
 		const byTrace = new Map<string, ReceiptMembership[]>();
 		const phases = new Set<string>();
 		for (const membership of memberships.memberships) {
@@ -640,7 +671,7 @@ export async function collectLaneDelegateAcks(params: {
 				traceId,
 				transcript: params.transcript,
 				agent: params.agent,
-				sessionId: params.sessionId,
+				sessionId: membershipSessionId,
 				taskId,
 				replay: params.replay,
 			});
@@ -657,6 +688,23 @@ export async function collectLaneDelegateAcks(params: {
 		// lane settle path must never break on reconciliation.
 		return empty;
 	}
+}
+
+/**
+ * Detect the host's async-subagent dispatch confirmation — the Task/subagent
+ * tool result at DISPATCH time (not the delegate's final transcript).
+ * Marker-based and deliberately conservative: both the background phrasing
+ * and the `<subagent>` follow-up promise must be present, so a real final
+ * transcript that merely mentions background work can never match. If a host
+ * rephrases the confirmation, detection fails open to today's behavior
+ * (premature audit-only `unacknowledged` markers) — never to a false skip of
+ * a real transcript.
+ */
+function isBackgroundDispatchConfirmation(transcript: string): boolean {
+	return (
+		transcript.includes('working in the background') &&
+		transcript.includes('<subagent>')
+	);
 }
 
 /**
@@ -679,6 +727,16 @@ export async function collectDelegateAcksAfter(
 	if (!prompt) return;
 	const transcript = typeof output.output === 'string' ? output.output : '';
 	if (!transcript) return;
+	// 2026-12-05 (consumer field incident, 3.22-TE): on async-subagent hosts the
+	// subagent/Task tool call COMPLETES at dispatch time — its output is the
+	// host's background-dispatch confirmation ("The subagent is working in the
+	// background (sessionID: …). You will receive a <subagent> message …"),
+	// not the delegate's final transcript. Reconciling that confirmation as a
+	// transcript marks every shown directive unacknowledged seconds after
+	// dispatch, before the delegate could possibly ack — contradicting the
+	// receipt the delegate files later. The terminal-observation path
+	// (delegation-lifecycle) owns reconciliation for these delegations.
+	if (isBackgroundDispatchConfirmation(transcript)) return;
 
 	// Attribute receipts to the delegate (subagent_type), not the architect caller.
 	const parsed = parseDelegationArgs(input.args);

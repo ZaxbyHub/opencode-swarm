@@ -3213,6 +3213,34 @@ export async function validateAndCommitTerminalBatch(
 				emptyKeyOf(input.trace_id, input.session_id),
 			);
 			if (!empty || empty.session_id !== input.session_id || items.length) {
+				// 2026-12-05 (consumer field incident, 3.22-TE): a delegate that
+				// received a NON-empty directives block and then filed
+				// `no_relevant_knowledge:true` (e.g. after its item-shaped
+				// attempts were rejected as empty receipts) got a bare
+				// `trace_not_found` here — a false diagnosis: the trace exists,
+				// it simply is not an EMPTY retrieval trace. The agent then
+				// concluded the store lost the trace and gave up on a receipt
+				// that would have been accepted with the correct item shape.
+				// Split the reasons: only a trace that is absent from BOTH the
+				// membership registry and the empty-trace registry is
+				// `trace_not_found`; a registered trace with live memberships
+				// gets its own reason plus the remedy.
+				if (empty === undefined && state.traceIds.has(input.trace_id)) {
+					return {
+						accepted,
+						committed: accepted,
+						idempotent,
+						idempotent_events: idempotentEvents,
+						rejected: [
+							{
+								entry_id: '',
+								reason: 'no_relevant_on_nonempty_trace',
+							},
+						],
+						closes_no_relevant: false,
+						terminal_event_id: undefined,
+					};
+				}
 				return {
 					accepted,
 					committed: accepted,
