@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.29",
+  "tagCommit": "acb64a9da45821194d18f3428813e512343cbb73",
+  "targetCommitish": "acb64a9da45821194d18f3428813e512343cbb73",
+  "releaseBodySha256": "28a9e2c1279174decaea4c99ff57c3513a00f24a3b570d27d3a78d99373e3221",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/ci-bun-install-cache-dir-pool-jobs-3999.md",
+      "sha256": "0cf47eb25d795412b7e10e6470ad62f4475bc678b35b9947dae93d3ee3444484"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/ci-host-contract-bun-cache-4027.md",
+      "sha256": "b87e364448b8e132d0beb7ec68ce6bfdd61644de2f95cb18ffd15aee42cc39e3"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/ci-mac-unit-shards-self-hosted-pool.md",
+      "sha256": "68b3cfca9a4a597ac9315b7091097b27014a92515fe0e11fbd32a9651242f969"
+    }
+  ]
+}
