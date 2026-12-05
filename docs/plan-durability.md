@@ -1011,7 +1011,7 @@ Both `update_task_status` and `phase_complete` take a hard lock on `plan.json` b
 
 ### `update_task_status`
 
-When two calls contend for `plan.json`, one acquires the lock first, writes, and releases it. The other call retries internally (up to 5 attempts with a 10 ms to 80 ms backoff). If the holder releases within that window, the second call acquires the lock and also succeeds, one after the other. If the lock is still held after the last attempt, the call returns `success: false` with retry guidance in `recovery_guidance`:
+When two calls contend for `plan.json`, one acquires the lock first, writes, and releases it. The other call normally retries internally (up to 5 attempts with a 10 ms to 80 ms backoff); if a legacy lock is held, it fails at once without retrying. If the holder releases within that window, the second call acquires the lock and also succeeds, one after the other. If the lock is still held after the last attempt, the call returns `success: false` with retry guidance in `recovery_guidance`:
 
 ```json
 {

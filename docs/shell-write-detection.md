@@ -40,7 +40,7 @@ Commands that open a persistent or open-ended session are denied: `watch`, `scre
 The guardrails block destructive shell commands before they run. Blocked targets and patterns include:
 
 - System paths such as `/root`, `/home`, `/etc`, `/var`, `/usr`, `/boot`, and `/dev`, and the Windows system directories.
-- Symlink and junction creation (`mklink /J` or `/D`, `New-Item -ItemType Junction`, `SymbolicLink` or `HardLink`, `ln -s`) when the link target resolves outside the working directory. A link whose target resolves inside the working directory is allowed. Recursive deletes that would traverse a symlink or junction are blocked.
+- Symlink and junction creation (`mklink /J` or `/D`, `New-Item -ItemType Junction`, `SymbolicLink` or `HardLink`, `ln -s`) when the link target resolves outside the working directory. A link whose target resolves inside the working directory is allowed. A target that contains a variable (`%VAR%`, `$VAR`, `${VAR}`, `$env:VAR`) cannot be resolved, and this check currently allows it. Recursive deletes that would traverse a symlink or junction are blocked.
 - Recursive deletes whose target contains `.git` or `.swarm` state, at any depth.
 - Fork bombs and disk-wiping or disk-formatting commands (`mkfs`, `dd` data wipes, `diskpart`, `format`, `cipher`, `sdelete`).
 - Forced pushes, `git reset --hard`, `git clean -f`, recursive `rm`, `rsync --delete`, and the PowerShell and cmd.exe recursive-delete forms.

@@ -18,7 +18,7 @@
   - that Turbo and Lean Turbo do not combine with an open epic;
   - the test command `bun run test:unit:ci`.
 - `docs/modes.md`: `/swarm turbo lean on` starts Lean Turbo without any config. `turbo.strategy` only changes what a bare `/swarm turbo on` does.
-- `AGENTS.md` and both `engineering-conventions` skill copies (`.claude/skills` and `.opencode/skills`): the `## Invariant audit` section is required on every PR, which is what PR Standards enforces.
+- `AGENTS.md` and both `engineering-conventions` skill copies (`.claude/skills` and `.opencode/skills`): the `## Invariant audit` section is required on every PR. PR Standards enforces this on every PR except those opened by bots and Copilot.
 - `docs/credits.md`: adds stockh0lm, Specstreamai and jseiden12, moves thehaven to second in the reporters list, and describes #3633 as the docs change it was.
 
 ## Why

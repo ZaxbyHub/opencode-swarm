@@ -1492,7 +1492,8 @@ Each agent role has a default write rule, defined in `src/hooks/guardrails/file-
 | `critic` | `.swarm/evidence/` only. |
 | `critic_oversight`, `critic_finding_validator` | No direct writes. They change state only through their dedicated tools. |
 | `curator_init`, `curator_phase`, `curator_postmortem`, `curator_consolidation`, `skill_improver`, `spec_writer` | No direct writes. They change state only through their dedicated tools. |
-| `build`, `plan`, `general`, `explore`, `compaction`, `title`, `summary` (OpenCode-native roles) | Not governed by this table. These roles (`OPENCODE_NATIVE_AGENTS` in `src/config/constants.ts`) are exempt from swarm scope and role write rules, so OpenCode's own permission system applies to them. Protected verifier configuration files are still denied for them (`src/hooks/guardrails/tool-before.ts:1926-1930`). |
+| `build`, `plan`, `general`, `explore` (OpenCode-native roles) | No swarm role or scope write rules (`DEFAULT_AGENT_AUTHORITY_RULES` in `src/hooks/guardrails/file-authority.ts` gives them empty rule sets). The checks that apply to every agent still apply: the universal deny paths, workspace containment, the symlink block, and the protected verifier configuration files. |
+| `compaction`, `title`, `summary` (OpenCode-native roles) | No authority classification. While `authority.enabled` is true (the default), a direct file write from these roles is denied as an unknown agent (`AUTHORITY_UNKNOWN_AGENT`). |
 | `explorer`, `sme`, `researcher`, `critic_sounding_board`, `critic_drift_verifier`, `critic_hallucination_verifier`, `critic_architecture_supervisor`, `council_generalist`, `council_skeptic`, `council_domain_expert` | Read-only. |
 
 ### File zones and `blockedZones` (architect write authority)
