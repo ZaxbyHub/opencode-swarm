@@ -1038,8 +1038,9 @@ ledger_class_ids() {
 # - final-trace-record-discharged: TRACE_RECORD rows, "## TRACE_RECORD
 #   discharge"; a line for the ID marked open (case-insensitive: "open:",
 #   an OPEN cell, including a last cell with no closing pipe, "still open"
-#   in any position except the whole words "not still open" or a word such
-#   as "still open-source", or "not true") fails even when it also cites a
+#   in any position except the whole words "not still open" ("not" after a
+#   letter, digit, hyphen or "can" does not count) or a word such as
+#   "still open-source", or "not true") fails even when it also cites a
 #   path:line. "still open" in history prose ("was still open in round 2")
 #   also fails: write the discharge as "true (path:line)".
 # A matching row whose ID is not a bare PC-<n> fails closed. The path:line
@@ -1057,7 +1058,7 @@ final_ledger_discharged() {
   section="$(normalize_terminal_cr "$final" | H="$heading" awk '$0 == ENVIRON["H"] { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
     lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
-    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | sed -E 's/(^|[^A-Za-z])[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/\1resolved/g' | grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
+    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | sed -E -e 's/(^|[^A-Za-z0-9-])[Cc][Aa][Nn]([[:space:]]+|-)[Nn][Oo][Tt]([^A-Za-z0-9]|$)/\1cannot\3/g' -e 's/(^|[^A-Za-z0-9-])[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/\1resolved/g' | grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
     grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' <<< "$lines" || missing="$missing $id"
   done <<< "$ids"
   if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi

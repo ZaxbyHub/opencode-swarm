@@ -138,6 +138,8 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 			'- PC-3 count stale at 10-pr-body.md:12, still open',
 			// A word ending in "not" is not the "not still open" exemption (#4045 review F-3).
 			'- PC-3 cannot still open: 10-pr-body.md:12',
+			'- PC-3 can not still open: 10-pr-body.md:12',
+			'- PC-3 1not still open: 10-pr-body.md:12',
 		]) {
 			const result = phase46(LEDGER, `${line}\n- PC-7 true at state.md:3`);
 			// Name the probe so a failure says which shape broke.
