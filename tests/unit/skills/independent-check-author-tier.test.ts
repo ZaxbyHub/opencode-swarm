@@ -1,28 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
-const ROOT = process.cwd();
-
-function read(rel: string): string {
-	return readFileSync(join(ROOT, rel), 'utf8');
-}
-
-function section(text: string, heading: string): string {
-	const lines = text.split(/\r?\n/);
-	const start = lines.indexOf(heading);
-	if (start === -1) throw new Error(`heading not found: ${heading}`);
-	const level = heading.match(/^#+/)?.[0].length ?? 0;
-	let end = lines.length;
-	for (let i = start + 1; i < lines.length; i++) {
-		const match = lines[i].match(/^(#+) /);
-		if (match && match[1].length <= level) {
-			end = i;
-			break;
-		}
-	}
-	return lines.slice(start, end).join('\n').replace(/\s+/g, ' ');
-}
+import { readRepoFile as read, sectionFlat as section } from './skill-text';
 
 describe('issue #3960 AC4 — independent check-author tier and trace recording', () => {
 	const skill = read('.opencode/skills/issue-tracer/SKILL.md');

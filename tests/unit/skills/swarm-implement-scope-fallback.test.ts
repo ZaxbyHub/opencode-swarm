@@ -1,29 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readRepoFile as read, sectionFlat as section } from './skill-text';
 
-const ROOT = process.cwd();
 const SKILL_PATH = '.opencode/skills/swarm-implement/SKILL.md';
-
-function section(text: string, heading: string): string {
-	const lines = text.split(/\r?\n/);
-	const start = lines.indexOf(heading);
-	if (start === -1) throw new Error(`heading not found: ${heading}`);
-	const level = heading.match(/^#+/)?.[0].length ?? 0;
-	let end = lines.length;
-	for (let i = start + 1; i < lines.length; i++) {
-		const match = lines[i].match(/^(#+) /);
-		if (match && match[1].length <= level) {
-			end = i;
-			break;
-		}
-	}
-	return lines.slice(start, end).join('\n').replace(/\s+/g, ' ');
-}
 
 describe('issue #3960 AC3 — swarm-implement scope fallback when declare_scope is unavailable', () => {
 	const phase3 = section(
-		readFileSync(join(ROOT, SKILL_PATH), 'utf8'),
+		read(SKILL_PATH),
 		'### Phase 3 - Implement in scoped units',
 	);
 

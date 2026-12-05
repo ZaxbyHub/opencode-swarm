@@ -1,34 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-
-const ROOT = process.cwd();
-
-function read(rel: string): string {
-	return readFileSync(join(ROOT, rel), 'utf8');
-}
-
-function section(text: string, heading: string): string {
-	const lines = text.split(/\r?\n/);
-	const start = lines.indexOf(heading);
-	if (start === -1) throw new Error(`heading not found: ${heading}`);
-	const level = heading.match(/^#+/)?.[0].length ?? 0;
-	let inFence = false;
-	let end = lines.length;
-	for (let i = start + 1; i < lines.length; i++) {
-		if (/^```/.test(lines[i])) {
-			inFence = !inFence;
-			continue;
-		}
-		if (inFence) continue;
-		const match = lines[i].match(/^(#+) /);
-		if (match && match[1].length <= level) {
-			end = i;
-			break;
-		}
-	}
-	return lines.slice(start, end).join('\n').replace(/\s+/g, ' ');
-}
+import { readRepoFile as read, sectionFlat as section } from './skill-text';
 
 describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe routing', () => {
 	test('issue-tracer Phase 4.5 routes pinned read-only reviewer probes through an isolated executor and receipt', () => {
@@ -97,7 +68,7 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 			'Mark `BLOCKED` when no approved executor or complete receipt exists; return `FAIL` with the exact requested probe only when a missing test must be authored',
 		);
 		expect(stageB).toContain(
-			'surface it to the user as `NEEDS_USER_DECISION` instead of restarting',
+			'A `BLOCKED` for a missing executor or receipt is environmental and code edits cannot clear it: surface it to the user as `NEEDS_USER_DECISION` instead of restarting.',
 		);
 		expect(stageB).toContain(
 			'Validates each fix on the current diff against the feedback item it closes. Verdict per item: APPROVE / NEEDS_REVISION / BLOCKED.',
@@ -105,6 +76,23 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 		expect(stageB).toContain('Verdict per item: PASS / FAIL / BLOCKED.');
 		expect(stageB).not.toContain(
 			'independently designs and runs the falsification probe',
+		);
+	});
+
+	test('environmental BLOCKED (no executor or receipt) exits to the user instead of a revision loop', () => {
+		const feedback = read('.opencode/skills/swarm-pr-feedback/SKILL.md');
+		const row = feedback
+			.split(/\r?\n/)
+			.find((line) => line.startsWith('| `NEEDS_USER_DECISION` |'));
+		expect(row).toContain(
+			'or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear.',
+		);
+		const revision = section(
+			read('.opencode/skills/issue-tracer/references/critic-gate.md'),
+			'## Implementation Review (Phase 4.5)',
+		);
+		expect(revision).toContain(
+			'A `BLOCKED` for a missing approved executor or complete runner receipt is environmental and code edits cannot clear it: escalate it to the user instead of starting a revision cycle.',
 		);
 	});
 
