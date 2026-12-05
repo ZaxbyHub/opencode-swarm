@@ -343,15 +343,22 @@ describe('pointers that make the workflow reachable', () => {
 		);
 	});
 
-	test('the retrospective adapter points at its source protocol', () => {
+	test('the repository adapter points at its protocol and closeout reaches the packaged skill', () => {
 		expect(read(RETRO_ADAPTER)).toContain(
 			'Read `.claude/skills/session-retrospective/SKILL.md` at the repository root',
 		);
 		const entry = ADDITIONAL_SKILL_MIRROR_CONTRACTS.find(
 			(contract) => contract.slug === 'session-retrospective',
 		);
-		expect(entry?.kind).toBe('agents-only');
+		expect(entry?.kind).toBe('divergent');
+		expect(entry?.canonical).toBe('.opencode');
 		expect(entry?.extraIdenticalPaths).toEqual([RETRO, RETRO_ADAPTER]);
+		expect(read('.opencode/skills/session-retrospective/SKILL.md')).toContain(
+			'mode=ro',
+		);
+		expect(read(DRIVE)).toContain(
+			'file:.swarm/bundled-skills/session-retrospective/SKILL.md',
+		);
 	});
 
 	test('swarm-ci-monitor Step 4a shows both merge forms and the detection call', () => {
