@@ -21,7 +21,7 @@ discharge as `true (path:line)` without it.
 Corrections to the v7.205.28 notes: the open-marker fix did not move the
 issue-tracer `metadata.version` from 3.0.3 to 3.0.4, because the 3.0.4 stamp
 was already on main. A true discharge line that mentions "still open" as
-history, such as `true at a.ts:4 (was still open in round 2)`, fails; write it
+history, such as `true at a.ts:4 (was still open in round 2)`, also fails since that fix; write it
 as `true (path:line)`. In the CARRY ledger rule, a row under a Consult heading
 is skipped only when it has fewer than six cells and its status cell does not
 start with the word OPEN, CLOSED or REOPENED; every other row there is read as
