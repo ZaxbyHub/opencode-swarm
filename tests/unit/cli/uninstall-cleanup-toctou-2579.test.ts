@@ -134,7 +134,8 @@ test('rechecks the target identity after the before-remove callback', () => {
 function withNewInode(stat: fs.Stats): fs.Stats {
 	return new Proxy(stat, {
 		get(current, property) {
-			if (property === 'ino') return current.ino + 1;
+			// A large Windows inode may round back to itself after adding one.
+			if (property === 'ino') return current.ino === 0 ? 1 : 0;
 			return Reflect.get(current, property);
 		},
 	});
