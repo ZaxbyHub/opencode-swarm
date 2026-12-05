@@ -51,13 +51,13 @@ describe('issue-tracer cluster-preflight + generator skill pins (#3605 AC2/AC3)'
 		);
 	}, 30_000);
 
-	test('issue-tracer version is 3.0.4 in the canonical and both shims (lockstep)', () => {
+	test('issue-tracer version is 3.0.5 in the canonical and both shims (lockstep)', () => {
 		for (const relative of [
 			'.opencode/skills/issue-tracer/SKILL.md',
 			'.claude/skills/issue-tracer/SKILL.md',
 			'.agents/skills/issue-tracer/SKILL.md',
 		]) {
-			expect(read(relative)).toMatch(/^\s*version: 3\.0\.4\s*$/m);
+			expect(read(relative)).toMatch(/^\s*version: 3\.0\.5\s*$/m);
 		}
 	}, 30_000);
 });

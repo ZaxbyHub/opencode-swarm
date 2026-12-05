@@ -340,7 +340,7 @@ describe('follow-up dispositions: corpus check and round ledger', () => {
 
 	test('the PR-introduced exception and the SKILL.md pointer are wired', () => {
 		expect(read(DISPOSITIONS)).toContain(
-			'The only exception is a round-2 checkpoint item (see "Round ledger").',
+			'The only exceptions are a round-2 checkpoint item (see "Round ledger") and an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt): that item gets an `ASK`, and its unverified fix is never committed for publication or pushed until the user answers.',
 		);
 		const skill = normalize(read(SKILL));
 		expect(skill).toContain('**Verdict table and round-2 checkpoint.**');
@@ -378,7 +378,7 @@ describe('follow-up dispositions: corpus check and round ledger', () => {
 			'and the limitation is documented where the item lives',
 		);
 		expect(ledger).toContain(
-			'This is the only way a PR-introduced item reaches this table.',
+			'This and the environmental Stage B `BLOCKED` exception above are the only ways a PR-introduced item reaches this table.',
 		);
 		expect(corpus).toContain(
 			'An `ABSORB` found then gets reviewed like any other row.',

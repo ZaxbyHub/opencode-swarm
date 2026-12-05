@@ -13,7 +13,7 @@ description: >
   this process.
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "6543dc419575"
+  swarm-contract-digest: "14435f69b96c"
 ---
 
 # Swarm PR Feedback
@@ -356,7 +356,7 @@ Classify every ledger item before fixing:
 | `DISPROVED` | Source, tests, or execution context prove the claim is false, unreachable, or already mitigated. |
 | `PRE_EXISTING` | The issue exists on the base branch and is not materially worsened by the PR. |
 | `NEEDS_MORE_EVIDENCE` | The claim (e.g., "council APPROVED") is unsupported by stored evidence (e.g., a missing or failed `.swarm/evidence/` artifact); more information is required before triage. |
-| `NEEDS_USER_DECISION` | The item requires a product, UX, compatibility, or scope choice that cannot be inferred. |
+| `NEEDS_USER_DECISION` | The item requires a product, UX, compatibility, or scope choice that cannot be inferred, or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear; that reason never counts as a no-change classification. |
 
 Verification checklist:
 
@@ -489,7 +489,7 @@ amend/non-descendant histories,
 **Verified no-change terminal (issue #2131 C1).** When the ENTIRE immutable
 inventory is verified as a no-change outcome — every `FB-###` item classified
 `DISPROVED`, `PRE_EXISTING`, `NEEDS_MORE_EVIDENCE`, or `NEEDS_USER_DECISION`
-in the settled verification lanes — a correct workflow needs NO content commit.
+in the settled verification lanes (never via an environmental Stage B `BLOCKED`) — a correct workflow needs NO content commit.
 After every ordered gate settles, call `complete_pr_workflow` with the intake
 `pr_head_sha` while HEAD still equals that intake head and the tree is clean:
 it returns `verified-no-change` and clears the gate terminally (nothing to
