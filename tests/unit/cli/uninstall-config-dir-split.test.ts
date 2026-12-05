@@ -8,11 +8,11 @@
  * must stay bound to the exact canonical root its artifact belongs to.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cliChildEnv } from '../../helpers/cli-child-env';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { canCreateFileSymlink } from '../../helpers/file-symlink-capability';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 import {
 	shortPathOf,
@@ -25,25 +25,6 @@ const CLI_TIMEOUT_MS = 30_000;
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
 const SHORT_NAMES_SUPPORTED = await tempVolumeHasShortNames();
-
-function canCreateFileSymlink(): boolean {
-	if (process.platform !== 'win32') return true;
-	const dir = canonicalMkdtemp('opencode-swarm-unsplit-symlink-');
-	try {
-		const target = join(dir, 'target');
-		writeFileSync(target, '');
-		try {
-			symlinkSync(target, join(dir, 'link'), 'file');
-			return true;
-		} catch (error) {
-			const code = (error as NodeJS.ErrnoException).code;
-			if (code === 'EPERM' || code === 'EACCES') return false;
-			throw error;
-		}
-	} finally {
-		safeRmRecursive(dir);
-	}
-}
 
 const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 
