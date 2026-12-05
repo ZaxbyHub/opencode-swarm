@@ -22,6 +22,7 @@ import {
 	buildBackgroundCoderReservationId,
 	findLatestCoderTaskForParentSession,
 	findLatestSettledCoderFilesForTask,
+	readDelegations,
 } from '../background/pending-delegations.js';
 import {
 	deleteStageBDispatchBindings,
@@ -2135,6 +2136,86 @@ export async function forceRecordPlanCriticApproval(
 }
 
 /**
+ * Durable proof that a critic_sounding_board consultation ACTUALLY happened
+ * for a task (2026-12-05 consumer field incident: 3.9/3.22 completion wedges).
+ *
+ * The consultation escalation slot is emitted exclusively by the bounded
+ * retry-threshold error path (`enforceCoderRetryEscalation` fires at
+ * retryCount >= 3). When an epoch rotates without that trigger firing —
+ * settlement recovery, rework recovery, or the restart-era dispatch
+ * attribution misses documented in this file — a REAL sounding-board
+ * consultation can have run (dispatched, verdict returned, terminal
+ * ingestion) while no slot exists. `forceRecordRetrySoundingBoardApproval`
+ * then refused with APPROVE_RETRY_CONSULTATION_REQUIRED: the escape hatch
+ * failed in exactly the recorder-failure mode it exists to repair, because
+ * it demanded the slot whose absence IS the failure.
+ *
+ * Proof sources, both durable (the delegations ledger the completion
+ * observer maintains — never the in-memory attribution a restart wipes):
+ *  1. DIRECT: a terminal critic_sounding_board delegation record whose
+ *     planTaskId is the target task.
+ *  2. PARENT-CODER: a terminal task-less critic_sounding_board delegation
+ *     whose parent session's latest coder delegation binds the target task —
+ *     the same durable fallback the mechanical toolAfter recorder uses for
+ *     task-less SB dispatches.
+ *
+ * Fail-closed by construction: an unreadable store, no matching record, or
+ * an uncertain parent-coder binding yields null and the caller's refusal
+ * stands — this proof can never SUBSTITUTE for a consultation, only attest
+ * one that already ran.
+ */
+async function proveSoundingBoardConsultation(
+	directory: string,
+	taskId: string,
+): Promise<string | null> {
+	let records: BackgroundDelegationRecord[];
+	try {
+		records = readDelegations(directory);
+	} catch {
+		return null; // uncertain/unreadable store → fail closed
+	}
+	// Latest record per subagent session wins (append-only ledger).
+	const latestBySub = new Map<string, BackgroundDelegationRecord>();
+	for (const record of records) {
+		const sub = record.subagentSessionId;
+		if (!sub) continue;
+		const prev = latestBySub.get(sub);
+		if (prev === undefined || record.updatedAt >= prev.updatedAt) {
+			latestBySub.set(sub, record);
+		}
+	}
+	for (const record of latestBySub.values()) {
+		const isSoundingBoard =
+			record.normalizedAgent === 'critic_sounding_board' ||
+			(typeof record.swarmPrefixedAgent === 'string' &&
+				record.swarmPrefixedAgent.endsWith('critic_sounding_board'));
+		if (!isSoundingBoard) continue;
+		// Only a terminally ingested round proves the consultation ran end to
+		// end — a pending/error/stale SB leg proves a dispatch, not a verdict.
+		if (record.status !== 'consumed' && record.status !== 'completed') {
+			continue;
+		}
+		if (record.planTaskId === taskId) {
+			return `direct:${record.subagentSessionId}`;
+		}
+		if (record.planTaskId == null) {
+			const durableTask = _internals.findLatestCoderTaskForParentSession(
+				directory,
+				record.parentSessionId,
+			);
+			if (
+				durableTask.status === 'ok' &&
+				durableTask.taskId !== null &&
+				durableTask.taskId === taskId
+			) {
+				return `parent-coder:${record.subagentSessionId}`;
+			}
+		}
+	}
+	return null;
+}
+
+/**
  * Issue #2703: architect-facing manual recovery for the coder retry circuit
  * breaker's critic_sounding_board gate. `enforceCoderRetryEscalation` blocks
  * every coder dispatch for a task until durable evidence
@@ -2145,10 +2226,12 @@ export async function forceRecordPlanCriticApproval(
  * verdict — leaving the gate blocked across sessions and resets with no
  * recovery path (unlike the plan-critic gate's approve_plan_critic, issue
  * #2012). This helper writes the exact evidence the mechanical recorder would
- * have written. It records evidence ONLY: it never emits
- * sounding_board_consultation / simplification / user_escalation, so it cannot
- * fabricate or skip the escalation protocol — a durable consultation for the
- * task's CURRENT retry epoch must already exist.
+ * have written. It records evidence ONLY, and it can reconstruct a MISSING
+ * sounding_board_consultation escalation slot exclusively from durable proof
+ * that the consultation already ran (see proveSoundingBoardConsultation);
+ * without that proof it refuses, and it never emits
+ * simplification / user_escalation, so it cannot fabricate or skip the
+ * escalation protocol.
  */
 export async function forceRecordRetrySoundingBoardApproval(
 	directory: string,
@@ -2239,9 +2322,35 @@ export async function forceRecordRetrySoundingBoardApproval(
 		throw error;
 	}
 	if (!prior.has('sounding_board_consultation')) {
-		throw new Error(
-			`APPROVE_RETRY_CONSULTATION_REQUIRED: task ${taskId} has no durable sounding_board_consultation escalation for retry epoch ${workflow.retryEpoch}. ` +
-				'Dispatch critic_sounding_board first — this tool records an obtained APPROVED verdict, it cannot substitute for the consultation.',
+		// 2026-12-05 (consumer field incident, 3.9/3.22 completion wedges):
+		// the slot this check demands is emitted ONLY by the bounded
+		// retry-threshold error path, so an epoch that rotated without that
+		// trigger (settlement/rework recovery, restart-era attribution misses)
+		// leaves a REAL consultation un-slotted and this escape hatch refused
+		// in exactly the recorder-failure mode it exists to repair. Reconstruct
+		// the slot from durable proof the consultation ran; no proof → the
+		// refusal stands (this tool still cannot substitute for a consultation
+		// that never happened).
+		const consultationProof = await proveSoundingBoardConsultation(
+			directory,
+			taskId,
+		);
+		if (consultationProof === null) {
+			throw new Error(
+				`APPROVE_RETRY_CONSULTATION_REQUIRED: task ${taskId} has no durable sounding_board_consultation escalation for retry epoch ${workflow.retryEpoch}. ` +
+					'Dispatch critic_sounding_board first — this tool records an obtained APPROVED verdict, it cannot substitute for the consultation.',
+			);
+		}
+		await emitCoderRetryEscalation(directory, {
+			taskId,
+			generation: workflow.generation,
+			retryEpoch: workflow.retryEpoch,
+			rejectionCount: workflow.retryCount,
+			rejectionHistory: workflow.retryHistory,
+			action: 'sounding_board_consultation',
+		});
+		logger.warn(
+			`[delegation-gate] approve_retry_sounding_board reconstructed the missing sounding_board_consultation escalation for task ${taskId} (retry epoch ${workflow.retryEpoch}) from durable consultation proof (${consultationProof}); the gate evidence write below is the audit trail`,
 		);
 	}
 
