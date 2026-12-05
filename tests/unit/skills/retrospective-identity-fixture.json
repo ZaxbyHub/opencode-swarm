@@ -1,0 +1,187 @@
+{
+	"schema": "session-retrospective-identity-fixture-v1",
+	"purpose": "Synthetic acceptance fixture for cross-harness root selection, bounded coverage, and private-field omission. No transcript text or real private content.",
+	"limits": {
+		"max_input_bytes": 16384,
+		"max_output_bytes": 4096,
+		"max_records": 32,
+		"allowlist": [
+			"harness",
+			"session_id",
+			"parent_id",
+			"directory",
+			"time_created",
+			"message_count",
+			"part_count",
+			"parse_failures",
+			"child_ids",
+			"missing_child_ids",
+			"observations",
+			"status",
+			"root_session_id",
+			"selection_basis",
+			"ambiguity",
+			"candidate_ids",
+			"reason",
+			"coverage"
+		]
+	},
+	"cases": [
+		{
+			"id": "codex-identity-wins-over-overlapping-zcode-roots",
+			"input": {
+				"request_harness": "codex",
+				"codex_thread_id": "codex-root-001",
+				"codex_record": {
+					"session_id": "codex-root-001",
+					"parent_id": null,
+					"directory": "E:/fixture/repo",
+					"first_user_matches": true,
+					"message_count": 2,
+					"part_count": 3
+				},
+				"zcode_environment": {
+					"ZCODE_SESSION_ID": null
+				},
+				"zcode_roots": [
+					{
+						"session_id": "zcode-root-a",
+						"parent_id": null,
+						"directory": "E:/fixture/repo",
+						"time_created": "2026-12-04T10:00:00Z",
+						"first_user_matches": false
+					},
+					{
+						"session_id": "zcode-root-b",
+						"parent_id": null,
+						"directory": "E:/fixture/repo",
+						"time_created": "2026-12-04T10:01:00Z",
+						"first_user_matches": false
+					}
+				]
+			},
+			"expected": {
+				"status": "selected",
+				"harness": "codex",
+				"root_session_id": "codex-root-001",
+				"selection_basis": "verified_codex_thread_id_and_matching_codex_record",
+				"ambiguity": null
+			}
+		},
+		{
+			"id": "zcode-unset-id-overlapping-roots-is-ambiguous",
+			"input": {
+				"request_harness": "zcode",
+				"zcode_session_id": null,
+				"directory": "E:/fixture/repo",
+				"time_window": ["2026-12-04T09:00:00Z", "2026-12-04T11:00:00Z"],
+				"root_candidates": [
+					{
+						"session_id": "zcode-root-a",
+						"parent_id": null,
+						"directory": "E:/fixture/repo",
+						"first_user_matches": true,
+						"message_count": 4,
+						"part_count": 7,
+						"time_created": "2026-12-04T10:00:00Z"
+					},
+					{
+						"session_id": "zcode-root-b",
+						"parent_id": null,
+						"directory": "E:/fixture/repo",
+						"first_user_matches": true,
+						"message_count": 3,
+						"part_count": 5,
+						"time_created": "2026-12-04T10:01:00Z"
+					}
+				]
+			},
+			"expected": {
+				"status": "ambiguous",
+				"root_session_id": null,
+				"candidate_ids": ["zcode-root-a", "zcode-root-b"],
+				"selection_basis": null,
+				"choose_newest": false
+			}
+		},
+		{
+			"id": "supplied-root-identity-mismatch-is-refused",
+			"input": {
+				"request_harness": "codex",
+				"codex_thread_id": "codex-root-001",
+				"supplied_root_session_id": "codex-root-999",
+				"candidate_record": {
+					"session_id": "codex-root-999",
+					"parent_id": null,
+					"directory": "E:/fixture/repo",
+					"first_user_matches": false
+				}
+			},
+			"expected": {
+				"status": "identity_mismatch",
+				"root_session_id": null,
+				"reason": "supplied_root_does_not_match_verified_harness_identity"
+			}
+		},
+		{
+			"id": "private-markers-excluded-and-coverage-bounded",
+			"input": {
+				"selected_root": "codex-root-001",
+				"messages": [
+					{
+						"id": "m1",
+						"role": "user",
+						"sequence": 1
+					},
+					{
+						"id": "m2",
+						"role": "assistant",
+						"sequence": 2
+					}
+				],
+				"parts": [
+					{
+						"message_id": "m1",
+						"sequence": 1,
+						"kind": "allowed_observation",
+						"value": "synthetic finding"
+					},
+					{
+						"message_id": "m2",
+						"sequence": 1,
+						"kind": "private_placeholder",
+						"value": "[PRIVATE-MARKER-A]"
+					}
+				],
+				"children": [
+					{
+						"session_id": "child-a",
+						"status": "captured"
+					},
+					{
+						"session_id": "child-b",
+						"status": "missing"
+					}
+				],
+				"input_bytes": 2048
+			},
+			"expected": {
+				"status": "complete_with_missing_child",
+				"coverage": {
+					"messages_read": 2,
+					"messages_total": 2,
+					"parts_read": 2,
+					"parts_total": 2,
+					"children_seen": 2,
+					"children_captured": 1,
+					"missing_child_ids": ["child-b"],
+					"parse_failures": 0
+				},
+				"output_fields_allowed_only": true,
+				"output_byte_limit": 4096,
+				"output_contains_private_marker": false,
+				"forbidden_output_substrings": ["[PRIVATE-MARKER-A]"]
+			}
+		}
+	]
+}
