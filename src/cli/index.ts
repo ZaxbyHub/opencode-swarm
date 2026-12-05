@@ -415,6 +415,8 @@ const cleanupFs = {
 	existsSync: (target: string) => fs.existsSync(target),
 };
 
+type CleanupSnapshot = { parent: fs.Stats; target: fs.Stats };
+
 function sameFileIdentity(left: fs.Stats, right: fs.Stats): boolean {
 	return left.dev === right.dev && left.ino === right.ino;
 }
@@ -429,8 +431,8 @@ function sameFileIdentity(left: fs.Stats, right: fs.Stats): boolean {
 function snapshotCleanupTarget(
 	canonicalTarget: string,
 	configuredDir: string,
-	kind: CleanupTargetKind,
-): { parent: fs.Stats; target: fs.Stats } | null {
+	kind: CleanupTargetKind | 'link',
+): CleanupSnapshot | null {
 	const canonicalConfigDir = safeRealpathSync(configuredDir, configuredDir);
 	const canonicalParent = safeRealpathSync(
 		path.dirname(canonicalTarget),
@@ -451,8 +453,12 @@ function snapshotCleanupTarget(
 		// can be redirected between validation and the path-based syscall.
 		if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
 		const stat = cleanupFs.lstatSync(canonicalTarget);
-		if (stat.isSymbolicLink()) return null;
-		if (kind === 'file' ? !stat.isFile() : !stat.isDirectory()) return null;
+		if (kind === 'link') {
+			if (!stat.isSymbolicLink()) return null;
+		} else {
+			if (stat.isSymbolicLink()) return null;
+			if (kind === 'file' ? !stat.isFile() : !stat.isDirectory()) return null;
+		}
 		return { parent: parentStat, target: stat };
 	} catch {
 		return null;
@@ -554,6 +560,7 @@ function removeBoundCleanupTarget(
 	configuredDir: string,
 	kind: CleanupTargetKind,
 	plainPromptsOnly = false,
+	beforeRemove?: (canonical: string, snapshot: CleanupSnapshot) => void,
 ): { ok: boolean; error?: string } {
 	const before = snapshotCleanupTarget(canonicalTarget, configuredDir, kind);
 	if (before === null) {
@@ -610,6 +617,24 @@ function removeBoundCleanupTarget(
 				}
 			}
 			return { ok: false, error: 'target or parent changed before deletion' };
+		}
+		if (beforeRemove !== undefined) {
+			beforeRemove(canonicalTarget, immediatelyBefore);
+			const current = snapshotCleanupTarget(
+				canonicalTarget,
+				configuredDir,
+				kind,
+			);
+			if (
+				current === null ||
+				!sameFileIdentity(before.parent, current.parent) ||
+				!sameFileIdentity(before.target, current.target)
+			) {
+				return {
+					ok: false,
+					error: 'target or parent changed during link cleanup',
+				};
+			}
 		}
 		if (kind === 'file') {
 			cleanupFs.unlinkSync(canonicalTarget);
@@ -1460,14 +1485,7 @@ export function evictLockFiles(): { cleared: string[]; failed: string[] } {
 
 type CleanupOutcome = 'absent' | 'removed' | 'refused';
 
-/**
- * Remove one plugin-owned artifact for `uninstall --clean`, bound to the exact
- * config root it lives in. The target is canonicalized, checked by its
- * artifact-specific guard against `root`, then deleted through
- * removeBoundCleanupTarget with the SAME root, so the canonical parent must
- * equal that root at validation time and again immediately before deletion.
- */
-function cleanupBoundArtifact(spec: {
+type CleanupSpec = {
 	label: string;
 	target: string;
 	root: string;
@@ -1479,7 +1497,19 @@ function cleanupBoundArtifact(spec: {
 	 * name alone does not prove the installer made it.
 	 */
 	requirePlainPromptsDir?: boolean;
-}): CleanupOutcome {
+};
+
+/**
+ * Remove one plugin-owned artifact for `uninstall --clean`, bound to the exact
+ * config root it lives in. The target is canonicalized, checked by its
+ * artifact-specific guard against `root`, then deleted through
+ * removeBoundCleanupTarget with the SAME root, so the canonical parent must
+ * equal that root at validation time and again immediately before deletion.
+ */
+function cleanupBoundArtifact(
+	spec: CleanupSpec,
+	beforeRemove?: (canonical: string, snapshot: CleanupSnapshot) => void,
+): CleanupOutcome {
 	if (!fs.existsSync(spec.target)) return 'absent';
 	const canonical = safeRealpathSync(spec.target, spec.target);
 	if (canonical === null || !spec.guard(canonical, spec.root)) {
@@ -1519,6 +1549,7 @@ function cleanupBoundArtifact(spec: {
 		spec.root,
 		spec.kind,
 		spec.requirePlainPromptsDir === true,
+		beforeRemove,
 	);
 	if (removal.ok) {
 		console.log(`✓ Removed ${spec.label}: ${canonical}`);
@@ -1530,8 +1561,73 @@ function cleanupBoundArtifact(spec: {
 	return 'refused';
 }
 
+function cleanupLinkedArtifacts(
+	linkSpec: CleanupSpec,
+	targetSpec: CleanupSpec,
+): CleanupOutcome | null {
+	if (linkSpec.kind !== targetSpec.kind) return null;
+	const parent = safeRealpathSync(linkSpec.root, linkSpec.root);
+	const targetParent = safeRealpathSync(targetSpec.root, targetSpec.root);
+	if (parent === null || targetParent === null) return null;
+	const link = path.join(parent, path.basename(linkSpec.target));
+	const target = path.join(targetParent, path.basename(targetSpec.target));
+	const before = snapshotCleanupTarget(link, linkSpec.root, 'link');
+	const targetBefore = snapshotCleanupTarget(
+		target,
+		targetSpec.root,
+		targetSpec.kind,
+	);
+	if (before === null || targetBefore === null) return null;
+
+	let destination: string;
+	try {
+		destination = fs.readlinkSync(link);
+	} catch {
+		return null;
+	}
+	const resolved = safeRealpathSync(link, link);
+	if (
+		resolved === null ||
+		normalizePathForComparison(resolved) !== normalizePathForComparison(target)
+	) {
+		return null;
+	}
+
+	// Unlink the alias only after the concrete target passes its cleanup guards.
+	// If unlink fails, both names survive and the next clean can retry. If the
+	// later target removal fails, its regular name remains available for cleanup.
+	return cleanupBoundArtifact(
+		{
+			...targetSpec,
+			requirePlainPromptsDir:
+				linkSpec.requirePlainPromptsDir || targetSpec.requirePlainPromptsDir,
+		},
+		(canonical, currentTarget) => {
+			if (
+				normalizePathForComparison(canonical) !==
+					normalizePathForComparison(target) ||
+				!sameFileIdentity(targetBefore.parent, currentTarget.parent) ||
+				!sameFileIdentity(targetBefore.target, currentTarget.target)
+			) {
+				throw new Error('shared target changed before link cleanup');
+			}
+			const current = snapshotCleanupTarget(link, linkSpec.root, 'link');
+			if (
+				current === null ||
+				!sameFileIdentity(before.parent, current.parent) ||
+				!sameFileIdentity(before.target, current.target) ||
+				fs.readlinkSync(link) !== destination
+			) {
+				throw new Error('link changed before deletion');
+			}
+			cleanupFs.unlinkSync(link);
+			console.log(`✓ Removed ${linkSpec.label} link: ${link}`);
+		},
+	);
+}
+
 function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
-	const specs: Parameters<typeof cleanupBoundArtifact>[0][] = [
+	const specs: CleanupSpec[] = [
 		// The live plugin config and prompts directory: bound to the plugin dir
 		// the plugin's readers use.
 		{
@@ -1555,9 +1651,10 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 	// the plugin dir, and bound to the host dir, never to the plugin dir. The
 	// prompts directory is removed only when it holds nothing but *.md files.
 	const legacy = getLegacyHostPluginArtifacts();
+	const legacySpecs: CleanupSpec[] = [];
 	if (legacy !== null) {
 		if (legacy.pluginConfigPath !== null) {
-			specs.push({
+			legacySpecs.push({
 				label: 'legacy plugin config',
 				target: legacy.pluginConfigPath,
 				root: HOST_CONFIG_DIR,
@@ -1565,7 +1662,7 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 				guard: isSafePluginConfigPath,
 			});
 		}
-		specs.push({
+		legacySpecs.push({
 			label: 'legacy custom prompts',
 			target: legacy.promptsDir,
 			root: HOST_CONFIG_DIR,
@@ -1580,7 +1677,7 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 	// (e.g. env blocks), so an uninstall that cleans the primary
 	// config must not leave an unmanaged copy behind. It sits next to
 	// opencode.json, so it is bound to the host dir.
-	specs.push({
+	specs.push(...legacySpecs, {
 		label: 'install backup',
 		target: INSTALL_BACKUP_PATH,
 		root: HOST_CONFIG_DIR,
@@ -1590,7 +1687,21 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 
 	let cleaned = false;
 	let hadTargets = false;
+	const handled = new Set<CleanupSpec>();
+	for (const candidate of legacySpecs) {
+		const live = specs.find((spec) => spec.kind === candidate.kind);
+		if (live === undefined) continue;
+		const outcome =
+			cleanupLinkedArtifacts(live, candidate) ??
+			cleanupLinkedArtifacts(candidate, live);
+		if (outcome === null) continue;
+		handled.add(live);
+		handled.add(candidate);
+		hadTargets ||= outcome !== 'absent';
+		cleaned ||= outcome === 'removed';
+	}
 	for (const spec of specs) {
+		if (handled.has(spec)) continue;
 		const outcome = cleanupBoundArtifact(spec);
 		if (outcome !== 'absent') hadTargets = true;
 		if (outcome === 'removed') cleaned = true;
