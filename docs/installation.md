@@ -106,7 +106,7 @@ bunx opencode-swarm update     # cache-only refresh, then restart OpenCode
 bunx opencode-swarm install    # full reinstall (re-asserts config), then restart OpenCode
 ```
 
-Both commands clear every known cache layout and the OpenCode lock files, so the next start resolves the latest package. The lock files are `bun.lock` and `bun.lockb` under the OpenCode cache directory, and `package-lock.json` under the plugin config directory.
+Both commands clear the known cache layouts listed below and the OpenCode lock files, so the next start resolves the latest package. Only `update` also discovers and clears version-pinned cache directories such as `opencode-swarm@7.143.1` (`discoverVersionPinnedCachePaths` in `src/config/cache-paths.ts`); `install` does not, so use `update` when a version-pinned cache is the stale copy. The lock files are `bun.lock` and `bun.lockb` under the OpenCode cache directory, and `package-lock.json` under the plugin config directory.
 
 The cache directories checked (from `getPluginCachePaths` in `src/config/cache-paths.ts`), where `<cache>` is `$XDG_CACHE_HOME` or `~/.cache`:
 
@@ -115,7 +115,7 @@ The cache directories checked (from `getPluginCachePaths` in `src/config/cache-p
 | Current OpenCode layout | `<cache>/opencode/node_modules/opencode-swarm/` |
 | Package cache | `<cache>/opencode/packages/opencode-swarm@latest/` |
 | Older package cache | `<cache>/opencode/packages/opencode-swarm/` |
-| Plugin config directory (older Linux, devcontainers, Codespaces) | `~/.config/opencode/node_modules/opencode-swarm/` |
+| Plugin config directory (older Linux, devcontainers, Codespaces) | `$XDG_CONFIG_HOME/opencode/node_modules/opencode-swarm/`, or `~/.config/opencode/node_modules/opencode-swarm/` when `XDG_CONFIG_HOME` is unset |
 | macOS | the same three `opencode/...` layouts under `~/Library/Caches/` |
 | Windows | the same three `opencode\...` layouts under `%LOCALAPPDATA%`, plus `%APPDATA%\opencode\node_modules\opencode-swarm\` |
 

@@ -1492,6 +1492,7 @@ Each agent role has a default write rule, defined in `src/hooks/guardrails/file-
 | `critic` | `.swarm/evidence/` only. |
 | `critic_oversight`, `critic_finding_validator` | No direct writes. They change state only through their dedicated tools. |
 | `curator_init`, `curator_phase`, `curator_postmortem`, `curator_consolidation`, `skill_improver`, `spec_writer` | No direct writes. They change state only through their dedicated tools. |
+| `build`, `plan`, `general`, `explore`, `compaction`, `title`, `summary` (OpenCode-native roles) | Not governed by this table. These roles (`OPENCODE_NATIVE_AGENTS` in `src/config/constants.ts`) are exempt from swarm scope and role write rules, so OpenCode's own permission system applies to them. Protected verifier configuration files are still denied for them (`src/hooks/guardrails/tool-before.ts:1926-1930`). |
 | `explorer`, `sme`, `researcher`, `critic_sounding_board`, `critic_drift_verifier`, `critic_hallucination_verifier`, `critic_architecture_supervisor`, `council_generalist`, `council_skeptic`, `council_domain_expert` | Read-only. |
 
 ### File zones and `blockedZones` (architect write authority)
@@ -1742,7 +1743,7 @@ block is optional; omitted fields take the defaults below.
 
 Default `scoring.weights`: `phase: 1.0`, `current_task: 2.0`, `blocked_task: 1.5`, `recent_failure: 2.5`, `recent_success: 0.5`, `evidence_presence: 1.0`, `decision_recency: 1.5`, `dependency_proximity: 1.0`.
 
-Token costs, for both normal and scoring accounting, always come from the one canonical estimator (`estimateTokens` in `src/hooks/utils.ts`, a flat 0.33 tokens per character). When the provider reports token usage for the turn, that figure is authoritative.
+Token costs, for both normal and scoring accounting, always come from the one canonical estimator (`estimateTokens` in `src/hooks/utils.ts`, a flat 0.33 tokens per character). When the provider reports prompt token usage for an assistant turn, that figure is the anchor: the guard adds estimated tokens for that message's own content and for every message after it, so newly appended content stays estimated (`computeContextUsage` in `src/hooks/context-usage.ts`).
 
 ### How the guard behaves
 
@@ -2731,7 +2732,7 @@ Every candidate passes three gates before it enters quarantine (`src/services/ex
 | 2 | Unsafe instruction scan | 25 patterns covering shell commands, file system attacks, network exfiltration, and privilege escalation. |
 | 3 | Provenance integrity | SHA-256 format and content-hash verification, a `fetched_at` timestamp that is neither in the future nor stale, source URL validity, and a publisher value. |
 
-Trust level modulates the result: `low` promotes warning-severity findings to errors, while `medium` and `high` leave warnings advisory. Error-severity findings always block, whatever the trust level.
+Trust level modulates the result at discovery time: `low` promotes warning-severity findings to errors, while `medium` and `high` leave warnings advisory. Error-severity findings always block, whatever the trust level. `external_skill_promote` is stricter: it re-validates every candidate at `low` trust regardless of the configured level, so a candidate that has warnings can pass discovery at `medium` or `high` trust and still be refused at promotion (`src/tools/external-skill-promote.ts:622-632`).
 
 ### Security properties and limits
 
