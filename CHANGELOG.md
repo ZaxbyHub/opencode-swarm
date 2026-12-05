@@ -1,5 +1,18 @@
 # Changelog
 
+## [7.205.29](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.28...v7.205.29) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ci:** harden unit retry diagnostics and tests ([ef7532f](https://github.com/ZaxbyHub/opencode-swarm/commit/ef7532fe4da24ea47be5bf211f1302ebab65545b))
+* **ci:** isolate the self-hosted host-contract Bun cache ([e557711](https://github.com/ZaxbyHub/opencode-swarm/commit/e5577114149343a0c4c2861822f967a25fa37df0))
+* **ci:** isolate the self-hosted host-contract Bun cache ([3130a74](https://github.com/ZaxbyHub/opencode-swarm/commit/3130a74d9e5b69c19539a45c91f0853e8a48ba7c))
+* **ci:** preserve failed unit retry output ([ac1d99d](https://github.com/ZaxbyHub/opencode-swarm/commit/ac1d99d812d7b6680f3c1fa35882f2974128badd))
+* **ci:** preserve failed unit retry output ([356acac](https://github.com/ZaxbyHub/opencode-swarm/commit/356acac999bb8c6fc6106e027f47a339355c84c8))
+* **ci:** redact final unit gate failure reasons ([6b298f0](https://github.com/ZaxbyHub/opencode-swarm/commit/6b298f0fcca0e287c9be3568184276610d99b61c))
+* Follow-up from PR [#3969](https://github.com/ZaxbyHub/opencode-swarm/issues/3969): seven pool-routed jobs set a cache variable bun install does not read ([#3999](https://github.com/ZaxbyHub/opencode-swarm/issues/3999)) ([1f5bc15](https://github.com/ZaxbyHub/opencode-swarm/commit/1f5bc154944896de5b377b33f77ebd98a36faadf))
+
 ## [7.205.28](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.27...v7.205.28) (2026-12-04)
 
 
