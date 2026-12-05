@@ -23,9 +23,16 @@ function failedAttempt(attempt: number): Report {
 
 async function runGate(reports: Report[]) {
 	const events: { stream: 'stdout' | 'stderr'; message: string }[] = [];
+	const outputBeforeAttempts: string[][] = [];
 	const runTest: RunTest = async (root, file) => {
 		expect(root).toBe(ROOT);
 		expect(file).toBe(FILE);
+		outputBeforeAttempts.push(
+			events
+				.filter((event) => event.stream === 'stdout')
+				.map((event) => event.message)
+				.slice(1),
+		);
 		const report = reports.shift();
 		if (!report) throw new Error('Gate exceeded the expected attempt count');
 		return report;
@@ -38,6 +45,7 @@ async function runGate(reports: Report[]) {
 	expect(reports).toHaveLength(0);
 	return {
 		exitCode,
+		outputBeforeAttempts,
 		stdout: events
 			.filter((event) => event.stream === 'stdout')
 			.map((event) => event.message),
@@ -55,6 +63,10 @@ describe('issue #4050 local unit gate retry output', () => {
 		]);
 
 		expect(result.exitCode).toBe(0);
+		expect(result.outputBeforeAttempts).toEqual([
+			[],
+			['ATTEMPT_1_STDOUT\nATTEMPT_1_STDERR'],
+		]);
 		expect(result.stdout.slice(1)).toEqual([
 			'ATTEMPT_1_STDOUT\nATTEMPT_1_STDERR',
 			`Passed on retry 1 (flaky): ${FILE}`,
@@ -69,6 +81,14 @@ describe('issue #4050 local unit gate retry output', () => {
 		]);
 
 		expect(result.exitCode).toBe(1);
+		expect(result.outputBeforeAttempts).toEqual([
+			[],
+			['ATTEMPT_1_STDOUT\nATTEMPT_1_STDERR'],
+			[
+				'ATTEMPT_1_STDOUT\nATTEMPT_1_STDERR',
+				'ATTEMPT_2_STDOUT\nATTEMPT_2_STDERR',
+			],
+		]);
 		expect(result.stdout.slice(1)).toEqual([
 			'ATTEMPT_1_STDOUT\nATTEMPT_1_STDERR',
 			'ATTEMPT_2_STDOUT\nATTEMPT_2_STDERR',
