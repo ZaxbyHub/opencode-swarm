@@ -1,5 +1,18 @@
 # Changelog
 
+## [7.206.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.29...v7.206.0) (2026-12-05)
+
+
+### Features
+
+* **retrospective:** extract bounded session evidence ([939def1](https://github.com/ZaxbyHub/opencode-swarm/commit/939def1ad39d1efe38487d3d47acba43720022ee))
+
+
+### Bug Fixes
+
+* **retrospective:** address extractor and packaging review feedback ([367ca5d](https://github.com/ZaxbyHub/opencode-swarm/commit/367ca5d4b71a44f561a97e1543b9b684bee7113a))
+* **retrospective:** keep tool status on tool events ([e0034bf](https://github.com/ZaxbyHub/opencode-swarm/commit/e0034bf90a9f9f310a87ce27149566c9591522e4))
+
 ## [7.205.29](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.28...v7.205.29) (2026-12-05)
 
 
