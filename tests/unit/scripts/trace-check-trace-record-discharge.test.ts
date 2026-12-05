@@ -144,6 +144,11 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 			'- PC-3 do-not still open: 10-pr-body.md:12',
 			// The can-not fold must not hide the "not true" marker.
 			'- PC-3 can not true, 10-pr-body.md:12 still says 5',
+			// Upper-case OPEN in prose and a status field (#4045 review F-1).
+			'- PC-3 Status: OPEN, 10-pr-body.md:12',
+			'- PC-3 status: open, 10-pr-body.md:12',
+			'- PC-3 OPEN, see 10-pr-body.md:12',
+			'- PC-3 OPEN (see 10-pr-body.md:12)',
 		]) {
 			const result = phase46(LEDGER, `${line}\n- PC-7 true at state.md:3`);
 			// Name the probe so a failure says which shape broke.
@@ -156,7 +161,7 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 	test('a true line that mentions the open count or an open- path is not read as open', () => {
 		const result = phase46(
 			LEDGER,
-			'- PC-3 true: the open count now reads 7 at 10-pr-body.md:12, was reopened, no longer open, not still open, NOT STILL OPEN, still open-source | open now\n- PC-7 true at docs/open-questions.md:3',
+			'- PC-3 true: the open count now reads 7 at 10-pr-body.md:12, was reopened, no longer open, not still open, NOT STILL OPEN, still open-source | open now, REOPENED then CLOSED, OPEN-SOURCE, status: opened\n- PC-7 true at docs/open-questions.md:3',
 		);
 		expect(result.out).toContain(OK);
 	});

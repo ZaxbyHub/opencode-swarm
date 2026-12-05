@@ -8,6 +8,13 @@ applies only when "not" starts a word: a "not" after a letter, digit or hyphen
 (`cannot`, `1not`, `do-not`) or after "can" (`can not`, `can-not`) does not
 exempt the line, and those lines fail as open.
 
+The same rule now also reads two more shapes as open: a status field that says
+open in any case (`Status: OPEN`, `status: open`), and the upper-case word
+`OPEN` anywhere in the line (`OPEN, see a.ts:4`, `OPEN (see a.ts:4)`). Before
+this, both passed when the line also cited a `path:line`. Lower-case prose such
+as "no longer open" or "reopened", and words such as `REOPENED`, `OPEN-SOURCE`
+or `status: opened`, still pass.
+
 The pending notes for the open-marker and CARRY ledger rules are corrected.
 The open-marker note no longer claims a skill version bump, because the 3.0.4
 stamp was already on main. It now says that a true line mentioning "still
