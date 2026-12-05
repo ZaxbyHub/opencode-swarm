@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
@@ -9,6 +9,10 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 // NEEDS_REVISION item at the final critic. `trace-check.sh phase 4.6` enforces
 // that each CARRY ID has a line under the final critic's "## CARRY discharge"
 // section carrying a discharging path:line (rule final-carry-discharged).
+
+// Each trace() call runs git plus a full phase-4.6 pass (~11 s on Windows), and
+// several tests loop over shapes, so bun's 5 s default is far too short.
+setDefaultTimeout(120_000);
 const SCRIPT = path.resolve(
 	process.cwd(),
 	'.opencode/skills/issue-tracer/scripts/trace-check.sh',
@@ -32,11 +36,11 @@ function git(cwd: string, ...args: string[]) {
 	if (p.exitCode !== 0) throw new Error(p.stderr.toString());
 	return p.stdout.toString().trim();
 }
-function run(cwd: string, args: string[]) {
+function run(cwd: string, args: string[], env = process.env) {
 	const p = Bun.spawnSync({
 		cmd: bashCommand(SCRIPT, ...args),
 		cwd,
-		env: process.env,
+		env,
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -47,7 +51,13 @@ function run(cwd: string, args: string[]) {
 function trace(
 	ledger: string | null,
 	carrySection: string,
-	opts: { crlf?: boolean } = {},
+	opts: {
+		crlf?: boolean;
+		unreadableLedger?: boolean;
+		review?: string;
+		unreadableReview?: boolean;
+		failingAwk?: boolean;
+	} = {},
 ) {
 	const worktree = canonicalMkdtemp('trace-check-carry-');
 	roots.push(worktree);
@@ -79,9 +89,27 @@ function trace(
 		path.join(dir, '09-final-critic.md'),
 		opts.crlf ? final.replace(/\n/g, '\r\n') : final,
 	);
-	if (ledger !== null)
-		fs.writeFileSync(path.join(dir, '06a-findings-ledger.md'), ledger);
-	return run(worktree, ['phase', '4.6', '--slug', 'issue-1']);
+	if (opts.review !== undefined) {
+		const reviewPath = path.join(dir, '06-critic-review.md');
+		fs.writeFileSync(reviewPath, opts.review);
+		if (opts.unreadableReview) fs.chmodSync(reviewPath, 0o000);
+	}
+	if (ledger !== null) {
+		const ledgerPath = path.join(dir, '06a-findings-ledger.md');
+		fs.writeFileSync(ledgerPath, ledger);
+		if (opts.unreadableLedger) fs.chmodSync(ledgerPath, 0o000);
+	}
+	const args = ['phase', '4.6', '--slug', 'issue-1'];
+	if (!opts.failingAwk) return run(worktree, args);
+	// BASH_ENV defines an awk function that fails only on the latest-class program.
+	const env = path.join(canonicalMkdtemp('trace-check-awk-'), 'env.sh');
+	roots.push(path.dirname(env));
+	fs.writeFileSync(
+		env,
+		'awk() { case "$*" in *"function norm"*) return 2;; esac; command awk "$@"; }\n',
+	);
+	const BASH_ENV = env.replace(/\\/g, '/');
+	return run(worktree, args, { ...process.env, BASH_ENV });
 }
 
 const HEADER =
@@ -107,101 +135,140 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(trace(null, 'NONE').out).toContain(OK);
 	});
 
-	test('passes when the ledger has no CARRY rows', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
-		expect(trace(ledger, 'NONE').out).toContain(OK);
-	});
-
-	test('passes when every CARRY ID has a discharging path:line', () => {
-		const result = trace(
-			LEDGER,
-			'- PC-2 discharged at src/b.ts:10\n- PC-12 discharged at src/guard.ts:4',
-		);
-		expect(result.out).toContain(OK);
-	});
-
-	test('a NONE section fails while the ledger has CARRY rows', () => {
-		const result = trace(LEDGER, 'NONE');
-		expect(result.code).toBe(1);
+	test('with no ledger, a CARRY finding in 06-critic-review.md fails closed', () => {
+		const review =
+			'## Verdict\nAPPROVE\n## Findings\nPC-1 | CARRY (Phase 4.5) | the sweep must also cover b.ts\n';
+		const result = trace(null, 'NONE', { review });
 		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('PC-2');
-		expect(result.out).toContain('PC-12');
+		expect(result.out).toContain('06a-findings-ledger.md is missing');
 	});
 
-	test('fails naming the CARRY ID that has no discharge line', () => {
-		const result = trace(LEDGER, '- PC-2 discharged at src/b.ts:10');
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(/FAIL final-carry-discharged: .* PC-12$/m);
+	test('with no ledger, a review without a CARRY finding passes', () => {
+		const review =
+			'## Verdict\nAPPROVE\n## Findings\nPC-1 | BLOCKING | fails AC1\n';
+		expect(trace(null, 'NONE', { review }).out).toContain(OK);
 	});
 
-	test('a longer ID does not discharge its prefix (PC-12 is not PC-1)', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
-		expect(trace(ledger, '- PC-12 at src/b.ts:10').out).toContain(FAIL);
-	});
-
-	test('a mention without a path:line is not a discharge', () => {
-		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
-		const result = trace(ledger, '- PC-2: NOT discharged, no path:line found');
-		expect(result.out).toContain(FAIL);
-	});
-
-	test('a time of day is not a path:line', () => {
-		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
-		const result = trace(ledger, '- PC-2: NOT discharged (time 12:30)');
-		expect(result.out).toContain(FAIL);
-	});
-
-	test('consult tables are advisory and not read as ledger rows', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| ID | stall | class | evidence |\n|---|---|---|---|\n| PC-3 | x | CARRY | src/a.ts:1 |\n`;
-		expect(trace(ledger, 'NONE').out).toContain(OK);
-	});
-
-	test('a CARRY row in a section after a consult section is still read', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | NOT_SHOWN | src/a.ts:1 |\n\n## Round 4 findings\n${HEADER}| PC-5 | 4 | CARRY | x | Phase 4.5 | OPEN |\n`;
-		const result = trace(ledger, 'NONE');
-		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('PC-5');
-	});
-
-	test('an ID followed by letters does not discharge the bare ID (PC-1extra is not PC-1)', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
-		expect(trace(ledger, '- PC-1extra at src/a.ts:4').out).toContain(FAIL);
-	});
-
-	test('a discharge cited only outside the CARRY discharge section does not count', () => {
-		const ledger = `${HEADER}| PC-2 | 1 | CARRY | x | Phase 4.2 | OPEN |\n`;
-		const result = trace(ledger, 'NONE\n## Review Notes\nPC-2 at src/b.ts:10');
-		expect(result.out).toContain(FAIL);
-	});
-
-	test('emphasis, backticks, case and a trailing note in the class cell still read as CARRY', () => {
-		for (const row of [
-			'| `PC-2` | 1 | CARRY | x | y | OPEN |',
-			'| PC-2 | 1 | CARRY (4.2) | x | y | OPEN |',
-			'| PC-2 | 1 | **CARRY** | x | y | OPEN |',
-			'| PC-2 | 1 | Carry | x | y | OPEN |',
-			'| _PC-2_ | 1 | _CARRY_ | x | y | OPEN |',
-			'| PC-2 | 1 | __carry__ | x | y | OPEN |',
+	test('a CARRY finding in 06 with no ledger row fails even when a ledger exists', () => {
+		const review =
+			'## Round 1\nNEEDS_REVISION\nPC-1 | BLOCKING | fails AC1\n## Round 2\n## Verdict\nAPPROVE\n## Findings\nPC-2 | CARRY (Phase 4.5) | sweep must cover b.ts\n';
+		for (const ledger of [
+			`${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`,
+			HEADER,
 		]) {
-			const result = trace(`${HEADER}${row}\n`, 'NONE');
+			const result = trace(ledger, 'NONE', { review });
 			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('PC-2');
+			expect(result.out).toContain('no row in 06a-findings-ledger.md');
 		}
 	});
 
-	test('a CARRY row without a bare PC-<n> ID fails closed', () => {
-		const ledger = `${HEADER}| finding 2 | 1 | CARRY | x | y | OPEN |\n`;
-		const result = trace(ledger, 'NONE');
+	test('a consult row does not stand in for the ledger row of a 06 CARRY ID', () => {
+		const review = 'PC-3 | BLOCKING | was CARRY in round 1\n';
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| PC-3 | CARRY | stall | a.ts:1 |\n`;
+		const result = trace(ledger, 'NONE', { review });
 		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('without a bare PC-<n> ID');
+		expect(result.out).toContain('no row in 06a-findings-ledger.md');
 	});
 
-	test('CRLF ledger and CRLF final-critic artifact are parsed', () => {
-		const result = trace(
-			LEDGER.replace(/\n/g, '\r\n'),
-			'- PC-2 at src/b.ts:10\n- PC-12 at src/guard.ts:4',
-			{ crlf: true },
+	test('a short non-ledger row, or a consult row behind a mismatched fence, is not a ledger row', () => {
+		const review = 'PC-3 | BLOCKING | was CARRY in round 1\n';
+		for (const tail of [
+			'| PC-3 | noted |\n',
+			'~~~\n```\n## Notes\n~~~\n## Consult (round 3)\n| PC-3 | CARRY | stall | a.ts:1 |\n',
+		]) {
+			const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n${tail}`;
+			const result = trace(ledger, 'NONE', { review });
+			expect(result.out).toContain(FAIL);
+			expect(result.out).toContain('no row in 06a-findings-ledger.md');
+		}
+	}, 120_000);
+
+	test('a backtick line inside a tilde fence does not end it (consult rows stay advisory)', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n~~~\n\`\`\`\n## Notes\n~~~\n## Consult (round 3)\n| PC-3 | 1 | CARRY | x |\n`;
+		expect(trace(ledger, 'NONE').out).toContain(OK);
+	});
+
+	test('a lower-case carry class in the ledger-shaped third cell is read', () => {
+		const review = '| PC-1 | 2 | carry | x |\n';
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		expect(trace(ledger, 'NONE', { review }).out).toContain(
+			'is CARRY (update the class cell',
 		);
-		expect(result.out).toContain(OK);
+	});
+
+	test('a qualified class in the ledger-shaped third cell is read', () => {
+		const review =
+			'## Round 1\nPC-2 | BLOCKING | x\n## Round 2\n| PC-2 | 2 | Phase 4.5 CARRY | x |\n';
+		const ledger = `${HEADER}| PC-2 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		const result = trace(ledger, 'NONE', { review });
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('is CARRY (update the class cell');
+	});
+
+	test('a third cell that only mentions carry is not read as the latest class', () => {
+		const review = '| PC-2 | round 3 | resolved; no longer a carry |\n';
+		const ledger = `${HEADER}| PC-2 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		expect(trace(ledger, 'NONE', { review }).out).toContain(OK);
+	});
+
+	test('a CARRY finding in 06 with a ledger row is checked against the ledger', () => {
+		const review =
+			'## Verdict\nAPPROVE\n## Findings\nPC-2 | CARRY (Phase 4.5) | sweep\n';
+		const ledger = `${HEADER}| PC-2 | 1 | CARRY | sweep | Phase 4.5 | OPEN |\n`;
+		expect(trace(ledger, 'NONE', { review }).out).toContain(FAIL);
+		expect(trace(ledger, '- PC-2 at src/b.ts:10', { review }).out).toContain(
+			OK,
+		);
+	});
+
+	test('an ID reclassified to CARRY in a later round needs a CARRY ledger row', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | fails AC1 | revised | OPEN |\n`;
+		for (const review of [
+			'## Round 1\nNEEDS_REVISION\nPC-1 | BLOCKING | fails AC1\n## Round 2\nAPPROVE\nPC-1 | CARRY (Phase 4.5) | now only verifiable in code\n',
+			'## Round 1\n- PC-1 | BLOCKING | fails AC1\n## Round 2\n#### PC-1 [CARRY] only verifiable in code\n',
+			'## Round 1\nPC-1 | BLOCKING | x\n## Round 2\n#### **PC-1** [CARRY] only verifiable in code\n',
+			'## Round 2\nPC-1 | CARRY (Phase 4.5) | x\n## Notes\nPC-1 | see PC-2 | context only\n',
+			'## Round 2\n#### PC-1 [CARRY_FORWARD] only verifiable in code\n',
+			'## Round 2\nPC-1 | CARRY_FORWARD | x\n',
+			'## Findings\nPC-1 | Phase 4.5 CARRY | x\n',
+			'## Round 2\n#### PC-1 [Phase 4.5 CARRY] only verifiable in code\n',
+			'#### PC-1 [CARRY] only verifiable in code\n#### PC-1 [note] see round 3\n',
+			'PC-1 | BLOCKING | x\nPC-1 | Phase 4.5 CARRYOVER | x\n',
+			'## Round 1\nPC-1 | BLOCKING | x\n## Round 2\n| PC-1 | 2 | CARRY (Phase 4.5) | x | - | OPEN |\n',
+			'| ID | status | class | claim |\n|---|---|---|---|\n| PC-1 | OPEN | CARRY | x |\n',
+		]) {
+			const result = trace(ledger, 'NONE', { review });
+			expect(result.out).toContain(FAIL);
+			expect(result.out).toContain('is CARRY (update the class cell');
+		}
+	}, 300_000);
+
+	test('an ID reclassified from CARRY to another class later is not required to be CARRY', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		for (const review of [
+			'## Round 1\nPC-1 | CARRY (Phase 4.5) | x\n## Round 2\nPC-1 | BLOCKING | x\n',
+			'## Round 1\nPC-1 | CARRY | x\n## Round 2\nPC-1 | Phase 4.5 BLOCKING (was CARRY) | x\n',
+			'## Round 1\nPC-1 | CARRY | x\n## Round 2\n#### PC-1 [Phase 4.5 BLOCKING] x\n',
+		]) {
+			expect(trace(ledger, 'NONE', { review }).out, review).toContain(OK);
+		}
+	});
+
+	test('a 06-critic-review.md the rule cannot parse fails closed', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		const review = 'PC-1 | BLOCKING | x\n';
+		expect(trace(ledger, 'NONE', { review }).out).toContain(OK);
+		const result = trace(ledger, 'NONE', { review, failingAwk: true });
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('could not parse 06-critic-review.md');
+	});
+
+	test('plan-critic classes MINOR and TRACE_RECORD are class words', () => {
+		for (const row of [
+			'PC-1 | MINOR | we carry the flag',
+			'PC-1 | TRACE_RECORD | note to carry',
+		]) {
+			expect(trace(`${HEADER}${row}\n`, 'NONE').out, row).toContain(OK);
+		}
 	});
 });

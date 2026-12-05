@@ -150,7 +150,7 @@ describe('issue-tracer plan-critic loop', () => {
 		expect(skill).not.toContain('a critic returns `BLOCKED`;');
 	});
 
-	test('canonical text names no ZCode-only agent outside an "in ZCode" clause', () => {
+	test('canonical gate and SKILL.md name no ZCode-only agent at all', () => {
 		for (const name of [
 			'SolCritic',
 			'swarm-counsel',
@@ -171,5 +171,33 @@ describe('swarm-pr-feedback follow-up item adjudication', () => {
 			'an independent adjudicator from a model family different from the author, where the harness defines one (in ZCode, `swarm-counsel` in ADJUDICATE mode)',
 		);
 		expect(followup).toContain('is never used for item adjudication');
+	});
+
+	test('followup-dispositions.md names ZCode-only agents only inside an "in ZCode" clause', () => {
+		const pattern =
+			/SolCritic|swarm-counsel|swarm-reviewer|swarm-critic|Kimi|GPT/;
+		const lines = followup.split('\n').filter((l) => pattern.test(l));
+		expect(lines.length).toBeGreaterThan(0);
+		for (const line of lines) {
+			// Every agent name must follow an "in ZCode" marker on its line.
+			const stripped = line.replace(
+				/in ZCode, `(SolCritic|swarm-counsel|swarm-reviewer|swarm-critic|Kimi|GPT)`/g,
+				'',
+			);
+			expect(stripped, line).not.toMatch(pattern);
+		}
+	});
+
+	test('the .agents swarm-pr-feedback shim puts the cross-family adjudicator first', () => {
+		const shim = read('.agents/skills/swarm-pr-feedback/SKILL.md');
+		const adjudicator = shim.indexOf('`swarm-counsel` in ADJUDICATE mode');
+		expect(adjudicator).toBeGreaterThan(-1);
+		expect(adjudicator).toBeLessThan(
+			shim.indexOf('another independent critic agent'),
+		);
+		expect(shim).toContain('is never used for item adjudication');
+		expect(shim).not.toContain(
+			"the swarm's critic agent (`swarm-critic` in ZCode)",
+		);
 	});
 });
