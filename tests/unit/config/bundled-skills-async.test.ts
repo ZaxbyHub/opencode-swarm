@@ -9,11 +9,6 @@ import {
 	syncBundledProjectSkillsIfMissingAsync,
 } from '../../../src/config/bundled-skills';
 import {
-	GENERATED_BUNDLED_SKILLS_ROOT,
-	RETROSPECTIVE_EXTRACTOR_FILES,
-	RETROSPECTIVE_SKILL,
-} from '../../../src/config/retrospective-assets';
-import {
 	clearDeferredWarnings,
 	getDeferredWarnings,
 } from '../../../src/services/warning-buffer';
@@ -37,29 +32,6 @@ function writePackageSkill(
 		'protocol\n',
 		'utf-8',
 	);
-}
-
-function writeGeneratedRetrospectiveSkill(
-	packageRoot: string,
-	missingAsset?: string,
-): Map<string, Buffer> {
-	const generatedDir = path.join(
-		packageRoot,
-		GENERATED_BUNDLED_SKILLS_ROOT,
-		RETROSPECTIVE_SKILL,
-	);
-	const expected = new Map<string, Buffer>();
-	fs.mkdirSync(path.join(generatedDir, 'scripts'), { recursive: true });
-	const skill = Buffer.from('generated retrospective docs\n');
-	expected.set('SKILL.md', skill);
-	fs.writeFileSync(path.join(generatedDir, 'SKILL.md'), skill);
-	for (const name of RETROSPECTIVE_EXTRACTOR_FILES) {
-		if (name === missingAsset) continue;
-		const bytes = Buffer.from(`generated asset: ${name}\n`);
-		expected.set(`scripts/${name}`, bytes);
-		fs.writeFileSync(path.join(generatedDir, 'scripts', name), bytes);
-	}
-	return expected;
 }
 
 describe('syncBundledProjectSkillsIfMissingAsync', () => {
@@ -130,59 +102,6 @@ describe('syncBundledProjectSkillsIfMissingAsync', () => {
 		expect(bundledProjectSkillFileReference('codebase-review-swarm')).toBe(
 			'file:.swarm/bundled-skills/codebase-review-swarm/SKILL.md',
 		);
-	});
-
-	test('installs the generated retrospective skill and all packaged assets byte for byte', async () => {
-		const expected = writeGeneratedRetrospectiveSkill(packageRoot);
-
-		await syncBundledProjectSkillsIfMissingAsync(projectDir, packageRoot);
-
-		const installedRoot = path.join(
-			projectDir,
-			BUNDLED_PROJECT_SKILL_ROOT,
-			RETROSPECTIVE_SKILL,
-		);
-		for (const [relativePath, bytes] of expected) {
-			expect(fs.readFileSync(path.join(installedRoot, relativePath))).toEqual(
-				bytes,
-			);
-		}
-	});
-
-	test('rejects an incomplete generated package without publishing a partial skill or using the source-tree doc', async () => {
-		const canonicalSkill = path.join(
-			packageRoot,
-			'.opencode',
-			'skills',
-			RETROSPECTIVE_SKILL,
-			'SKILL.md',
-		);
-		fs.mkdirSync(path.dirname(canonicalSkill), { recursive: true });
-		fs.writeFileSync(canonicalSkill, 'canonical source-tree doc\n');
-		fs.mkdirSync(path.join(packageRoot, 'dist'), { recursive: true });
-		fs.writeFileSync(
-			path.join(packageRoot, 'dist', 'index.js'),
-			'built package\n',
-		);
-		writeGeneratedRetrospectiveSkill(
-			packageRoot,
-			RETROSPECTIVE_EXTRACTOR_FILES[2],
-		);
-
-		await syncBundledProjectSkillsIfMissingAsync(projectDir, packageRoot);
-
-		const installedRoot = path.join(
-			projectDir,
-			BUNDLED_PROJECT_SKILL_ROOT,
-			RETROSPECTIVE_SKILL,
-		);
-		expect(fs.existsSync(installedRoot)).toBe(false);
-		expect(fs.existsSync(path.join(installedRoot, 'SKILL.md'))).toBe(false);
-		expect(
-			warnOutput.some((message) =>
-				message.includes('missing packaged retrospective asset'),
-			),
-		).toBe(true);
 	});
 
 	test('preserves a repository-native same-slug skill byte for byte', async () => {

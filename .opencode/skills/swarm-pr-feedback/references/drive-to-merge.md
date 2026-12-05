@@ -168,7 +168,7 @@ A PR monitor's `pr.merged` or `pr.closed` event ends monitoring only; this step 
    - each RECORD row is present.
 
    If the PR merged, check that the linked issues closed. A non-default base branch does not auto-close them; report those for the maintainer. If it did not merge, report it as unmerged and say why.
-2. **Run the session retrospective.** Use the active harness's session-retrospective skill. In a Swarm installation, load `file:.swarm/bundled-skills/session-retrospective/SKILL.md` for bounded Codex or ZCode evidence. Use only this session's verified history. Send skill, tool, and workflow proposals together with this run's open ASK and Improvement items to the critic as one batch. If this session's history source is unsupported or unavailable, record that the retrospective was skipped.
+2. **Run the session retrospective.** Use the active harness's session-retrospective skill when available. For the packaged fallback, load `file:.swarm/bundled-skills/session-retrospective/SKILL.md` after the bundled skill sync has completed. It gives bounded structural evidence from verified Codex or ZCode sources. Send evidence-backed skill, tool, and workflow proposals together with this run's open ASK and Improvement items to the critic as one batch. If the source is unsupported or unavailable, record that the retrospective was skipped.
 3. **Run the memory closeout:**
    - When the zmem `closeout` skill is available, run it. Hand it this run's closure ledger and the retrospective's lesson candidates; if that closeout version has an "After a PR workflow" step, follow it.
    - If the store refuses writes over a schema or version mismatch:

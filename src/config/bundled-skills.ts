@@ -423,11 +423,21 @@ async function copyFileAtomicAsync(
 async function copyBundledDirectoryBoundedAsync(
 	sourceDir: string,
 	destDir: string,
+	publishSkillLast = false,
 ): Promise<void> {
 	const files = await collectBundledSkillFilesBoundedAsync(sourceDir, {
 		files: 0,
 		bytes: 0,
 	});
+	if (publishSkillLast) {
+		// Readers discover the command through SKILL.md. On first install, make
+		// the entry point visible only after its executable assets are present.
+		files.sort(
+			(a, b) =>
+				Number(a.relativePath === 'SKILL.md') -
+				Number(b.relativePath === 'SKILL.md'),
+		);
+	}
 	const copiedFiles: string[] = [];
 	const overwrittenFiles: Array<{ path: string; contents: Buffer }> = [];
 	try {
@@ -596,13 +606,26 @@ async function performBundledProjectSkillSyncAsync(
 			}
 			if (!(await ensureNotSymlinkedDirectoryAsync(destDir))) continue;
 			if (generated) {
-				for (const name of RETROSPECTIVE_EXTRACTOR_FILES) {
-					if (!(await pathExistsAsync(path.join(sourceDir, 'scripts', name)))) {
-						throw new Error(`missing packaged retrospective asset: ${name}`);
+				const scriptsDir = path.join(sourceDir, 'scripts');
+				if (!(await ensureNotSymlinkedDirectoryAsync(scriptsDir))) {
+					throw new Error('invalid packaged retrospective scripts directory');
+				}
+				const assets = [
+					sourceSkill,
+					...RETROSPECTIVE_EXTRACTOR_FILES.map((name) =>
+						path.join(scriptsDir, name),
+					),
+				];
+				for (const asset of assets) {
+					const stat = await fsp.lstat(asset).catch(() => undefined);
+					if (!stat?.isFile()) {
+						throw new Error(
+							`missing or invalid packaged retrospective asset: ${path.basename(asset)}`,
+						);
 					}
 				}
 			}
-			await copyBundledDirectoryBoundedAsync(sourceDir, destDir);
+			await copyBundledDirectoryBoundedAsync(sourceDir, destDir, generated);
 			// Success is a routine, expected, non-advisory event (the sync is
 			// best-effort by design). Emit ONLY through the debug-gated logger so
 			// it never reaches raw stderr/stdout and corrupts the host TUI (issue
