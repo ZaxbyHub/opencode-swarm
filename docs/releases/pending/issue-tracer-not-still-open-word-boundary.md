@@ -13,7 +13,8 @@ open in any case (`Status: OPEN`, `status: open`), and the upper-case word
 `OPEN` anywhere in the line (`OPEN, see a.ts:4`, `OPEN (see a.ts:4)`). Before
 this, both passed when the line also cited a `path:line`. Lower-case prose such
 as "no longer open" or "reopened", and words such as `REOPENED`, `OPEN-SOURCE`
-or `status: opened`, still pass. Any other upper-case `OPEN` in a true line,
+or `status: opened`, still pass, as do tokens where a digit touches the word
+(`OPEN3`, `ID1OPEN`, `status: open123`). Any other upper-case `OPEN` in a true line,
 such as `Status: CLOSED (was OPEN)` or an enum name, now fails too; write the
 discharge as `true (path:line)` without it.
 
