@@ -393,6 +393,29 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(result.out).toMatch(/FAIL final-carry-discharged: .* PC-12 PC-2$/m);
 	});
 
+	test('a fenced ledger row is read as a class, so its discharge is still required', () => {
+		const fenced = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n` + '```' + `\n| PC-9 | 1 | CARRY | x | y | OPEN |\n` + '```' + `\n`;
+		const result = trace(fenced, 'NONE');
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('PC-9');
+	});
+
+	test('a fenced row does not stand in for the ledger row of a 06 CARRY ID', () => {
+		const review = 'PC-9 | BLOCKING | was CARRY in round 1\n';
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n` + '```' + `\n| PC-9 | 1 | BLOCKING | x | y | OPEN |\n` + '```' + `\n`;
+		const result = trace(ledger, 'NONE', { review });
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('no row in 06a-findings-ledger.md');
+	});
+
+	test('an unclosed fence in the ledger fails the CARRY row check closed', () => {
+		const review = 'PC-1 | BLOCKING | was CARRY in round 1\n';
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n` + '```' + `\nnotes\n`;
+		const result = trace(ledger, 'NONE', { review });
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('could not parse 06a-findings-ledger.md');
+	});
+
 	test('CRLF ledger and CRLF final-critic artifact are parsed', () => {
 		const result = trace(
 			LEDGER.replace(/\n/g, '\r\n'),

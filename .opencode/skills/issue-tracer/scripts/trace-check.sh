@@ -1023,7 +1023,10 @@ phase46() {
 # outside a code fence), shorter rows without a ledger status are the
 # helper's advisory output (critic-gate.md: consult classes are recorded
 # under "## Consult (round N)", never in a row's class cell) and are not
-# read. Rows inside code fences are read. Known limits: a row with no
+# read. Rows inside code fences are read here (reading too much only adds a
+# discharge requirement); the CARRY row-existence check in
+# final_ledger_discharged skips fenced rows and fails on an unclosed fence.
+# Known limits: a row with no
 # leading "|" is not read, and a row of five or fewer cells with no status
 # inside a Consult section is skipped (neither matches the six-column schema).
 ledger_class_ids() {
@@ -1082,7 +1085,7 @@ final_ledger_discharged() {
   bad="$(grep '^BAD:' <<< "$ids" || true)"
   if [ -n "$bad" ]; then rule_bad "$rule" "$label row(s) in 06a-findings-ledger.md without a bare PC-<n> ID: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
   if [ -n "$CARRY_REVIEW_IDS" ]; then
-    rows="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' '/^[ \t]*\|/ { id=$2; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; gsub(/[`*_]/, "", id); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", st); if (n - 1 < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (id ~ /^PC-[0-9]+$/) print id }' | sort -u)" || { rule_bad "$rule" "could not parse 06a-findings-ledger.md"; return; }
+    rows="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' 'function fenceop(l,   t, c, k) { if (l ~ /^(    |\t)/) return 0; t = l; sub(/^ */, "", t); c = substr(t, 1, 1); if (c != "`" && c != "~") return 0; k = 0; while (substr(t, k + 1, 1) == c) k++; if (k < 3) return 0; fc_try = c; fl_try = k; rest_try = substr(t, k + 1); if (c == "`" && index(rest_try, "`")) return 0; return 1 } fenceop($0) { if (!fence) { fence = 1; fc = fc_try; fl = fl_try; next } if (fc_try == fc && fl_try >= fl && rest_try ~ /^[ \t]*$/) { fence = 0; next } } !fence && /^[ \t]*\|/ { id=$2; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; gsub(/[`*_]/, "", id); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", st); if (n - 1 < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (id ~ /^PC-[0-9]+$/) print id } END { if (fence) exit 3 }' | sort -u)" || { rule_bad "$rule" "could not parse 06a-findings-ledger.md"; return; }
     while IFS= read -r id; do grep -Fxq -- "$id" <<< "$rows" || unrecorded="$unrecorded $id"; done <<< "$CARRY_REVIEW_IDS"
     [ -z "$unrecorded" ] || { rule_bad "$rule" "06-critic-review.md names CARRY on a line with ID(s) that have no row in 06a-findings-ledger.md (record every round's findings, the approving round included):$unrecorded"; return; }
   fi
