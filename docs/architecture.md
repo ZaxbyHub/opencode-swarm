@@ -1051,6 +1051,32 @@ Some tools are restricted to the architect and cannot be called by other agents:
 | `epic_next_wave` | Epic Mode only (granted when `epic.mode.enabled: true`): closes the active wave and issues the next wave of tasks with non-conflicting declared scopes; the delegation gate admits coders only for the active wave |
 | `epic_phase_review` | Epic Mode only: dispatches the read-only phase reviewer, then the phase critic, and writes `.swarm/evidence/{phase}/epic-phase-review.json`, which the `epic_phase_readiness` gate in `phase_complete` requires while an epic is open |
 
+### Gate and workflow tool contracts
+
+The tools below take part in phase completion, mutation testing, and the PR workflows. Tools marked architect-only are not granted to other agents.
+
+| Tool | Contract |
+|------|----------|
+| `phase_complete` | Produces a complete, bounded, read-only gate report, revalidates the exact plan, config, and evidence snapshot under lock, and commits the phase only when every applicable gate still passes. |
+| `run_phase_review` | Architect-only. Runs the bounded final-review engine and persists complete, content-addressed review evidence for `phase_complete`. |
+| `repair_gate_evidence` | Architect-only. Rebuilds recoverable task evidence from durable requirements. It recovers receipt-backed legacy marker wedges, and the exact sentinel-only state the historical repair flow emitted. It requires fresh coder settlement and refuses every other receipt-less reconstruction without changing state. |
+| `repair_knowledge_receipt_ledger` | Architect-only. Validates receipt projections, or salvages a corrupt authoritative ledger while requiring exact phase and session re-evaluation. |
+| `record_directive_override` | Architect-only. Records explicit critical-directive authorization separately from phase completion. Unreadable authority cannot be overridden. |
+| `mutation_test` | Applies LLM-generated mutation patches to source files and runs the tests to measure the kill rate. The verdict is pass, warn, or fail against configurable thresholds. Used by the `mutation_test` gate, which is opt-in and off by default. |
+| `generate_mutants` | Architect-only. Generates LLM-based mutation patches, 5 to 10 per function across six types (off-by-one, null substitution, operator swap, guard removal, branch swap, side-effect deletion), for `mutation_test`. It returns a SKIP verdict on LLM failure instead of throwing. |
+| `write_mutation_evidence` | Architect-only. Writes mutation gate results atomically to `.swarm/evidence/{phase}/mutation-gate.json`. It accepts a verdict (PASS, WARN, FAIL, SKIP), kill-rate metrics, and optional survived-mutant details, and lowercases the verdict before persisting. |
+| `parse_lane_candidates` | Architect-only. Parses `[CANDIDATE]` rows and micro-lane `[CLEAN]` attestations from a lane `output_ref`. It supports asserted batch families, preserves dispatch provenance, and persists sidecar JSONL records. |
+| `write_pr_review_trigger_eval` | Architect-only. Validates the exact set of 11 mandatory PR-review micro-lane IDs, requires completed provenance for all repository-agnostic lanes, verifies the claimed merge base against an exact live base ref, rejects every `NO-MATCH` waiver, and atomically persists `.swarm/pr-review/<run_id>/trigger-eval.json`. |
+| `complete_pr_workflow` | Architect-only. Validates terminal PR-review or PR-feedback coverage. PR feedback uses a two-call arm and publish protocol, and the gate clears only after the approved content is observed on both the bound remote-tracking ref and the actual remote branch. |
+| `run_pr_feedback_stage_a` | Architect-only. Executes targeted reproduction and regression checks, an exact `git diff --check`, and every mechanically applicable workspace, category, or source build, typecheck, and lint obligation. It persists content-bound Stage A receipts before the ordered feedback review gates. |
+| `git_blame` | Per-line blame metadata (sha, author, date, summary) from `git blame --porcelain`, with optional line-range filtering. |
+| `diff` | Structured git diff with contract-change detection. `summaryOnly` returns the file list with addition and deletion counts. |
+| `test_runner` | Detects and runs the project's tests. The `bail` parameter injects framework-specific flags to stop at the first failure. |
+| `symbols` | Extracts exported symbols from source files. The `workspace` (boolean) and `name` (string) parameters search symbols across files. |
+| `context_status` | Read-only report of context-window headroom (tokens used, model limit, usage percent, threshold state, model ID, provider). It works even when `context_budget.enabled` is `false`. |
+
+`incremental_verify` is a post-coder hook for TypeScript and JavaScript, Go, Rust, Python, and C#. It is configured by `incremental_verify.*` and is not a registered tool. `pre_check_batch` runs lint, secretscan, SAST, and the quality budget in parallel.
+
 ---
 
 ## File Locking for Concurrent Write Safety
@@ -1062,7 +1088,7 @@ Swarm uses file locking to prevent concurrent writes from corrupting shared stat
 - **Mechanism**: an exclusive-create (`wx`) `<sha256>.lck` file under the locks directory that holds an owner payload (owner pid and nonce), in `src/parallel/file-locks.ts`; up to 5 acquire attempts with short backoff (10ms→80ms between attempts); acquisition breaks only a lock whose owner pid is provably dead. A lock whose owner process is still alive is never removed because of its age. All agents run inside the same plugin process, so they share one pid. Release is identity-fenced so a lock is only unlinked by its owner.
 - **Lock acquisition**: `tryAcquireLock(directory, filename, agentName, taskId)` before every write to a shared state file
 - **Lock release**: the release callback is called in a `finally` block to ensure cleanup even on error
-- **Tagging**: Each lock records the agent name and task context for diagnostics
+- **Tagging**: Each lock records the agent name and task context in its owner payload. A contended acquire does not return them, so the lock-contention error message cannot name the holder (see [Plan file locking](plan-durability.md#plan-file-locking))
 
 ### Protected Files
 

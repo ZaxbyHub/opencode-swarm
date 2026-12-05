@@ -990,6 +990,57 @@ audit.
 the policy as-is; the store integrity report above is a read-only audit of
 exactly these file classes' crash residue.
 
+## Plan file locking
+
+Both `update_task_status` and `phase_complete` take a hard lock on `plan.json` before they write. When the lock is held by another writer the call returns `success: false` and nothing is written. The lock implementation is in `src/parallel/file-locks.ts`. [architecture.md](architecture.md#file-locking-for-concurrent-write-safety) describes the same mechanism from the control-model side.
+
+### Mechanism
+
+- A lock is an exclusive-create (`wx`) `<sha256>.lck` file under the locks directory. It holds an owner payload with the owner pid, a nonce, the agent name, and the task ID.
+- An acquire makes up to 5 attempts with a short backoff of 10 ms to 80 ms between attempts.
+- An acquire breaks only a lock whose owner pid is provably dead. A lock whose owner process is still alive is never removed because of its age. All agents run inside the same plugin process, so they share one pid.
+- Release is identity-fenced: a lock is unlinked only by its owner.
+- The payload records the agent name and task ID, but a contended acquire returns only `{ acquired: false }` without the holder. The error message therefore cannot name the holder and always reads "another agent (task: unknown)".
+
+### Protected files
+
+| File | Tool | Lock key |
+|------|------|----------|
+| `.swarm/plan.json` | `update_task_status` | `plan.json` |
+| `.swarm/plan.json` | `phase_complete` | `plan.json` |
+
+### `update_task_status`
+
+When two calls contend for `plan.json`, exactly one acquires the lock, writes, and releases it. The other call returns `success: false` with retry guidance in `recovery_guidance`:
+
+```json
+{
+  "success": false,
+  "message": "Task status write blocked: plan.json is locked by another agent (task: unknown)",
+  "errors": ["Concurrent plan write detected — retry after the current write completes"],
+  "recovery_guidance": "Wait a moment and retry update_task_status. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty, unreadable or malformed lock file is broken automatically once it is more than 5 minutes old."
+}
+```
+
+The caller should retry after a short delay.
+
+### `phase_complete`
+
+`phase_complete` acquires the `plan.json` lock before it commits the phase transition (`src/tools/phase-complete.ts`). When another writer holds the lock:
+
+1. No phase transition or completion event is committed.
+2. The call returns `success: false` with `reason: "PHASE_COMMIT_LOCKED"` and `recovery: { kind: "retry", action: "phase_complete" }`.
+3. A filesystem error while acquiring the lock returns `reason: "PHASE_COMMIT_LOCK_ERROR"` instead.
+
+The `events.jsonl` completion event is appended after the phase transition commits and the `plan.json` lock is released. The append takes its own event-store lock and fails with `CORE_EVENT_STORE_LOCKED` on contention. A failed append does not undo the phase transition; it is reported as a warning in the `phase_complete` result.
+
+### Recovery
+
+- If a lock-holding process crashes, a later acquire breaks the lock once the owner pid is provably dead.
+- A lock file that is empty, unreadable, or malformed (for example, left by a crash before the owner was written) is broken on a later acquire once it is more than 5 minutes old.
+- A lock whose owner pid is alive is never expired by age, so a hung but still running holder keeps the lock until it releases it or the process exits.
+- Beyond the internal 5-attempt acquire loop, Swarm does not retry on contention. The architect receives the error and decides when to retry.
+
 ## Quick Reference
 
 | Operation | Command / Trigger |

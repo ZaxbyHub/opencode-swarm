@@ -498,7 +498,7 @@ without a message on the session, or a chain-config change — after which the
 stale selection reads as absent and the primary is retried. Switching the
 session's agent away from the fallback-scoped role suppresses the override
 while the other agent is active, but the prior role's selection persists
-until the idle window expires). A one-shot `opencode run` turn that already
+until the idle window expires). There is deliberately no in-session way to clear the fallback from code, because the host's model-selection surface cannot distinguish a user re-pick from the session selection. A one-shot `opencode run` turn that already
 failed is not re-driven mid-turn — the host owns the request loop; interactive
 sessions pick up the fallback on their next message, while a failed one-shot
 invocation simply ends.
@@ -1478,6 +1478,22 @@ A project that keeps a `.swarm/swarm_communication_debug.md` incident log
   the core events log. Open incidents and the structural sections (header,
   format, open-points lists) are never touched.
 
+### File authority defaults (`authority`)
+
+Each agent role has a default write rule, defined in `src/hooks/guardrails/file-authority.ts` (`DEFAULT_AGENT_AUTHORITY_RULES` and `AUTHORITY_ROLE_CAPABILITIES`). Override them with `authority.rules.<role>`, which accepts fields such as `allowedPrefix`, `blockedPrefix`, `allowedExact`, `blockedExact`, `blockedZones`, and `readOnly`.
+
+| Role | Default write rule |
+|------|--------------------|
+| `architect` | Anywhere except `.swarm/plan.md`, `.swarm/plan.json`, the `generated` and `config` zones, and linter and formatter configuration files. |
+| `coder` | No allowlist: anywhere except `.swarm/` and the `generated` and `config` zones. |
+| `reviewer` | `.swarm/evidence/` and `.swarm/outputs/` only. `src/` and `.swarm/plan.*` are blocked. |
+| `test_engineer` | `tests/`, `test/`, and test-file naming conventions at any depth, plus `.swarm/evidence/`. Other paths under `src/` are blocked. |
+| `docs`, `docs_design`, `designer` | `docs/`, Markdown, MDX, and reStructuredText files, and `.swarm/outputs/`. `docs_design` is also blocked from `src/**` and `lib/**` and may write `reference/traceability.json`. |
+| `critic` | `.swarm/evidence/` only. |
+| `critic_oversight`, `critic_finding_validator` | No direct writes. They change state only through their dedicated tools. |
+| `curator_init`, `curator_phase`, `curator_postmortem`, `curator_consolidation`, `skill_improver`, `spec_writer` | No direct writes. They change state only through their dedicated tools. |
+| `explorer`, `sme`, `researcher`, `critic_sounding_board`, `critic_drift_verifier`, `critic_hallucination_verifier`, `critic_architecture_supervisor`, `council_generalist`, `council_skeptic`, `council_domain_expert` | Read-only. |
+
 ### File zones and `blockedZones` (architect write authority)
 
 `classifyFile` (src/context/zone-classifier.ts) assigns every path one of
@@ -1712,6 +1728,65 @@ block is optional; omitted fields take the defaults below.
 | `enforce_on_agent_switch` | boolean | `true` | — | Apply enforcement when the active agent changes. |
 | `tool_output_mask_threshold` | number | `2000` | 100–100000 | Tool-output size above which masking applies (consumer: `src/hooks/context-budget.ts:289`). |
 
+### Scoring sub-configuration (`context_budget.scoring`)
+
+`scoring` is optional and off by default. When `scoring.enabled` is `true`, context injection ranks candidates by priority instead of using the default injection path.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `scoring.enabled` | boolean | `false` | — | Enable context scoring and ranking. |
+| `scoring.max_candidates` | number | `100` | 10–500 | Maximum number of items to score. |
+| `scoring.weights` | object | see below | each 0–5 | Per-signal priority weights. Only the eight keys below are read; unknown keys are stripped by the schema. |
+| `scoring.decision_decay` | object | `{ mode: "exponential", half_life_hours: 24 }` | `mode`: `linear` or `exponential`; `half_life_hours`: 1–168 | How quickly a decision's relevance decays. |
+| `scoring.token_ratios` | object | `{ prose: 0.25, code: 0.4, markdown: 0.3, json: 0.35 }` | each 0.1–1.0 | Deprecated and inert. The schema still accepts the key for backward compatibility, but no runtime code reads it. |
+
+Default `scoring.weights`: `phase: 1.0`, `current_task: 2.0`, `blocked_task: 1.5`, `recent_failure: 2.5`, `recent_success: 0.5`, `evidence_presence: 1.0`, `decision_recency: 1.5`, `dependency_proximity: 1.0`.
+
+Token costs, for both normal and scoring accounting, always come from the one canonical estimator (`estimateTokens` in `src/hooks/utils.ts`, a flat 0.33 tokens per character). When the provider reports token usage for the turn, that figure is authoritative.
+
+### How the guard behaves
+
+- **What it measures.** The total tokens across every text part of every message in the conversation (prompts, model responses, and injected content), divided by the model's context window. It does not measure only swarm-injected content and does not read `max_injection_tokens`.
+- **Where the window comes from.** The first usable value in this order: a `model_limits` entry for `"<provider>/<model>"`, then `"<model>"`, then `"default"`; the context window the OpenCode host reports for the live model (`model.limit.context`, already specific to the provider); the static fallback table in `src/hooks/model-limits.ts`; and `128000` when nothing else is known. Set a `model_limits` entry only to impose a smaller working budget than the model's real window.
+- **Warning threshold.** At `warn_threshold` (0.7) of the window, for example about 89,600 tokens on a 128k model, the architect receives an advisory recommending a summary offload to `.swarm/context.md`. Execution continues.
+- **Critical threshold.** At `critical_threshold` (0.9), for example about 115,200 tokens on a 128k model, the architect receives a critical alert recommending `/swarm handoff`. With `enforce: true` (the default) the guard also trims the outgoing request.
+- **Enforcement.** Crossing the critical threshold masks eligible completed tool outputs and prunes lower-priority messages toward `prune_target` of the window. A tool output is eligible when it is older than `recent_window` turns or longer than `tool_output_mask_threshold` characters, and it sits in a turn not protected by `preserve_last_n_turns`. Pruning is best effort: it stops at the target or when no eligible message remains.
+- **Only the outgoing request changes.** Masking and pruning act on the message array sent to the provider for the current turn. The stored conversation, `.swarm/` artifacts, and tool results on disk are never rewritten, and a masked tool output is only a placeholder in that request. The guard never blocks or aborts execution.
+- **Repetition.** The warning text is prepended to the current user message on every turn above the threshold, with no once-per-session suppression. Masking and pruning re-apply on each turn while usage stays above the critical threshold.
+- **Audience.** Only the architect receives the warnings (`tracked_agents` defaults to `["architect"]`).
+- **Independent of compaction.** The guard does not interact with `compaction.auto`, which has its own configuration.
+- **Status check.** The architect can call the `context_status` tool at any time to read tokens used, the model limit, usage percent, threshold state, model ID, and provider. It triggers no advisory and changes no state, and it works even when `context_budget.enabled` is `false`.
+- **Disabling.** Set `context_budget.enabled: false`.
+
+### Example: aggressive settings for long sessions
+
+The `model_limits` entry below is an intentional 128k working-budget cap, not a default. Drop it to use the model's real window.
+
+```json
+{
+  "context_budget": {
+    "enabled": true,
+    "max_injection_tokens": 2000,
+    "warn_threshold": 0.5,
+    "critical_threshold": 0.75,
+    "enforce": true,
+    "prune_target": 0.6,
+    "preserve_last_n_turns": 2,
+    "recent_window": 5,
+    "tracked_agents": ["architect"],
+    "enforce_on_agent_switch": true,
+    "model_limits": { "default": 128000 },
+    "tool_output_mask_threshold": 1500,
+    "scoring": {
+      "enabled": true,
+      "max_candidates": 50,
+      "weights": { "phase": 1.5, "current_task": 3.0, "recent_failure": 3.0, "recent_success": 0.3, "decision_recency": 2.0 },
+      "decision_decay": { "mode": "linear", "half_life_hours": 12 }
+    }
+  }
+}
+```
+
 ## Summaries (`summaries`)
 
 Defined by `SummaryConfigSchema` (`src/config/schema.ts:634`): summarization of
@@ -1738,6 +1813,16 @@ output.
 | `per_tool` | record<string, number> | unset | — | Per-tool overrides of the line limit, keyed by tool name (consumer: `src/index.ts:5555`, falls back to `max_lines`). |
 | `truncation_tools` | string[] | unset | — | Tools to apply truncation to. When unset: `diff`, `symbols`, `bash`, `shell`, `test_runner`, `lint`, `pre_check_batch`, `complexity_hotspots`, `pkg_audit`, `sbom_generate`, `schema_drift`. |
 
+Truncation runs only when a `tool_output` block is present in your config. The block has no default, so without it no tool output is truncated. A `per_tool` entry only takes effect for a tool that is in the effective `truncation_tools` set. When an output is truncated, the head lines and a 10-line tail are kept, and a footer is appended:
+
+```text
+[... N lines omitted ...]
+Tool: <tool name>
+Use /swarm retrieve <id> to get the full content
+```
+
+`retrieve_summary` (and `/swarm retrieve`) supports paginated retrieval through `offset` and `limit`. Retrieval and lane tools are always exempt from summarization, because summarizing them would destroy the references needed to recover their full outputs.
+
 ## Plan cursor (`plan_cursor`)
 
 Defined by `PlanCursorConfigSchema` (`src/config/schema.ts:1434`): injection of
@@ -1748,6 +1833,12 @@ a compressed plan cursor instead of the full phase markdown.
 | `enabled` | boolean | `true` | — | When true, inject the compressed plan cursor instead of full phase markdown. |
 | `max_tokens` | number | `1500` | 500–4000 | Maximum tokens for the cursor output. |
 | `lookahead_tasks` | number | `2` | 0–5 | Number of upcoming tasks beyond the current task to include. |
+
+The cursor holds the current phase summary, the full current task, and up to `lookahead_tasks` upcoming tasks. Earlier phases are reduced to one-line summaries. Set `lookahead_tasks` to `0` to show only the current task.
+
+All three controls apply on both context-injection paths (the default path and the opt-in `context_budget.scoring` ranking path) and in the context-budget report's token accounting. Setting `enabled` to `false` suppresses the cursor block and leaves the other injections unchanged: the phase header line on the default path, and the phase and current-task candidates on the scoring path. The full plan text is never injected in its place.
+
+When the cursor exceeds `max_tokens`, the compact rebuild reduces lookahead to one task and collapses earlier phases to one-line summaries. A phase marked `[BLOCKED]` appears as a one-line `## Phase N [BLOCKED]` summary in both renders. That summary is reserved ahead of generic budget truncation, so it is not dropped while it fits within `max_tokens`. Only when the summary alone cannot fit the bound does the bound win, as for every section.
 
 ## System enhancer (`hooks.system_enhancer`)
 
@@ -2629,6 +2720,28 @@ Each source in `sources` must match `DiscoverySourceSchema`:
 | `location` | string | Yes | — | Source URL, file path, or identifier |
 | `enabled` | boolean | No | `true` | Whether this source is active |
 | `trust_level` | `"low" \| "medium" \| "high"` | No | `"low"` | Trust level for gate modulation |
+
+### Validation pipeline
+
+Every candidate passes three gates before it enters quarantine (`src/services/external-skill-validator.ts`):
+
+| Gate | Name | Checks |
+|------|------|--------|
+| 1 | Prompt injection scan | 12 regex patterns plus an invisible-format-character check, covering hidden system directives, role hijacking, and instruction-override attempts. |
+| 2 | Unsafe instruction scan | 25 patterns covering shell commands, file system attacks, network exfiltration, and privilege escalation. |
+| 3 | Provenance integrity | SHA-256 format and content-hash verification, a `fetched_at` timestamp that is neither in the future nor stale, source URL validity, and a publisher value. |
+
+Trust level modulates the result: `low` promotes warning-severity findings to errors, while `medium` and `high` leave warnings advisory. Error-severity findings always block, whatever the trust level.
+
+### Security properties and limits
+
+- All candidates stay quarantined until a human reviews and promotes them. `external_skill_promote` requires user approval, and there is no auto-promotion.
+- No network call is made until `curation_enabled` is `true`.
+- The promote step re-runs all three gates against the stored content (TOCTOU re-validation), and a content-hash mismatch blocks promotion.
+- A fetch request must match a configured source by origin and path boundary.
+- Fetches and discovery are bounded by `max_concurrent_fetches` (5), `max_candidates_per_discovery` (50), `max_bytes_per_candidate`, and `max_candidates`.
+- Detection uses static regex patterns only; there is no LLM-based detection.
+- Candidates are not cryptographically signed, and there is no batch import.
 
 ### Available tools
 

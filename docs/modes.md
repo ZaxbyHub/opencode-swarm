@@ -337,7 +337,7 @@ Key characteristics:
 - **Lane planning layer** — Lean Turbo runs on top of existing session modes; it does not replace them
 - **Parallel coder execution** — multiple coders dispatched simultaneously, each working in their own declared-scope lane
 - **File-conflict partitioning** — tasks assigned to lanes based on declared scopes and file conflict analysis
-- **Config-driven** — enabled via `turbo.strategy: "lean"` in config; `/swarm turbo lean on` activates it for the session
+- **Activation** — `/swarm turbo lean on` activates it for the session; with `turbo.strategy: "lean"` in config, `/swarm turbo on` starts Lean instead of standard Turbo
 - **Stage B model** — Lean Turbo does not change the per-task Stage B rule: a task, in a lane or not, needs Stage B (reviewer + test_engineer) before `update_task_status(completed)` exactly when it would without Lean Turbo; the phase reviewer and critic add a holistic gate at phase end.
 
 ### Comparison with Standard Turbo
@@ -346,7 +346,7 @@ Key characteristics:
 |--------|---------------|------------|
 | Stage B | Same per-task rule as without Turbo | Same per-task rule as without Turbo; phase-end reviewer/critic add a holistic gate |
 | Coder execution | Single coder | Multiple coders in parallel lanes |
-| Activation | `/swarm turbo on` (session toggle) | `turbo.strategy: "lean"` in config + `/swarm turbo lean on` |
+| Activation | `/swarm turbo on` (session toggle) | `/swarm turbo lean on`, or `/swarm turbo on` with `turbo.strategy: "lean"` in config |
 | Scope handling | No scope analysis | Partitioned by file-conflict analysis |
 | Degradation | N/A (single flow) | Degraded tasks fall back to standard serial flow |
 | Full-Auto composition | Independent | Subject to Full-Auto permission policy; Full-Auto paused/terminated blocks lean runner |

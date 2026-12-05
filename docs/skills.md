@@ -397,7 +397,17 @@ When `curator.skill_generation_enabled: true` (default), the curator can emit `s
 | `skill_apply` | Activate a draft into `.opencode/skills/generated/<slug>/SKILL.md` | Human (manual command) |
 | `skill_inspect` | Print skill body with source knowledge IDs | Any agent |
 | `skill_regenerate` | Rebuild active skill from updated source knowledge | Human or curator |
+| `skill_retire` | Retire an active generated skill with a `retired.marker` file | Human or curator |
 | `skill_improve` | (Optional) Invoke skill_improver agent for capability review | Architect with curator enabled |
+
+These seven tools are opt-in through `skills.enabled` (default `false`). With the flag off, the tools are host-denied for every agent except the `skill_improver` specialist: the model never receives their schema, so they cannot be called. With the flag on, the architect has all seven.
+
+### Retirement, regeneration, and cleanup
+
+- **`skill_retire(slug, reason?)`** creates a `retired.marker` file in the skill's directory. Retired skills are excluded from discovery, scoring, and injection. The `SKILL.md` file is kept for auditability, and deleting the marker un-retires the skill.
+- **`skill_regenerate`** reads the existing `SKILL.md` frontmatter to find the source knowledge IDs, resolves the current entries from the knowledge stores, re-clusters them, and rewrites `SKILL.md` in place. If the source IDs yield no matches it falls back to fuzzy slug-based re-clustering. A skill whose source knowledge is entirely archived is retired during regeneration.
+- **Auto-retire.** Each curator phase run evaluates generated skills and retires one when its violation rate exceeds 30% (from the `skill-usage.jsonl` compliance verdicts) or when all of its source knowledge entries are archived. A skill with only some archived sources is marked stale instead. Auto-retired skills are noted in the phase digest. The check does not block: errors are caught and logged without failing the curator.
+- **Proposal cleanup.** When `skill_apply` activates a draft, it deletes the source proposal file as part of activation. This is best effort: a permission error is logged and does not block activation.
 
 ### Knowledge Commands (See [Commands Reference](commands.md) for full detail)
 
