@@ -401,7 +401,7 @@ export const ADDITIONAL_SKILL_MIRROR_CONTRACTS: Array<{
 			'.agents/skills/session-retrospective/SKILL.md',
 		],
 		reason:
-			'The .opencode adapter and bounded Python extractor ship together in the generated dist asset tree. .claude carries the retrospective protocol, and .agents is the repo-local ZCode and Codex adapter.',
+			'The .opencode adapter is the source of the packaged skill and ships with the bounded Python extractor in dist. The .claude copy carries the full retrospective protocol, and .agents is the repository adapter for ZCode and Codex.',
 	},
 	{
 		slug: 'tech-debt-ci-review',

@@ -17,23 +17,28 @@ metadata:
 
 # Session Retrospective
 
+Explain, from evidence, what this session accomplished, what worked, what failed, where friction came from, and what would make the next similar session better. That includes genuinely new capabilities, not only polish.
+
+**Analysis only.** Do not change code, skills, configuration, or memory in this skill. Proposals go to a critic and then to the user. A memory closeout, if one runs next, consumes the lesson candidates.
+
 ## Bounded evidence extractor
 
 From this repository, use Python 3.11 or later and `scripts/retrospective-extract.py`.
-Supply one exact source path. The extractor never discovers or reads unrelated
+Supply one absolute source path. The extractor never discovers or reads unrelated
 transcripts, and the SQLite connection uses `mode=ro`.
 
-- Codex: `python scripts/retrospective-extract.py --harness codex --source <rollout.jsonl>`.
+- Codex: `python scripts/retrospective-extract.py --harness codex --source <absolute-rollout.jsonl>`.
   It requires `CODEX_THREAD_ID` or `--session-id` and verifies the rollout's
   session metadata. Pass explicitly selected child rollouts with repeated
-  `--child-rollout`; the extractor checks their relationship to the root.
-- ZCode: `python scripts/retrospective-extract.py --harness zcode --source <db.sqlite>`.
+  `--child-rollout <absolute-child-rollout.jsonl>`; the extractor checks their relationship to the root.
+- ZCode: `python scripts/retrospective-extract.py --harness zcode --source <absolute-db.sqlite>`.
   It follows `ZCODE_SESSION_ID` or `--session-id` to its root. Without an ID,
   supply `--directory`, `--since-ms`, `--until-ms` (inclusive UTC epoch
-  milliseconds), and `--first-message-sha256`. For each text part in the first
-  genuine user message, feed SHA-256 its four-byte big-endian UTF-8 byte length
-  followed by the UTF-8 bytes. Use sequence order and exclude hook and
-  environment messages. Multiple matching roots return ambiguity.
+  milliseconds, no more than seven days apart), and `--first-message-sha256`.
+  For each text part in the first genuine user message, feed SHA-256 its
+  four-byte big-endian UTF-8 byte length followed by the UTF-8 bytes. Use
+  sequence order and exclude hook and environment messages. Multiple matching
+  roots return ambiguity.
 - Synthetic acceptance: `python scripts/retrospective-extract.py --fixture tests/unit/skills/retrospective-identity-fixture.json`.
 
 Use the JSON status and coverage to decide what evidence is present. A limit,
@@ -46,10 +51,6 @@ It excludes identity headers. `records_total` is null when coverage is truncated
 The report contains allowlisted structural events
 and counts. Live identifiers are stable opaque labels. It omits user prose,
 prompts, raw transcripts, and tool inputs and outputs. Use the existing retrospective protocol for the review and write-up.
-
-Explain, from evidence, what this session accomplished, what worked, what failed, where friction came from, and what would make the next similar session better. That includes genuinely new capabilities, not only polish.
-
-**Analysis only.** Do not change code, skills, configuration, or memory in this skill. Proposals go to a critic and then to the user. A memory closeout, if one runs next, consumes the lesson candidates.
 
 ## 1. Reconstruct the session from its history
 

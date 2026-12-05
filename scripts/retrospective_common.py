@@ -80,7 +80,9 @@ def selection(harness, verified, supplied, candidate_ids=()):
 
 
 def project_evidence(report, messages, parts, children, truncated, parse_failures):
-    """Project only known structural facts; retain no source text or values."""
+    """Project only known structural facts after successful identity selection."""
+    if report["status"] != "selected":
+        return report
     missing = sorted({
         value for child in children
         if child.get("status") != "captured" and (value := safe_id(child.get("session_id")))

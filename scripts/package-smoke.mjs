@@ -14,7 +14,7 @@ const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 // A drift test in tests/unit/scripts/package-smoke.test.ts asserts the two match.
 const RETROSPECTIVE_SLUG = 'session-retrospective';
 const RETROSPECTIVE_DIST = `dist/bundled-skills/${RETROSPECTIVE_SLUG}`;
-const RETROSPECTIVE_ASSETS = [
+export const RETROSPECTIVE_ASSETS = [
 	'SKILL.md',
 	'scripts/retrospective-extract.py',
 	'scripts/retrospective_common.py',

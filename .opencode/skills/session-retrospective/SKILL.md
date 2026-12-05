@@ -24,7 +24,20 @@ Do not assume the generated `dist/` tree is present in a source checkout or invo
 
 ## Bounded evidence and identity
 
-Require an explicit absolute source path and the identity-binding arguments documented by the extractor's `--help`. Select the expected session or rollout identity from trusted task context, then pass it as the binding; do not discover a source by scanning broad history directories. Use the adapter-appropriate read-only mode and limits. For ZCode SQLite, use `mode=ro`; do not open the database for writes.
+Require an explicit absolute source path and bind it to identity from trusted task context. Do not discover a source by scanning broad history directories. Use the adapter-appropriate read-only mode and limits. For ZCode SQLite, use `mode=ro`; do not open the database for writes.
+
+For Codex, pass `--harness codex --source <absolute-rollout.jsonl>` and bind
+with `CODEX_THREAD_ID` or `--session-id`; explicitly selected children use
+repeated `--child-rollout <absolute-child-rollout.jsonl>` arguments. For ZCode,
+pass `--harness zcode --source <absolute-db.sqlite>` and bind with
+`ZCODE_SESSION_ID` or `--session-id`. If neither ID is available, provide
+`--directory <absolute-directory> --since-ms <start-utc-ms> --until-ms
+<end-utc-ms> --first-message-sha256 <hex-digest>`. Keep the inclusive time
+window to at most seven days. Compute the digest over each text part of the
+first genuine user message in sequence order, excluding hook and environment
+messages: update SHA-256 with the part's UTF-8 byte length encoded as four
+big-endian bytes, then with the UTF-8 bytes themselves. The extractor rejects
+ambiguous matches; do not widen the window to force a result.
 
 The extractor is the boundary for bounded reads, identity checks, provenance, and privacy filtering. Preserve its coverage, truncation, source identity, and provenance fields when presenting evidence. Do not imply that an omitted or truncated record was absent from the original history. If identity validation fails or the source cannot be read within configured bounds, stop and report that limitation rather than weakening the binding or widening the search.
 

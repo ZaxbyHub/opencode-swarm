@@ -6,9 +6,11 @@ import {
 	REQUIRED_EVALUATION_FIXTURE_IDS,
 	REQUIRED_HELDOUT_RETRIEVAL_FILES,
 	REQUIRED_PROJECT_SKILL_SLUGS,
+	RETROSPECTIVE_ASSETS,
 	validatePackageFiles,
 } from '../../../scripts/package-smoke.mjs';
 import { BUNDLED_PROJECT_SKILLS } from '../../../src/config/bundled-skills.ts';
+import { RETROSPECTIVE_EXTRACTOR_FILES } from '../../../src/config/retrospective-assets.ts';
 
 const expectedGrammars = [
 	'dist/lang/grammars/tree-sitter.wasm',
@@ -126,6 +128,15 @@ describe('package-smoke skill-list sync', () => {
 	test('test fixture slug list matches the script allowlist', () => {
 		expect([...requiredProjectSkillSlugs].sort()).toEqual(
 			[...REQUIRED_PROJECT_SKILL_SLUGS].sort(),
+		);
+	});
+
+	test('the smoke inventory matches the generated retrospective inputs', () => {
+		expect([...RETROSPECTIVE_ASSETS].sort()).toEqual(
+			[
+				'SKILL.md',
+				...RETROSPECTIVE_EXTRACTOR_FILES.map((name) => `scripts/${name}`),
+			].sort(),
 		);
 	});
 

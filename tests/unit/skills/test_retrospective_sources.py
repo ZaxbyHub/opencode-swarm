@@ -18,7 +18,7 @@ sys.path.insert(0, str(SCRIPTS))
 SPEC = importlib.util.spec_from_file_location("retrospective_extract", SCRIPTS / "retrospective-extract.py")
 CLI = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CLI)
-from retrospective_common import opaque_id
+from retrospective_common import opaque_id, project_evidence, selection
 import retrospective_codex
 
 
@@ -58,6 +58,8 @@ class LiveSources(unittest.TestCase):
                 '{"type":"tool","state":{"status":"completed","output":"PRIVATE-MARKER"}}');
             INSERT INTO part VALUES ('prt_handback', 'msg_child', 'ses_child', 2,
                 '{"type":"text","text":"PRIVATE-MARKER"}');
+            INSERT INTO part VALUES ('prt_reasoning', 'msg_child', 'ses_child', 3,
+                '{"type":"reasoning","text":"PRIVATE-REASONING"}');
             INSERT INTO part VALUES ('prt_other', 'msg_other', 'ses_other', 1,
                 '{"type":"text","text":"PRIVATE-MARKER"}');
         """)
@@ -76,11 +78,17 @@ class LiveSources(unittest.TestCase):
         )
         self.assertEqual(report["coverage"]["messages_read"], 2)
         self.assertEqual(report["coverage"]["children_captured"], 1)
+        self.assertEqual(report["coverage"]["parts_read"], 4)
         self.assertEqual(report["observations"], [
+            {"kind": "allowed_observation", "message_id": opaque_id("msg_root"), "sequence": 1,
+             "session_id": opaque_id("ses_root")},
             {"kind": "tool", "message_id": opaque_id("msg_child"), "sequence": 1,
              "status": "completed", "session_id": opaque_id("ses_child")},
+            {"kind": "allowed_observation", "message_id": opaque_id("msg_child"), "sequence": 2,
+             "session_id": opaque_id("ses_child")},
         ])
         self.assertNotIn("PRIVATE-MARKER", json.dumps(report))
+        self.assertNotIn("PRIVATE-REASONING", json.dumps(report))
         self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(wal.read_bytes(), wal_data)
 
@@ -111,6 +119,13 @@ class LiveSources(unittest.TestCase):
         )
         self.assertEqual((status, report["status"], report["root_session_id"]), (2, "ambiguous", None))
         self.assertEqual(report["candidate_ids"], [opaque_id("ses_other"), opaque_id("ses_root")])
+        for refusal in (
+            selection("zcode", None, None),
+            selection("zcode", None, None, ["ses_root", "ses_other"]),
+            selection("zcode", "ses_root", "ses_other"),
+        ):
+            with self.subTest(status=refusal["status"]):
+                self.assertEqual(project_evidence(refusal, [], [], [], False, 0), refusal)
 
     def test_zcode_unfinished_child_and_private_identifier_are_distinct(self):
         path = self.make_store()
@@ -136,7 +151,7 @@ class LiveSources(unittest.TestCase):
         status, report = run_cli(
             "--harness", "zcode", "--source", path,
             "--directory", "/fixture", "--since-ms", 99, "--until-ms", 101,
-            "--first-message-sha256", hashlib.sha256(b"").hexdigest(),
+            "--first-message-sha256", hashlib.sha256((0).to_bytes(4, "big")).hexdigest(),
         )
         self.assertEqual((status, report["status"]), (2, "not_found"))
 
@@ -162,6 +177,11 @@ class LiveSources(unittest.TestCase):
         }])
         status, report = run_cli("--harness", "codex", "--source", path, "--session-id", "thread-root")
         self.assertEqual((status, report["status"]), (2, "not_root"))
+        status, report = run_cli("--harness", "codex", "--source", path)
+        self.assertEqual((status, report["status"]), (2, "selection_required"))
+        status, report = run_cli("--harness", "codex", "--source", path,
+                                 "--session-id", "thread-root", "--child-rollout", "relative.jsonl")
+        self.assertEqual((status, report["status"]), (2, "invalid_request"))
 
     def test_codex_linked_handbacks_and_private_values(self):
         root = "thread-root"
@@ -195,7 +215,7 @@ class LiveSources(unittest.TestCase):
                 "content": [{"type": "output_text", "text": "PRIVATE-MARKER"}],
             }},
             {"type": "event_msg", "payload": {"type": "item_completed", "item": {
-                "type": "AgentMessage", "phase": "final_answer",
+                "type": "AgentMessage", "id": "handback-event", "phase": "final_answer",
                 "content": [{"type": "Text", "text": "PRIVATE-MARKER"}],
             }}},
         ])
@@ -212,6 +232,7 @@ class LiveSources(unittest.TestCase):
             {row["session_id"] for row in report["observations"]},
             {opaque_id(root), opaque_id(child)},
         )
+        self.assertNotIn(opaque_id("handback-event"), {row["message_id"] for row in report["observations"]})
         self.assertTrue(all(row["sequence"] < 2**63 for row in report["observations"]))
         self.assertNotIn(secret, json.dumps(report))
         self.assertNotIn("PRIVATE-MARKER", json.dumps(report))

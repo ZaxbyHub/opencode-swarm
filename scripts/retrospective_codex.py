@@ -101,7 +101,7 @@ def _item_kind(item_type):
         return "compaction"
     if normalized in {
         "commandexecution", "functioncall", "functioncalloutput", "mcp tool call",
-        "mcptoolcall", "agentmessage", "collabagenttoolcall", "customtoolcall",
+        "mcptoolcall", "collabagenttoolcall", "customtoolcall",
         "customtoolcalloutput", "toolcall", "toolresult",
     }:
         if "output" in normalized or "result" in normalized:

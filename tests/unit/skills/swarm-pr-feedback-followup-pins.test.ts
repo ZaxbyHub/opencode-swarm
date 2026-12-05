@@ -107,11 +107,53 @@ describe('session-retrospective: packaged OpenCode entry', () => {
 			(contract) => contract.slug === 'session-retrospective',
 		);
 		expect(entry?.canonical).toBe('.opencode');
-		expect(read('.opencode/skills/session-retrospective/SKILL.md')).toContain(
-			'mode=ro',
+		const bounded = section(
+			read('.opencode/skills/session-retrospective/SKILL.md'),
+			'## Bounded evidence and identity',
+		);
+		expect(bounded).toContain('For ZCode SQLite, use `mode=ro`');
+		expect(
+			section(read(DRIVE), '### 8. Close out (whether or not the PR merged)'),
+		).toContain(
+			'For the packaged fallback, load `file:.swarm/bundled-skills/session-retrospective/SKILL.md`',
 		);
 		expect(read(DRIVE)).toContain(
 			'file:.swarm/bundled-skills/session-retrospective/SKILL.md',
+		);
+	});
+});
+
+describe('session-retrospective: extractor identity contract', () => {
+	test('OpenCode documents ZCode identity inputs and the bounded digest recipe', () => {
+		const bounded = section(
+			read('.opencode/skills/session-retrospective/SKILL.md'),
+			'## Bounded evidence and identity',
+		).replace(/\s+/g, ' ');
+		for (const token of [
+			'--directory',
+			'--since-ms',
+			'--until-ms',
+			'--first-message-sha256',
+			'at most seven days',
+			'four',
+			'big-endian bytes',
+			'excluding hook and environment messages',
+			'do not widen the window',
+		]) {
+			expect(bounded).toContain(token);
+		}
+	});
+
+	test('Claude extractor protocol follows the analysis-only rule', () => {
+		const claude = read(RETRO);
+		expect(claude.indexOf('**Analysis only.**')).toBeLessThan(
+			claude.indexOf('## Bounded evidence extractor'),
+		);
+		expect(claude.indexOf('## Bounded evidence extractor')).toBeLessThan(
+			claude.indexOf('## 1. Reconstruct the session from its history'),
+		);
+		expect(section(claude, '## Bounded evidence extractor')).toContain(
+			'no more than seven days apart',
 		);
 	});
 });

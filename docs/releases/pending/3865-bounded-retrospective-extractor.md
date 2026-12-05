@@ -1,3 +1,9 @@
-### Extract bounded retrospective evidence from Codex and ZCode
+# Extract bounded retrospective evidence from Codex and ZCode
 
-Repository contributors can run the retrospective extractor against an explicitly selected Codex JSONL rollout or read-only ZCode SQLite database. It verifies the bound session identity and reports structural evidence, provenance, and coverage while excluding transcript and tool payload text. The synthetic fixture demonstrates ambiguous and mismatched identities and private-field exclusion. The `session-retrospective` bundled skill documents using the report for retrospective analysis and independent review in OpenCode; it does not claim to parse native OpenCode history. No migration or plugin runtime dependency is required.
+## What changed
+
+The packaged `session-retrospective` skill includes a Python extractor for an explicitly selected Codex JSONL rollout or a read-only ZCode SQLite store. It verifies session identity and reports bounded structural observations, provenance, and coverage. Reports omit transcript text and tool payloads. OpenCode can use these reports for retrospective analysis of Codex and ZCode sessions.
+
+## Why
+
+Session closeouts need evidence tied to the intended session. The extractor reports ambiguity and incomplete coverage so reviewers can tell what evidence they have before drawing conclusions.

@@ -37,7 +37,12 @@ adapter for structural evidence from verified Codex JSONL or ZCode SQLite
 sources. The build stages the skill and its Python extractor in
 `dist/bundled-skills/session-retrospective/`. Both arrive through the npm
 package's existing `dist` inclusion. The plugin copies those assets to the
-project's private bundled-skill directory. Running the extractor requires
+project's private bundled-skill directory. In a source checkout, use
+`.opencode/skills/session-retrospective/SKILL.md` and
+`scripts/retrospective-extract.py`; in an installed plugin, use the private
+`.swarm/bundled-skills/session-retrospective/` copy. The
+`drive-to-merge.md` closeout step loads that private copy when the active
+harness has no session-retrospective skill. Running the extractor requires
 Python 3.11 or later.
 
 Retiring a skill is a deliberate act: remove it from

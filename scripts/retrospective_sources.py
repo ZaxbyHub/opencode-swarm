@@ -239,10 +239,14 @@ def read_zcode(path, identity, directory, since, until, first_message_sha256, li
                             has_text = True
                         if assistant and kind == "step-finish" and part.get("reason") in ("stop", "end_turn", "completed"):
                             completed = True
+                        # Text contributes only a structural event. Internal
+                        # reasoning is counted for coverage but never projected.
+                        evidence_kind = "allowed_observation" if kind == "text" else (
+                            kind if isinstance(kind, str) and kind in PART_KINDS else "other"
+                        )
                         item = {
                             "session_id": session_id, "message_id": message_id,
-                            "sequence": part_sequence,
-                            "kind": kind if isinstance(kind, str) and kind in PART_KINDS else "other",
+                            "sequence": part_sequence, "kind": evidence_kind,
                         }
                         state = part.get("state")
                         if isinstance(state, dict) and isinstance(state.get("status"), str) and state.get("status") in TOOL_STATUSES:

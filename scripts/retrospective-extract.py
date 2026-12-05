@@ -135,7 +135,9 @@ def live_report(args):
         raise SourceError("identity_mismatch")
     source_coverage = {}
     if harness == "codex":
-        if not identity or (args.root_id and args.root_id != identity):
+        if not identity:
+            raise SourceError("selection_required")
+        if args.root_id and args.root_id != identity:
             raise SourceError("identity_mismatch")
         from retrospective_codex import read_codex
 
@@ -181,10 +183,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fixture", type=Path, help="Run a bounded synthetic fixture")
     parser.add_argument("--harness", choices=("codex", "zcode"))
-    parser.add_argument("--source", type=Path, help="Explicit rollout or SQLite path")
+    parser.add_argument("--source", type=Path, help="Absolute rollout or SQLite path")
     parser.add_argument("--session-id", help="Explicit identity when harness environment is absent")
     parser.add_argument("--root-id", help="Expected root identity")
-    parser.add_argument("--child-rollout", type=Path, action="append", default=[])
+    parser.add_argument("--child-rollout", type=Path, action="append", default=[],
+                        help="Absolute path to an explicitly selected Codex child rollout")
     parser.add_argument("--directory")
     parser.add_argument("--since-ms", type=int)
     parser.add_argument("--until-ms", type=int)
@@ -199,7 +202,9 @@ def main():
             return run_fixture(args.fixture)
         if (not args.source or not args.harness or not 1 <= args.max_records <= MAX_RECORDS
                 or not 128 <= args.max_output_bytes <= MAX_OUTPUT_BYTES
-                or len(args.child_rollout) > 32 or not args.source.is_file()):
+                or len(args.child_rollout) > 32 or not args.source.is_absolute()
+                or any(not child.is_absolute() for child in args.child_rollout)
+                or not args.source.is_file()):
             raise SourceError("invalid_request")
         report = live_report(args)
         exit_code = emit(public_report(report), args.max_output_bytes)
