@@ -3,7 +3,7 @@
 This file is the routing rule for every closure-ledger item the PR does not fix. It is the swarm-pr-feedback form of `contributing.md` "Filing follow-up issues". Dispositions are planned in the closure ledger before the reviewer and critic closeout gate, which reviews them. They are executed during Publishing And Communication, after the push is verified.
 
 Nothing is silently dropped.
-- **Fix in this PR** anything this PR introduced: a `CONFIRMED` or `PARTIAL` item is fixed or disproved before Stage A and never reaches this table. The only exceptions are a round-2 checkpoint item (see "Round ledger") and an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt): that item gets an `ASK`, and its unverified fix is never committed for publication or pushed until the user answers. A small pre-existing item inside the PR's files is fixed here only with the user's go-ahead (gate 4 below).
+- **Fix in this PR** anything this PR introduced: a `CONFIRMED` or `PARTIAL` item is fixed or disproved before Stage A and never reaches this table. The only exceptions are a round-2 checkpoint item (see "Round ledger") and an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt): that item gets an `ASK`, and its unverified fix is never committed for publication or pushed until the user answers. When an active Profile A controller blocks the separate adjudication dispatch, surface that `ASK` with the Stage B verdict attached, say it was not adjudicated, and keep the workflow gate unsettled. A small pre-existing item inside the PR's files is fixed here only with the user's go-ahead (gate 4 below).
 - A `DISPROVED` item needs no disposition.
 - Every `PRE_EXISTING`, `NEEDS_MORE_EVIDENCE`, or `NEEDS_USER_DECISION` item gets exactly one disposition in the closure ledger.
 - A reviewer's severity label (`nit`, `non-blocking`, `suggestion`, `(blocking)`) is a claim like any other. It never replaces verification, and a non-blocking label never exempts a PR-introduced defect from being fixed.
@@ -14,7 +14,7 @@ Nothing is silently dropped.
 | `ABSORB` | An open issue already covers it | A comment on that issue with the new evidence, plus the issue number in the ledger. No new issue. |
 | `FILE` | It passes the necessity gate below and is Priority, or the user approved it | One collated follow-up issue (see Collation) |
 | `RECORD` | It fails gate 1 or gate 2 of the necessity gate, or the user declined it | One row in the PR body's "Considered, not filed" table: item, reason, which gate test failed (or the quoted decline), re-evaluation trigger. This is a complete closure. |
-| `ASK` | It needs a product or maintainer decision, it fails only gate 3, or it is an Improvement item awaiting approval | A question to the user. Nothing is filed until they answer. |
+| `ASK` | It needs a product or maintainer decision, it fails only gate 3, it is an Improvement item awaiting approval, or it hit an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) | A question to the user. Nothing is filed until they answer. |
 
 `ASK` takes precedence over fixing in the PR when the fix itself needs a product or compatibility decision. `ABSORB` takes precedence over `RECORD` when an open issue already covers the item.
 

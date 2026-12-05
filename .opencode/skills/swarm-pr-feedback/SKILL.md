@@ -13,7 +13,7 @@ description: >
   this process.
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "d21818f12ff3"
+  swarm-contract-digest: "203bfa0e1313"
 ---
 
 # Swarm PR Feedback
@@ -488,7 +488,7 @@ amend/non-descendant histories,
 **Verified no-change terminal (issue #2131 C1).** When the ENTIRE immutable
 inventory is verified as a no-change outcome — every `FB-###` item classified
 `DISPROVED`, `PRE_EXISTING`, `NEEDS_MORE_EVIDENCE`, or `NEEDS_USER_DECISION`
-in the settled verification lanes — a correct workflow needs NO content commit.
+in the settled verification lanes (never via an environmental Stage B `BLOCKED`) — a correct workflow needs NO content commit.
 After every ordered gate settles, call `complete_pr_workflow` with the intake
 `pr_head_sha` while HEAD still equals that intake head and the tree is clean:
 it returns `verified-no-change` and clears the gate terminally (nothing to

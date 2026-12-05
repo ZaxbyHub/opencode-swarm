@@ -17,15 +17,18 @@ export function readRepoFile(rel: string): string {
 	return readFileSync(path, 'utf8');
 }
 
-/** Raw section text, from the heading line up to the next heading of the same or higher level outside a fence. */
+/** Raw section text, from the first matching heading line outside a fence up to the next heading of the same or higher level outside a fence. */
 export function section(text: string, heading: string): string {
 	const lines = text.split(/\r?\n/);
-	const start = lines.indexOf(heading);
-	if (start === -1) throw new Error(`heading not found: ${heading}`);
 	const level = heading.match(/^#+/)?.[0].length ?? 0;
 	let fence: string | null = null;
+	let start = -1;
 	let end = lines.length;
-	for (let i = start + 1; i < lines.length; i++) {
+	for (let i = 0; i < lines.length; i++) {
+		if (start === -1 && fence === null && lines[i] === heading) {
+			start = i;
+			continue;
+		}
 		const m = lines[i].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
 		if (m) {
 			const [, marker, rest] = m;
@@ -46,11 +49,12 @@ export function section(text: string, heading: string): string {
 		}
 		if (fence !== null) continue;
 		const match = lines[i].match(/^(#+) /);
-		if (match && match[1].length <= level) {
+		if (start !== -1 && match && match[1].length <= level) {
 			end = i;
 			break;
 		}
 	}
+	if (start === -1) throw new Error(`heading not found: ${heading}`);
 	return lines.slice(start, end).join('\n');
 }
 

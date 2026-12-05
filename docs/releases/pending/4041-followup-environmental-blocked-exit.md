@@ -6,8 +6,10 @@ Follow-up to PR #4041 (issue #3960):
   also covers an environmental Stage B `BLOCKED` (no approved executor or
   complete runner receipt), which code edits cannot clear. Before this, Stage B
   sent that case to `NEEDS_USER_DECISION` while the definition only named
-  product, UX, compatibility, or scope choices. That reason never counts as a
-  no-change classification, and `references/followup-dispositions.md` now names
+  product, UX, compatibility, or scope choices. The skill text forbids counting
+  that reason toward the verified no-change terminal (the runtime gate does not
+  check the reason; the controller's clean-intake-head requirement is what
+  blocks a fixed item from taking that path), and `references/followup-dispositions.md` now names
   it as the second way a fixed item reaches the disposition table: it gets an
   `ASK`, and the unverified fix is not published until the user answers.
 - **`issue-tracer`:** the Phase 4.5 revision rules in
