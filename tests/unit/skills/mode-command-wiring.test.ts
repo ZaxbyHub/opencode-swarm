@@ -64,6 +64,8 @@ const NON_COMMAND_SKILLS = new Set([
 	// skills (criterion F) — not architect MODE commands.
 	'orchestrating-subagents',
 	'durable-session-state',
+	// Loaded by the swarm-pr-feedback closeout, with no architect MODE signal.
+	'session-retrospective',
 ]);
 
 /**

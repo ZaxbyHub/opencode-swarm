@@ -350,7 +350,7 @@ describe('pointers that make the workflow reachable', () => {
 		const entry = ADDITIONAL_SKILL_MIRROR_CONTRACTS.find(
 			(contract) => contract.slug === 'session-retrospective',
 		);
-		expect(entry?.kind).toBe('agents-only');
+		expect(entry?.kind).toBe('divergent');
 		expect(entry?.extraIdenticalPaths).toEqual([RETRO, RETRO_ADAPTER]);
 	});
 
