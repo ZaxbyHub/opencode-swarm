@@ -4,7 +4,7 @@ description: Run a graph-guided, tool-augmented PR review using context packing,
 disable-model-invocation: true
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "0adf22fe58e1"
+  swarm-contract-digest: "e1b0dd5714c2"
 ---
 
 # /swarm-pr-review
@@ -739,15 +739,7 @@ whenever a trigger warrants it.
 
 ### Dispatch
 
-Under Profile A, dispatch base lanes with `dispatch_lanes_async`, set
-`mode: "swarm-pr-review:base"`, assign each lane its exact `workflow_lane`
-identifier from the table below, bind every batch with the exact current
-`pr_head_sha`, record each returned `batch_id`, and pass the exact reviewed
-merge base and its base ref as `base_sha` and `base_ref`. Use the
-REMOTE-TRACKING form for `base_ref` (`origin/main`, not `main` or
-`refs/heads/main`) and compute `base_sha` against that same ref, so the
-controller's recomputation matches yours. When a project explicitly enables the
-`pr_review_resilience` policy (DISABLED by default), tier-M/L initial base dispatch is
+Under Profile A, dispatch base lanes with `dispatch_lanes_async`, set `mode: "swarm-pr-review:base"`, assign each lane its exact `workflow_lane` identifier from the table below, bind every batch with the exact current `pr_head_sha`, record each returned `batch_id`, and pass the exact reviewed merge base and its base ref as `base_sha` and `base_ref`. Use the REMOTE-TRACKING form for `base_ref` (`origin/main`, not `main` or `refs/heads/main`) and compute `base_sha` against that same ref, so the controller's recomputation matches yours. When a project explicitly enables the `pr_review_resilience` policy (DISABLED by default), tier-M/L initial base dispatch is
  staged exactly as a singleton canary batch (`pr_review_wave_stage: "canary"`,
  `pr_review_wave_attempt: 0`) followed by exactly one fanout batch
 (`pr_review_wave_stage: "fanout"`) that include only still-unresolved
@@ -800,6 +792,14 @@ The join barrier is universal: all base lanes settle before Phase 4 completes
 or synthesis begins, whichever layer enforces it.
 
 **Incremental collection (Profile A):** While base lanes are running, poll with `collect_lane_results` (without `wait` (or `wait: false`)) to check progress and process settled lanes as they complete — call `retrieve_lane_output` for full text when `output_ref` is present, then extract candidates via `parse_lane_candidates`, update the candidate ledger, validate output quality — while continuing independent architect work (obligation refinement, micro-lane trigger checks, local reads) between polls. Only use `wait: true` if lanes are still pending and no more independent work remains. While polling, a `pending_liveness` entry on a still-pending lane is a DIAGNOSTIC only (issue #2280): `stalledSuspect: true` means the lane has been pending for minutes and the host does not report its session live — note the lane id, `pendingMs`, and `hostStatus` and investigate, but never auto-cancel, retry, or replace the lane on this signal; read `degradedReason` precisely (issue #2815): `probe-skipped-no-budget` means the observer's own probe budget was already exhausted and NO host probe ran — it carries no information about the lane's session — while `probe-timeout` means a probe ran and hit its deadline; either way the ~30-minute presumed-stale sweep remains the only terminal backstop. Under Profile B, harvest each subagent report as it completes and update the ledger between arrivals; block on stragglers only when no independent work remains. **`collect_lane_results` is an OBSERVER (issue #2381).** Its wait budget (`timeout_ms`) bounds THAT CALL ONLY. An expired wait budget does not cancel, kill, or fail a lane, and it is not evidence that a lane died; `timeout_ms: 0` is a valid immediate, non-destructive snapshot, and an unavailable host messages client likewise reports stored lane state without terminalizing anything. Whenever lanes remain unsettled the result carries `pending_lanes` (batch id, lane id, stored status, and `output_ref` when one exists) regardless of `include_pending`, so outstanding work is never silently omitted. When a collection returns pending lanes you have exactly two observer moves: poll again, or let the ~30-minute presumed-stale sweep settle genuinely dead lanes. Explicit cancellation is a separate authorized action (`cancel_lane_batch` with `confirm: true` plus a reason); the collector itself never cancels, and busy/retry lanes are live evidence, not failure. Do NOT abort the PR workflow, re-dispatch the lane, or report a lane as failed merely because an observer call expired or the host client was briefly unavailable.
+
+> **Subagent liveness watchdog — orchestrator-owned.** Check every outstanding child at least every **5 minutes**, including while other lanes run, using nonblocking status/output polls and transcript-delta inspection; absence of a completion notification is not evidence of a stall. Record each child's last **work-bearing progress** and current operation. At **10 minutes without work-bearing progress**: request a checkpoint where supported and inspect the pending operation (start time, command, declared timeout, logs). At **15 minutes without progress**, if there is neither a checkpoint nor an inspectable bounded long-running operation: preserve artifacts, stop the child, confirm termination, and fresh-dispatch the same scope (do not resume the stalled context). One fresh retry, then one alternate compatible model/provider route (retaining role and independence); if recovery fails or no permitted independent route exists, report **BLOCKED**, never APPROVE. A declared long-running operation may continue to its recorded deadline with five-minute checks; it must not receive unbounded extensions. **Productive long lanes are never killed for elapsed lifetime alone** — the discriminator is advancing evidence or an inspectable bounded operation, not duration. Recovery reports record the replacement's resolved model, route, and prompt delta.
+
+The checkpoints diagnose stalled work and do not reduce the quality budget for a productive lane. In Profile A, the observer never authorizes cancellation: a pending-liveness diagnostic, timed-out wait, or unknown host state does not authorize a replacement. Stop only through the separately authorized cancellation surface or its native equivalent, with a reason and confirmed termination. If only batch cancellation is available and it would stop unaffected live siblings, wait for terminal settlement within the existing bounds or report BLOCKED. Resume only the affected scope with the same required role, coverage, and exact head. Continue authorized independent work, preserve unaffected lane receipts, and keep coverage incomplete on a refused attempt, stale-head artifact, or unusable handoff until valid replacement evidence arrives. Apply the stricter controller, host-safety, and retry restrictions.
+
+> **Dispatch quota-window recovery — bounded.** When a lane dispatch fails with a quota/rate/usage-limit error (the dispatch never started — distinct from a silent stall, which the liveness watchdog in #3671 owns), probe liveness with a minimal dispatch of the same agent type. If the probe succeeds, retry the failed lane serially ONCE with the full original contract intact (same role, depth tier, and row obligations). If the retry fails, record a degraded-gate disclosure naming the lost lane and its contract; never silently substitute a weaker agent type or a narrower contract. One probe + one serial retry per quota failure; further attempts only after the recorded reset window.
+
+The quota rule applies to a refusal before the lane started. Probe only through an authorized route that preserves the active workflow accounting. A refused probe leaves the lane unresolved. Preserve the original contract and retry only the affected lane if the route admits it.
 
 Inline `output` is delivered on the first poll that observes a lane settled; subsequent polls carry `output_omitted_repeat: true` with metadata and `output_ref`, and full text is retrieved via `retrieve_lane_output`.
 
