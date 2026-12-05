@@ -501,8 +501,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 			),
 		).toBe(true);
 		expect(
-			(await readTaskEvidence(directory, '1.1'))?.gates
-				.critic_sounding_board,
+			(await readTaskEvidence(directory, '1.1'))?.gates.critic_sounding_board,
 		).toBeDefined();
 	});
 
@@ -521,8 +520,7 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 			),
 		).toBe(false);
 		expect(
-			(await readTaskEvidence(directory, '1.1'))?.gates
-				.critic_sounding_board,
+			(await readTaskEvidence(directory, '1.1'))?.gates.critic_sounding_board,
 		).toBeUndefined();
 	});
 
