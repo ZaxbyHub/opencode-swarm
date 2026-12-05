@@ -81,9 +81,9 @@ type UnitReport = Pick<ValidationReport, 'status'> & {
 	results: Pick<ValidationReport['results'][number], 'stdout' | 'stderr' | 'reason' | 'durationMs' | 'status'>[];
 };
 
-function reportOutput(report: UnitReport, sanitizeReason = false): string {
+function reportOutput(report: UnitReport): string {
 	return report.results
-		.flatMap((result) => [result.stdout, result.stderr, sanitizeReason ? redactAndBound(result.reason) : result.reason])
+		.flatMap((result) => [result.stdout, result.stderr, redactAndBound(result.reason)])
 		.filter(Boolean)
 		.join('\n');
 }
@@ -113,7 +113,7 @@ export async function runUnitGate(
 			attempt++;
 			logger.warn(`Attempt ${attempt} failed, retrying (${attempt}/${MAX_RETRIES}): ${filePath}`);
 			// Keep captured diagnostics and the retry result ordered on stdout.
-			const output = reportOutput(report, true);
+			const output = reportOutput(report);
 			if (output) logger.log(output);
 			report = await runTest(root, filePath);
 			if (exitCodeForValidationStatus(report.status) === 0) logger.log(`Passed on retry ${attempt} (flaky): ${filePath}`);

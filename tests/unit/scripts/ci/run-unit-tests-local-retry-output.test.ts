@@ -107,4 +107,32 @@ describe('issue #4050 local unit gate retry output', () => {
 		expect(Buffer.byteLength(diagnostic)).toBeLessThanOrEqual(65_536);
 		expect(result.stdout[2]).toBe(`Passed on retry 1 (flaky): ${FILE}`);
 	});
+
+	test('redacts and bounds the final failure reason without losing its diagnostic', async () => {
+		const credential = 'sk-' + 'syntheticcredential1234567890';
+		const result = await runGate([
+			failedAttempt(1),
+			failedAttempt(2),
+			{
+				status: 'failed',
+				results: [
+					{
+						status: 'crashed',
+						reason:
+							'Final launch failed: ' + credential + ' ' + 'a'.repeat(70_000),
+					},
+				],
+			},
+		]);
+
+		expect(result.exitCode).toBe(1);
+		expect(result.stderr[2]).toBe(`FAILED: ${FILE}`);
+		const diagnostic = result.stderr[3];
+		expect(diagnostic).toStartWith(
+			'Final launch failed: [REDACTED:openai_api_key]',
+		);
+		expect(diagnostic).not.toContain(credential);
+		expect(diagnostic).toEndWith('[TRUNCATED]');
+		expect(Buffer.byteLength(diagnostic)).toBeLessThanOrEqual(65_536);
+	});
 });
