@@ -9,6 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ADDITIONAL_SKILL_MIRROR_CONTRACTS } from '../../../src/config/skill-mirrors';
 
 const DRIVE = '.opencode/skills/swarm-pr-feedback/references/drive-to-merge.md';
 const DISPOSITIONS =
@@ -97,6 +98,64 @@ describe('drive-to-merge: Priority filing and monitoring ceiling', () => {
 			'- a single queue entry is still unmerged four times the duration of a normal full CI run after it was enqueued, even while new check runs keep appearing',
 		);
 		expect(ceiling).toContain('Stopping monitoring never dequeues the PR.');
+	});
+});
+
+describe('session-retrospective: packaged OpenCode entry', () => {
+	test('closeout reaches the canonical packaged skill with read-only access', () => {
+		const entry = ADDITIONAL_SKILL_MIRROR_CONTRACTS.find(
+			(contract) => contract.slug === 'session-retrospective',
+		);
+		expect(entry?.canonical).toBe('.opencode');
+		const bounded = section(
+			read('.opencode/skills/session-retrospective/SKILL.md'),
+			'## Bounded evidence and identity',
+		);
+		expect(bounded).toContain('For ZCode SQLite, use `mode=ro`');
+		expect(
+			section(read(DRIVE), '### 8. Close out (whether or not the PR merged)'),
+		).toContain(
+			'For the packaged fallback, load `file:.swarm/bundled-skills/session-retrospective/SKILL.md`',
+		);
+		expect(read(DRIVE)).toContain(
+			'file:.swarm/bundled-skills/session-retrospective/SKILL.md',
+		);
+	});
+});
+
+describe('session-retrospective: extractor identity contract', () => {
+	test('OpenCode documents ZCode identity inputs and the bounded digest recipe', () => {
+		const bounded = section(
+			read('.opencode/skills/session-retrospective/SKILL.md'),
+			'## Bounded evidence and identity',
+		).replace(/\s+/g, ' ');
+		for (const token of [
+			'--directory',
+			'--since-ms',
+			'--until-ms',
+			'--first-message-sha256',
+			'at most seven days',
+			'four big-endian bytes',
+			'excluding hook and environment messages',
+			'do not widen the window',
+		]) {
+			expect(bounded).toContain(token);
+		}
+	});
+
+	test('Claude extractor protocol follows the analysis-only rule', () => {
+		const claude = read(RETRO);
+		const analysisOnly = claude.indexOf('**Analysis only.**');
+		const extractor = claude.indexOf('## Bounded evidence extractor');
+		const reconstruct = claude.indexOf(
+			'## 1. Reconstruct the session from its history',
+		);
+		expect(analysisOnly).toBeGreaterThanOrEqual(0);
+		expect(extractor).toBeGreaterThan(analysisOnly);
+		expect(reconstruct).toBeGreaterThan(extractor);
+		expect(section(claude, '## Bounded evidence extractor')).toContain(
+			'no more than seven days apart',
+		);
 	});
 });
 
@@ -340,7 +399,7 @@ describe('follow-up dispositions: corpus check and round ledger', () => {
 
 	test('the PR-introduced exception and the SKILL.md pointer are wired', () => {
 		expect(read(DISPOSITIONS)).toContain(
-			'The only exception is a round-2 checkpoint item (see "Round ledger").',
+			'The only exceptions are a round-2 checkpoint item (see "Round ledger") and an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt): that item gets an `ASK`, and its unverified fix is never committed for publication or pushed until the user answers.',
 		);
 		const skill = normalize(read(SKILL));
 		expect(skill).toContain('**Verdict table and round-2 checkpoint.**');
@@ -378,7 +437,7 @@ describe('follow-up dispositions: corpus check and round ledger', () => {
 			'and the limitation is documented where the item lives',
 		);
 		expect(ledger).toContain(
-			'This is the only way a PR-introduced item reaches this table.',
+			'This and the environmental Stage B `BLOCKED` exception above are the only ways a PR-introduced item reaches this table.',
 		);
 		expect(corpus).toContain(
 			'An `ABSORB` found then gets reviewed like any other row.',

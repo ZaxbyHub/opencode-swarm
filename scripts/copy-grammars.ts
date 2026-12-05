@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 /**
  * Copy grammar WASM files from @vscode/tree-sitter-wasm to src/lang/grammars/
- * Run during build (bun run build)
+ * Run during build (bun run build). The --to-dist phase also stages the
+ * generated retrospective skill assets for npm.
  *
  * Usage:
  *   bun run copy-grammars              # Copy from node_modules to src/lang/grammars
@@ -11,6 +12,7 @@
 import { existsSync, mkdirSync, copyFileSync, readdirSync, cpSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { copyRetrospectiveAssetsToDist } from './copy-retrospective-assets.js';
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = join(SCRIPT_DIR, '..');
@@ -157,11 +159,12 @@ if (import.meta.main) {
 		const args = process.argv.slice(2);
 		if (args.includes('--to-dist')) {
 			copyGrammarsToDist();
+			copyRetrospectiveAssetsToDist(PROJECT_ROOT);
 		} else {
 			copyGrammars();
 		}
 	} catch (error) {
-		console.error('Failed to copy grammars:', error);
+		console.error('Failed to copy build assets:', error);
 		process.exit(1);
 	}
 }

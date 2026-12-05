@@ -78,12 +78,12 @@ const CI_COMMAND_TO_SKILL_STRING: Record<string, string> = {
  *
  * Entries are the POST-normalization forms `qualityJobCommands` produces. That
  * normalizer strips one leading and one trailing quote from every command, so
- * both echo commands read their final argument without the closing quote here —
+ * each echo command reads its final argument without the closing quote here —
  * a verbatim copy of the ci.yml line will silently miss and fail the test.
  */
 const NON_QUALITY_SETUP_COMMANDS = new Set([
 	'bun install --frozen-lockfile',
-	'echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV',
+	'echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV" && echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV" && echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV',
 	'bun --version 2>/dev/null | grep -qx "1.3.13" && echo "need=false" >> "$GITHUB_OUTPUT" || echo "need=true" >> "$GITHUB_OUTPUT',
 ]);
 

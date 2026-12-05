@@ -79,6 +79,10 @@ import {
 	serializeConfigSchema,
 } from './generate-config-schema';
 import { BUNDLED_PROJECT_SKILLS } from '../src/config/bundled-skills';
+import {
+	RETROSPECTIVE_EXTRACTOR_FILES,
+	RETROSPECTIVE_SKILL,
+} from '../src/config/retrospective-assets';
 import { ALL_AGENT_NAMES } from '../src/config/agent-names';
 import {
 	AGENT_TOOL_MAP,
@@ -1080,7 +1084,20 @@ export function detectBundledSkillDrift(root: string = REPO_ROOT): DriftFinding[
 		}
 	}
 
-	// package.json#files must cover every bundled skill, with no extras.
+	for (const name of RETROSPECTIVE_EXTRACTOR_FILES) {
+		const source = `scripts/${name}`;
+		if (!fileExists(source)) {
+			findings.push({
+				category,
+				severity: 'error',
+				file: source,
+				message: `missing source for generated bundled skill "${RETROSPECTIVE_SKILL}"`,
+			});
+		}
+	}
+
+	// Ordinary skills ship directly; the generated retrospective skill ships
+	// from the dist tree staged by the build and checked by package-smoke.
 	let pkg: PackageJson = {};
 	try {
 		pkg = JSON.parse(readFile('package.json')) as PackageJson;
@@ -1095,12 +1112,13 @@ export function detectBundledSkillDrift(root: string = REPO_ROOT): DriftFinding[
 	}
 	const files = new Set(pkg.files ?? []);
 	for (const slug of BUNDLED_PROJECT_SKILLS) {
-		if (!files.has(`${skillPrefix}${slug}`)) {
+		const packageEntry = slug === RETROSPECTIVE_SKILL ? 'dist' : `${skillPrefix}${slug}`;
+		if (!files.has(packageEntry)) {
 			findings.push({
 				category,
 				severity: 'error',
 				file: 'package.json',
-				message: `package.json#files is missing "${skillPrefix}${slug}" (bundled skill will not be published)`,
+				message: `package.json#files is missing "${packageEntry}" (bundled skill "${slug}" will not be published)`,
 			});
 		}
 	}

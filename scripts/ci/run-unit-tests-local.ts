@@ -16,6 +16,7 @@ import {
 	DEFAULT_SUITE_TIMEOUT_MS,
 	DEFAULT_TEST_TIMEOUT_MS,
 	exitCodeForValidationStatus,
+	redactAndBound,
 	validateRepository,
 	type ValidationReport,
 } from './repository-validation';
@@ -76,51 +77,67 @@ async function runOneTest(root: string, filePath: string): Promise<ValidationRep
 	});
 }
 
-function reportOutput(report: ValidationReport): string {
+type UnitReport = Pick<ValidationReport, 'status'> & {
+	results: Pick<ValidationReport['results'][number], 'stdout' | 'stderr' | 'reason' | 'durationMs' | 'status'>[];
+};
+
+function reportOutput(report: UnitReport): string {
 	return report.results
-		.flatMap((result) => [result.stdout ?? '', result.stderr ?? '', result.reason ?? ''])
+		.flatMap((result) => [result.stdout, result.stderr, redactAndBound(result.reason)])
 		.filter(Boolean)
 		.join('\n');
 }
 
-async function main(): Promise<void> {
-	const root = process.cwd();
+export async function runUnitGate(
+	root: string,
+	args: readonly string[],
+	runTest: (root: string, filePath: string) => Promise<UnitReport> = runOneTest,
+	logger: Pick<Console, 'log' | 'warn' | 'error'> = console,
+): Promise<number> {
 	const quarantined = collectQuarantinedTests(root);
-	const requestedTests = process.argv.slice(2).map((filePath) => normalizeRequestedTest(filePath, root));
+	const requestedTests = args.map((filePath) => normalizeRequestedTest(filePath, root));
 	const allTests = requestedTests.length > 0 ? requestedTests.sort() : collectAllTestFiles(root);
 	const gatedTests = allTests.filter((filePath) => !quarantined.has(filePath));
 
 	if (gatedTests.length === 0) {
-		console.error('No unit test files found after quarantine filtering.');
-		process.exit(1);
+		logger.error('No unit test files found after quarantine filtering.');
+		return 1;
 	}
 
-	console.log(`Running ${gatedTests.length} unit test file(s) individually (${quarantined.size} quarantined).`);
+	logger.log(`Running ${gatedTests.length} unit test file(s) individually (${quarantined.size} quarantined).`);
 	let failed = false;
 	for (const filePath of gatedTests) {
-		let report = await runOneTest(root, filePath);
+		let report = await runTest(root, filePath);
 		let attempt = 0;
 		while (exitCodeForValidationStatus(report.status) !== 0 && attempt < MAX_RETRIES) {
 			attempt++;
-			console.warn(`Attempt ${attempt} failed, retrying (${attempt}/${MAX_RETRIES}): ${filePath}`);
-			report = await runOneTest(root, filePath);
-			if (exitCodeForValidationStatus(report.status) === 0) console.log(`Passed on retry ${attempt} (flaky): ${filePath}`);
+			logger.warn(`Attempt ${attempt} failed, retrying (${attempt}/${MAX_RETRIES}): ${filePath}`);
+			// Keep captured diagnostics and the retry result ordered on stdout.
+			const output = reportOutput(report);
+			if (output) logger.log(output);
+			report = await runTest(root, filePath);
+			if (exitCodeForValidationStatus(report.status) === 0) logger.log(`Passed on retry ${attempt} (flaky): ${filePath}`);
 		}
 		if (exitCodeForValidationStatus(report.status) !== 0) {
 			failed = true;
-			console.error(`FAILED: ${filePath}`);
+			logger.error(`FAILED: ${filePath}`);
 			const output = reportOutput(report);
-			if (output) console.error(output);
+			if (output) logger.error(output);
 		} else {
 			for (const result of report.results) {
-				if (result.durationMs !== undefined) console.log(`[TIMING] ${JSON.stringify({ file: filePath, durationMs: result.durationMs, status: result.status })}`);
+				if (result.durationMs !== undefined) logger.log(`[TIMING] ${JSON.stringify({ file: filePath, durationMs: result.durationMs, status: result.status })}`);
 			}
 		}
 	}
-	process.exit(failed ? 1 : 0);
+	return failed ? 1 : 0;
 }
 
-main().catch((error) => {
-	console.error(error instanceof Error ? error.message : String(error));
-	process.exit(1);
-});
+if (import.meta.main) {
+	runUnitGate(process.cwd(), process.argv.slice(2)).then(
+		(exitCode) => process.exit(exitCode),
+		(error: unknown) => {
+			console.error(error instanceof Error ? error.message : String(error));
+			process.exit(1);
+		},
+	);
+}

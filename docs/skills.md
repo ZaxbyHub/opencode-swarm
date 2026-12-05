@@ -32,6 +32,19 @@ the six skills named by issue #2672:
 | `worktree-retry-cleanup` | reachable | `execute` reads it before re-dispatching a coder for a task that already has a lane |
 | `parallel-work-check` | reachable | `swarm-implement` reads it before lane binding; `swarm-pr-review` reads it before dispatching review lanes; also referenced by name in `swarm-pr-feedback` |
 
+The `swarm-pr-feedback` closeout uses the packaged `session-retrospective`
+adapter for structural evidence from verified Codex JSONL or ZCode SQLite
+sources. The build stages the skill and its Python extractor in
+`dist/bundled-skills/session-retrospective/`. Both arrive through the npm
+package's existing `dist` inclusion. The plugin copies those assets to the
+project's private bundled-skill directory. In a source checkout, use
+`.opencode/skills/session-retrospective/SKILL.md` and
+`scripts/retrospective-extract.py`; in an installed plugin, use the private
+`.swarm/bundled-skills/session-retrospective/` copy. The
+`drive-to-merge.md` closeout step loads that private copy when the active
+harness has no session-retrospective skill. Running the extractor requires
+Python 3.11 or later.
+
 Retiring a skill is a deliberate act: remove it from
 `BUNDLED_PROJECT_SKILLS`, `package.json#files`, and the package-smoke
 allowlist together, add it to `RETIRED_BUNDLED_PROJECT_SKILLS`, and update

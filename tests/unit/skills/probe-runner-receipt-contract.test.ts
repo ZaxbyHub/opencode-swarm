@@ -1,30 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readRepoFile as read, sectionFlat as section } from './skill-text';
 
-const ROOT = process.cwd();
 const REF_PATH =
 	'.opencode/skills/swarm-pr-review/references/probe-provenance.md';
 
-function section(text: string, heading: string): string {
-	const lines = text.split(/\r?\n/);
-	const start = lines.indexOf(heading);
-	if (start === -1) throw new Error(`heading not found: ${heading}`);
-	const level = heading.match(/^#+/)?.[0].length ?? 0;
-	let end = lines.length;
-	for (let i = start + 1; i < lines.length; i++) {
-		const match = lines[i].match(/^(#+) /);
-		if (match && match[1].length <= level) {
-			end = i;
-			break;
-		}
-	}
-	return lines.slice(start, end).join('\n').replace(/\s+/g, ' ');
-}
-
 describe('issue #3960 AC5 — runner-originated probe receipt contract', () => {
 	const receiptSection = section(
-		readFileSync(join(ROOT, REF_PATH), 'utf8'),
+		read(REF_PATH),
 		'## Runner-mediated probe receipt (pinned read-only lanes)',
 	);
 
