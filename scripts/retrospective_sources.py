@@ -249,8 +249,9 @@ def read_zcode(path, identity, directory, since, until, first_message_sha256, li
                             "sequence": part_sequence, "kind": evidence_kind,
                         }
                         state = part.get("state")
-                        if isinstance(state, dict) and isinstance(state.get("status"), str) and state.get("status") in TOOL_STATUSES:
-                            item["status"] = state["status"]
+                        status = state.get("status") if kind == "tool" and isinstance(state, dict) else None
+                        if isinstance(status, str) and status in TOOL_STATUSES:
+                            item["status"] = status
                         parts.append(item)
                     if child is not None and assistant and completed and has_text:
                         child["status"] = "captured"

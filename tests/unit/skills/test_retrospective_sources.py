@@ -57,7 +57,7 @@ class LiveSources(unittest.TestCase):
             INSERT INTO part VALUES ('prt_child', 'msg_child', 'ses_child', 1,
                 '{"type":"tool","state":{"status":"completed","output":"PRIVATE-MARKER"}}');
             INSERT INTO part VALUES ('prt_handback', 'msg_child', 'ses_child', 2,
-                '{"type":"text","text":"PRIVATE-MARKER"}');
+                '{"type":"text","text":"PRIVATE-MARKER","state":{"status":"completed"}}');
             INSERT INTO part VALUES ('prt_reasoning', 'msg_child', 'ses_child', 3,
                 '{"type":"reasoning","text":"PRIVATE-REASONING"}');
             INSERT INTO part VALUES ('prt_other', 'msg_other', 'ses_other', 1,
