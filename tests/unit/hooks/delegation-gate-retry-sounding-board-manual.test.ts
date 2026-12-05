@@ -2,6 +2,12 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
+import {
+	findByCorrelationId,
+	recordPendingDelegation,
+} from '../../../src/background/pending-delegations';
+import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import type { PluginConfig } from '../../../src/config';
 import { readCoreEvents } from '../../../src/events/core-events';
 import {
@@ -15,6 +21,7 @@ import {
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
 
 const config = {
 	max_iterations: 5,
@@ -344,5 +351,201 @@ describe('forceRecordRetrySoundingBoardApproval (issue #2703)', () => {
 		const evidence = await readTaskEvidence(directory, '1.1');
 		expect(evidence?.gates.critic_sounding_board).toBeUndefined();
 		expect(getTaskWorkflowSnapshot(evidence).generation).toBe(1);
+	});
+
+	// =========================================================================
+	// 2026-12-05 consumer field incident (3.9/3.22 completion wedges): an
+	// epoch that rotated WITHOUT the retry-threshold error firing leaves a
+	// REAL sounding-board consultation un-slotted, and the escape hatch
+	// refused in exactly the recorder-failure mode it exists to repair. The
+	// hatch must reconstruct the missing slot from durable proof the
+	// consultation ran — and must still refuse without proof.
+	// =========================================================================
+
+	async function seedFieldShape(
+		parentSessionId: string,
+		taskId: string,
+	): Promise<number> {
+		const parent = ensureAgentSession(parentSessionId, 'architect', directory);
+		parent.currentTaskId = taskId;
+		parent.taskWorkflowStates.set(taskId, 'coder_delegated');
+		return await seedStageAPassed(directory, taskId);
+	}
+
+	async function consumeSubagent(
+		parentSessionId: string,
+		subagentSessionId: string,
+		body: string,
+	): Promise<void> {
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.event({
+			event: {
+				type: 'message.part.updated',
+				properties: {
+					part: {
+						type: 'text',
+						synthetic: true,
+						sessionID: parentSessionId,
+						text: `<task id="${subagentSessionId}" state="completed">\n${body}\n</task>`,
+					},
+				},
+			},
+		});
+	}
+
+	test('reconstructs the missing consultation slot from a consumed task-less sounding-board leg (parent-coder binding — field shape)', async () => {
+		// NO threshold trip: the slot was never emitted (the field wedge).
+		await seedFieldShape('parent-field', '1.1');
+		// The parent's coder leg for 1.1 — the durable task binding source.
+		await recordPendingDelegation(directory, {
+			correlationId: 'ses_field_coder',
+			jobId: null,
+			subagentSessionId: 'ses_field_coder',
+			parentSessionId: 'parent-field',
+			callID: 'call-field-coder',
+			normalizedAgent: 'coder',
+			swarmPrefixedAgent: 'coder',
+			planTaskId: '1.1',
+			evidenceTaskId: '1.1',
+			workspace: captureWorkspaceSnapshot(directory),
+		});
+		// The task-less sounding-board leg (manual background dispatch, no
+		// task_id argument) that returned APPROVED and consumed durably.
+		await recordPendingDelegation(directory, {
+			correlationId: 'ses_field_sb',
+			jobId: null,
+			subagentSessionId: 'ses_field_sb',
+			parentSessionId: 'parent-field',
+			callID: 'call-field-sb',
+			normalizedAgent: 'critic_sounding_board',
+			swarmPrefixedAgent: 'critic_sounding_board',
+			planTaskId: null,
+			evidenceTaskId: null,
+			workspace: captureWorkspaceSnapshot(directory),
+		});
+		await consumeSubagent(
+			'parent-field',
+			'ses_field_sb',
+			'Verdict: APPROVED\nCategory: architecture\nReasoning: sound',
+		);
+		expect(
+			['completed', 'consumed'].includes(
+				String(findByCorrelationId(directory, 'ses_field_sb')?.status),
+			),
+		).toBe(true);
+		expect(
+			readRetryEvents(directory).some(
+				(event) => event.action === 'sounding_board_consultation',
+			),
+		).toBe(false);
+
+		ensureAgentSession('arch-approve', 'architect', directory);
+		const summary = await forceRecordRetrySoundingBoardApproval(
+			directory,
+			'arch-approve',
+			{
+				taskId: '1.1',
+				reason:
+					'sounding board returned APPROVED; the consultation slot was never emitted because the retry-threshold error path never fired for this epoch',
+			},
+		);
+		expect(summary.taskId).toBe('1.1');
+		// The reconstructed consultation escalation is durable, and the gate
+		// evidence landed exactly like a mechanical recording.
+		expect(
+			readRetryEvents(directory).some(
+				(event) => event.action === 'sounding_board_consultation',
+			),
+		).toBe(true);
+		const evidence = await readTaskEvidence(directory, '1.1');
+		expect(evidence?.gates.critic_sounding_board?.sessionId).toBe(
+			'arch-approve',
+		);
+	});
+
+	test('reconstructs the missing slot from a directly task-bound consumed sounding-board leg', async () => {
+		const generation = await seedFieldShape('parent-direct', '1.1');
+		await recordPendingDelegation(directory, {
+			correlationId: 'ses_direct_sb',
+			jobId: null,
+			subagentSessionId: 'ses_direct_sb',
+			parentSessionId: 'parent-direct',
+			callID: 'call-direct-sb',
+			normalizedAgent: 'critic_sounding_board',
+			swarmPrefixedAgent: 'critic_sounding_board',
+			planTaskId: '1.1',
+			evidenceTaskId: '1.1',
+			workflowGeneration: generation,
+			workspace: captureWorkspaceSnapshot(directory),
+		});
+		await consumeSubagent(
+			'parent-direct',
+			'ses_direct_sb',
+			'Verdict: APPROVED\nCategory: architecture\nReasoning: sound',
+		);
+		expect(findByCorrelationId(directory, 'ses_direct_sb')?.status).toBe(
+			'consumed',
+		);
+
+		ensureAgentSession('arch-approve', 'architect', directory);
+		await forceRecordRetrySoundingBoardApproval(directory, 'arch-approve', {
+			taskId: '1.1',
+			reason: 'sounding board APPROVED; slot missing (direct task-bound leg)',
+		});
+		expect(
+			readRetryEvents(directory).some(
+				(event) => event.action === 'sounding_board_consultation',
+			),
+		).toBe(true);
+		expect(
+			(await readTaskEvidence(directory, '1.1'))?.gates
+				.critic_sounding_board,
+		).toBeDefined();
+	});
+
+	test('still refuses without any durable sounding-board leg — no fabrication', async () => {
+		await seedFieldShape('parent-noproof', '1.1');
+		ensureAgentSession('arch-approve', 'architect', directory);
+		await expect(
+			forceRecordRetrySoundingBoardApproval(directory, 'arch-approve', {
+				taskId: '1.1',
+				reason: 'attempt without a consultation',
+			}),
+		).rejects.toThrow('APPROVE_RETRY_CONSULTATION_REQUIRED');
+		expect(
+			readRetryEvents(directory).some(
+				(event) => event.action === 'sounding_board_consultation',
+			),
+		).toBe(false);
+		expect(
+			(await readTaskEvidence(directory, '1.1'))?.gates
+				.critic_sounding_board,
+		).toBeUndefined();
+	});
+
+	test('a non-terminal sounding-board leg (pending, no verdict) does not prove a consultation', async () => {
+		await seedFieldShape('parent-pending', '1.1');
+		await recordPendingDelegation(directory, {
+			correlationId: 'ses_pending_sb',
+			jobId: null,
+			subagentSessionId: 'ses_pending_sb',
+			parentSessionId: 'parent-pending',
+			callID: 'call-pending-sb',
+			normalizedAgent: 'critic_sounding_board',
+			swarmPrefixedAgent: 'critic_sounding_board',
+			planTaskId: '1.1',
+			evidenceTaskId: '1.1',
+			workspace: captureWorkspaceSnapshot(directory),
+		});
+		ensureAgentSession('arch-approve', 'architect', directory);
+		await expect(
+			forceRecordRetrySoundingBoardApproval(directory, 'arch-approve', {
+				taskId: '1.1',
+				reason: 'dispatch happened but no verdict returned yet',
+			}),
+		).rejects.toThrow('APPROVE_RETRY_CONSULTATION_REQUIRED');
 	});
 });
