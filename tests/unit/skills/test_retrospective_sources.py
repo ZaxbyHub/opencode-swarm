@@ -19,6 +19,7 @@ SPEC = importlib.util.spec_from_file_location("retrospective_extract", SCRIPTS /
 CLI = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(CLI)
 from retrospective_common import opaque_id
+import retrospective_codex
 
 
 def run_cli(*arguments):
@@ -76,11 +77,28 @@ class LiveSources(unittest.TestCase):
         self.assertEqual(report["coverage"]["messages_read"], 2)
         self.assertEqual(report["coverage"]["children_captured"], 1)
         self.assertEqual(report["observations"], [
-            {"kind": "tool", "message_id": opaque_id("msg_child"), "sequence": 1, "status": "completed"},
+            {"kind": "tool", "message_id": opaque_id("msg_child"), "sequence": 1,
+             "status": "completed", "session_id": opaque_id("ses_child")},
         ])
         self.assertNotIn("PRIVATE-MARKER", json.dumps(report))
         self.assertEqual(path.read_bytes(), raw)
         self.assertEqual(wal.read_bytes(), wal_data)
+
+        # Real top-level compaction records may contain private payload data;
+        # only their structural kind may enter the report.
+        rollout = self.write_rollout("compaction.jsonl", [
+            {"type": "session_meta", "payload": {"id": "thread-compact", "session_id": "thread-compact"}},
+            {"type": "compacted", "payload": {
+                "text": "PRIVATE-COMPACTION-MARKER",
+                "nested": {"summary": "PRIVATE-NESTED-MARKER"},
+            }},
+        ])
+        status, report = run_cli("--harness", "codex", "--source", rollout,
+                                 "--session-id", "thread-compact")
+        self.assertEqual((status, report["status"]), (0, "complete"))
+        self.assertTrue(any(row["kind"] == "compaction" for row in report["observations"]))
+        self.assertNotIn("PRIVATE-COMPACTION-MARKER", json.dumps(report))
+        self.assertNotIn("PRIVATE-NESTED-MARKER", json.dumps(report))
 
     def test_zcode_fallback_refuses_ambiguous_roots(self):
         path = self.make_store()
@@ -197,6 +215,62 @@ class LiveSources(unittest.TestCase):
         self.assertTrue(all(row["sequence"] < 2**63 for row in report["observations"]))
         self.assertNotIn(secret, json.dumps(report))
         self.assertNotIn("PRIVATE-MARKER", json.dumps(report))
+
+        # Verified lineage is enough to retain sanitized evidence from an
+        # unfinished child; the child still counts as missing a handback.
+        unfinished = self.write_rollout("unfinished-child.jsonl", [
+            {"type": "session_meta", "payload": {
+                "id": child, "session_id": child, "parent_thread_id": root,
+            }},
+            {"type": "response_item", "payload": {
+                "type": "CommandExecution", "id": "unfinished-tool", "status": "running",
+                "command": "PRIVATE-COMMAND-MARKER",
+            }},
+        ])
+        status, report = run_cli("--harness", "codex", "--source", path,
+                                 "--session-id", root, "--child-rollout", unfinished)
+        self.assertEqual((status, report["status"]), (0, "complete_with_missing_child"))
+        self.assertEqual(report["coverage"]["children_captured"], 0)
+        self.assertIn(opaque_id(child), report["coverage"]["missing_child_ids"])
+        self.assertTrue(any(
+            row.get("session_id") == opaque_id(child) and row["kind"] == "tool"
+            for row in report["observations"]
+        ))
+        self.assertNotIn("PRIVATE-COMMAND-MARKER", json.dumps(report))
+
+        coverage_path = self.write_rollout("coverage.jsonl", [
+            {"type": "session_meta", "payload": {"id": "thread-counts", "session_id": "thread-counts"}},
+            {"type": "future_metadata", "payload": {"private": "PRIVATE-UNKNOWN-MARKER"}},
+            {"type": "response_item", "payload": {
+                "type": "CommandExecution", "id": "counted-tool", "status": "completed",
+            }},
+        ])
+        status, report = run_cli("--harness", "codex", "--source", coverage_path,
+                                 "--session-id", "thread-counts")
+        self.assertEqual(status, 0)
+        self.assertEqual((report["coverage"]["records_read"], report["coverage"]["records_total"]), (2, 2))
+        self.assertEqual([row["kind"] for row in report["observations"]], ["tool"])
+        self.assertNotIn("PRIVATE-UNKNOWN-MARKER", json.dumps(report))
+
+        append_path = self.write_rollout("growing.jsonl", [
+            {"type": "session_meta", "payload": {"id": "thread-growing", "session_id": "thread-growing"}},
+            {"type": "future_metadata", "payload": {}},
+        ])
+        original_open_regular = retrospective_codex._open_regular
+
+        def append_after_size_observed(source):
+            opened = original_open_regular(source)
+            with append_path.open("ab") as handle:
+                handle.write(b'{"type":"future_one","payload":{}}\n')
+                handle.write(b'{"type":"future_two","payload":{}}\n')
+            return opened
+
+        with patch.object(retrospective_codex, "_open_regular", side_effect=append_after_size_observed):
+            status, report = run_cli("--harness", "codex", "--source", append_path,
+                                     "--session-id", "thread-growing", "--max-records", 1)
+        self.assertEqual((status, report["status"]), (2, "incomplete"))
+        self.assertEqual(report["coverage"]["records_read"], 1)
+        self.assertIsNone(report["coverage"]["records_total"])
 
         with child_path.open("a", encoding="utf-8") as handle:
             json.dump({"type": "event_msg", "payload": {"type": "task_started"}}, handle)

@@ -29,7 +29,11 @@ transcripts, and the SQLite connection uses `mode=ro`.
 Use the JSON status and coverage to decide what evidence is present. A limit,
 parse problem, or unresolved identity exits nonzero. Missing child IDs are
 reported separately. A child is captured only when the source establishes a
-completed assistant handback. The report contains allowlisted structural events
+completed assistant handback. Observations from a verified Codex child can
+still be present when its handback is missing. Codex `records_read` counts
+complete data lines from the included rollouts, including unprojected records.
+It excludes identity headers. `records_total` is null when coverage is truncated.
+The report contains allowlisted structural events
 and counts. Live identifiers are stable opaque labels. It omits user prose,
 prompts, raw transcripts, and tool inputs and outputs. Use the existing retrospective protocol for the review and write-up.
 

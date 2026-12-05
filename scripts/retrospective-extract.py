@@ -133,12 +133,15 @@ def live_report(args):
         raise SourceError("invalid_identity")
     if environment_identity and args.session_id and args.session_id != environment_identity:
         raise SourceError("identity_mismatch")
+    source_coverage = {}
     if harness == "codex":
         if not identity or (args.root_id and args.root_id != identity):
             raise SourceError("identity_mismatch")
         from retrospective_codex import read_codex
 
-        data = read_codex(args.source, identity, args.root_id, args.child_rollout, args.max_records)
+        *data, source_coverage = read_codex(
+            args.source, identity, args.root_id, args.child_rollout, args.max_records,
+        )
     else:
         if args.child_rollout:
             raise SourceError("invalid_request")
@@ -169,7 +172,9 @@ def live_report(args):
             "qualified_root" if not identity else
             "environment_zcode_id_parent_chain" if environment_identity else "explicit_session_id_parent_chain"
         )
-    return project_evidence(report, messages, parts, children, truncated, parse_failures)
+    evidence = project_evidence(report, messages, parts, children, truncated, parse_failures)
+    evidence["coverage"].update(source_coverage)
+    return evidence
 
 
 def main():

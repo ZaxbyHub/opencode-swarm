@@ -228,14 +228,22 @@ def read_zcode(path, identity, directory, since, until, first_message_sha256, li
                         part = _parse(part_raw, budget)
                         if part is None or not isinstance(part_sequence, int):
                             parse_failures += 1
-                            parts.append({"message_id": message_id, "sequence": part_sequence if isinstance(part_sequence, int) else None, "kind": "other"})
+                            parts.append({
+                                "session_id": session_id, "message_id": message_id,
+                                "sequence": part_sequence if isinstance(part_sequence, int) else None,
+                                "kind": "other",
+                            })
                             continue
                         kind = part.get("type")
                         if assistant and kind == "text" and isinstance(part.get("text"), str) and part["text"].strip():
                             has_text = True
                         if assistant and kind == "step-finish" and part.get("reason") in ("stop", "end_turn", "completed"):
                             completed = True
-                        item = {"message_id": message_id, "sequence": part_sequence, "kind": kind if isinstance(kind, str) and kind in PART_KINDS else "other"}
+                        item = {
+                            "session_id": session_id, "message_id": message_id,
+                            "sequence": part_sequence,
+                            "kind": kind if isinstance(kind, str) and kind in PART_KINDS else "other",
+                        }
                         state = part.get("state")
                         if isinstance(state, dict) and isinstance(state.get("status"), str) and state.get("status") in TOOL_STATUSES:
                             item["status"] = state["status"]

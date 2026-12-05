@@ -180,11 +180,17 @@ def _read_rollout(
                     parse_failures += 1
                     continue
                 record_type = record.get("type")
+                ordinal = record.get("ordinal")
+                sequence = ordinal if type(ordinal) is int and 0 <= ordinal < 2**63 else records_read
+                if record_type == "compacted":
+                    truncated = not _part(
+                        parts, f"codex-record-{records_read}", sequence, "compaction",
+                        max_parts=max_records,
+                    ) or truncated
+                    continue
                 payload = record.get("payload")
                 if not isinstance(payload, dict):
                     continue
-                ordinal = record.get("ordinal")
-                sequence = ordinal if type(ordinal) is int and 0 <= ordinal < 2**63 else records_read
                 item_type = None
                 item = None
                 if record_type == "event_msg" and isinstance(payload.get("type"), str):
@@ -261,10 +267,8 @@ def _read_rollout(
                                     child_ids.append(receiver)
                                 else:
                                     truncated = True
-            if records_read >= max_records:
-                if read_bytes < min(file_size, max_bytes):
-                    truncated = True
-            elif read_bytes >= max_bytes and file_size > read_bytes:
+            observed_size = os.fstat(handle.fileno()).st_size
+            if observed_size != file_size or observed_size > read_bytes:
                 truncated = True
     except SourceError:
         raise
@@ -281,8 +285,7 @@ def _read_rollout(
 def read_codex(path, identity, supplied_root, children_paths, limit):
     """Read only a verified Codex root and linked, explicitly supplied children.
 
-    Returns the same structural tuple as the SQLite source adapter. No message
-    text, tool arguments, tool results, or other transcript values are retained.
+    Returns structural evidence and coverage for the included JSONL records.
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 10_000:
         raise SourceError("invalid_limit")
@@ -298,6 +301,7 @@ def read_codex(path, identity, supplied_root, children_paths, limit):
      records_read, bytes_read, _root_handback) = _read_rollout(
         path, expected_identity=identity, max_records=limit, deadline=deadline,
     )
+    included_records = records_read
     child_by_id = {}
     for child_path in children_paths:
         remaining_records = limit - records_read
@@ -328,7 +332,8 @@ def read_codex(path, identity, supplied_root, children_paths, limit):
         if child_id not in expected_children or child_id in child_by_id:
             parse_failures += 1
             continue
-        child_by_id[child_id] = (child_messages, child_parts, _nested, handback)
+        included_records += child_records
+        child_by_id[child_id] = (child_messages, child_parts, _nested, handback and not child_truncated)
         parse_failures += child_errors
 
     reported_children = list(expected_children)
@@ -347,7 +352,7 @@ def read_codex(path, identity, supplied_root, children_paths, limit):
     for child_id in reported_children:
         captured = child_id in child_by_id and child_by_id[child_id][3]
         children.append({"session_id": child_id, "status": "captured" if captured else "missing"})
-        if captured:
+        if child_id in child_by_id:
             child_messages, child_parts, _nested, _handback = child_by_id[child_id]
             remaining_messages = max(0, limit - len(messages))
             remaining_parts = max(0, limit - len(parts))
@@ -356,4 +361,8 @@ def read_codex(path, identity, supplied_root, children_paths, limit):
             messages.extend(child_messages[:remaining_messages])
             parts.extend(child_parts[:remaining_parts])
 
-    return root_id, [root_id], messages, parts, children, truncated, parse_failures
+    record_coverage = {
+        "records_read": included_records,
+        "records_total": None if truncated else included_records,
+    }
+    return root_id, [root_id], messages, parts, children, truncated, parse_failures, record_coverage
