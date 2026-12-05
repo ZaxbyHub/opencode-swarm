@@ -11,6 +11,7 @@ const DOC = [
 	'~~~~',
 	'# Not a heading (tilde fence)',
 	'```',
+	'~~~',
 	'still fenced: a shorter or different marker does not close it',
 	'~~~~',
 	'last',

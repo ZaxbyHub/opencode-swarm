@@ -13,7 +13,7 @@ description: >
   this process.
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "2a46af11004f"
+  swarm-contract-digest: "d21818f12ff3"
 ---
 
 # Swarm PR Feedback
@@ -355,7 +355,7 @@ Classify every ledger item before fixing:
 | `DISPROVED` | Source, tests, or execution context prove the claim is false, unreachable, or already mitigated. |
 | `PRE_EXISTING` | The issue exists on the base branch and is not materially worsened by the PR. |
 | `NEEDS_MORE_EVIDENCE` | The claim (e.g., "council APPROVED") is unsupported by stored evidence (e.g., a missing or failed `.swarm/evidence/` artifact); more information is required before triage. |
-| `NEEDS_USER_DECISION` | The item requires a product, UX, compatibility, or scope choice that cannot be inferred, or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear. |
+| `NEEDS_USER_DECISION` | The item requires a product, UX, compatibility, or scope choice that cannot be inferred, or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear; that reason never counts as a no-change classification. |
 
 Verification checklist:
 

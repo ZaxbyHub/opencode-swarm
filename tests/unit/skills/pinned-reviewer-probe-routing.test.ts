@@ -85,7 +85,15 @@ describe('issue #3960 AC1 — pinned read-only reviewer and test-engineer probe 
 			.split(/\r?\n/)
 			.find((line) => line.startsWith('| `NEEDS_USER_DECISION` |'));
 		expect(row).toContain(
-			'or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear.',
+			'or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear; that reason never counts as a no-change classification.',
+		);
+		expect(
+			section(
+				read('.opencode/skills/issue-tracer/SKILL.md'),
+				'## Escalation Triggers',
+			),
+		).toContain(
+			'Phase 4.5 returns `BLOCKED` for a missing approved executor or complete runner receipt (straight to the user, no consult)',
 		);
 		const revision = section(
 			read('.opencode/skills/issue-tracer/references/critic-gate.md'),
