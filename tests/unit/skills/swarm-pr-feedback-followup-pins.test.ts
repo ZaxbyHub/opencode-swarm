@@ -135,8 +135,7 @@ describe('session-retrospective: extractor identity contract', () => {
 			'--until-ms',
 			'--first-message-sha256',
 			'at most seven days',
-			'four',
-			'big-endian bytes',
+			'four big-endian bytes',
 			'excluding hook and environment messages',
 			'do not widen the window',
 		]) {
@@ -146,12 +145,14 @@ describe('session-retrospective: extractor identity contract', () => {
 
 	test('Claude extractor protocol follows the analysis-only rule', () => {
 		const claude = read(RETRO);
-		expect(claude.indexOf('**Analysis only.**')).toBeLessThan(
-			claude.indexOf('## Bounded evidence extractor'),
+		const analysisOnly = claude.indexOf('**Analysis only.**');
+		const extractor = claude.indexOf('## Bounded evidence extractor');
+		const reconstruct = claude.indexOf(
+			'## 1. Reconstruct the session from its history',
 		);
-		expect(claude.indexOf('## Bounded evidence extractor')).toBeLessThan(
-			claude.indexOf('## 1. Reconstruct the session from its history'),
-		);
+		expect(analysisOnly).toBeGreaterThanOrEqual(0);
+		expect(extractor).toBeGreaterThan(analysisOnly);
+		expect(reconstruct).toBeGreaterThan(extractor);
 		expect(section(claude, '## Bounded evidence extractor')).toContain(
 			'no more than seven days apart',
 		);
