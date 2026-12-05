@@ -33,6 +33,21 @@ describe('skill-text helpers', () => {
 		expect(section(DOC, '## Next')).toBe('## Next\nafter');
 	});
 
+	test('a closing marker with trailing text does not close a fence; a backtick info string with a backtick does not open one', () => {
+		const doc = [
+			'## A',
+			'```ts',
+			'```not-a-close',
+			'## Still fenced',
+			'```',
+			'``` inline `code` ```',
+			'## B',
+		].join('\n');
+		const body = section(doc, '## A');
+		expect(body).toContain('## Still fenced');
+		expect(body).not.toContain('## B');
+	});
+
 	test('section throws on a missing heading', () => {
 		expect(() => section(DOC, '## Missing')).toThrow(
 			'heading not found: ## Missing',

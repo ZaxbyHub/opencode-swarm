@@ -26,12 +26,23 @@ export function section(text: string, heading: string): string {
 	let fence: string | null = null;
 	let end = lines.length;
 	for (let i = start + 1; i < lines.length; i++) {
-		const marker = lines[i].match(/^\s{0,3}(`{3,}|~{3,})/)?.[1];
-		if (marker) {
-			if (fence === null) fence = marker;
-			else if (marker[0] === fence[0] && marker.length >= fence.length)
+		const m = lines[i].match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+		if (m) {
+			const [, marker, rest] = m;
+			if (fence === null) {
+				// A backtick opener's info string may not contain a backtick.
+				if (!(marker[0] === '`' && rest.includes('`'))) {
+					fence = marker;
+					continue;
+				}
+			} else if (
+				marker[0] === fence[0] &&
+				marker.length >= fence.length &&
+				rest.trim() === ''
+			) {
 				fence = null;
-			continue;
+				continue;
+			}
 		}
 		if (fence !== null) continue;
 		const match = lines[i].match(/^(#+) /);
