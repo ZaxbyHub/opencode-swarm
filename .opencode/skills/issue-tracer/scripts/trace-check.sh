@@ -1058,7 +1058,7 @@ final_ledger_discharged() {
   section="$(normalize_terminal_cr "$final" | H="$heading" awk '$0 == ENVIRON["H"] { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
     lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
-    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | sed -E -e 's/(^|[^A-Za-z0-9-])[Cc][Aa][Nn]([[:space:]]+|-)[Nn][Oo][Tt]([^A-Za-z0-9]|$)/\1cannot\3/g' -e 's/(^|[^A-Za-z0-9-])[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/\1resolved/g' | grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
+    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | sed -E -e 's/(^|[^A-Za-z0-9-])[Cc][Aa][Nn]([[:space:]]+|-)[Nn][Oo][Tt]([[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]])/\1cannot\3/g' -e 's/(^|[^A-Za-z0-9-])[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/\1resolved/g' | grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
     grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' <<< "$lines" || missing="$missing $id"
   done <<< "$ids"
   if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi
