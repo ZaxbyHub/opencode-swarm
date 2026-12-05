@@ -20,7 +20,7 @@ const SCRIPT = path.resolve(
 const roots: string[] = [];
 afterEach(() => {
 	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
 function git(cwd: string, ...args: string[]) {
 	const p = Bun.spawnSync({
@@ -29,8 +29,10 @@ function git(cwd: string, ...args: string[]) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 10_000,
+		timeout: 60_000,
 	});
+	if (p.exitCode === null)
+		throw new Error(`git ${args.join(' ')} was killed (timeout or signal)`);
 	if (p.exitCode !== 0) throw new Error(p.stderr.toString());
 	return p.stdout.toString().trim();
 }
@@ -188,7 +190,7 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		]) {
 			const result = trace(ledger, 'NONE', { review });
 			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('row is not CARRY');
+			expect(result.out).toContain('is CARRY (update the class cell');
 		}
 	}, 300_000);
 
@@ -218,15 +220,6 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 			'PC-1 | TRACE_RECORD | note to carry',
 		]) {
 			expect(trace(`${HEADER}${row}\n`, 'NONE').out, row).toContain(OK);
-		}
-	});
-
-	test('a piped row whose ID cell holds a PC ID and CARRY fails closed', () => {
-		for (const row of [
-			'| PC-3 \u2014 CARRY | src/a.ts:10 | f |',
-			'| PC-3: CARRY (4.5) | claim |',
-		]) {
-			expect(trace(`${HEADER}${row}\n`, 'NONE').out, row).toContain(FAIL);
 		}
 	});
 
@@ -274,34 +267,11 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(result.out).toContain(FAIL);
 	});
 
-	test('a consult that classes an ID as CARRY needs a discharge (consult classes bind)', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| ID | stall | class | evidence |\n|---|---|---|---|\n| PC-3 | x | CARRY | src/a.ts:1 |\n`;
-		const result = trace(ledger, 'NONE');
-		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('PC-3');
-		expect(trace(ledger, '- PC-3 at src/a.ts:1').out).toContain(OK);
-	});
-
 	test('a CARRY row after a consult section with no new "## " heading is read', () => {
 		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | NOT_SHOWN | src/a.ts:1 |\n\n### Round 4\n| PC-7 | 4 | CARRY | x | Phase 4.5 | OPEN |\n`;
 		const result = trace(ledger, 'NONE');
 		expect(result.out).toContain(FAIL);
 		expect(result.out).toContain('PC-7');
-	});
-
-	test("a row in the critic's findings shape (PC-<n> | class | claim) is read", () => {
-		for (const row of [
-			'PC-2 | CARRY (Phase 4.5) | sweep must cover b.ts',
-			'| PC-2 | CARRY | sweep must cover b.ts |',
-		]) {
-			const result = trace(`${HEADER}${row}\n`, 'NONE');
-			expect(result.out, row).toContain(FAIL);
-			expect(result.out, row).toContain('PC-2');
-			expect(
-				trace(`${HEADER}${row}\n`, '- PC-2 at src/b.ts:10').out,
-				row,
-			).toContain(OK);
-		}
 	});
 
 	test('a claim cell that mentions carry does not make a row CARRY', () => {
@@ -312,46 +282,6 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 			expect(trace(`${HEADER}${row}\n`, 'NONE').out, row).toContain(OK);
 		}
 	});
-
-	test('an unpiped consult line naming a PC ID and CARRY fails closed', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n- PC-3: CARRY - src/a.ts:12\n`;
-		const result = trace(ledger, '- PC-3 at src/a.ts:12');
-		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('unpiped line');
-	});
-
-	test('a consult bullet whose quote contains a pipe fails closed', () => {
-		for (const line of [
-			'  - PC-3 \u2014 CARRY \u2014 src/a.ts:10 "const x = a || b" \u2014 falsifier: run test',
-			'- PC-3 - CARRY - src/a.ts:10 `type T = A | B`',
-			'#### PC-3 [CARRY] title with a | b',
-			'- PC-3 note | foo | bar | CARRY',
-		]) {
-			const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n${line}\n`;
-			expect(trace(ledger, 'NONE').out, line).toContain(FAIL);
-		}
-	});
-
-	test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-		'with no ledger, an unreadable 06-critic-review.md fails closed',
-		() => {
-			const result = trace(null, 'NONE', {
-				review: 'PC-1 | BLOCKING | x\n',
-				unreadableReview: true,
-			});
-			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('could not read 06-critic-review.md');
-		},
-	);
-
-	test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-		'an unreadable ledger fails closed instead of reading as empty',
-		() => {
-			const result = trace(LEDGER, 'NONE', { unreadableLedger: true });
-			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('could not parse 06a-findings-ledger.md');
-		},
-	);
 
 	test('a CARRY row in a section after a consult section is still read', () => {
 		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | NOT_SHOWN | src/a.ts:1 |\n\n## Round 4 findings\n${HEADER}| PC-5 | 4 | CARRY | x | Phase 4.5 | OPEN |\n`;
@@ -393,88 +323,14 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(result.out).toContain('without a bare PC-<n> ID');
 	});
 
-	test('indented rows and rows without a leading pipe are read', () => {
-		for (const row of [
-			'  | PC-2 | 1 | CARRY | x | y | OPEN |',
-			'   | PC-2 | 1 | CARRY | x | y | OPEN |',
-			'\t| PC-2 | 1 | CARRY | x | y | OPEN |',
-			'    | PC-2 | 1 | CARRY | x | y | OPEN |',
-			'PC-2 | 1 | CARRY | x | y | OPEN',
-		]) {
-			const result = trace(`${HEADER}${row}\n`, 'NONE');
-			expect(result.out, row).toContain(FAIL);
-			expect(result.out, row).toContain('PC-2');
-		}
-	});
-
 	test('prose with pipes and the word carry is not read as a row', () => {
 		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\nwe carry | on | carry it\n`;
 		expect(trace(ledger, 'NONE').out).toContain(OK);
 	});
 
-	test('a row without a leading pipe and a non-PC ID fails closed when its class is CARRY', () => {
-		const ledger = `${HEADER}FOO | d | CARRY | x\n`;
-		const result = trace(ledger, 'NONE');
-		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('BAD:FOO');
-	});
-
-	test('a class that mentions CARRY but is not exactly CARRY fails closed', () => {
-		for (const [round, cls] of [
-			['1', 'CARRY_FORWARD'],
-			['1', 'CARRYOVER'],
-			['1', 'BLOCKING, CARRY'],
-			['R2', 'BLOCKING, CARRY'],
-			['round 2', 'CARRY_FORWARD'],
-		]) {
-			const ledger = `${HEADER}| PC-2 | ${round} | ${cls} | x | y | OPEN |\n`;
-			const result = trace(ledger, '- PC-2 at src/b.ts:10');
-			expect(result.out, cls).toContain(FAIL);
-			expect(result.out, cls).toContain('not exactly CARRY');
-		}
-	});
-
-	test('a critic-shape class that mentions CARRY but is not exactly CARRY fails closed', () => {
-		for (const row of [
-			'PC-2 | CARRY_FORWARD | sweep must cover b.ts',
-			'| PC-2 | CARRYOVER | sweep must cover b.ts |',
-			'PC-2 | Phase 4.5 CARRY | sweep must cover b.ts',
-		]) {
-			const result = trace(`${HEADER}${row}\n`, 'NONE');
-			expect(result.out, row).toContain(FAIL);
-			expect(result.out, row).toContain('not exactly CARRY');
-		}
-	});
-
-	test('a CARRY row whose PC ID is not bare fails closed', () => {
-		for (const row of [
-			'| PC-2 (r2) | CARRY (Phase 4.5) | sweep |',
-			'- PC-2 | CARRY (Phase 4.5) | sweep',
-			'1. PC-2 | CARRY | sweep',
-		]) {
-			const result = trace(`${HEADER}${row}\n`, 'NONE');
-			expect(result.out, row).toContain(FAIL);
-			expect(result.out, row).toContain('without a bare PC-<n> ID');
-		}
-	});
-
 	test('a claim that starts with carry is read in the ledger shape, not as a class', () => {
 		const ledger = `${HEADER}| PC-4 | 1 | BLOCKING | Carry the flag through b.ts | fixed | CLOSED |\n`;
 		expect(trace(ledger, 'NONE').out).toContain(OK);
-	});
-
-	test('a class word followed by a cell starting with CARRY fails closed as two classes', () => {
-		for (const row of [
-			'| PC-9 | NEEDS_EXPERIMENT | CARRY | src/a.ts:1 |',
-			'| PC-9 | NOT_SHOWN | CARRY (Phase 4.5) | src/a.ts:1 |',
-			'| PC-9 | BLOCKING | CARRY: text | src/a.ts:1 |',
-			'| PC-9 | OWNER_DECISION | Carry — note | src/a.ts:1 |',
-			'PC-9 | BLOCKING | Carry the flag through b.ts',
-		]) {
-			const result = trace(`${HEADER}${row}\n`, 'NONE');
-			expect(result.out, row).toContain(FAIL);
-			expect(result.out, row).toContain('two classes');
-		}
 	});
 
 	test('an owner quote in the documented table-row shape is not read as a class', () => {

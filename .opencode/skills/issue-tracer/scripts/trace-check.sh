@@ -741,8 +741,10 @@ phase3() {
   check_headings "$trace/06-critic-review.md" '## Reviewed SHA / diff hash' '## Verdict' '## Check replay'
   trace_path_safe "$trace/05-fix-plan.md" file || return
   trace_path_safe "$trace/06-critic-review.md" file || return
-  awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## Round [0-9]+$/) found=1 } END { exit !found }' "$trace/06-critic-review.md" 2>/dev/null && rule_ok heading-round || rule_bad heading-round "missing ## Round N heading in $(basename "$trace/06-critic-review.md")"
+  awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## Round [0-9]+[ \t]*$/) found=1 } END { exit !found }' "$trace/06-critic-review.md" 2>/dev/null && rule_ok heading-round || rule_bad heading-round "missing ## Round N heading in $(basename "$trace/06-critic-review.md")"
   artifact_verdict_approved "$trace/06-critic-review.md" && rule_ok critic-verdict || rule_bad critic-verdict "06-critic-review.md Verdict section must be exactly APPROVE"
+  plan_progress_recorded
+  plan_owner_line
   trace_path_safe "$trace/07-approved-plan.md" file && rule_ok approved-plan || rule_bad approved-plan "missing or unsafe"
   # The checkpoint tree may be dirty relative to HEAD at Phase 3 (the fix is
   # not implemented yet), so the plan-critic gate row is bound to the current
@@ -1005,90 +1007,182 @@ phase46() {
     evidence_count="$(normalize_terminal_cr "$file" | grep -A100 '^## Acceptance criteria evidence$' | grep -c "$ac" || true)"
     [ "${evidence_count:-0}" -gt 0 ] && rule_ok "final-$ac" || rule_bad "final-$ac" "missing evidence"
   done < <(acceptance_ids)
-  final_carry_discharged "$file"
+  final_ledger_discharged "$file" final-carry-discharged CARRY '^CARRY([^A-Z]|$)' '## CARRY discharge' no
+  final_ledger_discharged "$file" final-trace-record-discharged TRACE_RECORD '^TRACE[ -]?RECORD([^A-Z]|$)' '## TRACE_RECORD discharge' yes
 }
-# Every CARRY row of 06a-findings-ledger.md must have a line under the final
-# critic's "## CARRY discharge" section that names the ID and a discharging
-# path:line; an undischarged CARRY ID is a NEEDS_REVISION item
-# (references/critic-gate.md "What blocks"). Every line containing '|' is read,
-# in every section: a consult's classes are binding (critic-gate.md "Only the
-# critic (or a consult) assigns a class"), so "## Consult" rows count too.
-# Leading spaces or tabs and the leading pipe are optional. A row whose first
-# cell is a PC-<n> ID is CARRY when its second cell starts with the word CARRY,
-# or its third cell does and the second is not another class word such as
-# BLOCKING; when the second cell is a class word and the third starts with the
-# word CARRY, the row has two classes and fails closed (so record a critic
-# finding whose claim begins with "carry" in the ledger shape) (case-insensitive, emphasis/backticks ignored), which covers both
-# the ledger shape (| ID | round | class | ...) and the critic's findings shape
-# (PC-<n> | class | claim). A line that is not a table row (no '|', or no
-# leading '|' and no bare PC-<n> first cell, such as a consult bullet whose
-# quote contains '||') that names a PC-<n> ID and CARRY fails closed
-# (classes must be table rows). A PC row whose class cell
-# (the second cell when it holds another class word such as BLOCKING or
-# mentions CARRY, else the third)
-# mentions CARRY without starting with it (CARRY_FORWARD, CARRYOVER,
-# "BLOCKING, CARRY") fails closed,
-# as does a row whose second or third cell is exactly CARRY but whose ID is not
-# a bare PC-<n> (or, for a piped row, whose third cell mentions CARRY), and a
-# line naming a PC-<n> ID whose second or third cell starts with CARRY but
-# whose first cell is not a bare ID ("PC-2 (r2)", "- PC-2", "1. PC-2"). Prose
-# with pipes ("we carry | on | carry it") is not a row. The path:line
-# must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not count.
-# A discharge line
-# must name exactly one PC-<n>; a line naming several discharges none of them.
-# The check is shape-only: whether the path:line really discharges the item
-# stays with the final critic.
-# Every PC-<n> ID on a 06-critic-review.md line that mentions carry needs a
-# ledger row (any class), so the approving round's CARRY findings cannot be
-# left out of the ledger, and an ID whose latest 06 finding (a
-# PC-<n> | class | claim row or a #### PC-<n> [CLASS] heading) is CARRY must
-# be a CARRY row of the ledger, so a reclassification cannot leave a stale class
-# (emphasis and underscores are ignored, a second cell that is not a class word
-# hands over to the third, as in the ledger's own | PC-<n> | round | class |
-# shape, and a row with no class word in either cell is skipped; prose
-# bullets and headings of other shapes are not read; any class starting with CARRY, CARRY_FORWARD included, counts,
-# a class that starts with other words, such as Phase 4.5 CARRY, takes its first
-# class word, and any other mention of CARRY in the class counts as CARRY). A ledger with no CARRY rows passes. With no ledger the rule passes only when
-# 06-critic-review.md names no PC-<n> ID together with CARRY: a round-1
-# APPROVE whose findings are all CARRY still needs the ledger, or its CARRY
-# IDs would never be checked.
-final_carry_discharged() {
-  local final="$1" ledger="$trace/06a-findings-ledger.md" review="$trace/06-critic-review.md" ids id section missing="" bad text review_ids="" rows unrecorded="" latest="" stale=""
-  if [ -e "$review" ] || [ -L "$review" ]; then
-    trace_path_safe "$review" file || { rule_bad final-carry-discharged "unsafe 06-critic-review.md"; return; }
-    text="$(normalize_terminal_cr "$review")" || { rule_bad final-carry-discharged "could not read 06-critic-review.md"; return; }
-    review_ids="$(printf '%s\n' "$text" | grep -E 'PC-[0-9]' | grep -Ei 'carry' | grep -Eo 'PC-[0-9]+' | sort -u || true)"
-    latest="$(set -o pipefail; printf '%s\n' "$text" | awk -F'|' 'function clean(x) { gsub(/[`*_]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return x } function norm(k) { k=toupper(k); if (k ~ /^(CARRY|(BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$))/) return k; if (match(k, /(^|[^A-Z0-9])(CARRY|BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$)/)) { k=substr(k, RSTART); sub(/^[^A-Z0-9]/, "", k); return k } if (k ~ /CARRY/) return "CARRY"; return "" } { line=$0; sub(/^[ \t]*([-*+][ \t]+|[0-9]+\.[ \t]+)?/, "", line); gsub(/[`*_]/, "", line); if (line ~ /^#+[ \t]+PC-[0-9]+[ \t]+\[[^]]+\]/) { id=line; sub(/^#+[ \t]+/, "", id); cls=id; sub(/[ \t].*/, "", id); sub(/^[^[]*\[/, "", cls); sub(/\].*/, "", cls); if (norm(clean(cls)) != "") last[id]=norm(clean(cls)); next } if (line !~ /\|/) next; sub(/^\|/, "", line); n=split(line, c, "|"); id=clean(c[1]); k=norm(clean(c[2])); if (k == "" && n >= 3) k=norm(clean(c[3])); if (id ~ /^PC-[0-9]+$/ && n >= 2 && k != "") last[id]=k } END { for (i in last) if (toupper(last[i]) ~ /^CARRY/) print i }' | sort -u)" || { rule_bad final-carry-discharged "could not parse 06-critic-review.md"; return; }
-  fi
+# Print the IDs of the 06a-findings-ledger.md rows (| ID | round | class | ...)
+# whose class cell, uppercased with Markdown emphasis, backticks and
+# underscores removed, matches the ERE in $2 (so TRACE_RECORD is matched as
+# TRACERECORD). A matching row whose ID is not a bare PC-<n> prints
+# "BAD:<id>". Rows are told apart by shape, not by where they sit: a row with
+# six or more cells, or whose last cell (the status) starts with OPEN, CLOSED
+# or REOPENED, is a ledger row and is always read, indented or not, in any
+# section. The status is read from the last cell, so a "|" inside a claim
+# does not hide it. Inside a "Consult" section (a heading of any level whose
+# text starts with "Consult", case-insensitive, up to the next heading
+# outside a code fence), shorter rows without a ledger status are the
+# helper's advisory output (critic-gate.md: consult classes are recorded
+# under "## Consult (round N)", never in a row's class cell) and are not
+# read. Rows inside code fences are read. Known limits: a row with no
+# leading "|" is not read, and a row of five or fewer cells with no status
+# inside a Consult section is skipped (neither matches the six-column schema).
+ledger_class_ids() {
+  normalize_terminal_cr "$1" | awk -F'|' -v want="$2" '/^[ \t]*(```|~~~)/ { fence = !fence; next } !fence && /^[ \t]*#+[ \t]/ { consult = (toupper($0) ~ /^[ \t]*#+[ \t]+CONSULT([ \t(:]|$)/); next } /^[ \t]*\|/ { id=$2; cls=$4; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; cells = n - 1; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", st); if (consult && cells < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
+}
+# carry_review_ids: for final-carry-discharged, read 06-critic-review.md and
+# set CARRY_REVIEW_IDS (every PC-<n> ID on a line that also names CARRY) and
+# CARRY_LATEST_IDS (IDs whose latest 06 finding is classed CARRY: read from a
+# "PC-<n> | class | claim" row, from the third cell when the second is not a
+# class word, as in the ledger's "| PC-<n> | round | class |" shape, or from a
+# "#### PC-<n> [CLASS]" heading; a leading list marker is ignored, so a
+# bulleted row is read like any other; prose without a "|" is not read. A class
+# that starts with other words takes its first class word, and any other
+# mention of CARRY counts as CARRY). Returns 1 with CARRY_REVIEW_ERR set when
+# the file is unsafe, unreadable or cannot be parsed (fails closed).
+carry_review_ids() {
+  local review="$trace/06-critic-review.md" text
+  CARRY_REVIEW_IDS=""; CARRY_LATEST_IDS=""; CARRY_REVIEW_ERR=""
+  [ -e "$review" ] || [ -L "$review" ] || return 0
+  trace_path_safe "$review" file || { CARRY_REVIEW_ERR="unsafe 06-critic-review.md"; return 1; }
+  text="$(normalize_terminal_cr "$review")" || { CARRY_REVIEW_ERR="could not read 06-critic-review.md"; return 1; }
+  CARRY_REVIEW_IDS="$(printf '%s\n' "$text" | grep -E 'PC-[0-9]' | grep -Ei 'carry' | grep -Eo 'PC-[0-9]+' | sort -u || true)"
+  CARRY_LATEST_IDS="$(set -o pipefail; printf '%s\n' "$text" | awk -F'|' 'function clean(x) { gsub(/[`*_]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return x } function norm(k) { k=toupper(k); if (k ~ /^(CARRY|(BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$))/) return k; if (match(k, /(^|[^A-Z0-9])(CARRY|BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$)/)) { k=substr(k, RSTART); sub(/^[^A-Z0-9]/, "", k); return k } if (k ~ /CARRY/) return "CARRY"; return "" } { line=$0; sub(/^[ \t]*([-*+][ \t]+|[0-9]+\.[ \t]+)?/, "", line); gsub(/[`*_]/, "", line); if (line ~ /^#+[ \t]+PC-[0-9]+[ \t]+\[[^]]+\]/) { id=line; sub(/^#+[ \t]+/, "", id); cls=id; sub(/[ \t].*/, "", id); sub(/^[^[]*\[/, "", cls); sub(/\].*/, "", cls); if (norm(clean(cls)) != "") last[id]=norm(clean(cls)); next } if (line !~ /\|/) next; sub(/^\|/, "", line); n=split(line, c, "|"); id=clean(c[1]); k=norm(clean(c[2])); if (k == "" && n >= 3) k=norm(clean(c[3])); if (id ~ /^PC-[0-9]+$/ && n >= 2 && k != "") last[id]=k } END { for (i in last) if (toupper(last[i]) ~ /^CARRY/) print i }' | sort -u)" || { CARRY_REVIEW_ERR="could not parse 06-critic-review.md"; return 1; }
+}
+# final_ledger_discharged <09 file> <rule> <class label> <class ERE> <section heading> <reject-open yes|no>
+# Every ledger row of the class (see ledger_class_ids) must have a line under
+# the final critic's discharge section that names the ID and carries a
+# path:line; an undischarged ID is a NEEDS_REVISION item
+# (references/critic-gate.md "What blocks" and "Trace-record findings").
+# - final-carry-discharged: CARRY rows, "## CARRY discharge".
+# - final-trace-record-discharged: TRACE_RECORD rows, "## TRACE_RECORD
+#   discharge"; a line for the ID marked open (case-insensitive: "open:",
+#   an OPEN cell, including a last cell with no closing pipe, "still open"
+#   in any position except "not still open" or a word such as
+#   "still open-source", or "not true") fails even when it also cites a
+#   path:line.
+# A matching row whose ID is not a bare PC-<n> fails closed. The path:line
+# must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not
+# count. A discharge line must name exactly one PC-<n> ID; a line naming two
+# discharges neither. No ledger, or a ledger with no rows of the class,
+# passes, except for CARRY (see carry_review_ids): a missing ledger fails
+# when 06-critic-review.md names a PC-<n> ID with CARRY, every such ID needs
+# a ledger row, and every ID whose latest 06 finding is CARRY needs a CARRY
+# row. A ledger or 06 file the rule cannot parse fails closed.
+final_ledger_discharged() {
+  local final="$1" rule="$2" label="$3" want="$4" heading="$5" reject_open="$6"
+  local ledger="$trace/06a-findings-ledger.md" ids id section lines missing="" open="" bad rows unrecorded="" stale=""
+  CARRY_REVIEW_IDS=""; CARRY_LATEST_IDS=""
+  if [ "$label" = CARRY ]; then carry_review_ids || { rule_bad "$rule" "$CARRY_REVIEW_ERR"; return; }; fi
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then
-    if [ -n "$review_ids" ]; then
-      rule_bad final-carry-discharged "06-critic-review.md names a PC-<n> ID with CARRY but 06a-findings-ledger.md is missing: record the findings ledger so its CARRY IDs are checked"; return
-    fi
-    rule_ok final-carry-discharged; return
+    [ -z "$CARRY_REVIEW_IDS" ] || { rule_bad "$rule" "06-critic-review.md names a PC-<n> ID with CARRY but 06a-findings-ledger.md is missing: record the findings ledger so its CARRY IDs are checked"; return; }
+    rule_ok "$rule"; return
   fi
-  trace_path_safe "$ledger" file || { rule_bad final-carry-discharged "unsafe 06a-findings-ledger.md"; return; }
-  ids="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' 'function clean(x) { gsub(/[`*_]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return x } function iscarry(x) { return toupper(x) ~ /^CARRY([^A-Z0-9]|$)/ } !/\|/ { if (toupper($0) ~ /CARRY/ && $0 ~ /PC-[0-9]/) print "BAD:unpiped line naming a PC ID and CARRY"; next } { line=$0; sub(/^[ \t]+/, "", line); s = (line ~ /^\|/) ? 2 : 1; id=clean($s); a=clean($(s+1)); b=clean($(s+2)); cls = (toupper(a) ~ /^(BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)/ || toupper(a) ~ /CARRY/) ? a : b; if (id ~ /^PC-[0-9]+$/) { if (iscarry(a) || (cls == b && iscarry(b))) print id; else if (iscarry(b)) print "BAD:" id " (two classes " a " and " b ")"; else if (toupper(cls) ~ /CARRY/) print "BAD:" id " (class " cls ")" } else if (($0 ~ /PC-[0-9]/ && (iscarry(a) || iscarry(b))) || toupper(a) == "CARRY" || toupper(b) == "CARRY" || (s == 2 && toupper(b) ~ /CARRY/) || (s == 1 && $0 ~ /PC-[0-9]/ && toupper($0) ~ /CARRY/) || (id ~ /PC-[0-9]/ && toupper(id) ~ /CARRY/)) print "BAD:" id }' | sort -u)" || { rule_bad final-carry-discharged "could not parse 06a-findings-ledger.md"; return; }
-  bad="$(printf '%s\n' "$ids" | grep '^BAD:' || true)"
-  if [ -n "$bad" ]; then rule_bad final-carry-discharged "CARRY row(s) in 06a-findings-ledger.md without a bare PC-<n> ID or with a class that is not exactly CARRY: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
-  if [ -n "$review_ids" ]; then
-    rows="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' '/\|/ { line=$0; sub(/^[ \t]+/, "", line); s = (line ~ /^\|/) ? 2 : 1; id=$s; gsub(/[`*_]/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", id); if (id ~ /^PC-[0-9]+$/) print id }' | sort -u)" || { rule_bad final-carry-discharged "could not parse 06a-findings-ledger.md"; return; }
-    while IFS= read -r id; do
-      printf '%s\n' "$rows" | grep -Fxq "$id" || unrecorded="$unrecorded $id"
-    done <<< "$review_ids"
-    [ -z "$unrecorded" ] || { rule_bad final-carry-discharged "06-critic-review.md names CARRY on a line with ID(s) that have no row in 06a-findings-ledger.md (record every round's findings, the approving round included):$unrecorded"; return; }
+  trace_path_safe "$ledger" file || { rule_bad "$rule" "unsafe 06a-findings-ledger.md"; return; }
+  ids="$(set -o pipefail; ledger_class_ids "$ledger" "$want")" || { rule_bad "$rule" "could not parse 06a-findings-ledger.md"; return; }
+  bad="$(grep '^BAD:' <<< "$ids" || true)"
+  if [ -n "$bad" ]; then rule_bad "$rule" "$label row(s) in 06a-findings-ledger.md without a bare PC-<n> ID: $(printf '%s' "$bad" | tr '\n' ' ')"; return; fi
+  if [ -n "$CARRY_REVIEW_IDS" ]; then
+    rows="$(set -o pipefail; normalize_terminal_cr "$ledger" | awk -F'|' '/^[ \t]*\|/ { id=$2; gsub(/[`*_]/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", id); if (id ~ /^PC-[0-9]+$/) print id }' | sort -u)" || { rule_bad "$rule" "could not parse 06a-findings-ledger.md"; return; }
+    while IFS= read -r id; do grep -Fxq -- "$id" <<< "$rows" || unrecorded="$unrecorded $id"; done <<< "$CARRY_REVIEW_IDS"
+    [ -z "$unrecorded" ] || { rule_bad "$rule" "06-critic-review.md names CARRY on a line with ID(s) that have no row in 06a-findings-ledger.md (record every round's findings, the approving round included):$unrecorded"; return; }
   fi
-  if [ -n "$latest" ]; then
-    while IFS= read -r id; do
-      printf '%s\n' "$ids" | grep -Fxq "$id" || stale="$stale $id"
-    done <<< "$latest"
-    [ -z "$stale" ] || { rule_bad final-carry-discharged "06-critic-review.md classes ID(s) CARRY in their latest finding but the 06a-findings-ledger.md row is not CARRY (update the class cell to the critic's latest class):$stale"; return; }
+  if [ -n "$CARRY_LATEST_IDS" ]; then
+    while IFS= read -r id; do grep -Fxq -- "$id" <<< "$ids" || stale="$stale $id"; done <<< "$CARRY_LATEST_IDS"
+    [ -z "$stale" ] || { rule_bad "$rule" "06-critic-review.md classes ID(s) CARRY in their latest finding but no 06a-findings-ledger.md row for them is CARRY (update the class cell to the critic's latest class):$stale"; return; }
   fi
-  [ -n "$ids" ] || { rule_ok final-carry-discharged; return; }
-  section="$(normalize_terminal_cr "$final" | awk '/^## CARRY discharge$/ { on=1; next } /^## / { on=0 } on')"
+  [ -n "$ids" ] || { rule_ok "$rule"; return; }
+  section="$(normalize_terminal_cr "$final" | H="$heading" awk '$0 == ENVIRON["H"] { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
-    printf '%s\n' "$section" | grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" | grep -Ev 'PC-[0-9]+.*PC-[0-9]+' | grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' || missing="$missing $id"
+    lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
+    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | sed -E 's/[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/resolved/g' | grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
+    grep -Ev 'PC-[0-9]+.*PC-[0-9]+' <<< "$lines" | grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' || missing="$missing $id"
   done <<< "$ids"
-  [ -z "$missing" ] && rule_ok final-carry-discharged || rule_bad final-carry-discharged "CARRY ID(s) without a discharging path:line under ## CARRY discharge in 09-final-critic.md:$missing"
+  if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi
+  rule_bad "$rule" "$label ID(s) under $heading in 09-final-critic.md:${missing:+ without a discharging path:line:$missing}${open:+ marked open:$open}"
+}
+# Phase 3 progress check (references/critic-gate.md "Progress check"): every
+# "## Round N" with N >= 2 in 06-critic-review.md (a heading suffix such as
+# "## Round 2 (delta)" is allowed; a round number may appear only once, and a
+# heading such as "## Round 2 responses" is not a round heading) must
+# carry the critic's "progress:" line with a non-empty body: the first line in
+# that round's section, up to the next "## Round" heading, that starts with
+# "progress:" (case-insensitive) once list markers, blockquote markers,
+# numbering, emphasis and backticks are removed. That line must be copied
+# verbatim under the "## Progress" section of 06a-findings-ledger.md (lines
+# normalized the same way). After the copied text the line may hold only the
+# CONVERGING/STALLED result (optionally after "->", "=>", "|", "-", ":", "(",
+# ",", an em dash or an arrow), so
+# a copy that extends the text ("open=1" vs "open=10", or extra fields) does
+# not count. Two rounds with the same progress text need two copies. Round 1
+# is never judged. A trace with rounds 2+ but no 06a-findings-ledger.md
+# predates the ledger protocol: WARN, not FAIL (same precedent as the
+# claim-recorded gate); a trace that has a ledger is held to the rule.
+plan_progress_recorded() {
+  local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n state text seen="" need have missing=""
+  rounds="$(normalize_terminal_cr "$review" | awk '
+    function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
+    cur >= 2 && !(cur in got) { l = norm($0); if (tolower(substr(l, 1, 9)) == "progress:") { body = substr(l, 10); sub(/^[ \t]+/, "", body); got[cur] = (body == "") ? "" : "progress: " body; empty[cur] = (body == "") } }
+    END { for (i = 1; i <= k; i++) { r = order[i]; st = (r in dup) ? "DUP" : !(r in got) ? "NONE" : empty[r] ? "EMPTY" : "OK"; print r "\t" st "\t" got[r] } }')"
+  [ -n "$rounds" ] || { rule_ok plan-progress-recorded; return; }
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-progress-recorded: 06-critic-review.md has round 2 or later but no 06a-findings-ledger.md (trace predates the findings ledger)"; return; fi
+  trace_path_safe "$ledger" file || { rule_bad plan-progress-recorded "unsafe 06a-findings-ledger.md"; return; }
+  section="$(normalize_terminal_cr "$ledger" | awk '/^## Progress([ \t]|$)/ { on=1; next } /^## / { on=0 } on { gsub(/[*`]/, ""); print }')"
+  while IFS=$'\t' read -r n state text; do
+    [ -n "$n" ] || continue
+    case "$state" in
+      DUP) missing="$missing round-$n(duplicate ## Round $n heading in 06-critic-review.md)"; continue ;;
+      NONE) missing="$missing round-$n(no progress: line in 06-critic-review.md)"; continue ;;
+      EMPTY) missing="$missing round-$n(empty progress: line in 06-critic-review.md)"; continue ;;
+    esac
+    seen="$seen$text"$'\n'
+    need="$(grep -cxF -- "$text" <<< "$seen" || true)"
+    have="$(T="$text" awk '{ t = ENVIRON["T"]; s = $0; sub(/^[-+> \t]*/, "", s); sub(/^[0-9]+[.)][ \t]*/, "", s); i = index(tolower(s), tolower(t)); if (i != 1) next; r = tolower(substr(s, i + length(t))); sub(/^[ \t]+/, "", r); sub(/[ \t]+$/, "", r); if (r == "" || r ~ /^(->|=>|\||-|:|,|—|→)?[ \t]*(converging|stalled)[ \t.]*$/ || r ~ /^\([ \t]*(converging|stalled)[ \t]*\)[ \t.]*$/) c++ } END { print c + 0 }' <<< "$section")"
+    [ "${have:-0}" -ge "${need:-1}" ] || missing="$missing round-$n"
+  done <<< "$rounds"
+  [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
+}
+# plan-owner-line: every "## Round N" of 06-critic-review.md carries a
+# non-empty "OWNER:" line (critic-gate.md findings template: "OWNER: <the one
+# question only the owner can answer>" or "OWNER: None"), so an owner question
+# cannot be dropped by leaving the line out. Emphasis, backticks and list,
+# blockquote or numbering markers are ignored. Round headings may carry
+# trailing whitespace. A code fence opens on ``` or ~~~ indented at most
+# three spaces (a backtick opener whose info string holds a backtick is
+# inline code, not a fence) and closes only on the same character, at
+# least the opener's length, with nothing after it but whitespace. Lines
+# inside a fence do not count; an unclosed fence, or a round heading inside
+# a fence (which the other phase 3 rules still read as a round), fails the
+# rule. Lines under a "## Round N <suffix>" heading
+# that is not a round (such as "## Round 1 responses") do not count, up to
+# the next "## " heading. Best effort: an OWNER: line quoted in prose, or
+# under any other later "## " heading, still counts. A trace without
+# 06a-findings-ledger.md predates the line and only gets a WARN; a new
+# round-1 trace with no findings has no ledger either, and cannot be told
+# apart from a legacy one, so it gets the same WARN.
+plan_owner_line() {
+  local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
+  local out problems msg
+  out="$(normalize_terminal_cr "$review" | awk '
+    function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
+    /^(   |  | )?(```|~~~)/ { s = $0; sub(/^ +/, "", s); c = substr(s, 1, 1); n = 0; while (substr(s, n + 1, 1) == c) n++; r = substr(s, n + 1)
+      if (!fence) { if (c == "`" && index(r, "`")) next; fence = 1; fc = c; fl = n; next }
+      if (c == fc && n >= fl && r ~ /^[ \t]*$/) { fence = 0; next } }
+    fence { if ($0 ~ /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/) fround = 1; next }
+    /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { order[++k] = $3 + 0; off = 0; next }
+    /^## Round [0-9]+/ { off = 1; next }
+    /^## / { off = 0 }
+    k && !off { l = norm($0); if (tolower(substr(l, 1, 6)) == "owner:") { b = substr(l, 7); sub(/^[ \t]+/, "", b); if (b != "") got[k] = 1 } }
+    END { for (i = 1; i <= k; i++) if (!(i in got)) printf " round-%d", order[i]
+      if (fence) printf "|unclosed code fence"; if (fround) printf "|## Round heading inside a code fence" }')"
+  missing="${out%%|*}"; problems=""
+  [ "$out" = "$missing" ] || problems="${out#*|}"
+  [ -n "$out" ] || { rule_ok plan-owner-line; return; }
+  msg=""
+  [ -z "$missing" ] || msg="no non-empty OWNER: line in 06-critic-review.md for$missing"
+  [ -z "$problems" ] || msg="${msg:+$msg; }${problems//|/; } in 06-critic-review.md"
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: $msg (trace predates the findings ledger)"; return; fi
+  rule_bad plan-owner-line "$msg"
 }
 phase5() {
   if is_already_fixed; then rule_ok obe-subset; return; fi
