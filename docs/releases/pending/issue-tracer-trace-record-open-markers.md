@@ -7,15 +7,13 @@ counted only when a closing `|` followed it. So `PC-3 still open, see
 10-pr-body.md:12` and a row ending in `| OPEN` passed, although
 `references/critic-gate.md` lists both as open markers. Both now fail, as do
 `still open at` and `(still open):`. Lines that only mention an open count, a
-reopened item, an `open-` path or prose ending in "no longer open" still pass.
-
-The issue-tracer `metadata.version` moves from 3.0.3 to 3.0.4 in the canonical
-`SKILL.md` and both adapter shims. The maintainer rule in
-`references/install.md` requires this bump for any canonical content edit, and
-the escalation-ladder change did not make it. A user-level copy at 3.0.3 now
-reports as stale in the version handshake.
+reopened item, an `open-` path, prose ending in "no longer open", or the whole
+words "not still open" still pass. A word that only ends in "not", as in
+`cannot still open:`, does not exempt the line. A true line that mentions
+"still open" as history, such as `true at a.ts:4 (was still open in round 2)`,
+now fails; write the discharge as `true (path:line)`.
 
 The pending release note for the CARRY ledger rule now describes the Consult
-section the way the shared parser reads it. Short rows with no status under a
-Consult heading are the helper's advisory output and are skipped. Ledger-shaped
-rows there are still read.
+section the way the shared parser reads it. Short rows whose status cell is not
+OPEN, CLOSED or REOPENED under a Consult heading are the helper's advisory
+output and are skipped. Ledger-shaped rows there are still read.
