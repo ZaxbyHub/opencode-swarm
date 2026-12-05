@@ -76,9 +76,9 @@ async function runOneTest(root: string, filePath: string): Promise<ValidationRep
 	});
 }
 
-function reportOutput(report: ValidationReport): string {
+function reportOutput(report: ValidationReport, includeReason = true): string {
 	return report.results
-		.flatMap((result) => [result.stdout ?? '', result.stderr ?? '', result.reason ?? ''])
+		.flatMap((result) => [result.stdout, result.stderr, includeReason ? result.reason : undefined])
 		.filter(Boolean)
 		.join('\n');
 }
@@ -103,6 +103,9 @@ async function main(): Promise<void> {
 		while (exitCodeForValidationStatus(report.status) !== 0 && attempt < MAX_RETRIES) {
 			attempt++;
 			console.warn(`Attempt ${attempt} failed, retrying (${attempt}/${MAX_RETRIES}): ${filePath}`);
+			// Keep captured diagnostics and the retry result ordered on stdout.
+			const output = reportOutput(report, false);
+			if (output) console.log(output);
 			report = await runOneTest(root, filePath);
 			if (exitCodeForValidationStatus(report.status) === 0) console.log(`Passed on retry ${attempt} (flaky): ${filePath}`);
 		}
