@@ -170,6 +170,41 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		expect(result.out).toContain('no row in 06a-findings-ledger.md');
 	});
 
+	test('a short non-ledger row, or a consult row behind a mismatched fence, is not a ledger row', () => {
+		const review = 'PC-3 | BLOCKING | was CARRY in round 1\n';
+		for (const tail of [
+			'| PC-3 | noted |\n',
+			'~~~\n```\n## Notes\n~~~\n## Consult (round 3)\n| PC-3 | CARRY | stall | a.ts:1 |\n',
+		]) {
+			const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n${tail}`;
+			const result = trace(ledger, 'NONE', { review });
+			expect(result.out).toContain(FAIL);
+			expect(result.out).toContain('no row in 06a-findings-ledger.md');
+		}
+	}, 120_000);
+
+	test('a backtick line inside a tilde fence does not end it (consult rows stay advisory)', () => {
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n~~~\n\`\`\`\n## Notes\n~~~\n## Consult (round 3)\n| PC-3 | 1 | CARRY | x |\n`;
+		expect(trace(ledger, 'NONE').out).toContain(OK);
+	});
+
+	test('a lower-case carry class in the ledger-shaped third cell is read', () => {
+		const review = '| PC-1 | 2 | carry | x |\n';
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		expect(trace(ledger, 'NONE', { review }).out).toContain(
+			'is CARRY (update the class cell',
+		);
+	});
+
+	test('a qualified class in the ledger-shaped third cell is read', () => {
+		const review =
+			'## Round 1\nPC-2 | BLOCKING | x\n## Round 2\n| PC-2 | 2 | Phase 4.5 CARRY | x |\n';
+		const ledger = `${HEADER}| PC-2 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		const result = trace(ledger, 'NONE', { review });
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('is CARRY (update the class cell');
+	});
+
 	test('a third cell that only mentions carry is not read as the latest class', () => {
 		const review = '| PC-2 | round 3 | resolved; no longer a carry |\n';
 		const ledger = `${HEADER}| PC-2 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
