@@ -669,7 +669,11 @@ function removeBoundCleanupTarget(
 	}
 }
 
-export const _test_exports = { cleanupFs, removeBoundCleanupTarget };
+export const _test_exports = {
+	cleanupFs,
+	cleanupLinkedArtifacts,
+	removeBoundCleanupTarget,
+};
 
 interface OpenCodeConfig {
 	plugin?: string[];
@@ -1586,26 +1590,24 @@ function cleanupLinkedArtifacts(
 		return null;
 	}
 	const resolved = safeRealpathSync(link, link);
-	if (
-		resolved === null ||
-		normalizePathForComparison(resolved) !== normalizePathForComparison(target)
-	) {
+	if (resolved === null || !isSameExistingPath(resolved, target)) {
 		return null;
 	}
 
-	// Unlink the alias only after the concrete target passes its cleanup guards.
-	// If unlink fails, both names survive and the next clean can retry. If the
-	// later target removal fails, its regular name remains available for cleanup.
+	// Unlink the alias after the preliminary target checks. The plain-prompts
+	// removal still checks the quarantined directory before deleting its contents.
+	// If unlink fails, leave the target for a later clean. Target removal failures
+	// can leave the directory at its original path or in the reported quarantine.
 	return cleanupBoundArtifact(
 		{
 			...targetSpec,
+			// A paired prompts directory inherits the legacy shape check in either direction.
 			requirePlainPromptsDir:
 				linkSpec.requirePlainPromptsDir || targetSpec.requirePlainPromptsDir,
 		},
 		(canonical, currentTarget) => {
 			if (
-				normalizePathForComparison(canonical) !==
-					normalizePathForComparison(target) ||
+				!isSameExistingPath(canonical, target) ||
 				!sameFileIdentity(targetBefore.parent, currentTarget.parent) ||
 				!sameFileIdentity(targetBefore.target, currentTarget.target)
 			) {
@@ -1620,6 +1622,7 @@ function cleanupLinkedArtifacts(
 			) {
 				throw new Error('link changed before deletion');
 			}
+			// The last identity check bounds the remaining path-based unlink window.
 			cleanupFs.unlinkSync(link);
 			console.log(`✓ Removed ${linkSpec.label} link: ${link}`);
 		},
@@ -1689,6 +1692,7 @@ function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
 	let hadTargets = false;
 	const handled = new Set<CleanupSpec>();
 	for (const candidate of legacySpecs) {
+		// The first spec of each kind is its live artifact, before legacy and backup entries.
 		const live = specs.find((spec) => spec.kind === candidate.kind);
 		if (live === undefined) continue;
 		const outcome =

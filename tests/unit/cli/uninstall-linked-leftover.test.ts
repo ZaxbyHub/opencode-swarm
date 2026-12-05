@@ -10,11 +10,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cliChildEnv } from '../../helpers/cli-child-env';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
+import {
+	shortPathOf,
+	tempVolumeHasShortNames,
+} from '../../helpers/win-short-path';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 const CLI_PATH = join(REPO_ROOT, 'src', 'cli', 'index.ts');
 const CLI_TIMEOUT_MS = 30_000;
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
+const SHORT_NAMES_SUPPORTED = await tempVolumeHasShortNames();
 
 async function runCLI(
 	args: string[],
@@ -103,8 +108,30 @@ describe('CLI uninstall --clean — linked live and leftover prompts', () => {
 		const result = await runCLI(['uninstall', '--clean'], env());
 
 		expect(result.exitCode).toBe(0);
-		expect(result.stdout).not.toContain('Refused to remove custom prompts');
+		expect(result.stdout).not.toContain('Refused to remove');
 		expect(existsSync(p.live)).toBe(false);
 		expect(() => lstatSync(p.leftover)).toThrow();
 	});
+
+	test.skipIf(!SHORT_NAMES_SUPPORTED)(
+		'pairs a junction when the host root uses a short path',
+		async () => {
+			const p = paths();
+			await mkdir(p.leftover, { recursive: true });
+			await writeFile(join(p.leftover, 'architect.md'), '# prompts\n');
+			symlinkSync(p.leftover, p.live, DIR_LINK_TYPE);
+			const shortHost = await shortPathOf(hostDir);
+			expect(shortHost.toLowerCase()).not.toBe(hostDir.toLowerCase());
+
+			const result = await runCLI(['uninstall', '--clean'], {
+				...env(),
+				OPENCODE_CONFIG_DIR: shortHost,
+			});
+
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout).not.toContain('Refused to remove');
+			expect(() => lstatSync(p.leftover)).toThrow();
+			expect(() => lstatSync(p.live)).toThrow();
+		},
+	);
 });

@@ -8,10 +8,11 @@
  * must stay bound to the exact canonical root its artifact belongs to.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, lstatSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, symlinkSync, writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cliChildEnv } from '../../helpers/cli-child-env';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 import {
 	shortPathOf,
@@ -24,6 +25,27 @@ const CLI_TIMEOUT_MS = 30_000;
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
 const SHORT_NAMES_SUPPORTED = await tempVolumeHasShortNames();
+
+function canCreateFileSymlink(): boolean {
+	if (process.platform !== 'win32') return true;
+	const dir = canonicalMkdtemp('opencode-swarm-unsplit-symlink-');
+	try {
+		const target = join(dir, 'target');
+		writeFileSync(target, '');
+		try {
+			symlinkSync(target, join(dir, 'link'), 'file');
+			return true;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === 'EPERM' || code === 'EACCES') return false;
+			throw error;
+		}
+	} finally {
+		safeRmRecursive(dir);
+	}
+}
+
+const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 
 async function runCLI(
 	args: string[],
@@ -97,7 +119,7 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 
 	// Windows file symlinks require Developer Mode or elevated privileges.
 	for (const direction of ['live', 'legacy'] as const) {
-		test.skipIf(process.platform === 'win32')(
+		test.skipIf(!FILE_SYMLINKS_SUPPORTED)(
 			`removes the ${direction} plugin config link and its counterpart`,
 			async () => {
 				const p = paths();
@@ -245,6 +267,8 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 
 		test('refuses a plugin-dir prompts link to a different host-dir entry', async () => {
 			const p = paths();
+			await mkdir(p.legacyPrompts, { recursive: true });
+			await writeFile(join(p.legacyPrompts, 'legacy.md'), '# legacy\n');
 			const unrelatedPrompts = join(hostDir, 'unrelated', 'opencode-swarm');
 			await mkdir(unrelatedPrompts, { recursive: true });
 			const marker = join(unrelatedPrompts, 'keep.md');
@@ -255,6 +279,9 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 
 			expect(result.exitCode).toBe(0);
 			expect(result.stdout).toContain('Refused to remove custom prompts');
+			expect(result.stdout).toContain('Removed legacy custom prompts');
+			expect(existsSync(p.legacyPrompts)).toBe(false);
+			expect(lstatSync(p.prompts).isSymbolicLink()).toBe(true);
 			expect(await readFile(marker, 'utf8')).toBe('# keep\n');
 		});
 	});

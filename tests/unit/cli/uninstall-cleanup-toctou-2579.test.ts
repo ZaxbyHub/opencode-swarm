@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { _test_exports } from '../../../src/cli/index.js';
+import { _test_exports, isSafePromptsDir } from '../../../src/cli/index.js';
 import { _internals as atomicInternals } from '../../../src/utils/atomic-write.js';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
@@ -87,6 +87,112 @@ describe('CLI cleanup target revalidation (#2579)', () => {
 		expect(result.error).toContain('target or parent changed before deletion');
 		expect(fs.existsSync(target)).toBe(true);
 	});
+});
+
+test('a before-remove error refuses cleanup and preserves the target', () => {
+	const { configDir, target } = makeTarget();
+	const result = _test_exports.removeBoundCleanupTarget(
+		target,
+		configDir,
+		'file',
+		false,
+		() => {
+			throw new Error('injected before-remove failure');
+		},
+	);
+
+	expect(result).toEqual({
+		ok: false,
+		error: 'injected before-remove failure',
+	});
+	expect(fs.readFileSync(target, 'utf8')).toBe('{}\n');
+});
+
+test('rechecks the target identity after the before-remove callback', () => {
+	const { configDir, target } = makeTarget();
+	const realLstat = _test_exports.cleanupFs.lstatSync;
+	const result = _test_exports.removeBoundCleanupTarget(
+		target,
+		configDir,
+		'file',
+		false,
+		() => {
+			_test_exports.cleanupFs.lstatSync = (candidate) => {
+				const stat = realLstat(candidate);
+				return candidate === target ? withNewInode(stat) : stat;
+			};
+		},
+	);
+
+	expect(result).toEqual({
+		ok: false,
+		error: 'target or parent changed during link cleanup',
+	});
+	expect(fs.readFileSync(target, 'utf8')).toBe('{}\n');
+});
+
+function withNewInode(stat: fs.Stats): fs.Stats {
+	return new Proxy(stat, {
+		get(current, property) {
+			if (property === 'ino') return current.ino + 1;
+			return Reflect.get(current, property);
+		},
+	});
+}
+
+describe('linked cleanup refusal', () => {
+	function makePair() {
+		const { configDir: liveRoot } = makeTarget();
+		const { configDir: legacyRoot } = makeTarget();
+		const alias = path.join(liveRoot, 'opencode-swarm');
+		const target = path.join(legacyRoot, 'opencode-swarm');
+		const marker = path.join(target, 'coder.md');
+		fs.mkdirSync(target);
+		fs.writeFileSync(marker, '# keep\n');
+		fs.symlinkSync(
+			target,
+			alias,
+			process.platform === 'win32' ? 'junction' : 'dir',
+		);
+		return { alias, target, marker, liveRoot, legacyRoot };
+	}
+
+	for (const changed of ['target', 'alias'] as const) {
+		test(`refuses before unlink when the ${changed} identity changes`, () => {
+			const pair = makePair();
+			const entry = changed === 'target' ? pair.target : pair.alias;
+			const realLstat = _test_exports.cleanupFs.lstatSync;
+			let entryChecks = 0;
+			_test_exports.cleanupFs.lstatSync = (candidate) => {
+				const stat = realLstat(candidate);
+				return candidate === entry && entryChecks++ > 0
+					? withNewInode(stat)
+					: stat;
+			};
+
+			const result = _test_exports.cleanupLinkedArtifacts(
+				{
+					label: 'custom prompts',
+					target: pair.alias,
+					root: pair.liveRoot,
+					kind: 'directory',
+					guard: isSafePromptsDir,
+				},
+				{
+					label: 'legacy custom prompts',
+					target: pair.target,
+					root: pair.legacyRoot,
+					kind: 'directory',
+					guard: isSafePromptsDir,
+					requirePlainPromptsDir: true,
+				},
+			);
+
+			expect(result).toBe('refused');
+			expect(fs.lstatSync(pair.alias).isSymbolicLink()).toBe(true);
+			expect(fs.readFileSync(pair.marker, 'utf8')).toBe('# keep\n');
+		});
+	}
 });
 
 describe('plain-prompts directory delete is never recursive', () => {
