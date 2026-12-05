@@ -1041,7 +1041,8 @@ ledger_class_ids() {
 #   in any position except the whole words "not still open" ("not" after a
 #   letter, digit, hyphen or "can" does not count) or a word such as
 #   "still open-source", "not true", "status: open" in any case, or the
-#   upper-case word OPEN anywhere (not touching a letter or digit), as in
+#   upper-case word OPEN anywhere (not touching a letter or digit, and not
+#   joined by a hyphen to a following word such as OPEN-SOURCE), as in
 #   "OPEN, see" or "OPEN (see") fails
 #   even when it also cites a path:line. Lower-case prose such as "no
 #   longer open" or "reopened" is not read as open. "still open" in
