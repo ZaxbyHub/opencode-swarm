@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { tmpdir } from 'node:os';
+import { canonicalTmpDir } from '../../helpers/tmpdir';
 import { readRepoFile, section, sectionFlat } from './skill-text';
 
 const DOC = [
@@ -79,7 +79,7 @@ describe('skill-text helpers', () => {
 	test('readRepoFile resolves from the repository root, not the cwd', () => {
 		const original = process.cwd();
 		try {
-			process.chdir(tmpdir());
+			process.chdir(canonicalTmpDir());
 			expect(JSON.parse(readRepoFile('package.json')).name).toBe(
 				'opencode-swarm',
 			);
