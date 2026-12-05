@@ -90,7 +90,7 @@ Use \\\`bun:test\\\` for all tests.  // renders as: Use \`bun:test\` (backslashe
 
 ## The invariant-audit gate (PR-time)
 
-Every PR that touches a relevant area must include an `## Invariant audit` section in its description. The format is in `AGENTS.md` ("Invariant audit required in PRs"). The `commit-pr` skill enforces this gate before push/PR — load it before committing.
+Every PR must include an `## Invariant audit` section in its description. The format is in `AGENTS.md` ("Invariant audit required in PRs"). The `commit-pr` skill enforces this gate before push/PR — load it before committing.
 
 If you cannot prove a touched invariant from source and test output, **do not push**.
 

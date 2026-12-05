@@ -97,6 +97,32 @@ The full v1→v2 surface mapping (including known per-surface deltas) is in [doc
 
 ---
 
+## Upgrading and the plugin cache
+
+OpenCode caches plugins and does not pull a newer version from npm when it restarts. Once the plugin is cached, OpenCode keeps using that copy on every launch. To upgrade, refresh the cache with one of:
+
+```bash
+bunx opencode-swarm update     # cache-only refresh, then restart OpenCode
+bunx opencode-swarm install    # full reinstall (re-asserts config), then restart OpenCode
+```
+
+Both commands clear the known cache layouts listed below and the OpenCode lock files, so the next start resolves the latest package. Only `update` also discovers and clears version-pinned cache directories such as `opencode-swarm@7.143.1` (`discoverVersionPinnedCachePaths` in `src/config/cache-paths.ts`); `install` does not, so use `update` when a version-pinned cache is the stale copy. The lock files are `bun.lock` and `bun.lockb` under the OpenCode cache directory, and `package-lock.json` under the plugin config directory.
+
+The cache directories checked (from `getPluginCachePaths` in `src/config/cache-paths.ts`), where `<cache>` is `$XDG_CACHE_HOME` or `~/.cache`:
+
+| Layout | Path |
+|--------|------|
+| Current OpenCode layout | `<cache>/opencode/node_modules/opencode-swarm/` |
+| Package cache | `<cache>/opencode/packages/opencode-swarm@latest/` |
+| Older package cache | `<cache>/opencode/packages/opencode-swarm/` |
+| Plugin config directory (older Linux, devcontainers, Codespaces) | `$XDG_CONFIG_HOME/opencode/node_modules/opencode-swarm/`, or `~/.config/opencode/node_modules/opencode-swarm/` when `XDG_CONFIG_HOME` is unset |
+| macOS | the same three `opencode/...` layouts under `~/Library/Caches/` |
+| Windows | the same three `opencode\...` layouts under `%LOCALAPPDATA%`, plus `%APPDATA%\opencode\node_modules\opencode-swarm\` |
+
+`/swarm diagnose` reports the running version and, when the background check has run, the latest version on npm, so you can tell whether the cache is stale. To turn the background check off, set `version_check: false` in `opencode-swarm.json`.
+
+---
+
 ## Configuration Reference
 
 ### Model Assignment
