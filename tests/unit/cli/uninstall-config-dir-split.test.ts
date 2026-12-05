@@ -8,10 +8,11 @@
  * must stay bound to the exact canonical root its artifact belongs to.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, symlinkSync } from 'node:fs';
+import { existsSync, lstatSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { cliChildEnv } from '../../helpers/cli-child-env';
+import { canCreateFileSymlink } from '../../helpers/file-symlink-capability';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 import {
 	shortPathOf,
@@ -24,6 +25,8 @@ const CLI_TIMEOUT_MS = 30_000;
 const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 
 const SHORT_NAMES_SUPPORTED = await tempVolumeHasShortNames();
+
+const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 
 async function runCLI(
 	args: string[],
@@ -94,6 +97,44 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 			backup: join(hostDir, 'opencode.swarm-install-backup.json'),
 		};
 	}
+
+	// Windows file symlinks require Developer Mode or elevated privileges.
+	for (const direction of ['live', 'legacy'] as const) {
+		test.skipIf(!FILE_SYMLINKS_SUPPORTED)(
+			`removes the ${direction} plugin config link and its counterpart`,
+			async () => {
+				const p = paths();
+				const [alias, target] =
+					direction === 'live'
+						? [p.plugin, p.legacyPlugin]
+						: [p.legacyPlugin, p.plugin];
+				await writeFile(target, '{}\n');
+				symlinkSync(target, alias, 'file');
+
+				const result = await runCLI(['uninstall', '--clean'], env());
+
+				expect(result.exitCode).toBe(0);
+				expect(result.stdout).not.toContain('Refused to remove');
+				expect(() => lstatSync(alias)).toThrow();
+				expect(() => lstatSync(target)).toThrow();
+			},
+		);
+	}
+
+	test('preserves a linked prompts pair when the target has unrelated files', async () => {
+		const p = paths();
+		await mkdir(p.prompts, { recursive: true });
+		const marker = join(p.prompts, 'keep.txt');
+		await writeFile(marker, 'keep');
+		symlinkSync(p.prompts, p.legacyPrompts, DIR_LINK_TYPE);
+
+		const result = await runCLI(['uninstall', '--clean'], env());
+
+		expect(result.exitCode).toBe(0);
+		expect(result.stdout).toContain('not a prompts directory');
+		expect(lstatSync(p.legacyPrompts).isSymbolicLink()).toBe(true);
+		expect(await readFile(marker, 'utf8')).toBe('keep');
+	});
 
 	async function writeAllArtifacts() {
 		const p = paths();
@@ -205,21 +246,24 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 			expect(await readFile(outsideMarker, 'utf8')).toBe('keep\n');
 		});
 
-		test('a plugin-dir prompts link into the host dir is refused (no cross-root binding)', async () => {
+		test('refuses a plugin-dir prompts link to a different host-dir entry', async () => {
 			const p = paths();
 			await mkdir(p.legacyPrompts, { recursive: true });
-			await writeFile(join(p.legacyPrompts, 'keep.md'), '# keep\n');
-			// <plugin dir>/opencode-swarm -> <host dir>/opencode-swarm: a valid
-			// prompts dir, but under the WRONG root for the plugin-dir target.
-			symlinkSync(p.legacyPrompts, p.prompts, DIR_LINK_TYPE);
+			await writeFile(join(p.legacyPrompts, 'legacy.md'), '# legacy\n');
+			const unrelatedPrompts = join(hostDir, 'unrelated', 'opencode-swarm');
+			await mkdir(unrelatedPrompts, { recursive: true });
+			const marker = join(unrelatedPrompts, 'keep.md');
+			await writeFile(marker, '# keep\n');
+			symlinkSync(unrelatedPrompts, p.prompts, DIR_LINK_TYPE);
 
 			const result = await runCLI(['uninstall', '--clean'], env());
 
 			expect(result.exitCode).toBe(0);
 			expect(result.stdout).toContain('Refused to remove custom prompts');
-			// The legacy pass then removes the real host-dir directory under its
-			// own root, which is the correct binding for it.
 			expect(result.stdout).toContain('Removed legacy custom prompts');
+			expect(existsSync(p.legacyPrompts)).toBe(false);
+			expect(lstatSync(p.prompts).isSymbolicLink()).toBe(true);
+			expect(await readFile(marker, 'utf8')).toBe('# keep\n');
 		});
 	});
 

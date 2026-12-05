@@ -10,11 +10,12 @@
  * are reported, not moved.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, symlinkSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { loadAgentPrompt, loadPluginConfig } from '../../../src/config/loader';
 import { cliChildEnv } from '../../helpers/cli-child-env';
+import { canCreateFileSymlink } from '../../helpers/file-symlink-capability';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
@@ -25,20 +26,6 @@ const DIR_LINK_TYPE = process.platform === 'win32' ? 'junction' : 'dir';
 // proves no such warning was printed.
 const LEGACY_NOTICE = 'The installer did not change or move it';
 
-/** File symlinks need a privilege on Windows (EPERM without it). */
-function canCreateFileSymlink(): boolean {
-	const dir = canonicalMkdtemp('opencode-swarm-split-symprobe-');
-	try {
-		writeFileSync(join(dir, 'target'), '');
-		symlinkSync(join(dir, 'target'), join(dir, 'link'), 'file');
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EPERM') return false;
-		throw error;
-	} finally {
-		rmSync(dir, { recursive: true, force: true });
-	}
-}
 const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 
 async function runCLI(
