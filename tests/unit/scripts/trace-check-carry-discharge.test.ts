@@ -162,6 +162,20 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		}
 	});
 
+	test('a consult row does not stand in for the ledger row of a 06 CARRY ID', () => {
+		const review = 'PC-3 | BLOCKING | was CARRY in round 1\n';
+		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n\n## Consult (round 3)\n| PC-3 | CARRY | stall | a.ts:1 |\n`;
+		const result = trace(ledger, 'NONE', { review });
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('no row in 06a-findings-ledger.md');
+	});
+
+	test('a third cell that only mentions carry is not read as the latest class', () => {
+		const review = '| PC-2 | round 3 | resolved; no longer a carry |\n';
+		const ledger = `${HEADER}| PC-2 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
+		expect(trace(ledger, 'NONE', { review }).out).toContain(OK);
+	});
+
 	test('a CARRY finding in 06 with a ledger row is checked against the ledger', () => {
 		const review =
 			'## Verdict\nAPPROVE\n## Findings\nPC-2 | CARRY (Phase 4.5) | sweep\n';
