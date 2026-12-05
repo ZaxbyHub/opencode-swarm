@@ -1064,8 +1064,8 @@ final_ledger_discharged() {
     lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
     if [ "$reject_open" = yes ]; then
       norm="$(tr -d '*_`' <<< "$lines" | sed -E -e 's/(^|[^A-Za-z0-9-])[Cc][Aa][Nn]([[:space:]]+|-)[Nn][Oo][Tt]([[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]])/\1cannot\3/g' -e 's/(^|[^A-Za-z0-9-])[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/\1resolved/g')"
-      if grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true|status[[:space:]]*[:=|][[:space:]]*open([^A-Za-z-]|$))' <<< "$norm" \
-        || grep -Eq '(^|[^A-Za-z])OPEN([^A-Za-z-]|-([[:space:]]|$)|$)' <<< "$norm"; then open="$open $id"; continue; fi
+      if grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true|status[[:space:]]*[:=|][[:space:]]*open([^A-Za-z0-9-]|$))' <<< "$norm" \
+        || grep -Eq '(^|[^A-Za-z0-9])OPEN([^A-Za-z0-9-]|-([[:space:]]|$)|$)' <<< "$norm"; then open="$open $id"; continue; fi
     fi
     grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' <<< "$lines" || missing="$missing $id"
   done <<< "$ids"
