@@ -13,7 +13,7 @@ description: >
   this process.
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "b467612d8afc"
+  swarm-contract-digest: "6543dc419575"
 ---
 
 # Swarm PR Feedback
@@ -130,8 +130,7 @@ The handoff artifact is triage input, not standing authorization to change code.
 
 ## Runtime Capability Profiles
 
-This skill runs on any agent harness. Detect the active profile from the
-actual tool list before triage — the same three profiles defined in
+This skill runs on any agent harness. Detect the active profile from the actual tool list before triage — the same three profiles defined in
 `../swarm-pr-review/SKILL.md` (Runtime Capability Profiles):
 
 - **Profile A — mechanical PR-feedback controller.** The plugin's tools are
@@ -153,9 +152,7 @@ actual tool list before triage — the same three profiles defined in
   reasoning, plus explicit disclosure in the closure ledger that gate
   independence was procedural.
 
-Controller-tool absence is NOT a blocker; Profiles B and C are first-class
-execution paths. BLOCKED is reserved for bypassing an active controller and
-for verification or coverage gaps that stay unclosable after bounded retries.
+Controller-tool absence is NOT a blocker; Profiles B and C are first-class execution paths. BLOCKED is reserved for bypassing an active controller and for verification or coverage gaps that stay unclosable after bounded retries.
 
 > **Subagent liveness watchdog — orchestrator-owned.** Check every outstanding child at least every **5 minutes**, including while other lanes run, using nonblocking status/output polls and transcript-delta inspection; absence of a completion notification is not evidence of a stall. Record each child's last **work-bearing progress** and current operation. At **10 minutes without work-bearing progress**: request a checkpoint where supported and inspect the pending operation (start time, command, declared timeout, logs). At **15 minutes without progress**, if there is neither a checkpoint nor an inspectable bounded long-running operation: preserve artifacts, stop the child, confirm termination, and fresh-dispatch the same scope (do not resume the stalled context). One fresh retry, then one alternate compatible model/provider route (retaining role and independence); if recovery fails or no permitted independent route exists, report **BLOCKED**, never APPROVE. A declared long-running operation may continue to its recorded deadline with five-minute checks; it must not receive unbounded extensions. **Productive long lanes are never killed for elapsed lifetime alone** — the discriminator is advancing evidence or an inspectable bounded operation, not duration. Recovery reports record the replacement's resolved model, route, and prompt delta.
 

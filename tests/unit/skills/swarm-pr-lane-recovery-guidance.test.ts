@@ -2,11 +2,17 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 
 const review = readFileSync(
-	'.opencode/skills/swarm-pr-review/SKILL.md',
+	new URL(
+		'../../../.opencode/skills/swarm-pr-review/SKILL.md',
+		import.meta.url,
+	),
 	'utf8',
 );
 const feedback = readFileSync(
-	'.opencode/skills/swarm-pr-feedback/SKILL.md',
+	new URL(
+		'../../../.opencode/skills/swarm-pr-feedback/SKILL.md',
+		import.meta.url,
+	),
 	'utf8',
 );
 
