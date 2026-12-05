@@ -557,8 +557,12 @@ async function reconcileLaneKnowledgeReceipts(
 			directory,
 			// Memberships bind to the SUBAGENT (lane) session — the transform-path
 			// injector commits with the child session id, so the query key must be
-			// the child id, never the parent's.
+			// the child id, never the parent's. Exception (2026-12-05 field
+			// incident): subagent-tool dispatches stamp delegate_directive
+			// memberships with the PARENT session; collectLaneDelegateAcks falls
+			// back to the parent when the child query is empty.
 			sessionId: record.subagentSessionId,
+			parentSessionId: record.parentSessionId ?? undefined,
 			agent: record.swarmPrefixedAgent,
 			transcript: observations.transcript,
 			replay,
