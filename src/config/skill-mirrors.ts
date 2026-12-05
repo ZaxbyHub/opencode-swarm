@@ -394,13 +394,14 @@ export const ADDITIONAL_SKILL_MIRROR_CONTRACTS: Array<{
 	},
 	{
 		slug: 'session-retrospective',
-		kind: 'agents-only',
+		kind: 'divergent',
+		canonical: '.opencode',
 		extraIdenticalPaths: [
 			'.claude/skills/session-retrospective/SKILL.md',
 			'.agents/skills/session-retrospective/SKILL.md',
 		],
 		reason:
-			'Repo-internal .claude+.agents skill with no .opencode counterpart. .claude is the canonical retrospective protocol. .agents is the harness-neutral adapter that ZCode and Codex load, since ZCode scans only .zcode/skills and .agents/skills. It is not bundled: a new .opencode skill would need a package.json#files entry, which ordinary PRs cannot edit.',
+			'The .opencode adapter and bounded Python extractor ship together in the generated dist asset tree. .claude carries the retrospective protocol, and .agents is the repo-local ZCode and Codex adapter.',
 	},
 	{
 		slug: 'tech-debt-ci-review',

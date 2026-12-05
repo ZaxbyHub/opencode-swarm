@@ -5,6 +5,11 @@ import { advisoryWarn } from '../services/warning-buffer.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { log } from '../utils/logger.js';
 import { withTimeout } from '../utils/timeout.js';
+import {
+	GENERATED_BUNDLED_SKILLS_ROOT,
+	RETROSPECTIVE_EXTRACTOR_FILES,
+	RETROSPECTIVE_SKILL,
+} from './retrospective-assets.js';
 export const BUNDLED_PROJECT_SKILLS = [
 	'brainstorm',
 	'specify',
@@ -48,6 +53,7 @@ export const BUNDLED_PROJECT_SKILLS = [
 	'issue-tracer',
 	'orchestrating-subagents',
 	'durable-session-state',
+	RETROSPECTIVE_SKILL,
 ] as const;
 export type BundledProjectSkill = (typeof BUNDLED_PROJECT_SKILLS)[number];
 /**
@@ -558,14 +564,44 @@ async function performBundledProjectSkillSyncAsync(
 		}
 		skillsDirValidated = true;
 		for (const slug of BUNDLED_PROJECT_SKILLS) {
-			const sourceDir = path.join(sourceRoot, slug);
+			const generated = slug === RETROSPECTIVE_SKILL;
+			const slugRoot = generated
+				? path.join(packageRoot, GENERATED_BUNDLED_SKILLS_ROOT)
+				: sourceRoot;
+			if (
+				generated &&
+				(!(await ensureNotSymlinkedDirectoryAsync(
+					path.join(packageRoot, 'dist'),
+				)) ||
+					!(await ensureNotSymlinkedDirectoryAsync(slugRoot)))
+			) {
+				throw new Error(
+					'refusing to copy symlinked generated skill source root',
+				);
+			}
+			const sourceDir = path.join(slugRoot, slug);
 			const sourceSkill = path.join(sourceDir, 'SKILL.md');
 			const destDir = path.join(skillsDir, slug);
-			if (!(await pathExistsAsync(sourceSkill))) continue;
+			if (!(await pathExistsAsync(sourceSkill))) {
+				if (
+					generated &&
+					(await pathExistsAsync(path.join(packageRoot, 'dist', 'index.js')))
+				) {
+					throw new Error('missing packaged retrospective skill');
+				}
+				continue;
+			}
 			if (!(await ensureNotSymlinkedDirectoryAsync(sourceDir))) {
 				throw new Error('refusing to copy symlinked bundled skill directory');
 			}
 			if (!(await ensureNotSymlinkedDirectoryAsync(destDir))) continue;
+			if (generated) {
+				for (const name of RETROSPECTIVE_EXTRACTOR_FILES) {
+					if (!(await pathExistsAsync(path.join(sourceDir, 'scripts', name)))) {
+						throw new Error(`missing packaged retrospective asset: ${name}`);
+					}
+				}
+			}
 			await copyBundledDirectoryBoundedAsync(sourceDir, destDir);
 			// Success is a routine, expected, non-advisory event (the sync is
 			// best-effort by design). Emit ONLY through the debug-gated logger so

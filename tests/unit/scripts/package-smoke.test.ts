@@ -57,12 +57,21 @@ const requiredProjectSkillSlugs = [
 	'issue-tracer',
 	'orchestrating-subagents',
 	'durable-session-state',
+	'session-retrospective',
 ];
 
+const retrospectiveAssetPaths = [
+	'SKILL.md',
+	'scripts/retrospective-extract.py',
+	'scripts/retrospective_common.py',
+	'scripts/retrospective_sources.py',
+	'scripts/retrospective_codex.py',
+].map((name) => `dist/bundled-skills/session-retrospective/${name}`);
+
 const expectedProjectSkillFiles = [
-	...requiredProjectSkillSlugs.map(
-		(slug) => `.opencode/skills/${slug}/SKILL.md`,
-	),
+	...requiredProjectSkillSlugs
+		.filter((slug) => slug !== 'session-retrospective')
+		.map((slug) => `.opencode/skills/${slug}/SKILL.md`),
 	'.opencode/skills/codebase-review-swarm/assets/jsonl-schemas.md',
 	'.opencode/skills/codebase-review-swarm/assets/review-report-template.md',
 	'.opencode/skills/codebase-review-swarm/references/review-protocol-v8.2.md',
@@ -81,6 +90,7 @@ const baseFiles = [
 	'dist/index.d.ts',
 	'dist/cli/index.js',
 	...expectedProjectSkillFiles,
+	...retrospectiveAssetPaths,
 	'README.md',
 	'LICENSE',
 	'package.json',
@@ -117,6 +127,19 @@ describe('package-smoke skill-list sync', () => {
 		expect([...requiredProjectSkillSlugs].sort()).toEqual(
 			[...REQUIRED_PROJECT_SKILL_SLUGS].sort(),
 		);
+	});
+
+	test('reports any missing generated retrospective asset', () => {
+		for (const asset of retrospectiveAssetPaths) {
+			const result = validatePackageFiles(
+				baseFiles.filter(({ path }) => path !== asset),
+				expectedGrammars,
+				expectedProjectSkillFiles,
+			);
+			expect(result.errors).toContain(
+				`missing required package file: ${asset}`,
+			);
+		}
 	});
 
 	test('includes the issue-tracer runtime scripts in the packed skill tree', async () => {

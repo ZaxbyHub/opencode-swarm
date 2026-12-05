@@ -31,6 +31,13 @@ the six skills named by issue #2672:
 | `skill-edit-validation` | reachable | Claude-side `commit-pr` and `editing-skills` adapters read it for the content-assertion sweep on SKILL.md wording changes |
 | `worktree-retry-cleanup` | reachable | `execute` reads it before re-dispatching a coder for a task that already has a lane |
 | `parallel-work-check` | reachable | `swarm-implement` reads it before lane binding; `swarm-pr-review` reads it before dispatching review lanes; also referenced by name in `swarm-pr-feedback` |
+| `session-retrospective` | reachable | `swarm-pr-feedback` reads it during closeout for verified Codex JSONL or ZCode SQLite evidence |
+
+The build stages the retrospective skill and its Python extractor in
+`dist/bundled-skills/session-retrospective/`. Both arrive through the npm
+package's existing `dist` inclusion. The plugin copies those assets to the
+project's private bundled-skill directory. Running the extractor requires
+Python 3.11 or later.
 
 Retiring a skill is a deliberate act: remove it from
 `BUNDLED_PROJECT_SKILLS`, `package.json#files`, and the package-smoke

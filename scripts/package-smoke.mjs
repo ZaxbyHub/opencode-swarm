@@ -12,6 +12,16 @@ const MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 
 // Must stay in sync with BUNDLED_PROJECT_SKILLS in src/config/bundled-skills.ts.
 // A drift test in tests/unit/scripts/package-smoke.test.ts asserts the two match.
+const RETROSPECTIVE_SLUG = 'session-retrospective';
+const RETROSPECTIVE_DIST = `dist/bundled-skills/${RETROSPECTIVE_SLUG}`;
+const RETROSPECTIVE_ASSETS = [
+	'SKILL.md',
+	'scripts/retrospective-extract.py',
+	'scripts/retrospective_common.py',
+	'scripts/retrospective_sources.py',
+	'scripts/retrospective_codex.py',
+];
+
 export const REQUIRED_PROJECT_SKILL_SLUGS = [
 	'brainstorm',
 	'specify',
@@ -54,6 +64,7 @@ export const REQUIRED_PROJECT_SKILL_SLUGS = [
 	'issue-tracer',
 	'orchestrating-subagents',
 	'durable-session-state',
+	RETROSPECTIVE_SLUG,
 ];
 
 export const REQUIRED_EVALUATION_FIXTURE_IDS = [
@@ -101,7 +112,8 @@ const REQUIRED_PACKAGE_FILES = [
 	'dist/index.js',
 	'dist/index.d.ts',
 	'dist/cli/index.js',
-	...REQUIRED_PROJECT_SKILL_SLUGS.map(
+	...RETROSPECTIVE_ASSETS.map((file) => `${RETROSPECTIVE_DIST}/${file}`),
+	...REQUIRED_PROJECT_SKILL_SLUGS.filter((slug) => slug !== RETROSPECTIVE_SLUG).map(
 		(slug) => `.opencode/skills/${slug}/SKILL.md`,
 	),
 	...REQUIRED_EVALUATION_FIXTURE_IDS.flatMap((id) => [
@@ -250,6 +262,7 @@ export async function listExpectedProjectSkillFiles(root = ROOT) {
 	const files = [];
 
 	for (const slug of REQUIRED_PROJECT_SKILL_SLUGS) {
+		if (slug === RETROSPECTIVE_SLUG) continue; // Its generated inventory is checked above.
 		const skillDir = path.join(skillsRoot, slug);
 		files.push(
 			...(await listPackageFilesRecursive(
@@ -434,6 +447,10 @@ async function main() {
 				"const privateCiFix = path.join(projectDir, '.swarm', 'bundled-skills', 'ci-fix-monitor', 'SKILL.md');",
 				"const packageRoot = path.join(process.cwd(), 'node_modules', 'opencode-swarm');",
 				"const packagedPlan = path.join(packageRoot, '.opencode', 'skills', 'swarm-plan', 'SKILL.md');",
+				`const retrospectiveSrc = path.join(packageRoot, ${JSON.stringify(RETROSPECTIVE_DIST)});`,
+				`const retrospectiveDest = path.join(projectDir, '.swarm', 'bundled-skills', ${JSON.stringify(RETROSPECTIVE_SLUG)});`,
+				`const retrospectiveFiles = ${JSON.stringify(RETROSPECTIVE_ASSETS)};`,
+				"const retrospectiveReady = () => retrospectiveFiles.every((file) => existsSync(path.join(retrospectiveDest, file)));",
 				"const heldoutManifest = path.join(packageRoot, 'tests', 'fixtures', 'memory-recall-heldout', 'manifest.json');",
 				"const evaluationTasks = await loadTier1EvaluationTasks(packageRoot);",
 				"if (evaluationTasks.length !== 12) throw new Error('packed Tier-1 evaluation fixtures did not resolve');",
@@ -453,7 +470,7 @@ async function main() {
 				"};",
 				"await plugin.server(ctx, {});",
 				"const deadline = Date.now() + 10_000;",
-				"while ((!existsSync(privatePlan) || !existsSync(privateAsset) || !existsSync(privateParallelWork) || !existsSync(privateCiFix)) && Date.now() < deadline) {",
+				"while ((!existsSync(privatePlan) || !existsSync(privateAsset) || !existsSync(privateParallelWork) || !existsSync(privateCiFix) || !retrospectiveReady()) && Date.now() < deadline) {",
 				"  await new Promise((resolve) => setTimeout(resolve, 25));",
 				"}",
 				"if (readFileSync(nativePlan, 'utf8') !== sentinel) throw new Error('repository-owned native skill was overwritten');",
@@ -462,6 +479,11 @@ async function main() {
 				"if (!existsSync(privateAsset)) throw new Error('nested bundled skill asset was not materialized');",
 				"if (!existsSync(privateParallelWork)) throw new Error('parallel-work-check dependency was not materialized');",
 				"if (!existsSync(privateCiFix)) throw new Error('ci-fix-monitor dependency was not materialized');",
+				"for (const file of retrospectiveFiles) {",
+				"  if (!readFileSync(path.join(retrospectiveDest, file)).equals(readFileSync(path.join(retrospectiveSrc, file)))) {",
+				"    throw new Error('materialized retrospective asset differs from packed source: ' + file);",
+				"  }",
+				"}",
 				"console.log('installed package private skill materialization OK');",
 				"process.exit(0);",
 			].join('\n'),
