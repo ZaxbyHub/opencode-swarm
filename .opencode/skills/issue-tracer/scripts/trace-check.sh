@@ -1043,8 +1043,10 @@ ledger_class_ids() {
 #   "still open-source", "not true", "status: open" in any case, or the
 #   upper-case word OPEN anywhere, as in "OPEN, see" or "OPEN (see") fails
 #   even when it also cites a path:line. Lower-case prose such as "no
-#   longer open" or "reopened" is not read as open. "still open" in history prose ("was still open in round 2")
-#   also fails: write the discharge as "true (path:line)".
+#   longer open" or "reopened" is not read as open. "still open" in
+#   history prose ("was still open in round 2") and any other upper-case
+#   OPEN (an enum name, "was OPEN") also fail: write the discharge as
+#   "true (path:line)".
 # A matching row whose ID is not a bare PC-<n> fails closed. The path:line
 # must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not
 # count. No ledger, or a ledger with no rows of the class, passes.
