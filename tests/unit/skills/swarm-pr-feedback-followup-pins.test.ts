@@ -9,6 +9,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { ADDITIONAL_SKILL_MIRROR_CONTRACTS } from '../../../src/config/skill-mirrors';
 
 const DRIVE = '.opencode/skills/swarm-pr-feedback/references/drive-to-merge.md';
 const DISPOSITIONS =
@@ -97,6 +98,21 @@ describe('drive-to-merge: Priority filing and monitoring ceiling', () => {
 			'- a single queue entry is still unmerged four times the duration of a normal full CI run after it was enqueued, even while new check runs keep appearing',
 		);
 		expect(ceiling).toContain('Stopping monitoring never dequeues the PR.');
+	});
+});
+
+describe('session-retrospective: packaged OpenCode entry', () => {
+	test('closeout reaches the canonical packaged skill with read-only access', () => {
+		const entry = ADDITIONAL_SKILL_MIRROR_CONTRACTS.find(
+			(contract) => contract.slug === 'session-retrospective',
+		);
+		expect(entry?.canonical).toBe('.opencode');
+		expect(read('.opencode/skills/session-retrospective/SKILL.md')).toContain(
+			'mode=ro',
+		);
+		expect(read(DRIVE)).toContain(
+			'file:.swarm/bundled-skills/session-retrospective/SKILL.md',
+		);
 	});
 });
 
