@@ -23,8 +23,9 @@ section: one line per CARRY ID with its discharging `path:line`, or NONE. The
 `06a-findings-ledger.md` shape is documented in `references/evidence-artifacts.md`.
 `trace-check.sh phase 4.6` gains the `final-carry-discharged` rule: every CARRY
 row of the ledger (class cell starting with CARRY, case-insensitive; inside a
-Consult section, short status-less rows are the helper's advisory output and are
-skipped, while ledger-shaped rows are still read) needs a
+Consult section, a row with fewer than six cells whose status does not start
+with the word OPEN, CLOSED or REOPENED is the helper's advisory output and is
+skipped, while every other row is still read) needs a
 line in that section naming its ID and a `path:line`, and a CARRY row without
 a bare `PC-<n>` ID fails closed. Traces without a ledger, or with no CARRY
 rows, are unaffected.
