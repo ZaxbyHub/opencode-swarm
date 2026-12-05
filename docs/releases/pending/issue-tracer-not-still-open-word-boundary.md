@@ -18,8 +18,11 @@ or `status: opened`, still pass, as do tokens where a digit touches the word
 such as `Status: CLOSED (was OPEN)` or an enum name, now fails too; write the
 discharge as `true (path:line)` without it.
 
-The v7.205.28 release notes for the open-marker and CARRY ledger rules are
-corrected. The open-marker note no longer claims a skill version bump, because the 3.0.4
-stamp was already on main. It now says that a true line mentioning "still
-open" as history fails. The CARRY ledger note states which short Consult rows
-are skipped.
+Corrections to the v7.205.28 notes: the open-marker fix did not move the
+issue-tracer `metadata.version` from 3.0.3 to 3.0.4, because the 3.0.4 stamp
+was already on main. A true discharge line that mentions "still open" as
+history, such as `true at a.ts:4 (was still open in round 2)`, fails; write it
+as `true (path:line)`. In the CARRY ledger rule, a row under a Consult heading
+is skipped only when it has fewer than six cells and its status cell does not
+start with the word OPEN, CLOSED or REOPENED; every other row there is read as
+a ledger row.
