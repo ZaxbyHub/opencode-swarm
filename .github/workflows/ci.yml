@@ -2,6 +2,11 @@ name: CI
 
 on:
   workflow_dispatch:
+    inputs:
+      autofs_probe:
+        description: Run the bounded automount filesystem probe
+        type: boolean
+        default: false
   pull_request:
     branches: ["**"]
   # Required checks must also run for merge-queue merge groups, otherwise queued
@@ -21,6 +26,17 @@ permissions:
   contents: read
 
 jobs:
+  autofs-probe:
+    if: github.event_name == 'workflow_dispatch' && inputs.autofs_probe == true
+    runs-on: [self-hosted, macOS, ARM64]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe automount filesystem calls
+        run: node scripts/ci/autofs-probe.mjs
+
   # Fast (~5s) detection of release-please branches. Works for both PR events
   # (checks github.head_ref) and merge-queue events (checks commit messages
   # since github.head_ref is unavailable in merge groups).
