@@ -56,12 +56,11 @@ To check the install, run `/swarm agents` to list the registered agents and `/sw
 
 </details>
 
-This is `/swarm status` from a real two-phase run on this repository (trimmed; the cost, learning-health, and cohort lines are omitted):
+This is `/swarm status` from a real two-phase run on this repository, trimmed to the lines below. The current-phase line is left out because its status label is wrong for completed phases, and the cost, learning-health, and cohort lines are left out because they contain non-ASCII characters.
 
 ```text
 ## Swarm Status
 
-**Current Phase**: Phase 2: Coder/reviewer delegation carries FR text; acceptance enforcement [PENDING]
 **Tasks**: 5/5 complete
 **Agents**: 21 registered
 
@@ -120,8 +119,6 @@ If `.swarm/` already exists, the architect resumes from it instead of repeating 
 
 ## Execution modes
 
-Session modes are switched per session with slash commands:
-
 | Mode | What it does | When to use |
 |------|--------------|-------------|
 | Balanced (default) | Runs every gate. | Everyday development. |
@@ -130,11 +127,9 @@ Session modes are switched per session with slash commands:
 | Full-Auto | Applies a deterministic permission policy and sends risky actions to `critic_oversight`. | Unattended runs. |
 | Epic (opt-in) | Runs one plan as an epic, issuing each phase as parallel waves of tasks with disjoint scopes. | Large plans with many independent tasks. |
 
-Switch with `/swarm turbo [on|off]`, `/swarm full-auto [on|off]`, or `/swarm epic start|close` (Epic Mode needs `epic.mode.enabled: true`). The persistent project mode is set with the `execution_mode` config key (`strict`, `balanced`, or `fast`). See [docs/modes.md](docs/modes.md) for how the modes combine and for Full-Auto's fail-closed behavior.
+Session modes are switched per session: `/swarm turbo [on|off]`, `/swarm full-auto [on|off]`, or `/swarm epic start|close` (Epic Mode needs `epic.mode.enabled: true`). The persistent project mode is set with the `execution_mode` config key (`strict`, `balanced`, or `fast`). See [docs/modes.md](docs/modes.md) for how the modes combine and for Full-Auto's fail-closed behavior.
 
 ## Commands
-
-Common commands:
 
 ```text
 /swarm help [command]      List commands, or show help for one command
@@ -209,18 +204,11 @@ The full tool contracts are in [architecture](docs/architecture.md#gate-and-work
 
 ## Models
 
-Swarm works with any provider that OpenCode supports. The architect's model is chosen in the OpenCode UI; set the other agents under `agents.<name>.model` in `opencode-swarm.json`. OpenCode Zen models such as `opencode/big-pickle` need no API key. A different model for the reviewer than for the coder helps, because the two models have different blind spots. See the [minimal example](docs/configuration.md#minimal-example), [model IDs by provider](docs/configuration.md#model-ids-by-provider), and `fallback_models`.
+Swarm works with any provider that OpenCode supports. The architect's model is chosen in the OpenCode UI; set the other agents under `agents.<name>.model` in `opencode-swarm.json`. OpenCode Zen models such as `opencode/big-pickle` need no API key. A different model for the reviewer than for the coder helps, because the two models have different blind spots. See the [minimal example](docs/configuration.md#minimal-example), [model IDs by provider](docs/configuration.md#model-ids-by-provider), and [`fallback_models`](docs/configuration.md#model-preflight--configured-enabled-resolved-and-fallback-selections-issue-2680).
 
 ## Upgrading
 
-OpenCode caches plugins and does not fetch a newer version from npm when it restarts. To upgrade, refresh the cache and restart OpenCode:
-
-```bash
-bunx opencode-swarm update     # cache-only refresh
-bunx opencode-swarm install    # full reinstall, re-asserts config
-```
-
-`/swarm diagnose` shows the running version and the latest version on npm. See [Upgrading and the plugin cache](docs/installation.md#upgrading-and-the-plugin-cache).
+OpenCode caches plugins and does not fetch a newer version from npm when it restarts. Run `bunx opencode-swarm update` to refresh the cache (or `bunx opencode-swarm install` for a full reinstall that re-asserts the config), then restart OpenCode. `/swarm diagnose` shows the running version and the latest version on npm. See [Upgrading and the plugin cache](docs/installation.md#upgrading-and-the-plugin-cache).
 
 ## Going deeper
 

@@ -60,7 +60,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const automationSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			const modeReferences = automationSection.match(/`(\w+)`/g) || [];
 
 			const knownModeLikeWords = new Set([
@@ -136,7 +136,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('plan_sync') && readmeSection.includes('true'),
 				'README should document plan_sync defaults to true',
@@ -152,7 +152,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('phase_preflight') &&
 					(readmeSection.includes('false') || readmeSection.includes('opt-in')),
@@ -169,7 +169,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('config_doctor_on_startup') &&
 					readmeSection.includes('false'),
@@ -186,7 +186,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('config_doctor_autofix') &&
 					(readmeSection.includes('false') || readmeSection.includes('opt-in')),
@@ -203,7 +203,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('evidence_auto_summaries') &&
 					readmeSection.includes('true'),
@@ -220,7 +220,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('decision_drift_detection') &&
 					readmeSection.includes('true'),
@@ -238,7 +238,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 
 			// Check for key semantic descriptions
 			const hasManualDescription =
@@ -258,7 +258,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 
 			// Check for key semantic descriptions
 			const hasHybridDescription =
@@ -284,7 +284,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			const debounceMatch = readmeSection.match(/debounce[sd]?.*?(\d+)\s*ms/i);
 
 			expect(
@@ -300,7 +300,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			const pollMatch = readmeSection.match(
 				/(\d+)\s*[-\w]*\s*(second|sec|ms|millisecond).*poll|poll.*?(\d+)\s*(ms|second|sec|millisecond)/i,
 			);
@@ -321,7 +321,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 
 			expect(
 				readmeSection.includes('fs.watch'),
@@ -366,7 +366,7 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const readmeSection =
 				readmeContent
 					.split('## Automation (`automation`)')[1]
-					?.split('---')[0] || '';
+					?.split('\n## ')[0] || '';
 			const capabilityRefs = readmeSection.match(/[`'"'](\w+)[`'"']/g) || [];
 
 			for (const ref of capabilityRefs) {

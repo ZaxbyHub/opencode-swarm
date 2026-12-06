@@ -1467,6 +1467,8 @@ The built-in per-role limits:
 | `designer` | 150 | 20 | 5 |
 | `critic`, `sme`, `docs` | 200 | 30 | 5 |
 
+The `designer`, `critic`, `sme`, and `docs` profiles do not set `max_consecutive_errors`, so their 5 is the base `guardrails.max_consecutive_errors` default, and a top-level value changes it for them.
+
 ## Guardrails — loop containment (`guardrails`)
 
 Two escalation ladders bound the failure modes where an agent keeps burning
