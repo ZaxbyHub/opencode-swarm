@@ -159,15 +159,15 @@ describe('backtick-kept link creation through the gate and explain (#4065)', () 
 	// whenever it held a backtick. Under bash a backtick pair is a command
 	// substitution (bash runs it first, also inside a double-quoted -Command).
 	const SUBSTITUTED_TYPES = [
-		'powershell -Command "New-Item -ItemType `printf Junction` -Path l -Target C:/Windows"',
-		'powershell -Command "New-Item -ItemType `cat t` -Path l -Target C:/Windows"',
-		'New-Item -ItemType `printf Junction` -Path l -Target C:/Windows',
+		'powershell -Command "New-Item -ItemType `printf Junction` -Path l -Target ../outside-4065"',
+		'powershell -Command "New-Item -ItemType `cat t` -Path l -Target ../outside-4065"',
+		'New-Item -ItemType `printf Junction` -Path l -Target ../outside-4065',
 		'powershell -Command "New-Item -ItemType Directory`printf X` -Path d"',
 		// A substitution whose decoded word IS a real-type prefix: coreutils
 		// `dir` prints `Junction` when that file exists (verified: bash then
 		// PowerShell -WhatIf reports "Create Junction"); `d` is a function.
-		'New-Item -ItemType `dir Junction` -Path l -Target C:/Windows',
-		'd(){ echo Juncti; }; New-Item -ItemType `d`i -Path l -Target C:/Windows',
+		'New-Item -ItemType `dir Junction` -Path l -Target ../outside-4065',
+		'd(){ echo Juncti; }; New-Item -ItemType `d`i -Path l -Target ../outside-4065',
 		// Two backticks can always be a substitution, even an escaped type's.
 		'New-Item -ItemType `Directory -Path x`y',
 	];
