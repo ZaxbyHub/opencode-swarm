@@ -24,8 +24,9 @@ Fix:
   retry epoch (persisted `workflowGeneration` >= `retryEpoch - 1`) AND
   either (1) DIRECT: consumed with durable ingestion outcome `accepted`
   (and APPROVED terminal verdict when text is recorded) with `planTaskId` equal
-  to the task, or (2) PARENT-CODER: a task-less leg (whose ingestion is a no-op
-  by definition, so it settles `completed`) with a recorded APPROVED verdict
+  to the task, or (2) PARENT-CODER: a task-less leg (settled `completed`, or
+  consumed with outcome `accepted`) with a recorded APPROVED terminal verdict
+  (text is mandatory for task-less legs)
   whose parent session's latest coder leg AS OF SB dispatch binds the task.
 - `forceRecordRetrySoundingBoardApproval` reconstructs the missing
   `sounding_board_consultation` slot from that proof, emitting the slot only

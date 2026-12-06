@@ -2211,17 +2211,18 @@ function proveSoundingBoardConsultation(
 		// Only a terminally ACCEPTED ingestion proves the consultation ran end
 		// to end — a pending/error/stale leg proves a dispatch, and a consumed
 		// leg whose outcome was rejected/skipped/stale/legacy proves nothing.
-		// A task-less leg (planTaskId null) is the one shape whose ingestion is
-		// a no-op BY DEFINITION (no task, no Stage-B side effects), so it
-		// settles at `completed` and can never carry an `accepted` outcome;
-		// for it the recorded terminal verdict text (APPROVED) is the proof.
+		// A task-less leg (planTaskId null) carries no task, so an `accepted`
+		// outcome (or a plain `completed` settlement, when ingestion was a
+		// no-op) says nothing about the VERDICT; whichever way it settled, the
+		// recorded terminal text with an APPROVED verdict is mandatory.
 		const taskLess = record.planTaskId == null;
 		const terminalText = record.terminalResult?.result.text;
 		if (record.status === 'consumed') {
 			if (readDurableIngestionOutcome(record).kind !== 'accepted') continue;
 			if (
-				typeof terminalText === 'string' &&
-				extractPlanCriticVerdict(terminalText) !== 'APPROVED'
+				typeof terminalText === 'string'
+					? extractPlanCriticVerdict(terminalText) !== 'APPROVED'
+					: taskLess
 			) {
 				continue;
 			}

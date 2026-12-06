@@ -1,13 +1,7 @@
 /**
- * 2026-12-05 consumer field incident (3.9/3.22 completion wedges): an epoch
- * that rotated WITHOUT the retry-threshold error firing leaves a REAL
- * sounding-board consultation un-slotted, and the approve_retry_sounding_board
- * escape hatch refused in exactly the recorder-failure mode it exists to
- * repair. The hatch reconstructs the missing slot from durable proof the
- * consultation ran — bound to the CURRENT retry epoch, durably accepted with
- * an APPROVED verdict, attributed at SB dispatch time — and still refuses
- * without such proof. (Sibling of delegation-gate-retry-sounding-board-manual
- * to stay under the FR-006 500-line test-file cap.)
+ * approve_retry_sounding_board slot reconstruction (2026-12-05 field wedge): proof must be
+ * epoch-bound, accepted/APPROVED and dispatch-time attributed. Sibling of the
+ * -manual suite (FR-006 500-line cap).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -73,11 +67,9 @@ const REJECTED = 'Verdict: REJECTED\nCategory: architecture\nReasoning: bad';
 describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	let directory = '';
 	let cleanup = (): void => {};
-	let tick = 0;
 
 	beforeEach(async () => {
 		resetSwarmState();
-		tick = 0;
 		({ dir: directory, cleanup } = createSafeTestDir('dg-retry-sb-recon-'));
 		git(directory, ['init']);
 		git(directory, ['config', 'user.email', 'tests@example.com']);
@@ -119,9 +111,7 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 		});
 	}
 
-	/** Strictly increasing createdAt so dispatch order is deterministic. */
 	async function nextTick(): Promise<void> {
-		tick += 1;
 		await new Promise((resolve) => setTimeout(resolve, 4));
 	}
 
@@ -145,18 +135,14 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 		});
 	}
 
-	/**
-	 * Seed a sounding-board leg through the production store APIs. `outcome`
-	 * undefined => terminal `completed` only (the task-less no-op ingestion
-	 * shape); otherwise the ingestion is claimed and committed `consumed`
-	 * with that semantic outcome.
-	 */
+	/** Seed an SB leg via store APIs; no outcome => terminal completed only. */
 	async function seedSb(input: {
 		sub: string;
 		parent: string;
 		planTaskId: string | null;
 		workflowGeneration?: number;
 		text?: string;
+		omitText?: boolean;
 		outcome?: DurableIngestionOutcome;
 		correlationId?: string;
 		swarmPrefixedAgent?: string;
@@ -191,7 +177,9 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 			}),
 			status: 'completed' as const,
 			recordedAt: Date.now(),
-			result: { text, chars: text.length, truncated: false, digest },
+			result: input.omitText
+				? { chars: text.length, truncated: false, digest }
+				: { text, chars: text.length, truncated: false, digest },
 		};
 		const claim = await claimTerminalResult(directory, correlationId, terminal);
 		if (claim?.disposition !== 'claimed') throw new Error('terminal claim');
@@ -220,6 +208,25 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 		);
 	}
 
+	async function seedTaskLess(
+		sub: string,
+		parent: string,
+		workflowGeneration: number,
+		extra: {
+			text?: string;
+			outcome?: DurableIngestionOutcome;
+			omitText?: boolean;
+		} = {},
+	): Promise<void> {
+		await seedSb({
+			sub,
+			parent,
+			planTaskId: null,
+			workflowGeneration,
+			...extra,
+		});
+	}
+
 	async function approve(taskId: string): Promise<unknown> {
 		ensureAgentSession('arch-approve', 'architect', directory);
 		return await forceRecordRetrySoundingBoardApproval(
@@ -242,12 +249,7 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	test('reconstructs the slot from a completed task-less leg via dispatch-time parent-coder binding (field shape)', async () => {
 		const generation = await seedTask('1.1');
 		await seedCoder('ses_coder_11', 'parent-field', '1.1');
-		await seedSb({
-			sub: 'ses_sb',
-			parent: 'parent-field',
-			planTaskId: null,
-			workflowGeneration: generation,
-		});
+		await seedTaskLess('ses_sb', 'parent-field', generation);
 		expect(slotEmitted(directory)).toBe(false);
 
 		const summary = (await approve('1.1')) as { taskId: string };
@@ -343,21 +345,33 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	test('a task-less completed leg without an APPROVED verdict does not prove a consultation', async () => {
 		const generation = await seedTask('1.1');
 		await seedCoder('ses_coder_nv', 'parent-nv', '1.1');
-		await seedSb({
-			sub: 'ses_nv',
-			parent: 'parent-nv',
-			planTaskId: null,
-			workflowGeneration: generation,
-			text: REJECTED,
+		await seedTaskLess('ses_nv', 'parent-nv', generation, { text: REJECTED });
+		await expectRefused('1.1');
+	});
+
+	test('a consumed+accepted task-less leg with no recorded verdict text does not prove a consultation', async () => {
+		const generation = await seedTask('1.1');
+		await seedCoder('ses_coder_nt', 'parent-nt', '1.1');
+		await seedTaskLess('ses_nt', 'parent-nt', generation, {
+			outcome: 'accepted',
+			omitText: true,
 		});
 		await expectRefused('1.1');
+	});
+
+	test('a consumed+accepted task-less leg with an APPROVED verdict proves via the parent coder', async () => {
+		const generation = await seedTask('1.1');
+		await seedCoder('ses_coder_ta', 'parent-ta', '1.1');
+		await seedTaskLess('ses_ta', 'parent-ta', generation, {
+			outcome: 'accepted',
+		});
+		await approve('1.1');
+		expect(slotEmitted(directory)).toBe(true);
 	});
 
 	test('a leg from an EARLIER retry epoch does not satisfy the current epoch (stale-epoch refusal)', async () => {
 		const generation = await seedTask('1.1');
 		await failStageB('1.1', generation);
-		// retryEpoch is now generation + 1 → floor is `generation`; a leg
-		// dispatched one generation earlier belongs to a previous cycle.
 		await seedSb({
 			sub: 'ses_stale_epoch',
 			parent: 'p',
@@ -395,8 +409,6 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 
 	test('a task-bound leg for another task never proves this task (direct equality)', async () => {
 		const generation = await seedTask('1.1');
-		// The parent session's latest coder binds 1.1, so an unconditional
-		// parent-coder fallback would wrongly attribute the 1.2 leg to 1.1.
 		await seedCoder('ses_coder_x', 'parent-x', '1.1');
 		await seedSb({
 			sub: 'ses_other_task',
@@ -411,14 +423,8 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	test('parent-coder attribution is fixed at SB dispatch: a later coder leg for another task cannot re-attribute it', async () => {
 		const generation = await seedTask('1.1');
 		await seedCoder('ses_coder_a', 'parent-y', '1.2');
-		await seedSb({
-			sub: 'ses_sb_y',
-			parent: 'parent-y',
-			planTaskId: null,
-			workflowGeneration: generation,
-		});
+		await seedTaskLess('ses_sb_y', 'parent-y', generation);
 		await seedCoder('ses_coder_b', 'parent-y', '1.1');
-		// Approval-time latest coder is 1.1, but at dispatch it was 1.2.
 		await expectRefused('1.1');
 		await seedTask('1.2');
 		await approve('1.2');
@@ -428,12 +434,7 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	test('a task-less leg of a DIFFERENT parent session is not attributed', async () => {
 		const generation = await seedTask('1.1');
 		await seedCoder('ses_coder_p1', 'parent-one', '1.1');
-		await seedSb({
-			sub: 'ses_sb_p2',
-			parent: 'parent-two',
-			planTaskId: null,
-			workflowGeneration: generation,
-		});
+		await seedTaskLess('ses_sb_p2', 'parent-two', generation);
 		await expectRefused('1.1');
 	});
 
@@ -467,7 +468,6 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 			workflowGeneration: generation,
 			outcome: 'accepted',
 		});
-		// Inject a drifted coordination row (newer-release vocabulary).
 		await seedCoder('ses_drift', 'p', '1.2');
 		const db = getProjectDb(directory);
 		const row = db
