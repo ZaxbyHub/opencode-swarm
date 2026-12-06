@@ -2,8 +2,9 @@
  * Issue #4072 - a double quote that bash keeps literally reaches cmd.exe
  * escaped as `\"` from Git Bash, so mklink reads `\X\`, a path from the drive
  * root (verified on real cmd.exe: `cmd //c 'mklink /J l "sub"'` linked to
- * `C:\sub\`). The mklink arm reads every mklink command after a cmd launcher
- * in that form, up to cmd.exe's next unquoted `&`, `|`, or newline.
+ * `C:\sub\`). When the command's first word is a cmd launcher, the mklink
+ * arm reads every mklink command in that form, with the quotes MSYS adds,
+ * up to cmd.exe's next unquoted `&`, `|`, or newline.
  *
  * Split from junction-backslash-gate.test.ts to keep each file under the
  * test-file cap.
@@ -87,6 +88,12 @@ const KEPT_QUOTE_LINKS: ReadonlyArray<{ name: string; command: string }> = [
 		name: 'a kept quote behind a quoted cmd.exe path',
 		command: `"C:/Program Files/x/cmd.exe" //c "mklink /J lnk"' "Windows"'`,
 	},
+	// MSYS wraps an argument that holds whitespace in quotes, so cmd.exe
+	// reads its `&` or `|` as quoted and the target is still mklink's.
+	...[`//J "l &x"`, `/J,"l &x"`, `//J "a b|c"`].map((args) => ({
+		name: `a kept quote after the MSYS-quoted argument ${args}`,
+		command: `cmd //c mklink ${args} '"Windows"'`,
+	})),
 	// Already blocked before the kept-quote form; kept as pins.
 	{
 		name: 'an escaped quote in a double-quoted cmd body',
@@ -124,9 +131,12 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 	}
 
 	// Quotes bash removes itself never reach cmd.exe, a quoted link name is
-	// not a target, and only cmd.exe runs mklink, so text that names it
-	// without a cmd launcher is not a link command.
+	// not a target, and only cmd.exe runs mklink, so text that names it in a
+	// command whose first word is not a cmd launcher is not a link command.
 	for (const command of [
+		`cmd //c mklink //J "l &x" sub`,
+		`git commit -m 'fix cmd: mklink /J lnk "sub"'`,
+		`echo 'cmd /c mklink /J a "b"' >> notes.txt`,
 		'cmd //c mklink /J lnk "sub"',
 		`cmd //c 'mklink /J lnk sub'`,
 		`cmd //c 'mklink /J "my link" sub'`,

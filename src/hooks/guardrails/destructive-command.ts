@@ -4837,18 +4837,27 @@ function dcCmdDelivered(text: string): string {
  * as dcBashDelivered drops them. Returns undefined when bash keeps no
  * literal double quote, so the form adds nothing for ordinary quoting.
  */
-function dcMsysDelivered(text: string): string | undefined {
+function dcMsysDelivered(raw: string): string | undefined {
+	// Bash cannot pass a NUL, so it is free to mark the quotes MSYS adds.
+	const text = raw.replaceAll(DC_MSYS_QUOTE, '?');
 	let out = '';
+	let word = '';
+	let inWord = false;
 	let quote: '' | "'" | '"' = '';
 	let literal = false;
+	const endWord = () => {
+		if (inWord) out += dcMsysQuoteArg(word);
+		word = '';
+		inWord = false;
+	};
 	for (let i = 0; i < text.length; i++) {
 		const ch = text[i];
 		if (quote === "'") {
 			if (ch === "'") quote = '';
-			else if (ch === '"') {
-				out += '\\"';
-				literal = true;
-			} else out += ch;
+			else {
+				if (ch === '"') literal = true;
+				word += ch;
+			}
 			continue;
 		}
 		if (ch === '\\' && i + 1 < text.length) {
@@ -4856,7 +4865,7 @@ function dcMsysDelivered(text: string): string | undefined {
 			// Inside double quotes bash keeps a backslash before any other
 			// character.
 			if (quote === '"' && !'"\\$`\n\r'.includes(next)) {
-				out += ch;
+				word += ch;
 				continue;
 			}
 			i++;
@@ -4865,24 +4874,61 @@ function dcMsysDelivered(text: string): string | undefined {
 				i++;
 				continue;
 			}
-			if (next === '"') {
-				out += '\\"';
-				literal = true;
-			} else out += next;
+			if (next === '"') literal = true;
+			word += next;
+			inWord = true;
 			continue;
 		}
 		if (quote === '"') {
 			if (ch === '"') quote = '';
-			else out += ch;
+			else word += ch;
 			continue;
 		}
 		if (ch === "'" || ch === '"') {
 			quote = ch;
+			inWord = true;
 			continue;
 		}
-		out += ch;
+		// Unquoted whitespace and shell operators end a bash word; they are
+		// kept as written.
+		if (' \t\n\r;&|<>'.includes(ch)) {
+			endWord();
+			out += ch;
+			continue;
+		}
+		word += ch;
+		inWord = true;
 	}
+	endWord();
 	return literal ? out : undefined;
+}
+
+/**
+ * One argument as the MSYS runtime writes it on the command line it builds
+ * for a Windows program (#4072): an empty argument, or one that holds
+ * whitespace or a double quote, is wrapped in double quotes, with each inner
+ * `"` written `\"` and the backslashes before a `"` or the closing quote
+ * doubled. Other arguments are written as they are. So `l &x` reaches cmd.exe
+ * as `"l &x"`, where the `&` is quoted, and `"x"` reaches it as `"\"x\""`.
+ */
+const DC_MSYS_QUOTE = '\u0000';
+
+function dcMsysQuoteArg(arg: string): string {
+	if (arg !== '' && !/[ \t\n\r"]/.test(arg)) return arg;
+	let out = DC_MSYS_QUOTE;
+	let slashes = 0;
+	for (const ch of arg) {
+		if (ch === '\\') {
+			slashes++;
+			continue;
+		}
+		out +=
+			ch === '"'
+				? `${'\\'.repeat(slashes * 2 + 1)}"`
+				: `${'\\'.repeat(slashes)}${ch}`;
+		slashes = 0;
+	}
+	return `${out}${'\\'.repeat(slashes * 2)}${DC_MSYS_QUOTE}`;
 }
 
 /**
@@ -4931,8 +4977,11 @@ const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
  * `mklink`, and `../x` or `..\x`. Any form can block. A double quote bash
  * keeps literally reaches cmd.exe escaped as `\"` (dcMsysDelivered), so that
  * form and its cmd.exe delivery are checked too (dcMsysMklinkCommands):
- * every mklink command after a cmd launcher is read up to cmd.exe's next
- * command separator. The segment-level unwrapper strips only the launcher's
+ * when the command's first word is a cmd launcher, every mklink command in
+ * the text it runs is read up to cmd.exe's next command separator, with the
+ * quotes MSYS adds around an argument that holds whitespace. Launchers named
+ * by a variable (`"$COMSPEC"`) or a glob, and input piped to cmd, are not
+ * read (#4082). The segment-level unwrapper strips only the launcher's
  * own quoting, so a body that switches between double and single quotes
  * (`cmd //c "echo a & mklink /J l"' "x"'`) loses its kept quote there.
  */
@@ -4951,7 +5000,11 @@ function dcCheckMklinkCreation(
 				return `BLOCKED: Junction/symlink creation could not be verified: a command passed to cmd.exe with a kept double quote names mklink more than ${DC_MSYS_MAX_MKLINK} times, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run one mklink command with a link name and one literal target inside the working directory.`;
 			}
 			for (const command of commands) {
-				const blocked = check(command);
+				// With the quotes MSYS adds, and without them, as the switch in
+				// `mklink /J,"l x"` reaches mklink inside the added quotes.
+				const blocked =
+					check(command.replaceAll(DC_MSYS_QUOTE, '"')) ??
+					check(command.replaceAll(DC_MSYS_QUOTE, ''));
 				if (typeof blocked === 'string') return blocked;
 			}
 		}
@@ -4961,22 +5014,77 @@ function dcCheckMklinkCreation(
 
 /** Bound on the mklink commands dcMsysMklinkCommands reads; past it, fail closed. */
 const DC_MSYS_MAX_MKLINK = 8;
+/** A double quote cmd.exe reads: one bash kept, or one MSYS added. */
+function dcIsMsysQuote(ch: string | undefined): boolean {
+	return ch === '"' || ch === DC_MSYS_QUOTE;
+}
+
 /** A cmd.exe launcher word: `cmd` or `cmd.exe`, alone or at the end of a path. */
-const DC_CMD_WORD_RE = /(?:^|[^A-Za-z0-9_])cmd(?:\.exe)?(?![A-Za-z0-9_.])/i;
+const DC_CMD_LAUNCHER_RE = /^(?:.*[\\/])?cmd(?:\.exe)?$/i;
 
 /**
- * The mklink commands in text as cmd.exe receives it (#4072). Only text after
- * a cmd launcher word is read, since only cmd.exe runs mklink. Each `mklink`
- * word starts a command that runs to cmd.exe's next unquoted `&`, `|`, or
- * newline, so a launcher of any depth or spelling and a chain such as
- * `echo a & mklink ...` are both read. One pass over the text; more than
- * DC_MSYS_MAX_MKLINK mklink words returns undefined (fail closed), so the
- * commands checked stay bounded by a fixed multiple of the text length.
+ * The text a cmd launcher runs, in a command line MSYS built
+ * (dcMsysDelivered), or undefined when the command's first word is not a
+ * cmd launcher (#4072). The launcher words and their switches (`cmd //c`,
+ * `"C:/Program Files/x/cmd.exe" /c`, `cmd //c cmd //c`) are skipped. When
+ * the text left starts with a double quote, cmd.exe /c removes that quote and
+ * the last one, so `cmd //c 'mklink /J l "x"'`, which MSYS writes as
+ * `cmd //c "mklink /J l \"x\""`, runs `mklink /J l \"x\"`.
  */
-function dcMsysMklinkCommands(form: string): string[] | undefined {
-	const launcher = DC_CMD_WORD_RE.exec(form);
-	if (!launcher) return [];
-	const from = launcher.index;
+function dcMsysCmdBody(form: string): string | undefined {
+	let pos = 0;
+	let launchers = 0;
+	for (;;) {
+		while (form[pos] === ' ' || form[pos] === '\t') pos++;
+		if (pos >= form.length) break;
+		let end: number;
+		let word: string;
+		const quoted = dcIsMsysQuote(form[pos]);
+		if (quoted) {
+			end = pos + 1;
+			while (end < form.length && !dcIsMsysQuote(form[end])) end++;
+			if (end >= form.length) end = -1;
+			if (end < 0) break;
+			word = form.slice(pos + 1, end);
+			end++;
+		} else {
+			end = pos;
+			while (end < form.length && form[end] !== ' ' && form[end] !== '\t')
+				end++;
+			word = form.slice(pos, end);
+		}
+		if (launchers > 0 && !quoted && word.startsWith('/')) {
+			pos = end; // a cmd.exe switch such as //c or /v:on
+			continue;
+		}
+		if (!DC_CMD_LAUNCHER_RE.test(word)) break;
+		launchers++;
+		pos = end;
+	}
+	if (launchers === 0) return undefined;
+	const body = form.slice(pos);
+	if (!dcIsMsysQuote(body[0])) return body;
+	const last = Math.max(body.lastIndexOf('"'), body.lastIndexOf(DC_MSYS_QUOTE));
+	return last > 0
+		? `${body.slice(1, last)}${body.slice(last + 1)}`
+		: body.slice(1);
+}
+
+/**
+ * The mklink commands in text as cmd.exe receives it (#4072). Only a command
+ * whose first word is a cmd launcher is read, since only cmd.exe runs mklink
+ * (dcMsysCmdBody). Each `mklink` word in the text the launcher runs starts a
+ * command that runs to cmd.exe's next unquoted `&`, `|`, or newline, so a
+ * chain such as `echo a & mklink ...` is read. The quotes MSYS adds around an
+ * argument with whitespace count, so the `&` in `"l &x"` does not end the
+ * command. One pass over the text; more than DC_MSYS_MAX_MKLINK mklink words
+ * returns undefined (fail closed), so the commands checked stay bounded by a
+ * fixed multiple of the text length.
+ */
+function dcMsysMklinkCommands(text: string): string[] | undefined {
+	const form = dcMsysCmdBody(text);
+	if (form === undefined) return [];
+	const from = 0;
 	const starts: number[] = [];
 	const word = /mklink/gi;
 	word.lastIndex = from;
@@ -4999,7 +5107,7 @@ function dcMsysMklinkCommands(form: string): string[] | undefined {
 			for (const start of open) commands.push(form.slice(start, i));
 			open.length = 0;
 			if (i >= form.length) break;
-		} else if (ch === '"') {
+		} else if (dcIsMsysQuote(ch)) {
 			quoted = !quoted;
 		} else if (ch === '^' && !quoted) {
 			i++; // cmd.exe reads the next character literally
