@@ -1,7 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import {
 	isSafeInstallBackupPath,
 	isSafePluginConfigPath,
@@ -15,6 +13,7 @@ import {
 	runBoundedBunChild,
 	sourceModuleUrl,
 } from '../../helpers/autofs-mount-root';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const HAS_AUTO_HOME_MOUNT = hasAutoHomeMount();
 
@@ -73,9 +72,7 @@ test('synthetic POSIX mount root reaches the cleanup canonicalization dependency
 });
 
 test('exported cleanup guards settle and refuse an ordinary temporary directory', () => {
-	const temporaryDirectory = fs.mkdtempSync(
-		path.join(os.tmpdir(), 'cleanup-guard-autofs-'),
-	);
+	const temporaryDirectory = canonicalMkdtemp('cleanup-guard-autofs-');
 	try {
 		expect(isSafePromptsDir(temporaryDirectory)).toBe(false);
 		expect(isSafePluginConfigPath(temporaryDirectory)).toBe(false);

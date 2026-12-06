@@ -150,15 +150,7 @@ function isFilesystemRootOrHomeAncestor(resolved: string): boolean {
 	// assuming that the volume's case or Unicode rules are known.
 	try {
 		const physicalHome = realpathWithoutAutomountHang(home, true);
-		const normalizedHome = physicalHome.normalize('NFD').toLowerCase();
-		const normalizedTarget = target.normalize('NFD').toLowerCase();
-		const normalizedPrefix = normalizedTarget.endsWith(path.sep)
-			? normalizedTarget
-			: `${normalizedTarget}${path.sep}`;
-		if (
-			normalizedHome === normalizedTarget ||
-			normalizedHome.startsWith(normalizedPrefix)
-		) {
+		if (physicalHome === target || physicalHome.startsWith(prefix)) {
 			return true;
 		}
 
@@ -195,7 +187,11 @@ function isFilesystemRootOrHomeAncestor(resolved: string): boolean {
 
 /** Resolve cleanup paths without a synchronous realpath on POSIX mount roots. */
 function cleanupRealpathSync(target: string, fallback: string): string | null {
-	if (process.platform === 'win32') return safeRealpathSync(target, fallback);
+	if (process.platform === 'win32') {
+		return safeRealpathSync(target, fallback, (input) =>
+			fs.realpathSync.native(input),
+		);
+	}
 	try {
 		return realpathWithoutAutomountHang(target, true);
 	} catch {
@@ -1038,6 +1034,7 @@ function isPlainPromptsDirectory(dir: string): boolean {
  * its long form. Falls back to the JS realpath, then to the input.
  */
 function canonicalForContainment(p: string): string {
+	if (process.platform !== 'win32') return cleanupRealpathSync(p, p) ?? p;
 	return (
 		safeRealpathSync(p, p, (target) => fs.realpathSync.native(target)) ??
 		safeRealpathSync(p, p) ??
@@ -1053,15 +1050,9 @@ function containsConfigDir(target: string, dir: string): boolean {
 	const canonicalTarget = cleanupRealpathSync(target, target);
 	const canonicalDir = cleanupRealpathSync(dir, dir);
 	if (canonicalTarget === null || canonicalDir === null) return true;
-	const normalize = (value: string): string => {
-		const normalized = normalizePathForComparison(value);
-		return process.platform === 'darwin'
-			? normalized.normalize('NFD').toLowerCase()
-			: normalized;
-	};
 	const rel = path.relative(
-		normalize(canonicalTarget),
-		normalize(canonicalDir),
+		normalizePathForComparison(canonicalTarget),
+		normalizePathForComparison(canonicalDir),
 	);
 	if (
 		rel === '' ||
@@ -1513,7 +1504,11 @@ export function evictPluginCaches(additionalPaths: readonly string[] = []): {
 		// realpath and the rmSync syscall is NOT closeable via the rmSync
 		// string API, which takes a path rather than an already-opened fd.
 		const canonical = cleanupRealpathSync(cachePath, cachePath);
-		if (canonical === null || !fs.existsSync(canonical)) continue;
+		if (canonical === null) {
+			failed.push(`${cachePath} (refused: could not resolve path safely)`);
+			continue;
+		}
+		if (!fs.existsSync(canonical)) continue;
 		if (!isSafeCachePath(canonical)) {
 			failed.push(`${canonical} (refused: failed safety check)`);
 			continue;

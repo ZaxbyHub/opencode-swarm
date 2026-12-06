@@ -25,7 +25,7 @@ export function realpathWithoutAutomountHang(
 	input: string,
 	allowMissing = false,
 ): string {
-	if (process.platform === 'win32') return fs.realpathSync(input);
+	if (process.platform === 'win32') return fs.realpathSync.native(input);
 	try {
 		return _internals.resolvePosixPath(input, allowMissing, filesystem);
 	} catch (error) {

@@ -509,6 +509,17 @@ export function isCanonicalPathWithinRoot(
 	targetPath: string,
 	rootPath: string,
 ): boolean {
+	if (process.platform !== 'win32') {
+		try {
+			const root = realpathWithoutAutomountHang(rootPath);
+			const target = realpathWithoutAutomountHang(targetPath, true);
+			return (
+				target === root || target.startsWith(root === '/' ? '/' : `${root}/`)
+			);
+		} catch {
+			return false;
+		}
+	}
 	const canonicalRoot = canonicalExistingFilesystemPath(rootPath);
 	if (canonicalRoot === null) return false;
 	const rootPrefix = canonicalRoot.endsWith('/')

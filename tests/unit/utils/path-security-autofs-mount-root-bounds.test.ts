@@ -1,7 +1,10 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { validateSymlinkBoundary } from '../../../src/utils/path-security.js';
+import {
+	isCanonicalPathWithinRoot,
+	validateSymlinkBoundary,
+} from '../../../src/utils/path-security.js';
 import { _internals as resolverInternals } from '../../../src/utils/realpath-without-automount-hang.js';
 import {
 	AUTO_HOME_ROOT,
@@ -41,8 +44,8 @@ process.exit(0);
 				result.stdout.split('\n').filter(Boolean).at(-1) ?? 'null',
 			) as { kind?: string; message?: string };
 			expect(outcome.kind, result.stdout).toBe('threw');
-			expect(outcome.message, result.stdout).toContain(
-				'Symlink resolution escaped boundary',
+			expect(outcome.message, result.stdout).toMatch(
+				/^Symlink resolution escaped boundary: (path could not be resolved safely$|.+ is not within .+$)/,
 			);
 		});
 	},
@@ -77,10 +80,19 @@ test.skipIf(process.platform === 'win32')(
 		const workspace = path.join(fixture, 'workspace');
 		const outside = path.join(fixture, 'outside');
 		const alias = path.join(fixture, 'workspace-alias');
+		const nestedAlias = path.join(fixture, 'nested-alias');
 		try {
 			fs.mkdirSync(workspace);
 			fs.mkdirSync(outside);
 			fs.symlinkSync(workspace, alias, 'dir');
+			const nested = path.join(workspace, 'nested');
+			fs.mkdirSync(nested);
+			fs.symlinkSync(nested, nestedAlias, 'dir');
+
+			// Keep the parent segment so the filesystem resolver sees the alias first.
+			expect(
+				isCanonicalPathWithinRoot(`${nestedAlias}/../new-file`, workspace),
+			).toBe(true);
 
 			expect(() =>
 				validateSymlinkBoundary(
@@ -95,7 +107,7 @@ test.skipIf(process.platform === 'win32')(
 					path.join(workspace, 'escape', 'missing', 'new-file'),
 					workspace,
 				),
-			).toThrow('Symlink resolution escaped boundary');
+			).toThrow(' is not within ');
 		} finally {
 			fs.rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
 		}

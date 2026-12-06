@@ -211,17 +211,14 @@ export function runBoundedBunChild(
 					if (result.error && result.error.code !== 'ETIMEDOUT') {
 						stderr = `${stderr}\n${result.error.message}`.slice(0, 16 * 1024);
 					}
-					// Do not wait indefinitely for close if a descendant retained a pipe.
-					settleTimer = setTimeout(finish, 1_000);
 				} else if (child.pid !== undefined) {
 					process.kill(-child.pid, 'SIGKILL');
 				}
 			} catch {
 				// The child may have exited between the deadline and this signal.
-				if (process.platform === 'win32') {
-					settleTimer = setTimeout(finish, 1_000);
-				}
 			}
+			// A descendant can retain a pipe after either platform's tree kill.
+			settleTimer = setTimeout(finish, 1_000);
 			try {
 				child.kill('SIGKILL');
 			} catch {
