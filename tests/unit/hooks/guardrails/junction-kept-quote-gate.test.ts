@@ -2,9 +2,9 @@
  * Issue #4072 - a double quote that bash keeps literally reaches cmd.exe
  * escaped as `\"` from Git Bash, so mklink reads `\X\`, a path from the drive
  * root (verified on real cmd.exe: `cmd //c 'mklink /J l "sub"'` linked to
- * `C:\sub\`). When the command's first word is a cmd launcher, the mklink
- * arm reads every mklink command in that form, with the quotes MSYS adds,
- * up to cmd.exe's next unquoted `&`, `|`, or newline.
+ * `C:\sub\`). The mklink arm reads every mklink command a cmd launcher
+ * runs in that form, with the quotes MSYS adds, up to cmd.exe's next
+ * unquoted `&`, `|`, or newline.
  *
  * Split from junction-backslash-gate.test.ts to keep each file under the
  * test-file cap.
@@ -94,6 +94,23 @@ const KEPT_QUOTE_LINKS: ReadonlyArray<{ name: string; command: string }> = [
 		name: `a kept quote after the MSYS-quoted argument ${args}`,
 		command: `cmd //c mklink ${args} '"Windows"'`,
 	})),
+	// A bash word before the launcher, a redirect after it, a switch after
+	// `/c`, or a `bash -c` command string does not hide the launcher.
+	...['exec', 'env', 'FOO=1', '2>&1', 'sudo', 'timeout 5', '!', 'winpty'].map(
+		(prefix) => ({
+			name: `a kept quote after the bash prefix ${prefix}`,
+			command: `${prefix} cmd //c 'mklink /J lnk "Windows"'`,
+		}),
+	),
+	...[
+		`(cmd //c 'mklink /J lnk "Windows"')`,
+		`{ cmd //c 'mklink /J lnk "Windows"'; }`,
+		`if true; then cmd //c 'mklink /J lnk "Windows"'; fi`,
+		`bash -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`cmd 2>&1 //c 'mklink /J "l &x" "Windows"'`,
+		`cmd>/dev/null //c 'mklink /J lnk "Windows"'`,
+		`cmd //c //x "a b" "&" mklink //J "l &x" '"Windows"'`,
+	].map((command) => ({ name: `a kept quote in ${command}`, command })),
 	// Already blocked before the kept-quote form; kept as pins.
 	{
 		name: 'an escaped quote in a double-quoted cmd body',
@@ -131,9 +148,11 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 	}
 
 	// Quotes bash removes itself never reach cmd.exe, a quoted link name is
-	// not a target, and only cmd.exe runs mklink, so text that names it in a
-	// command whose first word is not a cmd launcher is not a link command.
+	// not a target, and only cmd.exe runs mklink, so text inside an argument
+	// (not run by cmd.exe) is not a link command.
 	for (const command of [
+		`exec cmd //c 'mklink /J lnk sub'`,
+		`bash -c "cmd //c 'mklink /J lnk sub'"`,
 		`cmd //c mklink //J "l &x" sub`,
 		`git commit -m 'fix cmd: mklink /J lnk "sub"'`,
 		`echo 'cmd /c mklink /J a "b"' >> notes.txt`,
@@ -181,18 +200,39 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 	test('more kept-quote mklink commands than the bound fail closed', () => {
 		const command = `cmd //c "${'mklink & '.repeat(9)}mklink /J lnk"' "sub"'`;
 		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
-			/names mklink more than \d+ times/,
+			/names mklink, or a cmd launcher, more than \d+ times/,
 		);
 	});
 
-	// The kept-quote scan is one pass: a long run of `(` or `/` before a cmd
-	// launcher once took seconds per 20k characters.
-	test('a long prefix before a kept quote is read in linear time', () => {
-		const started = performance.now();
-		dcCheckJunctionCreation(
-			`${'('.repeat(100_000)}${'a/'.repeat(50_000)} cmd //c 'mklink /J l "x"'`,
-			CWD,
+	test('more cmd launchers than the bound fail closed', () => {
+		const command = `${'cmd //c '.repeat(9)}"mklink /J lnk"' "sub"'`;
+		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+			/names mklink, or a cmd launcher, more than \d+ times/,
 		);
-		expect(performance.now() - started).toBeLessThan(5_000);
 	});
+
+	// The kept-quote scan is one pass: a long run of `(` or `/` once took
+	// seconds per 20k characters. Each run sits where the scan reads it, and
+	// the target is still found.
+	for (const [name, command] of [
+		[
+			'a long body',
+			`cmd //c '${'('.repeat(100_000)}${'a/'.repeat(50_000)} mklink /J l "x"'`,
+		],
+		[
+			'many switches',
+			`${'cmd '.repeat(7)}${'//x '.repeat(50_000)}'mklink /J l "x"'`,
+		],
+		[
+			'a long prefix',
+			`${'('.repeat(100_000)}${'a/'.repeat(50_000)} cmd //c 'mklink /J l "x"'`,
+		],
+	]) {
+		test(`${name} before a kept quote is read in linear time`, () => {
+			const started = performance.now();
+			const verdict = dcCheckJunctionCreation(command, CWD);
+			expect(performance.now() - started).toBeLessThan(5_000);
+			expect(verdict ?? '').toMatch(OUTSIDE_REASON);
+		});
+	}
 });
