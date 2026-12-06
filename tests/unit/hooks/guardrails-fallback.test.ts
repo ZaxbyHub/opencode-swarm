@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
+import { getScopedModelSelectionSnapshot } from '../../../src/models/model-override-state';
 import {
 	ensureAgentSession,
 	resetSwarmState,
@@ -76,55 +77,11 @@ describe('model fallback', () => {
 			metadata: {},
 		};
 
+		const before = getScopedModelSelectionSnapshot();
 		await hooks.toolAfter(input as any, output as any);
 
-		expect(session.model_fallback_index).toBe(0);
+		expect(getScopedModelSelectionSnapshot()).toEqual(before);
 		expect(session.pendingAdvisoryMessages ?? []).toEqual([]);
-	});
-
-	test('does not exhaust fallback models from tool output', async () => {
-		const sessionId = 'session-exhaust-no-config';
-		const session = await setupSubagentSessionWithWindow(
-			hooks,
-			sessionId,
-			'coder',
-		);
-
-		const input = { tool: 'bash', sessionID: sessionId, callID: 'call-1' };
-		const output = {
-			title: 'bash',
-			output: null,
-			error: 'rate limit exceeded',
-			metadata: {},
-		};
-
-		await hooks.toolAfter(input as any, output as any);
-
-		expect(session.modelFallbackExhausted).toBe(false);
-	});
-
-	test('resets fallback index on successful call', async () => {
-		const sessionId = 'session-reset';
-		const session = await setupSubagentSessionWithWindow(
-			hooks,
-			sessionId,
-			'coder',
-		);
-
-		// Provider-boundary code owns fallback advancement; tool output cannot.
-		session.model_fallback_index = 1;
-
-		// Now a successful call should reset
-		const successInput = {
-			tool: 'bash',
-			sessionID: sessionId,
-			callID: 'call-2',
-		};
-		await hooks.toolAfter(
-			successInput as any,
-			{ title: 'bash', output: 'success', metadata: {} } as any,
-		);
-		expect(session.model_fallback_index).toBe(0);
 	});
 
 	test('does not fallback on non-transient errors', async () => {
@@ -136,7 +93,8 @@ describe('model fallback', () => {
 		);
 
 		// A non-null output without transient error pattern should not trigger fallback
-		const input = { tool: 'bash', sessionID: sessionId, callID: 'call-1' };
+		const input = { tool: 'bash', sessionID: session.id, callID: 'call-1' };
+		const before = getScopedModelSelectionSnapshot();
 		await hooks.toolAfter(
 			input as any,
 			{
@@ -146,7 +104,6 @@ describe('model fallback', () => {
 			} as any,
 		);
 
-		expect(session.model_fallback_index).toBe(0);
-		expect(session.modelFallbackExhausted).toBeFalsy();
+		expect(getScopedModelSelectionSnapshot()).toEqual(before);
 	});
 });

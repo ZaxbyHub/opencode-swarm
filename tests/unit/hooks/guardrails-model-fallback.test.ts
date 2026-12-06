@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../src/config/schema.js';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails/index.js';
+import { getScopedModelSelectionSnapshot } from '../../../src/models/model-override-state.js';
 import {
 	ensureAgentSession,
 	resetSwarmState,
@@ -41,6 +42,7 @@ describe('guardrails provider-source boundary (#2103)', () => {
 	]) {
 		test(`tool output cannot advance model fallback: ${quoted}`, async () => {
 			const { hooks, session } = await setup(`session-${quoted.slice(0, 4)}`);
+			const before = getScopedModelSelectionSnapshot();
 			await hooks.toolAfter(
 				{ tool: 'bash', sessionID: session.id, callID: 'call' } as never,
 				{
@@ -49,7 +51,7 @@ describe('guardrails provider-source boundary (#2103)', () => {
 					metadata: { exit: 2 },
 				} as never,
 			);
-			expect(session.model_fallback_index).toBe(0);
+			expect(getScopedModelSelectionSnapshot()).toEqual(before);
 			expect(session.pendingAdvisoryMessages?.join('\n') ?? '').not.toContain(
 				'MODEL FALLBACK',
 			);

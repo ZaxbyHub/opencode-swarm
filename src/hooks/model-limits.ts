@@ -80,6 +80,8 @@ interface MessageInfo {
 	sessionID?: string;
 	modelID?: string;
 	providerID?: string;
+	parentID?: string;
+	time?: { created?: number };
 	[key: string]: unknown;
 }
 
@@ -98,6 +100,8 @@ interface MessageWithParts {
  * Extracts modelID and providerID from the most recent assistant message.
  *
  * @param messages - Array of messages from experimental.chat.messages.transform hook
+ * @param earliestCreatedAt - Require a valid assistant timestamp at or after this cutoff
+ * @param matchesAssistant - Require the assistant to match the caller's observation scope
  * @returns Object containing modelID and/or providerID if found
  *
  * @example
@@ -105,7 +109,11 @@ interface MessageWithParts {
  * // Returns: { modelID: 'claude-sonnet-4-6', providerID: 'anthropic' }
  * // Or: {} if no assistant messages or fields not found
  */
-export function extractModelInfo(messages: MessageWithParts[]): {
+export function extractModelInfo(
+	messages: MessageWithParts[],
+	earliestCreatedAt?: number,
+	matchesAssistant?: (info: MessageInfo) => boolean,
+): {
 	modelID?: string;
 	providerID?: string;
 } {
@@ -121,6 +129,16 @@ export function extractModelInfo(messages: MessageWithParts[]): {
 
 		// Look for assistant messages
 		if (message.info.role === 'assistant') {
+			const createdAt = message.info.time?.created;
+			if (
+				earliestCreatedAt !== undefined &&
+				(typeof createdAt !== 'number' ||
+					!Number.isFinite(createdAt) ||
+					createdAt < earliestCreatedAt)
+			) {
+				continue;
+			}
+			if (matchesAssistant && !matchesAssistant(message.info)) continue;
 			const modelID = message.info.modelID;
 			const providerID = message.info.providerID;
 

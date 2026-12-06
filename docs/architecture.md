@@ -1205,7 +1205,7 @@ When a provider returns a transient model error (rate limit, 429, 503, timeout, 
 2. For a subagent Task dispatch that has a registered route, the handler calls `advancePendingTaskModelRoute` (`src/models/task-model-routing.ts`, `src/index.ts` ~4025-4036) to advance the route's chain; this routed branch pushes no `MODEL FALLBACK` advisory (on v2 hosts it may rewrite the registered agent's model for sticky-eligible errors). Otherwise, for a role with configured `fallback_models` on the primary session, `advanceSessionFallbackSelection` (`src/models/task-model-routing.ts`) advances a per-session, role-scoped fallback chain.
 3. On that primary-session branch only (`src/index.ts` ~4136, ~4162), a `MODEL FALLBACK: [primary-model-fallback:<role>]` (or `...-exhausted:<role>`) advisory is pushed to `session.pendingAdvisoryMessages`, and the advanced model is applied at the next chat-message boundary (or by rewriting the registered agent's model on v2 hosts).
 
-**Not currently wired:** the session fields `model_fallback_index` and `modelFallbackExhausted` (`src/state.ts`) are never incremented or set to `true` by any production code path. The only writers are initialization, snapshot restore, and the reset to `0`/`false` at `src/hooks/guardrails/index.ts` ~1865-1867, so `model_fallback_index` is always `0`. Earlier versions of this document described a counter-based advancement driven by those fields; that does not happen. The fallback chain state lives in the task-model-routing session selection instead.
+The architect's model-divergence advisories check the current role, swarm, and model chain against the live primary-session fallback selection without extending its lifetime. A matching fallback can suppress a warning even when its chain is exhausted. The resume advisory compares the first observed model after rehydration with the last model from the snapshot. The comparison waits for a timestamped response from the current architect at or after rehydration. When the host omits the assistant agent, the response's parent user message identifies it.
 
 **Configuration:** Per-agent `fallback_models` array (max 3) in `AgentOverrideConfigSchema`:
 
@@ -1960,8 +1960,6 @@ Agent awareness tracks what each agent is doing and shares relevant context acro
   - `lastScopeViolation: string | null` — Last scope containment violation message (Phase 5). Set when the coder modifies one or more files outside declared scope; cleared after warning is injected.
   - `modifiedFilesThisCoderTask: string[]` — File paths the architect has written during the current coder task (Phase 5). Reset to `[]` when the next coder delegation starts.
   - `scopeViolationDetected?: boolean` — One-shot flag (Phase 5). Set when a scope violation is found; cleared immediately after the warning is injected into the next architect message.
-  - `model_fallback_index: number` — Reserved index into the fallback_models array (v6.33). Not currently wired: nothing increments it, so it is always 0 (see Model Fallback above); `messages-transform.ts` reads it.
-  - `modelFallbackExhausted: boolean` — Reserved exhaustion flag (v6.33). Not currently wired: nothing sets it to `true`.
 - `eventCounter: number` — Tracks events for flush threshold
 - `flushLock: Promise | null` — Serializes context.md writes
 - `resetSwarmState()` — Clears all state (used in tests)

@@ -595,8 +595,6 @@ describe('writeSnapshot', () => {
 			qaSkipTaskIds: [],
 			turboMode: false,
 			pendingAdvisoryMessages: [],
-			model_fallback_index: 0,
-			modelFallbackExhausted: false,
 			coderRevisions: 0,
 			revisionLimitHit: false,
 		};
@@ -648,8 +646,6 @@ describe('writeSnapshot', () => {
 			leanTurboActive: false,
 			epicModeActive: false,
 			pendingAdvisoryMessages: [],
-			model_fallback_index: 0,
-			modelFallbackExhausted: false,
 			coderRevisions: 0,
 			revisionLimitHit: false,
 			sessionRehydratedAt: 0,

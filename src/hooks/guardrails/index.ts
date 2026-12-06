@@ -77,6 +77,7 @@ import {
 	getMostRecentAssistantText,
 	getProviderFailureFingerprint,
 	isTransientProviderFailureText,
+	type MessagesTransformContext,
 } from './messages-transform';
 import {
 	classifyToolOutcome,
@@ -892,6 +893,7 @@ export function createGuardrailsHooks(
 	authorityConfig?: AuthorityConfig,
 	worktreeBaseDirOverrides?: string[],
 	resolveAgentModel?: (agentName: string) => string | undefined,
+	resolvePrimaryModelChain?: MessagesTransformContext['resolvePrimaryModelChain'],
 ): {
 	toolBefore: (
 		input: { tool: string; sessionID: string; callID: string },
@@ -1344,6 +1346,7 @@ export function createGuardrailsHooks(
 				consecutiveNoToolTurns,
 				lastCountedAssistantMsgId,
 				resolveAgentModel,
+				resolvePrimaryModelChain,
 			})
 		: async () => {};
 
@@ -2134,13 +2137,6 @@ export function createGuardrailsHooks(
 				window.consecutiveErrors = 0;
 				window.transientRetryCount = 0;
 				window.lastSuccessTimeMs = Date.now();
-
-				if (session) {
-					if (session.model_fallback_index > 0) {
-						session.model_fallback_index = 0;
-						session.modelFallbackExhausted = false;
-					}
-				}
 			}
 		},
 		messagesTransform,
