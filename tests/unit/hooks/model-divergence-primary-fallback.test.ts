@@ -108,8 +108,9 @@ describe('model divergence — #3927 AC1 primary fallback', () => {
 
 	it('uses the live primary fallback resolver in the real plugin transform', async () => {
 		const environment = createIsolatedTestEnv();
-		const project = createKnowledgeProject();
+		let project: string | undefined;
 		try {
+			project = createKnowledgeProject();
 			const configured = 'anthropic/model-x';
 			const fallback = 'openai/model-y';
 			const plugin = await bootKnowledgeHost(project, {
@@ -157,8 +158,11 @@ describe('model divergence — #3927 AC1 primary fallback', () => {
 			);
 			expect(advisoryText(active)).not.toContain('MODEL CONFIG NOTE');
 		} finally {
-			environment.cleanup();
-			safeRmRecursive(project);
+			try {
+				environment.cleanup();
+			} finally {
+				if (project) safeRmRecursive(project);
+			}
 		}
 	});
 });
