@@ -28,9 +28,15 @@ test('the self-hosted Mac unit job requires the auto_home acceptance mount', () 
 	const acceptance = unit.steps?.find(
 		(step) => step.name === 'Verify automount path checks on the Mac pool',
 	);
-	expect(acceptance?.if).toContain("runner.environment == 'self-hosted'");
-	expect(acceptance?.if).toContain("matrix.os == 'macos-latest'");
-	expect(acceptance?.if).toContain('matrix.shard == 1');
+	expect(acceptance?.if).toBe(
+		"runner.environment == 'self-hosted' && matrix.os == 'macos-latest' && matrix.shard == 1 && needs.detect-release.outputs.is-release != 'true'",
+	);
+	const installIndex =
+		unit.steps?.findIndex((step) => step.name === 'Install dependencies') ?? -1;
+	const acceptanceIndex =
+		unit.steps?.findIndex((step) => step.name === acceptance?.name) ?? -1;
+	expect(installIndex).toBeGreaterThan(-1);
+	expect(acceptanceIndex).toBeGreaterThan(installIndex);
 	expect(acceptance?.run).toContain(
 		'tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts',
 	);
