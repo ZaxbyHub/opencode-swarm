@@ -190,7 +190,7 @@ You'll also find a directory called `.swarm/` in your project root:
 └─ summaries/                 # Output summaries from each phase
 ```
 
-`memory/` appears only when memory is enabled (its default location; see `memory.storageDir`). `epic/` and `epic-prior/` appear when Epic Mode is used, and `/swarm coupling --persist` also writes `epic/coupling-report.json`. `plan-ledger.jsonl` is the durable plan record and `plan.json` is derived from it; see [plan durability](plan-durability.md).
+`memory/` appears only when memory is enabled (its default location; see `memory.sqlite.path` for the default SQLite store and `memory.storageDir` for the JSONL provider). `epic/` and `epic-prior/` appear when Epic Mode is used, and `/swarm coupling --persist` also writes `epic/coupling-report.json`. `plan-ledger.jsonl` is the durable plan record and `plan.json` is derived from it; see [plan durability](plan-durability.md).
 
 This is Swarm's persistent state. On your next run, it will resume from where it left off instead of redoing discovery.
 

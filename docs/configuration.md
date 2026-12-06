@@ -105,7 +105,7 @@ To remove an agent from the roster, set `disabled: true`:
 }
 ```
 
-Do not disable `reviewer` or `test_engineer` in a normal setup. A coder task cannot be marked complete without both gates (`update_task_status`; only markdown-only changes are exempt from the test engineer), and `phase_complete.required_agents` requires both by default. `guardrails.qa_gates.require_reviewer_test_engineer: false` only removes the missing-delegation warnings from the architect's prompt; it does not lift these gates.
+Do not disable `reviewer` or `test_engineer` in a normal setup. On the standard path, `update_task_status` does not mark a coder task complete until both gates pass, and `phase_complete.required_agents` requires both by default; the exceptions (markdown-only changes, a phase whose `required_agents` omits the reviewer, council mode, `external_git` and read-only tasks) are listed in [Balanced mode](modes.md#balanced-default). `guardrails.qa_gates.require_reviewer_test_engineer: false` only removes the missing-delegation warnings from the architect's prompt; it does not lift these gates.
 
 ## Full example
 
