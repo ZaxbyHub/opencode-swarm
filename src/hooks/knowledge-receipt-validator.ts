@@ -63,6 +63,7 @@ export interface ReceiptValidationContext {
 
 export type ReceiptRejectReason =
 	| 'trace_not_found'
+	| 'no_relevant_on_nonempty_trace'
 	| 'id_not_in_trace'
 	| 'wrong_session'
 	| 'wrong_phase'
@@ -232,6 +233,25 @@ export async function validateReceipt(
 		},
 		reason: item.reason as ReceiptRejectReason,
 	}));
+	// 2026-12-05 (consumer field incident, 3.22-TE): name the remedy for the
+	// no_relevant-on-nonempty-trace rejection — a bare reason code sent the
+	// field agent back to schema guessing instead of the correct item shape.
+	const noRelevantOnNonEmptyDetail = (): string | undefined => {
+		if (
+			!rejected_items.some(
+				(entry) => entry.reason === 'no_relevant_on_nonempty_trace',
+			)
+		)
+			return undefined;
+		return (
+			'no_relevant_on_nonempty_trace: this trace_id is registered with knowledge memberships ' +
+			'(a retrieval that DID surface entries), so no_relevant_knowledge cannot close it — that flag only ' +
+			'closes an EMPTY retrieval trace. If you are the session that was shown these entries, file per-entry ' +
+			'outcomes instead: applied [{id, how, evidence_files?}], ignored [{id, reason}], n_a [{id, reason}], ' +
+			'or contradicted [{id, proposed_action, evidence}]. Per-entry outcomes are accepted only from that ' +
+			'session; from any other session they are rejected as wrong_session.'
+		);
+	};
 	if (
 		rejected_items.length &&
 		accepted.length === 0 &&
@@ -240,7 +260,8 @@ export async function validateReceipt(
 		const first = rejected_items[0];
 		return reject(
 			first.reason,
-			wrongSessionDetail(first.item.id) ??
+			noRelevantOnNonEmptyDetail() ??
+				wrongSessionDetail(first.item.id) ??
 				`${first.reason} for id ${first.item.id}`,
 			rejected_items.map((entry) =>
 				entry.reason === 'wrong_session'

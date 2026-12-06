@@ -14,9 +14,14 @@ import {
 	ORCHESTRATOR_NAME,
 } from '../../config/constants';
 import {
+	deriveSwarmIdentity,
 	type GuardrailsConfig,
 	stripKnownSwarmPrefix,
 } from '../../config/schema';
+import {
+	isPrimarySessionFallbackInPlay,
+	type ResolveSessionChatModelOverrideInput,
+} from '../../models/task-model-routing';
 import { loadPlan } from '../../plan/manager';
 import { recordProducerEmission } from '../../services/injection-budget';
 import { getActiveWindow, swarmState } from '../../state';
@@ -34,6 +39,7 @@ import {
 	deliveredGuidanceDelta,
 	ensureGuidanceCarrier,
 	findGuidanceCarriers,
+	isGuidanceCarrier,
 	messageTextOf,
 	prependGuidanceText,
 } from '../system-guidance-carrier';
@@ -69,6 +75,9 @@ export interface MessagesTransformContext {
 	lastCountedAssistantMsgId: Map<string, string>;
 	/** Resolve an explicit model for the exact incoming agent, when available. */
 	resolveAgentModel?: (agentName: string) => string | undefined;
+	resolvePrimaryModelChain?: (
+		agentName: string,
+	) => Omit<ResolveSessionChatModelOverrideInput, 'sessionID' | 'now'> | null;
 }
 
 // ---- Module-level helpers used exclusively by the messagesTransform handler ----
@@ -332,51 +341,110 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 				? stripKnownSwarmPrefix(session.agentName) === ORCHESTRATOR_NAME
 				: false;
 
-		// #1896: model-divergence detection, scoped to the ARCHITECT/primary session.
-		// NOTE: since #2989 the primary session has its own fallback chain
-		// (advanceSessionFallbackSelection + the chat.message override in index.ts)
-		// and model_fallback_index is never incremented, so the `=== 0` gates below
-		// do NOT detect an active primary-session fallback. Two one-shot advisories:
-		// (a) a model that silently changed across an interrupt/resume, and (b) a
-		// configured architect model that the UI has overridden.
-		if (isArchitectSession && session) {
-			const { modelID, providerID } = extractModelInfo(messages);
+		// #1896: one-shot resume and config advisories for the architect.
+		const userMessages = messages.filter(
+			(message) => message.info?.role === 'user' && !isGuidanceCarrier(message),
+		);
+		const latestUserAgent = userMessages.at(-1)?.info.agent;
+		const advisoryAgent =
+			typeof latestUserAgent === 'string' && latestUserAgent.trim()
+				? latestUserAgent.trim()
+				: activeAgent;
+		const advisoryIdentity = advisoryAgent
+			? deriveSwarmIdentity(advisoryAgent)
+			: undefined;
+		if (
+			isArchitectSession &&
+			session &&
+			advisoryAgent &&
+			advisoryIdentity?.role === ORCHESTRATOR_NAME
+		) {
+			const firstResumeObservation =
+				session.sessionRehydratedAt > 0 && !session.resumeModelAdvisoryDone;
+			const userAgentsById = new Map<string, string>();
+			for (const { info } of userMessages) {
+				if (
+					typeof info.id === 'string' &&
+					typeof info.agent === 'string' &&
+					info.agent.trim()
+				) {
+					userAgentsById.set(info.id, info.agent.trim());
+				}
+			}
+
+			// The first resumed request can still contain an older response or
+			// one from a different agent. Resolve v1 responses through their
+			// parent user message when the assistant has no agent field.
+			const matchesArchitect: NonNullable<
+				Parameters<typeof extractModelInfo>[2]
+			> = ({ agent, parentID, sessionID }) => {
+				if (firstResumeObservation && sessionID !== sessionId) return false;
+				const assistantAgent =
+					(typeof agent === 'string' ? agent.trim() : undefined) ||
+					(parentID ? userAgentsById.get(parentID) : undefined);
+				if (!assistantAgent) return !firstResumeObservation && !parentID;
+				const identity = deriveSwarmIdentity(assistantAgent);
+				return (
+					identity.role === advisoryIdentity.role &&
+					identity.swarmID === advisoryIdentity.swarmID
+				);
+			};
+			const cutoff = firstResumeObservation
+				? session.sessionRehydratedAt
+				: undefined;
+			const { modelID, providerID } = extractModelInfo(
+				messages,
+				cutoff,
+				matchesArchitect,
+			);
 			if (modelID) {
 				const observedFull = providerID ? `${providerID}/${modelID}` : modelID;
 				const previousObserved = session.lastObservedModel;
-
-				// (a) Silent switch across a resume. The model_fallback_index gate is
-				// vestigial (always 0) and does not exclude a primary-session fallback
-				// switch (see NOTE above).
-				if (
-					session.sessionRehydratedAt > 0 &&
-					session.model_fallback_index === 0 &&
+				const firstAssistant = firstResumeObservation
+					? extractModelInfo(messages, cutoff, matchesArchitect, 'earliest')
+					: undefined;
+				const firstModel = firstAssistant?.modelID;
+				const firstObserved =
+					firstModel && firstAssistant?.providerID
+						? `${firstAssistant.providerID}/${firstModel}`
+						: firstModel;
+				const resumeChanged =
+					firstObserved &&
 					previousObserved &&
-					previousObserved !== observedFull &&
-					!session.resumeModelAdvisoryDone
-				) {
-					pushAdvisory(
-						session,
-						`MODEL CHANGED ACROSS RESUME: this run previously observed model "${previousObserved}"; the active model is now "${observedFull}". If this switch was unintended, re-select the intended model (or use /swarm handoff) before continuing.`,
-					);
-					session.resumeModelAdvisoryDone = true;
-				}
+					previousObserved !== firstObserved;
+				const configuredArchitect = session.configModelAdvisoryDone
+					? undefined
+					: getSwarmAgents()?.architect?.model;
+				const configDiffers =
+					configuredArchitect &&
+					configuredArchitect !== observedFull &&
+					configuredArchitect !== modelID;
 
-				// (b) Config-vs-UI clarification (fires once per session). The
-				// model_fallback_index gate is vestigial (always 0), so this can fire
-				// while a primary-session fallback is active and report the fallback
-				// model as a UI selection (see NOTE above). Re-keying this gate on the
-				// scoped fallback selection is a separate behavior change.
+				// A later switch is an in-session change. Consume the resume
+				// observation even if there was no baseline or no warning.
+				if (firstObserved) session.resumeModelAdvisoryDone = true;
+
+				const hasDivergence = resumeChanged || configDiffers;
+				const primaryChain = hasDivergence
+					? ctx.resolvePrimaryModelChain?.(advisoryAgent)
+					: undefined;
 				if (
-					!session.configModelAdvisoryDone &&
-					session.model_fallback_index === 0
+					hasDivergence &&
+					!(
+						primaryChain &&
+						isPrimarySessionFallbackInPlay({
+							...primaryChain,
+							sessionID: sessionId,
+						})
+					)
 				) {
-					const configuredArchitect = getSwarmAgents()?.architect?.model;
-					if (
-						configuredArchitect &&
-						configuredArchitect !== observedFull &&
-						configuredArchitect !== modelID
-					) {
+					if (resumeChanged) {
+						pushAdvisory(
+							session,
+							`MODEL CHANGED ACROSS RESUME: this run previously observed model "${previousObserved}"; the first architect response after resuming used "${firstObserved}". If this switch was unintended, re-select the intended model (or use /swarm handoff) before continuing.`,
+						);
+					}
+					if (configDiffers) {
 						pushAdvisory(
 							session,
 							`MODEL CONFIG NOTE: your config pins the architect to "${configuredArchitect}", but the UI has "${observedFull}" active. The UI selection wins for the primary/architect role (its configured model is intentionally not applied), so this difference is expected — switch the UI model if you meant to run "${configuredArchitect}".`,

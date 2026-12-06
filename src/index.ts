@@ -2697,6 +2697,7 @@ async function initializeOpenCodeSwarm(
 		authorityConfig,
 		worktreeBaseDirOverrides,
 		resolveIncomingAgentModel,
+		resolveTaskRouteModelChain,
 	);
 	const durableBackgroundAdvisoryMessagesTransform = async (
 		input: Record<string, never>,
@@ -5157,6 +5158,7 @@ async function initializeOpenCodeSwarm(
 						bootstrapRoot,
 						{
 							tool: input.tool,
+							callID: input.callID,
 							agent: toolBeforeCtx.agent,
 							sessionID: input.sessionID,
 							args: toolBeforeArgs,
