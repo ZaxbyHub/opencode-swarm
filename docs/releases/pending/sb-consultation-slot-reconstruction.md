@@ -15,29 +15,36 @@ recorder-failure mode it exists to repair: it demanded the slot whose absence
 IS the failure, wedging `update_task_status completed` on the affected tasks
 with no recovery path short of a human-only session reset.
 
-Field evidence (consumer lab, 2026-12-04/05): tasks 3.9 and 3.22 both wedged on
-this shape — three APPROVED sounding-board verdicts for 3.9's epoch 4 (two
-background subagent legs) never produced a slot, and every documented recovery
-path (recover_stage_a_task, manual_override, #3389 repair, verification-only
-redispatch) was exhausted before a human reset.
-
 Fix:
 
-- New `proveSoundingBoardConsultation(directory, taskId)`: durable proof that a
-  critic_sounding_board consultation actually ran — (1) DIRECT: a terminally
-  ingested (consumed/completed) `critic_sounding_board` delegation record whose
-  `planTaskId` is the target task; (2) PARENT-CODER: a terminally ingested
-  task-less sounding-board leg whose parent session's latest coder delegation
-  binds the target task (the same durable fallback the mechanical toolAfter
-  recorder uses for task-less SB dispatches). Fail-closed: an unreadable store,
-  no matching record, or an uncertain binding yields null.
-- `forceRecordRetrySoundingBoardApproval` now reconstructs the missing
-  consultation escalation from that proof (emitting the same
-  `coder_retry_circuit_breaker` core event the threshold path emits, deduped on
-  the authority key) before writing the gate evidence. Without proof the
-  refusal stands unchanged — the tool still cannot substitute for a
-  consultation that never happened, and it still never emits
-  simplification/user_escalation.
+- New `proveSoundingBoardConsultation(directory, taskId, retryEpoch)` reads the
+  delegations ledger through the decision reader (an uncertain ledger throws
+  `APPROVE_RETRY_LEDGER_UNCERTAIN` instead of reading as "no consultation")
+  and accepts a critic_sounding_board leg only when it is bound to the current
+  retry epoch (persisted `workflowGeneration` >= `retryEpoch - 1`) AND
+  either (1) DIRECT: consumed with durable ingestion outcome `accepted`
+  (and APPROVED terminal verdict when text is recorded) with `planTaskId` equal
+  to the task, or (2) PARENT-CODER: a task-less leg (whose ingestion is a no-op
+  by definition, so it settles `completed`) with a recorded APPROVED verdict
+  whose parent session's latest coder leg AS OF SB dispatch binds the task.
+- `forceRecordRetrySoundingBoardApproval` reconstructs the missing
+  `sounding_board_consultation` slot from that proof, emitting the slot only
+  AFTER the generation-fenced gate write succeeds. Without proof the refusal
+  stands; the tool still never emits simplification/user_escalation.
+
+## Caveats
+
+- Epoch binding is by launch generation, not timestamp: a leg dispatched in the
+  same generation as the epoch's opening failure but before it still
+  qualifies (the epoch opens at generation `retryEpoch - 1`). A leg without a
+  persisted `workflowGeneration` can never be bound and is refused.
+- The task-less (parent-coder) path relies on the recorded terminal text; if
+  the verdict text was not persisted it does not qualify and the sounding board
+  must be re-dispatched.
+- The reconstructed slot carries no provenance marker on the core event; the
+  warn log and the `sounding_board_manual_approval` event are the trail.
+- This repairs the manual escape hatch only. It does not emit the slot at
+  sounding-board ingestion, so it does not prevent the wedge.
 
 ## Why
 
@@ -46,18 +53,3 @@ to persist" a legitimate APPROVED verdict. Requiring the escalation slot as a
 precondition made it refuse precisely in that failure mode, converting a
 recoverable recording gap into an unrecoverable completion wedge that only a
 human-only `/swarm reset-session` could clear.
-
-## Verification
-
-- Extended `tests/unit/hooks/delegation-gate-retry-sounding-board-manual.test.ts`
-  (12 tests): reconstruction from the exact field shape (task-less consumed SB
-  leg + parent-coder binding), reconstruction from a directly task-bound
-  consumed leg, no-fabrication refusal without any SB leg, and a pending
-  (never-verdicted) SB leg not proving a consultation.
-- Falsification (git-stash probe on the pre-fix tree): both reconstruction
-  tests fail with APPROVE_RETRY_CONSULTATION_REQUIRED (the field wedge
-  reproduced); both refusal tests stay green (refusal semantics preserved).
-- Delegation-gate family battery green (retry-sb-manual, gate-workspace-scope,
-  scope, background-task, epic-isolation, worktree-isolation-active-agent);
-  typecheck clean; event-contract 67 kinds, registry-citations, retention, and
-  biome all pass; no catalog/retention pins reference delegation-gate.ts.
