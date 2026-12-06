@@ -164,16 +164,69 @@ export function runBoundedBunChild(
 		let timedOut = false;
 		let outputExceeded = false;
 		let timer: ReturnType<typeof setTimeout> | undefined;
+		let settleTimer: ReturnType<typeof setTimeout> | undefined;
+		let settled = false;
+		let terminating = false;
+		let observedExitCode: number | null = null;
+		let observedSignal: NodeJS.Signals | null = null;
+
+		const finish = () => {
+			if (settled) return;
+			settled = true;
+			if (timer) clearTimeout(timer);
+			if (settleTimer) clearTimeout(settleTimer);
+			if (timedOut || outputExceeded) {
+				child.stdout.destroy();
+				child.stderr.destroy();
+			}
+			resolve({
+				stdout: outputExceeded
+					? `${stdout.slice(0, 16 * 1024)}\nOUTPUT_LIMIT_EXCEEDED`
+					: stdout,
+				stderr: stderr.slice(0, 16 * 1024),
+				exitCode: outputExceeded ? null : observedExitCode,
+				signal: observedSignal,
+				timedOut,
+				ready: readyAt !== null,
+				elapsedAfterReadyMs: readyAt === null ? null : Date.now() - readyAt,
+			});
+		};
 
 		const terminateChildGroup = () => {
+			if (terminating) return;
+			terminating = true;
 			try {
-				if (process.platform !== 'win32' && child.pid !== undefined) {
+				if (process.platform === 'win32' && child.pid !== undefined) {
+					const result = spawnSync(
+						'taskkill.exe',
+						['/PID', String(child.pid), '/T', '/F'],
+						{
+							cwd: REPOSITORY_ROOT,
+							stdio: ['ignore', 'pipe', 'pipe'],
+							encoding: 'utf8',
+							timeout: 2_000,
+							maxBuffer: 16 * 1024,
+							windowsHide: true,
+						},
+					);
+					if (result.error && result.error.code !== 'ETIMEDOUT') {
+						stderr = `${stderr}\n${result.error.message}`.slice(0, 16 * 1024);
+					}
+					// Do not wait indefinitely for close if a descendant retained a pipe.
+					settleTimer = setTimeout(finish, 1_000);
+				} else if (child.pid !== undefined) {
 					process.kill(-child.pid, 'SIGKILL');
-				} else {
-					child.kill('SIGKILL');
 				}
 			} catch {
 				// The child may have exited between the deadline and this signal.
+				if (process.platform === 'win32') {
+					settleTimer = setTimeout(finish, 1_000);
+				}
+			}
+			try {
+				child.kill('SIGKILL');
+			} catch {
+				// The child may have exited during tree cleanup.
 			}
 		};
 
@@ -208,19 +261,14 @@ export function runBoundedBunChild(
 		});
 		child.stderr.on('data', (chunk: Buffer) => append('stderr', chunk));
 		armTimer(15_000);
+		child.once('exit', (exitCode, signal) => {
+			observedExitCode = exitCode;
+			observedSignal = signal;
+		});
 		child.once('close', (exitCode, signal) => {
-			if (timer) clearTimeout(timer);
-			resolve({
-				stdout: outputExceeded
-					? `${stdout.slice(0, 16 * 1024)}\nOUTPUT_LIMIT_EXCEEDED`
-					: stdout,
-				stderr: stderr.slice(0, 16 * 1024),
-				exitCode: outputExceeded ? null : exitCode,
-				signal,
-				timedOut,
-				ready: readyAt !== null,
-				elapsedAfterReadyMs: readyAt === null ? null : Date.now() - readyAt,
-			});
+			observedExitCode = exitCode;
+			observedSignal = signal;
+			finish();
 		});
 		child.once('error', (error) => {
 			stderr = `${stderr}\n${error.message}`.slice(0, 16 * 1024);

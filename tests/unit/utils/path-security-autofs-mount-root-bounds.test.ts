@@ -48,6 +48,28 @@ process.exit(0);
 	},
 );
 
+test.skipIf(process.platform !== 'win32')(
+	'runBoundedBunChild kills descendants holding inherited pipes on timeout (B)',
+	async () => {
+		// Before the fix, killing the root child left its descendant holding the
+		// output handles, so runBoundedBunChild never observed close or settled.
+		const source = [
+			`const { spawn } = await import('node:child_process');`,
+			`const descendant = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'inherit' });`,
+			`process.stdout.write('DESCENDANT_PID=' + descendant.pid + '\\nREADY\\n');`,
+			`setTimeout(() => {}, 30000);`,
+		].join('\n');
+		const result = await runBoundedBunChild(source, 100);
+		expect(result.timedOut).toBe(true);
+		expect(result.ready).toBe(true);
+		const descendantPid = Number(
+			result.stdout.match(/DESCENDANT_PID=(\d+)/)?.[1],
+		);
+		expect(Number.isSafeInteger(descendantPid)).toBe(true);
+		expect(() => process.kill(descendantPid, 0)).toThrow();
+	},
+);
+
 test.skipIf(process.platform === 'win32')(
 	'portable POSIX fixture preserves missing-tail containment through aliases',
 	() => {
