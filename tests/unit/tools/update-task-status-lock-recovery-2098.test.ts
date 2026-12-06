@@ -456,6 +456,11 @@ describe('issue #2098 lock-time exact-task recovery', () => {
 			'use force:true with the exact CAS and audit fields: expected_state',
 		);
 		expect(result.errors?.join(' ')).toContain('expected_generation');
+		// The first refusal names the whole CAS repair schema (E14 pins).
+		const refusal = result.errors?.join(' ') ?? '';
+		expect(refusal).toContain('target_state="idle"');
+		expect(refusal).toContain('a non-empty reason (max 2000 chars)');
+		expect(refusal).toContain('a non-empty transition_id (max 200 chars)');
 		expect(
 			JSON.parse(
 				fs.readFileSync(

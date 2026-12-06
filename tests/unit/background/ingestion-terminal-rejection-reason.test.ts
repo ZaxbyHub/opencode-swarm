@@ -17,7 +17,12 @@
  *    the bounded reason on the same atomic write as the consumed flip;
  *  - an accepted consumed commit still never carries one (schema-refinement
  *    parity — a success has no failure reason);
- *  - the retryable arm is unchanged.
+ *  - the retryable arm is unchanged;
+ *  - the reason is single-line, control-stripped, bounded to 256 chars on the
+ *    terminal path, surrogate-safe, and never inherited from an earlier
+ *    retryable attempt;
+ *  - the schema refinement allows lastReason on a consumed row only with a
+ *    terminal-negative outcome.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -32,7 +37,7 @@ import {
 	updateCoderSettlement,
 } from '../../../src/background/pending-delegations';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
-import { closeAllProjectDbs } from '../../../src/db/project-db';
+import { closeAllProjectDbs, getProjectDb } from '../../../src/db/project-db';
 import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
@@ -143,7 +148,9 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 		expect(record?.ingestion?.lastReason).toContain(
 			'route receipt blocked before Stage-B evidence publication',
 		);
-		expect(record?.ingestion?.lastReason!.length).toBeLessThanOrEqual(256);
+		expect((record?.ingestion?.lastReason ?? '').length).toBeLessThanOrEqual(
+			256,
+		);
 	});
 
 	test('a stale consumed commit persists its reason too', async () => {
@@ -175,6 +182,143 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 		const record = findByCorrelationId(directory, CORR);
 		expect(record?.ingestion?.outcome).toBe('accepted');
 		expect(record?.ingestion?.lastReason).toBeUndefined();
+	});
+
+	test('the 256-char bound holds on the terminal-negative path', async () => {
+		await seedClaimableCoderRecord();
+		const token = await claimToken();
+
+		await recordDelegationIngestionResult(directory, CORR, token, true, {
+			outcome: 'rejected',
+			reason: 'x'.repeat(400),
+		});
+		const reason = findByCorrelationId(directory, CORR)?.ingestion?.lastReason;
+		expect(reason).toBeTruthy();
+		expect(reason!.length).toBeLessThanOrEqual(256);
+		expect(reason!.endsWith('...')).toBe(true);
+	});
+
+	test('the bounded cut never orphans a surrogate half (E09)', async () => {
+		await seedClaimableCoderRecord();
+		const token = await claimToken();
+
+		// The emoji's high surrogate lands on index 252 and its low surrogate
+		// on 253 — a plain slice(0, 253) would end on a lone high surrogate.
+		const emoji = String.fromCodePoint(0x1f600);
+		await recordDelegationIngestionResult(directory, CORR, token, true, {
+			outcome: 'rejected',
+			reason: 'a'.repeat(252) + emoji + 'b'.repeat(60),
+		});
+		const reason = findByCorrelationId(directory, CORR)?.ingestion?.lastReason;
+		expect(reason).toBeTruthy();
+		expect(reason!.length).toBeLessThanOrEqual(256);
+		const units = Array.from(reason!, (_, i) => reason!.charCodeAt(i));
+		for (let i = 0; i < units.length; i++) {
+			const unit = units[i];
+			if (unit >= 0xd800 && unit <= 0xdbff) {
+				// every high surrogate is followed by its low half
+				expect(units[i + 1] >= 0xdc00 && units[i + 1] <= 0xdfff).toBe(true);
+			}
+		}
+		// a high surrogate as the very last unit would also be orphaned
+		const last = units[units.length - 1];
+		expect(last >= 0xd800 && last <= 0xdbff).toBe(false);
+	});
+
+	test('control and bidi characters are stripped before persistence (E08)', async () => {
+		await seedClaimableCoderRecord();
+		const token = await claimToken();
+
+		const newline = String.fromCharCode(10);
+		const bell = String.fromCharCode(7);
+		const rtlOverride = String.fromCharCode(0x202e);
+		await recordDelegationIngestionResult(directory, CORR, token, true, {
+			outcome: 'rejected',
+			reason: `first line${newline}second${bell} line ${rtlOverride}evil`,
+		});
+		const reason = findByCorrelationId(directory, CORR)?.ingestion?.lastReason;
+		expect(reason).toBeTruthy();
+		expect(reason).not.toContain(newline);
+		expect(reason).not.toContain(bell);
+		expect(reason).not.toContain(rtlOverride);
+		expect(reason).toBe('first line?second? line ?evil');
+	});
+
+	test('a terminal-negative commit without a reason does not inherit a stale retryable reason (E10)', async () => {
+		await seedClaimableCoderRecord();
+		const token1 = await claimToken();
+		await recordDelegationIngestionResult(directory, CORR, token1, false, {
+			reason: 'transient: scope handoff not yet reconstructable',
+		});
+		expect(findByCorrelationId(directory, CORR)?.ingestion?.lastReason).toBe(
+			'transient: scope handoff not yet reconstructable',
+		);
+
+		const claim2 = await claimDelegationIngestion(directory, CORR, {
+			claimantId: 'observer-reject-2',
+		});
+		expect(claim2?.disposition).toBe('retry');
+		await recordDelegationIngestionResult(
+			directory,
+			CORR,
+			claim2!.record.ingestion!.claimToken,
+			true,
+			{ outcome: 'rejected' },
+		);
+		const record = findByCorrelationId(directory, CORR);
+		expect(record?.ingestion?.outcome).toBe('rejected');
+		expect(record?.ingestion?.lastReason).toBeUndefined();
+	});
+
+	test('schema refinement: a consumed row carries lastReason only with a terminal-negative outcome (E13)', async () => {
+		await seedClaimableCoderRecord();
+		const token = await claimToken();
+		await recordDelegationIngestionResult(directory, CORR, token, true, {
+			outcome: 'rejected',
+			reason: 'route blocked',
+		});
+		expect(findByCorrelationId(directory, CORR)?.ingestion?.lastReason).toBe(
+			'route blocked',
+		);
+
+		const rewrite = (mutate: (ingestion: Record<string, unknown>) => void) => {
+			const db = getProjectDb(directory);
+			const row = db
+				.query<{ payload: string }, [string]>(
+					`SELECT payload FROM coordination_state
+					 WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,
+				)
+				.get(CORR);
+			const payload = JSON.parse(row!.payload) as {
+				ingestion: Record<string, unknown>;
+			};
+			mutate(payload.ingestion);
+			db.run(
+				`UPDATE coordination_state SET payload = ?
+				 WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,
+				[JSON.stringify(payload), CORR],
+			);
+		};
+
+		// consumed + accepted + lastReason: refused by the refinement.
+		rewrite((ingestion) => {
+			ingestion.outcome = 'accepted';
+		});
+		expect(findByCorrelationId(directory, CORR)).toBeFalsy();
+
+		// consumed + NO outcome + lastReason (hand edit): refused too.
+		rewrite((ingestion) => {
+			delete ingestion.outcome;
+		});
+		expect(findByCorrelationId(directory, CORR)).toBeFalsy();
+
+		// consumed + terminal-negative outcome + lastReason: the one valid shape.
+		rewrite((ingestion) => {
+			ingestion.outcome = 'skipped';
+		});
+		expect(findByCorrelationId(directory, CORR)?.ingestion?.lastReason).toBe(
+			'route blocked',
+		);
 	});
 
 	test('retryable commits keep the existing reason contract', async () => {

@@ -68,6 +68,7 @@ import {
 } from '../pr-review/persistence.js';
 import { readVerdictSettlementReceipt } from '../pr-review/verdict-settlement.js';
 import { flushRouteRetirementObligation } from '../review/route-invalidation-registry.js';
+import { sanitizeDiagnosticText } from '../scope/path-identity.js';
 import { DEFAULT_SCOPE_BINDING_TTL_MS } from '../scope/scope-binding.js';
 import { renewClaimedScopeBindingForDelegation } from '../scope/scope-persistence.js';
 import { telemetry } from '../telemetry.js';
@@ -836,7 +837,10 @@ export interface BackgroundDelegationIngestion {
 	 * WHY every attempt failed (observed live: a five-attempt burn whose
 	 * per-attempt reasons existed only in process-local return values).
 	 * Preserved across a later claim (the next commit either overwrites it or
-	 * the claim's lease expires without one); dropped on the consumed flip.
+	 * the claim's lease expires without one). A consumed TERMINAL-NEGATIVE
+	 * commit (rejected/stale/skipped) persists the reason its caller provided
+	 * (never an inherited retryable one); a consumed accepted commit never
+	 * carries one.
 	 */
 	lastReason?: string;
 }
@@ -1168,8 +1172,9 @@ const DelegationIngestionSchema = z
 		claimToken: z.string().min(1).max(256),
 		leaseExpiresAt: z.number().int().nonnegative().optional(),
 		outcome: z.enum(['accepted', 'rejected', 'skipped', 'stale']).optional(),
-		// F3 observability: bounded reason of the last retryable commit (the
-		// Stage-B apply's failure reason), for durable diagnosability.
+		// F3 observability: bounded reason of the last retryable commit or of
+		// a consumed terminal-negative commit (the Stage-B apply's failure
+		// reason), for durable diagnosability.
 		lastReason: z.string().min(1).max(256).optional(),
 	})
 	.strict()
@@ -1204,13 +1209,13 @@ const DelegationIngestionSchema = z
 		// failure reason.
 		if (
 			value.state === 'consumed' &&
-			value.outcome === 'accepted' &&
+			(value.outcome === undefined || value.outcome === 'accepted') &&
 			value.lastReason !== undefined
 		) {
 			context.addIssue({
 				code: z.ZodIssueCode.custom,
 				message:
-					'an accepted consumed ingestion cannot retain a last-failure reason',
+					'an accepted or outcome-less consumed ingestion cannot retain a last-failure reason',
 			});
 		}
 	});
@@ -6064,9 +6069,17 @@ function boundedIngestionReason(
 	reason: string | undefined,
 ): string | undefined {
 	if (reason === undefined) return undefined;
-	const trimmed = reason.trim();
-	if (!trimmed) return undefined;
-	return trimmed.length > 256 ? `${trimmed.slice(0, 253)}...` : trimmed;
+	// Single-line, control/bidi-stripped (defense in depth: the reason is
+	// echoed into the parent advisory). No length cap here — the code-point
+	// safe cut below owns the bound.
+	const cleaned = sanitizeDiagnosticText(reason, Number.MAX_SAFE_INTEGER);
+	if (!cleaned) return undefined;
+	if (cleaned.length <= 256) return cleaned;
+	let cut = 253;
+	// Never orphan a high surrogate at the cut.
+	const prev = cleaned.charCodeAt(cut - 1);
+	if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+	return `${cleaned.slice(0, cut)}...`;
 }
 
 /** Commit an ingestion claim to consumed or retryable ingestion_error.
@@ -6136,14 +6149,20 @@ export async function recordDelegationIngestionResult(
 				// terminal-negative consumed drops (rejected/stale/skipped). An
 				// accepted consumption never carries one (the durable schema
 				// refuses a last-failure reason on an accepted consumed record).
-				// Falls back to the previous reason when this caller has none.
+				// A retryable commit falls back to the previous reason when its
+				// caller has none; a terminal-negative consumed commit persists
+				// ONLY the reason its caller provided — inheriting an earlier
+				// retryable attempt's reason would let the durable record
+				// disagree with the parent advisory built from the final apply.
 				const reasonProvided = boundedIngestionReason(options.reason);
 				const acceptedSuccess =
 					success &&
 					(options.outcome === undefined || options.outcome === 'accepted');
 				const durableReason = acceptedSuccess
 					? undefined
-					: (reasonProvided ?? current.ingestion?.lastReason);
+					: success
+						? reasonProvided
+						: (reasonProvided ?? current.ingestion?.lastReason);
 				const next: BackgroundDelegationRecord = {
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,

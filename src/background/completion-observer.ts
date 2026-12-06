@@ -31,6 +31,7 @@ import {
 	flushRouteRetirementObligation,
 	retireRouteInvalidationsForCall,
 } from '../review/route-invalidation-registry.js';
+import { sanitizeDiagnosticText } from '../scope/path-identity.js';
 import {
 	discardReviewerScopeGenerationClaim,
 	discardReviewerScopeGenerationForCoderCall,
@@ -1769,19 +1770,25 @@ export function createBackgroundCompletionObserver(opts: {
 						// message as success. Name the reason so the next turn can
 						// react (fresh dispatch) instead of discovering the missing
 						// gate hours later.
-						const withReason = (base: string): string =>
-							applied.reason && applied.reason.trim().length > 0
-								? `${base}: ${applied.reason.trim().slice(0, 240)}`
-								: base;
+						const withReason = (base: string): string => {
+							const cleaned = applied.reason
+								? sanitizeDiagnosticText(applied.reason, 240)
+								: '';
+							return cleaned ? `${base}: ${cleaned}` : base;
+						};
 						const outcomeMessage = applied.skipped
-							? 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible'
+							? withReason(
+									'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
+								)
 							: legacyTransferPending
 								? 'ingestion failed; legacy coder settlement transfer is pending; durable reconciliation will retry'
 								: legacyTransferRequiresManualRecovery
 									? 'ingestion failed; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)'
 									: applied.stale
 										? withReason('stale')
-										: withReason('ingestion failed');
+										: applied.consumed
+											? withReason('rejected')
+											: withReason('ingestion failed');
 						if (legacyTransferPending) {
 							if (
 								isTerminalCloseoutStepPending(
@@ -1885,14 +1892,28 @@ export function createBackgroundCompletionObserver(opts: {
 						record.callID,
 					);
 					if (persistedOutcome.kind !== 'accepted') {
+						// The durable rejection reason (terminal-negative commits
+						// persist it) is echoed on replay too, so a re-delivered
+						// advisory is as diagnosable as the live one.
+						const replayReason = record.ingestion?.lastReason
+							? sanitizeDiagnosticText(record.ingestion.lastReason, 240)
+							: '';
+						const withReplayReason = (base: string): string =>
+							replayReason ? `${base}: ${replayReason}` : base;
 						const outcomeMessage =
 							persistedOutcome.kind === 'unverifiable'
 								? 'ingestion consumed without a provable semantic outcome (legacy record); fail-closed — not treated as success'
 								: persistedOutcome.kind === 'skipped'
-									? 'skipped (durable semantic outcome preserved across replay) — re-dispatch the test gate; task remains Stage B eligible'
+									? withReplayReason(
+											'skipped (durable semantic outcome preserved across replay) — re-dispatch the test gate; task remains Stage B eligible',
+										)
 									: persistedOutcome.kind === 'stale'
-										? 'stale (durable semantic outcome preserved across replay)'
-										: 'rejected (durable semantic outcome preserved across replay)';
+										? withReplayReason(
+												'stale (durable semantic outcome preserved across replay)',
+											)
+										: withReplayReason(
+												'rejected (durable semantic outcome preserved across replay)',
+											);
 						await runCloseoutStep(
 							record,
 							terminal.eventId,
