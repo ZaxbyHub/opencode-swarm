@@ -1871,6 +1871,7 @@ function rejectionReasonCode(
 ): KnowledgeReceiptObservationReasonCode {
 	switch (value) {
 		case 'trace_not_found':
+		case 'no_relevant_on_nonempty_trace':
 		case 'id_not_in_trace':
 		case 'wrong_session':
 		case 'wrong_phase':
@@ -3213,18 +3214,20 @@ export async function validateAndCommitTerminalBatch(
 				emptyKeyOf(input.trace_id, input.session_id),
 			);
 			if (!empty || empty.session_id !== input.session_id || items.length) {
-				// 2026-12-05 (consumer field incident, 3.22-TE): a delegate that
-				// received a NON-empty directives block and then filed
-				// `no_relevant_knowledge:true` (e.g. after its item-shaped
-				// attempts were rejected as empty receipts) got a bare
-				// `trace_not_found` here — a false diagnosis: the trace exists,
-				// it simply is not an EMPTY retrieval trace. The agent then
-				// concluded the store lost the trace and gave up on a receipt
-				// that would have been accepted with the correct item shape.
-				// Split the reasons: only a trace that is absent from BOTH the
-				// membership registry and the empty-trace registry is
-				// `trace_not_found`; a registered trace with live memberships
-				// gets its own reason plus the remedy.
+				// Field incident (3.22 test-engineer receipt wedge): a delegate that
+				// filed `no_relevant_knowledge:true` against a trace that surfaced
+				// entries got a bare `trace_not_found` - a false diagnosis, because
+				// the trace exists; it is just not an EMPTY retrieval trace.
+				// Split ONLY that case: no empty-trace record for this trace_id
+				// (`empty === undefined`) while the store-global membership
+				// registry (`state.traceIds`, which also holds terminal/closed
+				// memberships and is NOT scoped to input.session_id) knows it.
+				// Every other shape stays `trace_not_found`: an unknown trace, an
+				// empty-trace record owned by a DIFFERENT session, or
+				// no_relevant_knowledge combined with items. Because the registry
+				// is store-global, a foreign-session filer can reach this branch
+				// too; the remedy text says per-entry outcomes must come from the
+				// session that was shown the directives.
 				if (empty === undefined && state.traceIds.has(input.trace_id)) {
 					return {
 						accepted,

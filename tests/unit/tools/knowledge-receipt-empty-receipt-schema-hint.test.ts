@@ -164,4 +164,57 @@ describe('knowledge_receipt empty-receipt schema hint — field incident 2026-12
 		};
 		expect(parsed.recorded).toBe(true);
 	});
+	it('lists the ignore reason enum in the hint', async () => {
+		const dir = fixture();
+		await seed(dir);
+		const parsed = parse(
+			await knowledge_receipt.execute({ trace_id: TRACE }, ctx(dir)),
+		);
+		for (const reason of [
+			'stale',
+			'superseded',
+			'unsafe',
+			'too_generic',
+			'already_satisfied',
+			'other',
+		]) {
+			expect(parsed.error).toContain(reason);
+		}
+		expect(parsed.error).toContain('new_lessons [{lesson');
+	});
+
+	it('does not flag recognized keys (task_id, phase) as unrecognized', async () => {
+		const dir = fixture();
+		await seed(dir);
+		const parsed = parse(
+			await knowledge_receipt.execute(
+				{ trace_id: TRACE, task_id: '3.22', phase: 'p1', bogus_key: 1 },
+				ctx(dir),
+			),
+		);
+		expect(parsed.error).toContain(
+			'unrecognized top-level keys received: bogus_key',
+		);
+		expect(parsed.error).not.toContain('task_id,');
+		expect(parsed.error).not.toMatch(/received:[^\n]*task_id/);
+		expect(parsed.error).not.toMatch(/received:[^\n]*phase/);
+	});
+
+	it('caps the echoed unrecognized keys at 5 (and 40 chars each)', async () => {
+		const dir = fixture();
+		await seed(dir);
+		const args: Record<string, unknown> = { trace_id: TRACE };
+		for (const n of [1, 2, 3, 4, 5, 6, 7]) args[`junk_${n}`] = n;
+		args.long_key = 1;
+		args[`z${'x'.repeat(60)}`] = 1;
+		const parsed = parse(await knowledge_receipt.execute(args, ctx(dir)));
+		const echoed = (parsed.error ?? '').split('received: ')[1] ?? '';
+		expect(echoed.split(', ')).toHaveLength(5);
+		expect(echoed).toContain('junk_5');
+		expect(echoed).not.toContain('junk_6');
+		const long = { trace_id: TRACE, [`k${'y'.repeat(80)}`]: 1 };
+		const parsedLong = parse(await knowledge_receipt.execute(long, ctx(dir)));
+		const key = (parsedLong.error ?? '').split('received: ')[1] ?? '';
+		expect(key.length).toBe(40);
+	});
 });

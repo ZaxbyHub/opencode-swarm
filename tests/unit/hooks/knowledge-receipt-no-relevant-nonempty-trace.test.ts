@@ -29,6 +29,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	commitDisplayedMembership,
+	commitEmptyRetrieval,
 	validateAndCommitTerminalBatch,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { validateReceipt } from '../../../src/hooks/knowledge-receipt-validator.js';
@@ -93,7 +94,10 @@ describe('no_relevant_knowledge on a non-empty trace — field incident 2026-12-
 		if (result.ok) throw new Error('unreachable');
 		expect(result.reason).toBe('no_relevant_on_nonempty_trace');
 		expect(result.reason).not.toBe('trace_not_found');
-		expect(result.detail).toContain('live knowledge memberships');
+		expect(result.detail).toContain('registered with knowledge memberships');
+		expect(result.detail).not.toContain('live knowledge memberships');
+		// Foreign-session filers must not be promised that per-entry outcomes work.
+		expect(result.detail).toContain('wrong_session');
 		expect(result.detail).toContain('applied');
 		expect(result.detail).toContain('n_a');
 	});
@@ -164,5 +168,35 @@ describe('no_relevant_knowledge on a non-empty trace — field incident 2026-12-
 			{ entry_id: '', reason: 'no_relevant_on_nonempty_trace' },
 		]);
 		expect(committed.closes_no_relevant).toBe(false);
+	});
+	test('no_relevant combined with items on a trace the filer ALSO registered empty stays trace_not_found (empty === undefined precondition)', async () => {
+		const dir = fixture();
+		await seedNonEmptyTrace(dir);
+		// The filing session ALSO has an empty-trace record for this trace id,
+		// so `empty` is defined; the guard still fires because items are
+		// present. The split must NOT apply: that is not the field shape.
+		const empty = await commitEmptyRetrieval(dir, {
+			trace_id: TRACE,
+			session_id: 'sess-both',
+			agent: DELEGATE_AGENT,
+			exposure_kind: 'delegate_directive',
+			grace_days: GRACE_DAYS,
+		});
+		expect(empty.ok).toBe(true);
+
+		const committed = await validateAndCommitTerminalBatch(dir, {
+			trace_id: TRACE,
+			session_id: 'sess-both',
+			agent: DELEGATE_AGENT,
+			grace_days: GRACE_DAYS,
+			no_relevant_knowledge: true,
+			items: [{ entry_id: ENTRY, outcome: 'n_a', reason: 'not applicable' }],
+		});
+
+		expect(committed.ok).toBe(true);
+		if (!committed.ok) throw new Error('unreachable');
+		expect(committed.rejected).toEqual([
+			{ entry_id: '', reason: 'trace_not_found' },
+		]);
 	});
 });

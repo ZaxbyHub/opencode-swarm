@@ -19,7 +19,11 @@
  *    (the parent), never the child;
  *  - child-stamped memberships keep reconciling under the child session
  *    (lane contract unchanged);
- *  - no parentSessionId → zero-row no-op preserved (backwards compat).
+ *  - no parentSessionId → zero-row no-op preserved (backwards compat);
+ *  - the fallback is scoped to the dispatch's OWN trace_id: sibling traces
+ *    under the same parent (incl. a critical entry) are never reconciled
+ *    against this delegate's transcript (PR #4062 review D01), and without a
+ *    trace id the fallback fails closed.
  */
 import { afterEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
@@ -28,7 +32,10 @@ import {
 	type KnowledgeEvent,
 	readKnowledgeEvents,
 } from '../../../src/hooks/knowledge-events.js';
-import { commitDisplayedMembership } from '../../../src/hooks/knowledge-receipt-ledger.js';
+import {
+	commitDisplayedMembership,
+	queryLiveMemberships,
+} from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 const CHILD_SESSION_ID = 'ses_child_subagent_tool';
@@ -95,6 +102,7 @@ describe('collectLaneDelegateAcks parent-session fallback — field incident 202
 			directory: dir,
 			sessionId: CHILD_SESSION_ID,
 			parentSessionId: PARENT_SESSION_ID,
+			traceId: TRACE_ID,
 			agent: 'astra_test_engineer',
 			transcript: ACK_TRANSCRIPT,
 		});
@@ -133,6 +141,7 @@ describe('collectLaneDelegateAcks parent-session fallback — field incident 202
 			directory: dir,
 			sessionId: CHILD_SESSION_ID,
 			parentSessionId: PARENT_SESSION_ID,
+			traceId: TRACE_ID,
 			agent: 'astra_test_engineer',
 			transcript: ACK_TRANSCRIPT,
 		});
@@ -161,5 +170,65 @@ describe('collectLaneDelegateAcks parent-session fallback — field incident 202
 		// they always did for parent-stamped rows.
 		expect(result.emitted).toEqual([]);
 		expect(result.unacknowledgedNonCritical).toEqual([]);
+	});
+	it('multi-trace: reconciles ONLY the dispatch trace; a sibling trace critical stays untouched', async () => {
+		const dir = fixture();
+		const TRACE_2 = 'trace-sibling-0002';
+		for (const [trace, task, entry, critical] of [
+			[TRACE_ID, '1.1', ID_NA, false],
+			[TRACE_2, '2.2', ID_CRITICAL, true],
+		] as const) {
+			const committed = await commitDisplayedMembership(dir, {
+				trace_id: trace,
+				session_id: PARENT_SESSION_ID,
+				task_id: task,
+				agent: 'astra_test_engineer',
+				exposure_kind: 'delegate_directive',
+				entries: [{ entry_id: entry, critical, rank: 1, score: 1 }],
+			});
+			expect(committed.ok).toBe(true);
+		}
+
+		const result = await collectLaneDelegateAcks({
+			directory: dir,
+			sessionId: CHILD_SESSION_ID,
+			parentSessionId: PARENT_SESSION_ID,
+			traceId: TRACE_ID,
+			agent: 'astra_test_engineer',
+			transcript: ACK_TRANSCRIPT,
+		});
+
+		expect(result.emitted).toEqual([{ id: ID_NA, type: 'n_a' }]);
+		expect(result.unacknowledgedCriticals).toEqual([]);
+		const receipts = receiptsOf(await readKnowledgeEvents(dir));
+		// No violated/unacknowledged terminal on the sibling's critical entry.
+		expect(receipts.some((r) => r.id === ID_CRITICAL)).toBe(false);
+		// The sibling's membership is still open (no terminal committed).
+		const live = await queryLiveMemberships(dir, {
+			session_id: PARENT_SESSION_ID,
+			exposure_kind: 'delegate_directive',
+			include_terminal: true,
+		});
+		if (!live.ok) throw new Error('membership query failed');
+		const sibling = live.memberships.find((m) => m.entry_id === ID_CRITICAL);
+		expect(sibling).toBeDefined();
+		expect(sibling?.terminal).toBeUndefined();
+	});
+
+	it('without a traceId the parent fallback fails closed (nothing reconciled)', async () => {
+		const dir = fixture();
+		await seedParentStamped(dir);
+
+		const result = await collectLaneDelegateAcks({
+			directory: dir,
+			sessionId: CHILD_SESSION_ID,
+			parentSessionId: PARENT_SESSION_ID,
+			agent: 'astra_test_engineer',
+			transcript: ACK_TRANSCRIPT,
+		});
+
+		expect(result.emitted).toEqual([]);
+		expect(result.unacknowledgedCriticals).toEqual([]);
+		expect(receiptsOf(await readKnowledgeEvents(dir))).toEqual([]);
 	});
 });

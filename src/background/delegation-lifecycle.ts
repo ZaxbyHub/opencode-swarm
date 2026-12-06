@@ -23,6 +23,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { collectLaneDelegateAcks } from '../hooks/delegate-ack-collector.js';
+import { parseDelegateDirectiveTraceId } from '../hooks/knowledge-injector.js';
 import { readPhaseDirectivesToVerify } from '../hooks/phase-directives.js';
 import { reconcileReviewerVerdicts } from '../hooks/reviewer-verdict-parser.js';
 import {
@@ -563,6 +564,10 @@ async function reconcileLaneKnowledgeReceipts(
 			// back to the parent when the child query is empty.
 			sessionId: record.subagentSessionId,
 			parentSessionId: record.parentSessionId ?? undefined,
+			// The dispatch's OWN retrieval trace, recovered from the dispatched
+			// prompt: scopes the parent-session fallback so sibling traces under
+			// the same parent are never reconciled against this transcript.
+			traceId: parseDelegateDirectiveTraceId(record.prompt?.text ?? ''),
 			agent: record.swarmPrefixedAgent,
 			transcript: observations.transcript,
 			replay,

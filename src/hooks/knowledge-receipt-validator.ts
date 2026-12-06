@@ -244,10 +244,12 @@ export async function validateReceipt(
 		)
 			return undefined;
 		return (
-			'no_relevant_on_nonempty_trace: this trace_id is registered with live knowledge memberships ' +
+			'no_relevant_on_nonempty_trace: this trace_id is registered with knowledge memberships ' +
 			'(a retrieval that DID surface entries), so no_relevant_knowledge cannot close it — that flag only ' +
-			'closes an EMPTY retrieval trace. File per-entry outcomes instead: applied [{id, how, evidence_files?}], ' +
-			'ignored [{id, reason}], n_a [{id, reason}], or contradicted [{id, proposed_action, evidence}]'
+			'closes an EMPTY retrieval trace. If you are the session that was shown these entries, file per-entry ' +
+			'outcomes instead: applied [{id, how, evidence_files?}], ignored [{id, reason}], n_a [{id, reason}], ' +
+			'or contradicted [{id, proposed_action, evidence}]. Per-entry outcomes are accepted only from that ' +
+			'session; from any other session they are rejected as wrong_session.'
 		);
 	};
 	if (

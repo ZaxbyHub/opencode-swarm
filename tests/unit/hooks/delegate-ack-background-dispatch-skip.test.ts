@@ -18,14 +18,22 @@
  *  - the dispatch confirmation output produces NO unacknowledged emission;
  *  - a real final transcript without ack markers still emits (unchanged
  *    contract for synchronous Task results);
- *  - a real final transcript WITH an ack marker still reconciles (unchanged).
+ *  - a real final transcript WITH an ack marker still reconciles (unchanged);
+ *  - the skip is ANCHORED to the host shape (exact prefix, length bound, no ack
+ *    marker): a delegate-authored final transcript that quotes the host phrases
+ *    anywhere else - or is long, or carries ack markers - still reconciles
+ *    (PR #4062 review D06: the skip must not be a bypass of critical-violation
+ *    enforcement);
+ *  - the host's structured-result shape (no `<subagent>` promise) is skipped
+ *    too (D07), and every skip emits a diagnostic (D09).
  */
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import * as fs from 'node:fs';
 import {
 	collectDelegateAcksAfter,
 	type DelegateAckInput,
 	type DelegateAckOutput,
+	isBackgroundDispatchConfirmation,
 } from '../../../src/hooks/delegate-ack-collector.js';
 import {
 	appendKnowledgeEvent,
@@ -206,5 +214,115 @@ describe('collectDelegateAcksAfter async-dispatch confirmation skip — field in
 		await collectDelegateAcksAfter(dir, input, output);
 
 		expect(await unacknowledgedCount(dir)).toBe(1);
+	});
+	it('a real final transcript WITH an ack marker still reconciles (receipt filed, no unacknowledged)', async () => {
+		const dir = fixture();
+		const prompt = await seed(dir);
+
+		await collectDelegateAcksAfter(
+			dir,
+			{ tool: 'Task', args: { prompt }, sessionID: SESSION },
+			{
+				output: `DONE: verification complete.
+KNOWLEDGE_N_A:${FIXED_TRACE_ID}:${ID_NON_CRITICAL} reason=read-only verification
+`,
+			},
+		);
+
+		const events = await readKnowledgeEvents(dir);
+		expect(
+			events.filter(
+				(e: { type?: string; knowledge_id?: string }) =>
+					e.type === 'n_a' && e.knowledge_id === ID_NON_CRITICAL,
+			),
+		).toHaveLength(1);
+		expect(await unacknowledgedCount(dir)).toBe(0);
+	});
+
+	it('a real final transcript quoting BOTH host phrases still reconciles (no delegate-controlled bypass)', async () => {
+		const dir = fixture();
+		const prompt = await seed(dir);
+
+		await collectDelegateAcksAfter(
+			dir,
+			{ tool: 'Task', args: { prompt }, sessionID: SESSION },
+			{
+				output:
+					'DONE: reviewed the dispatch notice. It said "The subagent is working in the background" ' +
+					'and promised a <subagent> message; no knowledge acks to file.',
+			},
+		);
+
+		expect(await unacknowledgedCount(dir)).toBe(1);
+	});
+
+	it('the host shape without the <subagent> promise (v2 structured result) is skipped (D07)', async () => {
+		const dir = fixture();
+		const prompt = await seed(dir);
+
+		await collectDelegateAcksAfter(
+			dir,
+			{ tool: 'Task', args: { prompt }, sessionID: SESSION },
+			{
+				output:
+					'The subagent is working in the background (sessionID: ses_child).',
+			},
+		);
+
+		expect(await unacknowledgedCount(dir)).toBe(0);
+	});
+
+	it('emits a diagnostic when the skip fires (D09)', async () => {
+		const dir = fixture();
+		const prompt = await seed(dir);
+		const prevDebug = process.env.OPENCODE_SWARM_DEBUG;
+		process.env.OPENCODE_SWARM_DEBUG = '1';
+		const spy = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			await collectDelegateAcksAfter(
+				dir,
+				{ tool: 'Task', args: { prompt }, sessionID: SESSION },
+				{ output: DISPATCH_CONFIRMATION },
+			);
+			expect(
+				spy.mock.calls.some((call) =>
+					String(call[0]).includes('skipped ack reconciliation'),
+				),
+			).toBe(true);
+		} finally {
+			spy.mockRestore();
+			if (prevDebug === undefined) delete process.env.OPENCODE_SWARM_DEBUG;
+			else process.env.OPENCODE_SWARM_DEBUG = prevDebug;
+		}
+	});
+});
+
+describe('isBackgroundDispatchConfirmation anchoring', () => {
+	const PREFIX = 'The subagent is working in the background';
+
+	it('matches the exact host prefix, trimmed, with or without the <subagent> promise', () => {
+		expect(isBackgroundDispatchConfirmation(DISPATCH_CONFIRMATION)).toBe(true);
+		expect(
+			isBackgroundDispatchConfirmation(`  ${PREFIX}.
+`),
+		).toBe(true);
+	});
+
+	it('does NOT match when the prefix is not at the start (kills the dropped-prefix mutant)', () => {
+		expect(
+			isBackgroundDispatchConfirmation(
+				'DONE. later: you will receive a <subagent> message',
+			),
+		).toBe(false);
+		expect(isBackgroundDispatchConfirmation(`DONE. ${PREFIX}.`)).toBe(false);
+	});
+
+	it('does NOT match past the length bound or when an ack marker is present', () => {
+		expect(
+			isBackgroundDispatchConfirmation(`${PREFIX}. ${'x'.repeat(700)}`),
+		).toBe(false);
+		expect(
+			isBackgroundDispatchConfirmation(`${PREFIX}. KNOWLEDGE_APPLIED:t:e`),
+		).toBe(false);
 	});
 });
