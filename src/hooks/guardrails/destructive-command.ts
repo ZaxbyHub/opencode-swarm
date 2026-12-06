@@ -4827,6 +4827,65 @@ function dcCmdDelivered(text: string): string {
 }
 
 /**
+ * Text as cmd.exe receives it from Git Bash when bash keeps a double quote
+ * literally (#4072): a `"` inside single quotes, or a `\"` escape, is passed
+ * on as an argument character, and the MSYS runtime escapes it as `\"` on the
+ * command line it builds for cmd.exe. mklink then reads `\X\`, a path from
+ * the drive root (verified on real cmd.exe from Git Bash:
+ * `cmd //c 'mklink /J l "sub"'` and `cmd //c "mklink /J l \"sub\""` both
+ * create a junction to `C:\sub\`). Quotes bash removes itself are dropped,
+ * as dcBashDelivered drops them. Returns undefined when bash keeps no
+ * literal double quote, so the form adds nothing for ordinary quoting.
+ */
+function dcMsysDelivered(text: string): string | undefined {
+	let out = '';
+	let quote: '' | "'" | '"' = '';
+	let literal = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (quote === "'") {
+			if (ch === "'") quote = '';
+			else if (ch === '"') {
+				out += '\\"';
+				literal = true;
+			} else out += ch;
+			continue;
+		}
+		if (ch === '\\' && i + 1 < text.length) {
+			const next = text[i + 1];
+			// Inside double quotes bash keeps a backslash before any other
+			// character.
+			if (quote === '"' && !'"\\$`\n\r'.includes(next)) {
+				out += ch;
+				continue;
+			}
+			i++;
+			if (next === '\n') continue;
+			if (next === '\r' && text[i + 1] === '\n') {
+				i++;
+				continue;
+			}
+			if (next === '"') {
+				out += '\\"';
+				literal = true;
+			} else out += next;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '"') quote = '';
+			else out += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			continue;
+		}
+		out += ch;
+	}
+	return literal ? out : undefined;
+}
+
+/**
  * Run one link-creation arm on a segment as written and on each form a
  * shell delivers it in (#4072): bash (dcBashDelivered), cmd.exe
  * (dcCmdDelivered), and cmd.exe after bash (`cmd //c mklink ...` from Git
@@ -4869,15 +4928,25 @@ const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
  * arms still run). The segment is checked as written and in each delivered
  * form (dcCheckDeliveredForms, #4072): `mklink /\J`, `mklink "/J"`,
  * `mk"li"nk`, and a `.\./x` or `^..\x` target reach cmd.exe as `/J`,
- * `mklink`, and `../x` or `..\x`. Any form can block.
+ * `mklink`, and `../x` or `..\x`. Any form can block. A double quote bash
+ * keeps literally reaches cmd.exe escaped as `\"` (dcMsysDelivered), so that
+ * form and its cmd.exe delivery are checked too.
  */
 function dcCheckMklinkCreation(
 	segment: string,
 	cwd: string,
 ): string | null | undefined {
-	return dcCheckDeliveredForms(segment, (form) =>
-		dcCheckMklinkCreationIn(form, cwd),
-	);
+	const check = (form: string) => dcCheckMklinkCreationIn(form, cwd);
+	const verdict = dcCheckDeliveredForms(segment, check);
+	if (typeof verdict === 'string') return verdict;
+	const msys = dcMsysDelivered(segment);
+	if (msys !== undefined) {
+		for (const form of new Set([msys, dcCmdDelivered(msys)])) {
+			const blocked = check(form);
+			if (typeof blocked === 'string') return blocked;
+		}
+	}
+	return verdict;
 }
 
 /**

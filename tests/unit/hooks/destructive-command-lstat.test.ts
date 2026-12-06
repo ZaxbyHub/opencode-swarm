@@ -605,10 +605,9 @@ describe('lstat ancestor walk — real symlink detection', () => {
 // ---------------------------------------------------------------------------
 describe('block_destructive_commands: false — destructive arm bypassed', () => {
 	test('mklink /J with external target allowed when flag is false', async () => {
-		const externalTarget =
-			process.platform === 'win32'
-				? 'C:\\opencode\\dist3\\DocumentQA'
-				: '/opt/opencode/dist3';
+		// The same target the blocking test uses on every host, so this proves
+		// the flag (not a target the check cannot read) is what allows it.
+		const externalTarget = 'C:\\opencode\\dist3\\DocumentQA';
 		const hooks = createGuardrailsHooks(
 			TEST_DIR,
 			undefined,

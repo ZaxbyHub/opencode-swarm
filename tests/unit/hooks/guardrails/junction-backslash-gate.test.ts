@@ -296,6 +296,29 @@ const ESCAPED_LINKS: ReadonlyArray<{
 		command: 'mklink /J a b c d ..\\outside-4065',
 		reason: 'unverifiable',
 	},
+	// A double quote bash keeps reaches cmd.exe as `\"`, so mklink reads a
+	// path from the drive root (verified: `cmd //c 'mklink /J l "sub"'` and
+	// `cmd //c "mklink /J l \"sub\""` link to `C:\sub\` from Git Bash).
+	{
+		name: 'a single-quoted cmd body with a quoted target',
+		gateOnly: true,
+		command: `cmd //c 'mklink /J lnk "Windows"'`,
+	},
+	{
+		name: 'an escaped quote in a double-quoted cmd body',
+		gateOnly: true,
+		command: 'cmd //c "mklink /J lnk \\"sub\\""',
+	},
+	{
+		name: 'an escaped quote in a bare cmd argument',
+		gateOnly: true,
+		command: 'cmd //c mklink /J lnk \\"sub\\"',
+	},
+	{
+		name: 'a quoted slash target in a single-quoted cmd body',
+		gateOnly: true,
+		command: `cmd //c 'mklink /D lnk "/opt/x"'`,
+	},
 ];
 
 describe('dcCheckJunctionCreation - regression: backslash escapes (#4072)', () => {
@@ -376,6 +399,12 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 		'mklink /J lnk ./sub>nul',
 		// A handle duplication names no path, so it does not reach the cap.
 		'cmd //c mklink /J lnk sub >nul 2>&1',
+		// Quotes bash removes itself never reach cmd.exe, and a quoted link
+		// name is not a target.
+		'cmd //c mklink /J lnk "sub"',
+		`cmd //c 'mklink /J lnk sub'`,
+		`cmd //c 'mklink /J "my link" sub'`,
+		'mklink /J lnk "sub"',
 	]) {
 		test(`the gate allows ${command}`, async () => {
 			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
