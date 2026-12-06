@@ -18,6 +18,20 @@ The vendored corpus was re-pinned from `@opencode/plugin@2.0.26` to `@2.3.0` (sc
 
 Historical 2.0.x notes elsewhere in this file (live-verified-on-2.0.29 payload captures, the 2.0.26-era reply-only permission fallback) are behavior-verification history, not the current corpus pin.
 
+## 2.4.3 surface assessment (issue #4010, 2026-12-06)
+
+The vendored plugin, schema, and client corpus and the `sst/opencode` host-source corpus are refreshed to 2.4.3. This is a type and drift-detection refresh only; no new v2 runtime capability is adopted here. The 2.0.29 real-host smoke remains the runtime qualification floor.
+
+| New 2.4.3 surface | Assessment |
+| --- | --- |
+| `ToolHooks`, optional hook `info`, Code Mode fields, and optional generic/schema on `ToolEditor.add` | Represented in the vendored declarations where needed for published-surface compatibility; no runtime adoption. |
+| Additional `experimental.idle` background kinds (`codemode` and `video`) | Included in the host contract; current completion handling is unchanged and these kinds do not expand runtime qualification. |
+| `Context.experimental.generate` video availability and `Context.experimental.automation` | Type surface only; the adapter does not consume these capabilities. No `Context.experimental.space` capability is part of this 2.4.3 refresh. |
+| `Agent.Info.instructions` | Type surface only; no runtime consumer is added. |
+| Host context source: native Code Mode, policy, and instructions; migration source renames media tools; request source continues forwarding hook-shaped arrays | Included in the host-source digest so structural changes are detected; they do not imply adapter adoption. |
+
+The native async subagent dialect remains explicitly qualified only for OpenCode 2.3.x. OpenCode 2.4.x continues to use the legacy mapping until a dedicated runtime qualification establishes the new behavior. The prior 2.3.0 surface assessment remains historical, and 2.0.29 live-captured payload notes elsewhere remain verification provenance rather than current corpus pins.
+
 ## Registration mapping
 
 | # | v1 surface (site) | v2 destination (adapter) | Status / delta |
