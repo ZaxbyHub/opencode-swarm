@@ -298,11 +298,17 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 	// The -c option scan reads each word once: a run of `-/sh -c` words once
 	// took 11 s for 128 KB. No mklink here, so the scan itself is timed.
 	// The -c option cluster test and the glued-verb match once backtracked
-	// quadratically (20 s and 5 s for these inputs).
+	// quadratically (20 s and 5 s for these inputs). Each launcher body is a
+	// suffix of the text, so the mklink commands once came back and were
+	// checked once per launcher (12 s for the last input).
 	for (const [name, command] of [
 		['many shell -c options', `echo ${'-/sh -c '.repeat(16_000)}`],
 		['a long option cluster', `echo bash -${'c'.repeat(160_000)}!`],
 		['a long run of braces', '{'.repeat(160_000)],
+		[
+			'mklink commands after several launchers',
+			`${`cmd //c '"x' `.repeat(8)}${`/mklink /J ${'/x '.repeat(12_000)}`.repeat(8)}`,
+		],
 	]) {
 		test(`${name} is read in linear time`, () => {
 			const started = performance.now();

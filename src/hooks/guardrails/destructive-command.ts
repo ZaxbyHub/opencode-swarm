@@ -5024,12 +5024,17 @@ function dcCheckMklinkCreation(
 	if (typeof verdict === 'string') return verdict;
 	const msys = dcMsysDelivered(segment);
 	if (msys !== undefined) {
+		// Each launcher body is a suffix of the text, so the same mklink
+		// command comes back once per launcher and per form: check it once.
+		const checked = new Set<string>();
 		for (const form of new Set([msys, dcCmdDelivered(msys)])) {
 			const commands = dcMsysMklinkCommands(form);
 			if (commands === undefined) {
 				return `BLOCKED: Junction/symlink creation could not be verified: a command passed to cmd.exe with a kept double quote names mklink, or a cmd launcher, more than ${DC_MSYS_MAX_MKLINK} times, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run one mklink command with a link name and one literal target inside the working directory.`;
 			}
 			for (const command of commands) {
+				if (checked.has(command)) continue;
+				checked.add(command);
 				// With the quotes MSYS adds, and without them, as the switch in
 				// `mklink /J,"l x"` reaches mklink inside the added quotes.
 				const blocked =
