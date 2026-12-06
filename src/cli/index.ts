@@ -29,6 +29,7 @@ import {
 	renameSyncWithRetry,
 	unlinkSyncWithRetry,
 } from '../utils/atomic-write.js';
+import { realpathWithoutAutomountHang } from '../utils/realpath-without-automount-hang.js';
 
 const { version } = packageJson;
 
@@ -141,7 +142,65 @@ function isFilesystemRootOrHomeAncestor(resolved: string): boolean {
 	const home = normalizePathForComparison(os.homedir());
 	if (target === home) return true;
 	const prefix = target.endsWith(path.sep) ? target : `${target}${path.sep}`;
-	return home.startsWith(prefix);
+	if (home.startsWith(prefix)) return true;
+	if (process.platform !== 'darwin') return false;
+
+	// Paths on macOS may refer to the same entry with different spelling.
+	// Compare each physical home ancestor by device and inode rather than
+	// assuming that the volume's case or Unicode rules are known.
+	try {
+		const physicalHome = realpathWithoutAutomountHang(home, true);
+		const normalizedHome = physicalHome.normalize('NFD').toLowerCase();
+		const normalizedTarget = target.normalize('NFD').toLowerCase();
+		const normalizedPrefix = normalizedTarget.endsWith(path.sep)
+			? normalizedTarget
+			: `${normalizedTarget}${path.sep}`;
+		if (
+			normalizedHome === normalizedTarget ||
+			normalizedHome.startsWith(normalizedPrefix)
+		) {
+			return true;
+		}
+
+		let targetIdentity: fs.Stats;
+		try {
+			targetIdentity = fs.lstatSync(target);
+		} catch (error) {
+			return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+		}
+		if (!targetIdentity.ino) return true;
+		let ancestor = physicalHome;
+		for (let depth = 0; depth < 4096; depth++) {
+			try {
+				const identity = fs.lstatSync(ancestor);
+				if (!identity.ino) return true;
+				if (
+					identity.dev === targetIdentity.dev &&
+					identity.ino === targetIdentity.ino
+				) {
+					return true;
+				}
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return true;
+			}
+			const parent = path.dirname(ancestor);
+			if (parent === ancestor) return false;
+			ancestor = parent;
+		}
+		return true;
+	} catch {
+		return true;
+	}
+}
+
+/** Resolve cleanup paths without a synchronous realpath on POSIX mount roots. */
+function cleanupRealpathSync(target: string, fallback: string): string | null {
+	if (process.platform === 'win32') return safeRealpathSync(target, fallback);
+	try {
+		return realpathWithoutAutomountHang(target, true);
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -153,8 +212,8 @@ function isExactConfiguredConfigChild(
 	canonicalTarget: string,
 	configuredDir: string,
 ): boolean {
-	const canonicalConfigDir = safeRealpathSync(configuredDir, configuredDir);
-	const canonicalParent = safeRealpathSync(
+	const canonicalConfigDir = cleanupRealpathSync(configuredDir, configuredDir);
+	const canonicalParent = cleanupRealpathSync(
 		path.dirname(canonicalTarget),
 		path.dirname(canonicalTarget),
 	);
@@ -208,7 +267,7 @@ export function isSafeCachePath(p: string): boolean {
 	// RC3 — a version-pinned cache dir like `opencode-swarm@7.143.1` was
 	// previously refused even if it had been discovered). `resolved` here is
 	// already `path.resolve()`d and, at every delete call site, already
-	// `safeRealpathSync()`d, so `path.basename` structurally forecloses `..`
+	// `cleanupRealpathSync()`d, so `path.basename` structurally forecloses `..`
 	// and path separators before this pattern ever sees the string. This is
 	// deliberately NOT a `startsWith('opencode-swarm@')` prefix test — that
 	// would admit `opencode-swarm@../../..`. Every other containment check
@@ -300,7 +359,7 @@ export function isSafeLockFilePath(p: string): boolean {
  *      canonical parent to equal that exact root, not merely share its name.
  */
 export function isSafePromptsDir(p: string, configuredDir?: string): boolean {
-	const canonical = safeRealpathSync(p, p);
+	const canonical = cleanupRealpathSync(p, p);
 	if (canonical === null) {
 		return false;
 	}
@@ -341,7 +400,7 @@ export function isSafePluginConfigPath(
 	p: string,
 	configuredDir?: string,
 ): boolean {
-	const canonical = safeRealpathSync(p, p);
+	const canonical = cleanupRealpathSync(p, p);
 	if (canonical === null) {
 		return false;
 	}
@@ -375,7 +434,7 @@ export function isSafeInstallBackupPath(
 	p: string,
 	configuredDir?: string,
 ): boolean {
-	const canonical = safeRealpathSync(p, p);
+	const canonical = cleanupRealpathSync(p, p);
 	if (canonical === null) {
 		return false;
 	}
@@ -433,8 +492,8 @@ function snapshotCleanupTarget(
 	configuredDir: string,
 	kind: CleanupTargetKind | 'link',
 ): CleanupSnapshot | null {
-	const canonicalConfigDir = safeRealpathSync(configuredDir, configuredDir);
-	const canonicalParent = safeRealpathSync(
+	const canonicalConfigDir = cleanupRealpathSync(configuredDir, configuredDir);
+	const canonicalParent = cleanupRealpathSync(
 		path.dirname(canonicalTarget),
 		path.dirname(canonicalTarget),
 	);
@@ -991,14 +1050,74 @@ function canonicalForContainment(p: string): string {
  * canonicalized (when they exist) by canonicalForContainment.
  */
 function containsConfigDir(target: string, dir: string): boolean {
+	const canonicalTarget = cleanupRealpathSync(target, target);
+	const canonicalDir = cleanupRealpathSync(dir, dir);
+	if (canonicalTarget === null || canonicalDir === null) return true;
+	const normalize = (value: string): string => {
+		const normalized = normalizePathForComparison(value);
+		return process.platform === 'darwin'
+			? normalized.normalize('NFD').toLowerCase()
+			: normalized;
+	};
 	const rel = path.relative(
-		normalizePathForComparison(canonicalForContainment(target)),
-		normalizePathForComparison(canonicalForContainment(dir)),
+		normalize(canonicalTarget),
+		normalize(canonicalDir),
 	);
-	if (rel === '') return true;
-	if (path.isAbsolute(rel)) return false;
-	// A child named like "..cfg" is inside; only ".." or "../..." is outside.
-	return rel !== '..' && !rel.startsWith(`..${path.sep}`);
+	if (
+		rel === '' ||
+		(!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`))
+	) {
+		return true;
+	}
+	if (process.platform !== 'darwin') return false;
+
+	try {
+		const targetIdentity = fs.lstatSync(canonicalTarget);
+		if (!targetIdentity.ino) return true;
+		let ancestor = canonicalDir;
+		for (let depth = 0; depth < 4096; depth++) {
+			try {
+				const identity = fs.lstatSync(ancestor);
+				if (!identity.ino) return true;
+				if (
+					identity.dev === targetIdentity.dev &&
+					identity.ino === targetIdentity.ino
+				) {
+					return true;
+				}
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return true;
+			}
+			const parent = path.dirname(ancestor);
+			if (parent === ancestor) return false;
+			ancestor = parent;
+		}
+		return true;
+	} catch {
+		return true;
+	}
+}
+
+/** Compare existing cleanup identities without entering realpath on POSIX. */
+function isSameCleanupExistingPath(left: string, right: string): boolean {
+	if (process.platform === 'win32') return isSameExistingPath(left, right);
+	const leftPath = cleanupRealpathSync(left, left);
+	const rightPath = cleanupRealpathSync(right, right);
+	if (leftPath === null || rightPath === null) return false;
+	const normalize = (value: string): string =>
+		process.platform === 'darwin'
+			? value.normalize('NFD').toLowerCase()
+			: value;
+	if (normalize(leftPath) !== normalize(rightPath)) return false;
+	try {
+		const leftIdentity = fs.lstatSync(leftPath);
+		const rightIdentity = fs.lstatSync(rightPath);
+		return (
+			Boolean(leftIdentity.ino) && sameFileIdentity(leftIdentity, rightIdentity)
+		);
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -1393,7 +1512,7 @@ export function evictPluginCaches(additionalPaths: readonly string[] = []): {
 		// directory symlink swap performed by an attacker between this
 		// realpath and the rmSync syscall is NOT closeable via the rmSync
 		// string API, which takes a path rather than an already-opened fd.
-		const canonical = safeRealpathSync(cachePath, cachePath);
+		const canonical = cleanupRealpathSync(cachePath, cachePath);
 		if (canonical === null || !fs.existsSync(canonical)) continue;
 		if (!isSafeCachePath(canonical)) {
 			failed.push(`${canonical} (refused: failed safety check)`);
@@ -1452,7 +1571,7 @@ export function evictLockFiles(): { cleared: string[]; failed: string[] } {
 		// directory symlink swap performed by an attacker between this
 		// realpath and the unlinkSync syscall is NOT closeable via the
 		// unlinkSync string API, which takes a path rather than an fd.
-		const canonical = safeRealpathSync(lockPath, lockPath);
+		const canonical = cleanupRealpathSync(lockPath, lockPath);
 		if (canonical === null || !fs.existsSync(canonical)) continue;
 		if (!isSafeLockFilePath(canonical)) {
 			failed.push(`${canonical} (refused: failed safety check)`);
@@ -1515,7 +1634,7 @@ function cleanupBoundArtifact(
 	beforeRemove?: (canonical: string, snapshot: CleanupSnapshot) => void,
 ): CleanupOutcome {
 	if (!fs.existsSync(spec.target)) return 'absent';
-	const canonical = safeRealpathSync(spec.target, spec.target);
+	const canonical = cleanupRealpathSync(spec.target, spec.target);
 	if (canonical === null || !spec.guard(canonical, spec.root)) {
 		console.log(
 			`✗ Refused to remove ${spec.label} (failed safety check): ${canonical ?? spec.target}`,
@@ -1570,8 +1689,8 @@ function cleanupLinkedArtifacts(
 	targetSpec: CleanupSpec,
 ): CleanupOutcome | null {
 	if (linkSpec.kind !== targetSpec.kind) return null;
-	const parent = safeRealpathSync(linkSpec.root, linkSpec.root);
-	const targetParent = safeRealpathSync(targetSpec.root, targetSpec.root);
+	const parent = cleanupRealpathSync(linkSpec.root, linkSpec.root);
+	const targetParent = cleanupRealpathSync(targetSpec.root, targetSpec.root);
 	if (parent === null || targetParent === null) return null;
 	const link = path.join(parent, path.basename(linkSpec.target));
 	const target = path.join(targetParent, path.basename(targetSpec.target));
@@ -1589,8 +1708,8 @@ function cleanupLinkedArtifacts(
 	} catch {
 		return null;
 	}
-	const resolved = safeRealpathSync(link, link);
-	if (resolved === null || !isSameExistingPath(resolved, target)) {
+	const resolved = cleanupRealpathSync(link, link);
+	if (resolved === null || !isSameCleanupExistingPath(resolved, target)) {
 		return null;
 	}
 
@@ -1607,7 +1726,7 @@ function cleanupLinkedArtifacts(
 		},
 		(canonical, currentTarget) => {
 			if (
-				!isSameExistingPath(canonical, target) ||
+				!isSameCleanupExistingPath(canonical, target) ||
 				!sameFileIdentity(targetBefore.parent, currentTarget.parent) ||
 				!sameFileIdentity(targetBefore.target, currentTarget.target)
 			) {

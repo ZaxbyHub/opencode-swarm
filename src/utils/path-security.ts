@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { canonicalExistingFilesystemPath } from './filesystem-identity.js';
+import { realpathWithoutAutomountHang } from './realpath-without-automount-hang.js';
 
 /**
  * Canonical path security utilities.
@@ -373,7 +374,9 @@ function resolveNearestExistingCanonical(
 ): string {
 	try {
 		return resolver(inputPath);
-	} catch {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'SWARM_PATH_UNSAFE')
+			throw error;
 		// Path (or a suffix of it) does not exist yet — fall through to the
 		// ancestor walk below.
 	}
@@ -399,7 +402,9 @@ function resolveNearestExistingCanonical(
 			// rejoining it onto the canonical ancestor cannot escape further
 			// than the ancestor itself already has.
 			return path.normalize(path.join(canonicalAncestor, ...tail));
-		} catch {
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === 'SWARM_PATH_UNSAFE')
+				throw error;
 			// Keep climbing.
 		}
 	}
@@ -701,7 +706,11 @@ export const _internals: {
 	isCanonicalPathWithinRoot: typeof isCanonicalPathWithinRoot;
 	validateTargetWithinRoot: typeof validateTargetWithinRoot;
 } = {
-	realpathSync: fs.realpathSync,
+	realpathSync: ((input: fs.PathLike) =>
+		realpathWithoutAutomountHang(
+			String(input),
+			true,
+		)) as typeof fs.realpathSync,
 	containsPathTraversal,
 	containsControlChars,
 	validateDirectory,
