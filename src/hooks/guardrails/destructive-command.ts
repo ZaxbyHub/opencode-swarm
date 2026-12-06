@@ -24,7 +24,9 @@ import {
 	expandBraceRaw,
 	LOGIN_TAIL_WRITE_WORDS,
 	longFlagTakesArg,
+	neutralizeQuotedHeredocBodies,
 	parseRmOptionTokens,
+	procSubSpanBodies,
 	SUDO_ARG_TAKING_SHORT,
 	SUDO_LONG_ARG_TAKING,
 	walkLauncherOptions,
@@ -4067,9 +4069,12 @@ export function dcEvaluateRecursiveDeleteTargets(input: {
  * The gate and the explain service run dcCheckJunctionCreation on segments of
  * dcNormalizeCommand output, which strips every backtick pair, so a POSIX
  * command substitution target (`ln -s \`echo /etc\` l`) reaches the check as
- * a literal in-cwd word. This pass re-splits and re-unwraps the
- * backtick-kept form and runs the same check on each segment. It is
- * additive: callers block if either pass blocks. Returns null when the
+ * a literal in-cwd word. This pass builds the backtick-kept form's segment
+ * set with dcCollectSegmentOccurrences, the builder the gate and explain
+ * use, so it sees the same process-substitution bodies, chdir expansions,
+ * and `time -o` tails, and runs the same check on each segment. It is
+ * additive: callers block if either pass blocks. An unwrap past the
+ * inspection bound in the kept form fails closed. Returns null when the
  * command has no backtick (both forms are then identical).
  */
 export function dcCheckJunctionCreationBacktickForm(
@@ -4078,24 +4083,153 @@ export function dcCheckJunctionCreationBacktickForm(
 ): string | null {
 	if (!rawCommand.includes('`')) return null;
 	const kept = dcNormalizeCommand(rawCommand, { keepBackticks: true });
-	const segments = new Set<string>();
-	const add = (list: string[]): void => {
-		for (const s of list) {
-			const t = s.trim();
-			if (t) segments.add(t);
-		}
-	};
-	const outer = dcSplitSegments(kept);
-	add(outer);
-	add(dcSplitSegments(dcUnwrapWrappersBounded(kept).command));
-	for (const s of outer) {
-		add(dcSplitSegments(dcUnwrapWrappersBounded(s).command));
+	const collected = dcCollectSegmentOccurrences(kept, cwd);
+	// Decode an escaped item type only when no POSIX substitution is possible.
+	const decodeTypeEscapes = kept.split('`').length === 2;
+	if (collected.depthFailure !== null) {
+		return `BLOCKED: Junction/symlink creation could not be verified: with its backticks kept, the command nests shell wrappers past the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`;
 	}
-	for (const seg of segments) {
-		const block = dcCheckJunctionCreation(seg, cwd);
+	for (const occurrence of collected.occurrences) {
+		const seg = occurrence.segment.trim();
+		if (!seg) continue;
+		const block = dcCheckJunctionCreation(seg, cwd, { decodeTypeEscapes });
 		if (block) return block;
 	}
 	return null;
+}
+
+/** Options for dcCheckJunctionCreation. */
+export interface DcJunctionCheckOptions {
+	/**
+	 * Decode PowerShell backtick escapes in a New-Item item type (see
+	 * dcPowerShellTypeValue). Only the backtick-kept pass sets it.
+	 */
+	decodeTypeEscapes?: boolean;
+}
+
+/** One segment the destructive arms evaluate, with its directory context. */
+export interface DcSegmentOccurrence {
+	segment: string;
+	/**
+	 * null: the session cwd. A path: the child cwd of a chdir wrapper.
+	 * 'uncertain': a child cwd the model cannot track (fail closed).
+	 */
+	resolveFrom: string | 'uncertain' | null;
+}
+
+/** An unwrap that exceeded the inspection bound; the caller denies. */
+export interface DcUnwrapDepthFailure {
+	/** The whole command, one top-level segment, or a procsub body. */
+	at: 'command' | 'segment' | 'procsub-body';
+	shCWithdrawal: boolean;
+}
+
+/**
+ * The segment set the destructive arm of the gate and the explain service
+ * evaluate (shared so the two, and the #4065 backtick-kept link pass, cannot
+ * drift). Returns at the first unwrap past the inspection bound, with
+ * `depthFailure` set, in the order the gate denies: the whole command, each
+ * top-level segment, then each process-substitution body.
+ *
+ * The set is the union of, deduplicated per (context, segment):
+ * - the top-level segments, the unwrapped command's segments, and each
+ *   segment's own unwrap (session cwd);
+ * - #3491 W2: chdir-wrapper expansions, each with its own evolving context;
+ * - #3569: process-substitution bodies (`>(...)`, `<(...)`), their unwraps
+ *   and chdir expansions, all 'uncertain' (scanned on the command with
+ *   provably inert quoted-heredoc bodies neutralized, #3761);
+ * - #3567 P-B: the payload segments of a multi-statement `sh -c` that runs
+ *   in a child shell, 'uncertain';
+ * - #3572 N-02: a GNU `time -o FILE` segment's timed tail (session cwd);
+ * - #3616: the rewritten sub-segments of a withdrawal rewrite that is
+ *   uncertain or carries the unresolved-cd sentinel, 'uncertain'.
+ */
+export function dcCollectSegmentOccurrences(
+	command: string,
+	cwd: string,
+): {
+	occurrences: DcSegmentOccurrence[];
+	depthFailure: DcUnwrapDepthFailure | null;
+} {
+	const occurrences: DcSegmentOccurrence[] = [];
+	const boundedUnwrap = dcUnwrapWrappersBounded(command);
+	const fail = (
+		at: DcUnwrapDepthFailure['at'],
+		bounded: { shCWithdrawal?: boolean },
+	) => ({
+		occurrences,
+		depthFailure: { at, shCWithdrawal: bounded.shCWithdrawal === true },
+	});
+	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
+	const outerSegments = dcSplitSegments(command);
+	const innerSegments = dcSplitSegments(boundedUnwrap.command);
+	const perSegmentBounded = outerSegments.map((s) =>
+		dcUnwrapWrappersBounded(s),
+	);
+	for (const bounded of perSegmentBounded) {
+		if (bounded.depthExceeded) return fail('segment', bounded);
+	}
+	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
+	const seen = new Set<string>();
+	const push = (
+		segment: string,
+		resolveFrom: string | 'uncertain' | null,
+	): void => {
+		if (segment.length === 0) return;
+		const key = `${resolveFrom ?? ''}\u0000${segment}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		occurrences.push({ segment, resolveFrom });
+	};
+	for (const segment of outerSegments) push(segment, null);
+	for (const segment of innerSegments) push(segment, null);
+	for (const segment of perSegmentUnwrapped) push(segment, null);
+	for (const entry of dcExpandDestructiveSegments(command, cwd)) {
+		push(entry.segment, entry.resolveFrom);
+	}
+	for (const body of procSubSpanBodies(
+		neutralizeQuotedHeredocBodies(command),
+	)) {
+		for (const sub of dcSplitSegments(body)) {
+			push(sub, 'uncertain');
+			const unwrappedBody = dcUnwrapWrappersBounded(sub);
+			if (unwrappedBody.depthExceeded) {
+				return fail('procsub-body', unwrappedBody);
+			}
+			if (unwrappedBody.command !== sub) {
+				push(unwrappedBody.command, 'uncertain');
+			}
+		}
+		for (const entry of dcExpandDestructiveSegments(body, cwd)) {
+			push(entry.segment, 'uncertain');
+		}
+	}
+	for (let i = 0; i < outerSegments.length; i += 1) {
+		const seg = outerSegments[i] as string;
+		if (!dcShellPayloadRunsIsolated(seg)) continue;
+		for (const sub of dcSplitSegments(perSegmentUnwrapped[i] ?? seg)) {
+			push(sub, 'uncertain');
+		}
+	}
+	for (const segment of outerSegments) {
+		const tail = dcLauncherTimedTail(segment);
+		if (tail !== null) {
+			for (const sub of dcSplitSegments(tail)) push(sub, null);
+		}
+	}
+	for (const segment of outerSegments) {
+		const segWithdrawal = dcPreprocessWrappers(segment);
+		if (!segWithdrawal.changed) continue;
+		if (
+			segWithdrawal.uncertain ||
+			segWithdrawal.command.includes('$__swarm_unresolved_chdir')
+		) {
+			for (const sub of dcSplitSegments(segWithdrawal.command)) {
+				push(sub, 'uncertain');
+			}
+		}
+	}
+	return { occurrences, depthFailure: null };
 }
 
 /**
@@ -4121,6 +4255,7 @@ export function dcCheckJunctionCreationBacktickForm(
 export function dcCheckJunctionCreation(
 	segment: string,
 	cwd: string,
+	options?: DcJunctionCheckOptions,
 ): string | null {
 	// mklink /J or /D (cmd.exe) — #3539 W6: normalized verb word (`\mklink`,
 	// `"mklink"`, `C:\Windows\system32\mklink.exe` reach the arm).
@@ -4151,7 +4286,7 @@ export function dcCheckJunctionCreation(
 	// dcEvaluateNewItemArgs (issue #4065: `-Type`, prefixes, `-Value`, the
 	// colon-bound `-Target:X` form, Unicode parameter dashes, splatting, and
 	// quoted or called verbs previously skipped this arm entirely).
-	const newItemVerdict = dcCheckNewItemLinkCreation(segment, cwd);
+	const newItemVerdict = dcCheckNewItemLinkCreation(segment, cwd, options);
 	if (newItemVerdict !== undefined) return newItemVerdict;
 
 	// ln -s <target> (POSIX symlink; block if target resolves outside cwd)
@@ -4474,6 +4609,40 @@ function dcPowerShellArgValue(word: string): string {
 	return word.replace(DC_PS_ANY_QUOTE_RE, '');
 }
 
+/** The FileSystem provider's item types, lowercased. */
+const DC_NEW_ITEM_ALL_TYPES = ['file', 'directory', ...DC_NEW_ITEM_LINK_TYPES];
+
+/**
+ * A New-Item item type value: dcPowerShellArgValue, then PowerShell backtick
+ * escapes decoded, but only to PROVE a real item type. The backtick-kept link
+ * pass (#4065) keeps backticks, so an escaped type (`` `Directory ``) would
+ * otherwise read as an unprovable one. A backtick may instead open a POSIX
+ * command substitution (`` `printf Junction` `` decodes to `printf`, and bash
+ * runs it before PowerShell sees the type), so the decoded value is used
+ * only when it is a non-empty prefix of a real item type. Otherwise the raw
+ * value, backtick included, is returned and stays unprovable (a link type).
+ * The special escapes (`` `n ``, `` `t ``, ... - lowercase only, PowerShell
+ * escapes are case-sensitive) are never decoded.
+ *
+ * `decode` is set only when the whole command has exactly ONE backtick
+ * (dcCheckJunctionCreationBacktickForm). A prefix of a real type is not
+ * enough on its own: bash runs `` `dir Junction` `` (coreutils `dir`, which
+ * prints `Junction` when that file exists) and PowerShell creates a junction,
+ * though `dir` is a prefix of `directory`; `` `d`i `` likewise runs a
+ * function `d`. A lone backtick cannot complete a POSIX substitution: bash
+ * rejects it outside single quotes and passes it to PowerShell inside them.
+ * A substitution can span segments, so the count is over the whole command.
+ */
+function dcPowerShellTypeValue(word: string, decode: boolean): string {
+	const value = dcPowerShellArgValue(word);
+	if (!decode || !value.includes('`')) return value;
+	const decoded = value.replace(/`([^0abefnrtuv])/g, '$1');
+	const type = decoded.toLowerCase();
+	return type !== '' && DC_NEW_ITEM_ALL_TYPES.some((t) => t.startsWith(type))
+		? decoded
+		: value;
+}
+
 /**
  * A PowerShell argument word up to its first statement terminator or
  * closer (`;`, `|`, `,`, `)`, `}`). Words are split on whitespace only, so
@@ -4560,6 +4729,7 @@ type DcNewItemVerdict =
 function dcEvaluateNewItemArgs(
 	rest: string,
 	commandPosition: boolean,
+	decodeTypeEscapes: boolean,
 ): DcNewItemVerdict {
 	const words = dcNewItemArgWords(rest);
 	if (words === null) {
@@ -4597,8 +4767,8 @@ function dcEvaluateNewItemArgs(
 			typeGiven = true;
 			// The type with and without a glued terminator (`Junction;`).
 			const values = new Set([
-				dcPowerShellArgValue(raw),
-				dcPowerShellArgValue(dcPowerShellWordHead(raw)),
+				dcPowerShellTypeValue(raw, decodeTypeEscapes),
+				dcPowerShellTypeValue(dcPowerShellWordHead(raw), decodeTypeEscapes),
 			]);
 			for (const value of values) {
 				const type = value.toLowerCase();
@@ -4646,6 +4816,7 @@ function dcEvaluateNewItemArgs(
 function dcCheckNewItemLinkCreation(
 	segment: string,
 	cwd: string,
+	options?: DcJunctionCheckOptions,
 ): string | null | undefined {
 	// A link needs an item-type parameter or a splat; without either no
 	// candidate can be one, and the candidate scan is skipped.
@@ -4679,6 +4850,7 @@ function dcCheckNewItemLinkCreation(
 		const verdict = dcEvaluateNewItemArgs(
 			segment.slice(offset),
 			commandPosition,
+			options?.decodeTypeEscapes === true,
 		);
 		if (verdict.kind === 'none') continue;
 		if (verdict.kind === 'unverifiable') {

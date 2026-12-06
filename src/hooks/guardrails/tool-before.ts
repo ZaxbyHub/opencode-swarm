@@ -82,7 +82,6 @@ import {
 	isPowerShellShaped,
 	mergeWriteAnalyses,
 	neutralizeQuotedHeredocBodies,
-	procSubSpanBodies,
 	resolveWriteTargets,
 	setDetectionOptionsOverride,
 	type WriteAnalysis,
@@ -98,19 +97,16 @@ import {
 	dcAnalyzeLauncherUncertainty,
 	dcCheckJunctionCreation,
 	dcCheckJunctionCreationBacktickForm,
+	dcCollectSegmentOccurrences,
 	dcEvaluateRecursiveDeleteTargets,
-	dcExpandDestructiveSegments,
 	dcExtractPowerShellTargets,
 	dcExtractRecursiveRmTargets,
-	dcLauncherTimedTail,
 	dcNormalizeCommand,
 	dcParseWindowsRecursiveDelete,
 	dcPreprocessWrappers,
 	dcRelocateDestructiveTarget,
 	dcSegmentVerbMatch,
 	dcShellFlagClusterUncertain,
-	dcShellPayloadRunsIsolated,
-	dcSplitSegments,
 	dcUnwrapWrappersBounded,
 } from './destructive-command';
 import {
@@ -768,13 +764,6 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 
 		// --- Normalize the top-level command (NFKC + evasion collapse) ---
 		const command = dcNormalizeCommand(rawCommand);
-		// #3761/#3754: the procsub span extraction below scans raw command
-		// TEXT; for the provably-inert quoted-heredoc cat shape an inert body
-		// line like `>(rm -rf ../esc)` would otherwise be extracted from the
-		// ORIGINAL bytes and fed here as a live span. Feed the neutralized
-		// analysis command to the procsub scan only — every other destructive
-		// scan keeps the destructive path's own normalized command.
-		const analysisCommandDestructive = neutralizeQuotedHeredocBodies(command);
 
 		// #3491 W3: deny-on-uncertainty for launcher segments — an unknown
 		// launcher option with a remaining execution tail, or an interactive
@@ -788,151 +777,26 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			);
 		}
 
-		// --- Unwrap all shell wrappers to the innermost command (#3491 W3:
-		// cursor-bounded with a paranoid absolute bound — exceedance fails
-		// closed instead of stopping silently with the verb unreached) ---
-		const boundedUnwrap = dcUnwrapWrappersBounded(command);
-		if (boundedUnwrap.depthExceeded) {
+		// --- Build the segment set (shared with guardrail explain and the
+		// #4065 backtick-kept link pass; see dcCollectSegmentOccurrences for
+		// every source: outer/inner/per-segment unwraps, #3491 W2 chdir
+		// expansions, #3569 procsub bodies, #3567 P-B isolated sh -c
+		// payloads, #3572 N-02 `time -o` tails, #3616 withdrawal rewrites).
+		// #3491 W3: an unwrap past the paranoid bound fails closed instead of
+		// stopping silently with the verb unreached — the whole command, then
+		// each top-level segment (#3491 W3 review: the whole-command chain
+		// stops at the FIRST non-wrapper segment), then each procsub body
+		// (#3569 4.5 review Critical 2).
+		const collected = dcCollectSegmentOccurrences(command, cwd);
+		if (collected.depthFailure !== null) {
 			throwDestructiveBlock(
 				'wrapper unwrap depth',
-				boundedUnwrap.shCWithdrawal === true
+				collected.depthFailure.shCWithdrawal
 					? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
 					: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`,
 			);
 		}
-		const unwrapped = boundedUnwrap.command;
-
-		// --- Split compound command into segments ---
-		const outerSegments = dcSplitSegments(command);
-		const innerSegments = dcSplitSegments(unwrapped);
-		const perSegmentBounded = outerSegments.map((s) =>
-			dcUnwrapWrappersBounded(s),
-		);
-		// #3491 W3 review (REQUIRED): the WHOLE-command chain stops at the
-		// FIRST non-wrapper segment, so a compound `echo ok; sudo×65 rm …`
-		// never reaches the deep chain — consult the bound PER SEGMENT and
-		// fail closed before any segment evaluation.
-		for (const bounded of perSegmentBounded) {
-			if (bounded.depthExceeded) {
-				throwDestructiveBlock(
-					'wrapper unwrap depth',
-					bounded.shCWithdrawal === true
-						? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
-						: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`,
-				);
-			}
-		}
-		const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
-		// #3491 W2: chdir-bearing wrapper segments expand with an EVOLVING
-		// per-segment directory context — the wrapped command's rm/rmdir/del
-		// targets are RELOCATED from the child cwd (and the tracked evolution
-		// of any inner cd) to session-root-relative forms, so containment and
-		// safe-artifact judgment happen against the real workspace. An
-		// unresolvable context (dynamic/expansion DIR operand, or an inner
-		// directory mutation the W1 word-form rules cannot represent)
-		// relocates to an escaping sentinel — any destructive pattern then
-		// denies (fail-closed).
-		// #3491 W2 fix-round-1 (F-2): the child-cwd context is keyed per
-		// OCCURRENCE, never per segment TEXT — `env -C src rm -rf dist;
-		// env -C .. rm -rf dist` yields two `rm -rf dist` occurrences with
-		// DIFFERENT child cwds; a text-keyed first-wins map applied the first
-		// occurrence's context to both and ADMITTED the escaping second one.
-		// Each (segment, context) pair is evaluated once; occurrences from
-		// the raw/legacy unwrap lists carry a null context (base behavior),
-		// and every expanded entry carries its own evolving context.
-		const expandedSegments = dcExpandDestructiveSegments(command, cwd);
-		const segmentOccurrences: Array<{
-			segment: string;
-			resolveFrom: string | 'uncertain' | null;
-		}> = [];
-		const seenOccurrences = new Set<string>();
-		const pushSegmentOccurrence = (
-			segment: string,
-			resolveFrom: string | 'uncertain' | null,
-		): void => {
-			if (segment.length === 0) return;
-			const key = `${resolveFrom ?? ''}\u0000${segment}`;
-			if (seenOccurrences.has(key)) return;
-			seenOccurrences.add(key);
-			segmentOccurrences.push({ segment, resolveFrom });
-		};
-		for (const segment of outerSegments) pushSegmentOccurrence(segment, null);
-		for (const segment of innerSegments) pushSegmentOccurrence(segment, null);
-		for (const segment of perSegmentUnwrapped)
-			pushSegmentOccurrence(segment, null);
-		for (const entry of expandedSegments)
-			pushSegmentOccurrence(entry.segment, entry.resolveFrom);
-		// PR3590 merge: union of both pipelines — this delta's span-body push
-		// (unwrap + depth consult + chdir expansion, both operators) and main's
-		// #3567 P-B isolated-payload push + #3568 F-01 span push + flag-cluster
-		// check. pushSegmentOccurrence dedupes identical (context, segment)
-		// keys, so overlapping pushes collapse safely.
-		// #3569 residual 3: process-substitution span bodies (`>(…)`, `<(…)`)
-		// run their own command text at a verb position the segment-head-
-		// anchored destructive extractors never see (`tee >(rm -rf ../esc)`
-		// admitted at the stacked base). Each body's split segments are
-		// pushed with an uncertain child-cwd context — a subshell inherits
-		// the tracked cwd, which the destructive relocation model cannot
-		// track through a procsub — so any destructive verb in a body
-		// relocates to the escaping sentinel (fail-closed). This restores
-		// the #3568 review F-01 push the g3 restructure dropped, for BOTH
-		// operators.
-		for (const body of procSubSpanBodies(analysisCommandDestructive)) {
-			for (const sub of dcSplitSegments(body)) {
-				pushSegmentOccurrence(sub, 'uncertain');
-				// #3569 4.5 review Critical 2: a body verb may sit behind a
-				// launcher (`command rm …`) or chdir wrapper (`env -C .. rm…`,
-				// `sudo -D .. rm…`) the raw segment push never unwraps — push
-				// the bounded-unwrap product and the chdir-expanded entries
-				// too, all with the uncertain child-cwd context.
-				const unwrappedBody = dcUnwrapWrappersBounded(sub);
-				if (unwrappedBody.depthExceeded) {
-					throwDestructiveBlock(
-						'wrapper unwrap depth',
-						unwrappedBody.shCWithdrawal === true
-							? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
-							: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`,
-					);
-				}
-				if (unwrappedBody.command !== sub) {
-					pushSegmentOccurrence(unwrappedBody.command, 'uncertain');
-				}
-			}
-			for (const entry of dcExpandDestructiveSegments(body, cwd)) {
-				pushSegmentOccurrence(entry.segment, 'uncertain');
-			}
-		}
-		// #3567 review P-B: a MULTI-statement `sh -c` payload runs in a child
-		// shell whose inner `cd` re-bases every LATER payload statement on a
-		// directory the parent-sequence model cannot track (`bash -c 'cd ..;
-		// rm -rf x'` deletes the PARENT's parent). Such payload segments are
-		// pushed with an uncertain child-cwd context so their destructive
-		// targets relocate to the escaping sentinel (fail-closed).
-		for (let i = 0; i < outerSegments.length; i += 1) {
-			const seg = outerSegments[i] as string;
-			if (!dcShellPayloadRunsIsolated(seg)) continue;
-			const unwrappedSeg = perSegmentUnwrapped[i] ?? seg;
-			for (const sub of dcSplitSegments(unwrappedSeg)) {
-				pushSegmentOccurrence(sub, 'uncertain');
-			}
-		}
-		// #3572 review N-02: a GNU `time -o FILE` segment stays WHOLE on the
-		// strip side (unwrapping would erase the cd-tracking context that
-		// resolves the -o target), so the timed command text never reaches a
-		// verb-anchored destructive arm. The timed tail is pushed as an extra
-		// occurrence with the SEGMENT's own directory context — `time` runs
-		// its command in the current shell (no cwd ambiguity), so the tracked
-		// relocation judges it exactly like the bare twin (`cd src && time -o
-		// r.txt rm -rf build` admits the in-scope delete; `/usr/bin/time -o
-		// report rm -rf ../outside` still denies).
-		for (const segment of outerSegments) {
-			const tail = dcLauncherTimedTail(segment);
-			if (tail !== null) {
-				for (const sub of dcSplitSegments(tail)) {
-					pushSegmentOccurrence(sub, null);
-				}
-			}
-		}
+		const segmentOccurrences = collected.occurrences;
 		// #3567 review PRR-003: a shell-family launcher whose flag cluster the
 		// W4 walk cannot model (`bash -oc pipefail 'rm -rf …'` — ground truth:
 		// the payload EXECUTES) leaves the payload invisible to every
@@ -944,32 +808,6 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				'shell flag cluster',
 				`BLOCKED: shell interpreter invocation "${uncertainCluster}" carries a flag cluster the guard cannot statically model (unknown option or glued argument) — deny-on-uncertainty.`,
 			);
-		}
-		// #3616 (review r16 finding 2, scoped by review r17 finding 1): a
-		// withdrawal rewrite (dcPreprocessWrappers uncertain / carrying the
-		// synthetic unresolved-cd sentinel) re-homes the wrapped tail at an
-		// unresolvable child cwd. The write detector sees the rewrite, but
-		// the DESTRUCTIVE arm is verb-anchored on raw segments — push the
-		// REWRITTEN segments' sub-segments with the uncertain context so a
-		// destructive verb in the tail (`sudo -i sh -c 'cd src && rm -rf
-		// x'`) relocates to the escaping sentinel (fail-closed). PER
-		// TOP-LEVEL SEGMENT, never whole-command: an unrewritten sibling
-		// (`env -C $DIR true; rm -rf dist`) runs at the parent cwd and must
-		// keep its own verdict (the env-3491 sibling control pins that
-		// admission); the `changed` guard keeps a raw command that merely
-		// CONTAINS the sentinel literal (echo '$__swarm_unresolved_chdir')
-		// from triggering the push with no rewrite at all.
-		for (const segment of dcSplitSegments(command)) {
-			const segWithdrawal = dcPreprocessWrappers(segment);
-			if (!segWithdrawal.changed) continue;
-			if (
-				segWithdrawal.uncertain ||
-				segWithdrawal.command.includes('$__swarm_unresolved_chdir')
-			) {
-				for (const sub of dcSplitSegments(segWithdrawal.command)) {
-					pushSegmentOccurrence(sub, 'uncertain');
-				}
-			}
 		}
 		const relocate = (
 			resolveFrom: string | 'uncertain' | null,
