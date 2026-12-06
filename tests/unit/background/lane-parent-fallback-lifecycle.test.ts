@@ -101,6 +101,22 @@ describe('reconcileDelegationKnowledgeReceipts parent fallback wiring', () => {
 		expect(events.some((e) => e.id === ENTRY_CR)).toBe(false);
 	});
 
+	it('uses the explicitly recorded knowledgeTraceId when no prompt snapshot exists', async () => {
+		const dir = canonicalMkdtemp('lane-parent-lifecycle-');
+		cleanups.push(dir);
+		await seed(dir);
+
+		await reconcileDelegationKnowledgeReceipts(
+			dir,
+			{ ...makeRecord(), knowledgeTraceId: T1 },
+			ack,
+		);
+
+		const events = await ids(dir);
+		expect(events).toContainEqual({ type: 'n_a', id: ENTRY_A });
+		expect(events.some((e) => e.id === ENTRY_CR)).toBe(false);
+	});
+
 	it('fails closed when the recorded prompt carries no trace id', async () => {
 		const dir = canonicalMkdtemp('lane-parent-lifecycle-');
 		cleanups.push(dir);

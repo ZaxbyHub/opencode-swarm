@@ -72,6 +72,9 @@ export interface DelegateAckInput {
 
 export interface DelegateAckOutput {
 	output?: unknown;
+	/** Host-set structured fields of the tool result (never delegate-authored). */
+	state?: unknown;
+	metadata?: unknown;
 }
 
 function isTaskTool(tool: unknown): boolean {
@@ -718,7 +721,26 @@ const DISPATCH_CONFIRMATION_PREFIX =
  */
 const DISPATCH_CONFIRMATION_MAX_CHARS = 600;
 const ACK_MARKER_PATTERN =
-	/KNOWLEDGE_(?:APPLIED|IGNORED|CONTRADICTED|VIOLATED|N_A)s*:/i;
+	/KNOWLEDGE_(?:APPLIED|IGNORED|CONTRADICTED|VIOLATED|N_A)\s*:/i;
+
+/**
+ * True when HOST-controlled structure (not delegate text) marks this Task
+ * call as an async dispatch: the dispatch args asked for `background`, or the
+ * tool result carries the host's running/background state. A synchronous
+ * delegate's final message can never set these.
+ */
+function hostSignalsBackgroundDispatch(
+	args: Record<string, unknown> | null,
+	output: DelegateAckOutput,
+): boolean {
+	if (args?.background === true || args?.background === 'true') return true;
+	if (output.state === 'running') return true;
+	const metadata =
+		output.metadata && typeof output.metadata === 'object'
+			? (output.metadata as Record<string, unknown>)
+			: null;
+	return metadata?.background === true || metadata?.status === 'running';
+}
 
 /**
  * Detect the host's async-subagent dispatch confirmation - the Task/subagent
@@ -771,7 +793,10 @@ export async function collectDelegateAcksAfter(
 	// dispatch, before the delegate could possibly ack — contradicting the
 	// receipt the delegate files later. The terminal-observation path
 	// (delegation-lifecycle) owns reconciliation for these delegations.
-	if (isBackgroundDispatchConfirmation(transcript)) {
+	if (
+		hostSignalsBackgroundDispatch(argsRecord, output) &&
+		isBackgroundDispatchConfirmation(transcript)
+	) {
 		warn(
 			'[delegate-ack] skipped ack reconciliation: Task output is the host background-dispatch confirmation, not a final transcript',
 			{ sessionID: input.sessionID },

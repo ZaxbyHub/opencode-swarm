@@ -567,7 +567,9 @@ async function reconcileLaneKnowledgeReceipts(
 			// The dispatch's OWN retrieval trace, recovered from the dispatched
 			// prompt: scopes the parent-session fallback so sibling traces under
 			// the same parent are never reconciled against this transcript.
-			traceId: parseDelegateDirectiveTraceId(record.prompt?.text ?? ''),
+			traceId:
+				record.knowledgeTraceId ??
+				parseDelegateDirectiveTraceId(record.prompt?.text ?? ''),
 			agent: record.swarmPrefixedAgent,
 			transcript: observations.transcript,
 			replay,

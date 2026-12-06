@@ -80,8 +80,37 @@ function recordDelegateInjectionSkip(
 	});
 }
 
+/**
+ * Trace ids minted by the injector, keyed by the Task call id, so the
+ * dispatch-record writer (tool.execute.after) can persist the dispatch's own
+ * trace explicitly instead of parsing it back out of a prompt snapshot that
+ * may be absent. Bounded (FIFO) and consumed-on-read.
+ */
+const MAX_INJECTED_TRACE_IDS = 256;
+const injectedTraceIdsByCallID = new Map<string, string>();
+
+function rememberInjectedTraceId(callID: string, traceId: string): void {
+	injectedTraceIdsByCallID.delete(callID);
+	injectedTraceIdsByCallID.set(callID, traceId);
+	while (injectedTraceIdsByCallID.size > MAX_INJECTED_TRACE_IDS) {
+		const oldest = injectedTraceIdsByCallID.keys().next().value;
+		if (oldest === undefined) break;
+		injectedTraceIdsByCallID.delete(oldest);
+	}
+}
+
+/** Read and clear the trace id the injector minted for this Task call. */
+export function takeInjectedDelegateTraceId(
+	callID: string,
+): string | undefined {
+	const traceId = injectedTraceIdsByCallID.get(callID);
+	injectedTraceIdsByCallID.delete(callID);
+	return traceId;
+}
+
 export interface DelegateInjectionInput {
 	tool: unknown;
+	callID?: unknown;
 	agent?: unknown;
 	sessionID?: unknown;
 	args?: unknown;
@@ -293,6 +322,9 @@ export async function injectDelegateDirectivesBefore(
 			});
 		}
 		argsRecord.prompt = `${prefixParts.join('\n\n')}\n\n${promptRaw}`;
+		if (delegateBlock && typeof input.callID === 'string' && trace_id) {
+			rememberInjectedTraceId(input.callID, trace_id);
+		}
 		log('[delegate-directive-injection] injected', {
 			caller_agent: callerAgent,
 			caller_role: callerRole,
