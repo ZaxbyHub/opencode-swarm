@@ -138,6 +138,12 @@ const KEPT_QUOTE_LINKS: ReadonlyArray<{ name: string; command: string }> = [
 		`bash -c - "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`sh -c - "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`eval "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		...['time', 'command -p', 'command --', 'builtin --', 'coproc'].map(
+			(prefix) => `${prefix} eval "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		),
+		`bash -c 'time eval "cmd //c '"'"'mklink /J lnk \\"Windows\\"'"'"'"'`,
+		`ash -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`mksh -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -c 'eval "cmd //c '"'"'mklink /J lnk \\"Windows\\"'"'"'"'`,
 		`bash -c -- "-x 2>/dev/null; cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -O extglob -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
@@ -275,7 +281,37 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		});
 	}
 
-	// `eval` counts only as the command word; operators start a new command.
+	// An o or O in the -c cluster itself takes the next word as its value
+	// (the gate also blocks these through its shell-interpreter check).
+	for (const cluster of ['-co pipefail', '-oc pipefail', '-cO extglob']) {
+		test(`the mklink arm reads a bash ${cluster} string`, () => {
+			const command = `bash ${cluster} "cmd //c 'mklink /J lnk \\"Windows\\"'"`;
+			expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+				OUTSIDE_REASON,
+			);
+		});
+	}
+
+	// The -c option scan reads each word once: a run of `-/sh -c` words once
+	// took 11 s for 128 KB. No mklink here, so the scan itself is timed.
+	test('many shell -c options are read in linear time', () => {
+		const started = performance.now();
+		const verdict = dcCheckJunctionCreation(
+			`echo ${'-/sh -c '.repeat(16_000)}`,
+			CWD,
+		);
+		expect(performance.now() - started).toBeLessThan(5_000);
+		expect(verdict ?? null).toBeNull();
+	});
+
+	// Each command's `eval` is read at the same depth, so a run of them does
+	// not reach the nesting bound.
+	test('eval in several commands is read one command at a time', () => {
+		const command = `eval a; eval b; eval c; eval "cmd //c 'mklink /J lnk sub'"`;
+		expect(dcCheckJunctionCreation(command, CWD) ?? null).toBeNull();
+	});
+
+	// Operators start a new command, whose `eval` is read too.
 	test('the mklink arm reads eval after a command operator', () => {
 		const command = `true; eval "cmd //c 'mklink /J lnk \\"Windows\\"'"`;
 		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(OUTSIDE_REASON);

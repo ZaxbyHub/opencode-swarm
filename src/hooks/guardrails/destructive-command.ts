@@ -5064,29 +5064,26 @@ function dcCheckMklinkCreation(
 const DC_MSYS_MAX_MKLINK = 8;
 /** Bound on nested `bash -c` command strings dcCheckMklinkCreation reads. */
 const DC_SHELL_C_MAX_DEPTH = 3;
-/** A POSIX shell word: `bash`, `sh`, `dash`, `zsh`, or `ksh`, alone or at the end of a path. */
-const DC_POSIX_SHELL_RE = /^(?:.*[\\/])?(?:ba|da|z|k)?sh(?:\.exe)?$/i;
+/** A POSIX shell word: `bash`, `sh`, `ash`, `dash`, `zsh`, `ksh`, `mksh`, or `yash`, alone or at the end of a path. */
+const DC_POSIX_SHELL_RE = /^(?:.*[\\/])?(?:ba|a|da|z|k|mk|ya)?sh(?:\.exe)?$/i;
 /** A shell option cluster that includes `-c`. */
 const DC_SHELL_C_FLAG_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
 
 /**
  * The command strings a POSIX shell runs with `-c` in a segment
- * (`bash -c "cmd //c 'mklink ...'"`), and the words after `eval` joined
- * with spaces, as bash delivers them (#4072). Undefined past
+ * (`bash -c "cmd //c 'mklink ...'"`), and the words after the first `eval`
+ * of each command joined with spaces, as bash delivers them (#4072). Undefined past
  * DC_MSYS_MAX_MKLINK strings.
  */
 function dcShellCommandStrings(segment: string): string[] | undefined {
 	const strings: string[] = [];
 	let words: string[] = [];
 	const endCommand = () => {
-		// `eval` as the command word, after any assignments or `builtin`.
-		const evalAt = words.findIndex(
-			(word) =>
-				!/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) &&
-				word !== 'builtin' &&
-				word !== 'command',
-		);
-		if (evalAt >= 0 && words[evalAt] === 'eval' && evalAt + 1 < words.length) {
+		// The words after the first `eval`, wherever it stands (`time eval`,
+		// `command -p eval`); an `eval` inside them is read when that string
+		// is checked.
+		const evalAt = words.indexOf('eval');
+		if (evalAt >= 0 && evalAt + 1 < words.length) {
 			strings.push(words.slice(evalAt + 1).join(' '));
 		}
 		let shell = false;
@@ -5094,20 +5091,23 @@ function dcShellCommandStrings(segment: string): string[] | undefined {
 			if (DC_POSIX_SHELL_RE.test(words[i])) shell = true;
 			else if (shell && DC_SHELL_C_FLAG_RE.test(words[i])) {
 				// Options may follow -c (`bash -c -e '...'`, `bash -c -eo pipefail
-				// '...'`); `-` and `--` end them.
-				let j = i + 1;
+				// '...'`); `-` and `--` end them. Each o or O in a short-option
+				// cluster, the -c cluster included (`-co pipefail`), takes the
+				// next word.
+				const values = (cluster: string) => cluster.match(/[oO]/g)?.length ?? 0;
+				let j = i + 1 + values(words[i]);
 				while (j < words.length && /^[-+]/.test(words[j])) {
 					if (words[j] === '--' || words[j] === '-') {
 						j++;
 						break;
 					}
-					// Each o or O in a short-option cluster takes the next word.
-					j += /^[-+][A-Za-z]+$/.test(words[j])
-						? 1 + (words[j].match(/[oO]/g)?.length ?? 0)
-						: 1;
+					j += /^[-+][A-Za-z]+$/.test(words[j]) ? 1 + values(words[j]) : 1;
 				}
 				if (j < words.length) strings.push(words[j]);
 				shell = false;
+				// The option words are bash's, never a shell name: resume after
+				// them, so each word is scanned once.
+				i = j;
 			}
 		}
 		words = [];
