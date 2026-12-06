@@ -377,14 +377,6 @@ export interface BackgroundDelegationRecord {
 	 * be lost or overwritten by model free text.
 	 */
 	soundingBoardCategory?: string;
-	/**
-	 * The delegate-knowledge retrieval `trace_id` the dispatch-side injector
-	 * minted for THIS dispatch. Recorded explicitly (not recovered from the
-	 * prompt text, whose snapshot may be absent or truncated) so completion-side
-	 * ack reconciliation can scope its parent-session fallback to the
-	 * dispatch's own trace.
-	 */
-	knowledgeTraceId?: string;
 	generation?: number;
 	/** Immutable trusted terminal event. Established exactly once. */
 	terminalResult?: BackgroundTerminalResult;
@@ -1342,7 +1334,6 @@ const RecordSchema = z
 			.max(64)
 			.regex(/^[a-z0-9_]+$/)
 			.optional(),
-		knowledgeTraceId: z.string().min(1).max(256).optional(),
 		workflowGeneration: z.number().int().nonnegative().optional(),
 		worktree: WorktreeDescriptorSchema.optional(),
 		coderReservationId: z.string().min(1).max(256).optional(),
@@ -3849,7 +3840,6 @@ export interface RecordPendingInput {
 	planCriticDispatch?: BackgroundPlanCriticDispatch;
 	/** Validated caller-owned sounding-board category (r13 audit P1-3). */
 	soundingBoardCategory?: string;
-	knowledgeTraceId?: string;
 	workflowGeneration?: number;
 	worktree?: BackgroundWorktreeDescriptor;
 	coderReservationId?: string;
@@ -3898,9 +3888,6 @@ function buildPendingRecord(
 			: {}),
 		...(input.soundingBoardCategory
 			? { soundingBoardCategory: input.soundingBoardCategory }
-			: {}),
-		...(input.knowledgeTraceId
-			? { knowledgeTraceId: input.knowledgeTraceId }
 			: {}),
 		...(input.workflowGeneration !== undefined
 			? { workflowGeneration: input.workflowGeneration }

@@ -224,7 +224,7 @@ export { resetStandardWorktreeIsolationState };
 
 import { matchesTier3 } from '../parallel/tier3-classifier.js';
 import { pushAdvisory } from '../utils/advisory-queue';
-import { takeInjectedDelegateTraceId } from './delegate-directive-injection';
+import { bindInjectedTraceToCorrelation } from './delegate-directive-injection';
 import { _internals as _wtiInternals } from './delegation-gate/worktree-isolation';
 import {
 	initDurableStatusPath,
@@ -233,7 +233,6 @@ import {
 import { deleteStoredInputArgs, getStoredInputArgs } from './guardrails';
 import { redactEmbeddedPaths } from './guardrails/audit-log';
 import { resolveMessageTransformContext } from './host-boundary';
-import { parseDelegateDirectiveTraceId } from './knowledge-injector';
 import { isTaskToolId, normalizeToolName } from './normalize-tool-name';
 import {
 	insertGuidanceCarrier,
@@ -7099,6 +7098,11 @@ export function createDelegationGateHook(
 								}
 								planCriticDispatchBaselinesByCallID.delete(input.callID);
 							}
+							// Bind the trace the injector minted for this call to the child
+							// correlation id (in-memory; NOT a stored record field, so no
+							// on-disk format change). Completion-side ack reconciliation
+							// reads it back by correlation id.
+							bindInjectedTraceToCorrelation(input.callID, subagentSessionId);
 							const pendingInputDraft: RecordPendingInput = {
 								correlationId: subagentSessionId,
 								jobId,
@@ -7166,14 +7170,6 @@ export function createDelegationGateHook(
 									typeof mergedArgs.prompt === 'string'
 										? buildPromptSnapshot(mergedArgs.prompt, delegationMaxChars)
 										: undefined,
-								// The injector's own trace for this call (explicit, not
-								// recovered from the prompt snapshot); the prompt parse is
-								// only a fallback for blocks authored outside the injector.
-								knowledgeTraceId:
-									takeInjectedDelegateTraceId(input.callID) ??
-									(typeof mergedArgs.prompt === 'string'
-										? parseDelegateDirectiveTraceId(mergedArgs.prompt)
-										: undefined),
 								planCriticDispatch,
 								generation: 1,
 							};

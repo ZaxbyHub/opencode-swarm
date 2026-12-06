@@ -13,6 +13,10 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import { reconcileDelegationKnowledgeReceipts } from '../../../src/background/delegation-lifecycle.js';
 import type { BackgroundDelegationRecord } from '../../../src/background/pending-delegations.js';
+import {
+	bindInjectedTraceToCorrelation,
+	rememberInjectedTraceId,
+} from '../../../src/hooks/delegate-directive-injection.js';
 import { readKnowledgeEvents } from '../../../src/hooks/knowledge-events.js';
 import { commitDisplayedMembership } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
@@ -101,14 +105,17 @@ describe('reconcileDelegationKnowledgeReceipts parent fallback wiring', () => {
 		expect(events.some((e) => e.id === ENTRY_CR)).toBe(false);
 	});
 
-	it('uses the explicitly recorded knowledgeTraceId when no prompt snapshot exists', async () => {
+	it('uses the trace bound by correlation id when no prompt snapshot exists', async () => {
 		const dir = canonicalMkdtemp('lane-parent-lifecycle-');
 		cleanups.push(dir);
 		await seed(dir);
+		// What the gate does at record creation: bind the injector's trace.
+		rememberInjectedTraceId('call-bind', T1);
+		bindInjectedTraceToCorrelation('call-bind', 'ses_child_bound');
 
 		await reconcileDelegationKnowledgeReceipts(
 			dir,
-			{ ...makeRecord(), knowledgeTraceId: T1 },
+			{ ...makeRecord(), correlationId: 'ses_child_bound' },
 			ack,
 		);
 

@@ -12,7 +12,10 @@
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { findByCorrelationId } from '../../../src/background/pending-delegations.js';
 import type { PluginConfig } from '../../../src/config';
-import { injectDelegateDirectivesBefore } from '../../../src/hooks/delegate-directive-injection.js';
+import {
+	getDispatchTraceForCorrelation,
+	injectDelegateDirectivesBefore,
+} from '../../../src/hooks/delegate-directive-injection.js';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { parseDelegateDirectiveTraceId } from '../../../src/hooks/knowledge-injector.js';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
@@ -100,7 +103,10 @@ describe('injector -> background record trace wiring', () => {
 			const record = findByCorrelationId(dir, 'child-session');
 			expect(record).not.toBeNull();
 			expect(record?.prompt).toBeUndefined();
-			expect(record?.knowledgeTraceId).toBe('trace-from-injector');
+			// No stored field: the trace is bound in memory by child correlation id.
+			expect(getDispatchTraceForCorrelation('child-session')).toBe(
+				'trace-from-injector',
+			);
 		} finally {
 			cleanup();
 		}
