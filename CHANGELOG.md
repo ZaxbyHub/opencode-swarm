@@ -1,5 +1,162 @@
 # Changelog
 
+## [7.206.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.0...v7.206.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **gate:** bind SB consultation proof to retry epoch, accepted outcome and dispatch-time attribution ([8e14591](https://github.com/ZaxbyHub/opencode-swarm/commit/8e1459164b9efbe7c73585f75121a73d0e97cef1))
+* **gate:** reconstruct a missing sounding-board consultation slot from durable proof ([e90e251](https://github.com/ZaxbyHub/opencode-swarm/commit/e90e25116b7d0a427f1b409dd92b1bc15995d495))
+* **gate:** require recorded APPROVED verdict for task-less SB legs on the consumed branch ([64e6964](https://github.com/ZaxbyHub/opencode-swarm/commit/64e6964654f0741fb193a9ee1f71a744cd8d69d0))
+
+## [7.206.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.29...v7.206.0) (2026-12-05)
+
+
+### Features
+
+* **retrospective:** extract bounded session evidence ([939def1](https://github.com/ZaxbyHub/opencode-swarm/commit/939def1ad39d1efe38487d3d47acba43720022ee))
+
+
+### Bug Fixes
+
+* **cli:** clean links between live and legacy uninstall artifacts ([818f068](https://github.com/ZaxbyHub/opencode-swarm/commit/818f0689d0084f225d7a43c4f251a18474af513d))
+* **cli:** clean links between live and legacy uninstall artifacts ([ce6e4e8](https://github.com/ZaxbyHub/opencode-swarm/commit/ce6e4e8730e72c416dd26654e7975c4bbb0269fd))
+* **cli:** handle Windows short paths in linked uninstall cleanup ([3b2becb](https://github.com/ZaxbyHub/opencode-swarm/commit/3b2becbf0dab5765df49e7564505ba8f8e0024c2))
+* **retrospective:** address extractor and packaging review feedback ([367ca5d](https://github.com/ZaxbyHub/opencode-swarm/commit/367ca5d4b71a44f561a97e1543b9b684bee7113a))
+* **retrospective:** keep tool status on tool events ([e0034bf](https://github.com/ZaxbyHub/opencode-swarm/commit/e0034bf90a9f9f310a87ce27149566c9591522e4))
+
+## [7.205.29](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.28...v7.205.29) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ci:** harden unit retry diagnostics and tests ([ef7532f](https://github.com/ZaxbyHub/opencode-swarm/commit/ef7532fe4da24ea47be5bf211f1302ebab65545b))
+* **ci:** isolate the self-hosted host-contract Bun cache ([e557711](https://github.com/ZaxbyHub/opencode-swarm/commit/e5577114149343a0c4c2861822f967a25fa37df0))
+* **ci:** isolate the self-hosted host-contract Bun cache ([3130a74](https://github.com/ZaxbyHub/opencode-swarm/commit/3130a74d9e5b69c19539a45c91f0853e8a48ba7c))
+* **ci:** preserve failed unit retry output ([ac1d99d](https://github.com/ZaxbyHub/opencode-swarm/commit/ac1d99d812d7b6680f3c1fa35882f2974128badd))
+* **ci:** preserve failed unit retry output ([356acac](https://github.com/ZaxbyHub/opencode-swarm/commit/356acac999bb8c6fc6106e027f47a339355c84c8))
+* **ci:** redact final unit gate failure reasons ([6b298f0](https://github.com/ZaxbyHub/opencode-swarm/commit/6b298f0fcca0e287c9be3568184276610d99b61c))
+* Follow-up from PR [#3969](https://github.com/ZaxbyHub/opencode-swarm/issues/3969): seven pool-routed jobs set a cache variable bun install does not read ([#3999](https://github.com/ZaxbyHub/opencode-swarm/issues/3999)) ([1f5bc15](https://github.com/ZaxbyHub/opencode-swarm/commit/1f5bc154944896de5b377b33f77ebd98a36faadf))
+
+## [7.205.28](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.27...v7.205.28) (2026-12-04)
+
+
+### Bug Fixes
+
+* **issue-tracer:** read "still open" and a trailing OPEN cell as open in phase 4.6 ([6e85fc2](https://github.com/ZaxbyHub/opencode-swarm/commit/6e85fc20d92c1ae02929c193a30694513dcf2575))
+
+## [7.205.27](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.26...v7.205.27) (2026-12-04)
+
+
+### Bug Fixes
+
+* **db,worktree:** fix windows close-lock test and narrow post-commit reporting ([#3932](https://github.com/ZaxbyHub/opencode-swarm/issues/3932)) ([27ccbf1](https://github.com/ZaxbyHub/opencode-swarm/commit/27ccbf16b49a0c68e86487cbc6db0f13c1b027a3))
+* **db,worktree:** release closed DB handles eagerly on Windows and isolate post-commit transaction errors ([#3932](https://github.com/ZaxbyHub/opencode-swarm/issues/3932)) ([936e7f0](https://github.com/ZaxbyHub/opencode-swarm/commit/936e7f0aa4044d24738078675ec1b21757799f53))
+* **issue-trace:** address receipt redaction review findings ([1ddc194](https://github.com/ZaxbyHub/opencode-swarm/commit/1ddc1941e07b56728f6ce977bc8f7766bfdcec46))
+* **issue-trace:** complete receipt review follow-ups ([b4969d1](https://github.com/ZaxbyHub/opencode-swarm/commit/b4969d166ac31fb1936140bf4f6011c8f4e55a0b))
+* **issue-trace:** redact credentials in persisted receipts ([dca1ca0](https://github.com/ZaxbyHub/opencode-swarm/commit/dca1ca0350c5e1539e58e88c426fa98b8c01b06d))
+
+## [7.205.26](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.25...v7.205.26) (2026-12-04)
+
+
+### Bug Fixes
+
+* **ci:** exclude image-only test plans and clarify PR guidance ([c671d24](https://github.com/ZaxbyHub/opencode-swarm/commit/c671d24d714d49db52bcdca297ab260c1e3fe693))
+* **ci:** reject unfilled PR body placeholders ([5af4e69](https://github.com/ZaxbyHub/opencode-swarm/commit/5af4e6937a5c78cea9863305bbca3d8f68dc56e0))
+* **cli:** write the plugin config where the plugin reads it under OPENCODE_CONFIG_DIR ([10351a4](https://github.com/ZaxbyHub/opencode-swarm/commit/10351a4a09b8a13609a82c71b1e5c855bdfb1a2e))
+
+## [7.205.25](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.24...v7.205.25) (2026-12-04)
+
+
+### Bug Fixes
+
+* **background:** live-child stale-sweep guard, durable advisory delivery channel, gate workspace scope ([37c3331](https://github.com/ZaxbyHub/opencode-swarm/commit/37c3331675186d12698cc7d22bf0ead0c47d841d))
+* **observability:** repoint delegation_cost_* producer citations, apply biome check formatting ([245d2ce](https://github.com/ZaxbyHub/opencode-swarm/commit/245d2cef873833c1c9283ea45a0f4a7cf7d24004))
+* **telemetry:** route emits per project root — cross-project misfiling ([00137b9](https://github.com/ZaxbyHub/opencode-swarm/commit/00137b929880199bf3206b725d98e8e911b6f2c4))
+* **telemetry:** route emits per project root — cross-project misfiling ([3b7b4af](https://github.com/ZaxbyHub/opencode-swarm/commit/3b7b4afa547b56e3cff5a4890c1f7a4c77cf7105))
+
+## [7.205.24](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.23...v7.205.24) (2026-12-03)
+
+
+### Bug Fixes
+
+* **background:** keep stage-b gate receipts through the parent's release commit ([21b8600](https://github.com/ZaxbyHub/opencode-swarm/commit/21b860082b794cbb1ebe277d809c9d8bf3d9d80d))
+* **evidence:** close recovery review findings ([1e13ae4](https://github.com/ZaxbyHub/opencode-swarm/commit/1e13ae43542a19bc61648fa0cef3d2a762f0d0d4))
+* **evidence:** preserve unsupported task bundles ([#3764](https://github.com/ZaxbyHub/opencode-swarm/issues/3764)) ([eb474ab](https://github.com/ZaxbyHub/opencode-swarm/commit/eb474abc84441fe5bf5d5ed9c64eee6ba05ff384))
+* **evidence:** preserve unsupported task bundles ([#3764](https://github.com/ZaxbyHub/opencode-swarm/issues/3764)) ([4a383c3](https://github.com/ZaxbyHub/opencode-swarm/commit/4a383c3455f0feee1be19c6831448e27bcbe168a))
+* **evidence:** refresh atomic-write producer citations ([6ba5a65](https://github.com/ZaxbyHub/opencode-swarm/commit/6ba5a65f06c62be9c1b334a0cd21edf826f7f31b))
+
+## [7.205.23](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.22...v7.205.23) (2026-12-03)
+
+
+### Bug Fixes
+
+* **tests:** close the ten coverage gaps the final-head gate found ([dfd6e9c](https://github.com/ZaxbyHub/opencode-swarm/commit/dfd6e9c92f6e88f92cec0f4d50bef7e7c862cf9a))
+
+## [7.205.22](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.21...v7.205.22) (2026-12-02)
+
+
+### Bug Fixes
+
+* **tests:** name the fixture's initial branch so a branch called main can be created ([a0ffbb1](https://github.com/ZaxbyHub/opencode-swarm/commit/a0ffbb13fbe0e679269ae29d76d36e64a1afd6a5))
+
+## [7.205.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.20...v7.205.21) (2026-12-01)
+
+
+### Bug Fixes
+
+* **background:** complete a lost stale flip from the settlement-preserved replay arm ([b8b3679](https://github.com/ZaxbyHub/opencode-swarm/commit/b8b36792eae6223b7be283161fd42159e4621c10))
+* **background:** harden lost stale-flip replay and cover its guards ([#3980](https://github.com/ZaxbyHub/opencode-swarm/issues/3980)) ([2e76706](https://github.com/ZaxbyHub/opencode-swarm/commit/2e767062d89343dba9520bdca539fa4a57e3c8a4))
+* **tests:** give the whole-tree G2 scan a 120s allowance ([6626dd9](https://github.com/ZaxbyHub/opencode-swarm/commit/6626dd95a205db68a94c0830d721b2ea0c5fa76f))
+* **tests:** prove the fragment resolution's arms and correct the release notes ([b8fc4f0](https://github.com/ZaxbyHub/opencode-swarm/commit/b8fc4f0eebdadec5723356d96381838bddcf9614))
+* **workflow:** name the unbound review-route slots in the reviewer_run completion wedge ([dd77f37](https://github.com/ZaxbyHub/opencode-swarm/commit/dd77f3772ecdbf1966a7b673ac035caa093e7795))
+
+## [7.205.20](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.19...v7.205.20) (2026-12-01)
+
+
+### Bug Fixes
+
+* **tests:** read the mock-restore fragment from pending or the archived release ([cbbcfa3](https://github.com/ZaxbyHub/opencode-swarm/commit/cbbcfa32ae2bb1d4325cc0bf9dca68a2d6bb69fa))
+* **tests:** read the mock-restore fragment from pending or the archived release ([835b7fb](https://github.com/ZaxbyHub/opencode-swarm/commit/835b7fbf1e6b130a351ebbcd76ae0d359c629f66))
+
+## [7.205.19](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.18...v7.205.19) (2026-11-30)
+
+
+### Bug Fixes
+
+* **skills:** close eleven more coverage gaps and bind the probes' kills ([44a3cf6](https://github.com/ZaxbyHub/opencode-swarm/commit/44a3cf61651b536f61ce930cc478018816309c2a))
+* **skills:** close ten more coverage gaps the eighteenth engineer found ([4852493](https://github.com/ZaxbyHub/opencode-swarm/commit/4852493df6206800620ca7ee33c6b846ecbca6a8))
+* **skills:** close ten more coverage gaps the seventeenth engineer found ([34d0c5e](https://github.com/ZaxbyHub/opencode-swarm/commit/34d0c5e5be867dedd49a9db25e9346515c554f98))
+
+## [7.205.18](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.17...v7.205.18) (2026-11-30)
+
+
+### Bug Fixes
+
+* **gate:** address review of the critic dispatch advisory ([1d30563](https://github.com/ZaxbyHub/opencode-swarm/commit/1d30563c7bde799e21f86e8d497a1a41840f070f))
+* **gate:** use logger.log (logger has no debug export) ([6064ab9](https://github.com/ZaxbyHub/opencode-swarm/commit/6064ab95c803a7113cc35d6001f91abda502b96d))
+* **gate:** warn at dispatch time when a critic dispatch cannot release the critic_pre_plan gate ([e0a74b2](https://github.com/ZaxbyHub/opencode-swarm/commit/e0a74b22c047c3b24462bb5e1afafef7ba9b37b0))
+* **gate:** warn at dispatch time when a critic dispatch cannot release the critic_pre_plan gate ([1af2d62](https://github.com/ZaxbyHub/opencode-swarm/commit/1af2d6239986a6d31e5ad9b30d9d27f995bb1c76))
+
+## [7.205.17](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.16...v7.205.17) (2026-11-30)
+
+
+### Bug Fixes
+
+* renew a live dispatch's claimed scope binding on maintenance ([a58cefa](https://github.com/ZaxbyHub/opencode-swarm/commit/a58cefaa93678526fbf2211b37719fd080b1a20a))
+* **scope:** retire a renewal whose launch ended before the CAS committed ([bd65234](https://github.com/ZaxbyHub/opencode-swarm/commit/bd65234277ebeb2f0b700e3de9b6fc012b397d0c))
+
+## [7.205.16](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.15...v7.205.16) (2026-11-29)
+
+
+### Bug Fixes
+
+* free admission capacity for durably stale coder owners ([7442862](https://github.com/ZaxbyHub/opencode-swarm/commit/7442862cc828cfd5f3d8ea2f92f609efd3193692))
+* free admission capacity for durably stale coder owners ([fe9ade2](https://github.com/ZaxbyHub/opencode-swarm/commit/fe9ade25327bef09ad4c68497364c8a8e77be2bb))
+* free admission capacity only for post-completion stale coder owners ([c26c9f9](https://github.com/ZaxbyHub/opencode-swarm/commit/c26c9f94dc8b8c020a9ff88f71a57270beec478c))
+* settle a shared-root coder whose declared work includes its own commit ([d34faec](https://github.com/ZaxbyHub/opencode-swarm/commit/d34faec41bf53ef22b208671971390df9bb041cc))
+* settle a shared-root coder whose declared work includes its own commit ([6eebebe](https://github.com/ZaxbyHub/opencode-swarm/commit/6eebebe69d4edc8511d873ddf178b2c94e89b2b5))
+
 ## [7.205.15](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.14...v7.205.15) (2026-11-29)
 
 

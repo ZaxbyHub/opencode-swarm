@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.26",
+  "tagCommit": "ddfceb728394f0984e7ab6d5527ef8aaa1d2fdf4",
+  "targetCommitish": "ddfceb728394f0984e7ab6d5527ef8aaa1d2fdf4",
+  "releaseBodySha256": "77c583583895a3569017f56160650c085814771a226383181022c760c434bf62",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4031-pr-body-placeholders.md",
+      "sha256": "fdd5b949cb58493af2dec19fe511d22408de6731d1549a062ae22dce506d463d"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/opencode-config-dir-plugin-config.md",
+      "sha256": "4479279dec91603ed0b9987da87ee5aa4d364cb4c9cbe9027b9410800bc40423"
+    }
+  ]
+}

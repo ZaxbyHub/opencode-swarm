@@ -63,7 +63,10 @@ describe('durable background advisory delivery', () => {
 		expect(
 			findByCorrelationId(directory, 'explorer-session')?.advisoryInbox?.state,
 		).toBe('pending');
-		expect(session.pendingAdvisoryMessages).toHaveLength(1);
+		// 2026-12-03: the session queue is no longer the delivery vehicle for
+		// durable advisories (the durable transform injects them directly), so
+		// the completion event leaves the queue empty.
+		expect(session.pendingAdvisoryMessages).toHaveLength(0);
 
 		const output = {
 			messages: [
@@ -96,5 +99,147 @@ describe('durable background advisory delivery', () => {
 		expect(
 			findByCorrelationId(directory, 'explorer-session')?.advisoryInbox?.state,
 		).toBe('delivered');
+	});
+
+	test('2026-12-03 field incident: injects WITHOUT an in-memory agentSessions entry', async () => {
+		// The incident arc (session 4cf2e1b2): a v2-host main session whose
+		// seeding events were never observed by the plugin process has NO
+		// agentSessions entry — the old injection path (session queue +
+		// guardrails architect drain) silently dropped every durable advisory
+		// and the parent only learned of lost verdicts by polling
+		// check_gate_status. The durable record itself proves the session is a
+		// swarm parent; the direct injection must deliver regardless.
+		const plugin = await bootKnowledgeHost(directory, {
+			hooks: { background_subagents: true },
+		});
+		// NOTE: deliberately NO ensureAgentSession('orphan-parent', …) — the
+		// session state does not exist, exactly like the incident session.
+		expect(swarmState.agentSessions.get('orphan-parent')).toBeUndefined();
+		await recordPendingDelegation(directory, {
+			correlationId: 'orphan-child',
+			jobId: 'orphan-job',
+			subagentSessionId: 'orphan-child',
+			parentSessionId: 'orphan-parent',
+			callID: 'orphan-call',
+			normalizedAgent: 'test_engineer',
+			swarmPrefixedAgent: 'test_engineer',
+			planTaskId: '3.21',
+			evidenceTaskId: '3.21',
+		});
+
+		await plugin.hooks.event({
+			event: {
+				type: 'message.part.updated',
+				properties: {
+					part: {
+						type: 'text',
+						synthetic: true,
+						sessionID: 'orphan-parent',
+						text:
+							'<task id="orphan-child" state="completed">\n' +
+							'<task_result>[TESTED] | 3.21 | PASS | ok</task_result>\n</task>',
+					},
+				},
+			},
+		});
+		const record = findByCorrelationId(directory, 'orphan-child');
+		expect(record?.advisoryInbox?.state).toBe('pending');
+		expect(record?.advisoryInbox?.message).toContain('test_engineer task 3.21');
+
+		const output = {
+			messages: [
+				{
+					info: {
+						role: 'user',
+						// No agent classification either — the incident session was
+						// never identified as the architect in memory.
+						sessionID: 'orphan-parent',
+					},
+					parts: [{ type: 'text', text: 'status?' }],
+				},
+			],
+		};
+		await plugin.hooks['experimental.chat.messages.transform']({}, output);
+
+		const deliveredText = output.messages
+			.flatMap((message) => message.parts)
+			.map((part) => part.text ?? '')
+			.join('\n');
+		expect(deliveredText).toContain('[ADVISORIES]');
+		expect(deliveredText).toContain('[BACKGROUND COMPLETION');
+		expect(deliveredText).toContain('test_engineer task 3.21');
+		// The injected block rides a user-role guidance carrier (the #2526 host
+		// contract), not a role:'system' entry.
+		const carrier = output.messages.find(
+			(message) =>
+				typeof message.info?.id === 'string' &&
+				message.info.id.startsWith('swarm-guidance:'),
+		);
+		expect(carrier?.info?.role).toBe('user');
+		// Delivery stays pending until a later transform reflects the text —
+		// the durable receipt boundary is unchanged.
+		expect(
+			findByCorrelationId(directory, 'orphan-child')?.advisoryInbox?.state,
+		).toBe('pending');
+		await plugin.hooks['experimental.chat.messages.transform']({}, output);
+		expect(
+			findByCorrelationId(directory, 'orphan-child')?.advisoryInbox?.state,
+		).toBe('delivered');
+	});
+
+	test('a parent session with a non-architect identity still receives its advisories', async () => {
+		// The guardrails drain discards non-transient advisories for
+		// non-architect sessions; the direct injection must not inherit that
+		// classification dependency.
+		const plugin = await bootKnowledgeHost(directory, {
+			hooks: { background_subagents: true },
+		});
+		ensureAgentSession('build-parent', 'build', directory);
+		swarmState.activeAgent.set('build-parent', 'build');
+		await recordPendingDelegation(directory, {
+			correlationId: 'build-child',
+			jobId: 'build-job',
+			subagentSessionId: 'build-child',
+			parentSessionId: 'build-parent',
+			callID: 'build-call',
+			normalizedAgent: 'reviewer',
+			swarmPrefixedAgent: 'reviewer',
+			planTaskId: '1.1',
+			evidenceTaskId: '1.1',
+		});
+
+		await plugin.hooks.event({
+			event: {
+				type: 'message.part.updated',
+				properties: {
+					part: {
+						type: 'text',
+						synthetic: true,
+						sessionID: 'build-parent',
+						text:
+							'<task id="build-child" state="completed">\n' +
+							'<task_result>[REVIEWED] | 1.1 | APPROVED | fine</task_result>\n</task>',
+					},
+				},
+			},
+		});
+		const output = {
+			messages: [
+				{
+					info: {
+						role: 'user',
+						agent: 'build',
+						sessionID: 'build-parent',
+					},
+					parts: [{ type: 'text', text: 'continue' }],
+				},
+			],
+		};
+		await plugin.hooks['experimental.chat.messages.transform']({}, output);
+		const deliveredText = output.messages
+			.flatMap((message) => message.parts)
+			.map((part) => part.text ?? '')
+			.join('\n');
+		expect(deliveredText).toContain('reviewer task 1.1');
 	});
 });

@@ -31,6 +31,7 @@ import {
 	flushRouteRetirementObligation,
 	retireRouteInvalidationsForCall,
 } from '../review/route-invalidation-registry.js';
+import { sanitizeDiagnosticText } from '../scope/path-identity.js';
 import {
 	discardReviewerScopeGenerationClaim,
 	discardReviewerScopeGenerationForCoderCall,
@@ -100,6 +101,8 @@ import { parseTaskEnvelope } from './task-envelope.js';
 import {
 	captureWorkspaceSnapshot,
 	changedFilesSinceSnapshot,
+	committedFilesBetween,
+	isSwarmRuntimePath,
 	resolveCurrentGitHead,
 	resolveIsWorkingTreeCleanAsync,
 } from './workspace-snapshot.js';
@@ -563,7 +566,9 @@ export function createBackgroundCompletionObserver(opts: {
 				replacement.replacedMessage,
 			]);
 		}
-		pushAdvisory(session, replacement.advisory.message);
+		// 2026-12-03: no pushAdvisory here — the corrected advisory lives in the
+		// durable advisoryInbox slot and is injected directly by the durable
+		// background advisory transform (single delivery channel).
 	};
 
 	const event = async (
@@ -997,7 +1002,7 @@ export function createBackgroundCompletionObserver(opts: {
 							directory,
 							record,
 							terminal.eventId,
-							terminal.status === 'cancelled' ? 'cancelled' : 'failed',
+							failedTerminalAdvisoryOutcome(record, terminal),
 							putAdvisory,
 						),
 					);
@@ -1102,7 +1107,7 @@ export function createBackgroundCompletionObserver(opts: {
 							directory,
 							record,
 							terminal.eventId,
-							`${terminal.status === 'cancelled' ? 'cancelled' : 'failed'}; legacy coder settlement transfer is pending; durable reconciliation will retry`,
+							`${failedTerminalAdvisoryOutcome(record, terminal)}; legacy coder settlement transfer is pending; durable reconciliation will retry`,
 						);
 					}
 				} else {
@@ -1115,10 +1120,8 @@ export function createBackgroundCompletionObserver(opts: {
 							record,
 							terminal.eventId,
 							legacyTransferRequiresManualRecovery
-								? `${terminal.status === 'cancelled' ? 'cancelled' : 'failed'}; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)`
-								: terminal.status === 'cancelled'
-									? 'cancelled'
-									: 'failed',
+								? `${failedTerminalAdvisoryOutcome(record, terminal)}; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)`
+								: failedTerminalAdvisoryOutcome(record, terminal),
 							putAdvisory,
 						),
 					);
@@ -1369,7 +1372,10 @@ export function createBackgroundCompletionObserver(opts: {
 								};
 							}
 							if (session) {
-								pushAdvisory(session, stored.message);
+								// 2026-12-03: the verdict rides the durable closeout
+								// advisory slot (injected directly by the durable
+								// background advisory transform); only the session
+								// reason flag is set here.
 								session.lastDelegationReason = 'critic_consultation';
 							}
 							return { status: 'persisted' };
@@ -1417,12 +1423,9 @@ export function createBackgroundCompletionObserver(opts: {
 									reason: `pipeline advisory could not be durably established for ${record.correlationId}`,
 								};
 							}
-							const session = swarmState.agentSessions.get(
-								record.parentSessionId,
-							);
-							if (session) {
-								pushAdvisory(session, stored.message);
-							}
+							// 2026-12-03: the continuation rides the durable closeout
+							// advisory slot (injected directly by the durable
+							// background advisory transform) — no session-queue push.
 							return { status: 'persisted' };
 						},
 					);
@@ -1521,7 +1524,19 @@ export function createBackgroundCompletionObserver(opts: {
 						record.callID,
 					);
 					discardScopeForRecord(record);
-					await publishAdvisory(directory, record, terminal.eventId, 'stale');
+					// Silent-loss fence (consumer field incident 2026-12-01): the
+					// bare 'stale' outcome hid WHY the verdict was not recorded
+					// and what to do — the architect learned of the lost gate
+					// receipt only from check_gate_status missing_gates. Name the
+					// freshness reason and the re-dispatch remedy.
+					await publishAdvisory(
+						directory,
+						record,
+						terminal.eventId,
+						`stale — ${record.normalizedAgent} verdict not recorded (${
+							freshness.reason || 'workspace changed while the gate was running'
+						}). Remedy: re-dispatch the gate; a clean post-commit tree settles on the first attempt`,
+					);
 					return;
 				}
 			}
@@ -1627,6 +1642,16 @@ export function createBackgroundCompletionObserver(opts: {
 							| import('../hooks/review-receipt-collector.js').ReviewerReceiptValidationOptions
 							| undefined,
 					});
+					// NOTE: a stale Stage B gate verdict is published parent-visibly
+					// by the pre-ingestion freshness flip above (reason + re-dispatch
+					// remedy, consumer field incident 2026-12-01). There is no second
+					// advisory here: putPendingBackgroundAdvisory only persists an
+					// advisory whose eventId EXACTLY matches the record's terminal
+					// eventId (one-advisory-per-event contract), so a suffixed key
+					// would be unwired; the retryable arm instead persists the failure
+					// reason durably (recordDelegationIngestionResult below, F3) and
+					// the bounded re-drive ends in the visible ingestion_commit-failed
+					// give-up closeout.
 					const claimToken = ingestion.record.ingestion?.claimToken;
 					if (!claimToken) {
 						await publishAdvisory(
@@ -1672,14 +1697,15 @@ export function createBackgroundCompletionObserver(opts: {
 						applied.ok || applied.consumed,
 						{
 							outcome: ingestionOutcome,
-							// F3 observability: thread the Stage-B apply's failure
-							// reason into the retryable commit so the durable record
-							// says WHY every attempt failed (the attempt counter
-							// alone made the 3.11 five-attempt burn undiagnosable
-							// from the store).
-							...(applied.ok || applied.consumed
-								? {}
-								: { reason: applied.reason }),
+							// F3 observability + 2026-12-05 field incident (3.9
+							// Reviewer-Slot-2): thread the Stage-B apply's failure
+							// reason into EVERY commit that has one — retryable
+							// attempts AND terminal-negative drops. A route-blocked
+							// APPROVED reviewer verdict consumed as bare
+							// outcome:'rejected' left the store undiagnosable and the
+							// architect celebrating a verdict the gate never
+							// registered.
+							...(applied.reason ? { reason: applied.reason } : {}),
 						},
 					);
 					if (!ingestionCommit) {
@@ -1737,15 +1763,32 @@ export function createBackgroundCompletionObserver(opts: {
 						// r13 (P0-3): journal-gated; a pending legacy transfer keeps
 						// the step un-acked (not-final message, corrected by the
 						// transfer reconciler's replay).
+						// 2026-12-05 field incident (3.9 Reviewer-Slot-2): the
+						// generic arms hid the actual rejection reason — a
+						// route-blocked APPROVED verdict surfaced as a bare
+						// 'ingestion failed' while the architect read the subagent
+						// message as success. Name the reason so the next turn can
+						// react (fresh dispatch) instead of discovering the missing
+						// gate hours later.
+						const withReason = (base: string): string => {
+							const cleaned = applied.reason
+								? sanitizeDiagnosticText(applied.reason, 240)
+								: '';
+							return cleaned ? `${base}: ${cleaned}` : base;
+						};
 						const outcomeMessage = applied.skipped
-							? 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible'
+							? withReason(
+									'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
+								)
 							: legacyTransferPending
 								? 'ingestion failed; legacy coder settlement transfer is pending; durable reconciliation will retry'
 								: legacyTransferRequiresManualRecovery
 									? 'ingestion failed; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)'
 									: applied.stale
-										? 'stale'
-										: 'ingestion failed';
+										? withReason('stale')
+										: applied.consumed
+											? withReason('rejected')
+											: withReason('ingestion failed');
 						if (legacyTransferPending) {
 							if (
 								isTerminalCloseoutStepPending(
@@ -1849,14 +1892,28 @@ export function createBackgroundCompletionObserver(opts: {
 						record.callID,
 					);
 					if (persistedOutcome.kind !== 'accepted') {
+						// The durable rejection reason (terminal-negative commits
+						// persist it) is echoed on replay too, so a re-delivered
+						// advisory is as diagnosable as the live one.
+						const replayReason = record.ingestion?.lastReason
+							? sanitizeDiagnosticText(record.ingestion.lastReason, 240)
+							: '';
+						const withReplayReason = (base: string): string =>
+							replayReason ? `${base}: ${replayReason}` : base;
 						const outcomeMessage =
 							persistedOutcome.kind === 'unverifiable'
 								? 'ingestion consumed without a provable semantic outcome (legacy record); fail-closed — not treated as success'
 								: persistedOutcome.kind === 'skipped'
-									? 'skipped (durable semantic outcome preserved across replay) — re-dispatch the test gate; task remains Stage B eligible'
+									? withReplayReason(
+											'skipped (durable semantic outcome preserved across replay) — re-dispatch the test gate; task remains Stage B eligible',
+										)
 									: persistedOutcome.kind === 'stale'
-										? 'stale (durable semantic outcome preserved across replay)'
-										: 'rejected (durable semantic outcome preserved across replay)';
+										? withReplayReason(
+												'stale (durable semantic outcome preserved across replay)',
+											)
+										: withReplayReason(
+												'rejected (durable semantic outcome preserved across replay)',
+											);
 						await runCloseoutStep(
 							record,
 							terminal.eventId,
@@ -2734,6 +2791,40 @@ function isSettleCoderTerminalByFence(outcome: string): boolean {
 	);
 }
 
+/**
+ * Shared-root head-movement ownership test (field class: consumer task wedge
+ * 2026-11-29 — a coder round whose declared work product includes a Git
+ * commit). The shared-root settle path historically treated ANY head movement
+ * between dispatch and completion as external interference and dead-ended the
+ * settlement ('shared-root HEAD changed before coder completion'): the WAL
+ * stayed DISPATCHED, every follow-up dispatch failed CODER_DISPATCH_IN_PROGRESS,
+ * and only the human-only /swarm recover could unwedge the task — for a commit
+ * the task template itself had required the coder to make.
+ *
+ * The movement is the coder's OWN work iff every file committed between the
+ * dispatch baseline head and the current head (minus plugin-owned .swarm
+ * runtime paths, mirroring changedFilesSinceSnapshot's strip) lies within the
+ * task's declared scope. A mixed or fully external commit range (any
+ * out-of-scope file), an empty declared scope, or an unprovable diff (null)
+ * still fails closed — attribution to a non-empty declared scope remains the
+ * settle path's core invariant. An unmoved head is trivially owned.
+ */
+function coderOwnHeadMovementWithinScope(
+	directory: string,
+	baselineHead: string | null,
+	currentHead: string | null,
+	declaredFiles: string[] | null | undefined,
+): boolean {
+	if (baselineHead === null || currentHead === null) return false;
+	if (baselineHead === currentHead) return true;
+	if (!declaredFiles || declaredFiles.length === 0) return false;
+	const committed = committedFilesBetween(directory, baselineHead, currentHead);
+	if (committed === null) return false;
+	return committed
+		.filter((file) => !isSwarmRuntimePath(file))
+		.every((file) => isInDeclaredScope(file, declaredFiles, directory));
+}
+
 async function settleCoder(
 	directory: string,
 	record: BackgroundDelegationRecord,
@@ -2767,6 +2858,47 @@ async function settleCoder(
 			: { ok: true, record: claim.record, outcome: 'completed and settled' };
 	}
 	if (claim.disposition === 'preserved') {
+		// Issue #3980: on the shared-root failure path the `preserved`
+		// settlement is written FIRST and the record is flipped `stale`
+		// SECOND. appendDelegationTransition swallows its errors and returns
+		// null, so a lock timeout or a crash between the two writes strands a
+		// `completed` + `preserved` record: `completed` is not sweepable and
+		// a preserved settlement deliberately holds its admission slot (the
+		// fail-closed preserved-settlement hold, PR #3979), so nothing ever
+		// frees the slot — the
+		// PARALLEL_SLOTS_EXHAUSTED work stoppage of the #3979 family,
+		// residual shape. The replay arm is the retry point: when the
+		// settlement outcome is a FAILED shared-root attribution and the
+		// flip is provably still missing, complete it.
+		const preservedSettlement = claim.record.coderSettlement;
+		if (
+			claim.record.status === 'completed' &&
+			preservedSettlement?.state === 'preserved' &&
+			preservedSettlement.outcome?.kind === 'shared-root' &&
+			preservedSettlement.outcome.result === 'failed'
+		) {
+			// INTENTIONAL-EVENTLESS: post-claim terminal→terminal flip (issue
+			// #2700 disposition, same as the original flip on the failure
+			// path below): the record keeps the typed terminal event from the
+			// claim that opened this settlement.
+			const flipped = await appendDelegationTransition(
+				directory,
+				claim.record.correlationId,
+				// Compare-and-set under the store lock: only a record that is
+				// still `completed` may be flipped (a concurrent terminal write
+				// between the claim and this flip wins).
+				{ status: 'stale', expectedCurrentStatuses: ['completed'] },
+			);
+			if (flipped?.status === 'stale') {
+				return {
+					ok: false,
+					record: flipped,
+					outcome: `stale: ${
+						preservedSettlement.outcome.reason ?? 'coder attribution failed'
+					} (lost stale flip completed on replay)`,
+				};
+			}
+		}
 		return { ok: false, record: claim.record, outcome: 'settlement preserved' };
 	}
 	record = claim.record;
@@ -2793,7 +2925,12 @@ async function settleCoder(
 				: null;
 		const staleReason = !sameProjectRoot(baseline.directory, directory)
 			? 'shared-root directory identity changed'
-			: !baseline.gitHead || current.gitHead !== baseline.gitHead
+			: !coderOwnHeadMovementWithinScope(
+						directory,
+						baseline.gitHead ?? null,
+						current.gitHead ?? null,
+						declaredFiles,
+					)
 				? 'shared-root HEAD changed before coder completion'
 				: baseline.prHeadSha !== null &&
 						current.prHeadSha !== baseline.prHeadSha
@@ -3172,8 +3309,19 @@ async function establishBackgroundAdvisory(
 }
 
 /**
- * Best-effort in-memory delivery of an established advisory to a live parent
- * session (fast path only — the durable store is the obligation).
+ * Best-effort in-memory cleanup of an established advisory's legacy
+ * session-queue remnants (fast path only — the durable store is the
+ * obligation).
+ *
+ * 2026-12-03 (consumer field incident, session 4cf2e1b2): this used to ALSO
+ * pushAdvisory the message onto the parent session's pendingAdvisoryMessages
+ * for the guardrails drain to deliver. That channel requires an in-memory
+ * agentSessions entry AND an architect-classified session — the incident
+ * session had neither, so nothing was ever delivered. Durable advisories now
+ * inject DIRECTLY in the durable background advisory transform
+ * (src/index.ts), which depends on neither; pushing here as well would
+ * double-deliver whenever the old channel does work. Only the legacy-transfer
+ * queue cleanup remains.
  */
 function deliverAdvisoryToSession(
 	record: BackgroundDelegationRecord,
@@ -3198,7 +3346,6 @@ function deliverAdvisoryToSession(
 				]);
 			}
 		}
-		pushAdvisory(session, message);
 	}
 }
 
@@ -3249,6 +3396,47 @@ function parentAdvisoryEffect(
 		deliverAdvisoryToSession(record, eventId, establishment);
 		return { status: 'persisted' };
 	};
+}
+
+/**
+ * 2026-12-03 (consumer field incident, session 4cf2e1b2): a sweep-flipped
+ * 'stale' terminal published the bare outcome "failed." — the parent learned
+ * neither WHY the result was not recorded nor what to do (the #4014
+ * reason+remedy enrichment only covered the freshness pre-flip arm; the
+ * sweep's own liveness reason lives in the typed terminal's result.error).
+ * Name that reason and the re-dispatch remedy for stale terminals; every
+ * other non-completed status keeps its historical one-word label.
+ */
+function failedTerminalAdvisoryOutcome(
+	record: BackgroundDelegationRecord,
+	terminal: { status: string; result?: BackgroundDelegationResult | null },
+): string {
+	if (terminal.status !== 'stale') {
+		return terminal.status === 'cancelled' ? 'cancelled' : 'failed';
+	}
+	// Quote the stored reason ONLY when it IS the sweep's liveness reason
+	// (cubic review on #4032): a record that already carried a result keeps
+	// its ORIGINAL error through the sweep flip (the sweep only writes the
+	// liveness reason when there was no prior result), and quoting that
+	// unrelated error as the staleness cause would mislead the parent. The
+	// liveness reason's stable marker is its trailing clause.
+	const rawReason =
+		typeof terminal.result?.error === 'string' && terminal.result.error !== ''
+			? terminal.result.error
+			: null;
+	const reason = rawReason?.includes('without a terminal event')
+		? rawReason.length > 180
+			? `${rawReason.slice(0, 177)}…`
+			: rawReason
+		: 'lane presumed stale without a terminal event';
+	const target =
+		record.normalizedAgent === 'coder'
+			? 'task'
+			: record.normalizedAgent === 'reviewer' ||
+					record.normalizedAgent === 'test_engineer'
+				? 'gate'
+				: 'delegation';
+	return `stale — result not recorded (${reason}). Remedy: re-dispatch the ${target} if its result is still needed; a completion arriving after a stale flip can no longer settle this record`;
 }
 
 function errorCode(error: unknown): string | null {

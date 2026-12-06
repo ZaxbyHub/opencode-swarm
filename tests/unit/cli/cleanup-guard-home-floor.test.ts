@@ -23,8 +23,19 @@ import {
 } from '../../../src/cli/index.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
+/**
+ * A synthetic top-level directory for the home fixture: it exists on no
+ * supported platform and is not an automount trigger. Do not move the fixture
+ * back under `/home`. The config-artifact guards realpath every candidate, and
+ * the tests below enumerate every ancestor of home down to the filesystem
+ * root, so the mount root itself gets realpath'd — on macOS `/home` is the
+ * autofs (`auto_home`) trigger and Bun's realpathSync blocks indefinitely on
+ * it (bun:test's per-test timeout cannot interrupt a synchronous call).
+ */
+const HOME_FIXTURE_ROOT = '/nonexistent-home';
+
 const LONG_HOME = path.resolve(
-	'/home/a-user-with-a-rather-long-home-directory-name/nested/deeper/still',
+	`${HOME_FIXTURE_ROOT}/a-user-with-a-rather-long-home-directory-name/nested/deeper/still`,
 );
 
 let homedirSpy: ReturnType<typeof spyOn>;
@@ -60,10 +71,11 @@ describe('cleanup guard home floor', () => {
 	});
 
 	test('a sibling of home that shares its prefix is not an ancestor', () => {
-		// `/home/a-user...` must not treat `/home/a-use` as an ancestor just
-		// because the strings share a prefix; the shape layers still apply.
+		// `/nonexistent-home/a-user...` must not treat
+		// `/nonexistent-home/a-use` as an ancestor just because the strings
+		// share a prefix; the shape layers still apply.
 		const sibling = path.resolve(
-			'/home/a-use/.cache/opencode/packages/opencode-swarm',
+			`${HOME_FIXTURE_ROOT}/a-use/.cache/opencode/packages/opencode-swarm`,
 		);
 		expect(isSafeCachePath(sibling)).toBe(true);
 	});

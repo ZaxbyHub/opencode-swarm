@@ -3,7 +3,7 @@
 This file is the routing rule for every closure-ledger item the PR does not fix. It is the swarm-pr-feedback form of `contributing.md` "Filing follow-up issues". Dispositions are planned in the closure ledger before the reviewer and critic closeout gate, which reviews them. They are executed during Publishing And Communication, after the push is verified.
 
 Nothing is silently dropped.
-- **Fix in this PR** anything this PR introduced: a `CONFIRMED` or `PARTIAL` item is fixed or disproved before Stage A and never reaches this table. The only exception is a round-2 checkpoint item (see "Round ledger"). A small pre-existing item inside the PR's files is fixed here only with the user's go-ahead (gate 4 below).
+- **Fix in this PR** anything this PR introduced: a `CONFIRMED` or `PARTIAL` item is fixed or disproved before Stage A and never reaches this table. The only exceptions are a round-2 checkpoint item (see "Round ledger") and an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt): that item gets an `ASK`, and its unverified fix is never committed for publication or pushed until the user answers. When an active Profile A controller blocks the separate adjudication dispatch, surface that `ASK` with the Stage B verdict attached, say it was not adjudicated, and keep the workflow gate unsettled. A small pre-existing item inside the PR's files is fixed here only with the user's go-ahead (gate 4 below).
 - A `DISPROVED` item needs no disposition.
 - Every `PRE_EXISTING`, `NEEDS_MORE_EVIDENCE`, or `NEEDS_USER_DECISION` item gets exactly one disposition in the closure ledger.
 - A reviewer's severity label (`nit`, `non-blocking`, `suggestion`, `(blocking)`) is a claim like any other. It never replaces verification, and a non-blocking label never exempts a PR-introduced defect from being fixed.
@@ -14,7 +14,7 @@ Nothing is silently dropped.
 | `ABSORB` | An open issue already covers it | A comment on that issue with the new evidence, plus the issue number in the ledger. No new issue. |
 | `FILE` | It passes the necessity gate below and is Priority, or the user approved it | One collated follow-up issue (see Collation) |
 | `RECORD` | It fails gate 1 or gate 2 of the necessity gate, or the user declined it | One row in the PR body's "Considered, not filed" table: item, reason, which gate test failed (or the quoted decline), re-evaluation trigger. This is a complete closure. |
-| `ASK` | It needs a product or maintainer decision, it fails only gate 3, or it is an Improvement item awaiting approval | A question to the user. Nothing is filed until they answer. |
+| `ASK` | It needs a product or maintainer decision, it fails only gate 3, it is an Improvement item awaiting approval, or it hit an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) | A question to the user. Nothing is filed until they answer. |
 
 `ASK` takes precedence over fixing in the PR when the fix itself needs a product or compatibility decision. `ABSORB` takes precedence over `RECORD` when an open issue already covers the item.
 
@@ -50,7 +50,8 @@ ragappv3#1201 and ragappv3#1202.
 Before any `ASK` item, follow-up proposal, Improvement, or enhancement idea reaches the user, and before any Priority `FILE` item is filed, an independent critic adjudicates it (for a Priority item whose critic is unavailable, see "Priority items" below). The critic may kill, downgrade, reframe, split, or endorse each item. Its verdict and one-line rationale travel with the question, and the user decides with the critic's input in hand, never on a bare ask.
 
 - **Who the critic is.** The first available of:
-  - the swarm's critic agent where the harness defines one (for example `swarm-critic` in ZCode, or the prefixed `<swarm>_critic` in OpenCode);
+  - an independent adjudicator from a model family different from the author, where the harness defines one (in ZCode, `swarm-counsel` in ADJUDICATE mode). Where the harness defines such an adjudicator, the ship-gate critic that gives the closeout APPROVE / NEEDS_REVISION / BLOCKED verdict is never used for item adjudication (in ZCode, `swarm-critic`);
+  - in a harness that defines no such adjudicator, the swarm's critic agent where the harness defines one, in a fresh call separate from the closeout gate call (for example the prefixed `<swarm>_critic` in OpenCode); where the adjudicator is defined but unavailable, skip this entry and use the next one;
   - another independent critic agent the harness defines (for example a user-level `critic` agent in Claude Code);
   - a fresh-context subagent briefed as an adversarial critic.
 
@@ -76,7 +77,7 @@ Two rules keep multi-round gates bounded. The Feedback Ledger rules in `SKILL.md
   - Field evidence: ragappv3 PR #1193 (2026-11-22) took four critic rounds, and each re-dispatch rebuilt the round history by re-reading the entire ledger.
 - **Round-2 checkpoint.** A critic round is one closeout-critic verdict on one feedback item. Count rounds per item from the verdict table. If an item's second closeout-critic verdict is `NEEDS_REVISION` or `BLOCKED`, stop before round 3. Set the item to `NEEDS_USER_DECISION`. Raise an `ASK` that lists the remaining edges and gives three options: fix the remaining edges, accept them as a documented limitation, or keep iterating.
   - The checkpoint is a content-changing `ASK`. It gets its own adjudication first, under "Critic review before the user sees it", with the latest closeout-critic verdict attached. Until the user answers, the revision the critic rejected is never committed for publication or pushed. If the user's next turn does not answer it, follow `drive-to-merge.md` step 3 for an unanswered content-changing `ASK`. No approved revision exists yet, so stop and report the open `ASK` (the step-6 terminal); nothing is published.
-  - If the user accepts a documented limitation, the remaining edges close as `RECORD`, with the user's decision quoted, and the limitation is documented where the item lives. This is the only way a PR-introduced item reaches this table. It takes the user's decision, never the agent's own judgment.
+  - If the user accepts a documented limitation, the remaining edges close as `RECORD`, with the user's decision quoted, and the limitation is documented where the item lives. This and the environmental Stage B `BLOCKED` exception above are the only ways a PR-introduced item reaches this table. It takes the user's decision, never the agent's own judgment.
   - Field evidence: ragappv3 PR #1193, finding F-07, took four critic rounds on a LOW finding. Rounds 2 and 3 found genuine corruption bugs, but the last round was resolved only by documentation.
 
 ## Necessity gate

@@ -98,7 +98,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/commands/handoff.ts (pre-#2035; site=handoff.md; migrated-to=src/commands/handoff.ts:handleHandoffCommand)',
 			'src/commands/handoff.ts (pre-#2035; site=handoff-prompt.md; migrated-to=src/commands/handoff.ts:handleHandoffCommand)',
 			'src/memory/local-jsonl-provider.ts:1288',
-			'src/config/bundled-skills.ts:403',
+			'src/config/bundled-skills.ts:409',
 		],
 	},
 	{
@@ -140,8 +140,8 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/review/evidence.ts:233',
 			'src/turbo/lean/evidence.ts:188',
 			'src/summaries/manager.ts:172',
-			'src/evidence/manager.ts:329',
-			'src/evidence/manager.ts:556',
+			'src/evidence/manager.ts:364',
+			'src/evidence/manager.ts:595',
 			'src/tools/sast-baseline.ts:199',
 			'src/tools/repo-graph/storage.ts:543',
 			'src/memory/reflection-service.ts (pre-#2035; migrated-to=src/memory/reflection-service.ts:atomicWrite)',
@@ -191,7 +191,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/sdd/effective-spec.ts:1756',
 			'src/background/lane-output-store.ts:353',
 			'src/background/pending-delegations.ts:writeDurableFileSync',
-			'src/background/delegation-health.ts:427',
+			'src/background/delegation-health.ts:429',
 			'src/tools/submit-phase-council-verdicts.ts:477',
 			'src/summaries/store.ts (pre-#2035; migrated-to=src/summaries/store.ts:writeRawSidecar)',
 			'src/retention/jsonl-cap.ts:213',
@@ -650,6 +650,9 @@ export const MAX_ATOMIC_WRITE_BYTES = 256 * 1024 * 1024;
 
 const RENAME_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES', 'EEXIST']);
+/** Transient Windows lock codes for unlink. EEXIST cannot come from unlink,
+ *  and ENOENT/EISDIR are permanent, so they are rethrown at once. */
+const RETRYABLE_UNLINK_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Recent-write intent tracking (issue #2472 W3 / PERF-1)
@@ -811,6 +814,34 @@ export function renameSyncWithRetry(
 			lastError = err;
 			const code = (err as NodeJS.ErrnoException)?.code;
 			if (!code || !RETRYABLE_RENAME_CODES.has(code)) throw err;
+			if (attempt < delays.length) {
+				syncSleep(delays[attempt] ?? 0);
+			}
+		}
+	}
+	throw lastError;
+}
+
+/** Bounded unlink with the same delay schedule as renameSyncWithRetry, for
+ *  deletes that can hit a transient Windows lock (an AV scanner or indexer
+ *  holding the file). Retries EPERM/EBUSY/EACCES only, rethrows any other
+ *  error at once and the last error on exhaustion. A file that is
+ *  permanently undeletable (for example read-only on Windows) costs the full
+ *  schedule (385ms) before the error surfaces. Routes through the
+ *  `_internals.unlinkSync` seam. */
+export function unlinkSyncWithRetry(
+	targetPath: string,
+	delays: readonly number[] = RENAME_RETRY_DELAYS_MS,
+): void {
+	let lastError: unknown;
+	for (let attempt = 0; attempt <= delays.length; attempt++) {
+		try {
+			_internals.unlinkSync(targetPath);
+			return;
+		} catch (err) {
+			lastError = err;
+			const code = (err as NodeJS.ErrnoException)?.code;
+			if (!code || !RETRYABLE_UNLINK_CODES.has(code)) throw err;
 			if (attempt < delays.length) {
 				syncSleep(delays[attempt] ?? 0);
 			}

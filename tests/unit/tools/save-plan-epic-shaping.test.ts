@@ -250,6 +250,11 @@ describe('Epic on', () => {
 		if (!held.acquired) throw new Error('control lock not acquired');
 		const blocked = await executeSavePlan(args('Hub', HUB_FILES));
 		expect(blocked.success).toBe(false);
+		// The guidance must match the lock code: a live owner's lock never
+		// expires, so it must not promise automatic expiry.
+		expect(blocked.recovery_guidance).toContain('never expires');
+		expect(blocked.recovery_guidance).toContain('malformed lock file');
+		expect(blocked.recovery_guidance).not.toContain('expire automatically');
 		await held.lock._release?.();
 
 		let lockFreeDuringShaping: boolean | null = null;

@@ -222,14 +222,87 @@ For a failed `merge_group` batch, classify it before diagnosing
 bun scripts/ci/merge-group-stale-runner-classifier.ts --run <run-id>
 ```
 
-The classifier reads per-job step evidence (never logs alone) and exits 0
-for every verdict, 1 for usage/gh errors. `runner-stale-clone`: routed jobs
-died at their `actions/checkout` step with hosted legs green — repair is
-out-of-band, then re-enqueue idempotently; do NOT `gh run rerun --failed` an
-evicted batch. `test-failure` outranks a coexisting checkout death: a real
-failing job is named in the reason; read its log. `unknown`: evidence gap or
-unexplained failure — inspect the run manually. Real work failures can never
-be excused as runner-side, even with no logs.
+The classifier reads per-job step evidence. For a failing job whose runner it
+cannot place from the workflow's routing, and whose id is usable and unique
+in the run, it requests that job from the REST job endpoint and keeps the
+labels only when the response is bound to the exact job and run; the labels
+count only for that run, and only on the CLI's own copy of the job. It then
+requests a log by job id from the REST job-logs endpoint for every failing
+job of pool provenance whose id is usable and denotes exactly one job in the
+run; a hosted or unverified cell gets no log request. That log is
+confirmation only, and it is read only on the way to a
+`runner-stale-clone` verdict: every other verdict is decided without reading
+a log, whether or not one was requested, and none quotes one (the evidence-gap
+reason says the logs were not consulted). It exits 0 for every verdict and 1
+only for a usage error or when the run's job list cannot be read; a list longer
+than its 4096-row bound is read as empty, so the verdict is `unknown` (`no
+failures to classify`). A failed
+job-detail request leaves the cell unverified; the dedicated diagnostic
+(`checkout death with unknown runner`) names checkout deaths only. Accepted
+labels set a cell's provenance whatever it failed at — a conditional work
+failure with pool labels and a usable, unique id is named under
+`pool legs not green` and gets a log request — but only a pool checkout
+death can support `runner-stale-clone`.
+The verdict follows the run's failing jobs, in a fixed order. With no failing
+job it is `unknown` (`no failures to classify`). With a real work failure —
+checkout succeeded and a step outside the cascade whitelist failed — it is
+`test-failure`. Otherwise, with a failing job that has no steps, no checkout
+step, or no failed step recorded, it is `unknown` (`evidence gap`). Otherwise
+`runner-stale-clone` needs at least one pool checkout death and no failing job
+that is anything else than a pool checkout death or a `unit-passed` cascade;
+every other batch here is `unknown` — `unexplained failure in …` when a
+failing job is a checkout death of another provenance or a failure the payload
+does not recognise, and `no pool job failed at checkout` when the only
+failures are cascades. Two kinds of clause are appended to a reason when they
+have entries: one names each job whose conclusion is neither success nor
+skipped and that is neither a checkout death nor a `unit-passed` cascade, by
+its provenance; the other names each unverified checkout death. Cancelled and
+timed-out cells are not failing jobs: no detail is requested for them. A log
+is requested for a failing job of pool provenance with a usable, unique id
+whatever it failed at, so a pool-labelled cell that failed with no failed
+step recorded gets one too; the request does not make it a work failure. A
+failed log request loses only the
+confirmation, which only a `runner-stale-clone` reason then shows, as
+`step evidence only` for a pool checkout death.
+
+- `runner-stale-clone`: jobs with pool runner provenance died at their
+  `actions/checkout` step and every other failing job is explained. Read the
+  reason before acting. `confirmed by …` means the stale-clone signature was
+  found in that job's own log: repair is out-of-band, then re-enqueue
+  idempotently; do NOT `gh run rerun --failed` an evicted batch. `a suspected
+  pool checkout failure, not a confirmed stale clone` means a non-blank log
+  was fetched and did not carry the signature — read the job log before
+  repairing. `step evidence only` means no log, or a blank one, could be had,
+  or two jobs share the id so the log could not be bound to one of them.
+- Every verdict's reason names each job whose conclusion is neither success
+  nor skipped and that is neither a checkout death nor a `unit-passed`
+  cascade — whatever its conclusion: cancelled, timed out, a work failure, an
+  evidence gap or an unrecognised failure — under `hosted legs not green`,
+  `runner unknown, not green` or `pool legs not green` by its provenance.
+  Only `runner-stale-clone` adds a green claim, and only when a hosted leg
+  succeeded and no job is so named; skipped jobs are counted, not claimed
+  green.
+- `unit (macos-latest, 1..3)` are switch-conditional: on `merge_group`, and
+  only while the effective value of `vars.UNIT_MAC_POOL` is `on` — the
+  repository variable, or the organization's variable of that name when the
+  repository has none — they run on the pool. A checkout death in one of
+  them is pool-side only when
+  its accepted runner labels say so, and an id that more than one job in the
+  run carries gets no request (a payload row that degrades keeps its id), so
+  such a death is unverified. With no accepted labels it is unverified
+  (`checkout death with unknown runner`); with accepted hosted labels it is a
+  known-hosted death, and no pool hint is given. Either way the verdict is
+  `unknown`, unless a real work failure outranks it and makes the verdict
+  `test-failure`. When another failing job has no steps, no checkout step, or
+  no failed step recorded, the verdict is still `unknown` and only the reason
+  differs: `evidence gap`, which does not name a known-hosted death, instead
+  of `unexplained failure in …`, which does.
+- `test-failure` outranks a coexisting checkout death: a real failing job is
+  named in the reason, and checkout deaths are split into pool-provenance and
+  other; read the failing job's log. `unknown`: no failing job, an evidence
+  gap, an unexplained failure, or a batch whose only failures are cascades —
+  inspect the run manually. Real work failures can never be excused
+  as runner-side, even with no logs.
 
 These steps shell out to `gh` and repo-local scripts; in the remote/MCP
 environment where `gh` is unavailable, report the queue or batch state to

@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.17",
+  "tagCommit": "d1f580f4475829395366efdbb79fdcc1d0c68bbc",
+  "targetCommitish": "d1f580f4475829395366efdbb79fdcc1d0c68bbc",
+  "releaseBodySha256": "4880a3306cc9be6b9b2b494ad96369686ddcb57d520cffde8fcfdaae0253ac24",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/scope-binding-delegation-ttl-renewal.md",
+      "sha256": "c59759d2867f79b1d56ab7e805a7f1ac64ccd3bb016016b520e9d5b14bd356d3"
+    }
+  ]
+}

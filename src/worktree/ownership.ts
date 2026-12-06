@@ -33,7 +33,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveWorktreeRepoOwnership } from '../config/lane-context';
-import { isPathUnderSwarmWorktreeBase, removeWorktree } from './core';
+import { collectGarbageBestEffort, sleep } from '../utils/bun-compat';
+import {
+	isPathUnderSwarmWorktreeBase,
+	removeDirWithWindowsLockRetry,
+	removeWorktree,
+} from './core';
 import {
 	assertSettlementArtifactsRemovable,
 	withSettlementArtifactLifecycle,
@@ -54,7 +59,24 @@ export const _internals = {
 	removeWorktree,
 	rmSync: fs.rmSync.bind(fs),
 	statSync: fs.statSync.bind(fs),
+	platform: process.platform as string,
+	collectGarbageBestEffort,
+	sleep,
 };
+
+function removeRemnantDirWithRetry(
+	worktreePath: string,
+	projectRoot: string,
+): Promise<void> {
+	return removeDirWithWindowsLockRetry(
+		worktreePath,
+		() =>
+			probeGitMarker(path.join(worktreePath, '.git')) === 'gitless' &&
+			_internals.isPathUnderSwarmWorktreeBase(worktreePath, projectRoot),
+		'worktree marker changed during removal retry',
+		_internals,
+	);
+}
 
 /**
  * Errno-discriminating `.git` marker probe. A bare `existsSync` collapses
@@ -119,7 +141,7 @@ export async function removeOwnedWorktreeDir(
 					if (probeGitMarker(path.join(worktreePath, '.git')) !== 'gitless') {
 						throw new Error('worktree marker changed during removal admission');
 					}
-					_internals.rmSync(worktreePath, { recursive: true, force: true });
+					await removeRemnantDirWithRetry(worktreePath, projectRoot);
 				},
 			);
 			return { status: 'removed' };

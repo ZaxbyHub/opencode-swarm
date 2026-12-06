@@ -145,23 +145,20 @@ describe('issue #2402 legacy coder advisory replacement', () => {
 			onLegacyCoderSettlementAdvisoryReplaced:
 				observer.notifyLegacyCoderSettlementAdvisoryReplaced,
 		});
-		const messages = session.pendingAdvisoryMessages;
-		expect(
-			messages.filter((message) =>
-				message.includes('legacy coder settlement requires manual recovery'),
-			),
-		).toHaveLength(1);
-		expect(messages).toContain('[OTHER] keep me');
-		expect(
-			messages.some((message) => message.includes('transfer is pending')),
-		).toBe(false);
 		const recovered = await findDelegationForCompletion(
 			directory,
 			'coder-session',
 		);
-		expect(recovered?.record.advisoryInbox?.message).toContain(
+		// 2026-12-03 (#4032): the replacement lands in the record's single
+		// advisoryInbox slot (exactly one manual-recovery advisory, no
+		// 'transfer is pending' remnant); the session queue keeps only the
+		// foreign entry.
+		const inboxMessage = recovered?.record.advisoryInbox?.message ?? '';
+		expect(inboxMessage).toContain(
 			'legacy coder settlement requires manual recovery',
 		);
+		expect(inboxMessage).not.toContain('transfer is pending');
+		expect(session.pendingAdvisoryMessages).toEqual(['[OTHER] keep me']);
 		expect(recovered?.record.legacyCoderSettlementTransfer).toBeUndefined();
 	});
 });

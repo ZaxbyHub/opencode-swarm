@@ -73,7 +73,7 @@ Bun provides a vitest compatibility layer (`vi.mock`, `vi.fn`, `vi.spyOn`) that 
 
 Bun's `--smol` mode shares the module cache between test files in the same worker process. A `mock.module()` call in file A replaces the module globally — file B gets the mock instead of the real module. This caused ~959 failures before per-file isolation was added (#330).
 
-**Additional critical limitation (Bun v1.3.11):** `mock.restore()` does NOT reliably restore `mock.module` mocks. Cross-module mocks can persist across test boundaries even after `afterEach(mock.restore())` is called. Three layers of defense are required.
+**Additional critical limitation (Bun v1.3.11):** `mock.restore()` does NOT reliably restore `mock.module` mocks: a namespace read at call time or restore time returns the MOCK, not the original module. Cross-module mocks can persist across test boundaries even after `afterEach(mock.restore())` is called, spreading the live namespace at restore time re-registers the poisoned export, and a mock that delegates through the live namespace re-enters itself (unbounded recursion). **Capture the original exports BEFORE `mock.module` and delegate to those captures** (`const realRm = realFs.rm;` before the registration) — never re-read the namespace from inside the replacement or from the restore path. Verified by executed probe during PR #3958's feedback round: 20 pass / 2 fail with the live-namespace restore, 21/0 when the same file ran alone, and 31/0 when it did not run at all; a second probe measured 305,070 of 305,071 calls self-recursing through the live namespace, with 10 unasserted stack-overflow warnings. Three layers of defense are required.
 
 ### Rules
 
@@ -86,7 +86,7 @@ mock.module('node:child_process', () => ({
   execFileSync: mockExecFileSync, // override only what you test
 }));
 ```
-This prevents tests from accidentally nullifying exports that other code depends on. **This is mandatory for Node built-ins** (`node:fs`, `node:fs/promises`, `node:child_process`, etc.) because other code imports the full module — returning a partial mock without spreading real exports breaks unrelated imports.
+This prevents tests from accidentally nullifying exports that other code depends on. **This is mandatory for Node built-ins** (`node:fs`, `node:fs/promises`, `node:child_process`, etc.) because other code imports the full module — returning a partial mock without spreading real exports breaks unrelated imports. **Capture the real exports before registering the mock and delegate to those captures** (`const realRm = realFs.rm;` before the `mock.module(...)` call) — the spread above is for the OTHER exports, and the capture is for the ones you override, because a namespace read at restore time returns the mock (see the limitation above).
 
 2. **Use lazy binding in source code.** Import the namespace, call methods at invocation time:
 ```typescript
@@ -213,7 +213,7 @@ Step 6:  adversarial, agents, background, context, diff, evidence, git, helpers,
 
 When writing a test, know which step your file will run in. In batch steps, do not assume isolation from other files in the same step.
 
-**Job timeout: 40 minutes.** A hanging shard will kill the entire platform's test run; CI invokes the shared `scripts/ci/repository-validation.ts` authority, which caps each isolated file at 120 s and allows 180 s for process-tree cleanup. The historical `run-test-with-timeout.ts` helper is not the CI execution path.
+**Job timeout: 50 minutes.** A hanging shard will kill the entire platform's test run; CI invokes the shared `scripts/ci/repository-validation.ts` authority, which caps each isolated file at 120 s and allows 180 s for process-tree cleanup. The historical `run-test-with-timeout.ts` helper is not the CI execution path.
 
 ## File Placement
 

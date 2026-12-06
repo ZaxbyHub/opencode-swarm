@@ -32,7 +32,7 @@ import { readSwarmFileAsync, validateSwarmPath } from '../hooks/utils';
 import { redactEvidenceDeep } from '../security/evidence-redaction';
 import { SNAPSHOT_EXCLUDED_EVIDENCE_ENTRIES } from '../tools/phase-complete/snapshot-identity';
 import { log, warn } from '../utils';
-import { bunWrite } from '../utils/bun-compat';
+import { bunFile, bunWrite } from '../utils/bun-compat';
 import {
 	assertProjectRoot,
 	MAX_PROJECT_ROOT_DEPTH,
@@ -188,10 +188,25 @@ export function validateProjectRoot(directory: string): void {
 	);
 }
 
+/** Recover the original bytes from recoveryPath before retrying the append. */
+export class EvidenceBundleRecoveryError extends Error {
+	constructor(
+		readonly recoveryPath: string,
+		cause?: unknown,
+	) {
+		super(
+			`Cannot append to an unreadable or invalid evidence bundle. Recover the original bytes from ${recoveryPath}.`,
+			{ cause },
+		);
+		this.name = 'EvidenceBundleRecoveryError';
+	}
+}
+
 /**
  * Save evidence to a task's evidence bundle.
  * Creates new bundle if doesn't exist, appends to existing.
  * Performs atomic write via temp file + rename.
+ * @throws EvidenceBundleRecoveryError if an existing bundle cannot be parsed or validated
  * @throws Error if task ID is invalid or size limit would be exceeded
  */
 export async function saveEvidence(
@@ -227,26 +242,46 @@ export async function saveEvidence(
 
 			// Load existing bundle or create new one
 			let bundle: EvidenceBundle;
-			const existingContent = await readSwarmFileAsync(directory, relativePath);
+			// The metadata-keyed cache can miss same-stamp rewrites by another process.
+			const existingContent = await readSwarmFileAsync(
+				directory,
+				relativePath,
+				undefined,
+				_internals.readEvidenceFile,
+				false,
+			).catch(() => {
+				throw new EvidenceBundleRecoveryError(evidencePath);
+			});
+			if (existingContent === null) {
+				// The optional-artifact reader also returns null on read failures.
+				// A writer may initialize a bundle only when the target is absent.
+				const existingFile = await fs
+					.lstat(evidencePath)
+					.catch((error: unknown) => {
+						if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+						throw new EvidenceBundleRecoveryError(evidencePath, error);
+					});
+				if (existingFile) throw new EvidenceBundleRecoveryError(evidencePath);
+			}
 			abortSignal?.throwIfAborted();
 
 			if (existingContent !== null) {
 				try {
-					const parsed = JSON.parse(existingContent);
-					bundle = EvidenceBundleSchema.parse(parsed);
-				} catch (error) {
-					// Invalid existing bundle, create new one
-					warn(
-						`Existing evidence bundle invalid for task ${sanitizedTaskId}, creating new: ${error instanceof Error ? error.message : String(error)}`,
+					const parsed: unknown = JSON.parse(existingContent);
+					bundle = EvidenceBundleSchema.parse(
+						isFlatRetrospective(parsed)
+							? _internals.wrapFlatRetrospective(parsed, sanitizedTaskId)
+							: parsed,
 					);
-					const now = new Date().toISOString();
-					bundle = {
-						schema_version: '1.0.0',
-						task_id: sanitizedTaskId,
-						entries: [],
-						created_at: now,
-						updated_at: now,
-					};
+				} catch (error) {
+					throw new EvidenceBundleRecoveryError(
+						evidencePath,
+						new Error(
+							error instanceof SyntaxError
+								? 'Invalid evidence JSON'
+								: 'Invalid evidence schema',
+						),
+					);
 				}
 			} else {
 				// Create new bundle
@@ -549,6 +584,10 @@ export async function loadEvidence(
 					'evidence-loader',
 					sanitizedTaskId,
 					async () => {
+						// The snapshot was read before acquiring the lock. A writer may
+						// already have migrated and appended to the bundle.
+						if ((await _internals.readEvidenceFile(evidencePath)) !== content)
+							return;
 						const evidenceDir = path.dirname(evidencePath);
 						const bundleJson = JSON.stringify(redactEvidenceDeep(validated));
 						const tempPath = path.join(
@@ -925,6 +964,7 @@ function validateEvidence(evidence: Evidence): Evidence {
  * Internal calls should use _internals.fn() instead of fn() directly.
  */
 export const _internals: {
+	readEvidenceFile: (file: string) => Promise<string>;
 	wrapFlatRetrospective: typeof wrapFlatRetrospective;
 	loadEvidence: typeof loadEvidence;
 	listEvidenceTaskIds: typeof listEvidenceTaskIds;
@@ -943,6 +983,7 @@ export const _internals: {
 	/** Test seam: rotated generations kept. */
 	archiveGenerations: number;
 } = {
+	readEvidenceFile: (file) => bunFile(file).text(),
 	wrapFlatRetrospective,
 	loadEvidence,
 	listEvidenceTaskIds,

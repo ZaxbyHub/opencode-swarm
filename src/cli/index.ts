@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -16,6 +17,7 @@ import {
 	discoverVersionPinnedCachePaths,
 	getHostConfigDir,
 	getPluginCachePaths,
+	getPluginConfigDir,
 	getPluginLockFilePaths,
 	readCachePackageVersion,
 	VERSION_PINNED_LEAF,
@@ -23,6 +25,11 @@ import {
 import { DEFAULT_AGENT_CONFIGS } from '../config/constants.js';
 import { CONFIG_SCHEMA_REF } from '../config/project-init.js';
 import { safeRealpathSync } from '../tools/repo-graph/safe-realpath.js';
+import {
+	renameSyncWithRetry,
+	unlinkSyncWithRetry,
+} from '../utils/atomic-write.js';
+import { realpathWithoutAutomountHang } from '../utils/realpath-without-automount-hang.js';
 
 const { version } = packageJson;
 
@@ -43,13 +50,28 @@ const PACKAGE_ROOT = path.resolve(
 	'..',
 );
 
-// Issue #2493: getHostConfigDir honors OPENCODE_CONFIG_DIR so the installer
-// writes to the directory the host actually reads, not just the XDG default.
-const CONFIG_DIR = getHostConfigDir();
+// The installer manages files in TWO config directories that coincide unless
+// OPENCODE_CONFIG_DIR is set:
+//
+// - HOST_CONFIG_DIR (getHostConfigDir, honors OPENCODE_CONFIG_DIR): where the
+//   OpenCode HOST reads `opencode.json`. Issue #2493: the plugin registration,
+//   its install backup, and the legacy `config.json` migration live here.
+// - PLUGIN_CONFIG_DIR (getPluginConfigDir, `$XDG_CONFIG_HOME/opencode`, else
+//   `~/.config/opencode`): where THIS PLUGIN reads its own user config
+//   (`loadPluginConfig` / `loadAgentPrompt` in src/config/loader.ts,
+//   src/commands/config.ts, src/services/config-doctor.ts). Those readers
+//   never consult OPENCODE_CONFIG_DIR, so `opencode-swarm.json` and the custom
+//   prompts directory must be written here or the plugin never reads them.
+const HOST_CONFIG_DIR = getHostConfigDir();
+const PLUGIN_CONFIG_DIR = getPluginConfigDir();
 
-const OPENCODE_CONFIG_PATH = path.join(CONFIG_DIR, 'opencode.json');
-const PLUGIN_CONFIG_PATH = path.join(CONFIG_DIR, 'opencode-swarm.json');
-const PROMPTS_DIR = path.join(CONFIG_DIR, 'opencode-swarm');
+const OPENCODE_CONFIG_PATH = path.join(HOST_CONFIG_DIR, 'opencode.json');
+const INSTALL_BACKUP_BASENAME = 'opencode.swarm-install-backup.json';
+const INSTALL_BACKUP_PATH = path.join(HOST_CONFIG_DIR, INSTALL_BACKUP_BASENAME);
+const PLUGIN_CONFIG_BASENAME = 'opencode-swarm.json';
+const PROMPTS_DIR_BASENAME = 'opencode-swarm';
+const PLUGIN_CONFIG_PATH = path.join(PLUGIN_CONFIG_DIR, PLUGIN_CONFIG_BASENAME);
+const PROMPTS_DIR = path.join(PLUGIN_CONFIG_DIR, PROMPTS_DIR_BASENAME);
 
 const OPENCODE_PLUGIN_CACHE_PATHS = getPluginCachePaths();
 const OPENCODE_PLUGIN_LOCK_FILE_PATHS = getPluginLockFilePaths();
@@ -120,7 +142,61 @@ function isFilesystemRootOrHomeAncestor(resolved: string): boolean {
 	const home = normalizePathForComparison(os.homedir());
 	if (target === home) return true;
 	const prefix = target.endsWith(path.sep) ? target : `${target}${path.sep}`;
-	return home.startsWith(prefix);
+	if (home.startsWith(prefix)) return true;
+	if (process.platform !== 'darwin') return false;
+
+	// Paths on macOS may refer to the same entry with different spelling.
+	// Compare each physical home ancestor by device and inode rather than
+	// assuming that the volume's case or Unicode rules are known.
+	try {
+		const physicalHome = realpathWithoutAutomountHang(home, true);
+		if (physicalHome === target || physicalHome.startsWith(prefix)) {
+			return true;
+		}
+
+		let targetIdentity: fs.Stats;
+		try {
+			targetIdentity = fs.lstatSync(target);
+		} catch (error) {
+			return (error as NodeJS.ErrnoException)?.code !== 'ENOENT';
+		}
+		if (!targetIdentity.ino) return true;
+		let ancestor = physicalHome;
+		for (let depth = 0; depth < 4096; depth++) {
+			try {
+				const identity = fs.lstatSync(ancestor);
+				if (!identity.ino) return true;
+				if (
+					identity.dev === targetIdentity.dev &&
+					identity.ino === targetIdentity.ino
+				) {
+					return true;
+				}
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return true;
+			}
+			const parent = path.dirname(ancestor);
+			if (parent === ancestor) return false;
+			ancestor = parent;
+		}
+		return true;
+	} catch {
+		return true;
+	}
+}
+
+/** Resolve cleanup paths without a synchronous realpath on POSIX mount roots. */
+function cleanupRealpathSync(target: string, fallback: string): string | null {
+	if (process.platform === 'win32') {
+		return safeRealpathSync(target, fallback, (input) =>
+			fs.realpathSync.native(input),
+		);
+	}
+	try {
+		return realpathWithoutAutomountHang(target, true);
+	} catch {
+		return null;
+	}
 }
 
 /**
@@ -132,8 +208,8 @@ function isExactConfiguredConfigChild(
 	canonicalTarget: string,
 	configuredDir: string,
 ): boolean {
-	const canonicalConfigDir = safeRealpathSync(configuredDir, configuredDir);
-	const canonicalParent = safeRealpathSync(
+	const canonicalConfigDir = cleanupRealpathSync(configuredDir, configuredDir);
+	const canonicalParent = cleanupRealpathSync(
 		path.dirname(canonicalTarget),
 		path.dirname(canonicalTarget),
 	);
@@ -147,19 +223,24 @@ function isExactConfiguredConfigChild(
 }
 
 /**
- * Bind a cleanup target to its config root. Callers that provide the host's
+ * Bind a cleanup target to its config root. Callers that provide the
  * configured root must use canonical containment because that root may be a
  * symlink with a different basename. The default path retains the basename
- * check as a cheap safety guard when no explicit root was supplied.
+ * check as a cheap safety guard when no explicit root was supplied; it
+ * compares against `defaultRoot`, the directory the artifact canonically
+ * lives in (PLUGIN_CONFIG_DIR for the plugin config and prompts directory,
+ * HOST_CONFIG_DIR for the install backup). Every production cleanup caller
+ * passes its exact root explicitly.
  */
 function hasSafeConfigArtifactParent(
 	resolved: string,
-	configuredDir?: string,
+	configuredDir: string | undefined,
+	defaultRoot: string,
 ): boolean {
 	if (configuredDir !== undefined) {
 		return isExactConfiguredConfigChild(resolved, configuredDir);
 	}
-	return path.basename(path.dirname(resolved)) === path.basename(CONFIG_DIR);
+	return path.basename(path.dirname(resolved)) === path.basename(defaultRoot);
 }
 
 // Issue #675 hardening — round 3 (depth-based guard replaces home-containment
@@ -182,7 +263,7 @@ export function isSafeCachePath(p: string): boolean {
 	// RC3 — a version-pinned cache dir like `opencode-swarm@7.143.1` was
 	// previously refused even if it had been discovered). `resolved` here is
 	// already `path.resolve()`d and, at every delete call site, already
-	// `safeRealpathSync()`d, so `path.basename` structurally forecloses `..`
+	// `cleanupRealpathSync()`d, so `path.basename` structurally forecloses `..`
 	// and path separators before this pattern ever sees the string. This is
 	// deliberately NOT a `startsWith('opencode-swarm@')` prefix test — that
 	// would admit `opencode-swarm@../../..`. Every other containment check
@@ -252,7 +333,8 @@ export function isSafeLockFilePath(p: string): boolean {
 
 /**
  * Safety guard for the `uninstall --clean` deletion of PROMPTS_DIR
- * (`<CONFIG_DIR>/opencode-swarm`, a DIRECTORY removed recursively).
+ * (`<PLUGIN_CONFIG_DIR>/opencode-swarm`, a DIRECTORY removed recursively) and
+ * of the legacy `<HOST_CONFIG_DIR>/opencode-swarm`, where older installers wrote custom prompts.
  *
  * This is a SEPARATE guard from isSafeCachePath — it is NOT reused because
  * isSafeCachePath's layer-4 requires parent ∈ {packages, node_modules} and
@@ -267,13 +349,13 @@ export function isSafeLockFilePath(p: string): boolean {
  *   3. Require ≥ 3 non-empty segments (rejects pathological
  *      XDG_CONFIG_HOME='/' which yields '/opencode/opencode-swarm', 2 segments).
  *   4. Require basename === 'opencode-swarm'. With no explicit configured
- *      root, the parent basename must equal CONFIG_DIR's basename (canonical
- *      layout is '<CONFIG_DIR>/opencode-swarm').
+ *      root, the parent basename must equal PLUGIN_CONFIG_DIR's basename
+ *      (canonical layout is '<PLUGIN_CONFIG_DIR>/opencode-swarm').
  *   5. When a configured root is supplied by the cleanup caller, require the
  *      canonical parent to equal that exact root, not merely share its name.
  */
 export function isSafePromptsDir(p: string, configuredDir?: string): boolean {
-	const canonical = safeRealpathSync(p, p);
+	const canonical = cleanupRealpathSync(p, p);
 	if (canonical === null) {
 		return false;
 	}
@@ -284,10 +366,12 @@ export function isSafePromptsDir(p: string, configuredDir?: string): boolean {
 	if (segmentDepthBelowRoot(resolved) < 3) {
 		return false;
 	}
-	if (path.basename(resolved) !== 'opencode-swarm') {
+	if (path.basename(resolved) !== PROMPTS_DIR_BASENAME) {
 		return false;
 	}
-	if (!hasSafeConfigArtifactParent(resolved, configuredDir)) {
+	if (
+		!hasSafeConfigArtifactParent(resolved, configuredDir, PLUGIN_CONFIG_DIR)
+	) {
 		return false;
 	}
 	return true;
@@ -295,7 +379,8 @@ export function isSafePromptsDir(p: string, configuredDir?: string): boolean {
 
 /**
  * Safety guard for the `uninstall --clean` deletion of PLUGIN_CONFIG_PATH
- * (`<CONFIG_DIR>/opencode-swarm.json`, a FILE removed with unlinkSync).
+ * (`<PLUGIN_CONFIG_DIR>/opencode-swarm.json`, a FILE removed with unlinkSync)
+ * and of the legacy `<HOST_CONFIG_DIR>/opencode-swarm.json`.
  *
  * File-oriented sibling of isSafePromptsDir. isSafePromptsDir would
  * false-REJECT this path because the leaf here is the `.json` FILE, not the
@@ -303,15 +388,15 @@ export function isSafePromptsDir(p: string, configuredDir?: string): boolean {
  *
  * Defense in depth: canonicalize via safeRealpathSync; refuse root/home/
  * home ancestors; require basename === 'opencode-swarm.json'. With no
- * explicit configured root, the parent directory's basename must equal the
- * config dir's basename. Cleanup callers otherwise bind the canonical parent
+ * explicit configured root, the parent directory's basename must equal
+ * PLUGIN_CONFIG_DIR's basename. Cleanup callers otherwise bind the canonical parent
  * to their exact configured root.
  */
 export function isSafePluginConfigPath(
 	p: string,
 	configuredDir?: string,
 ): boolean {
-	const canonical = safeRealpathSync(p, p);
+	const canonical = cleanupRealpathSync(p, p);
 	if (canonical === null) {
 		return false;
 	}
@@ -325,10 +410,12 @@ export function isSafePluginConfigPath(
 	if (segmentDepthBelowRoot(resolved) < 3) {
 		return false;
 	}
-	if (path.basename(resolved) !== 'opencode-swarm.json') {
+	if (path.basename(resolved) !== PLUGIN_CONFIG_BASENAME) {
 		return false;
 	}
-	if (!hasSafeConfigArtifactParent(resolved, configuredDir)) {
+	if (
+		!hasSafeConfigArtifactParent(resolved, configuredDir, PLUGIN_CONFIG_DIR)
+	) {
 		return false;
 	}
 	return true;
@@ -343,7 +430,7 @@ export function isSafeInstallBackupPath(
 	p: string,
 	configuredDir?: string,
 ): boolean {
-	const canonical = safeRealpathSync(p, p);
+	const canonical = cleanupRealpathSync(p, p);
 	if (canonical === null) {
 		return false;
 	}
@@ -354,10 +441,10 @@ export function isSafeInstallBackupPath(
 	if (segmentDepthBelowRoot(resolved) < 3) {
 		return false;
 	}
-	if (path.basename(resolved) !== 'opencode.swarm-install-backup.json') {
+	if (path.basename(resolved) !== INSTALL_BACKUP_BASENAME) {
 		return false;
 	}
-	return hasSafeConfigArtifactParent(resolved, configuredDir);
+	return hasSafeConfigArtifactParent(resolved, configuredDir, HOST_CONFIG_DIR);
 }
 
 type CleanupTargetKind = 'file' | 'directory';
@@ -368,9 +455,22 @@ const cleanupFs = {
 	fstatSync: (descriptor: number) => fs.fstatSync(descriptor),
 	closeSync: (descriptor: number) => fs.closeSync(descriptor),
 	unlinkSync: (target: string) => fs.unlinkSync(target),
+	// Prompt-file deletes retry transient Windows locks (AV scanner, indexer)
+	// on the same schedule as the quarantine rename.
+	unlinkPrompt: (target: string) => unlinkSyncWithRetry(target),
 	rmSync: (target: string) => fs.rmSync(target, { recursive: true }),
+	readdirSync: (target: string) => fs.readdirSync(target),
+	rmdirSync: (target: string) => fs.rmdirSync(target),
+	// Bounded retry on the transient Windows EPERM/EBUSY a scanner or indexer
+	// can cause while it holds a file in the directory being moved.
+	rename: (from: string, to: string) => renameSyncWithRetry(from, to),
+	// Put-back is a single attempt: retrying would widen the window between
+	// the "original name is free" check and the rename.
+	renameOnce: (from: string, to: string) => renameSyncWithRetry(from, to, []),
 	existsSync: (target: string) => fs.existsSync(target),
 };
+
+type CleanupSnapshot = { parent: fs.Stats; target: fs.Stats };
 
 function sameFileIdentity(left: fs.Stats, right: fs.Stats): boolean {
 	return left.dev === right.dev && left.ino === right.ino;
@@ -386,10 +486,10 @@ function sameFileIdentity(left: fs.Stats, right: fs.Stats): boolean {
 function snapshotCleanupTarget(
 	canonicalTarget: string,
 	configuredDir: string,
-	kind: CleanupTargetKind,
-): { parent: fs.Stats; target: fs.Stats } | null {
-	const canonicalConfigDir = safeRealpathSync(configuredDir, configuredDir);
-	const canonicalParent = safeRealpathSync(
+	kind: CleanupTargetKind | 'link',
+): CleanupSnapshot | null {
+	const canonicalConfigDir = cleanupRealpathSync(configuredDir, configuredDir);
+	const canonicalParent = cleanupRealpathSync(
 		path.dirname(canonicalTarget),
 		path.dirname(canonicalTarget),
 	);
@@ -408,18 +508,114 @@ function snapshotCleanupTarget(
 		// can be redirected between validation and the path-based syscall.
 		if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
 		const stat = cleanupFs.lstatSync(canonicalTarget);
-		if (stat.isSymbolicLink()) return null;
-		if (kind === 'file' ? !stat.isFile() : !stat.isDirectory()) return null;
+		if (kind === 'link') {
+			if (!stat.isSymbolicLink()) return null;
+		} else {
+			if (stat.isSymbolicLink()) return null;
+			if (kind === 'file' ? !stat.isFile() : !stat.isDirectory()) return null;
+		}
 		return { parent: parentStat, target: stat };
 	} catch {
 		return null;
 	}
 }
 
+/**
+ * Delete a validated prompts directory without ever following a link.
+ * readdir and unlink resolve the path again, so the directory is first
+ * renamed to an unpredictable (not secret) sibling name: rename moves
+ * whatever sits at the path, so a link swapped in after validation moves as
+ * a link, never its target, and the moved entry must still be the validated
+ * real directory before it is scanned. Every entry is then checked before
+ * any is removed: anything but a regular *.md file refuses the delete. The
+ * final rmdir is not recursive, so an entry added after the listing makes it
+ * fail. Each unlink retries transient Windows locks (EPERM/EBUSY/EACCES) on
+ * a short bounded schedule. If an unlink still fails, the *.md files already
+ * unlinked stay deleted (the error says how many) and the rest are kept. On any refusal
+ * or error the directory is renamed back, unless
+ * something now occupies the original name, in which case it is left where
+ * it is and the error says where. Residual: a swap of the renamed directory
+ * between the last identity check and an unlink is still possible, because
+ * Node has no handle-relative unlink; the unlink retry schedule (up to about
+ * 385ms per locked file) widens that window.
+ */
+function removePlainPromptsDirectory(
+	canonicalTarget: string,
+	validated: fs.Stats,
+): { ok: boolean; error?: string } {
+	const quarantine = path.join(
+		path.dirname(canonicalTarget),
+		`.${path.basename(canonicalTarget)}.uninstall-${randomBytes(6).toString('hex')}`,
+	);
+	cleanupFs.rename(canonicalTarget, quarantine);
+	const putBack = (error: string): { ok: false; error: string } => {
+		const leftAt = {
+			ok: false as const,
+			error: `${error}; left at ${quarantine}`,
+		};
+		try {
+			// Never rename over something that appeared at the original name:
+			// on Windows a directory rename replaces an existing file.
+			cleanupFs.lstatSync(canonicalTarget);
+			return leftAt;
+		} catch (lstatError) {
+			if ((lstatError as NodeJS.ErrnoException).code !== 'ENOENT') {
+				return leftAt;
+			}
+		}
+		try {
+			cleanupFs.renameOnce(quarantine, canonicalTarget);
+		} catch {
+			return leftAt;
+		}
+		return { ok: false, error };
+	};
+	let unlinked = 0;
+	try {
+		const stillValidated = (): boolean => {
+			const current = cleanupFs.lstatSync(quarantine);
+			return (
+				!current.isSymbolicLink() &&
+				current.isDirectory() &&
+				sameFileIdentity(validated, current)
+			);
+		};
+		if (!stillValidated()) {
+			return putBack('target changed before deletion');
+		}
+		const entries = cleanupFs
+			.readdirSync(quarantine)
+			.map((name) => ({ name, entry: path.join(quarantine, name) }));
+		for (const { name, entry } of entries) {
+			if (!name.endsWith('.md') || !cleanupFs.lstatSync(entry).isFile()) {
+				return putBack(`not a prompts directory (found ${name})`);
+			}
+		}
+		if (!stillValidated()) {
+			return putBack('target changed before deletion');
+		}
+		for (const { entry } of entries) {
+			cleanupFs.unlinkPrompt(entry);
+			unlinked += 1;
+		}
+		cleanupFs.rmdirSync(quarantine);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		return putBack(
+			unlinked > 0
+				? `${message} (after removing ${unlinked} prompt file(s))`
+				: message,
+		);
+	}
+	return { ok: true };
+}
+
 function removeBoundCleanupTarget(
 	canonicalTarget: string,
 	configuredDir: string,
 	kind: CleanupTargetKind,
+	plainPromptsOnly = false,
+	beforeRemove?: (canonical: string, snapshot: CleanupSnapshot) => void,
 ): { ok: boolean; error?: string } {
 	const before = snapshotCleanupTarget(canonicalTarget, configuredDir, kind);
 	if (before === null) {
@@ -477,8 +673,34 @@ function removeBoundCleanupTarget(
 			}
 			return { ok: false, error: 'target or parent changed before deletion' };
 		}
+		if (beforeRemove !== undefined) {
+			beforeRemove(canonicalTarget, immediatelyBefore);
+			const current = snapshotCleanupTarget(
+				canonicalTarget,
+				configuredDir,
+				kind,
+			);
+			if (
+				current === null ||
+				!sameFileIdentity(before.parent, current.parent) ||
+				!sameFileIdentity(before.target, current.target)
+			) {
+				return {
+					ok: false,
+					error: 'target or parent changed during link cleanup',
+				};
+			}
+		}
 		if (kind === 'file') {
 			cleanupFs.unlinkSync(canonicalTarget);
+		} else if (plainPromptsOnly) {
+			const removed = removePlainPromptsDirectory(
+				canonicalTarget,
+				before.target,
+			);
+			// A successful rmdir of the renamed directory is the postcondition;
+			// the original name is already gone.
+			return removed;
 		} else {
 			cleanupFs.rmSync(canonicalTarget);
 		}
@@ -502,7 +724,11 @@ function removeBoundCleanupTarget(
 	}
 }
 
-export const _test_exports = { cleanupFs, removeBoundCleanupTarget };
+export const _test_exports = {
+	cleanupFs,
+	cleanupLinkedArtifacts,
+	removeBoundCleanupTarget,
+};
 
 interface OpenCodeConfig {
 	plugin?: string[];
@@ -686,16 +912,275 @@ function sortKeysDeep(value: unknown): unknown {
 	return value;
 }
 
+/**
+ * True when two config-directory paths name the same directory, either
+ * lexically or (when both exist) after canonicalization, so a symlink or
+ * junction alias of the plugin dir is not mistaken for a separate host dir.
+ * Canonicalized with canonicalForContainment, so a Windows 8.3 short-name
+ * alias of the plugin dir also compares equal to it.
+ */
+function isSameConfigDir(left: string, right: string): boolean {
+	if (normalizePathForComparison(left) === normalizePathForComparison(right)) {
+		return true;
+	}
+	return (
+		normalizePathForComparison(canonicalForContainment(left)) ===
+		normalizePathForComparison(canonicalForContainment(right))
+	);
+}
+
+/**
+ * True when `dir` names a project's `.opencode` directory. The plugin reads
+ * `<project>/.opencode/opencode-swarm.json` as the project config
+ * (src/config/loader.ts), so a plugin config there is live, not a leftover.
+ * `~/.opencode` is OpenCode's user-level tree, not a project dir, so it is
+ * excluded, including through a link alias that is itself named `.opencode`.
+ * Windows folds case, matching normalizePathForComparison.
+ */
+function isProjectOpencodeDir(dir: string): boolean {
+	const resolved = path.resolve(dir);
+	const base = path.basename(resolved);
+	const isOpencode =
+		process.platform === 'win32'
+			? base.toLowerCase() === '.opencode'
+			: base === '.opencode';
+	if (!isOpencode) return false;
+	return !isHomeOpencodeDir(resolved);
+}
+
+/**
+ * True when `dir` is `~/.opencode`, lexically or through a symlink/junction
+ * alias. The plugin still reads `~/.opencode/opencode-swarm.json` as a
+ * project config when OpenCode runs from the home directory itself.
+ */
+function isHomeOpencodeDir(dir: string): boolean {
+	return isSameConfigDir(dir, path.join(os.homedir(), '.opencode'));
+}
+
+/**
+ * Plugin artifact paths in the host config dir, where an OLDER installer
+ * wrote them when OPENCODE_CONFIG_DIR was set (the paths alone do not prove
+ * who created what is there). The plugin never reads them (its global
+ * readers use PLUGIN_CONFIG_DIR only). Returns null when the host dir IS the
+ * plugin dir, because then these paths are the live artifacts, not legacy
+ * copies. `pluginConfigPath` is null when the host dir is a project's
+ * `.opencode` directory, whose opencode-swarm.json is that project's live
+ * config; the prompts directory there is never read, so it stays legacy.
+ */
+function getLegacyHostPluginArtifacts(): {
+	pluginConfigPath: string | null;
+	promptsDir: string;
+} | null {
+	if (isSameConfigDir(HOST_CONFIG_DIR, PLUGIN_CONFIG_DIR)) return null;
+	return {
+		pluginConfigPath: isProjectOpencodeDir(HOST_CONFIG_DIR)
+			? null
+			: path.join(HOST_CONFIG_DIR, PLUGIN_CONFIG_BASENAME),
+		promptsDir: path.join(HOST_CONFIG_DIR, PROMPTS_DIR_BASENAME),
+	};
+}
+
+function isNonEmptyDirectory(dir: string): boolean {
+	try {
+		return fs.readdirSync(dir).length > 0;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * True when both paths exist and resolve to the same filesystem entry, e.g.
+ * a user linked the live plugin-dir path to the legacy host-dir copy, or the
+ * override is a Windows 8.3 short-name alias (see canonicalForContainment).
+ */
+function isSameExistingPath(left: string, right: string): boolean {
+	if (!fs.existsSync(left) || !fs.existsSync(right)) return false;
+	return (
+		normalizePathForComparison(canonicalForContainment(left)) ===
+		normalizePathForComparison(canonicalForContainment(right))
+	);
+}
+
+/**
+ * True when `dir` holds only regular `*.md` files (or nothing): the shape of a
+ * custom prompts directory, whose files the prompt loader reads as
+ * `<agent>.md` / `<agent>_append.md`. A subdirectory, a link, any other file,
+ * or an unreadable entry means it is something else (for example a repository
+ * clone that happens to be named `opencode-swarm`).
+ */
+function isPlainPromptsDirectory(dir: string): boolean {
+	let names: string[];
+	try {
+		names = fs.readdirSync(dir);
+	} catch {
+		return false;
+	}
+	for (const name of names) {
+		if (!name.endsWith('.md')) return false;
+		try {
+			// lstat: a symlink to a regular file is still refused.
+			if (!fs.lstatSync(path.join(dir, name)).isFile()) return false;
+		} catch {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Canonical form for containment checks. The native realpath expands Windows
+ * 8.3 short names (`OPENCO~1`) and normalizes case, which the JS realpath
+ * keeps as given; a short-name alias of a directory must compare equal to
+ * its long form. Falls back to the JS realpath, then to the input.
+ */
+function canonicalForContainment(p: string): string {
+	if (process.platform !== 'win32') return cleanupRealpathSync(p, p) ?? p;
+	return (
+		safeRealpathSync(p, p, (target) => fs.realpathSync.native(target)) ??
+		safeRealpathSync(p, p) ??
+		p
+	);
+}
+
+/**
+ * True when `dir` is `target` or lies inside it, with both sides
+ * canonicalized (when they exist) by canonicalForContainment.
+ */
+function containsConfigDir(target: string, dir: string): boolean {
+	const canonicalTarget = cleanupRealpathSync(target, target);
+	const canonicalDir = cleanupRealpathSync(dir, dir);
+	if (canonicalTarget === null || canonicalDir === null) return true;
+	const rel = path.relative(
+		normalizePathForComparison(canonicalTarget),
+		normalizePathForComparison(canonicalDir),
+	);
+	if (
+		rel === '' ||
+		(!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`))
+	) {
+		return true;
+	}
+	if (process.platform !== 'darwin') return false;
+
+	try {
+		const targetIdentity = fs.lstatSync(canonicalTarget);
+		if (!targetIdentity.ino) return true;
+		let ancestor = canonicalDir;
+		for (let depth = 0; depth < 4096; depth++) {
+			try {
+				const identity = fs.lstatSync(ancestor);
+				if (!identity.ino) return true;
+				if (
+					identity.dev === targetIdentity.dev &&
+					identity.ino === targetIdentity.ino
+				) {
+					return true;
+				}
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return true;
+			}
+			const parent = path.dirname(ancestor);
+			if (parent === ancestor) return false;
+			ancestor = parent;
+		}
+		return true;
+	} catch {
+		return true;
+	}
+}
+
+/** Compare existing cleanup identities without entering realpath on POSIX. */
+function isSameCleanupExistingPath(left: string, right: string): boolean {
+	if (process.platform === 'win32') return isSameExistingPath(left, right);
+	const leftPath = cleanupRealpathSync(left, left);
+	const rightPath = cleanupRealpathSync(right, right);
+	if (leftPath === null || rightPath === null) return false;
+	const normalize = (value: string): string =>
+		process.platform === 'darwin'
+			? value.normalize('NFD').toLowerCase()
+			: value;
+	if (normalize(leftPath) !== normalize(rightPath)) return false;
+	try {
+		const leftIdentity = fs.lstatSync(leftPath);
+		const rightIdentity = fs.lstatSync(rightPath);
+		return (
+			Boolean(leftIdentity.ino) && sameFileIdentity(leftIdentity, rightIdentity)
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Install-time notice for plugin artifacts in the OPENCODE_CONFIG_DIR host
+ * dir. Deliberately read-only: the user may have edited either copy, so
+ * moving or merging is left to them; the warning names both paths. It does
+ * not claim an older installer wrote them, because the installer cannot tell.
+ * A legacy path the live path already resolves to (a user-made link) is not
+ * reported.
+ */
+function warnAboutLegacyHostPluginArtifacts(): void {
+	const legacy = getLegacyHostPluginArtifacts();
+	if (legacy === null) return;
+	if (
+		legacy.pluginConfigPath !== null &&
+		fs.existsSync(legacy.pluginConfigPath) &&
+		!isSameExistingPath(PLUGIN_CONFIG_PATH, legacy.pluginConfigPath)
+	) {
+		console.warn(
+			[
+				`⚠ Found a plugin config at: ${legacy.pluginConfigPath}`,
+				'  opencode-swarm does not read its global plugin config from OPENCODE_CONFIG_DIR.',
+				...(isHomeOpencodeDir(HOST_CONFIG_DIR)
+					? [
+							'  It still applies as a project config when OpenCode runs from your home directory.',
+						]
+					: []),
+				`  To keep its settings, move or merge it into: ${PLUGIN_CONFIG_PATH}`,
+				'  (The installer did not change or move it.)',
+			].join('\n'),
+		);
+	}
+	// Older installers always created this directory, usually empty; only a
+	// directory that holds something is worth a warning. A directory holding
+	// anything but regular *.md files is not treated as prompts, and
+	// uninstall --clean refuses to delete it (cleanupPluginOwnedFiles).
+	if (
+		isNonEmptyDirectory(legacy.promptsDir) &&
+		!isSameExistingPath(PROMPTS_DIR, legacy.promptsDir)
+	) {
+		console.warn(
+			(isPlainPromptsDirectory(legacy.promptsDir)
+				? [
+						`⚠ Found a custom prompts directory at: ${legacy.promptsDir}`,
+						`  opencode-swarm reads custom prompts only from: ${PROMPTS_DIR}`,
+						'  Move any prompt files you want to keep there.',
+						'  (The installer did not change or move it.)',
+					]
+				: [
+						`⚠ Found a directory named opencode-swarm at: ${legacy.promptsDir}`,
+						'  It holds entries other than regular *.md files (for example a subdirectory or an OS metadata file), so it is not treated as a custom prompts directory and uninstall --clean leaves it in place.',
+						`  opencode-swarm reads custom prompts only from: ${PROMPTS_DIR}`,
+						'  (The installer did not change or move it.)',
+					]
+			).join('\n'),
+		);
+	}
+}
+
 async function install(): Promise<number> {
 	console.log('🐝 Installing OpenCode Swarm...\n');
 
-	// Ensure config directory exists
-	ensureDir(CONFIG_DIR);
+	// Ensure both config directories exist: the host dir for opencode.json and
+	// the plugin dir for opencode-swarm.json and the prompts directory. They
+	// are the same directory unless OPENCODE_CONFIG_DIR is set.
+	ensureDir(HOST_CONFIG_DIR);
+	ensureDir(PLUGIN_CONFIG_DIR);
 	ensureDir(PROMPTS_DIR);
 
 	// Load or create OpenCode config
 	// Migration: if opencode.json doesn't exist but config.json does (old installer bug), use config.json as starting state
-	const LEGACY_CONFIG_PATH = path.join(CONFIG_DIR, 'config.json');
+	const LEGACY_CONFIG_PATH = path.join(HOST_CONFIG_DIR, 'config.json');
 	const configExisted = fs.existsSync(OPENCODE_CONFIG_PATH);
 	const originalConfigRaw = configExisted
 		? fs.readFileSync(OPENCODE_CONFIG_PATH, 'utf-8')
@@ -815,14 +1300,8 @@ async function install(): Promise<number> {
 		stableJsonStringify(opencodeConfig) !== stableJsonStringify(originalConfig);
 	if (semanticallyChanged) {
 		if (configExisted && originalConfigRaw !== null) {
-			const backupPath = path.join(
-				CONFIG_DIR,
-				'opencode.swarm-install-backup.json',
-			);
-			fs.writeFileSync(backupPath, originalConfigRaw, 'utf-8');
-			console.log(
-				`✓ Backed up existing config to ${path.basename(backupPath)}`,
-			);
+			fs.writeFileSync(INSTALL_BACKUP_PATH, originalConfigRaw, 'utf-8');
+			console.log(`✓ Backed up existing config to ${INSTALL_BACKUP_PATH}`);
 		}
 		saveJson(OPENCODE_CONFIG_PATH, opencodeConfig);
 		console.log('✓ Added opencode-swarm to OpenCode plugins');
@@ -886,6 +1365,8 @@ async function install(): Promise<number> {
 	} else {
 		console.log('✓ Plugin config already exists at:', PLUGIN_CONFIG_PATH);
 	}
+
+	warnAboutLegacyHostPluginArtifacts();
 
 	console.log('\n📁 Configuration files:');
 	console.log(`   OpenCode config: ${OPENCODE_CONFIG_PATH}`);
@@ -1022,8 +1503,12 @@ export function evictPluginCaches(additionalPaths: readonly string[] = []): {
 		// directory symlink swap performed by an attacker between this
 		// realpath and the rmSync syscall is NOT closeable via the rmSync
 		// string API, which takes a path rather than an already-opened fd.
-		const canonical = safeRealpathSync(cachePath, cachePath);
-		if (canonical === null || !fs.existsSync(canonical)) continue;
+		const canonical = cleanupRealpathSync(cachePath, cachePath);
+		if (canonical === null) {
+			failed.push(`${cachePath} (refused: could not resolve path safely)`);
+			continue;
+		}
+		if (!fs.existsSync(canonical)) continue;
 		if (!isSafeCachePath(canonical)) {
 			failed.push(`${canonical} (refused: failed safety check)`);
 			continue;
@@ -1081,7 +1566,7 @@ export function evictLockFiles(): { cleared: string[]; failed: string[] } {
 		// directory symlink swap performed by an attacker between this
 		// realpath and the unlinkSync syscall is NOT closeable via the
 		// unlinkSync string API, which takes a path rather than an fd.
-		const canonical = safeRealpathSync(lockPath, lockPath);
+		const canonical = cleanupRealpathSync(lockPath, lockPath);
 		if (canonical === null || !fs.existsSync(canonical)) continue;
 		if (!isSafeLockFilePath(canonical)) {
 			failed.push(`${canonical} (refused: failed safety check)`);
@@ -1116,82 +1601,228 @@ export function evictLockFiles(): { cleared: string[]; failed: string[] } {
 	return { cleared, failed };
 }
 
-function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
-	let cleaned = false;
-	let hadTargets = false;
+type CleanupOutcome = 'absent' | 'removed' | 'refused';
 
-	// If PLUGIN_CONFIG_PATH exists: canonicalize, safety-check, delete.
-	if (fs.existsSync(PLUGIN_CONFIG_PATH)) {
-		hadTargets = true;
-		const canonical = safeRealpathSync(PLUGIN_CONFIG_PATH, PLUGIN_CONFIG_PATH);
-		if (canonical === null || !isSafePluginConfigPath(canonical, CONFIG_DIR)) {
-			console.log(
-				`✗ Refused to remove plugin config (failed safety check): ${canonical ?? PLUGIN_CONFIG_PATH}`,
-			);
-		} else {
-			const removal = removeBoundCleanupTarget(canonical, CONFIG_DIR, 'file');
-			if (removal.ok) {
-				console.log(`✓ Removed plugin config: ${canonical}`);
-				cleaned = true;
-			} else {
-				console.log(
-					`✗ Refused to remove plugin config (target changed): ${canonical} (${removal.error})`,
-				);
-			}
-		}
+type CleanupSpec = {
+	label: string;
+	target: string;
+	root: string;
+	kind: CleanupTargetKind;
+	guard: (canonical: string, root: string) => boolean;
+	/**
+	 * Refuse the recursive delete unless the directory holds only regular
+	 * `*.md` files. Set for the legacy host-dir prompts directory, whose
+	 * name alone does not prove the installer made it.
+	 */
+	requirePlainPromptsDir?: boolean;
+};
+
+/**
+ * Remove one plugin-owned artifact for `uninstall --clean`, bound to the exact
+ * config root it lives in. The target is canonicalized, checked by its
+ * artifact-specific guard against `root`, then deleted through
+ * removeBoundCleanupTarget with the SAME root, so the canonical parent must
+ * equal that root at validation time and again immediately before deletion.
+ */
+function cleanupBoundArtifact(
+	spec: CleanupSpec,
+	beforeRemove?: (canonical: string, snapshot: CleanupSnapshot) => void,
+): CleanupOutcome {
+	if (!fs.existsSync(spec.target)) return 'absent';
+	const canonical = cleanupRealpathSync(spec.target, spec.target);
+	if (canonical === null || !spec.guard(canonical, spec.root)) {
+		console.log(
+			`✗ Refused to remove ${spec.label} (failed safety check): ${canonical ?? spec.target}`,
+		);
+		return 'refused';
+	}
+	// A recursive delete must never take the other config directory with it
+	// (e.g. OPENCODE_CONFIG_DIR set inside the plugin prompts directory).
+	if (
+		spec.kind === 'directory' &&
+		[HOST_CONFIG_DIR, PLUGIN_CONFIG_DIR].some((dir) =>
+			containsConfigDir(canonical, dir),
+		)
+	) {
+		console.log(
+			`✗ Refused to remove ${spec.label} (contains a config directory): ${canonical}`,
+		);
+		return 'refused';
+	}
+	// <OPENCODE_CONFIG_DIR>/opencode-swarm may be anything the user keeps
+	// there (e.g. a repository clone when the override is a projects folder),
+	// so the legacy prompts delete requires the shape of a prompts directory.
+	if (
+		spec.kind === 'directory' &&
+		spec.requirePlainPromptsDir === true &&
+		!isPlainPromptsDirectory(canonical)
+	) {
+		console.log(
+			`✗ Refused to remove ${spec.label} (not a prompts directory): ${canonical}`,
+		);
+		return 'refused';
+	}
+	const removal = removeBoundCleanupTarget(
+		canonical,
+		spec.root,
+		spec.kind,
+		spec.requirePlainPromptsDir === true,
+		beforeRemove,
+	);
+	if (removal.ok) {
+		console.log(`✓ Removed ${spec.label}: ${canonical}`);
+		return 'removed';
+	}
+	console.log(
+		`✗ Refused to remove ${spec.label} (target changed): ${canonical} (${removal.error})`,
+	);
+	return 'refused';
+}
+
+function cleanupLinkedArtifacts(
+	linkSpec: CleanupSpec,
+	targetSpec: CleanupSpec,
+): CleanupOutcome | null {
+	if (linkSpec.kind !== targetSpec.kind) return null;
+	const parent = cleanupRealpathSync(linkSpec.root, linkSpec.root);
+	const targetParent = cleanupRealpathSync(targetSpec.root, targetSpec.root);
+	if (parent === null || targetParent === null) return null;
+	const link = path.join(parent, path.basename(linkSpec.target));
+	const target = path.join(targetParent, path.basename(targetSpec.target));
+	const before = snapshotCleanupTarget(link, linkSpec.root, 'link');
+	const targetBefore = snapshotCleanupTarget(
+		target,
+		targetSpec.root,
+		targetSpec.kind,
+	);
+	if (before === null || targetBefore === null) return null;
+
+	let destination: string;
+	try {
+		destination = fs.readlinkSync(link);
+	} catch {
+		return null;
+	}
+	const resolved = cleanupRealpathSync(link, link);
+	if (resolved === null || !isSameCleanupExistingPath(resolved, target)) {
+		return null;
 	}
 
-	// If PROMPTS_DIR exists: canonicalize, safety-check, delete recursively.
-	if (fs.existsSync(PROMPTS_DIR)) {
-		hadTargets = true;
-		const canonical = safeRealpathSync(PROMPTS_DIR, PROMPTS_DIR);
-		if (canonical === null || !isSafePromptsDir(canonical, CONFIG_DIR)) {
-			console.log(
-				`✗ Refused to remove custom prompts (failed safety check): ${canonical ?? PROMPTS_DIR}`,
-			);
-		} else {
-			const removal = removeBoundCleanupTarget(
-				canonical,
-				CONFIG_DIR,
-				'directory',
-			);
-			if (removal.ok) {
-				console.log(`✓ Removed custom prompts: ${canonical}`);
-				cleaned = true;
-			} else {
-				console.log(
-					`✗ Refused to remove custom prompts (target changed): ${canonical} (${removal.error})`,
-				);
+	// Unlink the alias after the preliminary target checks. The plain-prompts
+	// removal still checks the quarantined directory before deleting its contents.
+	// If unlink fails, leave the target for a later clean. Target removal failures
+	// can leave the directory at its original path or in the reported quarantine.
+	return cleanupBoundArtifact(
+		{
+			...targetSpec,
+			// A paired prompts directory inherits the legacy shape check in either direction.
+			requirePlainPromptsDir:
+				linkSpec.requirePlainPromptsDir || targetSpec.requirePlainPromptsDir,
+		},
+		(canonical, currentTarget) => {
+			if (
+				!isSameCleanupExistingPath(canonical, target) ||
+				!sameFileIdentity(targetBefore.parent, currentTarget.parent) ||
+				!sameFileIdentity(targetBefore.target, currentTarget.target)
+			) {
+				throw new Error('shared target changed before link cleanup');
 			}
+			const current = snapshotCleanupTarget(link, linkSpec.root, 'link');
+			if (
+				current === null ||
+				!sameFileIdentity(before.parent, current.parent) ||
+				!sameFileIdentity(before.target, current.target) ||
+				fs.readlinkSync(link) !== destination
+			) {
+				throw new Error('link changed before deletion');
+			}
+			// The last identity check bounds the remaining path-based unlink window.
+			cleanupFs.unlinkSync(link);
+			console.log(`✓ Removed ${linkSpec.label} link: ${link}`);
+		},
+	);
+}
+
+function cleanupPluginOwnedFiles(): { cleaned: boolean; hadTargets: boolean } {
+	const specs: CleanupSpec[] = [
+		// The live plugin config and prompts directory: bound to the plugin dir
+		// the plugin's readers use.
+		{
+			label: 'plugin config',
+			target: PLUGIN_CONFIG_PATH,
+			root: PLUGIN_CONFIG_DIR,
+			kind: 'file',
+			guard: isSafePluginConfigPath,
+		},
+		{
+			label: 'custom prompts',
+			target: PROMPTS_DIR,
+			root: PLUGIN_CONFIG_DIR,
+			kind: 'directory',
+			guard: isSafePromptsDir,
+		},
+	];
+
+	// Legacy copies an older installer may have written into the
+	// OPENCODE_CONFIG_DIR host dir. Only considered when that dir differs from
+	// the plugin dir, and bound to the host dir, never to the plugin dir. The
+	// prompts directory is removed only when it holds nothing but *.md files.
+	const legacy = getLegacyHostPluginArtifacts();
+	const legacySpecs: CleanupSpec[] = [];
+	if (legacy !== null) {
+		if (legacy.pluginConfigPath !== null) {
+			legacySpecs.push({
+				label: 'legacy plugin config',
+				target: legacy.pluginConfigPath,
+				root: HOST_CONFIG_DIR,
+				kind: 'file',
+				guard: isSafePluginConfigPath,
+			});
 		}
+		legacySpecs.push({
+			label: 'legacy custom prompts',
+			target: legacy.promptsDir,
+			root: HOST_CONFIG_DIR,
+			kind: 'directory',
+			guard: isSafePromptsDir,
+			requirePlainPromptsDir: true,
+		});
 	}
 
 	// #2493 review: remove the install-time config backup too. It is a
 	// byte copy of the user's opencode.json and may contain secrets
 	// (e.g. env blocks), so an uninstall that cleans the primary
-	// config must not leave an unmanaged copy behind.
-	const backupPath = path.join(
-		CONFIG_DIR,
-		'opencode.swarm-install-backup.json',
-	);
-	if (fs.existsSync(backupPath)) {
-		hadTargets = true;
-		const canonical = safeRealpathSync(backupPath, backupPath);
-		if (canonical === null || !isSafeInstallBackupPath(canonical, CONFIG_DIR)) {
-			console.log(
-				`✗ Refused to remove install backup (failed safety check): ${canonical ?? backupPath}`,
-			);
-		} else {
-			const removal = removeBoundCleanupTarget(canonical, CONFIG_DIR, 'file');
-			if (removal.ok) {
-				console.log(`✓ Removed install backup: ${canonical}`);
-				cleaned = true;
-			} else {
-				console.log(
-					`✗ Refused to remove install backup (target changed): ${canonical} (${removal.error})`,
-				);
-			}
-		}
+	// config must not leave an unmanaged copy behind. It sits next to
+	// opencode.json, so it is bound to the host dir.
+	specs.push(...legacySpecs, {
+		label: 'install backup',
+		target: INSTALL_BACKUP_PATH,
+		root: HOST_CONFIG_DIR,
+		kind: 'file',
+		guard: isSafeInstallBackupPath,
+	});
+
+	let cleaned = false;
+	let hadTargets = false;
+	const handled = new Set<CleanupSpec>();
+	for (const candidate of legacySpecs) {
+		// The first spec of each kind is its live artifact, before legacy and backup entries.
+		const live = specs.find((spec) => spec.kind === candidate.kind);
+		if (live === undefined) continue;
+		const outcome =
+			cleanupLinkedArtifacts(live, candidate) ??
+			cleanupLinkedArtifacts(candidate, live);
+		if (outcome === null) continue;
+		handled.add(live);
+		handled.add(candidate);
+		hadTargets ||= outcome !== 'absent';
+		cleaned ||= outcome === 'removed';
+	}
+	for (const spec of specs) {
+		if (handled.has(spec)) continue;
+		const outcome = cleanupBoundArtifact(spec);
+		if (outcome !== 'absent') hadTargets = true;
+		if (outcome === 'removed') cleaned = true;
 	}
 
 	if (!cleaned && !hadTargets) {

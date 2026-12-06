@@ -17,6 +17,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sanitizeDiagnosticText } from '../scope/path-identity.js';
 import { atomicWriteSwarmFileSync } from '../utils/atomic-write.js';
+import { collectGarbageBestEffort } from '../utils/bun-compat.js';
 import {
 	canonicalRootKeyFresh,
 	lexicalRootAliasKey,
@@ -565,11 +566,56 @@ function bindAlias(
 	}
 }
 
+/**
+ * Release the underlying SQLite connection eagerly.
+ *
+ * Returns `true` only when a best-effort GC pass ran during recovery AND the
+ * strict retry then closed the connection, so no further GC is needed. When
+ * both strict attempts fail and the final `db.close(false)` fallback leaves a
+ * `sqlite3_close_v2` zombie, it returns `false` so the caller still runs its
+ * post-drop GC pass after the zombie exists.
+ * In Bun, `db.close()` defaults to `sqlite3_close_v2`, which leaves the
+ * database and WAL/SHM OS handles open as a zombie whenever unfinalized
+ * `db.prepare()` statements or statements evicted from `db.query()`'s cache
+ * await garbage collection — causing immediate close-then-remove lane teardown
+ * to fail with EBUSY on Windows (issue #3932 F-a). Trying strict `db.close(true)`
+ * first releases handles immediately on Bun releases that eagerly finalize and
+ * detects unfinalized statements (`SQLITE_BUSY`) so we can run one bounded GC
+ * pass and retry without throwing.
+ */
+function closeDatabaseHandle(db: Database): boolean {
+	try {
+		db.close(true);
+		return false;
+	} catch {
+		_internals.collectGarbageBestEffort();
+		try {
+			db.close(true);
+			return true;
+		} catch {
+			try {
+				db.close(false);
+			} catch {
+				// Best-effort: close must never throw during teardown.
+			}
+			return false;
+		}
+	}
+}
+
 function closeRecord(physicalKey: string, record: ProjectDbRecord): void {
-	_internals.checkpointWalBestEffort(record.db);
-	record.db.close();
 	_projectDbs.delete(physicalKey);
 	for (const alias of [...record.aliases]) unbindAlias(alias, physicalKey);
+	_internals.checkpointWalBestEffort(record.db);
+	const collected = closeDatabaseHandle(record.db);
+	// On Windows, Bun releases whose close path still defers evicted Statement
+	// wrapper finalization until GC leave `swarm.db` locked on an immediate
+	// close-then-remove (lane teardown, #3932 F-a). Run one bounded GC pass
+	// after cache references are dropped unless strict-close recovery already
+	// ran one and then closed the connection cleanly.
+	if (!collected && _internals.platform() === 'win32') {
+		_internals.collectGarbageBestEffort();
+	}
 }
 
 /** Number of currently cached project DB handles (tests / observability). */
@@ -940,7 +986,7 @@ export function withProjectDbReadOnly<T>(
 	try {
 		return read(db);
 	} finally {
-		db.close();
+		closeDatabaseHandle(db);
 	}
 }
 
@@ -1140,20 +1186,28 @@ export function closeProjectDb(directory: string): void {
  * Test-only.
  */
 export function closeAllProjectDbs(): void {
-	for (const record of _projectDbs.values()) {
+	const records = [..._projectDbs.values()];
+	_projectDbs.clear();
+	_projectDbAliases.clear();
+	let needsWinGc = false;
+	for (const record of records) {
 		try {
 			checkpointWalBestEffort(record.db);
-			record.db.close();
+			const collected = closeDatabaseHandle(record.db);
+			if (!collected) needsWinGc = true;
 		} catch {
 			// ignore close errors during cleanup
 		}
 	}
-	_projectDbs.clear();
-	_projectDbAliases.clear();
+	if (needsWinGc && _internals.platform() === 'win32') {
+		_internals.collectGarbageBestEffort();
+	}
 }
 
 export const _internals = {
 	checkpointWalBestEffort,
+	collectGarbageBestEffort,
+	platform: (): string => process.platform,
 	projectDbCount: () => _projectDbs.size,
 	projectDbAliasCount: () => _projectDbAliases.size,
 };

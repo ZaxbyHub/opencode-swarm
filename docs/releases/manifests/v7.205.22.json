@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.22",
+  "tagCommit": "d38156a300eaf0b0c2335efb9b92460886706d1a",
+  "targetCommitish": "d38156a300eaf0b0c2335efb9b92460886706d1a",
+  "releaseBodySha256": "7dbaff4365ea3f24a31e3daf5f25244425a1dd45a830b18e4ac2ebad7c7daef2",
+  "fragments": []
+}

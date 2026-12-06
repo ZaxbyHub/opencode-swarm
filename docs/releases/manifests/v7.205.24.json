@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.24",
+  "tagCommit": "dbb8a2d8c15cf46bd969262cd0fb376c07ca5358",
+  "targetCommitish": "dbb8a2d8c15cf46bd969262cd0fb376c07ca5358",
+  "releaseBodySha256": "ce49fc6405d889d9d2c38030fee915e98047614d1e3d5dffc5b22b3aa6dc7914",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/3764-preserve-evidence-bundles.md",
+      "sha256": "9d670eb2276fbab30c349f704acd68458c05b83745b6cbc7fb05e3fcb3fb3b00"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/stage-b-gate-receipt-release-commit-adoption.md",
+      "sha256": "febbc44940947a8c8011d65d1ff20d4ea43cb1fb9cf5c5f266ddab6b2eee7848"
+    }
+  ]
+}

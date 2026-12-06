@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.16",
+  "tagCommit": "3c4cda1d991dbcb62cd1157855c19609984ea749",
+  "targetCommitish": "3c4cda1d991dbcb62cd1157855c19609984ea749",
+  "releaseBodySha256": "252a54d08afa75102fd5be11c5f39fdfc95c39c975fec18345f7b9b8f298d054",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/shared-root-coder-own-commit-settlement.md",
+      "sha256": "9dceb99ed6e6916e02916ca7f0f7cc2e06f79b9fd6073cfbc1e58ede3914fd04"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/stale-owner-admission-capacity.md",
+      "sha256": "80a454505742bc2bcd27c387bc3f2e6e7c61bc5d14ea674b63c0ba7565caaedf"
+    }
+  ]
+}

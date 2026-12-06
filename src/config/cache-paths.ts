@@ -26,7 +26,11 @@ import * as path from 'node:path';
 
 /**
  * The platform config directory used by this plugin.
- * Mirrors CONFIG_DIR in src/cli/index.ts.
+ * Mirrors PLUGIN_CONFIG_DIR in src/cli/index.ts: the installer writes
+ * `opencode-swarm.json` and the custom prompts directory here because the
+ * plugin's own readers (src/config/loader.ts, src/commands/config.ts,
+ * src/services/config-doctor.ts) resolve `$XDG_CONFIG_HOME/opencode` only and
+ * never consult `OPENCODE_CONFIG_DIR`.
  */
 export function getPluginConfigDir(): string {
 	return path.join(
@@ -52,9 +56,12 @@ export function getPluginConfigDir(): string {
  * `src/services/diagnose-service.ts` for locating plugin caches and lock files.
  * Changing that function's meaning would move those consumers too.
  *
- * Only the worktree-lane permission allowlist uses this: under
+ * Consumers: the worktree-lane permission allowlist (under
  * `OPENCODE_CONFIG_DIR` the two directories differ, and allowlisting the wrong
- * one grants a directory the host is not reading while denying the one it is.
+ * one grants a directory the host is not reading while denying the one it is)
+ * and the CLI installer's HOST_CONFIG_DIR, which holds `opencode.json` and its
+ * install backup. Plugin-owned files (`opencode-swarm.json`, custom prompts)
+ * never live here; see {@link getPluginConfigDir}.
  */
 export function getHostConfigDir(): string {
 	const override = process.env.OPENCODE_CONFIG_DIR;
@@ -221,7 +228,7 @@ export const VERSION_PINNED_LEAF =
  * COMMAND TIME only — never at module scope — to preserve AGENTS.md
  * invariant 1 (plugin init must stay side-effect-minimal).
  * {@link getPluginCachePaths} stays pure specifically so it can keep being
- * called at module scope (`src/cli/index.ts:45`); this is the separate,
+ * called at module scope (`src/cli/index.ts:70`); this is the separate,
  * impure counterpart invoked explicitly by `update()` (`src/cli/index.ts`)
  * and the `/swarm diagnose` cache check (`src/services/diagnose-service.ts`).
  *

@@ -23,11 +23,11 @@ breadth stays fast and cheap. It complements — never replaces — the gates in
 | Role | Agent type | Model / effort | Rationale |
 |---|---|---|---|
 | Explorer (mapping, candidate findings) | `Explore` when read-only suffices | Cheaper/faster tier acceptable; low–medium effort | Recall-bound, not reasoning-bound; the reviewer gate catches misses |
-| Implementer (scoped edits) | `general-purpose` | Medium–high effort | Edits need project conventions (CLAUDE.md context) |
-| Plan critic (Phase 3) | `swarm-plan-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Independently challenges the plan before approval |
-| Reviewer (independent validation) | `swarm-reviewer` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Precision-bound; false approvals are the expensive failure |
-| Critic (final challenge) | `swarm-critic` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Last line of defense |
-| Counsel | `swarm-counsel` | Must not use the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used | Independent counsel role |
+| Implementer (scoped edits) | `general-purpose` | Session model; medium–high effort | Edits need project conventions (CLAUDE.md context) |
+| Plan critic (Phase 3) | `swarm-plan-critic`, **fresh context** | Session (strongest) model, never the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used, otherwise `BLOCKED` | Independently challenges the plan before approval |
+| Reviewer (independent validation) | `swarm-reviewer` (the host's pinned reviewer agent type), **fresh context** | Session (strongest) model, never the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used, otherwise `BLOCKED` | Precision-bound; false approvals are the expensive failure |
+| Critic (final challenge) | `swarm-critic`, **fresh context** | Session (strongest) model, never the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used, otherwise `BLOCKED` | Last line of defense |
+| Counsel | `swarm-counsel`, **fresh context** | Session (strongest) model, never the implementer's model; high effort; `general-purpose` only as a disclosed fallback, with the reason recorded under `## Delegation failure` and the dispatch record carrying the type used, otherwise `BLOCKED` | Independent counsel role |
 
 Hard rule: economize on explorers, never on gate roles. Do not put a gate
 role on the implementer's model or below high effort. Use each harness's
@@ -35,6 +35,18 @@ dedicated role agent type; `general-purpose` is only a disclosed fallback.
 Record the reason under `## Delegation failure`; the dispatch record carries the
 type actually used. If no role type is available, stop rather than silently
 weakening the gate.
+
+Pinned reviewer selection: when the host provides a pinned reviewer agent type,
+select that pinned reviewer type rather than `general-purpose` while retaining
+the strongest-model, high-effort, and **fresh context** requirements. When the
+pinned reviewer type is missing on the host or does not meet the required
+strongest-model / high-effort tier, fall back to a **disclosed** fresh-context
+`general-purpose` reviewer at strongest model and high effort, or return
+`BLOCKED` if no compliant independent reviewer can be dispatched. Never silently
+substitute `general-purpose` when a compliant pinned reviewer type is available.
+A pinned reviewer is a read-only lane: it does not edit files or execute
+reviewed code, and it routes execution probes through the runner-mediated
+receipt contract in the swarm-pr-review skill's probe-provenance reference.
 
 ## Fan-out discipline
 

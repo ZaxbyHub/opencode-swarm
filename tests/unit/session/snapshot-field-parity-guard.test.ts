@@ -148,8 +148,6 @@ function buildFullSessionState(): AgentSessionState {
 		lastPhaseCompletePhase: 1,
 		phaseAgentsDispatched: new Set(['coder']),
 		lastCompletedPhaseAgentsDispatched: new Set(['reviewer']),
-		model_fallback_index: 0,
-		modelFallbackExhausted: false,
 		turboMode: true,
 		turboStrategy: 'lean',
 		leanTurboActive: true,

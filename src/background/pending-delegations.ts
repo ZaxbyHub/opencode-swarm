@@ -68,6 +68,9 @@ import {
 } from '../pr-review/persistence.js';
 import { readVerdictSettlementReceipt } from '../pr-review/verdict-settlement.js';
 import { flushRouteRetirementObligation } from '../review/route-invalidation-registry.js';
+import { sanitizeDiagnosticText } from '../scope/path-identity.js';
+import { DEFAULT_SCOPE_BINDING_TTL_MS } from '../scope/scope-binding.js';
+import { renewClaimedScopeBindingForDelegation } from '../scope/scope-persistence.js';
 import { telemetry } from '../telemetry.js';
 import { bunWrite } from '../utils/bun-compat.js';
 import {
@@ -76,7 +79,7 @@ import {
 } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
 import { isCommittedAcceptedSettlementForLaunch } from '../workflow/coder-settlement-launch-proof.js';
-import { childBlocksStaleSweep } from './child-activity';
+import { childActivityState, childBlocksStaleSweep } from './child-activity';
 import {
 	appendDelegationMaintenanceObservation,
 	DelegationCheckpointAuditSchema,
@@ -834,7 +837,10 @@ export interface BackgroundDelegationIngestion {
 	 * WHY every attempt failed (observed live: a five-attempt burn whose
 	 * per-attempt reasons existed only in process-local return values).
 	 * Preserved across a later claim (the next commit either overwrites it or
-	 * the claim's lease expires without one); dropped on the consumed flip.
+	 * the claim's lease expires without one). A consumed commit persists a
+	 * reason only for a TERMINAL-NEGATIVE outcome (rejected/stale/skipped),
+	 * and only once _internals.persistTerminalIngestionReason is flipped
+	 * (phase 2); an accepted consumed commit never carries one.
 	 */
 	lastReason?: string;
 }
@@ -1166,8 +1172,9 @@ const DelegationIngestionSchema = z
 		claimToken: z.string().min(1).max(256),
 		leaseExpiresAt: z.number().int().nonnegative().optional(),
 		outcome: z.enum(['accepted', 'rejected', 'skipped', 'stale']).optional(),
-		// F3 observability: bounded reason of the last retryable commit (the
-		// Stage-B apply's failure reason), for durable diagnosability.
+		// F3 observability: bounded reason of the last retryable commit or of
+		// a consumed terminal-negative commit (the Stage-B apply's failure
+		// reason), for durable diagnosability.
 		lastReason: z.string().min(1).max(256).optional(),
 	})
 	.strict()
@@ -1192,12 +1199,23 @@ const DelegationIngestionSchema = z
 				message: 'ingestion outcome is only allowed on a consumed state',
 			});
 		}
-		// F3 observability: the last-failure reason belongs to the
-		// claimed/retryable states only — a consumed flip never carries one.
-		if (value.state === 'consumed' && value.lastReason !== undefined) {
+		// F3 observability + 2026-12-05 field incident (3.9 Reviewer-Slot-2):
+		// the last-failure reason belongs to the claimed/retryable states AND
+		// to a consumed TERMINAL-NEGATIVE row (rejected/stale/skipped). This
+		// READER accepts the latter ahead of the writer (phase 2 of the
+		// rollout, _internals.persistTerminalIngestionReason) so a build with
+		// this reader can read rows the next release writes. A consumed
+		// ACCEPTED or outcome-less row never carries one (a success has no
+		// failure reason).
+		if (
+			value.state === 'consumed' &&
+			(value.outcome === undefined || value.outcome === 'accepted') &&
+			value.lastReason !== undefined
+		) {
 			context.addIssue({
 				code: z.ZodIssueCode.custom,
-				message: 'consumed ingestion cannot retain a last-failure reason',
+				message:
+					'an accepted or outcome-less consumed ingestion cannot retain a last-failure reason',
 			});
 		}
 	});
@@ -5795,6 +5813,18 @@ async function reconcileTerminalCloseouts(
 /** Test-only seam for the bounded legacy-settlement reconciler registry. */
 export const _internals = {
 	readRetryDelayMs: DELEGATION_READ_RETRY_DELAY_MS,
+	/**
+	 * Two-phase rollout gate for the durable terminal-negative ingestion
+	 * reason. The READER (DelegationIngestionSchema) already accepts
+	 * `lastReason` on a consumed rejected/stale/skipped row, but builds older
+	 * than that reader reject such a row (strict schema) and would fail every
+	 * delegation write closed after a rollback. Phase 1 (this release) keeps
+	 * this `false`: consumed commits persist no reason (base behaviour) while
+	 * the parent advisory still carries it. Phase 2 (follow-up, one release
+	 * later, once the forward-compatible reader has shipped) flips it to
+	 * `true`. Also the test seam that exercises the phase-2 write path.
+	 */
+	persistTerminalIngestionReason: false,
 	/** Test-only seam for the delegation_read_uncertain emit registry. */
 	delegationReadUncertainEmitCooldownMs:
 		DELEGATION_READ_UNCERTAIN_EMIT_COOLDOWN_MS,
@@ -5829,6 +5859,10 @@ export const _internals = {
 	},
 	reservationCoordinationRowLimit: MAX_COORDINATION_STATE_LIST_ROWS,
 	writeBackgroundCoderReservations,
+	/** Maintenance scope-binding renewal (PR #3971): fresh owner re-read. */
+	readScopeRenewalOwner: findByCorrelationIdDetailed,
+	/** Maintenance scope-binding renewal (PR #3971): the binding CAS. */
+	renewClaimedScopeBinding: renewClaimedScopeBindingForDelegation,
 };
 
 /** Record an exact legacy-WAL transfer that must be retried after contention. */
@@ -6047,9 +6081,17 @@ function boundedIngestionReason(
 	reason: string | undefined,
 ): string | undefined {
 	if (reason === undefined) return undefined;
-	const trimmed = reason.trim();
-	if (!trimmed) return undefined;
-	return trimmed.length > 256 ? `${trimmed.slice(0, 253)}...` : trimmed;
+	// Single-line, control/bidi-stripped (defense in depth: the reason is
+	// echoed into the parent advisory). No length cap here — the code-point
+	// safe cut below owns the bound.
+	const cleaned = sanitizeDiagnosticText(reason, Number.MAX_SAFE_INTEGER);
+	if (!cleaned) return undefined;
+	if (cleaned.length <= 256) return cleaned;
+	let cut = 253;
+	// Never orphan a high surrogate at the cut.
+	const prev = cleaned.charCodeAt(cut - 1);
+	if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
+	return `${cleaned.slice(0, cut)}...`;
 }
 
 /** Commit an ingestion claim to consumed or retryable ingestion_error.
@@ -6069,7 +6111,7 @@ export async function recordDelegationIngestionResult(
 	options: {
 		now?: number;
 		outcome?: DurableIngestionOutcome;
-		/** Reason of a retryable commit (bounded); see lastReason. */
+		/** Reason of a retryable commit (bounded); persisted on a consumed commit only in phase 2; see lastReason. */
 		reason?: string;
 	} = {},
 ): Promise<BackgroundDelegationRecord | null> {
@@ -6113,16 +6155,28 @@ export async function recordDelegationIngestionResult(
 				// terminal), and `ingestion_error` is a non-terminal retryable
 				// state, so neither write establishes a first terminal
 				// disposition.
-				// F3 observability: a retryable commit persists WHY this attempt
-				// failed (the Stage-B apply's reason) on the same atomic write as
-				// the retryable flip — the attempt counter alone cannot diagnose a
-				// deterministic failure from the durable record. Falls back to the
-				// previous reason when this caller has none; a consumed flip never
-				// carries one.
-				const retryReason = success
+				// F3 observability: a retryable commit persists WHY the attempt
+				// failed and falls back to the previous reason when its caller has
+				// none. An accepted consumption never carries one (the durable
+				// schema refuses it). A consumed terminal-negative commit
+				// (rejected/stale/skipped; 2026-12-05 field incident, 3.9
+				// Reviewer-Slot-2) persists ONLY the reason its caller provided —
+				// never an inherited retryable one — and only once the phase-2
+				// gate is flipped.
+				const reasonProvided = boundedIngestionReason(options.reason);
+				const acceptedSuccess =
+					success &&
+					(options.outcome === undefined || options.outcome === 'accepted');
+				// Phase 1 of the two-phase rollout: a consumed terminal-negative
+				// commit persists its reason only once the gate is flipped (see
+				// _internals.persistTerminalIngestionReason).
+				const durableReason = acceptedSuccess
 					? undefined
-					: (boundedIngestionReason(options.reason) ??
-						current.ingestion?.lastReason);
+					: success
+						? _internals.persistTerminalIngestionReason
+							? reasonProvided
+							: undefined
+						: (reasonProvided ?? current.ingestion?.lastReason);
 				const next: BackgroundDelegationRecord = {
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
@@ -6139,7 +6193,9 @@ export async function recordDelegationIngestionResult(
 						...(success
 							? { outcome: options.outcome ?? ('accepted' as const) }
 							: {}),
-						...(retryReason !== undefined ? { lastReason: retryReason } : {}),
+						...(durableReason !== undefined
+							? { lastReason: durableReason }
+							: {}),
 					},
 					updatedAt,
 				};
@@ -8646,6 +8702,24 @@ function isActiveCoderOwner(record: BackgroundDelegationRecord): boolean {
 }
 
 /**
+ * True for a `stale` coder record whose child already produced its trusted
+ * `completed` terminal event before it was flipped `stale` — the completion
+ * observer's post-claim flip after a shared-root attribution failure keeps
+ * that earlier typed terminal (a preserved settlement can only be claimed on
+ * a `completed` terminal). The liveness sweep
+ * instead writes a typed terminal whose own status is `'stale'`: a timeout
+ * that presumes death without proving the child stopped. Only the former is
+ * finished work that can safely release capacity.
+ */
+function isPostCompletionStaleCoderOwner(
+	record: BackgroundDelegationRecord,
+): boolean {
+	return (
+		record.status === 'stale' && record.terminalResult?.status === 'completed'
+	);
+}
+
+/**
  * Admission- and renewal-scoped liveness for coder owners.
  *
  * Unlike {@link isActiveCoderOwner} — which additionally keeps checkpoint
@@ -8669,6 +8743,16 @@ function isAdmissionActiveCoderOwner(
 		return false;
 	}
 	if (record.status === 'pending' || record.status === 'running') return true;
+	// A post-completion `stale` owner frees the admission slot (see
+	// isPostCompletionStaleCoderOwner). Field class (consumer wedge,
+	// 2026-11-29): two such records (a completed round whose shared-root
+	// attribution failed, settlement `preserved`, then flipped `stale` by the
+	// completion observer) permanently consumed the admission slots of a
+	// max_concurrent_tasks=1 profile and denied every later coder dispatch
+	// with PARALLEL_SLOTS_EXHAUSTED. A sweep-produced (timeout-only) `stale`
+	// owner is NOT freed here: the sweep only presumes death, so its
+	// preserved/worktree holds below stay fail-closed exactly as before.
+	if (isPostCompletionStaleCoderOwner(record)) return false;
 	if (record.coderSettlement?.state === 'preserved') return true;
 	return record.worktree !== undefined;
 }
@@ -8766,6 +8850,13 @@ function hasProvenReleasedReservationOwner(
 	record: BackgroundDelegationRecord,
 ): boolean {
 	if (record.status === 'consumed') return true;
+	// A post-completion `stale` owner (trusted `completed` terminal, then a
+	// post-claim `stale` flip) is finished work: its reservation is provably
+	// idle even with a preserved settlement or leftover worktree lane. Without
+	// this the 2026-11-29 wedge artifacts kept their reservations through
+	// admission reconciliation. A sweep-produced `stale` owner is NOT proven
+	// here; it stays on the lease-gated 'owner-swept-stale' arm.
+	if (isPostCompletionStaleCoderOwner(record)) return true;
 	// A worktree-holding owner still owns a recoverable resource: not proven.
 	if (record.worktree !== undefined) return false;
 	// A preserved settlement still owns recoverable work: not proven.
@@ -9539,6 +9630,15 @@ export async function maintainBackgroundDelegations(
 		examinedReservations: 0,
 	};
 	const facts: DelegationMaintenanceFact[] = [];
+	// Phase B collects each reservation it renews together with the exact
+	// primary owner record that proved the renewal, so Phase C can re-arm the
+	// dispatch's claimed scope binding outside the reservation store lock —
+	// and only once the reservation renewal itself committed.
+	const renewedReservations: Array<{
+		reservation: BackgroundCoderReservation;
+		owner: BackgroundDelegationRecord;
+	}> = [];
+	let reservationRenewalCommitted = false;
 	const emitObservation = (
 		status: 'ok' | 'contention' | 'failure',
 		failureReason?: string,
@@ -9783,8 +9883,12 @@ export async function maintainBackgroundDelegations(
 							// Fresh durable owner activity: verified evidence of live
 							// work — renew the lease for the same generation only.
 							// Terminal-child states (completed / ingestion_error)
-							// never reach here: they prove release above instead.
+							// normally prove release above instead; a preserved
+							// settlement or worktree-holding record can still reach
+							// here, so Phase C re-fences scope renewal to a running
+							// launch.
 							mutated = true;
+							renewedReservations.push({ reservation, owner: primary });
 							result.renewed.push({
 								reservationId: reservation.reservationId,
 								generation,
@@ -9884,6 +9988,7 @@ export async function maintainBackgroundDelegations(
 						directory,
 						next,
 					);
+					reservationRenewalCommitted = written;
 					if (!written) {
 						result.status = 'failure';
 						result.reason = 'reservation reconciliation could not be persisted';
@@ -9917,6 +10022,136 @@ export async function maintainBackgroundDelegations(
 			'failure',
 			error instanceof Error ? error.message : String(error),
 		);
+	}
+
+	// Phase C — dispatch-liveness scope-binding renewal (field class
+	// 2.23 / 3.18, 2026-11-25/28). The claimed scope binding of a dispatch
+	// only re-arms on verified in-scope FILE mutations, so a coder
+	// verification phase that legitimately performs none for longer than the
+	// binding TTL (strict serial test runs, replays, background shells) lets
+	// the binding lapse mid-round. Re-arm it here, outside every store lock,
+	// but only for the exact still-running launch (PR #3971 review):
+	//   - the reservation renewal itself committed (FB-002);
+	//   - a fresh lock-free re-read of Phase B's proven primary owner record
+	//     is still `pending`/`running`, unsettled, with an unchanged launch
+	//     identity (FB-003) — `isAdmissionActiveCoderOwner` alone also admits
+	//     preserved settlements and worktree holders, which are not live work;
+	//   - a child the activity registry tracks must have an observed host
+	//     event within the binding TTL; open tool calls do not count, so a
+	//     stuck call cannot keep write authority alive forever (FB-004). An
+	//     UNTRACKED child (no v2 event pump, plugin restart, evicted entry)
+	//     still renews, but Phase C itself enforces the store-age bound
+	//     (New-1, PR #3971 round 3): the sweep's protection of an untracked
+	//     owner is only as wide as its bounded slot budget (maxRecords) — an
+	//     unrelated record can consume the slot and leave an overdue untracked
+	//     owner unswept — so a record whose updatedAt is past staleTimeoutMs
+	//     is refused below on the same store age the sweep itself would use;
+	//   - a local revocation/retirement overlay always wins (FB-001, inside
+	//     renewClaimedScopeBindingForDelegation).
+	// Maintenance is event-driven (startup, session close, terminal and
+	// ingestion events, dispatch admission, status), not a timer: a quiet
+	// round with no trigger inside the TTL still lapses. Best-effort by
+	// design: every skip, refusal, or failure is recorded as a fact and never
+	// fails the maintenance point; the binding TTL plus the authorization
+	// gate's bounded idle-revival (#2271) remain the authority.
+	for (const { reservation, owner } of renewedReservations) {
+		const correlationId = owner.correlationId;
+		const recordRenewal = (reason: string): void => {
+			facts.push({
+				at: now,
+				kind: 'scope-binding-renewal',
+				reservationId: reservation.reservationId,
+				correlationId,
+				reason,
+			});
+		};
+		if (!reservationRenewalCommitted) {
+			recordRenewal('skipped: reservation renewal did not commit');
+			continue;
+		}
+		const taskId = reservation.planTaskId;
+		if (!taskId) {
+			recordRenewal('skipped: reservation carries no plan task identity');
+			continue;
+		}
+		const fresh = _internals.readScopeRenewalOwner(directory, correlationId);
+		if (fresh.status === 'uncertain') {
+			recordRenewal('skipped: owner record re-read was uncertain');
+			continue;
+		}
+		const record = fresh.value;
+		if (!record) {
+			recordRenewal('skipped: owner record no longer present');
+			continue;
+		}
+		if (
+			(record.status !== 'pending' && record.status !== 'running') ||
+			record.terminalResult !== undefined ||
+			record.coderSettlement !== undefined
+		) {
+			recordRenewal(
+				`skipped: owner launch is no longer running (status '${record.status}')`,
+			);
+			continue;
+		}
+		if (
+			record.normalizedAgent !== 'coder' ||
+			!exactReservationOwnerCoordinates(reservation, record) ||
+			(reservation.correlationId !== null &&
+				reservation.correlationId !== record.correlationId) ||
+			record.subagentSessionId !== owner.subagentSessionId ||
+			(record.generation ?? 1) !== (reservation.generation ?? 1)
+		) {
+			recordRenewal('skipped: owner launch identity changed since renewal');
+			continue;
+		}
+		const childSessionId = record.subagentSessionId;
+		const childLiveness = childActivityState(
+			childSessionId,
+			DEFAULT_SCOPE_BINDING_TTL_MS,
+		);
+		if (childLiveness === 'stale') {
+			recordRenewal(
+				'skipped: no child activity observed within the binding TTL',
+			);
+			continue;
+		}
+		if (
+			childLiveness === 'unknown' &&
+			now - record.updatedAt > staleTimeoutMs
+		) {
+			// New-1 (PR #3971 round 3): the sweep's protection of an untracked
+			// owner is only as wide as its bounded slot budget — an unrelated
+			// record can consume the maxRecords slot and leave an overdue
+			// untracked owner unswept. Enforce the same store age the sweep
+			// would use right here: no observed host liveness AND no store
+			// write for longer than the stale cutoff is not a live launch,
+			// whatever the sweep reached.
+			recordRenewal('skipped: untracked owner record is past the stale cutoff');
+			continue;
+		}
+		let renewalReason: string;
+		try {
+			const renewal = await _internals.renewClaimedScopeBinding({
+				directory,
+				childSessionId,
+				taskId,
+				dispatchCallId: reservation.callID,
+			});
+			renewalReason =
+				renewal === null
+					? 'no claimed binding for this dispatch'
+					: renewal.ok
+						? 'claimed binding lease re-armed'
+						: `renewal refused: ${renewal.code} (${renewal.message.slice(0, 300)})`;
+		} catch (error) {
+			// Bounded (FB-008): the fact schema caps `reason` at 2000 chars and
+			// an oversize reason would drop the whole health write.
+			renewalReason = `renewal failed: ${(
+				error instanceof Error ? error.message : String(error)
+			).slice(0, 500)}`;
+		}
+		recordRenewal(renewalReason);
 	}
 
 	// A terminal observer may have completed ingestion while legacy WAL transfer

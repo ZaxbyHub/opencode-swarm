@@ -1,6 +1,22 @@
 # repo-graph: call-site usage & dead-export analysis
 
-> Status: implemented (schema 1.1.0). Origin: issue #1409.
+> **Status: historical design record for the initial call-site / dead-export
+> slice (graph schema 1.1.0, origin issue #1409). The shipped graph has moved on.**
+> Current `GRAPH_SCHEMA_VERSION` is `1.7.0` (`src/tools/repo-graph/types.ts:71`;
+> the oldest readable schema is `1.0.0`, `:74`). Since this document was written
+> the graph also gained: `exportRanges` and the top-level `symbolEdges` array
+> (1.2.0; `SymbolEdge` field at `types.ts:1190`, v2 identity/confidence fields in
+> 1.5.0), `targetKind` (1.3.0), `sizeBytes`/`mtimeMs` freshness witnesses
+> (1.4.0), `exportKinds` (1.6.0), and `ontology.links` (1.7.0), plus the
+> `repo_map` actions, including `symbol_search`, `symbol_context`,
+> `context_pack`, `impact_cone`, `diff_context`, `graph_explain`, `route_trace`,
+> `data_trace`, `test_pack`, `graph_health`, and `ask`
+> (`src/tools/repo-map.ts:83-95`). Symbol extraction now uses tree-sitter
+> grammars (`LANGUAGE_WASM_MAP`, 20 language IDs, `src/lang/runtime.ts:110`), so
+> the "TS/JS/Python only, regex-based" statements below describe the original
+> `usedSymbols` import scan, not the whole graph. Read the sections below as the
+> design and rationale of the first call-graph slice; for the current schema
+> consult `src/tools/repo-graph/types.ts`.
 > Audience: contributors extending structural intelligence in opencode-swarm.
 
 ## Background: the #1409 decision
@@ -32,7 +48,9 @@ See the issue thread for the full comparison.
 
 ## What was added
 
-Graph schema `1.1.0` (see `GRAPH_SCHEMA_VERSION` in `repo-graph/types.ts`):
+Graph schema `1.1.0` as introduced by this change (the current value of
+`GRAPH_SCHEMA_VERSION` in `src/tools/repo-graph/types.ts` is `1.7.0`; these fields
+remain part of it):
 
 | Surface | Location | Purpose |
 | --- | --- | --- |
@@ -78,7 +96,11 @@ The scan is conservative and alias-aware:
 
 ## Limitations (by design)
 
-- TS/JS/Python only, regex-based — no AST/tree-sitter (AGENTS.md invariant 1).
+- At the time of this design, the `usedSymbols` scan was TS/JS/Python only and
+  regex-based — no AST/tree-sitter (AGENTS.md invariant 1). This describes the
+  import-binding scan (`parseImportBindings`, `src/tools/repo-graph/builder.ts:1662`),
+  which is still regex-based; it is no longer a statement about the whole graph,
+  which now also carries tree-sitter-derived `symbolEdges` (see the status banner).
 - Cannot see dynamic dispatch, string-keyed/computed property access, or usage
   through namespace and barrel re-export chains.
 - `dead_exports` output is a list of **review candidates**, never a directive to
@@ -88,13 +110,16 @@ The scan is conservative and alias-aware:
   invisible — a symbol used only through such a statement can be a false
   `dead_exports` candidate. Splitting it into separate `import` lines (the
   repo's own convention) avoids this.
-- Not an intra-file, function-to-function call graph and not method-dispatch
-  resolution — those need real parsing and remain on the external-MCP track.
+- `callers` / `dead_exports` are file-level usage queries, not an intra-file,
+  function-to-function call graph and not method-dispatch resolution. (The
+  later `symbolEdges` array adds symbol-to-symbol reference edges and the
+  `context_pack` action traverses them, but it is advisory and conservative —
+  it does not make `callers` a full call graph.)
 
 ## Usage
 
 ```text
-# Refresh the graph (populates schema 1.1.0 data)
+# Refresh the graph (populates the current schema; 1.1.0 data is a subset)
 repo_map { "action": "build" }
 
 # Who actually uses an exported symbol?

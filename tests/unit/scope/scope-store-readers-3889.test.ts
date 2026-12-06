@@ -226,9 +226,13 @@ describe('store readers (#3889)', () => {
 		const retired = await tombstoneScopeBinding(root, binding, 'revoked');
 		// A read that validated would surface as a failed store read here; the
 		// raw read carries the corrupt bytes to the ledger's own validation.
+		// Since the #3971 durable-retirement fix the terminal deny-evidence
+		// commit runs in its own transaction BEFORE the tombstone sink, so an
+		// unparsable deny ledger is caught at that earlier boundary — the
+		// typed-failure + row-preserved semantics are unchanged.
 		expect(retired.ok).toBe(false);
 		expect(retired.ok ? '' : retired.message).toBe(
-			'Scope tombstone sink failed: The scope deny ledger payload is malformed.',
+			'Retirement request deny evidence failed to commit: The scope deny ledger payload is malformed.',
 		);
 		// Nothing was retired without its deny evidence.
 		expect(

@@ -18,6 +18,7 @@
 
 import { z } from 'zod';
 import { validateSwarmPath } from '../hooks/utils';
+import { redactEvidenceText } from '../security/evidence-redaction';
 import { atomicWriteSwarmFile } from '../utils/atomic-write';
 import { createSwarmTool } from './create-tool';
 
@@ -63,8 +64,9 @@ export async function executeRecordIssueReproduction(
 		issueNumber,
 		timestamp: new Date().toISOString(),
 	};
-	if (commands) receipt.commands = commands;
-	if (output_summary) receipt.output_summary = output_summary;
+	if (commands) receipt.commands = commands.map(redactEvidenceText);
+	if (output_summary)
+		receipt.output_summary = redactEvidenceText(output_summary);
 	if (context.sessionID?.trim()) receipt.sessionId = context.sessionID.trim();
 
 	let validatedPath: string;

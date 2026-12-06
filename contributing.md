@@ -13,6 +13,24 @@
 
 ---
 
+## Quick start (humans)
+
+**Prerequisites** (from `package.json` `engines`): [Bun](https://bun.sh) >= 1.3.13 and Node.js >= 22.13. Bun is the package manager, test runner, and bundler; `git` and the `gh` CLI are needed for the PR workflow.
+
+```bash
+git clone https://github.com/<your-fork>/opencode-swarm.git   # fork the repo on GitHub first
+cd opencode-swarm
+bun install --frozen-lockfile     # also builds dist/ via the `prepare` script
+bun run typecheck                 # tsc --noEmit
+bun run lint:ci                   # biome ci .
+bun --smol test tests/unit/tools/diff.test.ts --timeout 30000   # run a single test file
+bun run build                     # rebuild dist/ after pulling source changes
+```
+
+Then read the sections below in order: [End-to-end PR workflow](#end-to-end-pr-workflow) (branching, checks, PR body), [Commit message format](#commit-message-format-conventional-commits), and [Release notes](#release-notes-mandatory--no-exceptions). Do not run the full test suite as one `bun test`: CI runs each unit test file in its own process, so use single files, per-file loops, or `bun run test:unit:ci` for the full suite (see step 4).
+
+---
+
 ## Filing issues — issues are executable contracts
 
 Issues in this repository are not prose requests: they are **executable contracts**. A well-formed issue can be frozen into acceptance checks, proven RED at the base commit, and proven GREEN at the head of its PR, with independent reviewer and critic gates in between. Every criterion that can be executable must be bound to a check — a criterion with a fake or missing binding is miswritten. Criteria that genuinely cannot be executable take the NON-EXECUTABLE path below instead. This section defines the contract; the tracer workflow consumes this shape. Existing issues filed before this contract are grandfathered; it governs new issues.
@@ -206,22 +224,23 @@ bun install --frozen-lockfile
 ```bash
 # Tier 1 — quality (must pass before anything else)
 bun run typecheck
-bunx biome ci .
+bun run lint:ci   # biome ci .
 
-# Tier 2 — unit tests (all platforms in CI; run locally on yours)
-# For directories with mock conflicts, use per-file loops:
+# Tier 2 — unit tests (CI runs every unit file in its own process; run the files you touched)
+# Single file or a per-file loop — never batch tools/hooks/services/adversarial dirs, mocks leak across files:
+bun --smol test tests/unit/tools/diff.test.ts --timeout 30000
 for f in tests/unit/tools/*.test.ts; do bun --smol test "$f" --timeout 30000; done
-# CI also isolates hook files per file because several hooks share mutable mocks:
-for f in src/hooks/*.test.ts tests/unit/hooks/*.test.ts; do bun --smol test "$f" --timeout 30000; done
-# For directories without known mock conflicts, batch is fine:
-bun --smol test tests/unit/cli tests/unit/commands tests/unit/config --timeout 120000
+# Scoped bounded run of the files you touched (writes a report under .swarm/):
+bun run validate:repo -- --surface unit tests/unit/tools/diff.test.ts
+# Full local unit suite, closest to CI (one process per file, quarantine lists, up to 2 retries):
+bun run test:unit:ci
 
-# Tier 3 — integration tests
-bun test tests/integration ./test --timeout 120000
+# Tier 3 — integration tests (CI also runs these one file per process)
+bun run validate:repo -- --surface integration
 
 # Tier 4 — security and adversarial tests
-bun test tests/security --timeout 120000
-bun test tests/adversarial --timeout 120000
+bun test tests/security --timeout 120000        # CI runs security as one batch
+for f in tests/adversarial/*.test.ts; do bun --smol test "$f" --timeout 30000; done   # adversarial runs per file in CI (inside the unit surface)
 
 # Tier 5 — build + smoke (smoke tests require a successful build first)
 bun run build
@@ -284,16 +303,33 @@ Fix any failures before proceeding. If a test failure is pre-existing and unrela
 
 ```bash
 git push -u origin <branch-name>
-gh pr create --title "<type>(<scope>): <description>" --body "$(cat <<'EOF'
+gh pr create --title "<type>(<scope>): <description>" --base main --body "$(cat <<'EOF'
+Closes #<issue-number>
+
 ## Summary
 <1-3 bullet points explaining what and why>
 
+## Invariant audit
+- 1 (plugin init): touched / not touched - <evidence>
+- 2 (runtime portability): touched / not touched - <evidence>
+- 3 (subprocesses): touched / not touched - <evidence>
+- 4 (.swarm containment): touched / not touched - <evidence>
+- 5 (plan durability): touched / not touched - <evidence>
+- 6 (test_runner safety): touched / not touched - <evidence>
+- 7 (test writing): touched / not touched - <evidence>
+- 8 (session state): touched / not touched - <evidence>
+- 9 (guardrails/retry): touched / not touched - <evidence>
+- 10 (chat/system msg): touched / not touched - <evidence>
+- 11 (tool registration): touched / not touched - <evidence>
+- 12 (release/cache): touched / not touched - <evidence>
+
 ## Test plan
 - [ ] <what you tested>
-
 EOF
-)" --base main
+)"
 ```
+
+The PR body **must** contain the three headings `## Summary`, `## Invariant audit`, and `## Test plan`, each on its own line and in exactly that order; the `pr-standards` check (`.github/workflows/pr-standards.yml`) fails the PR if any is missing or out of order. The Invariant audit is required on every PR (not only when invariants are touched): list all 12 invariants from [`AGENTS.md`](./AGENTS.md) in the format `- N (<name>): touched / not touched - <evidence>`, choosing one of "touched" or "not touched" and giving concrete evidence for every line (command + output, a proving test, a grep, or a spec citation). The format is owned by [`.claude/skills/commit-pr/SKILL.md`](./.claude/skills/commit-pr/SKILL.md), which `pr-standards` names as its source of truth. A first line of `Closes #<issue-number>` is expected when the PR resolves an issue (CI only warns if it is missing; drop the line if there is no issue). Opening the PR in the GitHub UI pre-fills the same skeleton from `.github/pull_request_template.md`.
 
 The PR title is preserved in the merge commit and is what release-please
 reads. It must follow the conventional commit format exactly (see below). The
@@ -309,7 +345,7 @@ All checks must be green before merging. See the "CI checks" section below for t
 
 ### 8. What happens automatically after merge
 
-1. `release-please` runs and creates (or updates) a release PR (e.g. `chore(main): release 6.41.0`)
+1. `release-please` runs and creates (or updates) a release PR (e.g. `chore(main): release X.Y.Z`)
 2. The `update-pr-notes` job prepends your `docs/releases/` file to the release PR body (preserving release-please markers — see "How releases work" below)
 3. When someone merges the release PR, release-please creates a git tag + GitHub Release, and the `publish-npm` job publishes to npm automatically
 
@@ -335,11 +371,11 @@ release-please identifies its own PRs by parsing markers in the PR body (the `:r
 
 ### What release-please manages automatically — do not touch manually
 
-- `package.json` → `version` field
+- `package.json` (the whole file, not just the `version` field)
 - `CHANGELOG.md`
 - `.release-please-manifest.json`
 
-If you manually edit any of these files in a PR, release-please will conflict with itself on the next run. Leave them alone.
+Any PR diff that touches one of these files fails the `release-owner-guard` CI job (`scripts/check-required-check-contract.ts`, `RELEASE_OWNER_FILES`), and the `quality` job, which `needs` it, fails as a cascade. The only exceptions are release automation and, for `package.json` alone, the dependency-bump automation channel. Leave these files alone; if a change seems to need a `package.json` edit (for example a new script), invoke the script directly in the workflow instead. Version edits additionally make release-please conflict with itself on the next run. See "Release-owned files" in [`docs/ci-required-check-contract.md`](./docs/ci-required-check-contract.md).
 
 ---
 
@@ -359,8 +395,8 @@ Every commit **and every PR title** must follow this format exactly:
 
 | Type | Changelog section | Version bump |
 |---|---|---|
-| `feat` | Features | **minor** (e.g. 6.30.1 → 6.31.0) |
-| `fix` | Bug Fixes | **patch** (e.g. 6.30.1 → 6.30.2) |
+| `feat` | Features | **minor** (e.g. X.Y.Z → X.(Y+1).0) |
+| `fix` | Bug Fixes | **patch** (e.g. X.Y.Z → X.Y.(Z+1)) |
 | `perf` | Performance Improvements | **patch** |
 | `revert` | Reverts | **patch** |
 | `docs` | Documentation | none (not included in changelog) |
@@ -374,7 +410,7 @@ Every commit **and every PR title** must follow this format exactly:
 
 ### Breaking changes → major bump
 
-To trigger a **major** version bump (e.g. 6.30.1 → 7.0.0), add a footer to the commit body:
+To trigger a **major** version bump (e.g. X.Y.Z → (X+1).0.0), add a footer to the commit body:
 
 ```
 feat: redesign swarm orchestration API
@@ -658,6 +694,177 @@ conclusions and emits an `::error::` annotation (plus a job failure) if
 release silently behind a skipped cleanup — or if the cleanup job did not
 complete.
 
+### Maintainer release checklist
+
+Maintainers, when merging a release PR:
+
+- [ ] Release PR checks are green and the `custom-release-notes` marker block lists every expected pending fragment
+- [ ] `release-health-summary` reports success for release-please, update-release-notes, and cleanup-release-fragments
+- [ ] Update `docs/credits.md` with new contributors and reporters
+- [ ] The fragment cleanup PR (if any) is reviewed and merged
+
+### Amending a published release body
+
+A published release body is provenance: the cleanup step proves the custom
+notes block equals the consumed fragments and records the body's SHA-256 in
+`docs/releases/manifests/v<version>.json`. Editing
+`docs/releases/v<version>.md` alone leaves the repository copy disagreeing
+with the Release; editing the Release alone breaks that proof. A correction
+therefore goes in as a **recorded amendment**: one reviewed pull request,
+then one manual publish step.
+
+1. Before editing anything, confirm the Release and the repository agree.
+   Hash the live body's exact bytes (the JSON `body` value, with no newline
+   added by the shell), the committed copy, and read the manifest:
+
+   ```bash
+   node -e "const {execFileSync}=require('node:child_process');const {createHash}=require('node:crypto');const body=JSON.parse(execFileSync('gh',['api','repos/<owner>/<repository>/releases/tags/<tag>'],{encoding:'utf8',maxBuffer:16777216})).body;console.log(createHash('sha256').update(body,'utf8').digest('hex'))"
+   git show HEAD:docs/releases/v<version>.md | sha256sum
+   ```
+
+   All three values must match, and for a first amendment the hash must also
+   be the one the previous commit on `main` recorded. The live value is an
+   observation at the moment of the check, and the only evidence of what the
+   Release carries; nothing in the repository can supply it. If they do not
+   match, stop: the record would name a hash the Release does not carry.
+2. Edit `docs/releases/v<version>.md` on the branch. The committed bytes must
+   be what the Release will carry; `*.md text eol=lf` keeps the line endings.
+3. Rebuild the manifest from the edited copy. `buildAmendedReleaseManifest`
+   keeps the hash from step 1 as `previousBodySha256`, records `reason`,
+   `actor`, `amendedAt` and the new `bodySha256`, and moves the manifest's
+   `releaseBodySha256` to the amended body. Pass the reason through the
+   variable in single quotes, so that nothing in it is expanded; a single
+   quote inside it is written as `'\''`:
+
+   ```bash
+   REASON='<why>' node --input-type=module -e "
+   import { readFileSync, writeFileSync } from 'node:fs';
+   import { buildAmendedReleaseManifest, serializeReleaseManifest } from './scripts/release-notes-fragments.mjs';
+   const manifestPath = 'docs/releases/manifests/v<version>.json';
+   const body = readFileSync('docs/releases/v<version>.md', 'utf8');
+   writeFileSync(manifestPath, serializeReleaseManifest(buildAmendedReleaseManifest(
+     JSON.parse(readFileSync(manifestPath, 'utf8')),
+     { reason: process.env.REASON, actor: '<login>', amendedAt: '<ISO-8601 UTC>', body },
+   )));
+   "
+   ```
+
+4. Commit the history copy and the manifest together, then run the retention
+   audit locally. It is the check the drift workflow runs on the pull request,
+   and it is not part of `bun run drift:check`:
+
+   ```bash
+   node scripts/release-notes-fragments.mjs verify-retention
+   ```
+
+   It makes two checks of two different trees, and the order above matters:
+
+   - The retention audit reads the **working tree**. It validates the record
+     and requires the history copy to hash to the amended body, reporting
+     `release amendment: <N> amended release manifest(s) match their history
+     copy` for every amended release on disk.
+   - The history comparison reads the **commit** (`HEAD`) against `main`:
+     the merge-base of `HEAD` and the fetched `origin/main` whenever that is
+     not `HEAD` itself, otherwise the first parent. In CI the protected
+     branch must be found or the check fails, and on a pull request or merge
+     group a protected branch that already contains `HEAD` is refused rather
+     than compared with the first parent; outside CI its absence means the
+     first parent. The base is the branch as fetched into the checkout, not a
+     value signed by the event: the comparison covers the change between that
+     fetch and `HEAD`, and nothing more. For every amended manifest the
+     committed body at `HEAD` must be valid UTF-8 and hash to the recorded
+     amended body, whatever the working tree holds and whether or not the
+     manifest changed. For every manifest that carries a record at either
+     commit, the records at `HEAD` must be `main`'s records with zero or more
+     appended; a record may not be removed, rewritten, or hidden by deleting or
+     renaming its manifest. When `main` has no record for a manifest, its
+     first record must start from the hash `main` recorded and that its
+     history copy hashed to. It reports `release amendment history: <N>
+     amended manifest(s) compared with commit <base>`, counting the amended
+     manifests whose content differs between the two commits.
+
+   An uncommitted change is seen by the first check only, and a line saying
+   the comparison was skipped is not a pass. A unit test runs both checks
+   against the checkout, so where the unit step executes they are required
+   checks: every ordinary pull-request and merge-group checkout. A release-only
+   pull request or merge group skips the unit step, and a push to `main` runs
+   the drift job only; `drift` is listed as an intended required context but
+   is not one yet, so on those runs the checks are advisory. On a push whose
+   fetched `main` already contains `HEAD` the base is the merge commit's first
+   parent, so a push that brings more than one new commit is compared with
+   its last commit only; that is an incomplete advisory, not protection for
+   every commit the push brings.
+5. After the pull request merges, from a fresh `main` checkout and against
+   the same repository and tag as step 1: run step 1's first command. The hash
+   must be the `previousBodySha256` of the new record; if it is not, go to
+   the recovery paragraph below. Then publish the committed body through one
+   command, in which the live write runs only after the extraction succeeded
+   and the extracted file hashed to the manifest's new `releaseBodySha256`
+   (put that value in place of `<new-hash>`):
+
+   ```bash
+   git show HEAD:docs/releases/v<version>.md > /tmp/amended-body.md && [ "$(sha256sum /tmp/amended-body.md | cut -d' ' -f1)" = "<new-hash>" ] && gh release edit <tag> --repo <owner>/<repository> --notes-file /tmp/amended-body.md
+   ```
+
+   The `&&` chain stops if extraction fails or the file's hash is not the
+   recorded one, so the write never runs on a failed or unverified
+   extraction. Then run step 1's first command once more and confirm the
+   same hash again. Record the read-back hash in the pull request that
+   carried the record. These are separate calls, not one transaction. The
+   read-back shows that the body observed at that instant equals the
+   amended blob; it cannot show that nothing else changed between the check
+   before the write and the write itself, and the file is hashed and then
+   sent by name, so nothing else should write to it in between.
+
+**What CI cannot see, and how to recover.** The retention audit reads the
+repository only; it never fetches the Release. A publish step that is skipped
+or fails therefore leaves a green audit beside a stale Release body; the live
+checks in steps 1 and 5 are the only ones of the live body, and each is an
+observation at the moment it runs. If the hash in step 5 is not the one
+you expect, compare it with the manifest's chain and treat the three
+outcomes differently:
+
+- It equals the manifest's new `releaseBodySha256`: the Release already
+  carries the amendment, whatever brought it there. Do not publish again;
+  record the hash.
+- It equals the tag's first `previousBodySha256` or the `bodySha256` of an
+  earlier record: the Release carries an older recorded body. This is the
+  exception to step 5's pre-write check: skip that check, and follow step 5
+  from the extraction onward — extract the committed body, confirm it hashes
+  to the new `releaseBodySha256`, publish it, read back.
+- It equals none of the recorded hashes: the Release was changed by something
+  the record does not know. Stop and put it to the repository owner; do not
+  publish over it.
+
+A re-run of the release workflow that published an amended release can land
+in either of the last two outcomes, but only if its `update-release` step
+reaches its write; it writes nothing when the body it rebuilds equals the
+live one, nor when the fragments render to nothing. When it does write, it
+replaces the text between the block markers of the live body with the one
+built from the tag's fragments when an ordered marker pair is present, and
+prepends a block when it is not; it leaves the rest of the body as it is. Which recorded body, if any, the result equals cannot be
+predicted from where an amendment edited: it depends on the whole chain.
+The observed hash, not the history of the amendment, decides which
+outcome it is.
+
+Records chain (at most 8), each naming the body hash before and after it. A
+malformed record, a broken chain, a history copy that no longer matches, a
+manifest not named after its tag, a path spelled with another case, or a
+second manifest naming the same tag fails the audit; a manifest without
+amendments keeps its shape-only audit. The history comparison shows that a
+first record agrees with the previous commit on `main`; it does not show
+what the tag was published with, and no check in this repository can — the
+live value in step 1 is what the Release carries at that moment and nothing
+more. The comparison needs history, which every pull-request and merge-group
+checkout has; a checkout with no parent commit is reported and skipped.
+Nothing restricts an amendment to the notes block: the builder accepts any
+changed text. The exact-tag cleanup and replay modes are not aware of
+amendments at all: run for that tag, they still expect the block to match
+the consumed fragments exactly, refuse a body they cannot reconstruct, and
+refuse an amended manifest as conflicting history even when the block still
+matches. `actor` is text carried by the record, not an authenticated
+identity — the pull request shows who made the change.
+
 ---
 
 ## SHA pinning for GitHub Actions
@@ -685,9 +892,9 @@ gh api repos/{owner}/{repo}/git/ref/tags/{tag} --jq '.object.sha'
 | Mistake | Consequence | Prevention |
 |---|---|---|
 | Replacing release PR body | release-please can't parse its own PR → no tag, no release, no npm publish | Never `gh pr edit --body-file` on a release PR; use prepend only |
-| Editing `package.json` version | Merge conflict with release-please on next run | Let release-please manage version fields |
-| Editing `CHANGELOG.md` | Merge conflict with release-please on next run | Let release-please manage the changelog |
-| Editing `.release-please-manifest.json` | release-please version tracking breaks | Let release-please manage the manifest |
+| Editing `package.json` (version, dependencies, scripts — anything) | The `release-owner-guard` CI job fails (and `quality`, which needs it, fails with it); version edits also conflict with release-please | Never touch it in a PR. Wire new checks by invoking scripts directly in the workflow; dependency bumps go through the dependency-bump automation channel |
+| Editing `CHANGELOG.md` | The `release-owner-guard` CI job fails; also conflicts with release-please on next run | Let release-please manage the changelog |
+| Editing `.release-please-manifest.json` | The `release-owner-guard` CI job fails; release-please version tracking breaks | Let release-please manage the manifest |
 | Using only `docs`/`chore`/`test`/`ci` commit types | No version bump triggered, release PR is never created | Include at least one `feat` or `fix` commit if you want a release |
 | Creating tags or releases manually | `publish-npm` job doesn't trigger (gated on release-please output) | Let the pipeline create tags and releases |
 | Missing `docs/releases/pending/<slug>.md` | GitHub Release has no useful description | Always add a unique pending fragment for your PR |
@@ -699,13 +906,13 @@ gh api repos/{owner}/{repo}/git/ref/tags/{tag} --jq '.object.sha'
 ## Summary checklist for any PR
 
 - [ ] [`AGENTS.md`](./AGENTS.md) read; touched invariants identified
-- [ ] PR body includes an `## Invariant audit` section in the format from `AGENTS.md` (when relevant invariants are touched)
+- [ ] PR body has `## Summary`, `## Invariant audit`, and `## Test plan` headings, in that order (the `pr-standards` check fails the PR otherwise; `.github/pull_request_template.md` pre-fills them). The Invariant audit is required on **every** PR, in the format from `AGENTS.md` — mark untouched invariants "not touched". The check rejects unfilled audit placeholders and requires at least one validation item in the test plan.
 - [ ] OpenCode `test_runner` was NOT used with `scope: 'all'` or broad `'graph'` / `'impact'` scope to validate this repo (use shell commands instead)
 - [ ] If invariants 1, 2, or 3 (plugin init / runtime portability / subprocesses) are touched: ran `bun run build`, `node scripts/repro-704.mjs`, and `node --input-type=module -e "await import('./dist/index.js'); console.log('dist import OK')"` cleanly
 - [ ] Branch created from latest `main`
 - [ ] Every commit message follows `<type>(<scope>): <description>` format
 - [ ] PR title follows the same format and matches the primary change
-- [ ] No manual edits to `package.json` version, `CHANGELOG.md`, or `.release-please-manifest.json`
+- [ ] No edits of any kind to `package.json`, `CHANGELOG.md`, or `.release-please-manifest.json` (the `release-owner-guard` CI job fails the PR)
 - [ ] `docs/releases/pending/<unique-slug>.md` exists with release notes (do NOT create `docs/releases/vX.Y.Z.md`)
 - [ ] New tests are in the correct `tests/` subdirectory
 - [ ] Tests updated for any changed behavior (defaults, validation, error messages)

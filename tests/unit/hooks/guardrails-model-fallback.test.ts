@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../src/config/schema.js';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails/index.js';
+import { getScopedModelSelectionSnapshot } from '../../../src/models/model-override-state.js';
+import {
+	advanceSessionFallbackSelection,
+	resetTaskModelRoutingStateForTests,
+} from '../../../src/models/task-model-routing.js';
 import {
 	ensureAgentSession,
 	resetSwarmState,
@@ -25,12 +30,24 @@ async function setup(sessionID: string) {
 		{ tool: 'Task', sessionID, callID: 'init' } as never,
 		{ args: { subagent_type: 'coder', prompt: 'setup' } } as never,
 	);
+	expect(
+		advanceSessionFallbackSelection({
+			sessionID,
+			role: 'coder',
+			primaryModel: 'anthropic/model-x',
+			fallbackModels: ['openai/model-y', 'openai/model-z'],
+		}).fallbackIndex,
+	).toBe(1);
 	return { hooks, session };
 }
 
 describe('guardrails provider-source boundary (#2103)', () => {
-	beforeEach(resetSwarmState);
-	afterEach(resetSwarmState);
+	function resetTestState() {
+		resetSwarmState();
+		resetTaskModelRoutingStateForTests();
+	}
+	beforeEach(resetTestState);
+	afterEach(resetTestState);
 
 	for (const quoted of [
 		'rate limit 429',
@@ -40,16 +57,20 @@ describe('guardrails provider-source boundary (#2103)', () => {
 		'content filter',
 	]) {
 		test(`tool output cannot advance model fallback: ${quoted}`, async () => {
-			const { hooks, session } = await setup(`session-${quoted.slice(0, 4)}`);
+			const sessionID = `session-${quoted.slice(0, 4)}`;
+			const { hooks, session } = await setup(sessionID);
+			const before = getScopedModelSelectionSnapshot();
+			expect(before).toHaveLength(1);
 			await hooks.toolAfter(
-				{ tool: 'bash', sessionID: session.id, callID: 'call' } as never,
+				{ tool: 'bash', sessionID, callID: 'call' } as never,
 				{
 					output: quoted,
 					error: 'command failed',
 					metadata: { exit: 2 },
 				} as never,
 			);
-			expect(session.model_fallback_index).toBe(0);
+			expect(Object.values(session.windows)[0]?.consecutiveErrors).toBe(1);
+			expect(getScopedModelSelectionSnapshot()).toEqual(before);
 			expect(session.pendingAdvisoryMessages?.join('\n') ?? '').not.toContain(
 				'MODEL FALLBACK',
 			);
@@ -57,16 +78,18 @@ describe('guardrails provider-source boundary (#2103)', () => {
 	}
 
 	test('a later successful exact tool action resets its local error state', async () => {
-		const { hooks, session } = await setup('session-success');
+		const sessionID = 'session-success';
+		const { hooks, session } = await setup(sessionID);
+		const window = Object.values(session.windows)[0];
 		await hooks.toolAfter(
-			{ tool: 'bash', sessionID: session.id, callID: 'failure' } as never,
+			{ tool: 'bash', sessionID, callID: 'failure' } as never,
 			{ output: 'failed', error: 'failed', metadata: { exit: 2 } } as never,
 		);
+		expect(window?.consecutiveErrors).toBe(1);
 		await hooks.toolAfter(
-			{ tool: 'bash', sessionID: session.id, callID: 'success' } as never,
+			{ tool: 'bash', sessionID, callID: 'success' } as never,
 			{ output: 'ok', metadata: { exit: 0 } } as never,
 		);
-		const window = Object.values(session.windows)[0];
 		expect(window?.consecutiveErrors).toBe(0);
 	});
 });

@@ -65,6 +65,18 @@ describe('knowledge receipt transition observation', () => {
 		]);
 	});
 
+	test('accepts the no_relevant_on_nonempty_trace reason code (D10 wiring)', () => {
+		emitKnowledgeReceiptTransition({
+			transition: 'terminal_attempt_rejected',
+			reasonCode: 'no_relevant_on_nonempty_trace',
+			schemaVersion: 2,
+		});
+		expect(emitted).toHaveLength(1);
+		expect(emitted[0]?.payload.reasonCode).toBe(
+			'no_relevant_on_nonempty_trace',
+		);
+	});
+
 	test('does not synthesize absent IDs or copy circuit state/free text', () => {
 		emitKnowledgeReceiptTransition({
 			transition: 'legacy_unverifiable',

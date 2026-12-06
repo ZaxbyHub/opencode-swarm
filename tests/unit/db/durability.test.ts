@@ -5,11 +5,12 @@
  */
 
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
+	_transactionInternals,
 	applySynchronousForClass,
 	batchDurabilityClass,
 	DURABILITY_CLASSES,
@@ -103,27 +104,276 @@ describe('withDurabilityClass', () => {
 	});
 });
 
-describe('withImmediateTransaction post-commit behavior', () => {
-	test('does not attempt rollback when a post-commit observer throws', () => {
+describe('withImmediateTransaction post-commit behavior — regression: durable commit never misreported as thrown failure (F-b)', () => {
+	const runOutcome = _transactionInternals.withImmediateTransactionOutcome;
+	let warnSpy: ReturnType<typeof spyOn>;
+
+	beforeEach(() => {
+		warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		warnSpy.mockRestore();
+	});
+
+	function warnings(): string[] {
+		return warnSpy.mock.calls.map((call) => String(call[0]));
+	}
+
+	function probeCount(db: Database): number | undefined {
+		return db
+			.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
+			.get()?.count;
+	}
+
+	function faultPragmaRestore(db: Database, message: string) {
+		const realRun = db.run.bind(db);
+		const state = { enabled: true, hits: 0 };
+		db.run = ((sql: string, ...bindings: unknown[]) => {
+			if (state.enabled && sql.includes('PRAGMA synchronous = NORMAL')) {
+				state.hits += 1;
+				throw new Error(message);
+			}
+			return realRun(sql, ...(bindings as []));
+		}) as typeof db.run;
+		return state;
+	}
+
+	test('isolates a throwing post-commit observer without throwing or rolling back', () => {
+		// Previous code let hooks.afterOuterCommit throw after COMMIT succeeded,
+		// surfacing a durable commit to the caller identically to a rollback.
 		const db = new Database(':memory:');
 		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
-		expect(() =>
-			withImmediateTransaction(
-				db,
-				'full',
-				() => db.run("INSERT INTO probe (value) VALUES ('committed')"),
-				{
-					afterOuterCommit: () => {
-						throw new Error('observer failed');
-					},
+
+		const result = withImmediateTransaction(
+			db,
+			'full',
+			() => {
+				db.run("INSERT INTO probe (value) VALUES ('committed')");
+				return 'committed-ok';
+			},
+			{
+				afterOuterCommit: () => {
+					throw new Error('observer failed');
 				},
-			),
-		).toThrow('observer failed');
+			},
+		);
+
+		expect(result).toBe('committed-ok');
+		expect(probeCount(db)).toBe(1);
 		expect(
-			db
-				.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM probe')
-				.get()?.count,
+			db.query<{ synchronous: number }, []>('PRAGMA synchronous').get()
+				?.synchronous,
 		).toBe(1);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
+		// The isolated failure stays visible outside debug runs.
+		expect(
+			warnings().filter(
+				(w) =>
+					w.includes('CRITICAL-WARN') &&
+					w.includes('post-commit after_outer_commit failed') &&
+					w.includes('observer failed'),
+			),
+		).toHaveLength(1);
+		db.close();
+	});
+
+	test('mutation-killed: faults post-commit PRAGMA synchronous restore at the real site without misreporting durable commit', () => {
+		// Previous code called `applySynchronousForClass(db, 'normal')` unguarded
+		// in `finally`, so a throw from the real pragma restore overrode the
+		// returned result and surfaced a durable COMMIT as a thrown failure.
+		const db = new Database(':memory:');
+		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
+		const fault = faultPragmaRestore(
+			db,
+			'simulated post-commit pragma restore failure',
+		);
+
+		const result = withImmediateTransaction(db, 'full', () => {
+			db.run("INSERT INTO probe (value) VALUES ('durable')");
+			return 'durable-return';
+		});
+
+		expect(fault.hits).toBe(1);
+		expect(result).toBe('durable-return');
+		expect(probeCount(db)).toBe(1);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
+		expect(
+			warnings().filter(
+				(w) =>
+					w.includes('CRITICAL-WARN') &&
+					w.includes('post-commit restore_synchronous failed') &&
+					w.includes('simulated post-commit pragma restore failure'),
+			),
+		).toHaveLength(1);
+		db.close();
+	});
+
+	test('a post-commit failure whose value cannot be stringified still never throws after COMMIT', () => {
+		const db = new Database(':memory:');
+		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
+		const unprintable = {
+			toString(): string {
+				throw new Error('toString exploded');
+			},
+		};
+
+		const result = withImmediateTransaction(
+			db,
+			'full',
+			() => {
+				db.run("INSERT INTO probe (value) VALUES ('durable')");
+				return 'still-committed';
+			},
+			{
+				afterOuterCommit: () => {
+					throw unprintable;
+				},
+			},
+		);
+
+		expect(result).toBe('still-committed');
+		expect(probeCount(db)).toBe(1);
+		expect(warnings().some((w) => w.includes('<unprintable error>'))).toBe(
+			true,
+		);
+		db.close();
+	});
+
+	test('typed outcome distinguishes committed, committed_with_post_commit_error, and rolled_back', () => {
+		const db = new Database(':memory:');
+		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
+
+		// 1. Clean commit
+		const clean = runOutcome(db, 'full', () => {
+			db.run("INSERT INTO probe (value) VALUES ('clean')");
+			return 1;
+		});
+		expect(clean).toEqual({ status: 'committed', value: 1 });
+
+		// 2. Durable commit with both pragma restore and observer faulting
+		const fault = faultPragmaRestore(db, 'restore fault');
+		const partial = runOutcome(
+			db,
+			'full',
+			() => {
+				db.run("INSERT INTO probe (value) VALUES ('with-post-err')");
+				return 2;
+			},
+			{
+				afterOuterCommit: () => {
+					throw new Error('observer fault');
+				},
+			},
+		);
+
+		expect(fault.hits).toBe(1);
+		expect(partial.status).toBe('committed_with_post_commit_error');
+		if (partial.status === 'committed_with_post_commit_error') {
+			expect(partial.value).toBe(2);
+			expect(partial.postCommitErrors.map((e) => e.step)).toEqual([
+				'restore_synchronous',
+				'after_outer_commit',
+			]);
+			expect((partial.postCommitErrors[0]?.error as Error).message).toBe(
+				'restore fault',
+			);
+			expect((partial.postCommitErrors[1]?.error as Error).message).toBe(
+				'observer fault',
+			);
+		}
+		expect(probeCount(db)).toBe(2);
+
+		// 3. Pre-commit throw rolls back and preserves the original error even if
+		//    pragma restore also throws during rollback cleanup.
+		const rolledBack = runOutcome(db, 'full', () => {
+			db.run("INSERT INTO probe (value) VALUES ('rolled-back')");
+			throw new Error('pre-commit failure');
+		});
+
+		expect(rolledBack.status).toBe('rolled_back');
+		if (rolledBack.status === 'rolled_back') {
+			expect((rolledBack.error as Error).message).toBe('pre-commit failure');
+			expect((rolledBack.pragmaRestoreError as Error).message).toBe(
+				'restore fault',
+			);
+		}
+		expect(probeCount(db)).toBe(2);
+
+		// 4. Through withImmediateTransaction, the same rollback throws the
+		//    original error and reports the restore failure instead of dropping it.
+		warnSpy.mockClear();
+		expect(() =>
+			withImmediateTransaction(db, 'full', () => {
+				db.run("INSERT INTO probe (value) VALUES ('rolled-back-again')");
+				throw new Error('rollback with restore fault');
+			}),
+		).toThrow('rollback with restore fault');
+		expect(
+			warnings().filter(
+				(w) =>
+					w.includes('CRITICAL-WARN') &&
+					w.includes('PRAGMA synchronous restore failed after rollback') &&
+					w.includes('restore fault'),
+			),
+		).toHaveLength(1);
+
+		// 5. Clean rollback restores NORMAL and throws the original error.
+		fault.enabled = false;
+		expect(() =>
+			withImmediateTransaction(db, 'full', () => {
+				db.run("INSERT INTO probe (value) VALUES ('never-committed')");
+				throw new Error('rollback me');
+			}),
+		).toThrow('rollback me');
+		expect(probeCount(db)).toBe(2);
+		expect(
+			db.query<{ synchronous: number }, []>('PRAGMA synchronous').get()
+				?.synchronous,
+		).toBe(1);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
+		db.close();
+	});
+
+	test('nested calls report savepoint outcomes that the outer rollback can still undo', () => {
+		const db = new Database(':memory:');
+		db.run('CREATE TABLE probe (value TEXT NOT NULL)');
+		const nested: Array<ReturnType<typeof runOutcome<unknown>>> = [];
+
+		const outer = runOutcome(db, 'normal', () => {
+			nested.push(runOutcome(db, 'full', () => 'refused'));
+			nested.push(
+				runOutcome(db, 'normal', () => {
+					db.run("INSERT INTO probe (value) VALUES ('nested-ok')");
+					return 'inner';
+				}),
+			);
+			nested.push(
+				runOutcome(db, 'normal', () => {
+					db.run("INSERT INTO probe (value) VALUES ('nested-fail')");
+					throw new Error('inner failure');
+				}),
+			);
+			throw new Error('outer abort');
+		});
+
+		const [refused, innerOk, innerFail] = nested;
+		expect(refused?.status).toBe('rolled_back');
+		if (refused?.status === 'rolled_back') {
+			expect((refused.error as Error).message).toBe(
+				'Cannot nest a FULL coordination transaction inside a NORMAL owner',
+			);
+		}
+		// A nested `committed` only released the savepoint ...
+		expect(innerOk).toEqual({ status: 'committed', value: 'inner' });
+		expect(innerFail?.status).toBe('rolled_back');
+		if (innerFail?.status === 'rolled_back') {
+			expect((innerFail.error as Error).message).toBe('inner failure');
+		}
+		// ... so the outer rollback still removes the nested write.
+		expect(outer.status).toBe('rolled_back');
+		expect(probeCount(db)).toBe(0);
+		expect(_transactionInternals.transactionOwners.has(db)).toBe(false);
 		db.close();
 	});
 });

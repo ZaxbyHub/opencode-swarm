@@ -166,7 +166,7 @@ const HEALTH_SOURCES_TABLE: Record<HealthSourceId, HealthSourceRegistration> = {
 		alarms: ['archive_activity_mismatch'],
 	},
 	delegation_ledger: {
-		producer: 'src/background/delegation-health.ts:581',
+		producer: 'src/background/delegation-health.ts:619',
 		readers: [
 			'src/services/status-service.ts',
 			'src/services/diagnose-service.ts',

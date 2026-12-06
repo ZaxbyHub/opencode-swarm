@@ -129,6 +129,78 @@ comfortably inside.
 **Reopening gate:** if a future batch still kills shards at 45m, the fix is
 fewer concurrent VM slots per host (host-side), not a higher ceiling.
 
+### Coverage shard job ceiling — second raise (2026-11-29)
+
+**Decision: raise `coverage-shard`'s job-level `timeout-minutes` from 45 to 60**,
+superseding the reopening gate above. This is the new decision record that
+the "Status check timeout" section requires for a change to a recorded
+setting; it stands with the repository owner's approval, given on
+2026-11-29 and recorded on the pull request that carries it.
+
+**Evidence.** The premise of the reopening gate — that a kill at 45m is slot
+contention on a ~24-minute shard — no longer holds. In every code-PR
+merge-group build between 02:00Z and 13:48Z on 2026-11-29 each shard measured
+29–45 minutes (started → completed, minutes; "killed" = cancelled with
+"exceeded the maximum execution time of 45m0s"):
+
+| run | PR | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|---|
+| 46213975074 | #3968 | 29.6 | 44.2 | 26.4 | 41.0 (failed) | 26.7 | 38.5 |
+| 46217690474 | #3968 | killed | killed | 40.4 | 43.7 | 39.2 | 40.5 |
+| 46222386073 | #3968 | killed | killed | 40.6 | 42.1 | 39.4 | 41.1 |
+| 46226323887 | #3968 | 30.5 | killed | 39.6 | 41.3 | 38.8 | 40.2 |
+| 46230449231 | #3968 | 44.7 | 29.9 | 38.6 | 39.8 | 38.1 | 39.2 |
+| 46244727374 | #3976 | killed | killed | 30.2 | 42.9 | 39.7 | 41.9 |
+| 46249988563 | #3971 | 31.1 | 41.6 | 42.4 | killed | killed | 41.5 |
+| 46259350318 | #3978 | 40.0 | killed | killed | 39.5 | 42.2 | 39.3 |
+| 46264963890 | #3978 | 40.9 | killed | 30.1 | 40.5 | 29.0 | 40.0 |
+
+Seven of the nine builds lost at least one shard to the ceiling and the entry
+was evicted; in one more a shard failed on a test; one succeeded, with a
+longest shard of 44.7 minutes. A killed shard's true duration is not known —
+it is cut at the ceiling — so the completed shards are a lower bound on how
+long the slowest shard needs. Each test file runs in its own process under
+coverage (`scripts/ci/run-coverage-gate.sh`), about three seconds a file on
+the pool.
+
+**Sizing.** 60 minutes clears the longest shard that has completed (44.7m)
+with about a third in hand. The merge queue's status-check timeout is 180
+minutes (ruleset 17809658, read on 2026-11-29) — not the 90 minutes the two
+sections above record, which describe the earlier setting — so worst-case
+shard (60m) + aggregator (10m) stays inside it. A higher ceiling was not
+taken: fifteen more minutes of pool occupancy per shard is not supported by a
+measurement yet.
+
+**Validation.** The fix's own merge-group build is the canary, since a
+merge-group run executes the workflow as merged: every shard must complete and
+every required check must be green. Record each shard's duration from that
+build here. The first code-PR builds after it are the second reading.
+
+**Readings (2026-11-29).** Three merge-group builds carried this change before
+it merged. Started → completed, minutes; "—" = still running when the run was
+cancelled.
+
+| run | enqueued | other group on the pool | 1 | 2 | 3 | 4 | 5 | 6 | outcome |
+|---|---|---|---|---|---|---|---|---|---|
+| 46281929217 | 16:04Z | one, from 16:06Z | 43.7 | 30.0 | 38.6 | 39.8 | 37.9 | 28.2 | every shard completed; the entry was removed for a unit failure that is not a ceiling item (a Windows test teardown, #3983) |
+| 46287582436 | 17:04Z | #3979's own group, until 17:44Z | 27.6 | — | 42.3 | — | — | 41.9 | removed for a unit failure that is not a ceiling item (a macOS test teardown, #3852); the run was then cancelled |
+| 46293575932 | 18:08Z | one, from 18:14Z to 18:23Z | 40.6 | 39.7 | 45.3 | 47.1 | 28.8 | 41.1 | success; merged 19:11Z |
+
+In the last build two shards ran longer than the 45m this raise replaced. For
+comparison, #3979's own group (run 46286231225) was built under the 45m
+ceiling while #3982's group also used the pool from 17:16Z, and completed at
+29.2–43.4 minutes. The code-PR builds enrolled at 19:12Z (#3978, #3983) are
+the next reading.
+
+**Stop rule.** If a shard is killed at 60m, do not requeue on the same
+ceiling and do not raise it again on this record: classify the failure first,
+measure per-shard timing with no other build on the pool, and bring a new
+decision record. A test that fails on its own time budget is a flake-class
+item with its own record, not a ceiling item.
+
+**Rollback.** Revert the raise. The 45m ceiling and the reopening gate above
+stand again unchanged.
+
 **Coverage-shard test class:** suites asserting child-process exit/buffering
 semantics and wall-clock bounds skip under coverage shards (see the shared
 rationale in the `bun-compat`/`*-subprocess-bounds`/`store-replay-bounds` test
@@ -136,6 +208,148 @@ headers, PR #3404): coverage instrumentation distorts those semantics on
 shared self-hosted hosts, and the gate fails on any single test. The hosted
 unit matrix keeps the class fully enforced. Re-attempting coverage-on-pool
 validation for this class needs instrumentation-robust tests first.
+
+### Unit job ceiling — first raise (2026-11-29)
+
+**Decision: raise the `unit` job's `timeout-minutes` from 40 to 50.** This is
+a new decision record under "Explicit decisions", the form this document uses
+for changing a recorded setting: the comment above the value had asked for
+this re-evaluation. The change takes effect only with the repository owner's
+approval, recorded on the pull request that carries it; until that approval is
+given the pull request stays a draft and is not enqueued.
+
+**Evidence.** The comment above the 40m value (measured 2026-10-18) said
+Windows unit cells took ~19–37 minutes and that the ceiling "leaves as little
+as ~3 min of headroom there; re-evaluate the shard count or timeout before the
+inventory grows much further". In merge-group run 46318850372 (2026-11-29,
+jobs started 22:42:33Z) the six Windows unit cells measured (started →
+completed, minutes; "killed" = cancelled with "exceeded the maximum execution
+time of 40m0s"):
+
+| run | 1 | 2 | 3 | 4 | 5 | 6 |
+|---|---|---|---|---|---|---|
+| 46318850372 | 35.5 | 36.5 | 31.4 | 36.7 | killed (40.2) | 30.8 |
+
+The killed cell failed `unit-passed` and the entry was removed from the queue.
+One of that day's ten merge-group builds lost a unit cell this way. Why that
+cell was the slowest was not traced, and one day's sample does not show a
+trend (issue #3987).
+
+**Sizing.** 50 minutes clears the longest cell that completed in that run
+(36.7m) with about a third in hand, the rule the coverage record above uses.
+The killed cell's own need is unknown — its time is cut at the 40.2-minute
+kill — so 36.7 minutes is a lower bound on what the slowest cell needs; the
+canary and stop rule below are the check on that.
+45 would leave about a fifth in hand; 60 is more than the unit measurements
+support. The release workflow's wait for a dispatched `ci.yml` moves with the
+ceiling (`wait_for_dispatched_run ci.yml 600 5`), and the timeout ratchet test
+pins the two together. The release job that performs those waits,
+`cleanup-release-fragments`, moves from 80 to 90 minutes: the workflow-timeout
+checker requires a job's ceiling to cover the sum of its wait budgets, which
+the larger wait raises to 89 minutes.
+
+**Validation.** The pull request's own merge-group build is the canary, since a
+merge-group run executes the workflow as merged: every unit cell must complete
+under 50 minutes. Record the cells' durations from that build here.
+
+**Self-hosted pool cells.** The ceiling also applies to macOS shards routed
+to the self-hosted pool (`UNIT_MAC_POOL`), so a hung pool cell can now hold a
+Mac slot for 50 minutes rather than 40. At the worst case of three entries x
+three shards on four slots, three rounds at the ceiling is 150 minutes of the
+queue's 180-minute status-check timeout, before the `quality` job ahead of
+`unit` and other pool-routed jobs are counted. That pool's own stop rule (any
+merge group older than 60 minutes with a pool cell unassigned or running)
+prompts the operator to turn the pool off and dequeue in-flight groups well
+before that bound; switching it off alone does not re-route a group already
+built.
+
+**Stop rule.** If a cell is killed at 50m, classify the failure first and do
+not answer it with a higher number on this record; bring a new one. More unit
+shards — the comment's other alternative — are the follow-up if the next
+sample still presses the ceiling.
+
+**Rollback.** Revert the raise. The 40m ceiling, the release wait budget of
+480 polls and the release job's 80 minutes stand again unchanged.
+
+### Whole-tree cache-scan test allowance — raise (2026-12-01)
+
+**Decision: raise `WHOLE_TREE_SCAN_TIMEOUT_MS` from 30 s to 120 s.** The
+allowance is the hang guard of `tests/unit/build/swarm-write-cache-invalidation-scan.test.ts`
+("every rename/direct-write/transactFile over a cached artifact invalidates
+it"). It is declared once, in `tests/helpers/swarm-write-cache-scan.ts`,
+and shared by every whole-tree scan suite. This is a new decision record
+under "Explicit decisions": "Do not widen the timeout as an unrecorded
+workaround for a single run." This was not a single run. The repository
+owner approved the number and this record on 2026-12-01, recorded on the
+pull request that carries it (#4005).
+
+**Evidence.** The timeouts happened in the merge queue's `coverage` job,
+whose shards run on the self-hosted Linux pool. The same file also runs in
+the hosted `unit` job of every pull request. On 2026-11-30 five merge-group
+builds were removed from the queue when the test ran out of its 30 s
+allowance on all three attempts in `coverage-shard (2)`. Each time is cut
+at the allowance, so these are lower bounds on what the test needed:
+
+| run (2026-11-30) | reading | pull request | runner |
+|---|---|---|---|
+| 46405775807 (11:08Z) | 31.25 s | not recorded | not recorded |
+| 46491221762 (19:09Z) | 30.68 s | #3985 | `r640-linux-5` |
+| 46500926771 (20:49Z) | 31.10 s | #3985 | `r640-linux` |
+| 46513717022 (21:14Z) | 30.73 s | #3985 | `r640-linux-7` |
+| 46535504241 (23:23Z) | 31.07 s | #4004 | `r640-linux` |
+
+The day's other merge-group builds passed the same shard, so the test lands
+either side of 30 s with the slot and the load. Neither of the recorded
+pull requests, #3985 and #4004, touched the scan or the cache. The pull
+request behind the first build was not recorded.
+
+A completed reading exists, although the coverage runner prints only failing
+attempts: probe run 46511634716 (2026-11-30 20:57Z, Bun 1.3.13, tree
+`f8fa935cc` with the allowance temporarily raised) timed the file three
+times each way.
+
+| runner | without coverage | with coverage (the coverage job's own invocation) |
+|---|---|---|
+| `ubuntu-latest`, quiet | 9.20, 9.43, 9.62 s | 9.39, 9.54, 9.55 s |
+| pool `r640-linux-2`, idle (load 1.1 on 8 cores) | 30.12, 30.57, 30.63 s | 30.69, 31.41, 32.01 s |
+
+The scan costs about 3.2 times more on the pool than on a hosted runner
+whether or not coverage is on, so the 30 s allowance was spent on an idle
+pool slot. What a slot needs while six shards share the host was not
+measured.
+
+**Sizing.** 120 s is about 3.7 times the slowest completed reading
+(32.01 s). The rule the two records above use — the slowest completed time
+plus about a third — gives about 43 s (32.01 s x 4/3). That reading was
+taken on an idle slot, while a coverage shard shares its host with five
+others and one slot (`r640-linux-7`) has been slower than the rest. How
+much six busy shards add was not measured, so 43 s could land on the
+edge again. 120 s is chosen over the rule's figure to cover that unmeasured
+contention once, with the stop rule below preventing any further raise
+without a profile. What the margin costs: a
+constant-factor slowdown of up to about 3.7x now passes unnoticed. An
+algorithmic regression such as round 6's quadratic `lineOf` still overruns
+the allowance, as the helper's own note says, and the test's verdict is
+unchanged: it still fails on any cached-artifact write without an
+invalidation.
+
+**Rejected alternative.** Skipping the test under coverage shards only,
+where it is redundant with the hosted `unit` job, would extend the recorded
+coverage-shard test class from tests that assert wall-clock bounds to a
+static-analysis guard with a hang allowance. That is a policy amendment
+rather than a timeout change, and it is left for its own record.
+
+**Validation.** This change's own merge-group build is the canary:
+`coverage-shard (2)` must complete. The next completed reading needs a probe
+like run 46511634716, since the coverage runner prints only failing
+attempts.
+
+**Stop rule.** A timeout at 120 s is not answered with a higher number on
+this record. Profile the scan first — harvest against scan, and the slowest
+files — and bring a new record. The follow-ups it names are a cheaper scan
+or the coverage-only skip above.
+
+**Rollback.** Revert the raise. The allowance stands again at 30 s.
 
 ### Build concurrency
 

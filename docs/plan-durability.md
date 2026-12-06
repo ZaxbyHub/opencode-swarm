@@ -135,24 +135,61 @@ even when two processes or background workers try to append at the same time.
 
 ### Ledger Event Types
 
+Each line of `.swarm/plan-ledger.jsonl` is one JSON object matching the
+`LedgerEvent` interface (`src/plan/ledger.ts:74`). The reader
+(`isStructurallyValidLedgerEvent`, `src/plan/ledger.ts:458`) requires a
+positive-integer `seq` and string `timestamp`, `plan_id`, `event_type`,
+`source`, `plan_hash_before`, `plan_hash_after`, and `schema_version`.
+`task_id`, `phase_id`, `from_status`, `to_status`, and `payload` are
+optional. `seq`, `timestamp`, the two hashes, and `schema_version`
+(`LEDGER_SCHEMA_VERSION`, `1.1.0`) are assigned by `appendLedgerEvent`; callers
+supply the rest (`LedgerEventInput`). The initial `plan_created` event is the
+exception: `initLedger` builds it directly with `seq: 1` and an empty
+`plan_hash_before`.
+
+The accepted `event_type` values are `LEDGER_EVENT_TYPES`
+(`src/plan/ledger.ts:52`). The lines below are illustrative: each is shown as
+valid JSON, but `<sha256>`/`<plan-id>`/`<uuid>` are placeholders, embedded plan
+bodies are elided as `{}`, `source` identifies the writer (`<caller>` marks event types that have no
+in-tree producer today and are accepted by the reader only), and each line is an
+independent example, so every line shows `"seq":1`; in a real ledger `seq` increases by
+one per appended event. Line parsing (`isStructurallyValidLedgerEvent`) checks structure only and
+does not verify the hash chain line by line. Hand edits are still not safe: after
+cutover the JSONL is rewritten from SQLite, in `file_shadow` mode a divergent file is
+recorded as parity `diverged`, and the first `loadPlan` for a workspace in a process rebuilds
+`plan.json` from the ledger when the tail hash does not match it, unless the ledger
+belongs to a different plan identity (treated as a migration; no rebuild) or replay
+stops at a malformed line (`plan.json` is kept and marked stale instead;
+`src/plan/manager.ts:889-940`). Writers guard appends with separate
+optional checks in `appendLedgerEvent`: `expectedSeq` against the tail `seq`,
+`expectedHash` against the current `plan.json` hash, and, for stale-projection
+recovery only, `expectedLedgerHash` against the tail event's `plan_hash_after`.
+
 ```json
-{"type":"plan_created","phase":1,"data":{...},"ts":"ISO8601"}
-{"type":"task_added","taskId":"1.1","data":{...},"ts":"ISO8601"}
-{"type":"task_removed","taskId":"1.1","phase_id":1,"from_status":"pending","source":"save_plan_tool","payload":{"reason":"...","source":"..."},"ts":"ISO8601"}
-{"type":"task_updated","taskId":"1.1","status":"completed","ts":"ISO8601"}
-{"type":"task_status_changed","taskId":"1.1","status":"completed","ts":"ISO8601"}
-{"type":"task_reordered","taskId":"1.1","afterTaskId":"1.2","ts":"ISO8601"}
-{"type":"phase_completed","phase":1,"source":"phase_complete","ts":"ISO8601"}
-{"type":"snapshot","data":{"plan":{...},"payload_hash":"abc123"},"ts":"ISO8601"}
-{"type":"plan_rebuilt","source":"rebuildPlan","plan_id":"...","payload":{"reason":"ledger_replay_recovery | approved_snapshot_fallback | validation_failure_recovery | ...","phases_count":1,"tasks_count":3},"ts":"ISO8601"}
-{"type":"plan_exported","path":".swarm/plan-export/SWARM_PLAN.json","ts":"ISO8601"}
-{"type":"plan_reset","ts":"ISO8601"}
-{"type":"execution_profile_set","data":{"execution_profile":{...}},"ts":"ISO8601"}
-{"type":"execution_profile_locked","ts":"ISO8601"}
-{"type":"task_status_changed","taskId":"1.1","from_status":"in_progress","to_status":"closed","source":"close_terminal","ts":"ISO8601"}
-{"type":"phase_completed","phase":1,"source":"close_terminal","ts":"ISO8601"}
-{"type":"snapshot","source":"close_terminal","data":{"plan":{...},"payload_hash":"abc123"},"ts":"ISO8601"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_created","source":"initLedger","payload":{"plan_epoch":"<uuid>","plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_added","task_id":"1.1","phase_id":1,"source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_removed","task_id":"1.1","phase_id":1,"from_status":"pending","source":"save_plan_tool","payload":{"reason":"...","source":"save_plan_tool"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_updated","task_id":"1.1","phase_id":1,"source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_status_changed","task_id":"1.1","phase_id":1,"from_status":"in_progress","to_status":"completed","source":"savePlan","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_reordered","task_id":"1.1","phase_id":1,"source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"phase_completed","phase_id":1,"source":"phase_complete","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"snapshot","source":"takeSnapshotEvent","payload":{"plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_rebuilt","source":"rebuildPlan","payload":{"reason":"ledger_replay_recovery","phases_count":1,"tasks_count":3},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_exported","source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"plan_reset","source":"<caller>","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"execution_profile_set","source":"save_plan","payload":{"execution_profile":{}},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"execution_profile_locked","source":"save_plan","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"task_status_changed","task_id":"1.1","phase_id":1,"from_status":"in_progress","to_status":"closed","source":"close_terminal","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"phase_completed","phase_id":1,"source":"close_terminal","plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
+{"seq":1,"timestamp":"2026-01-01T00:00:00.000Z","plan_id":"<plan-id>","event_type":"snapshot","source":"close_terminal","payload":{"plan":{},"payload_hash":"<sha256>"},"plan_hash_before":"<sha256>","plan_hash_after":"<sha256>","schema_version":"1.1.0"}
 ```
+
+Replay notes (`applyEventToPlan`, `src/plan/ledger.ts:2345`): `task_status_changed`
+applies `to_status` to `task_id`; `phase_completed` marks `phase_id` complete;
+`task_removed` drops `task_id`; `plan_reset` clears the plan;
+`execution_profile_set` / `execution_profile_locked` update the plan's
+`execution_profile`; `task_added`, `task_updated`, `task_reordered`,
+`plan_rebuilt`, `plan_exported`, and `snapshot` are audit-only on replay.
 
 ### phase_completed provenance (#3770)
 
@@ -952,6 +989,57 @@ audit.
 **The #2967/#2969 branch changes no fsync behavior** — this section documents
 the policy as-is; the store integrity report above is a read-only audit of
 exactly these file classes' crash residue.
+
+## Plan file locking
+
+Both `update_task_status` and `phase_complete` take a hard lock on `plan.json` before they write. When the lock is still held after the bounded acquire loop, the call returns `success: false` and the guarded plan change is not committed. Both tools load the plan before they take the lock, and that load can repair derived projections, so a blocked call is not guaranteed to leave every file untouched. The lock implementation is in `src/parallel/file-locks.ts`. [architecture.md](architecture.md#file-locking-for-concurrent-write-safety) describes the same mechanism from the control-model side.
+
+### Mechanism
+
+- A lock is an exclusive-create (`wx`) `<sha256>.lck` file under the locks directory. It holds an owner payload with the owner pid, a nonce, the agent name, and the task ID.
+- An acquire makes up to 5 attempts with a short backoff of 10 ms to 80 ms between attempts.
+- An acquire breaks only a lock whose owner pid is provably dead. A lock whose owner process is still alive is never removed because of its age. All agents run inside the same plugin process, so they share one pid.
+- Release is identity-fenced: a lock is unlinked only by its owner.
+- The payload records the agent name and task ID, but a contended acquire returns only `{ acquired: false }` without the holder. The error message therefore cannot name the holder and always reads "another agent (task: unknown)".
+
+### Protected files
+
+| File | Tool | Lock key |
+|------|------|----------|
+| `.swarm/plan.json` | `update_task_status` | `plan.json` |
+| `.swarm/plan.json` | `phase_complete` | `plan.json` |
+
+### `update_task_status`
+
+When two calls contend for `plan.json`, one acquires the lock first, writes, and releases it. The other call normally retries internally (up to 5 attempts with a 10 ms to 80 ms backoff); if a legacy lock is held, it fails at once without retrying. If the holder releases within that window, the second call acquires the lock and also succeeds, one after the other. If the lock is still held after the last attempt, the call returns `success: false` with retry guidance in `recovery_guidance`:
+
+```json
+{
+  "success": false,
+  "message": "Task status write blocked: plan.json is locked by another agent (task: unknown)",
+  "errors": ["Concurrent plan write detected — retry after the current write completes"],
+  "recovery_guidance": "Wait a moment and retry update_task_status. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty, unreadable or malformed lock file is broken automatically once it is more than 5 minutes old."
+}
+```
+
+The caller should retry after a short delay.
+
+### `phase_complete`
+
+`phase_complete` acquires the `plan.json` lock before it commits the phase transition (`src/tools/phase-complete.ts`). When another writer holds the lock:
+
+1. No phase transition or completion event is committed.
+2. The call returns `success: false` with `reason: "PHASE_COMMIT_LOCKED"` and `recovery: { kind: "retry", action: "phase_complete" }`.
+3. A filesystem error while acquiring the lock returns `reason: "PHASE_COMMIT_LOCK_ERROR"` instead.
+
+The `events.jsonl` completion event is appended after the phase transition commits and the `plan.json` lock is released. The append takes its own event-store lock and fails with `CORE_EVENT_STORE_LOCKED` on contention. A failed append does not undo the phase transition; it is reported as a warning in the `phase_complete` result.
+
+### Recovery
+
+- If a lock-holding process crashes, a later acquire breaks the lock once the owner pid is provably dead.
+- A lock file that is empty, unreadable, or malformed (for example, left by a crash before the owner was written) is broken on a later acquire once it is more than 5 minutes old.
+- A lock whose owner pid is alive is never expired by age, so a hung but still running holder keeps the lock until it releases it or the process exits.
+- Beyond the internal 5-attempt acquire loop, Swarm does not retry on contention. The architect receives the error and decides when to retry.
 
 ## Quick Reference
 

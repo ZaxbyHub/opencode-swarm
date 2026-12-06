@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.205.20",
+  "tagCommit": "da3aa2a206446f50d3878b4a98787c3600da9b43",
+  "targetCommitish": "da3aa2a206446f50d3878b4a98787c3600da9b43",
+  "releaseBodySha256": "481b97bcb603a9ab419a247d1309fd3c8c1adf9607e595dd14e217aa37a29b72",
+  "fragments": []
+}

@@ -1431,7 +1431,7 @@ export async function executeSavePlan(
 					'Concurrent plan write detected — retry after the current write completes',
 				],
 				recovery_guidance:
-					'Wait a moment and retry save_plan. The lock will expire automatically if the holding agent fails.',
+					'Wait a moment and retry save_plan. A lock held by a running process never expires; a lock whose owner process has exited is normally broken automatically (up to 5 minutes after a recent break attempt), and an empty, unreadable or malformed lock file is broken automatically once it is more than 5 minutes old.',
 			};
 		}
 		try {

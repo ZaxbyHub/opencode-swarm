@@ -373,6 +373,11 @@ describe('retention registry rows — coverage plumbing', () => {
 			`(:${publicationStart}-${publicationEnd})`,
 		);
 		expect(row.legacyCompatibility).toContain(`(:${legacyLoader})`);
+		const legacyImport = lineOf(
+			pending,
+			/^function ensureDelegationCoordinationImported\(/,
+		);
+		expect(row.legacyCompatibility).toContain(`(:${legacyImport})`);
 
 		const closeStart = lineOf(
 			closeConstants,

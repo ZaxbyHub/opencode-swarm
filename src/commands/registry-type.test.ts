@@ -84,7 +84,6 @@ describe('CommandEntry type', () => {
 				'agents',
 				'history',
 				'config',
-				'config doctor',
 				'config-doctor',
 				'doctor tools',
 				'diagnose',

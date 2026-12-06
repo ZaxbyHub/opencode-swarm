@@ -10,6 +10,13 @@ Global config:
 ~/.config/opencode/opencode-swarm.json
 ```
 
+The global config and the custom prompts directory (`opencode-swarm/`) live in
+`$XDG_CONFIG_HOME/opencode` when `XDG_CONFIG_HOME` is set, otherwise
+`~/.config/opencode`. `OPENCODE_CONFIG_DIR` does not move them: it makes OpenCode
+also read its own config (including `opencode.json`) from that directory, so with it set,
+`bunx opencode-swarm install` writes `opencode.json` to that directory and
+`opencode-swarm.json` plus `opencode-swarm/` to the XDG directory above.
+
 Project config:
 
 ```text
@@ -84,7 +91,7 @@ Generated from `PluginConfigSchema` (`src/config/schema.ts`) - do not edit insid
 | `agents` | record<string, object> | — | Per-agent overrides keyed by agent name for the default swarm (e.g. "architect", "coder"). Multi-swarm setups configure agents under swarms.<id>.agents instead. | src/agents/index.ts:_swarmAgentsMap (+1) |
 | `default_agent` | string | — | Agent set as the primary mode. Omitted: every generated *_architect is primary. Exact generated name (e.g. "local_architect"): only that agent. Base role name (e.g. "coder"): every generated agent with that base role. Unknown strings warn once and fall back to architect primaries. | src/agents/index.ts:getAgentConfigs (+2) |
 | `auto_select_architect` | boolean \| string | — | Auto-select the swarm architect for new sessions instead of OpenCode built-ins. Omitted or false: manual selection (omitted behaves as false). true: enable auto-select and disable built-in build/plan agents. "<architect_name>" (e.g. "mega_architect"): enable targeting one architect in multi-swarm setups. | src/index.ts:initializeOpenCodeSwarm (+1) |
-| `swarms` | record<string, object> | — | Multiple swarms keyed by swarm ID (no underscores allowed). The first swarm, or one named "default", provides the primary architect. | src/agents/index.ts:createAgents (+3) |
+| `swarms` | record<string, object> | — | Multiple swarms keyed by swarm ID (no underscores allowed). Only a swarm keyed "default" gets unprefixed agent names; agents of every other swarm are prefixed with its ID (for example local_architect). | src/agents/index.ts:createAgents (+3) |
 | `max_iterations` | number | 5 | Maximum pipeline iterations per task (1-10). | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `pipeline` | object | — | Pipeline stage/model settings. | src/hooks/system-enhancer.ts:createSystemEnhancerHook (+3) |
 | `phase_complete` | object | — | Phase-completion gate settings. | src/index.ts:initializeOpenCodeSwarm (+3) |
@@ -148,7 +155,7 @@ Generated from `PluginConfigSchema` (`src/config/schema.ts`) - do not edit insid
 | `incremental_verify` | object | — | Incremental verification settings (v6.29). | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `compaction_service` | object | — | Compaction service settings (v6.29). | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `prm` | object | — | PRM (Process Remediation Manager) settings. | src/index.ts:initializeOpenCodeSwarm (+1) |
-| `council` | object (strict) | — | Work Complete Council — parallel four-member verification gate, off by default. | src/agents/index.ts:createSwarmAgents (+3) |
+| `council` | object (strict) | — | Work Complete Council — parallel five-member verification gate, off by default. | src/agents/index.ts:createSwarmAgents (+3) |
 | `parallelization` | object | — | Parallelization (PR 1 dark foundation) — disabled by default; no production code path branches on enabled=true yet. | (inert) |
 | `worktree` | object | — | Worktree isolation policy for parallel coder dispatch lanes (general surface; Lean Turbo keeps its legacy per-mode fields). | src/background/completion-observer.ts:createBackgroundCompletionObserver (+3) |
 | `turbo` | object | — | Turbo execution strategy block (Phase 1). Absent means current behavior unchanged. | src/agents/index.ts:createSwarmAgents (+4) |
@@ -464,7 +471,7 @@ Where the preflight acts:
   (`SWARM_AGENT_MODEL_MISSING_SELECTION`). Primary agents are exempt — the UI
   owns their selection. An unreachable catalog never denies a dispatch
   (fail-open).
-- **`/swarm doctor`:** the `Agent Model Resolution` section lists failing
+- **`/swarm config doctor`:** the `Agent Model Resolution` section lists failing
   selections with their source and class.
 - **Cost bounds:** the catalog fetch is bounded by a 2-second timeout
   (`PROVIDER_LIST_TIMEOUT_MS`), and results are cached per host client for
@@ -491,7 +498,7 @@ without a message on the session, or a chain-config change — after which the
 stale selection reads as absent and the primary is retried. Switching the
 session's agent away from the fallback-scoped role suppresses the override
 while the other agent is active, but the prior role's selection persists
-until the idle window expires). A one-shot `opencode run` turn that already
+until the idle window expires). There is deliberately no in-session way to clear the fallback from code, because the host's model-selection surface cannot distinguish a user re-pick from the session selection. A one-shot `opencode run` turn that already
 failed is not re-driven mid-turn — the host owns the request loop; interactive
 sessions pick up the fallback on their next message, while a failed one-shot
 invocation simply ends.
@@ -1343,6 +1350,46 @@ routing:
 
 Routing skills are merged with scored recommendations, with explicitly routed skills receiving a boosted score (0.9) to prioritize them.
 
+## Guardrails core limits (`guardrails.*`)
+
+Reference for the base guardrail fields, taken from `GuardrailsConfigSchema`
+(`src/config/schema.ts:1202`). Out-of-range values fail schema validation.
+Per-agent overrides live under `guardrails.profiles` (a record of profile
+objects keyed by name); the loop-containment and sandbox fields have their own
+sections below.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `enabled` | boolean | `true` | — | Master switch for optional guardrail enforcement. See [Mandatory lifecycle vs optional enforcement](#mandatory-lifecycle-vs-optional-enforcement-guardrailsenabled-issue-2664). |
+| `max_tool_calls` | number | `200` | 0–1000 | Tool-call budget per agent window. `0` disables the tool-call limit (the check only runs when the value is above 0). |
+| `max_duration_minutes` | number | `30` | 0–480 | Elapsed-time budget per agent window, in minutes. `0` disables the duration limit. |
+| `max_repetitions` | number | `10` | 3–50 | Repetition count at which the repetition limit trips. |
+| `max_consecutive_errors` | number | `5` | 2–20 | Consecutive tool errors at which the error limit trips. |
+| `max_transient_retries` | number | `5` | 0–20 | Declared retry allowance for transient failures. The schema carries no further description. |
+| `warning_threshold` | number | `0.75` | 0.1–0.9 | Fraction of a limit (tool calls, duration, repetitions, errors) at which a soft warning is raised before the hard limit. |
+| `idle_timeout_minutes` | number | `60` | 5–240 | Minutes without a successful tool call at which the idle limit trips. |
+| `no_op_warning_threshold` | number | `15` | 1–100 | Threshold at which the first stage of the no-op (non-writing) warning ladder latches. |
+| `max_coder_revisions` | integer | `5` | 1–20 | Coder revision count at which a `CODER REVISION LIMIT` advisory is pushed telling the architect to escalate or change approach (`src/hooks/guardrails/index.ts:1513`). |
+| `runaway_output_max_turns` | integer | `5` | 1–20 | Consecutive long-output turns without a tool call at which the runaway-output hard STOP guidance is injected (`src/hooks/guardrails/messages-transform.ts:517`). |
+| `block_destructive_commands` | boolean | `true` | — | Block destructive shell commands. |
+| `interpreter_allowed_agents` | string[] | unset | — | Restricts the bash/shell interpreter to the listed agent roles (matched case-insensitively after swarm-prefix stripping). Unset means every agent may use bash/shell. An empty array blocks **all** agents including the architect; omit the field instead. |
+| `shell_audit_log` | boolean | `true` | — | Append every bash/shell invocation, with known secret patterns redacted, to `.swarm/session/shell-audit.jsonl`. |
+| `qa_gates.required_tools` | string[] | `["diff","syntax_check","placeholder_scan","lint","pre_check_batch"]` | — | Declared by the schema as part of the optional `qa_gates` object; the schema carries no further description. |
+| `qa_gates.require_reviewer_test_engineer` | boolean | `true` | — | Declared by the schema as part of the optional `qa_gates` object; the schema carries no further description. |
+
+**Built-in per-role profiles override these base values.** For known roles,
+`resolveGuardrailsConfig` merges `{...config, ...builtInProfile, ...userProfile}`
+(`src/config/schema.ts:1406-1410`), where the built-in profiles come from
+`DEFAULT_AGENT_PROFILES` (`src/config/schema.ts:1145-1196`). A top-level
+`guardrails.max_tool_calls`, `max_duration_minutes`, `max_consecutive_errors`,
+or `warning_threshold` therefore does not change those fields for a role that
+has a built-in profile. For example, `architect` runs with no tool-call or
+duration limit (`0`/`0`), and `coder` runs with `max_tool_calls: 400`,
+`max_duration_minutes: 45`, `max_consecutive_errors: 8`, and
+`warning_threshold: 0.85`. Only an entry under `guardrails.profiles.<role>`
+takes precedence over the built-in profile; the defaults in the table apply to
+roles without one.
+
 ## Guardrails — loop containment (`guardrails`)
 
 Two escalation ladders bound the failure modes where an agent keeps burning
@@ -1430,6 +1477,24 @@ A project that keeps a `.swarm/swarm_communication_debug.md` incident log
   removes exactly ONE closed-or-unclear entry and audits the decision to
   the core events log. Open incidents and the structural sections (header,
   format, open-points lists) are never touched.
+
+### File authority defaults (`authority`)
+
+Each agent role has a default write rule, defined in `src/hooks/guardrails/file-authority.ts` (`DEFAULT_AGENT_AUTHORITY_RULES` and `AUTHORITY_ROLE_CAPABILITIES`). Override them with `authority.rules.<role>`, which accepts fields such as `allowedPrefix`, `blockedPrefix`, `allowedExact`, `blockedExact`, `blockedZones`, and `readOnly`.
+
+| Role | Default write rule |
+|------|--------------------|
+| `architect` | Anywhere except `.swarm/plan.md`, `.swarm/plan.json`, the `generated` and `config` zones, and linter and formatter configuration files. |
+| `coder` | No allowlist: anywhere except `.swarm/` and the `generated` and `config` zones. |
+| `reviewer` | `.swarm/evidence/` and `.swarm/outputs/` only. `src/` and `.swarm/plan.*` are blocked. |
+| `test_engineer` | `tests/`, `test/`, and test-file naming conventions at any depth, plus `.swarm/evidence/`. Other paths under `src/` are blocked. |
+| `docs`, `docs_design`, `designer` | `docs/`, Markdown, MDX, and reStructuredText files, and `.swarm/outputs/`. `docs_design` is also blocked from `src/**` and `lib/**` and may write `reference/traceability.json`. |
+| `critic` | `.swarm/evidence/` only. |
+| `critic_oversight`, `critic_finding_validator` | No direct writes. They change state only through their dedicated tools. |
+| `curator_init`, `curator_phase`, `curator_postmortem`, `curator_consolidation`, `skill_improver`, `spec_writer` | No direct writes. They change state only through their dedicated tools. |
+| `build`, `plan`, `general`, `explore` (OpenCode-native roles) | No swarm role or scope write rules (`DEFAULT_AGENT_AUTHORITY_RULES` in `src/hooks/guardrails/file-authority.ts` gives them empty rule sets). The checks that apply to every agent still apply: the universal deny paths, workspace containment, the symlink block, and the protected verifier configuration files. |
+| `compaction`, `title`, `summary` (OpenCode-native roles) | No authority classification. While `authority.enabled` is true (the default), a direct file write from these roles is denied as an unknown agent (`AUTHORITY_UNKNOWN_AGENT`). |
+| `explorer`, `sme`, `researcher`, `critic_sounding_board`, `critic_drift_verifier`, `critic_hallucination_verifier`, `critic_architecture_supervisor`, `council_generalist`, `council_skeptic`, `council_domain_expert` | Read-only. |
 
 ### File zones and `blockedZones` (architect write authority)
 
@@ -1630,6 +1695,163 @@ extend `PATH` themselves when the macOS sandbox is enabled.
   }
 }
 ```
+
+## Watchdog (`watchdog`)
+
+Two independent hook toggles, defined by `WatchdogConfigSchema`
+(`src/config/schema.ts:1339`). Not to be confused with
+[`lane_liveness_watchdog`](#lane_liveness_watchdog), which is a separate
+top-level key for PR workflow lanes.
+
+| Field | Type | Default | Meaning |
+|-------|------|---------|---------|
+| `watchdog.scope_guard` | boolean | `true` | Enable the scope-guard hook, which blocks non-architect agents from writing outside the declared scope. |
+| `watchdog.delegation_ledger` | boolean | `true` | Enable the delegation-ledger hook, which injects a DELEGATION SUMMARY when the architect resumes. |
+
+## Context budget (`context_budget`)
+
+Defined by `ContextBudgetConfigSchema` (`src/config/schema.ts:415`). The whole
+block is optional; omitted fields take the defaults below.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `enabled` | boolean | `true` | — | Enable the context-budget hook. |
+| `warn_threshold` | number | `0.7` | 0–1 | Context-usage fraction at which the warning threshold applies. |
+| `critical_threshold` | number | `0.9` | 0–1 | Context-usage fraction at which the critical threshold applies. |
+| `model_limits` | record<string, number> | `{}` | each ≥ 1000 | User-authored context-window overrides keyed by `<providerID>/<modelID>`, `<modelID>`, or `default`. An explicit entry outranks the live `model.limit.context` reported by the host, so write one only to ask for a smaller *working* budget than the physical window. |
+| `max_injection_tokens` | number | `4000` | 100–50000 | Token cap for injected context. |
+| `unified_injection_tokens` | number | unset | 100–50000 | Unified per-turn ceiling (tokens) for combined system-enhancer and knowledge-injector injection. Opt-in: only active when explicitly configured. |
+| `tracked_agents` | string[] | `["architect"]` | — | Agents whose context is tracked. |
+| `scoring` | object | unset | — | Optional scoring sub-configuration (`ScoringConfigSchema`). |
+| `enforce` | boolean | `true` | — | Enforce the budget. |
+| `prune_target` | number | `0.7` | 0–1 | Target fraction when pruning. |
+| `preserve_last_n_turns` | number | `4` | 0–100 | Most recent turns kept when pruning. |
+| `recent_window` | number | `10` | 1–100 | Size of the recent-turn window. |
+| `enforce_on_agent_switch` | boolean | `true` | — | Apply enforcement when the active agent changes. |
+| `tool_output_mask_threshold` | number | `2000` | 100–100000 | Tool-output size above which masking applies (consumer: `src/hooks/context-budget.ts:289`). |
+
+### Scoring sub-configuration (`context_budget.scoring`)
+
+`scoring` is optional and off by default. When `scoring.enabled` is `true`, context injection ranks candidates by priority instead of using the default injection path.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `scoring.enabled` | boolean | `false` | — | Enable context scoring and ranking. |
+| `scoring.max_candidates` | number | `100` | 10–500 | Maximum number of items to score. |
+| `scoring.weights` | object | see below | each 0–5 | Per-signal priority weights. Only the eight keys below are read; unknown keys are stripped by the schema. |
+| `scoring.decision_decay` | object | `{ mode: "exponential", half_life_hours: 24 }` | `mode`: `linear` or `exponential`; `half_life_hours`: 1–168 | How quickly a decision's relevance decays. |
+| `scoring.token_ratios` | object | `{ prose: 0.25, code: 0.4, markdown: 0.3, json: 0.35 }` | each 0.1–1.0 | Deprecated and inert. The schema still accepts the key for backward compatibility, but no runtime code reads it. |
+
+Default `scoring.weights`: `phase: 1.0`, `current_task: 2.0`, `blocked_task: 1.5`, `recent_failure: 2.5`, `recent_success: 0.5`, `evidence_presence: 1.0`, `decision_recency: 1.5`, `dependency_proximity: 1.0`.
+
+Token costs, for both normal and scoring accounting, always come from the one canonical estimator (`estimateTokens` in `src/hooks/utils.ts`, a flat 0.33 tokens per character). When the provider reports prompt token usage for an assistant turn, that figure is the anchor: the guard adds estimated tokens for that message's own content and for every message after it, so newly appended content stays estimated (`computeContextUsage` in `src/hooks/context-usage.ts`).
+
+### How the guard behaves
+
+- **What it measures.** The total tokens across every text part of every message in the conversation (prompts, model responses, and injected content), divided by the model's context window. It does not measure only swarm-injected content and does not read `max_injection_tokens`.
+- **Where the window comes from.** The first usable value in this order: a `model_limits` entry for `"<provider>/<model>"`, then `"<model>"`, then `"default"`; the context window the OpenCode host reports for the live model (`model.limit.context`, already specific to the provider); the static fallback table in `src/hooks/model-limits.ts`; and `128000` when nothing else is known. Set a `model_limits` entry only to impose a smaller working budget than the model's real window.
+- **Warning threshold.** At `warn_threshold` (0.7) of the window, for example about 89,600 tokens on a 128k model, the architect receives an advisory recommending a summary offload to `.swarm/context.md`. Execution continues.
+- **Critical threshold.** At `critical_threshold` (0.9), for example about 115,200 tokens on a 128k model, the architect receives a critical alert recommending `/swarm handoff`. With `enforce: true` (the default) the guard also trims the outgoing request.
+- **Enforcement.** Crossing the critical threshold masks eligible completed tool outputs and prunes lower-priority messages toward `prune_target` of the window. A tool output is eligible when it is older than `recent_window` turns or longer than `tool_output_mask_threshold` characters, and it sits in a turn not protected by `preserve_last_n_turns`. Pruning is best effort: it stops at the target or when no eligible message remains.
+- **Only the outgoing request changes.** Masking and pruning act on the message array sent to the provider for the current turn. The stored conversation, `.swarm/` artifacts, and tool results on disk are never rewritten, and a masked tool output is only a placeholder in that request. The guard never blocks or aborts execution.
+- **Repetition.** The warning text is prepended to the current user message on every turn above the threshold, with no once-per-session suppression. Masking and pruning re-apply on each turn while usage stays above the critical threshold.
+- **Audience.** Only the architect receives the warnings (`tracked_agents` defaults to `["architect"]`).
+- **Independent of compaction.** The guard does not interact with `compaction.auto`, which has its own configuration.
+- **Status check.** The architect can call the `context_status` tool at any time to read tokens used, the model limit, usage percent, threshold state, model ID, and provider. It triggers no advisory and changes no state, and it works even when `context_budget.enabled` is `false`.
+- **Disabling.** Set `context_budget.enabled: false`.
+
+### Example: aggressive settings for long sessions
+
+The `model_limits` entry below is an intentional 128k working-budget cap, not a default. Drop it to use the model's real window.
+
+```json
+{
+  "context_budget": {
+    "enabled": true,
+    "max_injection_tokens": 2000,
+    "warn_threshold": 0.5,
+    "critical_threshold": 0.75,
+    "enforce": true,
+    "prune_target": 0.6,
+    "preserve_last_n_turns": 2,
+    "recent_window": 5,
+    "tracked_agents": ["architect"],
+    "enforce_on_agent_switch": true,
+    "model_limits": { "default": 128000 },
+    "tool_output_mask_threshold": 1500,
+    "scoring": {
+      "enabled": true,
+      "max_candidates": 50,
+      "weights": { "phase": 1.5, "current_task": 3.0, "recent_failure": 3.0, "recent_success": 0.3, "decision_recency": 2.0 },
+      "decision_decay": { "mode": "linear", "half_life_hours": 12 }
+    }
+  }
+}
+```
+
+## Summaries (`summaries`)
+
+Defined by `SummaryConfigSchema` (`src/config/schema.ts:634`): summarization of
+large tool outputs, retrievable later with `retrieve_summary`.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `enabled` | boolean | `true` | — | Enable summary generation. |
+| `threshold_bytes` | number | `16384` | 1024–1048576 | Output size in bytes above which an output is summarized. |
+| `max_summary_chars` | number | `1000` | 100–5000 | Maximum characters in a generated summary. |
+| `max_stored_bytes` | number | `10485760` | 10240–104857600 | Maximum total bytes of stored summaries. |
+| `retention_days` | number | `7` | 1–365 | Days stored summaries are kept. |
+| `exempt_tools` | string[] | `["retrieve_summary","retrieve_lane_output","task","read","dispatch_lanes","dispatch_lanes_async","collect_lane_results","parse_lane_candidates"]` | — | Additional tools whose output is never summarized. The built-in `SUMMARIZER_EXEMPT_TOOL_NAMES` list (`src/config/constants.ts:463`, shown as this field's default) is an always-exempt floor that applies regardless of configuration: names you configure are added on top of it, and narrowing or emptying this array cannot remove a floor entry (`src/hooks/tool-summarizer.ts:61-71`). |
+
+## Tool output truncation (`tool_output`)
+
+Optional block (`src/config/schema.ts:4413`) controlling truncation of tool
+output.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `truncation_enabled` | boolean | `true` | — | Enable or disable truncation. |
+| `max_lines` | number | `150` | 10–500 | Maximum output lines kept. |
+| `per_tool` | record<string, number> | unset | — | Per-tool overrides of the line limit, keyed by tool name (consumer: `src/index.ts:5555`, falls back to `max_lines`). |
+| `truncation_tools` | string[] | unset | — | Tools to apply truncation to. When unset: `diff`, `symbols`, `bash`, `shell`, `test_runner`, `lint`, `pre_check_batch`, `complexity_hotspots`, `pkg_audit`, `sbom_generate`, `schema_drift`. |
+
+Truncation runs only when a `tool_output` block is present in your config. The block has no default, so without it no tool output is truncated. A `per_tool` entry only takes effect for a tool that is in the effective `truncation_tools` set. When an output is truncated, the head lines and a 10-line tail are kept, and a footer is appended:
+
+```text
+[... N lines omitted ...]
+Tool: <tool name>
+Use /swarm retrieve <id> to get the full content
+```
+
+`retrieve_summary` (and `/swarm retrieve`) supports paginated retrieval through `offset` and `limit`. Retrieval and lane tools are always exempt from summarization, because summarizing them would destroy the references needed to recover their full outputs.
+
+## Plan cursor (`plan_cursor`)
+
+Defined by `PlanCursorConfigSchema` (`src/config/schema.ts:1434`): injection of
+a compressed plan cursor instead of the full phase markdown.
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `enabled` | boolean | `true` | — | When true, inject the compressed plan cursor instead of full phase markdown. |
+| `max_tokens` | number | `1500` | 500–4000 | Maximum tokens for the cursor output. |
+| `lookahead_tasks` | number | `2` | 0–5 | Number of upcoming tasks beyond the current task to include. |
+
+The cursor holds the current phase summary, the full current task, and up to `lookahead_tasks` upcoming tasks. Earlier phases are reduced to one-line summaries. Set `lookahead_tasks` to `0` to show only the current task.
+
+All three controls apply on both context-injection paths (the default path and the opt-in `context_budget.scoring` ranking path) and in the context-budget report's token accounting. Setting `enabled` to `false` suppresses the cursor block and leaves the other injections unchanged: the phase header line on the default path, and the phase and current-task candidates on the scoring path. The full plan text is never injected in its place.
+
+When the cursor exceeds `max_tokens`, the compact rebuild reduces lookahead to one task and collapses earlier phases to one-line summaries. A phase marked `[BLOCKED]` appears as a one-line `## Phase N [BLOCKED]` summary in both renders. That summary is reserved ahead of generic budget truncation, so it is not dropped while it fits within `max_tokens`. Only when the summary alone cannot fit the bound does the bound win, as for every section.
+
+## System enhancer (`hooks.system_enhancer`)
+
+`system_enhancer` is a boolean feature flag inside the `hooks` block
+(`HooksConfigSchema`, `src/config/schema.ts:315`), default `true`. It has no
+sub-fields of its own. The system-enhancer hook is active unless the value is
+`false` (`src/hooks/system-enhancer.ts:1088`); when active it injects current
+phase, task, and decision context into agent system prompts. The related
+injection budget is `context_budget.max_injection_tokens` /
+`context_budget.unified_injection_tokens` above, and the plan-cursor injection
+is controlled by `plan_cursor`.
 
 ## PRM
 
@@ -2036,7 +2258,7 @@ Distinct from the Work Complete Council above. Where the Work Complete Council i
 
 The three council agents derive their models from the `reviewer`, `critic`, and `sme` swarm config entries respectively (generalist→reviewer, skeptic→critic, domain_expert→SME). They have no tools — for General Council dispatch, the architect runs `web_search` 1–3 times before dispatch and passes the results in. Separately, SME agents may call `web_search` directly for external skill/source research when `council.general.enabled=true` and a Tavily or Brave API key is configured (Keenable works without a key).
 
-Triggered by `/swarm council <question>` (see [Commands](commands.md#swarm-council-question---spec-review)) or offered as an early workflow option in MODE: BRAINSTORM (Phase 1b) and MODE: PLAN before `save_plan` when enabled.
+Triggered by `/swarm council <question>` (see [Commands](commands.md#swarm-council)) or offered as an early workflow option in MODE: BRAINSTORM (Phase 1b) and MODE: PLAN before `save_plan` when enabled.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -2087,6 +2309,66 @@ Triggered by `/swarm council <question>` (see [Commands](commands.md#swarm-counc
 
 > **Reduced-council warning.** If `council.general.enabled` is `true` but you have disabled `reviewer`, `critic`, or `sme` in `agents`, the corresponding council role (`council_generalist`, `council_skeptic`, or `council_domain_expert` respectively) will not be registered and a deferred warning will be emitted. Re-enable the base agent or accept a reduced council. This warning is replayed when you run `/swarm diagnose`.
 
+## Knowledge settings (`knowledge`)
+
+Field reference for `KnowledgeConfigSchema` (`src/config/schema.ts:1651`).
+Behavior is described in [Knowledge System](knowledge.md); this table lists only
+what the schema declares. The nested `realtime_learning_nudge` fields are
+documented under [Real-Time Learning Nudges](#real-time-learning-nudges).
+
+| Field | Type | Default | Range | Meaning |
+|-------|------|---------|-------|---------|
+| `enabled` | boolean | `true` | — | Enable or disable the knowledge system entirely. |
+| `swarm_max_entries` | number | `100` | 1–10000 | Maximum entries kept in the per-project swarm store. |
+| `hive_max_entries` | number | `200` | 1–100000 | Maximum entries kept in the cross-project hive store. |
+| `auto_promote_days` | number | `90` | 1–3650 | Days after which a swarm entry is eligible for auto-promotion to the hive. |
+| `max_inject_count` | number | `5` | 0–50 | Maximum knowledge entries injected into context per phase. |
+| `delegate_max_inject_count` | number | `8` | 0–50 | Maximum knowledge directives injected into a delegated subagent's prompt. |
+| `inject_char_budget` | number | `2000` | 200–10000 | Maximum total characters for the whole injection block (preamble, lessons, run memory, rejected warnings). |
+| `context_budget_threshold` | integer | unset | > 0 | Minimum headroom, in characters, required for knowledge injection; injection is skipped when remaining headroom is below it. Unset uses 300. |
+| `max_lesson_display_chars` | number | `120` | 40–280 | Maximum display characters per lesson at injection time; truncation only, the stored lesson is never modified. |
+| `dedup_threshold` | number | `0.6` | 0–1 | Jaccard bigram threshold for near-duplicate detection. |
+| `scope_filter` | string[] | `["global"]` | — | Scope tags included when filtering lessons for injection. |
+| `hive_enabled` | boolean | `true` | — | Enable the hive (cross-project) tier for reading and promotion. |
+| `rejected_max_entries` | number | `20` | 1–1000 | Maximum rejected lessons retained in the rejected log. |
+| `validation_enabled` | boolean | `true` | — | Enable structural, content, and semantic validation of new lessons. |
+| `evergreen_confidence` | number | `0.9` | 0–1 | Confidence above which a lesson is treated as evergreen. |
+| `evergreen_utility` | number | `0.8` | 0–1 | Utility score above which a lesson is retained without review. |
+| `low_utility_threshold` | number | `0.3` | 0–1 | Utility score below which a lesson is flagged for potential removal. |
+| `min_retrievals_for_utility` | number | `3` | 1–100 | Minimum retrieval events before utility scoring applies. |
+| `receipt_close_grace_days` | integer | `7` | 0–3650 | Days closed V2 receipt membership is retained after phase closure. |
+| `schema_version` | integer | `1` | ≥ 1 | Schema version of the knowledge store format. |
+| `directive_min_confidence` | number | `0.75` | 0–1 | Confidence above which a tool/agent match strongly boosts ranking. |
+| `same_project_weight` | number | `1.0` | 0–5 | Weighted scoring: multiplier for encounters from the source project. |
+| `cross_project_weight` | number | `0.5` | 0–5 | Weighted scoring: multiplier for encounters from other projects. |
+| `min_encounter_score` | number | `0.1` | 0–1 | Weighted scoring: minimum encounter score floor. |
+| `initial_encounter_score` | number | `1.0` | 0–5 | Weighted scoring: initial score for newly promoted hive entries. |
+| `encounter_increment` | number | `0.1` | 0–1 | Weighted scoring: score increment per encounter. |
+| `max_encounter_score` | number | `10.0` | 1–20 | Weighted scoring: maximum encounter score cap. |
+| `default_max_phases` | integer | `10` | > 0 | Default N-phase TTL for knowledge entries. |
+| `todo_max_phases` | integer | `3` | > 0 | N-phase TTL for `todo` category entries. |
+| `sweep_enabled` | boolean | `true` | — | Enable the age-based sweep of stale entries. |
+| `confidence_floor_action` | `none` \| `demote` \| `quarantine` | `demote` | — | Action for an entry sitting at the confidence floor (0.1) with a net-negative outcome signal. `demote` strips the retrieval status boost (reversible); `quarantine` routes through quarantine; `none` keeps the legacy no-op behavior. |
+| `confidence_floor_min_outcomes` | integer | `3` | ≥ 0 | Minimum total outcome-evidence count before acting on a floor entry. |
+| `confidence_floor_signal_threshold` | number | `0` | -1–1 | Outcome-signal threshold below which a floor entry is acted on. |
+| `contradiction_threshold_action` | `tag_only` \| `quarantine` | `quarantine` | — | Action when an entry's contradicted count crosses the threshold within the window. `tag_only` keeps legacy behavior (curator tags only); `quarantine` auto-quarantines. |
+| `contradiction_quarantine_threshold` | integer | `3` | > 0 | Number of `contradicted` events within the window that fires the action. |
+| `contradiction_quarantine_window_days` | integer | `30` | > 0 | Window, in days, for counting `contradicted` events. |
+| `promoted_demotion_min_negative_phases` | integer | `3` | > 0 | Consecutive net-negative phase evaluations required to demote a `promoted` entry to `established`. |
+| `promoted_demotion_signal_threshold` | number | `-0.3` | -1–1 | Outcome-signal threshold at or below which a promoted entry's negative-phase count increments. Defaults to `OUTCOME_BLOCK_THRESHOLD`, the same value that blocks promotion. |
+| `promotion_min_terminal_applications` | number | `1` | 0–100 | Minimum independent validated terminal-application receipts for the `validated_terminal_applications` promotion gate. The default `1` activates the gate; `0` opts out (neither credits nor blocks). |
+| `promotion_min_distinct_cohorts` | number | `0` | 0–50 | Minimum distinct canonical cohort ids among those receipts. |
+| `promotion_require_actionable` | boolean | `true` | — | Require an actionable directive before promotion; see the [Real-Time Learning Nudges](#real-time-learning-nudges) table below. |
+| `realtime_learning_nudge.*` | object | see section | — | Architect-only in-session learning nudge (`enabled`, `first_after_tool_calls`, `repeat_after_tool_calls`). |
+| `retrieval.mmr_lambda` | number | `0.5` | 0–1 | MMR diversity trade-off: 1 is pure relevance, 0 is pure diversity. The optional `retrieval` object is unset unless configured. |
+| `retrieval.cold_start_bonus` | number | `0.08` | 0–0.5 | Additive exploration bonus for brand-new, never-applied entries. |
+| `retrieval.cold_start_max_age_phases` | integer | `3` | 0–100 | Maximum age (phases) for an entry to still earn the cold-start bonus. |
+| `retrieval.synonym_min_cooccurrence` | integer | `3` | 1–100 | Tag co-occurrence count at or above which a pair is treated as synonyms. |
+| `retrieval.synonym_map_max_pairs` | integer | `500` | 1–10000 | Hard cap on retained synonym pairs (LRU-evicted by recency). |
+| `enrichment.max_calls_per_day` | integer | `30` | 0–1000 | Dedicated daily quota for LLM enrichment of plain-prose lessons into v3 directives. |
+| `enrichment.quota_window` | `utc` \| `local` | `utc` | — | Day boundary used by the enrichment quota. |
+| `enrichment.batch_size` | integer | unset | 1–100 | Optional enrichment batch size. |
+
 ## Real-Time Learning Nudges
 
 Architect sessions can receive a cadence-bounded learning nudge while work is
@@ -2115,7 +2397,7 @@ auto-activate skills.
 | `knowledge.realtime_learning_nudge.first_after_tool_calls` | number | `10` | First total session tool-call count that can trigger the nudge. |
 | `knowledge.realtime_learning_nudge.repeat_after_tool_calls` | number | `25` | Minimum additional tool calls before the same session can be nudged again. |
 | `knowledge.receipt_close_grace_days` | integer | `7` | Retains resolved V2 receipt membership for this many days after durable phase closure before archival/compaction eligibility. Accepts `0`-`3650`; live or unresolved membership is never age-evicted. |
-| `knowledge.promotion_require_actionable` | boolean | `true` | Enforces the actionability floor on **every** hive-promotion path — automatic promotion, `/swarm promote <text>`, and `/swarm promote --from-swarm <id>`. A lesson is promotable only if it carries at least one predicate (`required_actions`, `forbidden_actions`, `verification_checks`) **and** at least one scope (`applies_to_tools`, `applies_to_agents`). See [the promote command](./commands.md#swarm-promote---category-cat---from-swarm-id-actionability-flags-text) for the flags that supply them. |
+| `knowledge.promotion_require_actionable` | boolean | `true` | Enforces the actionability floor on **every** hive-promotion path — automatic promotion, `/swarm promote <text>`, and `/swarm promote --from-swarm <id>`. A lesson is promotable only if it carries at least one predicate (`required_actions`, `forbidden_actions`, `verification_checks`) **and** at least one scope (`applies_to_tools`, `applies_to_agents`). See [the promote command](./commands.md#swarm-promote) for the flags that supply them. |
 | `knowledge.promotion_min_terminal_applications` | number | `1` | Minimum independent validated terminal-application receipts required for promotion (issue #3820). Default 1 activates the application-evidence gate on every hive-promotion route; set `0` to opt out of this gate (which weakens provenance enforcement). Legacy records receive no synthetic credit. |
 
 ### Instruction cache key and invalidation inputs (issue #2672)
@@ -2440,6 +2722,28 @@ Each source in `sources` must match `DiscoverySourceSchema`:
 | `location` | string | Yes | — | Source URL, file path, or identifier |
 | `enabled` | boolean | No | `true` | Whether this source is active |
 | `trust_level` | `"low" \| "medium" \| "high"` | No | `"low"` | Trust level for gate modulation |
+
+### Validation pipeline
+
+Every candidate passes three gates before it enters quarantine (`src/services/external-skill-validator.ts`):
+
+| Gate | Name | Checks |
+|------|------|--------|
+| 1 | Prompt injection scan | 12 regex patterns plus an invisible-format-character check, covering hidden system directives, role hijacking, and instruction-override attempts. |
+| 2 | Unsafe instruction scan | 25 patterns covering shell commands, file system attacks, network exfiltration, and privilege escalation. |
+| 3 | Provenance integrity | SHA-256 format and content-hash verification, a `fetched_at` timestamp that is neither in the future nor stale, source URL validity, and a publisher value. |
+
+Trust level modulates the result at discovery time: `low` promotes warning-severity findings to errors, while `medium` and `high` leave warnings advisory. Error-severity findings always block, whatever the trust level. `external_skill_promote` is stricter: it re-validates every candidate at `low` trust regardless of the configured level, so a candidate that has warnings can pass discovery at `medium` or `high` trust and still be refused at promotion (`src/tools/external-skill-promote.ts:622-632`).
+
+### Security properties and limits
+
+- All candidates stay quarantined until a human reviews and promotes them. `external_skill_promote` requires user approval, and there is no auto-promotion.
+- No network call is made until `curation_enabled` is `true`.
+- The promote step re-runs all three gates against the stored content (TOCTOU re-validation), and a content-hash mismatch blocks promotion.
+- A fetch request must match a configured source by origin and path boundary.
+- Fetches and discovery are bounded by `max_concurrent_fetches` (5), `max_candidates_per_discovery` (50), `max_bytes_per_candidate`, and `max_candidates`.
+- Detection uses static regex patterns only; there is no LLM-based detection.
+- Candidates are not cryptographically signed, and there is no batch import.
 
 ### Available tools
 

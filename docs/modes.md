@@ -105,7 +105,7 @@ All tuning still lives in config (every field optional):
 }
 ```
 
-> **Defaults note:** `locked` defaults to `false` (runtime toggle available). `permission_policy.protected_paths` has 20 defaults including `.github/workflows`, `.swarm/`, lockfiles, `CHANGELOG.md`, and guardrail paths; the two shown above are the minimal override.
+> **Defaults note:** `locked` defaults to `false` (runtime toggle available). `permission_policy.protected_paths` has 21 defaults including `.github/workflows`, `.swarm/`, lockfiles, `CHANGELOG.md`, and guardrail paths; the two shown above are the minimal override.
 
 #### Modes
 
@@ -243,6 +243,8 @@ Persistent. Controls hook overhead at session init.
 
 Enables slop-detector and incremental-verify hooks. Maximum safety for security-sensitive projects or production deploys. Higher latency per message due to added validation passes.
 
+`strict` also selects the **strict planning ceremony** as the repository default planning profile (`src/plan/planning-profile.ts:resolveRepositoryDefaultPlanningProfile`; the mode is passed in from `src/agents/index.ts` when the architect prompt is built). Under the strict ceremony the architect must require an effective spec, run the complete clarification funnel, present the unified QA/execution questionnaire, wait for your answers, exact-bind those choices, and persist `planning_profile: "strict"` in the plan's execution profile. Every other `execution_mode` resolves to the `balanced` planning profile (no full questionnaire, no spec required solely as ceremony). The mode is only a default: a `planning_profile` supplied on `save_plan`, or one already persisted in the plan's execution profile, takes precedence; a locked legacy execution profile with no `planning_profile` field resolves to strict regardless of `execution_mode`, and the field is not written because adding it would change the profile hash.
+
 ### `balanced` (default)
 
 Standard hooks. Appropriate for most projects.
@@ -335,7 +337,7 @@ Key characteristics:
 - **Lane planning layer** — Lean Turbo runs on top of existing session modes; it does not replace them
 - **Parallel coder execution** — multiple coders dispatched simultaneously, each working in their own declared-scope lane
 - **File-conflict partitioning** — tasks assigned to lanes based on declared scopes and file conflict analysis
-- **Config-driven** — enabled via `turbo.strategy: "lean"` in config; `/swarm turbo lean on` activates it for the session
+- **Activation** — `/swarm turbo lean on` activates it for the session; with `turbo.strategy: "lean"` in config, `/swarm turbo on` starts Lean instead of standard Turbo
 - **Stage B model** — Lean Turbo does not change the per-task Stage B rule: a task, in a lane or not, needs Stage B (reviewer + test_engineer) before `update_task_status(completed)` exactly when it would without Lean Turbo; the phase reviewer and critic add a holistic gate at phase end.
 
 ### Comparison with Standard Turbo
@@ -344,7 +346,7 @@ Key characteristics:
 |--------|---------------|------------|
 | Stage B | Same per-task rule as without Turbo | Same per-task rule as without Turbo; phase-end reviewer/critic add a holistic gate |
 | Coder execution | Single coder | Multiple coders in parallel lanes |
-| Activation | `/swarm turbo on` (session toggle) | `turbo.strategy: "lean"` in config + `/swarm turbo lean on` |
+| Activation | `/swarm turbo on` (session toggle) | `/swarm turbo lean on`, or `/swarm turbo on` with `turbo.strategy: "lean"` in config |
 | Scope handling | No scope analysis | Partitioned by file-conflict analysis |
 | Degradation | N/A (single flow) | Degraded tasks fall back to standard serial flow |
 | Full-Auto composition | Independent | Subject to Full-Auto permission policy; Full-Auto paused/terminated blocks lean runner |
@@ -676,8 +678,8 @@ The same fields are also available under `worktree.runtime_isolation` with ident
 
 ### See also
 
-- [Configuration — `runtime_isolation`](configuration.md#turbolean-runtime_isolation--per-lane-runtime-isolation-settings)
-- [`/swarm lanes` — Runtime profile state](commands.md#swarm-lanes---runtime-profile-state)
+- [Configuration — `runtime_isolation`](configuration.md#turboleanruntime_isolation--per-lane-runtime-isolation-settings)
+- [`/swarm lanes` — Runtime profile state](commands.md#swarm-lanes)
 
 ---
 

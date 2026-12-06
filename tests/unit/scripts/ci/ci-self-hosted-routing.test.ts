@@ -70,12 +70,13 @@ function canUseGitHubHosted(runsOn: string): boolean {
 }
 
 /*
- * The two sanctioned spellings, pinned exactly. A pull_request-triggered job
+ * The sanctioned spellings, pinned exactly. A pull_request-triggered job
  * may reach the runner ONLY through one of these; anything else — including a
  * plausible-looking inversion such as
  * `merge_group && 'ubuntu-latest' || 'self-hosted'`, which keeps a
  * GitHub-hosted label reachable but puts the RUNNER on the untrusted leg — is
- * rejected. Adding a third shape must be a deliberate edit here.
+ * rejected. Adding a shape must be a deliberate edit here. The truth table of
+ * each shape is evaluated in ci-unit-matrix-router.test.ts.
  */
 const RUNNER_LABELS = `fromJSON('["self-hosted","Linux","X64"]')`;
 const MAC_RUNNER_LABELS = `fromJSON('["self-hosted","macOS","ARM64"]')`;
@@ -87,10 +88,20 @@ const SANCTIONED_ROUTER_SHAPES: string[] = [
 	// matrix cells move; every other leg (pull_request, and Windows always)
 	// falls through to the GitHub-hosted matrix.os label.
 	`github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && ${RUNNER_LABELS} || github.event_name == 'merge_group' && matrix.os == 'macos-latest' && ${MAC_RUNNER_LABELS} || matrix.os`,
+	// macOS-only matrix job (`unit`), bounded and inert by default: only the
+	// merge_group leg of macOS shards 1-3 moves, and only while the repository
+	// variable UNIT_MAC_POOL is 'on'. The Linux cells stay GitHub-hosted (the
+	// self-hosted Linux hosts ran these shards past the job's time ceiling), so
+	// unlike the two-OS shape above there is no ubuntu clause.
+	`github.event_name == 'merge_group' && matrix.os == 'macos-latest' && vars.UNIT_MAC_POOL == 'on' && matrix.shard <= 3 && ${MAC_RUNNER_LABELS} || matrix.os`,
 ];
 
 function usesSanctionedRouterShape(runsOn: string): boolean {
-	return SANCTIONED_ROUTER_SHAPES.some((shape) => runsOn.includes(shape));
+	// Whole-expression equality: a job reaches the pool through a sanctioned
+	// shape verbatim, never by merely containing one as a substring.
+	const inner = /^\$\{\{(.*)\}\}$/.exec(runsOn.trim());
+	const expression = inner ? inner[1].trim() : '';
+	return SANCTIONED_ROUTER_SHAPES.includes(expression);
 }
 
 /*
@@ -255,6 +266,26 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 		expect(runsOn).toContain('ubuntu-latest');
 	});
 
+	test('host-contract-check isolates its bun cache on self-hosted runners', () => {
+		const steps =
+			parseWorkflow('host-contract-check.yml').jobs?.check?.steps ?? [];
+		const isolationStep = steps[0];
+		expect(isolationStep?.name).toBe('Isolate temp dir on self-hosted runners');
+		expect(isolationStep?.if).toBe("runner.environment == 'self-hosted'");
+		expect(isolationStep?.shell).toBe('bash');
+		expect(String(isolationStep?.run).trim().split('\n')).toEqual([
+			'echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"',
+			'echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
+			'echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
+		]);
+		const cache = steps.find(
+			(step: { name?: string }) => step.name === 'Cache bun dependencies',
+		);
+		expect(cache?.with?.path).toBe(
+			"${{ env.BUN_CACHE || '~/.bun/install/cache' }}",
+		);
+	});
+
 	test('release publishing stays on GitHub-hosted runners', () => {
 		// npm trusted publishing (OIDC provenance) does not support self-hosted
 		// runners, and these jobs carry publish credentials — a self-hosted
@@ -346,12 +377,11 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 
 	test('the runner-routed ci.yml jobs are the declared set', () => {
 		// Guards the migration's scope. A new runner-routed job in ci.yml must be
-		// a deliberate edit here. `unit` and `smoke` are deliberately NOT routed:
-		// in the first routed queue run the self-hosted Linux hosts ran unit
-		// shards at 29-40+ min against the 40-minute ceiling (two of six shards
-		// were killed at the limit) and could not finish smoke inside its
-		// 15-minute window, and the self-hosted macs fail a broad class of
-		// subprocess-spawning suites. Both stay GitHub-hosted until root-caused.
+		// a deliberate edit here. `unit` is routed for its macOS merge_group leg
+		// only (pinned by the per-leg test below). `smoke` is deliberately NOT
+		// routed: in the first routed queue run the self-hosted Linux hosts
+		// could not finish it inside its 15-minute window, and its macOS leg has
+		// not been re-proven on the pool since the runner state changed.
 		const jobs = Object.entries<any>(parseWorkflow('ci.yml').jobs ?? {});
 		const routed = jobs
 			.filter(([, job]) => canUseSelfHosted(runsOnOf(job)))
@@ -365,18 +395,46 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			'package-check',
 			'quality',
 			'security',
+			'unit',
 		]);
 	});
 
-	test('the unit and smoke matrices stay fully GitHub-hosted', () => {
-		// No per-event routing at all: every OS cell of both jobs uses the
-		// GitHub-hosted label on every trigger. A routed cell here reintroduces
-		// the 40-minute-ceiling kills (Linux unit shards) and the subprocess
-		// test-class failures (mac unit shards) observed in the first routed run.
+	test('the smoke matrix stays fully GitHub-hosted', () => {
+		// No per-event routing at all: every OS cell uses the GitHub-hosted
+		// label on every trigger. Routing a cell here needs its own probe of
+		// smoke's real step list on the pool first.
 		const jobs = Object.entries<any>(parseWorkflow('ci.yml').jobs ?? {});
-		for (const name of ['unit', 'smoke']) {
-			const runsOn = runsOnOf(jobs.find(([jobName]) => jobName === name)?.[1]);
-			expect(runsOn, `${name} runs-on`).toBe('${{ matrix.os }}');
+		const runsOn = runsOnOf(jobs.find(([jobName]) => jobName === 'smoke')?.[1]);
+		expect(runsOn, 'smoke runs-on').toBe('${{ matrix.os }}');
+	});
+
+	test('unit routes only macOS merge-queue shards 1-3, behind the pool switch', () => {
+		// The whole router, verbatim. The truth table (which cells reach the
+		// pool, and that unset keeps everything GitHub-hosted) is proven in
+		// ci-unit-matrix-router.test.ts.
+		const jobs = Object.entries<any>(parseWorkflow('ci.yml').jobs ?? {});
+		const runsOn = runsOnOf(jobs.find(([jobName]) => jobName === 'unit')?.[1]);
+		expect(runsOn).toBe(
+			`\${{ github.event_name == 'merge_group' && matrix.os == 'macos-latest' && vars.UNIT_MAC_POOL == 'on' && matrix.shard <= 3 && ${MAC_RUNNER_LABELS} || matrix.os }}`,
+		);
+	});
+
+	test('a routed expression that merely contains a sanctioned shape is rejected', () => {
+		// Negative control for the sweep above. Both mutations keep the
+		// sanctioned shape as a substring; the first additionally reaches the
+		// pool on `push`. A substring match would accept both.
+		for (const shape of SANCTIONED_ROUTER_SHAPES) {
+			expect(usesSanctionedRouterShape(`\${{ ${shape} }}`)).toBe(true);
+			const reachesPoolOnPush = `github.event_name == 'push' && ${RUNNER_LABELS} || ${shape}`;
+			expect(reachesPoolOnPush.includes(shape)).toBe(true);
+			expect(
+				usesSanctionedRouterShape(`\${{ ${reachesPoolOnPush} }}`),
+				`pool-on-push mutation of: ${shape}`,
+			).toBe(false);
+			expect(
+				usesSanctionedRouterShape(`\${{ ${shape} || 'ubuntu-latest' }}`),
+				`trailing disjunction of: ${shape}`,
+			).toBe(false);
 		}
 	});
 
@@ -415,6 +473,18 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			// one host and concurrent installs corrupted it (FileNotFound during
 			// cache copy in two merge-group batches), so each job gets its own.
 			expect(first.run).toContain('BUN_CACHE=$RUNNER_TEMP/bun-cache');
+			// BUN_CACHE only names the actions/cache archive path; `bun install`
+			// itself reads BUN_INSTALL_CACHE_DIR (issue #3999). Without it every
+			// job on a host still writes the live ~/.bun/install/cache even
+			// though the archive is restored elsewhere.
+			// Pin the whole line: a substring check also passes for a longer path
+			// or for an echo that never reaches GITHUB_ENV.
+			const runLines = String(first.run)
+				.split('\n')
+				.map((l) => l.trim());
+			expect(runLines, `${name} exports BUN_INSTALL_CACHE_DIR`).toContain(
+				'echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
+			);
 		}
 	});
 });

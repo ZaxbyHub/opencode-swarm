@@ -92,7 +92,7 @@ import {
 } from './session/snapshot-store.js';
 import { maybeSuggestWorktreeLink } from './session/worktree-link-suggestion.js';
 import { AgentRunContext } from './state/agent-run-context.js';
-import { telemetry } from './telemetry.js';
+import { noteTelemetrySessionProject, telemetry } from './telemetry.js';
 import * as logger from './utils/logger';
 import { canonicalAttributionPath } from './utils/path';
 
@@ -641,12 +641,6 @@ export interface AgentSessionState {
 	phaseAgentsDispatched: Set<string>;
 	/** Set of agents dispatched in the most recently completed phase (persisted across phase reset) */
 	lastCompletedPhaseAgentsDispatched: Set<string>;
-
-	// Model Fallback (v6.33)
-	/** Current index into the fallback_models array (0 = primary model, incremented on transient failure) */
-	model_fallback_index: number;
-	/** Flag set when all fallback models have been exhausted */
-	modelFallbackExhausted: boolean;
 
 	// Turbo Mode (v6.26)
 	/** Session-scoped Turbo Mode flag for controlling LLM inference speed */
@@ -2711,9 +2705,6 @@ export function startAgentSession(
 		fullAutoInteractionCount: 0,
 		fullAutoDeadlockCount: 0,
 		fullAutoLastQuestionHash: null,
-		// Model Fallback (v6.33)
-		model_fallback_index: 0,
-		modelFallbackExhausted: false,
 		// Bounded Coder Revisions (v6.33)
 		coderRevisions: 0,
 		revisionLimitHit: false,
@@ -2915,6 +2906,14 @@ export function ensureAgentSession(
 	directory?: string,
 ): AgentSessionState {
 	const now = Date.now();
+	// Multi-project telemetry routing (misfiling fix): every seeding path —
+	// v1 chat.message and every v2 adapter — funnels through here, so this is
+	// the single choke point that binds a session to its project root for
+	// emit-time routing (session-bound events carry sessionId, not directory).
+	// Cold path, bounded registry; unresolvable roots fail open inside.
+	if (typeof directory === 'string' && directory.length > 0) {
+		noteTelemetrySessionProject(sessionId, directory);
+	}
 	// A host tool invocation establishes local ownership. Rehydration does not
 	// call this function, so foreign snapshot rows remain read-only here.
 	claimSnapshotSessionOwnership(sessionId, true);
@@ -3106,13 +3105,6 @@ export function ensureAgentSession(
 		// QA Gate Profile session overrides migration safety
 		if (session.qaGateSessionOverrides === undefined) {
 			session.qaGateSessionOverrides = {};
-		}
-		// Model Fallback migration safety (v6.33)
-		if (session.model_fallback_index === undefined) {
-			session.model_fallback_index = 0;
-		}
-		if (session.modelFallbackExhausted === undefined) {
-			session.modelFallbackExhausted = false;
 		}
 		if (session.loopDetectionWindow === undefined) {
 			session.loopDetectionWindow = [];
