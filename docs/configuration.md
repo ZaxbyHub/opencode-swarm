@@ -77,6 +77,73 @@ You only need to define the agents you want to override.
 
 > If `architect` is not set explicitly, it inherits the currently selected OpenCode UI model.
 
+## Model IDs by provider
+
+Swarm works with any provider that OpenCode supports. Model IDs change over time, so check your provider's current list; the IDs on this page are examples. OpenCode Zen models such as `opencode/big-pickle` need no API key.
+
+| Provider | Format | Example |
+|----------|--------|---------|
+| OpenCode Zen | `opencode/<model>` | `opencode/big-pickle` |
+| Anthropic | `anthropic/<model>` | `anthropic/claude-sonnet-4-20250514` |
+| Google | `google/<model>` | `google/gemini-2.5-flash` |
+| Z.ai | `zai-coding-plan/<model>` | `zai-coding-plan/<model>` |
+| MiniMax | `minimax-coding-plan/<model>` | `minimax-coding-plan/<model>` |
+| Kimi | `kimi-for-coding/<model>` | `kimi-for-coding/<model>` |
+
+The architect's model is chosen in the OpenCode UI. For the other roles, using a different model for the reviewer than for the coder helps, because the two models have different blind spots. To switch models on transient errors, set `fallback_models` per agent; see [Model preflight](#model-preflight--configured-enabled-resolved-and-fallback-selections-issue-2680).
+
+## Disabling agents
+
+To remove an agent from the roster, set `disabled: true`:
+
+```json
+{
+  "agents": {
+    "sme": { "disabled": true },
+    "designer": { "disabled": true }
+  }
+}
+```
+
+Do not disable `reviewer` or `test_engineer` in a normal setup. On the standard path, `update_task_status` does not mark a coder task complete until both gates pass, and `phase_complete.required_agents` requires both by default; the exceptions (markdown-only changes, a phase whose `required_agents` omits the reviewer, council mode, `external_git` and read-only tasks) are listed in [Balanced mode](modes.md#balanced-default). `guardrails.qa_gates.require_reviewer_test_engineer: false` only removes the missing-delegation warnings from the architect's prompt; it does not lift these gates.
+
+## Full example
+
+The model IDs below are examples; use IDs from your own providers.
+
+```json
+{
+  "agents": {
+    "coder": { "model": "anthropic/claude-sonnet-4-20250514", "fallback_models": ["google/gemini-2.5-flash"] },
+    "explorer": { "model": "google/gemini-2.5-flash" },
+    "reviewer": { "model": "google/gemini-2.5-flash", "fallback_models": ["opencode/big-pickle"] }
+  },
+  "guardrails": {
+    "profiles": {
+      "coder": { "max_tool_calls": 500 }
+    }
+  },
+  "authority": {
+    "enabled": true,
+    "rules": {
+      "coder": {
+        "allowedPrefix": ["src/", "lib/"],
+        "blockedPrefix": [".swarm/"],
+        "blockedZones": ["generated"]
+      }
+    }
+  },
+  "review_passes": {
+    "always_security_review": false,
+    "security_globs": ["**/*auth*", "**/*crypto*", "**/*session*"]
+  },
+  "epic": {
+    "mode": { "enabled": false },
+    "cochange": { "enabled": false }
+  }
+}
+```
+
 <!-- opencode-swarm: begin generated top-level-config-keys (regenerate: bun run scripts/generate-config-schema.ts) -->
 
 ## Top-level configuration keys
@@ -1390,6 +1457,19 @@ duration limit (`0`/`0`), and `coder` runs with `max_tool_calls: 400`,
 takes precedence over the built-in profile; the defaults in the table apply to
 roles without one.
 
+The built-in per-role limits:
+
+| Role | Tool calls | Minutes | Consecutive errors |
+|------|-----------:|--------:|-------------------:|
+| `architect` | unlimited | unlimited | 8 |
+| `coder`, `test_engineer` | 400 | 45 | 8 |
+| `reviewer` | 200 | 30 | 8 |
+| `explorer` | 150 | 20 | 8 |
+| `designer` | 150 | 20 | 5 |
+| `critic`, `sme`, `docs` | 200 | 30 | 5 |
+
+The `designer`, `critic`, `sme`, and `docs` profiles do not set `max_consecutive_errors`, so their 5 is the base `guardrails.max_consecutive_errors` default, and a top-level value changes it for them.
+
 ## Guardrails — loop containment (`guardrails`)
 
 Two escalation ladders bound the failure modes where an agent keeps burning
@@ -1695,6 +1775,24 @@ extend `PATH` themselves when the macOS sandbox is enabled.
   }
 }
 ```
+
+## Automation (`automation`)
+
+Default mode: `manual`. The mode is set with `automation.mode`.
+
+- `manual`: no background automation. Every action goes through an explicit slash command.
+- `hybrid` and `auto`: background automation enabled. The two values behave the same today: no code path distinguishes them, so either one turns on the capability flags below.
+
+The capability flags take effect only outside `manual` mode. Their defaults:
+
+- `plan_sync`: `true`. Syncs `plan.json` to `plan.md` in the background with `fs.watch`, debounced writes (500ms), and a 2-second polling fallback.
+- `phase_preflight`: `false`. Opt-in phase preflight checks before agent execution.
+- `config_doctor_on_startup`: `false`. Validates the configuration on startup.
+- `config_doctor_autofix`: `false`. Opt-in automatic fixes for the config doctor. It applies only to the startup run, so it has no effect unless `config_doctor_on_startup` is also `true`.
+- `evidence_auto_summaries`: `true`. Generates summaries for evidence bundles.
+- `decision_drift_detection`: `true`. Detects drift between planned and actual decisions.
+
+The background services behind these flags are described in [architecture](architecture.md#automation-modes).
 
 ## Watchdog (`watchdog`)
 
