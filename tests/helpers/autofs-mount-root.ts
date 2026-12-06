@@ -17,9 +17,7 @@ export const AUTO_HOME_ROOT = '/home';
  * unreadable or timed-out probe is an error so it cannot masquerade as a skip.
  */
 export function hasAutoHomeMount(): boolean {
-	const requireMount =
-		process.env.SWARM_REQUIRE_AUTO_HOME === '1' ||
-		(process.platform === 'darwin' && process.env.CI === 'true');
+	const requireMount = process.env.SWARM_REQUIRE_AUTO_HOME === '1';
 	if (process.platform !== 'darwin') {
 		if (requireMount) {
 			throw new Error('Expected a macOS runner with the auto_home mount');

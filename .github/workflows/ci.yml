@@ -326,6 +326,9 @@ jobs:
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
           echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            echo "SWARM_REQUIRE_AUTO_HOME=1" >> "$GITHUB_ENV"
+          fi
       - name: Release-owner guard dependency check
         if: ${{ always() && !cancelled() }}
         shell: bash
