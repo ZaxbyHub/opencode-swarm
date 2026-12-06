@@ -1696,14 +1696,15 @@ export function createBackgroundCompletionObserver(opts: {
 						applied.ok || applied.consumed,
 						{
 							outcome: ingestionOutcome,
-							// F3 observability: thread the Stage-B apply's failure
-							// reason into the retryable commit so the durable record
-							// says WHY every attempt failed (the attempt counter
-							// alone made the 3.11 five-attempt burn undiagnosable
-							// from the store).
-							...(applied.ok || applied.consumed
-								? {}
-								: { reason: applied.reason }),
+							// F3 observability + 2026-12-05 field incident (3.9
+							// Reviewer-Slot-2): thread the Stage-B apply's failure
+							// reason into EVERY commit that has one — retryable
+							// attempts AND terminal-negative drops. A route-blocked
+							// APPROVED reviewer verdict consumed as bare
+							// outcome:'rejected' left the store undiagnosable and the
+							// architect celebrating a verdict the gate never
+							// registered.
+							...(applied.reason ? { reason: applied.reason } : {}),
 						},
 					);
 					if (!ingestionCommit) {
@@ -1761,6 +1762,17 @@ export function createBackgroundCompletionObserver(opts: {
 						// r13 (P0-3): journal-gated; a pending legacy transfer keeps
 						// the step un-acked (not-final message, corrected by the
 						// transfer reconciler's replay).
+						// 2026-12-05 field incident (3.9 Reviewer-Slot-2): the
+						// generic arms hid the actual rejection reason — a
+						// route-blocked APPROVED verdict surfaced as a bare
+						// 'ingestion failed' while the architect read the subagent
+						// message as success. Name the reason so the next turn can
+						// react (fresh dispatch) instead of discovering the missing
+						// gate hours later.
+						const withReason = (base: string): string =>
+							applied.reason && applied.reason.trim().length > 0
+								? `${base}: ${applied.reason.trim().slice(0, 240)}`
+								: base;
 						const outcomeMessage = applied.skipped
 							? 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible'
 							: legacyTransferPending
@@ -1768,8 +1780,8 @@ export function createBackgroundCompletionObserver(opts: {
 								: legacyTransferRequiresManualRecovery
 									? 'ingestion failed; legacy coder settlement requires manual recovery; run /swarm recover for this task (or /swarm reset-session)'
 									: applied.stale
-										? 'stale'
-										: 'ingestion failed';
+										? withReason('stale')
+										: withReason('ingestion failed');
 						if (legacyTransferPending) {
 							if (
 								isTerminalCloseoutStepPending(

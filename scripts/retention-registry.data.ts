@@ -494,12 +494,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:3770 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:1982 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:3781 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:1993 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:3659 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:3674 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:3670 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:3685 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
@@ -519,7 +519,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			pattern: 'indexed (checkpoint+tail) with full-fold fallback',
 			bound: 'legacy/tail reads hard-bounded at 4 MiB (MAX_RECOVERY_LEDGER_BYTES)',
 			sync: true,
-			citation: 'src/background/pending-delegations.ts:123-128,2426',
+			citation: 'src/background/pending-delegations.ts:123-128,2437',
 		},
 		lockModel: 'withEvidenceLock agent=background on every mutation (:181-184); reads lock-free',
 		crashBehavior:
@@ -609,12 +609,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:7823 writeDelegationFallback / :7874 removeDelegationFallback',
-			'src/background/pending-delegations.ts:8501 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:7840 writeDelegationFallback / :7891 removeDelegationFallback',
+			'src/background/pending-delegations.ts:8518 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:7678 readDelegationFallback / :7690 listDelegationFallbacks / :7724 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:8479 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:7695 readDelegationFallback / :7707 listDelegationFallbacks / :7741 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:8496 scanBackgroundCoderReservationsForAdmission',
 		],
 		schemaVersion: 'fallback schemaVersion 1 (:1438)',
 		stateClass: 'authoritative',
@@ -624,11 +624,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2034,
 		},
 		writeLimits: {
-			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:112); per-file 1 MiB (:128); reservations ≤256 entries / 2 MiB store (:113, :8219), enforced on write/scan (:1246, :8313)',
+			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:112); per-file 1 MiB (:128); reservations ≤256 entries / 2 MiB store (:113, :8236), enforced on write/scan (:1257, :8330)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:112-128,8219',
+			citation: 'src/background/pending-delegations.ts:112-128,8236',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:7724-7799' },
+		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:7741-7816' },
 		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:184-185)',
 		crashBehavior: 'bunWrite single-file artifacts; strict recovery scans fail closed',
 		closePolicy: 'untouched (cross-session recovery state)',

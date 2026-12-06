@@ -453,8 +453,9 @@ describe('issue #2098 lock-time exact-task recovery', () => {
 
 		expect(result.success).toBe(false);
 		expect(result.errors?.join(' ')).toContain(
-			'use force:true with exact CAS and audit fields to repair it to in_progress',
+			'use force:true with the exact CAS and audit fields: expected_state',
 		);
+		expect(result.errors?.join(' ')).toContain('expected_generation');
 		expect(
 			JSON.parse(
 				fs.readFileSync(

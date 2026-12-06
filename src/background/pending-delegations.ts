@@ -1194,12 +1194,23 @@ const DelegationIngestionSchema = z
 				message: 'ingestion outcome is only allowed on a consumed state',
 			});
 		}
-		// F3 observability: the last-failure reason belongs to the
-		// claimed/retryable states only — a consumed flip never carries one.
-		if (value.state === 'consumed' && value.lastReason !== undefined) {
+		// F3 observability + 2026-12-05 field incident (3.9 Reviewer-Slot-2):
+		// the last-failure reason belongs to the claimed/retryable states AND
+		// to a consumed TERMINAL-NEGATIVE commit (rejected/stale/skipped) — a
+		// route-blocked APPROVED reviewer verdict consumed as outcome:'rejected'
+		// with no reason was undiagnosable from the durable store (the whole
+		// rejection chain had to be reconstructed from the transcript). Only a
+		// consumed ACCEPTED ingestion never carries one — a success has no
+		// failure reason.
+		if (
+			value.state === 'consumed' &&
+			value.outcome === 'accepted' &&
+			value.lastReason !== undefined
+		) {
 			context.addIssue({
 				code: z.ZodIssueCode.custom,
-				message: 'consumed ingestion cannot retain a last-failure reason',
+				message:
+					'an accepted consumed ingestion cannot retain a last-failure reason',
 			});
 		}
 	});
@@ -6075,7 +6086,7 @@ export async function recordDelegationIngestionResult(
 	options: {
 		now?: number;
 		outcome?: DurableIngestionOutcome;
-		/** Reason of a retryable commit (bounded); see lastReason. */
+		/** Reason of a retryable or terminal-negative consumed commit (bounded); see lastReason. */
 		reason?: string;
 	} = {},
 ): Promise<BackgroundDelegationRecord | null> {
@@ -6119,16 +6130,20 @@ export async function recordDelegationIngestionResult(
 				// terminal), and `ingestion_error` is a non-terminal retryable
 				// state, so neither write establishes a first terminal
 				// disposition.
-				// F3 observability: a retryable commit persists WHY this attempt
-				// failed (the Stage-B apply's reason) on the same atomic write as
-				// the retryable flip — the attempt counter alone cannot diagnose a
-				// deterministic failure from the durable record. Falls back to the
-				// previous reason when this caller has none; a consumed flip never
-				// carries one.
-				const retryReason = success
+				// F3 observability + 2026-12-05 field incident (3.9
+				// Reviewer-Slot-2): persist WHY this commit landed on every
+				// commit that has a failure reason — retryable attempts AND
+				// terminal-negative consumed drops (rejected/stale/skipped). An
+				// accepted consumption never carries one (the durable schema
+				// refuses a last-failure reason on an accepted consumed record).
+				// Falls back to the previous reason when this caller has none.
+				const reasonProvided = boundedIngestionReason(options.reason);
+				const acceptedSuccess =
+					success &&
+					(options.outcome === undefined || options.outcome === 'accepted');
+				const durableReason = acceptedSuccess
 					? undefined
-					: (boundedIngestionReason(options.reason) ??
-						current.ingestion?.lastReason);
+					: (reasonProvided ?? current.ingestion?.lastReason);
 				const next: BackgroundDelegationRecord = {
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
@@ -6145,7 +6160,9 @@ export async function recordDelegationIngestionResult(
 						...(success
 							? { outcome: options.outcome ?? ('accepted' as const) }
 							: {}),
-						...(retryReason !== undefined ? { lastReason: retryReason } : {}),
+						...(durableReason !== undefined
+							? { lastReason: durableReason }
+							: {}),
 					},
 					updatedAt,
 				};
