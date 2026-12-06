@@ -17,7 +17,12 @@ export const AUTO_HOME_ROOT = '/home';
  * unreadable or timed-out probe is an error so it cannot masquerade as a skip.
  */
 export function hasAutoHomeMount(): boolean {
-	if (process.platform !== 'darwin') return false;
+	if (process.platform !== 'darwin') {
+		if (process.env.SWARM_REQUIRE_AUTO_HOME === '1') {
+			throw new Error('Expected a macOS runner with the auto_home mount');
+		}
+		return false;
+	}
 
 	const result = spawnSync('/sbin/mount', [], {
 		cwd: REPOSITORY_ROOT,
@@ -37,7 +42,7 @@ export function hasAutoHomeMount(): boolean {
 		);
 	}
 
-	return result.stdout.split('\n').some((line) => {
+	const found = result.stdout.split('\n').some((line) => {
 		return (
 			line.includes('auto_home') &&
 			/\bon (?:\/home|\/System\/Volumes\/Data\/home) \(autofs(?:,|\))/.test(
@@ -45,6 +50,10 @@ export function hasAutoHomeMount(): boolean {
 			)
 		);
 	});
+	if (!found && process.env.SWARM_REQUIRE_AUTO_HOME === '1') {
+		throw new Error('Expected the auto_home mount on the self-hosted Mac pool');
+	}
+	return found;
 }
 
 export function sourceModuleUrl(relativePath: string): string {
