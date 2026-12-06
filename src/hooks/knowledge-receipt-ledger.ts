@@ -1871,6 +1871,7 @@ function rejectionReasonCode(
 ): KnowledgeReceiptObservationReasonCode {
 	switch (value) {
 		case 'trace_not_found':
+		case 'no_relevant_on_nonempty_trace':
 		case 'id_not_in_trace':
 		case 'wrong_session':
 		case 'wrong_phase':
@@ -3213,6 +3214,36 @@ export async function validateAndCommitTerminalBatch(
 				emptyKeyOf(input.trace_id, input.session_id),
 			);
 			if (!empty || empty.session_id !== input.session_id || items.length) {
+				// Field incident (3.22 test-engineer receipt wedge): a delegate that
+				// filed `no_relevant_knowledge:true` against a trace that surfaced
+				// entries got a bare `trace_not_found` - a false diagnosis, because
+				// the trace exists; it is just not an EMPTY retrieval trace.
+				// Split ONLY that case: no empty-trace record for this trace_id
+				// (`empty === undefined`) while the store-global membership
+				// registry (`state.traceIds`, which also holds terminal/closed
+				// memberships and is NOT scoped to input.session_id) knows it.
+				// Every other shape stays `trace_not_found`: an unknown trace, an
+				// empty-trace record owned by a DIFFERENT session, or
+				// no_relevant_knowledge combined with items. Because the registry
+				// is store-global, a foreign-session filer can reach this branch
+				// too; the remedy text says per-entry outcomes must come from the
+				// session that was shown the directives.
+				if (empty === undefined && state.traceIds.has(input.trace_id)) {
+					return {
+						accepted,
+						committed: accepted,
+						idempotent,
+						idempotent_events: idempotentEvents,
+						rejected: [
+							{
+								entry_id: '',
+								reason: 'no_relevant_on_nonempty_trace',
+							},
+						],
+						closes_no_relevant: false,
+						terminal_event_id: undefined,
+					};
+				}
 				return {
 					accepted,
 					committed: accepted,

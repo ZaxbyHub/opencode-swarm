@@ -3829,7 +3829,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		pathGrammar: '.swarm/unacknowledged-criticals.jsonl',
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/hooks/delegate-ack-collector.ts'],
-		writerCitations: ['src/hooks/delegate-ack-collector.ts:121 appendUnacknowledgedCritical — appendCappedJsonl with MAX_UNACKNOWLEDGED_CRITICALS 500 FIFO (:131-143)'],
+		writerCitations: ['src/hooks/delegate-ack-collector.ts:124 appendUnacknowledgedCritical — appendCappedJsonl with MAX_UNACKNOWLEDGED_CRITICALS 500 FIFO (:134-146)'],
 		readerCitations: ['write-only in production (escalator reads knowledge events, not this file — verified)'],
 		schemaVersion: 'none',
 		stateClass: 'governed-content',

@@ -226,6 +226,7 @@ export { resetStandardWorktreeIsolationState };
 
 import { matchesTier3 } from '../parallel/tier3-classifier.js';
 import { pushAdvisory } from '../utils/advisory-queue';
+import { bindInjectedTraceToCorrelation } from './delegate-directive-injection';
 import { _internals as _wtiInternals } from './delegation-gate/worktree-isolation';
 import {
 	initDurableStatusPath,
@@ -234,6 +235,7 @@ import {
 import { deleteStoredInputArgs, getStoredInputArgs } from './guardrails';
 import { redactEmbeddedPaths } from './guardrails/audit-log';
 import { resolveMessageTransformContext } from './host-boundary';
+import { parseDelegateDirectiveTraceId } from './knowledge-injector';
 import { isTaskToolId, normalizeToolName } from './normalize-tool-name';
 import {
 	insertGuidanceCarrier,
@@ -7289,6 +7291,17 @@ export function createDelegationGateHook(
 								}
 								planCriticDispatchBaselinesByCallID.delete(input.callID);
 							}
+							// Bind the trace the injector minted for this call to the child
+							// correlation id (in-memory; NOT a stored record field, so no
+							// on-disk format change). Completion-side ack reconciliation
+							// reads it back by correlation id.
+							bindInjectedTraceToCorrelation(
+								input.callID,
+								subagentSessionId,
+								typeof mergedArgs.prompt === 'string'
+									? parseDelegateDirectiveTraceId(mergedArgs.prompt)
+									: undefined,
+							);
 							const pendingInputDraft: RecordPendingInput = {
 								correlationId: subagentSessionId,
 								jobId,

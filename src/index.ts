@@ -5158,6 +5158,7 @@ async function initializeOpenCodeSwarm(
 						bootstrapRoot,
 						{
 							tool: input.tool,
+							callID: input.callID,
 							agent: toolBeforeCtx.agent,
 							sessionID: input.sessionID,
 							args: toolBeforeArgs,

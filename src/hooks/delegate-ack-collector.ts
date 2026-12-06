@@ -72,6 +72,9 @@ export interface DelegateAckInput {
 
 export interface DelegateAckOutput {
 	output?: unknown;
+	/** Host-set structured fields of the tool result (never delegate-authored). */
+	state?: unknown;
+	metadata?: unknown;
 }
 
 function isTaskTool(tool: unknown): boolean {
@@ -586,11 +589,30 @@ export interface CollectLaneDelegateAcksResult
  * hit the validator's idempotency, never double terminals.
  *
  * `sessionId` MUST be the lane SUBAGENT session id (memberships bind to the
- * child session); a parent-session id queries zero rows by design.
+ * child session). Subagent-tool dispatches stamp memberships with the PARENT
+ * session instead: when the child query is empty and both `parentSessionId`
+ * and the dispatch's own `traceId` are supplied, the parent session is queried
+ * and ONLY memberships of that trace are reconciled. Without a `traceId` the
+ * fallback does not run (fail closed - sibling traces must never be touched).
  */
 export async function collectLaneDelegateAcks(params: {
 	directory: string;
 	sessionId: string;
+	/**
+	 * 2026-12-05 (consumer field incident, 3.22-TE): subagent-tool dispatches
+	 * stamp delegate_directive memberships with the PARENT session (the
+	 * dispatch-side injector runs in the parent's transform context), while
+	 * lane dispatches stamp the child. When the child-session query returns
+	 * zero delegate_directive memberships, the reconciliation retries with the
+	 * parent so the delegate's textual ack markers are not silently dropped.
+	 */
+	parentSessionId?: string;
+	/**
+	 * The dispatch's own retrieval `trace_id` (parsed from the delegate
+	 * directive block of the dispatched prompt). REQUIRED for the parent-session
+	 * fallback, which only reconciles memberships of this exact trace.
+	 */
+	traceId?: string;
 	agent: string;
 	transcript: string;
 	/**
@@ -607,11 +629,41 @@ export async function collectLaneDelegateAcks(params: {
 		phases: [],
 	};
 	try {
-		const memberships = await queryLiveMemberships(params.directory, {
+		let memberships = await queryLiveMemberships(params.directory, {
 			session_id: params.sessionId,
 			exposure_kind: 'delegate_directive',
 			include_terminal: true,
 		});
+		// Rows are filed under the session they are STAMPED with (the lane
+		// child, or the parent for subagent-tool dispatches) - the shared
+		// validator accepts a receipt only from the membership's session.
+		let membershipSessionId = params.sessionId;
+		if (
+			memberships.ok &&
+			memberships.memberships.length === 0 &&
+			params.parentSessionId &&
+			params.parentSessionId !== params.sessionId &&
+			// Fail closed without a dispatch trace: the parent session holds
+			// memberships for EVERY sibling delegation, and reconciling them all
+			// against this one delegate's transcript would commit false
+			// `violated` terminals on traces it never saw.
+			params.traceId
+		) {
+			const parentRows = await queryLiveMemberships(params.directory, {
+				session_id: params.parentSessionId,
+				exposure_kind: 'delegate_directive',
+				include_terminal: true,
+			});
+			if (!parentRows.ok) return empty;
+			const ownTraceId = params.traceId;
+			memberships = {
+				...parentRows,
+				memberships: parentRows.memberships.filter(
+					(m) => m.trace_id === ownTraceId,
+				),
+			};
+			membershipSessionId = params.parentSessionId;
+		}
 		if (!memberships.ok) return empty;
 		const byTrace = new Map<string, ReceiptMembership[]>();
 		const phases = new Set<string>();
@@ -640,7 +692,7 @@ export async function collectLaneDelegateAcks(params: {
 				traceId,
 				transcript: params.transcript,
 				agent: params.agent,
-				sessionId: params.sessionId,
+				sessionId: membershipSessionId,
 				taskId,
 				replay: params.replay,
 			});
@@ -657,6 +709,59 @@ export async function collectLaneDelegateAcks(params: {
 		// lane settle path must never break on reconciliation.
 		return empty;
 	}
+}
+
+/** Exact prefix of the host's background-dispatch confirmation. */
+const DISPATCH_CONFIRMATION_PREFIX =
+	'The subagent is working in the background';
+/**
+ * Upper bound on the confirmation's length. The host text is a short fixed
+ * notice (~330 chars in the field); a delegate's real final transcript that
+ * happens to open with the same words is far longer or carries ack markers.
+ */
+const DISPATCH_CONFIRMATION_MAX_CHARS = 600;
+const ACK_MARKER_PATTERN =
+	/KNOWLEDGE_(?:APPLIED|IGNORED|CONTRADICTED|VIOLATED|N_A)\s*:/i;
+
+/**
+ * True when HOST-controlled structure (not delegate text) marks this Task
+ * call as an async dispatch: the dispatch args asked for `background`, or the
+ * tool result carries the host's running/background state. A synchronous
+ * delegate's final message can never set these.
+ */
+function hostSignalsBackgroundDispatch(
+	args: Record<string, unknown> | null,
+	output: DelegateAckOutput,
+): boolean {
+	if (args?.background === true || args?.background === 'true') return true;
+	if (output.state === 'running') return true;
+	const metadata =
+		output.metadata && typeof output.metadata === 'object'
+			? (output.metadata as Record<string, unknown>)
+			: null;
+	return metadata?.background === true || metadata?.status === 'running';
+}
+
+/**
+ * Detect the host's async-subagent dispatch confirmation - the Task/subagent
+ * tool result at DISPATCH time (not the delegate's final transcript).
+ * Anchored to the host-originated shape: the (trimmed) output must START with
+ * the exact host prefix, stay under a short length bound, and carry no ack
+ * marker. A delegate-authored final transcript that merely quotes the host
+ * phrasing mid-text, is long, or contains ack markers can never match, so the
+ * skip cannot be used to bypass ack reconciliation (critical-violation
+ * enforcement included). The `<subagent>` follow-up promise is deliberately
+ * not required: some host shapes (e.g. the v2 structured result) omit it. If a
+ * host rephrases the confirmation, detection fails open to today's behavior
+ * (premature audit-only `unacknowledged` markers).
+ */
+export function isBackgroundDispatchConfirmation(transcript: string): boolean {
+	const text = transcript.trim();
+	return (
+		text.startsWith(DISPATCH_CONFIRMATION_PREFIX) &&
+		text.length <= DISPATCH_CONFIRMATION_MAX_CHARS &&
+		!ACK_MARKER_PATTERN.test(text)
+	);
 }
 
 /**
@@ -679,6 +784,25 @@ export async function collectDelegateAcksAfter(
 	if (!prompt) return;
 	const transcript = typeof output.output === 'string' ? output.output : '';
 	if (!transcript) return;
+	// 2026-12-05 (consumer field incident, 3.22-TE): on async-subagent hosts the
+	// subagent/Task tool call COMPLETES at dispatch time — its output is the
+	// host's background-dispatch confirmation ("The subagent is working in the
+	// background (sessionID: …). You will receive a <subagent> message …"),
+	// not the delegate's final transcript. Reconciling that confirmation as a
+	// transcript marks every shown directive unacknowledged seconds after
+	// dispatch, before the delegate could possibly ack — contradicting the
+	// receipt the delegate files later. The terminal-observation path
+	// (delegation-lifecycle) owns reconciliation for these delegations.
+	if (
+		hostSignalsBackgroundDispatch(argsRecord, output) &&
+		isBackgroundDispatchConfirmation(transcript)
+	) {
+		warn(
+			'[delegate-ack] skipped ack reconciliation: Task output is the host background-dispatch confirmation, not a final transcript',
+			{ sessionID: input.sessionID },
+		);
+		return;
+	}
 
 	// Attribute receipts to the delegate (subagent_type), not the architect caller.
 	const parsed = parseDelegationArgs(input.args);

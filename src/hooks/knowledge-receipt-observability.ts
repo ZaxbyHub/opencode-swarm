@@ -47,6 +47,7 @@ export type KnowledgeReceiptObservationReasonCode =
 	| 'committed'
 	| 'idempotent'
 	| 'trace_not_found'
+	| 'no_relevant_on_nonempty_trace'
 	| 'id_not_in_trace'
 	| 'wrong_session'
 	| 'wrong_phase'
@@ -106,6 +107,7 @@ const REASON_CODES = new Set<KnowledgeReceiptObservationReasonCode>([
 	'committed',
 	'idempotent',
 	'trace_not_found',
+	'no_relevant_on_nonempty_trace',
 	'id_not_in_trace',
 	'wrong_session',
 	'wrong_phase',
