@@ -29,6 +29,7 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
+import { freezeClock } from '../../helpers/test-clock';
 
 function git(directory: string, args: string[]): void {
 	const result = spawnSync('git', ['-C', directory, ...args], {
@@ -67,9 +68,12 @@ const REJECTED = 'Verdict: REJECTED\nCategory: architecture\nReasoning: bad';
 describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	let directory = '';
 	let cleanup = (): void => {};
+	let restoreClock = (): void => {};
 
 	beforeEach(async () => {
 		resetSwarmState();
+		// tickMs keeps createdAt strictly increasing so dispatch order is deterministic.
+		restoreClock = freezeClock({ fixedNow: 1_700_000_000_000, tickMs: 1000 });
 		({ dir: directory, cleanup } = createSafeTestDir('dg-retry-sb-recon-'));
 		git(directory, ['init']);
 		git(directory, ['config', 'user.email', 'tests@example.com']);
@@ -90,6 +94,7 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 	});
 
 	afterEach(() => {
+		restoreClock();
 		closeAllProjectDbs();
 		resetSwarmState();
 		cleanup();
@@ -111,16 +116,11 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 		});
 	}
 
-	async function nextTick(): Promise<void> {
-		await new Promise((resolve) => setTimeout(resolve, 4));
-	}
-
 	async function seedCoder(
 		sub: string,
 		parent: string,
 		taskId: string,
 	): Promise<void> {
-		await nextTick();
 		await recordPendingDelegation(directory, {
 			correlationId: sub,
 			jobId: null,
@@ -149,7 +149,6 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 		terminal?: boolean;
 	}): Promise<void> {
 		const correlationId = input.correlationId ?? input.sub;
-		await nextTick();
 		await recordPendingDelegation(directory, {
 			correlationId,
 			jobId: null,
@@ -176,7 +175,7 @@ describe('forceRecordRetrySoundingBoardApproval slot reconstruction', () => {
 				resultDigest: digest,
 			}),
 			status: 'completed' as const,
-			recordedAt: Date.now(),
+			recordedAt: 1_700_000_000_000,
 			result: input.omitText
 				? { chars: text.length, truncated: false, digest }
 				: { text, chars: text.length, truncated: false, digest },
