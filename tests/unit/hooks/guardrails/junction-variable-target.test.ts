@@ -380,4 +380,39 @@ describe('variable-target link creation through the gate and explain (#4065)', (
 		expect(explained).toMatch(/\| *Decision *\| *block */i);
 		expect(explained).toContain('destructive_block: junction creation');
 	});
+
+	// PR review C1: normalization strips backtick pairs before the segment
+	// checks, so a POSIX `...` substitution target reached the check as a
+	// literal in-cwd word and the gate allowed these.
+	const BACKTICK_FORMS = [
+		'ln -s `echo /etc` lnk',
+		'ln -s `printf ../x` lnk',
+		'l``n -s `echo /etc` lnk',
+		'echo ok; ln -s `echo /etc` lnk',
+		'bash -c "ln -s `echo /etc` lnk"',
+		'mklink /J lnk `echo C:/Windows`',
+		'New-Item -ItemType Junction -Path lnk -Target `echo /etc`',
+	];
+	for (const command of BACKTICK_FORMS) {
+		test(`the gate and explain block a backtick target: ${command}`, async () => {
+			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+			await expect(
+				hooks.toolBefore(
+					{ tool: 'bash', sessionID: SESSION_ID, callID: 'c4065-bt' },
+					{ args: { command } },
+				),
+			).rejects.toThrow(/creation with an unresolvable target/);
+			const explained = await handleGuardrailExplain(CWD, [command]);
+			expect(explained).toMatch(/\| *Decision *\| *block */i);
+			expect(explained).toContain('destructive_block: junction creation');
+		});
+	}
+
+	test('the gate still allows an in-cwd link next to an unrelated backtick', async () => {
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		await hooks.toolBefore(
+			{ tool: 'bash', sessionID: SESSION_ID, callID: 'c4065-bt-ok' },
+			{ args: { command: 'ln -s ./sub lnk && echo `date`' } },
+		);
+	});
 });

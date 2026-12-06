@@ -97,6 +97,7 @@ import {
 	DC_UNWRAP_PARANOID_BOUND,
 	dcAnalyzeLauncherUncertainty,
 	dcCheckJunctionCreation,
+	dcCheckJunctionCreationBacktickForm,
 	dcEvaluateRecursiveDeleteTargets,
 	dcExpandDestructiveSegments,
 	dcExtractPowerShellTargets,
@@ -983,6 +984,16 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// from earlier segments so `CMD='knowledge hive-quarantine' && bunx ... run
 		// $CMD` cannot dodge the swarm-CLI-bypass probe below.
 		const swarmShellVars = new Map<string, string>();
+
+		// #4065: the segments below are built from the normalized command,
+		// which strips backtick pairs; a POSIX `...` substitution link target
+		// would read as a literal in-cwd word. Check the backtick-kept form too.
+		const backtickJunctionBlock = dcCheckJunctionCreationBacktickForm(
+			rawCommand,
+			cwd,
+		);
+		if (backtickJunctionBlock)
+			throwDestructiveBlock('junction/symlink creation', backtickJunctionBlock);
 
 		for (const occurrence of segmentOccurrences) {
 			const seg = occurrence.segment.trim();

@@ -5,6 +5,7 @@ import { redactPath } from '../hooks/guardrails/audit-log.js';
 import {
 	dcAnalyzeLauncherUncertainty,
 	dcCheckJunctionCreation,
+	dcCheckJunctionCreationBacktickForm,
 	dcEvaluateRecursiveDeleteTargets,
 	dcExpandDestructiveSegments,
 	dcExtractPowerShellTargets,
@@ -354,6 +355,15 @@ function evaluateDestructiveDecision(
 		resolveFrom === null
 			? targets
 			: targets.map((t) => dcRelocateDestructiveTarget(t, resolveFrom, cwd));
+
+	// #4065: parity with the gate - check the backtick-kept form as well,
+	// since normalization strips a POSIX `...` substitution link target.
+	if (dcCheckJunctionCreationBacktickForm(rawCommand, cwd)) {
+		return {
+			decision: 'block',
+			firingRule: 'destructive_block: junction creation',
+		};
+	}
 
 	for (const occurrence of segmentOccurrences) {
 		const seg = occurrence.segment.trim();

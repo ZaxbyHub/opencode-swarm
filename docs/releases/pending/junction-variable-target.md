@@ -13,6 +13,8 @@ The destructive-command guardrail now blocks junction and symlink creation when 
 
 This covers `mklink /J` and `/D`, `ln -s` (including `ln -s -- <target>` and the other symbolic spellings), and `New-Item` with an item type of `Junction`, `SymbolicLink`, or `HardLink`. The block reason says the target contains a variable, home shorthand, or command substitution that cannot be resolved, so it cannot be proven to stay inside the working directory. `guardrail explain` reports the same block.
 
+The guardrail removes every backtick pair from a command before it splits the command into segments, to decode PowerShell escapes. That turned a POSIX command substitution target such as ``ln -s `echo /etc` lnk`` into the literal word `echo`, which is inside the working directory. The link check now also runs on the command with its backticks kept, and blocks if either form blocks. In that form an empty pair is removed, as the POSIX shell does: ``l``n`` runs `ln`.
+
 The `New-Item` check now follows PowerShell's parameter grammar, so these spellings are checked too. Each one was verified to create the same junction with `-WhatIf` on Windows PowerShell 5.1:
 
 - the `ni` alias at the start of a statement: at the start of the command, or after `;`, `{`, `(`, `|`, `=` (an assignment), or `&` (for example `1 | % { ni ... }`);
@@ -22,7 +24,8 @@ The `New-Item` check now follows PowerShell's parameter grammar, so these spelli
 - the colon-bound form `-Target:<path>`, quoted or not;
 - a quoted, called, or module-qualified verb: `& 'New-Item'`, `& "New-Item"`, `& 'ni'`, `$x = ni`, `Microsoft.PowerShell.Management\New-Item`;
 - the en dash (U+2013), em dash (U+2014), or horizontal bar (U+2015) as the parameter dash, which PowerShell accepts;
-- the Unicode quotes PowerShell accepts around the verb, the item type, or the target: U+2018 to U+201B as single quotes and U+201C to U+201E as double quotes (any member of a class closes any other).
+- the Unicode quotes PowerShell accepts around the verb, the item type, or the target: U+2018 to U+201B as single quotes and U+201C to U+201E as double quotes (any member of a class closes any other);
+- a splat or an item type with a `;`, `|`, `)`, or `}` glued to it, as happens inside a quoted `-Command` string: `ni @p;echo done`, `ni @p|Out-Null`, `& {ni @p}`, `-ItemType Junction;`.
 
 The check examines every `New-Item` or `ni` that starts a statement (command position) and every other `New-Item` in the command, and blocks if any of them creates a link with a blocked target. A later mention such as `-OutVariable "New-Item"` can no longer hide the real command.
 
@@ -43,7 +46,7 @@ Link creation with a literal target is unchanged. A literal target inside the wo
 
 The check exists to stop the K2.6 data-loss pattern: create a junction to a directory outside the project, then delete the junction recursively. It skipped targets that contained a variable, and it resolved other expansions as literal file names inside the working directory. It also recognized only one spelling of `New-Item`. So commands such as these were allowed:
 
-- `New-Item -ItemType Junction -Path lnk -Target $env:USERPROFILE`, `ln -s $HOME lnk`, `ln -s ~ lnk`, `ln -s $(echo /etc) lnk`, and `mklink /J lnk !USERPROFILE!`;
+- `New-Item -ItemType Junction -Path lnk -Target $env:USERPROFILE`, `ln -s $HOME lnk`, `ln -s ~ lnk`, `ln -s $(echo /etc) lnk`, ``ln -s `echo /etc` lnk``, and `mklink /J lnk !USERPROFILE!`;
 - `ni -ItemType Junction -Path lnk -Target C:\Windows`, `New-Item -ItemType Junction -Path lnk -Value C:\Windows`, and `New-Item -Type Junction -Path lnk -Target:C:\Windows`;
 - `& 'New-Item' -ItemType Junction -Path lnk -Target C:\Windows` (the arm read the closing quote as the start of a string that swallowed every argument), the same command with an en dash before each parameter or with Unicode quotes around the target, `New-Item @p`, `'C:\Windows' | New-Item -ItemType Junction -Path lnk`, `1 | % { ni -ItemType Junction -Path lnk -Target C:\Windows }`, and `New-Item -ItemType Junction -Path lnk -Target FileSystem::C:\Windows`.
 
@@ -61,10 +64,12 @@ A junction or symlink command whose target contains any of the expansions listed
   - a `~` target for `mklink`, where cmd.exe does not expand `~`;
   - a `!NAME!` or `%NAME%`-style pair in any target (for example a literal file name `a%b%c`);
   - a `$` followed by any character, including literal names such as `a$b` or `a$/b`;
-  - a backtick in a PowerShell target, where it is an escape character;
+  - a backtick in a PowerShell or cmd.exe target, where it is an escape character or a literal (for example ``-Target ./my` dir``);
   - brace pairs in cmd.exe and PowerShell targets;
   - a target that starts with `(`, `{`, or `@`.
 - A parenthesized splat such as `(New-Item @params)` is treated as a call wherever it appears, because `echo (ni @p) foo` is valid PowerShell that runs `ni @p`. So prose such as `git commit -m "fix: handle (New-Item @params) splatting"` is blocked.
+- Text that shows a `New-Item` link example in inline code is blocked, because the backtick-kept check reads the closing backtick as part of the target. For example: ``gh pr create --body 'Run `New-Item -ItemType Junction -Path x -Target ./a` locally'``.
+- A splat with a glued `,` (`ni @p,1`) is blocked too, although PowerShell rejects it at parse time.
 - `New-Item @p` is blocked even when the splatted table creates a file or directory. Give the item type as a literal parameter (`New-Item @p -ItemType Directory`) to keep such a command allowed.
 - A `New-Item` link command in command position with no literal target is blocked, including a pipeline that supplies the target and a link item type given as a variable (`New-Item -ItemType $t -Path x`) that would in fact create a directory.
 - `New-Item` is matched anywhere in a command, not only in command position, so that `powershell -Command "New-Item ..."` stays covered. A command that only mentions a `New-Item` link is therefore checked too, and blocked when the mention names a literal link item type with a target that is unresolvable or outside the working directory, for example `git commit -m "docs: New-Item -ItemType Junction -Target $HOME"` or `echo New-Item -ItemType Junction -Target C:\Windows`. To avoid this, reword the text, for example by writing the target as a literal path inside the working directory. A mention is not blocked for a splat-like word or a missing target, so prose such as `gh pr comment 1 --body "New-Item -ItemType Junction fixed cc @octocat"` is allowed. Text that puts `New-Item` or `ni` right after `;`, `{`, `(`, `|`, `=`, or `&` is read as a statement and gets the command-position rules. The `ni` alias is matched only at a statement start, so `echo ni ...` is not checked.

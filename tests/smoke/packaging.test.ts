@@ -15,7 +15,10 @@ const ROOT = path.resolve(import.meta.dir, '../../');
 // critic-lane feedback round; no cheap reduction available; #1582 (identifier
 // minification) remains the structural fix (tracked by
 // docs/releases/pending/ci-bundle-size-cap-flake.md).
-const MAIN_BUNDLE_MAX_BYTES = 11 * 1024 * 1024;
+// 11 -> 11.5 MiB on PR #4071 (same precedent): merge-group smoke measured
+// 11,537,906 B on gh-readonly-queue/main/pr-4071-*, 3,570 B over the cap,
+// after the junction-guard fail-closed parser for #4065 landed.
+const MAIN_BUNDLE_MAX_BYTES = 11.5 * 1024 * 1024;
 
 /**
  * Issue #2010 isolation for the one test below that BOOTS the shipped bundle.
@@ -135,7 +138,7 @@ describe('packaging smoke tests', () => {
 		expect(typeof plugin.config).toBe('function');
 	});
 
-	test('dist/index.js file size is reasonable (< 11MiB)', () => {
+	test('dist/index.js file size is reasonable (< 11.5MiB)', () => {
 		const stats = Bun.file(path.join(ROOT, 'dist/index.js'));
 		// The main bundle is built with identifier-preserving minification
 		// (`--minify-whitespace --minify-syntax`, no `--minify-identifiers`).

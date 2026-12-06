@@ -472,7 +472,10 @@ export function dcSegmentVerbMatch(
  * that pattern matching can still fire on it. Only fails-closed when the
  * evasion wraps a form we cannot safely decode.
  */
-export function dcNormalizeCommand(cmd: string): string {
+export function dcNormalizeCommand(
+	cmd: string,
+	options?: { keepBackticks?: boolean },
+): string {
 	// Step 1: NFKC — collapses Unicode fullwidth letters and homoglyphs
 	let s = cmd.normalize('NFKC');
 
@@ -480,7 +483,11 @@ export function dcNormalizeCommand(cmd: string): string {
 	// `r`m`d`i`r decodes to rmdir; R`e`m`o`v`e`-`I`t`e`m decodes to Remove-Item.
 	// In PS, backtick before ANY character produces that character (e.g. `- is just -).
 	// Strip all backtick-char pairs so pattern matching fires on the decoded form.
-	s = s.replace(/`(.)/g, '$1');
+	// #4065: `keepBackticks` keeps them for the link-creation check, where a
+	// POSIX `...` command substitution is the signal itself (stripping turns
+	// `ln -s \`echo /etc\` l` into a literal in-cwd target). Only the empty
+	// pair is removed, as POSIX does (`l``n` runs `ln`).
+	s = options?.keepBackticks ? s.replace(/``/g, '') : s.replace(/`(.)/g, '$1');
 
 	// Step 3: cmd.exe caret escapes — ^r^m^d^i^r decodes to rmdir.
 	// Carets outside quoted strings are escape characters; collapse all
@@ -4056,6 +4063,42 @@ export function dcEvaluateRecursiveDeleteTargets(input: {
 }
 
 /**
+ * The link-creation check on the command with its backticks KEPT (#4065).
+ * The gate and the explain service run dcCheckJunctionCreation on segments of
+ * dcNormalizeCommand output, which strips every backtick pair, so a POSIX
+ * command substitution target (`ln -s \`echo /etc\` l`) reaches the check as
+ * a literal in-cwd word. This pass re-splits and re-unwraps the
+ * backtick-kept form and runs the same check on each segment. It is
+ * additive: callers block if either pass blocks. Returns null when the
+ * command has no backtick (both forms are then identical).
+ */
+export function dcCheckJunctionCreationBacktickForm(
+	rawCommand: string,
+	cwd: string,
+): string | null {
+	if (!rawCommand.includes('`')) return null;
+	const kept = dcNormalizeCommand(rawCommand, { keepBackticks: true });
+	const segments = new Set<string>();
+	const add = (list: string[]): void => {
+		for (const s of list) {
+			const t = s.trim();
+			if (t) segments.add(t);
+		}
+	};
+	const outer = dcSplitSegments(kept);
+	add(outer);
+	add(dcSplitSegments(dcUnwrapWrappersBounded(kept).command));
+	for (const s of outer) {
+		add(dcSplitSegments(dcUnwrapWrappersBounded(s).command));
+	}
+	for (const seg of segments) {
+		const block = dcCheckJunctionCreation(seg, cwd);
+		if (block) return block;
+	}
+	return null;
+}
+
+/**
  * Detect Windows junction or symlink CREATION commands.
  * Junction creation followed by recursive deletion of the junction is the
  * exact mechanism of the K2.6 data-loss incident.
@@ -4270,10 +4313,14 @@ const DC_NEW_ITEM_TYPE_HINT =
 const DC_NEW_ITEM_SPLAT_HINT = /@[A-Za-z_]/;
 
 /**
- * One splatted-argument word: `@params`, optionally followed by the `)` or
- * `}` that closes the enclosing expression (`(ni @p)` splits to `@p)`).
+ * One splatted-argument word: `@params`. It is tested on the word's head
+ * (dcPowerShellWordHead), so a glued closer or terminator still counts:
+ * `(ni @p)` splits to `@p)`, and `-Command "ni @p; echo"` to `@p;`.
  */
-const DC_NEW_ITEM_SPLAT_WORD = /^@[A-Za-z_]\w*[)}]*$/;
+const DC_NEW_ITEM_SPLAT_WORD = /^@[A-Za-z_]\w*$/;
+
+/** Characters that end a PowerShell argument glued to them. */
+const DC_PS_WORD_TERMINATOR = /[;|,)}]/;
 
 /**
  * PowerShell quote characters, as regex character-class bodies. PowerShell
@@ -4428,6 +4475,19 @@ function dcPowerShellArgValue(word: string): string {
 }
 
 /**
+ * A PowerShell argument word up to its first statement terminator or
+ * closer (`;`, `|`, `,`, `)`, `}`). Words are split on whitespace only, so
+ * inside a quoted `-Command "..."` string a terminator stays glued to the
+ * argument before it (`-ItemType Junction;`, `@p|Out-Null`). Used for the
+ * splat word and the item type, and the item type is checked both with and
+ * without the cut, so cutting inside a quoted value can only add a block.
+ */
+function dcPowerShellWordHead(word: string): string {
+	const end = DC_PS_WORD_TERMINATOR.exec(word);
+	return end ? word.slice(0, end.index) : word;
+}
+
+/**
  * Whether a New-Item target is a PowerShell provider-qualified path
  * (`FileSystem::C:\x`, `Microsoft.PowerShell.Core\FileSystem::C:\x`) or
  * starts with a multi-letter PowerShell drive (`Temp:\x`, a custom PSDrive
@@ -4517,7 +4577,7 @@ function dcEvaluateNewItemArgs(
 	const targets: string[] = [];
 	for (let i = 0; i < words.length; i++) {
 		const word = words[i] as string;
-		if (DC_NEW_ITEM_SPLAT_WORD.test(word)) {
+		if (DC_NEW_ITEM_SPLAT_WORD.test(dcPowerShellWordHead(word))) {
 			splat = true;
 			continue;
 		}
@@ -4533,18 +4593,28 @@ function dcEvaluateNewItemArgs(
 			i += 1;
 		}
 		if (raw === undefined) continue;
-		const value = dcPowerShellArgValue(raw);
 		if (role === 'type') {
 			typeGiven = true;
-			const type = value.toLowerCase();
-			if (
-				dcLinkTargetUnprovable(value) ||
-				(type !== '' && DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type)))
-			) {
-				isLink = true;
+			// The type with and without a glued terminator (`Junction;`).
+			const values = new Set([
+				dcPowerShellArgValue(raw),
+				dcPowerShellArgValue(dcPowerShellWordHead(raw)),
+			]);
+			for (const value of values) {
+				const type = value.toLowerCase();
+				if (
+					dcLinkTargetUnprovable(value) ||
+					(type !== '' &&
+						DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type)))
+				) {
+					isLink = true;
+				}
 			}
 		} else {
-			targets.push(value);
+			// A glued terminator stays in the target: text appended to an
+			// outside path keeps it outside, and the containment check treats
+			// `..;` / `..)` as outside (relative path starting with `..`).
+			targets.push(dcPowerShellArgValue(raw));
 		}
 	}
 	const explicitNonLink = typeGiven && !isLink;

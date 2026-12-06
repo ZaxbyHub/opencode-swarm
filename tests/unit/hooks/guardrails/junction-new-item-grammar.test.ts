@@ -380,3 +380,63 @@ describe('New-Item arm - preserving behavior for the review round (#4065)', () =
 		}
 	});
 });
+
+// PR review C2: words split on whitespace only, so a statement terminator or
+// closer glued to an argument (`@p;`, `Junction;`) hid the splat or the link
+// type from this function. PowerShell runs `ni @p;echo a` and
+// `ni @q|Out-Null` as splatted calls (verified with a Directory hashtable).
+describe('New-Item arm - regression: glued terminators (#4065)', () => {
+	const OUTSIDE_ANY =
+		/^BLOCKED: Junction\/symlink creation targeting path outside working directory: New-Item/;
+
+	test('a splat glued to ; or | is unverifiable', () => {
+		for (const command of [
+			'New-Item @p; echo done',
+			'ni @p|Out-Null',
+			"$p=@{ItemType='Junction'}; ni @p;echo done",
+			'& {ni @p}',
+			// PowerShell rejects a splat in a comma list at parse time, so
+			// blocking this is harmless.
+			'ni @p,1',
+		]) {
+			expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+				UNVERIFIABLE_REASON,
+			);
+		}
+	});
+
+	test('a link type glued to a terminator is still a link type', () => {
+		for (const command of [
+			'New-Item -Path lnk -Target ../outside-4065 -ItemType Junction;',
+			'New-Item -Path lnk -Target ../outside-4065 -ItemType:Junction|Out-Null',
+			'(ni -Path lnk -Target ../outside-4065 -ItemType Junction)',
+		]) {
+			expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+				OUTSIDE_REASON,
+			);
+		}
+	});
+
+	// Pin: this already blocked, because a relative path starting with `..`
+	// (`..;`, `..)`) counts as outside.
+	test('a target glued to a terminator stays blocked', () => {
+		for (const command of [
+			'New-Item -ItemType Junction -Path lnk -Target ..; echo done',
+			'(New-Item -ItemType Junction -Path lnk -Target ..)',
+			'New-Item -ItemType Junction -Path lnk -Target ..|Out-Null',
+		]) {
+			expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(OUTSIDE_ANY);
+		}
+	});
+
+	test('in-cwd targets, quoted terminators, and non-link types stay allowed', () => {
+		for (const command of [
+			'New-Item -ItemType Junction -Path lnk -Target ./sub; echo done',
+			"New-Item -ItemType Junction -Path lnk -Target './a;..'",
+			'New-Item -ItemType File -Path f; echo done',
+			'New-Item -ItemType Directory -Path d|Out-Null',
+		]) {
+			expect(dcCheckJunctionCreation(command, CWD)).toBeNull();
+		}
+	});
+});
