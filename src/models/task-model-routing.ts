@@ -2,6 +2,7 @@ import {
 	advanceScopedModelSelection,
 	clearScopedModelSelectionsForSession,
 	getScopedModelSelectionSnapshot,
+	hasActiveScopedModelFallback,
 	type ModelOverrideParts,
 	normalizeModelChain,
 	peekScopedModelSelection,
@@ -415,6 +416,19 @@ function sessionFallbackScope(
 		swarmID: normalizeText(input.swarmID) || undefined,
 		role: normalizeText(input.role),
 	};
+}
+
+/** Observe the same primary-session chain as chat resolution, without mutation. */
+export function isPrimarySessionFallbackInPlay(
+	input: ResolveSessionChatModelOverrideInput,
+): boolean {
+	const scope = sessionFallbackScope(input);
+	const chain = normalizeModelChain(
+		input.primaryModel,
+		input.fallbackModels ?? [],
+	);
+	if (chain.fallbacks.length === 0) return false;
+	return hasActiveScopedModelFallback(scope, chain, input.now);
 }
 
 /**
