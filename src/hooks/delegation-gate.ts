@@ -233,6 +233,7 @@ import {
 import { deleteStoredInputArgs, getStoredInputArgs } from './guardrails';
 import { redactEmbeddedPaths } from './guardrails/audit-log';
 import { resolveMessageTransformContext } from './host-boundary';
+import { parseDelegateDirectiveTraceId } from './knowledge-injector';
 import { isTaskToolId, normalizeToolName } from './normalize-tool-name';
 import {
 	insertGuidanceCarrier,
@@ -7102,7 +7103,13 @@ export function createDelegationGateHook(
 							// correlation id (in-memory; NOT a stored record field, so no
 							// on-disk format change). Completion-side ack reconciliation
 							// reads it back by correlation id.
-							bindInjectedTraceToCorrelation(input.callID, subagentSessionId);
+							bindInjectedTraceToCorrelation(
+								input.callID,
+								subagentSessionId,
+								typeof mergedArgs.prompt === 'string'
+									? parseDelegateDirectiveTraceId(mergedArgs.prompt)
+									: undefined,
+							);
 							const pendingInputDraft: RecordPendingInput = {
 								correlationId: subagentSessionId,
 								jobId,

@@ -109,15 +109,22 @@ export function rememberInjectedTraceId(callID: string, traceId: string): void {
  */
 const dispatchTraceByCorrelationId = new Map<string, string>();
 
-/** Move the trace minted for this Task call onto the child correlation id. */
+/**
+ * Move the trace minted for this Task call onto the child correlation id.
+ * `fallbackTraceId` (parsed by the gate from the full merged prompt) is used
+ * only when the injector map holds no trace for the call. With neither, any
+ * earlier binding for the correlation id is cleared so it cannot go stale.
+ */
 export function bindInjectedTraceToCorrelation(
 	callID: string,
 	correlationId: string,
+	fallbackTraceId?: string,
 ): void {
-	const traceId = injectedTraceIdsByCallID.get(callID);
+	const traceId = injectedTraceIdsByCallID.get(callID) ?? fallbackTraceId;
 	injectedTraceIdsByCallID.delete(callID);
-	if (!traceId || !correlationId) return;
+	if (!correlationId) return;
 	dispatchTraceByCorrelationId.delete(correlationId);
+	if (!traceId) return;
 	dispatchTraceByCorrelationId.set(correlationId, traceId);
 	while (dispatchTraceByCorrelationId.size > MAX_INJECTED_TRACE_IDS) {
 		const oldest = dispatchTraceByCorrelationId.keys().next().value;

@@ -13,8 +13,10 @@ import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { findByCorrelationId } from '../../../src/background/pending-delegations.js';
 import type { PluginConfig } from '../../../src/config';
 import {
+	bindInjectedTraceToCorrelation,
 	getDispatchTraceForCorrelation,
 	injectDelegateDirectivesBefore,
+	rememberInjectedTraceId,
 } from '../../../src/hooks/delegate-directive-injection.js';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { parseDelegateDirectiveTraceId } from '../../../src/hooks/knowledge-injector.js';
@@ -110,5 +112,69 @@ describe('injector -> background record trace wiring', () => {
 		} finally {
 			cleanup();
 		}
+	});
+	it('gate parses the FULL merged prompt at bind time when the injector map is empty', async () => {
+		const { dir, cleanup } = createSafeTestDir('swarm-trace-wiring-full-');
+		try {
+			const session = ensureAgentSession('parent', 'architect', dir);
+			session.currentTaskId = '7.1';
+			// Obtain a real injected prompt under a DIFFERENT call id, so the
+			// call id used by the after-hook has no injector-map entry.
+			const args: Record<string, unknown> = {
+				subagent_type: 'coder',
+				prompt: 'Do the thing',
+				background: true,
+				task_id: '7.1',
+			};
+			await injectDelegateDirectivesBefore(
+				dir,
+				{
+					tool: 'Task',
+					callID: 'call-other',
+					agent: 'architect',
+					sessionID: 'parent',
+					args,
+				},
+				makeConfig(),
+			);
+			const hook = createDelegationGateHook(
+				{
+					max_iterations: 5,
+					qa_retry_limit: 3,
+					inject_phase_reminders: true,
+					hooks: { delegation_gate: true, background_subagents: true },
+				} as PluginConfig,
+				dir,
+			);
+			await hook.toolAfter(
+				{
+					tool: 'Task',
+					sessionID: 'parent',
+					callID: 'call-empty-map',
+					args: { ...args },
+				},
+				{
+					state: 'running',
+					output:
+						'<task id="child-full" state="running">Background task started</task>',
+					metadata: { background: true, jobId: 'child-job-2' },
+				},
+			);
+			expect(getDispatchTraceForCorrelation('child-full')).toBe(
+				'trace-from-injector',
+			);
+		} finally {
+			cleanup();
+		}
+	});
+
+	it('rebinding with no trace clears a stale binding for the correlation id', () => {
+		rememberInjectedTraceId('call-s1', 'trace-old');
+		bindInjectedTraceToCorrelation('call-s1', 'child-stale');
+		expect(getDispatchTraceForCorrelation('child-stale')).toBe('trace-old');
+		bindInjectedTraceToCorrelation('call-s2-none', 'child-stale');
+		expect(getDispatchTraceForCorrelation('child-stale')).toBeUndefined();
+		bindInjectedTraceToCorrelation('call-s3', 'child-stale', 'trace-fb');
+		expect(getDispatchTraceForCorrelation('child-stale')).toBe('trace-fb');
 	});
 });
