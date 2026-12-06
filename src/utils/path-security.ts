@@ -459,14 +459,27 @@ export function validateSymlinkBoundary(
 	targetPath: string,
 	rootPath: string,
 ): void {
-	const realTarget = resolveNearestExistingCanonical(
-		targetPath,
-		_internals.realpathSync,
-	);
-	const realRoot = resolveNearestExistingCanonical(
-		rootPath,
-		_internals.realpathSync,
-	);
+	let realTarget: string;
+	let realRoot: string;
+	try {
+		realTarget = resolveNearestExistingCanonical(
+			targetPath,
+			_internals.realpathSync,
+		);
+		realRoot = resolveNearestExistingCanonical(
+			rootPath,
+			_internals.realpathSync,
+		);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== 'SWARM_PATH_UNSAFE')
+			throw error;
+		throw new Error(
+			'Symlink resolution escaped boundary: path could not be resolved safely',
+			{
+				cause: error,
+			},
+		);
+	}
 
 	const normalizedTarget = path.normalize(realTarget);
 	const normalizedRoot = path.normalize(realRoot);
