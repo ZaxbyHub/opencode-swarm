@@ -1,6 +1,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { canonicalExistingFilesystemPath } from './filesystem-identity.js';
+import {
+	canonicalExistingFilesystemPath,
+	_internals as filesystemIdentityInternals,
+} from './filesystem-identity.js';
 import { realpathWithoutAutomountHang } from './realpath-without-automount-hang.js';
 
 /**
@@ -509,7 +512,7 @@ export function isCanonicalPathWithinRoot(
 	targetPath: string,
 	rootPath: string,
 ): boolean {
-	if (process.platform !== 'win32') {
+	if (filesystemIdentityInternals.platform() !== 'win32') {
 		try {
 			const root = realpathWithoutAutomountHang(rootPath);
 			const target = realpathWithoutAutomountHang(targetPath, true);
