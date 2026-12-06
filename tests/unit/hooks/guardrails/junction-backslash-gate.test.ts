@@ -386,6 +386,13 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 		});
 	}
 
+	test('many handle duplications still reach the raw argument bound', () => {
+		const command = `mklink /J lnk sub ${'2>&1 '.repeat(10)}`;
+		expect(dcCheckJunctionCreation(command, CWD)).toMatch(
+			/could not be verified: a mklink command has \d+ path arguments/,
+		);
+	});
+
 	test('a handle duplication does not hide an outside mklink target', async () => {
 		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
 		await expect(

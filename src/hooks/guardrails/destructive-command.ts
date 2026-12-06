@@ -4857,6 +4857,8 @@ function dcCheckDeliveredForms(
  * fails closed, so the targets resolved per form stay bounded.
  */
 const DC_MKLINK_MAX_POSITIONALS = 4;
+/** Bound on all positionals, handle-duplication digits included. */
+const DC_MKLINK_MAX_RAW_POSITIONALS = 4 * DC_MKLINK_MAX_POSITIONALS;
 /** A cmd.exe handle duplication such as `2>&1` or `>&2`; it names no path. */
 const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
 
@@ -4952,8 +4954,13 @@ function dcCheckMklinkCreationIn(
 			counted++;
 		}
 	}
-	if (counted > DC_MKLINK_MAX_POSITIONALS) {
-		return `BLOCKED: Junction/symlink creation could not be verified: a mklink command has ${counted} path arguments, more than the ${DC_MKLINK_MAX_POSITIONALS} this check reads, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one mklink command with a link name and one literal target inside the working directory.`;
+	// The raw count stays bounded too, so a command of many handle
+	// duplications cannot make the target loop below unbounded.
+	if (
+		counted > DC_MKLINK_MAX_POSITIONALS ||
+		positionals.length > DC_MKLINK_MAX_RAW_POSITIONALS
+	) {
+		return `BLOCKED: Junction/symlink creation could not be verified: a mklink command has ${Math.max(counted, positionals.length)} path arguments, more than the ${DC_MKLINK_MAX_POSITIONALS} this check reads, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one mklink command with a link name and one literal target inside the working directory.`;
 	}
 	const targets = positionals.slice(1);
 	if (targets.length === 0) return undefined;
