@@ -35,7 +35,7 @@ So these spellings are now checked like `New-Item -ItemType Junction -Target <di
 - a quoted or escaped mklink verb: `mk"li"nk`, `"mklink"`, `mk\link`, `mk^link`;
 - the mklink switch after the link or the target: `mklink lnk ../<dir> /J`, `mklink lnk /J ../<dir>`, and `mklink /D /J lnk ../<dir>`;
 - cmd.exe delimiters and glued switches: `mklink /J,lnk,..\<dir>`, `mklink /J lnk;..\<dir>`, `mklink /J=lnk=..\<dir>`, `mklink lnk/J ..\<dir>`, `mklink lnk ..\<dir>/J`, `mklink/J lnk ..\<dir>`, and `mklink >nul /J lnk ..\<dir>`;
-- a double quote bash keeps, from Git Bash: `cmd //c 'mklink /J lnk "<dir>"'` and `cmd //c "mklink /J lnk \"<dir>\""`, which link to `\<dir>\` on the current drive;
+- a double quote bash keeps inside single quotes, from Git Bash: `cmd //c 'mklink /J lnk "<dir>"'`, `cmd //c 'mklink /J lnk ^"<dir>^"'`, and bodies that switch between double and single quotes such as `cmd //c "mklink /J lnk"' "<dir>"'`, which link to `\<dir>\` on the current drive (the `\"` spellings, such as `cmd //c "mklink /J lnk \"<dir>\""`, were already blocked);
 - a switch from a variable: `mklink %SW% lnk ..\<dir>`, `cmd /v:on /c "set SW=/J&& mklink !SW! lnk ..\<dir>"`, and `mklink /H lnk %X%` with X=`..\<dir> /J`.
 
 `guardrail explain` reports the same block.
@@ -67,6 +67,7 @@ No action is needed for link commands written without backslash escapes, line co
 - Every mklink path argument after the link name is checked as a target, so a redirect operand before the link name (`>nul`) cannot hide the real target. A stray path argument can therefore block a command that cmd.exe would reject.
 - Any mklink switch text containing `J` or `D` is read as a directory link, including switch text that cmd.exe rejects, such as `/JD` or the `dir` of `./dir`. That can only add a block.
 - A mklink argument with a variable is now blocked even after `/H` or with no switch, because the variable can add `/J`. Write a literal link name and target.
+- From Git Bash, a mklink command whose kept double quote names a redirect file, such as `cmd //c 'mklink /J l sub > "log.txt"'`, is now blocked: cmd.exe receives `\"log.txt\"` and writes `\log.txt\` on the current drive, which the check reads as a path outside the working directory. Write the redirect file without quotes.
 - A mklink command with more than four path arguments is blocked. A redirect target such as `>nul` counts as a path argument; a handle duplication such as `2>&1` does not.
 - A Windows absolute target such as `C:\proj\sub` is also checked as `C:projsub`, a drive-relative path. On the same drive as the working directory it resolves inside the working directory, so it stays allowed.
 - An item type that contains a backslash but is not a link type, for example `-ItemType Dir\ectory`, is still allowed: bash delivers `Directory`, and PowerShell rejects `Dir\ectory`.

@@ -304,6 +304,30 @@ const ESCAPED_LINKS: ReadonlyArray<{
 		gateOnly: true,
 		command: `cmd //c 'mklink /J lnk "Windows"'`,
 	},
+	// The body switches between double and single quotes, so the quote bash
+	// keeps is in the single-quoted part (verified: each created a junction
+	// from the drive root on real cmd.exe).
+	{
+		name: 'a kept quote after a double-quoted cmd body opens single quotes',
+		command: `cmd //c "mklink /J lnk"' "Windows"'`,
+		gateOnly: true,
+	},
+	{
+		name: 'a kept quote with the switch in the single-quoted part',
+		command: `cmd //c "mklink"' /J lnk "Windows"'`,
+		gateOnly: true,
+	},
+	{
+		name: 'a kept quote spliced between double and single quotes',
+		command: `cmd //c "mklink /J lnk "'"'Windows'"'`,
+		gateOnly: true,
+	},
+	{
+		name: 'a kept quote escaped with carets',
+		command: `cmd //c 'mklink /J lnk ^"Windows^"'`,
+		gateOnly: true,
+	},
+	// Already blocked before the kept-quote form; kept as pins.
 	{
 		name: 'an escaped quote in a double-quoted cmd body',
 		gateOnly: true,
@@ -404,6 +428,8 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 		'cmd //c mklink /J lnk "sub"',
 		`cmd //c 'mklink /J lnk sub'`,
 		`cmd //c 'mklink /J "my link" sub'`,
+		`cmd //c "mklink /J"' "my link" sub'`,
+		`cmd //c "mklink /J lnk"' sub'`,
 		'mklink /J lnk "sub"',
 	]) {
 		test(`the gate allows ${command}`, async () => {

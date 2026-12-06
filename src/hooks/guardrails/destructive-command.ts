@@ -4930,7 +4930,10 @@ const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
  * `mk"li"nk`, and a `.\./x` or `^..\x` target reach cmd.exe as `/J`,
  * `mklink`, and `../x` or `..\x`. Any form can block. A double quote bash
  * keeps literally reaches cmd.exe escaped as `\"` (dcMsysDelivered), so that
- * form and its cmd.exe delivery are checked too.
+ * form and its cmd.exe delivery are checked too, with any leading
+ * `cmd //c` launchers removed: the segment-level unwrapper strips only the
+ * launcher's own quoting, so a body that switches between double and single
+ * quotes (`cmd //c "mklink /J l"' "x"'`) loses its kept quote there.
  */
 function dcCheckMklinkCreation(
 	segment: string,
@@ -4941,13 +4944,32 @@ function dcCheckMklinkCreation(
 	if (typeof verdict === 'string') return verdict;
 	const msys = dcMsysDelivered(segment);
 	if (msys !== undefined) {
-		for (const form of new Set([msys, dcCmdDelivered(msys)])) {
+		const forms = new Set<string>();
+		let body = msys;
+		for (let depth = 0; depth <= DC_MSYS_MAX_LAUNCHERS; depth++) {
+			forms.add(body);
+			forms.add(dcCmdDelivered(body));
+			const inner = DC_CMD_LAUNCHER_RE.exec(body);
+			if (!inner) break;
+			body = body.slice(inner[0].length);
+		}
+		for (const form of forms) {
 			const blocked = check(form);
 			if (typeof blocked === 'string') return blocked;
 		}
 	}
 	return verdict;
 }
+
+/** Bound on the `cmd //c` launchers dcCheckMklinkCreation removes. */
+const DC_MSYS_MAX_LAUNCHERS = 4;
+/**
+ * A leading cmd.exe launcher as Git Bash runs it: an optional path, `cmd` or
+ * `cmd.exe`, any options (`//v:on`, `/q`, `/d`, `/s`), then `/c` or `/k`
+ * with one or two slashes.
+ */
+const DC_CMD_LAUNCHER_RE =
+	/^[\s(]*(?:\S*[\\/])?cmd(?:\.exe)?(?:\s+\/{1,2}[a-z](?::\S*)?)*?\s+\/{1,2}[ck](?=\s)\s*/i;
 
 /**
  * Match the mklink verb, also when cmd.exe's own delimiters glue it to its
