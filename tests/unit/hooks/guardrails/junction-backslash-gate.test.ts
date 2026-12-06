@@ -327,6 +327,28 @@ const ESCAPED_LINKS: ReadonlyArray<{
 		command: `cmd //c 'mklink /J lnk ^"Windows^"'`,
 		gateOnly: true,
 	},
+	// A cmd.exe chain, a deep launcher, and a quoted launcher path (verified:
+	// `&`, `|`, and five launchers created a drive-root junction).
+	...['&', '&&', '|', '||'].map((sep) => ({
+		name: `a kept quote after a cmd.exe ${sep} chain`,
+		command: `cmd //c "echo a ${sep} mklink /J lnk"' "Windows"'`,
+		gateOnly: true,
+	})),
+	{
+		name: 'a kept quote spliced after a cmd.exe chain',
+		command: `cmd //c "echo a & mklink /J lnk "'"Windows"'`,
+		gateOnly: true,
+	},
+	{
+		name: 'a kept quote behind six cmd launchers',
+		command: `${'cmd //c '.repeat(6)}"mklink /J lnk"' "Windows"'`,
+		gateOnly: true,
+	},
+	{
+		name: 'a kept quote behind a quoted cmd.exe path',
+		command: `"C:/Program Files/x/cmd.exe" //c "mklink /J lnk"' "Windows"'`,
+		gateOnly: true,
+	},
 	// Already blocked before the kept-quote form; kept as pins.
 	{
 		name: 'an escaped quote in a double-quoted cmd body',
@@ -366,6 +388,17 @@ describe('dcCheckJunctionCreation - regression: backslash escapes (#4072)', () =
 				CWD,
 			) ?? '',
 		).toMatch(OUTSIDE_REASON);
+	});
+
+	// The kept-quote scan is one pass: a long run of `(` or `/` before a cmd
+	// launcher once took seconds per 20k characters.
+	test('a long prefix before a kept quote is read in linear time', () => {
+		const started = performance.now();
+		dcCheckJunctionCreation(
+			`${'('.repeat(100_000)}${'a/'.repeat(50_000)} cmd //c 'mklink /J l "x"'`,
+			CWD,
+		);
+		expect(performance.now() - started).toBeLessThan(5_000);
 	});
 
 	// Linear in the command length: a long argument list fails closed.
@@ -430,6 +463,10 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 		`cmd //c 'mklink /J "my link" sub'`,
 		`cmd //c "mklink /J"' "my link" sub'`,
 		`cmd //c "mklink /J lnk"' sub'`,
+		// Only cmd.exe runs mklink, so text that names it without a cmd
+		// launcher is not a link command.
+		`echo 'mklink /J lnk "sub"'`,
+		`git commit -m 'mklink /J lnk "sub"'`,
 		'mklink /J lnk "sub"',
 	]) {
 		test(`the gate allows ${command}`, async () => {
@@ -445,6 +482,37 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 		const command = `mklink /J lnk sub ${'2>&1 '.repeat(10)}`;
 		expect(dcCheckJunctionCreation(command, CWD)).toMatch(
 			/could not be verified: a mklink command has \d+ path arguments/,
+		);
+	});
+
+	// cmd.exe's command boundaries in the kept-quote form: an unquoted `&`
+	// ends the mklink command, a quoted `&` and a caret-escaped `^&` do not.
+	test('a kept quote after an unquoted & is a separate command', () => {
+		expect(
+			dcCheckJunctionCreation(`cmd //c 'mklink /J lnk sub & echo "x"'`, CWD) ??
+				'',
+		).not.toMatch(/outside working directory/);
+	});
+
+	test('a quoted & does not end the mklink command', () => {
+		expect(
+			dcCheckJunctionCreation(`cmd //c 'mklink /J "l&x" "Windows"'`, CWD) ?? '',
+		).toMatch(OUTSIDE_REASON);
+	});
+
+	test('a caret-escaped & does not end the mklink command', () => {
+		expect(
+			dcCheckJunctionCreation(
+				`cmd //c 'mklink /J lnk sub ^& "Windows"'`,
+				CWD,
+			) ?? '',
+		).toMatch(OUTSIDE_REASON);
+	});
+
+	test('more kept-quote mklink commands than the bound fail closed', () => {
+		const command = `cmd //c "${'mklink & '.repeat(9)}mklink /J lnk"' "sub"'`;
+		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+			/names mklink more than \d+ times/,
 		);
 	});
 

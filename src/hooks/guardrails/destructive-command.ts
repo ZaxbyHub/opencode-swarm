@@ -4930,10 +4930,11 @@ const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
  * `mk"li"nk`, and a `.\./x` or `^..\x` target reach cmd.exe as `/J`,
  * `mklink`, and `../x` or `..\x`. Any form can block. A double quote bash
  * keeps literally reaches cmd.exe escaped as `\"` (dcMsysDelivered), so that
- * form and its cmd.exe delivery are checked too, with any leading
- * `cmd //c` launchers removed: the segment-level unwrapper strips only the
- * launcher's own quoting, so a body that switches between double and single
- * quotes (`cmd //c "mklink /J l"' "x"'`) loses its kept quote there.
+ * form and its cmd.exe delivery are checked too (dcMsysMklinkCommands):
+ * every mklink command after a cmd launcher is read up to cmd.exe's next
+ * command separator. The segment-level unwrapper strips only the launcher's
+ * own quoting, so a body that switches between double and single quotes
+ * (`cmd //c "echo a & mklink /J l"' "x"'`) loses its kept quote there.
  */
 function dcCheckMklinkCreation(
 	segment: string,
@@ -4944,32 +4945,68 @@ function dcCheckMklinkCreation(
 	if (typeof verdict === 'string') return verdict;
 	const msys = dcMsysDelivered(segment);
 	if (msys !== undefined) {
-		const forms = new Set<string>();
-		let body = msys;
-		for (let depth = 0; depth <= DC_MSYS_MAX_LAUNCHERS; depth++) {
-			forms.add(body);
-			forms.add(dcCmdDelivered(body));
-			const inner = DC_CMD_LAUNCHER_RE.exec(body);
-			if (!inner) break;
-			body = body.slice(inner[0].length);
-		}
-		for (const form of forms) {
-			const blocked = check(form);
-			if (typeof blocked === 'string') return blocked;
+		for (const form of new Set([msys, dcCmdDelivered(msys)])) {
+			const commands = dcMsysMklinkCommands(form);
+			if (commands === undefined) {
+				return `BLOCKED: Junction/symlink creation could not be verified: a command passed to cmd.exe with a kept double quote names mklink more than ${DC_MSYS_MAX_MKLINK} times, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run one mklink command with a link name and one literal target inside the working directory.`;
+			}
+			for (const command of commands) {
+				const blocked = check(command);
+				if (typeof blocked === 'string') return blocked;
+			}
 		}
 	}
 	return verdict;
 }
 
-/** Bound on the `cmd //c` launchers dcCheckMklinkCreation removes. */
-const DC_MSYS_MAX_LAUNCHERS = 4;
+/** Bound on the mklink commands dcMsysMklinkCommands reads; past it, fail closed. */
+const DC_MSYS_MAX_MKLINK = 8;
+/** A cmd.exe launcher word: `cmd` or `cmd.exe`, alone or at the end of a path. */
+const DC_CMD_WORD_RE = /(?:^|[^A-Za-z0-9_])cmd(?:\.exe)?(?![A-Za-z0-9_.])/i;
+
 /**
- * A leading cmd.exe launcher as Git Bash runs it: an optional path, `cmd` or
- * `cmd.exe`, any options (`//v:on`, `/q`, `/d`, `/s`), then `/c` or `/k`
- * with one or two slashes.
+ * The mklink commands in text as cmd.exe receives it (#4072). Only text after
+ * a cmd launcher word is read, since only cmd.exe runs mklink. Each `mklink`
+ * word starts a command that runs to cmd.exe's next unquoted `&`, `|`, or
+ * newline, so a launcher of any depth or spelling and a chain such as
+ * `echo a & mklink ...` are both read. One pass over the text; more than
+ * DC_MSYS_MAX_MKLINK mklink words returns undefined (fail closed), so the
+ * commands checked stay bounded by a fixed multiple of the text length.
  */
-const DC_CMD_LAUNCHER_RE =
-	/^[\s(]*(?:\S*[\\/])?cmd(?:\.exe)?(?:\s+\/{1,2}[a-z](?::\S*)?)*?\s+\/{1,2}[ck](?=\s)\s*/i;
+function dcMsysMklinkCommands(form: string): string[] | undefined {
+	const launcher = DC_CMD_WORD_RE.exec(form);
+	if (!launcher) return [];
+	const from = launcher.index;
+	const starts: number[] = [];
+	const word = /mklink/gi;
+	word.lastIndex = from;
+	for (let m = word.exec(form); m !== null; m = word.exec(form)) {
+		if (m.index > 0 && /[A-Za-z0-9_]/.test(form[m.index - 1])) continue;
+		starts.push(m.index);
+		if (starts.length > DC_MSYS_MAX_MKLINK) return undefined;
+	}
+	const commands: string[] = [];
+	const open: number[] = [];
+	let next = 0;
+	let quoted = false;
+	for (let i = from; next < starts.length || open.length > 0; i++) {
+		while (next < starts.length && starts[next] <= i) open.push(starts[next++]);
+		const ch = form[i];
+		const end =
+			i >= form.length ||
+			(!quoted && (ch === '&' || ch === '|' || ch === '\n'));
+		if (end) {
+			for (const start of open) commands.push(form.slice(start, i));
+			open.length = 0;
+			if (i >= form.length) break;
+		} else if (ch === '"') {
+			quoted = !quoted;
+		} else if (ch === '^' && !quoted) {
+			i++; // cmd.exe reads the next character literally
+		}
+	}
+	return commands;
+}
 
 /**
  * Match the mklink verb, also when cmd.exe's own delimiters glue it to its

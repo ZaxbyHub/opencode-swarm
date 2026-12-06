@@ -11,7 +11,7 @@ The destructive-command guardrail now checks a `New-Item` or `mklink` link comma
 
 The command is blocked if any form blocks.
 
-A `mklink` command is also checked as cmd.exe receives it from Git Bash when bash keeps a double quote literally: a `"` inside single quotes, or a `\"` escape, reaches cmd.exe as `\"`, so mklink reads `\<dir>\`, a path from the drive root. Quotes that bash removes itself are not affected.
+A `mklink` command is also checked as cmd.exe receives it from Git Bash when bash keeps a double quote literally: a `"` inside single quotes, or a `\"` escape, reaches cmd.exe as `\"`, so mklink reads `\<dir>\`, a path from the drive root. In that form, every `mklink` word after a `cmd` launcher word starts a command that runs to cmd.exe's next unquoted `&`, `|`, or newline, so any depth of launchers and a cmd.exe chain are read; more than eight `mklink` words fail closed. Quotes that bash removes itself are not affected, and text that names mklink without a cmd launcher (`echo 'mklink /J l "x"'`) is not a link command.
 
 `mklink` arguments are now read with cmd.exe's own argument grammar, the one the guardrail already uses for `rd` and `del`, instead of as whitespace words with the switch first:
 
@@ -35,7 +35,7 @@ So these spellings are now checked like `New-Item -ItemType Junction -Target <di
 - a quoted or escaped mklink verb: `mk"li"nk`, `"mklink"`, `mk\link`, `mk^link`;
 - the mklink switch after the link or the target: `mklink lnk ../<dir> /J`, `mklink lnk /J ../<dir>`, and `mklink /D /J lnk ../<dir>`;
 - cmd.exe delimiters and glued switches: `mklink /J,lnk,..\<dir>`, `mklink /J lnk;..\<dir>`, `mklink /J=lnk=..\<dir>`, `mklink lnk/J ..\<dir>`, `mklink lnk ..\<dir>/J`, `mklink/J lnk ..\<dir>`, and `mklink >nul /J lnk ..\<dir>`;
-- a double quote bash keeps inside single quotes, from Git Bash: `cmd //c 'mklink /J lnk "<dir>"'`, `cmd //c 'mklink /J lnk ^"<dir>^"'`, and bodies that switch between double and single quotes such as `cmd //c "mklink /J lnk"' "<dir>"'`, which link to `\<dir>\` on the current drive (the `\"` spellings, such as `cmd //c "mklink /J lnk \"<dir>\""`, were already blocked);
+- a double quote bash keeps inside single quotes, from Git Bash: `cmd //c 'mklink /J lnk "<dir>"'`, bodies that switch between double and single quotes such as `cmd //c "mklink /J lnk"' "<dir>"'`, the same after a cmd.exe chain (`cmd //c "echo a & mklink /J lnk"' "<dir>"'`) or several `cmd //c` launchers, which link to `\<dir>\` on the current drive, and `cmd //c 'mklink /J lnk ^"<dir>^"'`, which links to `\<dir>^\` (the `\"` spellings, such as `cmd //c "mklink /J lnk \"<dir>\""`, were already blocked);
 - a switch from a variable: `mklink %SW% lnk ..\<dir>`, `cmd /v:on /c "set SW=/J&& mklink !SW! lnk ..\<dir>"`, and `mklink /H lnk %X%` with X=`..\<dir> /J`.
 
 `guardrail explain` reports the same block.
