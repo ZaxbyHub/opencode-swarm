@@ -144,6 +144,7 @@ const KEPT_QUOTE_LINKS: ReadonlyArray<{ name: string; command: string }> = [
 		`bash -c 'time eval "cmd //c '"'"'mklink /J lnk \\"Windows\\"'"'"'"'`,
 		`ash -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`mksh -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`yash -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -c 'eval "cmd //c '"'"'mklink /J lnk \\"Windows\\"'"'"'"'`,
 		`bash -c -- "-x 2>/dev/null; cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -O extglob -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
@@ -185,9 +186,11 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		});
 	}
 
-	// Quotes bash removes itself never reach cmd.exe, a quoted link name is
-	// not a target, and only cmd.exe runs mklink, so text inside an argument
-	// (not run by cmd.exe) is not a link command.
+	// Quotes bash removes itself never reach cmd.exe, only the target is
+	// checked (a kept quote around the link name puts the link itself at the
+	// drive root, which is not checked; tracked in #4082), and only cmd.exe
+	// runs mklink, so text inside an argument (not run by cmd.exe) is not a
+	// link command.
 	for (const command of [
 		`exec cmd //c 'mklink /J lnk sub'`,
 		`bash -c "cmd //c 'mklink /J lnk sub'"`,
@@ -294,15 +297,20 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 
 	// The -c option scan reads each word once: a run of `-/sh -c` words once
 	// took 11 s for 128 KB. No mklink here, so the scan itself is timed.
-	test('many shell -c options are read in linear time', () => {
-		const started = performance.now();
-		const verdict = dcCheckJunctionCreation(
-			`echo ${'-/sh -c '.repeat(16_000)}`,
-			CWD,
-		);
-		expect(performance.now() - started).toBeLessThan(5_000);
-		expect(verdict ?? null).toBeNull();
-	});
+	// The -c option cluster test and the glued-verb match once backtracked
+	// quadratically (20 s and 5 s for these inputs).
+	for (const [name, command] of [
+		['many shell -c options', `echo ${'-/sh -c '.repeat(16_000)}`],
+		['a long option cluster', `echo bash -${'c'.repeat(160_000)}!`],
+		['a long run of braces', '{'.repeat(160_000)],
+	]) {
+		test(`${name} is read in linear time`, () => {
+			const started = performance.now();
+			const verdict = dcCheckJunctionCreation(command, CWD);
+			expect(performance.now() - started).toBeLessThan(5_000);
+			expect(verdict ?? null).toBeNull();
+		});
+	}
 
 	// Each command's `eval` is read at the same depth, so a run of them does
 	// not reach the nesting bound.

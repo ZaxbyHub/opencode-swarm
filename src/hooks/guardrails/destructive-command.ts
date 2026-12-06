@@ -5066,8 +5066,10 @@ const DC_MSYS_MAX_MKLINK = 8;
 const DC_SHELL_C_MAX_DEPTH = 3;
 /** A POSIX shell word: `bash`, `sh`, `ash`, `dash`, `zsh`, `ksh`, `mksh`, or `yash`, alone or at the end of a path. */
 const DC_POSIX_SHELL_RE = /^(?:.*[\\/])?(?:ba|a|da|z|k|mk|ya)?sh(?:\.exe)?$/i;
-/** A shell option cluster that includes `-c`. */
-const DC_SHELL_C_FLAG_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
+/** A shell option cluster that includes `-c` (two linear checks, not one backtracking regex). */
+function dcIsShellCFlag(word: string): boolean {
+	return /^-[A-Za-z]+$/.test(word) && word.includes('c');
+}
 
 /**
  * The command strings a POSIX shell runs with `-c` in a segment
@@ -5089,7 +5091,7 @@ function dcShellCommandStrings(segment: string): string[] | undefined {
 		let shell = false;
 		for (let i = 0; i < words.length; i++) {
 			if (DC_POSIX_SHELL_RE.test(words[i])) shell = true;
-			else if (shell && DC_SHELL_C_FLAG_RE.test(words[i])) {
+			else if (shell && dcIsShellCFlag(words[i])) {
 				// Options may follow -c (`bash -c -e '...'`, `bash -c -eo pipefail
 				// '...'`); `-` and `--` end them. Each o or O in a short-option
 				// cluster, the -c cluster included (`-co pipefail`), takes the
@@ -5335,7 +5337,8 @@ function dcMklinkCommandsIn(form: string): string[] | undefined {
 function dcMklinkHead(segment: string): { rest: string } | null {
 	const head = dcSegmentVerbMatch(segment, ['mklink']);
 	if (head) return head;
-	const glued = /^([({\s]*[^\s/,;=]+)([/,;=][\s\S]*)$/.exec(segment);
+	// The prefix and verb classes are disjoint, so the match is linear.
+	const glued = /^([({\s]*[^\s/,;=({]+)([/,;=][\s\S]*)$/.exec(segment);
 	if (!glued) return null;
 	const split = dcSegmentVerbMatch(`${glued[1]} ${glued[2]}`, ['mklink']);
 	return split ? { rest: ` ${glued[2]}` } : null;
