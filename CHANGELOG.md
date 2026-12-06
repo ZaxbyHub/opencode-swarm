@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.206.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.0...v7.206.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **gate:** bind SB consultation proof to retry epoch, accepted outcome and dispatch-time attribution ([8e14591](https://github.com/ZaxbyHub/opencode-swarm/commit/8e1459164b9efbe7c73585f75121a73d0e97cef1))
+* **gate:** reconstruct a missing sounding-board consultation slot from durable proof ([e90e251](https://github.com/ZaxbyHub/opencode-swarm/commit/e90e25116b7d0a427f1b409dd92b1bc15995d495))
+* **gate:** require recorded APPROVED verdict for task-less SB legs on the consumed branch ([64e6964](https://github.com/ZaxbyHub/opencode-swarm/commit/64e6964654f0741fb193a9ee1f71a744cd8d69d0))
+
 ## [7.206.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.29...v7.206.0) (2026-12-05)
 
 
