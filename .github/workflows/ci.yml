@@ -695,6 +695,9 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun install --frozen-lockfile
+      - name: Verify automount path checks on the Mac pool
+        if: runner.environment == 'self-hosted' && matrix.os == 'macos-latest' && matrix.shard == 1 && needs.detect-release.outputs.is-release != 'true'
+        run: bun --smol test ./tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts ./tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts --timeout 30000
       # dist/ is generated output and no longer committed (#1047); build it so the
       # tests under tests/unit/build/ that load the bundle have a dist/ to read.
       - name: Build

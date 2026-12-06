@@ -150,6 +150,7 @@ export function runBoundedBunChild(
 		cwd: REPOSITORY_ROOT,
 		detached: process.platform !== 'win32',
 		stdio: ['ignore', 'pipe', 'pipe'],
+		timeout: 25_000,
 		windowsHide: true,
 	});
 

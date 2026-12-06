@@ -25,6 +25,18 @@ test('the self-hosted Mac unit job requires the auto_home acceptance mount', () 
 	expect(setup?.run).toContain(
 		'echo "SWARM_REQUIRE_AUTO_HOME=1" >> "$GITHUB_ENV"',
 	);
+	const acceptance = unit.steps?.find(
+		(step) => step.name === 'Verify automount path checks on the Mac pool',
+	);
+	expect(acceptance?.if).toContain("runner.environment == 'self-hosted'");
+	expect(acceptance?.if).toContain("matrix.os == 'macos-latest'");
+	expect(acceptance?.if).toContain('matrix.shard == 1');
+	expect(acceptance?.run).toContain(
+		'tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts',
+	);
+	expect(acceptance?.run).toContain(
+		'tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts',
+	);
 	for (const [name, job] of Object.entries(workflow.jobs)) {
 		if (name === 'unit') continue;
 		expect(
