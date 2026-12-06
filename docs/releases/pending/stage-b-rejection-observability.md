@@ -18,7 +18,7 @@ This release is **phase 1**. The durable half — persisting the rejection reaso
 - **Reader (forward-compatible).** This release's reader/refinement already accepts `lastReason` on a consumed rejected/stale/skipped row (and still refuses it on an accepted or outcome-less consumed row). A build with this release can therefore read rows the next release writes.
 - **Writer (unchanged shape).** Consumed commits persist no `lastReason`, exactly as before, so this build writes nothing an older build rejects: rolling back from this release is safe. The retryable-attempt `lastReason` carry-forward is unchanged. The reason is also sanitized and surrogate-safe-bounded (256 characters) on the retryable path.
 - **Replay.** A re-delivered completion after a restart echoes `lastReason` when the durable record carries one. With the phase-1 writer it does not, so the replayed advisory is unchanged until phase 2.
-- **Phase 2** (follow-up, one release later): flip the write gate so consumed terminal-negative commits persist the reason. Follow-up: #TBD
+- **Phase 2** (follow-up, one release later): flip the write gate so consumed terminal-negative commits persist the reason. Follow-up: #4070
 
 ## Why it matters
 
