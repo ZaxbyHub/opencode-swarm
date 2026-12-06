@@ -104,6 +104,13 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 		expect(result.out).toContain(OK);
 	});
 
+	test('one discharge line naming two TRACE_RECORD IDs discharges neither', () => {
+		const result = phase46(LEDGER, '- PC-3 and PC-7 true at state.md:3');
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('PC-3');
+		expect(result.out).toContain('PC-7');
+	});
+
 	test('fails naming the TRACE_RECORD ID with no discharge line', () => {
 		const result = phase46(LEDGER, '- PC-3 true at 10-pr-body.md:12');
 		expect(result.code).toBe(1);
