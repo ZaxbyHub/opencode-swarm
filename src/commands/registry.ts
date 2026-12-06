@@ -45,6 +45,7 @@ import { handleCloseCommand } from './close.js';
 import { handleCodebaseReviewCommand } from './codebase-review.js';
 import { handleConcurrencyCommand } from './concurrency.js';
 import { handleConfigCommand } from './config.js';
+import { handleConfigRestoreCommand } from './config-restore.js';
 import { handleConsolidateCommand } from './consolidate.js';
 import { handleContextMapStatsCommand } from './context-map-stats.js';
 import { handleCostsCommand } from './costs.js';
@@ -823,6 +824,14 @@ export const COMMAND_REGISTRY = {
 		clashesWithNativeCcCommand: '/config',
 		toolPolicy: 'agent',
 		toolNoArgs: true,
+	},
+	'config restore': {
+		handler: (ctx) => handleConfigRestoreCommand(ctx.directory, ctx.args),
+		description: 'Restore project configuration from a config doctor backup',
+		args: '<config-backup-<digits>.json>',
+		subcommandOf: 'config',
+		category: 'config',
+		toolPolicy: 'human-only',
 	},
 	'config doctor': {
 		handler: (ctx) => handleDoctorCommand(ctx.directory, ctx.args),

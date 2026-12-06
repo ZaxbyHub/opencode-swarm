@@ -249,6 +249,12 @@ Show current resolved configuration
 
 **Claude Code conflict:** name clash with `/config` — always use the full `/swarm config` form.
 
+#### `/swarm config restore`
+
+Restore project configuration from a config doctor backup
+
+**Args:** `<config-backup-<digits>.json>`
+
 #### `/swarm config doctor`
 
 Run config doctor checks
