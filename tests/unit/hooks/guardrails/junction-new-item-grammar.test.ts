@@ -281,9 +281,22 @@ describe('New-Item arm - regression: review round F1 to F6 (#4065)', () => {
 		expect(
 			dcCheckJunctionCreation(`${'ni ; '.repeat(40)}New-Item @p`, CWD),
 		).toMatch(UNVERIFIABLE_REASON);
-		// Mentions past the bound with no item type cannot create a link.
+		// M1: `(...)` groups hide later calls from earlier candidates, so a
+		// splat past the bound fails closed (a real junction was created).
+		const calls = Array.from({ length: 33 }, (_, i) => `(ni x${i})`);
+		const grouped = `$null = ${calls.join(', ')}, (ni @p)`;
+		expect(dcCheckJunctionCreation(grouped, CWD)).toMatch(UNVERIFIABLE_REASON);
+		expect(
+			dcCheckJunctionCreation(`powershell -Command '${grouped}'`, CWD),
+		).toMatch(UNVERIFIABLE_REASON);
+		// Accepted over-block: past the bound any `@name` fails closed, even
+		// in prose that only mentions New-Item more than 32 times.
 		expect(
 			dcCheckJunctionCreation(`echo ${'New-Item '.repeat(40)}@octocat`, CWD),
+		).toMatch(UNVERIFIABLE_REASON);
+		// Past the bound with neither an item type nor a splat: no link.
+		expect(
+			dcCheckJunctionCreation(`echo ${'New-Item '.repeat(40)}done`, CWD),
 		).toBeNull();
 		const targets = Array.from({ length: 40 }, (_, i) => `-Target ./s${i}`);
 		expect(

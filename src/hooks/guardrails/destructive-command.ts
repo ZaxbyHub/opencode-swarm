@@ -4586,12 +4586,15 @@ function dcCheckNewItemLinkCreation(
 		return undefined;
 	}
 	const { candidates, truncated } = dcNewItemCandidates(segment);
-	// Past the bound, an unexamined candidate with an item type could still
-	// block, so the arm fails closed. Without an item type only a splat in
-	// command position can block, and the arguments of the first
-	// (command-position) candidate run to the end of the segment, so they
-	// already contain any later splat.
-	if (truncated && DC_NEW_ITEM_TYPE_HINT.test(segment)) {
+	// Past the bound, an unexamined candidate could still block: one with an
+	// item type, or one with a splat. An earlier candidate's arguments do not
+	// reliably contain a later splat, because a `(...)` group hides it
+	// (`(ni x0), ... (ni @p)`), so the arm fails closed on either hint.
+	if (
+		truncated &&
+		(DC_NEW_ITEM_TYPE_HINT.test(segment) ||
+			DC_NEW_ITEM_SPLAT_HINT.test(segment))
+	) {
 		return dcUnverifiableNewItemReason(
 			`appears more than ${DC_NEW_ITEM_MAX_CANDIDATES} times in one command`,
 			cwd,

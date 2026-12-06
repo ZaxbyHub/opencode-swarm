@@ -31,7 +31,7 @@ These `New-Item` forms are blocked because they cannot be verified:
 - in command position, splatting (`New-Item @p`), unless the command also gives a literal non-link item type, or a literal link type and target;
 - in command position, a link item type with no literal `-Target` or `-Value`, because the target can come from the pipeline (`'C:\x' | New-Item -ItemType Junction -Path lnk` creates the link);
 - arguments with an unterminated `(` or `{`, or a quote that stays unterminated after the closing quote of an enclosing string is removed;
-- more than 32 `New-Item`/`ni` occurrences when an item type is present, or more than 32 distinct targets, in one command (this bounds the work the check does).
+- more than 32 `New-Item`/`ni` occurrences when an item type or a splat-like `@name` is present (this also blocks prose that mentions `New-Item` more than 32 times next to an `@name`), or more than 32 distinct targets, in one command (this bounds the work the check does).
 
 A `New-Item` target that is provider-qualified (`FileSystem::C:\x`, `Microsoft.PowerShell.Core\FileSystem::C:\x`) or starts with a multi-letter PowerShell drive (`Temp:\x`, a custom drive `OUTX:\`) is blocked as unresolvable. A single-letter drive such as `C:\x` keeps the literal path check.
 
