@@ -2,7 +2,7 @@ import { sanitizeDiagnosticScope } from '../utils/diagnostic-scope';
 import { log } from '../utils/logger';
 
 const MAX_SCOPED_MODEL_OVERRIDES = 256;
-const SCOPED_MODEL_OVERRIDE_TTL_MS = 30 * 60_000;
+export const SCOPED_MODEL_OVERRIDE_TTL_MS = 30 * 60_000;
 
 export interface ModelOverrideParts {
 	providerID: string;
@@ -260,6 +260,33 @@ export function resetScopedModelSelection(
 	return scopedModelOverrides.delete(key);
 }
 
+/** Look up the exact live chain without mutating expiry or eviction order. */
+function findLiveScopedModelEntry(
+	scope: ScopedModelOverrideKey,
+	chain: NormalizedModelChain,
+	now: number,
+): ScopedModelEntry | undefined {
+	const entry = scopedModelOverrides.get(entryKey(scope));
+	if (
+		!entry ||
+		entry.signature !== chain.signature ||
+		now - entry.updatedAt > SCOPED_MODEL_OVERRIDE_TTL_MS
+	) {
+		return undefined;
+	}
+	return entry;
+}
+
+/** Observe fallback and exhausted selections without touching the store. */
+export function hasActiveScopedModelFallback(
+	scope: ScopedModelOverrideKey,
+	chain: NormalizedModelChain,
+	now = Date.now(),
+): boolean {
+	const current = findLiveScopedModelEntry(scope, chain, now);
+	return current !== undefined && current.fallbackIndex > 0;
+}
+
 /**
  * Issue #2989: non-seeding read of a scoped selection for read-side
  * consumers (the primary-session chat-boundary override).
@@ -278,8 +305,8 @@ export function peekScopedModelSelection(
 ): ScopedModelSelection | undefined {
 	pruneScopedModelOverrides(now);
 	const key = entryKey(scope);
-	const current = scopedModelOverrides.get(key);
-	if (!current || current.signature !== chain.signature) return undefined;
+	const current = findLiveScopedModelEntry(scope, chain, now);
+	if (!current) return undefined;
 	current.updatedAt = now;
 	scopedModelOverrides.delete(key);
 	scopedModelOverrides.set(key, current);

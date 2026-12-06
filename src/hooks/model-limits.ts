@@ -80,6 +80,8 @@ interface MessageInfo {
 	sessionID?: string;
 	modelID?: string;
 	providerID?: string;
+	parentID?: string;
+	time?: { created?: number };
 	[key: string]: unknown;
 }
 
@@ -95,9 +97,13 @@ interface MessageWithParts {
 }
 
 /**
- * Extracts modelID and providerID from the most recent assistant message.
+ * Extracts model metadata from the newest matching assistant by default.
+ * With `earliest` ordering, selects the oldest timestamped match with a model.
  *
  * @param messages - Array of messages from experimental.chat.messages.transform hook
+ * @param earliestCreatedAt - Require a valid assistant timestamp at or after this cutoff
+ * @param matchesAssistant - Require the assistant to match the caller's observation scope
+ * @param order - Choose the newest history entry or the earliest by creation time
  * @returns Object containing modelID and/or providerID if found
  *
  * @example
@@ -105,7 +111,12 @@ interface MessageWithParts {
  * // Returns: { modelID: 'claude-sonnet-4-6', providerID: 'anthropic' }
  * // Or: {} if no assistant messages or fields not found
  */
-export function extractModelInfo(messages: MessageWithParts[]): {
+export function extractModelInfo(
+	messages: MessageWithParts[],
+	earliestCreatedAt?: number,
+	matchesAssistant?: (info: MessageInfo) => boolean,
+	order: 'latest' | 'earliest' = 'latest',
+): {
 	modelID?: string;
 	providerID?: string;
 } {
@@ -113,18 +124,42 @@ export function extractModelInfo(messages: MessageWithParts[]): {
 		return {};
 	}
 
-	// Scan most recent assistant message for modelID and providerID
-	// Process messages in reverse order (most recent first)
+	let earliest: { modelID: string; providerID?: string } | undefined;
+	let earliestTime = Number.POSITIVE_INFINITY;
+	// Reverse history order preserves newest-first callers. For ties, the
+	// earliest lookup keeps the earlier entry in the input history.
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i];
 		if (!message?.info) continue;
 
 		// Look for assistant messages
 		if (message.info.role === 'assistant') {
+			const createdAt = message.info.time?.created;
+			if (
+				earliestCreatedAt !== undefined &&
+				(typeof createdAt !== 'number' ||
+					!Number.isFinite(createdAt) ||
+					createdAt < earliestCreatedAt)
+			) {
+				continue;
+			}
+			if (matchesAssistant && !matchesAssistant(message.info)) continue;
 			const modelID = message.info.modelID;
 			const providerID = message.info.providerID;
 
-			// Return as soon as we find an assistant message with these fields
+			if (order === 'earliest') {
+				if (
+					modelID &&
+					typeof createdAt === 'number' &&
+					Number.isFinite(createdAt) &&
+					createdAt <= earliestTime
+				) {
+					earliest = { modelID, ...(providerID ? { providerID } : {}) };
+					earliestTime = createdAt;
+				}
+				continue;
+			}
+			if (earliestCreatedAt !== undefined && !modelID) continue;
 			if (modelID || providerID) {
 				return {
 					...(modelID ? { modelID } : {}),
@@ -134,7 +169,7 @@ export function extractModelInfo(messages: MessageWithParts[]): {
 		}
 	}
 
-	return {};
+	return earliest ?? {};
 }
 
 /**
