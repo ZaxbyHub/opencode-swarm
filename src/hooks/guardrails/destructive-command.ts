@@ -4929,7 +4929,7 @@ function dcBashTokens(raw: string): {
 }
 
 /** Characters that end an unquoted bash word. */
-const DC_BASH_BREAKS = ' \t\n\r;&|<>()';
+const DC_BASH_BREAKS = ' \t\n\r;&|<>()`';
 
 /** Marks a double quote MSYS adds around an argument (dcMsysQuoteArg). */
 const DC_MSYS_QUOTE = '\u0000';
@@ -5041,8 +5041,13 @@ function dcCheckMklinkCreation(
 	}
 	// A command string run by `bash -c` or `sh -c` is a command line of its
 	// own, with its own quoting.
-	if (depth < DC_SHELL_C_MAX_DEPTH) {
-		for (const inner of dcShellCommandStrings(segment)) {
+	const inners = dcShellCommandStrings(segment);
+	if (inners.length > 0 && depth >= DC_SHELL_C_MAX_DEPTH) {
+		if (/mklink/i.test(segment.replace(/["'\\^`]/g, ''))) {
+			return `BLOCKED: Junction/symlink creation could not be verified: a command nests \`bash -c\` more than ${DC_SHELL_C_MAX_DEPTH} deep around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command without nested shells.`;
+		}
+	} else {
+		for (const inner of inners) {
 			const blocked = dcCheckMklinkCreation(inner, cwd, depth + 1);
 			if (typeof blocked === 'string') return blocked;
 		}
@@ -5077,12 +5082,17 @@ function dcShellCommandStrings(segment: string): string[] {
 		i++
 	) {
 		if (DC_POSIX_SHELL_RE.test(words[i])) shell = true;
-		else if (
-			shell &&
-			DC_SHELL_C_FLAG_RE.test(words[i]) &&
-			i + 1 < words.length
-		) {
-			strings.push(words[i + 1]);
+		else if (shell && DC_SHELL_C_FLAG_RE.test(words[i])) {
+			// Options may follow -c (`bash -c -e '...'`, `bash -c -- '...'`).
+			let j = i + 1;
+			while (j < words.length && /^[-+]./.test(words[j])) {
+				if (words[j] === '--') {
+					j++;
+					break;
+				}
+				j += /^[-+][oO]$/.test(words[j]) ? 2 : 1;
+			}
+			if (j < words.length) strings.push(words[j]);
 			shell = false;
 		}
 	}
@@ -5096,8 +5106,8 @@ function dcIsMsysQuote(ch: string | undefined): boolean {
 
 /** A cmd.exe launcher word: `cmd` or `cmd.exe`, alone or at the end of a path. */
 const DC_CMD_LAUNCHER_RE = /^(?:.*[\\/])?cmd(?:\.exe)?$/i;
-/** A bash redirect operator, with a handle duplication such as `2>&1`. */
-const DC_BASH_REDIRECT_RE = /\d*[<>]+(?:&(?:\d+|-))?/y;
+/** A bash redirect operator: `>`, `>>`, `>|`, `<`, `<<`, `<<<`, `<>`, `>&`, `<&`, with a handle number or `&` before it. */
+const DC_BASH_REDIRECT_RE = /(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)/y;
 
 /**
  * End of the word that starts at pos in a command line MSYS built: a whole
@@ -5152,15 +5162,37 @@ function dcMsysCmdBodies(form: string): string[] | undefined {
 		const end = dcMsysWordEnd(form, i);
 		if (DC_CMD_LAUNCHER_RE.test(dcMsysWordValue(form.slice(i, end)))) {
 			if (++launchers > DC_MSYS_MAX_MKLINK) return undefined;
-			const body = form.slice(dcMsysSkipLauncher(form, end));
-			bodies.add(dcCmdStripQuotes(body));
-			// cmd.exe keeps the quotes only for exactly two of them with no
-			// special character between; read that text as is too.
-			if (dcCmdKeepsQuotes(body)) bodies.add(body);
+			const start = dcMsysSkipLauncher(form, end);
+			dcAddCmdBody(bodies, form.slice(start));
+			// The skip stopped on text it does not model: also read what
+			// follows the next /c or /k switch.
+			if (DC_BASH_BREAKS.includes(form[start] ?? ' ')) {
+				DC_CMD_RUN_SWITCH_RE.lastIndex = start;
+				const run = DC_CMD_RUN_SWITCH_RE.exec(form);
+				if (run) {
+					dcAddCmdBody(
+						bodies,
+						form.slice(run.index + run[0].length).replace(/^[ \t]+/, ''),
+					);
+				}
+			}
 		}
 		i = Math.max(end, i + 1);
 	}
 	return [...bodies];
+}
+
+/** A cmd.exe /c or /k switch word. */
+const DC_CMD_RUN_SWITCH_RE = /(?<=[\s;&|<>()`])\/+[ckCK](?=[\s]|$)/g;
+
+/**
+ * Add the text cmd.exe /c runs from a body (dcCmdStripQuotes), and the body
+ * as is when cmd.exe keeps its quotes (exactly two, with no special
+ * character between).
+ */
+function dcAddCmdBody(bodies: Set<string>, body: string): void {
+	bodies.add(dcCmdStripQuotes(body));
+	if (dcCmdKeepsQuotes(body)) bodies.add(body);
 }
 
 /**
@@ -5201,10 +5233,9 @@ function dcMsysSkipLauncher(form: string, pos: number): number {
 		const redirect = DC_BASH_REDIRECT_RE.exec(form);
 		if (redirect) {
 			pos = DC_BASH_REDIRECT_RE.lastIndex;
-			if (!redirect[0].includes('&')) {
-				while (form[pos] === ' ' || form[pos] === '\t') pos++;
-				pos = dcMsysWordEnd(form, pos); // the redirect's file
-			}
+			while (form[pos] === ' ' || form[pos] === '\t') pos++;
+			// The redirect's file, or a handle such as the `1` of `2>&1`.
+			pos = dcMsysWordEnd(form, pos);
 			continue;
 		}
 		const end = dcMsysWordEnd(form, pos);

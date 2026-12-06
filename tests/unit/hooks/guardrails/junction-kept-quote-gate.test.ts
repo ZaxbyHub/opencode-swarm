@@ -41,6 +41,15 @@ afterAll(() => {
 	removeTreeWithRetry(CWD);
 });
 
+/** Wrap a command in `n` layers of `bash -c '...'`. */
+function nestBashC(command: string, n: number): string {
+	let nested = command;
+	for (let i = 0; i < n; i++) {
+		nested = `bash -c '${nested.replaceAll("'", `'"'"'`)}'`;
+	}
+	return nested;
+}
+
 /**
  * Commands that link outside the working directory from Git Bash. A `cmd //c`
  * wrapper is unwrapped by the gate, not by dcCheckJunctionCreation, so these
@@ -110,6 +119,20 @@ const KEPT_QUOTE_LINKS: ReadonlyArray<{ name: string; command: string }> = [
 		`cmd 2>&1 //c 'mklink /J "l &x" "Windows"'`,
 		`cmd>/dev/null //c 'mklink /J lnk "Windows"'`,
 		`cmd //c //x "a b" "&" mklink //J "l &x" '"Windows"'`,
+		// Every bash redirect operator, options after `-c`, and a backtick
+		// command substitution.
+		...['>&/dev/null', '>& /dev/null', '&>/dev/null', '>|out', '2>&1 >&2'].map(
+			(redirect) => `cmd ${redirect} //c 'mklink /J "l&x" "Windows"'`,
+		),
+		// Process substitution is not modelled: the text after the next /c
+		// is read as well.
+		`cmd >(cat) //c 'mklink /J "l&x" "Windows"'`,
+		`bash -c -- "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c -e "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c -o pipefail "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c -- "-x 2>/dev/null; cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -O extglob -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		nestBashC(`cmd //c 'mklink /J "l&x" "Windows"'`, 3),
 	].map((command) => ({ name: `a kept quote in ${command}`, command })),
 	// Already blocked before the kept-quote form; kept as pins.
 	{
@@ -153,6 +176,8 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 	for (const command of [
 		`exec cmd //c 'mklink /J lnk sub'`,
 		`bash -c "cmd //c 'mklink /J lnk sub'"`,
+		nestBashC(`cmd //c 'mklink /J lnk sub'`, 2),
+		nestBashC('echo hi', 6),
 		`cmd //c mklink //J "l &x" sub`,
 		`git commit -m 'fix cmd: mklink /J lnk "sub"'`,
 		`echo 'cmd /c mklink /J a "b"' >> notes.txt`,
@@ -208,6 +233,36 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		const command = `${'cmd //c '.repeat(9)}"mklink /J lnk"' "sub"'`;
 		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
 			/names mklink, or a cmd launcher, more than \d+ times/,
+		);
+	});
+
+	// A backtick ends a bash word, so the launcher in a command substitution
+	// is read (the target then reads as unresolvable or outside).
+	test('the gate and explain block a launcher in a backtick substitution', async () => {
+		const command = `x=\`cmd //c 'mklink /J "l&x" "Windows"'\``;
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		await expect(
+			hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'c4072-kq-bt' },
+				{ args: { command } },
+			),
+		).rejects.toThrow(/^BLOCKED: Junction\/symlink creation /);
+		const explained = await handleGuardrailExplain(CWD, [command]);
+		expect(explained).toMatch(/\| *Decision *\| *block */i);
+		expect(explained).toContain('destructive_block: junction creation');
+	});
+
+	// The gate also unwraps `bash -c` itself; the mklink arm must read the
+	// command string on its own, including one that starts with `-` after `--`.
+	test('the mklink arm reads a bash -c string after --', () => {
+		const command = `bash -c -- '-x; cmd //c '"'"'mklink /J "l&x" "Windows"'"'"`;
+		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(OUTSIDE_REASON);
+	});
+
+	test('mklink nested in bash -c past the depth bound fails closed', () => {
+		const command = nestBashC(`cmd //c 'mklink /J lnk sub'`, 4);
+		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+			/nests `bash -c` more than \d+ deep around mklink/,
 		);
 	});
 
