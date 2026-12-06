@@ -32,7 +32,11 @@ import {
 	walkLauncherOptions,
 	walkShellCommandFlags,
 } from '../shell-write-detect';
-import { dcIsSwitchClusterText } from './cmd-delete-grammar';
+import {
+	dcIsSwitchClusterText,
+	dcScanCmdTokens,
+	dcSplitCmdSwitchToken,
+} from './cmd-delete-grammar';
 
 // ============================================================================
 // Destructive-command constants
@@ -4259,27 +4263,8 @@ export function dcCheckJunctionCreation(
 ): string | null {
 	// mklink /J or /D (cmd.exe) — #3539 W6: normalized verb word (`\mklink`,
 	// `"mklink"`, `C:\Windows\system32\mklink.exe` reach the arm).
-	const mklinkHead = dcSegmentVerbMatch(segment, ['mklink']);
-	const mklinkMatch = mklinkHead
-		? /^\s*\/[JjDd]\s+"?([^"\s]+)"?\s+"?([^"\s]+)"?/.exec(mklinkHead.rest)
-		: null;
-	if (mklinkMatch) {
-		const target = mklinkMatch[2].trim();
-		if (dcLinkTargetUnprovable(target)) {
-			return dcUnresolvableLinkTargetReason(
-				'Junction/symlink',
-				'mklink',
-				target,
-				cwd,
-			);
-		}
-		const resolved = path.resolve(cwd, target);
-		const rel = path.relative(cwd, resolved);
-		if (rel.startsWith('..') || path.isAbsolute(rel)) {
-			return `BLOCKED: Junction/symlink creation targeting path outside working directory: mklink target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Creating junctions to external paths and then deleting them recursively can destroy data.`;
-		}
-		return null; // target is inside cwd — allow
-	}
+	const mklinkVerdict = dcCheckMklinkCreation(segment, cwd);
+	if (mklinkVerdict !== undefined) return mklinkVerdict;
 
 	// New-Item -ItemType Junction|SymbolicLink|HardLink (PowerShell), or the
 	// `ni` alias. Parameters are order-independent in PS and parsed by
@@ -4807,13 +4792,205 @@ function dcEvaluateNewItemArgs(
 }
 
 /**
+ * Text as bash delivers it when it is written as unquoted shell words: each
+ * backslash escape `\X` becomes `X` and every quote character is removed
+ * (issue #4072). `powershell -Command` joins its arguments with spaces and
+ * parses the result again, so from bash `New-Item -ItemType \Junction`,
+ * `-T\ype Junction`, `"-ItemType" Junction`, `"-ItemType Junction"`, and
+ * `-Target .\./x` reach PowerShell as `Junction`, `-Type`, `-ItemType`, and
+ * `../x`. Quoting is not modeled, so text that bash would keep is also read
+ * this way; that can only add a block.
+ */
+function dcBashDelivered(text: string): string {
+	// One left-to-right pass, so `\\` is a literal backslash and cannot start
+	// a continuation. A backslash-newline (LF or CRLF) is a line continuation
+	// and bash removes both characters.
+	return text
+		.replace(/\\(\r?\n|[\s\S])/g, (_pair, ch: string) =>
+			ch === '\n' || ch === '\r\n' ? '' : ch,
+		)
+		.replace(DC_PS_ANY_QUOTE_RE, '');
+}
+
+/**
+ * Text as cmd.exe delivers it: each caret escape `^X` becomes `X`, and a
+ * caret-newline is a line continuation (#4072, verified: `mklink /J l ^..\t`
+ * and `.^.\t` create a junction to `..\t`). dcNormalizeCommand decodes a
+ * caret only before a letter, digit, space, or `/`. Quoting is not modeled,
+ * so a caret cmd would keep inside quotes is removed too; that can only add
+ * a block.
+ */
+function dcCmdDelivered(text: string): string {
+	return text.replace(/\^(\r?\n|[\s\S])/g, (_pair, ch: string) =>
+		ch === '\n' || ch === '\r\n' ? '' : ch,
+	);
+}
+
+/**
+ * Run one link-creation arm on a segment as written and on each form a
+ * shell delivers it in (#4072): bash (dcBashDelivered), cmd.exe
+ * (dcCmdDelivered), and cmd.exe after bash (`cmd //c mklink ...` from Git
+ * Bash). The command is blocked if any form blocks. Only a block is taken
+ * from a delivered form; otherwise the result as written stands, so an
+ * `undefined` still lets the later arms run.
+ */
+function dcCheckDeliveredForms(
+	segment: string,
+	check: (form: string) => string | null | undefined,
+): string | null | undefined {
+	const asWritten = check(segment);
+	if (typeof asWritten === 'string') return asWritten;
+	const bash = dcBashDelivered(segment);
+	const forms = new Set([bash, dcCmdDelivered(segment), dcCmdDelivered(bash)]);
+	forms.delete(segment);
+	for (const form of forms) {
+		const verdict = check(form);
+		if (typeof verdict === 'string') return verdict;
+	}
+	return asWritten;
+}
+
+/**
+ * Upper bound on mklink positional arguments (#4072). cmd.exe's mklink takes
+ * exactly two (`mklink /J a b c` fails with "The syntax of the command is
+ * incorrect"); a redirect operand can add one more. Past the bound the arm
+ * fails closed, so the targets resolved per form stay bounded.
+ */
+const DC_MKLINK_MAX_POSITIONALS = 4;
+/** A cmd.exe handle duplication such as `2>&1` or `>&2`; it names no path. */
+const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
+
+/**
+ * The mklink arm of dcCheckJunctionCreation. Returns a block reason, null
+ * when `mklink /J` or `/D` creates a link whose every target stays inside
+ * cwd, or undefined when the segment creates no such link (so the later
+ * arms still run). The segment is checked as written and in each delivered
+ * form (dcCheckDeliveredForms, #4072): `mklink /\J`, `mklink "/J"`,
+ * `mk"li"nk`, and a `.\./x` or `^..\x` target reach cmd.exe as `/J`,
+ * `mklink`, and `../x` or `..\x`. Any form can block.
+ */
+function dcCheckMklinkCreation(
+	segment: string,
+	cwd: string,
+): string | null | undefined {
+	return dcCheckDeliveredForms(segment, (form) =>
+		dcCheckMklinkCreationIn(form, cwd),
+	);
+}
+
+/**
+ * Match the mklink verb, also when cmd.exe's own delimiters glue it to its
+ * arguments (#4072, verified: `mklink/J l T`, `mklink,/J,l,T`, `mklink;/J`,
+ * and `mklink=/J` create a junction). The glued form is tried only when the
+ * plain word does not match.
+ */
+function dcMklinkHead(segment: string): { rest: string } | null {
+	const head = dcSegmentVerbMatch(segment, ['mklink']);
+	if (head) return head;
+	const glued = /^([({\s]*[^\s/,;=]+)([/,;=][\s\S]*)$/.exec(segment);
+	if (!glued) return null;
+	const split = dcSegmentVerbMatch(`${glued[1]} ${glued[2]}`, ['mklink']);
+	return split ? { rest: ` ${glued[2]}` } : null;
+}
+
+/**
+ * One form of the mklink arm, read with cmd.exe's own argument grammar
+ * (cmd-delete-grammar, verified against real cmd.exe for rd/del in PR #3499
+ * and for mklink in #4072):
+ * - tokens split on unquoted whitespace and `, ; = ( ) < > | &`, so
+ *   `mklink /J,l,T` and `mklink /J l;T` are read as `/J l T`;
+ * - in each token the text before the first unquoted `/` is positional and
+ *   the text after it is switch text, so `l/J T` and `l T/J` carry the
+ *   switch, and `../x` is the positional `..` (cmd rejects `x` as a switch);
+ * - switch text holding `j` or `d` makes a directory link (`/J/D` is
+ *   accepted, `/JD` is rejected; reading both as a link can only add a
+ *   block).
+ * A word that holds a variable or another unresolvable form fails closed
+ * whatever switches are present, because cmd.exe expands it before mklink
+ * reads its arguments and the last switch wins (verified: `mklink %SW% l T`
+ * with SW=/J, and `mklink /H l %X%` with X=`T /J`, create a junction).
+ * Every positional after the first is checked as a target (a redirect
+ * operand can come first), resolved with Windows path rules because mklink
+ * runs only under cmd.exe. More than DC_MKLINK_MAX_POSITIONALS fails closed.
+ */
+function dcCheckMklinkCreationIn(
+	segment: string,
+	cwd: string,
+): string | null | undefined {
+	const head = dcMklinkHead(segment);
+	if (!head) return undefined;
+	// cmd.exe expands variables before mklink splits its arguments, so the
+	// whitespace words are checked (`%V:a=b%` holds a `=` delimiter).
+	for (const word of head.rest.split(/\s+/)) {
+		if (word.length > 0 && dcLinkTargetUnprovable(word)) {
+			return dcUnresolvableLinkTargetReason(
+				'Junction/symlink',
+				'mklink',
+				word,
+				cwd,
+			);
+		}
+	}
+	let dirLink = false;
+	const positionals: string[] = [];
+	for (const token of dcScanCmdTokens(head.rest)) {
+		const { prefix, switchText } = dcSplitCmdSwitchToken(token);
+		if (switchText !== undefined && /[jd]/i.test(switchText)) dirLink = true;
+		const word = prefix.replace(/"/g, '');
+		if (word.length > 0) positionals.push(word);
+	}
+	if (!dirLink) return undefined;
+	// A handle duplication (`2>&1`, `>&2`) names no path, so it does not count
+	// toward the cap; `cmd /c mklink /J l T >nul 2>&1` stays allowed. Only the
+	// count uses the stripped text: every positional above is still checked
+	// as a target, so stripping can never hide one.
+	let counted = 0;
+	for (const token of dcScanCmdTokens(
+		head.rest.replace(DC_CMD_HANDLE_DUP_RE, ' '),
+	)) {
+		if (dcSplitCmdSwitchToken(token).prefix.replace(/"/g, '').length > 0) {
+			counted++;
+		}
+	}
+	if (counted > DC_MKLINK_MAX_POSITIONALS) {
+		return `BLOCKED: Junction/symlink creation could not be verified: a mklink command has ${counted} path arguments, more than the ${DC_MKLINK_MAX_POSITIONALS} this check reads, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one mklink command with a link name and one literal target inside the working directory.`;
+	}
+	const targets = positionals.slice(1);
+	if (targets.length === 0) return undefined;
+	for (const target of targets) {
+		const resolved = path.win32.resolve(cwd, target);
+		const rel = path.win32.relative(cwd, resolved);
+		if (rel.startsWith('..') || path.win32.isAbsolute(rel)) {
+			return `BLOCKED: Junction/symlink creation targeting path outside working directory: mklink target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Creating junctions to external paths and then deleting them recursively can destroy data.`;
+		}
+	}
+	return null; // every target is inside cwd — allow
+}
+
+/**
  * The New-Item arm of dcCheckJunctionCreation (issue #4065). Returns a block
  * reason, null when a link is created and every target stays inside cwd, or
  * undefined when the segment creates no New-Item link (so the later arms
- * still run). Every candidate invocation is evaluated and any one of them
- * can block, so a later `New-Item` mention cannot shadow the real command.
+ * still run). The segment is checked as written (PowerShell's own grammar)
+ * and in each form bash or cmd.exe delivers it in (dcCheckDeliveredForms,
+ * #4072); any form can block.
  */
 function dcCheckNewItemLinkCreation(
+	segment: string,
+	cwd: string,
+	options?: DcJunctionCheckOptions,
+): string | null | undefined {
+	return dcCheckDeliveredForms(segment, (form) =>
+		dcCheckNewItemLinkCreationIn(form, cwd, options),
+	);
+}
+
+/**
+ * One form of the New-Item arm. Every candidate invocation is evaluated and
+ * any one of them can block, so a later `New-Item` mention cannot shadow the
+ * real command.
+ */
+function dcCheckNewItemLinkCreationIn(
 	segment: string,
 	cwd: string,
 	options?: DcJunctionCheckOptions,

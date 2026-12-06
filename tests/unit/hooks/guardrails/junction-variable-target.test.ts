@@ -281,9 +281,16 @@ describe('dcCheckJunctionCreation - literal targets keep existing behavior (#406
 	test('a command that is not link creation is unaffected by a variable', () => {
 		expect(dcCheckJunctionCreation('echo $HOME', CWD)).toBeNull();
 		expect(dcCheckJunctionCreation('ln $HOME hardlink', CWD)).toBeNull();
-		expect(
-			dcCheckJunctionCreation('mklink /H lnk %USERPROFILE%', CWD),
-		).toBeNull();
+	});
+
+	// #4072: the last mklink switch wins and cmd.exe expands a variable
+	// before mklink reads it, so `mklink /H lnk %X%` with X=`T /J` creates a
+	// junction (verified with real cmd.exe). A variable fails closed even
+	// after /H.
+	test('mklink /H with a variable fails closed', () => {
+		expect(dcCheckJunctionCreation('mklink /H lnk %USERPROFILE%', CWD)).toMatch(
+			UNRESOLVABLE_REASON,
+		);
 	});
 });
 
