@@ -257,6 +257,16 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		);
 	});
 
+	// The bound fails closed only when the text names mklink.
+	for (const command of [
+		`echo ${'cmd '.repeat(9)}'"'`,
+		`grep -E 'cmd|"' a.txt ${'cmd '.repeat(9)}`,
+	]) {
+		test(`more cmd launchers without mklink stay allowed: ${command}`, () => {
+			expect(dcCheckJunctionCreation(command, CWD) ?? null).toBeNull();
+		});
+	}
+
 	// A backtick ends a bash word, so the launcher in a command substitution
 	// is read (the target then reads as unresolvable or outside).
 	test('the gate and explain block a launcher in a backtick substitution', async () => {

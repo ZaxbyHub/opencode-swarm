@@ -5022,6 +5022,8 @@ function dcCheckMklinkCreation(
 	const check = (form: string) => dcCheckMklinkCreationIn(form, cwd);
 	const verdict = dcCheckDeliveredForms(segment, check);
 	if (typeof verdict === 'string') return verdict;
+	// Each bound below fails closed only when the text can name mklink.
+	const namesMklink = () => /mklink/i.test(segment.replace(/["'\\^`]/g, ''));
 	const msys = dcMsysDelivered(segment);
 	if (msys !== undefined) {
 		// Each launcher body is a suffix of the text, so the same mklink
@@ -5030,6 +5032,7 @@ function dcCheckMklinkCreation(
 		for (const form of new Set([msys, dcCmdDelivered(msys)])) {
 			const commands = dcMsysMklinkCommands(form);
 			if (commands === undefined) {
+				if (!namesMklink()) break;
 				return `BLOCKED: Junction/symlink creation could not be verified: a command passed to cmd.exe with a kept double quote names mklink, or a cmd launcher, more than ${DC_MSYS_MAX_MKLINK} times, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run one mklink command with a link name and one literal target inside the working directory.`;
 			}
 			for (const command of commands) {
@@ -5047,7 +5050,6 @@ function dcCheckMklinkCreation(
 	// A command string run by `bash -c`, `sh -c` or `eval` is a command
 	// line of its own, with its own quoting.
 	const inners = dcShellCommandStrings(segment);
-	const namesMklink = () => /mklink/i.test(segment.replace(/["'\\^`]/g, ''));
 	if (inners === undefined) {
 		if (namesMklink()) {
 			return `BLOCKED: Junction/symlink creation could not be verified: a command runs more than ${DC_MSYS_MAX_MKLINK} \`bash -c\` or \`eval\` command strings around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command on its own.`;
