@@ -14,6 +14,7 @@ describe('native OpenCode 2.3.x async mode', () => {
 		for (const input of [
 			'2.2.99',
 			'2.4.0',
+			'2.4.3',
 			'3.0.0',
 			'',
 			undefined,
@@ -31,6 +32,7 @@ describe('native OpenCode 2.3.x async mode', () => {
 			'2.0.26',
 			'2.2.99',
 			'2.4.0',
+			'2.4.3',
 			'3.0.0',
 			'',
 			undefined,

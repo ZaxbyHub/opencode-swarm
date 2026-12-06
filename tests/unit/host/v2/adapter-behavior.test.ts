@@ -180,7 +180,15 @@ describe('v2 event pump + mapping (PRR-002/PRR-024)', () => {
 });
 
 describe('v2 tool hooks (execute.before write-back / PRR-006 state fields)', () => {
-	test('execute.before: v1 output.args mutation writes back onto event.input', async () => {
+	const info = { name: 'swarm_status' };
+	const origins = [
+		['older host', {}],
+		['2.4.3 direct call', { codemode: false }],
+		['2.4.3 Code Mode call', { codemode: true, info }],
+	] as const;
+	test.each(
+		origins,
+	)('execute.before writes args back for %s', async (_label, origin) => {
 		const capture = toolHookCapture(
 			makeHooks({
 				'tool.execute.before': async (_input, output) => {
@@ -195,6 +203,7 @@ describe('v2 tool hooks (execute.before write-back / PRR-006 state fields)', () 
 		const before = calls.find((c) => c.name === 'execute.before');
 		expect(before).toBeDefined();
 		const event = {
+			...origin,
 			tool: 'swarm_status',
 			sessionID: 's1',
 			agent: 'architect',
@@ -206,7 +215,9 @@ describe('v2 tool hooks (execute.before write-back / PRR-006 state fields)', () 
 		expect(event.input).toEqual({ mutated: true });
 	});
 
-	test('execute.after: error status carries state:error, completed carries state:completed', async () => {
+	test.each(
+		origins,
+	)('execute.after preserves error and completion results for %s', async (_label, origin) => {
 		const seen: Array<Record<string, unknown>> = [];
 		const capture = toolHookCapture(
 			makeHooks({
@@ -219,23 +230,22 @@ describe('v2 tool hooks (execute.before write-back / PRR-006 state fields)', () 
 		await registerV2ToolHooks(capture as never, hooks, '.', []);
 		const after = calls.find((c) => c.name === 'execute.after');
 		expect(after).toBeDefined();
-		await after?.cb({
+		const event = {
+			...origin,
 			tool: 't',
 			sessionID: 's',
 			agent: 'a',
 			messageID: 'm',
 			id: 'c',
 			input: {},
+		};
+		await after?.cb({
+			...event,
 			status: 'error',
 			error: { message: 'boom' },
 		});
 		await after?.cb({
-			tool: 't',
-			sessionID: 's',
-			agent: 'a',
-			messageID: 'm',
-			id: 'c',
-			input: {},
+			...event,
 			status: 'completed',
 			result: { content: 'ok', metadata: { k: 1 } },
 		});
