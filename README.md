@@ -56,7 +56,7 @@ To check the install, run `/swarm agents` to list the registered agents and `/sw
 
 </details>
 
-This is `/swarm status` from a real two-phase run on this repository, trimmed to the lines below. The current-phase line is left out because its status label is wrong for completed phases, and the cost, learning-health, and cohort lines are left out because they contain non-ASCII characters.
+This is `/swarm status` from a real two-phase run on this repository, trimmed to the lines below. The current-phase line is left out because its status label can show a completed phase as pending (a phase stored with the `completed` or `closed` status), and the cost, learning-health, and cohort lines are left out because they contain non-ASCII characters.
 
 ```text
 ## Swarm Status

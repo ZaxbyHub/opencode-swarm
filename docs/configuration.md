@@ -100,13 +100,12 @@ To remove an agent from the roster, set `disabled: true`:
 {
   "agents": {
     "sme": { "disabled": true },
-    "designer": { "disabled": true },
-    "test_engineer": { "disabled": true }
+    "designer": { "disabled": true }
   }
 }
 ```
 
-The default QA gate requires both a reviewer and a test engineer for every task (`guardrails.qa_gates.require_reviewer_test_engineer`, default `true`). If you disable `reviewer` or `test_engineer`, also set that key to `false`, or coder tasks cannot pass the gate.
+Do not disable `reviewer` or `test_engineer` in a normal setup. A coder task cannot be marked complete without both gates (`update_task_status`; only markdown-only changes are exempt from the test engineer), and `phase_complete.required_agents` requires both by default. `guardrails.qa_gates.require_reviewer_test_engineer: false` only removes the missing-delegation warnings from the architect's prompt; it does not lift these gates.
 
 ## Full example
 

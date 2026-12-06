@@ -4,7 +4,7 @@
 
 - `README.md` is shorter (about 535 lines to about 250) and leads with the outcome: a one-line tagline, a three-point "Why Swarm" list, and a numbered three-step quick start (install, run `opencode`, describe a task).
 - The installer details (plugin registration, disabled native `explore` and `general` agents, global config creation, `auto_select_architect`) are in a collapsed "What the installer does" block. The warning that another active agent bypasses the Swarm gates is a one-line callout.
-- The README shows real `/swarm status` output, captured by running the status command on an existing `.swarm/` from a two-phase run on this repository. The README names the lines it leaves out: the current-phase line, whose label shows completed phases as pending, and the cost, learning-health, and cohort lines, which contain non-ASCII characters.
+- The README shows real `/swarm status` output, captured by running the status command on an existing `.swarm/` from a two-phase run on this repository. The README names the lines it leaves out: the current-phase line, whose label can show a completed phase as pending (the `completed` and `closed` statuses), and the cost, learning-health, and cohort lines, which contain non-ASCII characters.
 - The feature list is five headline items; the rest sit in a collapsed "More features" block. The agent table is collapsed. An npm downloads badge is added.
 - Reference sections moved out of the README into the docs:
   - `docs/configuration.md`: new "Model IDs by provider", "Disabling agents", "Full example", and "Automation (`automation`)" sections, and the built-in per-role guardrail limits table.
