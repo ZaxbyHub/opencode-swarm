@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
 import {
+	_internals,
 	type DurableIngestionOutcome,
 	findByCorrelationId,
 	recordDelegationIngestionResult,
@@ -21,6 +22,10 @@ import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
+
+// The shipped default of the phase gate; restored after every test so the
+// phase-1 tests pin the real default.
+const SHIPPED_GATE = _internals.persistTerminalIngestionReason;
 
 const PARENT = 'ses_reason_parent';
 
@@ -105,6 +110,7 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 	});
 
 	afterEach(() => {
+		_internals.persistTerminalIngestionReason = SHIPPED_GATE;
 		resetSwarmState();
 		resetStartupLedgerCheck();
 		closeAllProjectDbs();
@@ -127,12 +133,15 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 
 		const record = findByCorrelationId(directory, 'ses_reason_fail');
 		expect(record?.ingestion?.outcome).toBe('rejected');
-		const durable = record?.ingestion?.lastReason;
-		expect(durable).toBeTruthy();
+		// Phase 1: nothing durable (an older build would refuse the row)...
+		expect(record?.ingestion?.lastReason).toBeUndefined();
+		// ...but the live advisory names the reason. E12: a terminal
+		// rejection is "rejected: <reason>", not a generic "ingestion
+		// failed". E07: the reason itself reaches the advisory.
 		const message = record?.advisoryInbox?.message ?? '';
-		// E12: a terminal rejection is "rejected: <reason>", not a generic
-		// "ingestion failed". E07: the reason itself reaches the advisory.
-		expect(message).toContain(`rejected: ${durable}`);
+		expect(message).toContain(
+			'rejected: background reviewer rejected task 2.1',
+		);
 		expect(message).not.toContain('ingestion failed');
 	});
 
@@ -152,14 +161,13 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 
 		const record = findByCorrelationId(directory, 'ses_reason_skip');
 		expect(record?.ingestion?.outcome).toBe('skipped');
-		const durable = record?.ingestion?.lastReason;
-		expect(durable).toBeTruthy();
+		expect(record?.ingestion?.lastReason).toBeUndefined();
 		const message = record?.advisoryInbox?.message ?? '';
 		expect(message).toContain('skipped (tests not run)');
-		expect(message).toContain(`: ${durable}`);
+		expect(message).toMatch(/: background [a-z_]+ skipped task 2[.]2/);
 	});
 
-	test('the replay arm echoes the durable reason after a crash-restart (E06)', async () => {
+	test('phase 1: the replay arm has no durable reason to echo and stays unchanged (E06)', async () => {
 		await seedStageB(directory, 'reviewer', '2.3', 'ses_reason_replay');
 		const body =
 			'<task_result>[REVIEWED] | 2.3 | REJECTED | replayed</task_result>';
@@ -172,7 +180,7 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 		await firstObserver.event(completionEvent('ses_reason_replay', body));
 		const durable = findByCorrelationId(directory, 'ses_reason_replay')
 			?.ingestion?.lastReason;
-		expect(durable).toBeTruthy();
+		expect(durable).toBeUndefined();
 
 		const replayObserver = createBackgroundCompletionObserver({
 			config: { enabled: true },
@@ -183,6 +191,36 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 
 		const message =
 			findByCorrelationId(directory, 'ses_reason_replay')?.advisoryInbox
+				?.message ?? '';
+		expect(message).toContain('rejected (durable semantic outcome preserved');
+		expect(message).not.toContain('preserved across replay):');
+	});
+
+	test('phase 2 gate flipped: the replay arm echoes the durable reason (E06)', async () => {
+		_internals.persistTerminalIngestionReason = true;
+		await seedStageB(directory, 'reviewer', '2.4', 'ses_reason_replay2');
+		const body =
+			'<task_result>[REVIEWED] | 2.4 | REJECTED | replayed</task_result>';
+		const firstObserver = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+			contextMap: { enabled: true },
+			recordIngestionResult: crashingCommitSeam(),
+		});
+		await firstObserver.event(completionEvent('ses_reason_replay2', body));
+		const durable = findByCorrelationId(directory, 'ses_reason_replay2')
+			?.ingestion?.lastReason;
+		expect(durable).toBeTruthy();
+
+		const replayObserver = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+			contextMap: { enabled: true },
+		});
+		await replayObserver.event(completionEvent('ses_reason_replay2', body));
+
+		const message =
+			findByCorrelationId(directory, 'ses_reason_replay2')?.advisoryInbox
 				?.message ?? '';
 		expect(message).toContain('rejected (durable semantic outcome preserved');
 		expect(message).toContain(`: ${durable}`);

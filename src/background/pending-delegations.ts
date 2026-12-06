@@ -837,10 +837,10 @@ export interface BackgroundDelegationIngestion {
 	 * WHY every attempt failed (observed live: a five-attempt burn whose
 	 * per-attempt reasons existed only in process-local return values).
 	 * Preserved across a later claim (the next commit either overwrites it or
-	 * the claim's lease expires without one). A consumed TERMINAL-NEGATIVE
-	 * commit (rejected/stale/skipped) persists the reason its caller provided
-	 * (never an inherited retryable one); a consumed accepted commit never
-	 * carries one.
+	 * the claim's lease expires without one). A consumed commit persists a
+	 * reason only for a TERMINAL-NEGATIVE outcome (rejected/stale/skipped),
+	 * and only once _internals.persistTerminalIngestionReason is flipped
+	 * (phase 2); an accepted consumed commit never carries one.
 	 */
 	lastReason?: string;
 }
@@ -1201,12 +1201,12 @@ const DelegationIngestionSchema = z
 		}
 		// F3 observability + 2026-12-05 field incident (3.9 Reviewer-Slot-2):
 		// the last-failure reason belongs to the claimed/retryable states AND
-		// to a consumed TERMINAL-NEGATIVE commit (rejected/stale/skipped) — a
-		// route-blocked APPROVED reviewer verdict consumed as outcome:'rejected'
-		// with no reason was undiagnosable from the durable store (the whole
-		// rejection chain had to be reconstructed from the transcript). Only a
-		// consumed ACCEPTED ingestion never carries one — a success has no
-		// failure reason.
+		// to a consumed TERMINAL-NEGATIVE row (rejected/stale/skipped). This
+		// READER accepts the latter ahead of the writer (phase 2 of the
+		// rollout, _internals.persistTerminalIngestionReason) so a build with
+		// this reader can read rows the next release writes. A consumed
+		// ACCEPTED or outcome-less row never carries one (a success has no
+		// failure reason).
 		if (
 			value.state === 'consumed' &&
 			(value.outcome === undefined || value.outcome === 'accepted') &&
@@ -5813,6 +5813,18 @@ async function reconcileTerminalCloseouts(
 /** Test-only seam for the bounded legacy-settlement reconciler registry. */
 export const _internals = {
 	readRetryDelayMs: DELEGATION_READ_RETRY_DELAY_MS,
+	/**
+	 * Two-phase rollout gate for the durable terminal-negative ingestion
+	 * reason. The READER (DelegationIngestionSchema) already accepts
+	 * `lastReason` on a consumed rejected/stale/skipped row, but builds older
+	 * than that reader reject such a row (strict schema) and would fail every
+	 * delegation write closed after a rollback. Phase 1 (this release) keeps
+	 * this `false`: consumed commits persist no reason (base behaviour) while
+	 * the parent advisory still carries it. Phase 2 (follow-up, one release
+	 * later, once the forward-compatible reader has shipped) flips it to
+	 * `true`. Also the test seam that exercises the phase-2 write path.
+	 */
+	persistTerminalIngestionReason: false,
 	/** Test-only seam for the delegation_read_uncertain emit registry. */
 	delegationReadUncertainEmitCooldownMs:
 		DELEGATION_READ_UNCERTAIN_EMIT_COOLDOWN_MS,
@@ -6099,7 +6111,7 @@ export async function recordDelegationIngestionResult(
 	options: {
 		now?: number;
 		outcome?: DurableIngestionOutcome;
-		/** Reason of a retryable or terminal-negative consumed commit (bounded); see lastReason. */
+		/** Reason of a retryable commit (bounded); persisted on a consumed commit only in phase 2; see lastReason. */
 		reason?: string;
 	} = {},
 ): Promise<BackgroundDelegationRecord | null> {
@@ -6143,25 +6155,27 @@ export async function recordDelegationIngestionResult(
 				// terminal), and `ingestion_error` is a non-terminal retryable
 				// state, so neither write establishes a first terminal
 				// disposition.
-				// F3 observability + 2026-12-05 field incident (3.9
-				// Reviewer-Slot-2): persist WHY this commit landed on every
-				// commit that has a failure reason — retryable attempts AND
-				// terminal-negative consumed drops (rejected/stale/skipped). An
-				// accepted consumption never carries one (the durable schema
-				// refuses a last-failure reason on an accepted consumed record).
-				// A retryable commit falls back to the previous reason when its
-				// caller has none; a terminal-negative consumed commit persists
-				// ONLY the reason its caller provided — inheriting an earlier
-				// retryable attempt's reason would let the durable record
-				// disagree with the parent advisory built from the final apply.
+				// F3 observability: a retryable commit persists WHY the attempt
+				// failed and falls back to the previous reason when its caller has
+				// none. An accepted consumption never carries one (the durable
+				// schema refuses it). A consumed terminal-negative commit
+				// (rejected/stale/skipped; 2026-12-05 field incident, 3.9
+				// Reviewer-Slot-2) persists ONLY the reason its caller provided —
+				// never an inherited retryable one — and only once the phase-2
+				// gate is flipped.
 				const reasonProvided = boundedIngestionReason(options.reason);
 				const acceptedSuccess =
 					success &&
 					(options.outcome === undefined || options.outcome === 'accepted');
+				// Phase 1 of the two-phase rollout: a consumed terminal-negative
+				// commit persists its reason only once the gate is flipped (see
+				// _internals.persistTerminalIngestionReason).
 				const durableReason = acceptedSuccess
 					? undefined
 					: success
-						? reasonProvided
+						? _internals.persistTerminalIngestionReason
+							? reasonProvided
+							: undefined
 						: (reasonProvided ?? current.ingestion?.lastReason);
 				const next: BackgroundDelegationRecord = {
 					...current,

@@ -13,8 +13,14 @@
  * subagent message as success and discovered the missing gate hours later.
  *
  * These tests pin the widened F3 contract:
- *  - a terminal-negative consumed commit (rejected/stale/skipped) persists
- *    the bounded reason on the same atomic write as the consumed flip;
+ *  - PHASE 1 (this release): a terminal-negative consumed commit
+ *    (rejected/stale/skipped) persists NO reason, because builds older than
+ *    the relaxed reader reject a consumed row carrying lastReason; the reason
+ *    reaches the parent advisory instead. The reader already accepts the
+ *    phase-2 shape;
+ *  - PHASE 2 (_internals.persistTerminalIngestionReason = true): the commit
+ *    persists the bounded reason on the same atomic write as the consumed
+ *    flip;
  *  - an accepted consumed commit still never carries one (schema-refinement
  *    parity — a success has no failure reason);
  *  - the retryable arm is unchanged;
@@ -27,6 +33,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
+	_internals,
 	buildBackgroundCompletionEventId,
 	claimCoderSettlement,
 	claimDelegationIngestion,
@@ -43,12 +50,16 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { freezeClock } from '../../helpers/test-clock';
 
+// The shipped default of the phase gate; restored after every test so the
+// phase-1 tests pin the real default.
+const SHIPPED_GATE = _internals.persistTerminalIngestionReason;
+
 const PARENT = 'ses-reject-parent';
 const CORR = 'ses-reject-child';
 const ROUTE_BLOCKED_REASON =
 	"route receipt blocked before Stage-B evidence publication: this dispatch's routing faulted before its receipt persisted; a prior receipt does not authorize the background completion";
 
-describe('terminal-negative consumed commits persist the rejection reason', () => {
+describe('terminal-negative consumed commits: phase-1 write gate and forward-compatible reader', () => {
 	let directory = '';
 	let cleanup: () => void;
 	let restoreClock: () => void;
@@ -61,6 +72,7 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 	});
 
 	afterEach(() => {
+		_internals.persistTerminalIngestionReason = SHIPPED_GATE;
 		restoreClock();
 		resetSwarmState();
 		resetStartupLedgerCheck();
@@ -126,7 +138,7 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 		return token!;
 	};
 
-	test('regression: a rejected consumed commit persists the bounded rejection reason', async () => {
+	test('phase 1: a rejected consumed commit persists NO reason (rollback-safe write)', async () => {
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -142,18 +154,12 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 		expect(record?.status).toBe('consumed');
 		expect(record?.ingestion?.state).toBe('consumed');
 		expect(record?.ingestion?.outcome).toBe('rejected');
-		// Previous behavior: the consumed flip dropped the reason entirely —
-		// the field record carried a bare outcome:'rejected' and the rejection
-		// chain was undiagnosable from the store.
-		expect(record?.ingestion?.lastReason).toContain(
-			'route receipt blocked before Stage-B evidence publication',
-		);
-		expect((record?.ingestion?.lastReason ?? '').length).toBeLessThanOrEqual(
-			256,
-		);
+		// Base-compatible shape: an older build's strict schema refuses a
+		// consumed ingestion carrying lastReason, so phase 1 writes none.
+		expect(record?.ingestion?.lastReason).toBeUndefined();
 	});
 
-	test('a stale consumed commit persists its reason too', async () => {
+	test('phase 1: a stale consumed commit persists no reason either', async () => {
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -163,12 +169,30 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 		});
 		const record = findByCorrelationId(directory, CORR);
 		expect(record?.ingestion?.outcome).toBe('stale');
-		expect(record?.ingestion?.lastReason).toBe(
-			'workspace changed while gate was running',
+		expect(record?.ingestion?.lastReason).toBeUndefined();
+	});
+
+	test('phase 2 gate flipped: a rejected consumed commit persists the bounded reason', async () => {
+		_internals.persistTerminalIngestionReason = true;
+		await seedClaimableCoderRecord();
+		const token = await claimToken();
+
+		await recordDelegationIngestionResult(directory, CORR, token, true, {
+			outcome: 'rejected',
+			reason: ROUTE_BLOCKED_REASON,
+		});
+		const record = findByCorrelationId(directory, CORR);
+		expect(record?.ingestion?.outcome).toBe('rejected');
+		expect(record?.ingestion?.lastReason).toContain(
+			'route receipt blocked before Stage-B evidence publication',
+		);
+		expect((record?.ingestion?.lastReason ?? '').length).toBeLessThanOrEqual(
+			256,
 		);
 	});
 
 	test('an accepted consumed commit still never carries a failure reason', async () => {
+		_internals.persistTerminalIngestionReason = true;
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -185,6 +209,7 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 	});
 
 	test('the 256-char bound holds on the terminal-negative path', async () => {
+		_internals.persistTerminalIngestionReason = true;
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -199,6 +224,7 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 	});
 
 	test('the bounded cut never orphans a surrogate half (E09)', async () => {
+		_internals.persistTerminalIngestionReason = true;
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -226,6 +252,7 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 	});
 
 	test('control and bidi characters are stripped before persistence (E08)', async () => {
+		_internals.persistTerminalIngestionReason = true;
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -245,6 +272,7 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 	});
 
 	test('a terminal-negative commit without a reason does not inherit a stale retryable reason (E10)', async () => {
+		_internals.persistTerminalIngestionReason = true;
 		await seedClaimableCoderRecord();
 		const token1 = await claimToken();
 		await recordDelegationIngestionResult(directory, CORR, token1, false, {
@@ -275,11 +303,10 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 		const token = await claimToken();
 		await recordDelegationIngestionResult(directory, CORR, token, true, {
 			outcome: 'rejected',
-			reason: 'route blocked',
 		});
-		expect(findByCorrelationId(directory, CORR)?.ingestion?.lastReason).toBe(
-			'route blocked',
-		);
+		expect(
+			findByCorrelationId(directory, CORR)?.ingestion?.lastReason,
+		).toBeUndefined();
 
 		const rewrite = (mutate: (ingestion: Record<string, unknown>) => void) => {
 			const db = getProjectDb(directory);
@@ -299,6 +326,16 @@ describe('terminal-negative consumed commits persist the rejection reason', () =
 				[JSON.stringify(payload), CORR],
 			);
 		};
+
+		// Reader forward-compat (phase 1 reader, phase 2 writer): a consumed
+		// REJECTED row carrying lastReason, as the next release will write,
+		// parses.
+		rewrite((ingestion) => {
+			ingestion.lastReason = 'route blocked';
+		});
+		const forward = findByCorrelationId(directory, CORR);
+		expect(forward?.ingestion?.outcome).toBe('rejected');
+		expect(forward?.ingestion?.lastReason).toBe('route blocked');
 
 		// consumed + accepted + lastReason: refused by the refinement.
 		rewrite((ingestion) => {

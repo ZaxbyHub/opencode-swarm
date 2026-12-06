@@ -160,9 +160,6 @@ function stripIngestionOutcome(directory: string, correlationId: string): void {
 		throw new Error('stripIngestionOutcome: record is not consumed');
 	}
 	delete payload.ingestion.outcome;
-	// A pre-r14 consumed record never carried a last-failure reason either (the
-	// refinement forbids one without a terminal-negative outcome).
-	delete payload.ingestion.lastReason;
 	db.run(
 		`UPDATE coordination_state SET payload = ?
 		 WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,
