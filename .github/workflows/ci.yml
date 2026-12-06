@@ -288,7 +288,8 @@ jobs:
           # worktree convergence bug was Windows-only under Bun and slipped
           # through ubuntu-only PR CI to fail in the merge queue on PR #1851),
           # src/tools (tool filesystem behavior, including Windows junction
-          # containment), CI scripts, and the workflow files
+          # containment), the CLI/path-security automount paths (#3970),
+          # CI scripts, and the workflow files
           # themselves. Piped directly rather than captured into a variable
           # first. Deliberately grep -E redirected to /dev/null below, and
           # NOT grep -q: under set -o pipefail, grep -q exits as soon as it
@@ -300,7 +301,7 @@ jobs:
           # platform-path PRs to the ubuntu-only matrix). grep without -q
           # or -m reads its input to EOF before exiting, so git diff always
           # finishes writing normally and no SIGPIPE is possible.
-          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null | grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' >/dev/null; then
+          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null | grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' >/dev/null; then
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
           else
             echo "touches-platform-paths=false" >> "$GITHUB_OUTPUT"
@@ -661,6 +662,9 @@ jobs:
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
           echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            echo "SWARM_REQUIRE_AUTO_HOME=1" >> "$GITHUB_ENV"
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-release.outputs.is-release != 'true'
         with:
@@ -691,6 +695,9 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun install --frozen-lockfile
+      - name: Verify automount path checks on the Mac pool
+        if: runner.environment == 'self-hosted' && matrix.os == 'macos-latest' && matrix.shard == 1 && needs.detect-release.outputs.is-release != 'true'
+        run: bun --smol test ./tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts ./tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts --timeout 30000
       # dist/ is generated output and no longer committed (#1047); build it so the
       # tests under tests/unit/build/ that load the bundle have a dist/ to read.
       - name: Build

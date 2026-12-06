@@ -37,8 +37,15 @@ export function canonicalTmpDir(): string {
  * returns its realpath-resolved form, so the caller gets a directory that is
  * already symlink-safe with no separate `realpathSync` call needed downstream.
  */
-export function canonicalMkdtemp(prefix: string): string {
+export function canonicalMkdtemp(
+	prefix: string,
+	{ nativeWindows = false }: { nativeWindows?: boolean } = {},
+): string {
 	const rawDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	// Tests that compare cleanup paths need the expanded Windows spelling.
+	if (nativeWindows && process.platform === 'win32') {
+		return fs.realpathSync.native(rawDir);
+	}
 	return fs.realpathSync(rawDir);
 }
 

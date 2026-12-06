@@ -21,7 +21,9 @@ afterEach(() => {
 });
 
 function makeTarget(): { configDir: string; target: string } {
-	const root = canonicalMkdtemp('opencode-swarm-cleanup-toctou-');
+	const root = canonicalMkdtemp('opencode-swarm-cleanup-toctou-', {
+		nativeWindows: true,
+	});
 	roots.push(root);
 	const configDir = path.join(root, 'opencode');
 	const target = path.join(configDir, 'opencode-swarm.json');
@@ -190,6 +192,7 @@ describe('linked cleanup refusal', () => {
 			);
 
 			expect(result).toBe('refused');
+			expect(entryChecks).toBeGreaterThan(1);
 			expect(fs.lstatSync(pair.alias).isSymbolicLink()).toBe(true);
 			expect(fs.readFileSync(pair.marker, 'utf8')).toBe('# keep\n');
 		});
