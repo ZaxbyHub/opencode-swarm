@@ -1038,15 +1038,23 @@ ledger_class_ids() {
 # - final-trace-record-discharged: TRACE_RECORD rows, "## TRACE_RECORD
 #   discharge"; a line for the ID marked open (case-insensitive: "open:",
 #   an OPEN cell, including a last cell with no closing pipe, "still open"
-#   in any position except "not still open" or a word such as
-#   "still open-source", or "not true") fails even when it also cites a
-#   path:line.
+#   in any position except the whole words "not still open" ("not" after a
+#   letter, digit, hyphen or "can" does not count) or a word such as
+#   "still open-source", "not true", "status: open" in any case, or the
+#   upper-case word OPEN anywhere (not touching a letter or digit, and not
+#   joined by a hyphen to a following word such as OPEN-SOURCE), as in
+#   "OPEN, see" or "OPEN (see") fails
+#   even when it also cites a path:line. Lower-case prose such as "no
+#   longer open" or "reopened" is not read as open. "still open" in
+#   history prose ("was still open in round 2") and any other upper-case
+#   OPEN (an enum name, "was OPEN") also fail: write the discharge as
+#   "true (path:line)".
 # A matching row whose ID is not a bare PC-<n> fails closed. The path:line
 # must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not
 # count. No ledger, or a ledger with no rows of the class, passes.
 final_ledger_discharged() {
   local final="$1" rule="$2" label="$3" want="$4" heading="$5" reject_open="$6"
-  local ledger="$trace/06a-findings-ledger.md" ids id section lines missing="" open="" bad
+  local ledger="$trace/06a-findings-ledger.md" ids id section lines norm missing="" open="" bad
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then rule_ok "$rule"; return; fi
   trace_path_safe "$ledger" file || { rule_bad "$rule" "unsafe 06a-findings-ledger.md"; return; }
   ids="$(ledger_class_ids "$ledger" "$want")"
@@ -1056,7 +1064,11 @@ final_ledger_discharged() {
   section="$(normalize_terminal_cr "$final" | H="$heading" awk '$0 == ENVIRON["H"] { on=1; next } /^## / { on=0 } on')"
   while IFS= read -r id; do
     lines="$(grep -E "(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|\$)" <<< "$section" || true)"
-    if [ "$reject_open" = yes ] && tr -d '*_`' <<< "$lines" | sed -E 's/[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/resolved/g' | grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true)'; then open="$open $id"; continue; fi
+    if [ "$reject_open" = yes ]; then
+      norm="$(tr -d '*_`' <<< "$lines" | sed -E -e 's/(^|[^A-Za-z0-9-])[Cc][Aa][Nn]([[:space:]]+|-)[Nn][Oo][Tt]([[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]])/\1cannot\3/g' -e 's/(^|[^A-Za-z0-9-])[Nn][Oo][Tt][[:space:]]+[Ss][Tt][Ii][Ll][Ll][[:space:]]+[Oo][Pp][Ee][Nn]/\1resolved/g')"
+      if grep -Eiq '(^|[^A-Za-z])(still[[:space:]]+open([^A-Za-z-]|-([[:space:]]|$)|$)|open[[:space:]]*(:|\||-([[:space:]]|$))|\|[[:space:]]*open[[:space:]]*$|not[[:space:]]+(yet[[:space:]]+)?true|status[[:space:]]*[:=|][[:space:]]*open([^A-Za-z0-9-]|$))' <<< "$norm" \
+        || grep -Eq '(^|[^A-Za-z0-9])OPEN([^A-Za-z0-9-]|-([[:space:]]|$)|$)' <<< "$norm"; then open="$open $id"; continue; fi
+    fi
     grep -Eq '[A-Za-z0-9_-]*[./][A-Za-z0-9_./-]*:[0-9]+' <<< "$lines" || missing="$missing $id"
   done <<< "$ids"
   if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi
