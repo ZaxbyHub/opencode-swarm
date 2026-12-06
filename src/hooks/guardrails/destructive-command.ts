@@ -5039,12 +5039,17 @@ function dcCheckMklinkCreation(
 			}
 		}
 	}
-	// A command string run by `bash -c` or `sh -c` is a command line of its
-	// own, with its own quoting.
+	// A command string run by `bash -c`, `sh -c` or `eval` is a command
+	// line of its own, with its own quoting.
 	const inners = dcShellCommandStrings(segment);
-	if (inners.length > 0 && depth >= DC_SHELL_C_MAX_DEPTH) {
-		if (/mklink/i.test(segment.replace(/["'\\^`]/g, ''))) {
-			return `BLOCKED: Junction/symlink creation could not be verified: a command nests \`bash -c\` more than ${DC_SHELL_C_MAX_DEPTH} deep around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command without nested shells.`;
+	const namesMklink = () => /mklink/i.test(segment.replace(/["'\\^`]/g, ''));
+	if (inners === undefined) {
+		if (namesMklink()) {
+			return `BLOCKED: Junction/symlink creation could not be verified: a command runs more than ${DC_MSYS_MAX_MKLINK} \`bash -c\` or \`eval\` command strings around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command on its own.`;
+		}
+	} else if (inners.length > 0 && depth >= DC_SHELL_C_MAX_DEPTH) {
+		if (namesMklink()) {
+			return `BLOCKED: Junction/symlink creation could not be verified: a command nests \`bash -c\` or \`eval\` more than ${DC_SHELL_C_MAX_DEPTH} deep around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command without nested shells.`;
 		}
 	} else {
 		for (const inner of inners) {
@@ -5066,37 +5071,53 @@ const DC_SHELL_C_FLAG_RE = /^-[A-Za-z]*c[A-Za-z]*$/;
 
 /**
  * The command strings a POSIX shell runs with `-c` in a segment
- * (`bash -c "cmd //c 'mklink ...'"`), as bash delivers them (#4072).
- * At most DC_MSYS_MAX_MKLINK are returned.
+ * (`bash -c "cmd //c 'mklink ...'"`), and the words after `eval` joined
+ * with spaces, as bash delivers them (#4072). Undefined past
+ * DC_MSYS_MAX_MKLINK strings.
  */
-function dcShellCommandStrings(segment: string): string[] {
-	const words: string[] = [];
+function dcShellCommandStrings(segment: string): string[] | undefined {
+	const strings: string[] = [];
+	let words: string[] = [];
+	const endCommand = () => {
+		// `eval` as the command word, after any assignments or `builtin`.
+		const evalAt = words.findIndex(
+			(word) =>
+				!/^[A-Za-z_][A-Za-z0-9_]*=/.test(word) &&
+				word !== 'builtin' &&
+				word !== 'command',
+		);
+		if (evalAt >= 0 && words[evalAt] === 'eval' && evalAt + 1 < words.length) {
+			strings.push(words.slice(evalAt + 1).join(' '));
+		}
+		let shell = false;
+		for (let i = 0; i < words.length; i++) {
+			if (DC_POSIX_SHELL_RE.test(words[i])) shell = true;
+			else if (shell && DC_SHELL_C_FLAG_RE.test(words[i])) {
+				// Options may follow -c (`bash -c -e '...'`, `bash -c -eo pipefail
+				// '...'`); `-` and `--` end them.
+				let j = i + 1;
+				while (j < words.length && /^[-+]/.test(words[j])) {
+					if (words[j] === '--' || words[j] === '-') {
+						j++;
+						break;
+					}
+					// Each o or O in a short-option cluster takes the next word.
+					j += /^[-+][A-Za-z]+$/.test(words[j])
+						? 1 + (words[j].match(/[oO]/g)?.length ?? 0)
+						: 1;
+				}
+				if (j < words.length) strings.push(words[j]);
+				shell = false;
+			}
+		}
+		words = [];
+	};
 	for (const token of dcBashTokens(segment).tokens) {
 		if (token.word !== undefined) words.push(token.word);
+		else if (/[;&|()\n]/.test(token.sep)) endCommand();
 	}
-	const strings: string[] = [];
-	let shell = false;
-	for (
-		let i = 0;
-		i < words.length && strings.length < DC_MSYS_MAX_MKLINK;
-		i++
-	) {
-		if (DC_POSIX_SHELL_RE.test(words[i])) shell = true;
-		else if (shell && DC_SHELL_C_FLAG_RE.test(words[i])) {
-			// Options may follow -c (`bash -c -e '...'`, `bash -c -- '...'`).
-			let j = i + 1;
-			while (j < words.length && /^[-+]./.test(words[j])) {
-				if (words[j] === '--') {
-					j++;
-					break;
-				}
-				j += /^[-+][oO]$/.test(words[j]) ? 2 : 1;
-			}
-			if (j < words.length) strings.push(words[j]);
-			shell = false;
-		}
-	}
-	return strings;
+	endCommand();
+	return strings.length > DC_MSYS_MAX_MKLINK ? undefined : strings;
 }
 
 /** A double quote cmd.exe reads: one bash kept, or one MSYS added. */
@@ -5654,3 +5675,6 @@ export function dcExtractPowerShellTargets(segment: string): string[] {
 	}
 	return targets;
 }
+
+/** Internals pinned by unit tests. */
+export const _test_exports = { dcMsysCmdBodies, dcMsysDelivered };

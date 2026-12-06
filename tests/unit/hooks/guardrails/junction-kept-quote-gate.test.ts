@@ -12,7 +12,10 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../../src/hooks/guardrails';
-import { dcCheckJunctionCreation } from '../../../../src/hooks/guardrails/destructive-command';
+import {
+	_test_exports,
+	dcCheckJunctionCreation,
+} from '../../../../src/hooks/guardrails/destructive-command';
 import { handleGuardrailExplain } from '../../../../src/services/guardrail-explain-service';
 import { resetSwarmState, startAgentSession } from '../../../../src/state';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../../helpers/tmpdir';
@@ -130,6 +133,12 @@ const KEPT_QUOTE_LINKS: ReadonlyArray<{ name: string; command: string }> = [
 		`bash -c -- "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -c -e "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -c -o pipefail "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c -eo pipefail "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c -eO extglob "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c - "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`sh -c - "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`eval "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
+		`bash -c 'eval "cmd //c '"'"'mklink /J lnk \\"Windows\\"'"'"'"'`,
 		`bash -c -- "-x 2>/dev/null; cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		`bash -O extglob -c "cmd //c 'mklink /J lnk \\"Windows\\"'"`,
 		nestBashC(`cmd //c 'mklink /J "l&x" "Windows"'`, 3),
@@ -178,6 +187,9 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		`bash -c "cmd //c 'mklink /J lnk sub'"`,
 		nestBashC(`cmd //c 'mklink /J lnk sub'`, 2),
 		nestBashC('echo hi', 6),
+		`eval "cmd //c 'mklink /J lnk sub'"`,
+		`grep eval notes.txt`,
+		`bash -c '${'bash -c true; '.repeat(9)}echo done'`,
 		`cmd //c mklink //J "l &x" sub`,
 		`git commit -m 'fix cmd: mklink /J lnk "sub"'`,
 		`echo 'cmd /c mklink /J a "b"' >> notes.txt`,
@@ -254,15 +266,52 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 
 	// The gate also unwraps `bash -c` itself; the mklink arm must read the
 	// command string on its own, including one that starts with `-` after `--`.
-	test('the mklink arm reads a bash -c string after --', () => {
-		const command = `bash -c -- '-x; cmd //c '"'"'mklink /J "l&x" "Windows"'"'"`;
+	for (const end of ['--', '-']) {
+		test(`the mklink arm reads a bash -c string after ${end}`, () => {
+			const command = `bash -c ${end} '-x; cmd //c '"'"'mklink /J "l&x" "Windows"'"'"`;
+			expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+				OUTSIDE_REASON,
+			);
+		});
+	}
+
+	// `eval` counts only as the command word; operators start a new command.
+	test('the mklink arm reads eval after a command operator', () => {
+		const command = `true; eval "cmd //c 'mklink /J lnk \\"Windows\\"'"`;
 		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(OUTSIDE_REASON);
 	});
+
+	test('more bash -c strings than the bound around mklink fail closed', () => {
+		const command = `bash -c '${'bash -c true; '.repeat(8)}bash -c "cmd //c mklink /J lnk sub"'`;
+		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+			/runs more than \d+ `bash -c` or `eval` command strings around mklink/,
+		);
+	});
+
+	// Each redirect is skipped as a whole, so the launcher skip reaches /c and
+	// reads one body (a stop on the redirect would add a second).
+	for (const redirect of [
+		'>&/dev/null',
+		'>& /dev/null',
+		'&>/dev/null',
+		'>|out',
+		'2>&1 >&2',
+		'<<<x',
+	]) {
+		test(`the launcher skip reads past ${redirect}`, () => {
+			const form = _test_exports.dcMsysDelivered(
+				`cmd ${redirect} //c 'mklink /J lnk "sub"'`,
+			);
+			expect(_test_exports.dcMsysCmdBodies(form ?? '')).toEqual([
+				'mklink /J lnk \\"sub\\"',
+			]);
+		});
+	}
 
 	test('mklink nested in bash -c past the depth bound fails closed', () => {
 		const command = nestBashC(`cmd //c 'mklink /J lnk sub'`, 4);
 		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
-			/nests `bash -c` more than \d+ deep around mklink/,
+			/nests `bash -c` or `eval` more than \d+ deep around mklink/,
 		);
 	});
 
