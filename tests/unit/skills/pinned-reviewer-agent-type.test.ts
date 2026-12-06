@@ -1,30 +1,8 @@
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readRepoFile as read, section } from './skill-text';
 
-const ROOT = process.cwd();
 const OPENCODE_SKILL = '.opencode/skills/orchestrating-subagents/SKILL.md';
 const CLAUDE_SKILL = '.claude/skills/orchestrating-subagents/SKILL.md';
-
-function read(rel: string): string {
-	return readFileSync(join(ROOT, rel), 'utf8');
-}
-
-function section(text: string, heading: string): string {
-	const lines = text.split(/\r?\n/);
-	const start = lines.indexOf(heading);
-	if (start === -1) throw new Error(`heading not found: ${heading}`);
-	const level = heading.match(/^#+/)?.[0].length ?? 0;
-	let end = lines.length;
-	for (let i = start + 1; i < lines.length; i++) {
-		const match = lines[i].match(/^(#+) /);
-		if (match && match[1].length <= level) {
-			end = i;
-			break;
-		}
-	}
-	return lines.slice(start, end).join('\n');
-}
 
 describe('issue #3960 AC2 — pinned reviewer agent type in orchestrating-subagents', () => {
 	const raw = read(OPENCODE_SKILL);

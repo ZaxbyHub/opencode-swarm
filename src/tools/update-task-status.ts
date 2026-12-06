@@ -275,7 +275,7 @@ function getSettledTransitionRejection(
 				success: false,
 				message: `Task ${taskId} is settled (${currentStatus}); backward transitions require the audited in_progress repair path.`,
 				errors: [
-					`Task ${taskId} is settled (${currentStatus}); use force:true with exact CAS and audit fields to repair it to in_progress.`,
+					`Task ${taskId} is settled (${currentStatus}); to repair it to in_progress use force:true with the exact CAS and audit fields: expected_state (the workflow's current state, e.g. "pre_check_passed"), expected_generation (its current generation), target_state="idle", a non-empty reason (max 2000 chars), and a non-empty transition_id (max 200 chars) — read both from the task's evidence workflow (${taskId}).`,
 				],
 			};
 		}

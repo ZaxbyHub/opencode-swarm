@@ -80,8 +80,69 @@ function recordDelegateInjectionSkip(
 	});
 }
 
+/**
+ * Trace ids minted by the injector, keyed by the Task call id, so the
+ * dispatch-record writer (tool.execute.after) can persist the dispatch's own
+ * trace explicitly instead of parsing it back out of a prompt snapshot that
+ * may be absent. Bounded (FIFO) and consumed-on-read.
+ */
+const MAX_INJECTED_TRACE_IDS = 256;
+const injectedTraceIdsByCallID = new Map<string, string>();
+
+export function rememberInjectedTraceId(callID: string, traceId: string): void {
+	injectedTraceIdsByCallID.delete(callID);
+	injectedTraceIdsByCallID.set(callID, traceId);
+	while (injectedTraceIdsByCallID.size > MAX_INJECTED_TRACE_IDS) {
+		const oldest = injectedTraceIdsByCallID.keys().next().value;
+		if (oldest === undefined) break;
+		injectedTraceIdsByCallID.delete(oldest);
+	}
+}
+
+/**
+ * Dispatch trace by child correlation id (== child session id). Written when
+ * the delegation record is created, read at completion-side ack
+ * reconciliation. Deliberately in-memory: the delegation record schema is
+ * strict, so a new stored field would make records unreadable to an older
+ * build. After a restart the lookup misses and reconciliation falls back to
+ * parsing the recorded prompt snapshot (and otherwise fails closed).
+ */
+const dispatchTraceByCorrelationId = new Map<string, string>();
+
+/**
+ * Move the trace minted for this Task call onto the child correlation id.
+ * `fallbackTraceId` (parsed by the gate from the full merged prompt) is used
+ * only when the injector map holds no trace for the call. With neither, any
+ * earlier binding for the correlation id is cleared so it cannot go stale.
+ */
+export function bindInjectedTraceToCorrelation(
+	callID: string,
+	correlationId: string,
+	fallbackTraceId?: string,
+): void {
+	const traceId = injectedTraceIdsByCallID.get(callID) ?? fallbackTraceId;
+	injectedTraceIdsByCallID.delete(callID);
+	if (!correlationId) return;
+	dispatchTraceByCorrelationId.delete(correlationId);
+	if (!traceId) return;
+	dispatchTraceByCorrelationId.set(correlationId, traceId);
+	while (dispatchTraceByCorrelationId.size > MAX_INJECTED_TRACE_IDS) {
+		const oldest = dispatchTraceByCorrelationId.keys().next().value;
+		if (oldest === undefined) break;
+		dispatchTraceByCorrelationId.delete(oldest);
+	}
+}
+
+/** The dispatch trace bound to a child correlation id, if still in memory. */
+export function getDispatchTraceForCorrelation(
+	correlationId: string,
+): string | undefined {
+	return dispatchTraceByCorrelationId.get(correlationId);
+}
+
 export interface DelegateInjectionInput {
 	tool: unknown;
+	callID?: unknown;
 	agent?: unknown;
 	sessionID?: unknown;
 	args?: unknown;
@@ -293,6 +354,9 @@ export async function injectDelegateDirectivesBefore(
 			});
 		}
 		argsRecord.prompt = `${prefixParts.join('\n\n')}\n\n${promptRaw}`;
+		if (delegateBlock && typeof input.callID === 'string' && trace_id) {
+			rememberInjectedTraceId(input.callID, trace_id);
+		}
 		log('[delegate-directive-injection] injected', {
 			caller_agent: callerAgent,
 			caller_role: callerRole,

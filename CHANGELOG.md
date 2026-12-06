@@ -1,5 +1,43 @@
 # Changelog
 
+## [7.206.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.0...v7.206.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **gate:** bind SB consultation proof to retry epoch, accepted outcome and dispatch-time attribution ([8e14591](https://github.com/ZaxbyHub/opencode-swarm/commit/8e1459164b9efbe7c73585f75121a73d0e97cef1))
+* **gate:** reconstruct a missing sounding-board consultation slot from durable proof ([e90e251](https://github.com/ZaxbyHub/opencode-swarm/commit/e90e25116b7d0a427f1b409dd92b1bc15995d495))
+* **gate:** require recorded APPROVED verdict for task-less SB legs on the consumed branch ([64e6964](https://github.com/ZaxbyHub/opencode-swarm/commit/64e6964654f0741fb193a9ee1f71a744cd8d69d0))
+
+## [7.206.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.29...v7.206.0) (2026-12-05)
+
+
+### Features
+
+* **retrospective:** extract bounded session evidence ([939def1](https://github.com/ZaxbyHub/opencode-swarm/commit/939def1ad39d1efe38487d3d47acba43720022ee))
+
+
+### Bug Fixes
+
+* **cli:** clean links between live and legacy uninstall artifacts ([818f068](https://github.com/ZaxbyHub/opencode-swarm/commit/818f0689d0084f225d7a43c4f251a18474af513d))
+* **cli:** clean links between live and legacy uninstall artifacts ([ce6e4e8](https://github.com/ZaxbyHub/opencode-swarm/commit/ce6e4e8730e72c416dd26654e7975c4bbb0269fd))
+* **cli:** handle Windows short paths in linked uninstall cleanup ([3b2becb](https://github.com/ZaxbyHub/opencode-swarm/commit/3b2becbf0dab5765df49e7564505ba8f8e0024c2))
+* **retrospective:** address extractor and packaging review feedback ([367ca5d](https://github.com/ZaxbyHub/opencode-swarm/commit/367ca5d4b71a44f561a97e1543b9b684bee7113a))
+* **retrospective:** keep tool status on tool events ([e0034bf](https://github.com/ZaxbyHub/opencode-swarm/commit/e0034bf90a9f9f310a87ce27149566c9591522e4))
+
+## [7.205.29](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.28...v7.205.29) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ci:** harden unit retry diagnostics and tests ([ef7532f](https://github.com/ZaxbyHub/opencode-swarm/commit/ef7532fe4da24ea47be5bf211f1302ebab65545b))
+* **ci:** isolate the self-hosted host-contract Bun cache ([e557711](https://github.com/ZaxbyHub/opencode-swarm/commit/e5577114149343a0c4c2861822f967a25fa37df0))
+* **ci:** isolate the self-hosted host-contract Bun cache ([3130a74](https://github.com/ZaxbyHub/opencode-swarm/commit/3130a74d9e5b69c19539a45c91f0853e8a48ba7c))
+* **ci:** preserve failed unit retry output ([ac1d99d](https://github.com/ZaxbyHub/opencode-swarm/commit/ac1d99d812d7b6680f3c1fa35882f2974128badd))
+* **ci:** preserve failed unit retry output ([356acac](https://github.com/ZaxbyHub/opencode-swarm/commit/356acac999bb8c6fc6106e027f47a339355c84c8))
+* **ci:** redact final unit gate failure reasons ([6b298f0](https://github.com/ZaxbyHub/opencode-swarm/commit/6b298f0fcca0e287c9be3568184276610d99b61c))
+* Follow-up from PR [#3969](https://github.com/ZaxbyHub/opencode-swarm/issues/3969): seven pool-routed jobs set a cache variable bun install does not read ([#3999](https://github.com/ZaxbyHub/opencode-swarm/issues/3999)) ([1f5bc15](https://github.com/ZaxbyHub/opencode-swarm/commit/1f5bc154944896de5b377b33f77ebd98a36faadf))
+
 ## [7.205.28](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.205.27...v7.205.28) (2026-12-04)
 
 

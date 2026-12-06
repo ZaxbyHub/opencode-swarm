@@ -15,6 +15,7 @@ import {
 	detectToolRegistrationDrift,
 	runSyncDetectors,
 } from '../../../scripts/drift-check.ts';
+import { RETROSPECTIVE_EXTRACTOR_FILES } from '../../../src/config/retrospective-assets.ts';
 import { safeRmAllRecursive } from '../../helpers/safe-test-dir';
 
 // Issue #1497: the drift checker must (a) detect real drift in each category and
@@ -361,6 +362,20 @@ describe('drift-check: bundled-skill detection (issue #1496 class)', () => {
 				f.message.includes('BUNDLED_PROJECT_SKILLS'),
 		);
 		expect(hit).toBeDefined();
+	});
+
+	test('reports exactly the missing generated retrospective source', () => {
+		const root = makeTempRoot();
+		const [missing, ...present] = RETROSPECTIVE_EXTRACTOR_FILES;
+		writeFile(root, 'package.json', JSON.stringify({ files: ['dist'] }));
+		for (const name of present)
+			writeFile(root, `scripts/${name}`, '# fixture\n');
+		const missingSources = detectBundledSkillDrift(root).filter((finding) =>
+			finding.message.includes('missing source for generated bundled skill'),
+		);
+		expect(missingSources).toMatchObject([
+			{ severity: 'error', file: `scripts/${missing}` },
+		]);
 	});
 
 	test('detects a bundled skill missing from package.json#files', () => {

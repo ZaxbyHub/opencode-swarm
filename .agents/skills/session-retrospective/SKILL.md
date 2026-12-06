@@ -7,6 +7,36 @@ metadata:
 
 # Session Retrospective
 
+## Bounded evidence extractor
+
+From this repository, use Python 3.11 or later and `scripts/retrospective-extract.py`.
+Supply one absolute source path. The extractor never discovers or reads unrelated
+transcripts, and the SQLite connection uses `mode=ro`.
+
+- Codex: `python scripts/retrospective-extract.py --harness codex --source <absolute-rollout.jsonl>`.
+  It requires `CODEX_THREAD_ID` or `--session-id` and verifies the rollout's
+  session metadata. Pass explicitly selected child rollouts with repeated
+  `--child-rollout <absolute-child-rollout.jsonl>`; the extractor checks their relationship to the root.
+- ZCode: `python scripts/retrospective-extract.py --harness zcode --source <absolute-db.sqlite>`.
+  It follows `ZCODE_SESSION_ID` or `--session-id` to its root. Without an ID,
+  supply `--directory`, `--since-ms`, `--until-ms` (inclusive UTC epoch
+  milliseconds, no more than seven days apart), and `--first-message-sha256`. For each text part in the first
+  genuine user message, feed SHA-256 its four-byte big-endian UTF-8 byte length
+  followed by the UTF-8 bytes. Use sequence order and exclude hook and
+  environment messages. Multiple matching roots return ambiguity.
+- Synthetic acceptance: `python scripts/retrospective-extract.py --fixture tests/unit/skills/retrospective-identity-fixture.json`.
+
+Use the JSON status and coverage to decide what evidence is present. A limit,
+parse problem, or unresolved identity exits nonzero. Missing child IDs are
+reported separately. A child is captured only when the source establishes a
+completed assistant handback. Observations from a verified Codex child can
+still be present when its handback is missing. Codex `records_read` counts
+complete data lines from the included rollouts, including unprojected records.
+It excludes identity headers. `records_total` is null when coverage is truncated.
+The report contains allowlisted structural events
+and counts. Live identifiers are stable opaque labels. It omits user prose,
+prompts, raw transcripts, and tool inputs and outputs. Use the existing retrospective protocol for the review and write-up.
+
 Read `.claude/skills/session-retrospective/SKILL.md` at the repository root for the source protocol, and follow it with this harness's own tools.
 
 Harness notes:

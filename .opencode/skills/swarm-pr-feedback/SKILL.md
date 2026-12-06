@@ -13,7 +13,7 @@ description: >
   this process.
 metadata:
   audience: swarm-plugin
-  swarm-contract-digest: "ddd13c82609c"
+  swarm-contract-digest: "14435f69b96c"
 ---
 
 # Swarm PR Feedback
@@ -130,8 +130,7 @@ The handoff artifact is triage input, not standing authorization to change code.
 
 ## Runtime Capability Profiles
 
-This skill runs on any agent harness. Detect the active profile from the
-actual tool list before triage — the same three profiles defined in
+This skill runs on any agent harness. Detect the active profile from the actual tool list before triage — the same three profiles defined in
 `../swarm-pr-review/SKILL.md` (Runtime Capability Profiles):
 
 - **Profile A — mechanical PR-feedback controller.** The plugin's tools are
@@ -153,9 +152,11 @@ actual tool list before triage — the same three profiles defined in
   reasoning, plus explicit disclosure in the closure ledger that gate
   independence was procedural.
 
-Controller-tool absence is NOT a blocker; Profiles B and C are first-class
-execution paths. BLOCKED is reserved for bypassing an active controller and
-for verification or coverage gaps that stay unclosable after bounded retries.
+Controller-tool absence is NOT a blocker; Profiles B and C are first-class execution paths. BLOCKED is reserved for bypassing an active controller and for verification or coverage gaps that stay unclosable after bounded retries.
+
+> **Subagent liveness watchdog — orchestrator-owned.** Check every outstanding child at least every **5 minutes**, including while other lanes run, using nonblocking status/output polls and transcript-delta inspection; absence of a completion notification is not evidence of a stall. Record each child's last **work-bearing progress** and current operation. At **10 minutes without work-bearing progress**: request a checkpoint where supported and inspect the pending operation (start time, command, declared timeout, logs). At **15 minutes without progress**, if there is neither a checkpoint nor an inspectable bounded long-running operation: preserve artifacts, stop the child, confirm termination, and fresh-dispatch the same scope (do not resume the stalled context). One fresh retry, then one alternate compatible model/provider route (retaining role and independence); if recovery fails or no permitted independent route exists, report **BLOCKED**, never APPROVE. A declared long-running operation may continue to its recorded deadline with five-minute checks; it must not receive unbounded extensions. **Productive long lanes are never killed for elapsed lifetime alone** — the discriminator is advancing evidence or an inspectable bounded operation, not duration. Recovery reports record the replacement's resolved model, route, and prompt delta.
+
+The checkpoints diagnose stalled work and do not reduce the quality budget for a productive lane. In Profile A, the observer never authorizes cancellation: a pending-liveness diagnostic, timed-out wait, or unknown host state does not authorize a replacement. Stop only through the separately authorized cancellation surface or its native equivalent, with a reason and confirmed termination. If only batch cancellation is available and it would stop unaffected live siblings, wait for terminal settlement within the existing bounds or report BLOCKED. Resume only the affected scope with the same required role, coverage, and exact head. Continue authorized independent work, preserve unaffected lane receipts, and keep coverage incomplete on a refused attempt, stale-head artifact, or unusable handoff until valid replacement evidence arrives. Apply the stricter controller, host-safety, and retry restrictions. Preserve the existing feedback gate order and verification contract. Use the review skill’s quota-window rule for a pre-start provider refusal only when the active feedback controller admits the probe and the full-contract retry.
 
 Detailed reference material moved to `.opencode/skills/swarm-pr-feedback/references/preflight-checkout.md` (issue #2907 progressive-disclosure budget).
 
@@ -355,7 +356,7 @@ Classify every ledger item before fixing:
 | `DISPROVED` | Source, tests, or execution context prove the claim is false, unreachable, or already mitigated. |
 | `PRE_EXISTING` | The issue exists on the base branch and is not materially worsened by the PR. |
 | `NEEDS_MORE_EVIDENCE` | The claim (e.g., "council APPROVED") is unsupported by stored evidence (e.g., a missing or failed `.swarm/evidence/` artifact); more information is required before triage. |
-| `NEEDS_USER_DECISION` | The item requires a product, UX, compatibility, or scope choice that cannot be inferred. |
+| `NEEDS_USER_DECISION` | The item requires a product, UX, compatibility, or scope choice that cannot be inferred, or an environmental Stage B `BLOCKED` (no approved executor or complete runner receipt) that code edits cannot clear; that reason never counts as a no-change classification. |
 
 Verification checklist:
 
@@ -488,7 +489,7 @@ amend/non-descendant histories,
 **Verified no-change terminal (issue #2131 C1).** When the ENTIRE immutable
 inventory is verified as a no-change outcome — every `FB-###` item classified
 `DISPROVED`, `PRE_EXISTING`, `NEEDS_MORE_EVIDENCE`, or `NEEDS_USER_DECISION`
-in the settled verification lanes — a correct workflow needs NO content commit.
+in the settled verification lanes (never via an environmental Stage B `BLOCKED`) — a correct workflow needs NO content commit.
 After every ordered gate settles, call `complete_pr_workflow` with the intake
 `pr_head_sha` while HEAD still equals that intake head and the tree is clean:
 it returns `verified-no-change` and clears the gate terminally (nothing to

@@ -1,0 +1,77 @@
+# Shell Write Detection
+
+Agents can write files through shell commands as well as through the direct write tools. Swarm analyzes a shell command before it runs, finds the file writes it would perform, and passes those targets through the same scope and file-authority checks that direct writes use. This page describes what the detector recognizes, the commands that are denied outright, and how declared scope is persisted across processes.
+
+The detector is static analysis, not an operating-system sandbox. It reads the command text. It cannot see what a script body does once it runs, so script runners (`npm run <script>`, `bun run <script>`, `pnpm|yarn run <script>`, `node <file>`) are not treated as write vectors. Owner-policy files such as `.secretscanignore` are protected separately and are denied for every agent role.
+
+Source: `src/hooks/shell-write-detect.ts` (detection), `src/hooks/guardrails/destructive-command.ts` and `src/security/command-classifier.ts` (destructive-command blocking), `src/scope/scope-persistence.ts` and `src/scope/scope-binding.ts` (scope).
+
+## What is detected
+
+Each detected write is reported with one of these categories: `redirect`, `here_doc`, `builtin_write`, `inplace_edit`, `interpreter_eval`, `network_download`, `archive_extract`, `git_destructive`, `patch_apply`, and `launcher_write`.
+
+### POSIX shells
+
+POSIX commands are parsed into an AST with `bash-parser`. When the parser rejects a command, a string-based fallback resolves what it can and denies targets whose operand or working directory cannot be resolved safely. The detector recognizes:
+
+- Redirect operators (`>`, `>>`, `>|`, `<<`, `<<-`), here-documents, and here-strings.
+- Write-effect builtins such as `cp`, `mv`, `install`, `ln`, `truncate`, and `dd`.
+- In-place editors: `sed -i`, `perl -i`, `awk -i`.
+- Inline interpreter evaluation: `python -c`, `node -e`, `bun -e`, `ruby -e`, `php -r`.
+- Network downloaders: `curl -o`, `wget -O`, `scp`.
+- Archive extraction: `tar -x`, `unzip`, `gunzip`.
+- Git destructive operations such as `git clean -fd` and `git reset --hard`.
+- Patch application (`git apply`, `patch`) and directory-copy destinations (`rsync`).
+
+### PowerShell and cmd.exe
+
+Windows shells are matched with regular-expression heuristics rather than an AST:
+
+- PowerShell cmdlets: `Out-File`, `Set-Content`, `Add-Content`, `Clear-Content`, `Copy-Item`, `Move-Item`, `Remove-Item`, and `New-Item`, plus `Invoke-WebRequest` (and its `curl` alias) with `-OutFile` or `-o`.
+- cmd.exe builtins: `copy`, `move`, `ren`, `del`, `rd`, `md`.
+- Redirect operators (`>`, `>>`).
+
+### Interactive sessions
+
+Commands that open a persistent or open-ended session are denied: `watch`, `screen`, and `tmux` (bare or `new-session`) on POSIX, and `Start-Process` in PowerShell.
+
+## Destructive commands
+
+The guardrails block destructive shell commands before they run. Blocked targets and patterns include:
+
+- System paths such as `/root`, `/home`, `/etc`, `/var`, `/usr`, `/boot`, and `/dev`, and the Windows system directories.
+- Symlink and junction creation when the link target resolves outside the working directory. A link whose target resolves inside the working directory is allowed.
+  - Link verbs: `mklink /J` or `/D`, `New-Item` or its `ni` alias with an `-ItemType` or `-Type` of `Junction`, `SymbolicLink` or `HardLink` or any prefix of them, and `ln -s`.
+  - New-Item target parsing: the target is read from `-Target` or `-Value`, including unambiguous parameter prefixes, the colon form `-Target:<path>`, the en dash, em dash, or horizontal bar that PowerShell also accepts as the parameter dash, and the Unicode single (U+2018 to U+201B) and double (U+201C to U+201E) quotes it accepts. The verb is found at every statement start (the start of the command or after `;`, `{`, `(`, `|`, `=`, or `&`; quoted, after `&` or `.`, or module-qualified) and at every other `New-Item` in the command, and every occurrence is checked.
+  - Fail-closed New-Item cases: a `New-Item` command that cannot be verified is blocked. At a statement start, that is one that passes parameters by splatting (`@params`) without a literal link type and target, or that creates a link without a literal `-Target` or `-Value` (the target can come from the pipeline). Anywhere, it is one whose arguments have an unterminated quote or parenthesis, or a command that repeats `New-Item` or `-Target` more than 32 times. A `New-Item` that is only mentioned in text is blocked only for a literal link type with a blocked target.
+  - Provider and drive targets: a `New-Item` target that is provider-qualified (`FileSystem::C:\x`) or starts with a multi-letter PowerShell drive (`Temp:\x`) is blocked as unresolvable.
+  - Unresolvable target forms: a target that the check cannot resolve is blocked, because it cannot prove that the target stays inside the working directory. This covers any `$` expansion (`$VAR`, `${...}`, `$env:VAR`, `$(...)`, `$1`, `$@`, and ANSI-C `$'...'`), cmd.exe `%...%` and `!...!` expansion (including substring and replace forms such as `%VAR:~0%`), a leading home shorthand (`~`, `~/x`, `~user`), backticks, bash brace expansion (`{a,b}` or `{a..b}`), and a target that starts with `(`, `{`, or `@` (a PowerShell expression). A `~` in the middle of a path, a lone `!` or `%`, and a trailing `$` are treated as literal characters.
+- Recursive deletes that would traverse a symlink or junction.
+- Recursive deletes whose target contains `.git` or `.swarm` state, at any depth.
+- Fork bombs and disk-wiping or disk-formatting commands (`mkfs`, `dd` data wipes, `diskpart`, `format`, `cipher`, `sdelete`).
+- Forced pushes, `git reset --hard`, `git clean -f`, recursive `rm`, `rsync --delete`, and the PowerShell and cmd.exe recursive-delete forms.
+
+Recursive deletes are evaluated as one set of targets. A bare safe artifact name is allowed after the common target checks. A nested target needs an allowlisted final path component and an active scope binding that covers the target. An arbitrary in-scope directory is never exempt, and a target that cannot be verified statically is denied.
+
+## Scope persistence across processes
+
+A coder's declared scope (`declare_scope`) is stored in `.swarm/swarm.db`, so that a separate process resolves the same scope as the process that declared it. Direct-write tools and statically detected shell write targets resolve through the same active task-correlated binding. A coder write with no binding, or with a target that cannot be verified, is denied with `SCOPE_NOT_DECLARED` or `SCOPE_VIOLATION`. Scope enforcement also covers array path arguments (`files[]`, `paths[]`, `targetFiles[]`).
+
+The authoritative v2 bindings are `coordination_state` rows in the `scope-binding` namespace of `.swarm/swarm.db`. A binding has a lease with a nominal 1 hour TTL that is renewed while the binding is in use:
+
+- After a lease lapses, an idle binding that was never revoked, superseded, or denied can still be revived for 24 hours (`SCOPE_BINDING_AUTO_REVIVE_WINDOW_MS`). Past that window the binding fails closed with `SCOPE_BINDING_EXPIRED`.
+- Durable renewal is refused once 24 hours have passed since `declaredAt` (`MAX_SCOPE_BINDING_AGE_MS`), so a session that writes into one declared scope for longer than that needs a fresh `declare_scope`.
+
+The `.swarm/scopes/` directory holds files that are derived from the database and never grant authority on their own:
+
+- `scope-<taskId>.json`: the legacy v1 projection, used when worktrees are materialized. Its default TTL is 24 hours from `declaredAt`; an expired projection reads as absent.
+- `binding-*.json`: compatibility shadows of the v2 bindings.
+
+Reads of the `.swarm/scopes/` files fail closed:
+
+- An unknown schema version is rejected.
+- The `.swarm/scopes/` directory is checked with `realpath` for containment, and files are opened with `O_NOFOLLOW`. `O_NOFOLLOW` has no effect on Windows, where the `realpath` containment check is the main guard.
+- The `taskId` stored in a file must match its file name, `declaredAt` must not be in the future, and the file list and plan size are capped.
+- Windows reserved device names (`CON`, `NUL`, `LPT1`, and similar) are rejected.
+
+Scope files are written atomically through a temporary file and rename. See [Plan durability](plan-durability.md) for how scope files are materialized at worktree paths.

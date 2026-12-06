@@ -82,8 +82,6 @@ describe('StatusService - Turbo Mode Indicator', () => {
 			fullAutoLastQuestionHash: null,
 			coderRevisions: 0,
 			revisionLimitHit: false,
-			model_fallback_index: 0,
-			modelFallbackExhausted: false,
 			sessionRehydratedAt: 0,
 			prmPatternCounts: new Map(),
 			prmEscalationLevel: 0,

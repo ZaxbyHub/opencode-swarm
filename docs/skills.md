@@ -32,6 +32,19 @@ the six skills named by issue #2672:
 | `worktree-retry-cleanup` | reachable | `execute` reads it before re-dispatching a coder for a task that already has a lane |
 | `parallel-work-check` | reachable | `swarm-implement` reads it before lane binding; `swarm-pr-review` reads it before dispatching review lanes; also referenced by name in `swarm-pr-feedback` |
 
+The `swarm-pr-feedback` closeout uses the packaged `session-retrospective`
+adapter for structural evidence from verified Codex JSONL or ZCode SQLite
+sources. The build stages the skill and its Python extractor in
+`dist/bundled-skills/session-retrospective/`. Both arrive through the npm
+package's existing `dist` inclusion. The plugin copies those assets to the
+project's private bundled-skill directory. In a source checkout, use
+`.opencode/skills/session-retrospective/SKILL.md` and
+`scripts/retrospective-extract.py`; in an installed plugin, use the private
+`.swarm/bundled-skills/session-retrospective/` copy. The
+`drive-to-merge.md` closeout step loads that private copy when the active
+harness has no session-retrospective skill. Running the extractor requires
+Python 3.11 or later.
+
 Retiring a skill is a deliberate act: remove it from
 `BUNDLED_PROJECT_SKILLS`, `package.json#files`, and the package-smoke
 allowlist together, add it to `RETIRED_BUNDLED_PROJECT_SKILLS`, and update
@@ -397,7 +410,17 @@ When `curator.skill_generation_enabled: true` (default), the curator can emit `s
 | `skill_apply` | Activate a draft into `.opencode/skills/generated/<slug>/SKILL.md` | Human (manual command) |
 | `skill_inspect` | Print skill body with source knowledge IDs | Any agent |
 | `skill_regenerate` | Rebuild active skill from updated source knowledge | Human or curator |
+| `skill_retire` | Retire an active generated skill with a `retired.marker` file | Human or curator |
 | `skill_improve` | (Optional) Invoke skill_improver agent for capability review | Architect with curator enabled |
+
+These seven tools are opt-in through `skills.enabled` (default `false`). With the flag off, the tools are host-denied for every agent except the `skill_improver` specialist: the model never receives their schema, so they cannot be called. With the flag on, the architect has all seven.
+
+### Retirement, regeneration, and cleanup
+
+- **`skill_retire(slug, reason?)`** creates a `retired.marker` file in the skill's directory. Retired skills are excluded from discovery, scoring, and injection. The `SKILL.md` file is kept for auditability, and deleting the marker un-retires the skill.
+- **`skill_regenerate`** reads the existing `SKILL.md` frontmatter to find the source knowledge IDs, resolves the current entries from the knowledge stores, re-clusters them, and rewrites `SKILL.md` in place. If the source IDs yield no matches it falls back to fuzzy slug-based re-clustering. A skill whose source knowledge is entirely archived is retired during regeneration.
+- **Auto-retire.** Each curator phase run evaluates the active generated skills, except any it revised in the same run, and can retire any number of them in one run. A skill is retired when its violation rate exceeds 30% (from the `skill-usage.jsonl` compliance verdicts) or when all of its source knowledge entries are archived. The violation-rate decision is taken only when the retained usage history can support it: either the history is complete, or the skill has at least as many retained entries as the per-skill retention floor (20 by default, and never fewer than 10) (`isSkillWindowTrustworthy` in `src/hooks/skill-usage-pending.ts`). Otherwise the retirement is skipped for that run. A skill with only some archived sources is marked stale instead. Auto-retired skills are noted in the phase digest. The check does not block: errors are caught and logged without failing the curator.
+- **Proposal cleanup.** When `skill_apply` activates a draft, it parses the source knowledge IDs from the draft frontmatter and stamps those knowledge entries. Only after the stamping succeeds does it delete the source proposal file. If the frontmatter has no source IDs, or stamping fails, the skill is still activated but the proposal is left in place and the result reports `stamped: false` with a reason. A failure to delete the file is ignored, so the proposal can also remain after a successful activation (`src/services/skill-generator.ts:1430-1475`).
 
 ### Knowledge Commands (See [Commands Reference](commands.md) for full detail)
 

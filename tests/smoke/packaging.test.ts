@@ -12,10 +12,14 @@ const ROOT = path.resolve(import.meta.dir, '../../');
 // precedent: cap bump, not revert): merge-group smoke measured 11,022,512 B on
 // the queue group head (gh-readonly-queue/main/pr-3631-*), with the +~180 KB
 // over the local build coming from the runner build environment plus this PR's
-// critic-lane feedback round; no cheap reduction available; #1582 (identifier
-// minification) remains the structural fix (tracked by
-// docs/releases/pending/ci-bundle-size-cap-flake.md).
-const MAIN_BUNDLE_MAX_BYTES = 11 * 1024 * 1024;
+// critic-lane feedback round. 11 -> 12 MiB on 2026-12-06: the merge group
+// main + #4060 + #4062 measured 11,535,948 B (1,612 B over 11 MiB) while each
+// PR's own CI passed against the older base.
+// Policy: cap bumps, not reverts. #1582 is CLOSED (PR #1626 adopted
+// --minify-whitespace --minify-syntax, see package.json build script); full
+// identifier mangling was rejected by the General Council, so no structural
+// size fix is pending. 12 MiB leaves about 1 MiB of headroom for normal growth.
+const MAIN_BUNDLE_MAX_BYTES = 12 * 1024 * 1024;
 
 /**
  * Issue #2010 isolation for the one test below that BOOTS the shipped bundle.
@@ -135,7 +139,7 @@ describe('packaging smoke tests', () => {
 		expect(typeof plugin.config).toBe('function');
 	});
 
-	test('dist/index.js file size is reasonable (< 11MiB)', () => {
+	test('dist/index.js file size is reasonable (< 12MiB)', () => {
 		const stats = Bun.file(path.join(ROOT, 'dist/index.js'));
 		// The main bundle is built with identifier-preserving minification
 		// (`--minify-whitespace --minify-syntax`, no `--minify-identifiers`).

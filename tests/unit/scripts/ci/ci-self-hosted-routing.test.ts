@@ -266,6 +266,26 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 		expect(runsOn).toContain('ubuntu-latest');
 	});
 
+	test('host-contract-check isolates its bun cache on self-hosted runners', () => {
+		const steps =
+			parseWorkflow('host-contract-check.yml').jobs?.check?.steps ?? [];
+		const isolationStep = steps[0];
+		expect(isolationStep?.name).toBe('Isolate temp dir on self-hosted runners');
+		expect(isolationStep?.if).toBe("runner.environment == 'self-hosted'");
+		expect(isolationStep?.shell).toBe('bash');
+		expect(String(isolationStep?.run).trim().split('\n')).toEqual([
+			'echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"',
+			'echo "BUN_CACHE=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
+			'echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
+		]);
+		const cache = steps.find(
+			(step: { name?: string }) => step.name === 'Cache bun dependencies',
+		);
+		expect(cache?.with?.path).toBe(
+			"${{ env.BUN_CACHE || '~/.bun/install/cache' }}",
+		);
+	});
+
 	test('release publishing stays on GitHub-hosted runners', () => {
 		// npm trusted publishing (OIDC provenance) does not support self-hosted
 		// runners, and these jobs carry publish credentials — a self-hosted
@@ -453,6 +473,18 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			// one host and concurrent installs corrupted it (FileNotFound during
 			// cache copy in two merge-group batches), so each job gets its own.
 			expect(first.run).toContain('BUN_CACHE=$RUNNER_TEMP/bun-cache');
+			// BUN_CACHE only names the actions/cache archive path; `bun install`
+			// itself reads BUN_INSTALL_CACHE_DIR (issue #3999). Without it every
+			// job on a host still writes the live ~/.bun/install/cache even
+			// though the archive is restored elsewhere.
+			// Pin the whole line: a substring check also passes for a longer path
+			// or for an echo that never reaches GITHUB_ENV.
+			const runLines = String(first.run)
+				.split('\n')
+				.map((l) => l.trim());
+			expect(runLines, `${name} exports BUN_INSTALL_CACHE_DIR`).toContain(
+				'echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
+			);
 		}
 	});
 });

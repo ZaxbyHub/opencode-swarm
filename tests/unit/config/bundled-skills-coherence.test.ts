@@ -7,6 +7,8 @@ import {
 	bundledProjectSkillFileReference,
 } from '../../../src/config/bundled-skills.ts';
 
+import { RETROSPECTIVE_SKILL } from '../../../src/config/retrospective-assets.ts';
+
 // Regression for issue #1496: four skills (writing-tests, running-tests,
 // engineering-conventions, commit-pr) existed under .opencode/skills/ but were
 // missing from BUNDLED_PROJECT_SKILLS and package.json#files, so they never
@@ -91,10 +93,16 @@ describe('bundled-skills coherence (issue #1496 regression)', () => {
 		expect(overlap).toEqual([]);
 	});
 
-	test('package.json#files lists every bundled skill directory', () => {
+	test('package.json#files covers every bundled skill delivery path', () => {
 		const files = new Set(readPackageFiles());
 		const missing = [...BUNDLED_PROJECT_SKILLS]
-			.filter((slug) => !files.has(`${PACKAGE_SKILL_PREFIX}${slug}`))
+			.filter((slug) => {
+				const packageEntry =
+					slug === RETROSPECTIVE_SKILL
+						? 'dist'
+						: `${PACKAGE_SKILL_PREFIX}${slug}`;
+				return !files.has(packageEntry);
+			})
 			.sort();
 		expect(missing).toEqual([]);
 	});
