@@ -22,7 +22,7 @@ The 13 profiles, by tier:
 | 2 | Java, Kotlin, C#, C/C++, Swift |
 | 3 | Dart, Ruby, PHP (see the [Laravel guide](php-laravel.md)) |
 
-Tier 1 languages have the richest tool coverage; Tier 2 and Tier 3 have progressively lighter coverage. Tree-sitter parse validation uses the bundled grammars in `src/lang/grammars/`: these 13 languages plus TSX, CSS, Bash, PowerShell, INI, and Regex. External tools for a language, such as linters, test runners, and auditors, are optional. When one is not installed, that step is skipped with a warning instead of failing.
+Tier 1 languages have the richest tool coverage; Tier 2 and Tier 3 have progressively lighter coverage. Tree-sitter parse validation uses the bundled grammars in `src/lang/grammars/`: these 13 languages plus TSX, CSS, Bash, PowerShell, INI, and Regex. External tools for a language, such as linters, test runners, and auditors, are separate installs. Each tool step reports a missing tool in its own way; for example, `lint` returns a failed result with "No linter found" when no supported linter is installed.
 
 ## Architecture
 

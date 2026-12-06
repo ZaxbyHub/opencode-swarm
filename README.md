@@ -49,7 +49,7 @@ Follow progress with `/swarm status` and inspect test and review results with `/
 
 - Registers the plugin in the OpenCode config.
 - Disables OpenCode's native `explore` and `general` agents.
-- Creates the global plugin config at `~/.config/opencode/opencode-swarm.json` if it is missing. A project-level `.opencode/opencode-swarm.json` is optional: create it only to override the global config for one project.
+- Creates the global plugin config at `$XDG_CONFIG_HOME/opencode/opencode-swarm.json` (`~/.config/opencode/opencode-swarm.json` when `XDG_CONFIG_HOME` is unset) if it is missing. A project-level `.opencode/opencode-swarm.json` is optional: create it only to override the global config for one project.
 - Selects the Swarm architect automatically on fresh installs (`auto_select_architect: true`). Otherwise, select it in the OpenCode agent or mode picker. The architect coordinates the other agents, so you never switch between them yourself.
 
 To check the install, run `/swarm agents` to list the registered agents and `/swarm diagnose` for a health check. [Getting Started](docs/getting-started.md) walks through a first run in about 15 minutes, including troubleshooting.

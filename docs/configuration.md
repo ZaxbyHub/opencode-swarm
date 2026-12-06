@@ -106,6 +106,8 @@ To remove an agent from the roster, set `disabled: true`:
 }
 ```
 
+The default QA gate requires both a reviewer and a test engineer for every task (`guardrails.qa_gates.require_reviewer_test_engineer`, default `true`). If you disable `reviewer` or `test_engineer`, also set that key to `false`, or coder tasks cannot pass the gate.
+
 ## Full example
 
 The model IDs below are examples; use IDs from your own providers.
@@ -1787,7 +1789,7 @@ The capability flags take effect only outside `manual` mode. Their defaults:
 - `plan_sync`: `true`. Syncs `plan.json` to `plan.md` in the background with `fs.watch`, debounced writes (500ms), and a 2-second polling fallback.
 - `phase_preflight`: `false`. Opt-in phase preflight checks before agent execution.
 - `config_doctor_on_startup`: `false`. Validates the configuration on startup.
-- `config_doctor_autofix`: `false`. Opt-in automatic fixes for the config doctor.
+- `config_doctor_autofix`: `false`. Opt-in automatic fixes for the config doctor. It applies only to the startup run, so it has no effect unless `config_doctor_on_startup` is also `true`.
 - `evidence_auto_summaries`: `true`. Generates summaries for evidence bundles.
 - `decision_drift_detection`: `true`. Detects drift between planned and actual decisions.
 
