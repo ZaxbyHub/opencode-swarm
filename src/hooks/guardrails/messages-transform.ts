@@ -375,28 +375,43 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 			// The first resumed request can still contain an older response or
 			// one from a different agent. Resolve v1 responses through their
 			// parent user message when the assistant has no agent field.
+			const matchesArchitect: NonNullable<
+				Parameters<typeof extractModelInfo>[2]
+			> = ({ agent, parentID, sessionID }) => {
+				if (firstResumeObservation && sessionID !== sessionId) return false;
+				const assistantAgent =
+					(typeof agent === 'string' ? agent.trim() : undefined) ||
+					(parentID ? userAgentsById.get(parentID) : undefined);
+				if (!assistantAgent) return !firstResumeObservation && !parentID;
+				const identity = deriveSwarmIdentity(assistantAgent);
+				return (
+					identity.role === advisoryIdentity.role &&
+					identity.swarmID === advisoryIdentity.swarmID
+				);
+			};
+			const cutoff = firstResumeObservation
+				? session.sessionRehydratedAt
+				: undefined;
 			const { modelID, providerID } = extractModelInfo(
 				messages,
-				firstResumeObservation ? session.sessionRehydratedAt : undefined,
-				({ agent, parentID }) => {
-					const assistantAgent =
-						(typeof agent === 'string' ? agent.trim() : undefined) ||
-						(parentID ? userAgentsById.get(parentID) : undefined);
-					if (!assistantAgent) return !parentID;
-					const identity = deriveSwarmIdentity(assistantAgent);
-					return (
-						identity.role === advisoryIdentity.role &&
-						identity.swarmID === advisoryIdentity.swarmID
-					);
-				},
+				cutoff,
+				matchesArchitect,
 			);
 			if (modelID) {
 				const observedFull = providerID ? `${providerID}/${modelID}` : modelID;
 				const previousObserved = session.lastObservedModel;
+				const firstAssistant = firstResumeObservation
+					? extractModelInfo(messages, cutoff, matchesArchitect, 'earliest')
+					: undefined;
+				const firstModel = firstAssistant?.modelID;
+				const firstObserved =
+					firstModel && firstAssistant?.providerID
+						? `${firstAssistant.providerID}/${firstModel}`
+						: firstModel;
 				const resumeChanged =
-					firstResumeObservation &&
+					firstObserved &&
 					previousObserved &&
-					previousObserved !== observedFull;
+					previousObserved !== firstObserved;
 				const configuredArchitect = session.configModelAdvisoryDone
 					? undefined
 					: getSwarmAgents()?.architect?.model;
@@ -407,7 +422,7 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 
 				// A later switch is an in-session change. Consume the resume
 				// observation even if there was no baseline or no warning.
-				if (firstResumeObservation) session.resumeModelAdvisoryDone = true;
+				if (firstObserved) session.resumeModelAdvisoryDone = true;
 
 				const hasDivergence = resumeChanged || configDiffers;
 				const primaryChain = hasDivergence
@@ -426,7 +441,7 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 					if (resumeChanged) {
 						pushAdvisory(
 							session,
-							`MODEL CHANGED ACROSS RESUME: this run previously observed model "${previousObserved}"; the active model is now "${observedFull}". If this switch was unintended, re-select the intended model (or use /swarm handoff) before continuing.`,
+							`MODEL CHANGED ACROSS RESUME: this run previously observed model "${previousObserved}"; the first architect response after resuming used "${firstObserved}". If this switch was unintended, re-select the intended model (or use /swarm handoff) before continuing.`,
 						);
 					}
 					if (configDiffers) {

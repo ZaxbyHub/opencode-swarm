@@ -15,6 +15,12 @@ import {
 	swarmState,
 } from '../../../src/state';
 
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
+import {
+	bootKnowledgeHost,
+	createKnowledgeProject,
+} from '../../helpers/knowledge-real-host';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 let directory: string;
@@ -98,5 +104,61 @@ describe('model divergence — #3927 AC1 primary fallback', () => {
 		await hooks.messagesTransform({}, { messages });
 		expect(advisoryText(messages)).not.toContain('MODEL CONFIG NOTE');
 		expect(session.configModelAdvisoryDone).toBeUndefined();
+	});
+
+	it('uses the live primary fallback resolver in the real plugin transform', async () => {
+		const environment = createIsolatedTestEnv();
+		const project = createKnowledgeProject();
+		try {
+			const configured = 'anthropic/model-x';
+			const fallback = 'openai/model-y';
+			const plugin = await bootKnowledgeHost(project, {
+				knowledge: { enabled: false },
+				default_agent: 'architect',
+				agents: {
+					architect: { model: configured, fallback_models: [fallback] },
+				},
+				guardrails: guardrailsConfig,
+			});
+			const transform = plugin.hooks['experimental.chat.messages.transform'];
+			const messagesFor = (sessionID: string) => {
+				ensureAgentSession(sessionID, 'architect');
+				swarmState.activeAgent.set(sessionID, 'architect');
+				return [
+					{
+						info: {
+							role: 'assistant',
+							agent: 'architect',
+							sessionID,
+							providerID: 'openai',
+							modelID: 'model-y',
+						},
+						parts: [{ type: 'text', text: 'ready' }],
+					},
+				];
+			};
+			const control = messagesFor('production-no-fallback');
+			await transform({}, { messages: control });
+			expect(advisoryText(control)).toContain('MODEL CONFIG NOTE');
+
+			const sessionID = 'production-primary-fallback';
+			expect(
+				advanceSessionFallbackSelection({
+					sessionID,
+					role: 'architect',
+					primaryModel: configured,
+					fallbackModels: [fallback],
+				}).modelString,
+			).toBe(fallback);
+			const active = messagesFor(sessionID);
+			await transform({}, { messages: active });
+			expect(swarmState.agentSessions.get(sessionID)?.lastObservedModel).toBe(
+				fallback,
+			);
+			expect(advisoryText(active)).not.toContain('MODEL CONFIG NOTE');
+		} finally {
+			environment.cleanup();
+			safeRmRecursive(project);
+		}
 	});
 });

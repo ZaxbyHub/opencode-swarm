@@ -36,14 +36,15 @@ function advisoryText(
 		.map((part) => String(part.text ?? ''))
 		.join('\n');
 }
-function assistant(sessionID: string, modelID: string) {
+function assistant(sessionID: string, modelID: string, created = 2) {
 	return {
 		info: {
 			role: 'assistant' as const,
 			sessionID,
+			agent: 'architect',
 			providerID: 'anthropic',
 			modelID,
-			time: { created: 2 },
+			time: { created },
 		},
 		parts: [{ type: 'text' as const, text: 'ok' }],
 	};
@@ -83,9 +84,35 @@ describe('model divergence — #3927 AC2 resume advisory disarm', () => {
 		const initial = [assistant(sessionID, 'model-x')];
 		await hooks.messagesTransform({}, { messages: initial });
 		expect(advisoryText(initial)).not.toContain('MODEL CHANGED ACROSS RESUME');
+		expect(session.lastObservedModel).toBe('anthropic/model-x');
+		expect(session.resumeModelAdvisoryDone).toBe(true);
 
 		const switched = [assistant(sessionID, 'model-y')];
 		await hooks.messagesTransform({}, { messages: switched });
 		expect(advisoryText(switched)).not.toContain('MODEL CHANGED ACROSS RESUME');
+	});
+
+	it.each([
+		['model-x', 'model-y', false],
+		['model-y', 'model-x', true],
+	] as const)('compares the first resumed model %s and records the latest %s', async (firstModel, lastModel, changed) => {
+		const sessionID = 'resume-history-model-switch';
+		const session = ensureAgentSession(sessionID, 'architect');
+		swarmState.activeAgent.set(sessionID, 'architect');
+		session.sessionRehydratedAt = 1;
+		session.lastObservedModel = 'anthropic/model-x';
+		const hooks = createGuardrailsHooks(directory, guardrailsConfig);
+		const history = [
+			assistant(sessionID, firstModel, 2),
+			assistant(sessionID, lastModel, 3),
+		];
+
+		await hooks.messagesTransform({}, { messages: history });
+
+		expect(advisoryText(history).includes('MODEL CHANGED ACROSS RESUME')).toBe(
+			changed,
+		);
+		expect(session.resumeModelAdvisoryDone).toBe(true);
+		expect(session.lastObservedModel).toBe(`anthropic/${lastModel}`);
 	});
 });

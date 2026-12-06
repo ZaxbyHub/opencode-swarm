@@ -16,7 +16,10 @@ import type { PluginConfig } from '../../../src/config';
 import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { isGuidanceCarrier } from '../../../src/hooks/system-guidance-carrier';
-import { getScopedModelSelectionSnapshot } from '../../../src/models/model-override-state';
+import {
+	getScopedModelSelectionSnapshot,
+	SCOPED_MODEL_OVERRIDE_TTL_MS,
+} from '../../../src/models/model-override-state';
 import {
 	advancePendingTaskModelRoute,
 	advanceSessionFallbackSelection,
@@ -81,6 +84,7 @@ function assistantMsg(sessionID: string, modelID: string, providerID?: string) {
 		info: {
 			role: 'assistant' as const,
 			sessionID,
+			agent: 'architect',
 			modelID,
 			time: { created: 2 },
 			...(providerID ? { providerID } : {}),
@@ -305,7 +309,7 @@ describe('model-divergence fallback scope boundaries (#3927)', () => {
 				getAgentConfigs({
 					agents: { architect: { model: 'anthropic/model-x' } },
 				} as unknown as PluginConfig);
-				const expiredAt = Date.now() - 30 * 60_000 - 1;
+				const expiredAt = Date.now() - SCOPED_MODEL_OVERRIDE_TTL_MS - 1;
 				advanceSessionFallbackSelection({
 					sessionID: 'expired-fallback',
 					role: 'architect',

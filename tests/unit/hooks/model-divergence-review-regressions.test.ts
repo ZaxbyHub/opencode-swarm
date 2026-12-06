@@ -1,5 +1,5 @@
 /**
- * Source review regressions for issue #3927 (base c520a52377d9360a66b94c92aeabf528fe91ba33).
+ * Source review regressions for issue #3927.
  * Exercises pre-resume history timestamps and exact architect fallback scope via the real guardrails hook.
  */
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
@@ -152,7 +152,13 @@ describe('model divergence source-review regressions (#3927)', () => {
 		const postResumeHistory = [
 			assistant(sessionID, 'model-x', createdAt),
 			userPrompt(sessionID, 120),
-			assistant(sessionID, 'model-y', 150),
+			{
+				...assistant(sessionID, 'model-y', 150),
+				info: {
+					...assistant(sessionID, 'model-y', 150).info,
+					agent: 'local_architect',
+				},
+			},
 		];
 		await hooks.messagesTransform({}, { messages: postResumeHistory });
 		expect(advisoryText(postResumeHistory)).toContain(
@@ -286,6 +292,32 @@ describe('model divergence source-review regressions (#3927)', () => {
 		await hooks.messagesTransform({}, { messages: second });
 		expect(advisoryText(second)).toContain('MODEL CHANGED ACROSS RESUME');
 		expect(current.resumeModelAdvisoryDone).toBe(true);
+	});
+
+	it('defers the resume comparison and config note until the response is attributable', async () => {
+		const sessionID = 'resume-with-unattributed-response';
+		const current = session(sessionID);
+		current.sessionRehydratedAt = 100;
+		current.lastObservedModel = PRIMARY_MODEL;
+		const hooks = hooksWithCurrentArchitectFallback(() => null);
+		const response = assistant(sessionID, 'model-y', 140);
+		const first = [response];
+		await hooks.messagesTransform({}, { messages: first });
+		expect(advisoryText(first)).not.toContain('MODEL CHANGED ACROSS RESUME');
+		expect(advisoryText(first)).not.toContain('MODEL CONFIG NOTE');
+		expect(current.resumeModelAdvisoryDone).toBeUndefined();
+		expect(current.configModelAdvisoryDone).toBeUndefined();
+		expect(current.lastObservedModel).toBe(PRIMARY_MODEL);
+
+		const second = [
+			{ ...response, info: { ...response.info, agent: 'local_architect' } },
+		];
+		await hooks.messagesTransform({}, { messages: second });
+		expect(advisoryText(second)).toContain('MODEL CHANGED ACROSS RESUME');
+		expect(advisoryText(second)).toContain('MODEL CONFIG NOTE');
+		expect(current.resumeModelAdvisoryDone).toBe(true);
+		expect(current.configModelAdvisoryDone).toBe(true);
+		expect(current.lastObservedModel).toBe(FALLBACK_MODEL);
 	});
 
 	it('preserves model advisories while the cached role cannot deliver them', async () => {

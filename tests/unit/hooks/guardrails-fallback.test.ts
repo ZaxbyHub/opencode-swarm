@@ -3,6 +3,10 @@ import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { getScopedModelSelectionSnapshot } from '../../../src/models/model-override-state';
 import {
+	advanceSessionFallbackSelection,
+	resetTaskModelRoutingStateForTests,
+} from '../../../src/models/task-model-routing';
+import {
 	ensureAgentSession,
 	resetSwarmState,
 	swarmState,
@@ -45,6 +49,14 @@ async function setupSubagentSessionWithWindow(
 	const input = { tool: 'Task', sessionID: sessionId, callID: 'call-init' };
 	const output = { args: makeTaskArgs(agentName, 'Initial setup') };
 	await hooks.toolBefore(input as any, output as any);
+	expect(
+		advanceSessionFallbackSelection({
+			sessionID: sessionId,
+			role: agentName,
+			primaryModel: 'anthropic/model-x',
+			fallbackModels: ['openai/model-y', 'openai/model-z'],
+		}).fallbackIndex,
+	).toBe(1);
 
 	return swarmState.agentSessions.get(sessionId)!;
 }
@@ -54,11 +66,13 @@ describe('model fallback', () => {
 
 	beforeEach(() => {
 		resetSwarmState();
+		resetTaskModelRoutingStateForTests();
 		hooks = createGuardrailsHooks(TEST_DIR, defaultConfig);
 	});
 
 	afterEach(() => {
 		resetSwarmState();
+		resetTaskModelRoutingStateForTests();
 	});
 
 	test('does not grant fallback authority to transient-looking tool output', async () => {
@@ -93,17 +107,21 @@ describe('model fallback', () => {
 		);
 
 		// A non-null output without transient error pattern should not trigger fallback
-		const input = { tool: 'bash', sessionID: session.id, callID: 'call-1' };
+		const input = { tool: 'bash', sessionID: sessionId, callID: 'call-1' };
+		const window = Object.values(session.windows)[0];
+		expect(window?.consecutiveErrors).toBe(0);
 		const before = getScopedModelSelectionSnapshot();
+		expect(before).toHaveLength(1);
 		await hooks.toolAfter(
 			input as any,
 			{
 				title: 'bash',
 				output: 'some regular error output',
-				metadata: {},
+				metadata: { exit: 1 },
 			} as any,
 		);
 
+		expect(window?.consecutiveErrors).toBe(1);
 		expect(getScopedModelSelectionSnapshot()).toEqual(before);
 	});
 });
