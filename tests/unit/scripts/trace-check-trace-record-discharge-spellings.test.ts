@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
-import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import {
+	createTraceRepo,
+	type TraceRepo,
+} from '../../helpers/trace-check-repo';
 
 // Split from trace-check-trace-record-discharge.test.ts so each file stays
 // under the per-file wall-clock ceiling of the Windows unit shard (each case
@@ -24,38 +27,22 @@ afterEach(() => {
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
-function git(cwd: string, ...args: string[]) {
-	const p = Bun.spawnSync({
-		cmd: ['git', ...args],
-		cwd,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		timeout: 60_000,
-	});
-	if (p.exitCode === null)
-		throw new Error(`git ${args.join(' ')} was killed (timeout or signal)`);
-	if (p.exitCode !== 0) throw new Error(p.stderr.toString());
-	return p.stdout.toString().trim();
+afterAll(() => {
+	shared?.dispose();
+	shared = undefined;
+});
+let shared: TraceRepo | undefined;
+function repo(): TraceRepo {
+	// One fixture repo per file; each case only recreates the trace directory.
+	shared ??= createTraceRepo('trace-check-shared-');
+	return shared;
+}
+function freshTraceDir() {
+	return repo().freshTraceDir();
 }
 function phase46(ledger: string | null, discharge: string) {
-	const worktree = canonicalMkdtemp('trace-check-trace-record-');
-	roots.push(worktree);
-	git(worktree, 'init', '-q', '-b', 'main');
-	git(worktree, 'config', 'user.email', 'trace@example.invalid');
-	git(worktree, 'config', 'user.name', 'Trace');
-	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'base\n');
-	git(worktree, 'add', '-A');
-	git(worktree, 'commit', '-q', '-m', 'base');
-	fs.mkdirSync(path.join(worktree, '.git/info'), { recursive: true });
-	fs.appendFileSync(
-		path.join(worktree, '.git/info/exclude'),
-		'.agents/issue-traces/\n',
-	);
-	const dir = path.join(worktree, '.agents/issue-traces/issue-1');
-	fs.mkdirSync(path.join(dir, 'repro'), { recursive: true });
-	const head = git(worktree, 'rev-parse', 'HEAD');
-	const tree = git(worktree, 'rev-parse', 'HEAD^{tree}');
+	const { worktree, head, tree } = repo();
+	const dir = freshTraceDir();
 	fs.writeFileSync(
 		path.join(dir, 'state.md'),
 		`# Trace State: issue-1\nprotocol: 3.0.0\nphase: 4.6\ntier: S\nclassification: VALID\nbase-ref: main\nbase-sha: ${head}\nfreshness: synced\nphase0-tree-id: ${tree}\ncheckpoint-tree-id: ${tree}\nhandshake: MATCH\ntools: none\nmerge: AWAITING_USER_APPROVAL\nnext-action: test\n\n## Gates\n| gate | verdict | reviewed-commit | tree-id | artifact |\n|---|---|---|---|---|\n| final-critic | APPROVE | ${head} | ${tree} | 09-final-critic.md |\n`,
@@ -89,11 +76,10 @@ function phase46(ledger: string | null, discharge: string) {
 const HEADER =
 	'| ID | round opened | class | verbatim claim | response | status |\n|---|---|---|---|---|---|\n';
 const LEDGER = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n| PC-3 | 2 | TRACE_RECORD | PR body count stale | fix before publish | OPEN |\n| PC-7 | 3 | TRACE_RECORD | state.md phase stale | fix | OPEN |\n`;
-const OK = 'OK final-trace-record-discharged';
 const FAIL = 'FAIL final-trace-record-discharged';
 
 describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-discharged): spellings and row shapes', () => {
-	test('open spellings with emphasis, a table cell, a dash or "not true" are read as open', () => {
+	test('open spellings with emphasis, a table cell, a dash or "not true" are read as open (1 of 2)', () => {
 		for (const line of [
 			'- PC-3: **open**: count still stale at 10-pr-body.md:12',
 			'- PC-3 | OPEN | count still stale at 10-pr-body.md:12',
@@ -106,21 +92,6 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 			'- PC-3 (still open): 10-pr-body.md:12',
 			// An OPEN last cell with no closing pipe.
 			'| PC-3 | 10-pr-body.md:12 | OPEN',
-			// "still open" at the end of the line (#4045 review F-5).
-			'- PC-3 count stale at 10-pr-body.md:12, still open',
-			// A word ending in "not" is not the "not still open" exemption (#4045 review F-3).
-			'- PC-3 cannot still open: 10-pr-body.md:12',
-			'- PC-3 can not still open: 10-pr-body.md:12',
-			'- PC-3 1not still open: 10-pr-body.md:12',
-			'- PC-3 can-not still open: 10-pr-body.md:12',
-			'- PC-3 do-not still open: 10-pr-body.md:12',
-			// The can-not fold must not hide the "not true" marker.
-			'- PC-3 can not true, 10-pr-body.md:12 still says 5',
-			// Upper-case OPEN in prose and a status field (#4045 review F-1).
-			'- PC-3 Status: OPEN, 10-pr-body.md:12',
-			'- PC-3 status: open, 10-pr-body.md:12',
-			'- PC-3 OPEN, see 10-pr-body.md:12',
-			'- PC-3 OPEN (see 10-pr-body.md:12)',
 		]) {
 			const result = phase46(LEDGER, `${line}\n- PC-7 true at state.md:3`);
 			// Name the probe so a failure says which shape broke.
@@ -144,24 +115,6 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 			);
 			expect(result.out).toContain(FAIL);
 			expect(result.out).toContain('PC-3');
-		}
-	}, 300_000);
-
-	test('consult classes are advisory and not read as TRACE_RECORD rows', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | TRACE_RECORD | 10-pr-body.md:1 |\n`;
-		expect(phase46(ledger, 'NONE').out).toContain(OK);
-	});
-
-	test('ledger rows after a consult table, under ###, with no heading or indented, are still read', () => {
-		const consult = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | TRACE_RECORD | 10-pr-body.md:1 |\n`;
-		for (const tail of [
-			`\n### Round 4 rows\n| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
-			`\n| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
-			`\n\t| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
-		]) {
-			const result = phase46(`${consult}${tail}`, 'NONE');
-			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('PC-9');
 		}
 	}, 300_000);
 });

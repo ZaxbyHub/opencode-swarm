@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
-import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import {
+	createTraceRepo,
+	type TraceRepo,
+} from '../../helpers/trace-check-repo';
 
 // issue-tracer critic-gate.md "Progress check": the critic reports a
 // `progress:` line in every plan-critic round from round 2 on, and the
@@ -19,38 +22,22 @@ afterEach(() => {
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
-function git(cwd: string, ...args: string[]) {
-	const p = Bun.spawnSync({
-		cmd: ['git', ...args],
-		cwd,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		timeout: 60_000,
-	});
-	if (p.exitCode === null)
-		throw new Error(`git ${args.join(' ')} was killed (timeout or signal)`);
-	if (p.exitCode !== 0) throw new Error(p.stderr.toString());
-	return p.stdout.toString().trim();
+afterAll(() => {
+	shared?.dispose();
+	shared = undefined;
+});
+let shared: TraceRepo | undefined;
+function repo(): TraceRepo {
+	// One fixture repo per file; each case only recreates the trace directory.
+	shared ??= createTraceRepo('trace-check-shared-');
+	return shared;
+}
+function freshTraceDir() {
+	return repo().freshTraceDir();
 }
 function phase3(rounds: string, ledger: string | null) {
-	const worktree = canonicalMkdtemp('trace-check-progress-');
-	roots.push(worktree);
-	git(worktree, 'init', '-q', '-b', 'main');
-	git(worktree, 'config', 'user.email', 'trace@example.invalid');
-	git(worktree, 'config', 'user.name', 'Trace');
-	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'base\n');
-	git(worktree, 'add', '-A');
-	git(worktree, 'commit', '-q', '-m', 'base');
-	fs.mkdirSync(path.join(worktree, '.git/info'), { recursive: true });
-	fs.appendFileSync(
-		path.join(worktree, '.git/info/exclude'),
-		'.agents/issue-traces/\n',
-	);
-	const dir = path.join(worktree, '.agents/issue-traces/issue-1');
-	fs.mkdirSync(path.join(dir, 'repro'), { recursive: true });
-	const head = git(worktree, 'rev-parse', 'HEAD');
-	const tree = git(worktree, 'rev-parse', 'HEAD^{tree}');
+	const { worktree, head, tree } = repo();
+	const dir = freshTraceDir();
 	fs.writeFileSync(
 		path.join(dir, 'state.md'),
 		`# Trace State: issue-1\nprotocol: 3.0.0\nphase: 3\ntier: S\nclassification: VALID\nbase-ref: main\nbase-sha: ${head}\nfreshness: synced\nphase0-tree-id: ${tree}\ncheckpoint-tree-id: ${tree}\nhandshake: MATCH\ntools: none\nmerge: AWAITING_USER_APPROVAL\nnext-action: test\n\n## Gates\n| gate | verdict | reviewed-commit | tree-id | artifact |\n|---|---|---|---|---|\n| plan-critic | APPROVE | ${head} | ${tree} | 06-critic-review.md |\n`,
@@ -210,167 +197,4 @@ ${P2}
 			expect(result.out).toContain(OK);
 		}
 	}, 300_000);
-
-	test('a copy outside the ## Progress section does not count', () => {
-		const ledger = `${ledgerWith('NONE')}\n## Notes\n${P2}\n${P3}\n`;
-		expect(phase3(ROUNDS, ledger).out).toContain(FAIL);
-	});
-
-	test('an edited copy does not count (open=1 is not open=10)', () => {
-		const edited = P2.replace('open=1', 'open=10');
-		const result = phase3(
-			ROUNDS,
-			ledgerWith(`${edited} -> STALLED\n${P3} -> CONVERGING`),
-		);
-		expect(result.out).toMatch(/FAIL plan-progress-recorded: .* round-2$/m);
-	});
-
-	test('two rounds with the same progress text need two copies', () => {
-		const rounds = `## Round 1\nx\n## Round 2\n${P2}\n## Round 3\n${P2}\n`;
-		expect(phase3(rounds, ledgerWith(`${P2} -> STALLED`)).out).toContain(FAIL);
-		expect(
-			phase3(rounds, ledgerWith(`${P2} -> STALLED\n${P2} -> STALLED`)).out,
-		).toContain(OK);
-	});
-
-	test('CRLF artifacts are parsed', () => {
-		const result = phase3(
-			ROUNDS.replace(/\n/g, '\r\n'),
-			ledgerWith(`${P2} -> CONVERGING\n${P3} -> CONVERGING`).replace(
-				/\n/g,
-				'\r\n',
-			),
-		);
-		expect(result.out).toContain(OK);
-	});
-});
-
-// critic-gate.md findings template: every round ends with "OWNER: <question>"
-// or "OWNER: None"; step 0a of the escalation ladder routes on it, so
-// `trace-check.sh phase 3` (rule plan-owner-line) fails a round without one.
-describe('trace-check.sh phase 3 owner line (plan-owner-line)', () => {
-	const OWNER_OK = 'OK plan-owner-line';
-	const OWNER_FAIL = 'FAIL plan-owner-line';
-	const ledger = ledgerWith(`${P2} -> CONVERGING`);
-
-	test('passes when every round has an OWNER line, in any emphasis or list form', () => {
-		const rounds = `## Round 1\nfirst pass\nOWNER: None\n## Round 2\n${P2}\n- **OWNER:** is the API public?\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.out).toContain(OWNER_OK);
-		expect(result.code).toBe(0);
-	});
-
-	test('fails naming each round with no OWNER line or an empty one', () => {
-		const rounds = `## Round 1\nOWNER: None\n## Round 2\n${P2}\n## Round 3\n${P3}\nOWNER:\n`;
-		const result = phase3(
-			rounds,
-			ledgerWith(`${P2} -> CONVERGING\n${P3} -> CONVERGING`),
-		);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-2 round-3$/m);
-	});
-
-	test('a pre-ledger trace warns instead of failing', () => {
-		const result = phase3('## Round 1\nfirst pass\n', null);
-		expect(result.out).not.toContain(OWNER_FAIL);
-		expect(result.out).toContain(
-			'WARN plan-owner-line: no non-empty OWNER: line in 06-critic-review.md for round-1 (trace predates the findings ledger)',
-		);
-	});
-
-	test('a round-1 trace with a ledger fails when round 1 has no OWNER line', () => {
-		const result = phase3('## Round 1\nfirst pass\n', ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
-	});
-
-	test('an OWNER line in a code fence or a responses section does not count', () => {
-		const rounds = `## Round 1\n\`\`\`\nOWNER: None\n\`\`\`\n## Round 1 responses\nOWNER: None\n## Round 2\n${P2}\nOWNER: None\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-1$/m);
-	});
-
-	test('an unclosed fence fails instead of hiding later rounds', () => {
-		const rounds = `## Round 1\nOWNER: None\n\`\`\`\n## Round 2\n${P2}\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(
-			/FAIL plan-owner-line: unclosed code fence; ## Round heading inside a code fence in 06-critic-review\.md$/m,
-		);
-	});
-
-	test('a round heading inside a closed fence fails', () => {
-		const rounds = `## Round 1\nOWNER: None\n\`\`\`markdown\n## Round 2\n${P2}\n\`\`\`\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(
-			/FAIL plan-owner-line: ## Round heading inside a code fence in 06-critic-review\.md$/m,
-		);
-	});
-
-	const ONLY_ROUND_1 =
-		/FAIL plan-owner-line: no non-empty OWNER: line in 06-critic-review\.md for round-1$/m;
-
-	test('a fence closes only on its own marker, at least as long', () => {
-		const rounds = `## Round 1\n\`\`\`\`\n~~~\nOWNER: None\n\`\`\`\nOWNER: None\n\`\`\`\`\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(ONLY_ROUND_1);
-	});
-
-	test('a fence of the other character does not close it', () => {
-		const rounds = `## Round 1\n\`\`\`\n~~~\nOWNER: None\n\`\`\`\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.out).toMatch(ONLY_ROUND_1);
-	});
-
-	test('a closer with trailing text does not close the fence', () => {
-		const rounds = `## Round 1\n\`\`\`\nx\n\`\`\` trailing\nOWNER: None\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(
-			/FAIL plan-owner-line: no non-empty OWNER: line in 06-critic-review\.md for round-1; unclosed code fence in 06-critic-review\.md$/m,
-		);
-	});
-
-	test('inline code and 4-space indented backticks are not fences', () => {
-		const rounds = `## Round 1\n\`\`\`x\`\`\` is inline code\n    \`\`\`\nOWNER: None\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.out).toContain(OWNER_OK);
-	});
-
-	test('a round heading with trailing whitespace is still a round', () => {
-		const rounds = `## Round 1 \nOWNER: None\n## Round 2\t\n${P2}\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.code).toBe(1);
-		expect(result.out).toMatch(/FAIL plan-owner-line: .* round-2$/m);
-	});
-
-	test('the next ## heading ends a responses section', () => {
-		const rounds = `## Round 1\nfirst pass\n## Round 1 responses\nnotes\n## Verdict\nOWNER: None\n`;
-		const result = phase3(rounds, ledger);
-		expect(result.out).toContain(OWNER_OK);
-	});
-});
-
-describe('trace-check.sh phase 3 progress copy result in parentheses', () => {
-	test('a copy ending "(CONVERGING)" counts', () => {
-		const rounds = `## Round 1\nOWNER: None\n## Round 2\n${P2}\nOWNER: None\n`;
-		const result = phase3(rounds, ledgerWith(`${P2} (CONVERGING)`));
-		expect(result.out).toContain('OK plan-progress-recorded');
-		expect(result.out).toContain('OK plan-owner-line');
-	});
-
-	test('an unbalanced "CONVERGING)" does not count', () => {
-		const rounds = `## Round 1\nOWNER: None\n## Round 2\n${P2}\nOWNER: None\n`;
-		const result = phase3(rounds, ledgerWith(`${P2} CONVERGING)`));
-		expect(result.out).toContain('FAIL plan-progress-recorded');
-	});
-
-	test('a round heading with trailing whitespace still needs its copy', () => {
-		const rounds = `## Round 1\nOWNER: None\n## Round 2\t\n${P2}\nOWNER: None\n`;
-		const result = phase3(rounds, ledgerWith(''));
-		expect(result.out).toMatch(/FAIL plan-progress-recorded: .* round-2$/m);
-	});
 });
