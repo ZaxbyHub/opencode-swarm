@@ -1,7 +1,7 @@
 import { loadPluginConfig } from '../config/loader.js';
 import {
 	readTaskGateRequirementsReceiptsSync,
-	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
 } from '../evidence/task-gate-requirements.js';
 import {
 	getTaskWorkflowSnapshot,
@@ -1496,8 +1496,16 @@ function resolveBackgroundStageBRoute(input: {
 	);
 	let durableEvidence: ReviewRouteEvidence[] = [];
 	try {
-		durableEvidence = routeEvidenceFromTaskGateRequirements(
+		// Session-scope the durable view: the task-scoped requirements chain
+		// accumulates stage_b_completed bindings from every parent session
+		// that ever dispatched this task, but this completion is authorized
+		// only by THIS session's route receipt. Foreign-session rows are
+		// audit history for their own route — never evidence here (unfiltered
+		// they trip ROUTE_RECEIPT_SESSION_MISMATCH fail-fast on the admission
+		// below and terminally drop every later generation's verdicts).
+		durableEvidence = sessionRouteEvidenceFromTaskGateRequirements(
 			readTaskGateRequirementsReceiptsSync(input.directory, input.taskId),
+			input.parentSessionId,
 		);
 	} catch {
 		// The durable evidence read will fail closed in the route predicate below.

@@ -387,16 +387,61 @@ export async function latestAcceptedMutationReceipt(
  * slot binding" contract in reserveStageBRouteEvidence; distinct identities
  * (distinct route slots) always remain distinct entries.
  */
-export function routeEvidenceFromTaskGateRequirements(
-	receipts: readonly TaskGateRequirementsReceipt[],
+function collapseLatestRouteEvidence(
+	bindings: Iterable<ReviewRouteEvidence>,
 ): ReviewRouteEvidence[] {
 	const latestByIdentity = new Map<string, ReviewRouteEvidence>();
-	for (const receipt of receipts) {
-		const binding = receipt.routeBinding;
-		if (!binding) continue;
+	for (const binding of bindings) {
 		latestByIdentity.set(`${binding.role}\u0000${binding.identity}`, binding);
 	}
 	return [...latestByIdentity.values()];
+}
+
+export function routeEvidenceFromTaskGateRequirements(
+	receipts: readonly TaskGateRequirementsReceipt[],
+): ReviewRouteEvidence[] {
+	return collapseLatestRouteEvidence(
+		receipts.flatMap((receipt) =>
+			receipt.routeBinding ? [receipt.routeBinding] : [],
+		),
+	);
+}
+
+/**
+ * Session-scoped durable route evidence for one parent session's Stage-B
+ * admission.
+ *
+ * The requirements chain is task-scoped and append-only across EVERY parent
+ * session that ever dispatched the task (session-continuation heads, recovery
+ * re-dispatches). Rows bound to a different parent session are legitimate
+ * audit history, but they are not evidence for THIS session's route: the
+ * route receipt — and therefore the Stage-B admission it authorizes — is
+ * session-bound, so a foreign row can neither authorize this session's
+ * evidence publication nor satisfy its completeness barrier.
+ *
+ * The session filter runs BEFORE the latest-wins collapse. Collapsing first
+ * would let a later foreign row for an identity mask an earlier row the same
+ * identity settled under THIS session, silently dropping this session's own
+ * durable proof. Filtering first keeps this session's rows authoritative for
+ * its own route no matter what other sessions appended afterwards.
+ *
+ * Feeding the unfiltered task-scoped view into a session-scoped admission
+ * instead collapses to foreign-session bindings and trips
+ * ROUTE_RECEIPT_SESSION_MISMATCH fail-fast on the first foreign row —
+ * poisoning every later generation of a multi-session task (four terminal
+ * reviewer/test-engineer verdicts lost this way on one task).
+ */
+export function sessionRouteEvidenceFromTaskGateRequirements(
+	receipts: readonly TaskGateRequirementsReceipt[],
+	parentSessionId: string,
+): ReviewRouteEvidence[] {
+	return collapseLatestRouteEvidence(
+		receipts.flatMap((receipt) =>
+			receipt.routeBinding?.sessionId === parentSessionId
+				? [receipt.routeBinding]
+				: [],
+		),
+	);
 }
 
 /** Positive proof that an evidence chain predates v1 route-bound receipts. */

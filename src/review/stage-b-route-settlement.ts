@@ -1,6 +1,6 @@
 import {
 	readTaskGateRequirementsReceiptsSync,
-	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
 } from '../evidence/task-gate-requirements.js';
 import {
 	type AgentSessionState,
@@ -28,8 +28,14 @@ export function isStageBRouteCompleteAtSettlement(input: {
 }): boolean {
 	let durable: ReviewRouteEvidence[];
 	try {
-		durable = routeEvidenceFromTaskGateRequirements(
+		// Session-scoped like the admission view in resolveBackgroundStageBRoute:
+		// foreign-session rows are audit history for their own route, never
+		// completeness evidence for this session's session-bound route (they
+		// would either poison the barrier with ROUTE_RECEIPT_SESSION_MISMATCH
+		// or, worse, satisfy an identity this session never dispatched).
+		durable = sessionRouteEvidenceFromTaskGateRequirements(
 			readTaskGateRequirementsReceiptsSync(input.directory, input.taskId),
+			input.sessionId,
 		);
 	} catch {
 		return false;
