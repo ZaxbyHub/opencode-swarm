@@ -5022,8 +5022,10 @@ function dcCheckMklinkCreation(
 	const check = (form: string) => dcCheckMklinkCreationIn(form, cwd);
 	const verdict = dcCheckDeliveredForms(segment, check);
 	if (typeof verdict === 'string') return verdict;
-	// Each bound below fails closed only when the text can name mklink.
-	const namesMklink = () => /mklink/i.test(segment.replace(/["'\\^`]/g, ''));
+	// Each bound below fails closed only when the text can name mklink. Line
+	// breaks go too: bash joins `mk\<newline>link` and cmd.exe `mk^<newline>link`.
+	const namesMklink = () =>
+		/mklink/i.test(segment.replace(/["'\\^`\r\n]/g, ''));
 	const msys = dcMsysDelivered(segment);
 	if (msys !== undefined) {
 		// Each launcher body is a suffix of the text, so the same mklink

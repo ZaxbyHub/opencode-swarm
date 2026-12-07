@@ -257,6 +257,32 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		);
 	});
 
+	// A mklink word split by a line continuation still names mklink, since
+	// bash and cmd.exe join the lines before it runs.
+	for (const [name, command] of [
+		[
+			'a bash line continuation',
+			`${'cmd //c '.repeat(10)}mk\\\nlink /J l '"sub"'`,
+		],
+		[
+			'a cmd caret line break',
+			`${'cmd //c '.repeat(10)}'mk^\nlink' /J l '"sub"'`,
+		],
+	]) {
+		test(`more cmd launchers than the bound fail closed with ${name}`, () => {
+			expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+				/names mklink, or a cmd launcher, more than \d+ times/,
+			);
+		});
+	}
+
+	test('more shell strings than the bound fail closed with a line continuation', () => {
+		const command = `${"bash -c 'true'; ".repeat(9)}bash -c 'cmd //c mk\\\nlink /J l "\\"sub\\""'`;
+		expect(dcCheckJunctionCreation(command, CWD) ?? '').toMatch(
+			/runs more than \d+ `bash -c` or `eval` command strings around mklink/,
+		);
+	});
+
 	// The bound fails closed only when the text names mklink.
 	for (const command of [
 		`echo ${'cmd '.repeat(9)}'"'`,
