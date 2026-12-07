@@ -224,7 +224,7 @@ while IFS= read -r test_file; do
 	# docs/ci/merge-queue-policy.md "Coverage shard job ceiling") and the whole
 	# partition run per-file under `--isolate --coverage`, each shard measured
 	# 29-45 minutes on the self-hosted pool on 2026-11-29 (29.6-47.6 on
-# 2026-12-07, run 47722094426). Either way
+	# 2026-12-07, run 47722094426). Either way
 	# the stake is the same: unlike a PR-branch unit shard, a single transient
 	# flake here evicts the whole PR from the queue with no chance to
 	# self-heal — a requeue costs a full ~30-60 min re-run.
