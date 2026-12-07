@@ -79,7 +79,7 @@ describe('Multi-Level Fallback Configuration', () => {
 
 	test('Coder has 2-level fallback (nemotron → cheap tier → big-pickle)', () => {
 		const config = DEFAULT_AGENTS.coder;
-		expect(config.model).toBe('opencode/nemotron-3-ultra-free');
+		expect(config.model).toBe('opencode/nemotron-3.5-lightning-free');
 		expect(config.fallback_models).toEqual([CHEAP_TIER, STRONG_DEFAULT]);
 	});
 

@@ -2498,6 +2498,106 @@ export function shouldSkipSnapshot(
 }
 
 /**
+ * Recover changes made after a clean unborn launch. A null Git head alone
+ * could mean capture failure. Reconstruct the clean status headers with the
+ * initial marker, then compare the digest to the launch snapshot. If a first
+ * commit appeared, return its paths separately for the caller's scope check.
+ */
+export async function changesSinceUnbornLaunch(
+	directory: string,
+	baseline: BackgroundWorkspaceSnapshot,
+	expectedHead: string | null,
+): Promise<{ changedFiles: string[]; committedFiles: string[] } | null> {
+	if (
+		baseline.gitHead !== null ||
+		baseline.changedFiles?.length !== 0 ||
+		baseline.dirtyHash === null
+	) {
+		return null;
+	}
+	const deadline = performance.now() + _internals.gitTimeoutMs;
+	const runProofGit = (args: string[]): Promise<string | null> => {
+		const remaining = Math.floor(deadline - performance.now());
+		return remaining > 0
+			? runGitAsync(directory, args, remaining)
+			: Promise.resolve(null);
+	};
+	const statusArgs = [
+		'status',
+		'--porcelain=v2',
+		'--branch',
+		'-z',
+		'--untracked-files=all',
+	];
+	const raw = await runProofGit(statusArgs);
+	if (raw === null) return null;
+	const porcelain = filterSwarmRuntimePorcelain(raw);
+	const snapshot = parsePorcelainV2Snapshot(porcelain);
+	if (!snapshot || snapshot.gitHead !== expectedHead) return null;
+	const headers: string[] = [];
+	for (const record of porcelain.split('\0')) {
+		if (!record.startsWith('# ')) break;
+		headers.push(record);
+	}
+	const oidPrefix = '# branch.oid ';
+	const oid = headers.findIndex((header) => header.startsWith(oidPrefix));
+	const heads = headers.filter((header) => header.startsWith('# branch.head '));
+	if (
+		oid < 0 ||
+		headers.slice(oid + 1).some((header) => header.startsWith(oidPrefix)) ||
+		headers[oid] !== `${oidPrefix}${expectedHead ?? '(initial)'}` ||
+		heads.length !== 1 ||
+		heads[0].length === '# branch.head '.length ||
+		heads[0] === '# branch.head (detached)'
+	) {
+		return null;
+	}
+	headers[oid] = '# branch.oid (initial)';
+	if (digest(headers.join('\0')) !== baseline.dirtyHash) return null;
+	const changedFiles = [
+		...new Set([...snapshot.dirtyTrackedPaths, ...snapshot.untrackedPaths]),
+	];
+	let committedFiles: string[] = [];
+	if (expectedHead !== null) {
+		// Inspect the commit itself so Git's shallow history cannot hide parents.
+		const commit = await runProofGit([
+			'--no-replace-objects',
+			'cat-file',
+			'commit',
+			expectedHead,
+		]);
+		const headers = commit?.split('\n\n', 1)[0];
+		if (
+			!headers?.startsWith('tree ') ||
+			headers.split('\n').some((line) => line.startsWith('parent '))
+		) {
+			return null;
+		}
+		const committed = await runProofGit([
+			'--no-replace-objects',
+			'diff-tree',
+			'--root',
+			'--no-commit-id',
+			'--name-only',
+			'-r',
+			'-z',
+			expectedHead,
+		]);
+		if (committed === null) return null;
+		committedFiles = parseNulPaths(committed).filter(
+			(file) => !isSwarmRuntimePath(file),
+		);
+	}
+	// Check the branch as well as the SHA: a switch at the same commit must
+	// invalidate this proof. Use one shared deadline for the whole proof.
+	const latest = await runProofGit(statusArgs);
+	if (latest === null || filterSwarmRuntimePorcelain(latest) !== porcelain) {
+		return null;
+	}
+	return { changedFiles, committedFiles };
+}
+
+/**
  * Conservatively derive final paths changed since a pre-task snapshot.
  * Git or parsing failures return null so gate classification fails closed.
  */

@@ -118,6 +118,7 @@ export async function executeSwarmCommand(args: {
 	autoReviewConfig?: AutoReviewConfig;
 	activeAgentName?: string;
 	reviewAgentModelRegistry?: ReviewAgentModelRegistry;
+	backgroundSubagents?: boolean;
 }): Promise<SwarmCommandExecutionResult> {
 	const {
 		directory,
@@ -133,6 +134,7 @@ export async function executeSwarmCommand(args: {
 		autoReviewConfig,
 		activeAgentName,
 		reviewAgentModelRegistry,
+		backgroundSubagents,
 	} = args;
 
 	let text: string;
@@ -162,6 +164,7 @@ export async function executeSwarmCommand(args: {
 					autoReviewConfig,
 					activeAgentName,
 					reviewAgentModelRegistry,
+					backgroundSubagents,
 				});
 				// Structured failures unwrap to their text on the chat path
 				// (chat has no exit codes; the CLI is the exit-code consumer).

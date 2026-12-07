@@ -59,7 +59,7 @@ Human-only escape hatch for the ratchet-tighter critic_pre_plan execution gate (
 
 ### `/swarm status`
 
-Show current swarm state (plus background-work health when hooks.background_subagents is enabled)
+Show current swarm state, including background-work health when tracking is active
 
 **Claude Code conflict:** name clash with `/status` — always use the full `/swarm status` form.
 
