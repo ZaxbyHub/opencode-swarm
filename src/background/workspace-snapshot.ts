@@ -2498,6 +2498,89 @@ export function shouldSkipSnapshot(
 }
 
 /**
+ * Recover changes made after a clean unborn launch. A null Git head alone
+ * could mean capture failure. Reconstruct the clean status headers with the
+ * initial marker, then compare the digest to the launch snapshot. If a first
+ * commit appeared, return its paths separately for the caller's scope check.
+ */
+export function changesSinceUnbornLaunch(
+	directory: string,
+	baseline: BackgroundWorkspaceSnapshot,
+	expectedHead: string | null,
+): { changedFiles: string[]; committedFiles: string[] } | null {
+	if (
+		baseline.gitHead !== null ||
+		baseline.changedFiles?.length !== 0 ||
+		baseline.dirtyHash === null
+	) {
+		return null;
+	}
+	const raw = runGit(directory, [
+		'status',
+		'--porcelain=v2',
+		'--branch',
+		'-z',
+		'--untracked-files=all',
+	]);
+	if (raw === null) return null;
+	const porcelain = filterSwarmRuntimePorcelain(raw);
+	const snapshot = parsePorcelainV2Snapshot(porcelain);
+	if (!snapshot || snapshot.gitHead !== expectedHead) return null;
+	const headers: string[] = [];
+	for (const record of porcelain.split('\0')) {
+		if (!record.startsWith('# ')) break;
+		headers.push(record);
+	}
+	const oidPrefix = '# branch.oid ';
+	const oid = headers.findIndex((header) => header.startsWith(oidPrefix));
+	const heads = headers.filter((header) => header.startsWith('# branch.head '));
+	if (
+		oid < 0 ||
+		headers.slice(oid + 1).some((header) => header.startsWith(oidPrefix)) ||
+		headers[oid] !== `${oidPrefix}${expectedHead ?? '(initial)'}` ||
+		heads.length !== 1 ||
+		heads[0].length === '# branch.head '.length ||
+		heads[0] === '# branch.head (detached)'
+	) {
+		return null;
+	}
+	headers[oid] = '# branch.oid (initial)';
+	if (digest(headers.join('\0')) !== baseline.dirtyHash) return null;
+	const changedFiles = [
+		...new Set([...snapshot.dirtyTrackedPaths, ...snapshot.untrackedPaths]),
+	];
+	if (expectedHead === null) return { changedFiles, committedFiles: [] };
+	// An unborn launch can prove a single root commit on the same branch. An
+	// imported history or a later commit has no comparable launch ancestor.
+	const parents = runGit(directory, [
+		'rev-list',
+		'--parents',
+		'-n',
+		'1',
+		expectedHead,
+	]);
+	if (parents?.trim() !== expectedHead) return null;
+	const committed = runGit(directory, [
+		'diff-tree',
+		'--root',
+		'--no-commit-id',
+		'--name-only',
+		'-r',
+		'-z',
+		expectedHead,
+	]);
+	if (committed === null || resolveCurrentGitHead(directory) !== expectedHead) {
+		return null;
+	}
+	return {
+		changedFiles,
+		committedFiles: parseNulPaths(committed).filter(
+			(file) => !isSwarmRuntimePath(file),
+		),
+	};
+}
+
+/**
  * Conservatively derive final paths changed since a pre-task snapshot.
  * Git or parsing failures return null so gate classification fails closed.
  */

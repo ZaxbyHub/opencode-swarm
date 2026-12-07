@@ -568,6 +568,8 @@ export type ConfigBuildResult = {
 	removedKeys: string[];
 	/** Human-readable summary messages about the recovery action. */
 	warnings: string[];
+	/** The valid merged config did not specify a background tracking preference. */
+	backgroundSubagentsOmitted?: true;
 	/**
 	 * Post-sanitize raw `gates` section — only the keys the user actually wrote,
 	 * before Zod-default materialization. Gate tools consult this via
@@ -1001,6 +1003,17 @@ function buildConfigWithMetaCore(
 				})
 			: cfg;
 
+	const backgroundTrackingProvenance: Pick<
+		ConfigBuildResult,
+		'backgroundSubagentsOmitted'
+	> =
+		!configHadErrors &&
+		!projectOverlayRefused &&
+		(mergedRaw.hooks as Record<string, unknown> | undefined)
+			?.background_subagents === undefined
+			? { backgroundSubagentsOmitted: true }
+			: {};
+
 	// 5. First parse attempt.
 	const firstResult = PluginConfigSchema.safeParse(mergedRaw);
 	if (firstResult.success) {
@@ -1023,6 +1036,7 @@ function buildConfigWithMetaCore(
 			recovery: gatesStripped.length > 0 ? 'stripped_keys' : 'none',
 			removedKeys: [...gatesStripped],
 			warnings: [],
+			...backgroundTrackingProvenance,
 			rawGates,
 			sddSourceOrigin: mergedSddOrigin(),
 		};
@@ -1046,6 +1060,7 @@ function buildConfigWithMetaCore(
 				recovery: 'stripped_keys',
 				removedKeys: [...gatesStripped, ...removed],
 				warnings: [],
+				...backgroundTrackingProvenance,
 				rawGates,
 				sddSourceOrigin: mergedSddOrigin(),
 			};
@@ -1589,13 +1604,19 @@ export async function loadPluginConfigWithMetaAsync(
 	]);
 	const loadedFromFile = userResult.fileExisted || projectResult.fileExisted;
 	const configHadErrors = userResult.hadError || projectResult.hadError;
-	const { config, recovery, removedKeys, warnings, rawGates } =
-		buildConfigWithMeta(
-			userResult.config,
-			projectResult.config,
-			loadedFromFile,
-			configHadErrors,
-		);
+	const {
+		config,
+		recovery,
+		removedKeys,
+		warnings,
+		rawGates,
+		backgroundSubagentsOmitted,
+	} = buildConfigWithMeta(
+		userResult.config,
+		projectResult.config,
+		loadedFromFile,
+		configHadErrors,
+	);
 	return {
 		config,
 		loadedFromFile,
@@ -1604,6 +1625,7 @@ export async function loadPluginConfigWithMetaAsync(
 		removedKeys,
 		warnings,
 		rawGates,
+		backgroundSubagentsOmitted,
 	};
 }
 

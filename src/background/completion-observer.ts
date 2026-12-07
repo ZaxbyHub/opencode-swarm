@@ -101,6 +101,7 @@ import { parseTaskEnvelope } from './task-envelope.js';
 import {
 	captureWorkspaceSnapshot,
 	changedFilesSinceSnapshot,
+	changesSinceUnbornLaunch,
 	committedFilesBetween,
 	isSwarmRuntimePath,
 	resolveCurrentGitHead,
@@ -2915,8 +2916,27 @@ async function settleCoder(
 			prHeadSha: baseline.prHeadSha,
 			resolveCurrentPrHeadSha: baseline.prHeadSha !== null,
 		});
-		const repositoryDelta = changedFilesSinceSnapshot(directory, baseline);
 		const declaredFiles = context.declaredFiles;
+		const unbornChanges =
+			baseline.gitHead === null
+				? changesSinceUnbornLaunch(directory, baseline, current.gitHead)
+				: null;
+		const unbornDelta =
+			unbornChanges &&
+			declaredFiles &&
+			declaredFiles.length > 0 &&
+			unbornChanges.committedFiles.every((file) =>
+				isInDeclaredScope(file, declaredFiles, directory),
+			)
+				? [
+						...new Set([
+							...unbornChanges.changedFiles,
+							...unbornChanges.committedFiles,
+						]),
+					]
+				: null;
+		const repositoryDelta =
+			unbornDelta ?? changedFilesSinceSnapshot(directory, baseline);
 		const observedFiles =
 			repositoryDelta && declaredFiles && declaredFiles.length > 0
 				? repositoryDelta.filter((file) =>
@@ -2925,7 +2945,8 @@ async function settleCoder(
 				: null;
 		const staleReason = !sameProjectRoot(baseline.directory, directory)
 			? 'shared-root directory identity changed'
-			: !coderOwnHeadMovementWithinScope(
+			: unbornDelta === null &&
+					!coderOwnHeadMovementWithinScope(
 						directory,
 						baseline.gitHead ?? null,
 						current.gitHead ?? null,

@@ -1528,7 +1528,7 @@ export function formatStatusMarkdown(status: StatusData): string {
 function renderBackgroundWorkLines(
 	backgroundWork: BackgroundWorkStatus,
 ): string[] {
-	const lines: string[] = ['', '**Background Work** (opt-in):'];
+	const lines: string[] = ['', '**Background Work**:'];
 	if (backgroundWork.source === 'uncertain') {
 		lines.push(
 			`  - ⚠ State uncertain: ${backgroundWork.uncertainty ?? 'unknown reason'} — counts and reservations are not shown rather than partially trusted`,

@@ -329,7 +329,10 @@ export const HooksConfigSchema = z.object({
 	 * durable records under `.swarm/background-delegations.jsonl`. Trusted, correlated,
 	 * workspace-fresh terminal completions are then ingested into coder workflow state or
 	 * Stage B gate evidence as appropriate, and surfaced to the parent architect.
-	 * Requires upstream `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` or the umbrella
+	 * OpenCode 2.3.x native subagents are always asynchronous. A valid configuration
+	 * that omits this option enables tracking on that host, and explicit false still
+	 * refuses Swarm-role background dispatch.
+	 * Legacy hosts require upstream `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` or the umbrella
 	 * `OPENCODE_EXPERIMENTAL=true` to have any effect. Keep the default false while upstream
 	 * still classifies the capability as experimental; see the recovery guide readiness list.
 	 */

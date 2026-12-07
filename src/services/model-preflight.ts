@@ -527,24 +527,27 @@ export async function checkSingleModelResolution(
 }
 
 /**
- * Verified keyless opencode zen roster (issue #3022, captured 2026-10-02 on a
- * clean @opencode/cli 2.0.21 container via `opencode run -m opencode/<id>`).
+ * Verified keyless OpenCode Zen roster (#3022, refreshed for #4084 on
+ * 2026-12-07 with an isolated OpenCode 2.3.2 profile).
  * Cross-pinned against tests/fixtures/opencode-zen-keyless-roster.json by
  * tests/unit/config/default-models-roster-guard.test.ts. REFRESH PROCEDURE:
- * re-run the per-id probe matrix (failures print `Model unavailable: <id>`
- * while exiting 0 — match text, not exit codes), update BOTH this list and the
+ * re-run the per-id probe matrix and require successful model output. The CLI
+ * can exit 0 on unavailable models. Update BOTH this list and the
  * fixture, then rotate src/config/constants.ts; the guard test failing after a
  * refresh is the mechanism working.
  */
 export const VERIFIED_KEYLESS_MODEL_ROSTER: readonly string[] = [
 	'opencode/big-pickle',
-	'opencode/longcat-2.5-preview-free',
-	'opencode/nemotron-3-ultra-free',
-	'opencode/space-bunny-free',
+	'opencode/deepseek-v4.1-flash-free',
+	'opencode/flint-40b-free',
+	'opencode/hy4-flash-free',
+	'opencode/iceman-free',
 	'opencode/mimo-v2.6-flash-free',
-	'opencode/fledge-alpha-free',
 	'opencode/nemotron-3.5-lightning-free',
-	'opencode/muse-spark-1.3-contributor-free',
+	'opencode/nemotron-3.5-super-vl-free',
+	'opencode/seaglass-alpha-free',
+	'opencode/subq-savant-1.4-free',
+	'opencode/tinsel-alpha-free',
 ];
 
 /**

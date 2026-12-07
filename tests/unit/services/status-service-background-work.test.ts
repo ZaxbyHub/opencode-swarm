@@ -127,7 +127,7 @@ describe('status background-work section (issue #2104)', () => {
 		expect(work.maintenance).not.toBeNull();
 
 		const markdown = formatStatusMarkdown(status);
-		expect(markdown).toContain('**Background Work** (opt-in):');
+		expect(markdown).toContain('**Background Work**:');
 		expect(markdown).toContain('1 pending');
 		expect(markdown).toContain('Reservations (1 active):');
 		expect(markdown).toContain('lease active until');
@@ -209,7 +209,7 @@ describe('status background-work section (issue #2104)', () => {
 			backgroundSubagents: true,
 		});
 		expect(output).toContain('No active swarm plan found.');
-		expect(output).toContain('**Background Work** (opt-in):');
+		expect(output).toContain('**Background Work**:');
 		expect(output).toContain('Reservations (1 active):');
 	});
 
@@ -296,7 +296,7 @@ describe('status background-work section (coordination schema drift)', () => {
 		expect(work.coordinationSkips?.entityKeys).toEqual([poisonKey]);
 
 		const markdown = formatStatusMarkdown(status);
-		expect(markdown).toContain('**Background Work** (opt-in):');
+		expect(markdown).toContain('**Background Work**:');
 		expect(markdown).toContain('1 pending');
 		expect(markdown).toContain('Coordination schema drift: 1 row(s) skipped');
 		expect(markdown).toContain('stay fail-closed');

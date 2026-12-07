@@ -24,6 +24,7 @@ export function createSwarmCommandTool(
 	autoReviewConfig?: AutoReviewConfig,
 	reviewAgentModelRegistry?: ReviewAgentModelRegistry,
 	getActiveAgentName?: (sessionID: string) => string | undefined,
+	backgroundSubagents?: boolean,
 ): ReturnType<typeof createSwarmTool> {
 	return createSwarmTool({
 		description:
@@ -54,6 +55,7 @@ export function createSwarmCommandTool(
 				autoReviewConfig,
 				reviewAgentModelRegistry,
 				activeAgentName: getActiveAgentName?.(ctx?.sessionID ?? ''),
+				backgroundSubagents,
 			});
 			return result.text;
 		},
