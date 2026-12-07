@@ -388,12 +388,9 @@ describe('extractFileSymbols — adversarial attack vectors (task 1.1 step 5m)',
 
 		// Must not throw; null (timeout) or partial facts both acceptable
 		expect(facts === null || typeof facts === 'object').toBe(true);
-		// Must complete within a generous wall-clock. Coverage instrumentation
-		// adds overhead on Windows, so keep this as a bounded-hang assertion
-		// rather than a micro-benchmark. 5000 ms left ~6% headroom and failed
-		// at 5320 ms on a merge-queue coverage shard (run 47699621985, PR
-		// #4044); 15000 ms still catches a hang well inside bun's per-test
-		// timeout.
+		// Bounded-hang check, not a benchmark: 5000 ms failed at 5320 ms on a
+		// merge-queue coverage shard (run 47699621985); 15 s still catches a hang
+		// well inside bun's per-test timeout.
 		expect(elapsed).toBeLessThan(15_000);
 	});
 
