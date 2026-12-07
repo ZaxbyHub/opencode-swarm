@@ -4,7 +4,9 @@ import {
 	canonicalMkdtemp,
 	cleanupFixtures,
 	discloseReviewer,
+	expectDispatchFailure,
 	expectDispatchRejected,
+	FALLBACK_TYPE,
 	fs,
 	makeLaterTrace,
 	mappedReviewPassed45,
@@ -39,10 +41,10 @@ describe('phase 4.5 and phase 4.6 dispatch validation', () => {
 			fs.chmodSync(file, 0);
 		}
 		trackUnreadableArtifact(file);
+		expect(() => fs.readFileSync(file)).toThrow();
 		const result = phase(fixture, '4.6');
 
-		expect(result.code).not.toBe(0);
-		expect(result.out + result.err).toMatch(/dispatch|unsafe|missing/i);
+		expectDispatchFailure(result, 'implementation-review');
 	}, 120_000);
 });
 
@@ -62,10 +64,10 @@ describe('legacy protocol and ALREADY_FIXED release behavior', () => {
 	test('accepts fresh same-type disclosed fallbacks and warns', () => {
 		const fixture = makeLaterTrace();
 		writePair(fixture, {
-			reviewerType: 'general-purpose',
+			reviewerType: FALLBACK_TYPE,
 			reviewerId: 'fallback-reviewer',
 			reviewerDisclosure: 'Reviewer role unavailable.',
-			criticType: 'general-purpose',
+			criticType: FALLBACK_TYPE,
 			criticId: 'fallback-critic',
 			criticDisclosure: 'Critic role unavailable.',
 		});

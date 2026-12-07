@@ -68,7 +68,7 @@ For any swarm task that edits code, tests, docs, package metadata, release notes
 
 1. Objective validation has run and the commands/results are recorded.
 2. A fresh independent `swarm-reviewer` has reviewed the actual current diff and validation evidence.
-3. A separate `swarm-critic` has challenged the reviewer-approved current diff and evidence.
+3. A separate `swarm-critic` has challenged the reviewer-approved current diff and evidence. If the `swarm-reviewer` or `swarm-critic` agent type is absent, another fresh-context role type briefed adversarially is the disclosed substitute: record it under `## Delegation failure`, and the dispatch record carries the type actually used. An issue-tracer `3.1.0` gate never accepts `general`, `general-purpose`, `explore`, or `Explore`; with no other role type, stop and record why.
 4. Every `NEEDS_REVISION`, `REJECTED`, or `BLOCKED` reviewer/critic item was fixed with code, docs, or evidence and then re-reviewed.
 5. The latest edit is older than the latest reviewer approval and critic approval.
 6. Reviewer and critic verdicts are recorded in durable task artifacts. For issue-tracer work, use `08b-implementation-review.md` and `09-final-critic.md`; for other changed-work tasks, create or update task-local review artifacts unless the repo forbids artifacts.

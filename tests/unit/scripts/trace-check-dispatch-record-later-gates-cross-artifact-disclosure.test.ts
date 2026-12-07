@@ -4,6 +4,7 @@ import {
 	cleanupFixtures,
 	discloseReviewer,
 	expectDispatchRejected,
+	FALLBACK_TYPE,
 	makeLaterTrace,
 	mappedReviewPassed45,
 	mutateReviewer,
@@ -26,7 +27,7 @@ describe('dispatch cross-artifact path safety', () => {
 	test('post-4.5 empty disclosed fallback alone fails phase 4.6', () => {
 		const fixture = makeLaterTrace();
 		writePair(fixture, {
-			reviewerType: 'general-purpose',
+			reviewerType: FALLBACK_TYPE,
 			reviewerDisclosure: 'Fallback dispatch failed.',
 		});
 		const initial = phase(fixture, '4.5');

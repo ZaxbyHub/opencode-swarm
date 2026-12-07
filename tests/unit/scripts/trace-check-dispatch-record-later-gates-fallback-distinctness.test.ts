@@ -5,6 +5,7 @@ import {
 	cleanupFixtures,
 	discloseReviewer,
 	expectDispatchRejected,
+	FALLBACK_TYPE,
 	fs,
 	makeLaterTrace,
 	mappedReviewPassed45,
@@ -20,7 +21,7 @@ import {
 
 afterEach(cleanupFixtures);
 
-describe('legacy protocol and ALREADY_FIXED release behavior', () => {
+describe('3.1.0 phase 4.5/4.6 dispatch distinctness and fallback warnings', () => {
 	test('valid mapped 08b is accepted by phase 4.5', () => {
 		const fixture = makeLaterTrace();
 		writePair(fixture);
@@ -38,7 +39,7 @@ describe('legacy protocol and ALREADY_FIXED release behavior', () => {
 	test('accepts one disclosed fallback paired with a mapped artifact without same-type warning', () => {
 		const fixture = makeLaterTrace();
 		writePair(fixture, {
-			reviewerType: 'general-purpose',
+			reviewerType: FALLBACK_TYPE,
 			reviewerDisclosure: 'Reviewer role unavailable.',
 		});
 		const result = phase(fixture, '4.6');

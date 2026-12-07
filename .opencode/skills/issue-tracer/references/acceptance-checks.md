@@ -90,7 +90,7 @@ Issue #3956 is the source of these seven classes of self-referential test-pin by
 |---|---|---|---|
 | Glob entry | A glob can include a pin that the author did not intend to be in scope. | Run the test configuration and list every file matched by the glob. | `include: ["tests/**/*.test.ts"]` |
 | Array spread | A spread can supply a pin indirectly, outside the visibly pinned list. | Print the resolved array and verify each member and its origin. | `include: [...sharedTests]` |
-| Second key of the same name | A duplicate key can override the pin or a prior exclusion silently. | Parse the final configuration and assert the key occurs once. | Two `include` keys in one object |
+| Second key of the same name | A duplicate key can override the pin or a prior exclusion silently. | Parse the config source or AST before evaluation (not the evaluated object) and assert the key occurs once in that object literal. | Two `include` keys in one object |
 | Plugin `config()` hook | A plugin hook can rewrite test configuration after the initial pin. | Inspect the post-hook configuration and compare it with the intended pin. | `config()` changes `test.include` |
 | `test.dir` | A directory setting can redirect test collection away from the pinned test. | Check the resolved `test.dir` and confirm collection includes the pin. | `test: { dir: "tests/smoke" }` |
 | Narrowed `include` | A narrowed include pattern can exclude the pinned test while leaving selected tests. | Enumerate collected files and prove the pinned test remains in the set. | `include: ["tests/unit/a.test.ts"]` |

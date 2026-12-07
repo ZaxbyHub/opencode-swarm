@@ -80,14 +80,16 @@ GitHub coding agents load the repository's checked-in `AGENTS.md` and `.opencode
 
 ## Rollback of protocol 3.1.0 dispatch records
 
-A bare revert makes the old validator reject every `3.1.0` trace before any command runs, whatever its phase, including traces already past phase 4.6 that may still need later validation. Roll back in this order:
+Downgrade the traces first, then revert. A revert that lands first makes the old validator reject every `3.1.0` trace before any command runs, whatever its phase, including traces already past phase 4.6 that may still need later validation, until each `state.md` is edited. Roll back in this order:
 
-1. Revert the dispatch-record change.
-2. Before any `trace-check.sh` run, set `protocol: 3.0.0` in the `state.md` of every `3.1.0` trace that may still be validated, whatever its phase.
-3. Under that trace's gate table, record one line: `rollback-downgrade: <ISO date> protocol 3.1.0 -> 3.0.0 after the revert of the dispatch-record change; dispatch records on this trace are no longer enforced`.
-4. Disclose there that dispatch records already written remain in the artifacts but are no longer checked, while gate rows recorded before the revert remain valid.
+1. Set `protocol: 3.0.0` in the `state.md` of every `3.1.0` trace that may still be validated, whatever its phase. The current validator accepts `3.0.0` with a `WARN`.
+2. Under that trace's gate table, record one line: `rollback-downgrade: <ISO date> protocol 3.1.0 -> 3.0.0 ahead of the revert of the dispatch-record change; dispatch records on this trace are no longer enforced`.
+3. Disclose there that dispatch records already written remain in the artifacts but are no longer checked, while gate rows recorded before the revert remain valid. Also disclose that any gate passed after the downgrade was either re-run with an independent subagent or recorded as self-pass without a claim of independent validation.
+4. Land the revert of the dispatch-record change.
 
-The cost is loss of dispatch-record enforcement for every downgraded trace.
+Until the revert lands, `trace-check.sh phase 0` still validates a present `gate-types:` line on a `3.0.0` trace, so a malformed line fails phase 0 even after the downgrade; fix or remove the line when downgrading.
+
+The cost is loss of dispatch-record enforcement for every downgraded trace. Protocol `3.0.0` also re-legitimizes self-pass (`critic-gate.md`), so a gate that `3.1.0` would have rejected can pass on a downgraded trace. A downgraded trace must not reach a gate pass through self-pass: re-run such gates with an independent subagent, or record them as self-pass and do not claim independent validation.
 
 ## Handshake semantics (automated, advisory)
 

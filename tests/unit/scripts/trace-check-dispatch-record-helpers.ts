@@ -2,7 +2,7 @@ import { expect } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
-import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 export { bashCommand, canonicalMkdtemp, fs, path };
 
@@ -51,8 +51,7 @@ export function cleanupFixtures(): void {
 			fs.chmodSync(file, 0o644);
 		}
 	}
-	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0)) removeTreeWithRetry(root);
 }
 
 export function trackUnreadableArtifact(file: string): void {
@@ -177,9 +176,45 @@ export function makeLaterTrace(
 	});
 }
 
+// A gate type that is neither a ZCode default nor on the trace-check deny-list
+// (general, general-purpose, explore, Explore): a disclosed substitute passes.
+export const FALLBACK_TYPE = 'fallback-gate-agent';
+
+export const HOST_TYPES =
+	'gate-types: plan-critic=host-plan-critic implementation-review=host-reviewer final-critic=host-critic';
+
+export function setStateBytes(
+	fixture: { trace: string },
+	change: (s: string) => string,
+): void {
+	const file = path.join(fixture.trace, 'state.md');
+	fs.writeFileSync(file, change(fs.readFileSync(file, 'utf8')));
+}
+
+export function addStateLine(fixture: TraceFixture, line: string): void {
+	const file = path.join(fixture.trace, 'state.md');
+	const before = fs.readFileSync(file, 'utf8');
+	const after = before.replace(
+		'next-action: test\n',
+		`next-action: test\n${line}\n`,
+	);
+	if (after === before) throw new Error('state.md has no next-action anchor');
+	fs.writeFileSync(file, after);
+}
+
 export const dispatch = (type: string, invocation: string) =>
 	`dispatch: subagent_type=${type} invocation=${invocation}`;
 export const record = dispatch;
+
+// The Phase 3 gate-types binding the orchestrator records in the 06 Reviewed
+// section: the current state.md gate-types value verbatim, or `absent`.
+export function gateTypesBinding(fixture: { trace: string }): string {
+	const state = fs.readFileSync(path.join(fixture.trace, 'state.md'), 'utf8');
+	const line = state
+		.split(/\r?\n/)
+		.find((candidate) => candidate.startsWith('gate-types:'));
+	return `gate-types: ${line === undefined ? 'absent' : line.slice('gate-types:'.length).trim()}`;
+}
 
 function bindIdentities(fixture: TraceFixture, body: string): string {
 	return body
@@ -196,6 +231,9 @@ export function planArtifact(
 		record?: 'normal' | 'missing' | 'outside' | 'fenced';
 		crlf?: boolean;
 		noFinalNewline?: boolean;
+		// The 06 gate-types binding line; defaults to gateTypesBinding(fixture),
+		// and null omits it.
+		binding?: string | null;
 	} = {},
 ): string {
 	let body = `## Reviewed SHA / diff hash\nreviewed-commit: ${'a'.repeat(40)}\ntree-id: ${'b'.repeat(40)}\n`;
@@ -209,6 +247,9 @@ export function planArtifact(
 	if (options.record === 'fenced') {
 		body += `\n\`\`\`text\n${dispatch(type, invocation)}\n\`\`\`\n`;
 	}
+	const binding =
+		options.binding === undefined ? gateTypesBinding(fixture) : options.binding;
+	if (binding !== null) body += `${binding}\n`;
 	body +=
 		'## Round 1\nFirst review\n## Verdict\nAPPROVE\n## Check replay\nchecks replayed\n';
 	if (options.disclosure !== undefined) {
@@ -249,8 +290,13 @@ export function run(repo: string, ...args: string[]): RunResult {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 30_000,
+		timeout: 50_000,
 	});
+	if (result.exitedDueToTimeout) {
+		throw new Error(
+			`trace-check ${args[0]} was killed at the 50 s fixture limit (host load, not a validator verdict)`,
+		);
+	}
 	return {
 		code: result.exitCode,
 		out: result.stdout.toString(),
@@ -262,9 +308,14 @@ export function runPhase(repo: string, phase: string): RunResult {
 	return run(repo, 'phase', phase, '--slug', 'issue-1');
 }
 
+// Exit code and stderr alongside stdout, so an empty-stdout failure is diagnosable.
+export function diag(result: RunResult): string {
+	return `exit=${result.code} stdout=${JSON.stringify(result.out)} stderr=${JSON.stringify(result.err)}`;
+}
+
 export function expectDispatchFailure(result: RunResult, gate: string): void {
-	expect(result.code).toBe(1);
-	expect(result.out).toContain(`FAIL artifact-dispatch-${gate}`);
+	expect(result.code, diag(result)).toBe(1);
+	expect(result.out, diag(result)).toContain(`FAIL artifact-dispatch-${gate}`);
 }
 
 export function artifact(
@@ -296,6 +347,15 @@ export function writePair(
 		criticDisclosure?: string;
 	} = {},
 ): void {
+	// Later gates re-check the Phase 3 gate-types binding, so a later-gate
+	// fixture records one from the current state.md when no 06 exists yet.
+	const plan = path.join(fixture.trace, '06-critic-review.md');
+	if (!fs.existsSync(plan)) {
+		fs.writeFileSync(
+			plan,
+			`## Reviewed SHA / diff hash\n${gateTypesBinding(fixture)}\n`,
+		);
+	}
 	fs.writeFileSync(
 		path.join(fixture.trace, '08b-implementation-review.md'),
 		artifact(
@@ -327,15 +387,15 @@ export function releaseReview(fixture: TraceFixture): RunResult {
 }
 
 export function expectDispatchRejected(result: RunResult, gate: string): void {
-	expect(result.code).toBe(1);
-	expect(result.out).toMatch(
+	expect(result.code, diag(result)).toBe(1);
+	expect(result.out, diag(result)).toMatch(
 		new RegExp(`(?:FAIL artifact-dispatch-${gate}|FAIL dispatch-distinct)`),
 	);
 }
 
 export function accepted(result: RunResult, rule: string): void {
-	expect(result.code, result.out).toBe(0);
-	expect(result.out).toContain(rule);
+	expect(result.code, diag(result)).toBe(0);
+	expect(result.out, diag(result)).toContain(rule);
 }
 
 export function mutateReviewer(

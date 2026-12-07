@@ -221,6 +221,7 @@ handshake: unset
 tools: none
 merge: not-applicable
 next-action: unset
+<!-- gate-types: plan-critic=<type> implementation-review=<type> final-critic=<type> -->
 
 ## Gates
 | gate | verdict | reviewed-commit | tree-id | artifact |

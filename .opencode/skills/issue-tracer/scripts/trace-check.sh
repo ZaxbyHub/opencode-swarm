@@ -356,6 +356,89 @@ artifact_identity() {
   fi
 }
 
+# Gate agent types for the three dispatch-checked gates. The optional state.md
+# line `gate-types: plan-critic=<type> implementation-review=<type>
+# final-critic=<type>` (one line, all three keys exactly once, any order, single
+# spaces, each <type> a dispatch-record type token) names the host's types.
+# Without the line the ZCode defaults apply. A deny-listed type is never a gate
+# type: it is rejected in gate-types and in a dispatch record, disclosed or not.
+GATE_TYPE_DENY_LIST='general general-purpose explore Explore'
+gate_type_denied() {
+  case " $GATE_TYPE_DENY_LIST " in *" $1 "*) return 0;; *) return 1;; esac
+}
+GATE_TYPES_SHAPE='^[a-z-]+=[A-Za-z0-9_.:-]+( [a-z-]+=[A-Za-z0-9_.:-]+)*$'
+gate_types_read() {
+  GATE_TYPES_STATE=absent; GATE_TYPES_ERROR=""; GATE_TYPES_VALUE=""
+  GATE_TYPE_PLAN=swarm-plan-critic; GATE_TYPE_REVIEW=swarm-reviewer; GATE_TYPE_FINAL=swarm-critic
+  local lines value token key type seen=" "
+  local shape="$GATE_TYPES_SHAPE"
+  lines="$(state_lines | grep '^gate-types:' || true)"
+  [ -n "$lines" ] || return 0
+  GATE_TYPES_STATE=bad
+  if [ "$(printf '%s\n' "$lines" | grep -c . || true)" -ne 1 ]; then
+    GATE_TYPES_ERROR="gate-types must appear at most once"; return 0
+  fi
+  case "$lines" in
+    "gate-types: "*) value="${lines#gate-types: }" ;;
+    *) GATE_TYPES_ERROR="expected 'gate-types: <gate>=<type> ...'"; return 0 ;;
+  esac
+  if ! [[ $value =~ $shape ]]; then
+    GATE_TYPES_ERROR="expected single-space-separated <gate>=<type> pairs"; return 0
+  fi
+  # The shape check admits no glob or whitespace byte inside a token, so this
+  # unquoted expansion only splits on the single separating spaces.
+  for token in $value; do
+    key="${token%%=*}"; type="${token#*=}"
+    case "$key" in
+      plan-critic|implementation-review|final-critic) ;;
+      *) GATE_TYPES_ERROR="unknown gate $key"; return 0 ;;
+    esac
+    case "$seen" in *" $key "*) GATE_TYPES_ERROR="gate $key appears more than once"; return 0;; esac
+    seen="$seen$key "
+    if gate_type_denied "$type"; then
+      GATE_TYPES_ERROR="$key=$type is on the gate-type deny-list ($GATE_TYPE_DENY_LIST)"; return 0
+    fi
+    case "$key" in
+      plan-critic) GATE_TYPE_PLAN="$type" ;;
+      implementation-review) GATE_TYPE_REVIEW="$type" ;;
+      final-critic) GATE_TYPE_FINAL="$type" ;;
+    esac
+  done
+  for key in plan-critic implementation-review final-critic; do
+    case "$seen" in *" $key "*) ;; *) GATE_TYPES_ERROR="gate $key is missing"; return 0;; esac
+  done
+  GATE_TYPES_VALUE="$value"
+  GATE_TYPES_STATE=ok
+}
+gate_type_mapped() {
+  case "$1" in
+    plan-critic) printf '%s\n' "$GATE_TYPE_PLAN" ;;
+    implementation-review) printf '%s\n' "$GATE_TYPE_REVIEW" ;;
+    final-critic) printf '%s\n' "$GATE_TYPE_FINAL" ;;
+  esac
+}
+
+# Fence rules shared by the dispatch-record and gate-types-binding parsers, so
+# both orchestrator-written Reviewed-section lines follow the same fencing.
+REVIEWED_FENCE_AWK='
+    function open_fence(line,    rest, c, n) {
+      if (!match(line, /^ ? ? ?[`~]/)) return 0
+      rest = substr(line, RLENGTH); c = substr(rest, 1, 1)
+      n = 0; while (substr(rest, n + 1, 1) == c) n++
+      if (n < 3) return 0
+      if (c == "`" && index(substr(rest, n + 1), "`") > 0) return 0
+      fence_char = c; fence_len = n; return 1
+    }
+    function close_fence(line,    rest, n, tail) {
+      if (!match(line, /^ ? ? ?[`~]/)) return 0
+      rest = substr(line, RLENGTH)
+      if (substr(rest, 1, 1) != fence_char) return 0
+      n = 0; while (substr(rest, n + 1, 1) == fence_char) n++
+      if (n < fence_len) return 0
+      tail = substr(rest, n + 1); return tail ~ /^[[:space:]]*$/
+    }
+'
+
 # Parse the dispatch record only from the fence-aware Reviewed section. Every
 # unfenced `dispatch:` line is counted across the artifact, so misplaced or
 # duplicate records fail even when a valid line is also present. The section's
@@ -363,22 +446,7 @@ artifact_identity() {
 artifact_dispatch_read() {
   local file="$1" values
   trace_path_safe "$file" file || return 1
-  values="$(awk '
-    function open_fence(line,    i, c, n, rest) {
-      i = match(line, /[^[:space:]]/); if (!i) return 0
-      rest = substr(line, i); c = substr(rest, 1, 1)
-      if (c != "`" && c != "~") return 0
-      n = 0; while (substr(rest, n + 1, 1) == c) n++
-      if (n < 3) return 0
-      fence_char = c; fence_len = n; return 1
-    }
-    function close_fence(line,    i, rest, n, tail) {
-      i = match(line, /[^[:space:]]/); if (!i) return 0
-      rest = substr(line, i); n = 0
-      while (substr(rest, n + 1, 1) == fence_char) n++
-      if (n < fence_len) return 0
-      tail = substr(rest, n + 1); return tail ~ /^[[:space:]]*$/
-    }
+  values="$(awk "$REVIEWED_FENCE_AWK"'
     { sub(/\r$/, "", $0) }
     {
       if (fenced) {
@@ -387,16 +455,17 @@ artifact_dispatch_read() {
         next
       }
       if (open_fence($0)) { fenced = 1; next }
-      if ($0 ~ /^dispatch:/) { all_dispatch++ }
+      stripped = $0; sub(/^[[:space:]]+/, "", stripped)
+      if (stripped ~ /^dispatch:/) { all_dispatch++ }
       if ($0 == "## Reviewed SHA / diff hash") { in_reviewed = 1; in_disclosure = 0; next }
       if ($0 ~ /^## /) { in_reviewed = 0; in_disclosure = 0 }
       if ($0 == "## Delegation failure") { in_disclosure = 1; next }
-      if (in_reviewed && $0 ~ /^dispatch:/) {
+      if (in_reviewed && stripped ~ /^dispatch:/) {
         reviewed_dispatch++
-        if ($0 ~ /^dispatch: subagent_type=[A-Za-z0-9_.:-]+ invocation=[A-Za-z0-9_.:-]+$/) {
+        if (stripped ~ /^dispatch: subagent_type=[A-Za-z0-9_.:-]+ invocation=[A-Za-z0-9_.:-]+$/) {
           valid_dispatch++
-          type = $0; sub(/^dispatch: subagent_type=/, "", type); sub(/ invocation=.*/, "", type)
-          id = $0; sub(/^.* invocation=/, "", id)
+          type = stripped; sub(/^dispatch: subagent_type=/, "", type); sub(/ invocation=.*/, "", type)
+          id = stripped; sub(/^.* invocation=/, "", id)
           record_type = type; record_id = id
         }
       }
@@ -413,38 +482,52 @@ EOF
   return 0
 }
 
+# A gate passes with exactly one valid record whose type is not deny-listed and
+# is either the gate's mapped type (gate-types or the ZCode default) or any
+# other type backed by a non-empty fenced `## Delegation failure` disclosure.
 artifact_dispatch_check() {
-  local file="$1" gate="$2" mapped="$3"
+  local file="$1" gate="$2" mapped
   if [ "$legacy" -eq 1 ]; then return 0; fi
   if [ "$(state_value protocol)" = "3.0.0" ]; then
     echo "WARN dispatch-record: not enforced (protocol 3.0.0)"
     return 0
   fi
+  gate_types_read
+  if [ "$GATE_TYPES_STATE" = bad ]; then
+    rule_bad "artifact-dispatch-$gate" "state.md gate-types is invalid: $GATE_TYPES_ERROR"
+    return
+  fi
+  mapped="$(gate_type_mapped "$gate")"
   if ! artifact_dispatch_read "$file"; then
     rule_bad "artifact-dispatch-$gate" "dispatch record missing or unsafe in $(basename "$file")"
     return
   fi
   if [ "$DISPATCH_ALL_COUNT" -ne 1 ] || [ "$DISPATCH_SECTION_COUNT" -ne 1 ] || [ "$DISPATCH_VALID_COUNT" -ne 1 ]; then
     rule_bad "artifact-dispatch-$gate" "expected exactly one valid dispatch record in the Reviewed section of $(basename "$file")"
+  elif gate_type_denied "$DISPATCH_TYPE"; then
+    rule_bad "artifact-dispatch-$gate" "dispatch record type $DISPATCH_TYPE is on the gate-type deny-list ($GATE_TYPE_DENY_LIST)"
   elif [ "$DISPATCH_TYPE" = "$mapped" ] || [ "$DISPATCH_DISCLOSED" -eq 1 ]; then
     rule_ok "artifact-dispatch-$gate"
   else
-    rule_bad "artifact-dispatch-$gate" "dispatch record type $DISPATCH_TYPE is not mapped type $mapped and has no valid Delegation failure disclosure"
+    rule_bad "artifact-dispatch-$gate" "dispatch record type $DISPATCH_TYPE is not the $gate gate type $mapped and has no non-empty fenced Delegation failure disclosure"
   fi
 }
 
 artifact_dispatch_pair() {
-  local first="$1" first_gate="$2" first_type="$3" second="$4" second_gate="$5" second_type="$6"
+  local first="$1" first_gate="$2" second="$3" second_gate="$4" first_type second_type
   if [ "$legacy" -eq 1 ] || [ "$(state_value protocol)" = "3.0.0" ]; then
-    artifact_dispatch_check "$first" "$first_gate" "$first_type"
+    artifact_dispatch_check "$first" "$first_gate"
     return
   fi
-  artifact_dispatch_check "$first" "$first_gate" "$first_type"
+  artifact_dispatch_check "$first" "$first_gate"
   local dispatch_failed_before=$failed
   artifact_dispatch_read "$first" || return
   local first_valid=$DISPATCH_VALID_COUNT first_id=$DISPATCH_ID first_value=$DISPATCH_TYPE first_disclosed=$DISPATCH_DISCLOSED
-  artifact_dispatch_check "$second" "$second_gate" "$second_type"
+  artifact_dispatch_check "$second" "$second_gate"
   artifact_dispatch_read "$second" || return
+  gate_types_read
+  first_type="$(gate_type_mapped "$first_gate")"
+  second_type="$(gate_type_mapped "$second_gate")"
   [ "$dispatch_failed_before" -eq "$failed" ] || return
   if [ "$first_valid" -eq 1 ] && [ "$DISPATCH_VALID_COUNT" -eq 1 ]; then
     if [ "$first_id" = "$DISPATCH_ID" ]; then
@@ -456,6 +539,66 @@ artifact_dispatch_pair() {
         echo "WARN dispatch-same-type-fallback: both disclosed fallback records use $DISPATCH_TYPE"
       fi
     fi
+  fi
+}
+
+# Phase 3 binds the effective gate-types into 06-critic-review.md: its Reviewed
+# section carries exactly one unfenced `gate-types: <value>` line, the state.md
+# value verbatim or `absent` when state.md has no gate-types line. Phase 3 and
+# every later dispatch-checked run (4.5, 4.6, release-review) compare it with
+# the current state.md, so a gate-types line added or edited after the plan
+# critic ran fails instead of turning a substitute that needed a disclosure
+# into a declared type. Counting and fencing mirror artifact_dispatch_read.
+artifact_gate_types_binding_read() {
+  local file="$1" values
+  trace_path_safe "$file" file || return 1
+  values="$(awk "$REVIEWED_FENCE_AWK"'
+    { sub(/\r$/, "", $0) }
+    {
+      if (fenced) {
+        if (close_fence($0)) fenced = 0
+        next
+      }
+      if (open_fence($0)) { fenced = 1; next }
+      stripped = $0; sub(/^[[:space:]]+/, "", stripped)
+      if (stripped ~ /^gate-types:/) { all_binding++ }
+      if ($0 == "## Reviewed SHA / diff hash") { in_reviewed = 1; next }
+      if ($0 ~ /^## /) { in_reviewed = 0 }
+      if (in_reviewed && stripped ~ /^gate-types:/) {
+        reviewed_binding++
+        value = stripped
+        sub(/^gate-types:[[:space:]]*/, "", value); sub(/[[:space:]]+$/, "", value)
+      }
+    }
+    END { printf "%d\t%d\t%s\n", all_binding, reviewed_binding, value }
+  ' "$file" 2>/dev/null || true)"
+  IFS=$'\t' read -r BINDING_ALL_COUNT BINDING_SECTION_COUNT BINDING_VALUE <<EOF
+$values
+EOF
+  [ -n "$BINDING_ALL_COUNT" ] || { BINDING_ALL_COUNT=0; BINDING_SECTION_COUNT=0; BINDING_VALUE=""; }
+  return 0
+}
+gate_types_binding_check() {
+  local file="$trace/06-critic-review.md" current
+  if [ "$legacy" -eq 1 ] || [ "$(state_value protocol)" = "3.0.0" ]; then return 0; fi
+  gate_types_read
+  if [ "$GATE_TYPES_STATE" = bad ]; then
+    rule_bad gate-types-binding "state.md gate-types is invalid: $GATE_TYPES_ERROR"
+    return
+  fi
+  if [ "$GATE_TYPES_STATE" = ok ]; then current="$GATE_TYPES_VALUE"; else current=absent; fi
+  if ! artifact_gate_types_binding_read "$file"; then
+    rule_bad gate-types-binding "06-critic-review.md is missing or unsafe, so the Phase 3 gate-types binding cannot be checked"
+    return
+  fi
+  if [ "$BINDING_ALL_COUNT" -ne 1 ] || [ "$BINDING_SECTION_COUNT" -ne 1 ]; then
+    rule_bad gate-types-binding "expected exactly one unfenced gate-types line, in the Reviewed section of 06-critic-review.md"
+  elif [ "$BINDING_VALUE" != absent ] && ! [[ $BINDING_VALUE =~ $GATE_TYPES_SHAPE ]]; then
+    rule_bad gate-types-binding "the 06-critic-review.md gate-types binding must be the state.md gate-types value or absent"
+  elif [ "$BINDING_VALUE" = "$current" ]; then
+    rule_ok gate-types-binding
+  else
+    rule_bad gate-types-binding "state.md gate-types ($current) differs from the Phase 3 binding in 06-critic-review.md ($BINDING_VALUE); gate-types is never added or edited after the plan-critic gate"
   fi
 }
 
@@ -588,6 +731,16 @@ phase0() {
     previous="$line"
   done
   case "$(state_value protocol)" in 3.1.0|3.0.0) rule_ok protocol;; *) rule_bad protocol "expected 3.1.0 or 3.0.0";; esac
+  gate_types_read
+  case "$GATE_TYPES_STATE" in
+    ok)
+      rule_ok state-gate-types
+      if [ "$GATE_TYPE_REVIEW" = "$GATE_TYPE_FINAL" ]; then
+        echo "WARN gate-types-same-type: implementation-review and final-critic both map to $GATE_TYPE_REVIEW, so the two gates share one role type"
+      fi
+      ;;
+    bad) rule_bad state-gate-types "$GATE_TYPES_ERROR" ;;
+  esac
   is_hex "$(state_value base-sha)" && rule_ok base-sha || rule_bad base-sha "must be 40 hex"
   is_hex "$(state_value phase0-tree-id)" && rule_ok phase0-tree-id || rule_bad phase0-tree-id "must be 40 hex"
   # Accept only these exact forms:
@@ -888,7 +1041,8 @@ phase3() {
   # the pre-implementation head). Accept the explicit rebind chain there;
   # phases 4.5/4.6 keep the strict artifact identity check.
   artifact_identity_matches_gate_or_rebind "$trace/06-critic-review.md" plan-critic "$head" "$tid" "06-critic-review.md"
-  artifact_dispatch_check "$trace/06-critic-review.md" plan-critic swarm-plan-critic
+  artifact_dispatch_check "$trace/06-critic-review.md" plan-critic
+  gate_types_binding_check
 }
 
 executable_ids() {
@@ -1124,7 +1278,8 @@ phase45() {
   head="$(git rev-parse HEAD)"; tid="$(tree_id)"
   state_gate implementation-review APPROVE "$head" "$tid"
   artifact_identity_matches_gate "$file" implementation-review "$head" "$tid"
-  artifact_dispatch_check "$file" implementation-review swarm-reviewer
+  artifact_dispatch_check "$file" implementation-review
+  gate_types_binding_check
 }
 phase46() {
   local ac file="$trace/09-final-critic.md" head tid evidence_count
@@ -1136,7 +1291,8 @@ phase46() {
   head="$(git rev-parse HEAD)"; tid="$(tree_id)"
   state_gate final-critic APPROVE "$head" "$tid"
   artifact_identity_matches_gate "$file" final-critic "$head" "$tid"
-  artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review swarm-reviewer "$file" final-critic swarm-critic
+  artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review "$file" final-critic
+  gate_types_binding_check
   while IFS= read -r ac; do
     evidence_count="$(normalize_terminal_cr "$file" | grep -A100 '^## Acceptance criteria evidence$' | grep -c "$ac" || true)"
     [ "${evidence_count:-0}" -gt 0 ] && rule_ok "final-$ac" || rule_bad "final-$ac" "missing evidence"
@@ -1302,7 +1458,8 @@ phase5() {
 release_review() {
   local release head tid file url failed_before repo pr review run remote origin squash live identity classification_filter filter
   if [ "$legacy" -eq 0 ] && [ "$(state_value classification)" != "ALREADY_FIXED" ]; then
-    artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review swarm-reviewer "$trace/09-final-critic.md" final-critic swarm-critic
+    artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review "$trace/09-final-critic.md" final-critic
+    gate_types_binding_check
     [ "$failed" -eq 0 ] || return 1
   fi
   head="${1:-}"

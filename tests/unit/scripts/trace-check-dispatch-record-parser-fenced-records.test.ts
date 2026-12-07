@@ -3,6 +3,7 @@ import {
 	cleanupFixtures,
 	dispatch,
 	expectDispatchFailure,
+	FALLBACK_TYPE,
 	fs,
 	makeTrace,
 	mutatePlan,
@@ -33,7 +34,7 @@ describe('trace-check dispatch record parser and phase 3', () => {
 
 	test('does not treat a fenced fake disclosure heading as disclosure', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'general-purpose', 'fake-heading');
+		writePlan(fixture, FALLBACK_TYPE, 'fake-heading');
 		const file = path.join(fixture.trace, '06-critic-review.md');
 		fs.writeFileSync(
 			file,
@@ -49,7 +50,7 @@ describe('trace-check dispatch record parser and phase 3', () => {
 
 	test('an empty fenced disclosure is not evidence for a fallback type', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'general-purpose', 'empty-disclosure', {
+		writePlan(fixture, FALLBACK_TYPE, 'empty-disclosure', {
 			disclosure: ' \t ',
 		});
 		expectDispatchFailure(runPhase(fixture.repo, '3'), 'plan-critic');
@@ -64,12 +65,22 @@ describe('trace-check dispatch record parser and phase 3', () => {
 
 	test('accepts a dispatch record on the final line without a newline', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'swarm-plan-critic', 'no-final-newline', {
-			noFinalNewline: true,
-		});
 		const file = path.join(fixture.trace, '06-critic-review.md');
-		const content = fs.readFileSync(file, 'utf8').replace(/\n$/, '');
-		fs.writeFileSync(file, content);
+		fs.writeFileSync(
+			file,
+			`## Round 1
+First review
+## Verdict
+APPROVE
+## Check replay
+checks replayed
+## Reviewed SHA / diff hash
+reviewed-commit: ${fixture.head}
+tree-id: ${fixture.tree}
+gate-types: absent
+${dispatch('swarm-plan-critic', 'no-final-newline')}`,
+		);
+		expect(fs.readFileSync(file, 'utf8').endsWith('\n')).toBe(false);
 		const result = runPhase(fixture.repo, '3');
 		expect(result.code, result.out).toBe(0);
 	}, 120_000);

@@ -4,6 +4,7 @@ import {
 	cleanupFixtures,
 	discloseReviewer,
 	expectDispatchRejected,
+	FALLBACK_TYPE,
 	makeLaterTrace,
 	mappedReviewPassed45,
 	mutateReviewer,
@@ -22,7 +23,7 @@ describe('dispatch invocation distinctness and fallback warnings', () => {
 		mutateReviewer(fixture, (body) =>
 			body.replace(
 				'subagent_type=swarm-reviewer',
-				'subagent_type=general-purpose',
+				`subagent_type=${FALLBACK_TYPE}`,
 			),
 		);
 		expectDispatchRejected(releaseReview(fixture), 'implementation-review');
@@ -45,7 +46,7 @@ describe('dispatch invocation distinctness and fallback warnings', () => {
 	test('post-4.5 empty disclosed fallback alone fails release-review without PR body', () => {
 		const fixture = makeLaterTrace();
 		writePair(fixture, {
-			reviewerType: 'general-purpose',
+			reviewerType: FALLBACK_TYPE,
 			reviewerDisclosure: 'Fallback dispatch failed.',
 		});
 		const initial = phase(fixture, '4.5');

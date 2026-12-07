@@ -4,7 +4,7 @@ Use these templates to keep the investigation auditable and resumable. In compac
 
 ## `state.md`
 
-Seeded by `trace-init.sh`, updated by the agent at phase boundaries, validated (never mutated) by `trace-check.sh`. Thirteen fixed `key: value` lines in this exact order, then a `## Gates` table:
+Seeded by `trace-init.sh`, updated by the agent at phase boundaries, validated (never mutated) by `trace-check.sh`. Thirteen fixed `key: value` lines in this exact order, then the optional `gate-types:` line (seeded as a comment), then a `## Gates` table:
 
 ```markdown
 # Trace State: <slug>
@@ -21,13 +21,14 @@ handshake: <MATCH|SHIM|STALE:<path>|ABSENT|unset>
 tools: <comma list, e.g. graphify,zvec_grep,gh,subagents,claude-cli,codex-cli or none; plus exactly one claim entry: session=<token> or claim: not_applicable (<reason, no commas>)>
 merge: <AWAITING_USER_APPROVAL|APPROVED:<pr-head-sha>|MERGED|not-applicable>
 next-action: <free text, one line>
+<!-- gate-types: plan-critic=<type> implementation-review=<type> final-critic=<type> -->
 
 ## Gates
 | gate | verdict | reviewed-commit | tree-id | artifact |
 |---|---|---|---|---|
 ```
 
-Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited. For `06-critic-review.md`, `08b-implementation-review.md`, and `09-final-critic.md`, the `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator adds exactly one `dispatch: subagent_type=<type> invocation=<id>` line in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention). The dispatched agent never writes this line. A `3.1.0` gate requires exactly one valid record AND (the mapped type OR a valid `## Delegation failure` disclosure). Protocol `3.0.0` emits `WARN dispatch-record: not enforced (protocol 3.0.0)` and enforces no dispatch record; self-pass is available only to `3.0.0` traces.
+Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited. For `06-critic-review.md`, `08b-implementation-review.md`, and `09-final-critic.md`, the `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator adds exactly one `dispatch: subagent_type=<type> invocation=<id>` line in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention). The dispatched agent never writes this line. A `3.1.0` gate requires exactly one valid record whose type is not deny-listed AND (the gate's mapped type OR any other type with a valid `## Delegation failure` disclosure). The mapped types come from the optional `gate-types: plan-critic=<type> implementation-review=<type> final-critic=<type>` line (format and rule `state-gate-types` in `references/phase-0-setup.md`) or, without it, the defaults (in ZCode, `swarm-plan-critic`, `swarm-reviewer`, `swarm-critic`); `general`, `general-purpose`, `explore`, and `Explore` are never gate types, disclosed or not. The `08b` and `09` invocation ids must differ (rule `dispatch-distinct`). Under `3.1.0`, the Reviewed section of `06-critic-review.md` also carries exactly one orchestrator-written `gate-types:` binding line, the `state.md` value verbatim or `absent`; phases 3, 4.5, and 4.6 and `release-review` compare it with `state.md` (rule `gate-types-binding`, **Tamper rule** in `references/phase-0-setup.md`). Protocol `3.0.0` emits `WARN dispatch-record: not enforced (protocol 3.0.0)` and enforces no dispatch record; self-pass is available only to `3.0.0` traces.
 
 ### Rebind rows (post-approval head drift)
 
@@ -259,7 +260,7 @@ trace already under implementation must not silently regenerate its anchor.
 
 ## `06-critic-review.md`
 
-Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes `dispatch: subagent_type=<type> invocation=<id>` in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention) from its own dispatch call. The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
+Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes the dispatch record from its own dispatch call and the `gate-types:` binding line from `state.md` in the Reviewed section (rules: see the gate-row paragraph above). The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
 
 ## `06a-findings-ledger.md`
 
@@ -371,11 +372,11 @@ When a guardrail demonstration (or any evidence claim) is backed by a mutation b
 
 ## `08b-implementation-review.md`
 
-Use `references/critic-gate.md` (Implementation Review section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes `dispatch: subagent_type=<type> invocation=<id>` in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention) from its own dispatch call. The artifact also records a verdict, `## Independently re-run`, `## Check integrity`, and the `## Deferred / Scoped-Out / Unwired` finding.
+Use `references/critic-gate.md` (Implementation Review section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes the dispatch record in the Reviewed section from its own dispatch call (record rules: see the gate-row paragraph above). The artifact also records a verdict, `## Independently re-run`, `## Check integrity`, and the `## Deferred / Scoped-Out / Unwired` finding.
 
 ## `09-final-critic.md`
 
-Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. Under protocol `3.1.0`, the orchestrator also writes `dispatch: subagent_type=<type> invocation=<id>` in that section from its own dispatch call (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention). The artifact also records a verdict, `## Acceptance criteria evidence`, `## CARRY discharge` (one line per CARRY ID of `06a-findings-ledger.md` with its discharging `path:line`; `trace-check.sh phase 4.6` rule `final-carry-discharged` requires it whenever the ledger has CARRY rows), `## TRACE_RECORD discharge` (one line per TRACE_RECORD ID with the `path:line` showing the record is now true; rule `final-trace-record-discharged` fails a missing line or one marked `open:`), and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
+Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. Under protocol `3.1.0`, the orchestrator also writes the dispatch record in that section from its own dispatch call (record rules: see the gate-row paragraph above). The artifact also records a verdict, `## Acceptance criteria evidence`, `## CARRY discharge` (one line per CARRY ID of `06a-findings-ledger.md` with its discharging `path:line`; `trace-check.sh phase 4.6` rule `final-carry-discharged` requires it whenever the ledger has CARRY rows), `## TRACE_RECORD discharge` (one line per TRACE_RECORD ID with the `path:line` showing the record is now true; rule `final-trace-record-discharged` fails a missing line or one marked `open:`), and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
 
 ## `10-pr-body.md`
 

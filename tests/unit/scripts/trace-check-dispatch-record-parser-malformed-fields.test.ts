@@ -3,6 +3,7 @@ import {
 	cleanupFixtures,
 	dispatch,
 	expectDispatchFailure,
+	FALLBACK_TYPE,
 	fs,
 	makeTrace,
 	mutatePlan,
@@ -16,7 +17,7 @@ afterEach(cleanupFixtures);
 describe('trace-check dispatch record parser and phase 3', () => {
 	test('rejects an empty invocation id even with disclosure', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'general-purpose', 'empty-id', {
+		writePlan(fixture, FALLBACK_TYPE, 'empty-id', {
 			disclosure: 'Fallback dispatch was required.',
 		});
 		const file = path.join(fixture.trace, '06-critic-review.md');
@@ -31,14 +32,14 @@ describe('trace-check dispatch record parser and phase 3', () => {
 
 	test('rejects malformed trailing record fields with disclosure', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'general-purpose', 'malformed', {
+		writePlan(fixture, FALLBACK_TYPE, 'malformed', {
 			disclosure: 'Fallback dispatch was required.',
 		});
 		const file = path.join(fixture.trace, '06-critic-review.md');
 		mutatePlan(
 			fixture,
-			dispatch('general-purpose', 'malformed'),
-			`${dispatch('general-purpose', 'malformed')} extra`,
+			dispatch(FALLBACK_TYPE, 'malformed'),
+			`${dispatch(FALLBACK_TYPE, 'malformed')} extra`,
 		);
 
 		expectDispatchFailure(runPhase(fixture.repo, '3'), 'plan-critic');

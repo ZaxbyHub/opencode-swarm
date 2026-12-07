@@ -39,11 +39,11 @@ This table is the normative center of the protocol: `trace-check.sh` reads it, a
 | 1 Intake | `01-issue-summary.md` | `trace-check.sh phase 1` | classification set; acceptance criteria numbered; related issues listed; cluster preflight recorded (`repro/cluster-preflight.md`, per-candidate claim + open-PR evidence) |
 | 2 Reproduction + localization | `02-reproduction.md`, `03-localization-log.md`, `04-root-cause.md` | `trace-check.sh phase 2` | reproduction command + exit code + output; root cause at line/condition level |
 | 2.5 Acceptance checks (red checkpoint) | `## Acceptance checks` table in `02`, `repro/checkpoint.manifest` | `trace-check.sh phase 2.5` | every AC typed and checked; manifest identities are `(path, check-id)` pairs, so multiple commands may freeze identical bytes from one file; checkpoint tree-id recorded; diff from Phase 0 limited to manifest paths; the external anchor publication is a human gate (not machine-verifiable by this validator) and must be confirmed before implementation |
-| 3 Plan + critic | `05-fix-plan.md`, `06-critic-review.md`, `06a-findings-ledger.md` (when findings exist), `07-approved-plan.md` | `trace-check.sh phase 3` | `swarm-plan-critic`; orchestrator writes the dispatch record from its call; critic replays every frozen check; APPROVE recorded with both identities; every `## Round N` from 2 on has its `progress:` line copied under 06a `## Progress`, and every round has an `OWNER:` line; user approval quoted |
+| 3 Plan + critic | `05-fix-plan.md`, `06-critic-review.md`, `06a-findings-ledger.md` (when findings exist), `07-approved-plan.md` | `trace-check.sh phase 3` | plan-critic gate type (in ZCode, `swarm-plan-critic`); orchestrator writes the dispatch record from its call and the `gate-types:` binding (`state.md` value or `absent`); critic replays every frozen check; APPROVE recorded with both identities; every `## Round N` from 2 on has its `progress:` line copied under 06a `## Progress`, and every round has an `OWNER:` line; user approval quoted |
 | 4 Implement + validate | `08-test-results.md` | `trace-check.sh phase 4` | every check RED-to-GREEN or GREEN-to-GREEN; acceptance-table executable semantics match the manifest; checkpoint re-verified; `scan-deferred.sh` clean |
 | 4.2 Recurrence census | `08a-recurrence-sweep.md` | `trace-check.sh phase 4.2` | predicates counted; dispositions sum to counts; guardrail proven |
-| 4.5 Implementation review | `08b-implementation-review.md` | `trace-check.sh phase 4.5` | `swarm-reviewer`; orchestrator writes the dispatch record from its call; clean tree; independent APPROVE with `reviewed-commit` == HEAD |
-| 4.6 Final critic | `09-final-critic.md` | `trace-check.sh phase 4.6` | `swarm-critic`; orchestrator writes the dispatch record from its call; clean tree; APPROVE with both identities == current; every AC has evidence; every CARRY ID discharged under `## CARRY discharge`; every TRACE_RECORD ID true, not open, under `## TRACE_RECORD discharge` |
+| 4.5 Implementation review | `08b-implementation-review.md` | `trace-check.sh phase 4.5` | implementation-review gate type (in ZCode, `swarm-reviewer`); orchestrator writes the dispatch record from its call; `gate-types:` binding unchanged from Phase 3; clean tree; independent APPROVE with `reviewed-commit` == HEAD |
+| 4.6 Final critic | `09-final-critic.md` | `trace-check.sh phase 4.6` | final-critic gate type (in ZCode, `swarm-critic`); orchestrator writes the dispatch record from its call; `gate-types:` binding unchanged from Phase 3; clean tree; APPROVE with both identities == current; every AC has evidence; every CARRY ID discharged under `## CARRY discharge`; every TRACE_RECORD ID true, not open, under `## TRACE_RECORD discharge` |
 | 5 Publication | `10-pr-body.md` | `trace-check.sh phase 5` | PR head SHA recorded; `merge` state at least `AWAITING_USER_APPROVAL` |
 | 5.1 Merge gate (human-enforced) | `10b-merge-approval.md` | `trace-check.sh merge` | quoted user approval + PR head SHA == final critic's reviewed-commit |
 
@@ -99,7 +99,7 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 
 - Reproduce with the smallest faithful command; capture exact command, exit code, and output in `02-reproduction.md`.
 - Localize with reasoning-guided hierarchical search: graph/semantic search before exact search before reading; file to element to line/condition.
-- Fan out to disjoint-scope explorer subagents on ambiguous or broad surfaces; explorers return candidates with file:line evidence, never verdicts. Use the runner's lowest-cost tier that can plausibly succeed for this breadth work; reserve the strongest independent tier for the critic, reviewer, and Phase 2.5 check-author roles. Economize on explorers, never gate roles: use `swarm-plan-critic`, `swarm-reviewer`, and `swarm-critic` for gates, never the implementer's model or below high effort.
+- Fan out to disjoint-scope explorer subagents on ambiguous or broad surfaces; explorers return candidates with file:line evidence, never verdicts. Use the runner's lowest-cost tier that can plausibly succeed for this breadth work; reserve the strongest independent tier for the critic, reviewer, and Phase 2.5 check-author roles. Economize on explorers, never gate roles: use each gate's dedicated role type (in ZCode, `swarm-plan-critic`, `swarm-reviewer`, and `swarm-critic`), never below high effort, and never the implementer's model where the runner routes models per subagent; where it cannot, every role shares the session model and the gate artifact discloses that shared model.
 - Write a bug-specific causal explanation for each surviving candidate; run a second blind pass on high-risk or close-call faults.
 - Reference: `references/localization-playbook.md`.
 
@@ -115,7 +115,7 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 ### Phase 3: Fix Plan and Plan Critic
 
 - Generate ranked fix candidates targeting the frozen checks; perform full impact analysis.
-- Send the plan, the acceptance-check table, the manifest, and both identities to an independent `swarm-plan-critic`; the orchestrator writes the dispatch record from its call, and the critic replays every check itself.
+- Send the plan, the acceptance-check table, the manifest, and both identities to an independent plan-critic gate type (in ZCode, `swarm-plan-critic`); the orchestrator writes the dispatch record from its call, and the critic replays every check itself.
 - Revise until every blocker is resolved. Keep the `06a-findings-ledger.md` findings ledger; only BLOCKING and BOOKKEEPING findings block, and CARRY findings are discharged at 4.2/4.5. Findings about the trace's own records are TRACE_RECORD and never extend the loop. From round 2 on, whatever the verdict, copy the critic's `progress:` line under `## Progress` in the ledger and act on its result: a CONVERGING loop keeps going with no owner question; a STALLED loop (or round 6 without a consult) gets one consult with a helper from a model family different from both the author and the plan critic, whose evidence goes back to the critic; the owner is asked only when an agent cannot unblock it (an owner decision the consult confirms, including one behind a BLOCKED verdict or a critic owner question, two stalls in a row on consulted IDs, a dispute neither side can settle by experiment, or the round-12 breaker). See the escalation ladder in `references/critic-gate.md`. Copy the reviewed plan to `07-approved-plan.md` and stop for explicit user approval.
 - Reference: `references/critic-gate.md`.
 
@@ -136,14 +136,14 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 
 ### Phase 4.5: Independent Implementation Review
 
-- Delegate to a fresh, independent `swarm-reviewer`; the orchestrator writes the dispatch record from its call. It receives only the diff and the objective artifacts, never the implementer's reasoning narrative.
+- Delegate to a fresh, independent implementation-review gate type (in ZCode, `swarm-reviewer`); the orchestrator writes the dispatch record from its call. It receives only the diff and the objective artifacts, never the implementer's reasoning narrative.
 - The reviewer independently verifies every check and the checkpoint verification, and probes for tautologies and overfitting; when the reviewer is a pinned read-only lane, route execution probes through an authorized isolated executor and adjudicate the resulting runner receipt instead of executing reviewed code itself (per `../swarm-pr-review/references/probe-provenance.md`), marking the claim `BLOCKED` when no approved executor or no complete receipt exists.
 - Any edit after approval invalidates it; re-run on the latest diff.
 - Reference: `references/critic-gate.md`.
 
 ### Phase 4.6: Final Critic Gate
 
-- A distinct `swarm-critic` challenges the entire completion claim after 4.5 approval; the orchestrator writes the dispatch record from its call.
+- A distinct final-critic gate type (in ZCode, `swarm-critic`) challenges the entire completion claim after 4.5 approval; the orchestrator writes the dispatch record from its call.
 - Confirms no silent deferral, scope-out, or unwired path, and maps every acceptance criterion to evidence.
 - Reference: `references/critic-gate.md`.
 
@@ -177,14 +177,14 @@ Stop and ask the user, or present options, when: reproduction requires unavailab
 
 ## Agent Adapter
 
-This skill is agent-neutral. Wherever the protocol says "your file-edit tool", "your plan/tasklist tool", or "your web tool", use the concrete tool for your runner. Every listed runner exposes fresh-context subagent dispatch; treat delegation as capability-first - detect it from the session's actual tool list, never from the runner's name. Role mapping: plan critic → `swarm-plan-critic`, independent reviewer → `swarm-reviewer`, final critic → `swarm-critic`, counsel → `swarm-counsel`; `general-purpose` is a disclosed fallback only. Under protocol `3.1.0`, self-pass cannot carry the orchestrator-written dispatch record and cannot pass; self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`; never record a failed `general-purpose` attempt as artifact producer.
+This skill is agent-neutral. Wherever the protocol says "your file-edit tool", "your plan/tasklist tool", or "your web tool", use the concrete tool for your runner. Every listed runner exposes fresh-context subagent dispatch; treat delegation as capability-first - detect it from the session's actual tool list, never from the runner's name. Role mapping: each gate uses the host's dedicated role type, named per trace by the optional `state.md` line `gate-types:` (plan critic, reviewer, final critic only; counsel has no key there) and otherwise by the defaults (in ZCode, plan critic `swarm-plan-critic`, reviewer `swarm-reviewer`, final critic `swarm-critic`, counsel `swarm-counsel`); another fresh-context role type is a disclosed substitute only, and `general`, `general-purpose`, `explore`, and `Explore` are never gate types under `3.1.0`. Under protocol `3.1.0`, self-pass cannot carry the orchestrator-written dispatch record and cannot pass; self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`; never record a failed `general-purpose` attempt as artifact producer.
 
 | Role | Maps to |
 |---|---|
 | File-edit tool | your runner's edit/write/apply-patch tool |
 | Plan / tasklist tool | your runner's plan or todo tool, or an inline checklist if none exists |
 | Web tool | your runner's web fetch/search tool |
-| Subagent / delegation | role → type: plan critic `swarm-plan-critic`, reviewer `swarm-reviewer`, final critic `swarm-critic`, counsel `swarm-counsel`; dispatch through your runner's fresh-context mechanism |
+| Subagent / delegation | role → the host's dedicated role type: the gates from `gate-types:` or the defaults, counsel from the defaults only (in ZCode, plan critic `swarm-plan-critic`, reviewer `swarm-reviewer`, final critic `swarm-critic`, counsel `swarm-counsel`); dispatch through your runner's fresh-context mechanism |
 
 See `references/install.md` for per-runner discovery, user-level shadowing, and the version handshake.
 

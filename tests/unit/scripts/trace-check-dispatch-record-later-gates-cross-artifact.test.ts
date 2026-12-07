@@ -4,6 +4,7 @@ import {
 	cleanupFixtures,
 	discloseReviewer,
 	expectDispatchRejected,
+	FALLBACK_TYPE,
 	makeLaterTrace,
 	mappedReviewPassed45,
 	mutateReviewer,
@@ -31,7 +32,7 @@ describe('dispatch cross-artifact path safety', () => {
 		mutateReviewer(fixture, (body) =>
 			body.replace(
 				'subagent_type=swarm-reviewer',
-				'subagent_type=general-purpose',
+				`subagent_type=${FALLBACK_TYPE}`,
 			),
 		);
 		const result = phase(fixture, '4.6');

@@ -5,6 +5,7 @@ import {
 	cleanupFixtures,
 	discloseReviewer,
 	expectDispatchRejected,
+	FALLBACK_TYPE,
 	fs,
 	makeLaterTrace,
 	mappedReviewPassed45,
@@ -23,10 +24,10 @@ describe('release-review dispatch validation and compatibility', () => {
 	test('valid non-empty disclosed fallback pair is accepted by release-review without PR body', () => {
 		const fixture = makeLaterTrace();
 		writePair(fixture, {
-			reviewerType: 'general-purpose',
+			reviewerType: FALLBACK_TYPE,
 			reviewerId: 'review-fallback',
 			reviewerDisclosure: 'Reviewer dispatch failed.',
-			criticType: 'general-purpose',
+			criticType: FALLBACK_TYPE,
 			criticId: 'critic-fallback',
 			criticDisclosure: 'Critic dispatch failed.',
 		});

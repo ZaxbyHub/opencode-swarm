@@ -19,7 +19,7 @@ Codex-specific execution notes:
 - For any task that edits code, tests, docs, package metadata, release notes, or skill files, final completion requires:
   1. objective validation evidence,
   2. independent `swarm-reviewer` approval on the actual latest diff,
-  3. separate `swarm-critic` approval after reviewer approval,
+  3. separate `swarm-critic` approval after reviewer approval (if the `swarm-reviewer` or `swarm-critic` type is absent, use another fresh-context adversarially briefed role type, recorded under `## Delegation failure` with the dispatch record carrying the type used; an issue-tracer `3.1.0` gate never accepts `general`, `general-purpose`, `explore`, or `Explore`),
   4. no unresolved `NEEDS_REVISION`/`BLOCKED` items, and
   5. no edits after those approvals.
 - Record reviewer and critic verdicts in durable task artifacts. For issue-tracer

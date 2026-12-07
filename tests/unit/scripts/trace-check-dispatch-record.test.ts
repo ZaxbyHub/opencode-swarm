@@ -3,6 +3,7 @@ import {
 	cleanupFixtures,
 	dispatch,
 	expectDispatchFailure,
+	FALLBACK_TYPE,
 	fs,
 	makeTrace,
 	mutatePlan,
@@ -24,13 +25,13 @@ describe('trace-check dispatch record parser and phase 3', () => {
 
 	test('rejects a substituted type without a delegation disclosure', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'general-purpose', 'agent_1');
+		writePlan(fixture, FALLBACK_TYPE, 'agent_1');
 		expectDispatchFailure(runPhase(fixture.repo, '3'), 'plan-critic');
 	}, 120_000);
 
 	test('accepts a substituted type with non-empty fenced disclosure content', () => {
 		const fixture = makeTrace();
-		writePlan(fixture, 'general-purpose', 'agent_2', {
+		writePlan(fixture, FALLBACK_TYPE, 'agent_2', {
 			disclosure: 'The requested agent was unavailable.',
 		});
 		const result = runPhase(fixture.repo, '3');

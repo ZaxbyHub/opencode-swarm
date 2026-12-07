@@ -54,14 +54,13 @@ describe('trace-check protocol lifecycle', () => {
 		expect(result.out).toContain('FAIL state-protocol: unsupported 9.9.9');
 	}, 120_000);
 
-	test('no-protocol legacy phase 3 continues to downgrade its missing-artifact diagnostics', () => {
+	test('phase 0 downgrades a trace with no protocol to legacy', () => {
 		const fixture = makeTrace('missing');
 		const result = runPhase(fixture.repo, '0');
 		expect(result.code, result.out).toBe(0);
 		expect(result.out).toContain(
 			'WARN protocol: legacy trace (protocol missing)',
 		);
-		expect(result.out).toContain('WARN protocol');
 	}, 120_000);
 
 	test('rebind-identities.sh changes only identities and preserves dispatch before phase 3', () => {
