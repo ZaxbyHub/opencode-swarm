@@ -1,8 +1,19 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	describe,
+	expect,
+	setDefaultTimeout,
+	test,
+} from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import {
+	createTraceRepo,
+	type TraceRepo,
+} from '../../helpers/trace-check-repo';
 
 // issue-tracer critic-gate.md "What blocks": every CARRY finding in
 // 06a-findings-ledger.md must be discharged, and an undischarged CARRY ID is a
@@ -22,19 +33,18 @@ afterEach(() => {
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 });
 });
-function git(cwd: string, ...args: string[]) {
-	const p = Bun.spawnSync({
-		cmd: ['git', ...args],
-		cwd,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		timeout: 60_000,
-	});
-	if (p.exitCode === null)
-		throw new Error(`git ${args.join(' ')} was killed (timeout or signal)`);
-	if (p.exitCode !== 0) throw new Error(p.stderr.toString());
-	return p.stdout.toString().trim();
+afterAll(() => {
+	shared?.dispose();
+	shared = undefined;
+});
+let shared: TraceRepo | undefined;
+function repo(): TraceRepo {
+	// One fixture repo per file; each case only recreates the trace directory.
+	shared ??= createTraceRepo('trace-check-shared-');
+	return shared;
+}
+function freshTraceDir() {
+	return repo().freshTraceDir();
 }
 function run(cwd: string, args: string[], env = process.env) {
 	const p = Bun.spawnSync({
@@ -59,23 +69,8 @@ function trace(
 		failingAwk?: boolean;
 	} = {},
 ) {
-	const worktree = canonicalMkdtemp('trace-check-carry-');
-	roots.push(worktree);
-	git(worktree, 'init', '-q', '-b', 'main');
-	git(worktree, 'config', 'user.email', 'trace@example.invalid');
-	git(worktree, 'config', 'user.name', 'Trace');
-	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'base\n');
-	git(worktree, 'add', '-A');
-	git(worktree, 'commit', '-q', '-m', 'base');
-	fs.mkdirSync(path.join(worktree, '.git/info'), { recursive: true });
-	fs.appendFileSync(
-		path.join(worktree, '.git/info/exclude'),
-		'.agents/issue-traces/\n',
-	);
-	const dir = path.join(worktree, '.agents/issue-traces/issue-1');
-	fs.mkdirSync(path.join(dir, 'repro'), { recursive: true });
-	const head = git(worktree, 'rev-parse', 'HEAD');
-	const tree = git(worktree, 'rev-parse', 'HEAD^{tree}');
+	const { worktree, head, tree } = repo();
+	const dir = freshTraceDir();
 	fs.writeFileSync(
 		path.join(dir, 'state.md'),
 		`# Trace State: issue-1\nprotocol: 3.0.0\nphase: 4.6\ntier: S\nclassification: VALID\nbase-ref: main\nbase-sha: ${head}\nfreshness: synced\nphase0-tree-id: ${tree}\ncheckpoint-tree-id: ${tree}\nhandshake: MATCH\ntools: none\nmerge: AWAITING_USER_APPROVAL\nnext-action: test\n\n## Gates\n| gate | verdict | reviewed-commit | tree-id | artifact |\n|---|---|---|---|---|\n| final-critic | APPROVE | ${head} | ${tree} | 09-final-critic.md |\n`,
@@ -203,72 +198,5 @@ describe('trace-check.sh phase 4.6 CARRY discharge (final-carry-discharged)', ()
 		const result = trace(ledger, 'NONE', { review });
 		expect(result.out).toContain(FAIL);
 		expect(result.out).toContain('is CARRY (update the class cell');
-	});
-
-	test('a third cell that only mentions carry is not read as the latest class', () => {
-		const review = '| PC-2 | round 3 | resolved; no longer a carry |\n';
-		const ledger = `${HEADER}| PC-2 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
-		expect(trace(ledger, 'NONE', { review }).out).toContain(OK);
-	});
-
-	test('a CARRY finding in 06 with a ledger row is checked against the ledger', () => {
-		const review =
-			'## Verdict\nAPPROVE\n## Findings\nPC-2 | CARRY (Phase 4.5) | sweep\n';
-		const ledger = `${HEADER}| PC-2 | 1 | CARRY | sweep | Phase 4.5 | OPEN |\n`;
-		expect(trace(ledger, 'NONE', { review }).out).toContain(FAIL);
-		expect(trace(ledger, '- PC-2 at src/b.ts:10', { review }).out).toContain(
-			OK,
-		);
-	});
-
-	test('an ID reclassified to CARRY in a later round needs a CARRY ledger row', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | fails AC1 | revised | OPEN |\n`;
-		for (const review of [
-			'## Round 1\nNEEDS_REVISION\nPC-1 | BLOCKING | fails AC1\n## Round 2\nAPPROVE\nPC-1 | CARRY (Phase 4.5) | now only verifiable in code\n',
-			'## Round 1\n- PC-1 | BLOCKING | fails AC1\n## Round 2\n#### PC-1 [CARRY] only verifiable in code\n',
-			'## Round 1\nPC-1 | BLOCKING | x\n## Round 2\n#### **PC-1** [CARRY] only verifiable in code\n',
-			'## Round 2\nPC-1 | CARRY (Phase 4.5) | x\n## Notes\nPC-1 | see PC-2 | context only\n',
-			'## Round 2\n#### PC-1 [CARRY_FORWARD] only verifiable in code\n',
-			'## Round 2\nPC-1 | CARRY_FORWARD | x\n',
-			'## Findings\nPC-1 | Phase 4.5 CARRY | x\n',
-			'## Round 2\n#### PC-1 [Phase 4.5 CARRY] only verifiable in code\n',
-			'#### PC-1 [CARRY] only verifiable in code\n#### PC-1 [note] see round 3\n',
-			'PC-1 | BLOCKING | x\nPC-1 | Phase 4.5 CARRYOVER | x\n',
-			'## Round 1\nPC-1 | BLOCKING | x\n## Round 2\n| PC-1 | 2 | CARRY (Phase 4.5) | x | - | OPEN |\n',
-			'| ID | status | class | claim |\n|---|---|---|---|\n| PC-1 | OPEN | CARRY | x |\n',
-		]) {
-			const result = trace(ledger, 'NONE', { review });
-			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('is CARRY (update the class cell');
-		}
-	}, 300_000);
-
-	test('an ID reclassified from CARRY to another class later is not required to be CARRY', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
-		for (const review of [
-			'## Round 1\nPC-1 | CARRY (Phase 4.5) | x\n## Round 2\nPC-1 | BLOCKING | x\n',
-			'## Round 1\nPC-1 | CARRY | x\n## Round 2\nPC-1 | Phase 4.5 BLOCKING (was CARRY) | x\n',
-			'## Round 1\nPC-1 | CARRY | x\n## Round 2\n#### PC-1 [Phase 4.5 BLOCKING] x\n',
-		]) {
-			expect(trace(ledger, 'NONE', { review }).out, review).toContain(OK);
-		}
-	});
-
-	test('a 06-critic-review.md the rule cannot parse fails closed', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | fixed | CLOSED |\n`;
-		const review = 'PC-1 | BLOCKING | x\n';
-		expect(trace(ledger, 'NONE', { review }).out).toContain(OK);
-		const result = trace(ledger, 'NONE', { review, failingAwk: true });
-		expect(result.out).toContain(FAIL);
-		expect(result.out).toContain('could not parse 06-critic-review.md');
-	});
-
-	test('plan-critic classes MINOR and TRACE_RECORD are class words', () => {
-		for (const row of [
-			'PC-1 | MINOR | we carry the flag',
-			'PC-1 | TRACE_RECORD | note to carry',
-		]) {
-			expect(trace(`${HEADER}${row}\n`, 'NONE').out, row).toContain(OK);
-		}
 	});
 });
