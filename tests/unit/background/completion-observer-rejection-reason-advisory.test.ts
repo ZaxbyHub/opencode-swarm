@@ -171,6 +171,30 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 		expect(message).toMatch(/: background [a-z_]+ skipped task 2[.]2/);
 	});
 
+	test('gate off (phase-1 rollback shape): the live advisory still carries the reason while the durable row does not', async () => {
+		_internals.persistTerminalIngestionReason = false;
+		await seedStageB(directory, 'reviewer', '2.5', 'ses_reason_gateoff');
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+			contextMap: { enabled: true },
+		});
+		await observer.event(
+			completionEvent(
+				'ses_reason_gateoff',
+				'<task_result>[REVIEWED] | 2.5 | REJECTED | broken logic</task_result>',
+			),
+		);
+
+		const record = findByCorrelationId(directory, 'ses_reason_gateoff');
+		expect(record?.ingestion?.outcome).toBe('rejected');
+		expect(record?.ingestion?.lastReason).toBeUndefined();
+		const message = record?.advisoryInbox?.message ?? '';
+		expect(message).toContain(
+			'rejected: background reviewer rejected task 2.5',
+		);
+	});
+
 	test('gate off (phase-1 rollback shape): the replay arm has no durable reason to echo and stays unchanged (E06)', async () => {
 		_internals.persistTerminalIngestionReason = false;
 		await seedStageB(directory, 'reviewer', '2.3', 'ses_reason_replay');

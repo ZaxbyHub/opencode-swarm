@@ -5818,7 +5818,7 @@ export const _internals = {
 	 * reason. Phase 1 (v7.206.2) shipped only the forward-compatible READER
 	 * (DelegationIngestionSchema accepts `lastReason` on a consumed
 	 * rejected/stale/skipped row) so a later writer could not strand older
-	 * builds. Phase 2 (this change, follow-up #4070) flips the WRITER: a
+	 * builds. Phase 2 (shipped, #4066/#4070) flips the WRITER: a
 	 * consumed terminal-negative commit persists its bounded reason on the
 	 * same atomic write as the consumed flip. Builds older than the phase-1
 	 * reader still reject such a row (strict schema) — rolling back past the
@@ -6083,7 +6083,7 @@ function boundedIngestionReason(
 	reason: string | undefined,
 ): string | undefined {
 	if (reason === undefined) return undefined;
-	// Single-line, control/bidi-stripped (defense in depth: the reason is
+	// Single-line, control/bidi chars replaced with '?' (defense in depth: the reason is
 	// echoed into the parent advisory). No length cap here — the code-point
 	// safe cut below owns the bound.
 	const cleaned = sanitizeDiagnosticText(reason, Number.MAX_SAFE_INTEGER);
@@ -6163,8 +6163,8 @@ export async function recordDelegationIngestionResult(
 				// schema refuses it). A consumed terminal-negative commit
 				// (rejected/stale/skipped; 2026-12-05 field incident, 3.9
 				// Reviewer-Slot-2) persists ONLY the reason its caller provided —
-				// never an inherited retryable one — and only once the phase-2
-				// gate is flipped.
+				// never an inherited retryable one — and only while
+				// persistTerminalIngestionReason is on (default since #4070).
 				const reasonProvided = boundedIngestionReason(options.reason);
 				const acceptedSuccess =
 					success &&

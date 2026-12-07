@@ -19,4 +19,6 @@ None required. Rows written by this build may carry `lastReason` on consumed ter
 ## Known caveats
 
 - **Rollback boundary moves:** rolling a project back to a build older than v7.206.2 is no longer write-safe (such a build refuses a consumed row carrying `lastReason` and fails delegation writes closed). Roll back no further than the v7.206.2 reader.
-- The reason is bounded to 256 characters, single-line, control- and bidi-stripped, surrogate-safe, never inherited from an earlier retryable attempt, and never written on an accepted or outcome-less consumed commit (schema refinement unchanged).
+- The reason is bounded to 256 characters, single-line, control and bidi characters replaced with `?`, surrogate-safe, never inherited from an earlier retryable attempt, and never written on an accepted or outcome-less consumed commit (schema refinement unchanged).
+- **Older builds' lenient reads can omit these records:** builds older than v7.206.2 also skip up to `MAX_COORDINATION_SCHEMA_SKIP_ROWS` (8) schema-drifted coordination rows per namespace on their lenient read path (the ordinary status/advisory read), instead of reporting uncertainty. On a rolled-back build, status and advisory views may therefore omit delegation records written by this build, while write and destructive-cleanup paths stay strict and fail closed.
+- **No runtime kill switch:** the gate is a code constant (`_internals.persistTerminalIngestionReason`), not a setting or environment variable; reverting phase-2 behavior requires a code change and release.

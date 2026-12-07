@@ -204,6 +204,22 @@ describe('terminal-negative consumed commits: phase-2 write gate and forward-com
 		);
 	});
 
+	test('phase 2 (shipped default): a stale consumed commit persists the bounded reason', async () => {
+		await seedClaimableCoderRecord();
+		const token = await claimToken();
+
+		await recordDelegationIngestionResult(directory, CORR, token, true, {
+			outcome: 'stale',
+			reason: 'workspace changed while gate was running',
+		});
+		const record = findByCorrelationId(directory, CORR);
+		expect(record?.status).toBe('consumed');
+		expect(record?.ingestion?.outcome).toBe('stale');
+		expect(record?.ingestion?.lastReason).toBe(
+			'workspace changed while gate was running',
+		);
+	});
+
 	test('an accepted consumed commit still never carries a failure reason', async () => {
 		_internals.persistTerminalIngestionReason = true;
 		await seedClaimableCoderRecord();
