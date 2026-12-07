@@ -2503,11 +2503,11 @@ export function shouldSkipSnapshot(
  * initial marker, then compare the digest to the launch snapshot. If a first
  * commit appeared, return its paths separately for the caller's scope check.
  */
-export function changesSinceUnbornLaunch(
+export async function changesSinceUnbornLaunch(
 	directory: string,
 	baseline: BackgroundWorkspaceSnapshot,
 	expectedHead: string | null,
-): { changedFiles: string[]; committedFiles: string[] } | null {
+): Promise<{ changedFiles: string[]; committedFiles: string[] } | null> {
 	if (
 		baseline.gitHead !== null ||
 		baseline.changedFiles?.length !== 0 ||
@@ -2515,13 +2515,21 @@ export function changesSinceUnbornLaunch(
 	) {
 		return null;
 	}
-	const raw = runGit(directory, [
+	const deadline = performance.now() + _internals.gitTimeoutMs;
+	const runProofGit = (args: string[]): Promise<string | null> => {
+		const remaining = Math.floor(deadline - performance.now());
+		return remaining > 0
+			? runGitAsync(directory, args, remaining)
+			: Promise.resolve(null);
+	};
+	const statusArgs = [
 		'status',
 		'--porcelain=v2',
 		'--branch',
 		'-z',
 		'--untracked-files=all',
-	]);
+	];
+	const raw = await runProofGit(statusArgs);
 	if (raw === null) return null;
 	const porcelain = filterSwarmRuntimePorcelain(raw);
 	const snapshot = parsePorcelainV2Snapshot(porcelain);
@@ -2549,35 +2557,44 @@ export function changesSinceUnbornLaunch(
 	const changedFiles = [
 		...new Set([...snapshot.dirtyTrackedPaths, ...snapshot.untrackedPaths]),
 	];
-	if (expectedHead === null) return { changedFiles, committedFiles: [] };
-	// An unborn launch can prove a single root commit on the same branch. An
-	// imported history or a later commit has no comparable launch ancestor.
-	const parents = runGit(directory, [
-		'rev-list',
-		'--parents',
-		'-n',
-		'1',
-		expectedHead,
-	]);
-	if (parents?.trim() !== expectedHead) return null;
-	const committed = runGit(directory, [
-		'diff-tree',
-		'--root',
-		'--no-commit-id',
-		'--name-only',
-		'-r',
-		'-z',
-		expectedHead,
-	]);
-	if (committed === null || resolveCurrentGitHead(directory) !== expectedHead) {
+	let committedFiles: string[] = [];
+	if (expectedHead !== null) {
+		// Inspect the commit itself so Git's shallow history cannot hide parents.
+		const commit = await runProofGit([
+			'--no-replace-objects',
+			'cat-file',
+			'commit',
+			expectedHead,
+		]);
+		const headers = commit?.split('\n\n', 1)[0];
+		if (
+			!headers?.startsWith('tree ') ||
+			headers.split('\n').some((line) => line.startsWith('parent '))
+		) {
+			return null;
+		}
+		const committed = await runProofGit([
+			'--no-replace-objects',
+			'diff-tree',
+			'--root',
+			'--no-commit-id',
+			'--name-only',
+			'-r',
+			'-z',
+			expectedHead,
+		]);
+		if (committed === null) return null;
+		committedFiles = parseNulPaths(committed).filter(
+			(file) => !isSwarmRuntimePath(file),
+		);
+	}
+	// Check the branch as well as the SHA: a switch at the same commit must
+	// invalidate this proof. Use one shared deadline for the whole proof.
+	const latest = await runProofGit(statusArgs);
+	if (latest === null || filterSwarmRuntimePorcelain(latest) !== porcelain) {
 		return null;
 	}
-	return {
-		changedFiles,
-		committedFiles: parseNulPaths(committed).filter(
-			(file) => !isSwarmRuntimePath(file),
-		),
-	};
+	return { changedFiles, committedFiles };
 }
 
 /**

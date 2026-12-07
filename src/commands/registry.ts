@@ -752,9 +752,11 @@ export const COMMAND_REGISTRY = {
 	},
 	status: {
 		handler: async (ctx) =>
-			handleStatusCommand(ctx.directory, ctx.agents, ctx.sessionID, {
-				backgroundSubagents: ctx.backgroundSubagents,
-			}),
+			ctx.backgroundSubagents === undefined
+				? handleStatusCommand(ctx.directory, ctx.agents, ctx.sessionID)
+				: handleStatusCommand(ctx.directory, ctx.agents, ctx.sessionID, {
+						backgroundSubagents: ctx.backgroundSubagents,
+					}),
 		description:
 			'Show current swarm state (plus background-work health when hooks.background_subagents is enabled)',
 		category: 'core',

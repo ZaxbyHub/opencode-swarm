@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { findDelegationForCompletion } from '../../../src/background/pending-delegations';
+import { loadPluginConfigWithMetaAsync } from '../../../src/config/loader';
 import OpenCodeSwarm, {
 	overrideIndexInternalsForTest,
 } from '../../../src/index';
@@ -31,12 +32,15 @@ afterEach(() => {
 });
 
 async function initialize(
-	config: Record<string, unknown>,
+	config: Record<string, unknown> | string,
 	dialect: 'native-2.3' | 'legacy',
 ) {
 	const configDir = join(directory, '.opencode');
 	mkdirSync(configDir);
-	writeFileSync(join(configDir, 'opencode-swarm.json'), JSON.stringify(config));
+	writeFileSync(
+		join(configDir, 'opencode-swarm.json'),
+		typeof config === 'string' ? config : JSON.stringify(config),
+	);
 	const input = {
 		client: {},
 		project: {},
@@ -67,9 +71,16 @@ function dispatchArgs() {
 test.each([
 	{},
 	{ hooks: {} },
-	{ unknown_option_fixture: true },
+	{ council: { typoField: 99 } },
 ])('omitted key admits and tracks a native call (%j)', async (config) => {
 	const hooks = await initialize(config, 'native-2.3');
+	if ('council' in config) {
+		expect(await loadPluginConfigWithMetaAsync(directory)).toMatchObject({
+			recovery: 'stripped_keys',
+			removedKeys: ['council.typoField'],
+			backgroundSubagentsOmitted: true,
+		});
+	}
 	const args = dispatchArgs();
 	await hooks['tool.execute.before']?.(invocation, { args });
 	await hooks['tool.execute.after']?.(
@@ -112,8 +123,15 @@ test('explicit false retains the native tracking refusal', async () => {
 	await expect(
 		hooks['tool.execute.before']?.(invocation, { args: dispatchArgs() }),
 	).rejects.toThrow(
-		/Explicit hooks\.background_subagents=false disables durable completion tracking/,
+		/(?:explicitly set|explicit) hooks\.background_subagents=false/i,
 	);
+});
+
+test('invalid configuration reports a repair hint when refusing dispatch', async () => {
+	const hooks = await initialize('{"hooks":', 'native-2.3');
+	await expect(
+		hooks['tool.execute.before']?.(invocation, { args: dispatchArgs() }),
+	).rejects.toThrow(/If Swarm reported a configuration error, repair it/);
 });
 
 test('omitted key retains the legacy background refusal', async () => {

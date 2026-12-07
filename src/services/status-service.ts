@@ -314,10 +314,9 @@ export interface StatusData {
 	 */
 	delegationLedgerHealth?: DelegationLedgerHealth;
 	/**
-	 * Issue #2104: opt-in background-work status. Populated ONLY when
-	 * `hooks.background_subagents` is enabled — a disabled (default) feature
-	 * adds no section and no output. All reads are bounded (recovery scan +
-	 * bounded reservation store + health artifact); over-bound or corrupt
+	 * Issue #2104: background-work status when tracking is enabled for this
+	 * host. A disabled setting adds no section or output. Reads are bounded
+	 * across recovery, reservations, and health data. Over-bound or corrupt
 	 * stores surface as typed uncertainty, never partially-trusted counts.
 	 */
 	backgroundWork?: BackgroundWorkStatus;
@@ -833,10 +832,8 @@ export async function getStatusData(
 		status.learningHealth = undefined;
 	}
 
-	// Issue #2104: opt-in background-work section. Gated on
-	// hooks.background_subagents — when the feature is disabled (the default)
-	// this adds no section and no output. The maintenance pass is maintenance
-	// point P4: bounded with a tight lock so status stays fast even when the
+	// Issue #2104: the effective tracking setting gates the background-work
+	// section. Maintenance point P4 uses a tight lock so status stays fast when the
 	// stores are contended.
 	const backgroundSubagentsEnabled =
 		options?.backgroundSubagents ??
@@ -1513,9 +1510,8 @@ export function formatStatusMarkdown(status: StatusData): string {
 		}
 	}
 
-	// Issue #2104: opt-in background-work section. Present ONLY when
-	// hooks.background_subagents is enabled — the collector is config-gated,
-	// so a disabled (default) feature renders nothing here.
+	// Issue #2104: the background-work section is present only when the
+	// effective tracking setting enables its collector.
 	const backgroundWork = status.backgroundWork;
 	if (backgroundWork) {
 		lines.push(...renderBackgroundWorkLines(backgroundWork));
@@ -1524,7 +1520,7 @@ export function formatStatusMarkdown(status: StatusData): string {
 	return lines.join('\n');
 }
 
-/** Issue #2104: render the opt-in background-work section. */
+/** Issue #2104: render background-work status. */
 function renderBackgroundWorkLines(
 	backgroundWork: BackgroundWorkStatus,
 ): string[] {
@@ -1718,7 +1714,7 @@ export async function handleStatusCommand(
 				...renderCoordinationStatus(statusData.coordination),
 			].join('\n');
 		}
-		// Issue #2104: the opt-in background-work section stays visible without
+		// Issue #2104: the background-work section stays visible without
 		// a plan — an orphaned reservation is most interesting exactly then.
 		if (statusData.backgroundWork) {
 			const lines = ['No active swarm plan found.'];

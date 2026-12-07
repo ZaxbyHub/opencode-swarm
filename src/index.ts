@@ -4081,7 +4081,7 @@ async function initializeOpenCodeSwarm(
 
 		// Observe and ingest trusted background-subagent terminal signals. Errors
 		// are caught locally so completion handling can never block event delivery
-		// or plugin load. The observer is opt-in and fail-closed.
+		// or plugin load. The observer is gated by the effective tracking setting.
 		event: async (input: { event: unknown }): Promise<void> => {
 			try {
 				const rememberedUsage = rememberAssistantUsageEvent(input);

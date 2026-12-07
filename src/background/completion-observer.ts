@@ -2919,7 +2919,7 @@ async function settleCoder(
 		const declaredFiles = context.declaredFiles;
 		const unbornChanges =
 			baseline.gitHead === null
-				? changesSinceUnbornLaunch(directory, baseline, current.gitHead)
+				? await changesSinceUnbornLaunch(directory, baseline, current.gitHead)
 				: null;
 		const unbornDelta =
 			unbornChanges &&

@@ -13,6 +13,7 @@ import {
 	findDelegationForCompletion,
 	maintainBackgroundDelegations,
 } from '../../../src/background/pending-delegations';
+import { _internals as snapshotInternals } from '../../../src/background/workspace-snapshot';
 import type { PluginConfig } from '../../../src/config';
 import { readTaskEvidence } from '../../../src/gate-evidence';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
@@ -70,6 +71,7 @@ describe('issue #4084 native coder settlement', () => {
 	const realMarkPending =
 		observerInternals.markLegacyCoderSettlementTransferPending;
 	const realSleep = observerInternals.sleep;
+	const realSnapshotSpawn = snapshotInternals.bunSpawn;
 
 	beforeEach(() => {
 		resetSwarmState();
@@ -87,6 +89,7 @@ describe('issue #4084 native coder settlement', () => {
 	});
 
 	afterEach(() => {
+		snapshotInternals.bunSpawn = realSnapshotSpawn;
 		clearTrackedNativeChildrenForTests();
 		observerInternals.transferCoderSettlementToBackground = realTransfer;
 		observerInternals.markLegacyCoderSettlementTransferPending =
@@ -104,6 +107,7 @@ describe('issue #4084 native coder settlement', () => {
 		'switched',
 		'first-commit',
 		'foreign-commit',
+		'switch-during-proof',
 	] as const)('native 2.3 settlement with a %s branch', async (scenario) => {
 		if (scenario === 'seeded')
 			git(directory, [
@@ -187,13 +191,27 @@ describe('issue #4084 native coder settlement', () => {
 		fs.writeFileSync(path.join(directory, 'src', 'feature.ts'), 'feature\n');
 		if (scenario === 'switched')
 			git(directory, ['symbolic-ref', 'HEAD', 'refs/heads/other']);
-		if (scenario === 'first-commit' || scenario === 'foreign-commit') {
+		if (
+			scenario === 'first-commit' ||
+			scenario === 'foreign-commit' ||
+			scenario === 'switch-during-proof'
+		) {
 			git(directory, ['add', 'src/feature.ts']);
 			if (scenario === 'foreign-commit') {
 				fs.writeFileSync(path.join(directory, 'foreign.txt'), 'foreign\n');
 				git(directory, ['add', 'foreign.txt']);
 			}
 			git(directory, ['commit', '-m', 'test: first commit']);
+		}
+		let switchedDuringProof = false;
+		if (scenario === 'switch-during-proof') {
+			snapshotInternals.bunSpawn = (args, options) => {
+				if (args.includes('diff-tree') && args.includes('--root')) {
+					git(directory, ['switch', '-c', 'other-at-same-commit']);
+					switchedDuringProof = true;
+				}
+				return realSnapshotSpawn(args, options);
+			};
 		}
 		const observer = createBackgroundCompletionObserver({
 			config: { enabled: true },
@@ -224,7 +242,13 @@ describe('issue #4084 native coder settlement', () => {
 			await findDelegationForCompletion(directory, 'ses_native_coder')
 		)?.record;
 		expect(settled?.terminalResult?.status).toBe('completed');
-		if (scenario === 'switched' || scenario === 'foreign-commit') {
+		if (
+			scenario === 'switched' ||
+			scenario === 'foreign-commit' ||
+			scenario === 'switch-during-proof'
+		) {
+			if (scenario === 'switch-during-proof')
+				expect(switchedDuringProof).toBe(true);
 			expect(settled?.coderSettlement?.state).toBe('preserved');
 			expect(readLegacyWal(directory).state).toBe('DISPATCHED');
 			return;

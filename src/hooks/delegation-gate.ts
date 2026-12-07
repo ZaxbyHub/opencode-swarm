@@ -5372,9 +5372,9 @@ export function createDelegationGateHook(
 			if (nativeV2AsyncSubagents) {
 				throw new Error(
 					'SWARM_V2_NATIVE_ASYNC_REQUIRES_TRACKING: OpenCode 2.3.x always launches native subagents in the background. ' +
-						'Explicit hooks.background_subagents=false disables durable completion tracking. ' +
-						'Set hooks.background_subagents=true in the effective Swarm configuration, ' +
-						'then restart OpenCode so BOTH the gate and backgroundCompletionObserver are initialized; ' +
+						'Durable completion tracking is disabled for this session. ' +
+						'Remove an explicitly set hooks.background_subagents=false or set it to true. ' +
+						'If Swarm reported a configuration error, repair it. Restart OpenCode before retrying; ' +
 						'the dispatch was not started.',
 				);
 			}
