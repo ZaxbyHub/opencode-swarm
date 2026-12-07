@@ -411,8 +411,9 @@ describe('ci.yml integration — coverage gate bounded retry (issue #1782 parity
 		expect(m).not.toBeNull();
 		const seconds = Number(m?.[1]);
 		expect(seconds).toBeGreaterThanOrEqual(120);
-		// Three attempts of one hung file must leave room in the 60-minute job.
-		expect(seconds * 3).toBeLessThanOrEqual(20 * 60);
+		// Three hung attempts (each up to seconds + the 10 s kill grace) must
+		// stay a bounded fraction of the 60-minute job.
+		expect((seconds + 10) * 3).toBeLessThanOrEqual(20 * 60);
 		const whileStart = coverageGateScript.indexOf('while true; do');
 		const doneIdx = coverageGateScript.indexOf('\n\tdone\n', whileStart);
 		expect(doneIdx).toBeGreaterThan(whileStart);

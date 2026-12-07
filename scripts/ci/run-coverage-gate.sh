@@ -194,7 +194,12 @@ cp gated-tests.txt ".swarm/coverage-gate/shard-${shard_index:-all}-expected-file
 }
 
 # Per-file, per-attempt wall-clock ceiling in seconds (see the timeout call
-# in the retry loop). Healthy files take well under a minute here.
+# in the retry loop). The slowest healthy file measured 160 s on the
+# self-hosted pool (tests/unit/host/v2/dual-shape-parity.test.ts, merge-group
+# run 47722094426, 2026-12-07), so 300 s keeps ~1.9x headroom. One file that
+# hangs on all three attempts costs ~15.5 min, which can still exceed the job
+# ceiling on the slowest shard; it fails either way, but now with an
+# annotation naming the file instead of a bare cancellation.
 coverage_file_timeout_s=300
 failed=0
 index=0
@@ -218,7 +223,8 @@ while IFS= read -r test_file; do
 	# With the shard matrix's job-level timeout (60 minutes; see ci.yml and
 	# docs/ci/merge-queue-policy.md "Coverage shard job ceiling") and the whole
 	# partition run per-file under `--isolate --coverage`, each shard measured
-	# 29-45 minutes on the self-hosted pool on 2026-11-29. Either way
+	# 29-45 minutes on the self-hosted pool on 2026-11-29 (29.6-47.6 on
+# 2026-12-07, run 47722094426). Either way
 	# the stake is the same: unlike a PR-branch unit shard, a single transient
 	# flake here evicts the whole PR from the queue with no chance to
 	# self-heal — a requeue costs a full ~30-60 min re-run.
