@@ -401,6 +401,30 @@ describe('ci.yml integration — coverage gate bounded retry (issue #1782 parity
 		);
 	});
 
+	test('coverage helper bounds each attempt with a process wall clock inside the retry loop', () => {
+		// bun --timeout bounds individual tests, not the process. A file that
+		// hangs outside a test ran until the 60-minute job ceiling and evicted
+		// the PR from the merge queue (plan-sync-worker.test.ts on PRs #4044,
+		// #4061, #4078). The timeout wrapper turns that hang into a retried
+		// failed attempt.
+		const m = coverageGateScript.match(/\ncoverage_file_timeout_s=(\d+)\n/);
+		expect(m).not.toBeNull();
+		const seconds = Number(m?.[1]);
+		expect(seconds).toBeGreaterThanOrEqual(120);
+		// Three attempts of one hung file must leave room in the 60-minute job.
+		expect(seconds * 3).toBeLessThanOrEqual(20 * 60);
+		const whileStart = coverageGateScript.indexOf('while true; do');
+		const doneIdx = coverageGateScript.indexOf('\n\tdone\n', whileStart);
+		expect(doneIdx).toBeGreaterThan(whileStart);
+		const loopBody = coverageGateScript.slice(whileStart, doneIdx);
+		expect(loopBody).toContain(
+			'timeout -k 10 "$coverage_file_timeout_s" bun test --isolate --coverage',
+		);
+		expect(loopBody).toContain(
+			'if [ "$exit_code" -eq 124 ] || [ "$exit_code" -eq 137 ]; then',
+		);
+	});
+
 	test('coverage helper does NOT use `let` for the retry counter (set -euo pipefail would kill the script on a 0 result)', () => {
 		expect(coverageGateScript).not.toMatch(/(^|\n)\t*let\s/);
 		expect(coverageGateScript).toContain('retry_num=$((retry_num + 1))');

@@ -193,6 +193,9 @@ cp gated-tests.txt ".swarm/coverage-gate/shard-${shard_index:-all}-expected-file
 	exit 1
 }
 
+# Per-file, per-attempt wall-clock ceiling in seconds (see the timeout call
+# in the retry loop). Healthy files take well under a minute here.
+coverage_file_timeout_s=300
 failed=0
 index=0
 while IFS= read -r test_file; do
@@ -232,7 +235,15 @@ while IFS= read -r test_file; do
 		rm -rf coverage
 		mkdir -p coverage
 		exit_code=0
-		bun test --isolate --coverage --coverage-reporter=lcov --timeout 60000 "$test_file" > "$tmpout" 2>&1 || exit_code=$?
+		# Per-attempt wall clock. bun --timeout bounds each test, not the process:
+		# a file that hangs outside a test (e.g. a watcher that never tears down)
+		# would otherwise run until the 60-minute job ceiling kills the whole
+		# shard and evicts the PR from the merge queue. timeout exits 124 (137
+		# after -k) so the hang becomes an ordinary failed attempt and is retried.
+		timeout -k 10 "$coverage_file_timeout_s" bun test --isolate --coverage --coverage-reporter=lcov --timeout 60000 "$test_file" > "$tmpout" 2>&1 || exit_code=$?
+		if [ "$exit_code" -eq 124 ] || [ "$exit_code" -eq 137 ]; then
+			echo "::warning file=${test_file}::Coverage attempt exceeded ${coverage_file_timeout_s}s wall clock and was killed (exit ${exit_code}): ${test_file}"
+		fi
 		coverage_ready=0
 		if [ "$exit_code" -eq 0 ]; then
 			# Bun can flush lcov.info just after the test process exits. Wait a
