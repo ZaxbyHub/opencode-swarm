@@ -23,8 +23,8 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
 
-// The shipped default of the phase gate; restored after every test so the
-// phase-1 tests pin the real default.
+// The shipped default of the phase gate (true since phase 2, follow-up
+// #4070); restored after every test so the gate-off test stays hermetic.
 const SHIPPED_GATE = _internals.persistTerminalIngestionReason;
 
 const PARENT = 'ses_reason_parent';
@@ -133,9 +133,11 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 
 		const record = findByCorrelationId(directory, 'ses_reason_fail');
 		expect(record?.ingestion?.outcome).toBe('rejected');
-		// Phase 1: nothing durable (an older build would refuse the row)...
-		expect(record?.ingestion?.lastReason).toBeUndefined();
-		// ...but the live advisory names the reason. E12: a terminal
+		// Phase 2 (shipped): the durable row carries the bounded reason...
+		expect(record?.ingestion?.lastReason).toBe(
+			'background reviewer rejected task 2.1',
+		);
+		// ...and the live advisory names it. E12: a terminal
 		// rejection is "rejected: <reason>", not a generic "ingestion
 		// failed". E07: the reason itself reaches the advisory.
 		const message = record?.advisoryInbox?.message ?? '';
@@ -161,13 +163,16 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 
 		const record = findByCorrelationId(directory, 'ses_reason_skip');
 		expect(record?.ingestion?.outcome).toBe('skipped');
-		expect(record?.ingestion?.lastReason).toBeUndefined();
+		expect(record?.ingestion?.lastReason).toMatch(
+			/background test_engineer skipped task 2[.]2/,
+		);
 		const message = record?.advisoryInbox?.message ?? '';
 		expect(message).toContain('skipped (tests not run)');
 		expect(message).toMatch(/: background [a-z_]+ skipped task 2[.]2/);
 	});
 
-	test('phase 1: the replay arm has no durable reason to echo and stays unchanged (E06)', async () => {
+	test('gate off (phase-1 rollback shape): the replay arm has no durable reason to echo and stays unchanged (E06)', async () => {
+		_internals.persistTerminalIngestionReason = false;
 		await seedStageB(directory, 'reviewer', '2.3', 'ses_reason_replay');
 		const body =
 			'<task_result>[REVIEWED] | 2.3 | REJECTED | replayed</task_result>';
@@ -196,8 +201,7 @@ describe('completion observer — parent advisory names the Stage-B rejection re
 		expect(message).not.toContain('preserved across replay):');
 	});
 
-	test('phase 2 gate flipped: the replay arm echoes the durable reason (E06)', async () => {
-		_internals.persistTerminalIngestionReason = true;
+	test('phase 2 (shipped default): the replay arm echoes the durable reason (E06)', async () => {
 		await seedStageB(directory, 'reviewer', '2.4', 'ses_reason_replay2');
 		const body =
 			'<task_result>[REVIEWED] | 2.4 | REJECTED | replayed</task_result>';

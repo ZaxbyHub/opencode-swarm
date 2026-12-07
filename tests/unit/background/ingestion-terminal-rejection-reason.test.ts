@@ -13,14 +13,16 @@
  * subagent message as success and discovered the missing gate hours later.
  *
  * These tests pin the widened F3 contract:
- *  - PHASE 1 (this release): a terminal-negative consumed commit
- *    (rejected/stale/skipped) persists NO reason, because builds older than
- *    the relaxed reader reject a consumed row carrying lastReason; the reason
- *    reaches the parent advisory instead. The reader already accepts the
- *    phase-2 shape;
- *  - PHASE 2 (_internals.persistTerminalIngestionReason = true): the commit
- *    persists the bounded reason on the same atomic write as the consumed
- *    flip;
+ *  - PHASE 2 (shipped, follow-up #4070): the write gate
+ *    (_internals.persistTerminalIngestionReason) defaults to `true`, so a
+ *    terminal-negative consumed commit (rejected/stale/skipped) persists
+ *    its bounded reason on the same atomic write as the consumed flip. The
+ *    forward-compatible reader shipped one release earlier (v7.206.2),
+ *    which is the one-release window the two-phase plan prescribed;
+ *  - GATE OFF (the phase-1 rollback shape, pinned explicitly for builds
+ *    that still run with the gate disabled): a terminal-negative consumed
+ *    commit persists NO reason — the reason reaches the parent advisory
+ *    instead. The reader accepts both shapes;
  *  - an accepted consumed commit still never carries one (schema-refinement
  *    parity — a success has no failure reason);
  *  - the retryable arm is unchanged;
@@ -50,8 +52,8 @@ import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 import { freezeClock } from '../../helpers/test-clock';
 
-// The shipped default of the phase gate; restored after every test so the
-// phase-1 tests pin the real default.
+// The shipped default of the phase gate (true since phase 2, follow-up
+// #4070); restored after every test so the gate-off tests stay hermetic.
 const SHIPPED_GATE = _internals.persistTerminalIngestionReason;
 
 const PARENT = 'ses-reject-parent';
@@ -59,7 +61,7 @@ const CORR = 'ses-reject-child';
 const ROUTE_BLOCKED_REASON =
 	"route receipt blocked before Stage-B evidence publication: this dispatch's routing faulted before its receipt persisted; a prior receipt does not authorize the background completion";
 
-describe('terminal-negative consumed commits: phase-1 write gate and forward-compatible reader', () => {
+describe('terminal-negative consumed commits: phase-2 write gate and forward-compatible reader', () => {
 	let directory = '';
 	let cleanup: () => void;
 	let restoreClock: () => void;
@@ -138,7 +140,17 @@ describe('terminal-negative consumed commits: phase-1 write gate and forward-com
 		return token!;
 	};
 
-	test('phase 1: a rejected consumed commit persists NO reason (rollback-safe write)', async () => {
+	test('phase 2 shipped: the write gate defaults to true', () => {
+		// The flip itself is the contract (follow-up #4070): without this pin
+		// a silent revert of the gate would leave every terminal-negative
+		// rejection undiagnosable from the store again (2026-12-07 field
+		// incident: l34 consumed a reviewer rejection with a reason the
+		// advisory carried but the durable ledger dropped).
+		expect(_internals.persistTerminalIngestionReason).toBe(true);
+	});
+
+	test('gate off (phase-1 rollback shape): a rejected consumed commit persists NO reason', async () => {
+		_internals.persistTerminalIngestionReason = false;
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -155,11 +167,13 @@ describe('terminal-negative consumed commits: phase-1 write gate and forward-com
 		expect(record?.ingestion?.state).toBe('consumed');
 		expect(record?.ingestion?.outcome).toBe('rejected');
 		// Base-compatible shape: an older build's strict schema refuses a
-		// consumed ingestion carrying lastReason, so phase 1 writes none.
+		// consumed ingestion carrying lastReason, so the gate-off writer
+		// persists none (the reason still reaches the parent advisory).
 		expect(record?.ingestion?.lastReason).toBeUndefined();
 	});
 
-	test('phase 1: a stale consumed commit persists no reason either', async () => {
+	test('gate off (phase-1 rollback shape): a stale consumed commit persists no reason either', async () => {
+		_internals.persistTerminalIngestionReason = false;
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -172,8 +186,7 @@ describe('terminal-negative consumed commits: phase-1 write gate and forward-com
 		expect(record?.ingestion?.lastReason).toBeUndefined();
 	});
 
-	test('phase 2 gate flipped: a rejected consumed commit persists the bounded reason', async () => {
-		_internals.persistTerminalIngestionReason = true;
+	test('phase 2 (shipped default): a rejected consumed commit persists the bounded reason', async () => {
 		await seedClaimableCoderRecord();
 		const token = await claimToken();
 
@@ -328,8 +341,8 @@ describe('terminal-negative consumed commits: phase-1 write gate and forward-com
 		};
 
 		// Reader forward-compat (phase 1 reader, phase 2 writer): a consumed
-		// REJECTED row carrying lastReason, as the next release will write,
-		// parses.
+		// REJECTED row carrying lastReason, exactly as the phase-2 writer
+		// persists it, parses.
 		rewrite((ingestion) => {
 			ingestion.lastReason = 'route blocked';
 		});
