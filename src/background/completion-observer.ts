@@ -2921,19 +2921,22 @@ async function settleCoder(
 			baseline.gitHead === null
 				? await changesSinceUnbornLaunch(directory, baseline, current.gitHead)
 				: null;
+		const unbornFiles = unbornChanges
+			? [
+					...new Set([
+						...unbornChanges.changedFiles,
+						...unbornChanges.committedFiles,
+					]),
+				]
+			: null;
 		const unbornDelta =
-			unbornChanges &&
+			unbornFiles &&
 			declaredFiles &&
 			declaredFiles.length > 0 &&
-			unbornChanges.committedFiles.every((file) =>
+			unbornFiles.every((file) =>
 				isInDeclaredScope(file, declaredFiles, directory),
 			)
-				? [
-						...new Set([
-							...unbornChanges.changedFiles,
-							...unbornChanges.committedFiles,
-						]),
-					]
+				? unbornFiles
 				: null;
 		const repositoryDelta =
 			unbornDelta ?? changedFilesSinceSnapshot(directory, baseline);
@@ -2945,20 +2948,22 @@ async function settleCoder(
 				: null;
 		const staleReason = !sameProjectRoot(baseline.directory, directory)
 			? 'shared-root directory identity changed'
-			: unbornDelta === null &&
-					!coderOwnHeadMovementWithinScope(
-						directory,
-						baseline.gitHead ?? null,
-						current.gitHead ?? null,
-						declaredFiles,
-					)
-				? 'shared-root HEAD changed before coder completion'
-				: baseline.prHeadSha !== null &&
-						current.prHeadSha !== baseline.prHeadSha
-					? 'shared-root PR head changed before coder completion'
-					: observedFiles === null
-						? 'shared-root coder files could not be attributed to a non-empty declared scope'
-						: null;
+			: unbornFiles !== null && unbornDelta === null
+				? 'shared-root unborn changes could not be attributed to the declared scope'
+				: unbornDelta === null &&
+						!coderOwnHeadMovementWithinScope(
+							directory,
+							baseline.gitHead ?? null,
+							current.gitHead ?? null,
+							declaredFiles,
+						)
+					? 'shared-root HEAD changed before coder completion'
+					: baseline.prHeadSha !== null &&
+							current.prHeadSha !== baseline.prHeadSha
+						? 'shared-root PR head changed before coder completion'
+						: observedFiles === null
+							? 'shared-root coder files could not be attributed to a non-empty declared scope'
+							: null;
 		if (staleReason || observedFiles === null) {
 			const preserved = await observerInternals.updateCoderSettlement(
 				directory,

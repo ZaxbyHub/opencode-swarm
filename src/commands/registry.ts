@@ -758,7 +758,7 @@ export const COMMAND_REGISTRY = {
 						backgroundSubagents: ctx.backgroundSubagents,
 					}),
 		description:
-			'Show current swarm state (plus background-work health when hooks.background_subagents is enabled)',
+			'Show current swarm state, including background-work health when tracking is active',
 		category: 'core',
 		clashesWithNativeCcCommand: '/status',
 		toolPolicy: 'agent',
@@ -1339,7 +1339,7 @@ export const COMMAND_REGISTRY = {
 	},
 	info: {
 		description:
-			'Show current swarm state (plus background-work health when hooks.background_subagents is enabled)',
+			'Show current swarm state, including background-work health when tracking is active',
 		category: 'core',
 		aliasOf: 'status',
 		deprecated: true,

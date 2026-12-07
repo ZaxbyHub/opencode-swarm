@@ -107,6 +107,8 @@ describe('issue #4084 native coder settlement', () => {
 		'switched',
 		'first-commit',
 		'foreign-commit',
+		'foreign-dirty',
+		'foreign-dirty-after-commit',
 		'switch-during-proof',
 	] as const)('native 2.3 settlement with a %s branch', async (scenario) => {
 		if (scenario === 'seeded')
@@ -194,6 +196,7 @@ describe('issue #4084 native coder settlement', () => {
 		if (
 			scenario === 'first-commit' ||
 			scenario === 'foreign-commit' ||
+			scenario === 'foreign-dirty-after-commit' ||
 			scenario === 'switch-during-proof'
 		) {
 			git(directory, ['add', 'src/feature.ts']);
@@ -202,6 +205,12 @@ describe('issue #4084 native coder settlement', () => {
 				git(directory, ['add', 'foreign.txt']);
 			}
 			git(directory, ['commit', '-m', 'test: first commit']);
+		}
+		if (
+			scenario === 'foreign-dirty' ||
+			scenario === 'foreign-dirty-after-commit'
+		) {
+			fs.writeFileSync(path.join(directory, 'outside-task.txt'), 'untracked\n');
 		}
 		let switchedDuringProof = false;
 		if (scenario === 'switch-during-proof') {
@@ -245,10 +254,17 @@ describe('issue #4084 native coder settlement', () => {
 		if (
 			scenario === 'switched' ||
 			scenario === 'foreign-commit' ||
+			scenario === 'foreign-dirty' ||
+			scenario === 'foreign-dirty-after-commit' ||
 			scenario === 'switch-during-proof'
 		) {
 			if (scenario === 'switch-during-proof')
 				expect(switchedDuringProof).toBe(true);
+			if (scenario.startsWith('foreign-')) {
+				expect(settled?.coderSettlement?.outcome?.reason).toContain(
+					'could not be attributed to the declared scope',
+				);
+			}
 			expect(settled?.coderSettlement?.state).toBe('preserved');
 			expect(readLegacyWal(directory).state).toBe('DISPATCHED');
 			return;
