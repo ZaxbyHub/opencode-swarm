@@ -34,7 +34,12 @@ import {
 import { loadPlanJsonOnly } from '../plan/manager';
 import { TOOL_NAME_SET } from '../tools/tool-metadata';
 import { log } from '../utils';
+import {
+	atomicWriteFileAnyRoot,
+	createExclusiveSwarmFileSync,
+} from '../utils/atomic-write';
 import { sameExistingFilesystemPath } from '../utils/filesystem-identity';
+import { deepMerge } from '../utils/merge';
 import { isCanonicalPathWithinRoot } from '../utils/path-security';
 
 const CONFIG_DOCTOR_MAX_CONFIG_FILE_BYTES = 102_400;
@@ -1105,7 +1110,10 @@ function atomicWriteFileSync(filePath: string, content: string): void {
 /**
  * Create a backup of the current config
  */
-export function createConfigBackup(directory: string): ConfigBackup | null {
+export function createConfigBackup(
+	directory: string,
+	projectOnly = false,
+): ConfigBackup | null {
 	const { userConfigPath, projectConfigPath } = getConfigPaths(directory);
 
 	// Try project config first (higher priority)
@@ -1114,7 +1122,12 @@ export function createConfigBackup(directory: string): ConfigBackup | null {
 
 	if (fs.existsSync(projectConfigPath)) {
 		try {
-			content = fs.readFileSync(projectConfigPath, 'utf-8');
+			content = projectOnly
+				? readBoundedRestoreText(
+						projectConfigPath,
+						CONFIG_DOCTOR_MAX_CONFIG_FILE_BYTES,
+					)
+				: fs.readFileSync(projectConfigPath, 'utf-8');
 		} catch (error) {
 			log('[ConfigDoctor] project config read failed', {
 				error: error instanceof Error ? error.message : String(error),
@@ -1123,7 +1136,7 @@ export function createConfigBackup(directory: string): ConfigBackup | null {
 	}
 
 	// Fall back to user config
-	if (content === null && fs.existsSync(userConfigPath)) {
+	if (!projectOnly && content === null && fs.existsSync(userConfigPath)) {
 		configPath = userConfigPath;
 		try {
 			content = fs.readFileSync(userConfigPath, 'utf-8');
@@ -1153,6 +1166,7 @@ export function createConfigBackup(directory: string): ConfigBackup | null {
 export function writeBackupArtifact(
 	directory: string,
 	backup: ConfigBackup,
+	createOnly = false,
 ): string {
 	const swarmDir = path.join(directory, '.swarm');
 	if (!fs.existsSync(swarmDir)) {
@@ -1175,6 +1189,23 @@ export function writeBackupArtifact(
 			(backup.content.length > 500 ? '...' : ''),
 	};
 
+	if (createOnly) {
+		for (let offset = 0; offset < 16; offset++) {
+			const createdAt = backup.createdAt + offset;
+			// The leading zero keeps safety copies distinct from Config Doctor's timestamp filenames.
+			const candidate = path.join(swarmDir, `config-backup-0${createdAt}.json`);
+			if (
+				createExclusiveSwarmFileSync(
+					candidate,
+					JSON.stringify({ ...artifact, createdAt }, null, 2),
+					{ mode: 0o600 },
+				)
+			) {
+				return candidate;
+			}
+		}
+		throw new Error('No unique config backup filename available');
+	}
 	atomicWriteFileSync(backupPath, JSON.stringify(artifact, null, 2));
 	return backupPath;
 }
@@ -1226,12 +1257,12 @@ export function restoreFromBackup(
 			// Content hash mismatch - may be corrupted
 			return null;
 		}
-		// For legacy hashes, log a warning but allow restore (backward compat)
-		// In production, consider migrating to SHA-256 on next write
-		log(
-			'[ConfigDoctor] Warning: restoring from backup with legacy numeric hash (pre-SHA-256). Consider re-backing up.',
-			{},
-		);
+		if (isLegacyHash) {
+			log(
+				'[ConfigDoctor] Warning: restoring from backup with legacy numeric hash (pre-SHA-256). Consider re-backing up.',
+				{},
+			);
+		}
 
 		// Determine where to write restored config
 		const targetPath = artifact.configPath;
@@ -1248,6 +1279,236 @@ export function restoreFromBackup(
 	} catch {
 		// Failed to parse or restore
 		return null;
+	}
+}
+
+/**
+ * Read an explicit restore input without allowing large, non-regular files.
+ * The caller also verifies the directory chain before opening it.
+ */
+function readBoundedRestoreText(filePath: string, maxBytes: number): string {
+	const named = fs.lstatSync(filePath);
+	if (!named.isFile()) {
+		throw new Error('Restore requires a regular file');
+	}
+	const fd = fs.openSync(
+		filePath,
+		fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
+	);
+	try {
+		const stat = fs.fstatSync(fd);
+		if (
+			!stat.isFile() ||
+			stat.dev !== named.dev ||
+			stat.ino !== named.ino ||
+			stat.size > maxBytes
+		) {
+			throw new Error(
+				'Restore input changed or exceeds the supported file size',
+			);
+		}
+		const buffer = Buffer.allocUnsafe(maxBytes + 1);
+		let length = 0;
+		while (length < buffer.length) {
+			const count = fs.readSync(
+				fd,
+				buffer,
+				length,
+				buffer.length - length,
+				null,
+			);
+			if (count === 0) break;
+			length += count;
+		}
+		if (length > maxBytes)
+			throw new Error('Restore input exceeds the supported file size');
+		return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+			buffer.subarray(0, length),
+		);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+export const CONFIG_BACKUP_BASENAME = /^config-backup-\d+\.json$(?![\s\S])/;
+
+type ProjectConfigRestoreResult =
+	| { ok: true; configPath: string; backupPath: string }
+	| { ok: false; error: string; backupPath?: string };
+
+/**
+ * Restore one verified project backup after protecting the existing config.
+ * The older restoreFromBackup API keeps its compatibility behavior.
+ */
+export async function restoreProjectConfigBackup(
+	directory: string,
+	backupName: string,
+): Promise<ProjectConfigRestoreResult> {
+	if (!CONFIG_BACKUP_BASENAME.test(backupName)) {
+		return {
+			ok: false,
+			error: 'Use a config-backup-<digits>.json filename from .swarm.',
+		};
+	}
+	const root = path.resolve(directory);
+	const swarmDir = path.join(root, '.swarm');
+	const backupFile = path.join(swarmDir, backupName);
+	const { projectConfigPath } = getConfigPaths(root);
+
+	let rootReal: string;
+	let artifact: Partial<ConfigBackup> | null;
+	try {
+		rootReal = fs.realpathSync(root);
+		if (
+			!fs.lstatSync(swarmDir).isDirectory() ||
+			!isCanonicalPathWithinRoot(swarmDir, rootReal) ||
+			!isCanonicalPathWithinRoot(backupFile, swarmDir)
+		) {
+			return {
+				ok: false,
+				error:
+					'The backup must be a regular file inside the project .swarm directory.',
+			};
+		}
+		// An artifact stores escaped JSON plus the preview and metadata.
+		const maxArtifactBytes = CONFIG_DOCTOR_MAX_CONFIG_FILE_BYTES * 6 + 8_192;
+		artifact = JSON.parse(readBoundedRestoreText(backupFile, maxArtifactBytes));
+	} catch {
+		return {
+			ok: false,
+			error:
+				'Could not read a valid backup JSON file from the project .swarm directory.',
+		};
+	}
+
+	if (
+		typeof artifact?.configPath !== 'string' ||
+		!path.isAbsolute(artifact.configPath) ||
+		(path.relative(projectConfigPath, artifact.configPath) !== '' &&
+			path.relative(
+				path.join(rootReal, '.opencode', 'opencode-swarm.json'),
+				artifact.configPath,
+			) !== '')
+	) {
+		return {
+			ok: false,
+			error: 'Only backups that target the project config can be restored.',
+		};
+	}
+	if (
+		typeof artifact.content !== 'string' ||
+		typeof artifact.contentHash !== 'string' ||
+		!/^[a-f0-9]{64}$/.test(artifact.contentHash) ||
+		computeHash(artifact.content) !== artifact.contentHash
+	) {
+		return {
+			ok: false,
+			error:
+				'The backup requires a verified SHA-256 hash. Legacy or altered backups cannot be restored.',
+		};
+	}
+	const restoredContent = artifact.content;
+
+	try {
+		if (
+			Buffer.byteLength(restoredContent, 'utf8') >
+			CONFIG_DOCTOR_MAX_CONFIG_FILE_BYTES
+		) {
+			return {
+				ok: false,
+				error: 'The backup content exceeds the project config size limit.',
+			};
+		}
+		const raw: unknown = JSON.parse(restoredContent.replace(/^\uFEFF/, ''));
+		if (
+			typeof raw !== 'object' ||
+			raw === null ||
+			Array.isArray(raw) ||
+			!PluginConfigSchema.safeParse(raw).success
+		) {
+			return {
+				ok: false,
+				error: 'The backup content does not match the project config schema.',
+			};
+		}
+		// Validate the raw project overlay using the loader's merge guard.
+		// Zod can strip unknown keys, so its parsed result would mask refusals.
+		deepMerge({}, raw as Record<string, unknown>);
+	} catch {
+		return {
+			ok: false,
+			error: 'The backup content is not valid project config JSON.',
+		};
+	}
+
+	const assertProjectTarget = (): fs.Stats => {
+		const stat = fs.lstatSync(projectConfigPath);
+		if (
+			!stat.isFile() ||
+			!fs.lstatSync(path.dirname(projectConfigPath)).isDirectory() ||
+			!isCanonicalPathWithinRoot(projectConfigPath, rootReal)
+		) {
+			throw new Error(
+				'The project config target is not a contained regular file',
+			);
+		}
+		return stat;
+	};
+
+	let backupPath: string | undefined;
+	try {
+		const current = assertProjectTarget();
+		const backup = createConfigBackup(root, true);
+		if (!backup) {
+			return {
+				ok: false,
+				error: 'Could not back up the current project config.',
+			};
+		}
+		if (
+			!fs.lstatSync(swarmDir).isDirectory() ||
+			!isCanonicalPathWithinRoot(swarmDir, rootReal)
+		) {
+			return {
+				ok: false,
+				error: 'The project backup directory changed during restore.',
+			};
+		}
+		backupPath = writeBackupArtifact(root, backup, true);
+		const validateTarget = () => {
+			const latest = assertProjectTarget();
+			if (
+				latest.dev !== current.dev ||
+				latest.ino !== current.ino ||
+				latest.mode !== current.mode ||
+				latest.uid !== current.uid ||
+				latest.gid !== current.gid ||
+				readBoundedRestoreText(
+					projectConfigPath,
+					CONFIG_DOCTOR_MAX_CONFIG_FILE_BYTES,
+				) !== backup.content
+			) {
+				throw new Error('The project config changed during restore');
+			}
+		};
+		await atomicWriteFileAnyRoot(projectConfigPath, restoredContent, {
+			mode: current.mode & 0o777,
+			posixMetadata: current,
+			validateTarget,
+			validateBeforeRename: validateTarget,
+		});
+		return { ok: true, configPath: projectConfigPath, backupPath };
+	} catch {
+		return backupPath
+			? {
+					ok: false,
+					error: 'Could not replace the project config safely.',
+					backupPath,
+				}
+			: {
+					ok: false,
+					error: 'Could not back up the current project config safely.',
+				};
 	}
 }
 

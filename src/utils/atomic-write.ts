@@ -743,6 +743,10 @@ export interface AtomicWriteOptions {
 	 * tick as the mutation syscalls — closes it.
 	 */
 	readonly validateTarget?: () => void;
+	/** Recheck target state before each rename attempt. */
+	readonly validateBeforeRename?: () => void;
+	/** Preserve ordinary POSIX permission bits, owner and group on publication. */
+	readonly posixMetadata?: Pick<fs.Stats, 'mode' | 'uid' | 'gid'>;
 }
 
 /**
@@ -804,9 +808,11 @@ export function renameSyncWithRetry(
 	tempPath: string,
 	targetPath: string,
 	delays: readonly number[] = RENAME_RETRY_DELAYS_MS,
+	validateBeforeRename?: () => void,
 ): void {
 	let lastError: unknown;
 	for (let attempt = 0; attempt <= delays.length; attempt++) {
+		validateBeforeRename?.();
 		try {
 			_internals.renameSync(tempPath, targetPath);
 			return;
@@ -890,7 +896,9 @@ function writeAtomicSync(
 	// previous target").
 	try {
 		try {
-			const fd = fs.openSync(tempPath, 'wx', options?.mode);
+			const metadata =
+				process.platform === 'win32' ? undefined : options?.posixMetadata;
+			const fd = fs.openSync(tempPath, 'wx', metadata ? 0o600 : options?.mode);
 			try {
 				let written = 0;
 				while (written < buffer.byteLength) {
@@ -900,6 +908,13 @@ function writeAtomicSync(
 						written,
 						buffer.byteLength - written,
 					);
+				}
+				if (metadata) {
+					const stat = fs.fstatSync(fd);
+					if (stat.uid !== metadata.uid || stat.gid !== metadata.gid) {
+						fs.fchownSync(fd, metadata.uid, metadata.gid);
+					}
+					fs.fchmodSync(fd, metadata.mode & 0o777);
 				}
 				if (options?.skipFsync !== true) {
 					try {
@@ -911,7 +926,12 @@ function writeAtomicSync(
 			} finally {
 				fs.closeSync(fd);
 			}
-			renameSyncWithRetry(tempPath, resolvedTarget);
+			renameSyncWithRetry(
+				tempPath,
+				resolvedTarget,
+				undefined,
+				options?.validateBeforeRename,
+			);
 		} finally {
 			// Exact finally cleanup of THIS invocation's temp only (no-op after a
 			// successful rename — ENOENT is swallowed).
