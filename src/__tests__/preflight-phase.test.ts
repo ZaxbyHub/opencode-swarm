@@ -126,3 +126,45 @@ describe('handlePreflightCommand phase derivation', () => {
 		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 1);
 	});
 });
+
+describe('handlePreflightCommand pre-plan readiness (clarify-preflight-readiness)', () => {
+	let tempDir: string;
+
+	beforeEach(async () => {
+		tempDir = path.join(
+			tmpdir(),
+			'preflight-phase-preplan-' +
+				Date.now() +
+				'-' +
+				Math.random().toString(36).slice(2),
+		);
+		// Real .swarm directory with an effective native spec but NO plan
+		// artifact: a genuine pre-plan state.
+		fs.mkdirSync(path.join(tempDir, '.swarm'), { recursive: true });
+		fs.writeFileSync(
+			path.join(tempDir, '.swarm', 'spec.md'),
+			'# Test Spec\n\nFR-001 MUST be covered by implementation evidence.\n',
+		);
+		mockLoadPlan.mockReset();
+		mockLoadPlan.mockResolvedValue(null);
+	});
+
+	afterEach(async () => {
+		try {
+			await fs.promises.rm(tempDir, { force: true, recursive: true });
+		} catch {
+			// Ignore cleanup errors
+		}
+	});
+
+	test('pre-plan command output fails with the exact pinned summary', async () => {
+		// The real (unspied) runPreflight runs here: the command surface must
+		// expose the pre-plan readiness failure, not an execution verdict.
+		const markdown = await handlePreflightCommand(tempDir, []);
+
+		expect(markdown).toContain('## Preflight Report');
+		expect(markdown).toContain('❌ FAIL');
+		expect(markdown).toContain('Execution not ready: no Swarm plan found');
+		expect(markdown).not.toContain('Preflight passed');
+	});
+});

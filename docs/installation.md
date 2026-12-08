@@ -925,6 +925,28 @@ All automation commands:
 - Log results to console
 - Store artifacts in `.swarm/`
 
+### Preflight Readiness States
+
+Preflight separates **planning readiness** from **execution readiness**. The
+plan-dependent checks (evidence, requirement coverage) cannot be evaluated
+before a Swarm plan exists, so preflight reports what must happen next
+instead of asserting execution readiness:
+
+| Plan store state | Effective spec | Overall | Report summary (exact) |
+|---|---|---|---|
+| No plan artifact (`.swarm/plan.json`, `plan.md`, `plan-ledger.jsonl` all absent) | present | `fail` | `Execution not ready: no Swarm plan found` |
+| Plan artifact present but unreadable or invalid | any | `fail` | `Execution not ready: Swarm plan is unreadable or invalid` |
+| No plan artifact | absent | unchanged aggregation | existing behaviour (coverage check skipped: no spec) |
+| Plan loaded | any | unchanged aggregation | existing behaviour (phase coverage gate enforced) |
+
+In the two pre-plan rows the requirement-coverage check is reported as a
+skipped **prerequisite diagnostic** (not a coverage result), and the overall
+verdict is forced to `fail` — a pre-plan state with an effective spec can
+never aggregate to a pass, including on the automated phase-boundary trigger
+path (its status-artifact outcome records `failure` with the same summary).
+With a loaded plan, the existing requirement-coverage failures (missing,
+malformed, or incomplete reports) still block execution readiness.
+
 ---
 
 ## Quality Gates Configuration (v6.9.0)

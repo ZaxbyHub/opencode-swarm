@@ -88,6 +88,73 @@ const MIN_CHECK_TIMEOUT_MS = 5000;
 /** Maximum allowed timeout per check (5 minutes) */
 const MAX_CHECK_TIMEOUT_MS = 300_000;
 
+/** Plan-store artifacts whose presence means a plan was attempted on disk. */
+const PLAN_ARTIFACT_NAMES = [
+	'plan.json',
+	'plan.md',
+	'plan-ledger.jsonl',
+] as const;
+
+/** Pinned pre-plan readiness summaries (clarify-preflight-readiness). */
+const READINESS_MESSAGE_NO_PLAN = 'Execution not ready: no Swarm plan found';
+const READINESS_MESSAGE_INVALID_PLAN =
+	'Execution not ready: Swarm plan is unreadable or invalid';
+
+/** Type of the plan value loadPlan may return (RuntimePlan | null). */
+type LoadedPlan = Awaited<ReturnType<typeof loadPlan>>;
+
+/**
+ * Plan-store state for preflight readiness:
+ * - 'loaded': loadPlan returned a usable plan.
+ * - 'absent': loadPlan returned null and NO plan artifact exists on disk —
+ *   a genuine pre-plan state.
+ * - 'invalid': loadPlan returned null (or threw) while at least one plan
+ *   artifact is present — the store is unreadable/invalid and is NOT a clean
+ *   pre-plan state (fail-closed).
+ */
+export type PlanReadinessState = 'loaded' | 'absent' | 'invalid';
+
+export interface PlanReadiness {
+	plan: LoadedPlan;
+	state: PlanReadinessState;
+}
+
+/**
+ * Resolve the plan-store state up front so plan-dependent checks (evidence,
+ * requirement coverage) can be evaluated — or diagnosed as not evaluable —
+ * before any coverage result is claimed (clarify-preflight-readiness).
+ *
+ * loadPlan returning null is ambiguous on its own: it is the same value for
+ * "no plan was ever created" and "the plan store is corrupt and every
+ * recovery rung failed". The on-disk artifact probe disambiguates: a present
+ * plan.json / plan.md / plan-ledger.jsonl with no loaded plan is an
+ * unreadable/invalid store. A throw from loadPlan is likewise invalid
+ * (fail-closed: absence could not be verified).
+ */
+async function resolvePlanReadiness(dir: string): Promise<PlanReadiness> {
+	let plan: LoadedPlan;
+	try {
+		plan = await loadPlan(dir);
+	} catch (error) {
+		log('[Preflight] Plan load failed; treating plan store as invalid', {
+			error: error instanceof Error ? error.message : String(error),
+		});
+		plan = null;
+	}
+	if (plan !== null) {
+		return { plan, state: 'loaded' };
+	}
+	const swarmDir = path.join(dir, '.swarm');
+	const artifactPresent = PLAN_ARTIFACT_NAMES.some((name) => {
+		try {
+			return fs.statSync(path.join(swarmDir, name)).isFile();
+		} catch {
+			return false;
+		}
+	});
+	return { plan: null, state: artifactPresent ? 'invalid' : 'absent' };
+}
+
 /** Default configuration */
 const DEFAULT_CONFIG: Required<PreflightConfig> = {
 	checkTimeoutMs: 60000,
@@ -655,14 +722,19 @@ async function runSecretsCheck(
 /**
  * Run evidence completeness check
  */
-async function runEvidenceCheck(dir: string): Promise<PreflightCheckResult> {
+async function runEvidenceCheck(
+	dir: string,
+	plan?: LoadedPlan,
+): Promise<PreflightCheckResult> {
 	const startTime = Date.now();
 
 	try {
-		// Load plan to get completed tasks
-		const plan = await loadPlan(dir);
+		// Load plan to get completed tasks. runPreflight threads in the
+		// plan it already resolved for readiness so loadPlan runs once per
+		// preflight invocation; direct callers keep the legacy load.
+		const loadedPlan = plan === undefined ? await loadPlan(dir) : plan;
 
-		if (!plan) {
+		if (!loadedPlan) {
 			return {
 				type: 'evidence',
 				status: 'skip',
@@ -674,7 +746,7 @@ async function runEvidenceCheck(dir: string): Promise<PreflightCheckResult> {
 
 		// Get completed task IDs
 		const completedTaskIds: string[] = [];
-		for (const phase of plan.phases) {
+		for (const phase of loadedPlan.phases) {
 			for (const task of phase.tasks) {
 				if (task.status === 'completed') {
 					completedTaskIds.push(task.id);
@@ -1079,6 +1151,14 @@ export async function runPreflight(
 		},
 	});
 
+	// Resolve plan readiness BEFORE the plan-dependent checks. A pre-plan
+	// repository with an effective spec must NEVER aggregate to a pass
+	// (clarify-preflight-readiness): readiness failures force the overall
+	// verdict with the exact pinned summary, and the loaded plan is threaded
+	// into the evidence check so loadPlan runs once per preflight invocation.
+	const readiness = await _internals.resolvePlanReadiness(validatedDir);
+	const effectiveSpec = _internals.readEffectiveSpecSync(validatedDir);
+
 	const checks: PreflightCheckResult[] = [];
 
 	// Run lint check
@@ -1133,7 +1213,10 @@ export async function runPreflight(
 	// Run evidence check (unless skipped)
 	if (!cfg.skipEvidence) {
 		log('[Preflight] Running evidence check...');
-		const evidenceResult = await _internals.runEvidenceCheck(validatedDir);
+		const evidenceResult = await _internals.runEvidenceCheck(
+			validatedDir,
+			readiness.plan,
+		);
 		checks.push(evidenceResult);
 		log(
 			`[Preflight] Evidence check: ${evidenceResult.status} ${evidenceResult.message}`,
@@ -1146,12 +1229,32 @@ export async function runPreflight(
 		});
 	}
 
-	// Run requirement coverage check
+	// Run requirement coverage check. Requirement coverage is plan-dependent
+	// (the report is phase-scoped to the plan), so when no usable plan
+	// exists it is NOT evaluated: the row carries a prerequisite diagnostic
+	// instead of a coverage result (clarify-preflight-readiness). The
+	// overall verdict is forced to fail by the readiness branch below —
+	// skipping this row alone would let the aggregate pass.
 	log('[Preflight] Running requirement coverage check...');
-	const reqCoverageResult = await _internals.runRequirementCoverageCheck(
-		validatedDir,
-		phase,
-	);
+	const reqCoverageStart = Date.now();
+	let reqCoverageResult: PreflightCheckResult;
+	if (readiness.state !== 'loaded' && effectiveSpec !== null) {
+		reqCoverageResult = {
+			type: 'req_coverage',
+			status: 'skip',
+			message:
+				readiness.state === 'invalid'
+					? 'Requirement coverage not evaluable: Swarm plan is unreadable or invalid'
+					: 'Requirement coverage not evaluable before a plan exists: no Swarm plan found',
+			details: { reason: readiness.state },
+			durationMs: Date.now() - reqCoverageStart,
+		};
+	} else {
+		reqCoverageResult = await _internals.runRequirementCoverageCheck(
+			validatedDir,
+			phase,
+		);
+	}
 	checks.push(reqCoverageResult);
 	log(
 		`[Preflight] Requirement coverage check: ${reqCoverageResult.status} ${reqCoverageResult.message}`,
@@ -1185,7 +1288,18 @@ export async function runPreflight(
 	let overall: PreflightReport['overall'];
 	let message: string;
 
-	if (errorChecks > 0) {
+	// Readiness failures take precedence over check aggregation: in a
+	// pre-plan (or invalid-plan) state the plan-dependent results are not
+	// execution evidence, so the pinned readiness summary is the report
+	// summary and the verdict is fail. Check rows keep their individual
+	// statuses so no information is lost.
+	if (readiness.state === 'invalid') {
+		overall = 'fail';
+		message = READINESS_MESSAGE_INVALID_PLAN;
+	} else if (readiness.state === 'absent' && effectiveSpec !== null) {
+		overall = 'fail';
+		message = READINESS_MESSAGE_NO_PLAN;
+	} else if (errorChecks > 0) {
 		overall = 'fail';
 		message = `Preflight failed with ${errorChecks} error(s)`;
 	} else if (failedChecks > 0) {
@@ -1308,6 +1422,8 @@ export const _internals: {
 	runSecretsCheck: typeof runSecretsCheck;
 	runEvidenceCheck: typeof runEvidenceCheck;
 	runRequirementCoverageCheck: typeof runRequirementCoverageCheck;
+	resolvePlanReadiness: typeof resolvePlanReadiness;
+	readEffectiveSpecSync: typeof readEffectiveSpecSync;
 } = {
 	runPreflight,
 	formatPreflightMarkdown,
@@ -1324,4 +1440,6 @@ export const _internals: {
 	runSecretsCheck,
 	runEvidenceCheck,
 	runRequirementCoverageCheck,
+	resolvePlanReadiness,
+	readEffectiveSpecSync,
 } as const;
