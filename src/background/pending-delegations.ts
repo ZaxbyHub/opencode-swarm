@@ -839,8 +839,9 @@ export interface BackgroundDelegationIngestion {
 	 * Preserved across a later claim (the next commit either overwrites it or
 	 * the claim's lease expires without one). A consumed commit persists a
 	 * reason only for a TERMINAL-NEGATIVE outcome (rejected/stale/skipped),
-	 * and only once _internals.persistTerminalIngestionReason is flipped
-	 * (phase 2); an accepted consumed commit never carries one.
+	 * gated by _internals.persistTerminalIngestionReason (phase 2 shipped —
+	 * the gate remains as the phase-1 rollback test seam); an accepted
+	 * consumed commit never carries one.
 	 */
 	lastReason?: string;
 }
@@ -1202,9 +1203,8 @@ const DelegationIngestionSchema = z
 		// F3 observability + 2026-12-05 field incident (3.9 Reviewer-Slot-2):
 		// the last-failure reason belongs to the claimed/retryable states AND
 		// to a consumed TERMINAL-NEGATIVE row (rejected/stale/skipped). This
-		// READER accepts the latter ahead of the writer (phase 2 of the
-		// rollout, _internals.persistTerminalIngestionReason) so a build with
-		// this reader can read rows the next release writes. A consumed
+		// reader shipped ahead of the writer in v7.206.2 (phase 1); the writer
+		// now persists it too (phase 2, follow-up #4070). A consumed
 		// ACCEPTED or outcome-less row never carries one (a success has no
 		// failure reason).
 		if (
@@ -5815,16 +5815,18 @@ export const _internals = {
 	readRetryDelayMs: DELEGATION_READ_RETRY_DELAY_MS,
 	/**
 	 * Two-phase rollout gate for the durable terminal-negative ingestion
-	 * reason. The READER (DelegationIngestionSchema) already accepts
-	 * `lastReason` on a consumed rejected/stale/skipped row, but builds older
-	 * than that reader reject such a row (strict schema) and would fail every
-	 * delegation write closed after a rollback. Phase 1 (this release) keeps
-	 * this `false`: consumed commits persist no reason (base behaviour) while
-	 * the parent advisory still carries it. Phase 2 (follow-up, one release
-	 * later, once the forward-compatible reader has shipped) flips it to
-	 * `true`. Also the test seam that exercises the phase-2 write path.
+	 * reason. Phase 1 (v7.206.2) shipped only the forward-compatible READER
+	 * (DelegationIngestionSchema accepts `lastReason` on a consumed
+	 * rejected/stale/skipped row) so a later writer could not strand older
+	 * builds. Phase 2 (shipped, #4066/#4070) flips the WRITER: a
+	 * consumed terminal-negative commit persists its bounded reason on the
+	 * same atomic write as the consumed flip. Builds older than the phase-1
+	 * reader still reject such a row (strict schema) — rolling back past the
+	 * v7.206.2 reader is therefore no longer write-safe, which is exactly the
+	 * one-release window the two-phase plan prescribed. Also the test seam
+	 * that exercises the gate-off (phase-1 rollback) write path.
 	 */
-	persistTerminalIngestionReason: false,
+	persistTerminalIngestionReason: true,
 	/** Test-only seam for the delegation_read_uncertain emit registry. */
 	delegationReadUncertainEmitCooldownMs:
 		DELEGATION_READ_UNCERTAIN_EMIT_COOLDOWN_MS,
@@ -6081,7 +6083,7 @@ function boundedIngestionReason(
 	reason: string | undefined,
 ): string | undefined {
 	if (reason === undefined) return undefined;
-	// Single-line, control/bidi-stripped (defense in depth: the reason is
+	// Single-line, control/bidi chars replaced with '?' (defense in depth: the reason is
 	// echoed into the parent advisory). No length cap here — the code-point
 	// safe cut below owns the bound.
 	const cleaned = sanitizeDiagnosticText(reason, Number.MAX_SAFE_INTEGER);
@@ -6111,7 +6113,7 @@ export async function recordDelegationIngestionResult(
 	options: {
 		now?: number;
 		outcome?: DurableIngestionOutcome;
-		/** Reason of a retryable commit (bounded); persisted on a consumed commit only in phase 2; see lastReason. */
+		/** Reason of a retryable commit (bounded); on a consumed terminal-negative commit it persists as `lastReason` (phase 2 shipped). */
 		reason?: string;
 	} = {},
 ): Promise<BackgroundDelegationRecord | null> {
@@ -6161,15 +6163,17 @@ export async function recordDelegationIngestionResult(
 				// schema refuses it). A consumed terminal-negative commit
 				// (rejected/stale/skipped; 2026-12-05 field incident, 3.9
 				// Reviewer-Slot-2) persists ONLY the reason its caller provided —
-				// never an inherited retryable one — and only once the phase-2
-				// gate is flipped.
+				// never an inherited retryable one — and only while
+				// persistTerminalIngestionReason is on (default since #4070).
 				const reasonProvided = boundedIngestionReason(options.reason);
 				const acceptedSuccess =
 					success &&
 					(options.outcome === undefined || options.outcome === 'accepted');
-				// Phase 1 of the two-phase rollout: a consumed terminal-negative
-				// commit persists its reason only once the gate is flipped (see
-				// _internals.persistTerminalIngestionReason).
+				// Phase 2 of the two-phase rollout (follow-up #4070, shipped after
+				// the v7.206.2 reader): a consumed terminal-negative commit
+				// persists ONLY the reason its caller provided — never an
+				// inherited retryable one. The gate-off branch below remains as
+				// the test seam for the phase-1 rollback shape.
 				const durableReason = acceptedSuccess
 					? undefined
 					: success
