@@ -1,5 +1,22 @@
 # Changelog
 
+## [7.207.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.2...v7.207.0) (2026-12-07)
+
+
+### Features
+
+* **config:** add human-only project backup restore ([6a8c920](https://github.com/ZaxbyHub/opencode-swarm/commit/6a8c920d7e5ec85bbebbd4812c3f42ffb56e5f00))
+
+
+### Bug Fixes
+
+* bound native settlement proof and clarify tracking refusal ([6de81f0](https://github.com/ZaxbyHub/opencode-swarm/commit/6de81f0a9522cbe041e48aef8c1d5887984434bb))
+* **issue-tracer:** close CARRY discharge fail-opens left after [#4021](https://github.com/ZaxbyHub/opencode-swarm/issues/4021) ([dacf4e2](https://github.com/ZaxbyHub/opencode-swarm/commit/dacf4e2252e50fa20c15ccf66f5ebb30efec6841))
+* refresh OpenCode v2 host contract to 2.4.3 ([b314c21](https://github.com/ZaxbyHub/opencode-swarm/commit/b314c2167073fc18940524c94eea3f0f6b9d6992))
+* require full unborn task scope and clarify status help ([7e3b903](https://github.com/ZaxbyHub/opencode-swarm/commit/7e3b9033f5f3599bf615ba8b8da8953b1a09271c))
+* restore fresh OpenCode 2.3 task completion ([a4b956b](https://github.com/ZaxbyHub/opencode-swarm/commit/a4b956b259a37a9e202d42a2f94652dfb0a269d3))
+* restore fresh OpenCode 2.3 task completion ([817bd00](https://github.com/ZaxbyHub/opencode-swarm/commit/817bd0038439395051f3078bfee995e3e414081f))
+
 ## [7.206.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.1...v7.206.2) (2026-12-06)
 
 
