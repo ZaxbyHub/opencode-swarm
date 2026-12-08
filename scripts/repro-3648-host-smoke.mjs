@@ -18,13 +18,14 @@
  *      — outside the clone, the plan's "isolated environment".
  *   3. Live supported-route demonstration: `grep '^| ' plan-rows.md` (an
  *      admitted read) + client-side literal field parse → `alpha`.
- *   4. The guard-extraction-probe — byte-identical to the probe embedded in
- *      `scripts/package-smoke.mjs` (extracted from that script's array at
- *      run time, so the two can never drift): the supported route is
- *      ADMITTED for a scope-less write-capable role, the incident's inline
- *      awk extraction stays BLOCKED with the incident first sentence AND the
- *      actionable read-only alternative, and the input file + working tree
- *      are left unchanged.
+ *   4. The guard-extraction-probe — single-sourced in
+ *      `scripts/guard-extraction-probe.mjs`, which both this harness and
+ *      `scripts/package-smoke.mjs` import, so the two entry points exercise
+ *      byte-identical probe source (there is no second copy to drift): the
+ *      supported route is ADMITTED for a scope-less write-capable role, the
+ *      incident's inline awk extraction stays BLOCKED with the incident
+ *      first sentence AND the actionable read-only alternative, and the
+ *      input file + working tree are left unchanged.
  *
  * Pre-fix: step 4 FAILS — the installed denial lacks the actionable
  * read-only alternative sentence. Post-fix: it PASSES.
@@ -46,11 +47,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { GUARD_EXTRACTION_PROBE_SOURCE } from './guard-extraction-probe.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scratch = mkdtempSync(path.join(tmpdir(), 'swawk-host-smoke-'));
 const TIMEOUT = 600_000;
-const BS = String.fromCharCode(92); // literal backslash
 
 function run(command, args, opts = {}) {
 	const r = spawnSync(command, args, {
@@ -120,21 +121,15 @@ try {
 		);
 	}
 
-	// 5. The identical guard-extraction-probe embedded in package-smoke.mjs
-	//    (byte-identical probe source: extracted from the script's array, so
-	//    the standalone record and the CI smoke exercise the same
-	//    assertions — they cannot drift apart).
-	const src = readFileSync(path.join(ROOT, 'scripts', 'package-smoke.mjs'), 'utf8');
-	const at = src.indexOf("path.join(installDir, 'guard-extraction-probe.mjs')");
-	if (at < 0) throw new Error('package-smoke.mjs no longer embeds the guard probe');
-	const arrStart = src.indexOf('[', at);
-	const arrEnd = src.indexOf(
-		"].join('" + BS + "n'),",
-		arrStart,
+	// 5. The identical guard-extraction-probe that package-smoke.mjs writes
+	//    into a fresh install. Both entry points import the same probe source
+	//    from scripts/guard-extraction-probe.mjs, so the standalone record and
+	//    the CI smoke exercise byte-identical assertions — they cannot drift
+	//    apart (no second copy to drift, no run-time string extraction).
+	writeFileSync(
+		path.join(installDir, 'guard-extraction-probe.mjs'),
+		GUARD_EXTRACTION_PROBE_SOURCE,
 	);
-	// biome-ignore lint/suspicious/noExplicitAny: probe array is a literal of strings
-	const probeSrc = eval(src.slice(arrStart, arrEnd + 1)).join('\n'); // eslint-disable-line no-eval
-	writeFileSync(path.join(installDir, 'guard-extraction-probe.mjs'), probeSrc);
 	run(process.execPath, ['guard-extraction-probe.mjs'], { cwd: installDir });
 
 	console.log('HOST-LEVEL SMOKE OK');

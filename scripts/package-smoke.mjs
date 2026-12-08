@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { GUARD_EXTRACTION_PROBE_SOURCE } from './guard-extraction-probe.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -499,53 +500,12 @@ async function main() {
 		// read-only alternative, while the supported read-only route (a
 		// plain read command over the authorised input) is admitted — with
 		// the input and the disposable working tree left unchanged.
+		// Single source of truth for the probe (see scripts/guard-extraction-probe.mjs):
+		// this CI smoke and the standalone host harness write the identical probe
+		// source, so the two entry points cannot drift apart.
 		writeFileSync(
 			path.join(installDir, 'guard-extraction-probe.mjs'),
-			[
-				"import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';",
-				"import path from 'node:path';",
-				"import plugin from 'opencode-swarm';",
-				"const projectDir = path.join(process.cwd(), 'guard-probe-project');",
-				"mkdirSync(projectDir, { recursive: true });",
-				"const inputFile = path.join(projectDir, 'plan-rows.md');",
-				"const inputBytes = '| `alpha` | example |\\nignored\\n';",
-				"writeFileSync(inputFile, inputBytes);",
-				"const ctx = {",
-				"  directory: projectDir,",
-				"  project: { id: 'package-smoke', root: projectDir },",
-				"  worktree: { directory: projectDir },",
-				"  client: { app: {}, config: { get: async () => ({}) } },",
-				"  experimental_workspace: { register() {} },",
-				"  get serverUrl() { return new URL('http://localhost:4096'); },",
-				"  $: undefined,",
-				"};",
-				"const hooks = await plugin.server(ctx, {});",
-				"const materialized = path.join(projectDir, '.swarm', 'bundled-skills', 'swarm-plan', 'SKILL.md');",
-				"const deadline = Date.now() + 10_000;",
-				"while (!existsSync(materialized) && Date.now() < deadline) {",
-				"  await new Promise((r) => setTimeout(r, 25));",
-				"}",
-				"if (!existsSync(materialized)) throw new Error('plugin init did not settle for the guard probe');",
-				"const before = hooks['tool.execute.before'];",
-				"if (typeof before !== 'function') throw new Error('tool.execute.before hook missing from installed plugin');",
-				"const call = (command) => before({ tool: 'bash', sessionID: 'smoke-guard', callID: 'smoke-call', agent: 'architect' }, { args: { command } });",
-				"await call(\"grep '^| ' plan-rows.md\");",
-				"console.log('guard probe: supported read-only route ADMITTED');",
-				"let denial = '';",
-				"try {",
-				"  await call(\"printf '%s\\\\n' '| `alpha` | example |' 'ignored' | awk -F '`' '/^\\\\| / {print $2}'\");",
-				"} catch (e) {",
-				"  denial = e.message;",
-				"}",
-				"if (!denial.startsWith('BLOCKED: awk [eval] evaluates inline code whose write targets cannot be verified against the declared scope — rejecting for safety.')) throw new Error('guard probe: incident first-sentence denial changed: ' + denial);",
-				"if (!denial.includes('use the `grep` or `read` tool')) throw new Error('guard probe: actionable read-only alternative missing: ' + denial);",
-				"if (readFileSync(inputFile, 'utf8') !== inputBytes) throw new Error('guard probe: input file mutated');",
-				"const entries = readdirSync(projectDir).filter((e) => e !== '.swarm').sort();",
-				"if (JSON.stringify(entries) !== JSON.stringify(['plan-rows.md'])) throw new Error('guard probe: unexpected worktree entries: ' + JSON.stringify(entries));",
-				"console.log('guard probe: inline awk extraction BLOCKED with the incident sentence and the actionable alternative; input and worktree unchanged');",
-				"console.log('installed guard extraction probe OK');",
-				"process.exit(0);",
-			].join('\n'),
+			GUARD_EXTRACTION_PROBE_SOURCE,
 		);
 		runCommand(process.execPath, ['guard-extraction-probe.mjs'], {
 			cwd: installDir,
