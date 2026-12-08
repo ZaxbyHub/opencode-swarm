@@ -949,6 +949,14 @@ export interface DispatchLanesAsyncResult {
 	failure_class?:
 		| 'invalid_args'
 		| 'no_client'
+		/**
+		 * Connected host client without `promptAsync` (e.g. the v2 session
+		 * shim): the async LAUNCH capability is missing, which is distinct
+		 * from the whole client being unavailable (`no_client`). No lane is
+		 * launched and no blocking route is substituted for the async
+		 * receipt.
+		 */
+		| 'async_unsupported'
 		| 'circuit_open'
 		| 'retry_exhausted';
 	message?: string;
@@ -1402,10 +1410,26 @@ export async function executeDispatchLanesAsync(
 
 	const requestedBatchId = parsed.data.batch_id ?? makeBatchId();
 	const session = _internals.getSessionOps();
-	if (!session || typeof session.promptAsync !== 'function') {
+	if (!session) {
 		return asyncFailureResult({
 			failure_class: 'no_client',
 			message: 'OpenCode session promptAsync client is not available',
+		});
+	}
+	// restore-v2-explorer-dispatch 1.1: a CONNECTED host that lacks
+	// `promptAsync` (the v2 session shim's deliberate surface —
+	// src/host/v2/session-client.ts exposes create/prompt/abort/delete only)
+	// is a capability miss, not a missing client. The v2 shim's blocking
+	// `prompt` route is a DIFFERENT lifecycle contract (it blocks until
+	// completion), so this refusal must not claim the whole client is
+	// unavailable and must never silently substitute a blocking launch for
+	// an async receipt. The client-absent branch above keeps its exact
+	// `no_client` class + message (pinned by the AC7 tests).
+	if (typeof session.promptAsync !== 'function') {
+		return asyncFailureResult({
+			failure_class: 'async_unsupported',
+			message:
+				'OpenCode session client is connected but does not expose promptAsync, so async lane launch is unsupported on this host; no lane was launched. The blocking dispatch_lanes route is unaffected.',
 		});
 	}
 
@@ -6774,6 +6798,7 @@ function asyncFailureResult(args: {
 	failure_class:
 		| 'invalid_args'
 		| 'no_client'
+		| 'async_unsupported'
 		| 'circuit_open'
 		| 'retry_exhausted';
 	message: string;
