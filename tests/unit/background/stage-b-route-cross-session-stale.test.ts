@@ -32,8 +32,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BackgroundDelegationRecord } from '../../../src/background/pending-delegations';
 import {
-	_test_exports as stageBInternals,
 	ingestBackgroundStageBCompletion,
+	_test_exports as stageBInternals,
 } from '../../../src/background/stage-b-gates';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import {
@@ -60,11 +60,16 @@ import { ensureSessionDrained } from '../hooks/_session-rehydration-drain';
 const TASK = '3.9';
 const OLD_HEAD = 'parent-old-head';
 const CURRENT_HEAD = 'parent-current-head';
+// Route claim times (receipt createdAt): the old head claimed the route on
+// Dec 4, the continuation head re-claimed it on Dec 7 (the field timeline).
+const CLAIMED_AT: Record<string, string> = {
+	[OLD_HEAD]: '2026-12-04T00:00:00.000Z',
+	[CURRENT_HEAD]: '2026-12-07T06:44:00.000Z',
+};
 
 function git(directory: string, args: string[]): void {
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		cwd: directory,
-		stdin: 'ignore',
 		stdio: 'pipe',
 		encoding: 'utf8',
 		timeout: 30_000,
@@ -95,13 +100,14 @@ function stageBRecord(
 	role: 'reviewer' | 'test_engineer',
 	callID: string,
 	workspace: ReturnType<typeof captureWorkspaceSnapshot>,
+	parentSessionId = CURRENT_HEAD,
 ): BackgroundDelegationRecord {
 	return {
 		schemaVersion: 1,
 		correlationId: `${role}-${TASK}-${callID}`,
 		jobId: null,
 		subagentSessionId: `child-${callID}`,
-		parentSessionId: CURRENT_HEAD,
+		parentSessionId,
 		callID,
 		normalizedAgent: role,
 		swarmPrefixedAgent: role,
@@ -178,6 +184,7 @@ describe('Stage-B route admission across continuation heads (cross-session stale
 				semanticRisk: 'Standard complexity: 2 files, 0 functions',
 				requiredReviewers: [`${TASK}:reviewer:1`],
 				requiredTestEngineers: [`${TASK}:test_engineer:1`],
+				createdAt: CLAIMED_AT[sessionId],
 			}),
 		});
 	}
@@ -369,7 +376,7 @@ describe('Stage-B route admission across continuation heads (cross-session stale
 		expect(complete).toBe(true);
 	});
 
-	test("negative control: foreign-only rows never satisfy this session's barrier", async () => {
+	test("negative control: foreign-only rows never satisfy this session's route", async () => {
 		await seedWorkflowBase();
 		await persistHeadReceipt(OLD_HEAD);
 		await settleDurable(
@@ -397,5 +404,94 @@ describe('Stage-B route admission across continuation heads (cross-session stale
 				testEngineerExempt: false,
 			}),
 		).toBe(false);
+
+		// Through the real pipeline: the current head's reviewer verdict is
+		// ADMITTED (previous code: terminal ROUTE_RECEIPT_SESSION_MISMATCH), but
+		// the OLD head's test_engineer row must not complete the current
+		// route, so the task stops at reviewer_run instead of tests_run.
+		const reviewer = await ingestBackgroundStageBCompletion({
+			directory: testDirectory,
+			record: stageBRecord(
+				'reviewer',
+				'call-fresh-reviewer',
+				captureWorkspaceSnapshot(testDirectory),
+			),
+			result: reviewerVerdict(TASK),
+		});
+		expect(reviewer).toEqual({ ok: true, consumed: true });
+		const evidence = await readTaskEvidence(testDirectory, TASK);
+		expect(evidence?.workflow.state).toBe('reviewer_run');
+		expect(evidence?.gates.test_engineer?.sessionId).toBe(
+			'child-call-old-test-engineer',
+		);
 	});
+
+	for (const oldHeadSettledFirst of [true, false]) {
+		test(`supersession: a late OLD-head verdict after the current head settled is rejected (old head rows on chain: ${oldHeadSettledFirst})`, async () => {
+			await seedWorkflowBase();
+			await persistHeadReceipt(OLD_HEAD);
+			if (oldHeadSettledFirst) {
+				await settleDurable(
+					routeBinding('reviewer', OLD_HEAD, 'call-old-reviewer'),
+				);
+				await settleDurable(
+					routeBinding('test_engineer', OLD_HEAD, 'call-old-test-engineer'),
+				);
+			}
+			await persistHeadReceipt(CURRENT_HEAD);
+
+			// Both heads are live: the old head's in-flight reviewer dispatch is
+			// still running when the continuation head takes over.
+			resetSwarmState();
+			await ensureSessionDrained(CURRENT_HEAD, testDirectory);
+			await ensureSessionDrained(OLD_HEAD, testDirectory);
+			const workspace = captureWorkspaceSnapshot(testDirectory);
+			for (const [role, callID] of [
+				['reviewer', 'call-fresh-reviewer'],
+				['test_engineer', 'call-fresh-test-engineer'],
+			] as const) {
+				const settled = await ingestBackgroundStageBCompletion({
+					directory: testDirectory,
+					record: stageBRecord(role, callID, workspace),
+					result:
+						role === 'reviewer'
+							? reviewerVerdict(TASK)
+							: testEngineerVerdict(TASK),
+				});
+				expect(settled).toEqual({ ok: true, consumed: true });
+			}
+			expect(
+				(await readTaskEvidence(testDirectory, TASK))?.workflow.state,
+			).toBe('tests_run');
+
+			const late = await ingestBackgroundStageBCompletion({
+				directory: testDirectory,
+				record: stageBRecord(
+					'reviewer',
+					'call-late-old-reviewer',
+					workspace,
+					OLD_HEAD,
+				),
+				result: reviewerVerdict(TASK),
+			});
+			// Without the fence the old head's session-scoped view is
+			// self-consistent: the verdict was admitted (ok:true), overwrote
+			// gates.reviewer and regressed the workflow to reviewer_run.
+			expect(late.ok).toBe(false);
+			expect(late.consumed).toBe(true);
+			expect(late.reason).toContain('ROUTE_RECEIPT_SUPERSEDED');
+			const evidence = await readTaskEvidence(testDirectory, TASK);
+			expect(evidence?.workflow.state).toBe('tests_run');
+			expect(evidence?.gates.reviewer?.sessionId).toBe(
+				'child-call-fresh-reviewer',
+			);
+			const lateRows = readTaskGateRequirementsReceiptsSync(
+				testDirectory,
+				TASK,
+			).filter(
+				(receipt) => receipt.routeBinding?.callId === 'call-late-old-reviewer',
+			);
+			expect(lateRows).toHaveLength(0);
+		});
+	}
 });

@@ -397,6 +397,13 @@ function collapseLatestRouteEvidence(
 	return [...latestByIdentity.values()];
 }
 
+/**
+ * Task-scoped (ALL parent sessions) audit view of the chain's route bindings.
+ * Never feed it to the session-bound route predicate: rows another parent
+ * session appended fail it with ROUTE_RECEIPT_SESSION_MISMATCH. Session-bound
+ * consumers use sessionRouteEvidenceFromTaskGateRequirements; this view is for
+ * audit and for discovering which sessions bound route evidence.
+ */
 export function routeEvidenceFromTaskGateRequirements(
 	receipts: readonly TaskGateRequirementsReceipt[],
 ): ReviewRouteEvidence[] {

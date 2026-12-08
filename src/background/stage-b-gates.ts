@@ -2,6 +2,7 @@ import { loadPluginConfig } from '../config/loader.js';
 import {
 	readTaskGateRequirementsReceiptsSync,
 	sessionRouteEvidenceFromTaskGateRequirements,
+	type TaskGateRequirementsReceipt,
 } from '../evidence/task-gate-requirements.js';
 import {
 	getTaskWorkflowSnapshot,
@@ -28,7 +29,10 @@ import {
 	type ReviewRouteEvidence,
 	readReviewRouteReceiptSync,
 } from '../review/routing-enforcement.js';
-import { isStageBRouteCompleteAtSettlement } from '../review/stage-b-route-settlement.js';
+import {
+	isStageBRouteCompleteAtSettlement,
+	stageBRouteSupersessionReason,
+} from '../review/stage-b-route-settlement.js';
 import { isPathIdentityWithin } from '../scope/path-identity.js';
 import { canonicalWorkspaceIdentity } from '../scope/scope-binding.js';
 import {
@@ -1203,6 +1207,20 @@ export async function ingestBackgroundStageBCompletion(args: {
 						reason: `route receipt blocked before Stage-B evidence publication: ${routeDecision.reason ?? 'unknown reason'}`,
 					};
 				}
+				// Supersession fence: a late verdict from a parent session whose
+				// route a later head has claimed and settled must not overwrite
+				// that head's gates or regress its workflow. TERMINAL like the
+				// route block above: retrying reproduces the same chain state.
+				if (routeEnabled && preparedRoute.supersededReason) {
+					logger.warn(
+						`[background-stage-b] route receipt superseded before evidence publication for ${taskId}: ${preparedRoute.supersededReason}`,
+					);
+					return {
+						ok: false,
+						consumed: true,
+						reason: `route receipt superseded before Stage-B evidence publication: ${preparedRoute.supersededReason}`,
+					};
+				}
 				if (
 					routeEnabled &&
 					preparedRoute.route?.kind === 'review_route_receipt'
@@ -1484,6 +1502,12 @@ function resolveBackgroundStageBRoute(input: {
 	binding?: ReviewRouteEvidence;
 	prospective: ReviewRouteEvidence[];
 	legacyUnrouted: boolean;
+	/**
+	 * Set when a later parent session has claimed this task's route and bound
+	 * route evidence on the chain (stageBRouteSupersessionReason). Callers
+	 * enforcing receipts must reject the completion instead of recording it.
+	 */
+	supersededReason?: string;
 } {
 	const route = readReviewRouteReceiptSync({
 		projectRoot: input.directory,
@@ -1495,7 +1519,12 @@ function resolveBackgroundStageBRoute(input: {
 		input.taskId,
 	);
 	let durableEvidence: ReviewRouteEvidence[] = [];
+	let chainReceipts: TaskGateRequirementsReceipt[] | null = null;
 	try {
+		chainReceipts = readTaskGateRequirementsReceiptsSync(
+			input.directory,
+			input.taskId,
+		);
 		// Session-scope the durable view: the task-scoped requirements chain
 		// accumulates stage_b_completed bindings from every parent session
 		// that ever dispatched this task, but this completion is authorized
@@ -1504,12 +1533,26 @@ function resolveBackgroundStageBRoute(input: {
 		// they trip ROUTE_RECEIPT_SESSION_MISMATCH fail-fast on the admission
 		// below and terminally drop every later generation's verdicts).
 		durableEvidence = sessionRouteEvidenceFromTaskGateRequirements(
-			readTaskGateRequirementsReceiptsSync(input.directory, input.taskId),
+			chainReceipts,
 			input.parentSessionId,
 		);
 	} catch {
 		// The durable evidence read will fail closed in the route predicate below.
 	}
+	// The session filter above also hides a NEWER head's rows from this
+	// session; the supersession fence restores the stale-head rejection the
+	// unfiltered view used to provide by accident. An unreadable chain skips
+	// the fence: the durable append re-reads the same chain and fails there.
+	const supersededReason =
+		(chainReceipts &&
+			stageBRouteSupersessionReason({
+				directory: input.directory,
+				sessionId: input.parentSessionId,
+				taskId: input.taskId,
+				receipts: chainReceipts,
+				route,
+			})) ||
+		undefined;
 	const evidence = mergeStageBRouteEvidence(liveEvidence, durableEvidence);
 	const legacyUnrouted =
 		route === null &&
@@ -1610,7 +1653,7 @@ function resolveBackgroundStageBRoute(input: {
 					: [...evidence, binding];
 		}
 	}
-	return { route, binding, prospective, legacyUnrouted };
+	return { route, binding, prospective, legacyUnrouted, supersededReason };
 }
 
 function applyStageBStateCompletion(
@@ -1653,6 +1696,12 @@ function applyStageBStateCompletion(
 		) {
 			logger.warn(
 				`[background-stage-b] route receipt invalidated before completion recording for ${taskId} (call ${callId})`,
+			);
+			continue;
+		}
+		if (routeEnabled && resolvedRoute.supersededReason) {
+			logger.warn(
+				`[background-stage-b] route receipt superseded before completion recording for ${taskId}: ${resolvedRoute.supersededReason}`,
 			);
 			continue;
 		}
@@ -1752,6 +1801,7 @@ function applyStageBStateCompletion(
 			directory,
 			session,
 			taskId,
+			parentSessionId,
 		);
 		const advancementDecision = enforcePersistedReviewRouteReceipt({
 			projectRoot: directory,

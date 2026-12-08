@@ -1,7 +1,7 @@
 import { loadPluginConfig } from '../config/loader.js';
 import {
 	readTaskGateRequirementsReceiptsSync,
-	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
 } from '../evidence/task-gate-requirements.js';
 import type { ReviewRouteEvidence } from '../review/routing-enforcement.js';
 import {
@@ -30,6 +30,12 @@ export function isReviewRouteEnforcementEnabled(directory: string): boolean {
  * durable bindings supply siblings and win same-identity conflicts. When the
  * durable receipts cannot be read, only the settled live bindings count.
  *
+ * The durable bindings are scoped to `sessionId`, the parent session whose
+ * route receipt the barrier enforces: rows another parent session appended to
+ * the task-scoped chain are audit history for that session's route and would
+ * otherwise fail this session-bound barrier with ROUTE_RECEIPT_SESSION_MISMATCH
+ * (or mask this session's own earlier row in the latest-wins collapse).
+ *
  * Shared by the advancement barrier and the completion guard's diagnosis so
  * the two cannot disagree about which route slots are bound.
  */
@@ -37,13 +43,15 @@ export function resolveStageBBarrierRouteEvidence(
 	directory: string,
 	session: AgentSessionState | undefined,
 	taskId: string,
+	sessionId: string,
 ): ReviewRouteEvidence[] {
 	const live = session ? getSettledStageBRouteEvidence(session, taskId) : [];
 	try {
 		return mergeStageBRouteEvidence(
 			live,
-			routeEvidenceFromTaskGateRequirements(
+			sessionRouteEvidenceFromTaskGateRequirements(
 				readTaskGateRequirementsReceiptsSync(directory, taskId),
+				sessionId,
 			),
 		);
 	} catch {
