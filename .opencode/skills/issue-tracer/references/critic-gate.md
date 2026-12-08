@@ -321,7 +321,7 @@ APPROVE / NEEDS_REVISION / BLOCKED
 [For every numbered AC: the exact evidence (command + output, or test name) that closes it. An AC with no evidence blocks APPROVE.]
 
 ## CARRY discharge
-[One line per CARRY ID in 06a-findings-ledger.md: the `PC-<n>` ID and the discharging `path:line` (in the diff, 08a, or 08b). NONE if the ledger has no CARRY rows. `trace-check.sh phase 4.6` (rule `final-carry-discharged`) fails when a CARRY ID has no line here carrying a `path:line`.]
+[One line per CARRY ID in 06a-findings-ledger.md: the `PC-<n>` ID and the discharging `path:line` (in the diff, 08a, or 08b). NONE if the ledger has no CARRY rows. `trace-check.sh phase 4.6` (rule `final-carry-discharged`) fails when a CARRY ID has no line here carrying a `path:line`; each line names exactly one ID, and a line naming two discharges neither. It also fails when `06-critic-review.md` names a CARRY finding the ledger does not record as a CARRY row.]
 
 ## TRACE_RECORD discharge
 [One line per TRACE_RECORD ID in 06a-findings-ledger.md: the `PC-<n>` ID and whether the record it names is now true (with `path:line`), or "open: <what is still wrong>". An open TRACE_RECORD ID means NEEDS_REVISION. NONE if the ledger has no TRACE_RECORD rows. `trace-check.sh phase 4.6` (rule `final-trace-record-discharged`) fails when a TRACE_RECORD ID has no line here carrying a `path:line`, or its line marks it open (`open:`, an `OPEN` cell, `still open`, or `not true`).]

@@ -52,13 +52,9 @@ const CATALOG: FakeProvider[] = [
 	{
 		id: 'opencode',
 		models: {
-			// The complete set referenced by DEFAULT_MODELS so a healthy
-			// default-only config resolves 'ok' (#3022: minimax-m2.5-free and
-			// gpt-5-nano retired; nemotron-3-ultra-free + mimo-v2.6-flash-free
-			// are the current defaults — the retired ids stay in the catalog as
-			// user-override fixtures).
+			// The full set of current defaults plus retired user-override fixtures.
 			'big-pickle': { id: 'big-pickle' },
-			'nemotron-3-ultra-free': { id: 'nemotron-3-ultra-free' },
+			'nemotron-3.5-lightning-free': { id: 'nemotron-3.5-lightning-free' },
 			'mimo-v2.6-flash-free': { id: 'mimo-v2.6-flash-free' },
 			'minimax-m2.5-free': { id: 'minimax-m2.5-free' },
 			'gpt-5-nano': { id: 'gpt-5-nano' },

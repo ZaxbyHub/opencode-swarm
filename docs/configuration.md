@@ -67,7 +67,7 @@ Most behavior is controlled by `opencode-swarm.json`. Environment variables are 
 ```json
 {
   "agents": {
-    "coder": { "model": "opencode/nemotron-3-ultra-free" },
+    "coder": { "model": "opencode/nemotron-3.5-lightning-free" },
     "reviewer": { "model": "opencode/big-pickle" }
   }
 }

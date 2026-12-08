@@ -3,10 +3,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 /**
- * Vendored 2.3.0 surface pins (issues #3732 + #3552 + #3756 T3).
+ * Vendored v2 surface pins (issues #3732, #3552, #3756, and #4010).
  *
  * Source-scan + runtime suite only — compile-time assignability lives in the
- * sibling `vendored-surface-2-3-0.type-probe.ts` gated by a real `tsc --noEmit`
+ * sibling `vendored-surface.type-probe.ts` gated by a real `tsc --noEmit`
  * run (bun test does not typecheck; see the trace for the probe evidence).
  *
  * #3756 T3 (AC10): the two rows at the bottom pin the C3 negatives the
@@ -57,8 +57,8 @@ function typeAliasBlock(name: string): string {
 	return declarationBlock('type', name);
 }
 
-describe('vendored 2.3.0 surface (#3732/#3552)', () => {
-	test('provenance header pins the whole 2.3.0 corpus and nothing stale', () => {
+describe('vendored OpenCode v2 surface', () => {
+	test('provenance header pins the whole 2.4.3 corpus', () => {
 		const headerEnd = types.indexOf('*/');
 		expect(headerEnd).toBeGreaterThan(0);
 		const header = types.slice(0, headerEnd);
@@ -69,23 +69,27 @@ describe('vendored 2.3.0 surface (#3732/#3552)', () => {
 				),
 			].map((m) => m[1]);
 			expect(versions.length).toBeGreaterThan(0);
-			expect(versions.every((v) => v === '2.3.0')).toBe(true);
+			expect(versions.every((v) => v === '2.4.3')).toBe(true);
 		}
-		// drift-check first-match semantics: the FIRST plugin pin file-wide is 2.3.0.
+		// drift-check reads the first plugin pin in the file.
 		const first = types.match(/@opencode\/plugin@(\d+\.\d+\.\d+)/);
-		expect(first?.[1]).toBe('2.3.0');
+		expect(first?.[1]).toBe('2.4.3');
 	});
 
-	test('committed corpus fixture pins 2.3.0 / v2.3.0', () => {
+	test('committed corpus fixture pins the 2.4.3 package and host sources', () => {
 		const fixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8')) as {
 			pinnedTag: string;
 			pinnedHostTag: string;
+			schemaVersion: string;
+			clientVersion: string;
 		};
-		expect(fixture.pinnedTag).toBe('2.3.0');
-		expect(fixture.pinnedHostTag).toBe('v2.3.0');
+		expect(fixture.pinnedTag).toBe('2.4.3');
+		expect(fixture.pinnedHostTag).toBe('v2.4.3');
+		expect(fixture.schemaVersion).toBe('2.4.3');
+		expect(fixture.clientVersion).toBe('2.4.3');
 	});
 
-	test('new 2.3.0 declarations are vendored', () => {
+	test('the existing session and setup types remain vendored', () => {
 		expect(types).toContain('export type V2JsonValue');
 		expect(types).toContain('export interface V2CredentialDomain');
 		expect(types).toContain('export interface V2ExperimentalGenerateApi');
@@ -234,12 +238,13 @@ describe('vendored 2.3.0 surface (#3732/#3552)', () => {
 	test('docs prose pins track the current corpus pin (class guardrail)', () => {
 		const read = (rel: string) =>
 			fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
-		expect(read('docs/installation.md')).toContain('@opencode/plugin@2.3.0');
+		expect(read('docs/installation.md')).toContain('@opencode/plugin@2.4.3');
 		expect(read('docs/architecture.md')).toContain(
-			'vendored structural types for `@opencode/plugin@2.3.0`',
+			'vendored structural types for `@opencode/plugin@2.4.3`',
 		);
 		const adr = read('docs/decisions/0003-opencode-v2-plugin-api.md');
 		expect(adr).toContain('to `@opencode/plugin@2.3.0` by issues #3732/#3552');
+		expect(adr).toContain('@opencode/plugin@2.4.3');
 		expect(adr).toContain(
 			'vendored `@opencode/plugin@2.3.0` pin in `src/host/v2/types.ts`',
 		);

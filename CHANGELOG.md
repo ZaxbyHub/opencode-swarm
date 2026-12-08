@@ -1,5 +1,40 @@
 # Changelog
 
+## [7.207.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.2...v7.207.0) (2026-12-07)
+
+
+### Features
+
+* **config:** add human-only project backup restore ([6a8c920](https://github.com/ZaxbyHub/opencode-swarm/commit/6a8c920d7e5ec85bbebbd4812c3f42ffb56e5f00))
+
+
+### Bug Fixes
+
+* bound native settlement proof and clarify tracking refusal ([6de81f0](https://github.com/ZaxbyHub/opencode-swarm/commit/6de81f0a9522cbe041e48aef8c1d5887984434bb))
+* **issue-tracer:** close CARRY discharge fail-opens left after [#4021](https://github.com/ZaxbyHub/opencode-swarm/issues/4021) ([dacf4e2](https://github.com/ZaxbyHub/opencode-swarm/commit/dacf4e2252e50fa20c15ccf66f5ebb30efec6841))
+* refresh OpenCode v2 host contract to 2.4.3 ([b314c21](https://github.com/ZaxbyHub/opencode-swarm/commit/b314c2167073fc18940524c94eea3f0f6b9d6992))
+* require full unborn task scope and clarify status help ([7e3b903](https://github.com/ZaxbyHub/opencode-swarm/commit/7e3b9033f5f3599bf615ba8b8da8953b1a09271c))
+* restore fresh OpenCode 2.3 task completion ([a4b956b](https://github.com/ZaxbyHub/opencode-swarm/commit/a4b956b259a37a9e202d42a2f94652dfb0a269d3))
+* restore fresh OpenCode 2.3 task completion ([817bd00](https://github.com/ZaxbyHub/opencode-swarm/commit/817bd0038439395051f3078bfee995e3e414081f))
+
+## [7.206.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.1...v7.206.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* align cleanup fixtures with native Windows paths ([3e425f3](https://github.com/ZaxbyHub/opencode-swarm/commit/3e425f3d98f49fed3248ba3d91398a56b4003283))
+* **guardrails:** block link creation whose target cannot be resolved ([740fd76](https://github.com/ZaxbyHub/opencode-swarm/commit/740fd765a657024b5ccebc6f1b66f1123d989275))
+* **guardrails:** check link targets with backticks kept and glued PowerShell terminators ([ebce65f](https://github.com/ZaxbyHub/opencode-swarm/commit/ebce65f619999763bb5b1c475e80a9812555a211))
+* **guardrails:** compare the earliest resumed model ([c9d9220](https://github.com/ZaxbyHub/opencode-swarm/commit/c9d9220cd19708099db16259dd5d6c51f407d8c9))
+* **guardrails:** honor primary fallback in model advisories ([5e7aa2c](https://github.com/ZaxbyHub/opencode-swarm/commit/5e7aa2cc2cdc861541a415d4967ae8d800bb558f))
+* **guardrails:** run the backtick-kept link check over every gate segment ([7d0c58a](https://github.com/ZaxbyHub/opencode-swarm/commit/7d0c58ab3c5df42144cec557257c0bed32dd0da1))
+* **issue-tracer:** word-bound the "not still open" exemption; correct pending notes ([84e1050](https://github.com/ZaxbyHub/opencode-swarm/commit/84e1050483234934b25e3dfb11c53aa4736e3bd8))
+* **observability:** persist Stage-B terminal-drop rejection reasons; name the CAS repair schema up front ([fbc8691](https://github.com/ZaxbyHub/opencode-swarm/commit/fbc86911acf330836cbc0f712e41b82109f6927b))
+* **paths:** settle automount path checks without synchronous realpath ([43c5c6c](https://github.com/ZaxbyHub/opencode-swarm/commit/43c5c6ca0a4cd3d6cb69a859241b062a93e088bf))
+* preserve containment platform test seam ([2d9340d](https://github.com/ZaxbyHub/opencode-swarm/commit/2d9340d43ca28decd231b52e61dd279010dbecbf))
+* **receipt:** split no-relevant rejection taxonomy, make receipt schema discoverable, stop premature ack markers ([c355ab8](https://github.com/ZaxbyHub/opencode-swarm/commit/c355ab8fc45645cb2308c3aa4586a0edfaeb14fa))
+* resolve automount path review findings ([543555a](https://github.com/ZaxbyHub/opencode-swarm/commit/543555ac4a9e2f37ab212c611990533c77c5b5ba))
+
 ## [7.206.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.0...v7.206.1) (2026-12-06)
 
 

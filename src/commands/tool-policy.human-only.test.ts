@@ -25,6 +25,7 @@ describe('tool-policy — human-only command refusal (issue #890)', () => {
 		expect(HUMAN_ONLY_SWARM_COMMANDS.has('reset-session')).toBe(true);
 		expect(HUMAN_ONLY_SWARM_COMMANDS.has('rollback')).toBe(true);
 		expect(HUMAN_ONLY_SWARM_COMMANDS.has('checkpoint')).toBe(true);
+		expect(HUMAN_ONLY_SWARM_COMMANDS.has('config restore')).toBe(true);
 		expect(HUMAN_ONLY_SWARM_COMMANDS.has('memory import')).toBe(true);
 		expect(HUMAN_ONLY_SWARM_COMMANDS.has('memory migrate')).toBe(true);
 		expect(HUMAN_ONLY_SWARM_COMMANDS.has('memory compact')).toBe(true);
@@ -47,6 +48,7 @@ describe('tool-policy — human-only command refusal (issue #890)', () => {
 			'memory compact',
 			'memory import',
 			'memory migrate',
+			'config restore',
 			'knowledge hive-quarantine',
 			// #1822: governed skill optimizer — mutating commands (human-gated)
 			'skill-opt run',
@@ -71,7 +73,7 @@ describe('tool-policy — human-only command refusal (issue #890)', () => {
 				actual.add(name);
 			}
 		}
-		expect(actual.size).toBe(19);
+		expect(actual.size).toBe(20);
 		for (const name of expectedHumanOnly) {
 			expect(actual.has(name)).toBe(true);
 		}

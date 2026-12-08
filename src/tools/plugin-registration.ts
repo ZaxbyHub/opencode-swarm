@@ -42,6 +42,7 @@ export function buildPluginToolObject(
 	generatedAgentNames: Iterable<string> = Object.keys(agents),
 	reviewAgentModelRegistry?: ReviewAgentModelRegistry,
 	getActiveAgentName?: (sessionID: string) => string | undefined,
+	backgroundSubagents?: boolean,
 ): Record<string, ToolDefinition> {
 	const tools: Record<string, ToolDefinition> = {};
 	const reviewAgentNames = Object.freeze([...generatedAgentNames]);
@@ -86,6 +87,7 @@ export function buildPluginToolObject(
 		config?.auto_review,
 		reviewAgentModelRegistry,
 		getActiveAgentName,
+		backgroundSubagents,
 	);
 	tools.phase_complete = createPhaseCompleteTool({
 		reviewModelDispatcher,
