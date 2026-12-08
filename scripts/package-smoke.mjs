@@ -1,5 +1,13 @@
 #!/usr/bin/env node
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -275,6 +283,104 @@ export async function listExpectedProjectSkillFiles(root = ROOT) {
 	return files.sort();
 }
 
+// ---------------------------------------------------------------------------
+// Homebrew tap staged-install layout (ensure-bundled-workflows-ready).
+//
+// The out-of-repo tap (salman-homebrew-tap, Formula/opencode-plugin-swarm.rb)
+// installs exactly `dist`, `package.json`, `node_modules` and a generated
+// root-level `server.js` v2 shim into libexec. The static workflow assets
+// under `.opencode/skills` are NOT part of that layout, so a staged install
+// cannot supply the static bundled workflows — the generated retrospective
+// skill (dist/bundled-skills) is the only one it can materialize. The tap
+// formula fix lives in the tap repo; this simulation is the in-repo
+// verification surface: it proves the gap from the packed tarball and pins
+// the layout so any future layout change is verified here first.
+// ---------------------------------------------------------------------------
+export const HOMEBREW_STAGED_LAYOUT_ENTRIES = [
+	'dist',
+	'package.json',
+	'node_modules',
+	'server.js',
+];
+
+// Must match the shim the tap formula writes into buildpath before installing.
+export const HOMEBREW_SERVER_JS_SHIM =
+	'export { default } from "./dist/index.js";\nexport * from "./dist/index.js";\n';
+
+/**
+ * Recursive directory copy (copyFileSync per file). node:fs cpSync is NOT
+ * used: its native fast path behaves inconsistently across Bun versions
+ * (EISDIR on plain directory-to-missing-destination copies), and the smoke
+ * script must behave identically under node and bun on all three CI
+ * platforms.
+ */
+function copyDirectoryRecursive(sourceDir, destDir) {
+	mkdirSync(destDir, { recursive: true });
+	for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
+		const sourcePath = path.join(sourceDir, entry.name);
+		const destPath = path.join(destDir, entry.name);
+		if (entry.isDirectory()) {
+			copyDirectoryRecursive(sourcePath, destPath);
+		} else if (entry.isFile()) {
+			mkdirSync(path.dirname(destPath), { recursive: true });
+			copyFileSync(sourcePath, destPath);
+		}
+		// Symlinks and other special entries are skipped: the staged layout
+		// is a simulation of installed content, which never contains them.
+	}
+}
+
+/**
+ * Build the simulated tap libexec from an already-unpacked npm package
+ * directory (the `package/` folder of an extracted tarball) and a
+ * node_modules source directory (the same package.json's installed
+ * dependency tree, so no second package-manager pass is needed).
+ * Returns the staged libexec path.
+ */
+export function buildHomebrewStagedLayoutFromExtracted({
+	packageDir,
+	nodeModulesSource,
+	stagedDir,
+}) {
+	const libexec = path.join(stagedDir, 'libexec');
+	mkdirSync(libexec, { recursive: true });
+	copyDirectoryRecursive(
+		path.join(packageDir, 'dist'),
+		path.join(libexec, 'dist'),
+	);
+	copyFileSync(
+		path.join(packageDir, 'package.json'),
+		path.join(libexec, 'package.json'),
+	);
+	copyDirectoryRecursive(nodeModulesSource, path.join(libexec, 'node_modules'));
+	writeFileSync(path.join(libexec, 'server.js'), HOMEBREW_SERVER_JS_SHIM);
+	return libexec;
+}
+
+/**
+ * Simulate the tap's staged libexec from the packed tarball: extract the
+ * tarball, keep only dist + package.json, reuse the tarball install's
+ * node_modules (identical package.json ⇒ identical dependency tree), and
+ * add the tap's server.js shim. Returns the staged libexec path.
+ */
+export async function simulateHomebrewStagedLayout(tarball, installDir, stagedDir) {
+	const extractDir = path.join(stagedDir, 'extract');
+	mkdirSync(extractDir, { recursive: true });
+	runCommand('tar', ['-xzf', tarball, '-C', extractDir]);
+	const libexec = buildHomebrewStagedLayoutFromExtracted({
+		packageDir: path.join(extractDir, 'package'),
+		nodeModulesSource: path.join(installDir, 'node_modules'),
+		stagedDir,
+	});
+	// `npm install <tarball>` leaves the package itself inside its own
+	// node_modules; the tap layout has no such self-entry.
+	rmSync(path.join(libexec, 'node_modules', 'opencode-swarm'), {
+		recursive: true,
+		force: true,
+	});
+	return libexec;
+}
+
 export function validatePackageFiles(
 	files,
 	expectedGrammarFiles,
@@ -441,10 +547,16 @@ async function main() {
 				"import plugin, { loadTier1EvaluationTasks } from 'opencode-swarm';",
 				"const projectDir = path.join(process.cwd(), 'probe-project');",
 				"const nativePlan = path.join(projectDir, '.opencode', 'skills', 'swarm-plan', 'SKILL.md');",
-				"const privatePlan = path.join(projectDir, '.swarm', 'bundled-skills', 'swarm-plan', 'SKILL.md');",
-				"const privateAsset = path.join(projectDir, '.swarm', 'bundled-skills', 'codebase-review-swarm', 'assets', 'jsonl-schemas.md');",
-				"const privateParallelWork = path.join(projectDir, '.swarm', 'bundled-skills', 'parallel-work-check', 'SKILL.md');",
-				"const privateCiFix = path.join(projectDir, '.swarm', 'bundled-skills', 'ci-fix-monitor', 'SKILL.md');",
+				"const bundledRoot = path.join(projectDir, '.swarm', 'bundled-skills');",
+				"const privatePlan = path.join(bundledRoot, 'swarm-plan', 'SKILL.md');",
+				"const privateAsset = path.join(bundledRoot, 'codebase-review-swarm', 'assets', 'jsonl-schemas.md');",
+				"const privateParallelWork = path.join(bundledRoot, 'parallel-work-check', 'SKILL.md');",
+				"const privateCiFix = path.join(bundledRoot, 'ci-fix-monitor', 'SKILL.md');",
+				// Installed-layout pin (ensure-bundled-workflows-ready): EVERY
+				// bundled workflow must be readable in the private runtime
+				// tree after plugin init, not just a sample of them.
+				`const staticSlugs = ${JSON.stringify(REQUIRED_PROJECT_SKILL_SLUGS.filter((slug) => slug !== RETROSPECTIVE_SLUG))};`,
+				"const inventoryReady = () => staticSlugs.every((slug) => existsSync(path.join(bundledRoot, slug, 'SKILL.md'))) && retrospectiveReady();",
 				"const packageRoot = path.join(process.cwd(), 'node_modules', 'opencode-swarm');",
 				"const packagedPlan = path.join(packageRoot, '.opencode', 'skills', 'swarm-plan', 'SKILL.md');",
 				`const retrospectiveSrc = path.join(packageRoot, ${JSON.stringify(RETROSPECTIVE_DIST)});`,
@@ -470,9 +582,11 @@ async function main() {
 				"};",
 				"await plugin.server(ctx, {});",
 				"const deadline = Date.now() + 10_000;",
-				"while ((!existsSync(privatePlan) || !existsSync(privateAsset) || !existsSync(privateParallelWork) || !existsSync(privateCiFix) || !retrospectiveReady()) && Date.now() < deadline) {",
+				"while (!inventoryReady() && Date.now() < deadline) {",
 				"  await new Promise((resolve) => setTimeout(resolve, 25));",
 				"}",
+				"const missingSlugs = staticSlugs.filter((slug) => !existsSync(path.join(bundledRoot, slug, 'SKILL.md')));",
+				"if (missingSlugs.length !== 0) throw new Error('installed package did not materialize the complete bundled workflow inventory: ' + missingSlugs.join(', '));",
 				"if (readFileSync(nativePlan, 'utf8') !== sentinel) throw new Error('repository-owned native skill was overwritten');",
 				"if (!existsSync(privatePlan)) throw new Error('private bundled plan skill was not materialized');",
 				"if (!readFileSync(privatePlan).equals(readFileSync(packagedPlan))) throw new Error('private bundled plan differs from packed source');",
@@ -491,6 +605,97 @@ async function main() {
 		runCommand(process.execPath, ['materialization-probe.mjs'], {
 			cwd: installDir,
 		});
+
+		// Homebrew staged-layout leg (ensure-bundled-workflows-ready):
+		// simulate the tap's libexec layout (dist, package.json, node_modules,
+		// server.js ONLY — no .opencode) from the packed tarball and PROVE the
+		// staged-layout gap: the static workflow assets are not installed, so
+		// materialization can only supply the generated retrospective skill
+		// from dist. This is the in-repo mirror of the tap-side fix (the tap
+		// formula lives in a separate repo); when the tap layout changes, this
+		// simulation and its probe must change with it.
+		const stagedDir = mkdtempSync(path.join(tmpdir(), 'opencode-swarm-staged-'));
+		try {
+			const stagedRoot = await simulateHomebrewStagedLayout(
+				tarball,
+				installDir,
+				stagedDir,
+			);
+			const stagedTopLevel = (
+				await readdir(stagedRoot, { withFileTypes: true })
+			)
+				.map((entry) => entry.name)
+				.sort();
+			if (
+				JSON.stringify(stagedTopLevel) !==
+				JSON.stringify([...HOMEBREW_STAGED_LAYOUT_ENTRIES].sort())
+			) {
+				throw new Error(
+					`staged layout simulation produced ${stagedTopLevel.join(', ')}; expected exactly ${HOMEBREW_STAGED_LAYOUT_ENTRIES.join(', ')}`,
+				);
+			}
+			if (existsSync(path.join(stagedRoot, '.opencode'))) {
+				throw new Error(
+					'simulated Homebrew staged layout unexpectedly ships .opencode/',
+				);
+			}
+
+			writeFileSync(
+				path.join(stagedDir, 'staged-layout-probe.mjs'),
+				[
+					"import { existsSync, mkdirSync, readFileSync } from 'node:fs';",
+					"import path from 'node:path';",
+					"import { pathToFileURL } from 'node:url';",
+					"const staged = path.resolve(process.cwd(), 'libexec');",
+					"const projectDir = path.resolve(process.cwd(), 'staged-project');",
+					// A real user project always exists; a missing directory makes
+					// the project-root decision fail closed (no state writes).
+					"mkdirSync(projectDir, { recursive: true });",
+					"const mod = await import(pathToFileURL(path.join(staged, 'dist', 'index.js')).href);",
+					"const plugin = mod.default;",
+					"if (!plugin || typeof plugin.server !== 'function') throw new Error('staged layout: bad plugin shape');",
+					"const ctx = {",
+					"  directory: projectDir,",
+					"  project: { id: 'staged-smoke', root: projectDir },",
+					"  worktree: { directory: projectDir },",
+					"  client: { app: {}, config: { get: async () => ({}) } },",
+					"  experimental_workspace: { register() {} },",
+					"  get serverUrl() { return new URL('http://localhost:4096'); },",
+					"  $: undefined,",
+					"};",
+					"await plugin.server(ctx, {});",
+					"const bundledRoot = path.join(projectDir, '.swarm', 'bundled-skills');",
+					`const retrospectiveDest = path.join(bundledRoot, ${JSON.stringify(RETROSPECTIVE_SLUG)});`,
+					`const retrospectiveFiles = ${JSON.stringify(RETROSPECTIVE_ASSETS)};`,
+					"const generatedReady = () => retrospectiveFiles.every((file) => existsSync(path.join(retrospectiveDest, file)));",
+					"const deadline = Date.now() + 10_000;",
+					"while (!generatedReady() && Date.now() < deadline) {",
+					"  await new Promise((resolve) => setTimeout(resolve, 25));",
+					"}",
+					"if (!generatedReady()) throw new Error('staged layout: generated retrospective skill did not materialize from dist');",
+					// The gap assertion: from a staged layout the STATIC bundled
+					// workflows cannot be materialized (their source tree is not
+					// installed). The generated dist skill is the only one that
+					// must appear — anything else means the simulated layout no
+					// longer matches the tap and this probe needs updating.
+					`const staticSlugs = ${JSON.stringify(REQUIRED_PROJECT_SKILL_SLUGS.filter((slug) => slug !== RETROSPECTIVE_SLUG))};`,
+					"const presentStatic = staticSlugs.filter((slug) => existsSync(path.join(bundledRoot, slug, 'SKILL.md')));",
+					"if (presentStatic.length !== 0) throw new Error('staged layout unexpectedly materialized static bundled workflows: ' + presentStatic.join(', '));",
+					`const retrospectiveSrc = path.join(staged, ${JSON.stringify(RETROSPECTIVE_DIST)});`,
+					"for (const file of retrospectiveFiles) {",
+					"  if (!readFileSync(path.join(retrospectiveDest, file)).equals(readFileSync(path.join(retrospectiveSrc, file)))) {",
+					"    throw new Error('staged layout: materialized retrospective asset differs from staged dist source: ' + file);",
+					"  }",
+					"}",
+					"console.log('homebrew staged layout probe OK: gap pinned (only the generated retrospective skill materializes)');",
+				].join('\n'),
+			);
+			runCommand(process.execPath, ['staged-layout-probe.mjs'], {
+				cwd: stagedDir,
+			});
+		} finally {
+			rmSync(stagedDir, { recursive: true, force: true });
+		}
 
 		// Execute the supported package-level evaluation API from the extracted
 		// tarball. This is a real disposable-git-worktree run and verifies that the

@@ -1,8 +1,12 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 // @ts-expect-error - .mjs script exports runtime helpers without declarations.
 import {
+	buildHomebrewStagedLayoutFromExtracted,
+	HOMEBREW_SERVER_JS_SHIM,
+	HOMEBREW_STAGED_LAYOUT_ENTRIES,
 	REQUIRED_EVALUATION_FIXTURE_IDS,
 	REQUIRED_HELDOUT_RETRIEVAL_FILES,
 	REQUIRED_PROJECT_SKILL_SLUGS,
@@ -158,6 +162,69 @@ describe('package-smoke skill-list sync', () => {
 			(module) => module.listExpectedProjectSkillFiles(),
 		);
 		for (const script of issueTracerScripts) expect(packed).toContain(script);
+	});
+});
+
+describe('package-smoke homebrew staged layout simulation (ensure-bundled-workflows-ready)', () => {
+	test('builds exactly the tap libexec layout: dist, package.json, node_modules, server.js', () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'package-smoke-staged-'));
+		try {
+			// Fake unpacked npm package: the tarball's `package/` folder.
+			const packageDir = path.join(dir, 'pkg');
+			fs.mkdirSync(path.join(packageDir, 'dist'), { recursive: true });
+			fs.writeFileSync(
+				path.join(packageDir, 'dist', 'index.js'),
+				'export default {};\n',
+			);
+			fs.writeFileSync(path.join(packageDir, 'package.json'), '{}\n');
+			// The unpacked tarball DOES carry the static workflow assets — the
+			// tap layout must still leave them out (that is the gap under test).
+			fs.mkdirSync(path.join(packageDir, '.opencode', 'skills', 'specify'), {
+				recursive: true,
+			});
+			fs.writeFileSync(
+				path.join(packageDir, '.opencode', 'skills', 'specify', 'SKILL.md'),
+				'# specify\n',
+			);
+			const nodeModulesSource = path.join(dir, 'nm');
+			fs.mkdirSync(path.join(nodeModulesSource, 'dep'), { recursive: true });
+			fs.writeFileSync(path.join(nodeModulesSource, 'dep', 'index.js'), '');
+
+			const libexec = buildHomebrewStagedLayoutFromExtracted({
+				packageDir,
+				nodeModulesSource,
+				stagedDir: path.join(dir, 'staged'),
+			});
+
+			expect(fs.readdirSync(libexec).sort()).toEqual(
+				[...HOMEBREW_STAGED_LAYOUT_ENTRIES].sort(),
+			);
+			// The static workflow assets stay out of the staged layout — the
+			// simulated tap layout must not gain a .opencode/ tree.
+			expect(fs.existsSync(path.join(libexec, '.opencode'))).toBe(false);
+			expect(fs.existsSync(path.join(libexec, 'dist', 'index.js'))).toBe(true);
+			expect(
+				fs.existsSync(path.join(libexec, 'node_modules', 'dep', 'index.js')),
+			).toBe(true);
+			expect(fs.readFileSync(path.join(libexec, 'server.js'), 'utf8')).toBe(
+				HOMEBREW_SERVER_JS_SHIM,
+			);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('staged layout entry list matches the tap formula install set', () => {
+		// Formula/opencode-plugin-swarm.rb: `libexec.install "dist",
+		// "package.json", "node_modules", "server.js"`. If the tap layout ever
+		// changes, this pin and the staged probe in package:smoke must change
+		// with it.
+		expect([...HOMEBREW_STAGED_LAYOUT_ENTRIES].sort()).toEqual([
+			'dist',
+			'node_modules',
+			'package.json',
+			'server.js',
+		]);
 	});
 });
 
