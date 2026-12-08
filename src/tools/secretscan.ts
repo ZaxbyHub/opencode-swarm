@@ -111,6 +111,18 @@ export interface SecretscanResult {
 	 * absence of new secrets.
 	 */
 	truncated?: boolean;
+	/**
+	 * Relative POSIX paths of nested independent checkouts (linked git
+	 * worktrees, submodules, nested repositories — a subdirectory that
+	 * DIRECTLY contains a `.git` entry that is a regular file or directory)
+	 * excluded from this scan's candidate set (clarify-preflight-readiness).
+	 * Directory path only: the explicit-files path (`runSecretscanOnFiles`)
+	 * scans exactly the requested files and has no traversal scope to
+	 * disclose, so it never emits this field. Paths only — never values;
+	 * nested-checkout content is not claimed as coverage of the selected
+	 * checkout.
+	 */
+	nested_checkouts?: string[];
 	message?: string;
 }
 
@@ -937,6 +949,9 @@ function isPathWithinScope(realPath: string, scanDir: string): boolean {
 
 const DISCOVERY_YIELD_INTERVAL = 100;
 
+/** Bound on how many nested-checkout paths are listed in the result. */
+const MAX_NESTED_CHECKOUTS = 25;
+
 interface DiscoveryState {
 	files: string[];
 	totalCandidates: number;
@@ -947,6 +962,24 @@ interface DiscoveryState {
 	incompletePaths: IncompletePath[];
 	directoriesQueued: number;
 	unexaminedDirectories: number;
+	/** Relative POSIX paths of nested independent checkouts skipped. */
+	nestedCheckouts: string[];
+}
+
+/**
+ * A subdirectory is a nested independent checkout (linked worktree,
+ * submodule, or nested repository) when it DIRECTLY contains a `.git`
+ * entry that is a regular file or directory. Mirrors the project-root
+ * policy (AGENTS.md invariant 4): a malformed/ordinary file marker still
+ * counts, but a marker symlink or an inaccessible marker does not opt in.
+ */
+function isNestedCheckout(dirPath: string): boolean {
+	try {
+		const marker = fs.lstatSync(path.join(dirPath, '.git'));
+		return marker.isFile() || marker.isDirectory();
+	} catch {
+		return false;
+	}
 }
 
 function toSafeRelativePath(rootDir: string, targetPath: string): string {
@@ -1099,6 +1132,17 @@ async function collectScannableFiles(
 				}
 
 				if (lstat.isDirectory()) {
+					if (isNestedCheckout(fullPath)) {
+						// Independent checkout: out of scope for this scan.
+						// Not a discovery failure and not counted against
+						// the directory quota — it is scope information,
+						// reported in the result (clarify-preflight-readiness).
+						state.nestedCheckouts.push(relPath);
+						if (state.nestedCheckouts.length > MAX_NESTED_CHECKOUTS) {
+							state.nestedCheckouts.length = MAX_NESTED_CHECKOUTS;
+						}
+						continue;
+					}
 					if (state.directoriesQueued >= MAX_DISCOVERY_DIRECTORIES) {
 						state.unexaminedDirectories++;
 						recordIncompletePath(
@@ -1330,6 +1374,7 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 				incompletePaths: [],
 				directoriesQueued: 1,
 				unexaminedDirectories: 0,
+				nestedCheckouts: [],
 			};
 			await _internals.yieldToEventLoop();
 			await collectScannableFiles(
@@ -1472,6 +1517,10 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 				ignored_files: 0,
 				incomplete_files: incompleteFiles,
 				incomplete_paths: discovery.incompletePaths,
+				// Always emitted on the directory path (possibly empty) so
+				// consumers can distinguish "no nested checkouts" from
+				// "legacy producer" (clarify-preflight-readiness).
+				nested_checkouts: discovery.nestedCheckouts,
 				// #3092: structural truncation flag alongside the message below.
 				...(allFindings.length >= MAX_FINDINGS && { truncated: true }),
 			};
@@ -1494,6 +1543,11 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 			}
 			if (incompleteFiles > 0) {
 				parts.push(`${incompleteFiles} files were not completely scanned`);
+			}
+			if (discovery.nestedCheckouts.length > 0) {
+				parts.push(
+					`${discovery.nestedCheckouts.length} nested checkout(s) excluded from selected scope`,
+				);
 			}
 			if (
 				skippedFiles > 0 ||
@@ -1531,7 +1585,16 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 // ============ Standalone Run Function ============
 // Reusable function for programmatic calls (e.g., preflight service)
 /**
- * Run secretscan programmatically
+ * Run secretscan programmatically (directory path).
+ *
+ * Traversal scope: subdirectories that directly contain a `.git` entry that
+ * is a regular file or directory are nested independent checkouts (linked
+ * worktrees, submodules, nested repositories). They are NOT descended into
+ * and are reported as `nested_checkouts` (relative POSIX paths, bounded) so
+ * the caller can see what the selected checkout's candidate set does and
+ * does not cover (clarify-preflight-readiness). Selecting a nested checkout
+ * directly scans it in its own right — its own `.git` is at the scan root
+ * and is handled by the default directory exclusion, not by this rule.
  */
 export async function runSecretscan(
 	directory: string,
@@ -1575,6 +1638,10 @@ export async function runSecretscan(
  * deliberate carve-out: the docs-safe extension-exclusion route is evaluated
  * FIRST (#2918, pinned by test), so an ignore-matched `.md`/`.markdown`/`.mdx`
  * file keeps its extension accounting and the ignore file is inert for it.
+ *
+ * Nested-checkout scoping (clarify-preflight-readiness) does NOT apply to
+ * this path: it scans exactly the requested files with no traversal, so
+ * there is no scope to exclude and `nested_checkouts` is never emitted.
  */
 export async function runSecretscanOnFiles(
 	files: string[],

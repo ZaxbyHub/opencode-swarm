@@ -668,11 +668,26 @@ async function runSecretsCheck(
 			failures.push('zero requested files scanned');
 		}
 
+		const nestedCheckouts = Array.isArray(result.nested_checkouts)
+			? result.nested_checkouts.filter(
+					(p): p is string => typeof p === 'string' && p.length > 0,
+				)
+			: [];
+		// Scope disclosure (clarify-preflight-readiness): nested independent
+		// checkouts are excluded from this scan, so the report says so on
+		// every outcome (pass and fail). Paths only — never values.
+		const scopeNote =
+			nestedCheckouts.length > 0
+				? `${nestedCheckouts.length} nested checkout(s) excluded from selected scope: ${nestedCheckouts.join(', ')}`
+				: '';
+
 		if (failures.length > 0) {
 			return {
 				type: 'secrets',
 				status: 'fail',
-				message: `Secrets check failed: ${failures.join('; ')}`,
+				message: `Secrets check failed: ${failures.join('; ')}${
+					scopeNote ? `; ${scopeNote}` : ''
+				}`,
 				details: {
 					count: findingsCount,
 					reportedCount: result.count,
@@ -683,6 +698,7 @@ async function runSecretsCheck(
 					skippedFiles: result.skipped_files,
 					incompleteFiles,
 					incompletePaths,
+					...(nestedCheckouts.length > 0 && { nestedCheckouts }),
 				},
 				durationMs: Date.now() - startTime,
 			};
@@ -691,12 +707,13 @@ async function runSecretsCheck(
 		return {
 			type: 'secrets',
 			status: 'pass',
-			message: 'No secrets detected',
+			message: `No secrets detected${scopeNote ? ` (${scopeNote})` : ''}`,
 			details: {
 				filesScanned: result.files_scanned,
 				skippedFiles: result.skipped_files,
 				incompleteFiles,
 				incompletePaths,
+				...(nestedCheckouts.length > 0 && { nestedCheckouts }),
 			},
 			durationMs: Date.now() - startTime,
 		};

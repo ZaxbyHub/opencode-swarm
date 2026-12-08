@@ -947,6 +947,21 @@ path (its status-artifact outcome records `failure` with the same summary).
 With a loaded plan, the existing requirement-coverage failures (missing,
 malformed, or incomplete reports) still block execution readiness.
 
+### Preflight Secret Scan Scope
+
+The preflight secret scan reports its own scope. Nested independent
+checkouts — linked git worktrees, submodules, or nested repositories,
+recognised as any subdirectory that directly contains a `.git` entry that
+is a regular file or directory (a symlinked `.git` marker does not count)
+— are excluded from the selected checkout's candidate set and listed as
+`nested_checkouts` (relative paths only, never values) in the scan result.
+The secrets check message discloses the exclusion on every outcome
+(`N nested checkout(s) excluded from selected scope: …`), so a report can
+never claim coverage of checkouts it did not scan. Selecting a nested
+worktree directly scans it in its own right. The explicit-files scan path
+(`runSecretscanOnFiles`, used by the changed-file gate) is unchanged: it
+scans exactly the requested files and never emits `nested_checkouts`.
+
 ---
 
 ## Quality Gates Configuration (v6.9.0)
