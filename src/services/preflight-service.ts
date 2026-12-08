@@ -119,17 +119,44 @@ export interface PlanReadiness {
 	state: PlanReadinessState;
 }
 
+/** Pinned req-coverage skip diagnostics per readiness state (the 'loaded'
+ * entry is unreachable — the row only short-circuits when the plan is not
+ * loaded). A map keeps the skip branch decision-free. */
+const READINESS_COVERAGE_SKIP: Record<PlanReadinessState, string> = {
+	loaded: '',
+	invalid:
+		'Requirement coverage not evaluable: Swarm plan is unreadable or invalid',
+	absent:
+		'Requirement coverage not evaluable before a plan exists: no Swarm plan found',
+};
+
+/**
+ * True when at least one plan artifact exists under `.swarm/` — the probe
+ * that distinguishes "a plan was attempted on disk" from a genuine
+ * pre-plan state. `existsSync` keeps the probe decision-free and is
+ * fail-closed by construction: any artifact presence (including a
+ * non-regular file at an artifact path) counts as an attempted plan.
+ */
+function hasPlanArtifact(dir: string): boolean {
+	const swarmDir = path.join(dir, '.swarm');
+	return PLAN_ARTIFACT_NAMES.some((name) =>
+		fs.existsSync(path.join(swarmDir, name)),
+	);
+}
+
 /**
  * Resolve the plan-store state up front so plan-dependent checks (evidence,
  * requirement coverage) can be evaluated — or diagnosed as not evaluable —
  * before any coverage result is claimed (clarify-preflight-readiness).
  *
- * loadPlan returning null is ambiguous on its own: it is the same value for
- * "no plan was ever created" and "the plan store is corrupt and every
- * recovery rung failed". The on-disk artifact probe disambiguates: a present
- * plan.json / plan.md / plan-ledger.jsonl with no loaded plan is an
- * unreadable/invalid store. A throw from loadPlan is likewise invalid
- * (fail-closed: absence could not be verified).
+ * State resolution reuses the existing plan-loading path (`loadPlan`) —
+ * there is no parallel on-disk probing of the plan store here. loadPlan
+ * returning null is ambiguous on its own: it is the same value for "no plan
+ * was ever created" and "the plan store is corrupt and every recovery rung
+ * failed". The on-disk artifact probe disambiguates: a present plan.json /
+ * plan.md / plan-ledger.jsonl with no loaded plan is an unreadable/invalid
+ * store. A throw from loadPlan is likewise invalid (fail-closed: absence
+ * could not be verified).
  */
 async function resolvePlanReadiness(dir: string): Promise<PlanReadiness> {
 	let plan: LoadedPlan;
@@ -137,22 +164,14 @@ async function resolvePlanReadiness(dir: string): Promise<PlanReadiness> {
 		plan = await loadPlan(dir);
 	} catch (error) {
 		log('[Preflight] Plan load failed; treating plan store as invalid', {
-			error: error instanceof Error ? error.message : String(error),
+			error: String(error),
 		});
 		plan = null;
 	}
 	if (plan !== null) {
 		return { plan, state: 'loaded' };
 	}
-	const swarmDir = path.join(dir, '.swarm');
-	const artifactPresent = PLAN_ARTIFACT_NAMES.some((name) => {
-		try {
-			return fs.statSync(path.join(swarmDir, name)).isFile();
-		} catch {
-			return false;
-		}
-	});
-	return { plan: null, state: artifactPresent ? 'invalid' : 'absent' };
+	return { plan: null, state: hasPlanArtifact(dir) ? 'invalid' : 'absent' };
 }
 
 /** Default configuration */
@@ -668,11 +687,7 @@ async function runSecretsCheck(
 			failures.push('zero requested files scanned');
 		}
 
-		const nestedCheckouts = Array.isArray(result.nested_checkouts)
-			? result.nested_checkouts.filter(
-					(p): p is string => typeof p === 'string' && p.length > 0,
-				)
-			: [];
+		const nestedCheckouts: string[] = result.nested_checkouts ?? [];
 		// Scope disclosure (clarify-preflight-readiness): nested independent
 		// checkouts are excluded from this scan, so the report says so on
 		// every outcome (pass and fail). Paths only — never values.
@@ -680,6 +695,7 @@ async function runSecretsCheck(
 			nestedCheckouts.length > 0
 				? `${nestedCheckouts.length} nested checkout(s) excluded from selected scope: ${nestedCheckouts.join(', ')}`
 				: '';
+		const nestedDetails = nestedCheckouts.length > 0 ? { nestedCheckouts } : {};
 
 		if (failures.length > 0) {
 			return {
@@ -698,7 +714,7 @@ async function runSecretsCheck(
 					skippedFiles: result.skipped_files,
 					incompleteFiles,
 					incompletePaths,
-					...(nestedCheckouts.length > 0 && { nestedCheckouts }),
+					...nestedDetails,
 				},
 				durationMs: Date.now() - startTime,
 			};
@@ -713,7 +729,7 @@ async function runSecretsCheck(
 				skippedFiles: result.skipped_files,
 				incompleteFiles,
 				incompletePaths,
-				...(nestedCheckouts.length > 0 && { nestedCheckouts }),
+				...nestedDetails,
 			},
 			durationMs: Date.now() - startTime,
 		};
@@ -1175,6 +1191,11 @@ export async function runPreflight(
 	// into the evidence check so loadPlan runs once per preflight invocation.
 	const readiness = await _internals.resolvePlanReadiness(validatedDir);
 	const effectiveSpec = _internals.readEffectiveSpecSync(validatedDir);
+	// Shared readiness gate (clarify-preflight-readiness): plan-dependent
+	// execution is blocked whenever an effective spec exists but no usable
+	// plan does. One evaluation, reused by the coverage row and the verdict.
+	const readinessBlocked =
+		readiness.state !== 'loaded' && effectiveSpec !== null;
 
 	const checks: PreflightCheckResult[] = [];
 
@@ -1255,14 +1276,11 @@ export async function runPreflight(
 	log('[Preflight] Running requirement coverage check...');
 	const reqCoverageStart = Date.now();
 	let reqCoverageResult: PreflightCheckResult;
-	if (readiness.state !== 'loaded' && effectiveSpec !== null) {
+	if (readinessBlocked) {
 		reqCoverageResult = {
 			type: 'req_coverage',
 			status: 'skip',
-			message:
-				readiness.state === 'invalid'
-					? 'Requirement coverage not evaluable: Swarm plan is unreadable or invalid'
-					: 'Requirement coverage not evaluable before a plan exists: no Swarm plan found',
+			message: READINESS_COVERAGE_SKIP[readiness.state],
 			details: { reason: readiness.state },
 			durationMs: Date.now() - reqCoverageStart,
 		};
@@ -1313,7 +1331,9 @@ export async function runPreflight(
 	if (readiness.state === 'invalid') {
 		overall = 'fail';
 		message = READINESS_MESSAGE_INVALID_PLAN;
-	} else if (readiness.state === 'absent' && effectiveSpec !== null) {
+	} else if (readinessBlocked) {
+		// ReadinessBlocked here can only mean 'absent' + effective spec —
+		// the invalid state was captured above regardless of spec.
 		overall = 'fail';
 		message = READINESS_MESSAGE_NO_PLAN;
 	} else if (errorChecks > 0) {

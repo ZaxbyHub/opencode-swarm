@@ -35,7 +35,9 @@ const CLI_JS = path.join(ROOT, 'dist', 'cli', 'index.js');
 const PIN_NO_PLAN = 'Execution not ready: no Swarm plan found';
 const COVERAGE_MISSING =
 	'Requirement coverage report missing but effective spec exists';
-const FAKE_KEY = 'FAKEKEY0123456789abcdef';
+// 16 chars: matches the api_key shape detector ({16,64}) but can never
+// trip the high_entropy detector (value length >= 20).
+const FAKE_KEY = 'fakekey012345678';
 
 let prePlanDir: string;
 let uncoveredDir: string;

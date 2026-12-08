@@ -33,10 +33,13 @@ import {
 } from '../../../src/tools/secretscan';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
-const FAKE_KEY = 'FAKEKEY0123456789abcdef';
-const FAKE_KEY_ALT = 'FAKEKEY9876543210zyxvut';
-const FAKE_KEY_REDACTED = 'api_key=FAKE...cdef';
-const FAKE_KEY_ALT_REDACTED = 'api_key=FAKE...xvut';
+// 16 chars: long enough for the api_key SHAPE detector ({16,64}, severity
+// high), short enough that the high_entropy detector (value length >= 20)
+// can never fire on these values in the test files themselves.
+const FAKE_KEY = 'fakekey012345678';
+const FAKE_KEY_ALT = 'fakekey876543210';
+const FAKE_KEY_REDACTED = 'api_key=fake...5678';
+const FAKE_KEY_ALT_REDACTED = 'api_key=fake...3210';
 
 let testDir: string;
 

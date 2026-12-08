@@ -7,6 +7,7 @@ import {
 	containsPathTraversal,
 	isCanonicalPathWithinRoot,
 } from '../utils/path-security';
+import { hasGitBoundaryMarker } from '../utils/project-boundary';
 import { createSwarmTool, type ToolResult } from './create-tool';
 
 // ============ Constants ============
@@ -966,22 +967,6 @@ interface DiscoveryState {
 	nestedCheckouts: string[];
 }
 
-/**
- * A subdirectory is a nested independent checkout (linked worktree,
- * submodule, or nested repository) when it DIRECTLY contains a `.git`
- * entry that is a regular file or directory. Mirrors the project-root
- * policy (AGENTS.md invariant 4): a malformed/ordinary file marker still
- * counts, but a marker symlink or an inaccessible marker does not opt in.
- */
-function isNestedCheckout(dirPath: string): boolean {
-	try {
-		const marker = fs.lstatSync(path.join(dirPath, '.git'));
-		return marker.isFile() || marker.isDirectory();
-	} catch {
-		return false;
-	}
-}
-
 function toSafeRelativePath(rootDir: string, targetPath: string): string {
 	const relative = path.relative(rootDir, targetPath).replace(/\\/g, '/');
 	if (!relative || relative === '.') return '.';
@@ -1132,15 +1117,19 @@ async function collectScannableFiles(
 				}
 
 				if (lstat.isDirectory()) {
-					if (isNestedCheckout(fullPath)) {
-						// Independent checkout: out of scope for this scan.
-						// Not a discovery failure and not counted against
-						// the directory quota — it is scope information,
-						// reported in the result (clarify-preflight-readiness).
+					// Independent checkout: out of scope for this scan.
+					// Detection reuses the #2127 project-boundary `.git`
+					// probe (a directly contained regular file/directory;
+					// symlinked or inaccessible markers do not opt in).
+					// Not a discovery failure and not counted against the
+					// directory quota — it is scope information, reported
+					// in the result (clarify-preflight-readiness).
+					if (hasGitBoundaryMarker(fullPath)) {
 						state.nestedCheckouts.push(relPath);
-						if (state.nestedCheckouts.length > MAX_NESTED_CHECKOUTS) {
-							state.nestedCheckouts.length = MAX_NESTED_CHECKOUTS;
-						}
+						state.nestedCheckouts.length = Math.min(
+							state.nestedCheckouts.length,
+							MAX_NESTED_CHECKOUTS,
+						);
 						continue;
 					}
 					if (state.directoriesQueued >= MAX_DISCOVERY_DIRECTORIES) {

@@ -22,8 +22,13 @@ export const PROJECT_ROOT_INDICATORS = [
 	'CMakeLists.txt',
 ] as const;
 
+type BoundaryMarker = {
+	name: string;
+	accepts: (stat: fs.Stats) => boolean;
+};
+
 /** Direct declarations that make a nested directory an independent project root. */
-const PROJECT_BOUNDARY_MARKERS = [
+const PROJECT_BOUNDARY_MARKERS: readonly BoundaryMarker[] = [
 	{
 		name: '.git',
 		accepts: (stat: fs.Stats) => stat.isFile() || stat.isDirectory(),
@@ -40,6 +45,25 @@ function isAbsoluteDirectoryInput(value: unknown): value is string {
 }
 
 /**
+ * Probe one local boundary marker directly inside `directory` (absolute).
+ *
+ * `lstatSync` is deliberate: a marker symlink/junction does not grant a
+ * boundary. A missing or inaccessible marker fails closed (false) so one
+ * ambiguous marker cannot hide a valid sibling marker.
+ */
+function hasLocalBoundaryMarker(
+	directory: string,
+	marker: BoundaryMarker,
+): boolean {
+	try {
+		const stat = _internals.lstatSync(path.join(directory, marker.name));
+		return !stat.isSymbolicLink() && marker.accepts(stat);
+	} catch {
+		return false;
+	}
+}
+
+/**
  * Return whether `directory` directly declares its own project boundary.
  *
  * Markers are local declarations, not verified Git metadata. A direct `.git`
@@ -51,16 +75,27 @@ function isAbsoluteDirectoryInput(value: unknown): value is string {
 export function hasExplicitProjectBoundary(directory: unknown): boolean {
 	if (!isAbsoluteDirectoryInput(directory)) return false;
 
-	for (const marker of PROJECT_BOUNDARY_MARKERS) {
-		try {
-			const stat = _internals.lstatSync(path.join(directory, marker.name));
-			if (!stat.isSymbolicLink() && marker.accepts(stat)) return true;
-		} catch {
-			// A failed marker probe cannot grant a project-root exemption. Continue
-			// so one ambiguous/missing marker does not hide a valid second marker.
-		}
-	}
-	return false;
+	return PROJECT_BOUNDARY_MARKERS.some((marker) =>
+		hasLocalBoundaryMarker(directory, marker),
+	);
+}
+
+/**
+ * Whether `directory` directly declares independence through a `.git` entry
+ * that is a regular file or directory (repository, linked worktree, or
+ * submodule declaration) — the `.git` half of the project-root boundary
+ * policy (#2127 / AGENTS.md invariant 4). A marker symlink or an
+ * inaccessible marker does not opt in; a direct `.opencode` directory does
+ * NOT count here (consumers that need the full policy use
+ * `hasExplicitProjectBoundary`).
+ */
+export function hasGitBoundaryMarker(directory: unknown): boolean {
+	if (!isAbsoluteDirectoryInput(directory)) return false;
+
+	return hasLocalBoundaryMarker(directory, {
+		name: '.git',
+		accepts: (stat: fs.Stats) => stat.isFile() || stat.isDirectory(),
+	});
 }
 
 /**

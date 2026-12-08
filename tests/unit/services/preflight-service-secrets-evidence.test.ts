@@ -214,7 +214,9 @@ describe('Preflight Service', () => {
 	});
 
 	describe('nested checkout scope disclosure (clarify-preflight-readiness)', () => {
-		const FAKE_KEY = 'FAKEKEY0123456789abcdef';
+		// 16 chars: matches the api_key shape detector ({16,64}) but can
+		// never trip the high_entropy detector (value length >= 20).
+		const FAKE_KEY = 'fakekey012345678';
 
 		function git(cwd: string, args: string[]): void {
 			const proc = spawnSync('git', args, {
