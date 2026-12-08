@@ -308,7 +308,11 @@ EOF
         # duplicate-filing (the exact defect this dedupe fixes).
         echo "::warning::gh issue list lookup failed; creating a new issue (possible duplicate until the lookup recovers)."
     fi
-    if [ -n "$existing_issue" ] && [ -n "${FLAKE_TRACKING_ISSUE:-}" ] && [ -n "${DETECTION_RUN_ID:-}" ]; then
+    if [ -n "$existing_issue" ] && [ -n "${FLAKE_TRACKING_ISSUE:-}" ] &&
+        [ -n "${DETECTION_RUN_ID:-}" ] &&
+        [ -n "${DETECTION_RUN_ATTEMPT:-}" ] &&
+        [ -n "${DETECTION_RUN_AT:-}" ] &&
+        [ -n "${DETECTION_RUN_URL:-}" ]; then
         if ! report_grouped_incidents; then
             echo "::warning::Grouped flake reporting did not complete. The flake-suggestions.txt artifact is the durable fallback."
         fi

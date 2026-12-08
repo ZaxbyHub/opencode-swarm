@@ -14,6 +14,7 @@ import {
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../helpers/bash';
+import { safeRmRecursive } from '../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../helpers/tmpdir';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..', '..');
@@ -100,7 +101,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-	fs.rmSync(tmpRoot, { recursive: true, force: true });
+	safeRmRecursive(tmpRoot);
 });
 
 function deliver(runId: string, runAt: string, runUrl: string) {

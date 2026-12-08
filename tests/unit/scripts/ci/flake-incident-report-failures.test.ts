@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { load } from 'js-yaml';
 import { bashCommand } from '../../../helpers/bash';
+import { safeRmRecursive } from '../../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..', '..', '..', '..');
@@ -147,7 +148,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-	fs.rmSync(scratchRoot, { recursive: true, force: true });
+	safeRmRecursive(scratchRoot);
 });
 
 function makeFixture(
