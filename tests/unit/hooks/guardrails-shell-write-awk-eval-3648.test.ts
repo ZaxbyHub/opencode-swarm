@@ -9,11 +9,26 @@
  * `src/` is denied even when its body has no visible write).
  */
 import { afterEach, describe, expect, test } from 'bun:test';
-import { resetSwarmState } from '../../../src/state';
-import { gate } from './_shell-write-3616-fixtures';
+import {
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
+import * as path from 'node:path';
+import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
+import { resetSwarmState, startAgentSession } from '../../../src/state';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import { gate, makeConfig } from './_shell-write-3616-fixtures';
 
 const T = 60_000;
 const EVAL_DENY = /dynamic path target|SCOPE_VIOLATION|evaluates inline code/;
+
+// Incident reproduction command (openspec report.md): record filter
+// `/^\| /`, literal backtick delimiter, field 2 — expected output `alpha`.
+const INCIDENT_CMD =
+	"printf '%s\\n' '| `alpha` | example |' 'ignored' | awk -F '`' '/^\\| / {print $2}'";
 
 afterEach(() => {
 	resetSwarmState();
@@ -179,11 +194,6 @@ describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
  *    through the client-side literal parse the supported route relies on.
  */
 describe('incident: read-only field extraction stays denied and actionable', () => {
-	// The report's exact reproduction command (record filter `/^\| /`,
-	// literal backtick delimiter, field 2).
-	const INCIDENT_CMD =
-		"printf '%s\\n' '| `alpha` | example |' 'ignored' | awk -F '`' '/^\\| / {print $2}'";
-
 	test(
 		'the reported command is denied with the incident first sentence',
 		async () => {
@@ -244,6 +254,177 @@ describe('incident: read-only field extraction stays denied and actionable', () 
 				installScope: false,
 			});
 			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+});
+
+/**
+ * Task 1.2 — end-to-end authority controls for the supported route.
+ *
+ * Drives the REAL host tool adapter — `createGuardrailsHooks(...).toolBefore`,
+ * the same handler both host surfaces invoke (v1 `tool.execute.before`
+ * directly; v2 `onV2ToolBefore` in src/host/v2/hooks.ts forwards to it) —
+ * over trusted synthetic fixtures, and verifies that the supported
+ * read-only route is admitted as an ordinary read while every independent
+ * shell/file-authority check stays in force.
+ */
+describe('end-to-end authority controls: extraction does not widen authority', () => {
+	const ROWS = 'plan-rows.md';
+	const ROWS_BYTES = '| `alpha` | example |\nignored\n';
+	const prepRows = (ws: string): void => {
+		writeFileSync(path.join(ws, ROWS), ROWS_BYTES);
+	};
+
+	test(
+		'stdin input: the read-only route is admitted for a scope-less role',
+		async () => {
+			const r = await gate(
+				"printf '%s\\n' '| `alpha` | example |' 'ignored' | grep '^| '",
+				{ role: 'architect', installScope: false },
+			);
+			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+
+	test(
+		'authorised fixture-file input is admitted (default scoped coder)',
+		async () => {
+			const r = await gate(`grep '^| ' ${ROWS}`, { prep: prepRows });
+			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+
+	test(
+		'no match: a read over non-matching input is still an ordinary read',
+		async () => {
+			const r = await gate('grep zzz-no-match tests/x.md');
+			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+
+	test(
+		'invalid input: a malformed command still fails closed at the parse gate',
+		async () => {
+			const r = await gate("awk '{print $2");
+			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toMatch(/failed to parse|parse failure/);
+		},
+		T,
+	);
+
+	test(
+		'no write scope: the route is admitted for a scope-less write-capable role',
+		async () => {
+			const r = await gate(`grep '^| ' ${ROWS}`, {
+				role: 'architect',
+				installScope: false,
+				prep: prepRows,
+			});
+			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+
+	test(
+		'eligible role: a read-only role (sme) is admitted on the supported route',
+		async () => {
+			const r = await gate(`grep '^| ' ${ROWS}`, {
+				role: 'sme',
+				prep: prepRows,
+			});
+			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+
+	test(
+		'ineligible role: an sme inline awk eval is denied by file authority, role named',
+		async () => {
+			const r = await gate(`awk '{print $2}' ${ROWS}`, {
+				role: 'sme',
+				prep: prepRows,
+			});
+			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain('not authorised to write');
+			expect(r.message).toContain('sme');
+		},
+		T,
+	);
+
+	test(
+		'composed: extraction plus an independently denied eval is not admitted',
+		async () => {
+			// Spec scenario 3: the extraction's readability must not launder
+			// the independently denied inline eval.
+			const r = await gate(`grep '^| ' ${ROWS} | awk '{print $2}'`, {
+				prep: prepRows,
+			});
+			expect(r.verdict).toBe('BLOCKED');
+		},
+		T,
+	);
+
+	test(
+		'composed: extraction plus an out-of-scope redirect is not admitted',
+		async () => {
+			const r = await gate(`grep '^| ' ${ROWS} > ../outside.txt`, {
+				prep: prepRows,
+			});
+			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toMatch(
+				/SCOPE_VIOLATION|outside the active scope|not authorised to write/,
+			);
+		},
+		T,
+	);
+
+	test(
+		'guard processing leaves the trusted synthetic input untouched',
+		async () => {
+			// Real adapter, workspace kept: after the gate processes the
+			// admitted read, the synthetic input is byte-identical and no
+			// new top-level entries appeared (working tree unchanged).
+			const ws = canonicalMkdtemp('swawk12-');
+			try {
+				mkdirSync(path.join(ws, 'src'), { recursive: true });
+				const input = path.join(ws, ROWS);
+				writeFileSync(input, ROWS_BYTES);
+				const beforeBytes = readFileSync(input);
+				resetSwarmState();
+				startAgentSession('swawk12-live', 'architect');
+				const hooks = createGuardrailsHooks(ws, undefined, makeConfig());
+				// Snapshot AFTER hook construction: the plugin's own `.swarm`
+				// scaffolding is not a command effect; the assertion isolates
+				// what the gate's processing itself adds.
+				const beforeEntries = readdirSync(ws).sort();
+				await hooks.toolBefore(
+					{ tool: 'bash', sessionID: 'swawk12-live', callID: 'call-12' },
+					{ args: { command: `grep '^| ' ${ROWS}` } },
+				);
+				expect(readFileSync(input)).toEqual(beforeBytes);
+				// Working tree unchanged: no entry besides the plugin's own
+				// `.swarm` runtime state appeared (invariant #4), and the only
+				// file under it is the session audit trail — no command-effect
+				// artifacts anywhere.
+				const afterEntries = readdirSync(ws).sort();
+				expect(afterEntries.filter((e) => e !== '.swarm')).toEqual(
+					beforeEntries.filter((e) => e !== '.swarm'),
+				);
+				const swarmFiles = readdirSync(path.join(ws, '.swarm'), {
+					recursive: true,
+					withFileTypes: true,
+				})
+					.filter((e) => e.isFile())
+					.map((e) => e.name);
+				expect(swarmFiles).toEqual(['shell-audit.jsonl']);
+			} finally {
+				rmSync(ws, { recursive: true, force: true });
+				resetSwarmState();
+			}
 		},
 		T,
 	);
