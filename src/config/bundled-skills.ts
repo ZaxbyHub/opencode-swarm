@@ -736,6 +736,128 @@ export async function syncBundledProjectSkillsIfMissingAsync(
 	inFlightSyncs.set(syncKey, syncPromise);
 	return syncPromise;
 }
+// ---------------------------------------------------------------------------
+// Per-slug mode-workflow readiness (ensure-bundled-workflows-ready).
+//
+// The #3364 materialization registry settles on SYNC SUCCESS, but the sync is
+// missing-only and fail-open: an installation whose package cannot supply the
+// static workflow assets (the Homebrew tap staged layout ships only
+// dist/, package.json/, node_modules/ and server.js) settles
+// 'materialized' after copying the single generated skill it CAN supply.
+// A mode entry that trusts that settlement announces a workflow the architect
+// cannot read. This API verifies the REQUESTED workflow against the files on
+// disk, restores it with one bounded resync when the package can supply it,
+// and reports a typed status otherwise. A settled registry entry is never
+// trusted as readiness — the destination file is the truth.
+// ---------------------------------------------------------------------------
+export type BundledWorkflowReadinessStatus =
+	| 'ready'
+	| 'restored'
+	| 'source-missing'
+	| 'restore-failed'
+	| 'timeout';
+
+export type BundledWorkflowReadiness =
+	| { status: 'ready'; path: string }
+	| { status: 'restored'; path: string }
+	| { status: 'source-missing'; path: string }
+	| { status: 'restore-failed'; path: string }
+	| { status: 'timeout'; path: string };
+
+/**
+ * Default budget for the mode-entry readiness resync. Command path only
+ * (post plugin-init), so this is NOT part of the ~400 ms init deadline —
+ * it bounds an interactive turn, not plugin registration.
+ */
+export const MODE_WORKFLOW_READINESS_BUDGET_MS = 5_000;
+
+/** Where the installed package keeps a slug's workflow source (SKILL.md). */
+export function bundledWorkflowSourceSkillPath(
+	packageRoot: string,
+	slug: string,
+): string {
+	const sourceRoot =
+		slug === RETROSPECTIVE_SKILL
+			? GENERATED_BUNDLED_SKILLS_ROOT
+			: path.join('.opencode', 'skills');
+	return path.join(packageRoot, sourceRoot, slug, 'SKILL.md');
+}
+
+/**
+ * A destination workflow counts as readable ONLY when the SKILL.md path is a
+ * regular file AND is readable — a directory at the file path (corruption)
+ * or a mode-000 file is NOT ready.
+ */
+async function isReadableRegularFileAsync(p: string): Promise<boolean> {
+	try {
+		const stat = await fsp.lstat(p);
+		if (!stat.isFile()) return false;
+		await fsp.access(p, fsp.constants.R_OK);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Verify that the requested bundled mode workflow is readable in the
+ * project's private runtime tree, restoring it first when possible.
+ *
+ * - 'ready': the destination SKILL.md is a readable regular file.
+ * - 'restored': the destination was missing/unreadable, the package carries
+ *   the workflow source, and one bounded resync (the same missing-only,
+ *   fail-open sync the command path already uses) made it readable.
+ * - 'source-missing': the installed package does not carry the workflow
+ *   source — no resync can help (the staged-layout gap). Callers must
+ *   refuse the mode with an actionable message.
+ * - 'restore-failed': the source is present but the resync could not make
+ *   the destination readable (copy failure, malformed destination).
+ * - 'timeout': the bounded resync outlived the budget.
+ *
+ * Never throws: every filesystem error degrades to a typed status, and the
+ * underlying sync is itself fail-open. Native skill roots are never touched
+ * (the sync only writes under `.swarm/bundled-skills/`).
+ */
+export async function ensureBundledWorkflowReady(
+	projectDirectory: string,
+	packageRoot: string,
+	slug: string,
+	budgetMs: number = MODE_WORKFLOW_READINESS_BUDGET_MS,
+): Promise<BundledWorkflowReadiness> {
+	const destPath = path.join(
+		projectDirectory,
+		BUNDLED_PROJECT_SKILL_ROOT,
+		slug,
+		'SKILL.md',
+	);
+	if (await isReadableRegularFileAsync(destPath)) {
+		return { status: 'ready', path: destPath };
+	}
+	if (
+		!(await pathExistsAsync(bundledWorkflowSourceSkillPath(packageRoot, slug)))
+	) {
+		return { status: 'source-missing', path: destPath };
+	}
+	try {
+		await withTimeout(
+			syncBundledProjectSkillsIfMissingAsync(
+				projectDirectory,
+				packageRoot,
+				true,
+			),
+			budgetMs,
+			new Error(
+				`ensureBundledWorkflowReady exceeded ${budgetMs}ms budget for '${slug}'`,
+			),
+		);
+	} catch {
+		return { status: 'timeout', path: destPath };
+	}
+	if (await isReadableRegularFileAsync(destPath)) {
+		return { status: 'restored', path: destPath };
+	}
+	return { status: 'restore-failed', path: destPath };
+}
 export const _test_exports = {
 	collectBundledSkillFilesBoundedAsync,
 	copyBundledDirectoryBoundedAsync,

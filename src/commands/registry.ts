@@ -1,6 +1,9 @@
 import type { AgentDefinition } from '../agents/index.js';
 import {
 	BUNDLED_PROJECT_SKILL_ROOT,
+	type BundledProjectSkill,
+	type BundledWorkflowReadiness,
+	ensureBundledWorkflowReady,
 	syncBundledProjectSkillsIfMissingAsync,
 } from '../config/bundled-skills.js';
 import { loadPluginConfig } from '../config/loader.js';
@@ -391,11 +394,46 @@ export function isCommandFailure(
 	);
 }
 
+/**
+ * Typed, actionable refusal text for a bundled mode workflow that is not
+ * ready when the mode is entered (ensure-bundled-workflows-ready). The mode
+ * must report why it cannot proceed rather than emit an unusable signal;
+ * unrelated host registration and commands remain available.
+ */
+function describeBundledWorkflowReadinessRefusal(
+	slug: string,
+	readiness: BundledWorkflowReadiness,
+): string {
+	const dest = `${BUNDLED_PROJECT_SKILL_ROOT}/${slug}/SKILL.md`;
+	if (readiness.status === 'source-missing') {
+		// The staged-layout gap: the install does not carry the static
+		// workflow assets at all.
+		return (
+			`Bundled workflow '${slug}' is unavailable in this installation: expected ${dest}, and the installed package does not carry its source tree. ` +
+			`This usually means an incomplete install (for example a Homebrew tap layout that ships only dist/, package.json/, node_modules/ and server.js). ` +
+			`Recovery: reinstall the complete package (npm or bun, or upgrade the tap formula) and retry the command.`
+		);
+	}
+	if (readiness.status === 'timeout') {
+		return (
+			`Bundled workflow '${slug}' could not be materialised within its readiness budget. ` +
+			`Recovery: retry the command; if it persists, check the project directory for disk or permission problems.`
+		);
+	}
+	// 'restore-failed': the package carries the source but the copy could not
+	// make the destination readable (copy failure, malformed destination).
+	return (
+		`Bundled workflow '${slug}' could not be restored to ${dest} (the installed package carries its source, but the copy failed). ` +
+		`Recovery: check that ${dest} is not corrupted (for example a directory where the SKILL.md file belongs) or on a read-only location, then retry.`
+	);
+}
+
 async function handleModeCommandWithBundledSkills(
 	ctx: CommandContext,
 	handler: (directory: string, args: string[]) => string | CommandResult,
 	mechanicalMode?: PrWorkflowMode,
 	activationOptions?: Parameters<typeof activatePrWorkflow>[3],
+	slug?: BundledProjectSkill,
 ): CommandResult {
 	if (ctx.packageRoot) {
 		// Backstop for projects that predate init-time materialization (the
@@ -415,6 +453,34 @@ async function handleModeCommandWithBundledSkills(
 			ctx.packageRoot,
 			true,
 		);
+		// Readiness gate (ensure-bundled-workflows-ready): a settled
+		// 'materialized' registry entry is NOT trusted — the sync is
+		// missing-only and fail-open, so an install that cannot supply the
+		// static workflow assets (the Homebrew staged layout) settles
+		// 'materialized' after copying only the generated skill it CAN supply.
+		// The mode contract is binary: make the requested workflow readable
+		// before the signal, or report why the mode cannot proceed. A non-ready
+		// workflow therefore refuses with a typed, actionable error instead of
+		// an unusable [MODE: ...] signal. Host registration and unrelated
+		// commands are unaffected (this only guards the specific mode entry).
+		if (slug) {
+			const readiness = await ensureBundledWorkflowReady(
+				ctx.directory,
+				ctx.packageRoot,
+				slug,
+			);
+			if (
+				readiness.status === 'source-missing' ||
+				readiness.status === 'restore-failed' ||
+				readiness.status === 'timeout'
+			) {
+				return {
+					ok: false,
+					exitCode: 1,
+					text: describeBundledWorkflowReadinessRefusal(slug, readiness),
+				};
+			}
+		}
 	}
 	const result = await Promise.resolve(handler(ctx.directory, ctx.args));
 	// MODE banners only exist on the string half of the CommandResult union.
@@ -480,6 +546,28 @@ async function handlePrFeedbackCommandWithTransition(
 			ctx.packageRoot,
 			true,
 		);
+		// Readiness gate (ensure-bundled-workflows-ready): the PR_FEEDBACK
+		// workflow must be readable before the mode is entered — an
+		// incomplete install refuses with a typed, actionable error.
+		const readiness = await ensureBundledWorkflowReady(
+			ctx.directory,
+			ctx.packageRoot,
+			'swarm-pr-feedback',
+		);
+		if (
+			readiness.status === 'source-missing' ||
+			readiness.status === 'restore-failed' ||
+			readiness.status === 'timeout'
+		) {
+			return {
+				ok: false,
+				exitCode: 1,
+				text: describeBundledWorkflowReadinessRefusal(
+					'swarm-pr-feedback',
+					readiness,
+				),
+			};
+		}
 	}
 	const parsed = parsePrFeedbackCommandInput(ctx.directory, ctx.args);
 	if (parsed.error) {
@@ -1577,7 +1665,13 @@ export const COMMAND_REGISTRY = {
 	},
 	clarify: {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleClarifyCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleClarifyCommand,
+				undefined,
+				undefined,
+				'clarify-spec',
+			),
 		description: 'Clarify and refine an existing feature specification',
 		args: '[description-text]',
 		category: 'agent',
@@ -1585,7 +1679,13 @@ export const COMMAND_REGISTRY = {
 	},
 	specify: {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleSpecifyCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleSpecifyCommand,
+				undefined,
+				undefined,
+				'specify',
+			),
 		description: 'Generate or import a feature specification [description]',
 		args: '[description-text]',
 		category: 'agent',
@@ -1593,7 +1693,13 @@ export const COMMAND_REGISTRY = {
 	},
 	brainstorm: {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleBrainstormCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleBrainstormCommand,
+				undefined,
+				undefined,
+				'brainstorm',
+			),
 		description:
 			'Enter architect MODE: BRAINSTORM — structured seven-phase planning workflow [topic]',
 		args: '[topic-text]',
@@ -1604,7 +1710,13 @@ export const COMMAND_REGISTRY = {
 	},
 	loop: {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleLoopCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleLoopCommand,
+				undefined,
+				undefined,
+				'loop',
+			),
 		description:
 			'Enter architect MODE: LOOP — compound-engineering loop: brainstorm → plan → build → review → improve, iterating until done [objective]',
 		args: '<objective> [--max-cycles 1..5] [--autonomy checkpoint|auto] [--depth standard|exhaustive] [--resume]',
@@ -1614,7 +1726,13 @@ export const COMMAND_REGISTRY = {
 	},
 	council: {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleCouncilCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleCouncilCommand,
+				undefined,
+				undefined,
+				'council',
+			),
 		description:
 			'Enter architect MODE: COUNCIL — multi-model deliberation [question] [--spec-review]',
 		args: '<question> [--spec-review]',
@@ -1686,6 +1804,7 @@ export const COMMAND_REGISTRY = {
 					},
 					'PR_REVIEW',
 					{ releaseReview },
+					'swarm-pr-review',
 				);
 			}
 			return handleModeCommandWithBundledSkills(
@@ -1693,6 +1812,7 @@ export const COMMAND_REGISTRY = {
 				handlePrReviewCommand,
 				'PR_REVIEW',
 				{ releaseReview: null },
+				'swarm-pr-review',
 			);
 		},
 		description:
@@ -1725,7 +1845,13 @@ export const COMMAND_REGISTRY = {
 	},
 	'ci-monitor': {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleCiMonitorCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleCiMonitorCommand,
+				undefined,
+				undefined,
+				'swarm-ci-monitor',
+			),
 		description:
 			'Drive an already-reviewed, approved PR to green and merged (monitor CI, fix, merge) [pr]',
 		args: '<pr-url|owner/repo#N|N>',
@@ -1811,7 +1937,13 @@ export const COMMAND_REGISTRY = {
 	},
 	'deep-dive': {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleDeepDiveCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleDeepDiveCommand,
+				undefined,
+				undefined,
+				'deep-dive',
+			),
 		description:
 			'Launch deep codebase audit with parallel explorer waves, dual reviewers, and critic challenge [scope]',
 		args: '<scope> [--profile standard|security|ux|architecture|full] [--max-explorers 1..8] [--json] [--skip-update] [--allow-dirty]',
@@ -1828,7 +1960,13 @@ export const COMMAND_REGISTRY = {
 	},
 	'deep-research': {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleDeepResearchCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleDeepResearchCommand,
+				undefined,
+				undefined,
+				'deep-research',
+			),
 		description:
 			'Launch a multi-source, fact-checked deep research pass and synthesize a cited report [question]',
 		args: '<question> [--depth standard|exhaustive] [--max-researchers 1..6] [--rounds 1..4] [--brief]',
@@ -1846,7 +1984,13 @@ export const COMMAND_REGISTRY = {
 	},
 	'codebase-review': {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleCodebaseReviewCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleCodebaseReviewCommand,
+				undefined,
+				undefined,
+				'codebase-review-swarm',
+			),
 		description:
 			'Launch codebase-review-swarm for a quote-grounded full-repo or large-subsystem audit',
 		args: '[scope] [--mode phase0|complete|defect|security|correctness|testing|ui|performance|ai-slop|enhancements|custom] [--tracks <list>] [--continue <run-id>] [--json] [--skip-update] [--allow-dirty]',
@@ -1864,7 +2008,13 @@ export const COMMAND_REGISTRY = {
 	},
 	'design-docs': {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleDesignDocsCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleDesignDocsCommand,
+				undefined,
+				undefined,
+				'design-docs',
+			),
 		description:
 			'Generate or sync language-agnostic design docs (domain, technical-spec, behavior-spec, reference/) for the project under build [description]',
 		args: '<description> [--out <dir>] [--lang <name>] [--update]',
@@ -1881,7 +2031,13 @@ export const COMMAND_REGISTRY = {
 	},
 	issue: {
 		handler: (ctx) =>
-			handleModeCommandWithBundledSkills(ctx, handleIssueCommand),
+			handleModeCommandWithBundledSkills(
+				ctx,
+				handleIssueCommand,
+				undefined,
+				undefined,
+				'issue-ingest',
+			),
 		description:
 			'Ingest a GitHub issue into the swarm workflow [url] [--plan] [--trace] [--no-repro]',
 		args: '<issue-url|owner/repo#N|N> [--plan] [--trace] [--no-repro]',
