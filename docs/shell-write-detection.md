@@ -17,11 +17,13 @@ POSIX commands are parsed into an AST with `bash-parser`. When the parser reject
 - Redirect operators (`>`, `>>`, `>|`, `<<`, `<<-`), here-documents, and here-strings.
 - Write-effect builtins such as `cp`, `mv`, `install`, `ln`, `truncate`, and `dd`.
 - In-place editors: `sed -i`, `perl -i`, `awk -i`.
-- Inline interpreter evaluation: `python -c`, `node -e`, `bun -e`, `ruby -e`, `php -r`.
+- Inline interpreter evaluation: `python -c`, `node -e`, `bun -e`, `ruby -e`, `php -r`, and an inline `awk` program (`gawk`/`mawk` spellings and the gawk `-e` form included).
 - Network downloaders: `curl -o`, `wget -O`, `scp`.
 - Archive extraction: `tar -x`, `unzip`, `gunzip`.
 - Git destructive operations such as `git clean -fd` and `git reset --hard`.
 - Patch application (`git apply`, `patch`) and directory-copy destinations (`rsync`).
+
+Inline interpreter evaluations fail closed even when the program text looks read-only: the guard cannot statically verify what arbitrary inline code will do, so the invocation is judged as a write at its working directory or denied outright. The denial names the supported read-only alternative for field/record extraction — the `grep` or `read` tool on the input, with the field parsed client-side from the returned record; that route needs no write authority.
 
 ### PowerShell and cmd.exe
 

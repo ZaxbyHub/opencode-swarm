@@ -162,3 +162,89 @@ describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
 		T,
 	);
 });
+
+/**
+ * Incident (openspec change handle-read-only-awk-field-extraction): a
+ * read-only comparison extracted a literal-delimited field from markdown
+ * table rows with an inline `awk` program; the #3648 inline-eval policy
+ * denied it.
+ *
+ * The denial is POLICY and stays fail-closed (no classifier change). This
+ * block pins:
+ *  - the reported command and the incident's exact first-sentence denial
+ *    (scope-less write-capable role — the report's session shape);
+ *  - the denial's actionable read-only alternative (the existing `grep` /
+ *    `read` host tools + client-side literal parse — no write authority);
+ *  - the exact expected output `alpha` of the reported operation, pinned
+ *    through the client-side literal parse the supported route relies on.
+ */
+describe('incident: read-only field extraction stays denied and actionable', () => {
+	// The report's exact reproduction command (record filter `/^\| /`,
+	// literal backtick delimiter, field 2).
+	const INCIDENT_CMD =
+		"printf '%s\\n' '| `alpha` | example |' 'ignored' | awk -F '`' '/^\\| / {print $2}'";
+
+	test(
+		'the reported command is denied with the incident first sentence',
+		async () => {
+			// A scope-less write-capable role (the report's session shape)
+			// hits the blanket #3648 eval denial — not the scoped-coder
+			// routing path.
+			const r = await gate(INCIDENT_CMD, {
+				role: 'architect',
+				installScope: false,
+			});
+			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain(
+				'BLOCKED: awk [eval] evaluates inline code whose write targets cannot be verified against the declared scope — rejecting for safety.',
+			);
+		},
+		T,
+	);
+
+	test(
+		'the denial identifies the supported read-only alternative',
+		async () => {
+			const r = await gate(INCIDENT_CMD, {
+				role: 'architect',
+				installScope: false,
+			});
+			expect(r.verdict).toBe('BLOCKED');
+			// Spec scenario "Inline safety proof is unavailable": the denial
+			// identifies the supported read-only alternative.
+			expect(r.message).toContain(
+				'If the intent is read-only (field/record extraction)',
+			);
+			expect(r.message).toContain('use the `grep` or `read` tool');
+			expect(r.message).toContain('needs no write authority');
+		},
+		T,
+	);
+
+	test('the supported route yields the exact expected output alpha', () => {
+		// Client-side literal parse of the incident records (the route the
+		// denial points to): record filter `| `, split on the literal
+		// backtick delimiter, take field 2 — no shell, no write authority.
+		const records = ['| `alpha` | example |', 'ignored'];
+		const extracted = records
+			.filter((line) => line.startsWith('| '))
+			.map((line) => line.split('`')[1])
+			.filter((f) => f !== undefined);
+		expect(extracted).toEqual(['alpha']);
+	});
+
+	test(
+		'the read-only shell form of the supported route is admitted without write scope',
+		async () => {
+			// Record filter only — the field parse is client-side. No write
+			// target is detectable, so the gate admits even a scope-less
+			// role with no write authority at all.
+			const r = await gate("grep '^| ' src/x.txt", {
+				role: 'architect',
+				installScope: false,
+			});
+			expect(r.verdict).toBe('ADMITTED');
+		},
+		T,
+	);
+});
