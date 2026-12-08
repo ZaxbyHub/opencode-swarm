@@ -49,6 +49,10 @@ import {
 } from '../worktree/merge.js';
 import { validateSettlementLane } from '../worktree/settlement-source-recovery.js';
 import {
+	recordPendingCompletion,
+	removePendingCompletion,
+} from './pending-completions.js';
+import {
 	acknowledgeObservedBackgroundAdvisories,
 	appendDelegationTransition,
 	type BackgroundAdvisoryInboxEntry,
@@ -623,6 +627,25 @@ export function createBackgroundCompletionObserver(opts: {
 				}
 				const parentSessionId =
 					typeof part.sessionID === 'string' ? part.sessionID : '';
+				// #4094 (+ 2026-12-08 field variant, task 3.10 Teil-2b): park the
+				// completion durably BEFORE any drop branch below can lose it. The
+				// live path is one-shot — no row yet (drop point A), an identity
+				// mismatch, or a claim that fails once leaves the row `pending`
+				// with no terminal result while the settlement WAL stays DISPATCHED
+				// until a human recovers. The parked entry is applied exactly once
+				// by the maintenance reconcile (never while a claim lock is held)
+				// and re-validated against the durable row, so parking widens
+				// nothing: a fabricated or foreign notice has no matching row and
+				// expires with an audit event.
+				if (parentSessionId) {
+					await recordPendingCompletion(directory, {
+						childSessionId: envelope.sessionId,
+						parentSessionId,
+						state: envelope.state,
+						text: part.text,
+						source: 'observer',
+					});
+				}
 				const lookup = await findDelegationForCompletion(
 					directory,
 					envelope.sessionId,
@@ -714,6 +737,11 @@ export function createBackgroundCompletionObserver(opts: {
 				isDuplicate = terminalClaim.disposition === 'duplicate';
 				isFreshTerminalClaim = terminalClaim.disposition === 'claimed';
 				record = terminalClaim.record;
+				if (isFreshTerminalClaim && !input.trustedTerminal) {
+					// The live claim consumed the parked envelope — inline GC so
+					// the happy path leaves no entry for the reconcile to clean.
+					await removePendingCompletion(directory, record.subagentSessionId);
+				}
 			}
 			opts.onTerminalClaimed?.(record);
 

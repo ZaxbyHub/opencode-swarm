@@ -89,6 +89,11 @@ import {
 	writeDelegationHealthArtifact,
 } from './delegation-health.js';
 import {
+	type PendingCompletionEntry,
+	type ReconcilePendingCompletionsSummary,
+	reconcilePendingCompletions,
+} from './pending-completions.js';
+import {
 	encodePrReviewCollectionReceiptShedMarker,
 	PR_REVIEW_COLLECTION_RECEIPT_PREFIX,
 	PR_REVIEW_COLLECTION_RECEIPT_SHED_PREFIX,
@@ -9452,6 +9457,15 @@ export interface MaintainBackgroundDelegationsOptions {
 	onTerminalCloseoutPending?: (
 		record: BackgroundDelegationRecord,
 	) => Promise<void>;
+	/**
+	 * #4094 (+ the 2026-12-08 field variant, task 3.10 Teil-2b): apply one
+	 * durably parked native-subagent completion through the
+	 * completion-observer pipeline. Resolves true only when the row now
+	 * carries the terminal result. Called with NO pending-completions lock
+	 * held (lock-ordering invariant in the maintainBackgroundDelegations
+	 * header).
+	 */
+	onPendingCompletion?: (entry: PendingCompletionEntry) => Promise<boolean>;
 }
 
 export interface MaintainBackgroundDelegationsResult {
@@ -9466,6 +9480,11 @@ export interface MaintainBackgroundDelegationsResult {
 	renewed: Array<{ reservationId: string; generation: number }>;
 	retained: Array<{ reservationId: string; reason: string }>;
 	examinedReservations: number;
+	/**
+	 * #4094 parked-completion reconcile summary (present only when the caller
+	 * supplied `onPendingCompletion`).
+	 */
+	pendingCompletions?: ReconcilePendingCompletionsSummary;
 }
 
 const DEFAULT_MAINTENANCE_LOCK_TIMEOUT_MS = 5_000;
@@ -10192,6 +10211,40 @@ export async function maintainBackgroundDelegations(
 		logger.warn(
 			`[background] terminal closeout reconciliation pass failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
+	}
+	// Phase D — parked native-subagent completion reconcile (#4094 + the
+	// 2026-12-08 field variant, task 3.10 Teil-2b). The live application path
+	// is one-shot: a completion can be lost before the pending row exists
+	// (drop point A), before the child is registered as verified (drop point
+	// B, dropped by the v2 mapping before the observer ever runs), or on a
+	// single in-flight claim failure (field variant C). This phase applies
+	// every durably parked completion to its row exactly once through the
+	// caller-supplied observer pipeline, expires entries whose row never
+	// materialized, and bounds repeated application failures. No store lock
+	// is held across the apply callback (lock-ordering invariant above).
+	if (options.onPendingCompletion) {
+		try {
+			result.pendingCompletions = await reconcilePendingCompletions(directory, {
+				findRow: async (childSessionId) => {
+					const lookup = await findDelegationForCompletion(
+						directory,
+						childSessionId,
+					);
+					if (!lookup) return null;
+					if (lookup.source === 'uncertain') return 'uncertain';
+					return {
+						status: lookup.record.status,
+						hasTerminalResult: lookup.record.terminalResult !== undefined,
+					};
+				},
+				applyCompletion: options.onPendingCompletion,
+				now,
+			});
+		} catch (error) {
+			logger.warn(
+				`[background] pending-completion reconcile pass failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 	}
 	if (result.status === 'failure') {
 		return emitObservation('failure', result.reason);
