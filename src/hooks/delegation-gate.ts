@@ -70,7 +70,8 @@ import {
 import {
 	isLegacyTaskGateRequirementsChain,
 	readTaskGateRequirementsReceiptsSync,
-	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
+	type TaskGateRequirementsReceipt,
 } from '../evidence/task-gate-requirements.js';
 import { isReadOnlyTool } from '../full-auto/policy';
 import {
@@ -121,7 +122,10 @@ import {
 	type ReviewRouteEvidence,
 	type ReviewRouteRecord,
 } from '../review/routing-enforcement.js';
-import { isStageBRouteCompleteAtSettlement } from '../review/stage-b-route-settlement.js';
+import {
+	isStageBRouteCompleteAtSettlement,
+	stageBRouteSupersessionReason,
+} from '../review/stage-b-route-settlement.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity';
 import {
 	canonicalWorkspaceIdentity,
@@ -8294,28 +8298,36 @@ export function createDelegationGateHook(
 													return false;
 												}
 											})();
-										const existingRouteEvidence = (() => {
-											// Pending reservations own capacity but never satisfy
-											// completeness. Durable siblings remain visible even
-											// after the first post-restart live binding settles.
-											const live = getSettledStageBRouteEvidence(
-												session,
+										// Pending reservations own capacity but never satisfy
+										// completeness. Durable siblings remain visible even
+										// after the first post-restart live binding settles.
+										// The durable view is scoped to THIS parent session:
+										// rows other parent sessions appended to the
+										// task-scoped chain (session-continuation heads) would
+										// fail this session-bound admission with
+										// ROUTE_RECEIPT_SESSION_MISMATCH and drop the verdict.
+										const liveRouteEvidence = getSettledStageBRouteEvidence(
+											session,
+											taskId,
+										);
+										let settlementChain: TaskGateRequirementsReceipt[] | null =
+											null;
+										let existingRouteEvidence = liveRouteEvidence;
+										try {
+											settlementChain = readTaskGateRequirementsReceiptsSync(
+												directory,
 												taskId,
 											);
-											try {
-												return mergeStageBRouteEvidence(
-													live,
-													routeEvidenceFromTaskGateRequirements(
-														readTaskGateRequirementsReceiptsSync(
-															directory,
-															taskId,
-														),
-													),
-												);
-											} catch {
-												return live;
-											}
-										})();
+											existingRouteEvidence = mergeStageBRouteEvidence(
+												liveRouteEvidence,
+												sessionRouteEvidenceFromTaskGateRequirements(
+													settlementChain,
+													input.sessionID,
+												),
+											);
+										} catch {
+											existingRouteEvidence = liveRouteEvidence;
+										}
 										const prospectiveRouteEvidence = routeBinding
 											? [
 													// Same-identity supersede (the Stage-B re-dispatch
@@ -8445,6 +8457,33 @@ export function createDelegationGateHook(
 												callID: input.callID,
 												reasonClass: 'route_blocked',
 												detail: `route receipt blocked: ${routeDecision.reason ?? 'unknown reason'}`,
+												drops: stageBSettlementDrops,
+											});
+											continue;
+										}
+										// Supersession fence: the session-scoped view above
+										// also hides a LATER head's rows from this session, so
+										// a superseded head's verdict would otherwise be
+										// admitted over the later head's settled gates.
+										const supersededReason =
+											routeEnforcementEnabled && routeBinding && settlementChain
+												? stageBRouteSupersessionReason({
+														directory,
+														sessionId: input.sessionID,
+														taskId,
+														receipts: settlementChain,
+													})
+												: null;
+										if (supersededReason) {
+											logger.warn(
+												`[delegation-gate] Stage B route receipt superseded ${taskId}: ${supersededReason}`,
+											);
+											warnStageBSettlementDropped(session, {
+												taskId,
+												agent: targetAgent,
+												callID: input.callID,
+												reasonClass: 'route_blocked',
+												detail: `route receipt superseded: ${supersededReason}`,
 												drops: stageBSettlementDrops,
 											});
 											continue;
