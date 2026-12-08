@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.207.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.0...v7.207.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **observability:** flip phase-2 terminal ingestion reason persistence ([#4070](https://github.com/ZaxbyHub/opencode-swarm/issues/4070)) ([a8ef95e](https://github.com/ZaxbyHub/opencode-swarm/commit/a8ef95e10cbac28b5e5d99a03ac3d7a4defa285b))
+* session-scope Stage-B durable route evidence across continuation heads ([3fd7a10](https://github.com/ZaxbyHub/opencode-swarm/commit/3fd7a10945157da4732643aff308c187bc3bea03))
+* **stage-b:** fence superseded heads and session-scope every route consumer ([34dc5d2](https://github.com/ZaxbyHub/opencode-swarm/commit/34dc5d2e46424b903069d896a052e21f28135fbf))
+
 ## [7.207.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.2...v7.207.0) (2026-12-07)
 
 
