@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.207.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.1...v7.207.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** group repeated merge-queue flake incidents ([7c45bec](https://github.com/ZaxbyHub/opencode-swarm/commit/7c45bec71174a09f87540931b95a6354da4d9b3f))
+* **ci:** preserve flake reporting with partial run metadata ([37b479e](https://github.com/ZaxbyHub/opencode-swarm/commit/37b479e987a4fc15e7c8b6abb9fd2449ab73de0e))
+
 ## [7.207.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.0...v7.207.1) (2026-12-08)
 
 
