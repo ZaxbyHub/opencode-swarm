@@ -54,7 +54,6 @@ import {
 } from '../../../src/host/v2/events';
 import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
-import { releaseCoderDispatchOwnership } from '../../../src/workflow/coder-settlement';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
@@ -256,6 +255,64 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 		expect(summary.applied).toBe(1);
 		const lookup = await findDelegationForCompletion(directory, CHILD);
 		expect(lookup?.record.terminalResult?.status).toBe('error');
+	});
+
+	test('field variant 2.4: a background-result-wrapped completion parks and applies (HG1 shape)', async () => {
+		// OpenCode 2.4 renamed the completion wrapper element to
+		// <background-result kind="subagent" …>; until the dual-dialect parser
+		// shipped, this envelope parsed as nothing and the field completion
+		// (2026-12-09 00:21Z, task 3.10 HG1) wedged its settlement until a
+		// human /swarm recover.
+		const rawEnvelope = {
+			type: 'session.inbox.enqueued',
+			data: {
+				sessionID: PARENT,
+				item: {
+					type: 'synthetic',
+					payload: {
+						metadata: {
+							source: 'subagent',
+							childID: CHILD,
+							state: 'completed',
+							agent: 'astra_coder',
+						},
+						text: `<background-result kind="subagent" sessionID="${CHILD}" state="completed" description="3.10 HG1 native Hygiene">\nDONE: all files ruff 0\n</background-result>`,
+					},
+				},
+			},
+		};
+		// Unverified child: the live mapping gate stays closed...
+		expect(mapV2NativeSubagentCompletion(rawEnvelope as never)).toBeUndefined();
+		// ...but the pump capture parses the 2.4 wrapper and parks it.
+		const parsed = parseV2NativeSubagentCompletion(rawEnvelope as never);
+		expect(parsed?.child).toBe(CHILD);
+		expect(parsed?.parent).toBe(PARENT);
+		expect(parsed?.state).toBe('completed');
+		expect(parsed?.normalized).toContain(
+			`<task id="${CHILD}" state="completed">`,
+		);
+		expect(
+			await recordPendingCompletion(directory, {
+				childSessionId: parsed!.child,
+				parentSessionId: parsed!.parent,
+				state: parsed!.state,
+				text: parsed!.normalized,
+				source: 'pump',
+			}),
+		).toBe(true);
+
+		await seedReviewerRow(CHILD, '2.4');
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		const summary = await reconcilePendingCompletions(directory, {
+			findRow: (child) => findRowView(directory, child),
+			applyCompletion: makeApplier(directory, observer),
+		});
+		expect(summary.applied).toBe(1);
+		const lookup = await findDelegationForCompletion(directory, CHILD);
+		expect(lookup?.record.terminalResult?.status).toBe('completed');
 	});
 
 	test('AC3 + field variant C: a parked coder completion releases the DISPATCHED settlement (Teil-2b shape)', async () => {

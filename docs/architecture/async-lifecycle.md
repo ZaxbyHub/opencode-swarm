@@ -45,7 +45,8 @@
 ## 3. Completion — the trusted terminal path
 
 1. Host emits `session.inbox.enqueued` (or SDK `session.synthetic`) with a
-   `<subagent sessionID=… state=…>` wrapper. `mapV2NativeSubagentCompletion`
+   `<subagent sessionID=… state=…>` wrapper (OpenCode 2.4+:
+   `<background-result kind="subagent" sessionID=… state=…>`). `mapV2NativeSubagentCompletion`
    converts ONLY host-labelled, structurally consistent notices for a
    host-verified child of the exact receiving parent into a synthetic v1 text
    part (reusing `renderV1TaskEnvelopeFromV2`, including truncation/escaping).

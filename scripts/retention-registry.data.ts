@@ -659,7 +659,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		stateClass: 'operational',
 		privacyClass: 'content',
 		writeLimits: {
-			bound: 'MAX_PENDING_COMPLETIONS 64 entries (the capture refuses at capacity after reaping corrupt files); text ≤131 072 chars schema bound (v2 notices arrive pre-truncated to a ~20 000-char inner body by MAX_V2_WRAPPER_INNER_CHARS, src/host/v2/hooks.ts:184); reason ≤256 chars; attempts saturate at 5 (MAX_PENDING_COMPLETION_ATTEMPTS); no-row TTL 15 min; capture lock wait ≤2 s; a live entry exempts its row from the stale sweep for ≤24 h (sweep probe reads ≤1 MiB)',
+			bound: 'MAX_PENDING_COMPLETIONS 64 entries (the capture refuses at capacity after reaping corrupt files); text ≤131 072 chars schema bound (v2 notices arrive pre-truncated to a ~20 000-char inner body by MAX_V2_WRAPPER_INNER_CHARS, src/host/v2/hooks.ts:201); reason ≤256 chars; attempts saturate at 5 (MAX_PENDING_COMPLETION_ATTEMPTS); no-row TTL 15 min; capture lock wait ≤2 s; a live entry exempts its row from the stale sweep for ≤24 h (sweep probe reads ≤1 MiB)',
 			scope: 'global',
 			citation: 'src/background/pending-completions.ts:74-115',
 		},
