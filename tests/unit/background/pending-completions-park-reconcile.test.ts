@@ -59,8 +59,8 @@ async function waitFor(
 	cond: () => boolean,
 	timeoutMs = 4_000,
 ): Promise<boolean> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
+	const iterations = Math.ceil(timeoutMs / 20);
+	for (let i = 0; i < iterations; i++) {
 		if (cond()) return true;
 		await sleep(20);
 	}
