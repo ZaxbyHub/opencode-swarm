@@ -87,6 +87,8 @@ function qualify(base, head) {
 	for (const [version, archive] of archives) {
 		const manifestPath = manifests.get(version);
 		if (!manifestPath || !VERSION.test(version)) fail('missing paired manifest');
+		// This proves archive/manifest consistency; it does not independently
+		// establish that the publisher's live release body had these bytes.
 		const body = objectAt(head, archive, MAX_BLOB_BYTES);
 		const bodyText = utf8(body);
 		const data = JSON.parse(utf8(objectAt(head, manifestPath, MAX_MANIFEST_BYTES)));
@@ -112,6 +114,8 @@ function qualify(base, head) {
 			) fail('fragment claim is absent, repeated, or ambiguous');
 			const bytes = objectAt(base, fragment.path, MAX_BLOB_BYTES);
 			if (digest(bytes) !== fragment.sha256) fail('fragment digest mismatch');
+			const taggedBytes = objectAt(tagCommit, fragment.path, MAX_BLOB_BYTES);
+			if (!bytes.equals(taggedBytes)) fail('fragment differs from tagged tree');
 			// Qualify only when the archived body still contains the exact raw
 			// fragment prose. Rendered frontmatter and escaped markers can take
 			// the ordinary full path until separately proven.

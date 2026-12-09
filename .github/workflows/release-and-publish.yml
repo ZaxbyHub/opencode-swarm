@@ -102,6 +102,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: npm
+    concurrency:
+      group: npm-release-publication
+      queue: max
+      cancel-in-progress: false
     permissions:
       contents: read
       id-token: write
@@ -173,11 +177,14 @@ jobs:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
       - name: Retain publication receipt
+        if: ${{ always() && steps.verified-package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: npm-publication-receipt
-          path: ${{ steps.verified-package.outputs.artifact-dir }}/publication.json
-          if-no-files-found: error
+          name: npm-publication-receipt-${{ github.run_attempt }}
+          path: |
+            ${{ steps.verified-package.outputs.artifact-dir }}/publication.json
+            ${{ steps.verified-package.outputs.artifact-dir }}/publication-intent.json
+          if-no-files-found: ignore
           retention-days: 7
 
   update-release-notes:

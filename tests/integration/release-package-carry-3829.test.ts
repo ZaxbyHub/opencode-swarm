@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -258,6 +258,139 @@ describe('issue #3829 verified publication carry cases', () => {
 			previousVersion: PREVIOUS,
 			previousIntegrity,
 		});
+	});
+
+	test('durable intent recovers the exact publication after every post-write registry read is unavailable', async () => {
+		const bytes = packageArchive(VERSION, NEW_SOURCE);
+		const archive = path.join(directory, 'verified-recovery.tgz');
+		writeFileSync(archive, bytes);
+		const exactIntegrity = sha512(bytes);
+		const previousIntegrity = INTEGRITY;
+		let published = false;
+		let unavailable = true;
+		let publishCalls = 0;
+		let unavailableReads = 0;
+		const intentPath = path.join(directory, 'publication-intent.json');
+		const checkpoint = {
+			async read() {
+				return existsSync(intentPath)
+					? JSON.parse(readFileSync(intentPath, 'utf8'))
+					: null;
+			},
+			async write(receipt: unknown) {
+				writeFileSync(intentPath, JSON.stringify(receipt), { flag: 'wx' });
+			},
+		};
+		const registry = {
+			async readPackage() {
+				if (published && unavailable) {
+					unavailableReads += 1;
+					const error = new Error('registry lookup timed out');
+					error.name = 'TimeoutError';
+					throw error;
+				}
+				return {
+					name: NAME,
+					versions: {
+						[PREVIOUS]: {
+							name: NAME,
+							version: PREVIOUS,
+							dist: { integrity: previousIntegrity },
+						},
+						...(published
+							? {
+									[VERSION]: {
+										name: NAME,
+										version: VERSION,
+										dist: { integrity: exactIntegrity },
+									},
+								}
+							: {}),
+					},
+					'dist-tags': { latest: published ? VERSION : PREVIOUS },
+				};
+			},
+		};
+		const artifact = {
+			path: archive,
+			name: NAME,
+			version: VERSION,
+			integrity: exactIntegrity,
+			tag: 'latest',
+		};
+		const publish = async () => {
+			publishCalls += 1;
+			expect(await checkpoint.read()).toMatchObject({
+				schemaVersion: 1,
+				name: NAME,
+				version: VERSION,
+				tag: 'latest',
+				integrity: exactIntegrity,
+				previousVersion: PREVIOUS,
+				previousIntegrity,
+				rollbackEligible: true,
+			});
+			published = true;
+		};
+
+		await expect(
+			publishVerifiedPackage({ artifact, registry, publish, checkpoint }),
+		).rejects.toThrow('registry lookup timed out');
+		expect(publishCalls).toBe(1);
+		expect(unavailableReads).toBe(3);
+		expect(await checkpoint.read()).not.toBeNull();
+
+		unavailable = false;
+		const recovered = await publishVerifiedPackage({
+			artifact,
+			registry,
+			publish,
+			checkpoint,
+		});
+		expect(publishCalls).toBe(1);
+		expect(recovered).toMatchObject({
+			rollbackEligible: true,
+			previousVersion: PREVIOUS,
+			previousIntegrity,
+		});
+	});
+
+	test('refuses a candidate older than the selected stable version without publishing', async () => {
+		const bytes = packageArchive(VERSION, NEW_SOURCE);
+		const archive = path.join(directory, 'verified-older-candidate.tgz');
+		writeFileSync(archive, bytes);
+		const publishCalls: string[] = [];
+		const registry = {
+			async readPackage() {
+				return {
+					name: NAME,
+					versions: {
+						'3.0.0': {
+							name: NAME,
+							version: '3.0.0',
+							dist: { integrity: INTEGRITY },
+						},
+					},
+					'dist-tags': { latest: '3.0.0' },
+				};
+			},
+		};
+		await expect(
+			publishVerifiedPackage({
+				artifact: {
+					path: archive,
+					name: NAME,
+					version: VERSION,
+					integrity: sha512(bytes),
+					tag: 'latest',
+				},
+				registry,
+				publish: async (mode: string) => {
+					publishCalls.push(mode);
+				},
+			}),
+		).rejects.toThrow('older release');
+		expect(publishCalls).toEqual([]);
 	});
 
 	test('an already-committed exact package produces a non-rollback receipt that restore preview refuses', async () => {

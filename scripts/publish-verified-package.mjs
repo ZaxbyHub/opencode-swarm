@@ -12,6 +12,9 @@ const MAX_REGISTRY_BYTES = 8 * 1024 * 1024;
 const MAX_RECEIPT_BYTES = 16 * 1024;
 const REGISTRY_TIMEOUT_MS = 8000;
 const PUBLISH_TIMEOUT_MS = 90_000;
+const RETRYABLE_STATUS = new Set([408, 429, 500, 502, 503, 504]);
+
+class RegistryUnavailable extends Error {}
 
 function record(value) {
 	return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -38,7 +41,8 @@ export function createRegistryReader(registryUrl) {
 			if (!response.ok || !response.body) {
 				await response.body?.cancel();
 				if (response.status === 404) return null;
-				throw new Error('Indeterminate npm registry response: HTTP ' + response.status);
+				const Failure = RETRYABLE_STATUS.has(response.status) ? RegistryUnavailable : Error;
+				throw new Failure('Indeterminate npm registry response: HTTP ' + response.status);
 			}
 
 			const reader = response.body.getReader();
@@ -120,38 +124,60 @@ async function attemptPublication(publish, mode, artifact) {
 	}
 }
 
-export async function publishVerifiedPackage({ artifact, registry, publish }) {
+async function observePublication(registry, artifact, settleAbsent = false) {
+	for (let attempt = 0; ; attempt++) {
+		let selection;
+		try {
+			selection = await readSelection(registry, artifact);
+		} catch (error) {
+			const transient = error instanceof RegistryUnavailable || error instanceof TypeError || error?.name === 'TimeoutError';
+			if (!transient || attempt >= 2) throw error;
+			await delay(500);
+			continue;
+		}
+		if (!settleAbsent || selection.candidateIntegrity !== null || attempt >= 2) return selection;
+		await delay(500);
+	}
+}
+
+function olderThan(candidate, selected) {
+	if (selected === null) return false;
+	const parts = candidate.split('.').map(BigInt);
+	const current = selected.split('.').map(BigInt);
+	const difference = parts.findIndex((value, index) => value !== current[index]);
+	return difference !== -1 && parts[difference] < current[difference];
+}
+
+export async function publishVerifiedPackage({ artifact, registry, publish, checkpoint }) {
 	await verifyPackageArchive(artifact);
+	const saved = await checkpoint?.read();
+	if (saved != null) assertRestoreReceipt(artifact, saved);
 	const previous = await readSelection(registry, artifact);
-	if (exactPublication(previous, artifact)) return publicationReceipt(artifact, null);
+	if (exactPublication(previous, artifact)) return saved ?? publicationReceipt(artifact, null);
+	if (saved != null) throw new Error('An earlier publication intent has no exact registry result yet');
+	if (olderThan(artifact.version, previous.selectedVersion)) {
+		throw new Error('Refusing to replace the latest selection with an older release');
+	}
+	const receipt = publicationReceipt(artifact, previous);
+	await checkpoint?.write(receipt);
 
 	const firstError = await attemptPublication(publish, 'oidc', artifact);
-	const afterOidc = await readSelection(registry, artifact);
-	if (exactPublication(afterOidc, artifact)) return publicationReceipt(artifact, previous);
-	if (!firstError) {
-		// An acknowledged write never triggers another publish. Registry reads
-		// can lag briefly, so give that publication a bounded read-only settle.
-		for (let attempt = 0; attempt < 2; attempt++) {
-			await delay(500);
-			if (exactPublication(await readSelection(registry, artifact), artifact)) {
-				return publicationReceipt(artifact, previous);
-			}
-		}
-		throw new Error('OIDC publish reported success without an exact registry match');
-	}
+	// Acknowledged writes get bounded read-only settling and never a retry write.
+	const afterOidc = await observePublication(registry, artifact, firstError === null);
+	if (exactPublication(afterOidc, artifact)) return receipt;
+	if (!firstError) throw new Error('OIDC publish reported success without an exact registry match');
 	if (afterOidc.selectedVersion !== previous.selectedVersion || afterOidc.selectedIntegrity !== previous.selectedIntegrity) {
 		throw new Error('The registry tag changed while publishing');
 	}
 
 	const secondError = await attemptPublication(publish, 'token', artifact);
 	// A token failure can be a rejected duplicate after a stale read following OIDC.
-	const settled = await readSelection(registry, artifact);
-	if (exactPublication(settled, artifact)) return publicationReceipt(artifact, previous);
+	const settled = await observePublication(registry, artifact, true);
+	if (exactPublication(settled, artifact)) return receipt;
 	throw new Error('Publication did not settle to the verified package and exact tag', { cause: secondError ?? firstError });
 }
 
-export async function previewRegistryRestore({ artifact, receipt, registry }) {
-	assertPackageIdentity(artifact);
+function assertRestoreReceipt(artifact, receipt) {
 	if (
 		receipt?.schemaVersion !== 1 || receipt.rollbackEligible !== true ||
 		receipt.name !== artifact.name || receipt.version !== artifact.version ||
@@ -161,6 +187,11 @@ export async function previewRegistryRestore({ artifact, receipt, registry }) {
 			: !validReleaseVersion(receipt.previousVersion) || receipt.previousVersion === receipt.version ||
 				!validPackageIntegrity(receipt.previousIntegrity))
 	) throw new Error('Receipt does not establish a restorable previous selection');
+}
+
+export async function previewRegistryRestore({ artifact, receipt, registry }) {
+	assertPackageIdentity(artifact);
+	assertRestoreReceipt(artifact, receipt);
 
 	const live = await readSelection(registry, artifact);
 	if (live.candidateIntegrity !== artifact.integrity) throw new Error('Published version no longer matches the receipt');
@@ -231,12 +262,31 @@ async function main(args) {
 		path.basename(artifact.filename) !== artifact.filename
 	) throw new Error('Invalid package smoke receipt');
 	artifact.path = path.join(artifactDir, artifact.filename);
+	const intentPath = path.join(artifactDir, 'publication-intent.json');
+	const resultPath = path.join(artifactDir, 'publication.json');
 	const receipt = await publishVerifiedPackage({
 		artifact,
 		registry: createRegistryReader(NPM_REGISTRY),
 		publish: publishToNpm,
+		checkpoint: {
+			async read() {
+				try {
+					return await readReceipt(intentPath);
+				} catch (error) {
+					if (error?.code !== 'ENOENT') throw error;
+					return null;
+				}
+			},
+			async write(intent) {
+				await writeFile(intentPath, JSON.stringify(intent, null, 2) + '\n', { flag: 'wx' });
+			},
+		},
 	});
-	await writeFile(path.join(artifactDir, 'publication.json'), JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
+	try {
+		await writeFile(resultPath, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' });
+	} catch (error) {
+		if (error?.code !== 'EEXIST' || JSON.stringify(await readReceipt(resultPath)) !== JSON.stringify(receipt)) throw error;
+	}
 	console.log('Verified npm publication for ' + receipt.name + '@' + receipt.version + ' (' + receipt.tag + ')');
 }
 

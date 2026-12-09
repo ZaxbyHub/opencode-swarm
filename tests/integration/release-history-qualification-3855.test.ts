@@ -43,6 +43,9 @@ function command(
 
 type Scenario =
 	| 'valid'
+	| 'tag-before-base'
+	| 'fragment-added-after-tag'
+	| 'fragment-changed-after-tag'
 	| 'missing-tag'
 	| 'unmerged-tag'
 	| 'wrong-commit'
@@ -78,7 +81,14 @@ function runScenario(scenario: Scenario) {
 	git('config', 'user.name', 'Fixture');
 	git('config', 'user.email', 'fixture@example.invalid');
 	git('config', 'core.autocrlf', 'false');
-	write(fragment, '# Fragment\n');
+	if (scenario !== 'fragment-added-after-tag') {
+		write(
+			fragment,
+			scenario === 'fragment-changed-after-tag'
+				? 'old fragment\n'
+				: '# Fragment\n',
+		);
+	}
 	if (scenario === 'unclaimed-deletion')
 		write('docs/releases/pending/unclaimed.md', 'unclaimed\n');
 	write('src/file.ts', 'export const value = 1;\n');
@@ -90,9 +100,22 @@ function runScenario(scenario: Scenario) {
 	}
 	git('add', '-A');
 	git('commit', '-m', 'protected base');
+	const tagCommit = git('rev-parse', 'HEAD');
+	if (scenario !== 'missing-tag') git('tag', 'v1.2.3', tagCommit);
+	if (
+		scenario === 'fragment-added-after-tag' ||
+		scenario === 'fragment-changed-after-tag'
+	) {
+		write(fragment, '# Fragment\n');
+		git('add', fragment);
+		git('commit', '-m', 'fragment after tag');
+	} else if (scenario === 'tag-before-base') {
+		write('src/after-tag.ts', 'unrelated base change\n');
+		git('add', 'src/after-tag.ts');
+		git('commit', '-m', 'base after tag');
+	}
 	const base = git('rev-parse', 'HEAD');
 	git('update-ref', 'refs/remotes/origin/main', base);
-	if (scenario !== 'missing-tag') git('tag', 'v1.2.3', base);
 	if (scenario === 'source-before') {
 		write('src/file.ts', 'export const value = 2;\n');
 		git('add', 'src/file.ts');
@@ -121,7 +144,7 @@ function runScenario(scenario: Scenario) {
 				? '0'.repeat(40)
 				: scenario === 'unmerged-tag'
 					? git('rev-parse', 'HEAD')
-					: base,
+					: tagCommit,
 		releaseBodySha256:
 			scenario === 'wrong-body' ? hash('different') : hash(body),
 		fragments: scenario === 'duplicate-claim' ? [entry, entry] : [entry],
@@ -181,6 +204,10 @@ function runScenario(scenario: Scenario) {
 
 test.each([
 	['valid', true],
+	['tag-before-base', true],
+	// FB-ARCHIVE: the old checker accepted a base fragment never present at the tag.
+	['fragment-added-after-tag', false],
+	['fragment-changed-after-tag', false],
 	['missing-tag', false],
 	['unmerged-tag', false],
 	['wrong-commit', false],
