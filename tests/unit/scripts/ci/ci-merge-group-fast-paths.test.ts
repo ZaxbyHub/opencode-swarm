@@ -22,9 +22,8 @@ import { canonicalMkdtemp } from '../../../helpers/tmpdir';
  * is-release: the release fast path skips every test, so it fires only when
  * the group is the release merge alone.
  *
- * docs-only: a group whose whole boundary..head delta stays inside
- * docs/releases/. Any path outside it, a rename in either direction, an empty
- * delta, an unknown boundary or a git failure leaves it false.
+ * docs-only: only a verified release-history group qualifies. A malformed
+ * archive, missing checker, unrelated path, or unknown boundary keeps full CI.
  */
 
 const CI_YML = path.join(
@@ -301,7 +300,7 @@ describe('merge-group release fast path is limited to a lone release merge', () 
 
 describe('merge-group docs-only fast path', () => {
 	test.skipIf(!posix)(
-		'a group touching only docs/releases/ is docs-only',
+		'an unverified release-only change keeps the full CI path',
 		() => {
 			const { repo } = newRepo();
 			mergePr(repo, 100, 'chore/release-fragments-1.0.0', () => {
@@ -310,7 +309,7 @@ describe('merge-group docs-only fast path', () => {
 				fs.rmSync(path.join(repo, 'docs/releases/pending/old.md'));
 			});
 			const out = runDetect(repo);
-			expect(out['docs-only']).toBe('true');
+			expect(out['docs-only']).toBe('false');
 			expect(out['is-release']).toBe('false');
 		},
 	);
@@ -327,9 +326,9 @@ describe('merge-group docs-only fast path', () => {
 			expect(
 				runDetect(repo, { eventBaseSha: previousEntry })['docs-only'],
 			).toBe('false');
-			// Once the code PR has merged to main on its own, the docs PR qualifies.
+			// Even after the code PR merges, this incomplete archive stays unqualified.
 			setMainTip(repo, previousEntry);
-			expect(runDetect(repo)['docs-only']).toBe('true');
+			expect(runDetect(repo)['docs-only']).toBe('false');
 		},
 	);
 
