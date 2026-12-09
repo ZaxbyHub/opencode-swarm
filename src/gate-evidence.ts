@@ -864,6 +864,18 @@ export interface GateDerivationContext {
 	declaredFiles?: readonly string[] | null;
 	/** Internal binding set only by the coder-settlement WAL transition adapter. */
 	settlementTransitionId?: string;
+	/**
+	 * The dispatch ended in a CLASSIFIED infrastructure failure (provider /
+	 * network transient per {@link isTransientProviderError}), not a content
+	 * verdict. Set only by the completion observer's failed-coder booking from
+	 * the host's terminal error text — never from model-generated content.
+	 * The task retry circuit guards content quality, so an infra-classified
+	 * dispatch is recorded in the retry history for visibility but must not
+	 * consume the bounded content budget (issue consumer field series
+	 * 2026-12-08/09: ECONNREFUSED and settlement-wedge rounds escalated a
+	 * task whose every round was content-clean).
+	 */
+	infraFailure?: boolean;
 }
 
 const DEFAULT_WORKFLOW_STATE: TaskWorkflowState = 'idle';
@@ -1391,9 +1403,18 @@ export function reduceTaskWorkflowSnapshot(
 				externalEvidence: _clearedExternalEvidence,
 				...withoutSettlement
 			} = base;
+			// An infra-classified dispatch (context.infraFailure — provider/network
+			// transient, set only by the completion observer from the host's
+			// terminal error text) is not a content verdict: the retry circuit
+			// guards content quality, so it is recorded in the history for
+			// visibility but does not consume the bounded content budget. A
+			// content-classified no-mutation dispatch counts exactly as before.
+			const infraFailure = event.context?.infraFailure === true;
 			return {
 				...withoutSettlement,
-				retryCount: Math.min(current.retryCount + 1, 3),
+				retryCount: infraFailure
+					? current.retryCount
+					: Math.min(current.retryCount + 1, 3),
 				retryHistory: [...current.retryHistory, outcome].slice(-3),
 				retryEpoch: current.retryEpoch || current.generation + 1,
 				...(current.generation === 0 &&
@@ -1442,7 +1463,16 @@ export function reduceTaskWorkflowSnapshot(
 					...withoutSettlement,
 					generation: current.generation + 1,
 					state: 'rework_required',
-					retryCount: Math.min(current.retryCount + 1, 3),
+					// The mutation was ACCEPTED — the content verdict is already
+					// encoded in that acceptance. A settlement failure is the
+					// plugin's own landing infrastructure (crash, wedge, host
+					// incident — the 2026-12-08/09 consumer field series
+					// terminalized five content-clean rounds this way), with its
+					// own recovery paths (settlement recovery, stale sweep,
+					// /swarm recover). It is recorded in the retry history for
+					// visibility but must not consume the bounded CONTENT budget
+					// of the retry circuit.
+					retryCount: current.retryCount,
 					retryHistory: [...current.retryHistory, outcome].slice(-3),
 					retryEpoch: current.retryEpoch || current.generation + 1,
 					// New generation: any prior Stage A entry mode no longer applies.

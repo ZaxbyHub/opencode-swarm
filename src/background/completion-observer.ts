@@ -41,6 +41,7 @@ import {
 import { pushAdvisory } from '../utils/advisory-queue';
 import { sameProjectRoot } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
+import { isTransientProviderError } from '../utils/provider-error-classification.js';
 import { withTimeout } from '../utils/timeout.js';
 import { transferCoderSettlementToBackground } from '../workflow/coder-settlement.js';
 import {
@@ -1055,6 +1056,27 @@ export function createBackgroundCompletionObserver(opts: {
 								`[background] failed coder ${record.correlationId} has no launch generation for task ${record.planTaskId}`,
 							);
 						} else {
+							// Classify the host's terminal error text BEFORE the
+							// retry booking: a provider/network transient
+							// (ECONNREFUSED, timeouts, 5xx / rate-limit
+							// vocabulary — isTransientProviderError) killed the
+							// dispatch, it is not a content verdict. The
+							// reducer records the attempt in the retry history
+							// for visibility but does not consume the task's
+							// bounded CONTENT budget. Only a terminal that
+							// FAILED with a classified infra error text is
+							// exempt — cancelled/stale/eventless terminals and
+							// content failures keep counting exactly as before
+							// (consumer field series 2026-12-09: an ECONNREFUSED
+							// round consumed retry budget despite clean work).
+							const terminalErrorText =
+								typeof terminal.result?.error === 'string'
+									? terminal.result.error
+									: '';
+							const infraClassified =
+								terminal.status === 'error' &&
+								terminalErrorText.length > 0 &&
+								isTransientProviderError(terminalErrorText);
 							try {
 								await transitionTaskWorkflowEvidence(
 									directory,
@@ -1062,6 +1084,9 @@ export function createBackgroundCompletionObserver(opts: {
 									{
 										type: 'dispatch_no_mutation',
 										agentType: 'coder',
+										...(infraClassified
+											? { context: { infraFailure: true } }
+											: {}),
 										expectedGeneration,
 										transitionId: `background-coder-terminal:${terminal.eventId}`,
 									},
