@@ -82,6 +82,7 @@ import {
 	markLegacyCoderSettlementTransferPending,
 	markTerminalCloseoutStepCompleted,
 	markTerminalCloseoutStepFailed,
+	noteTerminalCloseoutRedriveAttempt,
 	preparePendingBackgroundAdvisories,
 	promoteDelegationFallback,
 	putPendingBackgroundAdvisory,
@@ -2281,6 +2282,23 @@ export function createBackgroundCompletionObserver(opts: {
 			if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
 				return;
 			}
+			// Z43 (consumer coordination-event churn): bound the re-drive. A
+			// pending closeout whose replay always ends in a terminal-status
+			// sub-failure BEFORE any closeout step runs (a stale coder record
+			// fails the settlement claim, a gate record fails workspace
+			// freshness or a not_ready ingestion) can never be closed here —
+			// without a bound the record re-entered the recovery set on every
+			// maintenance pass forever, and each pass appended a fresh
+			// record-snapshot coordination event (field: ~968 stale events/day
+			// across 82 records). Count the attempt first; at the bound the
+			// counter call terminally fails the pending steps (visible give-up
+			// reason, F-002/r14 P0-2 semantics) and this re-drive is skipped —
+			// the record drops out of the recovery set on its own.
+			const attempt = await noteTerminalCloseoutRedriveAttempt(
+				directory,
+				pendingRecord.correlationId,
+			);
+			if (attempt === 'exhausted') return;
 			await reconcilePending(pendingRecord);
 		});
 	}

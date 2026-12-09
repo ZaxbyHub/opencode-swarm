@@ -494,12 +494,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:3792 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:2004 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:3838 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:2050 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:3681 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:3696 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:3727 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:3742 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
@@ -609,12 +609,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:7903 writeDelegationFallback / :7954 removeDelegationFallback',
-			'src/background/pending-delegations.ts:8581 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:8141 writeDelegationFallback / :8192 removeDelegationFallback',
+			'src/background/pending-delegations.ts:8819 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:7758 readDelegationFallback / :7770 listDelegationFallbacks / :7804 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:8559 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:7996 readDelegationFallback / :8008 listDelegationFallbacks / :8042 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:8797 scanBackgroundCoderReservationsForAdmission',
 		],
 		schemaVersion: 'fallback schemaVersion 1 (:1460)',
 		stateClass: 'authoritative',
@@ -628,7 +628,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			scope: 'global',
 			citation: 'src/background/pending-delegations.ts:119-135,8299',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:7804-7879' },
+		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:8042-7879' },
 		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:191-192)',
 		crashBehavior: 'bunWrite single-file artifacts; strict recovery scans fail closed',
 		closePolicy: 'untouched (cross-session recovery state)',

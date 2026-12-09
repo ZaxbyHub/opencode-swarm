@@ -204,6 +204,40 @@ const INGESTION_CLAIM_LEASE_MS = 30_000;
 export const MAX_INGESTION_REDRIVE_ATTEMPTS = 5;
 
 /**
+ * Z43 (consumer coordination-event churn, 2026-11-28..12-09): upper bound on
+ * terminal-closeout re-drive attempts for one closeout journal. A pending
+ * closeout whose full-pipeline replay always ends in a terminal-status
+ * sub-failure BEFORE any closeout step runs (a stale coder record fails the
+ * settlement claim, a gate record fails workspace freshness or ingestion
+ * not_ready) can never be closed by the re-drive — the record re-entered the
+ * recovery set on every maintenance pass forever, and each pass appended a
+ * fresh record-snapshot coordination event (field: 82 records, ~968 stale
+ * events/day, 56% of the coordination-event table). After this many re-drive
+ * attempts without closure the journal's pending steps are terminally failed
+ * with a visible reason (F-002 / r14 P0-2 give-up semantics) and the record
+ * drops out of the recovery set.
+ */
+export const MAX_CLOSEOUT_REDRIVE_ATTEMPTS = 5;
+
+/**
+ * Z43: reason stamped on pending steps when the closeout re-drive budget is
+ * exhausted (visible give-up — the recovery record, not a silent drop).
+ */
+export const CLOSEOUT_REDRIVE_EXHAUSTED_REASON = `closeout re-drive exhausted after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts; pending obligations retired (bounded give-up)`;
+
+/**
+ * Z43: reason stamped on pending steps of an orphaned closeout journal — one
+ * whose `terminalEventId` references a terminal event the record no longer
+ * carries (superseded terminal). Such a journal can never be acked by the
+ * replay: `initializeTerminalCloseout` refuses a different terminal, and the
+ * replay's step runs are fenced against the journal's event. Retiring it is
+ * the only terminus; the effects of the superseded event already ran (the
+ * surviving step states are preserved verbatim).
+ */
+export const ORPHANED_CLOSEOUT_RETIREMENT_REASON =
+	'closeout journal referenced a superseded terminal event; pending obligations retired (bounded give-up)';
+
+/**
  * True when the durable ingestion has used its whole re-drive budget and no
  * live claim can still commit: a `retryable` ingestion, or a `claimed` one
  * whose lease has expired. A consumed (or absent) ingestion is never
@@ -582,6 +616,15 @@ export interface BackgroundDelegationCloseout {
 	steps: Partial<
 		Record<TerminalCloseoutStep, BackgroundDelegationCloseoutStepState>
 	>;
+	/**
+	 * Z43: bounded re-drive attempts against THIS journal. Incremented by the
+	 * terminal-closeout reconciler before each replay attempt; when it reaches
+	 * {@link MAX_CLOSEOUT_REDRIVE_ATTEMPTS} the pending steps are terminally
+	 * failed. A fresh journal (orphan-retirement re-initialization, a new
+	 * terminal's first journal) starts without the field — the budget resets
+	 * with the journal that owns it.
+	 */
+	redriveAttempts?: number;
 	updatedAt: number;
 }
 
@@ -1422,6 +1465,9 @@ const RecordSchema = z
 							}
 						}),
 				),
+				// Z43: bounded re-drive budget for this journal (see
+				// MAX_CLOSEOUT_REDRIVE_ATTEMPTS).
+				redriveAttempts: z.number().int().nonnegative().max(9999).optional(),
 				updatedAt: z.number().int().nonnegative(),
 			})
 			.strict()
@@ -5796,6 +5842,29 @@ async function reconcileTerminalCloseouts(
 	if (candidates.length === 0) return 0;
 	let reDriven = 0;
 	for (const record of candidates) {
+		// Z43 (consumer coordination-event churn): an orphaned journal — one
+		// whose terminalEventId references a superseded terminal event — can
+		// never be acked by the replay (the step claims/acks are fenced against
+		// the journal's event, and the full-pipeline replay ends in a
+		// terminal-status sub-failure before any closeout step runs). Re-driving
+		// it on every maintenance pass appended a fresh record-snapshot
+		// coordination event per record per pass, forever (field: 59 of 82
+		// churn records, ~968 stale events/day). Retire the orphaned journal
+		// terminally (visible give-up reason, r14 P0-2 semantics) instead.
+		if (
+			record.closeout &&
+			record.terminalResult &&
+			record.closeout.terminalEventId !== record.terminalResult.eventId
+		) {
+			const retired = await retireOrphanedTerminalCloseout(
+				directory,
+				record.correlationId,
+			);
+			if (retired) {
+				reDriven += 1;
+				continue;
+			}
+		}
 		try {
 			await reconciler(record);
 			reDriven += 1;
@@ -6887,6 +6956,175 @@ export async function releaseTerminalCloseoutStepLease(
 		);
 	}
 	return ok;
+}
+
+/**
+ * Z43 (consumer coordination-event churn): retire an ORPHANED closeout
+ * journal — one whose `terminalEventId` references a terminal event the
+ * record no longer carries (the terminal was superseded after the journal was
+ * initialized). Such a journal can never be acked: `initializeTerminalCloseout`
+ * refuses a different terminal, every step claim/ack for the current terminal
+ * is fenced against the journal's event, and `hasPendingTerminalCloseout`
+ * keeps the record in the recovery set forever — so the maintenance pass
+ * re-drove it on every pass, appending a fresh record-snapshot coordination
+ * event each time (field: 59 of 82 churn records were this shape).
+ *
+ * The retirement re-initializes the journal on the CURRENT terminal event:
+ * pending steps become `failed` with the visible orphaned-retirement reason
+ * (bounded give-up, r14 P0-2 semantics — the record drops out of the recovery
+ * set), while completed/failed steps keep their state verbatim (the effects
+ * of the superseded event already ran). The fresh journal starts without a
+ * `redriveAttempts` count, so a genuinely new obligation gets a full budget.
+ * Idempotent: a journal already matching the current terminal is a no-op.
+ */
+export async function retireOrphanedTerminalCloseout(
+	directory: string,
+	correlationId: string,
+	options: { now?: number } = {},
+): Promise<boolean> {
+	if (!correlationId) return false;
+	const now = options.now ?? Date.now();
+	let retired = false;
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (!current?.terminalResult || !current.closeout) return;
+				if (
+					current.closeout.terminalEventId === current.terminalResult.eventId
+				) {
+					return;
+				}
+				const steps: BackgroundDelegationCloseout['steps'] = {};
+				for (const [step, state] of Object.entries(current.closeout.steps)) {
+					steps[step as TerminalCloseoutStep] =
+						state.state === 'pending'
+							? {
+									state: 'failed',
+									reason: ORPHANED_CLOSEOUT_RETIREMENT_REASON,
+									updatedAt: now,
+								}
+							: state;
+				}
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						schemaVersion: 1,
+						terminalEventId: current.terminalResult.eventId,
+						steps,
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				if (!RecordSchema.safeParse(next).success) return;
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				retired = true;
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] retireOrphanedTerminalCloseout failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	return retired;
+}
+
+/**
+ * Z43: count one terminal-closeout re-drive attempt against the journal's
+ * bounded budget. Call BEFORE the reconciler replays the record: `'continue'`
+ * means the budget is not spent and the re-drive may run; `'exhausted'` means
+ * the budget is spent and this call has ALREADY terminally failed every
+ * pending step (visible give-up reason) — the caller must NOT re-drive, the
+ * record drops out of the recovery set on its own. `'ignored'` means there is
+ * no journal to count against (the re-drive itself will initialize one).
+ */
+export async function noteTerminalCloseoutRedriveAttempt(
+	directory: string,
+	correlationId: string,
+	options: { now?: number } = {},
+): Promise<'continue' | 'exhausted' | 'ignored'> {
+	if (!correlationId) return 'ignored';
+	const now = options.now ?? Date.now();
+	let outcome: 'continue' | 'exhausted' | 'ignored' = 'ignored';
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const current = findRecordForWrite(records, correlationId);
+				if (!current?.terminalResult || !current.closeout) return;
+				if (
+					current.closeout.terminalEventId !== current.terminalResult.eventId
+				) {
+					// Orphaned journals are retired by the caller-side mismatch
+					// handling before the reconciler runs; if one still reaches
+					// this counter, do not spend its budget on a replay that can
+					// never ack.
+					outcome = 'ignored';
+					return;
+				}
+				const attempts = (current.closeout.redriveAttempts ?? 0) + 1;
+				// The first MAX attempts run ('continue'); the attempt that
+				// EXCEEDS the bound is refused and terminally fails the pending
+				// steps — so exactly MAX re-drives execute before the give-up,
+				// matching the visible reason text.
+				const exhausted = attempts > MAX_CLOSEOUT_REDRIVE_ATTEMPTS;
+				const steps: BackgroundDelegationCloseout['steps'] = {
+					...current.closeout.steps,
+				};
+				if (exhausted) {
+					for (const [step, state] of Object.entries(steps)) {
+						if (state.state !== 'pending') continue;
+						steps[step as TerminalCloseoutStep] = {
+							state: 'failed',
+							reason: CLOSEOUT_REDRIVE_EXHAUSTED_REASON,
+							updatedAt: now,
+						};
+					}
+				}
+				const next: BackgroundDelegationRecord = {
+					...current,
+					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					closeout: {
+						...current.closeout,
+						steps,
+						redriveAttempts: attempts,
+						updatedAt: now,
+					},
+					updatedAt: now,
+				};
+				if (!RecordSchema.safeParse(next).success) return;
+				appendRecord(directory, next);
+				maybeCompactDelegationsLocked(directory);
+				outcome = exhausted ? 'exhausted' : 'continue';
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] noteTerminalCloseoutRedriveAttempt failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+		// Fail-open to a plain re-drive: the give-up bound is a churn guard,
+		// not a correctness gate — an uncounted attempt must not strand the
+		// record's recovery. The next healthy pass counts again.
+		return 'continue';
+	}
+	return outcome;
 }
 
 /**
