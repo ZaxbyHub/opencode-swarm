@@ -154,20 +154,31 @@ jobs:
       # SWARM_PACKAGE_SMOKE_REQUIRE_BINARIES=1 makes package-smoke fail the
       # release if either win32 arch binary is missing or implausibly small.
       - name: Validate packed npm artifact
-        run: bun run package:smoke
+        id: verified-package
+        shell: bash
+        run: |
+          set -euo pipefail
+          artifact_dir="$(mktemp -d "$RUNNER_TEMP/verified-npm.XXXXXX")"
+          SWARM_PACKAGE_SMOKE_VERIFIED_DIR="$artifact_dir" bun run package:smoke
+          printf 'artifact-dir=%s\n' "$artifact_dir" >> "$GITHUB_OUTPUT"
         env:
           SWARM_PACKAGE_SMOKE_REQUIRE_BINARIES: "1"
+          SWARM_PACKAGE_SMOKE_RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
 
+      # Publishing the verified tarball avoids a second pack and prepare lifecycle.
       - name: Publish to npm
-        run: |
-          echo "Trying OIDC trusted publishing..."
-          if npm publish --provenance --access public; then
-            exit 0
-          fi
-          echo "OIDC publish failed; retrying with NPM_TOKEN fallback..."
-          NODE_AUTH_TOKEN="$NPM_TOKEN" npm publish --access public
+        run: node scripts/publish-verified-package.mjs "$VERIFIED_PACKAGE_DIR"
         env:
+          VERIFIED_PACKAGE_DIR: ${{ steps.verified-package.outputs.artifact-dir }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+      - name: Retain publication receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-publication-receipt
+          path: ${{ steps.verified-package.outputs.artifact-dir }}/publication.json
+          if-no-files-found: error
+          retention-days: 7
 
   update-release-notes:
     needs: release-please
