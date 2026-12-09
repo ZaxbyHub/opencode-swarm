@@ -41,6 +41,7 @@ describe('parseTaskEnvelope', () => {
 			sessionId: 'ses_xyz',
 			state: 'error',
 			errorText: 'boom',
+			errorTextHostAuthored: true,
 			resultChars: 4,
 			resultTruncated: false,
 		});
