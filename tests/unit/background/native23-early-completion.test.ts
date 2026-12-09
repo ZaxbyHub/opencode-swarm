@@ -54,7 +54,6 @@ import {
 } from '../../../src/host/v2/events';
 import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
-import { releaseCoderDispatchOwnership } from '../../../src/workflow/coder-settlement';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 

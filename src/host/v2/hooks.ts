@@ -60,10 +60,11 @@ const V2_HOOK_TIMEOUT_MS = 60_000;
  *
  * OpenCode 2 renamed the native subagent tool: v1 `task` (args `subagent_type`,
  * `task_id`) became v2 `subagent` (args `agent`, `sessionID`), and its result
- * text is wrapped as `<subagent sessionID="…" state="…">…</subagent>` instead
- * of the v1 `<task id="…" state="…"><task_result>…</task_result></task>`
- * envelope (live-verified on @opencode/cli 2.0.26 — issue #3169 Phase 0). The
- * v1 chain (delegation gate, ack collectors, residue commit) recognizes only
+ * text is wrapped as `<subagent sessionID="…" state="…">…</subagent>` (OpenCode
+ * 2.4+ renders `<background-result kind="subagent" sessionID="…" state="…">…
+ * </background-result>` instead) rather than the v1
+ * `<task id="…" state="…"><task_result>…</task_result></task>` envelope
+ * (live-verified on @opencode/cli 2.0.26 — issue #3169 Phase 0). The v1 chain (delegation gate, ack collectors, residue commit) recognizes only
  * the v1 names, so the adapter translates at this boundary and Epic/gate code
  * stays untouched.
  */
@@ -170,19 +171,30 @@ export function mapV1TaskArgsToV2(
 }
 
 /**
- * Anchored to the opening tag only — tolerant of arbitrary body and of
- * additional trailing attributes (the completion pump renders a
- * three-attribute wrapper; session/subagent-completion.ts on host 2.0.26) —
- * mirroring `TASK_ENVELOPE_RE`'s discipline in `src/background/task-envelope.ts`.
- * `state` stays constrained so unrelated `<subagent …>` text cannot masquerade
- * as a wrapper. OpenCode 2.4+ renamed the element to `<background-result
- * kind="subagent" …>`; both renderer generations are accepted, and the 2.4
- * form is gated on `kind="subagent"` so a `kind="shell"` background shell
- * result can never parse as a subagent wrapper.
+ * Anchored to the START of the (leading-whitespace-trimmed) content, so the
+ * OUTERMOST element decides identity: a 2.4 wrapper whose body quotes an old
+ * `<subagent sessionID="ses_X" …>` opener, or a `kind="shell"` result that
+ * embeds one, can never be attributed to the quoted session. Tolerant of
+ * arbitrary body and of additional trailing attributes (the completion pump
+ * renders a three-attribute wrapper; session/subagent-completion.ts on host
+ * 2.0.26) — mirroring `TASK_ENVELOPE_RE`'s discipline in
+ * `src/background/task-envelope.ts`. `state` stays constrained so unrelated
+ * `<subagent …>` text cannot masquerade as a wrapper. OpenCode 2.4+ renamed
+ * the element to `<background-result kind="subagent" …>`; both renderer
+ * generations are accepted, and the 2.4 form is gated on `kind="subagent"` so
+ * a `kind="shell"` background result can never parse as a subagent wrapper.
  */
 const V2_SUBAGENT_WRAPPER_RES = [
-	/<subagent\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/,
-	/<background-result\s+kind="subagent"\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/,
+	{
+		re: /^<subagent\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/,
+		closer: '</subagent>',
+		otherCloser: '</background-result>',
+	},
+	{
+		re: /^<background-result\s+kind="subagent"\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/,
+		closer: '</background-result>',
+		otherCloser: '</subagent>',
+	},
 ] as const;
 
 /** Matches `MAX_TASK_ENVELOPE_TEXT_CHARS` in task-envelope.ts (same bound class). */
@@ -197,10 +209,18 @@ interface V2SubagentWrapper {
 /** Parse the v2 result-text wrapper; null when the text is not the wrapper. */
 function parseV2SubagentWrapper(content: unknown): V2SubagentWrapper | null {
 	if (typeof content !== 'string') return null;
-	const match = V2_SUBAGENT_WRAPPER_RES.map((re) => content.match(re)).find(
-		(m) => m !== null,
-	);
-	if (!match) return null;
+	const text = content.trimStart();
+	let match: RegExpMatchArray | null = null;
+	let dialect: (typeof V2_SUBAGENT_WRAPPER_RES)[number] | undefined;
+	for (const d of V2_SUBAGENT_WRAPPER_RES) {
+		const m = text.match(d.re);
+		if (m) {
+			match = m;
+			dialect = d;
+			break;
+		}
+	}
+	if (!match || !dialect) return null;
 	const sessionID = match[1];
 	// Charset guard: the sessionID is interpolated into the re-rendered v1
 	// envelope attributes verbatim, so markup characters would corrupt the
@@ -209,12 +229,15 @@ function parseV2SubagentWrapper(content: unknown): V2SubagentWrapper | null {
 	const rawState = match[2];
 	// inner is everything after the (tolerant) opening tag; strip a trailing
 	// closing tag so canonical wrappers re-render byte-equivalent envelopes
-	// to v1, while truncated/drifted bodies still parse. Both renderer
-	// generations' closing tags are stripped.
-	const matchStart = match.index ?? 0;
-	const inner = content
-		.slice(matchStart + match[0].length)
-		.replace(/\s*<\/(?:subagent|background-result)>\s*$/, '');
+	// to v1, while truncated/drifted bodies still parse. Only the closer that
+	// pairs with the opener's generation is stripped; a trailing closer of the
+	// OTHER generation is a mixed pair and fails closed (same as events.ts).
+	const rest = text.slice(match[0].length);
+	if (rest.trimEnd().endsWith(dialect.otherCloser)) return null;
+	const trimmedRest = rest.trimEnd();
+	const inner = trimmedRest.endsWith(dialect.closer)
+		? trimmedRest.slice(0, -dialect.closer.length).trimEnd()
+		: rest;
 	return {
 		sessionID,
 		state:
@@ -668,8 +691,11 @@ export function translateV2ResultToV1Output(
 				metadata: {},
 			};
 		}
+		// Only the subagent wrapper generations count; a `kind="shell"`
+		// background-result is a different (non-wrapper) result, not drift.
 		const looksLikeWrapper = (value: string): boolean =>
-			value.includes('<subagent') || value.includes('<background-result');
+			value.includes('<subagent') ||
+			/<background-result\s+kind="subagent"/.test(value);
 		if (looksLikeWrapper(content) || looksLikeWrapper(outputFallback)) {
 			// The text looks like the wrapper but did not parse (attribute
 			// drift). Bounded debug note — never chat-visible noise — instead
