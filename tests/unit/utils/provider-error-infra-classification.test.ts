@@ -46,6 +46,12 @@ describe('isInfraTransientProviderError', () => {
 		'Stage A pre-check failed: 503 lines too long',
 		'ECONNREFUSEDX is not a code',
 		'multiple system messages are not supported',
+		// Mixed text: a permanent marker beside a transient-looking one must
+		// still fail closed (the exclusions run before the infra patterns).
+		'Model unavailable: upstream overloaded',
+		'insufficient quota: HTTP 429 too many requests',
+		'multiple system messages are not supported (HTTP 500)',
+		'Error: model not found: gpt-9 (status: 503)',
 	]) {
 		test(`not infra-transient: ${JSON.stringify(text)}`, () => {
 			expect(isInfraTransientProviderError(text)).toBe(false);

@@ -109,6 +109,37 @@ describe('task retry circuit infrastructure classification', () => {
 		expect(wf.retryCount).toBe(1);
 	});
 
+	test('an accepted mutation (success/rotation) resets the exempt streak so the full bound is available again', async () => {
+		for (let i = 1; i <= INFRA_EXEMPT_ROUND_LIMIT; i++) {
+			await noMutation(directory, '2.10', i, true);
+		}
+		expect((await snapshot(directory, '2.10')).infraExemptStreak).toBe(
+			INFRA_EXEMPT_ROUND_LIMIT,
+		);
+		await transitionTaskWorkflowEvidence(directory, '2.10', {
+			type: 'accepted_mutation',
+			agentType: 'coder',
+			context: { testEngineerExempt: false },
+			expectedGeneration: 0,
+			transitionId: 'accepted-after-infra',
+		});
+		const afterSuccess = await snapshot(directory, '2.10');
+		expect(afterSuccess.infraExemptStreak).toBeUndefined();
+		expect(afterSuccess.generation).toBe(1);
+		// A fresh outage after the success is exempt again (streak restarted at 1,
+		// not saturated at the bound): a leaked streak would count on round 1.
+		await transitionTaskWorkflowEvidence(directory, '2.10', {
+			type: 'dispatch_no_mutation',
+			agentType: 'coder',
+			context: { infraFailure: true },
+			expectedGeneration: 1,
+			transitionId: 'infra-after-success',
+		});
+		const wf = await snapshot(directory, '2.10');
+		expect(wf.infraExemptStreak).toBe(1);
+		expect(wf.retryCount).toBe(afterSuccess.retryCount);
+	});
+
 	test('legacy evidence without infraExemptStreak parses and behaves as streak 0', async () => {
 		await noMutation(directory, '2.8', 1, true);
 		const file = path.join(directory, '.swarm', 'evidence', '2.8.json');
