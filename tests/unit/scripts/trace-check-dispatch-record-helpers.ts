@@ -90,10 +90,11 @@ function denyArtifactRead(file: string): void {
 
 /**
  * Reports whether makeArtifactUnreadable actually blocks reads on this host.
- * It does not for a process that bypasses file ACLs: the GitHub-hosted
- * windows-latest runner runs elevated as an administrator and still reads a
- * file after the deny ACE (merge-queue runs 47988498131 and 48194662822), and
- * root ignores mode 000. There the unreadable-artifact state cannot be built,
+ * It does not for a process that bypasses the deny: the GitHub-hosted
+ * windows-latest runner still read the file after the icacls deny ACE
+ * (merge-queue runs 47988498131 and 48194662822; the runner account is an
+ * administrator, so an access-check bypass is the likely cause), and root
+ * ignores mode 000. There the unreadable-artifact state cannot be built,
  * so callers skip rather than assert against a readable file.
  */
 export function hostCanMakeArtifactUnreadable(): boolean {

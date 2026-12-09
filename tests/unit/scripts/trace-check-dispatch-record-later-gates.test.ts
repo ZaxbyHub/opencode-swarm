@@ -22,10 +22,10 @@ import {
 
 afterEach(cleanupFixtures);
 
-// An elevated Windows runner (GitHub-hosted windows-latest) or root still reads
-// a file after the deny ACE or mode 000, so the unreadable state cannot be
-// built there; the ordinary-account legs (ubuntu, macOS, a non-elevated
-// Windows host) exercise the fail-closed read.
+// Some hosts still read a file after the deny ACE or mode 000 (observed on the
+// GitHub-hosted windows-latest runner; root on POSIX), so the unreadable state
+// cannot be built there; the ordinary-account legs (ubuntu, macOS, a
+// non-elevated Windows host) exercise the fail-closed read.
 const CAN_MAKE_UNREADABLE = hostCanMakeArtifactUnreadable();
 const IS_ORDINARY_POSIX_ACCOUNT =
 	process.platform !== 'win32' && process.getuid?.() !== 0;
