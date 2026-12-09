@@ -37,7 +37,7 @@ import {
 	registerPrFeedbackLoopRuntime,
 } from './background';
 import { createBackgroundCompletionObserver } from './background/completion-observer.js';
-import type { PendingCompletionEntry } from './background/pending-completions.js';
+import { createParkedCompletionApplier } from './background/parked-completion-applier.js';
 import {
 	ensurePrSubscriptionDispatcherInstalled,
 	listActive as listActiveSubscriptions,
@@ -2541,38 +2541,10 @@ async function initializeOpenCodeSwarm(
 	// advisory). The synthesized event re-runs the observer's identity checks
 	// against the durable row, so application widens nothing — a fabricated
 	// or foreign notice has no matching row and never applies.
-	const applyParkedPendingCompletion = async (
-		entry: PendingCompletionEntry,
-	): Promise<boolean> => {
-		try {
-			await backgroundCompletionObserver.event({
-				event: {
-					type: 'message.part.updated',
-					properties: {
-						part: {
-							type: 'text',
-							synthetic: true,
-							sessionID: entry.parentSessionId,
-							text: entry.text,
-						},
-					},
-				},
-			});
-		} catch {
-			// Fall through to the durable row-state check below.
-		}
-		try {
-			const m = await import('./background/pending-delegations.js');
-			const lookup = await m.findDelegationForCompletion(
-				bootstrapRoot,
-				entry.childSessionId,
-			);
-			if (!lookup || lookup.source === 'uncertain') return false;
-			return lookup.record.terminalResult !== undefined;
-		} catch {
-			return false;
-		}
-	};
+	const applyParkedPendingCompletion = createParkedCompletionApplier({
+		observer: backgroundCompletionObserver,
+		directory: bootstrapRoot,
+	});
 	// Issue #2104 — maintenance point P3 helper. The dynamic import is
 	// memoized once so terminal session events never re-resolve the module
 	// (it stays off the init path entirely). The 2 s lock bound is a step

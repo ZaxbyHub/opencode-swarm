@@ -1812,7 +1812,7 @@ output.
 |-------|------|---------|-------|---------|
 | `truncation_enabled` | boolean | `true` | — | Enable or disable truncation. |
 | `max_lines` | number | `150` | 10–500 | Maximum output lines kept. |
-| `per_tool` | record<string, number> | unset | — | Per-tool overrides of the line limit, keyed by tool name (consumer: `src/index.ts:5555`, falls back to `max_lines`). |
+| `per_tool` | record<string, number> | unset | — | Per-tool overrides of the line limit, keyed by tool name (consumer: `src/index.ts:5568`, falls back to `max_lines`). |
 | `truncation_tools` | string[] | unset | — | Tools to apply truncation to. When unset: `diff`, `symbols`, `bash`, `shell`, `test_runner`, `lint`, `pre_check_batch`, `complexity_hotspots`, `pkg_audit`, `sbom_generate`, `schema_drift`. |
 
 Truncation runs only when a `tool_output` block is present in your config. The block has no default, so without it no tool output is truncated. A `per_tool` entry only takes effect for a tool that is in the effective `truncation_tools` set. When an output is truncated, the head lines and a 10-line tail are kept, and a footer is appended:

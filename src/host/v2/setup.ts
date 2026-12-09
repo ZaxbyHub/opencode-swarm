@@ -162,7 +162,7 @@ async function deferredV2RegisterToolHooks(
  */
 
 import { z } from 'zod';
-import { recordPendingCompletion } from '../../background/pending-completions';
+import { createPumpCompletionCapture } from '../../background/pending-completions';
 import { loadPluginConfigWithMetaAsync } from '../../config/loader';
 import {
 	collectEnabledAgentModels,
@@ -521,14 +521,8 @@ export async function openCodeSwarmV2Setup(
 			// downstream one-shot application failure can lose them (field
 			// variant C); the maintenance reconcile applies each parked
 			// envelope exactly once once the pending delegation row exists.
-			onNativeSubagentCompletion: (completion) =>
-				recordPendingCompletion(directory, {
-					childSessionId: completion.child,
-					parentSessionId: completion.parent,
-					state: completion.state,
-					text: completion.normalized,
-					source: 'pump',
-				}).then(() => undefined),
+			// Refused captures are audited (`capture-refused`) by the sink.
+			onNativeSubagentCompletion: createPumpCompletionCapture(directory),
 		});
 		state.pumpStop = stopPump;
 

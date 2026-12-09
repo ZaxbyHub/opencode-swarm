@@ -89,6 +89,7 @@ import {
 	writeDelegationHealthArtifact,
 } from './delegation-health.js';
 import {
+	hasLiveParkedCompletionSync,
 	type PendingCompletionEntry,
 	type ReconcilePendingCompletionsSummary,
 	reconcilePendingCompletions,
@@ -7524,6 +7525,26 @@ function sweepStaleLocked(
 		) {
 			continue;
 		}
+		// PR #4114 review (F-03, second half): a REAL completion for this row
+		// is durably parked and waiting for the next pending-completion
+		// reconcile. Maintenance points that sweep without reconciling
+		// (delegation admission, the completion observer) must not burn it
+		// with a synthetic stale terminal. Bounded: an exhausted entry, one
+		// parked longer than the exemption horizon, or an unreadable/corrupt
+		// entry does not exempt, and an operator-forced sweep bypasses this.
+		if (
+			limits.failureClass === undefined &&
+			limits.reasonPrefix === undefined &&
+			(record.status === 'pending' || record.status === 'running') &&
+			hasLiveParkedCompletionSync(
+				directory,
+				record.subagentSessionId,
+				record.parentSessionId,
+				now,
+			)
+		) {
+			continue;
+		}
 		// Issue #2615: the presumed-stale flip must carry a typed failure
 		// class so PR-review partial-coverage admission can settle a
 		// stale-swept dimension without abort_pr_workflow. 'liveness' marks a
@@ -9688,6 +9709,53 @@ export async function maintainBackgroundDelegations(
 		};
 	};
 
+	// Phase D — parked native-subagent completion reconcile (#4094 + the
+	// 2026-12-08 field variant, task 3.10 Teil-2b). The live application path
+	// is one-shot: a completion can be lost before the pending row exists
+	// (drop point A), before the child is registered as verified (drop point
+	// B, dropped by the v2 mapping before the observer ever runs), or on a
+	// single in-flight claim failure (field variant C). This phase applies
+	// every durably parked completion to its row exactly once through the
+	// caller-supplied observer pipeline, expires entries whose row never
+	// materialized, and bounds repeated application failures.
+	//
+	// ORDERING (PR #4114 review F-03): Phase D runs FIRST, before the Phase A
+	// stale sweep. A parked REAL completion for a row that aged past the
+	// stale timeout must be applied before the sweep can synthesize a stale
+	// terminal for that row and lose the real result. Running first also keeps
+	// the reconcile alive when Phase A/B return early on lock contention.
+	// Maintenance points that sweep WITHOUT this phase (delegation admission,
+	// the completion observer) are covered by the sweep itself: it skips a
+	// row with a live, non-exhausted parked completion (sweepStaleLocked), and
+	// a row the sweep did burn retires its entry as `superseded`.
+	// No store lock is held across the apply callback: Phase D completes and
+	// releases everything before Phase A takes the delegations STORE lock
+	// (lock-ordering invariant above).
+	if (options.onPendingCompletion) {
+		try {
+			result.pendingCompletions = await reconcilePendingCompletions(directory, {
+				findRow: async (childSessionId) => {
+					const lookup = await findDelegationForCompletion(
+						directory,
+						childSessionId,
+					);
+					if (!lookup) return null;
+					if (lookup.source === 'uncertain') return 'uncertain';
+					return {
+						status: lookup.record.status,
+						terminalStatus: lookup.record.terminalResult?.status ?? null,
+					};
+				},
+				applyCompletion: options.onPendingCompletion,
+				now,
+			});
+		} catch (error) {
+			logger.warn(
+				`[background] pending-completion reconcile pass failed: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
 	// Phase A — sweep stale delegation records under the STORE lock.
 	try {
 		result.sweptStale = await withEvidenceLock(
@@ -10211,40 +10279,6 @@ export async function maintainBackgroundDelegations(
 		logger.warn(
 			`[background] terminal closeout reconciliation pass failed: ${error instanceof Error ? error.message : String(error)}`,
 		);
-	}
-	// Phase D — parked native-subagent completion reconcile (#4094 + the
-	// 2026-12-08 field variant, task 3.10 Teil-2b). The live application path
-	// is one-shot: a completion can be lost before the pending row exists
-	// (drop point A), before the child is registered as verified (drop point
-	// B, dropped by the v2 mapping before the observer ever runs), or on a
-	// single in-flight claim failure (field variant C). This phase applies
-	// every durably parked completion to its row exactly once through the
-	// caller-supplied observer pipeline, expires entries whose row never
-	// materialized, and bounds repeated application failures. No store lock
-	// is held across the apply callback (lock-ordering invariant above).
-	if (options.onPendingCompletion) {
-		try {
-			result.pendingCompletions = await reconcilePendingCompletions(directory, {
-				findRow: async (childSessionId) => {
-					const lookup = await findDelegationForCompletion(
-						directory,
-						childSessionId,
-					);
-					if (!lookup) return null;
-					if (lookup.source === 'uncertain') return 'uncertain';
-					return {
-						status: lookup.record.status,
-						hasTerminalResult: lookup.record.terminalResult !== undefined,
-					};
-				},
-				applyCompletion: options.onPendingCompletion,
-				now,
-			});
-		} catch (error) {
-			logger.warn(
-				`[background] pending-completion reconcile pass failed: ${error instanceof Error ? error.message : String(error)}`,
-			);
-		}
 	}
 	if (result.status === 'failure') {
 		return emitObservation('failure', result.reason);

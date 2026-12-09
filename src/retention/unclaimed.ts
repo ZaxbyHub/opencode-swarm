@@ -170,6 +170,7 @@ export const TIER1_PRESERVED_SWARM_ENTRIES: ReadonlySet<string> = new Set([
 	'reflections',
 	'otlp-export',
 	'stage-b-dispatch-bindings',
+	'pending-completions',
 ]);
 
 /** One owner's claim over directories immediately under `.swarm/`. */

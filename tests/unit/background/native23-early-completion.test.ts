@@ -32,27 +32,28 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
+import { createParkedCompletionApplier } from '../../../src/background/parked-completion-applier';
+import {
+	listPendingCompletions,
+	reconcilePendingCompletions,
+	recordPendingCompletion,
+} from '../../../src/background/pending-completions';
 import {
 	findDelegationForCompletion,
 	maintainBackgroundDelegations,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations';
-import {
-	listPendingCompletions,
-	recordPendingCompletion,
-	reconcilePendingCompletions,
-} from '../../../src/background/pending-completions';
+import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import type { PluginConfig } from '../../../src/config';
+import { closeAllProjectDbs } from '../../../src/db/project-db';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { resetStandardWorktreeIsolationState } from '../../../src/hooks/delegation-gate/worktree-isolation';
-import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import {
 	mapV2NativeSubagentCompletion,
 	parseV2NativeSubagentCompletion,
 } from '../../../src/host/v2/events';
-import { closeAllProjectDbs } from '../../../src/db/project-db';
+import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
-import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import { releaseCoderDispatchOwnership } from '../../../src/workflow/coder-settlement';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
@@ -103,41 +104,23 @@ async function findRowView(
 	directory: string,
 	child: string,
 ): Promise<
-	| { status: string; hasTerminalResult: boolean }
-	| null
-	| 'uncertain'
+	{ status: string; terminalStatus: string | null } | null | 'uncertain'
 > {
 	const lookup = await findDelegationForCompletion(directory, child);
 	if (!lookup) return null;
 	if (lookup.source === 'uncertain') return 'uncertain';
 	return {
 		status: lookup.record.status,
-		hasTerminalResult: lookup.record.terminalResult !== undefined,
+		terminalStatus: lookup.record.terminalResult?.status ?? null,
 	};
 }
 
-/** The same closure src/index.ts wires into maintainBackgroundDelegations. */
-function makeApplyClosure(
+/** The production applier src/index.ts wires into maintainBackgroundDelegations. */
+function makeApplier(
 	directory: string,
 	observer: ReturnType<typeof createBackgroundCompletionObserver>,
 ) {
-	return async (entry: {
-		childSessionId: string;
-		parentSessionId: string;
-		text: string;
-	}) => {
-		try {
-			await observer.event(completionEvent(entry.parentSessionId, entry.text));
-		} catch {
-			// Fall through to the durable row-state check.
-		}
-		const lookup = await findDelegationForCompletion(
-			directory,
-			entry.childSessionId,
-		);
-		if (!lookup || lookup.source === 'uncertain') return false;
-		return lookup.record.terminalResult !== undefined;
-	};
+	return createParkedCompletionApplier({ observer, directory });
 }
 
 const config = {
@@ -217,7 +200,7 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 
 		const summary = await reconcilePendingCompletions(directory, {
 			findRow: (child) => findRowView(directory, child),
-			applyCompletion: makeApplyClosure(directory, observer),
+			applyCompletion: makeApplier(directory, observer),
 		});
 		expect(summary.applied).toBe(1);
 		expect(await listPendingCompletions(directory)).toHaveLength(0);
@@ -268,7 +251,7 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 		});
 		const summary = await reconcilePendingCompletions(directory, {
 			findRow: (child) => findRowView(directory, child),
-			applyCompletion: makeApplyClosure(directory, observer),
+			applyCompletion: makeApplier(directory, observer),
 		});
 		expect(summary.applied).toBe(1);
 		const lookup = await findDelegationForCompletion(directory, CHILD);
@@ -309,8 +292,7 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 			'1.1.json',
 		);
 		expect(
-			(JSON.parse(fs.readFileSync(walPath, 'utf8')) as { state: string })
-				.state,
+			(JSON.parse(fs.readFileSync(walPath, 'utf8')) as { state: string }).state,
 		).toBe('DISPATCHED');
 		await hook.toolAfter(
 			{ tool: 'Task', sessionID: PARENT, callID: 'coder-call', args },
@@ -346,7 +328,7 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 		});
 		const summary = await reconcilePendingCompletions(directory, {
 			findRow: (child) => findRowView(directory, child),
-			applyCompletion: makeApplyClosure(directory, observer),
+			applyCompletion: makeApplier(directory, observer),
 		});
 		expect(summary.applied).toBe(1);
 		const lookup = await findDelegationForCompletion(directory, CODER_CHILD);
@@ -370,7 +352,12 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 			source: 'pump',
 		});
 		await seedReviewerRow(CHILD, '2.3');
-		const apply = makeApplyClosure(directory, observer);
+		const realApply = makeApplier(directory, observer);
+		let applyCalls = 0;
+		const apply: typeof realApply = (entry) => {
+			applyCalls++;
+			return realApply(entry);
+		};
 		const first = await reconcilePendingCompletions(directory, {
 			findRow: (child) => findRowView(directory, child),
 			applyCompletion: apply,
@@ -383,6 +370,8 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 		expect(second.applied).toBe(0);
 		expect(second.appliedElsewhere).toBe(0);
 		expect(second.discarded).toBe(0);
+		// The second pass found nothing to apply: exactly one apply overall.
+		expect(applyCalls).toBe(1);
 		expect(await listPendingCompletions(directory)).toHaveLength(0);
 	});
 
@@ -402,7 +391,7 @@ describe('native 2.3 early/dropped subagent completions are durable (#4094)', ()
 		const result = await maintainBackgroundDelegations(directory, {
 			reason: 'test',
 			lockTimeoutMs: 2_000,
-			onPendingCompletion: makeApplyClosure(directory, observer),
+			onPendingCompletion: makeApplier(directory, observer),
 		});
 		expect(result.pendingCompletions?.applied).toBe(1);
 		const lookup = await findDelegationForCompletion(directory, CHILD);
