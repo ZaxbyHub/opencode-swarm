@@ -325,7 +325,7 @@ function armParkedCompletionReconcile(
 			try {
 				if (parkedReconcileFollowUpTimers.has(directory)) return;
 				const remaining = await listPendingCompletions(directory);
-				if (remaining.length > 0) {
+				if (remaining.length > 0 && parkedReconcileRunners.has(directory)) {
 					armParkedCompletionReconcile(
 						directory,
 						_internals.parkReconcileFollowUpMs,
