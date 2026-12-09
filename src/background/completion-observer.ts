@@ -51,6 +51,7 @@ import { validateSettlementLane } from '../worktree/settlement-source-recovery.j
 import {
 	recordPendingCompletion,
 	removePendingCompletion,
+	scheduleParkedCompletionReconcile,
 } from './pending-completions.js';
 import {
 	acknowledgeObservedBackgroundAdvisories,
@@ -638,13 +639,16 @@ export function createBackgroundCompletionObserver(opts: {
 				// nothing: a fabricated or foreign notice has no matching row and
 				// expires with an audit event.
 				if (parentSessionId) {
-					await recordPendingCompletion(directory, {
+					const parked = await recordPendingCompletion(directory, {
 						childSessionId: envelope.sessionId,
 						parentSessionId,
 						state: envelope.state,
 						text: part.text,
 						source: 'observer',
 					});
+					if (parked) {
+						scheduleParkedCompletionReconcile(directory);
+					}
 				}
 				const lookup = await findDelegationForCompletion(
 					directory,
