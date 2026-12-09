@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.207.4](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.3...v7.207.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **background:** durable native-subagent completion application ([#4094](https://github.com/ZaxbyHub/opencode-swarm/issues/4094)) ([8cd16d3](https://github.com/ZaxbyHub/opencode-swarm/commit/8cd16d38f3bd3bd5000a6a1fc6ec90c0d629f2bf))
+
 ## [7.207.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.2...v7.207.3) (2026-12-09)
 
 
