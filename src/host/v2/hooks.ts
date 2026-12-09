@@ -175,10 +175,15 @@ export function mapV1TaskArgsToV2(
  * three-attribute wrapper; session/subagent-completion.ts on host 2.0.26) —
  * mirroring `TASK_ENVELOPE_RE`'s discipline in `src/background/task-envelope.ts`.
  * `state` stays constrained so unrelated `<subagent …>` text cannot masquerade
- * as a wrapper.
+ * as a wrapper. OpenCode 2.4+ renamed the element to `<background-result
+ * kind="subagent" …>`; both renderer generations are accepted, and the 2.4
+ * form is gated on `kind="subagent"` so a `kind="shell"` background shell
+ * result can never parse as a subagent wrapper.
  */
-const V2_SUBAGENT_WRAPPER_RE =
-	/<subagent\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/;
+const V2_SUBAGENT_WRAPPER_RES = [
+	/<subagent\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/,
+	/<background-result\s+kind="subagent"\s+sessionID="([^"]+)"\s+state="(running|completed|error|cancelled|canceled)"[^>]*>/,
+] as const;
 
 /** Matches `MAX_TASK_ENVELOPE_TEXT_CHARS` in task-envelope.ts (same bound class). */
 const MAX_V2_WRAPPER_INNER_CHARS = 20_000;
@@ -192,7 +197,9 @@ interface V2SubagentWrapper {
 /** Parse the v2 result-text wrapper; null when the text is not the wrapper. */
 function parseV2SubagentWrapper(content: unknown): V2SubagentWrapper | null {
 	if (typeof content !== 'string') return null;
-	const match = content.match(V2_SUBAGENT_WRAPPER_RE);
+	const match = V2_SUBAGENT_WRAPPER_RES.map((re) => content.match(re)).find(
+		(m) => m !== null,
+	);
 	if (!match) return null;
 	const sessionID = match[1];
 	// Charset guard: the sessionID is interpolated into the re-rendered v1
@@ -202,11 +209,12 @@ function parseV2SubagentWrapper(content: unknown): V2SubagentWrapper | null {
 	const rawState = match[2];
 	// inner is everything after the (tolerant) opening tag; strip a trailing
 	// closing tag so canonical wrappers re-render byte-equivalent envelopes
-	// to v1, while truncated/drifted bodies still parse.
+	// to v1, while truncated/drifted bodies still parse. Both renderer
+	// generations' closing tags are stripped.
 	const matchStart = match.index ?? 0;
 	const inner = content
 		.slice(matchStart + match[0].length)
-		.replace(/\s*<\/subagent>\s*$/, '');
+		.replace(/\s*<\/(?:subagent|background-result)>\s*$/, '');
 	return {
 		sessionID,
 		state:
@@ -660,7 +668,9 @@ export function translateV2ResultToV1Output(
 				metadata: {},
 			};
 		}
-		if (content.includes('<subagent') || outputFallback.includes('<subagent')) {
+		const looksLikeWrapper = (value: string): boolean =>
+			value.includes('<subagent') || value.includes('<background-result');
+		if (looksLikeWrapper(content) || looksLikeWrapper(outputFallback)) {
 			// The text looks like the wrapper but did not parse (attribute
 			// drift). Bounded debug note — never chat-visible noise — instead
 			// of a silent completed classification.
