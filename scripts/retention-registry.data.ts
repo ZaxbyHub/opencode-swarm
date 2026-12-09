@@ -494,16 +494,16 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/pr-workflow-gate.ts',
 		],
 		writerCitations: [
-			'src/background/pending-delegations.ts:3786 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
-			'src/background/pending-delegations.ts:1998 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
+			'src/background/pending-delegations.ts:3792 appendRecord — SQLite coordination event+state transaction with post-commit JSON projection',
+			'src/background/pending-delegations.ts:2004 writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:3675 readDelegations — SQLite authority with bounded legacy compatibility, sync',
-			'src/background/pending-delegations.ts:3690 scanDelegationsForRecovery — strict, fails closed',
+			'src/background/pending-delegations.ts:3681 readDelegations — SQLite authority with bounded legacy compatibility, sync',
+			'src/background/pending-delegations.ts:3696 scanDelegationsForRecovery — strict, fails closed',
 			'pr-workflow-session-resolver / pr-workflow-gate / init-orphan-recovery / delegation-gate worktree-collision-ownership — via readDelegations',
 		],
 		schemaVersion:
-			'RecordSchema schemaVersion 1|2|3|4; checkpoint/manifest literal 1 (:1888,:1909,:1919)',
+			'RecordSchema schemaVersion 1|2|3|4; checkpoint/manifest literal 1 (:1894,:1915,:1925)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -511,19 +511,19 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2034,
 		},
 		writeLimits: {
-			bound: 'compaction high-water 1 MiB / low 256 KiB (:138-139); MAX_RECOVERY_LEDGER_BYTES 4 MiB (delegation-health.ts:35); MAX_CHECKPOINT_BYTES 2 MiB / 2048 records (:141,:145); TOMBSTONE_MIN_AGE 72 h (:156)',
+			bound: 'compaction high-water 1 MiB / low 256 KiB (:144-145); MAX_RECOVERY_LEDGER_BYTES 4 MiB (delegation-health.ts:35); MAX_CHECKPOINT_BYTES 2 MiB / 2048 records (:147,:151); TOMBSTONE_MIN_AGE 72 h (:162)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:138-156; src/background/delegation-health.ts:35 (#2034)',
+			citation: 'src/background/pending-delegations.ts:144-162; src/background/delegation-health.ts:35 (#2034)',
 		},
 		readBound: {
 			pattern: 'indexed (checkpoint+tail) with full-fold fallback',
 			bound: 'legacy/tail reads hard-bounded at 4 MiB (MAX_RECOVERY_LEDGER_BYTES)',
 			sync: true,
-			citation: 'src/background/pending-delegations.ts:124-129,2442',
+			citation: 'src/background/pending-delegations.ts:130-135,2448',
 		},
-		lockModel: 'withEvidenceLock agent=background on every mutation (:182-185); reads lock-free',
+		lockModel: 'withEvidenceLock agent=background on every mutation (:188-191); reads lock-free',
 		crashBehavior:
-			'torn append tolerated by lenient fold, strict recovery fails closed; manifest-gated checkpoint publication — checkpoint without manifest ignored (:2170-2182)',
+			'torn append tolerated by lenient fold, strict recovery fails closed; manifest-gated checkpoint publication — checkpoint without manifest ignored (:2176-2188)',
 		closePolicy: 'archived-only — ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:75-77); deliberately NOT cleaned (cross-session store; compaction is the bounded-retention mechanism, src/commands/close/constants.ts:70-78 docblock)',
 		closeArrayMembership: {
 			'background-delegations.jsonl': 'archive-only',
@@ -532,13 +532,13 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		},
 		resetPolicy: 'reset/reset-session do not delete',
 		legacyCompatibility:
-			'legacy checkpoint/ledger is validated and imported once into SQLite (:1745), then cold-archived with JSON retained as a compatibility projection (:2442)',
+			'legacy checkpoint/ledger is validated and imported once into SQLite (:1751), then cold-archived with JSON retained as a compatibility projection (:2448)',
 		issue2487Legacy: { path: '.swarm/background-delegations.jsonl (+ checkpoint and manifest)', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATIONS_FILE', 'loadLegacyLedger', 'ensureDelegationCoordinationImported'], readers: ['src/background/pending-delegations.ts:loadLegacyLedger', 'src/background/pending-delegations.ts:ensureDelegationCoordinationImported'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATIONS_FILE'] },
 		healthSignal: 'delegation-health artifact + #2034 recovery observations',
 		owner: '#2034 (merged)',
 		disposition: {
 			kind: 'not-a-defect',
-			proof: 'Bounded by the #2034 checkpoint/tail compaction contract: 1 MiB high-water global trigger, 4 MiB hard recovery bound, 2 MiB/2048-record checkpoint validation, 72 h tombstone floor (src/background/pending-delegations.ts:138-156; src/background/delegation-health.ts:35).',
+			proof: 'Bounded by the #2034 checkpoint/tail compaction contract: 1 MiB high-water global trigger, 4 MiB hard recovery bound, 2 MiB/2048-record checkpoint validation, 72 h tombstone floor (src/background/pending-delegations.ts:144-162; src/background/delegation-health.ts:35).',
 		},
 	},
 	{
@@ -609,14 +609,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-delegations.ts'],
 		writerCitations: [
-			'src/background/pending-delegations.ts:7877 writeDelegationFallback / :7928 removeDelegationFallback',
-			'src/background/pending-delegations.ts:8555 writeBackgroundCoderReservations',
+			'src/background/pending-delegations.ts:7903 writeDelegationFallback / :7954 removeDelegationFallback',
+			'src/background/pending-delegations.ts:8581 writeBackgroundCoderReservations',
 		],
 		readerCitations: [
-			'src/background/pending-delegations.ts:7732 readDelegationFallback / :7744 listDelegationFallbacks / :7778 scanDelegationFallbacksForRecovery',
-			'src/background/pending-delegations.ts:8533 scanBackgroundCoderReservationsForAdmission',
+			'src/background/pending-delegations.ts:7758 readDelegationFallback / :7770 listDelegationFallbacks / :7804 scanDelegationFallbacksForRecovery',
+			'src/background/pending-delegations.ts:8559 scanBackgroundCoderReservationsForAdmission',
 		],
-		schemaVersion: 'fallback schemaVersion 1 (:1454)',
+		schemaVersion: 'fallback schemaVersion 1 (:1460)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -624,12 +624,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2034,
 		},
 		writeLimits: {
-			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:113); per-file 1 MiB (:129); reservations ≤256 entries / 2 MiB store (:114, :8273), enforced on write/scan (:1262, :8367)',
+			bound: 'MAX_LIVE_BACKGROUND_FALLBACKS 256 (:119); per-file 1 MiB (:135); reservations ≤256 entries / 2 MiB store (:120, :8299), enforced on write/scan (:1268, :8393)',
 			scope: 'global',
-			citation: 'src/background/pending-delegations.ts:113-129,8273',
+			citation: 'src/background/pending-delegations.ts:119-135,8299',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:7778-7853' },
-		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:185-186)',
+		readBound: { pattern: 'directory-scan', bound: '≤256 files × 1 MiB', sync: false, citation: 'src/background/pending-delegations.ts:7804-7879' },
+		lockModel: 'separate lock tasks FALLBACK_LOCK_TASK / RESERVATION_LOCK_TASK (:191-192)',
 		crashBehavior: 'bunWrite single-file artifacts; strict recovery scans fail closed',
 		closePolicy: 'untouched (cross-session recovery state)',
 		closeArrayMembership: {
@@ -640,7 +640,38 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		issue2487Legacy: { path: '.swarm/background-delegation-fallback/*.json + background-coder-reservations.json', sourceFile: 'src/background/pending-delegations.ts', tokens: ['BACKGROUND_DELEGATION_FALLBACK_DIR', 'BACKGROUND_CODER_RESERVATIONS_FILE', 'scanBackgroundCoderReservationsForAdmission', 'readFallbackDirectory'], readers: ['src/background/pending-delegations.ts:readFallbackDirectory', 'src/background/pending-delegations.ts:scanBackgroundCoderReservationsForAdmission'], writers: ['src/background/pending-delegations.ts:BACKGROUND_DELEGATION_FALLBACK_DIR', 'src/background/pending-delegations.ts:BACKGROUND_CODER_RESERVATIONS_FILE'] },
 		healthSignal: 'recovery scans report fallback promotion',
 		owner: '#2034 (merged)',
-		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:113-129,8273).' },
+		disposition: { kind: 'not-a-defect', proof: 'Hard capacity bounds: 256 fallback artifacts / 1 MiB each, 256 reservations / 2 MiB store, enforced on write and scan (src/background/pending-delegations.ts:119-135,8299).' },
+	},
+	{
+		id: 'background-pending-completions',
+		category: 2,
+		pathGrammar: '.swarm/pending-completions/*.json',
+		canonicalRoot: 'project-swarm',
+		writerModules: ['src/background/pending-completions.ts'],
+		writerCitations: [
+			'src/background/pending-completions.ts:308 recordPendingCompletion (first-write-wins; reaps a corrupt prior entry; refusals audited as capture-refused) / :445 removePendingCompletion / :476 markPendingCompletionAttempt (attempts saturate at the bound) / :275 reapCorruptEntriesLocked — all under withEvidenceLock (PENDING_COMPLETIONS_LOCK_TASK); entries are published with atomicWriteSwarmFile (same-directory temp + rename)',
+		],
+		readerCitations: [
+			'src/background/pending-completions.ts:424 listPendingCompletions (reads ≤256 entry files, sorts by receivedAt, returns the oldest ≤64) / :579 reconcilePendingCompletions (single-flight per project root within one process, a presumed-hung pass is not joined after 5 min; apply/expire/retain loop; the apply callback runs with NO entry lock held)',
+			'src/background/pending-completions.ts:743 hasLiveParkedCompletionSync (one entry file, ≤1 MiB, read lock-free by the delegation stale sweep under the delegations STORE lock; a live non-exhausted entry parked within 24 h exempts its pending/running row from the automatic sweep)',
+		],
+		schemaVersion: 'pending completion schemaVersion 1',
+		stateClass: 'operational',
+		privacyClass: 'content',
+		writeLimits: {
+			bound: 'MAX_PENDING_COMPLETIONS 64 entries (the capture refuses at capacity after reaping corrupt files); text ≤131 072 chars schema bound (v2 notices arrive pre-truncated to a ~20 000-char inner body by MAX_V2_WRAPPER_INNER_CHARS, src/host/v2/hooks.ts:184); reason ≤256 chars; attempts saturate at 5 (MAX_PENDING_COMPLETION_ATTEMPTS); no-row TTL 15 min; capture lock wait ≤2 s; a live entry exempts its row from the stale sweep for ≤24 h (sweep probe reads ≤1 MiB)',
+			scope: 'global',
+			citation: 'src/background/pending-completions.ts:74-115',
+		},
+		readBound: { pattern: 'directory-scan', bound: '≤256 entry files read per scan (normally ≤64 by the capture cap) × ≤131 072-char text (~20 000-char body in practice)', sync: false, citation: 'src/background/pending-completions.ts:424-442' },
+		lockModel: 'single lock task PENDING_COMPLETIONS_LOCK_TASK; the capture waits ≤2 s for it; the reconcile applies with no entry lock held, and the stale-sweep probe reads without taking it (lock-ordering invariant, src/background/pending-completions.ts:53-56)',
+		crashBehavior: 'atomic same-directory temp + rename (atomicWriteSwarmFile): a crash leaves the previous entry or the new one, never a torn file; an unparseable legacy entry is reaped (corrupt-discarded) by the next reconcile or capacity check',
+		closePolicy: 'bounded, not self-emptying: an entry is removed when applied, applied-elsewhere (row carries a real terminal, even after a post-claim stale flip), superseded (row carries the synthetic stale liveness terminal, or terminalized without a terminal result), no-row-expired (15 min with no row), or corrupt-discarded (unparseable/schema-invalid); an entry whose row store is unreadable, or whose application keeps failing against a still-live row, is RETAINED (exhausted is audited once at 5 attempts) until a later pass applies it or the row terminalizes (an exhausted or >24 h entry no longer shields its row from the stale sweep, so the row terminalizes and the entry retires as superseded). Every reconcile removal and every refused capture appends a pending_completion core event to .swarm/events.jsonl; a retained pass is not audited, nor is the completion observer deleting the parked copy when a live completion claims its row',
+		resetPolicy: 'not reset',
+		legacyCompatibility: 'n/a',
+		healthSignal: 'pending_completion core events in .swarm/events.jsonl (applied / applied-elsewhere / superseded / no-row-expired / exhausted / corrupt-discarded / capture-refused)',
+		owner: '#4094 (this change)',
+		disposition: { kind: 'not-a-defect', proof: 'Hard bounds: 64 entries (capture cap; corrupt files reaped before counting) / 131 072-char text / ≤256-file read scan / attempts saturating at 5 / 15-minute no-row TTL (src/background/pending-completions.ts:74-96).' },
 	},
 	{
 		id: 'pr-monitor-subscriptions',
@@ -694,7 +725,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'MAX_PR_FEEDBACK_MONITOR_EVENTS 20 per queue (:20); MAX_QUEUE_BYTES 512 KiB per file (:21); in-memory cache MAX_TRACKED_SESSIONS 200 FIFO (:22); the retention sweep\'s pr-feedback-events family age-prunes every queue file at 30 d (src/retention/sweep.ts:91)',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY REAPER: the retention-sweep family pr-feedback-events (src/retention/sweep.ts:91) age-prunes every session queue file at 30 d — wired post-init (src/index.ts:1293) and pre-close (src/commands/close/orchestrator.ts:470-478) — so the session-file keyspace cannot outgrow the sweep horizon. The in-process MAX_TRACKED_SESSIONS=200 FIFO (src/background/pr-feedback-event-queue.ts:22) remains an in-memory bound only. This closes the #2038-class keyspace gap this row recorded under #2309.',
+				'FINITE BY REAPER: the retention-sweep family pr-feedback-events (src/retention/sweep.ts:91) age-prunes every session queue file at 30 d — wired post-init (src/index.ts:1911) and pre-close (src/commands/close/orchestrator.ts:470-478) — so the session-file keyspace cannot outgrow the sweep horizon. The in-process MAX_TRACKED_SESSIONS=200 FIFO (src/background/pr-feedback-event-queue.ts:25) remains an in-memory bound only. This closes the #2038-class keyspace gap this row recorded under #2309.',
 			citation: 'src/background/pr-feedback-event-queue.ts:19-22; src/retention/sweep.ts:91',
 		},
 		readBound: { pattern: 'indexed', bound: '≤512 KiB hard read bound', sync: false, citation: 'src/background/pr-feedback-event-queue.ts:441-471' },
@@ -708,7 +739,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'not-a-defect',
 			proof:
-				'The #2483 retention sweep\'s pr-feedback-events family age-prunes every session queue file at 30 d (src/retention/sweep.ts:91), wired post-init (src/index.ts:1293) and pre-close (src/commands/close/orchestrator.ts:470-478) — the keyspace gap behind the #2309/#2038 reclassification is closed; per-file caps 20 events / 512 KiB (src/background/pr-feedback-event-queue.ts:14-15) bound each key.',
+				'The #2483 retention sweep\'s pr-feedback-events family age-prunes every session queue file at 30 d (src/retention/sweep.ts:91), wired post-init (src/index.ts:1911) and pre-close (src/commands/close/orchestrator.ts:470-478) — the keyspace gap behind the #2309/#2038 reclassification is closed; per-file caps 20 events / 512 KiB (src/background/pr-feedback-event-queue.ts:14-15) bound each key.',
 		},
 	},
 	{
@@ -3619,7 +3650,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'one bounded env file per lane per worktree; removed at lane teardown (:240)',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY CONCURRENCY PLUS TEARDOWN — but NOT by the constant one would reach for: MAX_LANES=8 (src/tools/dispatch-lanes.ts:92) governs the unrelated dispatch_lanes fan-out tool and is not on this path (its only uses are src/tools/dispatch-lanes.ts:471,491,1045,1678). allocateStandardLaneIndex is monotonic per session with no clamp and no recycling (src/hooks/delegation-gate/worktree-isolation.ts:195), so the set of index VALUES ever issued grows with dispatch count — that is not the bound. The bound is that each {laneIndex}.env lives INSIDE its own worktree (src/worktree/core.ts:219-223, provisioned per session/task at :707-711): concurrently live worktrees sit under MAX_TRACKED_STANDARD_WORKTREE_CALLS=256 above a max_concurrent_tasks ceiling clamped to <=64 (src/hooks/delegation-gate/worktree-isolation.ts:166-173), each file is unlinked at lane teardown (src/worktree/core.ts:240-260), and re-dispatching the same taskId removes the prior worktree wholesale before recreating it (src/worktree/core.ts:877-906). Crash-orphaned worktrees are swept by a global reaper, runInitOrphanRecovery (src/hooks/init-orphan-recovery.ts:200-224, wired at src/index.ts:914). CAVEAT (verified, do not soften): that sweep runs only at plugin init, is timeout-wrapped and non-fatal (src/hooks/init-orphan-recovery.ts:54; src/index.ts:914-918), and enumerates only the default .swarm-worktrees base (src/hooks/init-orphan-recovery.ts:206-209) — worktrees provisioned under a custom worktree_dir (src/worktree/core.ts:610-617) fall outside its scan root entirely and are reclaimed only by their own teardown path.',
+				'FINITE BY CONCURRENCY PLUS TEARDOWN — but NOT by the constant one would reach for: MAX_LANES=8 (src/tools/dispatch-lanes.ts:92) governs the unrelated dispatch_lanes fan-out tool and is not on this path (its only uses are src/tools/dispatch-lanes.ts:471,491,1045,1678). allocateStandardLaneIndex is monotonic per session with no clamp and no recycling (src/hooks/delegation-gate/worktree-isolation.ts:195), so the set of index VALUES ever issued grows with dispatch count — that is not the bound. The bound is that each {laneIndex}.env lives INSIDE its own worktree (src/worktree/core.ts:219-223, provisioned per session/task at :707-711): concurrently live worktrees sit under MAX_TRACKED_STANDARD_WORKTREE_CALLS=256 above a max_concurrent_tasks ceiling clamped to <=64 (src/hooks/delegation-gate/worktree-isolation.ts:166-173), each file is unlinked at lane teardown (src/worktree/core.ts:240-260), and re-dispatching the same taskId removes the prior worktree wholesale before recreating it (src/worktree/core.ts:877-906). Crash-orphaned worktrees are swept by a global reaper, runInitOrphanRecovery (src/hooks/init-orphan-recovery.ts:200-224, wired at src/index.ts:1857). CAVEAT (verified, do not soften): that sweep runs only at plugin init, is timeout-wrapped and non-fatal (src/hooks/init-orphan-recovery.ts:54; src/index.ts:1855-1861), and enumerates only the default .swarm-worktrees base (src/hooks/init-orphan-recovery.ts:206-209) — worktrees provisioned under a custom worktree_dir (src/worktree/core.ts:610-617) fall outside its scan root entirely and are reclaimed only by their own teardown path.',
 			citation: 'src/worktree/core.ts:180-236',
 		},
 		readBound: { pattern: 'write-only', bound: 'n/a', sync: false, citation: 'no plugin reader' },
@@ -4477,7 +4508,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/retention/unclaimed.ts'],
 		writerCitations: [
-			'src/retention/unclaimed.ts:549 appendRetentionLog — one line per pruned directory (`<ISO-8601> pruned <path> age=<days> size=<bytes>`), then a tail-only rewrite when the append crosses the byte budget; the manifest DIRECTORY is read-only to the plugin (loadOwnerManifests:258) — each owner writes only its own file',
+			'src/retention/unclaimed.ts:550 appendRetentionLog — one line per pruned directory (`<ISO-8601> pruned <path> age=<days> size=<bytes>`), then a tail-only rewrite when the append crosses the byte budget; the manifest DIRECTORY is read-only to the plugin (loadOwnerManifests:259) — each owner writes only its own file',
 		],
 		readerCitations: [
 			'loadOwnerManifests (:258) reads every *.json manifest once per sweep, before any deletion; the log is written for humans and agents to read (no in-process reader by design)',
@@ -4488,9 +4519,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		privacyClass: 'metadata',
 		writeLimits: {
 			bound:
-				'one line per pruned directory; the log is compacted to the newest lines within RETENTION_LOG_MAX_BYTES 256 KiB on the append that crosses it (src/retention/unclaimed.ts:60,549); each manifest is capped at RETENTION_MANIFEST_MAX_BYTES 64 KiB (:58) and a larger claim is refused as malformed',
+				'one line per pruned directory; the log is compacted to the newest lines within RETENTION_LOG_MAX_BYTES 256 KiB on the append that crosses it (src/retention/unclaimed.ts:60,550); each manifest is capped at RETENTION_MANIFEST_MAX_BYTES 64 KiB (:58) and a larger claim is refused as malformed',
 			scope: 'global',
-			citation: 'src/retention/unclaimed.ts:58,60,549',
+			citation: 'src/retention/unclaimed.ts:58,60,550',
 		},
 		readBound: {
 			pattern: 'tail (byte-bounded)',
@@ -4516,7 +4547,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'not-a-defect',
 			proof:
-				'Bounded by construction: the log carries one metadata line per pruned path (no file content) and is compacted to RETENTION_LOG_MAX_BYTES 256 KiB (src/retention/unclaimed.ts:60,549-571), so it cannot become the unbounded-growth defect the catch-all exists to fix; manifests are one 64 KiB-capped file per owner and a malformed/ambiguous claim skips the catch-all pass rather than being guessed at.',
+				'Bounded by construction: the log carries one metadata line per pruned path (no file content) and is compacted to RETENTION_LOG_MAX_BYTES 256 KiB (src/retention/unclaimed.ts:60,550-572), so it cannot become the unbounded-growth defect the catch-all exists to fix; manifests are one 64 KiB-capped file per owner and a malformed/ambiguous claim skips the catch-all pass rather than being guessed at.',
 		},
 	},
 	{
