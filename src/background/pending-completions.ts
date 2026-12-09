@@ -206,7 +206,87 @@ const _internals = {
 	captureLockTimeoutMs: PENDING_COMPLETION_CAPTURE_LOCK_TIMEOUT_MS,
 	maxInFlightJoinMs: PENDING_COMPLETION_MAX_INFLIGHT_JOIN_MS,
 	sweepExemptionMaxAgeMs: PENDING_COMPLETION_SWEEP_EXEMPTION_MAX_AGE_MS,
+	/** Park→apply reconcile delay (communication latency bound). */
+	parkReconcileDelayMs: 10_000,
+	/** One bounded follow-up past the no-row TTL horizon (expiry visibility). */
+	parkReconcileFollowUpMs: PENDING_COMPLETION_NO_ROW_TTL_MS + 60_000,
+	maxScheduledReconciles: 32,
 };
+
+/**
+ * #4121-class communication latency bound: a durably parked completion used to
+ * wait for the next maintenance trigger (post-init, trusted-terminal, or the
+ * v1 session-close path — which OpenCode 2.4 hosts never emit for a regular
+ * session, so in the field an entry sat 41 minutes with ZERO reconcile
+ * attempts while its parent idled). Scheduling a short delayed reconcile at
+ * PARK time bounds the park→apply latency to ~`parkReconcileDelayMs` when the
+ * row exists (the common drop-point-A race: the dispatch creates the row
+ * seconds after the early capture) and gives a no-row entry its first
+ * audited attempt instead of silence. One bounded follow-up at the TTL
+ * horizon covers expiry; the standing maintenance triggers remain backstops.
+ */
+const parkedReconcileRunners = new Map<string, () => Promise<unknown>>();
+const parkedReconcileTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** Register the production reconcile runner for a project root (wired by
+ * src/index.ts where the parked-completion applier lives). Map-set only, no
+ * I/O — safe on the init path. Bounded by the registered project roots. */
+export function setParkedCompletionReconcileRunner(
+	directory: string,
+	runner: () => Promise<unknown>,
+): void {
+	parkedReconcileRunners.set(directory, runner);
+}
+
+export function clearParkedCompletionReconcileStateForTests(): void {
+	for (const timer of parkedReconcileTimers.values()) clearTimeout(timer);
+	parkedReconcileTimers.clear();
+	parkedReconcileRunners.clear();
+}
+
+function armParkedCompletionReconcile(
+	directory: string,
+	delayMs: number,
+	followUp: boolean,
+): void {
+	if (parkedReconcileTimers.has(directory)) return;
+	if (parkedReconcileTimers.size >= _internals.maxScheduledReconciles) return;
+	const timer = setTimeout(() => {
+		parkedReconcileTimers.delete(directory);
+		void (async () => {
+			try {
+				await parkedReconcileRunners.get(directory)?.();
+				if (followUp) return;
+				const remaining = await listPendingCompletions(directory);
+				if (
+					remaining.length > 0 &&
+					delayMs === _internals.parkReconcileDelayMs
+				) {
+					armParkedCompletionReconcile(
+						directory,
+						_internals.parkReconcileFollowUpMs,
+						true,
+					);
+				}
+			} catch {
+				// Best-effort: the standing maintenance triggers remain backstops.
+			}
+		})();
+	}, delayMs);
+	timer.unref?.();
+	parkedReconcileTimers.set(directory, timer);
+}
+
+/** Schedule the delayed park→apply reconcile (single-flight per directory). */
+export function scheduleParkedCompletionReconcile(directory: string): void {
+	const runner = parkedReconcileRunners.get(directory);
+	if (runner === undefined) return;
+	armParkedCompletionReconcile(
+		directory,
+		_internals.parkReconcileDelayMs,
+		false,
+	);
+}
 
 /** Relative to `.swarm/` (validateSwarmPath roots it there). */
 function entryRelativePath(childSessionId: string): string {
@@ -406,14 +486,16 @@ export function createPumpCompletionCapture(
 	state: 'completed' | 'error' | 'cancelled';
 	normalized: string;
 }) => Promise<void> {
-	return (completion) =>
-		recordPendingCompletion(directory, {
+	return async (completion) => {
+		const parked = await recordPendingCompletion(directory, {
 			childSessionId: completion.child,
 			parentSessionId: completion.parent,
 			state: completion.state,
 			text: completion.normalized,
 			source: 'pump',
-		}).then(() => undefined);
+		});
+		if (parked) scheduleParkedCompletionReconcile(directory);
+	};
 }
 
 /**

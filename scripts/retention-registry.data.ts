@@ -649,11 +649,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/background/pending-completions.ts'],
 		writerCitations: [
-			'src/background/pending-completions.ts:308 recordPendingCompletion (first-write-wins; reaps a corrupt prior entry; refusals audited as capture-refused) / :445 removePendingCompletion / :476 markPendingCompletionAttempt (attempts saturate at the bound) / :275 reapCorruptEntriesLocked — all under withEvidenceLock (PENDING_COMPLETIONS_LOCK_TASK); entries are published with atomicWriteSwarmFile (same-directory temp + rename)',
+			'src/background/pending-completions.ts:388 recordPendingCompletion (first-write-wins; reaps a corrupt prior entry; refusals audited as capture-refused) / :527 removePendingCompletion / :558 markPendingCompletionAttempt (attempts saturate at the bound) / :355 reapCorruptEntriesLocked — all under withEvidenceLock (PENDING_COMPLETIONS_LOCK_TASK); entries are published with atomicWriteSwarmFile (same-directory temp + rename)',
 		],
 		readerCitations: [
-			'src/background/pending-completions.ts:424 listPendingCompletions (reads ≤256 entry files, sorts by receivedAt, returns the oldest ≤64) / :579 reconcilePendingCompletions (single-flight per project root within one process, a presumed-hung pass is not joined after 5 min; apply/expire/retain loop; the apply callback runs with NO entry lock held)',
-			'src/background/pending-completions.ts:743 hasLiveParkedCompletionSync (one entry file, ≤1 MiB, read lock-free by the delegation stale sweep under the delegations STORE lock; a live non-exhausted entry parked within 24 h exempts its pending/running row from the automatic sweep)',
+			'src/background/pending-completions.ts:506 listPendingCompletions (reads ≤256 entry files, sorts by receivedAt, returns the oldest ≤64) / :661 reconcilePendingCompletions (single-flight per project root within one process, a presumed-hung pass is not joined after 5 min; apply/expire/retain loop; the apply callback runs with NO entry lock held)',
+			'src/background/pending-completions.ts:825 hasLiveParkedCompletionSync (one entry file, ≤1 MiB, read lock-free by the delegation stale sweep under the delegations STORE lock; a live non-exhausted entry parked within 24 h exempts its pending/running row from the automatic sweep)',
 		],
 		schemaVersion: 'pending completion schemaVersion 1',
 		stateClass: 'operational',
@@ -663,7 +663,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			scope: 'global',
 			citation: 'src/background/pending-completions.ts:74-115',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤256 entry files read per scan (normally ≤64 by the capture cap) × ≤131 072-char text (~20 000-char body in practice)', sync: false, citation: 'src/background/pending-completions.ts:424-442' },
+		readBound: { pattern: 'directory-scan', bound: '≤256 entry files read per scan (normally ≤64 by the capture cap) × ≤131 072-char text (~20 000-char body in practice)', sync: false, citation: 'src/background/pending-completions.ts:506-524' },
 		lockModel: 'single lock task PENDING_COMPLETIONS_LOCK_TASK; the capture waits ≤2 s for it; the reconcile applies with no entry lock held, and the stale-sweep probe reads without taking it (lock-ordering invariant, src/background/pending-completions.ts:53-56)',
 		crashBehavior: 'atomic same-directory temp + rename (atomicWriteSwarmFile): a crash leaves the previous entry or the new one, never a torn file; an unparseable legacy entry is reaped (corrupt-discarded) by the next reconcile or capacity check',
 		closePolicy: 'bounded, not self-emptying: an entry is removed when applied, applied-elsewhere (row carries a real terminal, even after a post-claim stale flip), superseded (row carries the synthetic stale liveness terminal, or terminalized without a terminal result), no-row-expired (15 min with no row), or corrupt-discarded (unparseable/schema-invalid); an entry whose row store is unreadable, or whose application keeps failing against a still-live row, is RETAINED (exhausted is audited once at 5 attempts) until a later pass applies it or the row terminalizes (an exhausted or >24 h entry no longer shields its row from the stale sweep, so the row terminalizes and the entry retires as superseded). Every reconcile removal and every refused capture appends a pending_completion core event to .swarm/events.jsonl; a retained pass is not audited, nor is the completion observer deleting the parked copy when a live completion claims its row',

@@ -38,6 +38,7 @@ import {
 } from './background';
 import { createBackgroundCompletionObserver } from './background/completion-observer.js';
 import { createParkedCompletionApplier } from './background/parked-completion-applier.js';
+import { setParkedCompletionReconcileRunner } from './background/pending-completions.js';
 import {
 	ensurePrSubscriptionDispatcherInstalled,
 	listActive as listActiveSubscriptions,
@@ -2583,6 +2584,35 @@ async function initializeOpenCodeSwarm(
 				onPendingCompletion: applyParkedPendingCompletion,
 			});
 		};
+	// Communication-latency bound (#4121-class): a durably parked completion
+	// must not wait for the next rare maintenance trigger. OpenCode 2.4 hosts
+	// never emit the v1 session.idle surface the session-close trigger rides,
+	// so in the field a parked entry sat 41 minutes with zero reconcile
+	// attempts. The park itself now schedules a short delayed reconcile
+	// (single-flight per root; bounded follow-up at the no-row TTL horizon).
+	// Map-set only — no I/O on the init path (invariant 1).
+	setParkedCompletionReconcileRunner(bootstrapRoot, async () => {
+		let modulePromise = pendingDelegationsModulePromise;
+		if (modulePromise === null) {
+			modulePromise = import('./background/pending-delegations.js').catch(
+				(err: unknown) => {
+					pendingDelegationsModulePromise = null;
+					throw err;
+				},
+			);
+			pendingDelegationsModulePromise = modulePromise;
+		}
+		const module = await modulePromise;
+		await module.maintainBackgroundDelegations(bootstrapRoot, {
+			lockTimeoutMs: 1_000,
+			reason: 'parked-completion-reconcile',
+			onLegacyCoderSettlementReconciled:
+				backgroundCompletionObserver.reconcilePending,
+			onLegacyCoderSettlementAdvisoryReplaced:
+				backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+			onPendingCompletion: applyParkedPendingCompletion,
+		});
+	});
 	const delegationSanitizerHook = createDelegationSanitizerHook(bootstrapRoot);
 	// #2486 (D7): the consent-gated training-content capture observer.
 	// Construction performs NO I/O (invariant 1) — consent is read lazily on
