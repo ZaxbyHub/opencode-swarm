@@ -214,6 +214,15 @@ export interface TaskWorkflowMetadata {
 	retryHistory: TaskWorkflowTransitionOutcome[];
 	/** Stable circuit-breaker cycle across accepted repair mutations. */
 	retryEpoch: number;
+	/**
+	 * Consecutive infra-exempt no-mutation rounds (provider/network transient
+	 * dispatch failures that did not consume `retryCount`). Optional and
+	 * absent when 0: older readers strip the unknown key (zod default object
+	 * strip) and older evidence parses with it absent. Bounded by
+	 * {@link INFRA_EXEMPT_ROUND_LIMIT}; reset by any other transition except
+	 * `dispatch_attempted`.
+	 */
+	infraExemptStreak?: number;
 	lastOutcome: TaskWorkflowTransitionOutcome;
 	lastTransitionId: string | null;
 	updatedAt: string;
@@ -704,6 +713,7 @@ const TaskWorkflowMetadataSchema = z.object({
 	retryCount: z.number().int().min(0).default(0),
 	retryHistory: z.array(z.enum(TASK_WORKFLOW_OUTCOMES)).max(3).default([]),
 	retryEpoch: z.number().int().min(0).default(0),
+	infraExemptStreak: z.number().int().min(0).optional(),
 	lastOutcome: z.enum(TASK_WORKFLOW_OUTCOMES).default('none'),
 	lastTransitionId: z.string().min(1).nullable().optional().default(null),
 	updatedAt: z.string(),
@@ -853,6 +863,9 @@ function planStampForPersist(
 			}
 		: {};
 }
+/** Max consecutive infra-exempt rounds before they count toward retryCount. */
+export const INFRA_EXEMPT_ROUND_LIMIT = 3;
+
 export const DEFAULT_REQUIRED_GATES = ['reviewer', 'test_engineer'];
 
 export interface GateDerivationContext {
@@ -865,15 +878,15 @@ export interface GateDerivationContext {
 	/** Internal binding set only by the coder-settlement WAL transition adapter. */
 	settlementTransitionId?: string;
 	/**
-	 * The dispatch ended in a CLASSIFIED infrastructure failure (provider /
-	 * network transient per {@link isTransientProviderError}), not a content
-	 * verdict. Set only by the completion observer's failed-coder booking from
-	 * the host's terminal error text — never from model-generated content.
-	 * The task retry circuit guards content quality, so an infra-classified
-	 * dispatch is recorded in the retry history for visibility but must not
-	 * consume the bounded content budget (issue consumer field series
-	 * 2026-12-08/09: ECONNREFUSED and settlement-wedge rounds escalated a
-	 * task whose every round was content-clean).
+	 * The dispatch ended in a CLASSIFIED provider/network transient (see
+	 * `isInfraTransientProviderError`), not a content verdict. SCOPE: set ONLY
+	 * by the background completion observer's failed-coder booking, from the
+	 * HOST-authored `<task_error>` text of an `error` terminal — never from
+	 * `<task_result>`/model content, and never by the foreground delegation
+	 * gate, settlement-failure, stage, or cancelled/stale paths (those count
+	 * exactly as before). The reducer honors it only on `dispatch_no_mutation`
+	 * and only for the first {@link INFRA_EXEMPT_ROUND_LIMIT} consecutive
+	 * rounds; the attempt is still recorded in the retry history.
 	 */
 	infraFailure?: boolean;
 }
@@ -1392,7 +1405,11 @@ export function reduceTaskWorkflowSnapshot(
 				externalEvidence: _clearedExternalEvidence,
 				...withoutSettlement
 			} = base;
-			return withoutSettlement;
+			// A new dispatch does not resolve prior infra-exempt rounds: carry the
+			// bounded streak so only a counted outcome or success resets it.
+			return current.infraExemptStreak
+				? { ...withoutSettlement, infraExemptStreak: current.infraExemptStreak }
+				: withoutSettlement;
 		}
 		case 'dispatch_no_mutation': {
 			// Same attribution-window rule as dispatch_attempted (issue #3422): a
@@ -1404,17 +1421,28 @@ export function reduceTaskWorkflowSnapshot(
 				...withoutSettlement
 			} = base;
 			// An infra-classified dispatch (context.infraFailure — provider/network
-			// transient, set only by the completion observer from the host's
+			// transient, set only by the completion observer from the host-authored
 			// terminal error text) is not a content verdict: the retry circuit
 			// guards content quality, so it is recorded in the history for
-			// visibility but does not consume the bounded content budget. A
-			// content-classified no-mutation dispatch counts exactly as before.
-			const infraFailure = event.context?.infraFailure === true;
+			// visibility but does not consume the bounded content budget — for at
+			// most INFRA_EXEMPT_ROUND_LIMIT consecutive rounds. Beyond the bound
+			// (persistent outage) it counts like any other no-mutation dispatch so
+			// the escalation ladder is still reachable. A content-classified
+			// no-mutation dispatch counts exactly as before and resets the streak.
+			const priorStreak = current.infraExemptStreak ?? 0;
+			const exempt =
+				event.context?.infraFailure === true &&
+				priorStreak < INFRA_EXEMPT_ROUND_LIMIT;
+			const streak =
+				event.context?.infraFailure === true
+					? Math.min(priorStreak + 1, INFRA_EXEMPT_ROUND_LIMIT)
+					: 0;
 			return {
 				...withoutSettlement,
-				retryCount: infraFailure
+				retryCount: exempt
 					? current.retryCount
 					: Math.min(current.retryCount + 1, 3),
+				...(streak > 0 ? { infraExemptStreak: streak } : {}),
 				retryHistory: [...current.retryHistory, outcome].slice(-3),
 				retryEpoch: current.retryEpoch || current.generation + 1,
 				...(current.generation === 0 &&
@@ -1463,16 +1491,7 @@ export function reduceTaskWorkflowSnapshot(
 					...withoutSettlement,
 					generation: current.generation + 1,
 					state: 'rework_required',
-					// The mutation was ACCEPTED — the content verdict is already
-					// encoded in that acceptance. A settlement failure is the
-					// plugin's own landing infrastructure (crash, wedge, host
-					// incident — the 2026-12-08/09 consumer field series
-					// terminalized five content-clean rounds this way), with its
-					// own recovery paths (settlement recovery, stale sweep,
-					// /swarm recover). It is recorded in the retry history for
-					// visibility but must not consume the bounded CONTENT budget
-					// of the retry circuit.
-					retryCount: current.retryCount,
+					retryCount: Math.min(current.retryCount + 1, 3),
 					retryHistory: [...current.retryHistory, outcome].slice(-3),
 					retryEpoch: current.retryEpoch || current.generation + 1,
 					// New generation: any prior Stage A entry mode no longer applies.

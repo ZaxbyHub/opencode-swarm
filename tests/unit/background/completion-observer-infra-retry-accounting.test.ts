@@ -10,7 +10,11 @@
  *  - an infra-classified ERROR terminal records the attempt in the retry
  *    history but does not increment retryCount;
  *  - a content ERROR terminal counts exactly as before (issue #2098 parity);
- *  - a CANCELLED terminal keeps counting (classification is error-only).
+ *  - a CANCELLED terminal keeps counting (classification is error-only);
+ *  - only host-authored <task_error> text is classified: <task_result>-only
+ *    text, permanent errors (model not found, quota) and content text that
+ *    merely contains numbers all keep counting;
+ *  - the exemption is bounded (INFRA_EXEMPT_ROUND_LIMIT consecutive rounds).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -23,6 +27,7 @@ import {
 } from '../../../src/background/pending-delegations';
 import {
 	getTaskWorkflowSnapshot,
+	INFRA_EXEMPT_ROUND_LIMIT,
 	readTaskEvidence,
 } from '../../../src/gate-evidence';
 import { resetSwarmState } from '../../../src/state';
@@ -173,5 +178,77 @@ describe('failed coder terminal infra classification (retry budget)', () => {
 			retryCount: 1,
 			lastOutcome: 'dispatch_no_mutation',
 		});
+	});
+	for (const [label, errorText] of [
+		['model not found', 'Error: model not found: gpt-9 (404)'],
+		['model unavailable', 'Model unavailable: claude-retired'],
+		['quota exhausted', 'insufficient credits: 402 payment required'],
+		['numbers in prose', 'expected 5000 rows but ruff reported 500 violations'],
+	] as const) {
+		test(`negative control: ${label} still consumes budget`, async () => {
+			const input = pendingInput(directory);
+			await recordPendingDelegation(directory, input);
+			const observer = createBackgroundCompletionObserver({
+				config: { enabled: true },
+				directory,
+			});
+			await observer.event(errorTerminal(input.subagentSessionId, errorText));
+			const wf = getTaskWorkflowSnapshot(
+				await readTaskEvidence(directory, input.planTaskId!),
+			);
+			expect(wf.retryCount).toBe(1);
+		});
+	}
+
+	test('negative control: <task_result>-only error text is never infra-classified', async () => {
+		const input = pendingInput(directory);
+		await recordPendingDelegation(directory, input);
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		await observer.event({
+			event: {
+				type: 'message.part.updated',
+				properties: {
+					part: {
+						type: 'text',
+						synthetic: true,
+						sessionID: 'parent',
+						text: `<task id="${input.subagentSessionId}" state="error">\n<task_result>ECONNREFUSED: Unable to connect</task_result>\n</task>`,
+					},
+				},
+			},
+		});
+		const wf = getTaskWorkflowSnapshot(
+			await readTaskEvidence(directory, input.planTaskId!),
+		);
+		expect(wf.retryCount).toBe(1);
+	});
+
+	test('bound: after INFRA_EXEMPT_ROUND_LIMIT exempt rounds the next infra terminal counts', async () => {
+		const taskId = pendingInput(directory).planTaskId!;
+		const observer = createBackgroundCompletionObserver({
+			config: { enabled: true },
+			directory,
+		});
+		for (let i = 0; i <= INFRA_EXEMPT_ROUND_LIMIT; i++) {
+			const input = {
+				...pendingInput(directory),
+				planTaskId: taskId,
+				evidenceTaskId: taskId,
+			};
+			await recordPendingDelegation(directory, input);
+			await observer.event(
+				errorTerminal(
+					input.subagentSessionId,
+					`ECONNREFUSED: Unable to connect (attempt ${i})`,
+				),
+			);
+			const wf = getTaskWorkflowSnapshot(
+				await readTaskEvidence(directory, taskId),
+			);
+			expect(wf.retryCount).toBe(i < INFRA_EXEMPT_ROUND_LIMIT ? 0 : 1);
+		}
 	});
 });

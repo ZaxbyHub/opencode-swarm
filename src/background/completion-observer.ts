@@ -41,7 +41,7 @@ import {
 import { pushAdvisory } from '../utils/advisory-queue';
 import { sameProjectRoot } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
-import { isTransientProviderError } from '../utils/provider-error-classification.js';
+import { isInfraTransientProviderError } from '../utils/provider-error-classification.js';
 import { withTimeout } from '../utils/timeout.js';
 import { transferCoderSettlementToBackground } from '../workflow/coder-settlement.js';
 import {
@@ -597,6 +597,10 @@ export function createBackgroundCompletionObserver(opts: {
 			// (delegation_end telemetry, context map, sounding-board/pipeline
 			// advisories) key on THIS flag instead.
 			let isFreshTerminalClaim = false;
+			// TRUE only when the terminal error text came from the host-authored
+			// <task_error> tag of THIS invocation's envelope. Replayed/trusted
+			// terminals and <task_result> fallback text are never infra-classified.
+			let terminalErrorHostAuthored = false;
 			if (input.trustedTerminal) {
 				pending = input.trustedTerminal.record;
 				result = input.trustedTerminal.result;
@@ -703,6 +707,7 @@ export function createBackgroundCompletionObserver(opts: {
 					pending = promoted.record;
 				}
 
+				terminalErrorHostAuthored = envelope.errorTextHostAuthored === true;
 				text =
 					envelope.state === 'error' || envelope.state === 'cancelled'
 						? (envelope.errorText ?? '')
@@ -1056,14 +1061,17 @@ export function createBackgroundCompletionObserver(opts: {
 								`[background] failed coder ${record.correlationId} has no launch generation for task ${record.planTaskId}`,
 							);
 						} else {
-							// Classify the host's terminal error text BEFORE the
+							// Classify the host-authored <task_error> text BEFORE the
 							// retry booking: a provider/network transient
-							// (ECONNREFUSED, timeouts, 5xx / rate-limit
-							// vocabulary — isTransientProviderError) killed the
-							// dispatch, it is not a content verdict. The
+							// (network codes, overload vocabulary, status-shaped
+							// 5xx/429 — isInfraTransientProviderError, which
+							// excludes permanent model/quota failures) killed the
+							// dispatch, it is not a content verdict. <task_result>
+							// fallback text is model-authored and never classified. The
 							// reducer records the attempt in the retry history
 							// for visibility but does not consume the task's
-							// bounded CONTENT budget. Only a terminal that
+							// bounded CONTENT budget (bounded by the reducer's
+							// INFRA_EXEMPT_ROUND_LIMIT). Only a terminal that
 							// FAILED with a classified infra error text is
 							// exempt — cancelled/stale/eventless terminals and
 							// content failures keep counting exactly as before
@@ -1075,8 +1083,9 @@ export function createBackgroundCompletionObserver(opts: {
 									: '';
 							const infraClassified =
 								terminal.status === 'error' &&
+								terminalErrorHostAuthored &&
 								terminalErrorText.length > 0 &&
-								isTransientProviderError(terminalErrorText);
+								isInfraTransientProviderError(terminalErrorText);
 							try {
 								await transitionTaskWorkflowEvidence(
 									directory,

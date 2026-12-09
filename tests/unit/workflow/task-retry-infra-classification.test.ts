@@ -1,29 +1,25 @@
 /**
  * Task retry-circuit infrastructure classification (consumer field series
- * 2026-12-08/09, tasks 3.10 Teil-2b / R1 / HG1 / HG2+HG3 / Anbindung).
+ * 2026-12-08/09).
  *
  * The retry circuit guards CONTENT quality: a dispatch that produced no
- * accepted mutation because the provider/network died (ECONNREFUSED,
- * timeouts, 5xx/rate-limit vocabulary) is not a content verdict, and an
- * ACCEPTED mutation whose settlement (the plugin's own landing machinery)
- * failed is not a content rejection. Before this fix both classes consumed
- * the bounded retry budget: five content-clean rounds escalated a task to
- * sounding-board + user-escalation purely on infrastructure failures.
- *
- * These tests pin the reducer semantics:
- *  - infra-classified dispatch_no_mutation records history, consumes no budget;
- *  - content dispatch_no_mutation counts exactly as before;
- *  - repeated infra dispatches never reach the escalation threshold;
- *  - mixed sequences count only the content failures toward the threshold;
- *  - accepted_mutation + settlementFailed keeps state/generation rotation but
- *    consumes no budget (the wedge class);
- *  - accepted_mutation without settlementFailed is unchanged.
+ * accepted mutation because the provider/network died (context.infraFailure,
+ * set only by the background completion observer from host-authored
+ * <task_error> text) is not a content verdict. Pinned reducer semantics:
+ *  - an infra-classified dispatch_no_mutation records history, consumes no
+ *    budget, for at most INFRA_EXEMPT_ROUND_LIMIT consecutive rounds;
+ *  - beyond the bound it counts like any no-mutation dispatch (the ladder
+ *    stays reachable during a persistent outage);
+ *  - a content no-mutation / a stage failure resets the streak;
+ *  - accepted_mutation + settlementFailed (cancelled-with-diff, empty-scope
+ *    mutation, ...) keeps BASE counting: the reducer does not exempt it.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	getTaskWorkflowSnapshot,
+	INFRA_EXEMPT_ROUND_LIMIT,
 	readTaskEvidence,
 	transitionTaskWorkflowEvidence,
 } from '../../../src/gate-evidence';
@@ -81,17 +77,46 @@ describe('task retry circuit infrastructure classification', () => {
 		});
 	});
 
-	test('repeated infra dispatches never reach the escalation threshold', async () => {
-		for (let i = 1; i <= 4; i++) {
+	test('infra rounds are exempt only up to the bound, then count normally', async () => {
+		expect(INFRA_EXEMPT_ROUND_LIMIT).toBe(3);
+		for (let i = 1; i <= INFRA_EXEMPT_ROUND_LIMIT; i++) {
 			await noMutation(directory, '2.3', i, true);
+			expect((await snapshot(directory, '2.3')).retryCount).toBe(0);
 		}
+		expect((await snapshot(directory, '2.3')).infraExemptStreak).toBe(3);
+		await noMutation(directory, '2.3', 4, true);
+		expect((await snapshot(directory, '2.3')).retryCount).toBe(1);
+		await noMutation(directory, '2.3', 5, true);
+		await noMutation(directory, '2.3', 6, true);
 		const wf = await snapshot(directory, '2.3');
-		expect(wf.retryCount).toBe(0);
-		expect(wf.retryHistory).toEqual([
-			'dispatch_no_mutation',
-			'dispatch_no_mutation',
-			'dispatch_no_mutation',
-		]);
+		expect(wf.retryCount).toBe(3);
+		expect(wf.retryHistory).toHaveLength(3);
+	});
+
+	test('a content outcome resets the exempt streak; dispatch_attempted preserves it', async () => {
+		await noMutation(directory, '2.7', 1, true);
+		await noMutation(directory, '2.7', 2, true);
+		await transitionTaskWorkflowEvidence(directory, '2.7', {
+			type: 'dispatch_attempted',
+			agentType: 'coder',
+			expectedGeneration: 0,
+			transitionId: 'attempt-3',
+		});
+		expect((await snapshot(directory, '2.7')).infraExemptStreak).toBe(2);
+		await noMutation(directory, '2.7', 4, false);
+		const wf = await snapshot(directory, '2.7');
+		expect(wf.infraExemptStreak).toBeUndefined();
+		expect(wf.retryCount).toBe(1);
+	});
+
+	test('legacy evidence without infraExemptStreak parses and behaves as streak 0', async () => {
+		await noMutation(directory, '2.8', 1, true);
+		const file = path.join(directory, '.swarm', 'evidence', '2.8.json');
+		const raw = JSON.parse(fs.readFileSync(file, 'utf-8'));
+		delete raw.workflow.infraExemptStreak;
+		fs.writeFileSync(file, JSON.stringify(raw));
+		await noMutation(directory, '2.8', 2, true);
+		expect((await snapshot(directory, '2.8')).infraExemptStreak).toBe(1);
 	});
 
 	test('mixed sequences count only content failures toward the threshold', async () => {
@@ -105,7 +130,7 @@ describe('task retry circuit infrastructure classification', () => {
 		expect(wf.retryHistory).toHaveLength(3);
 	});
 
-	test('accepted_mutation with settlementFailed rotates generation but consumes no budget (wedge class)', async () => {
+	test('accepted_mutation with settlementFailed keeps base counting (cancelled-with-diff / empty-scope)', async () => {
 		await noMutation(directory, '2.5', 1, false);
 		await transitionTaskWorkflowEvidence(directory, '2.5', {
 			type: 'accepted_mutation',
@@ -115,13 +140,28 @@ describe('task retry circuit infrastructure classification', () => {
 			transitionId: 'accepted-settlement-failed',
 		});
 		const wf = await snapshot(directory, '2.5');
-		expect(wf.retryCount).toBe(1);
+		expect(wf.retryCount).toBe(2);
 		expect(wf.state).toBe('rework_required');
 		expect(wf.generation).toBe(1);
 		expect(wf.retryHistory).toEqual([
 			'dispatch_no_mutation',
 			'accepted_mutation_failed',
 		]);
+	});
+
+	test('infraFailure on accepted_mutation is ignored (only dispatch_no_mutation is exempt)', async () => {
+		await transitionTaskWorkflowEvidence(directory, '2.9', {
+			type: 'accepted_mutation',
+			agentType: 'coder',
+			context: {
+				testEngineerExempt: false,
+				settlementFailed: true,
+				infraFailure: true,
+			},
+			expectedGeneration: 0,
+			transitionId: 'accepted-infra-flag',
+		});
+		expect((await snapshot(directory, '2.9')).retryCount).toBe(1);
 	});
 
 	test('accepted_mutation without settlementFailed is unchanged', async () => {
