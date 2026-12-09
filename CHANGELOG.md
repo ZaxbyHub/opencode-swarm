@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.207.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.2...v7.207.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **guardrails:** check link commands in the form bash and cmd.exe deliver ([dbc4d6f](https://github.com/ZaxbyHub/opencode-swarm/commit/dbc4d6f38c56b3f8977d25893f1ceb2d3db9bef6))
+
 ## [7.207.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.1...v7.207.2) (2026-12-08)
 
 
