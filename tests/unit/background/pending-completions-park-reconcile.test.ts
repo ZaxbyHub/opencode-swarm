@@ -308,6 +308,29 @@ describe('parked-completion reconcile scheduling (park→apply latency bound)', 
 		}
 	});
 
+	test('cap counts short AND follow-up timers combined', async () => {
+		pendingCompletionsInternals.parkReconcileFollowUpMs = 600_000;
+		pendingCompletionsInternals.maxScheduledReconciles = 2;
+		let runs = 0;
+		await park(directory, CHILD); // survives (no durable row)
+		// The short pass leaves exactly one FOLLOW-UP timer armed.
+		setParkedCompletionReconcileRunner(directory, async () => {
+			runs++;
+		});
+		scheduleParkedCompletionReconcile(directory);
+		expect(await waitFor(() => runs === 1)).toBe(true);
+		expect(await waitFor(() => timers() === 1)).toBe(true);
+		// One short timer for another root fills the cap (1 follow-up + 1 short).
+		pendingCompletionsInternals.parkReconcileDelayMs = 600_000;
+		setParkedCompletionReconcileRunner('root-b', async () => {});
+		setParkedCompletionReconcileRunner('root-c', async () => {});
+		scheduleParkedCompletionReconcile('root-b');
+		expect(timers()).toBe(2);
+		// A per-map cap would admit this (short map holds only 1).
+		scheduleParkedCompletionReconcile('root-c');
+		expect(timers()).toBe(2);
+	});
+
 	test('a rejecting runner is logged and the follow-up decision is still made', async () => {
 		process.env.OPENCODE_SWARM_DEBUG = '1';
 		const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
