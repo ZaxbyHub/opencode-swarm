@@ -8,6 +8,8 @@ import {
 	expectDispatchRejected,
 	FALLBACK_TYPE,
 	fs,
+	hostCanMakeArtifactUnreadable,
+	makeArtifactUnreadable,
 	makeLaterTrace,
 	mappedReviewPassed45,
 	mutateReviewer,
@@ -15,37 +17,41 @@ import {
 	phase,
 	record,
 	releaseReview,
-	trackUnreadableArtifact,
-	windowsAccount,
 	writePair,
 } from './trace-check-dispatch-record-helpers';
 
 afterEach(cleanupFixtures);
 
-describe('phase 4.5 and phase 4.6 dispatch validation', () => {
-	test('refuses an unreadable 08b artifact read by phase 4.6', () => {
-		const fixture = makeLaterTrace();
-		writePair(fixture);
-		const file = path.join(fixture.trace, '08b-implementation-review.md');
-		if (process.platform === 'win32') {
-			const acl = Bun.spawnSync({
-				cmd: ['icacls', file, '/deny', `${windowsAccount(fixture.repo)}:(R)`],
-				cwd: fixture.repo,
-				stdin: 'ignore',
-				stdout: 'pipe',
-				stderr: 'pipe',
-				timeout: 50_000,
-			});
-			if (acl.exitCode !== 0) throw new Error(acl.stderr.toString());
-		} else {
-			fs.chmodSync(file, 0);
-		}
-		trackUnreadableArtifact(file);
-		expect(() => fs.readFileSync(file)).toThrow();
-		const result = phase(fixture, '4.6');
+// An elevated Windows runner (GitHub-hosted windows-latest) or root still reads
+// a file after the deny ACE or mode 000, so the unreadable state cannot be
+// built there; the ordinary-account legs (ubuntu, macOS, a non-elevated
+// Windows host) exercise the fail-closed read.
+const CAN_MAKE_UNREADABLE = hostCanMakeArtifactUnreadable();
+const IS_ORDINARY_POSIX_ACCOUNT =
+	process.platform !== 'win32' && process.getuid?.() !== 0;
 
-		expectDispatchFailure(result, 'implementation-review');
-	}, 120_000);
+describe('phase 4.5 and phase 4.6 dispatch validation', () => {
+	test.skipIf(!IS_ORDINARY_POSIX_ACCOUNT)(
+		'the unreadable-artifact probe succeeds for an ordinary POSIX account',
+		() => {
+			expect(CAN_MAKE_UNREADABLE).toBe(true);
+		},
+	);
+
+	test.skipIf(!CAN_MAKE_UNREADABLE)(
+		'refuses an unreadable 08b artifact read by phase 4.6',
+		() => {
+			const fixture = makeLaterTrace();
+			writePair(fixture);
+			const file = path.join(fixture.trace, '08b-implementation-review.md');
+			makeArtifactUnreadable(file);
+			expect(() => fs.readFileSync(file)).toThrow();
+			const result = phase(fixture, '4.6');
+
+			expectDispatchFailure(result, 'implementation-review');
+		},
+		120_000,
+	);
 });
 
 describe('legacy protocol and ALREADY_FIXED release behavior', () => {

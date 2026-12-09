@@ -14,8 +14,6 @@ import {
 	phase,
 	record,
 	releaseReview,
-	trackUnreadableArtifact,
-	windowsAccount,
 	writePair,
 } from './trace-check-dispatch-record-helpers';
 

@@ -36,29 +36,85 @@ export interface RunResult {
 	err: string;
 }
 
+function restoreArtifactReadable(file: string): void {
+	if (process.platform === 'win32') {
+		Bun.spawnSync({
+			cmd: ['icacls', file, '/remove:d', windowsAccount(path.dirname(file))],
+			cwd: path.dirname(file),
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 50_000,
+		});
+	} else if (fs.existsSync(file)) {
+		fs.chmodSync(file, 0o644);
+	}
+}
+
 export function cleanupFixtures(): void {
 	for (const file of unreadableArtifacts.splice(0)) {
-		if (process.platform === 'win32') {
-			Bun.spawnSync({
-				cmd: ['icacls', file, '/remove:d', windowsAccount(path.dirname(file))],
-				cwd: path.dirname(file),
-				stdin: 'ignore',
-				stdout: 'pipe',
-				stderr: 'pipe',
-				timeout: 50_000,
-			});
-		} else if (fs.existsSync(file)) {
-			fs.chmodSync(file, 0o644);
-		}
+		restoreArtifactReadable(file);
 	}
 	for (const root of roots.splice(0)) removeTreeWithRetry(root);
 }
 
-export function trackUnreadableArtifact(file: string): void {
+/**
+ * Denies read access to `file` for the current account (an icacls deny ACE on
+ * Windows, mode 000 elsewhere) and registers it so cleanupFixtures restores it.
+ */
+export function makeArtifactUnreadable(file: string): void {
+	denyArtifactRead(file);
 	unreadableArtifacts.push(file);
 }
 
-export function windowsAccount(cwd: string): string {
+function denyArtifactRead(file: string): void {
+	if (process.platform === 'win32') {
+		const acl = Bun.spawnSync({
+			cmd: [
+				'icacls',
+				file,
+				'/deny',
+				`${windowsAccount(path.dirname(file))}:(R)`,
+			],
+			cwd: path.dirname(file),
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 50_000,
+		});
+		if (acl.exitCode !== 0) throw new Error(acl.stderr.toString());
+	} else {
+		fs.chmodSync(file, 0);
+	}
+}
+
+/**
+ * Reports whether makeArtifactUnreadable actually blocks reads on this host.
+ * It does not for a process that bypasses file ACLs: the GitHub-hosted
+ * windows-latest runner runs elevated as an administrator and still reads a
+ * file after the deny ACE (merge-queue runs 47988498131 and 48194662822), and
+ * root ignores mode 000. There the unreadable-artifact state cannot be built,
+ * so callers skip rather than assert against a readable file.
+ */
+export function hostCanMakeArtifactUnreadable(): boolean {
+	const dir = canonicalMkdtemp('dispatch-unreadable-probe-');
+	const file = path.join(dir, 'probe.md');
+	try {
+		fs.writeFileSync(file, 'probe\n');
+		denyArtifactRead(file);
+		try {
+			fs.readFileSync(file);
+			return false;
+		} catch {
+			return true;
+		}
+	} finally {
+		restoreArtifactReadable(file);
+		removeTreeWithRetry(dir);
+	}
+}
+
+function windowsAccount(cwd: string): string {
 	if (cachedWindowsAccount) return cachedWindowsAccount;
 	const username = process.env.USERNAME;
 	if (typeof username === 'string' && username.trim()) {
