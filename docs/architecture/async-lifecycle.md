@@ -69,7 +69,9 @@
    (`putPendingBackgroundAdvisory`) and delivered to the parent session.
 
 Crash recovery: `maintainBackgroundDelegations` (session-close, terminal
-maintenance points P2/P2b) and `reconcilePending` replay a claimed-but-
+maintenance points P2/P2b, and the ~10 s park-scheduled reconcile armed by
+`scheduleParkedCompletionReconcile` when a completion is durably parked, plus
+its one bounded follow-up at the no-row TTL horizon) and `reconcilePending` replay a claimed-but-
 unconsumed record through the same `event()` entry — every transition is
 resumable, and the terminal claim deduplicates replays.
 
