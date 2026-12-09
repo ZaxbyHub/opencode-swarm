@@ -245,3 +245,23 @@ DONE
 		}
 	});
 });
+
+describe('leading whitespace before the 2.4 wrapper (trimStart pin)', () => {
+	test('a leading-whitespace wrapper still parses and re-renders the v1 envelope', () => {
+		const padded = `\n  \t${wrapNew('completed', 'DONE')}`;
+		const r = translateV2ResultToV1Output(
+			{
+				tool: 'subagent',
+				sessionID: parent,
+				agent: 'architect',
+				messageID: 'msg_test_ws',
+				id: 'call_test_ws',
+				status: 'completed',
+				result: { output: padded },
+			},
+			true,
+		);
+		expect(r.output).toContain(`<task id="${child}" state="completed">`);
+		expect(r.output).toContain('DONE</task_result></task>');
+	});
+});
