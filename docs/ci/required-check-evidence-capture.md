@@ -65,3 +65,26 @@ For the exact per-field contract, see the `RequiredCheckEvidence` interface in
 `scripts/check-required-check-contract.ts` — the capture script reuses the
 validator's own evaluation and workflow-surface parser, so the generated
 artifact can never drift from what the validator accepts.
+
+
+## Workflow hashes and release fragments
+
+The capture artifact's `localWorkflowHashes` records working-tree SHA-256
+values for exactly `.github/workflows/ci.yml`,
+`.github/workflows/drift-check.yml`, and
+`.github/workflows/pr-standards.yml`. The related `.github/workflows/release-and-publish.yml`
+workflow is outside this required-check hash set; its release-fragment
+aggregation behavior is covered by its own workflow and script checks.
+
+These local hashes support the capture-time comparison between the current
+working copy and the captured workflow blobs. They do not replace executable
+runtime or behavioral checks of those workflows. Separately, the release
+fragment contract requires fragment-path parity between the pending file,
+its manifest claim, and the archived release section; that exact path and
+byte-digest verification is not a workflow hash.
+
+The three hash routes intentionally use different byte sources: GitHub's
+captured blob identity, the canonical working-tree comparison performed by
+the capture/validator, and release fragment raw-byte digests recorded in
+release manifests. Keep the evidence boundary explicit and preserve the
+capture-time workflow receipts when refreshing this artifact.

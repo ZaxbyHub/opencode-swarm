@@ -37,9 +37,10 @@ export function dcIsSwitchClusterText(text: string): boolean {
  * Split a cmd.exe argument string into whitespace-delimited tokens, treating
  * ONLY double quotes as quoting. A quoted span may sit mid-token
  * (`del /s"file.txt"` is one token: switch `s` glued to the quoted operand
- * `file.txt`).
+ * `file.txt`). Also used by the mklink arm of the destructive guard
+ * (#4072: real cmd.exe creates a junction from `mklink /J,l,..\t`).
  */
-function dcScanCmdTokens(args: string): string[] {
+export function dcScanCmdTokens(args: string): string[] {
 	const tokens: string[] = [];
 	let current = '';
 	let inQuote = false;
@@ -71,6 +72,51 @@ function dcScanCmdTokens(args: string): string[] {
 	return tokens;
 }
 
+/** One cmd.exe argument token split at its first unquoted `/`. */
+export interface DcCmdSwitchTokenParts {
+	/** Text before the first unquoted `/` (the whole token when there is none). */
+	prefix: string;
+	/**
+	 * Switch text: from after the first unquoted `/` up to an optional
+	 * following double quote, with quotes removed. Undefined when the token
+	 * has no unquoted `/`.
+	 */
+	switchText: string | undefined;
+}
+
+/**
+ * Split one cmd.exe argument token (from dcScanCmdTokens) at its FIRST
+ * unquoted `/`: the text before it is positional, the text after it is
+ * switch text (executed ground truth, PR #3499 for rd/del and #4072 for
+ * mklink: `mklink lnk/J ..\t` and `mklink lnk ..\t/J` create a junction, and
+ * `mklink /J lnk ../t` fails with `Invalid switch - "t"`). A `/` inside a
+ * quoted span is not a switch.
+ */
+export function dcSplitCmdSwitchToken(token: string): DcCmdSwitchTokenParts {
+	let inQuote = false;
+	let slashIdx = -1;
+	for (let i = 0; i < token.length; i += 1) {
+		if (token[i] === '"') {
+			inQuote = !inQuote;
+			continue;
+		}
+		if (!inQuote && token[i] === '/') {
+			slashIdx = i;
+			break;
+		}
+	}
+	if (slashIdx < 0) return { prefix: token, switchText: undefined };
+	const afterSlash = token.slice(slashIdx + 1);
+	const quoteIdx = afterSlash.indexOf('"');
+	return {
+		prefix: token.slice(0, slashIdx),
+		switchText: (quoteIdx >= 0
+			? afterSlash.slice(0, quoteIdx)
+			: afterSlash
+		).replace(/["']/g, ''),
+	};
+}
+
 /**
  * Whether any cmd.exe argument token of `args` carries a switch cluster
  * containing at least one of `letters` (case-insensitive). The scan is the
@@ -88,25 +134,10 @@ function dcScanCmdTokens(args: string): string[] {
 export function dcHasCmdDeleteSwitch(args: string, letters: string): boolean {
 	const wanted = letters.toLowerCase();
 	return dcScanCmdTokens(args).some((token) => {
-		let inQuote = false;
-		let slashIdx = -1;
-		for (let i = 0; i < token.length; i += 1) {
-			if (token[i] === '"') {
-				inQuote = !inQuote;
-				continue;
-			}
-			if (!inQuote && token[i] === '/') {
-				slashIdx = i;
-				break;
-			}
+		const { switchText } = dcSplitCmdSwitchToken(token);
+		if (switchText === undefined || !dcIsSwitchClusterText(switchText)) {
+			return false;
 		}
-		if (slashIdx < 0) return false;
-		const afterSlash = token.slice(slashIdx + 1);
-		const quoteIdx = afterSlash.indexOf('"');
-		const switchText = (
-			quoteIdx >= 0 ? afterSlash.slice(0, quoteIdx) : afterSlash
-		).replace(/["']/g, '');
-		if (!dcIsSwitchClusterText(switchText)) return false;
 		const cluster = switchText.replace(/\//g, '').toLowerCase();
 		for (const letter of wanted) {
 			if (cluster.includes(letter)) return true;
