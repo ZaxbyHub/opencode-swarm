@@ -69,8 +69,6 @@ export const TRANSIENT_SESSION_FIELDS: ReadonlyArray<{
 	{ name: 'architectWriteCount', resetValue: 0 },
 	{ name: 'selfCodingWarnedAtCount', resetValue: 0 },
 	{ name: 'pendingAdvisoryMessages', resetValue: [] },
-	{ name: 'model_fallback_index', resetValue: 0 },
-	{ name: 'modelFallbackExhausted', resetValue: false },
 	{ name: 'scopeViolationDetected', resetValue: false },
 	{ name: 'delegationActive', resetValue: false },
 	{ name: 'autoProceedOverride', resetValue: undefined },
@@ -280,8 +278,6 @@ export function deserializeAgentSession(
 				: [],
 		loopDetectionWindow: [],
 		pendingAdvisoryMessages: s.pendingAdvisoryMessages ?? [],
-		model_fallback_index: s.model_fallback_index ?? 0,
-		modelFallbackExhausted: s.modelFallbackExhausted ?? false,
 		coderRevisions: s.coderRevisions ?? 0,
 		revisionLimitHit: s.revisionLimitHit ?? false,
 		fullAutoMode: s.fullAutoMode ?? false,
@@ -668,7 +664,6 @@ export async function rehydrateState(
 			//   - selfFixAttempted + lastGateFailure: false self-fix warnings
 			//   - architectWriteCount/selfCodingWarnedAtCount: false self-coding warnings
 			//   - pendingAdvisoryMessages: stale advisories injected into prompts
-			//   - model_fallback_index/modelFallbackExhausted: stuck fallback state
 			//   - scopeViolationDetected: false scope violation warnings
 			//   - delegationActive: prevents clean delegation lifecycle on restart
 			for (const field of TRANSIENT_SESSION_FIELDS) {

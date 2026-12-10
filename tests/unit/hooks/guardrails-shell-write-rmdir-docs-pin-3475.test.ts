@@ -16,12 +16,14 @@
  */
 
 import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import * as path from 'node:path';
 import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
 import { installActiveScopeBinding } from '../../helpers/active-scope-binding';
+import { checkReleaseClaim } from '../../helpers/release-claim-checks';
+import { matchesRmdirRelease } from '../../helpers/release-claim-reader';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const TEST_DIR = canonicalMkdtemp('shell-write-rmdir-docs-pin-3475-');
@@ -85,41 +87,15 @@ afterAll(() => {
 	}
 });
 
-// Consumption-aware source resolution for the release-note surface: while
-// the pending fragment exists it is the AUTHORITY (its bytes must carry the
-// sentence); once a release-fragment cleanup (e.g. the v7.200.10
-// materialization, PR #3496) has consumed and deleted it, the sentence must
-// be found in the materialized release history instead. The published
-// docs/releases/v*.md section is byte-identical to the fragment text it
-// consumed (manifest sha256 040af72e… for shell-write-scope-bare-rmdir.md),
-// so the archive arm preserves the pin's strength across the transition,
-// and the exclusive arm keeps a future same-slug fragment from hiding a
-// dropped sentence behind an older archive match. Read-only probe of the
-// real checkout docs (same shape as the mcp.md controls); missing history
-// directory stays loud (readdirSync throws).
-function bareRmdirReleaseNoteText(): string {
-	const releasesPath = path.resolve(process.cwd(), 'docs', 'releases');
-	const pendingFragment = path.join(
-		releasesPath,
-		'pending',
-		'shell-write-scope-bare-rmdir.md',
-	);
-	if (existsSync(pendingFragment)) {
-		return readFileSync(pendingFragment, 'utf8');
-	}
-	const parts: string[] = [];
-	for (const name of readdirSync(releasesPath)) {
-		if (/^v\d+\.\d+\.\d+\.md$/.test(name)) {
-			parts.push(readFileSync(path.join(releasesPath, name), 'utf8'));
-		}
-	}
-	return parts.join('\n');
+function hasReleaseEvidence(root: string): boolean {
+	return matchesRmdirRelease(root, LAUNCHER_UNWRAP_SENTENCE);
 }
+
+checkReleaseClaim(3475, hasReleaseEvidence);
 
 describe('docs: bare-rmdir release note documents launcher unwrapping (#3475)', () => {
 	it('the launcher-prefix sentence is present on the pending fragment or in the materialized release history', () => {
-		const doc = bareRmdirReleaseNoteText();
-		expect(doc).toContain(LAUNCHER_UNWRAP_SENTENCE);
+		expect(hasReleaseEvidence(process.cwd())).toBe(true);
 	});
 
 	it('docs/mcp.md still carries the bare-rmdir scope wording (control)', () => {

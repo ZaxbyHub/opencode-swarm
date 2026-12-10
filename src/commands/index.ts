@@ -315,6 +315,7 @@ export function createSwarmCommandHandler(
 		reviewModelDispatcher?: ReviewModelDispatcher;
 		autoReviewConfig?: AutoReviewConfig;
 		reviewAgentModelRegistry?: ReviewAgentModelRegistry;
+		backgroundSubagents?: boolean;
 	} = {},
 ): (
 	input: { command: string; sessionID: string; arguments: string },
@@ -343,6 +344,7 @@ export function createSwarmCommandHandler(
 				reviewModelDispatcher: options.reviewModelDispatcher,
 				autoReviewConfig: options.autoReviewConfig,
 				reviewAgentModelRegistry: options.reviewAgentModelRegistry,
+				backgroundSubagents: options.backgroundSubagents,
 			}),
 		} as unknown as (typeof output.parts)[number]);
 		return;
@@ -362,6 +364,7 @@ async function buildSwarmCommandPrompt(args: {
 	reviewModelDispatcher?: ReviewModelDispatcher;
 	autoReviewConfig?: AutoReviewConfig;
 	reviewAgentModelRegistry?: ReviewAgentModelRegistry;
+	backgroundSubagents?: boolean;
 }): Promise<string> {
 	const {
 		directory,
@@ -376,6 +379,7 @@ async function buildSwarmCommandPrompt(args: {
 		reviewModelDispatcher,
 		autoReviewConfig,
 		reviewAgentModelRegistry,
+		backgroundSubagents,
 	} = args;
 	const resolved = _internals.resolveCommand(tokens);
 	if (!resolved) {
@@ -439,6 +443,7 @@ async function buildSwarmCommandPrompt(args: {
 		autoReviewConfig,
 		activeAgentName,
 		reviewAgentModelRegistry,
+		backgroundSubagents,
 	});
 
 	return formatCanonicalPromptFallback({

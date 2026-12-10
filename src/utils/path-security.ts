@@ -1,6 +1,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { canonicalExistingFilesystemPath } from './filesystem-identity.js';
+import {
+	canonicalExistingFilesystemPath,
+	_internals as filesystemIdentityInternals,
+} from './filesystem-identity.js';
+import { realpathWithoutAutomountHang } from './realpath-without-automount-hang.js';
 
 /**
  * Canonical path security utilities.
@@ -373,7 +377,9 @@ function resolveNearestExistingCanonical(
 ): string {
 	try {
 		return resolver(inputPath);
-	} catch {
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'SWARM_PATH_UNSAFE')
+			throw error;
 		// Path (or a suffix of it) does not exist yet — fall through to the
 		// ancestor walk below.
 	}
@@ -399,7 +405,9 @@ function resolveNearestExistingCanonical(
 			// rejoining it onto the canonical ancestor cannot escape further
 			// than the ancestor itself already has.
 			return path.normalize(path.join(canonicalAncestor, ...tail));
-		} catch {
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code === 'SWARM_PATH_UNSAFE')
+				throw error;
 			// Keep climbing.
 		}
 	}
@@ -454,14 +462,27 @@ export function validateSymlinkBoundary(
 	targetPath: string,
 	rootPath: string,
 ): void {
-	const realTarget = resolveNearestExistingCanonical(
-		targetPath,
-		_internals.realpathSync,
-	);
-	const realRoot = resolveNearestExistingCanonical(
-		rootPath,
-		_internals.realpathSync,
-	);
+	let realTarget: string;
+	let realRoot: string;
+	try {
+		realTarget = resolveNearestExistingCanonical(
+			targetPath,
+			_internals.realpathSync,
+		);
+		realRoot = resolveNearestExistingCanonical(
+			rootPath,
+			_internals.realpathSync,
+		);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== 'SWARM_PATH_UNSAFE')
+			throw error;
+		throw new Error(
+			'Symlink resolution escaped boundary: path could not be resolved safely',
+			{
+				cause: error,
+			},
+		);
+	}
 
 	const normalizedTarget = path.normalize(realTarget);
 	const normalizedRoot = path.normalize(realRoot);
@@ -491,6 +512,17 @@ export function isCanonicalPathWithinRoot(
 	targetPath: string,
 	rootPath: string,
 ): boolean {
+	if (filesystemIdentityInternals.platform() !== 'win32') {
+		try {
+			const root = realpathWithoutAutomountHang(rootPath);
+			const target = realpathWithoutAutomountHang(targetPath, true);
+			return (
+				target === root || target.startsWith(root === '/' ? '/' : `${root}/`)
+			);
+		} catch {
+			return false;
+		}
+	}
 	const canonicalRoot = canonicalExistingFilesystemPath(rootPath);
 	if (canonicalRoot === null) return false;
 	const rootPrefix = canonicalRoot.endsWith('/')
@@ -701,7 +733,11 @@ export const _internals: {
 	isCanonicalPathWithinRoot: typeof isCanonicalPathWithinRoot;
 	validateTargetWithinRoot: typeof validateTargetWithinRoot;
 } = {
-	realpathSync: fs.realpathSync,
+	realpathSync: ((input: fs.PathLike) =>
+		realpathWithoutAutomountHang(
+			String(input),
+			true,
+		)) as typeof fs.realpathSync,
 	containsPathTraversal,
 	containsControlChars,
 	validateDirectory,

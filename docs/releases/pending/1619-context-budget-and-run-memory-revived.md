@@ -271,7 +271,7 @@ No configuration changes are required.
   footprint — system prompt + plan cursor + knowledge store + run-memory +
   handoff + `context.md` (`src/services/context-budget-service.ts:317-323`) —
   while the denominator is now the full model window. The four consumers are
-  unchanged: `CONTEXT PRESSURE` at ≥ 50 % (`src/index.ts:2953`), compaction
+  unchanged: `CONTEXT PRESSURE` at ≥ 50 % (`src/index.ts:2966`), compaction
   observation / reflection / emergency at 40 / 60 / 80 %
   (`src/services/compaction-service.ts:132`, defaults in
   `src/config/schema.ts:2315-2317`), and the budget warning's

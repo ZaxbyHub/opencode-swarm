@@ -20,6 +20,8 @@ import {
 	isLegacyTaskGateRequirementsChain,
 	readTaskGateRequirementsReceiptsSync,
 	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
+	type TaskGateRequirementsReceipt,
 } from '../evidence/task-gate-requirements.js';
 import type { transitionTaskWorkflowEvidence } from '../gate-evidence.js';
 import {
@@ -45,6 +47,7 @@ import {
 	enforceReviewRouteReceipt,
 	readReviewRouteReceiptSync,
 } from '../review/routing-enforcement.js';
+import { stageBRouteSupersessionReason } from '../review/stage-b-route-settlement.js';
 import {
 	recordTaskAttempt,
 	type TaskAttemptInput,
@@ -275,7 +278,7 @@ function getSettledTransitionRejection(
 				success: false,
 				message: `Task ${taskId} is settled (${currentStatus}); backward transitions require the audited in_progress repair path.`,
 				errors: [
-					`Task ${taskId} is settled (${currentStatus}); use force:true with exact CAS and audit fields to repair it to in_progress.`,
+					`Task ${taskId} is settled (${currentStatus}); to repair it to in_progress use force:true with the exact CAS and audit fields: expected_state (the workflow's current state, e.g. "pre_check_passed"), expected_generation (its current generation), target_state="idle", a non-empty reason (max 2000 chars), and a non-empty transition_id (max 200 chars) — read both from the task's evidence workflow (${taskId}).`,
 				],
 			};
 		}
@@ -417,14 +420,18 @@ function routeGateAllowsTask(
 			return false;
 		}
 	})();
+	// Task-scoped (all sessions) view: used ONLY to discover which parent
+	// sessions bound route evidence for this task. Each candidate's route check
+	// below reads its own session-scoped view.
 	const durableEvidence =
 		routeEvidenceFromTaskGateRequirements(requirementReceipts);
 	const routeAllowsSession = (
 		candidateSessionID: string,
 		candidateSession: AgentSessionState | undefined,
 	): boolean => {
+		let candidateRoute: ReturnType<typeof readReviewRouteReceiptSync>;
 		try {
-			readReviewRouteReceiptSync({
+			candidateRoute = readReviewRouteReceiptSync({
 				projectRoot: directory,
 				sessionId: candidateSessionID,
 				taskId,
@@ -432,14 +439,34 @@ function routeGateAllowsTask(
 		} catch {
 			return false;
 		}
+		// A session whose route a later parent session claimed and settled
+		// may not complete the task on its own (now session-scoped) evidence.
+		if (
+			stageBRouteSupersessionReason({
+				directory,
+				sessionId: candidateSessionID,
+				taskId,
+				receipts: requirementReceipts,
+				route: candidateRoute,
+			})
+		) {
+			return false;
+		}
 		const liveEvidence = candidateSession
 			? getSettledStageBRouteEvidence(candidateSession, taskId)
 			: [];
+		// Session-scoped: rows other parent sessions appended to the
+		// task-scoped chain would fail this session-bound check with
+		// ROUTE_RECEIPT_SESSION_MISMATCH.
+		const sessionDurableEvidence = sessionRouteEvidenceFromTaskGateRequirements(
+			requirementReceipts,
+			candidateSessionID,
+		);
 		return enforcePersistedReviewRouteReceipt({
 			projectRoot: directory,
 			sessionId: candidateSessionID,
 			taskId,
-			receipts: mergeStageBRouteEvidence(liveEvidence, durableEvidence),
+			receipts: mergeStageBRouteEvidence(liveEvidence, sessionDurableEvidence),
 			enforcementEnabled: true,
 			legacyUnrouted: false,
 			requireEvidenceBindings: true,
@@ -531,6 +558,7 @@ function describeRouteAllocationGap(
 		directory,
 		swarmState.agentSessions.get(sessionId),
 		taskId,
+		sessionId,
 	);
 	const testEngineerExempt = (() => {
 		try {
@@ -1555,21 +1583,44 @@ export function recoverTaskStateFromDelegations(
 	// Advance the specific task state in all sessions
 	for (const [sessionId, session] of swarmState.agentSessions) {
 		if (!(session.taskWorkflowStates instanceof Map)) continue;
-		const routeEvidence = (() => {
-			const live = getSettledStageBRouteEvidence(session, taskId);
-			try {
-				return mergeStageBRouteEvidence(
-					live,
-					routeEvidenceFromTaskGateRequirements(
-						readTaskGateRequirementsReceiptsSync(directory!, taskId),
-					),
-				);
-			} catch {
-				return live;
-			}
-		})();
+		// Session-scoped durable view (rows other parent sessions appended
+		// would fail this session-bound check with
+		// ROUTE_RECEIPT_SESSION_MISMATCH). Route-required still counts ANY
+		// durable route binding on the task, so a session without its own rows
+		// cannot slip past enforcement.
+		const liveRouteEvidence = getSettledStageBRouteEvidence(session, taskId);
+		let recoveryChain: TaskGateRequirementsReceipt[] | null = null;
+		let routeEvidence = liveRouteEvidence;
+		try {
+			recoveryChain = readTaskGateRequirementsReceiptsSync(directory!, taskId);
+			routeEvidence = mergeStageBRouteEvidence(
+				liveRouteEvidence,
+				sessionRouteEvidenceFromTaskGateRequirements(recoveryChain, sessionId),
+			);
+		} catch {
+			routeEvidence = liveRouteEvidence;
+		}
 		const routeRequired =
-			isStageBRouteRequired(session, taskId) || routeEvidence.length > 0;
+			isStageBRouteRequired(session, taskId) ||
+			routeEvidence.length > 0 ||
+			(recoveryChain?.some((receipt) => receipt.routeBinding !== undefined) ??
+				false);
+		if (
+			directory &&
+			recoveryRouteEnforcementEnabled &&
+			routeRequired &&
+			recoveryChain &&
+			stageBRouteSupersessionReason({
+				directory,
+				sessionId,
+				taskId,
+				receipts: recoveryChain,
+			})
+		) {
+			// A session whose route a later parent session claimed and settled
+			// is not recovered on its own (session-scoped) evidence.
+			continue;
+		}
 		if (
 			directory &&
 			recoveryRouteEnforcementEnabled &&

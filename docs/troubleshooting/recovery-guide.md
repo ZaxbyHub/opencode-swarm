@@ -92,7 +92,7 @@ await importCheckpoint()
 A background `Task` returns a **running placeholder immediately** and delivers the real
 result **later** via a synthetic parent message. Swarm must treat the placeholder as a
 handoff rather than completion, then correlate and settle the later terminal result before
-it can affect workflow state or evidence. By default, swarm **fail-closed-blocks**
+it can affect workflow state or evidence. On legacy hosts, swarm **fail-closed-blocks** by default
 background delegations for any swarm role (reviewer, test_engineer, coder, explorer, etc.).
 Swarm never silently rewrites `background` to `false` — the unsupported capability is
 surfaced explicitly.
@@ -102,14 +102,18 @@ Stage B reviewer/test_engineer gates: swarm tracks the background dispatch and
 waits for trusted terminal completion ingestion instead of treating the running
 placeholder as completion.
 
-**Action needed (default):** Re-issue the delegation **without** `background` (or with
+**Action on legacy hosts:** Re-issue the delegation **without** `background` (or with
 `background: false`). Foreground swarm delegations are unaffected. Non-swarm OpenCode
 `Task` usage (e.g. the native `general` agent) is not blocked. The pre-dispatch block runs
 in `tool.execute.before`, so OpenCode rejects the call before the background task launches;
 a belt-and-suspenders check in `tool.execute.after` ensures a running placeholder never
 advances workflow state even if it slips through.
 
-### Opt-in tracking and Stage B ingestion
+### Background tracking and Stage B ingestion
+
+OpenCode 2.3.x always launches native subagents in the background. When a valid
+Swarm configuration omits `hooks.background_subagents`, tracking is enabled on
+that host. An explicit `false` refuses native Swarm-role dispatch before launch.
 
 Setting `hooks.background_subagents: true` lifts the block: background swarm dispatches are
 **allowed and tracked** as durable pending records in `.swarm/background-delegations.jsonl`,
@@ -120,7 +124,7 @@ they correlate to a real dispatch. Unresolved pendings are transitioned to `stal
 For Stage B reviewer/test_engineer background delegations, the completion is no
 longer advisory-only after PR2: it must correlate to a pending record, match the
 parent session, pass workspace freshness checks, and record durable gate evidence
-before live workflow state can advance. Requires upstream
+before live workflow state can advance. Legacy hosts require upstream
 `OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS=true` or
 `OPENCODE_EXPERIMENTAL=true`.
 
@@ -144,7 +148,7 @@ inspect the reported owner data before repairing the store, removing obsolete
 
 ### Readiness checklist before changing the default
 
-`hooks.background_subagents` remains `false` by default while OpenCode requires either
+`hooks.background_subagents` remains `false` by default on legacy hosts while OpenCode requires either
 experimental environment flag. A future compatible release may change that default only
 after all of the following are true:
 

@@ -65,9 +65,15 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 	let pluginDir: string;
 
 	beforeEach(async () => {
-		xdgHome = canonicalMkdtemp('opencode-swarm-unsplit-xdg-');
-		hostDir = canonicalMkdtemp('opencode-swarm-unsplit-host-');
-		outsideDir = canonicalMkdtemp('opencode-swarm-unsplit-outside-');
+		xdgHome = canonicalMkdtemp('opencode-swarm-unsplit-xdg-', {
+			nativeWindows: true,
+		});
+		hostDir = canonicalMkdtemp('opencode-swarm-unsplit-host-', {
+			nativeWindows: true,
+		});
+		outsideDir = canonicalMkdtemp('opencode-swarm-unsplit-outside-', {
+			nativeWindows: true,
+		});
 		pluginDir = join(xdgHome, 'opencode');
 		await mkdir(pluginDir, { recursive: true });
 	});
@@ -419,7 +425,9 @@ describe('CLI uninstall --clean — host vs plugin config directories', () => {
 		let homeOpencode: string;
 
 		beforeEach(async () => {
-			homeDir = canonicalMkdtemp('opencode-swarm-unsplit-home-');
+			homeDir = canonicalMkdtemp('opencode-swarm-unsplit-home-', {
+				nativeWindows: true,
+			});
 			homeOpencode = join(homeDir, '.opencode');
 			await mkdir(homeOpencode, { recursive: true });
 			await writeFile(join(homeOpencode, 'opencode-swarm.json'), '{}\n');

@@ -1,9 +1,9 @@
 /**
- * COMPILE-TIME probe for the vendored 2.3.0 surface (#3732/#3552).
+ * COMPILE-TIME probe for the vendored v2 surface (#3732/#3552/#4010).
  *
  * NOT a bun test (no .test.ts suffix): bun test and the CI per-file finder never
  * pick this file up. It exists so `tsc --noEmit` can check the SHIPPED vendored
- * types against FAITHFUL aliases of the published @opencode/*@2.3.0 shapes (the
+ * types against aliases of the published @opencode/*@2.4.3 shapes (the
  * tagged packages themselves are deliberately not repo dependencies; the
  * pre-implementation actual-alias probe against the real tarballs lives in the
  * issue trace).
@@ -18,7 +18,7 @@
  *
  *   bunx tsc --noEmit --strict --skipLibCheck --module esnext \
  *     --moduleResolution bundler --target es2022 \
- *     tests/unit/host/v2/vendored-surface-2-3-0.type-probe.ts
+ *     tests/unit/host/v2/vendored-surface.type-probe.ts
  *
  * Positive rows: a published-shaped implementation/alias must be assignable to
  * each vendored slot. Negative rows: `@ts-expect-error` must fire on wrong
@@ -38,9 +38,10 @@ import type {
 	V2SessionHook,
 	V2SessionIdle,
 	V2SessionModelResolve,
+	V2ToolHookInput,
 } from '../../../../src/host/v2/types';
 
-// ---- faithful aliases of the published @2.3.0 shapes ----
+// ---- aliases of the published v2 shapes ----
 
 /** Recursive JsonValue (client generated types). */
 type JsonValue =
@@ -182,6 +183,11 @@ interface ProbeHookMap {
 		readonly sessionID: string;
 		readonly background: ReadonlyArray<
 			| {
+					readonly kind: 'codemode';
+					readonly sessionID: string;
+					readonly jobID: string;
+			  }
+			| {
 					readonly kind: 'shell';
 					readonly sessionID: string;
 					readonly shellID: string;
@@ -199,6 +205,11 @@ interface ProbeHookMap {
 					readonly sessionID: string;
 					readonly path: string;
 					readonly model: string;
+			  }
+			| {
+					readonly kind: 'video';
+					readonly sessionID: string;
+					readonly path: string;
 			  }
 		>;
 	};
@@ -262,7 +273,24 @@ const _modelResolve: V2SessionModelResolve = {
 
 const _idle: V2SessionIdle = {
 	sessionID: 's',
-	background: [{ kind: 'shell', sessionID: 's', shellID: 'sh', command: 'ls' }],
+	background: [
+		{ kind: 'shell', sessionID: 's', shellID: 'sh', command: 'ls' },
+		{ kind: 'codemode', sessionID: 's', jobID: 'job' },
+		{ kind: 'video', sessionID: 's', path: '/video' },
+	],
+};
+
+const _legacyToolHook: V2ToolHookInput = {
+	tool: 'swarm_status',
+	sessionID: 's',
+	agent: 'architect',
+	messageID: 'm',
+	id: 't',
+};
+const _codeModeToolHook: V2ToolHookInput = {
+	..._legacyToolHook,
+	codemode: true,
+	info: { name: 'swarm_status' },
 };
 
 const _envelope: V2EventEnvelope = { type: 'session.idle', sessionID: 's' };
@@ -315,6 +343,7 @@ void [
 	_compactionResult,
 	_modelResolve,
 	_idle,
+	_codeModeToolHook,
 	_envelope,
 	_jsonBad,
 	_generateBad,

@@ -1,7 +1,7 @@
 /**
  * Vendored-surface type-probe gate (#3756 AC1).
  *
- * Compiles tests/unit/host/v2/vendored-surface-2-3-0.type-probe.ts with the
+ * Compiles tests/unit/host/v2/vendored-surface.type-probe.ts with the
  * PINNED LOCAL TypeScript (node_modules/typescript — the lockfile resolves
  * 5.9.3) and fails on any compiler error. The probe is deliberately not a
  * .test.ts file (bun's test runner would erase its type errors), and the
@@ -30,7 +30,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import os from 'node:os';
 import path from 'node:path';
 
-const PROBE_REL = 'tests/unit/host/v2/vendored-surface-2-3-0.type-probe.ts';
+const PROBE_REL = 'tests/unit/host/v2/vendored-surface.type-probe.ts';
 const TYPES_REL = 'src/host/v2/types.ts';
 const TSC_TIMEOUT_MS = 120_000;
 

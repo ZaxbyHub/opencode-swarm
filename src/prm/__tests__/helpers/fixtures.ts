@@ -109,8 +109,6 @@ export function createMockSession(sessionId: string, delegationActive = true) {
 		fullAutoInteractionCount: 0,
 		fullAutoDeadlockCount: 0,
 		fullAutoLastQuestionHash: null,
-		model_fallback_index: 0,
-		modelFallbackExhausted: false,
 		coderRevisions: 0,
 		revisionLimitHit: false,
 		loopDetectionWindow: [],

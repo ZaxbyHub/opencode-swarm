@@ -171,10 +171,6 @@ export interface SerializedAgentSession {
 	modifiedFilesByTask?: Record<string, string[]>;
 	/** Flag for one-shot scope violation warning injection (omitted when undefined for additive-only schema) */
 	scopeViolationDetected?: boolean;
-	/** Current index into the fallback_models array (v6.33) */
-	model_fallback_index: number;
-	/** Flag set when all fallback models have been exhausted (v6.33) */
-	modelFallbackExhausted: boolean;
 	/** Number of coder revisions in the current task (v6.33) */
 	coderRevisions: number;
 	/** Flag set when coder revisions hit the configured ceiling (v6.33) */
@@ -514,8 +510,6 @@ export function serializeAgentSession(
 		...(s.scopeViolationDetected !== undefined && {
 			scopeViolationDetected: s.scopeViolationDetected,
 		}),
-		model_fallback_index: s.model_fallback_index ?? 0,
-		modelFallbackExhausted: s.modelFallbackExhausted ?? false,
 		coderRevisions: s.coderRevisions ?? 0,
 		revisionLimitHit: s.revisionLimitHit ?? false,
 		fullAutoMode: s.fullAutoMode ?? false,

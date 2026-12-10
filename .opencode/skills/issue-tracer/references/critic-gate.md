@@ -2,9 +2,11 @@
 
 This reference drives three independent gates: the Phase 3 plan critic, the Phase 4.5 implementation review, and the Phase 4.6 final critic. Each is adversarial and independent - it does not improve wording; it tries to prove the work is not done. None of them writes production code.
 
-Every verdict artifact records both `reviewed-commit` (`git rev-parse HEAD`) and `tree-id` (the output of `trace-check.sh tree-id`) under the `## Reviewed SHA / diff hash` heading, as exactly two lines: `reviewed-commit: <40-hex sha>` and `tree-id: <40-hex tree-id>`. `trace-check.sh` requires these two lines and requires their values to equal the corresponding `## Gates` row's `reviewed-commit`/`tree-id` cells for that gate (plan-critic for `06-critic-review.md`, implementation-review for `08b-implementation-review.md`, final-critic for `09-final-critic.md`). Closure requires the final-approval identities to equal the shipped HEAD; a later edit invalidates the approval and re-runs the affected gate. Freshness is checked by comparing identities, never by recollection.
+Every verdict artifact records two identity lines, `reviewed-commit:` and `tree-id:`, under `## Reviewed SHA / diff hash`; under protocol `3.1.0`, the orchestrator adds its dispatch line in the Reviewed section (the validator requires exactly one valid record there, and placing it immediately after `tree-id:` is the convention), while protocol `3.0.0` keeps the two identity lines. `trace-check.sh` requires the identity values to equal the corresponding `## Gates` row's `reviewed-commit`/`tree-id` cells for that gate (plan-critic for `06-critic-review.md`, implementation-review for `08b-implementation-review.md`, final-critic for `09-final-critic.md`). Closure requires the final-approval identities to equal the shipped HEAD; a later edit invalidates the approval and re-runs the affected gate. Freshness is checked by comparing identities, never by recollection.
 
-Before any fallback pass: attempt the delegation mechanism and record the verbatim tool-call error, or quote the user/session text forbidding subagents. If authorization is merely unclear and the session is interactive, ask the user. Non-interactive sessions may fall back only with the recorded failure output, stated in the artifact.
+The invocation id is the dispatch tool's identifier returned at launch (on ZCode, the `Agent` launch result's `agentId`, form `agent_<uuid>`; other runners use their agent/task/session id, not verified here). If the runner returns no identifier, no record is written and the gate fails. Before any fallback pass, attempt delegation and record the verbatim tool-call error, or quote the user/session text forbidding subagents. If authorization is merely unclear and the session is interactive, ask the user. Under protocol `3.1.0`, a self-pass cannot carry a dispatch record and therefore cannot pass; it is available to `3.0.0` traces only. With no independent subagent available on `3.1.0`, stop the trace and record why in `state.md`. A failed `general-purpose` attempt is never recorded as the producer of an artifact it did not produce.
+
+**Gate agent types.** Each gate dispatches the host's dedicated role type for it: the `plan-critic`, `implementation-review`, or `final-critic` value of the trace's optional `gate-types:` line in `state.md` (format in `references/phase-0-setup.md`), or, without that line, the defaults (in ZCode, `swarm-plan-critic`, `swarm-reviewer`, and `swarm-critic`). If that type is absent from the roster, or dispatch fails after the initial attempt and two retries, dispatch another fresh-context role type at the same tier and have the orchestrator record `## Delegation failure` with the verbatim tool error; `trace-check.sh` accepts a type other than the gate's own only with that non-empty disclosure. Under protocol `3.1.0`, `general`, `general-purpose`, `explore`, and `Explore` are never gate types, disclosed or not: with no other independent role type available, stop and record why in `state.md`. The `gate-types:` line is set in Phase 0, before the first gate dispatch, and never names the implementer's agent type. Under protocol `3.1.0`, the orchestrator binds it into `06-critic-review.md` at Phase 3 (one Reviewed-section line, `gate-types: <state.md value>` or `gate-types: absent`), and phases 3, 4.5, and 4.6 and `release-review` fail rule `gate-types-binding` when the current `state.md` value differs from that binding, so adding or editing the line after `06-critic-review.md` is saved with its binding fails every later gate (rule details, and the advisory `WARN gate-types-same-type`, in `references/phase-0-setup.md`). Where the harness routes models per subagent, a gate never runs on the implementer's model; where it cannot, every role shares the session model, and the orchestrator states that shared model in the gate artifact, outside `## Delegation failure`. When the implementation review and the final critic both carry a disclosed fallback record of the same substitute type (each differing from its gate's mapped type), `trace-check.sh phase 4.6` emits `WARN dispatch-same-type-fallback`; it is advisory and never fails the run, but the two gates then share a role type and the orchestrator should dispatch a different substitute where one exists.
 
 ## Plan Critic (Phase 3)
 
@@ -12,9 +14,11 @@ Use before presenting the plan to the user. The critic reviews only evidence and
 
 ### Preferred Invocation
 
-If subagent delegation is available, launch a separate critic with this prompt:
+If subagent delegation is available, dispatch the plan-critic gate type; if it is unavailable, follow **Gate agent types** above.
 
 ```markdown
+GATE: issue-tracer/plan-critic
+subagent_type: <plan-critic gate type>
 You are an independent critic reviewing an issue-tracer fix plan before implementation.
 
 Your task is to find gaps, unwired functionality, unsupported assumptions, missed edge cases, missing tests, unsafe scope, an under-scoped defect-class sweep, and root-cause errors.
@@ -80,7 +84,7 @@ APPROVE / NEEDS_REVISION / BLOCKED
 
 ### Fallback Invocation
 
-If no independent subagent is available, create `06-critic-review.md` with the same headings (including `## Reviewed SHA / diff hash`) in one clean adversarial pass, prefixed with "Fallback self-critic: independent critic unavailable." Do not leave a stub artifact containing only the disclosure.
+Under protocol `3.1.0`, a self-pass cannot carry a dispatch record and cannot pass; this fallback is available to `3.0.0` traces only. On a `3.0.0` trace with no independent critic, write `06-critic-review.md` with the same headings in one clean adversarial pass, prefixed with "Fallback self-critic: independent critic unavailable." and record the reason under `## Delegation failure`. On a `3.1.0` trace with no independent subagent, stop and record why in `state.md`. Never record a failed `general-purpose` attempt as artifact producer.
 
 ### Required Critic Questions
 
@@ -145,7 +149,9 @@ If the critic returns `NEEDS_REVISION` or `BLOCKED`: revise `05-fix-plan.md`, re
 
 ### Delegation failure
 
-If delegation genuinely fails (no independent context available and the fallback applies), the fallback artifact must still contain a `## Delegation failure` section with a fenced block holding the verbatim tool-call error or the quoted user/session text forbidding subagents. The validator checks only that the section and fenced block are present; distinguishing real tool-call output from invented prose is a reviewer/critic judgment, not something a grep can certify.
+If delegation genuinely fails, the artifact must contain `## Delegation failure` with a fenced block holding the verbatim tool-call error. Under protocol `3.1.0`, a self-pass cannot carry a dispatch record and cannot pass; fallback self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as artifact producer. The validator checks only that the section and fenced block are present; distinguishing real tool-call output from invented prose is a reviewer/critic judgment, not something a grep can certify.
+
+The orchestrator saves the returned document as `06-critic-review.md` and, while saving, inserts `dispatch: subagent_type=<type> invocation=<id>` in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention), copied verbatim from its own dispatch call. Under protocol `3.1.0` it also inserts the `gate-types:` binding line in the same section (**Gate agent types** above). The dispatched agent is given nothing to copy and never writes the record; the record is the orchestrator's account of its call, not proof of routing.
 
 ### Cross-CLI invocation
 
@@ -160,6 +166,8 @@ Treat these as illustrative shapes, not verified invocations for any specific ru
 
 ## Implementation Review (Phase 4.5)
 
+Under protocol `3.1.0`, a self-pass cannot carry a dispatch record and therefore cannot pass; the fallback self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as artifact producer.
+
 Use AFTER the fix is implemented and validated, to challenge the actual diff. It is independent of the Phase 3 plan critic: the plan critic challenges the plan; this reviewer challenges the real patch and its evidence. The context that wrote the patch must not be the only context that approves it.
 
 ### Reviewer Mission
@@ -172,9 +180,11 @@ The reviewer receives ONLY: the full diff, `04-root-cause.md`, `07-approved-plan
 
 ### Preferred Invocation
 
-If subagent delegation is available, launch a separate reviewer with this prompt:
+If subagent delegation is available, dispatch the implementation-review gate type; if it is unavailable, follow **Gate agent types** above. Under protocol `3.1.0`, self-pass cannot carry a dispatch record and cannot pass; it is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`. Never record a failed `general-purpose` attempt as artifact producer.
 
 ```markdown
+GATE: issue-tracer/implementation-review
+subagent_type: <implementation-review gate type>
 You are an independent implementation reviewer for an issue-tracer fix that has already been implemented and validated. Your job is to REFUTE it, not to agree with it.
 
 Inputs (and only these):
@@ -239,9 +249,11 @@ APPROVE / NEEDS_REVISION / BLOCKED
 - [Required change or NONE]
 ```
 
+The orchestrator writes `08b-implementation-review.md` and inserts the dispatch line in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention) from its own call. The dispatched agent has nothing to copy and never writes the record; it is the orchestrator's account, not proof of routing. No returned identifier means no record and a failed gate.
+
 ### Fallback Invocation
 
-If no independent subagent is available, write `08b-implementation-review.md` using the same headings (including `## Reviewed SHA / diff hash` and `## Deferred / Scoped-Out / Unwired`) in one clean adversarial pass, prefixed with "Fallback self-review: independent reviewer unavailable." Do not leave a stub containing only the disclosure.
+Under protocol `3.1.0`, self-pass cannot carry a dispatch record and cannot pass; fallback self-pass is available to `3.0.0` traces only. On a `3.0.0` trace with no independent reviewer, write `08b-implementation-review.md` with the same headings in one clean adversarial pass, prefixed with "Fallback self-review: independent reviewer unavailable." and record the reason under `## Delegation failure`. With no independent subagent on `3.1.0`, stop and record why in `state.md`. Never record a failed `general-purpose` attempt as artifact producer.
 
 ### Verdict Semantics
 
@@ -259,9 +271,11 @@ Use after the implementation reviewer has approved the current diff. This critic
 
 ### Preferred Invocation
 
-If subagent delegation is available, launch a separate critic with this prompt:
+If subagent delegation is available, dispatch the final-critic gate type; if it is unavailable, follow **Gate agent types** above. Under protocol `3.1.0`, self-pass cannot carry a dispatch record and cannot pass; self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as artifact producer.
 
 ```markdown
+GATE: issue-tracer/final-critic
+subagent_type: <final-critic gate type>
 You are the final critic for an issue-tracer implementation that already passed implementation review. Your job is to prove the completion claim is still wrong.
 
 Inputs:
@@ -307,7 +321,7 @@ APPROVE / NEEDS_REVISION / BLOCKED
 [For every numbered AC: the exact evidence (command + output, or test name) that closes it. An AC with no evidence blocks APPROVE.]
 
 ## CARRY discharge
-[One line per CARRY ID in 06a-findings-ledger.md: the `PC-<n>` ID and the discharging `path:line` (in the diff, 08a, or 08b). NONE if the ledger has no CARRY rows. `trace-check.sh phase 4.6` (rule `final-carry-discharged`) fails when a CARRY ID has no line here carrying a `path:line`.]
+[One line per CARRY ID in 06a-findings-ledger.md: the `PC-<n>` ID and the discharging `path:line` (in the diff, 08a, or 08b). NONE if the ledger has no CARRY rows. `trace-check.sh phase 4.6` (rule `final-carry-discharged`) fails when a CARRY ID has no line here carrying a `path:line`; each line names exactly one ID, and a line naming two discharges neither. It also fails when `06-critic-review.md` names a CARRY finding the ledger does not record as a CARRY row.]
 
 ## TRACE_RECORD discharge
 [One line per TRACE_RECORD ID in 06a-findings-ledger.md: the `PC-<n>` ID and whether the record it names is now true (with `path:line`), or "open: <what is still wrong>". An open TRACE_RECORD ID means NEEDS_REVISION. NONE if the ledger has no TRACE_RECORD rows. `trace-check.sh phase 4.6` (rule `final-trace-record-discharged`) fails when a TRACE_RECORD ID has no line here carrying a `path:line`, or its line marks it open (`open:`, an `OPEN` cell, `still open`, or `not true`).]
@@ -322,9 +336,11 @@ APPROVE / NEEDS_REVISION / BLOCKED
 - [Required change or NONE]
 ```
 
+The orchestrator saves the returned document as `09-final-critic.md` and, while saving, inserts `dispatch: subagent_type=<type> invocation=<id>` in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention), copied verbatim from its call. The agent receives nothing to copy and never writes the record; it is the orchestrator's account, not proof of routing. No returned identifier means no record and a failed gate.
+
 ### Fallback Invocation
 
-If no independent critic is available, write `09-final-critic.md` with the same headings (including `## Reviewed SHA / diff hash` and `## Deferred / Scoped-Out / Unwired`) in one clean adversarial pass, prefixed with "Fallback final critic: independent critic unavailable." Do not leave a stub artifact containing only the disclosure.
+Under protocol `3.1.0`, self-pass cannot carry a record and cannot pass; fallback self-pass is available to `3.0.0` traces only. On a `3.0.0` trace with no independent critic, write `09-final-critic.md` with the same headings in one clean adversarial pass, prefixed with "Fallback final critic: independent critic unavailable." and record the reason under `## Delegation failure`. With no independent subagent on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as artifact producer.
 
 ### Verdict Semantics
 

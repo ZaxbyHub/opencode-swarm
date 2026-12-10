@@ -26,7 +26,9 @@ import { join } from 'node:path';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 // --- Fixture setup (module scope, BEFORE the mock.module call below) ---
-const tempDir = canonicalMkdtemp('opencode-swarm-verify-delete-');
+const tempDir = canonicalMkdtemp('opencode-swarm-verify-delete-', {
+	nativeWindows: true,
+});
 const xdgCacheHome = join(tempDir, 'cache');
 const xdgConfigHome = join(tempDir, 'config');
 

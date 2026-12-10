@@ -17,6 +17,26 @@ const followup = read(
 	'.opencode/skills/swarm-pr-feedback/references/followup-dispositions.md',
 );
 
+// Host-specific agent names may appear only inside an "(in ZCode, ...)" clause
+// with no nested parentheses; the SolCritic and model-family names never may.
+const IN_ZCODE_CLAUSE = /\(in ZCode, [^()]*\)/g;
+const withoutZcodeClauses = (text: string): string =>
+	text.replace(IN_ZCODE_CLAUSE, '');
+const CLAUSE_SCOPED_NAMES = [
+	'swarm-plan-critic',
+	'swarm-counsel',
+	'swarm-reviewer',
+	'swarm-critic',
+];
+const ALWAYS_BANNED_NAMES = ['SolCritic', 'Kimi', 'GPT'];
+function hostNeutralViolations(text: string): string[] {
+	const stripped = withoutZcodeClauses(text);
+	return [
+		...CLAUSE_SCOPED_NAMES.filter((name) => stripped.includes(name)),
+		...ALWAYS_BANNED_NAMES.filter((name) => text.includes(name)),
+	];
+}
+
 describe('issue-tracer plan-critic loop', () => {
 	test('findings ledger with stable PC-n IDs is passed to later rounds', () => {
 		expect(gate).toContain(
@@ -151,16 +171,32 @@ describe('issue-tracer plan-critic loop', () => {
 	});
 
 	test('canonical text names no ZCode-only agent outside an "in ZCode" clause', () => {
-		for (const name of [
-			'SolCritic',
-			'swarm-counsel',
-			'swarm-reviewer',
-			'swarm-critic',
-			'Kimi',
-			'GPT',
-		]) {
-			expect(gate).not.toContain(name);
-			expect(skill).not.toContain(name);
+		expect(hostNeutralViolations(gate)).toEqual([]);
+		expect(hostNeutralViolations(skill)).toEqual([]);
+	});
+
+	test('the in-ZCode clause rule still rejects a swarm-* name outside a clause', () => {
+		expect(
+			hostNeutralViolations('dispatch `swarm-reviewer` for the gate'),
+		).toEqual(['swarm-reviewer']);
+		expect(
+			hostNeutralViolations(
+				'gate type (in ZCode, `swarm-critic`) then `swarm-critic` again',
+			),
+		).toEqual(['swarm-critic']);
+		expect(
+			hostNeutralViolations('(in ZCode, a (nested) `swarm-counsel` clause)'),
+		).toEqual(['swarm-counsel']);
+		expect(
+			hostNeutralViolations('gate type (in ZCode, `swarm-plan-critic`)'),
+		).toEqual([]);
+	});
+
+	test('SolCritic and model-family names fail even inside an in-ZCode clause', () => {
+		for (const name of ALWAYS_BANNED_NAMES) {
+			expect(
+				hostNeutralViolations(`consult (in ZCode, ${name} as advisor)`),
+			).toEqual([name]);
 		}
 	});
 });
@@ -171,5 +207,33 @@ describe('swarm-pr-feedback follow-up item adjudication', () => {
 			'an independent adjudicator from a model family different from the author, where the harness defines one (in ZCode, `swarm-counsel` in ADJUDICATE mode)',
 		);
 		expect(followup).toContain('is never used for item adjudication');
+	});
+
+	test('followup-dispositions.md names ZCode-only agents only inside an "in ZCode" clause', () => {
+		const pattern =
+			/SolCritic|swarm-counsel|swarm-reviewer|swarm-critic|Kimi|GPT/;
+		const lines = followup.split('\n').filter((l) => pattern.test(l));
+		expect(lines.length).toBeGreaterThan(0);
+		for (const line of lines) {
+			// Every agent name must follow an "in ZCode" marker on its line.
+			const stripped = line.replace(
+				/in ZCode, `(SolCritic|swarm-counsel|swarm-reviewer|swarm-critic|Kimi|GPT)`/g,
+				'',
+			);
+			expect(stripped, line).not.toMatch(pattern);
+		}
+	});
+
+	test('the .agents swarm-pr-feedback shim puts the cross-family adjudicator first', () => {
+		const shim = read('.agents/skills/swarm-pr-feedback/SKILL.md');
+		const adjudicator = shim.indexOf('`swarm-counsel` in ADJUDICATE mode');
+		expect(adjudicator).toBeGreaterThan(-1);
+		expect(adjudicator).toBeLessThan(
+			shim.indexOf('another independent critic agent'),
+		);
+		expect(shim).toContain('is never used for item adjudication');
+		expect(shim).not.toContain(
+			"the swarm's critic agent (`swarm-critic` in ZCode)",
+		);
 	});
 });

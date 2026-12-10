@@ -22,6 +22,8 @@ import {
 	buildBackgroundCoderReservationId,
 	findLatestCoderTaskForParentSession,
 	findLatestSettledCoderFilesForTask,
+	readDelegationsDetailedForDecisions,
+	readDurableIngestionOutcome,
 } from '../background/pending-delegations.js';
 import {
 	deleteStageBDispatchBindings,
@@ -68,7 +70,8 @@ import {
 import {
 	isLegacyTaskGateRequirementsChain,
 	readTaskGateRequirementsReceiptsSync,
-	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
+	type TaskGateRequirementsReceipt,
 } from '../evidence/task-gate-requirements.js';
 import { isReadOnlyTool } from '../full-auto/policy';
 import {
@@ -119,7 +122,10 @@ import {
 	type ReviewRouteEvidence,
 	type ReviewRouteRecord,
 } from '../review/routing-enforcement.js';
-import { isStageBRouteCompleteAtSettlement } from '../review/stage-b-route-settlement.js';
+import {
+	isStageBRouteCompleteAtSettlement,
+	stageBRouteSupersessionReason,
+} from '../review/stage-b-route-settlement.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity';
 import {
 	canonicalWorkspaceIdentity,
@@ -224,6 +230,7 @@ export { resetStandardWorktreeIsolationState };
 
 import { matchesTier3 } from '../parallel/tier3-classifier.js';
 import { pushAdvisory } from '../utils/advisory-queue';
+import { bindInjectedTraceToCorrelation } from './delegate-directive-injection';
 import { _internals as _wtiInternals } from './delegation-gate/worktree-isolation';
 import {
 	initDurableStatusPath,
@@ -232,6 +239,7 @@ import {
 import { deleteStoredInputArgs, getStoredInputArgs } from './guardrails';
 import { redactEmbeddedPaths } from './guardrails/audit-log';
 import { resolveMessageTransformContext } from './host-boundary';
+import { parseDelegateDirectiveTraceId } from './knowledge-injector';
 import { isTaskToolId, normalizeToolName } from './normalize-tool-name';
 import {
 	insertGuidanceCarrier,
@@ -2135,6 +2143,146 @@ export async function forceRecordPlanCriticApproval(
 }
 
 /**
+ * Durable proof that a critic_sounding_board consultation ACTUALLY happened
+ * for a task (2026-12-05 consumer field incident: 3.9/3.22 completion wedges).
+ *
+ * The consultation escalation slot is emitted exclusively by the bounded
+ * retry-threshold error path (`enforceCoderRetryEscalation` fires at
+ * retryCount >= 3). When an epoch rotates without that trigger firing —
+ * settlement recovery, rework recovery, or the restart-era dispatch
+ * attribution misses documented in this file — a REAL sounding-board
+ * consultation can have run (dispatched, verdict returned, terminal
+ * ingestion) while no slot exists. `forceRecordRetrySoundingBoardApproval`
+ * then refused with APPROVE_RETRY_CONSULTATION_REQUIRED: the escape hatch
+ * failed in exactly the recorder-failure mode it exists to repair, because
+ * it demanded the slot whose absence IS the failure.
+ *
+ * Proof sources, both durable (the delegations ledger the completion
+ * observer maintains — never the in-memory attribution a restart wipes):
+ *  1. DIRECT: a terminal critic_sounding_board delegation record whose
+ *     planTaskId is the target task.
+ *  2. PARENT-CODER: a terminal task-less critic_sounding_board delegation
+ *     whose parent session's latest coder delegation AT SB DISPATCH TIME
+ *     (coder createdAt <= SB createdAt) binds the target task — the same
+ *     durable fallback the mechanical toolAfter recorder uses, but resolved
+ *     as of the dispatch rather than at approval time (a later coder leg for
+ *     another task can not re-attribute an earlier consultation).
+ *
+ * Every qualifying record must additionally be (a) bound to the CURRENT
+ * retry epoch — the SB dispatch's persisted `workflowGeneration` must be at
+ * or after the generation the epoch opened in (`retryEpoch - 1`; a record
+ * without a persisted generation can not be bound and never qualifies), and
+ * (b) durably ACCEPTED — `readDurableIngestionOutcome` must be `accepted`
+ * (rejected / skipped / stale / legacy-unverifiable never prove a
+ * consultation) and, when the terminal text is recorded, its verdict must be
+ * APPROVED, mirroring the mechanical path's `extractPlanCriticVerdict`
+ * requirement.
+ *
+ * Fail-closed by construction: no matching record or an uncertain
+ * parent-coder binding yields null and the caller's refusal stands; an
+ * UNCERTAIN ledger read throws APPROVE_RETRY_LEDGER_UNCERTAIN (reported as
+ * such, never as "no consultation"). This proof can never SUBSTITUTE for a
+ * consultation, only attest one that already ran.
+ */
+function proveSoundingBoardConsultation(
+	directory: string,
+	taskId: string,
+	retryEpoch: number,
+): string | null {
+	const read = readDelegationsDetailedForDecisions(directory);
+	if (read.status !== 'ok') {
+		throw new Error(
+			`APPROVE_RETRY_LEDGER_UNCERTAIN: the delegations ledger is uncertain (${read.reason}), so a prior critic_sounding_board consultation for task ${taskId} can neither be proven nor ruled out. Repair the ledger (see /swarm doctor) and retry; do not re-dispatch the sounding board on this signal alone.`,
+		);
+	}
+	const records = read.records;
+	const epochFloor = Math.max(0, retryEpoch - 1);
+	// Latest record per subagent session wins (append-only ledger).
+	const latestBySub = new Map<string, BackgroundDelegationRecord>();
+	for (const record of records) {
+		const sub = record.subagentSessionId;
+		if (!sub) continue;
+		const prev = latestBySub.get(sub);
+		if (prev === undefined || record.updatedAt >= prev.updatedAt) {
+			latestBySub.set(sub, record);
+		}
+	}
+	for (const record of latestBySub.values()) {
+		const isSoundingBoard =
+			record.normalizedAgent === 'critic_sounding_board' ||
+			(typeof record.swarmPrefixedAgent === 'string' &&
+				(record.swarmPrefixedAgent === 'critic_sounding_board' ||
+					record.swarmPrefixedAgent.endsWith('_critic_sounding_board')));
+		if (!isSoundingBoard) continue;
+		// Only a terminally ACCEPTED ingestion proves the consultation ran end
+		// to end — a pending/error/stale leg proves a dispatch, and a consumed
+		// leg whose outcome was rejected/skipped/stale/legacy proves nothing.
+		// A task-less leg (planTaskId null) carries no task, so an `accepted`
+		// outcome (or a plain `completed` settlement, when ingestion was a
+		// no-op) says nothing about the VERDICT; whichever way it settled, the
+		// recorded terminal text with an APPROVED verdict is mandatory.
+		const taskLess = record.planTaskId == null;
+		const terminalText = record.terminalResult?.result.text;
+		if (record.status === 'consumed') {
+			if (readDurableIngestionOutcome(record).kind !== 'accepted') continue;
+			if (
+				typeof terminalText === 'string'
+					? extractPlanCriticVerdict(terminalText) !== 'APPROVED'
+					: taskLess
+			) {
+				continue;
+			}
+		} else if (record.status === 'completed' && taskLess) {
+			if (
+				typeof terminalText !== 'string' ||
+				extractPlanCriticVerdict(terminalText) !== 'APPROVED'
+			) {
+				continue;
+			}
+		} else {
+			continue;
+		}
+		// Retry-epoch binding: a consultation from an earlier epoch can not
+		// satisfy this epoch's requirement.
+		if (
+			record.workflowGeneration === undefined ||
+			record.workflowGeneration < epochFloor
+		) {
+			continue;
+		}
+		if (record.planTaskId === taskId) {
+			return `direct:${record.subagentSessionId}`;
+		}
+		if (taskLess) {
+			let latestCoder: BackgroundDelegationRecord | null = null;
+			for (const candidate of records) {
+				if (
+					candidate.normalizedAgent !== 'coder' ||
+					candidate.parentSessionId !== record.parentSessionId ||
+					candidate.createdAt > record.createdAt
+				) {
+					continue;
+				}
+				if (!(candidate.evidenceTaskId ?? candidate.planTaskId)) continue;
+				if (
+					latestCoder === null ||
+					candidate.createdAt >= latestCoder.createdAt
+				) {
+					latestCoder = candidate;
+				}
+			}
+			if (
+				latestCoder !== null &&
+				(latestCoder.evidenceTaskId ?? latestCoder.planTaskId) === taskId
+			) {
+				return `parent-coder:${record.subagentSessionId}`;
+			}
+		}
+	}
+	return null;
+}
+
+/**
  * Issue #2703: architect-facing manual recovery for the coder retry circuit
  * breaker's critic_sounding_board gate. `enforceCoderRetryEscalation` blocks
  * every coder dispatch for a task until durable evidence
@@ -2145,10 +2293,12 @@ export async function forceRecordPlanCriticApproval(
  * verdict — leaving the gate blocked across sessions and resets with no
  * recovery path (unlike the plan-critic gate's approve_plan_critic, issue
  * #2012). This helper writes the exact evidence the mechanical recorder would
- * have written. It records evidence ONLY: it never emits
- * sounding_board_consultation / simplification / user_escalation, so it cannot
- * fabricate or skip the escalation protocol — a durable consultation for the
- * task's CURRENT retry epoch must already exist.
+ * have written. It records evidence ONLY, and it can reconstruct a MISSING
+ * sounding_board_consultation escalation slot exclusively from durable proof
+ * that the consultation already ran (see proveSoundingBoardConsultation);
+ * without that proof it refuses, and it never emits
+ * simplification / user_escalation, so it cannot fabricate or skip the
+ * escalation protocol.
  */
 export async function forceRecordRetrySoundingBoardApproval(
 	directory: string,
@@ -2238,11 +2388,32 @@ export async function forceRecordRetrySoundingBoardApproval(
 		}
 		throw error;
 	}
+	let reconstructedConsultationProof: string | null = null;
 	if (!prior.has('sounding_board_consultation')) {
-		throw new Error(
-			`APPROVE_RETRY_CONSULTATION_REQUIRED: task ${taskId} has no durable sounding_board_consultation escalation for retry epoch ${workflow.retryEpoch}. ` +
-				'Dispatch critic_sounding_board first — this tool records an obtained APPROVED verdict, it cannot substitute for the consultation.',
+		// 2026-12-05 (consumer field incident, 3.9/3.22 completion wedges):
+		// the slot this check demands is emitted ONLY by the bounded
+		// retry-threshold error path, so an epoch that rotated without that
+		// trigger (settlement/rework recovery, restart-era attribution misses)
+		// leaves a REAL consultation un-slotted and this escape hatch refused
+		// in exactly the recorder-failure mode it exists to repair. Reconstruct
+		// the slot from durable proof the consultation ran; no proof → the
+		// refusal stands (this tool still cannot substitute for a consultation
+		// that never happened).
+		const consultationProof = proveSoundingBoardConsultation(
+			directory,
+			taskId,
+			workflow.retryEpoch,
 		);
+		if (consultationProof === null) {
+			throw new Error(
+				`APPROVE_RETRY_CONSULTATION_REQUIRED: task ${taskId} has no durable sounding_board_consultation escalation for retry epoch ${workflow.retryEpoch}. ` +
+					'Dispatch critic_sounding_board first — this tool records an obtained APPROVED verdict, it cannot substitute for the consultation.',
+			);
+		}
+		// The slot is emitted only AFTER the generation-fenced gate write
+		// below succeeds, so a failed fenced write leaves no orphan slot
+		// that would make a retry skip this proof.
+		reconstructedConsultationProof = consultationProof;
 	}
 
 	const sanitizedReason =
@@ -2273,6 +2444,33 @@ export async function forceRecordRetrySoundingBoardApproval(
 			expectedGeneration: workflow.generation,
 		},
 	);
+
+	if (reconstructedConsultationProof !== null) {
+		try {
+			await emitCoderRetryEscalation(directory, {
+				taskId,
+				generation: workflow.generation,
+				retryEpoch: workflow.retryEpoch,
+				rejectionCount: workflow.retryCount,
+				rejectionHistory: workflow.retryHistory,
+				action: 'sounding_board_consultation',
+			});
+		} catch (error) {
+			if (
+				error instanceof Error &&
+				error.message === 'CORE_EVENT_AUTHORITY_INDEX_UNREADABLE'
+			) {
+				throw new Error(
+					'APPROVE_RETRY_AUDIT_INDEX_UNREADABLE: the retry audit authority index is unreadable, ' +
+						'so the reconstructed sounding_board_consultation slot could not be recorded. Repair the events store (see /swarm doctor) and retry.',
+				);
+			}
+			throw error;
+		}
+		logger.warn(
+			`[delegation-gate] approve_retry_sounding_board reconstructed the missing sounding_board_consultation escalation for task ${taskId} (retry epoch ${workflow.retryEpoch}) from durable consultation proof (${reconstructedConsultationProof}); the gate evidence write above is the audit trail`,
+		);
+	}
 
 	// Best-effort audit event (forceRecordPlanCriticApproval precedent): the
 	// evidence write above is authoritative for the gate; this event is the
@@ -3963,7 +4161,10 @@ export function createDelegationGateHook(
 	config: PluginConfig,
 	directory: string,
 	registeredAgents?: Record<string, { model?: unknown; mode?: unknown }>,
-	options?: { subagentDialect?: V2SubagentDialect },
+	options?: {
+		subagentDialect?: V2SubagentDialect;
+		backgroundSubagentsEnabled?: boolean;
+	},
 ): {
 	messagesTransform: (
 		input: Record<string, never>,
@@ -4008,19 +4209,15 @@ export function createDelegationGateHook(
 		((config.hooks as Record<string, unknown> | undefined)
 			?.delegation_max_chars as number | undefined) ?? 4000;
 
-	// Opt-in background-subagent support. The core initializes the separate
-	// backgroundCompletionObserver only when config.hooks.background_subagents
-	// is explicitly true. The dispatch gate MUST use that exact condition too:
-	// inferring the flag from the v2 host would persist a pending delegation
-	// without ANY enabled observer to consume its terminal event.
+	// Plugin initialization supplies the same effective flag to the gate and
+	// observer. Direct callers keep the config flag as their default.
 	// PR 3922: the v2 host mode is the captured, immutable per-setup dialect
 	// (bound once from the host version), not a per-directory registry read —
 	// unknown/omitted values stay legacy (foreground semantics).
 	const nativeV2AsyncSubagents = options?.subagentDialect === 'native-2.3';
-	const configuredBackgroundSubagents = (
-		config.hooks as Record<string, unknown> | undefined
-	)?.background_subagents;
-	const backgroundSubagentsEnabled = configuredBackgroundSubagents === true;
+	const backgroundSubagentsEnabled =
+		options?.backgroundSubagentsEnabled ??
+		config.hooks?.background_subagents === true;
 	const backgroundPendingTimeoutMs =
 		(((config.hooks as Record<string, unknown> | undefined)
 			?.background_pending_timeout_minutes as number | undefined) ?? 30) *
@@ -5179,9 +5376,9 @@ export function createDelegationGateHook(
 			if (nativeV2AsyncSubagents) {
 				throw new Error(
 					'SWARM_V2_NATIVE_ASYNC_REQUIRES_TRACKING: OpenCode 2.3.x always launches native subagents in the background. ' +
-						'Explicit hooks.background_subagents=false disables durable completion tracking. ' +
-						'Set hooks.background_subagents=true in the effective Swarm configuration, ' +
-						'then restart OpenCode so BOTH the gate and backgroundCompletionObserver are initialized; ' +
+						'Durable completion tracking is disabled for this session. ' +
+						'Remove an explicitly set hooks.background_subagents=false or set it to true. ' +
+						'If Swarm reported a configuration error, repair it. Restart OpenCode before retrying; ' +
 						'the dispatch was not started.',
 				);
 			}
@@ -7097,6 +7294,17 @@ export function createDelegationGateHook(
 								}
 								planCriticDispatchBaselinesByCallID.delete(input.callID);
 							}
+							// Bind the trace the injector minted for this call to the child
+							// correlation id (in-memory; NOT a stored record field, so no
+							// on-disk format change). Completion-side ack reconciliation
+							// reads it back by correlation id.
+							bindInjectedTraceToCorrelation(
+								input.callID,
+								subagentSessionId,
+								typeof mergedArgs.prompt === 'string'
+									? parseDelegateDirectiveTraceId(mergedArgs.prompt)
+									: undefined,
+							);
 							const pendingInputDraft: RecordPendingInput = {
 								correlationId: subagentSessionId,
 								jobId,
@@ -8090,28 +8298,36 @@ export function createDelegationGateHook(
 													return false;
 												}
 											})();
-										const existingRouteEvidence = (() => {
-											// Pending reservations own capacity but never satisfy
-											// completeness. Durable siblings remain visible even
-											// after the first post-restart live binding settles.
-											const live = getSettledStageBRouteEvidence(
-												session,
+										// Pending reservations own capacity but never satisfy
+										// completeness. Durable siblings remain visible even
+										// after the first post-restart live binding settles.
+										// The durable view is scoped to THIS parent session:
+										// rows other parent sessions appended to the
+										// task-scoped chain (session-continuation heads) would
+										// fail this session-bound admission with
+										// ROUTE_RECEIPT_SESSION_MISMATCH and drop the verdict.
+										const liveRouteEvidence = getSettledStageBRouteEvidence(
+											session,
+											taskId,
+										);
+										let settlementChain: TaskGateRequirementsReceipt[] | null =
+											null;
+										let existingRouteEvidence = liveRouteEvidence;
+										try {
+											settlementChain = readTaskGateRequirementsReceiptsSync(
+												directory,
 												taskId,
 											);
-											try {
-												return mergeStageBRouteEvidence(
-													live,
-													routeEvidenceFromTaskGateRequirements(
-														readTaskGateRequirementsReceiptsSync(
-															directory,
-															taskId,
-														),
-													),
-												);
-											} catch {
-												return live;
-											}
-										})();
+											existingRouteEvidence = mergeStageBRouteEvidence(
+												liveRouteEvidence,
+												sessionRouteEvidenceFromTaskGateRequirements(
+													settlementChain,
+													input.sessionID,
+												),
+											);
+										} catch {
+											existingRouteEvidence = liveRouteEvidence;
+										}
 										const prospectiveRouteEvidence = routeBinding
 											? [
 													// Same-identity supersede (the Stage-B re-dispatch
@@ -8241,6 +8457,33 @@ export function createDelegationGateHook(
 												callID: input.callID,
 												reasonClass: 'route_blocked',
 												detail: `route receipt blocked: ${routeDecision.reason ?? 'unknown reason'}`,
+												drops: stageBSettlementDrops,
+											});
+											continue;
+										}
+										// Supersession fence: the session-scoped view above
+										// also hides a LATER head's rows from this session, so
+										// a superseded head's verdict would otherwise be
+										// admitted over the later head's settled gates.
+										const supersededReason =
+											routeEnforcementEnabled && routeBinding && settlementChain
+												? stageBRouteSupersessionReason({
+														directory,
+														sessionId: input.sessionID,
+														taskId,
+														receipts: settlementChain,
+													})
+												: null;
+										if (supersededReason) {
+											logger.warn(
+												`[delegation-gate] Stage B route receipt superseded ${taskId}: ${supersededReason}`,
+											);
+											warnStageBSettlementDropped(session, {
+												taskId,
+												agent: targetAgent,
+												callID: input.callID,
+												reasonClass: 'route_blocked',
+												detail: `route receipt superseded: ${supersededReason}`,
 												drops: stageBSettlementDrops,
 											});
 											continue;
