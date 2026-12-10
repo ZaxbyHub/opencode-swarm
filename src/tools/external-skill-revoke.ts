@@ -20,7 +20,11 @@ import {
 	computeArtifactDigest,
 	PROMOTED_ARTIFACT_MAX_BYTES,
 } from '../services/external-skill-identity.js';
-import { createExternalSkillStore } from '../services/external-skill-store.js';
+import type { ExternalSkillStore } from '../services/external-skill-store.js';
+import {
+	CandidateVerdictMismatchError,
+	createExternalSkillStore,
+} from '../services/external-skill-store.js';
 import { createSwarmTool } from './create-tool.js';
 
 // ---------------------------------------------------------------------------
@@ -61,7 +65,7 @@ export const _internals = {
 	},
 	retireSkillFile: async (
 		filePath: string,
-		options?: { expectedDigest?: string | null },
+		options?: { expectedDigest?: string | null; expectedCandidateId?: string },
 	): Promise<boolean> => {
 		const { unlink } = await import('node:fs/promises');
 		// Identity guard AT the destructive step (#3951 AC6): the caller's
@@ -109,6 +113,35 @@ export const _internals = {
 				throw new SkillFileDigestMismatchError(
 					`Refusing to remove the promoted skill file at ${filePath}: the pre-removal identity check found ${probe.kind === 'error' ? `an inspection error (${probe.code ?? 'unknown'})` : `a ${probe.kind}`} instead of a regular file. File left in place; candidate left at its recorded verdict.`,
 					{ observed: `<${probe.kind}>`, expected: options.expectedDigest },
+				);
+			}
+		}
+		if (typeof options?.expectedCandidateId === 'string') {
+			const probe = await _internals.lstatTarget(filePath);
+			if (probe.kind === 'missing') return false;
+			if (probe.kind !== 'file') {
+				throw new SkillFileDigestMismatchError(
+					`Refusing to remove legacy skill file at ${filePath}: its identity could not be checked. File left in place.`,
+					{
+						observed: `<${probe.kind}>`,
+						expected: options.expectedCandidateId,
+					},
+				);
+			}
+			const read = await readTargetBounded(
+				filePath,
+				PROMOTED_ARTIFACT_MAX_BYTES,
+			);
+			if (
+				!read.ok ||
+				!hasLegacyCandidateIdentity(read.content, options.expectedCandidateId)
+			) {
+				throw new SkillFileDigestMismatchError(
+					`Refusing to remove legacy skill file at ${filePath}: frontmatter does not identify candidate ${options.expectedCandidateId}. File left in place.`,
+					{
+						observed: '<unverified owner>',
+						expected: options.expectedCandidateId,
+					},
 				);
 			}
 		}
@@ -167,6 +200,29 @@ function pathKey(p: string): string {
 	return IS_WIN ? p.toLowerCase() : p;
 }
 
+/** Legacy recovery requires an unambiguous owner in generated frontmatter. */
+function hasLegacyCandidateIdentity(
+	content: string,
+	candidateId: string,
+): boolean {
+	const lines = content.slice(0, 8192).split(/\r?\n/);
+	if (lines[0] !== '---') return false;
+	const end = lines.findIndex((line, index) => index > 0 && line === '---');
+	if (end < 0) return false;
+	const origin = lines
+		.slice(1, end)
+		.filter((line) => line.startsWith('promoted_from:'));
+	const owners = lines
+		.slice(1, end)
+		.filter((line) => line.startsWith('candidate_id:'));
+	return (
+		origin.length === 1 &&
+		origin[0] === 'promoted_from: external-skill-candidate' &&
+		owners.length === 1 &&
+		owners[0] === `candidate_id: ${candidateId}`
+	);
+}
+
 /** Strictly-inside containment (a target EQUAL to the root is not inside). */
 function isStrictlyInside(root: string, candidate: string): boolean {
 	if (pathKey(candidate) === pathKey(root)) return false;
@@ -180,7 +236,7 @@ function generatedSkillRoot(directory: string): string {
 
 interface StructuredPromotionTarget {
 	targetPath: string;
-	promotedContentHash: string;
+	promotedContentHash: string | null;
 }
 
 /** Result of the single bounded fd-based verification read (RP-003). */
@@ -231,14 +287,14 @@ async function readTargetBounded(
 }
 
 /**
- * Resolve the STRUCTURED promotion identity (#3822 K2): the newest
- * 'promoted' history entry that CARRIES both `target_path` and
- * `promoted_content_hash`. Automatic history entries lacking them are not
- * valid targets — they never describe where the artifact landed.
+ * Resolve every distinct structured promotion identity (#3967). Automatic
+ * verdict entries lacking target fields do not describe artifacts.
  */
-function findStructuredPromotionEntry(
+function findStructuredPromotionEntries(
 	history: ExternalSkillCandidate['evaluation_history'],
-): StructuredPromotionTarget | null {
+): StructuredPromotionTarget[] {
+	const targets: StructuredPromotionTarget[] = [];
+	const seen = new Set<string>();
 	for (let i = history.length - 1; i >= 0; i--) {
 		const entry = history[i];
 		if (entry.verdict !== 'promoted') continue;
@@ -251,16 +307,19 @@ function findStructuredPromotionEntry(
 		) {
 			continue;
 		}
-		return {
+		const key = pathKey(targetPath);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		targets.push({
 			targetPath,
 			promotedContentHash: entry.promoted_content_hash,
-		};
+		});
 	}
-	return null;
+	return targets;
 }
 
 /**
- * Extract the slug from a promoted candidate's evaluation_history.
+ * Extract all legacy promotion slugs from a candidate's evaluation_history.
  *
  * LEGACY FALLBACK (#3822 K2): only used for candidates promoted before the
  * structured `target_path` + `promoted_content_hash` fields existed. The
@@ -274,24 +333,84 @@ function findStructuredPromotionEntry(
  * traversal (e.g. backslashes or directory traversal characters in a
  * corrupted history entry).
  *
- * Returns `null` if no promotion entry or slug is found, or if the slug
- * fails validation.
+ * Returns an empty list if no legacy target is present, or `null` if a
+ * parsed slug fails validation.
  */
-function extractSlugFromHistory(
+function extractLegacySlugsFromHistory(
 	history: ExternalSkillCandidate['evaluation_history'],
-): string | null {
+): string[] | null {
+	const slugs: string[] = [];
 	for (const entry of history) {
-		if (entry.verdict === 'promoted' && entry.reason) {
+		if (
+			entry.verdict === 'promoted' &&
+			entry.reason &&
+			entry.target_path === undefined &&
+			entry.promoted_content_hash === undefined
+		) {
 			const match = entry.reason.match(
 				/\.opencode\/skills\/generated\/([^/]+)\/SKILL\.md/,
 			);
 			if (match) {
 				const slug = match[1];
-				return SAFE_SLUG_RE.test(slug) ? slug : null;
+				if (!SAFE_SLUG_RE.test(slug)) return null;
+				if (!slugs.includes(slug)) slugs.push(slug);
 			}
 		}
 	}
-	return null;
+	return slugs;
+}
+
+/**
+ * A vacated slug can later contain another promoted candidate's file. Only a
+ * current, independently recorded promotion plus matching file identity may
+ * turn that old target into an already-gone target for this candidate.
+ */
+async function isVerifiedForeignPromotion(
+	store: ExternalSkillStore,
+	directory: string,
+	candidateId: string,
+	targetPath: string,
+	content: string,
+): Promise<boolean> {
+	const targetKey = pathKey(targetPath);
+	const digest = computeArtifactDigest(content);
+	for (const other of await store.list({ verdict: 'promoted' })) {
+		if (
+			other.id === candidateId ||
+			!Array.isArray(other.evaluation_history) ||
+			!hasLegacyCandidateIdentity(content, other.id)
+		) {
+			continue;
+		}
+		if (
+			findStructuredPromotionEntries(other.evaluation_history).some(
+				(entry) =>
+					pathKey(path.resolve(directory, entry.targetPath)) === targetKey &&
+					entry.promotedContentHash === digest,
+			)
+		) {
+			return true;
+		}
+		const legacySlugs = extractLegacySlugsFromHistory(other.evaluation_history);
+		if (
+			legacySlugs?.some(
+				(slug) =>
+					pathKey(
+						path.resolve(
+							directory,
+							'.opencode',
+							'skills',
+							'generated',
+							slug,
+							'SKILL.md',
+						),
+					) === targetKey,
+			)
+		) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -301,7 +420,7 @@ function extractSlugFromHistory(
 export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 	createSwarmTool({
 		description:
-			'Revoke a previously promoted external skill. Resolves the structured promotion identity (target_path + promoted_content_hash) from the candidate record, refuses targets outside .opencode/skills/generated/ or whose final path component is a symlink, retires the SKILL.md, and stamps the candidate as revoked. Structured promotion records (with promoted_content_hash) are hash-verified before the unlink; legacy records without a structured hash are containment-checked only. Returns a disabled message when external_skills.curation_enabled is false.',
+			'Revoke a previously promoted external skill. Resolves the structured promotion identity (target_path + promoted_content_hash) from the candidate record, refuses targets outside .opencode/skills/generated/ or whose final path component is a symlink, retires the SKILL.md, and stamps the candidate as revoked. Structured promotion records are hash-verified before unlink; legacy records require matching candidate ownership in generated frontmatter. Returns a disabled message when external_skills.curation_enabled is false.',
 		args: {
 			candidate_id: z
 				.string()
@@ -374,38 +493,68 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					});
 				}
 
-				// Only promoted candidates can be revoked
-				if (candidate.evaluation_verdict !== 'promoted') {
+				// A historical promote-then-reject could strand an approved
+				// artifact. Allow recovery only when promotion history exists.
+				if (
+					candidate.evaluation_verdict !== 'promoted' &&
+					!(
+						candidate.evaluation_verdict === 'rejected' &&
+						candidate.evaluation_history.some(
+							(entry) => entry.verdict === 'promoted',
+						)
+					)
+				) {
 					return JSON.stringify({
 						success: false,
 						error: 'Only promoted candidates can be revoked',
 					});
 				}
 
-				// Resolve the deletion target from the STRUCTURED identity
-				// (#3822 K2) — the newest 'promoted' history entry carrying
-				// `target_path` + `promoted_content_hash`. Legacy candidates
-				// without structured fields keep the prose-slug derivation,
-				// still containment-checked.
-				const structured = findStructuredPromotionEntry(
+				// Refuse an incomplete structured identity rather than stamping
+				// the candidate revoked while one recorded target remains live.
+				const malformedIdentity = candidate.evaluation_history.some(
+					(entry) =>
+						entry.verdict === 'promoted' &&
+						(entry.target_path !== undefined ||
+							entry.promoted_content_hash !== undefined) &&
+						(typeof entry.target_path !== 'string' ||
+							entry.target_path.trim().length === 0 ||
+							typeof entry.promoted_content_hash !== 'string' ||
+							!HEX64_RE.test(entry.promoted_content_hash)),
+				);
+				if (malformedIdentity) {
+					return JSON.stringify({
+						success: false,
+						error:
+							'Cannot revoke: promotion history contains an incomplete structured artifact identity. Candidate and files left unchanged.',
+					});
+				}
+				// Include every legacy prose target as well as structured ones.
+				// A mixed history can arise across an upgrade; neither kind may
+				// disappear from the removal path.
+				const structuredEntries = findStructuredPromotionEntries(
 					candidate.evaluation_history,
 				);
-
-				let lexicalTarget: string;
-				let recordedHash: string | null = null;
-				if (structured) {
-					lexicalTarget = path.resolve(directory, structured.targetPath);
-					recordedHash = structured.promotedContentHash;
-				} else {
-					const slug = extractSlugFromHistory(candidate.evaluation_history);
-					if (!slug) {
-						return JSON.stringify({
-							success: false,
-							error:
-								'Cannot revoke: unable to determine the skill slug from promotion history. The candidate record may be corrupted. Manually remove the skill file from .opencode/skills/generated/ if needed.',
-						});
-					}
-					lexicalTarget = path.resolve(
+				const legacySlugs = extractLegacySlugsFromHistory(
+					candidate.evaluation_history,
+				);
+				if (legacySlugs === null) {
+					return JSON.stringify({
+						success: false,
+						error:
+							'Cannot revoke: promotion history contains an invalid legacy skill slug. Candidate and files left unchanged.',
+					});
+				}
+				const promotionTargets: StructuredPromotionTarget[] = [
+					...structuredEntries,
+				];
+				const seenTargets = new Set(
+					structuredEntries.map((entry) =>
+						pathKey(path.resolve(directory, entry.targetPath)),
+					),
+				);
+				for (const slug of legacySlugs) {
+					const targetPath = path.resolve(
 						directory,
 						'.opencode',
 						'skills',
@@ -413,118 +562,221 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 						slug,
 						'SKILL.md',
 					);
+					const key = pathKey(targetPath);
+					if (seenTargets.has(key)) continue;
+					seenTargets.add(key);
+					promotionTargets.push({ targetPath, promotedContentHash: null });
+				}
+				if (promotionTargets.length === 0) {
+					return JSON.stringify({
+						success: false,
+						error:
+							'Cannot revoke: unable to determine the skill slug or target from promotion history. Candidate and files left unchanged.',
+					});
+				}
+				const foreignOwnedPaths: string[] = [];
+				const verifiedTargets: {
+					lexicalTarget: string;
+					recordedHash: string | null;
+				}[] = [];
+				for (const promotionTarget of promotionTargets) {
+					const lexicalTarget = path.resolve(
+						directory,
+						promotionTarget.targetPath,
+					);
+					const recordedHash = promotionTarget.promotedContentHash;
+
+					// Containment (lexical): outside absolute paths and traversal are
+					// rejected even when the file is missing.
+					const rootLexical = generatedSkillRoot(directory);
+					if (!isStrictlyInside(rootLexical, lexicalTarget)) {
+						return JSON.stringify({
+							success: false,
+							error: `Refusing to revoke: promotion target escapes the generated-skill root (${lexicalTarget})`,
+						});
+					}
+
+					// Target inspection (F-003/FB-210). lstat does NOT follow the
+					// final component, so a symlink sitting at the promoted path is
+					// detected directly; only ENOENT authorizes the idempotent
+					// "missing file" success — any other inspection error or a
+					// non-regular file refuses the revoke (no unlink, verdict
+					// unchanged).
+					const targetProbe = await _internals.lstatTarget(lexicalTarget);
+					if (targetProbe.kind === 'symlink') {
+						return JSON.stringify({
+							success: false,
+							error: `Refusing to revoke: promotion target is a symlink (${lexicalTarget}). File and candidate left unchanged.`,
+						});
+					}
+					if (targetProbe.kind === 'other') {
+						return JSON.stringify({
+							success: false,
+							error: `Refusing to revoke: promotion target is not a regular file (${lexicalTarget}). File and candidate left unchanged.`,
+						});
+					}
+					if (targetProbe.kind === 'error') {
+						return JSON.stringify({
+							success: false,
+							error: `Refusing to revoke: promotion target could not be inspected (${targetProbe.code ?? 'unknown error'}). File and candidate left unchanged.`,
+						});
+					}
+					const fileExists = targetProbe.kind === 'file';
+
+					if (fileExists) {
+						const realRoot = await fsp
+							.realpath(rootLexical)
+							.catch(() => rootLexical);
+						let canonicalTarget: string;
+						try {
+							canonicalTarget = await fsp.realpath(lexicalTarget);
+						} catch {
+							return JSON.stringify({
+								success: false,
+								error: `Failed to revoke candidate: cannot resolve promotion target ${lexicalTarget}`,
+							});
+						}
+						// Symlink/junction escapes resolve outside the generated root.
+						if (!isStrictlyInside(realRoot, canonicalTarget)) {
+							return JSON.stringify({
+								success: false,
+								error: `Refusing to revoke: promotion target resolves outside the generated-skill root (${canonicalTarget})`,
+							});
+						}
+						// Refuse to unlink bytes that no longer match the recorded
+						// promotion hash — the artifact may have been modified after
+						// approval; the file AND the candidate verdict stay unchanged.
+						if (recordedHash !== null) {
+							const read = await readTargetBounded(
+								lexicalTarget,
+								PROMOTED_ARTIFACT_MAX_BYTES,
+							);
+							if (!read.ok && read.reason === 'oversize') {
+								return JSON.stringify({
+									success: false,
+									error: `Refusing to revoke: promotion target exceeds the ${PROMOTED_ARTIFACT_MAX_BYTES}-byte verification bound`,
+								});
+							}
+							if (!read.ok) {
+								return JSON.stringify({
+									success: false,
+									error:
+										'Failed to revoke candidate: promotion target is unreadable',
+								});
+							}
+							const digest = computeArtifactDigest(read.content);
+							if (digest !== recordedHash) {
+								if (
+									await isVerifiedForeignPromotion(
+										store,
+										directory,
+										candidateId,
+										lexicalTarget,
+										read.content,
+									)
+								) {
+									foreignOwnedPaths.push(lexicalTarget);
+									continue;
+								}
+								return JSON.stringify({
+									success: false,
+									error:
+										'Refusing to revoke: the file at the structured target does not match the recorded promoted content hash (possible post-approval modification). File left in place; candidate verdict unchanged. If a rejected candidate now owns this path, revoke that candidate first.',
+								});
+							}
+						} else {
+							const read = await readTargetBounded(
+								lexicalTarget,
+								PROMOTED_ARTIFACT_MAX_BYTES,
+							);
+							if (
+								read.ok &&
+								!hasLegacyCandidateIdentity(read.content, candidateId) &&
+								(await isVerifiedForeignPromotion(
+									store,
+									directory,
+									candidateId,
+									lexicalTarget,
+									read.content,
+								))
+							) {
+								foreignOwnedPaths.push(lexicalTarget);
+								continue;
+							}
+							if (
+								!read.ok ||
+								!hasLegacyCandidateIdentity(read.content, candidateId)
+							) {
+								return JSON.stringify({
+									success: false,
+									error:
+										'Refusing to revoke: legacy promotion target does not identify this candidate. File and record left unchanged; inspect the generated skill owner and reconcile the stale candidate record manually.',
+								});
+							}
+						}
+					}
+
+					verifiedTargets.push({ lexicalTarget, recordedHash });
 				}
 
-				// Containment (lexical): outside absolute paths and traversal are
-				// rejected even when the file is missing.
-				const rootLexical = generatedSkillRoot(directory);
-				if (!isStrictlyInside(rootLexical, lexicalTarget)) {
-					return JSON.stringify({
-						success: false,
-						error: `Refusing to revoke: promotion target escapes the generated-skill root (${lexicalTarget})`,
-					});
-				}
-
-				// Target inspection (F-003/FB-210). lstat does NOT follow the
-				// final component, so a symlink sitting at the promoted path is
-				// detected directly; only ENOENT authorizes the idempotent
-				// "missing file" success — any other inspection error or a
-				// non-regular file refuses the revoke (no unlink, verdict
-				// unchanged).
-				const targetProbe = await _internals.lstatTarget(lexicalTarget);
-				if (targetProbe.kind === 'symlink') {
-					return JSON.stringify({
-						success: false,
-						error: `Refusing to revoke: promotion target is a symlink (${lexicalTarget}). File and candidate left unchanged.`,
-					});
-				}
-				if (targetProbe.kind === 'other') {
-					return JSON.stringify({
-						success: false,
-						error: `Refusing to revoke: promotion target is not a regular file (${lexicalTarget}). File and candidate left unchanged.`,
-					});
-				}
-				if (targetProbe.kind === 'error') {
-					return JSON.stringify({
-						success: false,
-						error: `Refusing to revoke: promotion target could not be inspected (${targetProbe.code ?? 'unknown error'}). File and candidate left unchanged.`,
-					});
-				}
-				const fileExists = targetProbe.kind === 'file';
-
-				if (fileExists) {
-					const realRoot = await fsp
-						.realpath(rootLexical)
-						.catch(() => rootLexical);
-					let canonicalTarget: string;
+				// Validate every target before deleting any. The helper repeats the
+				// identity check immediately before each unlink. The remaining
+				// check-to-unlink window is non-atomic on supported filesystems.
+				const removedPaths: string[] = [];
+				for (const { lexicalTarget, recordedHash } of verifiedTargets) {
 					try {
-						canonicalTarget = await fsp.realpath(lexicalTarget);
-					} catch {
+						const removed = await _internals.retireSkillFile(lexicalTarget, {
+							expectedDigest: recordedHash,
+							expectedCandidateId:
+								recordedHash === null ? candidateId : undefined,
+						});
+						if (removed) removedPaths.push(lexicalTarget);
+					} catch (err) {
+						const message = err instanceof Error ? err.message : String(err);
 						return JSON.stringify({
 							success: false,
-							error: `Failed to revoke candidate: cannot resolve promotion target ${lexicalTarget}`,
+							candidate_id: candidateId,
+							skill_file_removed: removedPaths.length > 0,
+							removed_count: removedPaths.length,
+							removed_paths: removedPaths.slice(0, 16),
+							error: `Revoke stopped after removing ${removedPaths.length} skill file(s); candidate record left at '${candidate.evaluation_verdict}' for a retry. ${message}`,
 						});
-					}
-					// Symlink/junction escapes resolve outside the generated root.
-					if (!isStrictlyInside(realRoot, canonicalTarget)) {
-						return JSON.stringify({
-							success: false,
-							error: `Refusing to revoke: promotion target resolves outside the generated-skill root (${canonicalTarget})`,
-						});
-					}
-					// Refuse to unlink bytes that no longer match the recorded
-					// promotion hash — the artifact may have been modified after
-					// approval; the file AND the candidate verdict stay unchanged.
-					if (recordedHash !== null) {
-						const read = await readTargetBounded(
-							lexicalTarget,
-							PROMOTED_ARTIFACT_MAX_BYTES,
-						);
-						if (!read.ok && read.reason === 'oversize') {
-							return JSON.stringify({
-								success: false,
-								error: `Refusing to revoke: promotion target exceeds the ${PROMOTED_ARTIFACT_MAX_BYTES}-byte verification bound`,
-							});
-						}
-						if (!read.ok) {
-							return JSON.stringify({
-								success: false,
-								error:
-									'Failed to revoke candidate: promotion target is unreadable',
-							});
-						}
-						const digest = computeArtifactDigest(read.content);
-						if (digest !== recordedHash) {
-							return JSON.stringify({
-								success: false,
-								error:
-									'Refusing to revoke: the file at the structured target does not match the recorded promoted content hash (possible post-approval modification). File left in place; candidate left promoted.',
-							});
-						}
 					}
 				}
-
-				// Unlink the LEXICAL promoted path (MSP-001), not its
-				// canonicalized form: the final component is not a symlink
-				// (refused above) and canonical containment passed, so the
-				// lexical path names exactly the verified file.
-				//
-				// RESIDUAL WINDOW, honestly stated: the verify→unlink gap is
-				// NOT atomic. A writer that swaps the file between the digest
-				// check above and this unlink deletes the replacement. We do
-				// not claim atomicity we cannot provide on any supported
-				// platform; the generated-skill root is assumed single-writer
-				// during a revoke.
-				// Identity-guarded removal (#3951 AC6): pass the SAME recorded
-				// digest verified above so the guard inside retireSkillFile can
-				// refuse when the file at the lexical path is no longer the
-				// verified bytes (delayed-revoke/replacement interleaving).
-				// A refusal returns BEFORE any record mutation — no revoked
-				// audit entry is written for a file we did not remove.
-				const skillFileRemoved = await _internals.retireSkillFile(
-					lexicalTarget,
-					{ expectedDigest: recordedHash },
-				);
+				// The foreign owner's file is deliberately retained. Recheck it
+				// immediately before changing this record, so a replacement during
+				// removal cannot silently become an orphaned former-owner artifact.
+				for (const foreignPath of foreignOwnedPaths) {
+					const probe = await _internals.lstatTarget(foreignPath);
+					if (probe.kind === 'missing') continue;
+					const read =
+						probe.kind === 'file'
+							? await readTargetBounded(
+									foreignPath,
+									PROMOTED_ARTIFACT_MAX_BYTES,
+								)
+							: null;
+					if (
+						!read?.ok ||
+						!(await isVerifiedForeignPromotion(
+							store,
+							directory,
+							candidateId,
+							foreignPath,
+							read.content,
+						))
+					) {
+						return JSON.stringify({
+							success: false,
+							candidate_id: candidateId,
+							removed_count: removedPaths.length,
+							removed_paths: removedPaths.slice(0, 16),
+							error:
+								'Foreign-owned promotion target changed during revoke. Candidate verdict unchanged; inspect the file before retrying.',
+						});
+					}
+				}
+				const skillFileRemoved = removedPaths.length > 0;
 
 				// Build audit record
 				const timestamp = _internals.getTimestamp();
@@ -532,7 +784,7 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					verdict: 'revoked' as const,
 					timestamp,
 					actor: 'user',
-					reason: `Revoked: ${reason}. ${skillFileRemoved ? 'Skill file removed.' : 'Skill file was already absent.'}`,
+					reason: `Revoked: ${reason}. ${skillFileRemoved ? 'Skill file removed.' : foreignOwnedPaths.length > 0 ? 'Replacement owner skill file retained.' : 'Skill file was already absent.'}`,
 				};
 
 				// Update candidate: set verdict to revoked and append history.
@@ -543,11 +795,25 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 				// blanket "failed" that hides what DID happen.
 				let updated: ExternalSkillCandidate | null;
 				try {
-					updated = await store.update(candidateId, {
-						evaluation_verdict: 'revoked',
-						evaluation_history: [historyEntry],
-					});
+					updated = await store.update(
+						candidateId,
+						{
+							evaluation_verdict: 'revoked',
+							evaluation_history: [historyEntry],
+						},
+						{ expectedVerdict: candidate.evaluation_verdict },
+					);
 				} catch (updateErr) {
+					if (updateErr instanceof CandidateVerdictMismatchError) {
+						return JSON.stringify({
+							success: false,
+							candidate_id: candidateId,
+							skill_file_removed: skillFileRemoved,
+							removed_count: removedPaths.length,
+							removed_paths: removedPaths.slice(0, 16),
+							error: `Candidate verdict changed to '${updateErr.actualVerdict}' during revoke; inspect the current record before retrying. Skill file removal outcome: ${skillFileRemoved ? 'removed' : 'not removed'}.`,
+						});
+					}
 					const updateMessage =
 						updateErr instanceof Error ? updateErr.message : String(updateErr);
 					return JSON.stringify({
@@ -579,6 +845,8 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					candidate_id: updated.id,
 					evaluation_verdict: 'revoked',
 					skill_file_removed: skillFileRemoved,
+					foreign_owned_files_retained: foreignOwnedPaths.length,
+					foreign_owned_paths: foreignOwnedPaths.slice(0, 16),
 				});
 			} catch (err) {
 				// Keep identity-guard refusals distinct from operational failures:
