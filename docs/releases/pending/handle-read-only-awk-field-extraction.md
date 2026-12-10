@@ -16,14 +16,17 @@ fail-closed — no classifier change — but is now actionable.
 
 - **Incident pins + authority controls:** `tests/unit/hooks/guardrails-shell-write-awk-eval-3648.test.ts`
   pins the incident's exact reproduction command, the denial's first sentence,
-  the actionable alternative, and the exact expected output `alpha` (pinned
-  through the client-side literal parse the supported route relies on). End-to-end
+  and the actionable alternative text. The host `grep`/`read` tools do not pass
+  through the shell-write gate and are not driven by these tests. End-to-end
   controls drive the real `tool.execute.before` adapter over trusted synthetic
-  fixtures — stdin and fixture-file input, no match, malformed input, no write
-  scope, eligible and ineligible roles, and composed requests with an
-  independently denied operation — asserting the extraction is admitted as an
-  ordinary read while every independent shell/file-authority check stays in
-  force and the input + working tree are left unchanged.
+  fixtures — piped and fixture-file shell `grep` shapes, malformed input, no
+  write scope, read-only and write-capable roles, and a composed request whose
+  extraction half is admitted while the appended inline eval is denied by the
+  eval arm at an in-scope cwd — asserting the shell read shapes are admitted
+  while every independent shell/file-authority check stays in force. Each
+  eval-denial control runs as a scope-less role so the eval arm, not the cwd
+  scope check, is the gate that denies; guard processing leaves the synthetic
+  input and working tree unchanged (the gate never executes the command).
 
 - **Installed-package smoke:** `scripts/package-smoke.mjs` now exercises the
   installed guard's handling of the incident in a fresh install outside the
@@ -31,7 +34,12 @@ fail-closed — no classifier change — but is now actionable.
   incident sentence and the actionable alternative, no mutation). A standalone
   host-level harness, `scripts/repro-3648-host-smoke.mjs`, records the same
   evidence with host identity, exact commands, and outputs
-  (`bun scripts/repro-3648-host-smoke.mjs`).
+  (`bun scripts/repro-3648-host-smoke.mjs`; portable across POSIX and Windows).
+  The advice names the host `grep`/`read` tools as the intended route; this
+  change does not assert those tools are available in every session state.
+
+- **Explain surface:** `/swarm guardrail explain` renders the same read-only
+  extraction advice for the inline-eval denial.
 
 - **Docs:** `docs/shell-write-detection.md` documents the awk inline-eval
   denial, the fail-closed rationale, and the supported read-only alternative.

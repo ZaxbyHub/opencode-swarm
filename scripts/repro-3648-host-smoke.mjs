@@ -16,8 +16,10 @@
  *   1. `npm pack` the built worktree (prepare lifecycle rebuilds dist).
  *   2. `npm install` the tarball into a throwaway directory under os.tmpdir()
  *      — outside the clone, the plan's "isolated environment".
- *   3. Live supported-route demonstration: `grep '^| ' plan-rows.md` (an
- *      admitted read) + client-side literal field parse → `alpha`.
+ *   3. Illustration of the supported route's data shape: the record filter
+ *      (`| ` prefix) and a client-side literal field parse over the fixture,
+ *      done here in Node (the host `grep`/`read` tools are not driven by this
+ *      harness; this step documents the shape, it does not prove the gate).
  *   4. The guard-extraction-probe — single-sourced in
  *      `scripts/guard-extraction-probe.mjs`, which both this harness and
  *      `scripts/package-smoke.mjs` import, so the two entry points exercise
@@ -32,18 +34,21 @@
  *
  * Run from the repository root:  bun scripts/repro-3648-host-smoke.mjs
  * (or: node scripts/repro-3648-host-smoke.mjs — the probe runs under the
- * same runtime that launched this harness). Requires npm on PATH; developed
- * and verified on macOS, Linux expected to behave identically.
+ * same runtime that launched this harness). Portable across POSIX and
+ * Windows: npm is resolved as an array-form argv (bundled npm-cli.js, then
+ * $npm_execpath — the scripts/repro-2910-v2-host.mjs precedent) and no
+ * POSIX-only binaries (uname/mkdir/grep) are spawned.
  */
 
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { arch, platform, release, tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -52,6 +57,36 @@ import { GUARD_EXTRACTION_PROBE_SOURCE } from './guard-extraction-probe.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const scratch = mkdtempSync(path.join(tmpdir(), 'swawk-host-smoke-'));
 const TIMEOUT = 600_000;
+
+/**
+ * Resolve an array-form-spawnable npm argv (same idiom as
+ * scripts/repro-2910-v2-host.mjs resolveNpmArgv): the npm CLI JS bundled with
+ * the running Node, then $npm_execpath; a bare `npm` only off win32.
+ */
+function resolveNpmArgv() {
+	const candidates = [
+		path.join(
+			path.dirname(process.execPath),
+			'node_modules',
+			'npm',
+			'bin',
+			'npm-cli.js',
+		),
+	];
+	const execPath = process.env.npm_execpath;
+	if (execPath && /\.(m?js|cjs)$/.test(execPath)) candidates.push(execPath);
+	for (const cliJs of candidates) {
+		if (existsSync(cliJs)) return [process.execPath, cliJs];
+	}
+	if (process.platform === 'win32') return [process.execPath, candidates[0]];
+	return ['npm'];
+}
+
+const NPM = resolveNpmArgv();
+
+function npm(args, opts = {}) {
+	return run(NPM[0], [...NPM.slice(1), ...args], opts);
+}
 
 function run(command, args, opts = {}) {
 	const r = spawnSync(command, args, {
@@ -75,10 +110,10 @@ function run(command, args, opts = {}) {
 try {
 	// Host identity record (task 2.1 evidence requirement).
 	run(process.execPath, ['--version']);
-	run('uname', ['-sm']);
+	console.log(`host: ${platform()} ${release()} ${arch()}`);
 
 	// 1. Pack the built worktree (prepare lifecycle rebuilds dist if stale).
-	run('npm', ['pack', '--pack-destination', scratch]);
+	npm(['pack', '--pack-destination', scratch]);
 	const version = JSON.parse(
 		readFileSync(path.join(ROOT, 'package.json'), 'utf8'),
 	).version;
@@ -87,37 +122,37 @@ try {
 
 	// 2. Fresh install outside the clone.
 	const installDir = path.join(scratch, 'install');
-	run('mkdir', ['-p', installDir]);
+	mkdirSync(installDir, { recursive: true });
 	writeFileSync(
 		path.join(installDir, 'package.json'),
 		'{"name":"swawk-host-smoke","version":"1.0.0","private":true}\n',
 	);
-	run('npm', ['install', '--no-audit', '--no-fund', tgz], { cwd: installDir });
+	npm(['install', '--no-audit', '--no-fund', tgz], { cwd: installDir });
 
 	// 3. Probe project with the authorised fixture input.
 	const projectDir = path.join(installDir, 'probe-project');
-	run('mkdir', ['-p', projectDir]);
+	mkdirSync(projectDir, { recursive: true });
 	writeFileSync(
 		path.join(projectDir, 'plan-rows.md'),
 		'| `alpha` | example |\nignored\n',
 	);
 
-	// 4. Supported-route extraction, live, with printed output: the record
-	//    filter through grep (admitted shell read) + client-side literal
-	//    field parse — the exact route the denial points to.
-	const g = run('grep', ['^| ', 'plan-rows.md'], { cwd: projectDir });
-	const records = g.stdout.split('\n').filter((l) => l.length > 0);
+	// 4. Shape of the supported route, done in Node: record filter (`| `
+	//    prefix, what `grep '^| '` returns) + client-side literal field parse.
+	const records = readFileSync(path.join(projectDir, 'plan-rows.md'), 'utf8')
+		.split('\n')
+		.filter((l) => l.startsWith('| '));
 	const fields = records
 		.filter((l) => l.startsWith('| '))
 		.map((l) => l.split('`')[1]);
-	console.log('SUPPORTED-ROUTE records (grep ^| ):', JSON.stringify(records));
+	console.log('SUPPORTED-ROUTE records (prefix `| `):', JSON.stringify(records));
 	console.log(
 		'CLIENT-SIDE literal field parse (split on backtick, field 2):',
 		JSON.stringify(fields),
 	);
 	if (JSON.stringify(fields) !== '["alpha"]') {
 		throw new Error(
-			'supported route did not yield ["alpha"]: ' + JSON.stringify(fields),
+			'fixture parse did not yield ["alpha"]: ' + JSON.stringify(fields),
 		);
 	}
 

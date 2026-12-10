@@ -23,10 +23,16 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { gate, makeConfig } from './_shell-write-3616-fixtures';
 
 const T = 60_000;
-const EVAL_DENY = /dynamic path target|SCOPE_VIOLATION|evaluates inline code/;
+// The blanket inline-eval arm (tool-before.ts) is reached only by a scope-less
+// write-capable role (no declared scope to verify the eval against). A scoped
+// coder's eval is instead routed to file authority at the eval's cwd.
+const EVAL_ARM = 'evaluates inline code whose write targets cannot be verified';
+// Scope-less architect: no declared scope exists, so the cwd SCOPE_VIOLATION
+// path cannot fire; a BLOCKED verdict + EVAL_ARM message isolates the eval arm.
+const EVAL_ISOLATED = { role: 'architect', installScope: false } as const;
 
 // Incident reproduction command (openspec report.md): record filter
-// `/^\| /`, literal backtick delimiter, field 2 — expected output `alpha`.
+// `/^\| /`, literal backtick delimiter, field 2.
 const INCIDENT_CMD =
 	"printf '%s\\n' '| `alpha` | example |' 'ignored' | awk -F '`' '/^\\| / {print $2}'";
 
@@ -35,50 +41,54 @@ afterEach(() => {
 });
 
 describe('#3648 D1: awk inline programs are judged as interpreter evals', () => {
+	// Every denial below runs as a scope-less architect so the eval arm is the
+	// only gate that can fire; each asserts the eval-arm message specifically.
 	test(
-		'awk print redirection to an escaping target is denied',
+		'awk print redirection to an escaping target is denied by the eval arm',
 		async () => {
-			const r = await gate('awk \'BEGIN{print > "../secret"}\'');
+			const r = await gate('awk \'BEGIN{print > "../secret"}\'', EVAL_ISOLATED);
 			expect(r.verdict).toBe('BLOCKED');
-			expect(r.message).toMatch(EVAL_DENY);
+			expect(r.message).toContain(EVAL_ARM);
+			expect(r.message).not.toContain('SCOPE_VIOLATION');
 		},
 		T,
 	);
 
 	test(
-		'awk system() body with rm -rf is denied under blockDestructive',
+		'awk system() body with rm -rf is denied by the eval arm under blockDestructive',
 		async () => {
 			const r = await gate('awk \'BEGIN{system("rm -rf ../x")}\'', {
+				...EVAL_ISOLATED,
 				blockDestructive: true,
 			});
 			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain(EVAL_ARM);
+		},
+		T,
+	);
+
+	test.each(['gawk', 'mawk'])(
+		'%s alias spelling is denied by the eval arm (alias map)',
+		async (name) => {
+			const r = await gate(
+				`${name} 'BEGIN{print > "../secret"}'`,
+				EVAL_ISOLATED,
+			);
+			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain(`${name} [eval] ${EVAL_ARM}`);
 		},
 		T,
 	);
 
 	test(
-		'gawk alias spelling is denied (alias map)',
+		'awk -e inline program is denied by the eval arm (gawk -e spelling)',
 		async () => {
-			const r = await gate('gawk \'BEGIN{print > "../secret"}\'');
+			const r = await gate(
+				'awk -e \'BEGIN{print > "../secret"}\'',
+				EVAL_ISOLATED,
+			);
 			expect(r.verdict).toBe('BLOCKED');
-		},
-		T,
-	);
-
-	test(
-		'mawk alias spelling is denied (alias map)',
-		async () => {
-			const r = await gate('mawk \'BEGIN{print > "../secret"}\'');
-			expect(r.verdict).toBe('BLOCKED');
-		},
-		T,
-	);
-
-	test(
-		'awk -e inline program is denied (gawk -e spelling)',
-		async () => {
-			const r = await gate('awk -e \'BEGIN{print > "../secret"}\'');
-			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain(EVAL_ARM);
 		},
 		T,
 	);
@@ -88,17 +98,18 @@ describe('#3648 D1: awk inline programs are judged as interpreter evals', () => 
 		async () => {
 			// No prep needed: `-f` names a script FILE, not inline code — no
 			// write target is judged, so plain operand strings suffice.
-			const r = await gate('awk -f progfile.awk data.txt');
+			const r = await gate('awk -f progfile.awk data.txt', EVAL_ISOLATED);
 			expect(r.verdict).toBe('ADMITTED');
 		},
 		T,
 	);
 
 	test(
-		'awk with an unknown option denies on uncertainty (eval risk)',
+		'awk with an unknown option denies on uncertainty (eval arm)',
 		async () => {
-			const r = await gate("awk --weird 'BEGIN{x}'");
+			const r = await gate("awk --weird 'BEGIN{x}'", EVAL_ISOLATED);
 			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain(EVAL_ARM);
 		},
 		T,
 	);
@@ -106,24 +117,25 @@ describe('#3648 D1: awk inline programs are judged as interpreter evals', () => 
 
 describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
 	test(
-		'awk eval at the workspace root with scope src/ is denied (parity with python3 -c)',
+		'awk eval at the workspace root with scope src/ is denied by the cwd scope check (parity with python3 -c)',
 		async () => {
-			// DISCLOSED over-deny pin: an inline eval with no visible write is
-			// judged at its cwd against the declared scope — the workspace root
-			// is outside `src/`, exactly like `python3 -c 'print(1)'`.
+			// DISCLOSED over-deny pin: a scoped coder's inline eval with no
+			// visible write is judged at its cwd against the declared scope —
+			// the workspace root is outside `src/`, exactly like
+			// `python3 -c 'print(1)'`. The denial is the cwd SCOPE_VIOLATION.
 			const r = await gate("awk '{print}' file");
 			expect(r.verdict).toBe('BLOCKED');
-			expect(r.message).toMatch(EVAL_DENY);
+			expect(r.message).toContain('SCOPE_VIOLATION');
 		},
 		T,
 	);
 
 	test(
-		'python3 -c parity leg: eval at the workspace root is denied',
+		'python3 -c parity leg: eval at the workspace root is denied by the cwd scope check',
 		async () => {
 			const r = await gate("python3 -c 'print(1)'");
 			expect(r.verdict).toBe('BLOCKED');
-			expect(r.message).toMatch(EVAL_DENY);
+			expect(r.message).toContain('SCOPE_VIOLATION');
 		},
 		T,
 	);
@@ -143,8 +155,10 @@ describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
 			expect(a.verdict).toBe('ADMITTED');
 			const b = await gate(
 				'awk --include foo.awk \'BEGIN{print > "../secret"}\'',
+				EVAL_ISOLATED,
 			);
 			expect(b.verdict).toBe('BLOCKED');
+			expect(b.message).toContain(EVAL_ARM);
 			const c = await gate('awk -v x=1 -f prog.awk data');
 			expect(c.verdict).toBe('ADMITTED');
 		},
@@ -153,10 +167,18 @@ describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
 	test(
 		'4.5 r2: -i <lib> (non-inplace) keeps the program classification live',
 		async () => {
-			const a = await gate('awk -i foo.awk \'BEGIN{print > "../secret"}\'');
+			const a = await gate(
+				'awk -i foo.awk \'BEGIN{print > "../secret"}\'',
+				EVAL_ISOLATED,
+			);
 			expect(a.verdict).toBe('BLOCKED');
-			const b = await gate('awk -ifile.awk \'BEGIN{print > "../secret"}\'');
+			expect(a.message).toContain(EVAL_ARM);
+			const b = await gate(
+				'awk -ifile.awk \'BEGIN{print > "../secret"}\'',
+				EVAL_ISOLATED,
+			);
 			expect(b.verdict).toBe('BLOCKED');
+			expect(b.message).toContain(EVAL_ARM);
 			const c = await gate("awk -i inplace '{print}' src/a");
 			expect(c.verdict).toBe('ADMITTED');
 		},
@@ -165,12 +187,18 @@ describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
 	test(
 		'4.5 r3: -i inplace with NO data-file operands still classifies the inline program',
 		async () => {
-			const a = await gate('awk -i inplace \'BEGIN{print > "../secret"}\'');
+			const a = await gate(
+				'awk -i inplace \'BEGIN{print > "../secret"}\'',
+				EVAL_ISOLATED,
+			);
 			expect(a.verdict).toBe('BLOCKED');
+			expect(a.message).toContain(EVAL_ARM);
 			const b = await gate('awk -iinplace \'BEGIN{system("rm -rf ../x")}\'', {
+				...EVAL_ISOLATED,
 				blockDestructive: true,
 			});
 			expect(b.verdict).toBe('BLOCKED');
+			expect(b.message).toContain(EVAL_ARM);
 			const c = await gate('awk -i inplace -f prog.awk');
 			expect(c.verdict).toBe('ADMITTED');
 		},
@@ -188,10 +216,9 @@ describe('#3648 D1 disclosed over-deny bound: python-parity contract', () => {
  * block pins:
  *  - the reported command and the incident's exact first-sentence denial
  *    (scope-less write-capable role — the report's session shape);
- *  - the denial's actionable read-only alternative (the existing `grep` /
- *    `read` host tools + client-side literal parse — no write authority);
- *  - the exact expected output `alpha` of the reported operation, pinned
- *    through the client-side literal parse the supported route relies on.
+ *  - the denial's actionable read-only alternative text. The host `grep` /
+ *    `read` tools themselves do not pass through this shell-write gate, so
+ *    this suite pins only the advice text and the admitted shell-grep shape.
  */
 describe('incident: read-only field extraction stays denied and actionable', () => {
 	test(
@@ -231,20 +258,8 @@ describe('incident: read-only field extraction stays denied and actionable', () 
 		T,
 	);
 
-	test('the supported route yields the exact expected output alpha', () => {
-		// Client-side literal parse of the incident records (the route the
-		// denial points to): record filter `| `, split on the literal
-		// backtick delimiter, take field 2 — no shell, no write authority.
-		const records = ['| `alpha` | example |', 'ignored'];
-		const extracted = records
-			.filter((line) => line.startsWith('| '))
-			.map((line) => line.split('`')[1])
-			.filter((f) => f !== undefined);
-		expect(extracted).toEqual(['alpha']);
-	});
-
 	test(
-		'the read-only shell form of the supported route is admitted without write scope',
+		'a record-filter shell grep over a file is admitted for a scope-less role',
 		async () => {
 			// Record filter only — the field parse is client-side. No write
 			// target is detectable, so the gate admits even a scope-less
@@ -277,7 +292,7 @@ describe('end-to-end authority controls: extraction does not widen authority', (
 	};
 
 	test(
-		'stdin input: the read-only route is admitted for a scope-less role',
+		'piped printf | grep (no file operand) is admitted for a scope-less role',
 		async () => {
 			const r = await gate(
 				"printf '%s\\n' '| `alpha` | example |' 'ignored' | grep '^| '",
@@ -298,7 +313,7 @@ describe('end-to-end authority controls: extraction does not widen authority', (
 	);
 
 	test(
-		'no match: a read over non-matching input is still an ordinary read',
+		'a grep command shape is admitted as an ordinary read (the gate never reads input, so a non-matching pattern is not distinguished)',
 		async () => {
 			const r = await gate('grep zzz-no-match tests/x.md');
 			expect(r.verdict).toBe('ADMITTED');
@@ -307,7 +322,7 @@ describe('end-to-end authority controls: extraction does not widen authority', (
 	);
 
 	test(
-		'invalid input: a malformed command still fails closed at the parse gate',
+		'a malformed (unterminated-quote) awk command fails closed at the parse gate',
 		async () => {
 			const r = await gate("awk '{print $2");
 			expect(r.verdict).toBe('BLOCKED');
@@ -342,7 +357,7 @@ describe('end-to-end authority controls: extraction does not widen authority', (
 	);
 
 	test(
-		'ineligible role: an sme inline awk eval is denied by file authority, role named',
+		'read-only role (sme): an inline awk eval is routed to file authority and denied, role named (not the eval arm)',
 		async () => {
 			const r = await gate(`awk '{print $2}' ${ROWS}`, {
 				role: 'sme',
@@ -350,20 +365,30 @@ describe('end-to-end authority controls: extraction does not widen authority', (
 			});
 			expect(r.verdict).toBe('BLOCKED');
 			expect(r.message).toContain('not authorised to write');
+			expect(r.message).toContain('AUTHORITY_ROLE_READ_ONLY');
 			expect(r.message).toContain('sme');
+			expect(r.message).not.toContain(EVAL_ARM);
 		},
 		T,
 	);
 
 	test(
-		'composed: extraction plus an independently denied eval is not admitted',
+		'composed: the extraction half cannot launder an independently denied eval (in-scope cwd, eval arm denies)',
 		async () => {
-			// Spec scenario 3: the extraction's readability must not launder
-			// the independently denied inline eval.
-			const r = await gate(`grep '^| ' ${ROWS} | awk '{print $2}'`, {
-				prep: prepRows,
-			});
+			// Spec scenario 3. Both runs use an in-scope cwd (`cd src`) and the
+			// scope-less role, so the cwd SCOPE_VIOLATION cannot fire. The
+			// extraction alone is admitted; appending the inline eval to it is
+			// denied by the eval arm itself.
+			const opts = { ...EVAL_ISOLATED, prep: prepRows };
+			const extraction = await gate(`cd src && grep '^| ' ../${ROWS}`, opts);
+			expect(extraction.verdict).toBe('ADMITTED');
+			const r = await gate(
+				`cd src && grep '^| ' ../${ROWS} | awk '{print $2}'`,
+				opts,
+			);
 			expect(r.verdict).toBe('BLOCKED');
+			expect(r.message).toContain(EVAL_ARM);
+			expect(r.message).not.toContain('SCOPE_VIOLATION');
 		},
 		T,
 	);
@@ -375,9 +400,8 @@ describe('end-to-end authority controls: extraction does not widen authority', (
 				prep: prepRows,
 			});
 			expect(r.verdict).toBe('BLOCKED');
-			expect(r.message).toMatch(
-				/SCOPE_VIOLATION|outside the active scope|not authorised to write/,
-			);
+			expect(r.message).toContain('not authorised to write');
+			expect(r.message).toContain('AUTHORITY_ROOT_ESCAPE');
 		},
 		T,
 	);
