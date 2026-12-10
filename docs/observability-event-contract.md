@@ -1191,7 +1191,7 @@ sequence #2030–#2051.
   missing lineage remains explicitly missing.
 - **The guardrail audit log has no `callID`.** `src/hooks/guardrails/audit-log.ts:60-131`
   has no field matching the `callID` that `background-delegations.jsonl` uses
-  as its join key (`src/background/pending-delegations.ts:331`), so a guardrail decision
+  as its join key (`src/background/pending-delegations.ts:457`), so a guardrail decision
   cannot be joined to the delegation it occurred inside. See §6 row 10.
 - **`TrajectoryEntry` is declared twice, and the two declarations have
   drifted.** `src/hooks/trajectory-logger.ts:45-64` requires `tool`,

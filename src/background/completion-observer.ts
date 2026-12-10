@@ -72,6 +72,8 @@ import {
 	clearLegacyCoderSettlementTransferPending,
 	type DurableIngestionOutcome,
 	findDelegationForCompletion,
+	formatBackgroundCompletionAdvisory,
+	formatIngestionAbandonedOutcome,
 	initializeTerminalCloseout,
 	isIngestionRedriveExhausted,
 	isTerminalCloseoutStepPending,
@@ -943,17 +945,10 @@ export function createBackgroundCompletionObserver(opts: {
 					await maintainBackgroundDelegations(directory, {
 						lockTimeoutMs: 1_000,
 						reason: 'trusted-terminal',
-						onLegacyCoderSettlementReconciled: reconcilePending,
+						onLegacyCoderSettlementReconciled: replayLegacyCoderSettlement,
 						onLegacyCoderSettlementAdvisoryReplaced:
 							notifyLegacyCoderSettlementAdvisoryReplaced,
-						onTerminalCloseoutPending: async (pendingRecord) => {
-							if (
-								inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)
-							) {
-								return;
-							}
-							await reconcilePending(pendingRecord);
-						},
+						onTerminalCloseoutPending: redriveTerminalCloseout,
 					});
 				} catch {
 					// observation only; another maintenance point will finish
@@ -1621,7 +1616,11 @@ export function createBackgroundCompletionObserver(opts: {
 					// then ages and the stale sweep regains authority over it.
 					// Journal-gated: without a journal this pass the give-up is
 					// deferred to recovery instead of forging a fragment journal.
-					const exhaustedReason = `ingestion abandoned after ${MAX_INGESTION_REDRIVE_ATTEMPTS} failed attempts; re-dispatch the task if its result is still needed`;
+					// Round 3 (N-2): the one abandoned-ingestion outcome, shared
+					// with the store-side closeout re-drive give-up.
+					const exhaustedReason = formatIngestionAbandonedOutcome(
+						MAX_INGESTION_REDRIVE_ATTEMPTS,
+					);
 					logger.warn(
 						`[background] ingestion for ${record.correlationId} exhausted its re-drive budget; marking ingestion_commit failed`,
 					);
@@ -1908,16 +1907,7 @@ export function createBackgroundCompletionObserver(opts: {
 								skipLegacyCoderSettlementReconciliation: legacyTransferPending,
 								onLegacyCoderSettlementAdvisoryReplaced:
 									notifyLegacyCoderSettlementAdvisoryReplaced,
-								onTerminalCloseoutPending: async (pendingRecord) => {
-									if (
-										inFlightCloseoutCorrelationIds.has(
-											pendingRecord.correlationId,
-										)
-									) {
-										return;
-									}
-									await reconcilePending(pendingRecord);
-								},
+								onTerminalCloseoutPending: redriveTerminalCloseout,
 							});
 						} catch {
 							// observation only; the facts ring records it
@@ -2270,19 +2260,55 @@ export function createBackgroundCompletionObserver(opts: {
 		}
 	};
 
+	/**
+	 * r13 audit repair (P0-3) + Z43: the ONE terminal-closeout re-drive body,
+	 * shared by the registered maintenance reconciler and the trusted-terminal
+	 * / ingestion-rejection maintenance overrides. It resolves `'skipped'` —
+	 * and the shared choke point (`reconcileTerminalCloseouts`) does NOT charge
+	 * the journal's bounded re-drive budget — when it deliberately does not
+	 * replay: the record is in flight in this observer right now, or another
+	 * replay holds the single-flight slot (`reconcilePending` would return
+	 * without replaying). Every replay that does run is charged there, so the
+	 * bound holds on every maintenance path, not only the registered one.
+	 */
+	const redriveTerminalCloseout = async (
+		pendingRecord: BackgroundDelegationRecord,
+	): Promise<'skipped' | undefined> => {
+		if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
+			return 'skipped';
+		}
+		if (replayInProgress) return 'skipped';
+		await reconcilePending(pendingRecord);
+		return undefined;
+	};
+
+	/**
+	 * Z43: the legacy coder-settlement replay body. Same skip rules as
+	 * {@link redriveTerminalCloseout} — a record in flight in this observer, or
+	 * a busy single-flight slot, resolves `'skipped'` so the maintenance pass
+	 * does not charge the closeout re-drive budget for a replay that never ran.
+	 */
+	const replayLegacyCoderSettlement = async (
+		pendingRecord: BackgroundDelegationRecord,
+	): Promise<boolean | 'skipped'> => {
+		if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
+			return 'skipped';
+		}
+		if (replayInProgress) return 'skipped';
+		return reconcilePending(pendingRecord);
+	};
+
 	if (config.enabled) {
-		registerLegacyCoderSettlementReconciler(directory, reconcilePending);
+		registerLegacyCoderSettlementReconciler(
+			directory,
+			replayLegacyCoderSettlement,
+		);
 		// r13 audit repair (P0-3): register the terminal-closeout reconciler so
 		// maintenance passes (admission, status, background-maintenance) re-drive
 		// crashed closeouts WITHOUT depending on a new host completion event.
 		// The in-flight guard prevents re-entering a record this observer is
 		// currently processing live.
-		registerTerminalCloseoutReconciler(directory, async (pendingRecord) => {
-			if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
-				return;
-			}
-			await reconcilePending(pendingRecord);
-		});
+		registerTerminalCloseoutReconciler(directory, redriveTerminalCloseout);
 	}
 
 	const prepareAdvisories = async (
@@ -3375,9 +3401,7 @@ async function establishBackgroundAdvisory(
 	outcome: string,
 	putAdvisory: typeof putPendingBackgroundAdvisory,
 ): Promise<AdvisoryEstablishment> {
-	const message =
-		`[BACKGROUND COMPLETION ${eventId}] ${record.normalizedAgent} task ` +
-		`${taskLabel(record)} ${outcome}.`;
+	const message = formatBackgroundCompletionAdvisory(record, eventId, outcome);
 	const input = {
 		eventId,
 		parentSessionId: record.parentSessionId,

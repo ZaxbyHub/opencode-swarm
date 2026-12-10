@@ -29,6 +29,7 @@ import { createHash } from 'node:crypto';
 import {
 	appendDelegationTransition,
 	findByCorrelationId,
+	initializeTerminalCloseout,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations.js';
 import { recordPrReviewValidationBatch } from '../../../src/hooks/pr-workflow-gate.js';
@@ -142,6 +143,44 @@ function installCompletedSession(transcriptText: string): void {
 	});
 }
 
+/**
+ * Seed the stale/liveness lane, then run the later collection pass whose
+ * completed transcript supersedes it. `beforeCollect` runs against the seeded
+ * terminal record just before the collection.
+ */
+async function supersedeViaLaterCollection(
+	beforeCollect?: () => Promise<void>,
+): Promise<void> {
+	await establishReviewPrerequisites();
+	await recordPrReviewValidationBatch(
+		tempDir,
+		SESSION_ID,
+		'reviewer',
+		[
+			{
+				laneId: LANE_ID,
+				workflowLane: LANE_ID,
+				reviewItemIds: [...ITEM_IDS],
+			},
+		],
+		{ batchId: BATCH_ID, prHeadSha: HEAD_SHA },
+	);
+	await seedLivenessTerminalLane();
+	const transcript = [
+		reviewed('C-0'),
+		reviewed('C-1'),
+		...ITEM_IDS.slice(2).map((id) => reviewed(id, 'DISPROVED')),
+	].join('\n');
+	installCompletedSession(transcript);
+	await beforeCollect?.();
+
+	await executeCollectLaneResults(
+		{ batch_id: BATCH_ID, wait: false },
+		tempDir,
+		{ sessionID: SESSION_ID },
+	);
+}
+
 beforeEach(() => {
 	setupPrWorkflowGateFixtures();
 	Object.assign(_internals, originalInternals);
@@ -155,33 +194,7 @@ afterEach(async () => {
 
 describe('AC32 — stale/liveness reviewer lane superseded by a later completed transcript (#3312)', () => {
 	test('a terminal stale/liveness reviewer record flips to completed with validated rows claimable', async () => {
-		await establishReviewPrerequisites();
-		await recordPrReviewValidationBatch(
-			tempDir,
-			SESSION_ID,
-			'reviewer',
-			[
-				{
-					laneId: LANE_ID,
-					workflowLane: LANE_ID,
-					reviewItemIds: [...ITEM_IDS],
-				},
-			],
-			{ batchId: BATCH_ID, prHeadSha: HEAD_SHA },
-		);
-		await seedLivenessTerminalLane();
-		const transcript = [
-			reviewed('C-0'),
-			reviewed('C-1'),
-			...ITEM_IDS.slice(2).map((id) => reviewed(id, 'DISPROVED')),
-		].join('\n');
-		installCompletedSession(transcript);
-
-		await executeCollectLaneResults(
-			{ batch_id: BATCH_ID, wait: false },
-			tempDir,
-			{ sessionID: SESSION_ID },
-		);
+		await supersedeViaLaterCollection();
 
 		const record = findByCorrelationId(tempDir, CORRELATION_ID);
 		expect(record).not.toBeNull();
@@ -199,5 +212,28 @@ describe('AC32 — stale/liveness reviewer lane superseded by a later completed 
 		// claim-first receipt admission applies).
 		expect(record?.result?.error).toBeUndefined();
 		expect(record?.result?.workflowLaneFailureClass).not.toBe('liveness');
+	});
+
+	test('the supersession drops a closeout journal fenced to the superseded liveness terminal (Z43)', async () => {
+		let staleEventId = '';
+		await supersedeViaLaterCollection(async () => {
+			staleEventId =
+				findByCorrelationId(tempDir, CORRELATION_ID)?.terminalResult?.eventId ??
+				'';
+			expect(
+				await initializeTerminalCloseout(
+					tempDir,
+					CORRELATION_ID,
+					staleEventId,
+					['delegation_end'],
+				),
+			).toBe(true);
+		});
+		const record = findByCorrelationId(tempDir, CORRELATION_ID);
+		expect(record?.status).toBe('completed');
+		expect(record?.terminalResult?.eventId).not.toBe(staleEventId);
+		// No orphaned journal (terminalEventId of the superseded terminal) may
+		// ride along with the new completed terminal.
+		expect(record?.closeout).toBeUndefined();
 	});
 });
