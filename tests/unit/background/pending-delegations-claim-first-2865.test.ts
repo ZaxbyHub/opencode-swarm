@@ -22,6 +22,7 @@ import {
 	buildBackgroundCompletionEventId,
 	claimTerminalResult,
 	findByCorrelationId,
+	initializeTerminalCloseout,
 	publishPrReviewResultReceipt,
 	recordPendingDelegation,
 } from '../../../src/background/pending-delegations.js';
@@ -289,6 +290,27 @@ describe('claim-first interleaving: a publish after a won claim settles the lane
 		const after = findByCorrelationId(directory, leg.child);
 		expect(after?.status).toBe('completed');
 		expect(after?.result?.error).toBeUndefined();
+	});
+
+	test('the admission drops a closeout journal fenced to the superseded stale terminal (Z43)', async () => {
+		const leg = await seedOpenLane(false);
+		const stale = await claimStaleTerminalFirst(leg);
+		const staleEventId = stale.terminalResult?.eventId ?? '';
+		expect(
+			await initializeTerminalCloseout(directory, leg.child, staleEventId, [
+				'delegation_end',
+			]),
+		).toBe(true);
+		expect(
+			findByCorrelationId(directory, leg.child)?.closeout?.terminalEventId,
+		).toBe(staleEventId);
+		expect((await publishLegReceipt(leg)).status).toBe('recorded');
+		const lane = findByCorrelationId(directory, leg.child);
+		expect(lane?.terminalResult?.status).toBe('completed');
+		expect(lane?.terminalResult?.eventId).not.toBe(staleEventId);
+		// No orphaned journal (terminalEventId of the superseded terminal) may
+		// ride along with the new terminal.
+		expect(lane?.closeout).toBeUndefined();
 	});
 
 	test('a degraded-output stale terminal is NOT admitted; the typed contract failure is preserved', async () => {

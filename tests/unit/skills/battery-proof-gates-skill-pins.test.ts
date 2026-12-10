@@ -51,13 +51,14 @@ describe('issue-tracer cluster-preflight + generator skill pins (#3605 AC2/AC3)'
 		);
 	}, 30_000);
 
-	test('issue-tracer version is 3.0.5 in the canonical and both shims (lockstep)', () => {
+	test('issue-tracer version is 3.1.0 in the canonical and both shims (lockstep)', () => {
+		// 3.1.0 (#3957): the ledger protocol that carries the gate dispatch record.
 		for (const relative of [
 			'.opencode/skills/issue-tracer/SKILL.md',
 			'.claude/skills/issue-tracer/SKILL.md',
 			'.agents/skills/issue-tracer/SKILL.md',
 		]) {
-			expect(read(relative)).toMatch(/^\s*version: 3\.0\.5\s*$/m);
+			expect(read(relative)).toMatch(/^\s*version: 3\.1\.0\s*$/m);
 		}
 	}, 30_000);
 });

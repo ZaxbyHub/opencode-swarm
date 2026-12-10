@@ -46,13 +46,11 @@ afterAll(() => fs.rmSync(TEST_DIR, { recursive: true, force: true }));
 // Group 1: Junction / symlink CREATION blocking
 describe('junction and symlink creation blocking', () => {
 	test('mklink /J with external absolute target → BLOCKED', async () => {
-		// On Linux, path.resolve('/tmp', 'C:\\path') treats the Windows path as relative,
-		// so use a POSIX absolute path to reliably trigger the "outside cwd" detection.
-		// On Windows, C:\opencode\... is properly recognized as an absolute external path.
-		const externalTarget =
-			process.platform === 'win32'
-				? 'C:\\opencode\\dist3\\DocumentQA'
-				: '/opt/opencode/dist3';
+		// mklink targets resolve with Windows path rules on every host (#4072),
+		// so a drive-letter target is outside cwd on Linux and macOS too. A
+		// POSIX target such as /opt/x is not a target at all: cmd.exe reads
+		// `/opt` as a switch and refuses the command ("Invalid switch").
+		const externalTarget = 'C:\\opencode\\dist3\\DocumentQA';
 		const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 		const output = {
 			args: { command: `mklink /J link ${externalTarget}` },
@@ -66,8 +64,7 @@ describe('junction and symlink creation blocking', () => {
 	});
 
 	test('mklink /D with external absolute target → BLOCKED', async () => {
-		const externalTarget =
-			process.platform === 'win32' ? 'C:\\Windows\\System32' : '/opt/system32';
+		const externalTarget = 'C:\\Windows\\System32';
 		const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 		const output = {
 			args: { command: `mklink /D dirlink ${externalTarget}` },
@@ -608,10 +605,9 @@ describe('lstat ancestor walk — real symlink detection', () => {
 // ---------------------------------------------------------------------------
 describe('block_destructive_commands: false — destructive arm bypassed', () => {
 	test('mklink /J with external target allowed when flag is false', async () => {
-		const externalTarget =
-			process.platform === 'win32'
-				? 'C:\\opencode\\dist3\\DocumentQA'
-				: '/opt/opencode/dist3';
+		// The same target the blocking test uses on every host, so this proves
+		// the flag (not a target the check cannot read) is what allows it.
+		const externalTarget = 'C:\\opencode\\dist3\\DocumentQA';
 		const hooks = createGuardrailsHooks(
 			TEST_DIR,
 			undefined,

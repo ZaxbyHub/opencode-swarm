@@ -12,6 +12,18 @@ The repo already ships:
 - 20 tree-sitter parser entries in `src/lang/registry.ts`.
 - 5 concrete backends (TypeScript, Python, Go, Java, PHP) in `src/lang/backends/`.
 
+## Supported languages
+
+The 13 profiles, by tier:
+
+| Tier | Languages |
+|------|-----------|
+| 1 | TypeScript, JavaScript, Python, Go, Rust |
+| 2 | Java, Kotlin, C#, C/C++, Swift |
+| 3 | Dart, Ruby, PHP (see the [Laravel guide](php-laravel.md)) |
+
+Tier 1 languages have the richest tool coverage; Tier 2 and Tier 3 have progressively lighter coverage. Tree-sitter parse validation uses the bundled grammars in `src/lang/grammars/`: these 13 languages plus TSX, CSS, Bash, PowerShell, INI, and Regex. External tools for a language, such as linters, test runners, and auditors, are separate installs. Each tool step reports a missing tool in its own way; for example, `lint` returns a failed result with "No linter found" when no supported linter is installed.
+
 ## Architecture
 
 Three registries collaborate:

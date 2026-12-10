@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {
+	constants,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
@@ -13,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { verifyPackageArchive } from './verified-package-artifact.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -168,7 +170,7 @@ function sandboxPlaceholderPath(arch) {
 	return `binaries/win32-${arch}/.gitkeep`;
 }
 
-function npmInvocation(args) {
+export function npmInvocation(args) {
 	if (process.platform !== 'win32') {
 		return { command: 'npm', args };
 	}
@@ -530,7 +532,26 @@ async function main() {
 			);
 		}
 
+		const expectedArchive = 'opencode-swarm-' + packEntry.version + '.tgz';
+		if (packEntry.name !== 'opencode-swarm' || packEntry.filename !== expectedArchive || path.basename(expectedArchive) !== expectedArchive) {
+			throw new Error('npm pack returned an unexpected artifact identity');
+		}
 		const tarball = path.resolve(packDir, packEntry.filename);
+		const verifiedDir = process.env.SWARM_PACKAGE_SMOKE_VERIFIED_DIR;
+		const artifact = {
+			schemaVersion: 1,
+			name: packEntry.name,
+			version: packEntry.version,
+			tag: 'latest',
+			filename: packEntry.filename,
+			integrity: packEntry.integrity,
+		};
+		if (verifiedDir) {
+			if (!path.isAbsolute(verifiedDir) || process.env.SWARM_PACKAGE_SMOKE_RELEASE_TAG !== 'v' + artifact.version) {
+				throw new Error('The verified artifact directory or expected release tag is invalid');
+			}
+			await verifyPackageArchive({ ...artifact, path: tarball });
+		}
 		writeFileSync(
 			path.join(installDir, 'package.json'),
 			JSON.stringify({ type: 'module', private: true }, null, 2),
@@ -1022,6 +1043,13 @@ async function main() {
 			),
 			'--help',
 		], { cwd: installDir });
+
+		if (verifiedDir) {
+			const retained = path.join(verifiedDir, artifact.filename);
+			copyFileSync(tarball, retained, constants.COPYFILE_EXCL);
+			await verifyPackageArchive({ ...artifact, path: retained });
+			writeFileSync(path.join(verifiedDir, 'artifact.json'), JSON.stringify(artifact, null, 2) + '\n', { flag: 'wx' });
+		}
 
 		console.log(
 			`package smoke OK: ${packEntry.filename} (${packEntry.files.length} files)`,

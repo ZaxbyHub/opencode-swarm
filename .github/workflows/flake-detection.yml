@@ -31,16 +31,12 @@ permissions:
   actions: read
   issues: write
 
-# Only one detection run per triggering ci run. Without this, two near-simultaneous
-# merge-group failures could each spawn a detection run and double-file tracking
-# issues (PR review F-006). cancel-in-progress is false so a queued run still
-# completes (detection is cheap and advisory — we don't want to lose a suggestion).
-concurrency:
-  group: flake-detection-${{ github.event.workflow_run.id }}
-  cancel-in-progress: false
-
 jobs:
   detect:
+    # All deliveries update one tracker. Queue independent runs as well as replays.
+    concurrency:
+      group: flake-detection-incident-writes
+      queue: max
     # Only act when the triggering ci run was on the default branch's merge
     # queue (merge_group). PR-branch runs don't hit the Windows/macOS/coverage
     # matrix, so their flakes aren't the target population. Skips release-please
@@ -49,7 +45,8 @@ jobs:
       github.event.workflow_run.event == 'merge_group' &&
       github.event.workflow_run.conclusion == 'failure'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # A capped delivery can use 12 pages, 20 writes and time to upload artifacts.
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -85,6 +82,9 @@ jobs:
           # Issue #3248: the report body cites the triggering CI run so a
           # deduped comment thread still points at per-run evidence.
           DETECTION_RUN_URL: ${{ github.event.workflow_run.html_url }}
+          DETECTION_RUN_ID: ${{ github.event.workflow_run.id }}
+          DETECTION_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DETECTION_RUN_AT: ${{ github.event.workflow_run.run_started_at }}
         run: |
           chmod +x scripts/ci/detect-and-quarantine-flakes.sh
           bash scripts/ci/detect-and-quarantine-flakes.sh detection-out/flake-annotations.txt
