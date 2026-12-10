@@ -197,7 +197,7 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 				fx.dir,
 				fx.correlationId,
 				{
-					now: t0 + 1,
+					now: t0 + 1 + i * FLOOR,
 				},
 			);
 		}
@@ -254,7 +254,7 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 		const fx = await seedTerminalRecordWithPendingCloseout('abandon-lease');
 		fixtures.push(fx.cleanup);
 		const seeded = mustJournal(fx.dir, fx.correlationId);
-		const leaseExpiresAt = seeded.updatedAt + 60_000;
+		const leaseExpiresAt = seeded.updatedAt + 10 * FLOOR;
 		const steps = { ...seeded.closeout.steps };
 		steps.parent_advisory = {
 			state: 'pending',
@@ -274,7 +274,7 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 		});
 		for (let i = 0; i < MAX_CLOSEOUT_REDRIVE_ATTEMPTS; i += 1) {
 			await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId, {
-				now: t0 + 1,
+				now: t0 + 1 + i * FLOOR,
 			});
 		}
 		const deferred = mustJournal(fx.dir, fx.correlationId);
@@ -309,7 +309,7 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 		});
 		for (let i = 0; i < MAX_CLOSEOUT_REDRIVE_ATTEMPTS; i += 1) {
 			await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId, {
-				now: t0 + 1,
+				now: t0 + 1 + i * FLOOR,
 			});
 		}
 		const givenUp = mustJournal(fx.dir, fx.correlationId);

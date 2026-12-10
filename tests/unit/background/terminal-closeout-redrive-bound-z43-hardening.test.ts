@@ -208,7 +208,7 @@ describe('Z43 hardening — the re-drive bound holds on every path and shape', (
 		fixtures.push(fx.cleanup);
 		const seeded = mustRecord(fx.dir, fx.correlationId);
 		const t0 = seeded.updatedAt;
-		const leaseExpiresAt = t0 + 60_000;
+		const leaseExpiresAt = t0 + 20 * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS;
 		const steps: BackgroundDelegationCloseout['steps'] = {};
 		for (const [step, state] of Object.entries(seeded.closeout.steps)) {
 			if (step === 'ingestion_commit') continue;
@@ -239,7 +239,7 @@ describe('Z43 hardening — the re-drive bound holds on every path and shape', (
 		for (let i = 0; i < MAX_CLOSEOUT_REDRIVE_ATTEMPTS + 3; i += 1) {
 			outcomes.push(
 				await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId, {
-					now: t0,
+					now: t0 + i * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
 				}),
 			);
 		}
@@ -290,8 +290,11 @@ describe('Z43 hardening — the re-drive bound holds on every path and shape', (
 	test('F-4: orphan retirement preserves completed step states verbatim and starts a fresh budget', async () => {
 		const fx = await seedTerminalRecordWithPendingCloseout('retire');
 		fixtures.push(fx.cleanup);
+		const t0 = mustRecord(fx.dir, fx.correlationId).updatedAt;
 		for (let i = 0; i < 2; i += 1) {
-			await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId);
+			await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId, {
+				now: t0 + 1 + i * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
+			});
 		}
 		const before = mustRecord(fx.dir, fx.correlationId);
 		expect(before.closeout.redriveAttempts).toBe(2);

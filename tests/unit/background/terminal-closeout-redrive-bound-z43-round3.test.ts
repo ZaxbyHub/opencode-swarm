@@ -125,7 +125,7 @@ async function exhaustByNotes(dir: string, correlationId: string, now: number) {
 	let outcome = '';
 	for (let i = 0; i < MAX_CLOSEOUT_REDRIVE_ATTEMPTS; i += 1) {
 		outcome = await noteTerminalCloseoutRedriveAttempt(dir, correlationId, {
-			now,
+			now: now + i * FLOOR,
 		});
 	}
 	return outcome;
@@ -266,7 +266,7 @@ describe('Z43 round 3 — legacy abandonment, advisory predicates, claim boundar
 		const fx = await seedTerminalRecordWithPendingCloseout('r3-lease');
 		fixtures.push(fx.cleanup);
 		const seeded = mustJournal(fx.dir, fx.correlationId);
-		const leaseExpiresAt = seeded.updatedAt + 60_000;
+		const leaseExpiresAt = seeded.updatedAt + 10 * FLOOR;
 		const t0 = shape(
 			fx.dir,
 			fx.correlationId,

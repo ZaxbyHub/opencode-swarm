@@ -19,6 +19,7 @@
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
+	CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
 	findByCorrelationId,
 	formatIngestionAbandonedOutcome,
 	LEGACY_CODER_SETTLEMENT_ABANDONED_OUTCOME,
@@ -169,7 +170,7 @@ describe('Z43 round 4 — legacy abandonment corners', () => {
 			outcome = await noteTerminalCloseoutRedriveAttempt(
 				fx.dir,
 				fx.correlationId,
-				{ now: t0 + 1 },
+				{ now: t0 + 1 + i * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS },
 			);
 		}
 		expect(outcome).toBe('exhausted');

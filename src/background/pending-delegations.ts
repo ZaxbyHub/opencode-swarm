@@ -7369,6 +7369,10 @@ function giveUpExhaustedCloseoutSteps(
  *   journal (retired separately; a replay can never ack it), or the replay
  *   closed the journal (no longer in the recovery set). Nothing is appended.
  * - `'continue'`: the attempt was counted and the budget is not spent.
+ * - `'throttled'`: the last counted attempt is inside the
+ *   {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} floor (re-checked under the store
+ *   lock: a concurrent pass already charged this window). Nothing is counted
+ *   or appended.
  * - `'exhausted'`: the budget is spent; the pending steps were terminally
  *   failed with {@link CLOSEOUT_REDRIVE_EXHAUSTED_REASON} (a step under a live
  *   lease is left for a later pass) and the caller must not replay again.
@@ -7388,10 +7392,10 @@ export async function noteTerminalCloseoutRedriveAttempt(
 	directory: string,
 	correlationId: string,
 	options: { now?: number; chargeSettledJournal?: boolean } = {},
-): Promise<'continue' | 'exhausted' | 'ignored'> {
+): Promise<'continue' | 'exhausted' | 'ignored' | 'throttled'> {
 	if (!correlationId) return 'ignored';
 	const now = options.now ?? Date.now();
-	let outcome: 'continue' | 'exhausted' | 'ignored' = 'ignored';
+	let outcome: 'continue' | 'exhausted' | 'ignored' | 'throttled' = 'ignored';
 	try {
 		await withEvidenceLock(
 			directory,
@@ -7415,6 +7419,22 @@ export async function noteTerminalCloseoutRedriveAttempt(
 					return;
 				}
 				const prior = current.closeout.redriveAttempts ?? 0;
+				// Round 5 (F1): the wall-clock floor is re-checked under the
+				// store lock. The pass-level gate reads a snapshot taken before
+				// the lock, so two concurrent passes can both replay inside one
+				// floor window; only the first charge counts and the second is
+				// throttled (no increment, no append). An exhausted journal is
+				// not throttled: its give-up must still (re)apply.
+				const lastRedriveAt = current.closeout.lastRedriveAt;
+				if (
+					prior < MAX_CLOSEOUT_REDRIVE_ATTEMPTS &&
+					lastRedriveAt !== undefined &&
+					now - lastRedriveAt >= 0 &&
+					now - lastRedriveAt < CLOSEOUT_REDRIVE_MIN_INTERVAL_MS
+				) {
+					outcome = 'throttled';
+					return;
+				}
 				const attempts = Math.min(prior + 1, MAX_CLOSEOUT_REDRIVE_ATTEMPTS);
 				const exhausted = attempts >= MAX_CLOSEOUT_REDRIVE_ATTEMPTS;
 				const giveUp = exhausted
