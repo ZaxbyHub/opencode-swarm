@@ -226,7 +226,7 @@ describe('#4128 — orphaned journals and the injected clock', () => {
 		).toBeUndefined();
 	});
 
-	test('abandonment: a lease expired at the injected now releases the settlement even when the wall clock says live', async () => {
+	test('abandonment: an error record with an expired lease is abandoned', async () => {
 		const fx = await seed('lease-dead-abandon');
 		seedLeasedAbandonment(fx, NOW_4128 - 1);
 		freezeWallAt(WALL_EARLIER);
