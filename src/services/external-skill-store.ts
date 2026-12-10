@@ -137,6 +137,9 @@ function isEvictableCandidate(candidate: ExternalSkillCandidate): boolean {
 function hasPromotionHistory(candidate: ExternalSkillCandidate): boolean {
 	// Parsed on-disk records are not schema-validated here. Unknown history
 	// must fail closed so eviction and deletion cannot discard recovery data.
+	// The current verdict is independent evidence: a promoted record with a
+	// missing or empty history must still be retained for artifact recovery.
+	if (candidate.evaluation_verdict === 'promoted') return true;
 	if (!Array.isArray(candidate.evaluation_history)) return true;
 	return candidate.evaluation_history.some((entry) => {
 		switch (entry?.verdict) {

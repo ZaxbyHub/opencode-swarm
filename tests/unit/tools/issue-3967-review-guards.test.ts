@@ -151,6 +151,32 @@ describe('issue #3967 review guards', () => {
 		expect(await fs.access(recordPath).then(() => true)).toBe(true);
 	});
 
+	test('promoted record without history refuses deletion', async () => {
+		const store = createExternalSkillStore(directory, { max_candidates: 1 });
+		const candidate = await seed(store, 'rejected', []);
+		const recordPath = path.join(
+			directory,
+			'.swarm',
+			'skills',
+			'candidates',
+			`${candidate.id}.json`,
+		);
+		const raw = JSON.parse(await fs.readFile(recordPath, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		raw.evaluation_verdict = 'promoted';
+		raw.evaluation_history = [];
+		await fs.writeFile(recordPath, JSON.stringify(raw));
+		await expect(store.delete(candidate.id)).rejects.toBeInstanceOf(
+			CandidatePromotionHistoryError,
+		);
+		expect((await store.get(candidate.id))?.evaluation_verdict).toBe(
+			'promoted',
+		);
+		expect(await fs.access(recordPath).then(() => true)).toBe(true);
+	});
+
 	test('unparseable candidate JSON is retained during deletion', async () => {
 		const store = createExternalSkillStore(directory, { max_candidates: 1 });
 		const candidate = await seed(store, 'rejected', []);
