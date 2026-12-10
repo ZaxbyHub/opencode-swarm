@@ -642,12 +642,6 @@ export interface AgentSessionState {
 	/** Set of agents dispatched in the most recently completed phase (persisted across phase reset) */
 	lastCompletedPhaseAgentsDispatched: Set<string>;
 
-	// Model Fallback (v6.33)
-	/** Current index into the fallback_models array (0 = primary model, incremented on transient failure) */
-	model_fallback_index: number;
-	/** Flag set when all fallback models have been exhausted */
-	modelFallbackExhausted: boolean;
-
 	// Turbo Mode (v6.26)
 	/** Session-scoped Turbo Mode flag for controlling LLM inference speed */
 	turboMode: boolean;
@@ -2711,9 +2705,6 @@ export function startAgentSession(
 		fullAutoInteractionCount: 0,
 		fullAutoDeadlockCount: 0,
 		fullAutoLastQuestionHash: null,
-		// Model Fallback (v6.33)
-		model_fallback_index: 0,
-		modelFallbackExhausted: false,
 		// Bounded Coder Revisions (v6.33)
 		coderRevisions: 0,
 		revisionLimitHit: false,
@@ -3114,13 +3105,6 @@ export function ensureAgentSession(
 		// QA Gate Profile session overrides migration safety
 		if (session.qaGateSessionOverrides === undefined) {
 			session.qaGateSessionOverrides = {};
-		}
-		// Model Fallback migration safety (v6.33)
-		if (session.model_fallback_index === undefined) {
-			session.model_fallback_index = 0;
-		}
-		if (session.modelFallbackExhausted === undefined) {
-			session.modelFallbackExhausted = false;
 		}
 		if (session.loopDetectionWindow === undefined) {
 			session.loopDetectionWindow = [];

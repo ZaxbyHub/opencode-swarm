@@ -149,8 +149,6 @@ function createTestSession(
 		fullAutoLastQuestionHash: null,
 		coderRevisions: 0,
 		revisionLimitHit: false,
-		model_fallback_index: 0,
-		modelFallbackExhausted: false,
 		maxConcurrencyOverride: undefined,
 		...overrides,
 	};

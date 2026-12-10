@@ -5,19 +5,17 @@ import { redactPath } from '../hooks/guardrails/audit-log.js';
 import {
 	dcAnalyzeLauncherUncertainty,
 	dcCheckJunctionCreation,
+	dcCheckJunctionCreationBacktickForm,
+	dcCollectSegmentOccurrences,
 	dcEvaluateRecursiveDeleteTargets,
-	dcExpandDestructiveSegments,
 	dcExtractPowerShellTargets,
 	dcExtractRecursiveRmTargets,
-	dcLauncherTimedTail,
 	dcNormalizeCommand,
 	dcParseWindowsRecursiveDelete,
 	dcPreprocessWrappers,
 	dcRelocateDestructiveTarget,
 	dcSegmentVerbMatch,
 	dcShellFlagClusterUncertain,
-	dcSplitSegments,
-	dcUnwrapWrappersBounded,
 } from '../hooks/guardrails/destructive-command.js';
 import {
 	AUTHORITY_ROLE_CAPABILITIES,
@@ -43,7 +41,6 @@ import {
 	isPowerShellShaped,
 	mergeWriteAnalyses,
 	neutralizeQuotedHeredocBodies,
-	procSubSpanBodies,
 	resolveWriteTargets,
 } from '../hooks/shell-write-detect.js';
 import { sanitizeDiagnosticText } from '../scope/path-identity.js';
@@ -204,15 +201,6 @@ function evaluateDestructiveDecision(
 	}
 
 	const command = dcNormalizeCommand(rawCommand);
-	// #3761/#3754: parity with the gate's destructive arm — the procsub span
-	// extraction below scans raw command TEXT; for the provably-inert
-	// quoted-heredoc cat shape an inert body line like `>(rm -rf ../esc)`
-	// would otherwise be extracted from the ORIGINAL bytes here while the
-	// gate sees the neutralized analysis command (explain/gate split-brain
-	// on exactly the shapes the fix legalizes). Every other consumer of
-	// `command` in this section is a destructive-model scan of what RUNS
-	// and keeps the normalized command, exactly like the gate.
-	const procsubAnalysisCommand = neutralizeQuotedHeredocBodies(command);
 
 	// #3491 W3 parity: deny-on-uncertainty launcher shapes and the paranoid
 	// unwrap-depth bound mirror the live destructive arm's early denies.
@@ -220,133 +208,26 @@ function evaluateDestructiveDecision(
 	if (launcherUncertainty.deny) {
 		return { decision: 'block', firingRule: launcherUncertainty.reason };
 	}
-	const boundedUnwrap = dcUnwrapWrappersBounded(command);
-	if (boundedUnwrap.depthExceeded) {
+	// The segment set is built by the same helper the gate uses
+	// (dcCollectSegmentOccurrences), so explain and the gate cannot drift:
+	// #3491 W2 chdir expansions, #3569 procsub bodies, #3567 P-B isolated
+	// sh -c payloads, #3572 N-02 `time -o` tails, #3616 withdrawal
+	// rewrites. #3491 W3 / #3590 PRR-009 parity: an unwrap past the bound
+	// (whole command, a top-level segment, or a procsub body) is refused
+	// exactly where the gate refuses.
+	const collected = dcCollectSegmentOccurrences(command, cwd);
+	if (collected.depthFailure !== null) {
+		const failure = collected.depthFailure;
+		const reason = failure.shCWithdrawal
+			? 'BLOCKED: shell chain nests 3 or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)'
+			: 'BLOCKED: shell wrapper nesting exceeds the inspection bound — rejecting for safety';
 		return {
 			decision: 'block',
 			firingRule:
-				boundedUnwrap.shCWithdrawal === true
-					? 'BLOCKED: shell chain nests 3 or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)'
-					: 'BLOCKED: shell wrapper nesting exceeds the inspection bound — rejecting for safety',
+				failure.at === 'procsub-body' ? `destructive_block: ${reason}` : reason,
 		};
 	}
-	const unwrapped = boundedUnwrap.command;
-	const outerSegments = dcSplitSegments(command);
-	const innerSegments = dcSplitSegments(unwrapped);
-	const perSegmentBounded = outerSegments.map((s) =>
-		dcUnwrapWrappersBounded(s),
-	);
-	// #3491 W3 review (REQUIRED) parity: the per-segment depth consult — the
-	// whole-command chain stops at the first non-wrapper segment, so a
-	// compound depth chain must deny here exactly as the live arm denies.
-	for (const bounded of perSegmentBounded) {
-		if (bounded.depthExceeded) {
-			return {
-				decision: 'block',
-				firingRule:
-					bounded.shCWithdrawal === true
-						? 'BLOCKED: shell chain nests 3 or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)'
-						: 'BLOCKED: shell wrapper nesting exceeds the inspection bound — rejecting for safety',
-			};
-		}
-	}
-	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
-	// #3491 W2 parity: the same evolving per-segment directory context the
-	// live destructive arm uses — chdir-bearing wrapper segments relocate
-	// their rm/rmdir/del targets from the child cwd to session-root-relative
-	// forms; an unresolvable context lands on the escaping sentinel.
-	// #3491 W2 fix-round-1 (F-2) parity: the context is keyed per OCCURRENCE,
-	// never per segment TEXT — `env -C src rm -rf dist; env -C .. rm -rf
-	// dist` yields two `rm -rf dist` occurrences with DIFFERENT child cwds;
-	// a text-keyed first-wins map applied the first occurrence's context to
-	// both and answered allow for the escaping second one. Each (segment,
-	// context) pair is evaluated once; occurrences from the raw/legacy
-	// unwrap lists carry a null context (base behavior), and every expanded
-	// entry carries its own evolving context.
-	const expandedSegments = dcExpandDestructiveSegments(command, cwd);
-	const segmentOccurrences: Array<{
-		segment: string;
-		resolveFrom: string | 'uncertain' | null;
-	}> = [];
-	const seenOccurrences = new Set<string>();
-	const pushSegmentOccurrence = (
-		segment: string,
-		resolveFrom: string | 'uncertain' | null,
-	): void => {
-		if (segment.length === 0) return;
-		const key = `${resolveFrom ?? ''}\u0000${segment}`;
-		if (seenOccurrences.has(key)) return;
-		seenOccurrences.add(key);
-		segmentOccurrences.push({ segment, resolveFrom });
-	};
-	for (const segment of outerSegments) pushSegmentOccurrence(segment, null);
-	for (const segment of innerSegments) pushSegmentOccurrence(segment, null);
-	for (const segment of perSegmentUnwrapped)
-		pushSegmentOccurrence(segment, null);
-	for (const entry of expandedSegments)
-		pushSegmentOccurrence(entry.segment, entry.resolveFrom);
-	// #3569 residual 3: process-substitution span bodies execute their own
-	// command text — push each body's split segments with an uncertain
-	// child-cwd context (the #3568 review F-01 shape; restores parity with
-	// the gate's destructive pipeline, both `>` and `<` operators).
-	for (const body of procSubSpanBodies(procsubAnalysisCommand)) {
-		for (const sub of dcSplitSegments(body)) {
-			pushSegmentOccurrence(sub, 'uncertain');
-			// #3569 4.5 review Critical 2 (explain parity): unwrap launcher/
-			// chdir-wrapped body verbs before the push. #3590 PRR-009: the
-			// gate REFUSES on the same bodies when their unwrap exceeds the
-			// bound — mirror that refusal so explain cannot content-evaluate
-			// a span body the gate rejects (wsl/cmd wrapper families).
-			const unwrappedBody = dcUnwrapWrappersBounded(sub);
-			if (unwrappedBody.depthExceeded) {
-				return {
-					decision: 'block',
-					firingRule:
-						unwrappedBody.shCWithdrawal === true
-							? 'destructive_block: BLOCKED: shell chain nests 3 or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)'
-							: 'destructive_block: BLOCKED: shell wrapper nesting exceeds the inspection bound — rejecting for safety',
-				};
-			}
-			if (unwrappedBody.command !== sub) {
-				pushSegmentOccurrence(unwrappedBody.command, 'uncertain');
-			}
-		}
-		for (const entry of dcExpandDestructiveSegments(body, cwd)) {
-			pushSegmentOccurrence(entry.segment, 'uncertain');
-		}
-	}
-	// #3572 N-02 parity: the GNU `time -o FILE` timed tail is judged with the
-	// SEGMENT's own directory context exactly like the live gate's push (time
-	// runs its command in the current shell — no cwd ambiguity), so explain
-	// cannot answer allow for a command the gate blocks.
-	for (const segment of outerSegments) {
-		const tail = dcLauncherTimedTail(segment);
-		if (tail !== null) {
-			for (const sub of dcSplitSegments(tail)) {
-				pushSegmentOccurrence(sub, null);
-			}
-		}
-	}
-	// #3616 feedback round (PR #3651 review PRR-009): mirror the gate's
-	// withdrawal-rewrite occurrence push (tool-before pushes each top-level
-	// segment's rewritten sub-segments with an uncertain context when its own
-	// dcPreprocessWrappers result is uncertain or carries the unresolved-cd
-	// sentinel). Without this, a withdrawal-shaped destructive command
-	// (`sh -c "sudo -i sh -c 'cd src && rm -rf dist'"`) gate-denies via the
-	// escaping sentinel while explain rests on the raw segments and can
-	// answer allow — the gate/explain split-brain class.
-	for (const segment of dcSplitSegments(command)) {
-		const segWithdrawal = dcPreprocessWrappers(segment);
-		if (!segWithdrawal.changed) continue;
-		if (
-			segWithdrawal.uncertain ||
-			segWithdrawal.command.includes('$__swarm_unresolved_chdir')
-		) {
-			for (const sub of dcSplitSegments(segWithdrawal.command)) {
-				pushSegmentOccurrence(sub, 'uncertain');
-			}
-		}
-	}
+	const segmentOccurrences = collected.occurrences;
 	const relocate = (
 		resolveFrom: string | 'uncertain' | null,
 		targets: string[],
@@ -354,6 +235,15 @@ function evaluateDestructiveDecision(
 		resolveFrom === null
 			? targets
 			: targets.map((t) => dcRelocateDestructiveTarget(t, resolveFrom, cwd));
+
+	// #4065: parity with the gate - check the backtick-kept form as well,
+	// since normalization strips a POSIX `...` substitution link target.
+	if (dcCheckJunctionCreationBacktickForm(rawCommand, cwd)) {
+		return {
+			decision: 'block',
+			firingRule: 'destructive_block: junction creation',
+		};
+	}
 
 	for (const occurrence of segmentOccurrences) {
 		const seg = occurrence.segment.trim();

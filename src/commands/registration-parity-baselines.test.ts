@@ -163,6 +163,7 @@ describe('Command registration parity — classification baselines', () => {
 			// `approve-plan-critic` is a restricted human-only escape hatch for
 			// the ratchet-tighter critic_pre_plan execution gate (issue #2012).
 			humanOnly: new Set([
+				'config restore',
 				// #3169: epic — human-only (see toolCommands note).
 				'epic',
 				// #2486: governed training vault — consent/withdraw/export are human-only.
@@ -201,6 +202,7 @@ describe('Command registration parity — classification baselines', () => {
 				'harness-opt stop',
 			]),
 			toolCommands: new Set([
+				'config restore',
 				'full-auto',
 				// #3422: attest carries toolPolicy 'agent'.
 				'attest',

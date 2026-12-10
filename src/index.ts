@@ -37,6 +37,8 @@ import {
 	registerPrFeedbackLoopRuntime,
 } from './background';
 import { createBackgroundCompletionObserver } from './background/completion-observer.js';
+import { createParkedCompletionApplier } from './background/parked-completion-applier.js';
+import { setParkedCompletionReconcileRunner } from './background/pending-completions.js';
 import {
 	ensurePrSubscriptionDispatcherInstalled,
 	listActive as listActiveSubscriptions,
@@ -1543,7 +1545,17 @@ async function initializeOpenCodeSwarm(
 			})()
 		: Promise.resolve(null);
 	await Promise.all([configLoadP, snapshotP, gitExcludeP, projectContextP]);
-	const { config, loadedFromFile } = await configLoadP;
+	const { config, loadedFromFile, backgroundSubagentsOmitted } =
+		await configLoadP;
+	// One effective flag for the legacy gate and all its completion consumers.
+	// A native 2.3 host always schedules its subagents asynchronously.
+	const rawSubagentDialect = (ctx as { subagentDialect?: unknown })
+		.subagentDialect;
+	const subagentDialect: 'native-2.3' | 'legacy' =
+		rawSubagentDialect === 'native-2.3' ? 'native-2.3' : 'legacy';
+	const backgroundSubagentsEnabled =
+		config.hooks?.background_subagents === true ||
+		(subagentDialect === 'native-2.3' && backgroundSubagentsOmitted === true);
 	if (rootDecision.kind === 'redirect') {
 		// Actionable, bounded parent-root hint (AC1), delivered WITHOUT a raw
 		// stderr leg: a plugin console.warn renders as a full-width overlay
@@ -1923,16 +1935,12 @@ async function initializeOpenCodeSwarm(
 
 	// Issue #2104 — maintenance point P5: one deferred, time-bounded,
 	// non-fatal background maintenance pass after plugin registration. It only
-	// runs when the operator opted into hooks.background_subagents (default
-	// false), so default configurations schedule no work at all. Like the
-	// bundled-skill sync above it lives on the wrapper-owned post-resolution
+	// runs when the effective host configuration enables background tracking.
+	// Like the bundled-skill sync, it lives on the wrapper-owned post-resolution
 	// queue — never on the server()-resolution path — and is hard-bounded by
 	// withTimeout; on timeout/error it fails open (other maintenance points
 	// remain as backstops).
-	if (
-		(config.hooks as Record<string, unknown> | undefined)
-			?.background_subagents === true
-	) {
+	if (backgroundSubagentsEnabled) {
 		postResolutionTasks.push(function backgroundMaintenancePostInitTask() {
 			if (!bootstrapStateWritesEnabled) return Promise.resolve();
 			// Returned (not `void`ed) so the task is awaitable like
@@ -1949,6 +1957,7 @@ async function initializeOpenCodeSwarm(
 								backgroundCompletionObserver.reconcilePending,
 							onLegacyCoderSettlementAdvisoryReplaced:
 								backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+							onPendingCompletion: applyParkedPendingCompletion,
 						}),
 					)
 					.then(() =>
@@ -2443,6 +2452,7 @@ async function initializeOpenCodeSwarm(
 		{
 			getActiveAgentName: getActiveReviewAgentName,
 			config,
+			backgroundSubagents: backgroundSubagentsEnabled,
 			packageRoot: PACKAGE_ROOT,
 			registeredAgents: agents,
 			evaluationModelDispatcher,
@@ -2492,24 +2502,11 @@ async function initializeOpenCodeSwarm(
 		},
 		bootstrapRoot,
 	);
-	// PR 3922 dialect binding: the v2 adapter injects `subagentDialect` into
-	// the init input (src/host/v2/setup.ts, V2InitInput) so THIS setup's
-	// resolved dialect reaches the gate; the pure-v1 entry (OpenCodeSwarm.server)
-	// passes the host PluginInput, which has no such field, and explicitly
-	// selects the legacy dialect here. Validation is fail-closed: only the
-	// exact 'native-2.3' literal widens the gate — anything absent/unknown is
-	// legacy (foreground settlement semantics). The inferred 'native-2.3' |
-	// 'legacy' union is the V2SubagentDialect contract; the type import is
-	// deliberately omitted so this file's line-pinned citations do not shift.
-	const rawSubagentDialect = (ctx as { subagentDialect?: unknown })
-		.subagentDialect;
-	const subagentDialect: 'native-2.3' | 'legacy' =
-		rawSubagentDialect === 'native-2.3' ? 'native-2.3' : 'legacy';
 	const delegationGateHooks = createDelegationGateHook(
 		configWithResolvedAutoReview,
 		bootstrapRoot,
 		agents,
-		{ subagentDialect },
+		{ subagentDialect, backgroundSubagentsEnabled },
 	);
 	const advisoryInjector = (sessionId: string, message: string) => {
 		const session = swarmState.agentSessions.get(sessionId);
@@ -2518,12 +2515,10 @@ async function initializeOpenCodeSwarm(
 		}
 	};
 	// Advisory ingester for trusted background-subagent completion signals.
-	// No-op unless hooks.background_subagents is opted in; never advances gates.
+	// No-op when background tracking is disabled for this host.
 	const backgroundCompletionObserver = createBackgroundCompletionObserver({
 		config: {
-			enabled:
-				(config.hooks as Record<string, unknown> | undefined)
-					?.background_subagents === true,
+			enabled: backgroundSubagentsEnabled,
 		},
 		directory: bootstrapRoot,
 		// r12 (F2): the async completion path writes the SAME context-map
@@ -2541,15 +2536,22 @@ async function initializeOpenCodeSwarm(
 			validationScheduler: findingValidationScheduler,
 		},
 	});
+	// #4094 (+ the 2026-12-08 field variant, task 3.10 Teil-2b): apply one
+	// durably parked native-subagent completion through the SAME observer
+	// pipeline as a live event (claim + settlement landing + closeout +
+	// advisory). The synthesized event re-runs the observer's identity checks
+	// against the durable row, so application widens nothing — a fabricated
+	// or foreign notice has no matching row and never applies.
+	const applyParkedPendingCompletion = createParkedCompletionApplier({
+		observer: backgroundCompletionObserver,
+		directory: bootstrapRoot,
+	});
 	// Issue #2104 — maintenance point P3 helper. The dynamic import is
 	// memoized once so terminal session events never re-resolve the module
 	// (it stays off the init path entirely). The 2 s lock bound is a step
 	// looser than admission's 1 s (hot dispatch path) and tighter than the
 	// post-init pass's 5 s (nothing user-facing waits on it): a session-close
 	// event is rare, but the event hook must still return promptly.
-	const backgroundSubagentsEnabled =
-		(config.hooks as Record<string, unknown> | undefined)
-			?.background_subagents === true;
 	let pendingDelegationsModulePromise: Promise<
 		typeof import('./background/pending-delegations.js')
 	> | null = null;
@@ -2579,8 +2581,44 @@ async function initializeOpenCodeSwarm(
 					backgroundCompletionObserver.reconcilePending,
 				onLegacyCoderSettlementAdvisoryReplaced:
 					backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+				onPendingCompletion: applyParkedPendingCompletion,
 			});
 		};
+	// Communication-latency bound (#4121-class): a durably parked completion
+	// must not wait for the next rare maintenance trigger. OpenCode 2.4 hosts
+	// never emit the v1 session.idle surface the session-close trigger rides,
+	// so in the field a parked entry sat 41 minutes with zero reconcile
+	// attempts. The park itself now schedules a short delayed reconcile
+	// (single-flight per root; bounded follow-up at the no-row TTL horizon).
+	// Map-set only — no I/O on the init path (invariant 1). Gated exactly like
+	// the session-close maintenance (feature on AND state writes allowed): with
+	// the feature off or the root fail-closed, parked entries are not applied.
+	// The disposer evicts the runner + pending timers on plugin dispose.
+	const disposeParkedReconcileRunner =
+		backgroundSubagentsEnabled && bootstrapStateWritesEnabled
+			? setParkedCompletionReconcileRunner(bootstrapRoot, async () => {
+					let modulePromise = pendingDelegationsModulePromise;
+					if (modulePromise === null) {
+						modulePromise = import('./background/pending-delegations.js').catch(
+							(err: unknown) => {
+								pendingDelegationsModulePromise = null;
+								throw err;
+							},
+						);
+						pendingDelegationsModulePromise = modulePromise;
+					}
+					const module = await modulePromise;
+					await module.maintainBackgroundDelegations(bootstrapRoot, {
+						lockTimeoutMs: 1_000,
+						reason: 'parked-completion-reconcile',
+						onLegacyCoderSettlementReconciled:
+							backgroundCompletionObserver.reconcilePending,
+						onLegacyCoderSettlementAdvisoryReplaced:
+							backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+						onPendingCompletion: applyParkedPendingCompletion,
+					});
+				})
+			: undefined;
 	const delegationSanitizerHook = createDelegationSanitizerHook(bootstrapRoot);
 	// #2486 (D7): the consent-gated training-content capture observer.
 	// Construction performs NO I/O (invariant 1) — consent is read lazily on
@@ -2697,6 +2735,7 @@ async function initializeOpenCodeSwarm(
 		authorityConfig,
 		worktreeBaseDirOverrides,
 		resolveIncomingAgentModel,
+		resolveTaskRouteModelChain,
 	);
 	const durableBackgroundAdvisoryMessagesTransform = async (
 		input: Record<string, never>,
@@ -4034,6 +4073,7 @@ async function initializeOpenCodeSwarm(
 			// down. Best-effort and fail-open: cancellation is bookkeeping
 			// only and must never block teardown; a future re-init for the
 			// same directory (new system-enhancer instance) un-serves it.
+			disposeParkedReconcileRunner?.();
 			try {
 				cancelDeferredMaintenanceScans(bootstrapRoot);
 			} catch (err) {
@@ -4086,11 +4126,12 @@ async function initializeOpenCodeSwarm(
 			instanceGeneratedAgentNames,
 			reviewAgentModelRegistry,
 			getActiveReviewAgentName,
+			backgroundSubagentsEnabled,
 		),
 
 		// Observe and ingest trusted background-subagent terminal signals. Errors
 		// are caught locally so completion handling can never block event delivery
-		// or plugin load. The observer is opt-in and fail-closed.
+		// or plugin load. The observer is gated by the effective tracking setting.
 		event: async (input: { event: unknown }): Promise<void> => {
 			try {
 				const rememberedUsage = rememberAssistantUsageEvent(input);
@@ -5157,6 +5198,7 @@ async function initializeOpenCodeSwarm(
 						bootstrapRoot,
 						{
 							tool: input.tool,
+							callID: input.callID,
 							agent: toolBeforeCtx.agent,
 							sessionID: input.sessionID,
 							args: toolBeforeArgs,

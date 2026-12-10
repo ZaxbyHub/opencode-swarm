@@ -1,8 +1,8 @@
 ---
 name: orchestrating-subagents
 description: >
-  Tiering and economics for delegating to subagents: which agent type, model,
-  and effort to use per role (explorer, implementer, reviewer, critic), how many
+  Tiering and economics for delegating to subagents: which agent type and
+  effort to use per role (explorer, implementer, reviewer, critic, counsel), how many
   agents to launch in parallel, how to write scoped subagent prompts with
   bounded structured returns, and how to keep the main context clean. Use when
   launching subagents, parallel explorers, independent reviewers, or critic
@@ -23,15 +23,29 @@ breadth stays fast and cheap. It complements — never replaces — the gates in
 | Role | Agent type | Model / effort | Rationale |
 |---|---|---|---|
 | Explorer (mapping, candidate findings) | `Explore` when read-only suffices | Cheaper/faster tier acceptable; low–medium effort | Recall-bound, not reasoning-bound; the reviewer gate catches misses |
-| Implementer (scoped edits) | general-purpose | Session model; medium–high effort | Edits need project conventions (CLAUDE.md context) |
-| Reviewer (independent validation) | Host's pinned reviewer agent type when provided, **fresh context**; fallback: disclosed fresh-context `general-purpose` or `BLOCKED` | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
-| Critic (final challenge) | general-purpose, **fresh context** | Session (strongest) model; high effort | Same — this is the last line of defense |
+| Implementer (scoped edits) | `general-purpose` | A cheaper tier than the gates when the harness routes models per subagent; otherwise the shared session model; medium–high effort | Edits need project conventions (CLAUDE.md context) |
+| Plan critic (Phase 3) | Host's pinned plan-critic agent type when provided (in ZCode, `swarm-plan-critic`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0`) or `BLOCKED` | Session (strongest) model; high effort | Independently challenges the plan before approval |
+| Reviewer (independent validation) | Host's pinned reviewer agent type when provided (in ZCode, `swarm-reviewer`), **fresh context**; fallback: disclosed fresh-context `general-purpose` or `BLOCKED` (issue-tracer `3.1.0` rejects `general`, `general-purpose`, `explore`, and `Explore`; use a disclosed substitute role type there) | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
+| Critic (final challenge) | Host's pinned critic agent type when provided (in ZCode, `swarm-critic`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0`) or `BLOCKED` | Session (strongest) model; high effort | Same — this is the last line of defense |
+| Counsel | Host's pinned counsel agent type when provided (in ZCode, `swarm-counsel`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0`) or `BLOCKED` | Session (strongest) model; high effort | Independent counsel role |
 
-Hard rule: economize on explorers, never on reviewers or critics. If the
+Hard rule: economize on explorers, never on gate roles (plan critic, reviewer,
+critic, counsel). Where the harness routes models per subagent, a gate role
+never runs on the implementer's model: the gates run on the session (strongest)
+model and the implementer on a different, cheaper tier. Where the harness
+cannot route models per subagent, every role shares the session model; the gate
+artifact discloses that shared model, and fresh context and a distinct role
+type are then the independence that remains. If the
 harness exposes model or effort overrides for subagents, tier explorers down;
-do not tier the reviewer or critic below the session model or below high
+do not tier a gate role (plan critic, reviewer, critic, or counsel) below the session model or below high
 effort. If no override is available, tier by agent type (`Explore` is
-lightweight: read-only tools, skips CLAUDE.md) and by prompt scope.
+lightweight: read-only tools, skips CLAUDE.md) and by prompt scope. Use each
+host's dedicated role agent type; any substitute is disclosed: record the
+reason under `## Delegation failure`, and the dispatch record carries the type
+actually used. If no compliant role type is available, stop rather than
+silently weakening the gate. Issue-tracer protocol `3.1.0` is stricter: its
+validator never accepts `general`, `general-purpose`, `explore`, or `Explore`
+as a gate type, so a substitute there must be another dedicated role type.
 
 Pinned reviewer selection: when the host provides a pinned reviewer agent type,
 select that pinned reviewer type rather than `general-purpose` while retaining
@@ -41,6 +55,8 @@ strongest-model / high-effort tier, fall back to a **disclosed** fresh-context
 `general-purpose` reviewer at strongest model and high effort, or return
 `BLOCKED` if no compliant independent reviewer can be dispatched. Never silently
 substitute `general-purpose` when a compliant pinned reviewer type is available.
+Issue-tracer `3.1.0` gates reject `general-purpose` as a reviewer type; there,
+the disclosed fallback is another fresh-context role type, or `BLOCKED`.
 A pinned reviewer is a read-only lane: it does not edit files or execute
 reviewed code, and it routes execution probes through the runner-mediated
 receipt contract in the swarm-pr-review skill's probe-provenance reference.

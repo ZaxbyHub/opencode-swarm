@@ -36,13 +36,16 @@ const rosterFixture = fixtureJson as {
 // intentionally come from a refresh run should be visible in this diff.
 const VERIFIED_KEYLESS_ROSTER = [
 	'opencode/big-pickle',
-	'opencode/longcat-2.5-preview-free',
-	'opencode/nemotron-3-ultra-free',
-	'opencode/space-bunny-free',
+	'opencode/deepseek-v4.1-flash-free',
+	'opencode/flint-40b-free',
+	'opencode/hy4-flash-free',
+	'opencode/iceman-free',
 	'opencode/mimo-v2.6-flash-free',
-	'opencode/fledge-alpha-free',
 	'opencode/nemotron-3.5-lightning-free',
-	'opencode/muse-spark-1.3-contributor-free',
+	'opencode/nemotron-3.5-super-vl-free',
+	'opencode/seaglass-alpha-free',
+	'opencode/subq-savant-1.4-free',
+	'opencode/tinsel-alpha-free',
 ] as const;
 
 const roster = new Set<string>(VERIFIED_KEYLESS_ROSTER);

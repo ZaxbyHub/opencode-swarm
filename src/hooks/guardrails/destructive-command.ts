@@ -24,13 +24,19 @@ import {
 	expandBraceRaw,
 	LOGIN_TAIL_WRITE_WORDS,
 	longFlagTakesArg,
+	neutralizeQuotedHeredocBodies,
 	parseRmOptionTokens,
+	procSubSpanBodies,
 	SUDO_ARG_TAKING_SHORT,
 	SUDO_LONG_ARG_TAKING,
 	walkLauncherOptions,
 	walkShellCommandFlags,
 } from '../shell-write-detect';
-import { dcIsSwitchClusterText } from './cmd-delete-grammar';
+import {
+	dcIsSwitchClusterText,
+	dcScanCmdTokens,
+	dcSplitCmdSwitchToken,
+} from './cmd-delete-grammar';
 
 // ============================================================================
 // Destructive-command constants
@@ -472,7 +478,10 @@ export function dcSegmentVerbMatch(
  * that pattern matching can still fire on it. Only fails-closed when the
  * evasion wraps a form we cannot safely decode.
  */
-export function dcNormalizeCommand(cmd: string): string {
+export function dcNormalizeCommand(
+	cmd: string,
+	options?: { keepBackticks?: boolean },
+): string {
 	// Step 1: NFKC — collapses Unicode fullwidth letters and homoglyphs
 	let s = cmd.normalize('NFKC');
 
@@ -480,7 +489,11 @@ export function dcNormalizeCommand(cmd: string): string {
 	// `r`m`d`i`r decodes to rmdir; R`e`m`o`v`e`-`I`t`e`m decodes to Remove-Item.
 	// In PS, backtick before ANY character produces that character (e.g. `- is just -).
 	// Strip all backtick-char pairs so pattern matching fires on the decoded form.
-	s = s.replace(/`(.)/g, '$1');
+	// #4065: `keepBackticks` keeps them for the link-creation check, where a
+	// POSIX `...` command substitution is the signal itself (stripping turns
+	// `ln -s \`echo /etc\` l` into a literal in-cwd target). Only the empty
+	// pair is removed, as POSIX does (`l``n` runs `ln`).
+	s = options?.keepBackticks ? s.replace(/``/g, '') : s.replace(/`(.)/g, '$1');
 
 	// Step 3: cmd.exe caret escapes — ^r^m^d^i^r decodes to rmdir.
 	// Carets outside quoted strings are escape characters; collapse all
@@ -4056,59 +4069,210 @@ export function dcEvaluateRecursiveDeleteTargets(input: {
 }
 
 /**
+ * The link-creation check on the command with its backticks KEPT (#4065).
+ * The gate and the explain service run dcCheckJunctionCreation on segments of
+ * dcNormalizeCommand output, which strips every backtick pair, so a POSIX
+ * command substitution target (`ln -s \`echo /etc\` l`) reaches the check as
+ * a literal in-cwd word. This pass builds the backtick-kept form's segment
+ * set with dcCollectSegmentOccurrences, the builder the gate and explain
+ * use, so it sees the same process-substitution bodies, chdir expansions,
+ * and `time -o` tails, and runs the same check on each segment. It is
+ * additive: callers block if either pass blocks. An unwrap past the
+ * inspection bound in the kept form fails closed. Returns null when the
+ * command has no backtick (both forms are then identical).
+ */
+export function dcCheckJunctionCreationBacktickForm(
+	rawCommand: string,
+	cwd: string,
+): string | null {
+	if (!rawCommand.includes('`')) return null;
+	const kept = dcNormalizeCommand(rawCommand, { keepBackticks: true });
+	const collected = dcCollectSegmentOccurrences(kept, cwd);
+	// Decode an escaped item type only when no POSIX substitution is possible.
+	const decodeTypeEscapes = kept.split('`').length === 2;
+	if (collected.depthFailure !== null) {
+		return `BLOCKED: Junction/symlink creation could not be verified: with its backticks kept, the command nests shell wrappers past the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`;
+	}
+	for (const occurrence of collected.occurrences) {
+		const seg = occurrence.segment.trim();
+		if (!seg) continue;
+		const block = dcCheckJunctionCreation(seg, cwd, { decodeTypeEscapes });
+		if (block) return block;
+	}
+	return null;
+}
+
+/** Options for dcCheckJunctionCreation. */
+export interface DcJunctionCheckOptions {
+	/**
+	 * Decode PowerShell backtick escapes in a New-Item item type (see
+	 * dcPowerShellTypeValue). Only the backtick-kept pass sets it.
+	 */
+	decodeTypeEscapes?: boolean;
+}
+
+/** One segment the destructive arms evaluate, with its directory context. */
+export interface DcSegmentOccurrence {
+	segment: string;
+	/**
+	 * null: the session cwd. A path: the child cwd of a chdir wrapper.
+	 * 'uncertain': a child cwd the model cannot track (fail closed).
+	 */
+	resolveFrom: string | 'uncertain' | null;
+}
+
+/** An unwrap that exceeded the inspection bound; the caller denies. */
+export interface DcUnwrapDepthFailure {
+	/** The whole command, one top-level segment, or a procsub body. */
+	at: 'command' | 'segment' | 'procsub-body';
+	shCWithdrawal: boolean;
+}
+
+/**
+ * The segment set the destructive arm of the gate and the explain service
+ * evaluate (shared so the two, and the #4065 backtick-kept link pass, cannot
+ * drift). Returns at the first unwrap past the inspection bound, with
+ * `depthFailure` set, in the order the gate denies: the whole command, each
+ * top-level segment, then each process-substitution body.
+ *
+ * The set is the union of, deduplicated per (context, segment):
+ * - the top-level segments, the unwrapped command's segments, and each
+ *   segment's own unwrap (session cwd);
+ * - #3491 W2: chdir-wrapper expansions, each with its own evolving context;
+ * - #3569: process-substitution bodies (`>(...)`, `<(...)`), their unwraps
+ *   and chdir expansions, all 'uncertain' (scanned on the command with
+ *   provably inert quoted-heredoc bodies neutralized, #3761);
+ * - #3567 P-B: the payload segments of a multi-statement `sh -c` that runs
+ *   in a child shell, 'uncertain';
+ * - #3572 N-02: a GNU `time -o FILE` segment's timed tail (session cwd);
+ * - #3616: the rewritten sub-segments of a withdrawal rewrite that is
+ *   uncertain or carries the unresolved-cd sentinel, 'uncertain'.
+ */
+export function dcCollectSegmentOccurrences(
+	command: string,
+	cwd: string,
+): {
+	occurrences: DcSegmentOccurrence[];
+	depthFailure: DcUnwrapDepthFailure | null;
+} {
+	const occurrences: DcSegmentOccurrence[] = [];
+	const boundedUnwrap = dcUnwrapWrappersBounded(command);
+	const fail = (
+		at: DcUnwrapDepthFailure['at'],
+		bounded: { shCWithdrawal?: boolean },
+	) => ({
+		occurrences,
+		depthFailure: { at, shCWithdrawal: bounded.shCWithdrawal === true },
+	});
+	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
+	const outerSegments = dcSplitSegments(command);
+	const innerSegments = dcSplitSegments(boundedUnwrap.command);
+	const perSegmentBounded = outerSegments.map((s) =>
+		dcUnwrapWrappersBounded(s),
+	);
+	for (const bounded of perSegmentBounded) {
+		if (bounded.depthExceeded) return fail('segment', bounded);
+	}
+	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
+	const seen = new Set<string>();
+	const push = (
+		segment: string,
+		resolveFrom: string | 'uncertain' | null,
+	): void => {
+		if (segment.length === 0) return;
+		const key = `${resolveFrom ?? ''}\u0000${segment}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		occurrences.push({ segment, resolveFrom });
+	};
+	for (const segment of outerSegments) push(segment, null);
+	for (const segment of innerSegments) push(segment, null);
+	for (const segment of perSegmentUnwrapped) push(segment, null);
+	for (const entry of dcExpandDestructiveSegments(command, cwd)) {
+		push(entry.segment, entry.resolveFrom);
+	}
+	for (const body of procSubSpanBodies(
+		neutralizeQuotedHeredocBodies(command),
+	)) {
+		for (const sub of dcSplitSegments(body)) {
+			push(sub, 'uncertain');
+			const unwrappedBody = dcUnwrapWrappersBounded(sub);
+			if (unwrappedBody.depthExceeded) {
+				return fail('procsub-body', unwrappedBody);
+			}
+			if (unwrappedBody.command !== sub) {
+				push(unwrappedBody.command, 'uncertain');
+			}
+		}
+		for (const entry of dcExpandDestructiveSegments(body, cwd)) {
+			push(entry.segment, 'uncertain');
+		}
+	}
+	for (let i = 0; i < outerSegments.length; i += 1) {
+		const seg = outerSegments[i] as string;
+		if (!dcShellPayloadRunsIsolated(seg)) continue;
+		for (const sub of dcSplitSegments(perSegmentUnwrapped[i] ?? seg)) {
+			push(sub, 'uncertain');
+		}
+	}
+	for (const segment of outerSegments) {
+		const tail = dcLauncherTimedTail(segment);
+		if (tail !== null) {
+			for (const sub of dcSplitSegments(tail)) push(sub, null);
+		}
+	}
+	for (const segment of outerSegments) {
+		const segWithdrawal = dcPreprocessWrappers(segment);
+		if (!segWithdrawal.changed) continue;
+		if (
+			segWithdrawal.uncertain ||
+			segWithdrawal.command.includes('$__swarm_unresolved_chdir')
+		) {
+			for (const sub of dcSplitSegments(segWithdrawal.command)) {
+				push(sub, 'uncertain');
+			}
+		}
+	}
+	return { occurrences, depthFailure: null };
+}
+
+/**
  * Detect Windows junction or symlink CREATION commands.
  * Junction creation followed by recursive deletion of the junction is the
  * exact mechanism of the K2.6 data-loss incident.
  * Block junction/symlink creation where the target resolves outside cwd.
  *
+ * A target that cannot be resolved statically is BLOCKED (fail closed, issue
+ * #4065), because it cannot be proven to stay inside cwd: a variable or
+ * other `$` expansion, a leading home shorthand, command substitution, cmd
+ * `%...%`/`!...!` expansion, brace expansion, or a PowerShell expression.
+ * See dcLinkTargetUnprovable for the exact rule. Literal targets are
+ * resolved against cwd: inside is allowed, outside is blocked.
+ *
  * Patterns covered:
  *   mklink /J <link> <target>
  *   mklink /D <link> <target>
- *   New-Item -ItemType Junction -Path <link> -Target <target>
- *   New-Item -ItemType SymbolicLink -Path <link> -Target <target>
+ *   New-Item|ni -ItemType|-Type Junction|SymbolicLink|HardLink (or a prefix)
+ *     -Target|-Value <target>  (any order; prefixes; `-Target:<target>`)
  *   ln -s <target> <link>  (when target is outside cwd)
  */
 export function dcCheckJunctionCreation(
 	segment: string,
 	cwd: string,
+	options?: DcJunctionCheckOptions,
 ): string | null {
 	// mklink /J or /D (cmd.exe) — #3539 W6: normalized verb word (`\mklink`,
 	// `"mklink"`, `C:\Windows\system32\mklink.exe` reach the arm).
-	const mklinkHead = dcSegmentVerbMatch(segment, ['mklink']);
-	const mklinkMatch = mklinkHead
-		? /^\s*\/[JjDd]\s+"?([^"\s]+)"?\s+"?([^"\s]+)"?/.exec(mklinkHead.rest)
-		: null;
-	if (mklinkMatch) {
-		const target = mklinkMatch[2].trim();
-		if (!dcHasUnresolvableVars(target)) {
-			const resolved = path.resolve(cwd, target);
-			const rel = path.relative(cwd, resolved);
-			if (rel.startsWith('..') || path.isAbsolute(rel)) {
-				return `BLOCKED: Junction/symlink creation targeting path outside working directory: mklink target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Creating junctions to external paths and then deleting them recursively can destroy data.`;
-			}
-		}
-		return null; // target is inside cwd — allow
-	}
+	const mklinkVerdict = dcCheckMklinkCreation(segment, cwd);
+	if (mklinkVerdict !== undefined) return mklinkVerdict;
 
-	// New-Item -ItemType Junction|SymbolicLink (PowerShell)
-	// Parameters are order-independent in PS, so check for -ItemType and -Target independently.
-	const newItemTypeMatch =
-		/New-Item\b.*-ItemType\s+(?:Junction|SymbolicLink|HardLink)\b/i.test(
-			segment,
-		);
-	const newItemTargetMatch = /-Target\s+"?([^"\s;]+)"?/i.exec(segment);
-	const newItemMatch = newItemTypeMatch ? newItemTargetMatch : null;
-	if (newItemMatch) {
-		const target = newItemMatch[1].trim();
-		if (!dcHasUnresolvableVars(target)) {
-			const resolved = path.resolve(cwd, target);
-			const rel = path.relative(cwd, resolved);
-			if (rel.startsWith('..') || path.isAbsolute(rel)) {
-				return `BLOCKED: Junction/symlink creation targeting path outside working directory: New-Item target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". This pattern caused the K2.6 data-loss incident.`;
-			}
-		}
-		return null;
-	}
+	// New-Item -ItemType Junction|SymbolicLink|HardLink (PowerShell), or the
+	// `ni` alias. Parameters are order-independent in PS and parsed by
+	// dcEvaluateNewItemArgs (issue #4065: `-Type`, prefixes, `-Value`, the
+	// colon-bound `-Target:X` form, Unicode parameter dashes, splatting, and
+	// quoted or called verbs previously skipped this arm entirely).
+	const newItemVerdict = dcCheckNewItemLinkCreation(segment, cwd, options);
+	if (newItemVerdict !== undefined) return newItemVerdict;
 
 	// ln -s <target> (POSIX symlink; block if target resolves outside cwd)
 	// Both absolute and relative targets are checked: ln -s ../sensitive dist escapes cwd.
@@ -4170,18 +4334,1235 @@ export function dcCheckJunctionCreation(
 		}
 		if (symbolic && operand !== undefined) {
 			const target = operand.trim();
-			if (!dcHasUnresolvableVars(target)) {
-				const resolved = path.resolve(cwd, target);
-				const rel = path.relative(cwd, resolved);
-				if (rel.startsWith('..') || path.isAbsolute(rel)) {
-					return `BLOCKED: Symlink creation targeting path outside working directory: ln target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Symlinks to external paths combined with recursive deletion can destroy data.`;
-				}
+			if (dcLinkTargetUnprovable(target)) {
+				return dcUnresolvableLinkTargetReason('Symlink', 'ln', target, cwd);
+			}
+			const resolved = path.resolve(cwd, target);
+			const rel = path.relative(cwd, resolved);
+			if (rel.startsWith('..') || path.isAbsolute(rel)) {
+				return `BLOCKED: Symlink creation targeting path outside working directory: ln target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Symlinks to external paths combined with recursive deletion can destroy data.`;
 			}
 			return null;
 		}
 	}
 
 	return null;
+}
+
+/**
+ * Whether a link-creation target's runtime value cannot be determined
+ * statically (issue #4065), so it cannot be proven to stay inside cwd.
+ * Link-target specific on purpose: the shared dcHasUnresolvableVars also
+ * feeds the recursive-delete paths and is not widened here.
+ *
+ * True when the target contains:
+ *   - a variable recognized by dcHasUnresolvableVars (`%VAR%`, `$VAR`,
+ *     `${VAR}`, `$env:VAR`);
+ *   - a `$` followed by any character: every POSIX and PowerShell `$`
+ *     expansion (`$VAR`, `${...}`, `$(...)`, `$1`, `$@`, and ANSI-C `$'...'`
+ *     / `$"..."`, whose quotes shellSplitWords has already removed from an
+ *     `ln` operand, so `$'/etc'` arrives as `$/etc`). A trailing bare `$`
+ *     is literal;
+ *   - a leading home shorthand (`~`, `~/x`, `~user`), which the POSIX shell
+ *     and PowerShell expand to a home directory; a mid-path `~` (`./a~b`)
+ *     is literal and does not count;
+ *   - a backtick (POSIX command substitution);
+ *   - cmd.exe delayed expansion `!NAME!` (a closed pair; a lone `!` is
+ *     literal);
+ *   - a cmd.exe `%...%` pair whose body has no whitespace or `%`, which
+ *     covers the substring and replace forms `%VAR:~0%` and `%VAR:a=b%`
+ *     (a lone `%`, as in `./100%`, is literal);
+ *   - bash brace expansion: a `{...}` pair holding `,` or `..`
+ *     (`{/etc,}`, `{a..b}`);
+ *   - a leading `(`, `{`, or `@`: a PowerShell subexpression, script block,
+ *     or array/hashtable expression (`(Join-Path ~ x)`, `@(...)`).
+ */
+function dcLinkTargetUnprovable(target: string): boolean {
+	return (
+		dcHasUnresolvableVars(target) ||
+		/\$./s.test(target) ||
+		target.startsWith('~') ||
+		target.includes('`') ||
+		/![^!\s]+!/.test(target) ||
+		/%[^%\s]+%/.test(target) ||
+		dcHasBraceExpansion(target) ||
+		/^[({@]/.test(target)
+	);
+}
+
+/**
+ * Whether a `{...}` pair (innermost, no nested braces) holds `,` or `..`.
+ * Each pair is tested separately so the scan stays linear in the target
+ * length (a single regex with two `[^{}]*` runs around the separator is
+ * quadratic on a long unclosed `{...`).
+ */
+function dcHasBraceExpansion(target: string): boolean {
+	for (const m of target.matchAll(/\{([^{}]*)\}/g)) {
+		const body = m[1] as string;
+		if (body.includes(',') || body.includes('..')) return true;
+	}
+	return false;
+}
+
+/** FileSystem-provider link item types; PowerShell accepts any prefix. */
+const DC_NEW_ITEM_LINK_TYPES = ['symboliclink', 'junction', 'hardlink'];
+
+/**
+ * Upper bound on New-Item invocations examined in one segment (issue
+ * #4065). Each invocation is parsed in linear time, so the bound keeps the
+ * arm linear in the segment length. Past it the arm fails closed.
+ */
+const DC_NEW_ITEM_MAX_CANDIDATES = 32;
+
+/**
+ * The dash that starts a PowerShell parameter. PowerShell also accepts the
+ * en dash (U+2013), em dash (U+2014), and horizontal bar (U+2015), and
+ * creates a junction with `New-Item \u2013ItemType Junction ...`.
+ */
+const DC_PS_PARAM = /^[-\u2013\u2014\u2015]([A-Za-z]+)(:?)([\s\S]*)$/;
+
+/**
+ * A word that may be a New-Item `-ItemType` / `-Type` parameter: every
+ * spelling PowerShell binds starts with `it` or `ty` after the dash. Used as
+ * a necessary-condition prefilter and for the fail-closed decisions.
+ */
+const DC_NEW_ITEM_TYPE_HINT =
+	/(?:^|[^\w\u2013\u2014\u2015-])[-\u2013\u2014\u2015](?:it|ty)/i;
+
+/** A possible splatted argument (`@params`) anywhere in the text. */
+const DC_NEW_ITEM_SPLAT_HINT = /@[A-Za-z_]/;
+
+/**
+ * One splatted-argument word: `@params`. It is tested on the word's head
+ * (dcPowerShellWordHead), so a glued closer or terminator still counts:
+ * `(ni @p)` splits to `@p)`, and `-Command "ni @p; echo"` to `@p;`.
+ */
+const DC_NEW_ITEM_SPLAT_WORD = /^@[A-Za-z_]\w*$/;
+
+/** Characters that end a PowerShell argument glued to them. */
+const DC_PS_WORD_TERMINATOR = /[;|,)}]/;
+
+/**
+ * PowerShell quote characters, as regex character-class bodies. PowerShell
+ * treats U+2018 to U+201B as single quotes and U+201C to U+201E as double
+ * quotes (a junction is created with `-Target \u2018C:\x\u2019`). Any member
+ * of a class closes a string opened by any other member of the same class.
+ */
+const DC_PS_SQUOTE = "'\\u2018-\\u201B";
+const DC_PS_DQUOTE = '"\\u201C-\\u201E';
+const DC_PS_SQUOTE_RE = new RegExp(`[${DC_PS_SQUOTE}]`);
+const DC_PS_DQUOTE_RE = new RegExp(`[${DC_PS_DQUOTE}]`);
+const DC_PS_ANY_QUOTE_RE = new RegExp(`[${DC_PS_SQUOTE}${DC_PS_DQUOTE}]`, 'g');
+
+/** Quote class of one character: single, double, or none. */
+function dcPowerShellQuoteClass(ch: string): 's' | 'd' | null {
+	// Fast path for the common case (this runs once per argument character).
+	if (ch < '\u0080' && ch !== "'" && ch !== '"') return null;
+	if (DC_PS_SQUOTE_RE.test(ch)) return 's';
+	if (DC_PS_DQUOTE_RE.test(ch)) return 'd';
+	return null;
+}
+
+/**
+ * A command name in a pattern, optionally module-qualified
+ * (`Microsoft.PowerShell.Management\New-Item`) and optionally wrapped in a
+ * matching pair of quotes of one class.
+ */
+function dcPowerShellVerbPattern(verbs: string): string {
+	const name = `(?:[\\w.]+\\\\)?(?:${verbs})`;
+	return `(?:[${DC_PS_SQUOTE}]${name}[${DC_PS_SQUOTE}]|[${DC_PS_DQUOTE}]${name}[${DC_PS_DQUOTE}]|${name})`;
+}
+
+/**
+ * New-Item or `ni` at the start of a PowerShell statement: at the start of
+ * the segment or after `;`, `{`, `(`, `|`, `=`, or `&` (so `$x = ni`,
+ * `1 | % { ni ... }`, `a && ni`), optionally behind the call or dot-source
+ * operator (`& 'New-Item'`, `. ni`), quoted, or module-qualified. These are
+ * command-position candidates.
+ */
+const DC_NEW_ITEM_STATEMENT = new RegExp(
+	`(?:^|[;{(|=&])\\s*(?:[&.]\\s*)?${dcPowerShellVerbPattern('New-Item|ni')}(?=\\s|$)`,
+	'gi',
+);
+
+/**
+ * `New-Item` anywhere in the segment (the arm's historical reach, for
+ * example inside `powershell -Command "..."`). A quote pair around the name
+ * (`'New-Item'`) is consumed with it, so the closing quote does not open a
+ * string over the arguments. These candidates may be mere mentions in
+ * prose, so only a literal link type and target count for them.
+ */
+const DC_NEW_ITEM_ANYWHERE = new RegExp(
+	`(?:^|[^\\w-])(?:[${DC_PS_SQUOTE}]New-Item(?![\\w-])[${DC_PS_SQUOTE}]|[${DC_PS_DQUOTE}]New-Item(?![\\w-])[${DC_PS_DQUOTE}]|New-Item(?![\\w-]))`,
+	'gi',
+);
+
+/**
+ * Role of a New-Item parameter name (lowercase, without the dash), using
+ * PowerShell's unambiguous-prefix rule. Verified with `-WhatIf` on Windows
+ * PowerShell 5.1: `-Type` is an alias of `-ItemType` and `-Target` of
+ * `-Value`; `-It`, `-ItemT`, `-Ty`, `-Va`, `-V`, and `-Ta` bind; `-T` and
+ * `-I` are ambiguous and rejected by PowerShell, so they are not matched.
+ * `-Path` and `-Name` never match.
+ */
+function dcNewItemParamRole(name: string): 'type' | 'target' | null {
+	if (
+		name.length >= 2 &&
+		('itemtype'.startsWith(name) || 'type'.startsWith(name))
+	) {
+		return 'type';
+	}
+	if (
+		name === 'v' ||
+		(name.length >= 2 &&
+			('value'.startsWith(name) || 'target'.startsWith(name)))
+	) {
+		return 'target';
+	}
+	return null;
+}
+
+/**
+ * Split PowerShell command arguments on top-level whitespace, keeping quoted
+ * strings and `(...)` / `{...}` groups (with their delimiters) in one word,
+ * so `-Target (Join-Path ~ x)` yields the whole expression as the value.
+ * Also reports where an unterminated quote opened (or -1) and the group
+ * depth left open at the end, so the caller can repair or fail closed.
+ */
+function dcPowerShellArgWords(input: string): {
+	words: string[];
+	openQuoteAt: number;
+	depth: number;
+} {
+	const words: string[] = [];
+	// Start of the current word, or -1 between words. A word is one slice of
+	// the input (quotes and group delimiters included).
+	let start = -1;
+	let depth = 0;
+	let quote: 's' | 'd' | null = null;
+	let quoteAt = -1;
+	for (let i = 0; i < input.length; i++) {
+		const ch = input[i] as string;
+		const quoteClass = dcPowerShellQuoteClass(ch);
+		if (quote !== null) {
+			if (quoteClass === quote) quote = null;
+			continue;
+		}
+		if (quoteClass !== null) {
+			quote = quoteClass;
+			quoteAt = i;
+		} else if (ch === '(' || ch === '{') {
+			depth += 1;
+		} else if ((ch === ')' || ch === '}') && depth > 0) {
+			depth -= 1;
+		} else if (depth === 0 && /\s/.test(ch)) {
+			if (start !== -1) words.push(input.slice(start, i));
+			start = -1;
+			continue;
+		}
+		if (start === -1) start = i;
+	}
+	if (start !== -1) words.push(input.slice(start));
+	return { words, openQuoteAt: quote === null ? -1 : quoteAt, depth };
+}
+
+/**
+ * The argument words of one New-Item invocation, or null when they cannot
+ * be split reliably. An unterminated quote is usually the closing quote of
+ * an enclosing string (`powershell -Command "New-Item ... -Target x"`), so
+ * it is removed and the text split again, a bounded number of times. An
+ * unclosed `(` / `{` group cannot be repaired and yields null.
+ */
+function dcNewItemArgWords(rest: string): string[] | null {
+	let input = rest;
+	for (let attempt = 0; attempt < 4; attempt++) {
+		const scan = dcPowerShellArgWords(input);
+		if (scan.openQuoteAt === -1) return scan.depth === 0 ? scan.words : null;
+		input =
+			input.slice(0, scan.openQuoteAt) + input.slice(scan.openQuoteAt + 1);
+	}
+	return null;
+}
+
+/**
+ * A PowerShell argument's value with its quote characters removed. In
+ * argument mode PowerShell joins adjacent quoted and bare text
+ * (`"C:\Win"dows` is `C:\Windows`), so every quote is dropped, including
+ * the Unicode single and double quotes PowerShell accepts.
+ */
+function dcPowerShellArgValue(word: string): string {
+	return word.replace(DC_PS_ANY_QUOTE_RE, '');
+}
+
+/** The FileSystem provider's item types, lowercased. */
+const DC_NEW_ITEM_ALL_TYPES = ['file', 'directory', ...DC_NEW_ITEM_LINK_TYPES];
+
+/**
+ * A New-Item item type value: dcPowerShellArgValue, then PowerShell backtick
+ * escapes decoded, but only to PROVE a real item type. The backtick-kept link
+ * pass (#4065) keeps backticks, so an escaped type (`` `Directory ``) would
+ * otherwise read as an unprovable one. A backtick may instead open a POSIX
+ * command substitution (`` `printf Junction` `` decodes to `printf`, and bash
+ * runs it before PowerShell sees the type), so the decoded value is used
+ * only when it is a non-empty prefix of a real item type. Otherwise the raw
+ * value, backtick included, is returned and stays unprovable (a link type).
+ * The special escapes (`` `n ``, `` `t ``, ... - lowercase only, PowerShell
+ * escapes are case-sensitive) are never decoded.
+ *
+ * `decode` is set only when the whole command has exactly ONE backtick
+ * (dcCheckJunctionCreationBacktickForm). A prefix of a real type is not
+ * enough on its own: bash runs `` `dir Junction` `` (coreutils `dir`, which
+ * prints `Junction` when that file exists) and PowerShell creates a junction,
+ * though `dir` is a prefix of `directory`; `` `d`i `` likewise runs a
+ * function `d`. A lone backtick cannot complete a POSIX substitution: bash
+ * rejects it outside single quotes and passes it to PowerShell inside them.
+ * A substitution can span segments, so the count is over the whole command.
+ */
+function dcPowerShellTypeValue(word: string, decode: boolean): string {
+	const value = dcPowerShellArgValue(word);
+	if (!decode || !value.includes('`')) return value;
+	const decoded = value.replace(/`([^0abefnrtuv])/g, '$1');
+	const type = decoded.toLowerCase();
+	return type !== '' && DC_NEW_ITEM_ALL_TYPES.some((t) => t.startsWith(type))
+		? decoded
+		: value;
+}
+
+/**
+ * A PowerShell argument word up to its first statement terminator or
+ * closer (`;`, `|`, `,`, `)`, `}`). Words are split on whitespace only, so
+ * inside a quoted `-Command "..."` string a terminator stays glued to the
+ * argument before it (`-ItemType Junction;`, `@p|Out-Null`). Used for the
+ * splat word and the item type, and the item type is checked both with and
+ * without the cut, so cutting inside a quoted value can only add a block.
+ */
+function dcPowerShellWordHead(word: string): string {
+	const end = DC_PS_WORD_TERMINATOR.exec(word);
+	return end ? word.slice(0, end.index) : word;
+}
+
+/**
+ * Whether a New-Item target is a PowerShell provider-qualified path
+ * (`FileSystem::C:\x`, `Microsoft.PowerShell.Core\FileSystem::C:\x`) or
+ * starts with a multi-letter PowerShell drive (`Temp:\x`, a custom PSDrive
+ * `OUTX:\`). Neither can be resolved here. A single-letter drive (`C:\x`)
+ * is a file-system path and keeps the literal check.
+ */
+function dcIsPowerShellProviderPath(target: string): boolean {
+	return target.includes('::') || /^[A-Za-z][\w.-]+:/.test(target);
+}
+
+/** Where a possible New-Item invocation's arguments start. */
+interface DcNewItemCandidate {
+	offset: number;
+	/** At the start of a statement (a real call), not a mention in text. */
+	commandPosition: boolean;
+}
+
+/**
+ * Candidate New-Item invocations in the segment: command-position ones
+ * first (the leading verb, then every statement start), then every other
+ * `New-Item` occurrence. `truncated` is set when there are more than
+ * DC_NEW_ITEM_MAX_CANDIDATES.
+ */
+function dcNewItemCandidates(segment: string): {
+	candidates: DcNewItemCandidate[];
+	truncated: boolean;
+} {
+	const candidates: DcNewItemCandidate[] = [];
+	const add = (offset: number, commandPosition: boolean): boolean => {
+		if (candidates.some((c) => c.offset === offset)) return true;
+		if (candidates.length >= DC_NEW_ITEM_MAX_CANDIDATES) return false;
+		candidates.push({ offset, commandPosition });
+		return true;
+	};
+	const head = dcSegmentVerbMatch(segment, ['new-item', 'ni']);
+	if (head) add(segment.length - head.rest.length, true);
+	for (const m of segment.matchAll(DC_NEW_ITEM_STATEMENT)) {
+		if (!add(m.index + m[0].length, true)) {
+			return { candidates, truncated: true };
+		}
+	}
+	for (const m of segment.matchAll(DC_NEW_ITEM_ANYWHERE)) {
+		if (!add(m.index + m[0].length, false)) {
+			return { candidates, truncated: true };
+		}
+	}
+	return { candidates, truncated: false };
+}
+
+type DcNewItemVerdict =
+	| { kind: 'none' }
+	| { kind: 'link'; targets: string[] }
+	| { kind: 'unverifiable'; why: string };
+
+/**
+ * Parse the arguments of one New-Item invocation. It is a link when the
+ * item type is a prefix of a link type (the FileSystem provider accepts
+ * `j`, `s`, `h`, `Sym`) or cannot be resolved statically (`-ItemType $t`).
+ * Every `-Target` / `-Value` value is returned (PowerShell rejects a
+ * repeated parameter, so checking all of them only adds safety).
+ *
+ * The result is unverifiable when the arguments cannot be split and name an
+ * item type. For a command-position candidate it is also unverifiable when
+ * a splatted `@params` word may supply the item type or the target, or when
+ * a link type has no literal target (the target can come from the pipeline:
+ * `'C:\x' | New-Item -ItemType Junction -Path l`). A mention in text
+ * (`commandPosition` false) blocks only on a literal link type and target,
+ * so prose such as `--body "thanks @octocat"` is not blocked.
+ */
+function dcEvaluateNewItemArgs(
+	rest: string,
+	commandPosition: boolean,
+	decodeTypeEscapes: boolean,
+): DcNewItemVerdict {
+	const words = dcNewItemArgWords(rest);
+	if (words === null) {
+		return DC_NEW_ITEM_TYPE_HINT.test(rest) ||
+			(commandPosition && DC_NEW_ITEM_SPLAT_HINT.test(rest))
+			? {
+					kind: 'unverifiable',
+					why: 'has an unterminated quote or parenthesis in its arguments',
+				}
+			: { kind: 'none' };
+	}
+	let typeGiven = false;
+	let isLink = false;
+	let splat = false;
+	const targets: string[] = [];
+	for (let i = 0; i < words.length; i++) {
+		const word = words[i] as string;
+		if (DC_NEW_ITEM_SPLAT_WORD.test(dcPowerShellWordHead(word))) {
+			splat = true;
+			continue;
+		}
+		const param = DC_PS_PARAM.exec(word);
+		if (!param) continue;
+		const role = dcNewItemParamRole((param[1] as string).toLowerCase());
+		if (role === null) continue;
+		let raw: string | undefined;
+		if (param[2] === ':' && param[3] !== '') {
+			raw = param[3];
+		} else {
+			raw = words[i + 1];
+			i += 1;
+		}
+		if (raw === undefined) continue;
+		if (role === 'type') {
+			typeGiven = true;
+			// The type with and without a glued terminator (`Junction;`).
+			const values = new Set([
+				dcPowerShellTypeValue(raw, decodeTypeEscapes),
+				dcPowerShellTypeValue(dcPowerShellWordHead(raw), decodeTypeEscapes),
+			]);
+			for (const value of values) {
+				const type = value.toLowerCase();
+				if (
+					dcLinkTargetUnprovable(value) ||
+					(type !== '' &&
+						DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type)))
+				) {
+					isLink = true;
+				}
+			}
+		} else {
+			// A glued terminator stays in the target: text appended to an
+			// outside path keeps it outside, and the containment check treats
+			// `..;` / `..)` as outside (relative path starting with `..`).
+			targets.push(dcPowerShellArgValue(raw));
+		}
+	}
+	const explicitNonLink = typeGiven && !isLink;
+	const explicitLink = isLink && targets.length > 0;
+	if (commandPosition) {
+		if (splat && !explicitNonLink && !explicitLink) {
+			return {
+				kind: 'unverifiable',
+				why: 'passes its parameters by splatting (@name), so its item type and target cannot be read',
+			};
+		}
+		if (isLink && targets.length === 0) {
+			return {
+				kind: 'unverifiable',
+				why: 'creates a link without a literal -Target or -Value, so the target may come from the pipeline',
+			};
+		}
+	}
+	return explicitLink ? { kind: 'link', targets } : { kind: 'none' };
+}
+
+/**
+ * Text as bash delivers it when it is written as unquoted shell words: each
+ * backslash escape `\X` becomes `X` and every quote character is removed
+ * (issue #4072). `powershell -Command` joins its arguments with spaces and
+ * parses the result again, so from bash `New-Item -ItemType \Junction`,
+ * `-T\ype Junction`, `"-ItemType" Junction`, `"-ItemType Junction"`, and
+ * `-Target .\./x` reach PowerShell as `Junction`, `-Type`, `-ItemType`, and
+ * `../x`. Quoting is not modeled, so text that bash would keep is also read
+ * this way; that can only add a block.
+ */
+function dcBashDelivered(text: string): string {
+	// One left-to-right pass, so `\\` is a literal backslash and cannot start
+	// a continuation. A backslash-newline (LF or CRLF) is a line continuation
+	// and bash removes both characters.
+	return text
+		.replace(/\\(\r?\n|[\s\S])/g, (_pair, ch: string) =>
+			ch === '\n' || ch === '\r\n' ? '' : ch,
+		)
+		.replace(DC_PS_ANY_QUOTE_RE, '');
+}
+
+/**
+ * Text as cmd.exe delivers it: each caret escape `^X` becomes `X`, and a
+ * caret-newline is a line continuation (#4072, verified: `mklink /J l ^..\t`
+ * and `.^.\t` create a junction to `..\t`). dcNormalizeCommand decodes a
+ * caret only before a letter, digit, space, or `/`. Quoting is not modeled,
+ * so a caret cmd would keep inside quotes is removed too; that can only add
+ * a block.
+ */
+function dcCmdDelivered(text: string): string {
+	return text.replace(/\^(\r?\n|[\s\S])/g, (_pair, ch: string) =>
+		ch === '\n' || ch === '\r\n' ? '' : ch,
+	);
+}
+
+/**
+ * Text as cmd.exe receives it from Git Bash when bash keeps a double quote
+ * literally (#4072): a `"` inside single quotes, or a `\"` escape, is passed
+ * on as an argument character, and the MSYS runtime escapes it as `\"` on the
+ * command line it builds for cmd.exe. mklink then reads `\X\`, a path from
+ * the drive root (verified on real cmd.exe from Git Bash:
+ * `cmd //c 'mklink /J l "sub"'` and `cmd //c "mklink /J l \"sub\""` both
+ * create a junction to `C:\sub\`). Quotes bash removes itself are dropped,
+ * as dcBashDelivered drops them. Returns undefined when bash keeps no
+ * literal double quote, so the form adds nothing for ordinary quoting.
+ */
+function dcMsysDelivered(raw: string): string | undefined {
+	const { tokens, literal } = dcBashTokens(raw);
+	if (!literal) return undefined;
+	return tokens
+		.map((token) =>
+			token.word === undefined ? token.sep : dcMsysQuoteArg(token.word),
+		)
+		.join('');
+}
+
+/** A bash word (its value once bash removes quotes and escapes) or separator text. */
+type DcBashToken =
+	| { word: string; sep?: undefined }
+	| { word?: undefined; sep: string };
+
+/**
+ * Split text into bash words and the unquoted whitespace and operators
+ * between them (#4072). Each word is the value bash passes on: quotes and
+ * backslash escapes removed, a line continuation dropped. `literal` is true
+ * when bash keeps a double quote in some word (inside single quotes, or a
+ * `\"` escape). A NUL, which bash cannot pass, is read as `?`, so it never
+ * reaches DC_MSYS_QUOTE.
+ */
+function dcBashTokens(raw: string): {
+	tokens: DcBashToken[];
+	literal: boolean;
+} {
+	const text = raw.replaceAll(DC_MSYS_QUOTE, '?');
+	const tokens: DcBashToken[] = [];
+	let word = '';
+	let inWord = false;
+	let quote: '' | "'" | '"' = '';
+	let literal = false;
+	const endWord = () => {
+		if (inWord) tokens.push({ word });
+		word = '';
+		inWord = false;
+	};
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (quote === "'") {
+			if (ch === "'") quote = '';
+			else {
+				if (ch === '"') literal = true;
+				word += ch;
+			}
+			continue;
+		}
+		if (ch === '\\' && i + 1 < text.length) {
+			const next = text[i + 1];
+			// Inside double quotes bash keeps a backslash before any other
+			// character.
+			if (quote === '"' && !'"\\$`\n\r'.includes(next)) {
+				word += ch;
+				continue;
+			}
+			i++;
+			if (next === '\n') continue;
+			if (next === '\r' && text[i + 1] === '\n') {
+				i++;
+				continue;
+			}
+			if (next === '"') literal = true;
+			word += next;
+			inWord = true;
+			continue;
+		}
+		if (quote === '"') {
+			if (ch === '"') quote = '';
+			else word += ch;
+			continue;
+		}
+		if (ch === "'" || ch === '"') {
+			quote = ch;
+			inWord = true;
+			continue;
+		}
+		// Unquoted whitespace and shell operators end a bash word; they are
+		// kept as written.
+		if (DC_BASH_BREAKS.includes(ch)) {
+			endWord();
+			tokens.push({ sep: ch });
+			continue;
+		}
+		word += ch;
+		inWord = true;
+	}
+	endWord();
+	return { tokens, literal };
+}
+
+/** Characters that end an unquoted bash word. */
+const DC_BASH_BREAKS = ' \t\n\r;&|<>()`';
+
+/** Marks a double quote MSYS adds around an argument (dcMsysQuoteArg). */
+const DC_MSYS_QUOTE = '\u0000';
+
+/**
+ * One argument as the MSYS runtime writes it on the command line it builds
+ * for a Windows program (#4072): an empty argument, or one that holds
+ * whitespace or a double quote, is wrapped in double quotes, with each inner
+ * `"` written `\"` and the backslashes before a `"` or the closing quote
+ * doubled. Other arguments are written as they are. So `l &x` reaches cmd.exe
+ * as `"l &x"`, where the `&` is quoted, and `"x"` reaches it as `"\"x\""`.
+ */
+function dcMsysQuoteArg(arg: string): string {
+	if (arg !== '' && !/[ \t\n\r"]/.test(arg)) return arg;
+	let out = DC_MSYS_QUOTE;
+	let slashes = 0;
+	for (const ch of arg) {
+		if (ch === '\\') {
+			slashes++;
+			continue;
+		}
+		out +=
+			ch === '"'
+				? `${'\\'.repeat(slashes * 2 + 1)}"`
+				: `${'\\'.repeat(slashes)}${ch}`;
+		slashes = 0;
+	}
+	return `${out}${'\\'.repeat(slashes * 2)}${DC_MSYS_QUOTE}`;
+}
+
+/**
+ * Run one link-creation arm on a segment as written and on each form a
+ * shell delivers it in (#4072): bash (dcBashDelivered), cmd.exe
+ * (dcCmdDelivered), and cmd.exe after bash (`cmd //c mklink ...` from Git
+ * Bash). The command is blocked if any form blocks. Only a block is taken
+ * from a delivered form; otherwise the result as written stands, so an
+ * `undefined` still lets the later arms run.
+ */
+function dcCheckDeliveredForms(
+	segment: string,
+	check: (form: string) => string | null | undefined,
+): string | null | undefined {
+	const asWritten = check(segment);
+	if (typeof asWritten === 'string') return asWritten;
+	const bash = dcBashDelivered(segment);
+	const forms = new Set([bash, dcCmdDelivered(segment), dcCmdDelivered(bash)]);
+	forms.delete(segment);
+	for (const form of forms) {
+		const verdict = check(form);
+		if (typeof verdict === 'string') return verdict;
+	}
+	return asWritten;
+}
+
+/**
+ * Upper bound on mklink positional arguments (#4072). cmd.exe's mklink takes
+ * exactly two (`mklink /J a b c` fails with "The syntax of the command is
+ * incorrect"); a redirect operand can add one more. Past the bound the arm
+ * fails closed, so the targets resolved per form stay bounded.
+ */
+const DC_MKLINK_MAX_POSITIONALS = 4;
+/** Bound on all positionals, handle-duplication digits included. */
+const DC_MKLINK_MAX_RAW_POSITIONALS = 4 * DC_MKLINK_MAX_POSITIONALS;
+/** A cmd.exe handle duplication such as `2>&1` or `>&2`; it names no path. */
+const DC_CMD_HANDLE_DUP_RE = /\d?[<>]&\d/g;
+
+/**
+ * The mklink arm of dcCheckJunctionCreation. Returns a block reason, null
+ * when `mklink /J` or `/D` creates a link whose every target stays inside
+ * cwd, or undefined when the segment creates no such link (so the later
+ * arms still run). The segment is checked as written and in each delivered
+ * form (dcCheckDeliveredForms, #4072): `mklink /\J`, `mklink "/J"`,
+ * `mk"li"nk`, and a `.\./x` or `^..\x` target reach cmd.exe as `/J`,
+ * `mklink`, and `../x` or `..\x`. Any form can block. A double quote bash
+ * keeps literally reaches cmd.exe escaped as `\"` (dcMsysDelivered), so that
+ * form and its cmd.exe delivery are checked too (dcMsysMklinkCommands):
+ * every mklink command in the text a cmd launcher runs is read up to
+ * cmd.exe's next command separator, with the quotes MSYS adds around an
+ * argument that holds whitespace, and a `bash -c` command string is read as
+ * a command line of its own. Launchers named by a variable (`"$COMSPEC"`)
+ * or a glob, and input piped to cmd, are not read (#4082). The segment-level unwrapper strips only the launcher's
+ * own quoting, so a body that switches between double and single quotes
+ * (`cmd //c "echo a & mklink /J l"' "x"'`) loses its kept quote there.
+ */
+function dcCheckMklinkCreation(
+	segment: string,
+	cwd: string,
+	depth = 0,
+): string | null | undefined {
+	const check = (form: string) => dcCheckMklinkCreationIn(form, cwd);
+	const verdict = dcCheckDeliveredForms(segment, check);
+	if (typeof verdict === 'string') return verdict;
+	// Each bound below fails closed only when the text can name mklink. Line
+	// breaks go too: bash joins `mk\<newline>link` and cmd.exe `mk^<newline>link`.
+	const namesMklink = () =>
+		/mklink/i.test(segment.replace(/["'\\^`\r\n]/g, ''));
+	const msys = dcMsysDelivered(segment);
+	if (msys !== undefined) {
+		// Each launcher body is a suffix of the text, so the same mklink
+		// command comes back once per launcher and per form: check it once.
+		const checked = new Set<string>();
+		for (const form of new Set([msys, dcCmdDelivered(msys)])) {
+			const commands = dcMsysMklinkCommands(form);
+			if (commands === undefined) {
+				if (!namesMklink()) break;
+				return `BLOCKED: Junction/symlink creation could not be verified: a command passed to cmd.exe with a kept double quote names mklink, or a cmd launcher, more than ${DC_MSYS_MAX_MKLINK} times, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run one mklink command with a link name and one literal target inside the working directory.`;
+			}
+			for (const command of commands) {
+				if (checked.has(command)) continue;
+				checked.add(command);
+				// With the quotes MSYS adds, and without them, as the switch in
+				// `mklink /J,"l x"` reaches mklink inside the added quotes.
+				const blocked =
+					check(command.replaceAll(DC_MSYS_QUOTE, '"')) ??
+					check(command.replaceAll(DC_MSYS_QUOTE, ''));
+				if (typeof blocked === 'string') return blocked;
+			}
+		}
+	}
+	// A command string run by `bash -c`, `sh -c` or `eval` is a command
+	// line of its own, with its own quoting.
+	const inners = dcShellCommandStrings(segment);
+	if (inners === undefined) {
+		if (namesMklink()) {
+			return `BLOCKED: Junction/symlink creation could not be verified: a command runs more than ${DC_MSYS_MAX_MKLINK} \`bash -c\` or \`eval\` command strings around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command on its own.`;
+		}
+	} else if (inners.length > 0 && depth >= DC_SHELL_C_MAX_DEPTH) {
+		if (namesMklink()) {
+			return `BLOCKED: Junction/symlink creation could not be verified: a command nests \`bash -c\` or \`eval\` more than ${DC_SHELL_C_MAX_DEPTH} deep around mklink, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Run the mklink command without nested shells.`;
+		}
+	} else {
+		for (const inner of inners) {
+			const blocked = dcCheckMklinkCreation(inner, cwd, depth + 1);
+			if (typeof blocked === 'string') return blocked;
+		}
+	}
+	return verdict;
+}
+
+/** Bound on the mklink words and cmd launchers dcMsysMklinkCommands reads; past it, fail closed. */
+const DC_MSYS_MAX_MKLINK = 8;
+/** Bound on nested `bash -c` command strings dcCheckMklinkCreation reads. */
+const DC_SHELL_C_MAX_DEPTH = 3;
+/** A POSIX shell word: `bash`, `sh`, `ash`, `dash`, `zsh`, `ksh`, `mksh`, or `yash`, alone or at the end of a path. */
+const DC_POSIX_SHELL_RE = /^(?:.*[\\/])?(?:ba|a|da|z|k|mk|ya)?sh(?:\.exe)?$/i;
+/** A shell option cluster that includes `-c` (two linear checks, not one backtracking regex). */
+function dcIsShellCFlag(word: string): boolean {
+	return /^-[A-Za-z]+$/.test(word) && word.includes('c');
+}
+
+/**
+ * The command strings a POSIX shell runs with `-c` in a segment
+ * (`bash -c "cmd //c 'mklink ...'"`), and the words after the first `eval`
+ * of each command joined with spaces, as bash delivers them (#4072). Undefined past
+ * DC_MSYS_MAX_MKLINK strings.
+ */
+function dcShellCommandStrings(segment: string): string[] | undefined {
+	const strings: string[] = [];
+	let words: string[] = [];
+	const endCommand = () => {
+		// The words after the first `eval`, wherever it stands (`time eval`,
+		// `command -p eval`); an `eval` inside them is read when that string
+		// is checked.
+		const evalAt = words.indexOf('eval');
+		if (evalAt >= 0 && evalAt + 1 < words.length) {
+			strings.push(words.slice(evalAt + 1).join(' '));
+		}
+		let shell = false;
+		for (let i = 0; i < words.length; i++) {
+			if (DC_POSIX_SHELL_RE.test(words[i])) shell = true;
+			else if (shell && dcIsShellCFlag(words[i])) {
+				// Options may follow -c (`bash -c -e '...'`, `bash -c -eo pipefail
+				// '...'`); `-` and `--` end them. Each o or O in a short-option
+				// cluster, the -c cluster included (`-co pipefail`), takes the
+				// next word.
+				const values = (cluster: string) => cluster.match(/[oO]/g)?.length ?? 0;
+				let j = i + 1 + values(words[i]);
+				while (j < words.length && /^[-+]/.test(words[j])) {
+					if (words[j] === '--' || words[j] === '-') {
+						j++;
+						break;
+					}
+					j += /^[-+][A-Za-z]+$/.test(words[j]) ? 1 + values(words[j]) : 1;
+				}
+				if (j < words.length) strings.push(words[j]);
+				shell = false;
+				// The option words are bash's, never a shell name: resume after
+				// them, so each word is scanned once.
+				i = j;
+			}
+		}
+		words = [];
+	};
+	for (const token of dcBashTokens(segment).tokens) {
+		if (token.word !== undefined) words.push(token.word);
+		else if (/[;&|()\n]/.test(token.sep)) endCommand();
+	}
+	endCommand();
+	return strings.length > DC_MSYS_MAX_MKLINK ? undefined : strings;
+}
+
+/** A double quote cmd.exe reads: one bash kept, or one MSYS added. */
+function dcIsMsysQuote(ch: string | undefined): boolean {
+	return ch === '"' || ch === DC_MSYS_QUOTE;
+}
+
+/** A cmd.exe launcher word: `cmd` or `cmd.exe`, alone or at the end of a path. */
+const DC_CMD_LAUNCHER_RE = /^(?:.*[\\/])?cmd(?:\.exe)?$/i;
+/** A bash redirect operator: `>`, `>>`, `>|`, `<`, `<<`, `<<<`, `<>`, `>&`, `<&`, with a handle number or `&` before it. */
+const DC_BASH_REDIRECT_RE = /(?:\d+|&)?(?:<<<|<<-?|<>|<&|>&|>>|>\||<|>)/y;
+
+/**
+ * End of the word that starts at pos in a command line MSYS built: a whole
+ * argument MSYS quoted, or text up to the next bash break.
+ */
+function dcMsysWordEnd(form: string, pos: number): number {
+	if (form[pos] === DC_MSYS_QUOTE) {
+		const close = form.indexOf(DC_MSYS_QUOTE, pos + 1);
+		return close < 0 ? form.length : close + 1;
+	}
+	let end = pos;
+	while (
+		end < form.length &&
+		form[end] !== DC_MSYS_QUOTE &&
+		!DC_BASH_BREAKS.includes(form[end])
+	)
+		end++;
+	return end;
+}
+
+/** A word's value, without the quotes MSYS put around it. */
+function dcMsysWordValue(word: string): string {
+	return word.length >= 2 &&
+		word[0] === DC_MSYS_QUOTE &&
+		word.endsWith(DC_MSYS_QUOTE)
+		? word.slice(1, -1)
+		: word;
+}
+
+/**
+ * The texts cmd launchers run in a command line MSYS built
+ * (dcMsysDelivered), or undefined past DC_MSYS_MAX_MKLINK launchers (#4072).
+ * A launcher is a bash word, anywhere in the command, that is `cmd` or
+ * `cmd.exe` alone or at the end of a path (`exec cmd`, `(cmd ...)`,
+ * `FOO=1 cmd`, `"C:/Program Files/x/cmd.exe"`). Text inside an argument
+ * MSYS quotes is not a launcher, so `git commit -m 'fix cmd: mklink ...'`
+ * is not read. After a launcher, further launchers, bash redirects
+ * (`2>&1`, `>/dev/null`), and cmd.exe switches up to `/c` or `/k` are
+ * skipped. cmd.exe /c removes the first and last quote of the text left
+ * (dcCmdStripQuotes), so `cmd //c 'mklink /J l "x"'` runs
+ * `mklink /J l \"x\"`; text that is exactly two quotes with no special
+ * character between is also returned as is (dcCmdKeepsQuotes).
+ */
+function dcMsysCmdBodies(form: string): string[] | undefined {
+	const bodies = new Set<string>();
+	let launchers = 0;
+	for (let i = 0; i < form.length; ) {
+		if (DC_BASH_BREAKS.includes(form[i])) {
+			i++;
+			continue;
+		}
+		const end = dcMsysWordEnd(form, i);
+		if (DC_CMD_LAUNCHER_RE.test(dcMsysWordValue(form.slice(i, end)))) {
+			if (++launchers > DC_MSYS_MAX_MKLINK) return undefined;
+			const start = dcMsysSkipLauncher(form, end);
+			dcAddCmdBody(bodies, form.slice(start));
+			// The skip stopped on text it does not model: also read what
+			// follows the next /c or /k switch.
+			if (DC_BASH_BREAKS.includes(form[start] ?? ' ')) {
+				DC_CMD_RUN_SWITCH_RE.lastIndex = start;
+				const run = DC_CMD_RUN_SWITCH_RE.exec(form);
+				if (run) {
+					dcAddCmdBody(
+						bodies,
+						form.slice(run.index + run[0].length).replace(/^[ \t]+/, ''),
+					);
+				}
+			}
+		}
+		i = Math.max(end, i + 1);
+	}
+	return [...bodies];
+}
+
+/** A cmd.exe /c or /k switch word. */
+const DC_CMD_RUN_SWITCH_RE = /(?<=[\s;&|<>()`])\/+[ckCK](?=[\s]|$)/g;
+
+/**
+ * Add the text cmd.exe /c runs from a body (dcCmdStripQuotes), and the body
+ * as is when cmd.exe keeps its quotes (exactly two, with no special
+ * character between).
+ */
+function dcAddCmdBody(bodies: Set<string>, body: string): void {
+	bodies.add(dcCmdStripQuotes(body));
+	if (dcCmdKeepsQuotes(body)) bodies.add(body);
+}
+
+/**
+ * The text cmd.exe /c runs: when it starts with a double quote, that quote
+ * and the last one are removed (cmd /? describes this for any text that is
+ * not exactly two quotes around an executable name).
+ */
+function dcCmdStripQuotes(body: string): string {
+	if (!dcIsMsysQuote(body[0])) return body;
+	const last = Math.max(body.lastIndexOf('"'), body.lastIndexOf(DC_MSYS_QUOTE));
+	return last > 0
+		? `${body.slice(1, last)}${body.slice(last + 1)}`
+		: body.slice(1);
+}
+
+/** True for text that is exactly two quotes with no special character between. */
+function dcCmdKeepsQuotes(body: string): boolean {
+	if (!dcIsMsysQuote(body[0])) return false;
+	let i = 1;
+	while (i < body.length && !dcIsMsysQuote(body[i])) {
+		if ('&<>()@^|'.includes(body[i])) return false;
+		i++;
+	}
+	return i < body.length && body.slice(i + 1).trim() === '';
+}
+
+/**
+ * Position after the launchers, bash redirects, and cmd.exe switches that
+ * follow a launcher ending at pos. Switches stop after `/c` or `/k`, since
+ * cmd.exe reads the rest as the command.
+ */
+function dcMsysSkipLauncher(form: string, pos: number): number {
+	let switches = true;
+	for (;;) {
+		while (form[pos] === ' ' || form[pos] === '\t') pos++;
+		if (pos >= form.length) return pos;
+		DC_BASH_REDIRECT_RE.lastIndex = pos;
+		const redirect = DC_BASH_REDIRECT_RE.exec(form);
+		if (redirect) {
+			pos = DC_BASH_REDIRECT_RE.lastIndex;
+			while (form[pos] === ' ' || form[pos] === '\t') pos++;
+			// The redirect's file, or a handle such as the `1` of `2>&1`.
+			pos = dcMsysWordEnd(form, pos);
+			continue;
+		}
+		const end = dcMsysWordEnd(form, pos);
+		if (end === pos) return pos;
+		const word = form.slice(pos, end);
+		if (DC_CMD_LAUNCHER_RE.test(dcMsysWordValue(word))) {
+			switches = true;
+		} else if (switches && word.startsWith('/')) {
+			if (/^\/+[ck]$/i.test(word)) switches = false;
+		} else return pos;
+		pos = end;
+	}
+}
+
+/**
+ * The mklink commands in text as cmd.exe receives it (#4072). Only the text a
+ * cmd launcher runs is read, since only cmd.exe runs mklink
+ * (dcMsysCmdBodies). Each `mklink` word there starts a command that runs to
+ * cmd.exe's next unquoted `&`, `|`, or newline, so a chain such as
+ * `echo a & mklink ...` is read. The quotes MSYS adds around an argument
+ * with whitespace count, so the `&` in `"l &x"` does not end the command.
+ * One pass over each text; more than DC_MSYS_MAX_MKLINK launchers or mklink
+ * words returns undefined (fail closed), so the commands checked stay
+ * bounded by a fixed multiple of the text length.
+ */
+function dcMsysMklinkCommands(text: string): string[] | undefined {
+	const bodies = dcMsysCmdBodies(text);
+	if (bodies === undefined) return undefined;
+	const commands: string[] = [];
+	for (const body of bodies) {
+		const found = dcMklinkCommandsIn(body);
+		if (found === undefined) return undefined;
+		commands.push(...found);
+	}
+	return commands;
+}
+
+/** The mklink commands in one text cmd.exe runs (dcMsysMklinkCommands). */
+function dcMklinkCommandsIn(form: string): string[] | undefined {
+	const starts: number[] = [];
+	const word = /mklink/gi;
+	for (let m = word.exec(form); m !== null; m = word.exec(form)) {
+		if (m.index > 0 && /[A-Za-z0-9_]/.test(form[m.index - 1])) continue;
+		starts.push(m.index);
+		if (starts.length > DC_MSYS_MAX_MKLINK) return undefined;
+	}
+	const commands: string[] = [];
+	const open: number[] = [];
+	let next = 0;
+	let quoted = false;
+	for (let i = 0; next < starts.length || open.length > 0; i++) {
+		while (next < starts.length && starts[next] <= i) open.push(starts[next++]);
+		const ch = form[i];
+		const end =
+			i >= form.length ||
+			(!quoted && (ch === '&' || ch === '|' || ch === '\n'));
+		if (end) {
+			for (const start of open) commands.push(form.slice(start, i));
+			open.length = 0;
+			if (i >= form.length) break;
+		} else if (dcIsMsysQuote(ch)) {
+			quoted = !quoted;
+		} else if (ch === '^' && !quoted) {
+			i++; // cmd.exe reads the next character literally
+		}
+	}
+	return commands;
+}
+
+/**
+ * Match the mklink verb, also when cmd.exe's own delimiters glue it to its
+ * arguments (#4072, verified: `mklink/J l T`, `mklink,/J,l,T`, `mklink;/J`,
+ * and `mklink=/J` create a junction). The glued form is tried only when the
+ * plain word does not match.
+ */
+function dcMklinkHead(segment: string): { rest: string } | null {
+	const head = dcSegmentVerbMatch(segment, ['mklink']);
+	if (head) return head;
+	// The prefix and verb classes are disjoint, so the match is linear.
+	const glued = /^([({\s]*[^\s/,;=({]+)([/,;=][\s\S]*)$/.exec(segment);
+	if (!glued) return null;
+	const split = dcSegmentVerbMatch(`${glued[1]} ${glued[2]}`, ['mklink']);
+	return split ? { rest: ` ${glued[2]}` } : null;
+}
+
+/**
+ * One form of the mklink arm, read with cmd.exe's own argument grammar
+ * (cmd-delete-grammar, verified against real cmd.exe for rd/del in PR #3499
+ * and for mklink in #4072):
+ * - tokens split on unquoted whitespace and `, ; = ( ) < > | &`, so
+ *   `mklink /J,l,T` and `mklink /J l;T` are read as `/J l T`;
+ * - in each token the text before the first unquoted `/` is positional and
+ *   the text after it is switch text, so `l/J T` and `l T/J` carry the
+ *   switch, and `../x` is the positional `..` (cmd rejects `x` as a switch);
+ * - switch text holding `j` or `d` makes a directory link (`/J/D` is
+ *   accepted, `/JD` is rejected; reading both as a link can only add a
+ *   block).
+ * A word that holds a variable or another unresolvable form fails closed
+ * whatever switches are present, because cmd.exe expands it before mklink
+ * reads its arguments and the last switch wins (verified: `mklink %SW% l T`
+ * with SW=/J, and `mklink /H l %X%` with X=`T /J`, create a junction).
+ * Every positional after the first is checked as a target (a redirect
+ * operand can come first), resolved with Windows path rules because mklink
+ * runs only under cmd.exe. More than DC_MKLINK_MAX_POSITIONALS fails closed.
+ */
+function dcCheckMklinkCreationIn(
+	segment: string,
+	cwd: string,
+): string | null | undefined {
+	const head = dcMklinkHead(segment);
+	if (!head) return undefined;
+	// cmd.exe expands variables before mklink splits its arguments, so the
+	// whitespace words are checked (`%V:a=b%` holds a `=` delimiter).
+	for (const word of head.rest.split(/\s+/)) {
+		if (word.length > 0 && dcLinkTargetUnprovable(word)) {
+			return dcUnresolvableLinkTargetReason(
+				'Junction/symlink',
+				'mklink',
+				word,
+				cwd,
+			);
+		}
+	}
+	let dirLink = false;
+	const positionals: string[] = [];
+	for (const token of dcScanCmdTokens(head.rest)) {
+		const { prefix, switchText } = dcSplitCmdSwitchToken(token);
+		if (switchText !== undefined && /[jd]/i.test(switchText)) dirLink = true;
+		const word = prefix.replace(/"/g, '');
+		if (word.length > 0) positionals.push(word);
+	}
+	if (!dirLink) return undefined;
+	// A handle duplication (`2>&1`, `>&2`) names no path, so it does not count
+	// toward the cap; `cmd /c mklink /J l T >nul 2>&1` stays allowed. Only the
+	// count uses the stripped text: every positional above is still checked
+	// as a target, so stripping can never hide one.
+	let counted = 0;
+	for (const token of dcScanCmdTokens(
+		head.rest.replace(DC_CMD_HANDLE_DUP_RE, ' '),
+	)) {
+		if (dcSplitCmdSwitchToken(token).prefix.replace(/"/g, '').length > 0) {
+			counted++;
+		}
+	}
+	// The raw count stays bounded too, so a command of many handle
+	// duplications cannot make the target loop below unbounded.
+	if (
+		counted > DC_MKLINK_MAX_POSITIONALS ||
+		positionals.length > DC_MKLINK_MAX_RAW_POSITIONALS
+	) {
+		return `BLOCKED: Junction/symlink creation could not be verified: a mklink command has ${Math.max(counted, positionals.length)} path arguments, more than the ${DC_MKLINK_MAX_POSITIONALS} this check reads, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one mklink command with a link name and one literal target inside the working directory.`;
+	}
+	const targets = positionals.slice(1);
+	if (targets.length === 0) return undefined;
+	for (const target of targets) {
+		const resolved = path.win32.resolve(cwd, target);
+		const rel = path.win32.relative(cwd, resolved);
+		if (rel.startsWith('..') || path.win32.isAbsolute(rel)) {
+			return `BLOCKED: Junction/symlink creation targeting path outside working directory: mklink target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Creating junctions to external paths and then deleting them recursively can destroy data.`;
+		}
+	}
+	return null; // every target is inside cwd — allow
+}
+
+/**
+ * The New-Item arm of dcCheckJunctionCreation (issue #4065). Returns a block
+ * reason, null when a link is created and every target stays inside cwd, or
+ * undefined when the segment creates no New-Item link (so the later arms
+ * still run). The segment is checked as written (PowerShell's own grammar)
+ * and in each form bash or cmd.exe delivers it in (dcCheckDeliveredForms,
+ * #4072); any form can block.
+ */
+function dcCheckNewItemLinkCreation(
+	segment: string,
+	cwd: string,
+	options?: DcJunctionCheckOptions,
+): string | null | undefined {
+	return dcCheckDeliveredForms(segment, (form) =>
+		dcCheckNewItemLinkCreationIn(form, cwd, options),
+	);
+}
+
+/**
+ * One form of the New-Item arm. Every candidate invocation is evaluated and
+ * any one of them can block, so a later `New-Item` mention cannot shadow the
+ * real command.
+ */
+function dcCheckNewItemLinkCreationIn(
+	segment: string,
+	cwd: string,
+	options?: DcJunctionCheckOptions,
+): string | null | undefined {
+	// A link needs an item-type parameter or a splat; without either no
+	// candidate can be one, and the candidate scan is skipped.
+	if (
+		!DC_NEW_ITEM_TYPE_HINT.test(segment) &&
+		!DC_NEW_ITEM_SPLAT_HINT.test(segment)
+	) {
+		return undefined;
+	}
+	const { candidates, truncated } = dcNewItemCandidates(segment);
+	// Past the bound, an unexamined candidate could still block: one with an
+	// item type, or one with a splat. An earlier candidate's arguments do not
+	// reliably contain a later splat, because a `(...)` group hides it
+	// (`(ni x0), ... (ni @p)`), so the arm fails closed on either hint.
+	if (
+		truncated &&
+		(DC_NEW_ITEM_TYPE_HINT.test(segment) ||
+			DC_NEW_ITEM_SPLAT_HINT.test(segment))
+	) {
+		return dcUnverifiableNewItemReason(
+			`appears more than ${DC_NEW_ITEM_MAX_CANDIDATES} times in one command`,
+			cwd,
+		);
+	}
+	// Targets already proven inside cwd, shared across candidates so each
+	// distinct target is resolved once. Bounded like the candidates:
+	// PowerShell rejects a repeated -Target, so a long list only costs time.
+	const checkedInside = new Set<string>();
+	let sawLink = false;
+	for (const { offset, commandPosition } of candidates) {
+		const verdict = dcEvaluateNewItemArgs(
+			segment.slice(offset),
+			commandPosition,
+			options?.decodeTypeEscapes === true,
+		);
+		if (verdict.kind === 'none') continue;
+		if (verdict.kind === 'unverifiable') {
+			return dcUnverifiableNewItemReason(verdict.why, cwd);
+		}
+		for (const rawTarget of verdict.targets) {
+			const target = rawTarget.trim();
+			if (checkedInside.has(target)) continue;
+			if (checkedInside.size >= DC_NEW_ITEM_MAX_CANDIDATES) {
+				return dcUnverifiableNewItemReason(
+					`names more than ${DC_NEW_ITEM_MAX_CANDIDATES} link targets`,
+					cwd,
+				);
+			}
+			const reason = dcNewItemTargetBlockReason(target, cwd);
+			if (reason !== null) return reason;
+			checkedInside.add(target);
+		}
+		sawLink = true;
+	}
+	return sawLink ? null : undefined;
+}
+
+/**
+ * Block reason for one New-Item link target, or null when it is a literal
+ * path that resolves inside cwd.
+ */
+function dcNewItemTargetBlockReason(
+	target: string,
+	cwd: string,
+): string | null {
+	if (dcLinkTargetUnprovable(target)) {
+		return dcUnresolvableLinkTargetReason(
+			'Junction/symlink',
+			'New-Item',
+			target,
+			cwd,
+		);
+	}
+	if (dcIsPowerShellProviderPath(target)) {
+		return `BLOCKED: Junction/symlink creation with a PowerShell provider path: New-Item target "${dcSafeDiagnosticValue(target)}" is provider-qualified or names a PowerShell drive, which cannot be resolved here, so it cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use a literal file-system path inside the working directory.`;
+	}
+	const resolved = path.resolve(cwd, target);
+	const rel = path.relative(cwd, resolved);
+	if (rel.startsWith('..') || path.isAbsolute(rel)) {
+		return `BLOCKED: Junction/symlink creation targeting path outside working directory: New-Item target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". This pattern caused the K2.6 data-loss incident.`;
+	}
+	return null;
+}
+
+/**
+ * Block reason for a New-Item command whose link type or target cannot be
+ * read reliably (issue #4065). `why` is fixed text, never command text.
+ */
+function dcUnverifiableNewItemReason(why: string, cwd: string): string {
+	return `BLOCKED: Junction/symlink creation could not be verified: a New-Item command ${why}, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one New-Item command with literal -ItemType and -Target values inside the working directory.`;
+}
+
+/**
+ * Block reason for a link-creation target that dcLinkTargetUnprovable
+ * rejects (issue #4065). The target's runtime value is unknown, so it cannot
+ * be proven to stay inside cwd and the check fails closed.
+ */
+function dcUnresolvableLinkTargetReason(
+	linkKind: 'Junction/symlink' | 'Symlink',
+	verb: 'mklink' | 'New-Item' | 'ln',
+	target: string,
+	cwd: string,
+): string {
+	return `BLOCKED: ${linkKind} creation with an unresolvable target: ${verb} target "${dcSafeDiagnosticValue(target)}" contains a variable, home shorthand, or command substitution that cannot be resolved, so it cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use a literal path inside the working directory.`;
 }
 
 export {
@@ -4306,3 +5687,6 @@ export function dcExtractPowerShellTargets(segment: string): string[] {
 	}
 	return targets;
 }
+
+/** Internals pinned by unit tests. */
+export const _test_exports = { dcMsysCmdBodies, dcMsysDelivered };

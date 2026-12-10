@@ -1675,7 +1675,7 @@ export async function reconcileTaggedRelease(options) {
 			});
 		}
 	}
-	if (release.body === '' && entryByPath.size > 0) {
+	if (release.body.trim() === '' && entryByPath.size > 0) {
 		// Issue #3500: an empty published body consumed nothing (e.g. v7.199.2).
 		// No fragment bytes were published in an empty body, so nothing is
 		// consumed and no manifest claim is recorded (zero-fragment

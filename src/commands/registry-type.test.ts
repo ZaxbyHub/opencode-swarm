@@ -188,7 +188,7 @@ describe('CommandEntry type', () => {
 			const result = resolveCommand(['status']);
 			expect(result).not.toBeNull();
 			expect(result!.entry.description).toBe(
-				'Show current swarm state (plus background-work health when hooks.background_subagents is enabled)',
+				'Show current swarm state, including background-work health when tracking is active',
 			);
 		});
 

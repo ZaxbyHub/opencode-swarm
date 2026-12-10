@@ -183,8 +183,14 @@ You'll also find a directory called `.swarm/` in your project root:
 ├─ evidence/                  # Test, review, security results per task
 ├─ context.md                 # Cached LLM context between runs
 ├─ knowledge.jsonl            # Lessons learned (project-scoped; see docs/knowledge.md)
+├─ telemetry.jsonl            # Session observability events (writing them never blocks execution)
+├─ curator-summary.json       # Phase-level summaries and drift reports
+├─ memory/                    # Memory database (see docs/memory.md)
+├─ epic/, epic-prior/         # Epic Mode state; epic-prior/ survives /swarm finalize
 └─ summaries/                 # Output summaries from each phase
 ```
+
+`memory/` appears only when memory is enabled (its default location; see `memory.sqlite.path` for the default SQLite store and `memory.storageDir` for the JSONL provider). `epic/` and `epic-prior/` appear when Epic Mode is used, and `/swarm coupling --persist` also writes `epic/coupling-report.json`. `plan-ledger.jsonl` is the durable plan record and `plan.json` is derived from it; see [plan durability](plan-durability.md).
 
 This is Swarm's persistent state. On your next run, it will resume from where it left off instead of redoing discovery.
 

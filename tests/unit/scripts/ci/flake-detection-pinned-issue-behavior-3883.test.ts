@@ -25,6 +25,7 @@ import {
 } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { safeRmRecursive } from '../../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '..', '..', '..', '..');
@@ -76,7 +77,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-	fs.rmSync(tmpRoot, { recursive: true, force: true });
+	safeRmRecursive(tmpRoot);
 });
 
 interface RunResult {
@@ -101,6 +102,9 @@ function run(extraEnv: Record<string, string>): RunResult {
 	for (const k of [
 		'FLAKE_TRACKING_ISSUE',
 		'GH_REPO',
+		'DETECTION_RUN_ID',
+		'DETECTION_RUN_ATTEMPT',
+		'DETECTION_RUN_AT',
 		'DETECTION_RUN_URL',
 		'SUGGESTIONS_FILE',
 		'FLAKE_ANNOTATIONS',
@@ -155,6 +159,31 @@ describe('flake-detection pinned tracking issue (PR #3883)', () => {
 		expect(created(r)).toHaveLength(0);
 		expect(listed(r)).toHaveLength(0);
 		expect(r.stdout).toContain('Commented on existing tracking issue #3852.');
+	});
+
+	test.each([
+		'DETECTION_RUN_ID',
+		'DETECTION_RUN_ATTEMPT',
+		'DETECTION_RUN_AT',
+		'DETECTION_RUN_URL',
+	])('posts a legacy pinned comment when %s is missing', (missing) => {
+		const runMetadata: Record<string, string> = {
+			DETECTION_RUN_ID: '123',
+			DETECTION_RUN_ATTEMPT: '1',
+			DETECTION_RUN_AT: '2026-12-07T10:00:00Z',
+			DETECTION_RUN_URL:
+				'https://github.com/ZaxbyHub/opencode-swarm/actions/runs/123',
+		};
+		delete runMetadata[missing];
+		const r = run({
+			...runMetadata,
+			FLAKE_TRACKING_ISSUE: '3852',
+			STUB_API_OUT: OPEN_ISSUE_ROW,
+		});
+		expect(r.status).toBe(0);
+		expect(commented(r)).toHaveLength(1);
+		expect(commented(r)[0]).toContain('issue comment 3852');
+		expect(r.calls).toHaveLength(2);
 	});
 
 	test('the lookup filter still selects only open non-PR issues (stub returns post-filter output, so pin the filter text)', () => {

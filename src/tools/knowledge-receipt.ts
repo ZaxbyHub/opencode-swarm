@@ -134,37 +134,43 @@ function receiptSourceForAgent(agent: string): string {
 	return 'delegate';
 }
 
+/**
+ * Argument schema, hoisted so the empty-receipt diagnostic derives its list of
+ * recognized top-level keys from the single source of truth.
+ */
+const knowledgeReceiptArgs = {
+	trace_id: z
+		.string()
+		.min(1)
+		.describe(
+			"trace_id from a prior knowledge_recall/injection, or 'none' if no retrieval occurred",
+		),
+	task_id: z.string().min(1).optional(),
+	phase: z.string().optional(),
+	applied: z.array(appliedItem).optional(),
+	ignored: z
+		.array(ignoredItem)
+		.optional()
+		.describe(
+			'entries you judged relevant but deliberately did not follow (counts against the entry). NOT for not-applicable entries — file those under n_a',
+		),
+	n_a: z
+		.array(notApplicableItem)
+		.optional()
+		.describe(
+			'entries that did not apply to this task (neutral; reasoned). Replaces the removed not_relevant ignore reason',
+		),
+	contradicted: z.array(contradictedItem).optional(),
+	new_lessons: z.array(newLessonItem).optional(),
+	no_relevant_knowledge: z.boolean().optional(),
+} as const;
+
 export const knowledge_receipt: ReturnType<typeof createSwarmTool> =
 	createSwarmTool({
 		allowWorkingDirectoryOverride: true,
 		description:
-			'File a receipt for knowledge surfaced by a retrieval (by trace_id): which entries were applied (with evidence), ignored with a reason (relevant but deliberately not followed — counts against the entry), marked n_a with a reason (not applicable to this task — neutral), or contradicted (with proposed remediation), plus any new lessons. Each item is recorded as an immutable knowledge event. Set no_relevant_knowledge:true when a retrieval surfaced nothing useful. A second "none" receipt in the same session with a different or omitted task_id/phase is a PERMANENT identity conflict (reason wrong_task or wrong_phase): re-filing that conflicting identity keeps failing — re-file with the originally recorded task_id/phase to succeed idempotently. reason duplicate_conflicting_terminal means the recorded grace window no longer matches (the knowledge.receipt_close_grace_days setting changed): the conflict is NOT in your task/phase and re-filing cannot fix it — an operator must restore the original grace setting. Never treat these reasons as retryable store failures.',
-		args: {
-			trace_id: z
-				.string()
-				.min(1)
-				.describe(
-					"trace_id from a prior knowledge_recall/injection, or 'none' if no retrieval occurred",
-				),
-			task_id: z.string().min(1).optional(),
-			phase: z.string().optional(),
-			applied: z.array(appliedItem).optional(),
-			ignored: z
-				.array(ignoredItem)
-				.optional()
-				.describe(
-					'entries you judged relevant but deliberately did not follow (counts against the entry). NOT for not-applicable entries — file those under n_a',
-				),
-			n_a: z
-				.array(notApplicableItem)
-				.optional()
-				.describe(
-					'entries that did not apply to this task (neutral; reasoned). Replaces the removed not_relevant ignore reason',
-				),
-			contradicted: z.array(contradictedItem).optional(),
-			new_lessons: z.array(newLessonItem).optional(),
-			no_relevant_knowledge: z.boolean().optional(),
-		},
+			'File a receipt for knowledge surfaced by a retrieval (by trace_id): which entries were applied (with evidence), ignored with a reason (relevant but deliberately not followed — counts against the entry), marked n_a with a reason (not applicable to this task — neutral), or contradicted (with proposed remediation), plus any new lessons. Each item is recorded as an immutable knowledge event. Set no_relevant_knowledge:true when a retrieval surfaced nothing useful. reason no_relevant_on_nonempty_trace means the trace EXISTS and is registered with knowledge memberships (live or already closed), so no_relevant_knowledge cannot close it — the session that was shown the entries should file per-entry item outcomes (applied/ignored/n_a/contradicted) instead (other sessions get wrong_session); it is a shape fix, not a store failure. A second "none" receipt in the same session with a different or omitted task_id/phase is a PERMANENT identity conflict (reason wrong_task or wrong_phase): re-filing that conflicting identity keeps failing — re-file with the originally recorded task_id/phase to succeed idempotently. reason duplicate_conflicting_terminal means the recorded grace window no longer matches (the knowledge.receipt_close_grace_days setting changed): the conflict is NOT in your task/phase and re-filing cannot fix it — an operator must restore the original grace setting. Never treat these reasons as retryable store failures.',
+		args: knowledgeReceiptArgs,
 		execute: async (args: unknown, directory, ctx): Promise<string> => {
 			const a = (args ?? {}) as {
 				trace_id?: unknown;
@@ -207,10 +213,36 @@ export const knowledge_receipt: ReturnType<typeof createSwarmTool> =
 				newLessons.length === 0 &&
 				!noRelevant
 			) {
+				// 2026-12-05 (consumer field incident, 3.22-TE): the delegate could
+				// not see this tool's schema (Code Mode catalog listed it without a
+				// signature and the fallback search found nothing), so it guessed
+				// item shapes (`entries: [{id, status}]`, `receipts: [...]`,
+				// `entries: [{id, outcome}]`) — every guess landed HERE, and the
+				// bare "provide at least one … entry" message never told it the
+				// accepted top-level field names. Name the shape and flag the
+				// unrecognized keys so the next attempt can be correct.
+				const KNOWN_KEYS = new Set<string>(Object.keys(knowledgeReceiptArgs));
+				const unexpectedKeys = Object.keys(a)
+					.filter((key) => !KNOWN_KEYS.has(key))
+					.filter((key) => typeof key === 'string' && key.length > 0)
+					.slice(0, 5)
+					.map((key) => key.slice(0, 40));
+				const shapeHint =
+					'expected top-level outcome arrays, not a generic list: applied [{id, how, evidence_files?}], ' +
+					`ignored [{id, reason (one of ${IGNORE_REASONS.join('|')}), note?}], ` +
+					'n_a [{id, reason}], contradicted [{id, proposed_action, evidence}], ' +
+					'new_lessons [{lesson (15-280 chars), category, evidence?}], ' +
+					'or no_relevant_knowledge:true (only when the retrieval surfaced nothing)';
+				const unexpectedHint =
+					unexpectedKeys.length > 0
+						? `; unrecognized top-level keys received: ${unexpectedKeys.join(', ')}`
+						: '';
 				return JSON.stringify({
 					recorded: false,
 					error:
-						'empty receipt: provide at least one applied/ignored/n_a/contradicted entry, a new lesson, or set no_relevant_knowledge:true',
+						'empty receipt: provide at least one applied/ignored/n_a/contradicted entry, a new lesson, or set no_relevant_knowledge:true — ' +
+						shapeHint +
+						unexpectedHint,
 				});
 			}
 
@@ -319,8 +351,10 @@ export const knowledge_receipt: ReturnType<typeof createSwarmTool> =
 				});
 
 				if (!validation.ok) {
-					// Rejection: the validator audited it. Return a clear JSON error to
-					// the agent without emitting any terminal events.
+					// Rejection: return a clear JSON error to the agent without emitting
+					// any terminal events. NOTE: not every rejection is journaled — the
+					// ledger returns trace_not_found / no_relevant_on_nonempty_trace
+					// before any journal append, so no audit row exists for those.
 					return JSON.stringify({
 						recorded: false,
 						rejected: true,

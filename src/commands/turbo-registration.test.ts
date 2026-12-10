@@ -125,8 +125,6 @@ describe('Task 3.12: Turbo Command Registration', () => {
 				fullAutoLastQuestionHash: null,
 				coderRevisions: 0,
 				revisionLimitHit: false,
-				model_fallback_index: 0,
-				modelFallbackExhausted: false,
 				sessionRehydratedAt: 0,
 				prmPatternCounts: new Map(),
 				prmEscalationLevel: 0,
