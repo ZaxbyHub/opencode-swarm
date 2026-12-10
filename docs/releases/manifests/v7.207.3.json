@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.3",
+  "tagCommit": "b14056d2998106fd8c5d2d5863b8d54f6228faa8",
+  "targetCommitish": "b14056d2998106fd8c5d2d5863b8d54f6228faa8",
+  "releaseBodySha256": "b6c252a75a595d0e5142a7f215d52cdccf020be5ec381fbedc30af1b631a7ce5",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/junction-backslash-escape.md",
+      "sha256": "9cdfe1db0c92db81a9d187cc42200038728fe59f57f3902f3f558f9f34969547"
+    }
+  ]
+}
