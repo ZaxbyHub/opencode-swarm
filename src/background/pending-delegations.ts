@@ -269,6 +269,50 @@ export function formatIngestionAbandonedOutcome(attempts: number): string {
 export const LEGACY_CODER_SETTLEMENT_ABANDONED_OUTCOME = `legacy coder settlement transfer abandoned after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} failed attempts; it requires manual recovery: run /swarm recover for this task (or /swarm reset-session)`;
 
 /**
+ * #4128 (checkpoint compaction unblock): how long a TERMINAL record's pending
+ * advisory-inbox slot may stay undelivered before the maintenance pass expires
+ * it. The slot is the single delivery source `preparePendingBackgroundAdvisories`
+ * leases; a parent that has not consumed the advisory for this whole window
+ * (and holds no live delivery lease) is treated as gone. The advisory BODY is
+ * rehomed into the bounded `closeoutAdvisories` list first (still deliverable,
+ * deduped by eventId, capped at 4 like `putTerminalCloseoutAdvisory`), so the
+ * expiry clears the liveness reason without silently dropping the message.
+ *
+ * Field (consumer project, 2026-12-10): 439 of 439 ledger records were
+ * checkpoint-live, every single one through a pending advisory slot
+ * (`isCheckpointLiveRecord`), holding the serialized checkpoint over its byte
+ * budget so compaction skipped forever (`lastUncertainty` since 2026-11-30,
+ * `closedSummaries: 0`); 334 of the slots were older than this TTL and none
+ * held a live lease.
+ */
+export const STALE_TERMINAL_ADVISORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * #4128: the maintenance-fact reason stamped for every expired advisory slot.
+ * Bounded telemetry; the durable per-record disposition is the cleared slot
+ * itself plus the rehomed `closeoutAdvisories` entry.
+ */
+export const TERMINAL_ADVISORY_EXPIRED_REASON = `terminal advisory expired: pending beyond the ${Math.round(STALE_TERMINAL_ADVISORY_TTL_MS / 86_400_000)}-day stale-advisory TTL with no live delivery lease (bounded give-up; the advisory body was rehomed to the bounded closeout advisory list where the cap allowed)`;
+
+/**
+ * #4128: how long a coder settlement on a record that left the live
+ * completion pipeline may stay unsettled before the maintenance pass abandons
+ * it. Settlement is not a terminal-closeout step (TERMINAL_CLOSEOUT_STEPS),
+ * so once the record is no longer `completed` the only drivers left are the
+ * legacy-transfer replay (guarded separately) and manual `/swarm recover`;
+ * a settlement that has sat unsettled for this whole window on a
+ * stale/error/cancelled/consumed record has no automatic driver left.
+ */
+export const CODER_SETTLEMENT_ABANDON_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * #4128: the maintenance-fact reason stamped for every abandoned settlement.
+ * Mirrors {@link LEGACY_CODER_SETTLEMENT_ABANDONED_OUTCOME}: the give-up names
+ * the manual recovery path instead of silently dropping the state.
+ */
+export const CODER_SETTLEMENT_ABANDONED_REASON = `coder settlement abandoned: the record left the live completion pipeline, so no automatic settle driver remains (bounded give-up; manual recovery: run /swarm recover for this task, or /swarm reset-session)`;
+
+/**
  * The parent advisory text for one terminal event of a background delegation
  * (`[BACKGROUND COMPLETION <eventId>] <agent> task <label> <outcome>.`). The
  * single formatter shared by the completion observer and the store-side
@@ -7243,6 +7287,241 @@ export async function retireOrphanedTerminalCloseout(
 }
 
 /**
+ * #4128 (checkpoint compaction unblock): expire the pending advisory-inbox
+ * slots of TERMINAL records that no delivery lease has served for the whole
+ * {@link STALE_TERMINAL_ADVISORY_TTL_MS} window. Field shape (2026-12-10):
+ * every one of 439 ledger records was checkpoint-live through exactly such a
+ * slot, so the serialized checkpoint stayed over its byte budget and
+ * compaction skipped forever.
+ *
+ * Disposition (bounded, visible, nothing silently dropped):
+ * - The advisory BODY is rehomed into the bounded `closeoutAdvisories` list
+ *   (dedupe by eventId, cap 4 — the `putTerminalCloseoutAdvisory` semantics),
+ *   which `preparePendingBackgroundAdvisories` also leases from, so a parent
+ *   that returns later can still be delivered the message. A rehomed entry
+ *   drops any expired preparation lease (a fresh delivery re-leases).
+ * - At the cap (4 entries, no eventId duplicate) the slot is cleared without
+ *   a rehome: the ledger append history retains the advisory body, and the
+ *   give-up is reported (`droppedAtCap`).
+ * - The single-slot `advisoryInbox` field is removed in the same append as
+ *   the rehome, so `isCheckpointLiveRecord` stops holding the record.
+ *
+ * Records with a pending legacy coder-settlement transfer are skipped: the
+ * Z43 legacy replay owns their advisory lifecycle end-to-end (interim
+ * advisory replacement and the bounded transfer give-up). Bounded to
+ * `maxRecords` mutations per pass (default {@link DEFAULT_MAINTENANCE_BATCH});
+ * store errors on one record never block the others (fail-open, Z43
+ * precedent). The compaction attempt runs ONCE after the batch, not per
+ * append — a bulk pass would otherwise re-fold the whole ledger per record.
+ */
+export async function expireStaleTerminalAdvisories(
+	directory: string,
+	options: { now?: number; ttlMs?: number; maxRecords?: number } = {},
+): Promise<{
+	expired: number;
+	rehomed: number;
+	droppedAtCap: number;
+	correlationIds: string[];
+}> {
+	const now = options.now ?? Date.now();
+	const ttlMs = options.ttlMs ?? STALE_TERMINAL_ADVISORY_TTL_MS;
+	const maxRecords = options.maxRecords ?? DEFAULT_MAINTENANCE_BATCH;
+	const summary = { expired: 0, rehomed: 0, droppedAtCap: 0 };
+	const correlationIds: string[] = [];
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const eligible = records.filter(
+					(record) =>
+						isTerminal(record.status) &&
+						record.advisoryInbox?.state === 'pending' &&
+						!record.legacyCoderSettlementTransfer &&
+						now - record.advisoryInbox.createdAt >= ttlMs &&
+						(record.advisoryInbox.preparation?.leaseExpiresAt ?? 0) <= now,
+				);
+				for (const record of eligible.slice(0, maxRecords)) {
+					const inbox = record.advisoryInbox;
+					if (!inbox) continue;
+					const existing = record.closeoutAdvisories ?? [];
+					const duplicate = existing.find(
+						(entry) => entry.eventId === inbox.eventId,
+					);
+					const hasRoom = existing.length < 4;
+					const rehomed =
+						duplicate ??
+						({
+							eventId: inbox.eventId,
+							parentSessionId: inbox.parentSessionId,
+							state: 'pending' as const,
+							message: inbox.message,
+							createdAt: inbox.createdAt,
+						} satisfies BackgroundAdvisoryInboxEntry);
+					const { advisoryInbox: _expiredInbox, ...withoutInbox } = record;
+					const next: BackgroundDelegationRecord = {
+						...withoutInbox,
+						schemaVersion: record.schemaVersion === 4 ? 4 : 3,
+						...(duplicate || !hasRoom
+							? {}
+							: { closeoutAdvisories: [...existing, rehomed] }),
+						updatedAt: now,
+					};
+					if (!RecordSchema.safeParse(next).success) continue;
+					try {
+						appendRecord(directory, next);
+					} catch (err) {
+						logger.warn(
+							`[background] advisory expiry append failed for ${record.correlationId}: ${
+								err instanceof Error ? err.message : String(err)
+							}`,
+						);
+						continue;
+					}
+					summary.expired += 1;
+					if (duplicate || hasRoom) summary.rehomed += 1;
+					else summary.droppedAtCap += 1;
+					correlationIds.push(record.correlationId);
+				}
+				if (summary.expired > 0) {
+					maybeCompactDelegationsLocked(directory);
+				}
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] expireStaleTerminalAdvisories failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	if (summary.expired > 0) {
+		logger.warn(
+			`[background] expired ${summary.expired} stale terminal advisory slot(s) (${summary.rehomed} rehomed to the bounded closeout advisory list, ${summary.droppedAtCap} dropped at the cap); the records can now leave the live checkpoint`,
+		);
+	}
+	return { ...summary, correlationIds };
+}
+
+/**
+ * #4128 (checkpoint compaction unblock): abandon coder settlements that no
+ * automatic driver can settle any more. Settlement is not a closeout step
+ * (see TERMINAL_CLOSEOUT_STEPS); its drivers are the live completion
+ * pipeline (which only a `completed` record stays in — `isActiveCoderOwner`
+ * keeps those records live regardless, so abandoning them would not even
+ * clear their liveness; the F-001 hold stands) and the legacy-transfer
+ * replay (skipped here: the Z43 bounded machinery owns those records). What
+ * remains is a settlement on a stale/error/cancelled/consumed record —
+ * field shapes 2026-12-10: 2× `preserved` on claim-first-flip `stale` records
+ * (trusted `completed` terminal, attribution-failed flip; 11–12 days
+ * untouched) and 3× `pending` on error/cancelled records — where the claim
+ * gate (`claimCoderSettlement` requires `terminalResult.status ===
+ * 'completed'`) or the dead pipeline makes the state permanent.
+ *
+ * Disposition: after {@link CODER_SETTLEMENT_ABANDON_TTL_MS} untouched, the
+ * settlement field is dropped in the same append as ONE closeout advisory
+ * announcing the abandonment (synthetic eventId, deduped, cap 4 — the Critic
+ * N-1 same-append rule; `closeoutAdvisories` never holds checkpoint
+ * liveness, so the announcement does not re-block the record). Worktree
+ * owners are skipped: `isUnsettledWorktreeOwner`/orphan cleanup owns that
+ * liveness until the worktree itself is settled. Store errors on one record
+ * never block the others (fail-open).
+ */
+export async function abandonUnclaimableCoderSettlements(
+	directory: string,
+	options: { now?: number; ttlMs?: number; maxRecords?: number } = {},
+): Promise<{ abandoned: number; correlationIds: string[] }> {
+	const now = options.now ?? Date.now();
+	const ttlMs = options.ttlMs ?? CODER_SETTLEMENT_ABANDON_TTL_MS;
+	const maxRecords = options.maxRecords ?? DEFAULT_MAINTENANCE_BATCH;
+	let abandoned = 0;
+	const correlationIds: string[] = [];
+	try {
+		await withEvidenceLock(
+			directory,
+			BACKGROUND_DELEGATIONS_FILE,
+			STORE_LOCK_AGENT,
+			STORE_LOCK_TASK,
+			async () => {
+				const records = loadRecordsForWrite(directory);
+				if (records === null) return;
+				const eligible = records.filter(
+					(record) =>
+						isTerminal(record.status) &&
+						record.status !== 'completed' &&
+						record.coderSettlement !== undefined &&
+						record.coderSettlement.state !== 'settled' &&
+						!record.worktree &&
+						!record.legacyCoderSettlementTransfer &&
+						now - record.coderSettlement.updatedAt >= ttlMs,
+				);
+				for (const record of eligible.slice(0, maxRecords)) {
+					const {
+						coderSettlement: _abandonedSettlement,
+						...withoutSettlement
+					} = record;
+					const existing = record.closeoutAdvisories ?? [];
+					const announcementEventId = `bgc1:settlement-abandoned:${record.correlationId}`;
+					const duplicate = existing.find(
+						(entry) => entry.eventId === announcementEventId,
+					);
+					const hasRoom = existing.length < 4;
+					const announcement =
+						duplicate ??
+						({
+							eventId: announcementEventId,
+							parentSessionId: record.parentSessionId,
+							state: 'pending' as const,
+							message: CODER_SETTLEMENT_ABANDONED_REASON,
+							createdAt: now,
+						} satisfies BackgroundAdvisoryInboxEntry);
+					const next: BackgroundDelegationRecord = {
+						...withoutSettlement,
+						schemaVersion: record.schemaVersion === 4 ? 4 : 3,
+						...(duplicate || !hasRoom
+							? {}
+							: { closeoutAdvisories: [...existing, announcement] }),
+						updatedAt: now,
+					};
+					if (!RecordSchema.safeParse(next).success) continue;
+					try {
+						appendRecord(directory, next);
+					} catch (err) {
+						logger.warn(
+							`[background] settlement abandonment append failed for ${record.correlationId}: ${
+								err instanceof Error ? err.message : String(err)
+							}`,
+						);
+						continue;
+					}
+					abandoned += 1;
+					correlationIds.push(record.correlationId);
+				}
+				if (abandoned > 0) {
+					maybeCompactDelegationsLocked(directory);
+				}
+			},
+		);
+	} catch (err) {
+		logger.warn(
+			`[background] abandonUnclaimableCoderSettlements failed: ${
+				err instanceof Error ? err.message : String(err)
+			}`,
+		);
+	}
+	if (abandoned > 0) {
+		logger.warn(
+			`[background] abandoned ${abandoned} unclaimable coder settlement(s) after the bounded TTL; manual recovery: /swarm recover (or /swarm reset-session)`,
+		);
+	}
+	return { abandoned, correlationIds };
+}
+
+/**
  * Z43: the give-up applied when a closeout journal's re-drive budget is spent.
  * Pure. Every `pending` step becomes `failed` with the visible exhausted
  * reason, EXCEPT a step whose execution lease is still live (F-6: a live lease
@@ -10182,6 +10461,18 @@ export interface MaintainBackgroundDelegationsResult {
 	 * supplied `onPendingCompletion`).
 	 */
 	pendingCompletions?: ReconcilePendingCompletionsSummary;
+	/**
+	 * #4128 (checkpoint compaction unblock): stale terminal advisory slots
+	 * expired by this run's liveness-expiry phase (bodies rehomed to the
+	 * bounded closeout advisory list where the cap allowed).
+	 */
+	expiredTerminalAdvisories?: number;
+	/**
+	 * #4128: unclaimable coder settlements abandoned by this run's
+	 * liveness-expiry phase (visible give-up; manual recovery named in the
+	 * durable announcement).
+	 */
+	abandonedSettlements?: number;
 }
 
 const DEFAULT_MAINTENANCE_LOCK_TIMEOUT_MS = 5_000;
@@ -10970,6 +11261,57 @@ export async function maintainBackgroundDelegations(
 				`[background] legacy coder settlement reconciliation pass failed: ${error instanceof Error ? error.message : String(error)}`,
 			);
 		}
+	}
+
+	// #4128 (checkpoint compaction unblock): the two liveness reasons that
+	// held every terminal record in the live checkpoint (field 2026-12-10:
+	// 439/439 through a pending advisory slot, plus a small unclaimable
+	// settlement tail) kept the serialized checkpoint over its byte budget,
+	// so compaction skipped forever (lastUncertainty since 2026-11-30,
+	// closedSummaries: 0). Both get a bounded, visible give-up here; the
+	// records then leave the live checkpoint and the over-budget skip
+	// unblocks. Runs before the closeout reconcile so a record this phase
+	// releases is no longer re-driven as a recovery-set member.
+	try {
+		const advisoryOutcome = await expireStaleTerminalAdvisories(directory, {
+			now,
+			maxRecords,
+		});
+		if (advisoryOutcome.expired > 0) {
+			result.expiredTerminalAdvisories = advisoryOutcome.expired;
+			for (const correlationId of advisoryOutcome.correlationIds) {
+				facts.push({
+					at: now,
+					kind: 'advisory-expired',
+					correlationId,
+					reason: TERMINAL_ADVISORY_EXPIRED_REASON,
+				});
+			}
+		}
+		const settlementOutcome = await abandonUnclaimableCoderSettlements(
+			directory,
+			{
+				now,
+				maxRecords,
+			},
+		);
+		if (settlementOutcome.abandoned > 0) {
+			result.abandonedSettlements = settlementOutcome.abandoned;
+			for (const correlationId of settlementOutcome.correlationIds) {
+				facts.push({
+					at: now,
+					kind: 'settlement-abandoned',
+					correlationId,
+					reason: CODER_SETTLEMENT_ABANDONED_REASON,
+				});
+			}
+		}
+	} catch (error) {
+		logger.warn(
+			`[background] terminal liveness expiry pass failed: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
 	}
 
 	// r13 audit repair (P0-3): re-drive closeouts whose journal still has

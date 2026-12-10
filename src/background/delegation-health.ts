@@ -119,7 +119,9 @@ export interface DelegationMaintenanceFact {
 		| 'lease-renewed'
 		| 'scope-binding-renewal'
 		| 'maintenance-failure'
-		| 'lock-contention';
+		| 'lock-contention'
+		| 'advisory-expired'
+		| 'settlement-abandoned';
 	reservationId?: string;
 	correlationId?: string;
 	generation?: number;
@@ -234,6 +236,13 @@ export const DelegationMaintenanceFactSchema = z
 			'scope-binding-renewal',
 			'maintenance-failure',
 			'lock-contention',
+			// #4128 (checkpoint compaction unblock): the two bounded terminal
+			// give-ups of the maintenance liveness-expiry phase. Additive enum
+			// entries — older artifacts never carry them, and an older reader
+			// rejecting a newer artifact only loses observability (the health
+			// artifact is a projection, never ownership state).
+			'advisory-expired',
+			'settlement-abandoned',
 		]),
 		reservationId: z.string().min(1).max(256).optional(),
 		correlationId: z.string().min(1).max(256).optional(),
