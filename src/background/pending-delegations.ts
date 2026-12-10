@@ -227,8 +227,14 @@ export const MAX_CLOSEOUT_REDRIVE_ATTEMPTS = 5;
  * seconds — a transient blocker (lock contention, a not-yet-writable WAL)
  * would then be given up almost immediately. A pass inside the floor skips
  * the replay without charging or appending; the first replay of a journal is
- * never delayed, so the budget spans at least
+ * never delayed, so on a monotonic clock the budget spans at least
  * `(MAX_CLOSEOUT_REDRIVE_ATTEMPTS - 1) * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS`.
+ * The window is symmetric (`|now - lastRedriveAt| < floor`): passes capture
+ * `now` when they start, so a concurrent pass may charge with an earlier
+ * `now` than the stamp it finds. The stamp never moves backwards. A stamp
+ * more than one floor in the future (a clock that jumped back) throttles
+ * nothing until the clock is within one floor of it, and then for at most two
+ * floors, so it can never wedge recovery; the budget still bounds it.
  */
 export const CLOSEOUT_REDRIVE_MIN_INTERVAL_MS = 60_000;
 
@@ -5961,10 +5967,11 @@ function rotateCloseoutCandidates<T extends { correlationId: string }>(
  * - `'orphaned'`: the journal references a superseded terminal event — it is
  *   retired, never replayed.
  * - `'exhausted'`: the journal's bounded budget is spent — never replayed.
- * - `'throttled'`: the last charged replay is inside
- *   {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} — skipped, free. A clock that
- *   moved backwards past the stamp does not throttle (fail-open to the
- *   bounded budget rather than suppressing recovery for the skew).
+ * - `'throttled'`: `now` is within {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} of
+ *   the last charged replay, on either side — skipped, free. The window is
+ *   symmetric like the charge-side re-check, so a pass whose `now` lags a
+ *   stamp a concurrent pass just wrote skips rather than replays uncharged;
+ *   a stamp at least one floor away (on either side) never throttles.
  * - `'ready'`: replay (no journal yet, or a journal with budget left).
  */
 function closeoutRedriveGate(
@@ -5978,11 +5985,11 @@ function closeoutRedriveGate(
 	if ((closeout.redriveAttempts ?? 0) >= MAX_CLOSEOUT_REDRIVE_ATTEMPTS) {
 		return 'exhausted';
 	}
-	if (closeout.lastRedriveAt !== undefined) {
-		const elapsed = now - closeout.lastRedriveAt;
-		if (elapsed >= 0 && elapsed < CLOSEOUT_REDRIVE_MIN_INTERVAL_MS) {
-			return 'throttled';
-		}
+	if (
+		closeout.lastRedriveAt !== undefined &&
+		Math.abs(now - closeout.lastRedriveAt) < CLOSEOUT_REDRIVE_MIN_INTERVAL_MS
+	) {
+		return 'throttled';
 	}
 	return 'ready';
 }
@@ -7369,10 +7376,11 @@ function giveUpExhaustedCloseoutSteps(
  *   journal (retired separately; a replay can never ack it), or the replay
  *   closed the journal (no longer in the recovery set). Nothing is appended.
  * - `'continue'`: the attempt was counted and the budget is not spent.
- * - `'throttled'`: the last counted attempt is inside the
- *   {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} floor (re-checked under the store
- *   lock: a concurrent pass already charged this window). Nothing is counted
- *   or appended.
+ * - `'throttled'`: `now` is within the {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS}
+ *   floor of the last counted attempt, on either side (re-checked under the
+ *   store lock: a concurrent pass, possibly one that started later, already
+ *   charged this window). Nothing is counted or appended. An exhausted
+ *   journal is never throttled.
  * - `'exhausted'`: the budget is spent; the pending steps were terminally
  *   failed with {@link CLOSEOUT_REDRIVE_EXHAUSTED_REASON} (a step under a live
  *   lease is left for a later pass) and the caller must not replay again.
@@ -7381,7 +7389,8 @@ function giveUpExhaustedCloseoutSteps(
  * this on an exhausted journal only (re)applies the give-up and can never walk
  * the counter toward the schema ceiling; a pass that changes nothing appends
  * nothing (no record-snapshot churn). Each counted attempt stamps
- * `lastRedriveAt` (the {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} floor).
+ * `lastRedriveAt` (the {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} floor); the
+ * stamp only moves forward.
  *
  * `chargeSettledJournal` (the legacy coder-settlement replay): charge a
  * journal on the current terminal even when it no longer keeps the record in
@@ -7423,14 +7432,16 @@ export async function noteTerminalCloseoutRedriveAttempt(
 				// store lock. The pass-level gate reads a snapshot taken before
 				// the lock, so two concurrent passes can both replay inside one
 				// floor window; only the first charge counts and the second is
-				// throttled (no increment, no append). An exhausted journal is
-				// not throttled: its give-up must still (re)apply.
+				// throttled (no increment, no append). The window is symmetric
+				// (round 6): each pass captured `now` when it started, so the
+				// pass that charges second may carry the EARLIER `now`. An
+				// exhausted journal is not throttled: its give-up must still
+				// (re)apply.
 				const lastRedriveAt = current.closeout.lastRedriveAt;
 				if (
 					prior < MAX_CLOSEOUT_REDRIVE_ATTEMPTS &&
 					lastRedriveAt !== undefined &&
-					now - lastRedriveAt >= 0 &&
-					now - lastRedriveAt < CLOSEOUT_REDRIVE_MIN_INTERVAL_MS
+					Math.abs(now - lastRedriveAt) < CLOSEOUT_REDRIVE_MIN_INTERVAL_MS
 				) {
 					outcome = 'throttled';
 					return;
@@ -7483,7 +7494,15 @@ export async function noteTerminalCloseoutRedriveAttempt(
 						...current.closeout,
 						steps: giveUp.steps,
 						redriveAttempts: attempts,
-						...(attempts !== prior ? { lastRedriveAt: now } : {}),
+						// Round 6: the stamp never moves backwards.
+						...(attempts !== prior
+							? {
+									lastRedriveAt: Math.max(
+										now,
+										current.closeout.lastRedriveAt ?? now,
+									),
+								}
+							: {}),
 						updatedAt: now,
 					},
 					updatedAt: now,

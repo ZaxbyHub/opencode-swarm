@@ -146,10 +146,14 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 		expect(second.redriveAttempts).toBe(2);
 		expect(second.lastRedriveAt).toBe(t0 + FLOOR);
 
-		// A clock that moved backwards past the stamp does not suppress the
-		// bounded re-drive (fail-open to the budget, not to a skew window).
+		// A clock that moved backwards a full floor past the stamp does not
+		// suppress the bounded re-drive: the window is symmetric and ends one
+		// floor either side of the stamp, which never moves backwards.
 		await pass(t0, 'z43-floor-clock-skew');
 		expect(replays).toBe(3);
+		expect(mustJournal(fx.dir, fx.correlationId).closeout.lastRedriveAt).toBe(
+			t0 + FLOOR,
+		);
 
 		// The budget spans minutes: the remaining attempts each need a floor.
 		await pass(t0 + 2 * FLOOR, 'z43-floor-4');

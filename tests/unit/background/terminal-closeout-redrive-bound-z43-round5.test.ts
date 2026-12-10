@@ -46,6 +46,44 @@ function mustJournal(dir: string, correlationId: string) {
 	};
 }
 
+/**
+ * Two maintenance passes with their own `now`, both past the pre-lock gate
+ * before either charges; the `firstNow` pass charges (and finishes) before
+ * the `secondNow` pass's replay returns.
+ */
+async function raceCharges(dir: string, firstNow: number, secondNow: number) {
+	let entered = 0;
+	let bothIn: () => void = () => {};
+	const both = new Promise<void>((resolve) => {
+		bothIn = resolve;
+	});
+	let firstDone: () => void = () => {};
+	const afterFirst = new Promise<void>((resolve) => {
+		firstDone = resolve;
+	});
+	const replay = (waitFor: Promise<void>) => async () => {
+		entered += 1;
+		if (entered === 2) bothIn();
+		await both;
+		await waitFor;
+		return 'replayed';
+	};
+	const pass = (now: number, reconciler: () => Promise<string>) =>
+		maintainBackgroundDelegations(dir, {
+			maxRecords: 8,
+			reason: `z43-r6-race-${now}`,
+			now,
+			skipLegacyCoderSettlementReconciliation: true,
+			onTerminalCloseoutPending: reconciler,
+		});
+	const first = pass(firstNow, replay(Promise.resolve())).then(() =>
+		firstDone(),
+	);
+	const second = pass(secondNow, replay(afterFirst));
+	await Promise.all([first, second]);
+	return entered;
+}
+
 describe('Z43 round 5 — the re-drive floor holds under the store lock', () => {
 	let fixtures: Array<() => void>;
 
@@ -182,5 +220,80 @@ describe('Z43 round 5 — the re-drive floor holds under the store lock', () => 
 			reason: CLOSEOUT_REDRIVE_EXHAUSTED_REASON,
 		});
 		expect(failed.redriveAttempts).toBe(MAX_CLOSEOUT_REDRIVE_ATTEMPTS);
+	});
+
+	test('round 6: two concurrent passes with different `now` charge once in either order, and the stamp never moves back', async () => {
+		for (const later of [true, false]) {
+			const fx = await seedTerminalRecordWithPendingCloseout(
+				`r6-order-${later ? 'later-first' : 'earlier-first'}`,
+			);
+			fixtures.push(fx.cleanup);
+			const start = mustJournal(fx.dir, fx.correlationId).updatedAt + 1;
+			// Pass A starts at `start`, pass B 5 ms later; `first` charges first.
+			const [firstNow, secondNow] = later
+				? [start + 5, start]
+				: [start, start + 5];
+			const entered = await raceCharges(fx.dir, firstNow, secondNow);
+			expect(entered).toBe(2);
+			const journal = mustJournal(fx.dir, fx.correlationId).closeout;
+			expect(journal.redriveAttempts).toBe(1);
+			expect(journal.lastRedriveAt).toBe(firstNow);
+		}
+	});
+
+	test('round 6: a charge with an earlier `now` (one floor back) counts but never moves the stamp back', async () => {
+		const fx = await seedTerminalRecordWithPendingCloseout('r6-monotonic');
+		fixtures.push(fx.cleanup);
+		const t0 = mustJournal(fx.dir, fx.correlationId).updatedAt + 1;
+		// The later charge lands first; anything within one floor of it, on
+		// either side, is throttled.
+		for (const [now, expected] of [
+			[t0 + FLOOR, 'continue'],
+			[t0 + 1, 'throttled'],
+			[t0 + 2 * FLOOR - 1, 'throttled'],
+		] as const) {
+			expect(
+				await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId, {
+					now,
+				}),
+			).toBe(expected);
+		}
+		// Exactly one floor back is outside the symmetric window: it counts,
+		// and the stamp stays at the later charge.
+		expect(
+			await noteTerminalCloseoutRedriveAttempt(fx.dir, fx.correlationId, {
+				now: t0,
+			}),
+		).toBe('continue');
+		const journal = mustJournal(fx.dir, fx.correlationId).closeout;
+		expect(journal.redriveAttempts).toBe(2);
+		expect(journal.lastRedriveAt).toBe(t0 + FLOOR);
+	});
+
+	test('round 6: the pass-level gate is symmetric too — a pass whose `now` lags a fresh stamp does not replay', async () => {
+		const fx = await seedTerminalRecordWithPendingCloseout('r6-gate');
+		fixtures.push(fx.cleanup);
+		const t0 = mustJournal(fx.dir, fx.correlationId).updatedAt + 1;
+		let replays = 0;
+		const pass = (now: number) =>
+			maintainBackgroundDelegations(fx.dir, {
+				maxRecords: 8,
+				reason: 'z43-r6-gate',
+				now,
+				skipLegacyCoderSettlementReconciliation: true,
+				onTerminalCloseoutPending: async () => {
+					replays += 1;
+					return 'replayed';
+				},
+			});
+		await pass(t0 + 30_000);
+		expect(replays).toBe(1);
+		const events = countCoordinationEvents(fx.dir);
+		await pass(t0);
+		expect(replays).toBe(1);
+		expect(countCoordinationEvents(fx.dir)).toBe(events);
+		// One floor past the stamp the record is replayed again.
+		await pass(t0 + 30_000 + FLOOR);
+		expect(replays).toBe(2);
 	});
 });
