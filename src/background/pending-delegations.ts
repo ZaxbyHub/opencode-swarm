@@ -293,7 +293,7 @@ export const STALE_TERMINAL_ADVISORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  * per-record disposition is the cleared slot itself plus the rehomed
  * `closeoutAdvisories` entry.
  */
-export const TERMINAL_ADVISORY_EXPIRED_REASON = `terminal advisory expired: pending beyond the ${Math.round(STALE_TERMINAL_ADVISORY_TTL_MS / 86_400_000)}-day stale-advisory TTL with no live delivery lease (bounded give-up; the advisory body was rehomed to the bounded closeout advisory list and stays deliverable)`;
+export const TERMINAL_ADVISORY_EXPIRED_REASON = `terminal advisory expired: pending beyond the ${Math.round(STALE_TERMINAL_ADVISORY_TTL_MS / 86_400_000)}-day stale-advisory TTL with no live delivery lease (bounded give-up; the advisory body was rehomed to the bounded closeout advisory list and stays deliverable until compaction evicts the closed summary under byte-budget pressure)`;
 
 /**
  * #4128 (review F-5): the maintenance-fact reason of the per-pass summary
