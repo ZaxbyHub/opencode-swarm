@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	type BackgroundDelegationCloseout,
 	CLOSEOUT_REDRIVE_EXHAUSTED_REASON,
+	CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
 	claimTerminalCloseoutStep,
 	findByCorrelationId,
 	hasPendingTerminalCloseout,
@@ -138,13 +139,22 @@ describe('Z43 hardening — the re-drive bound holds on every path and shape', (
 		const eventId = seededRecord.terminalResult.eventId;
 		expect(seededRecord.closeout.steps.parent_advisory?.state).toBe('pending');
 
-		// A live worker holds the parent_advisory execution lease.
+		// Passes are spaced by the wall-clock floor (explicit `now`, derived
+		// from the durable record timestamp).
+		const at = (pass: number) =>
+			seededRecord.updatedAt + pass * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS;
+		// A live worker holds the parent_advisory execution lease, still live
+		// at the exhausting pass (claimed at the 4th pass instant, 5-min lease).
 		const claim = await claimTerminalCloseoutStep(
 			fx.dir,
 			fx.correlationId,
 			eventId,
 			'parent_advisory',
-			{ claimantId: 'z43-live-lease-holder' },
+			{
+				claimantId: 'z43-live-lease-holder',
+				now: at(MAX_CLOSEOUT_REDRIVE_ATTEMPTS - 1),
+				leaseMs: 5 * 60_000,
+			},
 		);
 		expect(claim?.disposition).toBe('claimed');
 
@@ -152,6 +162,7 @@ describe('Z43 hardening — the re-drive bound holds on every path and shape', (
 			await maintainBackgroundDelegations(fx.dir, {
 				maxRecords: 8,
 				reason: `z43-lease-pass-${pass}`,
+				now: at(pass),
 			});
 		}
 		expect(replays).toBe(MAX_CLOSEOUT_REDRIVE_ATTEMPTS);
@@ -172,6 +183,7 @@ describe('Z43 hardening — the re-drive bound holds on every path and shape', (
 			await maintainBackgroundDelegations(fx.dir, {
 				maxRecords: 8,
 				reason: `z43-lease-post-pass-${pass}`,
+				now: at(MAX_CLOSEOUT_REDRIVE_ATTEMPTS + pass),
 			});
 		}
 		expect(replays).toBe(MAX_CLOSEOUT_REDRIVE_ATTEMPTS);

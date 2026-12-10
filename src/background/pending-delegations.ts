@@ -220,10 +220,50 @@ export const MAX_INGESTION_REDRIVE_ATTEMPTS = 5;
 export const MAX_CLOSEOUT_REDRIVE_ATTEMPTS = 5;
 
 /**
+ * Z43: wall-clock floor between two charged terminal-closeout re-drive
+ * replays of one journal. Maintenance passes are event-driven and
+ * unthrottled (admission, status, every trusted completion), so without a
+ * floor the whole {@link MAX_CLOSEOUT_REDRIVE_ATTEMPTS} budget could burn in
+ * seconds — a transient blocker (lock contention, a not-yet-writable WAL)
+ * would then be given up almost immediately. A pass inside the floor skips
+ * the replay without charging or appending; the first replay of a journal is
+ * never delayed, so the budget spans at least
+ * `(MAX_CLOSEOUT_REDRIVE_ATTEMPTS - 1) * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS`.
+ */
+export const CLOSEOUT_REDRIVE_MIN_INTERVAL_MS = 60_000;
+
+/**
  * Z43: reason stamped on pending steps when the closeout re-drive budget is
  * exhausted (visible give-up — the recovery record, not a silent drop).
  */
 export const CLOSEOUT_REDRIVE_EXHAUSTED_REASON = `closeout re-drive exhausted after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts; pending obligations retired (bounded give-up)`;
+
+/**
+ * Z43: parent-visible outcome published when the closeout re-drive give-up
+ * abandons an ingestion that never committed (the F-002 re-dispatch remedy,
+ * reached through the closeout budget instead of the ingestion budget).
+ */
+export const CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME = `ingestion abandoned after its closeout re-drive budget (${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts) was exhausted; re-dispatch the task if its result is still needed`;
+
+/**
+ * The parent advisory text for one terminal event of a background delegation
+ * (`[BACKGROUND COMPLETION <eventId>] <agent> task <label> <outcome>.`). The
+ * single formatter shared by the completion observer and the store-side
+ * closeout give-up, so both publish the same shape.
+ */
+export function formatBackgroundCompletionAdvisory(
+	record: Pick<
+		BackgroundDelegationRecord,
+		'normalizedAgent' | 'evidenceTaskId' | 'planTaskId'
+	>,
+	eventId: string,
+	outcome: string,
+): string {
+	return (
+		`[BACKGROUND COMPLETION ${eventId}] ${record.normalizedAgent} task ` +
+		`${record.evidenceTaskId ?? record.planTaskId ?? 'unknown'} ${outcome}.`
+	);
+}
 
 /**
  * Z43: reason stamped on pending steps of an orphaned closeout journal — one
@@ -250,6 +290,35 @@ export function isIngestionRedriveExhausted(
 	const ingestion = record.ingestion;
 	if (!ingestion || ingestion.state === 'consumed') return false;
 	if (ingestion.attempt < MAX_INGESTION_REDRIVE_ATTEMPTS) return false;
+	if (ingestion.state === 'claimed') {
+		return (ingestion.leaseExpiresAt ?? 0) <= now;
+	}
+	return true;
+}
+
+/**
+ * Z43 (critic N-1): true when the terminal-closeout give-up has durably
+ * abandoned the record's ingestion — `ingestion_commit` is `failed` on the
+ * journal of the CURRENT terminal event — and no live claim can still commit
+ * it. Nothing re-drives such a record any more (it left the recovery set), so
+ * the stale sweep's Layer-23 immunity must end exactly as it does for an
+ * exhausted ingestion budget ({@link isIngestionRedriveExhausted}).
+ */
+export function isIngestionCommitGivenUp(
+	record: Pick<
+		BackgroundDelegationRecord,
+		'ingestion' | 'closeout' | 'terminalResult'
+	>,
+	now: number = Date.now(),
+): boolean {
+	const ingestion = record.ingestion;
+	if (!ingestion || ingestion.state === 'consumed') return false;
+	const closeout = record.closeout;
+	const terminal = record.terminalResult;
+	if (!closeout || !terminal || closeout.terminalEventId !== terminal.eventId) {
+		return false;
+	}
+	if (closeout.steps.ingestion_commit?.state !== 'failed') return false;
 	if (ingestion.state === 'claimed') {
 		return (ingestion.leaseExpiresAt ?? 0) <= now;
 	}
@@ -626,6 +695,13 @@ export interface BackgroundDelegationCloseout {
 	 * with the journal that owns it.
 	 */
 	redriveAttempts?: number;
+	/**
+	 * Z43: wall-clock time of the last charged re-drive attempt against THIS
+	 * journal. A maintenance pass inside
+	 * {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} of it skips the replay without
+	 * charging. Resets with the journal, like `redriveAttempts`.
+	 */
+	lastRedriveAt?: number;
 	updatedAt: number;
 }
 
@@ -1469,6 +1545,9 @@ const RecordSchema = z
 				// Z43: bounded re-drive budget for this journal (see
 				// MAX_CLOSEOUT_REDRIVE_ATTEMPTS).
 				redriveAttempts: z.number().int().nonnegative().max(9999).optional(),
+				// Z43: time of the last charged re-drive (see
+				// CLOSEOUT_REDRIVE_MIN_INTERVAL_MS).
+				lastRedriveAt: z.number().int().nonnegative().optional(),
 				updatedAt: z.number().int().nonnegative(),
 			})
 			.strict()
@@ -4583,10 +4662,13 @@ export async function publishPrReviewResultReceipt(
 					}),
 					prReviewResultReceipt: parsed.data,
 				};
-				// Z43: a claim-first admission supersedes the stale-decision
-				// terminal, so a closeout journal fenced to that terminal's event
-				// must not ride along (it would be an orphan the new terminal's
-				// closeout initialization refuses to replace).
+				// Z43 (journal hygiene): a claim-first admission supersedes the
+				// stale-decision terminal, so a closeout journal fenced to that
+				// terminal's event must not ride along. This is a batch-lane
+				// record, so the orphan would never enter the terminal-closeout
+				// recovery set (hasPendingTerminalCloseout excludes batchId) and
+				// cannot churn — it is dropped so the record never carries a
+				// journal for an event it no longer holds.
 				const { closeout: _staleTerminalCloseout, ...currentWithoutCloseout } =
 					current;
 				const next: BackgroundDelegationRecord = {
@@ -4856,12 +4938,12 @@ export async function supersedeStaleLivenessVerdictLane(
 					supersedeResult,
 					now,
 				);
-				// Z43: the closeout journal (if any) belongs to the SUPERSEDED
-				// terminal event — carrying it next to the new terminal would
-				// leave an orphaned journal (`terminalEventId` mismatch) that
-				// initializeTerminalCloseout refuses to replace, so the new
-				// terminal's closeout could never run. Drop it; the new terminal
-				// gets a fresh journal from the next closeout initialization.
+				// Z43 (journal hygiene): the closeout journal (if any) belongs to
+				// the SUPERSEDED terminal event. Verdict lanes are batch-lane
+				// records, so the orphan would never enter the terminal-closeout
+				// recovery set (hasPendingTerminalCloseout excludes batchId) and
+				// cannot churn; it is dropped so the record never carries a
+				// journal for an event it no longer holds.
 				const { closeout: _supersededCloseout, ...recordWithoutCloseout } =
 					record;
 				const next: BackgroundDelegationRecord = {
@@ -5619,9 +5701,13 @@ export interface LegacyCoderSettlementTransfer {
 	transitionId: string;
 }
 
+/**
+ * Replays a legacy-transfer coder terminal; resolves true when the record was
+ * consumed. Z43: `'skipped'` = deliberately not replayed (not charged).
+ */
 export type LegacyCoderSettlementReconciler = (
 	record: BackgroundDelegationRecord,
-) => Promise<boolean>;
+) => Promise<boolean | 'skipped'>;
 
 export interface ReplacePendingBackgroundAdvisoryResult {
 	advisory: BackgroundAdvisoryInboxEntry;
@@ -5849,10 +5935,46 @@ function rotateCloseoutCandidates<T extends { correlationId: string }>(
 	return rotated;
 }
 
+/**
+ * Z43: may a maintenance pass replay this record's terminal closeout now?
+ * The one re-drive gate shared by every maintenance replay path (the
+ * terminal-closeout recovery pass and the legacy coder-settlement replay).
+ * Pure.
+ *
+ * - `'orphaned'`: the journal references a superseded terminal event — it is
+ *   retired, never replayed.
+ * - `'exhausted'`: the journal's bounded budget is spent — never replayed.
+ * - `'throttled'`: the last charged replay is inside
+ *   {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} — skipped, free. A clock that
+ *   moved backwards past the stamp does not throttle (fail-open to the
+ *   bounded budget rather than suppressing recovery for the skew).
+ * - `'ready'`: replay (no journal yet, or a journal with budget left).
+ */
+function closeoutRedriveGate(
+	record: BackgroundDelegationRecord,
+	now: number,
+): 'ready' | 'orphaned' | 'exhausted' | 'throttled' {
+	const closeout = record.closeout;
+	const terminal = record.terminalResult;
+	if (!closeout || !terminal) return 'ready';
+	if (closeout.terminalEventId !== terminal.eventId) return 'orphaned';
+	if ((closeout.redriveAttempts ?? 0) >= MAX_CLOSEOUT_REDRIVE_ATTEMPTS) {
+		return 'exhausted';
+	}
+	if (closeout.lastRedriveAt !== undefined) {
+		const elapsed = now - closeout.lastRedriveAt;
+		if (elapsed >= 0 && elapsed < CLOSEOUT_REDRIVE_MIN_INTERVAL_MS) {
+			return 'throttled';
+		}
+	}
+	return 'ready';
+}
+
 async function reconcileTerminalCloseouts(
 	directory: string,
 	maxRecords: number,
 	onRecord?: MaintainBackgroundDelegationsOptions['onTerminalCloseoutPending'],
+	now: number = Date.now(),
 ): Promise<number> {
 	const reconciler = onRecord ?? getTerminalCloseoutReconciler(directory);
 	if (!reconciler) return 0;
@@ -5875,11 +5997,8 @@ async function reconcileTerminalCloseouts(
 		// An orphan is NEVER replayed: when retirement fails (store lock
 		// contention, IO), this pass skips the record without appending
 		// anything and the next pass retries the retirement.
-		if (
-			record.closeout &&
-			record.terminalResult &&
-			record.closeout.terminalEventId !== record.terminalResult.eventId
-		) {
+		const gate = closeoutRedriveGate(record, now);
+		if (gate === 'orphaned') {
 			if (
 				await retireOrphanedTerminalCloseout(directory, record.correlationId)
 			) {
@@ -5893,12 +6012,21 @@ async function reconcileTerminalCloseouts(
 		// whose budget is already spent is not replayed: the budget call only
 		// (re)applies the give-up, which is a no-op append-free pass while a
 		// live step lease defers it.
-		if (
-			(record.closeout?.redriveAttempts ?? 0) >= MAX_CLOSEOUT_REDRIVE_ATTEMPTS
-		) {
-			await noteTerminalCloseoutRedriveAttempt(directory, record.correlationId);
+		if (gate === 'exhausted') {
+			await noteTerminalCloseoutRedriveAttempt(
+				directory,
+				record.correlationId,
+				{
+					now,
+				},
+			);
 			continue;
 		}
+		// Z43 wall-clock floor: inside the minimum interval since the last
+		// charged replay the pass skips the record — no replay, no charge, no
+		// append — so the bounded budget spans minutes, not one burst of
+		// event-driven maintenance passes.
+		if (gate === 'throttled') continue;
 		let skipped = false;
 		try {
 			skipped = (await reconciler(record)) === 'skipped';
@@ -5915,7 +6043,13 @@ async function reconcileTerminalCloseouts(
 		// single-flight slot busy) is free. The charge is itself a no-op when
 		// the replay closed the journal.
 		if (!skipped) {
-			await noteTerminalCloseoutRedriveAttempt(directory, record.correlationId);
+			await noteTerminalCloseoutRedriveAttempt(
+				directory,
+				record.correlationId,
+				{
+					now,
+				},
+			);
 		}
 	}
 	// Advance the rotation cursor to the LAST examined record: the next pass
@@ -7095,6 +7229,14 @@ export async function retireOrphanedTerminalCloseout(
  * give-up records that step as failed too — unless a live ingestion claim can
  * still commit (deferred the same way). `deferred` reports a skipped live
  * lease/claim; `changed` reports whether any step state changed.
+ *
+ * Critic N-1: once the give-up has abandoned an un-consumed ingestion, the
+ * parent must learn it (the F-002 re-dispatch remedy). `publishAdvisory`
+ * asks the caller to establish that advisory in the SAME append — only when
+ * the record holds no advisory yet (one advisory per record, so a later pass
+ * can never publish a duplicate) and the parent_advisory step is not under a
+ * live lease (its holder is establishing one). The step is then recorded
+ * completed: the advisory obligation is discharged by that publication.
  */
 function giveUpExhaustedCloseoutSteps(
 	record: BackgroundDelegationRecord,
@@ -7104,6 +7246,7 @@ function giveUpExhaustedCloseoutSteps(
 	steps: BackgroundDelegationCloseout['steps'];
 	changed: boolean;
 	deferred: boolean;
+	publishAdvisory: boolean;
 } {
 	const steps: BackgroundDelegationCloseout['steps'] = { ...closeout.steps };
 	let changed = false;
@@ -7139,7 +7282,25 @@ function giveUpExhaustedCloseoutSteps(
 			changed = true;
 		}
 	}
-	return { steps, changed, deferred };
+	const ingestionAbandoned =
+		record.terminalResult?.status === 'completed' &&
+		ingestion !== undefined &&
+		ingestion.state !== 'consumed' &&
+		steps.ingestion_commit?.state === 'failed' &&
+		steps.ingestion_commit.reason === CLOSEOUT_REDRIVE_EXHAUSTED_REASON;
+	const publishAdvisory =
+		ingestionAbandoned &&
+		record.advisoryInbox === undefined &&
+		steps.parent_advisory?.state !== 'pending';
+	if (publishAdvisory) {
+		steps.parent_advisory = {
+			state: 'completed',
+			completedAt: now,
+			updatedAt: now,
+		};
+		changed = true;
+	}
+	return { steps, changed, deferred, publishAdvisory };
 }
 
 /**
@@ -7160,12 +7321,18 @@ function giveUpExhaustedCloseoutSteps(
  * The counter is clamped at {@link MAX_CLOSEOUT_REDRIVE_ATTEMPTS}, so calling
  * this on an exhausted journal only (re)applies the give-up and can never walk
  * the counter toward the schema ceiling; a pass that changes nothing appends
- * nothing (no record-snapshot churn).
+ * nothing (no record-snapshot churn). Each counted attempt stamps
+ * `lastRedriveAt` (the {@link CLOSEOUT_REDRIVE_MIN_INTERVAL_MS} floor).
+ *
+ * `chargeSettledJournal` (the legacy coder-settlement replay): charge a
+ * journal on the current terminal even when it no longer keeps the record in
+ * the recovery set — that replay is driven by the legacy-transfer flag, not by
+ * a pending step, so it must be bounded by the same budget.
  */
 export async function noteTerminalCloseoutRedriveAttempt(
 	directory: string,
 	correlationId: string,
-	options: { now?: number } = {},
+	options: { now?: number; chargeSettledJournal?: boolean } = {},
 ): Promise<'continue' | 'exhausted' | 'ignored'> {
 	if (!correlationId) return 'ignored';
 	const now = options.now ?? Date.now();
@@ -7186,22 +7353,54 @@ export async function noteTerminalCloseoutRedriveAttempt(
 				) {
 					return;
 				}
-				if (!hasPendingTerminalCloseout(current)) return;
+				if (
+					!options.chargeSettledJournal &&
+					!hasPendingTerminalCloseout(current)
+				) {
+					return;
+				}
 				const prior = current.closeout.redriveAttempts ?? 0;
 				const attempts = Math.min(prior + 1, MAX_CLOSEOUT_REDRIVE_ATTEMPTS);
 				const exhausted = attempts >= MAX_CLOSEOUT_REDRIVE_ATTEMPTS;
 				const giveUp = exhausted
 					? giveUpExhaustedCloseoutSteps(current, current.closeout, now)
-					: { steps: current.closeout.steps, changed: false, deferred: false };
+					: {
+							steps: current.closeout.steps,
+							changed: false,
+							deferred: false,
+							publishAdvisory: false,
+						};
 				outcome = exhausted ? 'exhausted' : 'continue';
 				if (attempts === prior && !giveUp.changed) return;
+				// Critic N-1: the abandoned ingestion's re-dispatch advisory is
+				// established in the SAME append as the give-up, so a crash can
+				// never record the give-up without the parent-visible outcome.
+				const advisoryInbox = giveUp.publishAdvisory
+					? AdvisoryInboxSchema.safeParse({
+							eventId: current.terminalResult.eventId,
+							parentSessionId: current.parentSessionId,
+							state: 'pending',
+							message: formatBackgroundCompletionAdvisory(
+								current,
+								current.terminalResult.eventId,
+								CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME,
+							),
+							createdAt: now,
+						})
+					: undefined;
+				if (advisoryInbox && !advisoryInbox.success) {
+					outcome = 'ignored';
+					return;
+				}
 				const next: BackgroundDelegationRecord = {
 					...current,
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
+					...(advisoryInbox ? { advisoryInbox: advisoryInbox.data } : {}),
 					closeout: {
 						...current.closeout,
 						steps: giveUp.steps,
 						redriveAttempts: attempts,
+						...(attempts !== prior ? { lastRedriveAt: now } : {}),
 						updatedAt: now,
 					},
 					updatedAt: now,
@@ -7216,6 +7415,10 @@ export async function noteTerminalCloseoutRedriveAttempt(
 					logger.warn(
 						`[background] terminal closeout re-drive exhausted for ${correlationId} after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts; pending steps failed (bounded give-up)${
 							giveUp.deferred ? '; a step under a live lease is deferred' : ''
+						}${
+							giveUp.publishAdvisory
+								? '; ingestion abandoned, parent re-dispatch advisory published'
+								: ''
 						}`,
 					);
 				}
@@ -7844,12 +8047,17 @@ function sweepStaleLocked(
 		// claiming at that point, so updatedAt ages and the sweep falls back to
 		// its pre-Layer-23 stale flip — a deterministic ingestion failure
 		// terminates instead of becoming a permanent ingestion_error zombie.
+		// Z43 (critic N-1): the same holds when the CLOSEOUT re-drive budget
+		// gave the ingestion up first (ingestion_commit failed on the current
+		// journal) — nothing re-drives the record any more, so immunity would
+		// strand it (and a coder's capacity slot) forever.
 		if (
 			limits.failureClass === undefined &&
 			limits.reasonPrefix === undefined &&
 			(record.ingestion?.state === 'claimed' ||
 				record.ingestion?.state === 'retryable') &&
-			!isIngestionRedriveExhausted(record, now)
+			!isIngestionRedriveExhausted(record, now) &&
+			!isIngestionCommitGivenUp(record, now)
 		) {
 			continue;
 		}
@@ -7930,8 +8138,17 @@ function sweepStaleLocked(
 			livenessResult,
 			now,
 		);
+		// Z43: an ingestion_error record keeps the closeout journal of its
+		// trusted terminal. Carried next to the new stale terminal it became an
+		// orphaned journal (`terminalEventId` mismatch) — the live non-batch
+		// producer of the field churn shape. Drop it: the stale terminal enters
+		// the recovery set without a journal like every other swept record, and
+		// its own closeout (delegation_end, parent_advisory, the coder
+		// reservation/retry cleanup) is replayed under a fresh, bounded journal.
+		const { closeout: _sweptTerminalCloseout, ...recordWithoutCloseout } =
+			record;
 		appendRecord(directory, {
-			...record,
+			...recordWithoutCloseout,
 			schemaVersion: record.schemaVersion === 4 ? 4 : 3,
 			status: 'stale',
 			updatedAt: Math.max(staleTerminal.recordedAt, record.updatedAt),
@@ -9804,10 +10021,15 @@ export interface MaintainBackgroundDelegationsOptions {
 	/** Typed label of the maintenance point invoking this run. */
 	reason?: string;
 	now?: number;
-	/** Replay a terminal after its exact legacy WAL transfer succeeds. */
+	/**
+	 * Replay a terminal after its exact legacy WAL transfer succeeds. Resolves
+	 * true when the replay consumed the record. Z43: resolve `'skipped'` when
+	 * the record was deliberately not replayed (in flight, single-flight slot
+	 * busy) — only a replay that ran is charged against the closeout budget.
+	 */
 	onLegacyCoderSettlementReconciled?: (
 		record: BackgroundDelegationRecord,
-	) => Promise<boolean>;
+	) => Promise<boolean | 'skipped'>;
 	/** Notify the live observer after replacing a queued transfer advisory. */
 	onLegacyCoderSettlementAdvisoryReplaced?: (
 		record: BackgroundDelegationRecord,
@@ -9871,6 +10093,7 @@ async function reconcileLegacyCoderSettlements(
 	maxRecords: number,
 	onReconciled?: MaintainBackgroundDelegationsOptions['onLegacyCoderSettlementReconciled'],
 	onAdvisoryReplaced?: MaintainBackgroundDelegationsOptions['onLegacyCoderSettlementAdvisoryReplaced'],
+	now: number = Date.now(),
 ): Promise<number> {
 	const reconciler =
 		onReconciled ?? getLegacyCoderSettlementReconciler(directory);
@@ -9899,12 +10122,29 @@ async function reconcileLegacyCoderSettlements(
 				(outcome === 'transferred' ||
 					outcome === 'already-terminal' ||
 					outcome === 'missing') &&
-				reconciler
+				reconciler &&
+				// Z43: this replay is the same full trusted-terminal pipeline the
+				// terminal-closeout recovery runs, so it shares that path's gate
+				// (orphaned/exhausted journals are never replayed; the wall-clock
+				// floor applies) and its bounded budget below.
+				closeoutRedriveGate(record, now) === 'ready'
 			) {
-				if (await reconciler(record)) {
+				const replayed = await reconciler(record);
+				if (replayed === true) {
 					await clearLegacyCoderSettlementTransferPending(
 						directory,
 						record.correlationId,
+					);
+				} else if (replayed !== 'skipped') {
+					// Charge the replay that ran and did not settle the record.
+					// The legacy-transfer flag (not a pending step) drives this
+					// replay, so a settled journal is charged too — otherwise a
+					// record whose replay can never clear the flag would be
+					// re-driven on every maintenance pass, unbounded.
+					await noteTerminalCloseoutRedriveAttempt(
+						directory,
+						record.correlationId,
+						{ now, chargeSettledJournal: true },
 					);
 				}
 			}
@@ -10605,6 +10845,7 @@ export async function maintainBackgroundDelegations(
 				options.onLegacyCoderSettlementReconciled ??
 					getLegacyCoderSettlementReconciler(directory),
 				options.onLegacyCoderSettlementAdvisoryReplaced,
+				now,
 			);
 		} catch (error) {
 			logger.warn(
@@ -10622,6 +10863,7 @@ export async function maintainBackgroundDelegations(
 			directory,
 			maxRecords,
 			options.onTerminalCloseoutPending,
+			now,
 		);
 	} catch (error) {
 		logger.warn(

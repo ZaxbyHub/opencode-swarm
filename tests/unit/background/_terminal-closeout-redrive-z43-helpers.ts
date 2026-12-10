@@ -111,7 +111,9 @@ export async function seedTerminalRecordWithPendingCloseout(
 /**
  * Overwrite the authoritative coordination_state row payload of one record.
  * Injection goes through the store's own authoritative surface, not a bypass
- * of the schema: callers must keep the mutated record RecordSchema-valid.
+ * of the schema: callers must keep the mutated record RecordSchema-valid. The
+ * row's status column is rewritten with the payload (the read path binds the
+ * two and refuses a mismatch).
  */
 export function overwriteRecordPayload(
 	dir: string,
@@ -123,9 +125,9 @@ export function overwriteRecordPayload(
 	try {
 		const res = db
 			.query(
-				`UPDATE coordination_state SET payload = ? WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,
+				`UPDATE coordination_state SET payload = ?, status = ? WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,
 			)
-			.run(JSON.stringify(next), correlationId);
+			.run(JSON.stringify(next), next.status, correlationId);
 		if (res.changes !== 1) {
 			throw new Error(`payload injection updated ${res.changes} rows`);
 		}
@@ -156,10 +158,13 @@ export function countCoordinationEvents(dir: string): number {
  * `closeout.terminalEventId !== terminalResult.eventId`.
  *
  * Field forensics (59 of 82 churn records, 2026-12-09) found this shape in
- * long-lived stores. Live writers that replace a record's terminal (the
- * stale/liveness verdict-lane supersession and the claim-first receipt
- * admission) used to carry the old journal along; both now drop it. The
- * retirement must heal the state regardless of which writer produced it.
+ * long-lived stores. The live non-batch writer that produced it was the stale
+ * sweep, which replaced an `ingestion_error` record's trusted terminal with a
+ * stale terminal while carrying the old journal along; it now drops the
+ * journal. (The verdict-lane supersession and the claim-first receipt
+ * admission also replace a terminal, but only on batch-lane records, which
+ * never enter the recovery set; they drop it too, as hygiene.) The retirement
+ * must heal already-persisted orphans regardless of which writer made them.
  */
 export function appendOrphanedTerminalVariant(
 	dir: string,

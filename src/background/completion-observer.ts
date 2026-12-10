@@ -72,6 +72,7 @@ import {
 	clearLegacyCoderSettlementTransferPending,
 	type DurableIngestionOutcome,
 	findDelegationForCompletion,
+	formatBackgroundCompletionAdvisory,
 	initializeTerminalCloseout,
 	isIngestionRedriveExhausted,
 	isTerminalCloseoutStepPending,
@@ -943,7 +944,7 @@ export function createBackgroundCompletionObserver(opts: {
 					await maintainBackgroundDelegations(directory, {
 						lockTimeoutMs: 1_000,
 						reason: 'trusted-terminal',
-						onLegacyCoderSettlementReconciled: reconcilePending,
+						onLegacyCoderSettlementReconciled: replayLegacyCoderSettlement,
 						onLegacyCoderSettlementAdvisoryReplaced:
 							notifyLegacyCoderSettlementAdvisoryReplaced,
 						onTerminalCloseoutPending: redriveTerminalCloseout,
@@ -2276,8 +2277,27 @@ export function createBackgroundCompletionObserver(opts: {
 		return undefined;
 	};
 
+	/**
+	 * Z43: the legacy coder-settlement replay body. Same skip rules as
+	 * {@link redriveTerminalCloseout} — a record in flight in this observer, or
+	 * a busy single-flight slot, resolves `'skipped'` so the maintenance pass
+	 * does not charge the closeout re-drive budget for a replay that never ran.
+	 */
+	const replayLegacyCoderSettlement = async (
+		pendingRecord: BackgroundDelegationRecord,
+	): Promise<boolean | 'skipped'> => {
+		if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
+			return 'skipped';
+		}
+		if (replayInProgress) return 'skipped';
+		return reconcilePending(pendingRecord);
+	};
+
 	if (config.enabled) {
-		registerLegacyCoderSettlementReconciler(directory, reconcilePending);
+		registerLegacyCoderSettlementReconciler(
+			directory,
+			replayLegacyCoderSettlement,
+		);
 		// r13 audit repair (P0-3): register the terminal-closeout reconciler so
 		// maintenance passes (admission, status, background-maintenance) re-drive
 		// crashed closeouts WITHOUT depending on a new host completion event.
@@ -3376,9 +3396,7 @@ async function establishBackgroundAdvisory(
 	outcome: string,
 	putAdvisory: typeof putPendingBackgroundAdvisory,
 ): Promise<AdvisoryEstablishment> {
-	const message =
-		`[BACKGROUND COMPLETION ${eventId}] ${record.normalizedAgent} task ` +
-		`${taskLabel(record)} ${outcome}.`;
+	const message = formatBackgroundCompletionAdvisory(record, eventId, outcome);
 	const input = {
 		eventId,
 		parentSessionId: record.parentSessionId,

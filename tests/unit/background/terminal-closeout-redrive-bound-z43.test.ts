@@ -43,6 +43,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	CLOSEOUT_REDRIVE_EXHAUSTED_REASON,
+	CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
 	findByCorrelationId,
 	hasPendingTerminalCloseout,
 	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
@@ -150,6 +151,12 @@ describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 		const fx = await seedTerminalRecordWithPendingCloseout('bound');
 		fixtures.push(fx.cleanup);
 		expect(MAX_CLOSEOUT_REDRIVE_ATTEMPTS).toBe(5);
+		// Passes are spaced by the wall-clock floor (explicit `now`, derived
+		// from the durable record timestamp): inside it a pass is throttled.
+		const seeded = findByCorrelationId(fx.dir, fx.correlationId);
+		if (!seeded) throw new Error('seed lost');
+		const at = (pass: number) =>
+			seeded.updatedAt + pass * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS;
 
 		// Each pass replays the record once and charges that replay; the
 		// replays before the bound leave the journal pending…
@@ -157,6 +164,7 @@ describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 			await maintainBackgroundDelegations(fx.dir, {
 				maxRecords: 8,
 				reason: `z43-bound-pass-${pass}`,
+				now: at(pass),
 			});
 			const mid = findByCorrelationId(fx.dir, fx.correlationId);
 			if (!mid?.closeout) throw new Error('journal lost mid-budget');
@@ -169,6 +177,7 @@ describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 		await maintainBackgroundDelegations(fx.dir, {
 			maxRecords: 8,
 			reason: 'z43-bound-exhaustion-pass',
+			now: at(MAX_CLOSEOUT_REDRIVE_ATTEMPTS),
 		});
 		const after = findByCorrelationId(fx.dir, fx.correlationId);
 		if (!after?.closeout) throw new Error('journal lost after budget');
@@ -187,6 +196,7 @@ describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 		await maintainBackgroundDelegations(fx.dir, {
 			maxRecords: 8,
 			reason: 'z43-bound-post-pass',
+			now: at(MAX_CLOSEOUT_REDRIVE_ATTEMPTS + 1),
 		});
 		const post = findByCorrelationId(fx.dir, fx.correlationId);
 		if (!post?.closeout) throw new Error('journal lost post budget');
