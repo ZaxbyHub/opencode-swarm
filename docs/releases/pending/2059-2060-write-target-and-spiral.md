@@ -183,7 +183,7 @@ message.
   acquires the bug. The discriminator is total: it cannot itself throw.
 - `boundedBunHash` caps hashing cost on **both** per-tool-call hot paths, which
   are two different hooks:
-  - **`toolAfter`** — `recordToolCall` (`src/index.ts:2669`, inside the
+  - **`toolAfter`** — `recordToolCall` (`src/index.ts:2682`, inside the
     `tool.execute.after` handler). Tripping the spiral detector produces an
     advisory message.
   - **`toolBefore`** — `hashArgs` via `trackToolCall`

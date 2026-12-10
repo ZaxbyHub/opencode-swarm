@@ -96,6 +96,31 @@ function fragmentText(root: string, name: string): string | null {
 	return readText(archivedBody);
 }
 
+test('consumed fragment lifecycle documents automatic deletion and retention', () => {
+	const text = fragmentText(REPO_ROOT, 'release-notes-pending-fragments.md');
+	const section = text
+		?.split(/^---$/m)
+		.find((part) =>
+			part.includes(
+				'# Per-PR pending release-note fragments (conflict-free workflow)',
+			),
+		);
+	expect(section).toBeDefined();
+	const wording = section?.replace(/\s+/g, ' ') ?? '';
+	expect(wording).not.toMatch(
+		/pending fragments are NOT automatically deleted/i,
+	);
+	expect(wording).toMatch(/byte-identical/i);
+	expect(wording).toMatch(/materializ(?:e|ation)/i);
+	expect(wording).toMatch(
+		/automatically (?:deleted|removed)|automatically (?:deletes|removes)|(?:deletes|removes)[^.]+automatically/i,
+	);
+	expect(wording).toMatch(/verify-retention/i);
+	expect(wording).toMatch(
+		/(?:manual|maintainer)[^.]+(?:unconsumed|unclaimed)|(?:unconsumed|unclaimed)[^.]+(?:manual|maintainer)/i,
+	);
+});
+
 describe('#2552 release fragments agree with the closed Stage-A receipt set', () => {
 	test('every #2552 fragment resolves on disk (pending or materialized)', () => {
 		for (const name of FRAGMENTS_2552) {

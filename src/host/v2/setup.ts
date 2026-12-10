@@ -162,6 +162,7 @@ async function deferredV2RegisterToolHooks(
  */
 
 import { z } from 'zod';
+import { createPumpCompletionCapture } from '../../background/pending-completions';
 import { loadPluginConfigWithMetaAsync } from '../../config/loader';
 import {
 	collectEnabledAgentModels,
@@ -514,7 +515,15 @@ export async function openCodeSwarmV2Setup(
 		});
 
 		// Deferred event pump (detached; named for the C6 convention).
-		const stopPump = startDeferredEventPump(ctx, hooks);
+		const stopPump = startDeferredEventPump(ctx, hooks, {
+			// #4094: durable capture of native-subagent completions BEFORE the
+			// mapping's verified-child gate can drop them (drop point B) or any
+			// downstream one-shot application failure can lose them (field
+			// variant C); the maintenance reconcile applies each parked
+			// envelope exactly once once the pending delegation row exists.
+			// Refused captures are audited (`capture-refused`) by the sink.
+			onNativeSubagentCompletion: createPumpCompletionCapture(directory),
+		});
 		state.pumpStop = stopPump;
 
 		// #3022 D2: remember the agent transform surface for runtime model
