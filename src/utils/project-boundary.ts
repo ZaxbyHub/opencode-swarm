@@ -91,7 +91,10 @@ const GITDIR_POINTER_PREFIX = 'gitdir:';
  * swapped-in FIFO (O_NONBLOCK where available); fstat must still name the
  * same regular file that was lstat'd. Any failure is "not a pointer".
  */
-function isGitdirPointerFile(markerPath: string, marker: fs.Stats): boolean {
+function isGitdirPointerFile(
+	markerPath: string,
+	marker: fs.BigIntStats,
+): boolean {
 	const constants = fs.constants as {
 		O_RDONLY: number;
 		O_NOFOLLOW?: number;
@@ -105,7 +108,8 @@ function isGitdirPointerFile(markerPath: string, marker: fs.Stats): boolean {
 				(constants.O_NOFOLLOW ?? 0) |
 				(constants.O_NONBLOCK ?? 0),
 		);
-		const opened = _internals.fstatSync(descriptor);
+		// bigint stats: NTFS inodes exceed 2^53, so number comparison is lossy.
+		const opened = _internals.fstatSync(descriptor, { bigint: true });
 		if (
 			!opened.isFile() ||
 			opened.dev !== marker.dev ||
@@ -155,9 +159,9 @@ export function hasGitBoundaryMarker(directory: unknown): boolean {
 	if (!isAbsoluteDirectoryInput(directory)) return false;
 
 	const markerPath = path.join(directory, '.git');
-	let marker: fs.Stats;
+	let marker: fs.BigIntStats;
 	try {
-		marker = _internals.lstatSync(markerPath);
+		marker = _internals.lstatSync(markerPath, { bigint: true });
 	} catch {
 		return false;
 	}

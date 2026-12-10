@@ -42,11 +42,16 @@ Changes:
   subtree: a regular `.git` file starting with `gitdir:` (linked worktree or
   submodule) or a `.git` directory containing a regular `HEAD`. An empty or
   arbitrary `.git` file, a `.git` directory without `HEAD`, and symlinked
-  markers do not exclude anything, so a planted fake marker cannot hide
-  files from the scan. Every exclusion is disclosed: the result carries
+  markers do not exclude anything. A well-formed marker excludes its subtree
+  and is always disclosed; anyone able to write the working tree can forge a
+  well-formed marker to hide a subtree, so the disclosure is the mitigation
+  (git refuses to track `.git` path components, so such a marker cannot
+  arrive through a commit). Every exclusion is disclosed: the result carries
   `nested_checkouts` (bounded relative paths), `nested_checkouts_count` (the
   real, uncapped count) and `nested_checkouts_truncated`, and the preflight
-  secrets message states the count and paths. `pre_check_batch` scans an
-  explicit changed-file list, which is unchanged; if its gate ever receives
-  a directory-scan result, its secretscan summary and persisted evidence
-  (new optional `nested_checkouts*` fields) disclose the exclusion too.
+  secrets message states the count and paths (control characters in paths
+  are escaped as `\xNN`). `pre_check_batch` scans an explicit changed-file
+  list, which is unchanged; when called with no files it still falls back to
+  a directory scan (`runSecretscan(directory)`), and on that path its
+  secretscan summary and persisted evidence (new optional `nested_checkouts*`
+  fields) disclose the exclusion too.

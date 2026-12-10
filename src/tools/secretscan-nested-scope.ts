@@ -25,6 +25,28 @@ export interface NestedCheckoutDisclosure {
 }
 
 /**
+ * Escape control characters (C0, DEL, C1, U+2028/2029) in a path as visible
+ * `\xNN` / `\uNNNN` sequences so a hostile directory name (for example one
+ * containing a newline) cannot inject extra lines or fake fields into the
+ * human-readable note or the persisted evidence array.
+ */
+export function escapeNestedCheckoutPath(p: string): string {
+	let out = '';
+	for (const ch of String(p)) {
+		const code = ch.codePointAt(0) ?? 0;
+		const control =
+			code <= 0x1f ||
+			(code >= 0x7f && code <= 0x9f) ||
+			code === 0x2028 ||
+			code === 0x2029;
+		if (!control) out += ch;
+		else if (code <= 0xff) out += `\\x${code.toString(16).padStart(2, '0')}`;
+		else out += `\\u${code.toString(16).padStart(4, '0')}`;
+	}
+	return out;
+}
+
+/**
  * Normalize a directory scan's nested-checkout scope fields into one
  * disclosure shared by every consumer (preflight secrets row and the
  * pre_check_batch secretscan gate), so the count, the truncation flag, and
@@ -38,8 +60,9 @@ export function describeNestedCheckouts(
 		'nested_checkouts' | 'nested_checkouts_count' | 'nested_checkouts_truncated'
 	>,
 ): NestedCheckoutDisclosure {
+	// Sanitized once here so the note and the evidence array stay consistent.
 	const paths = Array.isArray(result.nested_checkouts)
-		? result.nested_checkouts
+		? result.nested_checkouts.map(escapeNestedCheckoutPath)
 		: [];
 	const reported =
 		typeof result.nested_checkouts_count === 'number' &&

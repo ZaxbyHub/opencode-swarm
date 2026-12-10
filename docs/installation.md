@@ -968,8 +968,12 @@ selected checkout's candidate set. Only a **real** marker directly inside a
 subdirectory counts: a regular `.git` file whose content starts with
 `gitdir:`, or a `.git` directory containing a regular `HEAD` file. An empty
 or arbitrary `.git` file, a `.git` directory without `HEAD`, a symlinked
-marker, or an unreadable marker excludes nothing, so a planted fake marker
-cannot hide files from the scan.
+marker, or an unreadable marker excludes nothing. A well-formed marker
+excludes its subtree and is always disclosed (below). Anyone who can write the
+working tree can forge a well-formed marker to hide a subtree from the scan,
+so the disclosure is the mitigation; git itself refuses to track `.git` path
+components, so such a marker cannot arrive through a commit. Paths in the
+disclosure have control characters escaped (`\xNN`).
 
 Every exclusion is disclosed in the scan result (relative paths only, never
 values): `nested_checkouts` lists up to 25 paths, `nested_checkouts_count`
@@ -981,9 +985,9 @@ coverage of checkouts it did not scan. Selecting a nested worktree directly
 scans it in its own right. The explicit-files scan path
 (`runSecretscanOnFiles`, used by the `pre_check_batch` changed-file gate) is
 unchanged: it scans exactly the requested files and never emits the
-`nested_checkouts*` fields. If the `pre_check_batch` gate receives a
-directory-scan result, its secretscan summary and persisted evidence carry
-the same disclosure (optional `nested_checkouts`, `nested_checkouts_count`,
+`nested_checkouts*` fields. When `pre_check_batch` is run with no changed
+files it falls back to a directory scan (`runSecretscan(directory)`); on that
+path its secretscan summary and persisted evidence carry the same disclosure (optional `nested_checkouts`, `nested_checkouts_count`,
 `nested_checkouts_truncated` evidence fields).
 
 ---

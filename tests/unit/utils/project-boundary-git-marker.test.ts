@@ -100,12 +100,14 @@ describe('hasGitBoundaryMarker fails closed on probe hazards', () => {
 	test('an fstat identity mismatch after open (swapped marker) is NOT real', () => {
 		fs.writeFileSync(gitPath(), 'gitdir: /x\n');
 		const realFstat = originals.fstatSync;
-		_internals.fstatSync = ((fd: number) => {
-			const stat = realFstat(fd);
+		// Bigint arithmetic: NTFS inodes exceed 2^53, so `ino + 1` on a number
+		// is a no-op on Windows.
+		_internals.fstatSync = ((fd: number, options?: fs.StatOptions) => {
+			const stat = realFstat(fd, { ...options, bigint: true });
 			return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
-				ino: stat.ino + 1,
+				ino: stat.ino + 1n,
 			});
-		}) as typeof fs.fstatSync;
+		}) as unknown as typeof fs.fstatSync;
 
 		expect(hasGitBoundaryMarker(dir)).toBe(false);
 	});
