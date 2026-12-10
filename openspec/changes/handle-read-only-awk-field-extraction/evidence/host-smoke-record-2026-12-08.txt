@@ -2,7 +2,7 @@ $ /opt/homebrew/Cellar/node/26.14.0_2/bin/node --version
 v26.14.0
 $ uname -sm
 Darwin arm64
-$ npm pack --pack-destination /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK
+$ npm pack --pack-destination $TMPDIR/swawk-host-smoke-6bWbJK
 
 > opencode-swarm@7.207.0 prepare
 > bun run build
@@ -1582,8 +1582,8 @@ npm notice shasum: e14c10213121da47002e2e46d4e5c5ecb1240db0
 npm notice integrity: sha512-IL86aHCPo9IOu[...]SD+6lbXMiSdnA==
 npm notice total files: 1445
 npm notice
-$ mkdir -p /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK/install
-$ npm install --no-audit --no-fund /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK/opencode-swarm-7.207.0.tgz  (cwd: /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK/install)
+$ mkdir -p $TMPDIR/swawk-host-smoke-6bWbJK/install
+$ npm install --no-audit --no-fund $TMPDIR/swawk-host-smoke-6bWbJK/opencode-swarm-7.207.0.tgz  (cwd: $TMPDIR/swawk-host-smoke-6bWbJK/install)
 
 added 157 packages in 4s
 [stderr] npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
@@ -1591,12 +1591,12 @@ npm warn install-scripts   opencode-swarm@7.207.0 (prepare: bun run build)
 npm warn install-scripts   msgpackr-extract@3.0.7 (install: node-gyp-build-optional-packages)
 npm warn install-scripts
 npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
-$ mkdir -p /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK/install/probe-project
-$ grep ^|  plan-rows.md  (cwd: /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK/install/probe-project)
+$ mkdir -p $TMPDIR/swawk-host-smoke-6bWbJK/install/probe-project
+$ grep ^|  plan-rows.md  (cwd: $TMPDIR/swawk-host-smoke-6bWbJK/install/probe-project)
 | `alpha` | example |
 SUPPORTED-ROUTE records (grep ^| ): ["| `alpha` | example |"]
 CLIENT-SIDE literal field parse (split on backtick, field 2): ["alpha"]
-$ /opt/homebrew/Cellar/node/26.14.0_2/bin/node guard-extraction-probe.mjs  (cwd: /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-6bWbJK/install)
+$ /opt/homebrew/Cellar/node/26.14.0_2/bin/node guard-extraction-probe.mjs  (cwd: $TMPDIR/swawk-host-smoke-6bWbJK/install)
 guard probe: supported read-only route ADMITTED
 guard probe: inline awk extraction BLOCKED with the incident sentence and the actionable alternative; input and worktree unchanged
 installed guard extraction probe OK
@@ -1614,7 +1614,7 @@ $ /opt/homebrew/Cellar/node/26.14.0_2/bin/node --version
 v26.14.0
 $ uname -sm
 Darwin arm64
-$ npm pack --pack-destination /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f
+$ npm pack --pack-destination $TMPDIR/swawk-host-smoke-FFdP5f
 
 > opencode-swarm@7.207.0 prepare
 > bun run build
@@ -3194,8 +3194,8 @@ npm notice shasum: e14c10213121da47002e2e46d4e5c5ecb1240db0
 npm notice integrity: sha512-IL86aHCPo9IOu[...]SD+6lbXMiSdnA==
 npm notice total files: 1445
 npm notice
-$ mkdir -p /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f/install
-$ npm install --no-audit --no-fund /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f/opencode-swarm-7.207.0.tgz  (cwd: /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f/install)
+$ mkdir -p $TMPDIR/swawk-host-smoke-FFdP5f/install
+$ npm install --no-audit --no-fund $TMPDIR/swawk-host-smoke-FFdP5f/opencode-swarm-7.207.0.tgz  (cwd: $TMPDIR/swawk-host-smoke-FFdP5f/install)
 
 added 157 packages in 4s
 [stderr] npm warn install-scripts 2 packages have install scripts not yet covered by allowScripts:
@@ -3203,12 +3203,12 @@ npm warn install-scripts   opencode-swarm@7.207.0 (prepare: bun run build)
 npm warn install-scripts   msgpackr-extract@3.0.7 (install: node-gyp-build-optional-packages)
 npm warn install-scripts
 npm warn install-scripts Run `npm install-scripts ls` to review, or `npm install-scripts approve <pkg>` to allow.
-$ mkdir -p /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f/install/probe-project
-$ grep ^|  plan-rows.md  (cwd: /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f/install/probe-project)
+$ mkdir -p $TMPDIR/swawk-host-smoke-FFdP5f/install/probe-project
+$ grep ^|  plan-rows.md  (cwd: $TMPDIR/swawk-host-smoke-FFdP5f/install/probe-project)
 | `alpha` | example |
 SUPPORTED-ROUTE records (grep ^| ): ["| `alpha` | example |"]
 CLIENT-SIDE literal field parse (split on backtick, field 2): ["alpha"]
-$ /opt/homebrew/Cellar/node/26.14.0_2/bin/node guard-extraction-probe.mjs  (cwd: /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/swawk-host-smoke-FFdP5f/install)
+$ /opt/homebrew/Cellar/node/26.14.0_2/bin/node guard-extraction-probe.mjs  (cwd: $TMPDIR/swawk-host-smoke-FFdP5f/install)
 guard probe: supported read-only route ADMITTED
 guard probe: inline awk extraction BLOCKED with the incident sentence and the actionable alternative; input and worktree unchanged
 installed guard extraction probe OK

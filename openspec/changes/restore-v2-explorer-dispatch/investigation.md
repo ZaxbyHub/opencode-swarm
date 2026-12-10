@@ -26,7 +26,7 @@ Isolated scratch project with an isolated `HOME`, a deterministic read-only expl
 
 Healthy profile: create 11 ms -> prompt-accepted 40 ms -> wait 41.6 s (host run in flight) -> context read 2 ms.
 
-### Incident lane model (h200/vllm/qwen3.8-27b)
+### Incident lane model (<gpu-host>/vllm/qwen3.8-27b)
 
 Recorded at prompt entry: wait 91.5 s — still completed.
 
@@ -36,7 +36,7 @@ No 300000 ms timeout observed in any of the three full runs; no plugin defect in
 
 ### Leading hypothesis (environmental, not plugin)
 
-The h200 LiteLLM proxy `GET /v1/models` returned 502 with the vLLM backend 172.18.0.1:18093 connection refused (one replica dead) while chat completions succeed (slowly). A hung replica at incident time would stall exactly the wait stage until the dispatcher's 300 s deadline.
+The <gpu-host> LiteLLM proxy `GET /v1/models` returned 502 with the vLLM backend <internal-ip:port> connection refused (one replica dead) while chat completions succeed (slowly). A hung replica at incident time would stall exactly the wait stage until the dispatcher's 300 s deadline.
 
 ### Cancellation probe (SIGINT mid-lane-wait)
 

@@ -94,4 +94,6 @@ graphify-out/
 
 # Implementation lane worktrees (git worktrees under .worktrees/, local only)
 .worktrees/
+# Product-default worktree root (src/worktree/core.ts, issue #2527), local only
+.swarm-worktrees/
 /.scratch/
