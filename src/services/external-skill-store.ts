@@ -138,13 +138,20 @@ function hasPromotionHistory(candidate: ExternalSkillCandidate): boolean {
 	// Parsed on-disk records are not schema-validated here. Unknown history
 	// must fail closed so eviction and deletion cannot discard recovery data.
 	if (!Array.isArray(candidate.evaluation_history)) return true;
-	return candidate.evaluation_history.some(
-		(entry) =>
-			!entry ||
-			typeof entry !== 'object' ||
-			typeof entry.verdict !== 'string' ||
-			entry.verdict === 'promoted',
-	);
+	return candidate.evaluation_history.some((entry) => {
+		switch (entry?.verdict) {
+			case 'pending':
+			case 'in_review':
+			case 'quarantined':
+			case 'passed':
+			case 'rejected':
+			case 'revoked':
+				return false;
+			default:
+				// Promoted and every unknown/corrupt entry retain the record.
+				return true;
+		}
+	});
 }
 
 /**
