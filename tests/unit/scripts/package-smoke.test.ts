@@ -1,6 +1,5 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 // @ts-expect-error - .mjs script exports runtime helpers without declarations.
 import {
@@ -15,6 +14,7 @@ import {
 } from '../../../scripts/package-smoke.mjs';
 import { BUNDLED_PROJECT_SKILLS } from '../../../src/config/bundled-skills.ts';
 import { RETROSPECTIVE_EXTRACTOR_FILES } from '../../../src/config/retrospective-assets.ts';
+import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 const expectedGrammars = [
 	'dist/lang/grammars/tree-sitter.wasm',
@@ -167,7 +167,7 @@ describe('package-smoke skill-list sync', () => {
 
 describe('package-smoke homebrew staged layout simulation (ensure-bundled-workflows-ready)', () => {
 	test('builds exactly the tap libexec layout: dist, package.json, node_modules, server.js, .opencode', () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'package-smoke-staged-'));
+		const dir = canonicalMkdtemp('package-smoke-staged-');
 		try {
 			// Fake unpacked npm package: the tarball's `package/` folder.
 			const packageDir = path.join(dir, 'pkg');

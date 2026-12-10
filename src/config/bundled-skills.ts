@@ -88,6 +88,9 @@ const MAX_SKILL_FILES = 64;
 const MAX_SKILL_BYTES = 512_000;
 const MAX_IN_FLIGHT_SYNCS = 64;
 const inFlightSyncs = new Map<string, Promise<void>>();
+function bundledSyncKey(projectDirectory: string): string {
+	return `${canonicalRootKeyFresh(projectDirectory)}\u0000${BUNDLED_PROJECT_SKILL_ROOT}`;
+}
 
 // ---------------------------------------------------------------------------
 // Materialization registry (#3364): a per-root completion handle so the
@@ -625,7 +628,11 @@ async function performBundledProjectSkillSyncAsync(
 					}
 				}
 			}
-			await copyBundledDirectoryBoundedAsync(sourceDir, destDir, generated);
+			// Publish SKILL.md last for EVERY slug (not only the generated one): the
+			// readiness gate treats a readable destination SKILL.md as "workflow
+			// ready", so an interrupted copy must never leave SKILL.md visible
+			// with its sibling assets still missing.
+			await copyBundledDirectoryBoundedAsync(sourceDir, destDir, true);
 			// Success is a routine, expected, non-advisory event (the sync is
 			// best-effort by design). Emit ONLY through the debug-gated logger so
 			// it never reaches raw stderr/stdout and corrupts the host TUI (issue
@@ -680,7 +687,12 @@ async function performBundledProjectSkillSyncAsync(
  * command path calls it again as a backstop for pre-existing projects.
  *
  * This is intentionally fail-open: bundled slugs are refreshed from the package
- * source, and any filesystem error leaves command execution fail-open.
+ * source, and any filesystem error is swallowed here (the returned promise
+ * never rejects on a copy failure). The sync itself therefore never blocks
+ * plugin init or command registration; mode commands that need a specific
+ * workflow verify the destination afterwards via
+ * {@link ensureBundledWorkflowReady} and refuse (typed, actionable) when it
+ * is not readable.
  */
 export async function syncBundledProjectSkillsIfMissingAsync(
 	projectDirectory: string,
@@ -688,7 +700,7 @@ export async function syncBundledProjectSkillsIfMissingAsync(
 	quiet = false,
 ): Promise<void> {
 	const rootKey = canonicalRootKeyFresh(projectDirectory);
-	const syncKey = `${rootKey}\u0000${BUNDLED_PROJECT_SKILL_ROOT}`;
+	const syncKey = bundledSyncKey(projectDirectory);
 	const existing = inFlightSyncs.get(syncKey);
 	if (existing) return existing;
 	if (inFlightSyncs.size >= MAX_IN_FLIGHT_SYNCS) {
@@ -749,30 +761,45 @@ export async function syncBundledProjectSkillsIfMissingAsync(
 // disk, restores it with one bounded resync when the package can supply it,
 // and reports a typed status otherwise. A settled registry entry is never
 // trusted as readiness — the destination file is the truth.
+//
+// The sync stays fail-open (it never blocks plugin init or registration); the
+// mode COMMAND path is what refuses when this check reports a non-ready
+// status (see bundledWorkflowRefusalText and the registry gate).
 // ---------------------------------------------------------------------------
-export type BundledWorkflowReadinessStatus =
+type BundledWorkflowReadinessStatus =
 	| 'ready'
 	| 'restored'
 	| 'source-missing'
 	| 'restore-failed'
-	| 'timeout';
+	| 'timeout'
+	| 'sync-busy';
 
-export type BundledWorkflowReadiness =
-	| { status: 'ready'; path: string }
-	| { status: 'restored'; path: string }
-	| { status: 'source-missing'; path: string }
-	| { status: 'restore-failed'; path: string }
-	| { status: 'timeout'; path: string };
+export type BundledWorkflowReadiness = {
+	status: BundledWorkflowReadinessStatus;
+	path: string;
+};
 
 /**
  * Default budget for the mode-entry readiness resync. Command path only
  * (post plugin-init), so this is NOT part of the ~400 ms init deadline —
  * it bounds an interactive turn, not plugin registration.
  */
-export const MODE_WORKFLOW_READINESS_BUDGET_MS = 5_000;
+const MODE_WORKFLOW_READINESS_BUDGET_MS = 5_000;
+
+/**
+ * DI seam (AGENTS.md invariant 7): tests replace the resync and the budget to
+ * drive the timeout / unexpected-rejection branches deterministically.
+ */
+export const _internals: {
+	sync: typeof syncBundledProjectSkillsIfMissingAsync;
+	readinessBudgetMs: number;
+} = {
+	sync: syncBundledProjectSkillsIfMissingAsync,
+	readinessBudgetMs: MODE_WORKFLOW_READINESS_BUDGET_MS,
+};
 
 /** Where the installed package keeps a slug's workflow source (SKILL.md). */
-export function bundledWorkflowSourceSkillPath(
+function bundledWorkflowSourceSkillPath(
 	packageRoot: string,
 	slug: string,
 ): string {
@@ -785,8 +812,8 @@ export function bundledWorkflowSourceSkillPath(
 
 /**
  * A destination workflow counts as readable ONLY when the SKILL.md path is a
- * regular file AND is readable — a directory at the file path (corruption)
- * or a mode-000 file is NOT ready.
+ * regular file AND is readable — a directory or symlink at the file path
+ * (corruption) or a mode-000 file is NOT ready.
  */
 async function isReadableRegularFileAsync(p: string): Promise<boolean> {
 	try {
@@ -803,7 +830,9 @@ async function isReadableRegularFileAsync(p: string): Promise<boolean> {
  * Verify that the requested bundled mode workflow is readable in the
  * project's private runtime tree, restoring it first when possible.
  *
- * - 'ready': the destination SKILL.md is a readable regular file.
+ * - 'ready': the destination SKILL.md is a readable regular file. The sync
+ *   publishes SKILL.md LAST for every slug, so its presence implies the
+ *   slug's sibling assets were copied first.
  * - 'restored': the destination was missing/unreadable, the package carries
  *   the workflow source, and one bounded resync (the same missing-only,
  *   fail-open sync the command path already uses) made it readable.
@@ -811,8 +840,11 @@ async function isReadableRegularFileAsync(p: string): Promise<boolean> {
  *   source — no resync can help (the staged-layout gap). Callers must
  *   refuse the mode with an actionable message.
  * - 'restore-failed': the source is present but the resync could not make
- *   the destination readable (copy failure, malformed destination).
+ *   the destination readable (copy failure, malformed destination, or an
+ *   unexpected resync rejection — the cause is reported via advisoryWarn).
  * - 'timeout': the bounded resync outlived the budget.
+ * - 'sync-busy': the process-wide in-flight sync limit was reached, so the
+ *   resync was skipped (nothing was attempted).
  *
  * Never throws: every filesystem error degrades to a typed status, and the
  * underlying sync is itself fail-open. Native skill roots are never touched
@@ -821,8 +853,8 @@ async function isReadableRegularFileAsync(p: string): Promise<boolean> {
 export async function ensureBundledWorkflowReady(
 	projectDirectory: string,
 	packageRoot: string,
-	slug: string,
-	budgetMs: number = MODE_WORKFLOW_READINESS_BUDGET_MS,
+	slug: BundledProjectSkill,
+	budgetMs: number = _internals.readinessBudgetMs,
 ): Promise<BundledWorkflowReadiness> {
 	const destPath = path.join(
 		projectDirectory,
@@ -838,25 +870,85 @@ export async function ensureBundledWorkflowReady(
 	) {
 		return { status: 'source-missing', path: destPath };
 	}
+	const timeoutError = new Error(
+		`ensureBundledWorkflowReady exceeded ${budgetMs}ms budget for '${slug}'`,
+	);
 	try {
+		// The sync early-returns (without running) when the in-flight limit is
+		// reached and this root has no sync to adopt. It returns void either way,
+		// so detect the skip up front; nothing awaits between this check and the
+		// sync call below, so the check is exact.
+		if (
+			!inFlightSyncs.has(bundledSyncKey(projectDirectory)) &&
+			inFlightSyncs.size >= MAX_IN_FLIGHT_SYNCS
+		) {
+			advisoryWarn(
+				`bundled workflow '${slug}' readiness resync skipped: in-flight sync limit (${MAX_IN_FLIGHT_SYNCS}) reached`,
+			);
+			return { status: 'sync-busy', path: destPath };
+		}
 		await withTimeout(
-			syncBundledProjectSkillsIfMissingAsync(
-				projectDirectory,
-				packageRoot,
-				true,
-			),
+			_internals.sync(projectDirectory, packageRoot, true),
 			budgetMs,
-			new Error(
-				`ensureBundledWorkflowReady exceeded ${budgetMs}ms budget for '${slug}'`,
-			),
+			timeoutError,
 		);
-	} catch {
-		return { status: 'timeout', path: destPath };
+	} catch (err) {
+		if (err === timeoutError) {
+			advisoryWarn(timeoutError.message);
+			return { status: 'timeout', path: destPath };
+		}
+		advisoryWarn(
+			`bundled workflow '${slug}' readiness resync failed: ${err instanceof Error ? err.message : String(err)}`,
+		);
+		return { status: 'restore-failed', path: destPath };
 	}
 	if (await isReadableRegularFileAsync(destPath)) {
 		return { status: 'restored', path: destPath };
 	}
 	return { status: 'restore-failed', path: destPath };
+}
+
+/**
+ * Typed, actionable refusal text for a mode whose bundled workflow is not
+ * ready, or `null` when the workflow IS ready ('ready' / 'restored'). The
+ * single source of the refusal wording for every mode-entry surface (slash
+ * commands and the background PR_FEEDBACK emission).
+ */
+export function bundledWorkflowRefusalText(
+	slug: BundledProjectSkill,
+	readiness: BundledWorkflowReadiness,
+): string | null {
+	const dest = `${BUNDLED_PROJECT_SKILL_ROOT}/${slug}/SKILL.md`;
+	switch (readiness.status) {
+		case 'ready':
+		case 'restored':
+			return null;
+		case 'source-missing':
+			// The staged-layout gap: the install does not carry the static
+			// workflow assets at all.
+			return (
+				`Bundled workflow '${slug}' is unavailable in this installation: expected ${dest}, and the installed package does not carry its source tree. ` +
+				`This usually means an incomplete install (for example a Homebrew tap layout that ships only dist/, package.json/, node_modules/ and server.js). ` +
+				`Recovery: reinstall the complete package (npm or bun, or upgrade the tap formula) and retry the command.`
+			);
+		case 'timeout':
+			return (
+				`Bundled workflow '${slug}' could not be materialised within its readiness budget. ` +
+				`Recovery: retry the command; if it persists, check the project directory for disk or permission problems.`
+			);
+		case 'sync-busy':
+			return (
+				`Bundled workflow '${slug}' could not be restored to ${dest} because too many bundled-skill syncs are already in flight in this process. ` +
+				`Recovery: wait a moment and retry the command.`
+			);
+		case 'restore-failed':
+			// The package carries the source but the copy could not make the
+			// destination readable (copy failure, malformed destination).
+			return (
+				`Bundled workflow '${slug}' could not be restored to ${dest} (the installed package carries its source, but the copy failed). ` +
+				`Recovery: check that ${dest} is not corrupted (for example a directory or a symlink where the SKILL.md file belongs) or on a read-only location, then retry.`
+			);
+	}
 }
 export const _test_exports = {
 	collectBundledSkillFilesBoundedAsync,

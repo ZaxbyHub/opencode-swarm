@@ -2,7 +2,7 @@ import type { AgentDefinition } from '../agents/index.js';
 import {
 	BUNDLED_PROJECT_SKILL_ROOT,
 	type BundledProjectSkill,
-	type BundledWorkflowReadiness,
+	bundledWorkflowRefusalText,
 	ensureBundledWorkflowReady,
 	syncBundledProjectSkillsIfMissingAsync,
 } from '../config/bundled-skills.js';
@@ -395,38 +395,29 @@ export function isCommandFailure(
 }
 
 /**
- * Typed, actionable refusal text for a bundled mode workflow that is not
- * ready when the mode is entered (ensure-bundled-workflows-ready). The mode
- * must report why it cannot proceed rather than emit an unusable signal;
+ * Readiness gate (ensure-bundled-workflows-ready) shared by every bundled
+ * mode command: returns a typed, actionable refusal when the requested
+ * workflow cannot be made readable, or null when the mode may proceed. The
+ * mode must report why it cannot proceed rather than emit an unusable signal;
  * unrelated host registration and commands remain available.
  */
-function describeBundledWorkflowReadinessRefusal(
-	slug: string,
-	readiness: BundledWorkflowReadiness,
-): string {
-	const dest = `${BUNDLED_PROJECT_SKILL_ROOT}/${slug}/SKILL.md`;
-	if (readiness.status === 'source-missing') {
-		// The staged-layout gap: the install does not carry the static
-		// workflow assets at all.
-		return (
-			`Bundled workflow '${slug}' is unavailable in this installation: expected ${dest}, and the installed package does not carry its source tree. ` +
-			`This usually means an incomplete install (for example a Homebrew tap layout that ships only dist/, package.json/, node_modules/ and server.js). ` +
-			`Recovery: reinstall the complete package (npm or bun, or upgrade the tap formula) and retry the command.`
-		);
-	}
-	if (readiness.status === 'timeout') {
-		return (
-			`Bundled workflow '${slug}' could not be materialised within its readiness budget. ` +
-			`Recovery: retry the command; if it persists, check the project directory for disk or permission problems.`
-		);
-	}
-	// 'restore-failed': the package carries the source but the copy could not
-	// make the destination readable (copy failure, malformed destination).
-	return (
-		`Bundled workflow '${slug}' could not be restored to ${dest} (the installed package carries its source, but the copy failed). ` +
-		`Recovery: check that ${dest} is not corrupted (for example a directory where the SKILL.md file belongs) or on a read-only location, then retry.`
+async function bundledWorkflowRefusal(
+	directory: string,
+	packageRoot: string,
+	slug: BundledProjectSkill,
+): Promise<CommandFailure | null> {
+	const readiness = await ensureBundledWorkflowReady(
+		directory,
+		packageRoot,
+		slug,
 	);
+	const text = bundledWorkflowRefusalText(slug, readiness);
+	return text === null ? null : { ok: false, exitCode: 1, text };
 }
+
+/** Appended to the registry `details` of every bundled-mode command. */
+const BUNDLED_WORKFLOW_REFUSAL_NOTE =
+	' Before the mode signal is emitted the command verifies that its bundled workflow is readable under .swarm/bundled-skills/ (restoring it from the installed package when possible); on an incomplete install it refuses with an actionable recovery message instead of entering the mode.';
 
 async function handleModeCommandWithBundledSkills(
 	ctx: CommandContext,
@@ -464,22 +455,12 @@ async function handleModeCommandWithBundledSkills(
 		// an unusable [MODE: ...] signal. Host registration and unrelated
 		// commands are unaffected (this only guards the specific mode entry).
 		if (slug) {
-			const readiness = await ensureBundledWorkflowReady(
+			const refusal = await bundledWorkflowRefusal(
 				ctx.directory,
 				ctx.packageRoot,
 				slug,
 			);
-			if (
-				readiness.status === 'source-missing' ||
-				readiness.status === 'restore-failed' ||
-				readiness.status === 'timeout'
-			) {
-				return {
-					ok: false,
-					exitCode: 1,
-					text: describeBundledWorkflowReadinessRefusal(slug, readiness),
-				};
-			}
+			if (refusal) return refusal;
 		}
 	}
 	const result = await Promise.resolve(handler(ctx.directory, ctx.args));
@@ -549,25 +530,12 @@ async function handlePrFeedbackCommandWithTransition(
 		// Readiness gate (ensure-bundled-workflows-ready): the PR_FEEDBACK
 		// workflow must be readable before the mode is entered — an
 		// incomplete install refuses with a typed, actionable error.
-		const readiness = await ensureBundledWorkflowReady(
+		const refusal = await bundledWorkflowRefusal(
 			ctx.directory,
 			ctx.packageRoot,
 			'swarm-pr-feedback',
 		);
-		if (
-			readiness.status === 'source-missing' ||
-			readiness.status === 'restore-failed' ||
-			readiness.status === 'timeout'
-		) {
-			return {
-				ok: false,
-				exitCode: 1,
-				text: describeBundledWorkflowReadinessRefusal(
-					'swarm-pr-feedback',
-					readiness,
-				),
-			};
-		}
+		if (refusal) return refusal;
 	}
 	const parsed = parsePrFeedbackCommandInput(ctx.directory, ctx.args);
 	if (parsed.error) {
@@ -1674,6 +1642,7 @@ export const COMMAND_REGISTRY = {
 			),
 		description: 'Clarify and refine an existing feature specification',
 		args: '[description-text]',
+		details: BUNDLED_WORKFLOW_REFUSAL_NOTE.trim(),
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1688,6 +1657,7 @@ export const COMMAND_REGISTRY = {
 			),
 		description: 'Generate or import a feature specification [description]',
 		args: '[description-text]',
+		details: BUNDLED_WORKFLOW_REFUSAL_NOTE.trim(),
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1704,7 +1674,8 @@ export const COMMAND_REGISTRY = {
 			'Enter architect MODE: BRAINSTORM — structured seven-phase planning workflow [topic]',
 		args: '[topic-text]',
 		details:
-			'Triggers the architect to run the brainstorm workflow: CONTEXT SCAN, single-question DIALOGUE, APPROACHES, DESIGN SECTIONS, SPEC WRITE + SELF-REVIEW, QA GATE SELECTION, TRANSITION. Use for new plans where requirements need to be drawn out before writing spec.md / plan.md.',
+			'Triggers the architect to run the brainstorm workflow: CONTEXT SCAN, single-question DIALOGUE, APPROACHES, DESIGN SECTIONS, SPEC WRITE + SELF-REVIEW, QA GATE SELECTION, TRANSITION. Use for new plans where requirements need to be drawn out before writing spec.md / plan.md.' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1720,7 +1691,9 @@ export const COMMAND_REGISTRY = {
 		description:
 			'Enter architect MODE: LOOP — compound-engineering loop: brainstorm → plan → build → review → improve, iterating until done [objective]',
 		args: '<objective> [--max-cycles 1..5] [--autonomy checkpoint|auto] [--depth standard|exhaustive] [--resume]',
-		details: `Triggers the architect to run the compound-engineering loop defined in ${BUNDLED_PROJECT_SKILL_ROOT}/loop/SKILL.md: BRAINSTORM (requirements) → PLAN (+ critic gate) → BUILD (execute) → REVIEW (independent reviewer + critic on the diff, report-only) → IMPROVE (phase-wrap retrospective + compounding learning capture), then evaluate stop conditions and loop for another improvement cycle if the objective is unmet and budget remains. Generator and reviewer/critic run in separate contexts; failing assertions must be fixed at the root cause, never weakened, mocked, or skipped. Defense-in-depth stop conditions: objective met, --max-cycles budget (default 3), no-progress/plateau, oscillation, unrecoverable error, or explicit user stop. --autonomy auto (default) runs unattended with hard stops still enforced; --autonomy checkpoint pauses at phase gates for user approval. --depth exhaustive widens exploration. --resume continues an existing loop run from durable .swarm/loop/ state. Distinct from full-auto (a critic gate that intercepts phase completions and high-risk actions for review — it never plans, delegates, or executes; the architect retains all delegation duty) and turbo (parallel lanes within a phase): loop is a user-initiated, gated, compounding workflow.`,
+		details:
+			`Triggers the architect to run the compound-engineering loop defined in ${BUNDLED_PROJECT_SKILL_ROOT}/loop/SKILL.md: BRAINSTORM (requirements) → PLAN (+ critic gate) → BUILD (execute) → REVIEW (independent reviewer + critic on the diff, report-only) → IMPROVE (phase-wrap retrospective + compounding learning capture), then evaluate stop conditions and loop for another improvement cycle if the objective is unmet and budget remains. Generator and reviewer/critic run in separate contexts; failing assertions must be fixed at the root cause, never weakened, mocked, or skipped. Defense-in-depth stop conditions: objective met, --max-cycles budget (default 3), no-progress/plateau, oscillation, unrecoverable error, or explicit user stop. --autonomy auto (default) runs unattended with hard stops still enforced; --autonomy checkpoint pauses at phase gates for user approval. --depth exhaustive widens exploration. --resume continues an existing loop run from durable .swarm/loop/ state. Distinct from full-auto (a critic gate that intercepts phase completions and high-risk actions for review — it never plans, delegates, or executes; the architect retains all delegation duty) and turbo (parallel lanes within a phase): loop is a user-initiated, gated, compounding workflow.` +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1745,7 +1718,8 @@ export const COMMAND_REGISTRY = {
 			'Round 2 MAINTAIN/CONCEDE/NUANCE for disagreements). ' +
 			'The architect synthesizes the final answer directly from convene_general_council output. ' +
 			'--spec-review switches to single-pass advisory mode for spec review. ' +
-			'Requires council.general.enabled: true and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only) in the resolved config: global ~/.config/opencode/opencode-swarm.json, then project .opencode/opencode-swarm.json overrides.',
+			'Requires council.general.enabled: true and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only) in the resolved config: global ~/.config/opencode/opencode-swarm.json, then project .opencode/opencode-swarm.json overrides.' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1819,7 +1793,8 @@ export const COMMAND_REGISTRY = {
 			'Launch deep PR review with multi-lane analysis [url] [--council]',
 		args: '<pr-url|owner/repo#N|N> [--council] | <GitHub PR URL> --release-head <full SHA>',
 		details:
-			'Launches a structured PR review: preserves dirty state, verifies and binds an exact detached PR head, reconstructs PR intent via obligation extraction cascade, computes a depth tier (S/M/L) from the bound merge-base diff, launches the base explorer wave through dispatch_lanes_async (all 6 review dimensions covered on every PR — six singleton lanes at tier L, consolidated owned_workflow_lanes partitions at tiers S/M) while the architect keeps doing non-dependent work, and polls collect_lane_results incrementally. It evaluates an exact 11-row repository-agnostic risk-family ledger, records applicable rows as MATCHED and concretely inapplicable rows as provenance-free NOT_TRIGGERED, always keeps unclassified-risk MATCHED, and dispatches micro work only for MATCHED families (dedicated lanes at tier L, consolidated sweeps at S/M). It then validates findings through independent reviewer confirmation, applies critic challenge to HIGH/CRITICAL findings, and synthesizes only after matched coverage is closed. Failed obligations retry through the same structured async mode and exact PR head; blocking or direct-Task dispatch is not provenance-equivalent, so unclosed matched coverage leaves the review BLOCKED rather than degraded. --council variant fires adversarial multi-model review. Supports full GitHub URL, owner/repo#N shorthand, or bare PR number (resolves against origin remote). For release admission, the architect uses the full GitHub PR URL and exact head SHA.',
+			'Launches a structured PR review: preserves dirty state, verifies and binds an exact detached PR head, reconstructs PR intent via obligation extraction cascade, computes a depth tier (S/M/L) from the bound merge-base diff, launches the base explorer wave through dispatch_lanes_async (all 6 review dimensions covered on every PR — six singleton lanes at tier L, consolidated owned_workflow_lanes partitions at tiers S/M) while the architect keeps doing non-dependent work, and polls collect_lane_results incrementally. It evaluates an exact 11-row repository-agnostic risk-family ledger, records applicable rows as MATCHED and concretely inapplicable rows as provenance-free NOT_TRIGGERED, always keeps unclassified-risk MATCHED, and dispatches micro work only for MATCHED families (dedicated lanes at tier L, consolidated sweeps at S/M). It then validates findings through independent reviewer confirmation, applies critic challenge to HIGH/CRITICAL findings, and synthesizes only after matched coverage is closed. Failed obligations retry through the same structured async mode and exact PR head; blocking or direct-Task dispatch is not provenance-equivalent, so unclosed matched coverage leaves the review BLOCKED rather than degraded. --council variant fires adversarial multi-model review. Supports full GitHub URL, owner/repo#N shorthand, or bare PR number (resolves against origin remote). For release admission, the architect uses the full GitHub PR URL and exact head SHA.' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'agent',
 	},
@@ -1829,7 +1804,8 @@ export const COMMAND_REGISTRY = {
 			'Ingest and close known PR feedback (review comments, CI failures, conflicts) [pr] [instructions]',
 		args: '[url|owner/repo#N|N] [instructions...]',
 		details:
-			'Triggers MODE: PR_FEEDBACK — ingests existing pull-request feedback (review threads, requested changes, CI/check failures, merge conflicts, stale branch state, pasted notes), verifies every claim against source, clusters related problems, fixes confirmed items, validates the branch, and reports closure status for every ledger item. Distinct from /swarm pr-review, which discovers new findings. On a PR the default run continues to green CI and a monitored merge, then a session retrospective and the memory closeout. It merges only when your own words ask for the merge (for example "/swarm pr-feedback 123 and merge"; a question or mention never counts) or you answer yes to its merge question. "Fixes only" skips CI and the merge; "no merge" skips only the merge. The PR reference is optional: with none, the architect builds the ledger from the current PR/branch; text after the reference is forwarded as extra instructions. Supports full GitHub URL, owner/repo#N shorthand, or bare PR number (resolved against origin).',
+			'Triggers MODE: PR_FEEDBACK — ingests existing pull-request feedback (review threads, requested changes, CI/check failures, merge conflicts, stale branch state, pasted notes), verifies every claim against source, clusters related problems, fixes confirmed items, validates the branch, and reports closure status for every ledger item. Distinct from /swarm pr-review, which discovers new findings. On a PR the default run continues to green CI and a monitored merge, then a session retrospective and the memory closeout. It merges only when your own words ask for the merge (for example "/swarm pr-feedback 123 and merge"; a question or mention never counts) or you answer yes to its merge question. "Fixes only" skips CI and the merge; "no merge" skips only the merge. The PR reference is optional: with none, the architect builds the ledger from the current PR/branch; text after the reference is forwarded as extra instructions. Supports full GitHub URL, owner/repo#N shorthand, or bare PR number (resolved against origin).' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1856,7 +1832,8 @@ export const COMMAND_REGISTRY = {
 			'Drive an already-reviewed, approved PR to green and merged (monitor CI, fix, merge) [pr]',
 		args: '<pr-url|owner/repo#N|N>',
 		details:
-			'Triggers MODE: CI_MONITOR — takes an already human-reviewed, approved PR, exhaustively researches every CI failure, fixes it end-to-end, iterates until all required checks are green (max 5 fix cycles), then merges via `gh pr merge` (no strategy flag on a merge-queue base; the allowed method on a direct base). Invoke only after human review is complete; the skill re-verifies reviewDecision: APPROVED and mergeable state before doing anything destructive. Distinct from /swarm pr-subscribe, which passively watches a PR without a merge terminal. Supports full GitHub URL, owner/repo#N shorthand, or bare PR number (resolved against origin).',
+			'Triggers MODE: CI_MONITOR — takes an already human-reviewed, approved PR, exhaustively researches every CI failure, fixes it end-to-end, iterates until all required checks are green (max 5 fix cycles), then merges via `gh pr merge` (no strategy flag on a merge-queue base; the allowed method on a direct base). Invoke only after human review is complete; the skill re-verifies reviewDecision: APPROVED and mergeable state before doing anything destructive. Distinct from /swarm pr-subscribe, which passively watches a PR without a merge terminal. Supports full GitHub URL, owner/repo#N shorthand, or bare PR number (resolved against origin).' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1948,7 +1925,8 @@ export const COMMAND_REGISTRY = {
 			'Launch deep codebase audit with parallel explorer waves, dual reviewers, and critic challenge [scope]',
 		args: '<scope> [--profile standard|security|ux|architecture|full] [--max-explorers 1..8] [--json] [--skip-update] [--allow-dirty]',
 		details:
-			'Runs a read-only deep audit of the specified scope using parallel explorer waves (8-file cap per mission, ~3500 line guardrail), always 2 parallel reviewers for verification, and sequential critic challenge on HIGH/CRITICAL findings. Profiles select explorer lanes: standard (5 lanes), security, ux, architecture, full (all 8 lanes). Emits a structured findings report without mutating source code.',
+			'Runs a read-only deep audit of the specified scope using parallel explorer waves (8-file cap per mission, ~3500 line guardrail), always 2 parallel reviewers for verification, and sequential critic challenge on HIGH/CRITICAL findings. Profiles select explorer lanes: standard (5 lanes), security, ux, architecture, full (all 8 lanes). Emits a structured findings report without mutating source code.' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1971,7 +1949,8 @@ export const COMMAND_REGISTRY = {
 			'Launch a multi-source, fact-checked deep research pass and synthesize a cited report [question]',
 		args: '<question> [--depth standard|exhaustive] [--max-researchers 1..6] [--rounds 1..4] [--brief]',
 		details:
-			'Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only).',
+			'Runs the orchestrator-worker deep-research protocol: the architect decomposes the question into subtopics, gathers evidence with web_search and web_fetch across up to N iterative rounds, dispatches parallel sme synthesis workers, verifies every claim against cited sources with dual reviewers, challenges high-stakes claims with the critic, and presents a cited report in chat. Read-only — does not mutate source code, delegate to coder, or call declare_scope. Requires council.general.enabled and a search key (Keenable: none; SpecStream: SPECSTREAM_API_KEY only).' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -1995,7 +1974,8 @@ export const COMMAND_REGISTRY = {
 			'Launch codebase-review-swarm for a quote-grounded full-repo or large-subsystem audit',
 		args: '[scope] [--mode phase0|complete|defect|security|correctness|testing|ui|performance|ai-slop|enhancements|custom] [--tracks <list>] [--continue <run-id>] [--json] [--skip-update] [--allow-dirty]',
 		details:
-			'Runs the codebase-review-swarm workflow: Phase 0 inventory, selected-track depth planning, non-diluting review passes, coverage closure, reviewer validation, critic challenge, and .swarm/review-v8 artifacts. Materializes the bundled skill package if missing, then emits a MODE signal; the architect workflow must not mutate source files.',
+			'Runs the codebase-review-swarm workflow: Phase 0 inventory, selected-track depth planning, non-diluting review passes, coverage closure, reviewer validation, critic challenge, and .swarm/review-v8 artifacts. Materializes the bundled skill package if missing, then emits a MODE signal; the architect workflow must not mutate source files.' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -2019,7 +1999,8 @@ export const COMMAND_REGISTRY = {
 			'Generate or sync language-agnostic design docs (domain, technical-spec, behavior-spec, reference/) for the project under build [description]',
 		args: '<description> [--out <dir>] [--lang <name>] [--update]',
 		details:
-			'Triggers the architect to enter MODE: DESIGN_DOCS — delegates to the docs_design agent to author/sync docs/domain.md, docs/technical-spec.md, docs/behavior-spec.md, and docs/reference/* (plus reference/traceability.json and design-changelog.md). Normative docs are 100% language-agnostic; all framework-specific material is quarantined under reference/. --update syncs existing docs to current code/spec instead of generating fresh. Requires design_docs.enabled: true.',
+			'Triggers the architect to enter MODE: DESIGN_DOCS — delegates to the docs_design agent to author/sync docs/domain.md, docs/technical-spec.md, docs/behavior-spec.md, and docs/reference/* (plus reference/traceability.json and design-changelog.md). Normative docs are 100% language-agnostic; all framework-specific material is quarantined under reference/. --update syncs existing docs to current code/spec instead of generating fresh. Requires design_docs.enabled: true.' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},
@@ -2042,7 +2023,8 @@ export const COMMAND_REGISTRY = {
 			'Ingest a GitHub issue into the swarm workflow [url] [--plan] [--trace] [--no-repro]',
 		args: '<issue-url|owner/repo#N|N> [--plan] [--trace] [--no-repro]',
 		details:
-			'Triggers the architect to enter MODE: ISSUE_INGEST — ingests a GitHub issue, restructures it into a normalized intake note, localizes root cause through hypothesis-driven tracing, and outputs a resolution spec. --plan transitions to plan creation after spec generation. --trace runs the fix workflow end-to-end (implies --plan); compose commit-pr to publish. --no-repro skips the reproduction step. Supports full GitHub URL, owner/repo#N shorthand, or bare issue number (resolves against origin remote).',
+			'Triggers the architect to enter MODE: ISSUE_INGEST — ingests a GitHub issue, restructures it into a normalized intake note, localizes root cause through hypothesis-driven tracing, and outputs a resolution spec. --plan transitions to plan creation after spec generation. --trace runs the fix workflow end-to-end (implies --plan); compose commit-pr to publish. --no-repro skips the reproduction step. Supports full GitHub URL, owner/repo#N shorthand, or bare issue number (resolves against origin remote).' +
+			BUNDLED_WORKFLOW_REFUSAL_NOTE,
 		category: 'agent',
 		toolPolicy: 'none',
 	},

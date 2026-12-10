@@ -648,7 +648,7 @@ async function main() {
 		writeFileSync(
 			path.join(installDir, 'mode-entry-probe.mjs'),
 			[
-				"import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';",
+				"import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';",
 				"import { homedir, tmpdir } from 'node:os';",
 				"import path from 'node:path';",
 				"import { spawnSync } from 'node:child_process';",
@@ -660,7 +660,7 @@ async function main() {
 				"const originalHome = process.env.HOME;",
 				"const originalUserProfile = process.env.USERPROFILE;",
 				"const originalXdg = process.env.XDG_CONFIG_HOME;",
-				"const isolatedHome = mkdirSync(path.join(tmpdir(), 'opencode-swarm-mode-entry-home-'), { recursive: true });",
+				"const isolatedHome = mkdtempSync(path.join(tmpdir(), 'opencode-swarm-mode-entry-home-'));",
 				"mkdirSync(path.join(isolatedHome, '.config'), { recursive: true });",
 				"process.env.HOME = isolatedHome;",
 				"process.env.USERPROFILE = isolatedHome;",
@@ -880,7 +880,7 @@ async function main() {
 			writeFileSync(
 				path.join(stagedDir, 'staged-mode-entry-probe.mjs'),
 				[
-					"import { existsSync, mkdirSync, rmSync } from 'node:fs';",
+					"import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';",
 					"import { tmpdir } from 'node:os';",
 					"import path from 'node:path';",
 					"import { spawnSync } from 'node:child_process';",
@@ -890,7 +890,7 @@ async function main() {
 					"const originalHome = process.env.HOME;",
 					"const originalUserProfile = process.env.USERPROFILE;",
 					"const originalXdg = process.env.XDG_CONFIG_HOME;",
-					"const isolatedHome = mkdirSync(path.join(tmpdir(), 'opencode-swarm-staged-mode-home-'), { recursive: true });",
+					"const isolatedHome = mkdtempSync(path.join(tmpdir(), 'opencode-swarm-staged-mode-home-'));",
 					"mkdirSync(path.join(isolatedHome, '.config'), { recursive: true });",
 					"process.env.HOME = isolatedHome;",
 					"process.env.USERPROFILE = isolatedHome;",

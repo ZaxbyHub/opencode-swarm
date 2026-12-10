@@ -38,6 +38,16 @@ Changes:
   direction instead of an unusable mode signal. Plugin initialisation stays
   bounded and fail-open, and native skill roots (`.opencode/skills/`,
   `.claude/skills/`, `.agents/skills/`) remain untouched.
+  The gate covers every bundled-mode slash command (including
+  `pr-feedback`), the model-invoked `swarm_command` tool (the installed
+  package root is now threaded into it), and the background auto
+  `[MODE: PR_FEEDBACK]` emission (on a non-ready workflow the advisory
+  carries the refusal text instead of the mode signal). Refusals are
+  distinct per cause: source missing from the package, restore failed
+  (including an unexpected resync rejection, logged), readiness budget
+  timeout, and in-flight sync limit reached. `SKILL.md` is now published
+  last for every bundled workflow, so an interrupted first copy can no
+  longer look ready with sibling assets missing.
 - **Smoke coverage for mode entry.** The package smoke exercises standalone
   `opencode-swarm run specify` from the installed package in an isolated
   project outside the clone (including re-entry after the runtime material

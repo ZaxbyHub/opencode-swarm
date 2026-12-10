@@ -24,6 +24,10 @@
  * are deduped by token inside the delivery queue.
  */
 
+import {
+	bundledWorkflowRefusalText,
+	ensureBundledWorkflowReady,
+} from '../config/bundled-skills.js';
 import type { PrMonitorConfig } from '../config/schema';
 import {
 	type PrWorkflowGateState,
@@ -54,6 +58,13 @@ import { listActive, updateSnapshot } from './pr-subscriptions';
 export interface PrEventSubscriberOptions {
 	directory: string;
 	config: PrMonitorConfig;
+	/**
+	 * Installed package root. When present, the background `[MODE: PR_FEEDBACK]`
+	 * emission is gated on the bundled `swarm-pr-feedback` workflow being
+	 * readable (same readiness contract as the slash commands); when absent the
+	 * gate is skipped (direct-call / test fallback).
+	 */
+	packageRoot?: string;
 }
 
 /**
@@ -81,6 +92,7 @@ const pendingClears = new Map<string, ReturnType<typeof setTimeout>>();
  */
 export const _internals: {
 	handlePrEvent: typeof handlePrEvent;
+	ensureBundledWorkflowReady: typeof ensureBundledWorkflowReady;
 	getGlobalEventBus: typeof getGlobalEventBus;
 	listActive: typeof listActive;
 	updateSnapshot: typeof updateSnapshot;
@@ -97,6 +109,7 @@ export const _internals: {
 	formatAdvisory: typeof formatAdvisory;
 } = {
 	handlePrEvent,
+	ensureBundledWorkflowReady,
 	getGlobalEventBus,
 	listActive,
 	updateSnapshot,
@@ -162,7 +175,7 @@ interface PrEventPayload {
 export function registerPrEventSubscribers(
 	options: PrEventSubscriberOptions,
 ): () => void {
-	const { directory, config } = options;
+	const { directory, config, packageRoot } = options;
 	const bus = _internals.getGlobalEventBus();
 	const unsubscribers: Array<() => void> = [];
 
@@ -176,7 +189,7 @@ export function registerPrEventSubscribers(
 
 		const listener: EventListener = async (event) => {
 			try {
-				await _internals.handlePrEvent(event, directory, config);
+				await _internals.handlePrEvent(event, directory, config, packageRoot);
 			} catch (err) {
 				_internals.log(`[pr-monitor] Error handling ${eventType}`, {
 					error: err instanceof Error ? err.message : String(err),
@@ -206,6 +219,7 @@ async function handlePrEvent(
 	event: { type: string; payload: unknown },
 	directory: string,
 	config: PrMonitorConfig,
+	packageRoot?: string,
 ): Promise<void> {
 	const payload = event.payload as PrEventPayload;
 	if (!payload?.prNumber || !payload?.repoFullName) return;
@@ -230,12 +244,12 @@ async function handlePrEvent(
 	// events are re-redacted by the queue's own write boundary.
 	const advisory = formatAdvisory(event.type, payload);
 	if (!advisory) return;
-	const message = redactEvidenceText(advisory);
+	let message = redactEvidenceText(advisory);
 
 	const dedupToken = buildPrEventToken(event.type, payload);
 
 	// Build optional MODE signal when auto_pr_feedback is enabled
-	const modeSignal =
+	let modeSignal =
 		config.auto_pr_feedback &&
 		AUTO_PR_FEEDBACK_EVENTS.has(event.type) &&
 		payload.prUrl
@@ -244,6 +258,24 @@ async function handlePrEvent(
 					return `[MODE: PR_FEEDBACK pr="${safePrUrl}"]`;
 				})()
 			: null;
+	// Readiness gate (ensure-bundled-workflows-ready): never emit
+	// [MODE: PR_FEEDBACK] when the swarm-pr-feedback workflow cannot be read —
+	// deliver the typed refusal text with the advisory instead, and no longer
+	// treat the event as an authorized auto-feedback entry.
+	if (modeSignal && packageRoot) {
+		const refusalText = bundledWorkflowRefusalText(
+			'swarm-pr-feedback',
+			await _internals.ensureBundledWorkflowReady(
+				directory,
+				packageRoot,
+				'swarm-pr-feedback',
+			),
+		);
+		if (refusalText) {
+			modeSignal = null;
+			message = `${message}\n${refusalText}`;
+		}
+	}
 	const deliveredMessage = modeSignal ? `${message}\n${modeSignal}` : message;
 
 	const usePromptDelivery =
