@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.207.6](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.5...v7.207.6) (2026-12-10)
+
+
+### Bug Fixes
+
+* **background:** announce legacy-settlement give-up and unify abandoned-ingestion text ([c27eb6a](https://github.com/ZaxbyHub/opencode-swarm/commit/c27eb6a53331fa76fd4bd00a1528ad30c2bdef46))
+* **background:** bound the terminal-closeout re-drive churn ([006cf4d](https://github.com/ZaxbyHub/opencode-swarm/commit/006cf4d2a4a9a38cb7fb5bc192b28868ee634ace))
+* **background:** floor, give-up advisory, stale-sweep journal drop, legacy replay bound ([b7105af](https://github.com/ZaxbyHub/opencode-swarm/commit/b7105af05d291ea9268739024b42ae4db44a45ed))
+* **background:** make the re-drive floor symmetric and its stamp monotonic ([bef0698](https://github.com/ZaxbyHub/opencode-swarm/commit/bef0698b2ba08deaef12601fb3688909f178dea3))
+* **background:** re-check the re-drive floor under the store lock ([f225448](https://github.com/ZaxbyHub/opencode-swarm/commit/f2254482816ddbddfc555e8e6bf72521eb395ac8))
+
 ## [7.207.5](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.4...v7.207.5) (2026-12-10)
 
 
