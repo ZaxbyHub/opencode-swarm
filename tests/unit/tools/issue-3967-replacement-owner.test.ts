@@ -62,7 +62,7 @@ async function call(directory: string, candidateId: string): Promise<Result> {
 async function seed(
 	directory: string,
 	label: string,
-	identity: 'legacy' | 'structured',
+	identity: 'legacy' | 'structured' | 'target-only',
 	promotedSlug = SLUG,
 ) {
 	const store = createExternalSkillStore(directory, { max_candidates: 500 });
@@ -88,7 +88,9 @@ async function seed(
 					target_path: target(directory, promotedSlug),
 					promoted_content_hash: computeArtifactDigest(artifact(candidate.id)),
 				}
-			: {}),
+			: identity === 'target-only'
+				? { target_path: target(directory, promotedSlug) }
+				: {}),
 	};
 	await store.update(
 		candidate.id,
@@ -130,7 +132,7 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 		directory = '';
 	});
 
-	for (const oldIdentity of ['structured', 'legacy'] as const) {
+	for (const oldIdentity of ['structured', 'legacy', 'target-only'] as const) {
 		test(`revokes a stale ${oldIdentity} owner without removing the new owner's file`, async () => {
 			const oldId = await seed(directory, 'old', oldIdentity);
 			const newId = await seed(directory, 'new', 'structured');
@@ -194,23 +196,25 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 		expect(await fs.readFile(file, 'utf8')).toBe(changedBytes);
 	});
 
-	test('accepts a verified legacy replacement owner at the same slug', async () => {
-		const oldId = await seed(directory, 'old', 'structured');
-		const newId = await seed(directory, 'new', 'legacy');
-		const file = target(directory);
-		const bytes = artifact(newId);
-		await fs.mkdir(path.dirname(file), { recursive: true });
-		await fs.writeFile(file, bytes);
+	for (const newIdentity of ['legacy', 'target-only'] as const) {
+		test(`accepts a verified ${newIdentity} replacement owner at the same slug`, async () => {
+			const oldId = await seed(directory, 'old', 'structured');
+			const newId = await seed(directory, 'new', newIdentity);
+			const file = target(directory);
+			const bytes = artifact(newId);
+			await fs.mkdir(path.dirname(file), { recursive: true });
+			await fs.writeFile(file, bytes);
 
-		const result = await call(directory, oldId);
-		expect(result.success).toBe(true);
-		expect(result.foreign_owned_files_retained).toBe(1);
-		expect(await fs.readFile(file, 'utf8')).toBe(bytes);
-		expect(
-			(await createExternalSkillStore(directory).get(oldId))
-				?.evaluation_verdict,
-		).toBe('revoked');
-	});
+			const result = await call(directory, oldId);
+			expect(result.success).toBe(true);
+			expect(result.foreign_owned_files_retained).toBe(1);
+			expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+			expect(
+				(await createExternalSkillStore(directory).get(oldId))
+					?.evaluation_verdict,
+			).toBe('revoked');
+		});
+	}
 
 	test('refuses a legacy replacement record for another slug', async () => {
 		const oldId = await seed(directory, 'old', 'structured');

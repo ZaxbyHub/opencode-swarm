@@ -49,6 +49,7 @@ function artifact(candidateId: string): string {
 async function seed(
 	directory: string,
 	verdict: 'promoted' | 'rejected',
+	targetOnly = false,
 ): Promise<ExternalSkillCandidate> {
 	return createExternalSkillStore(directory, { max_candidates: 500 }).add({
 		source_url: 'https://example.com/skill.md',
@@ -67,6 +68,9 @@ async function seed(
 				actor: 'user',
 				reason:
 					'Promoted to .opencode/skills/generated/legacy-owner-skill/SKILL.md',
+				...(targetOnly
+					? { target_path: target(directory, 'legacy-owner-skill') }
+					: {}),
 			},
 		],
 	});
@@ -144,5 +148,121 @@ describe('legacy external skill revoke ownership (#3967)', () => {
 				'revoked',
 			);
 		});
+
+		test(`target-path-only ${verdict} candidate requires matching artifact owner`, async () => {
+			const file = target(directory, 'legacy-owner-skill');
+			await fs.mkdir(path.dirname(file), { recursive: true });
+			const candidate = await seed(directory, verdict, true);
+			const store = createExternalSkillStore(directory, {
+				max_candidates: 500,
+			});
+			const before = await store.get(candidate.id);
+
+			await fs.writeFile(file, artifact('another-candidate-id'));
+			const refused = await call(
+				{ candidate_id: candidate.id, reason: 'operator requested removal' },
+				directory,
+			);
+			expect(refused.success).toBe(false);
+			expect(await fs.readFile(file, 'utf8')).toBe(
+				artifact('another-candidate-id'),
+			);
+			expect(await store.get(candidate.id)).toEqual(before);
+
+			await fs.writeFile(file, artifact(candidate.id));
+			const removed = await call(
+				{ candidate_id: candidate.id, reason: 'operator requested removal' },
+				directory,
+			);
+			expect(removed.success, removed.error).toBe(true);
+			expect(await exists(file)).toBe(false);
+			expect((await store.get(candidate.id))?.evaluation_verdict).toBe(
+				'revoked',
+			);
+		});
 	}
+
+	test('target-path-only history refuses a present malformed hash', async () => {
+		const file = target(directory, 'legacy-owner-skill');
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		const candidate = await seed(directory, 'promoted', true);
+		const store = createExternalSkillStore(directory, { max_candidates: 500 });
+		await store.update(candidate.id, {
+			evaluation_history: [
+				{
+					verdict: 'promoted',
+					timestamp: FIXED_NOW,
+					actor: 'user',
+					target_path: file,
+					promoted_content_hash: 'not-hex',
+				},
+			],
+		});
+		const before = await store.get(candidate.id);
+		await fs.writeFile(file, artifact(candidate.id));
+
+		const result = await call(
+			{ candidate_id: candidate.id, reason: 'operator requested removal' },
+			directory,
+		);
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('incomplete structured artifact identity');
+		expect(await fs.readFile(file, 'utf8')).toBe(artifact(candidate.id));
+		expect(await store.get(candidate.id)).toEqual(before);
+	});
+
+	test('a hashed entry takes precedence over target-only history at one path', async () => {
+		const file = target(directory, 'legacy-owner-skill');
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		const candidate = await seed(directory, 'promoted', true);
+		const store = createExternalSkillStore(directory, { max_candidates: 500 });
+		await store.update(candidate.id, {
+			evaluation_history: [
+				{
+					verdict: 'promoted',
+					timestamp: FIXED_NOW,
+					actor: 'user',
+					target_path: file,
+					promoted_content_hash: 'b'.repeat(64),
+				},
+			],
+		});
+		await fs.writeFile(file, artifact(candidate.id));
+
+		const result = await call(
+			{ candidate_id: candidate.id, reason: 'operator requested removal' },
+			directory,
+		);
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('recorded promoted content hash');
+		expect(await fs.readFile(file, 'utf8')).toBe(artifact(candidate.id));
+		expect((await store.get(candidate.id))?.evaluation_verdict).toBe(
+			'promoted',
+		);
+	});
+
+	test('target-path-only history refuses a path outside generated skills', async () => {
+		const candidate = await seed(directory, 'promoted', true);
+		const store = createExternalSkillStore(directory, { max_candidates: 500 });
+		const outside = path.join(directory, 'outside', 'SKILL.md');
+		await store.update(candidate.id, {
+			evaluation_history: [
+				{
+					verdict: 'promoted',
+					timestamp: FIXED_NOW,
+					actor: 'user',
+					target_path: outside,
+				},
+			],
+		});
+		const before = await store.get(candidate.id);
+
+		const result = await call(
+			{ candidate_id: candidate.id, reason: 'operator requested removal' },
+			directory,
+		);
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('escapes the generated-skill root');
+		expect(await store.get(candidate.id)).toEqual(before);
+	});
 });

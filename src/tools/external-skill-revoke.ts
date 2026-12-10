@@ -288,32 +288,35 @@ async function readTargetBounded(
 
 /**
  * Resolve every distinct structured promotion identity (#3967). Automatic
- * verdict entries lacking target fields do not describe artifacts.
+ * verdict entries lacking target fields do not describe artifacts. Hashed
+ * targets take precedence over legacy target-only entries at the same path.
  */
 function findStructuredPromotionEntries(
 	history: ExternalSkillCandidate['evaluation_history'],
 ): StructuredPromotionTarget[] {
 	const targets: StructuredPromotionTarget[] = [];
 	const seen = new Set<string>();
-	for (let i = history.length - 1; i >= 0; i--) {
-		const entry = history[i];
-		if (entry.verdict !== 'promoted') continue;
-		const targetPath =
-			typeof entry.target_path === 'string' ? entry.target_path.trim() : '';
-		if (!targetPath) continue;
-		if (
-			typeof entry.promoted_content_hash !== 'string' ||
-			!HEX64_RE.test(entry.promoted_content_hash)
-		) {
-			continue;
+	for (const hashedPass of [true, false]) {
+		for (let i = history.length - 1; i >= 0; i--) {
+			const entry = history[i];
+			if (!entry || entry.verdict !== 'promoted') continue;
+			const targetPath =
+				typeof entry.target_path === 'string' ? entry.target_path.trim() : '';
+			if (!targetPath) continue;
+			const hash =
+				typeof entry.promoted_content_hash === 'string' &&
+				HEX64_RE.test(entry.promoted_content_hash)
+					? entry.promoted_content_hash
+					: null;
+			if (
+				hashedPass ? hash === null : entry.promoted_content_hash !== undefined
+			)
+				continue;
+			const key = pathKey(targetPath);
+			if (seen.has(key)) continue;
+			seen.add(key);
+			targets.push({ targetPath, promotedContentHash: hash });
 		}
-		const key = pathKey(targetPath);
-		if (seen.has(key)) continue;
-		seen.add(key);
-		targets.push({
-			targetPath,
-			promotedContentHash: entry.promoted_content_hash,
-		});
 	}
 	return targets;
 }
@@ -386,7 +389,8 @@ async function isVerifiedForeignPromotion(
 			findStructuredPromotionEntries(other.evaluation_history).some(
 				(entry) =>
 					pathKey(path.resolve(directory, entry.targetPath)) === targetKey &&
-					entry.promotedContentHash === digest,
+					(entry.promotedContentHash === null ||
+						entry.promotedContentHash === digest),
 			)
 		) {
 			return true;
@@ -512,16 +516,21 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 
 				// Refuse an incomplete structured identity rather than stamping
 				// the candidate revoked while one recorded target remains live.
-				const malformedIdentity = candidate.evaluation_history.some(
-					(entry) =>
-						entry.verdict === 'promoted' &&
-						(entry.target_path !== undefined ||
-							entry.promoted_content_hash !== undefined) &&
-						(typeof entry.target_path !== 'string' ||
-							entry.target_path.trim().length === 0 ||
-							typeof entry.promoted_content_hash !== 'string' ||
-							!HEX64_RE.test(entry.promoted_content_hash)),
-				);
+				const malformedIdentity = candidate.evaluation_history.some((entry) => {
+					if (!entry || typeof entry !== 'object') return true;
+					if (entry.verdict !== 'promoted') return false;
+					const hasPath = entry.target_path !== undefined;
+					const hasHash = entry.promoted_content_hash !== undefined;
+					return (
+						(hasPath &&
+							(typeof entry.target_path !== 'string' ||
+								entry.target_path.trim().length === 0)) ||
+						(hasHash &&
+							(!hasPath ||
+								typeof entry.promoted_content_hash !== 'string' ||
+								!HEX64_RE.test(entry.promoted_content_hash)))
+					);
+				});
 				if (malformedIdentity) {
 					return JSON.stringify({
 						success: false,
