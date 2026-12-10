@@ -142,6 +142,10 @@ describe('background PR_FEEDBACK emission readiness gate', () => {
 			'`/swarm pr-feedback https://github.com/owner/repo/pull/42`',
 		);
 		expect(delivered).not.toContain('retry the command');
+		// The cause-specific repair step survives on the background surface.
+		expect(delivered).toContain(
+			'Recovery: reinstall the complete package (npm or bun, or upgrade the tap formula), then run',
+		);
 	});
 
 	test('no packageRoot: the gate is skipped (direct-call fallback)', async () => {

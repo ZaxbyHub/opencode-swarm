@@ -911,7 +911,7 @@ export async function ensureBundledWorkflowReady(
 function bundledWorkflowRefusalParts(
 	slug: BundledProjectSkill,
 	readiness: BundledWorkflowReadiness,
-): { reason: string; recovery: string } | null {
+): { reason: string; recovery: string; backgroundStep: string } | null {
 	const dest = `${BUNDLED_PROJECT_SKILL_ROOT}/${slug}/SKILL.md`;
 	switch (readiness.status) {
 		case 'ready':
@@ -926,17 +926,22 @@ function bundledWorkflowRefusalParts(
 					`This usually means an incomplete install (for example a Homebrew tap layout that ships only dist/, package.json/, node_modules/ and server.js).`,
 				recovery:
 					'reinstall the complete package (npm or bun, or upgrade the tap formula) and retry the command.',
+				backgroundStep:
+					'reinstall the complete package (npm or bun, or upgrade the tap formula)',
 			};
 		case 'timeout':
 			return {
 				reason: `Bundled workflow '${slug}' could not be materialised within its readiness budget.`,
 				recovery:
 					'retry the command; if it persists, check the project directory for disk or permission problems.',
+				backgroundStep:
+					'this is usually transient; if it persists, check the project directory for disk or permission problems',
 			};
 		case 'sync-busy':
 			return {
 				reason: `Bundled workflow '${slug}' could not be restored to ${dest} because too many bundled-skill syncs are already in flight in this process.`,
 				recovery: 'wait a moment and retry the command.',
+				backgroundStep: 'this is transient; wait a moment',
 			};
 		case 'restore-failed':
 			// The package carries the source but the copy could not make the
@@ -944,6 +949,7 @@ function bundledWorkflowRefusalParts(
 			return {
 				reason: `Bundled workflow '${slug}' could not be restored to ${dest} (the installed package carries its source, but the copy failed).`,
 				recovery: `check that ${dest} is not corrupted (for example a directory or a symlink where the SKILL.md file belongs) or on a read-only location, then retry.`,
+				backgroundStep: `check that ${dest} is not corrupted (for example a directory or a symlink where the SKILL.md file belongs) or on a read-only location`,
 			};
 	}
 }
@@ -975,11 +981,11 @@ export function bundledWorkflowBackgroundRefusalText(
 ): string | null {
 	const parts = bundledWorkflowRefusalParts(slug, readiness);
 	if (!parts) return null;
-	const safePrUrl = prUrl.replace(/["<>\r\n[\]\s]/g, '');
+	const safePrUrl = prUrl.replace(/["<>\r\n[\]\s`]/g, '');
 	return (
 		`Automatic PR feedback was not started for this event: ${parts.reason} ` +
 		`This event will not be re-attempted automatically. ` +
-		`Recovery: once the workflow is available, run \`/swarm pr-feedback ${safePrUrl}\`.`
+		`Recovery: ${parts.backgroundStep}, then run \`/swarm pr-feedback ${safePrUrl}\`.`
 	);
 }
 export const _test_exports = {
