@@ -32,7 +32,7 @@
  * Pre-fix: step 4 FAILS — the installed denial lacks the actionable
  * read-only alternative sentence. Post-fix: it PASSES.
  *
- * Run from the repository root:  bun scripts/repro-3648-host-smoke.mjs
+ * Run from the repository root:  node scripts/repro-3648-host-smoke.mjs (use node, not bun: npm is resolved next to process.execPath)
  * (or: node scripts/repro-3648-host-smoke.mjs — the probe runs under the
  * same runtime that launched this harness). Portable across POSIX and
  * Windows: npm is resolved as an array-form argv (bundled npm-cli.js, then
@@ -143,7 +143,6 @@ try {
 		.split('\n')
 		.filter((l) => l.startsWith('| '));
 	const fields = records
-		.filter((l) => l.startsWith('| '))
 		.map((l) => l.split('`')[1]);
 	console.log('SUPPORTED-ROUTE records (prefix `| `):', JSON.stringify(records));
 	console.log(

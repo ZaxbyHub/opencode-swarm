@@ -34,7 +34,7 @@ fail-closed — no classifier change — but is now actionable.
   incident sentence and the actionable alternative, no mutation). A standalone
   host-level harness, `scripts/repro-3648-host-smoke.mjs`, records the same
   evidence with host identity, exact commands, and outputs
-  (`bun scripts/repro-3648-host-smoke.mjs`; portable across POSIX and Windows).
+  (`node scripts/repro-3648-host-smoke.mjs`; run under node — portable across POSIX and Windows).
   The advice names the host `grep`/`read` tools as the intended route; this
   change does not assert those tools are available in every session state.
 
