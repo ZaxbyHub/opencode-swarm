@@ -12,14 +12,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { parseMcpServeArgs } from '../../../src/cli/mcp';
 import { createMcpServer, runMcpServer } from '../../../src/mcp/server';
+import { checkReleaseClaim } from '../../helpers/release-claim-checks';
+import { matchesMcpRelease } from '../../helpers/release-claim-reader';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
-/**
- * Acceptance checks for #2500.  The write options and hooks below are a
- * deliberately small public contract: tests do not import the write
- * implementation or its storage.  A missing write surface is therefore a
- * valid NEW-SURFACE failure on the pre-#2500 base.
- */
+/** Acceptance checks for #2500 exercise the public write contract. */
 type WriteHooks = {
 	persistReceipt?: (receipt: unknown) => Promise<void>;
 	afterPrepare?: (receipt: unknown) => Promise<void>;
@@ -476,24 +473,8 @@ describe('MCP explicitly authorized writes (#2500)', () => {
 	});
 
 	test('AC9: release fragment evidence exists and describes the feature', () => {
-		const featureRe = /explicitly authorized|MCP/i;
-		const rd = (d: string, n: string) => readFileSync(path.join(d, n), 'utf8');
-		const pendingRef = 'docs/releases/pending/2500-authorized-mcp-writes.md';
-		const manifests = path.resolve('docs/releases/manifests');
-		const structural = readdirSync(manifests).filter((n) =>
-			(JSON.parse(rd(manifests, n)).fragments ?? []).some(
-				(f: { path?: string }) => f?.path === pendingRef,
-			),
-		);
-		const releases = path.resolve('docs/releases');
-		const describes = readdirSync(releases).some(
-			(n) => /^v[\d.]+\.md$/.test(n) && featureRe.test(rd(releases, n)),
-		);
-		if (existsSync(pendingRef)) {
-			expect(readFileSync(pendingRef, 'utf8')).toMatch(featureRe);
-		} else {
-			expect(structural.length).toBeGreaterThanOrEqual(1);
-		}
-		expect(describes).toBe(true);
+		expect(matchesMcpRelease(process.cwd())).toBe(true);
 	});
 });
+
+checkReleaseClaim(2500, matchesMcpRelease);

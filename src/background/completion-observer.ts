@@ -41,6 +41,7 @@ import {
 import { pushAdvisory } from '../utils/advisory-queue';
 import { sameProjectRoot } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
+import { isInfraTransientProviderError } from '../utils/provider-error-classification.js';
 import { withTimeout } from '../utils/timeout.js';
 import { transferCoderSettlementToBackground } from '../workflow/coder-settlement.js';
 import {
@@ -48,6 +49,11 @@ import {
 	type MergeOperationProvenance,
 } from '../worktree/merge.js';
 import { validateSettlementLane } from '../worktree/settlement-source-recovery.js';
+import {
+	recordPendingCompletion,
+	removePendingCompletion,
+	scheduleParkedCompletionReconcile,
+} from './pending-completions.js';
 import {
 	acknowledgeObservedBackgroundAdvisories,
 	appendDelegationTransition,
@@ -66,6 +72,8 @@ import {
 	clearLegacyCoderSettlementTransferPending,
 	type DurableIngestionOutcome,
 	findDelegationForCompletion,
+	formatBackgroundCompletionAdvisory,
+	formatIngestionAbandonedOutcome,
 	initializeTerminalCloseout,
 	isIngestionRedriveExhausted,
 	isTerminalCloseoutStepPending,
@@ -592,6 +600,10 @@ export function createBackgroundCompletionObserver(opts: {
 			// (delegation_end telemetry, context map, sounding-board/pipeline
 			// advisories) key on THIS flag instead.
 			let isFreshTerminalClaim = false;
+			// TRUE only when the terminal error text came from the host-authored
+			// <task_error> tag of THIS invocation's envelope. Replayed/trusted
+			// terminals and <task_result> fallback text are never infra-classified.
+			let terminalErrorHostAuthored = false;
 			if (input.trustedTerminal) {
 				pending = input.trustedTerminal.record;
 				result = input.trustedTerminal.result;
@@ -623,6 +635,28 @@ export function createBackgroundCompletionObserver(opts: {
 				}
 				const parentSessionId =
 					typeof part.sessionID === 'string' ? part.sessionID : '';
+				// #4094 (+ 2026-12-08 field variant, task 3.10 Teil-2b): park the
+				// completion durably BEFORE any drop branch below can lose it. The
+				// live path is one-shot — no row yet (drop point A), an identity
+				// mismatch, or a claim that fails once leaves the row `pending`
+				// with no terminal result while the settlement WAL stays DISPATCHED
+				// until a human recovers. The parked entry is applied exactly once
+				// by the maintenance reconcile (never while a claim lock is held)
+				// and re-validated against the durable row, so parking widens
+				// nothing: a fabricated or foreign notice has no matching row and
+				// expires with an audit event.
+				if (parentSessionId) {
+					const parked = await recordPendingCompletion(directory, {
+						childSessionId: envelope.sessionId,
+						parentSessionId,
+						state: envelope.state,
+						text: part.text,
+						source: 'observer',
+					});
+					if (parked) {
+						scheduleParkedCompletionReconcile(directory);
+					}
+				}
 				const lookup = await findDelegationForCompletion(
 					directory,
 					envelope.sessionId,
@@ -679,6 +713,7 @@ export function createBackgroundCompletionObserver(opts: {
 					pending = promoted.record;
 				}
 
+				terminalErrorHostAuthored = envelope.errorTextHostAuthored === true;
 				text =
 					envelope.state === 'error' || envelope.state === 'cancelled'
 						? (envelope.errorText ?? '')
@@ -714,6 +749,11 @@ export function createBackgroundCompletionObserver(opts: {
 				isDuplicate = terminalClaim.disposition === 'duplicate';
 				isFreshTerminalClaim = terminalClaim.disposition === 'claimed';
 				record = terminalClaim.record;
+				if (isFreshTerminalClaim && !input.trustedTerminal) {
+					// The live claim consumed the parked envelope — inline GC so
+					// the happy path leaves no entry for the reconcile to clean.
+					await removePendingCompletion(directory, record.subagentSessionId);
+				}
 			}
 			opts.onTerminalClaimed?.(record);
 
@@ -905,17 +945,10 @@ export function createBackgroundCompletionObserver(opts: {
 					await maintainBackgroundDelegations(directory, {
 						lockTimeoutMs: 1_000,
 						reason: 'trusted-terminal',
-						onLegacyCoderSettlementReconciled: reconcilePending,
+						onLegacyCoderSettlementReconciled: replayLegacyCoderSettlement,
 						onLegacyCoderSettlementAdvisoryReplaced:
 							notifyLegacyCoderSettlementAdvisoryReplaced,
-						onTerminalCloseoutPending: async (pendingRecord) => {
-							if (
-								inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)
-							) {
-								return;
-							}
-							await reconcilePending(pendingRecord);
-						},
+						onTerminalCloseoutPending: redriveTerminalCloseout,
 					});
 				} catch {
 					// observation only; another maintenance point will finish
@@ -1027,6 +1060,31 @@ export function createBackgroundCompletionObserver(opts: {
 								`[background] failed coder ${record.correlationId} has no launch generation for task ${record.planTaskId}`,
 							);
 						} else {
+							// Classify the host-authored <task_error> text BEFORE the
+							// retry booking: a provider/network transient
+							// (network codes, overload vocabulary, status-shaped
+							// 5xx/429 — isInfraTransientProviderError, which
+							// excludes permanent model/quota failures) killed the
+							// dispatch, it is not a content verdict. <task_result>
+							// fallback text is model-authored and never classified. The
+							// reducer records the attempt in the retry history
+							// for visibility but does not consume the task's
+							// bounded CONTENT budget (bounded by the reducer's
+							// INFRA_EXEMPT_ROUND_LIMIT). Only a terminal that
+							// FAILED with a classified infra error text is
+							// exempt — cancelled/stale/eventless terminals and
+							// content failures keep counting exactly as before
+							// (consumer field series 2026-12-09: an ECONNREFUSED
+							// round consumed retry budget despite clean work).
+							const terminalErrorText =
+								typeof terminal.result?.error === 'string'
+									? terminal.result.error
+									: '';
+							const infraClassified =
+								terminal.status === 'error' &&
+								terminalErrorHostAuthored &&
+								terminalErrorText.length > 0 &&
+								isInfraTransientProviderError(terminalErrorText);
 							try {
 								await transitionTaskWorkflowEvidence(
 									directory,
@@ -1034,6 +1092,9 @@ export function createBackgroundCompletionObserver(opts: {
 									{
 										type: 'dispatch_no_mutation',
 										agentType: 'coder',
+										...(infraClassified
+											? { context: { infraFailure: true } }
+											: {}),
 										expectedGeneration,
 										transitionId: `background-coder-terminal:${terminal.eventId}`,
 									},
@@ -1555,7 +1616,11 @@ export function createBackgroundCompletionObserver(opts: {
 					// then ages and the stale sweep regains authority over it.
 					// Journal-gated: without a journal this pass the give-up is
 					// deferred to recovery instead of forging a fragment journal.
-					const exhaustedReason = `ingestion abandoned after ${MAX_INGESTION_REDRIVE_ATTEMPTS} failed attempts; re-dispatch the task if its result is still needed`;
+					// Round 3 (N-2): the one abandoned-ingestion outcome, shared
+					// with the store-side closeout re-drive give-up.
+					const exhaustedReason = formatIngestionAbandonedOutcome(
+						MAX_INGESTION_REDRIVE_ATTEMPTS,
+					);
 					logger.warn(
 						`[background] ingestion for ${record.correlationId} exhausted its re-drive budget; marking ingestion_commit failed`,
 					);
@@ -1842,16 +1907,7 @@ export function createBackgroundCompletionObserver(opts: {
 								skipLegacyCoderSettlementReconciliation: legacyTransferPending,
 								onLegacyCoderSettlementAdvisoryReplaced:
 									notifyLegacyCoderSettlementAdvisoryReplaced,
-								onTerminalCloseoutPending: async (pendingRecord) => {
-									if (
-										inFlightCloseoutCorrelationIds.has(
-											pendingRecord.correlationId,
-										)
-									) {
-										return;
-									}
-									await reconcilePending(pendingRecord);
-								},
+								onTerminalCloseoutPending: redriveTerminalCloseout,
 							});
 						} catch {
 							// observation only; the facts ring records it
@@ -2204,19 +2260,55 @@ export function createBackgroundCompletionObserver(opts: {
 		}
 	};
 
+	/**
+	 * r13 audit repair (P0-3) + Z43: the ONE terminal-closeout re-drive body,
+	 * shared by the registered maintenance reconciler and the trusted-terminal
+	 * / ingestion-rejection maintenance overrides. It resolves `'skipped'` —
+	 * and the shared choke point (`reconcileTerminalCloseouts`) does NOT charge
+	 * the journal's bounded re-drive budget — when it deliberately does not
+	 * replay: the record is in flight in this observer right now, or another
+	 * replay holds the single-flight slot (`reconcilePending` would return
+	 * without replaying). Every replay that does run is charged there, so the
+	 * bound holds on every maintenance path, not only the registered one.
+	 */
+	const redriveTerminalCloseout = async (
+		pendingRecord: BackgroundDelegationRecord,
+	): Promise<'skipped' | undefined> => {
+		if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
+			return 'skipped';
+		}
+		if (replayInProgress) return 'skipped';
+		await reconcilePending(pendingRecord);
+		return undefined;
+	};
+
+	/**
+	 * Z43: the legacy coder-settlement replay body. Same skip rules as
+	 * {@link redriveTerminalCloseout} — a record in flight in this observer, or
+	 * a busy single-flight slot, resolves `'skipped'` so the maintenance pass
+	 * does not charge the closeout re-drive budget for a replay that never ran.
+	 */
+	const replayLegacyCoderSettlement = async (
+		pendingRecord: BackgroundDelegationRecord,
+	): Promise<boolean | 'skipped'> => {
+		if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
+			return 'skipped';
+		}
+		if (replayInProgress) return 'skipped';
+		return reconcilePending(pendingRecord);
+	};
+
 	if (config.enabled) {
-		registerLegacyCoderSettlementReconciler(directory, reconcilePending);
+		registerLegacyCoderSettlementReconciler(
+			directory,
+			replayLegacyCoderSettlement,
+		);
 		// r13 audit repair (P0-3): register the terminal-closeout reconciler so
 		// maintenance passes (admission, status, background-maintenance) re-drive
 		// crashed closeouts WITHOUT depending on a new host completion event.
 		// The in-flight guard prevents re-entering a record this observer is
 		// currently processing live.
-		registerTerminalCloseoutReconciler(directory, async (pendingRecord) => {
-			if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
-				return;
-			}
-			await reconcilePending(pendingRecord);
-		});
+		registerTerminalCloseoutReconciler(directory, redriveTerminalCloseout);
 	}
 
 	const prepareAdvisories = async (
@@ -3309,9 +3401,7 @@ async function establishBackgroundAdvisory(
 	outcome: string,
 	putAdvisory: typeof putPendingBackgroundAdvisory,
 ): Promise<AdvisoryEstablishment> {
-	const message =
-		`[BACKGROUND COMPLETION ${eventId}] ${record.normalizedAgent} task ` +
-		`${taskLabel(record)} ${outcome}.`;
+	const message = formatBackgroundCompletionAdvisory(record, eventId, outcome);
 	const input = {
 		eventId,
 		parentSessionId: record.parentSessionId,

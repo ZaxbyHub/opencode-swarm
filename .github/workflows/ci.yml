@@ -54,7 +54,8 @@ jobs:
               IFS= read -r GROUP_BASE < "$GROUP_BASE_FILE" || true
             fi
           fi
-          # docs-only: true only for a merge group whose WHOLE tree delta
+          # docs-only: requires an exact protected-base release-history proof after the
+          # WHOLE tree delta
           # (GROUP_BASE..head, every queued PR it batches) touches nothing outside
           # docs/releases/. Such a group still runs quality and the full unit
           # matrix (unit-passed stays independent of this detector) but skips the
@@ -79,6 +80,19 @@ jobs:
               if [[ -z "$SAW_GROUP_PATH" ]]; then
                 DOCS_ONLY=false
               fi
+            fi
+          fi
+          # Require an exact release history proof from the protected group base.
+          # A missing checker, extraction failure, timeout, or invalid history
+          # leaves the full CI path enabled, including on the bootstrap PR.
+          if [[ "$DOCS_ONLY" == true ]]; then
+            DOCS_ONLY=false
+            HISTORY_CHECKER_PATH=scripts/ci/check-release-history.mjs
+            HISTORY_CHECKER="$RUNNER_TEMP/opencode-swarm-release-history-checker.mjs"
+            if git -C "$GITHUB_WORKSPACE" cat-file -e "$GROUP_BASE:$HISTORY_CHECKER_PATH" 2>/dev/null &&
+              git -C "$GITHUB_WORKSPACE" show "$GROUP_BASE:$HISTORY_CHECKER_PATH" > "$HISTORY_CHECKER" 2>/dev/null &&
+              timeout 30s node "$HISTORY_CHECKER" "$GROUP_BASE" "$HEAD_SHA"; then
+              DOCS_ONLY=true
             fi
           fi
           echo "docs-only=$DOCS_ONLY" >> "$GITHUB_OUTPUT"
