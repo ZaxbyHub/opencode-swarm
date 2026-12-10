@@ -203,6 +203,32 @@ describe('async dispatch host capability distinction (restore-v2-explorer-dispat
 		).toEqual([]);
 	});
 
+	test('leg 2b: a truthy non-function promptAsync is still refused as async_unsupported', async () => {
+		const { session, calls } = connectedShimHost();
+		const malformed = {
+			...session,
+			promptAsync: {},
+		} as unknown as typeof session;
+		dispatchInternals.getSessionOps = () => malformed;
+		const result = await executeDispatchLanesAsync(
+			{
+				batch_id: 'async-capabilities-non-function-prompt-async',
+				lanes: [LANE],
+			},
+			directory,
+		);
+		expect(result).toMatchObject({
+			success: false,
+			failure_class: 'async_unsupported',
+			dispatched: 0,
+		});
+		expect(calls.create).toBe(0);
+		expect(calls.prompt).toBe(0);
+		expect(
+			findByBatchId(directory, 'async-capabilities-non-function-prompt-async'),
+		).toEqual([]);
+	});
+
 	test('leg 3: a client with promptAsync launches the lane and returns the pending receipt', async () => {
 		const { session, calls } = asyncCapableHost();
 		dispatchInternals.getSessionOps = () => session;
