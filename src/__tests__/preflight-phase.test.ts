@@ -8,8 +8,8 @@ import {
 	test,
 } from 'bun:test';
 import * as fs from 'node:fs';
-import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import { canonicalMkdtemp } from '../../tests/helpers/tmpdir';
 import type { Plan } from '../config/plan-schema';
 
 function makePlan(phaseIds: number[], currentPhase?: number): Plan {
@@ -69,13 +69,7 @@ describe('handlePreflightCommand phase derivation', () => {
 	>;
 
 	beforeEach(async () => {
-		tempDir = path.join(
-			tmpdir(),
-			'preflight-phase-test-' +
-				Date.now() +
-				'-' +
-				Math.random().toString(36).slice(2),
-		);
+		tempDir = canonicalMkdtemp('preflight-phase-test-');
 		// Create .swarm directory to pass validateDirectoryPath check in runPreflight
 		await fs.promises.mkdir(path.join(tempDir, '.swarm'), { recursive: true });
 
@@ -94,14 +88,18 @@ describe('handlePreflightCommand phase derivation', () => {
 	});
 
 	test('runPreflight is called with phase 3 when loadPlan returns plan with current_phase = 3', async () => {
-		mockLoadPlan.mockResolvedValueOnce(makePlan([1, 2, 3], 3));
+		const plan = makePlan([1, 2, 3], 3);
+		mockLoadPlan.mockResolvedValueOnce(plan);
 		runPreflightSpy.mockResolvedValueOnce(makeReport(3));
 
 		await handlePreflightCommand(tempDir, []);
 
 		expect(mockLoadPlan).toHaveBeenCalledTimes(1);
 		expect(runPreflightSpy).toHaveBeenCalledTimes(1);
-		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 3);
+		// The single loadPlan outcome is threaded through (no second load).
+		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 3, undefined, {
+			plan,
+		});
 	});
 
 	test('runPreflight is called with phase 1 when loadPlan returns null', async () => {
@@ -112,18 +110,23 @@ describe('handlePreflightCommand phase derivation', () => {
 
 		expect(mockLoadPlan).toHaveBeenCalledTimes(1);
 		expect(runPreflightSpy).toHaveBeenCalledTimes(1);
-		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 1);
+		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 1, undefined, {
+			plan: null,
+		});
 	});
 
 	test('runPreflight is called with phase 1 when loadPlan returns plan with current_phase = undefined', async () => {
-		mockLoadPlan.mockResolvedValueOnce(makePlan([1]));
+		const plan = makePlan([1]);
+		mockLoadPlan.mockResolvedValueOnce(plan);
 		runPreflightSpy.mockResolvedValueOnce(makeReport(1));
 
 		await handlePreflightCommand(tempDir, []);
 
 		expect(mockLoadPlan).toHaveBeenCalledTimes(1);
 		expect(runPreflightSpy).toHaveBeenCalledTimes(1);
-		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 1);
+		expect(runPreflightSpy).toHaveBeenCalledWith(tempDir, 1, undefined, {
+			plan,
+		});
 	});
 });
 
@@ -131,13 +134,7 @@ describe('handlePreflightCommand pre-plan readiness (clarify-preflight-readiness
 	let tempDir: string;
 
 	beforeEach(async () => {
-		tempDir = path.join(
-			tmpdir(),
-			'preflight-phase-preplan-' +
-				Date.now() +
-				'-' +
-				Math.random().toString(36).slice(2),
-		);
+		tempDir = canonicalMkdtemp('preflight-phase-preplan-');
 		// Real .swarm directory with an effective native spec but NO plan
 		// artifact: a genuine pre-plan state.
 		fs.mkdirSync(path.join(tempDir, '.swarm'), { recursive: true });
@@ -166,5 +163,21 @@ describe('handlePreflightCommand pre-plan readiness (clarify-preflight-readiness
 		expect(markdown).toContain('❌ FAIL');
 		expect(markdown).toContain('Execution not ready: no Swarm plan found');
 		expect(markdown).not.toContain('Preflight passed');
+		// One plan load for the whole command (phase derivation + readiness +
+		// evidence share it).
+		expect(mockLoadPlan).toHaveBeenCalledTimes(1);
+	});
+
+	test('a loadPlan throw reports an invalid plan store instead of rejecting', async () => {
+		mockLoadPlan.mockReset();
+		mockLoadPlan.mockRejectedValueOnce(new Error('plan store exploded'));
+
+		const markdown = await handlePreflightCommand(tempDir, []);
+
+		expect(markdown).toContain('❌ FAIL');
+		expect(markdown).toContain(
+			'Execution not ready: Swarm plan is unreadable or invalid',
+		);
+		expect(mockLoadPlan).toHaveBeenCalledTimes(1);
 	});
 });

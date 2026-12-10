@@ -10,12 +10,14 @@
  * root saw root + worktree copies of the same files and reported them all
  * as if they belonged to the selected checkout.
  *
- * The scope rule (mirrors the project-root policy in AGENTS.md invariant 4):
- * a subdirectory that DIRECTLY contains a `.git` entry that is a regular
- * file or directory is an independent checkout. A symlinked `.git` marker
- * does NOT opt in (symlink markers do not declare independence), and an
- * inaccessible marker does not opt in either. No generic directory-name or
- * comment-prefix exclusion is involved — a similarly named ordinary
+ * The scope rule: a subdirectory that DIRECTLY contains a REAL `.git` marker
+ * — a regular `gitdir:` pointer file (linked worktree / submodule) or a
+ * `.git` directory holding a regular `HEAD` — is an independent checkout.
+ * This is stricter than the project-root policy of AGENTS.md invariant 4
+ * because it narrows a security scan: a symlinked, fake, empty, or
+ * inaccessible marker does NOT opt in (see
+ * secretscan-nested-checkouts-markers.test.ts). No generic directory-name
+ * or comment-prefix exclusion is involved — a similarly named ordinary
  * directory is still scanned.
  *
  * All fixture values are invented fake credentials; the assertions pin
@@ -31,7 +33,10 @@ import {
 	type SecretscanErrorResult,
 	type SecretscanResult,
 } from '../../../src/tools/secretscan';
+import { canCreateFileSymlink } from '../../helpers/file-symlink-capability';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
+
+const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 
 // 16 chars: long enough for the api_key SHAPE detector ({16,64}, severity
 // high), short enough that the high_entropy detector (value length >= 20)
@@ -180,21 +185,57 @@ describe('nested independent checkouts are scoped out of the selected checkout',
 		);
 	});
 
-	test('a symlinked .git marker does not opt a directory out of the scan', async () => {
+	// Guarded: creating a symlink needs privilege on Windows (EPERM).
+	test.skipIf(!FILE_SYMLINKS_SUPPORTED)(
+		'a symlinked .git marker does not opt a directory out of the scan',
+		async () => {
+			const { wtOne } = buildWorktreeFixture(testDir);
+			const pseudo = path.join(testDir, 'pseudo');
+			fs.mkdirSync(pseudo, { recursive: true });
+			fs.writeFileSync(
+				path.join(pseudo, 'inner.txt'),
+				`api_key = ${FAKE_KEY}\n`,
+			);
+			// A FILE symlink to a real worktree pointer: the target would pass
+			// validation, but a symlinked marker never declares independence.
+			fs.symlinkSync(
+				path.join(wtOne, '.git'),
+				path.join(pseudo, '.git'),
+				'file',
+			);
+
+			const result = successful(await runSecretscan(testDir));
+
+			// Symlink markers do not declare independence: pseudo/ is scanned.
+			expect(result.count).toBe(3);
+			expect(result.findings.some((f) => f.path.includes('inner.txt'))).toBe(
+				true,
+			);
+			expect(result.nested_checkouts ?? []).not.toContain('pseudo');
+		},
+	);
+
+	test('a real nested repository (.git directory with HEAD) is excluded', async () => {
 		buildWorktreeFixture(testDir);
-		const pseudo = path.join(testDir, 'pseudo');
-		fs.mkdirSync(pseudo, { recursive: true });
-		fs.writeFileSync(path.join(pseudo, 'inner.txt'), `api_key = ${FAKE_KEY}\n`);
-		fs.symlinkSync(path.join(testDir, '.git'), path.join(pseudo, '.git'));
+		const nestedRepo = path.join(testDir, 'vendor-repo');
+		fs.mkdirSync(nestedRepo, { recursive: true });
+		git(nestedRepo, ['init']);
+		fs.writeFileSync(
+			path.join(nestedRepo, 'nested.txt'),
+			`api_key = ${FAKE_KEY_ALT}\n`,
+		);
 
 		const result = successful(await runSecretscan(testDir));
 
-		// Symlink markers do not declare independence: pseudo/ is scanned.
-		expect(result.count).toBe(3);
-		expect(result.findings.some((f) => f.path.includes('inner.txt'))).toBe(
-			true,
-		);
-		expect(result.nested_checkouts ?? []).not.toContain('pseudo');
+		expect(result.count).toBe(2);
+		expect([...(result.nested_checkouts ?? [])].sort()).toEqual([
+			'vendor-repo',
+			'wt-one',
+			'wt-two',
+		]);
+		expect(result.nested_checkouts_count).toBe(3);
+		expect(result.nested_checkouts_truncated).toBe(false);
+		expect(JSON.stringify(result)).not.toContain(FAKE_KEY_ALT_REDACTED);
 	});
 
 	test('differing findings across checkouts are never attributed to the selected checkout', async () => {

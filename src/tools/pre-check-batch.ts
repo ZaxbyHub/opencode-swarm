@@ -44,6 +44,10 @@ import {
 	runSecretscanOnFiles,
 	SECRETSCAN_MAX_FINDINGS,
 } from './secretscan';
+import {
+	describeNestedCheckouts,
+	type NestedCheckoutDisclosure,
+} from './secretscan-nested-scope';
 import { reportToolSideStageA } from './stage-a-self-report';
 
 // ============ Constants ============
@@ -706,6 +710,8 @@ interface SecretscanGateDecision {
 	preexistingFindingsCount?: number;
 	/** #3092: a non-null changed-line map existed at classification time. */
 	diffScoped?: boolean;
+	/** Nested-checkout scope exclusion of a directory scan (count > 0 only). */
+	nestedCheckouts?: NestedCheckoutDisclosure;
 }
 
 /** #3092: diff-scoped classification input for evaluateSecretscanGate. */
@@ -842,6 +848,15 @@ function evaluateSecretscanGate(
 	if (vacuousCoverage) {
 		statistics += `, all ${result.requested_files} requested file(s) skipped by secretscan scan policy (vacuous coverage)`;
 	}
+	// clarify-preflight-readiness (PR #4135 F-2): a DIRECTORY scan excludes
+	// nested independent checkouts from its scope. Disclose that on every
+	// outcome so a green verdict never claims coverage of subtrees it did not
+	// scan. The explicit-files path never emits nested-checkout fields, so
+	// its summary stays byte-identical.
+	const nested = describeNestedCheckouts(result);
+	if (nested.count > 0) {
+		statistics += `, ${nested.note}`;
+	}
 	const passedSummary = classification?.diffScoped
 		? `${statistics}; secretscan green = zero new secrets on changed lines`
 		: statistics;
@@ -853,6 +868,7 @@ function evaluateSecretscanGate(
 				: passedSummary,
 		result,
 		findingsCount,
+		...(nested.count > 0 && { nestedCheckouts: nested }),
 		...(classification && {
 			newFindingsCount: classification.newFindings.length,
 			preexistingFindingsCount: classification.preexistingFindings.length,
@@ -3461,6 +3477,15 @@ export async function runPreCheckBatch(
 				incomplete_paths: scanResult?.incomplete_paths ?? [
 					{ path: '.', reason: 'missing_coverage_metadata' },
 				],
+				// clarify-preflight-readiness: persisted scope disclosure for
+				// a directory scan that excluded nested checkouts (optional,
+				// additive; absent on the explicit-files path).
+				...(secretscanDecision.nestedCheckouts && {
+					nested_checkouts: secretscanDecision.nestedCheckouts.paths,
+					nested_checkouts_count: secretscanDecision.nestedCheckouts.count,
+					nested_checkouts_truncated:
+						secretscanDecision.nestedCheckouts.truncated,
+				}),
 			};
 			await _internals.saveEvidence(
 				directory,

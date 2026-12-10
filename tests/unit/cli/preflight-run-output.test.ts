@@ -42,6 +42,14 @@ const FAKE_KEY = 'fakekey012345678';
 let prePlanDir: string;
 let uncoveredDir: string;
 let coveredDir: string;
+/** Directories actually created by beforeAll (it may throw part-way). */
+const createdDirs: string[] = [];
+
+function createFixtureDir(prefix: string): string {
+	const dir = canonicalMkdtemp(prefix);
+	createdDirs.push(dir);
+	return dir;
+}
 
 beforeAll(() => {
 	if (!fs.existsSync(CLI_JS)) {
@@ -49,16 +57,16 @@ beforeAll(() => {
 			'dist/cli/index.js missing — run `bun run build` before this suite (CI builds before unit tests)',
 		);
 	}
-	prePlanDir = canonicalMkdtemp('preflight-installed-preplan-');
-	uncoveredDir = canonicalMkdtemp('preflight-installed-uncovered-');
-	coveredDir = canonicalMkdtemp('preflight-installed-covered-');
+	prePlanDir = createFixtureDir('preflight-installed-preplan-');
+	uncoveredDir = createFixtureDir('preflight-installed-uncovered-');
+	coveredDir = createFixtureDir('preflight-installed-covered-');
 	buildFixtures();
 });
 
 afterAll(() => {
-	removeTreeWithRetry(prePlanDir);
-	removeTreeWithRetry(uncoveredDir);
-	removeTreeWithRetry(coveredDir);
+	// beforeAll may throw before (or between) the fixture creations; only
+	// remove directories that were actually created.
+	for (const dir of createdDirs.splice(0)) removeTreeWithRetry(dir);
 });
 
 function writeNativeSpec(dir: string): void {

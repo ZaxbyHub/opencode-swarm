@@ -29,6 +29,11 @@ import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 const PIN_NO_PLAN = 'Execution not ready: no Swarm plan found';
 const PIN_INVALID_PLAN =
 	'Execution not ready: Swarm plan is unreadable or invalid';
+/** Pinned req-coverage prerequisite diagnostics (full strings). */
+const PIN_SKIP_NO_PLAN =
+	'Requirement coverage not evaluable before a plan exists: no Swarm plan found';
+const PIN_SKIP_INVALID_PLAN =
+	'Requirement coverage not evaluable: Swarm plan is unreadable or invalid';
 
 /** Focused config: the readiness contract is about plan-dependent checks,
  * so the non-plan checks are skipped to keep the fixtures deterministic.
@@ -153,9 +158,8 @@ describe('Preflight pre-plan readiness', () => {
 		const coverage = findCheck(report, 'req_coverage');
 		// The coverage row is a prerequisite diagnostic, not a coverage result.
 		expect(coverage?.status).toBe('skip');
-		expect(coverage?.message).toContain('not evaluable');
-		expect(coverage?.message).toContain('no Swarm plan found');
-		expect(coverage?.message).not.toContain('missing');
+		expect(coverage?.message).toBe(PIN_SKIP_NO_PLAN);
+		expect(coverage?.details).toEqual({ reason: 'absent' });
 		const evidence = findCheck(report, 'evidence');
 		expect(evidence?.status).toBe('skip');
 		expect(evidence?.message).toContain('No plan found');
@@ -172,6 +176,7 @@ describe('Preflight pre-plan readiness', () => {
 		expect(report.overall).toBe('fail');
 		expect(report.message).toBe(PIN_NO_PLAN);
 		expect(findCheck(report, 'req_coverage')?.status).toBe('skip');
+		expect(findCheck(report, 'req_coverage')?.message).toBe(PIN_SKIP_NO_PLAN);
 		expect(formatPreflightMarkdown(report)).toContain(PIN_NO_PLAN);
 	});
 
@@ -186,8 +191,8 @@ describe('Preflight pre-plan readiness', () => {
 		const coverage = findCheck(report, 'req_coverage');
 		// Plan-dependent, so not evaluated — a diagnostic, not a coverage result.
 		expect(coverage?.status).toBe('skip');
-		expect(coverage?.message).toContain('not evaluable');
-		expect(coverage?.message).toContain('unreadable or invalid');
+		expect(coverage?.message).toBe(PIN_SKIP_INVALID_PLAN);
+		expect(coverage?.details).toEqual({ reason: 'invalid' });
 		expect(formatPreflightMarkdown(report)).toContain(PIN_INVALID_PLAN);
 	});
 
@@ -201,6 +206,54 @@ describe('Preflight pre-plan readiness', () => {
 
 		expect(report.overall).toBe('fail');
 		expect(report.message).toBe(PIN_INVALID_PLAN);
+	});
+
+	// Every plan-store artifact on its own marks an attempted plan: an
+	// unloadable plan.md-only or plan-ledger.jsonl-only store is invalid,
+	// never a clean pre-plan state. (A directory at plan.md is unreadable;
+	// a READABLE plan.md is migrated by loadPlan — see the next test.)
+	test('plan.md-only unreadable store + spec: invalid-plan summary', async () => {
+		writeNativeSpec(testDir);
+		fs.mkdirSync(path.join(testDir, '.swarm', 'plan.md'));
+
+		const report = await runPreflight(testDir, 1, FOCUSED_CONFIG);
+
+		expect(report.overall).toBe('fail');
+		expect(report.message).toBe(PIN_INVALID_PLAN);
+		expect(findCheck(report, 'req_coverage')?.message).toBe(
+			PIN_SKIP_INVALID_PLAN,
+		);
+	});
+
+	test('plan-ledger.jsonl-only unloadable store + spec: invalid-plan summary', async () => {
+		writeNativeSpec(testDir);
+		fs.writeFileSync(
+			path.join(testDir, '.swarm', 'plan-ledger.jsonl'),
+			'{ not json\n',
+		);
+
+		const report = await runPreflight(testDir, 1, FOCUSED_CONFIG);
+
+		expect(report.overall).toBe('fail');
+		expect(report.message).toBe(PIN_INVALID_PLAN);
+		expect(findCheck(report, 'req_coverage')?.message).toBe(
+			PIN_SKIP_INVALID_PLAN,
+		);
+	});
+
+	test('readable legacy plan.md-only store is migrated by loadPlan: not a readiness state', async () => {
+		writeNativeSpec(testDir);
+		fs.writeFileSync(
+			path.join(testDir, '.swarm', 'plan.md'),
+			'# Plan\n\nlegacy\n',
+		);
+
+		const report = await runPreflight(testDir, 1, FOCUSED_CONFIG);
+
+		// loadPlan's legacy migration yields a loaded plan, so the readiness
+		// branch does not fire; plan-dependent checks run normally.
+		expect(report.message).not.toContain('Execution not ready');
+		expect(findCheck(report, 'req_coverage')?.details?.reason).toBeUndefined();
 	});
 
 	test('valid plan + spec + complete coverage: no readiness failure (control)', async () => {

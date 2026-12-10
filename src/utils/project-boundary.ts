@@ -80,22 +80,96 @@ export function hasExplicitProjectBoundary(directory: unknown): boolean {
 	);
 }
 
+/** Prefix git requires at the start of a `.git` pointer file. */
+const GITDIR_POINTER_PREFIX = 'gitdir:';
+
 /**
- * Whether `directory` directly declares independence through a `.git` entry
- * that is a regular file or directory (repository, linked worktree, or
- * submodule declaration) — the `.git` half of the project-root boundary
- * policy (#2127 / AGENTS.md invariant 4). A marker symlink or an
- * inaccessible marker does not opt in; a direct `.opencode` directory does
- * NOT count here (consumers that need the full policy use
- * `hasExplicitProjectBoundary`).
+ * Bounded probe: whether the regular file at `markerPath` (already lstat'd
+ * as `marker`) starts with the `gitdir:` pointer prefix. Reads at most
+ * `GITDIR_POINTER_PREFIX.length` bytes. The open refuses to follow a
+ * swapped-in symlink (O_NOFOLLOW where available) and never blocks on a
+ * swapped-in FIFO (O_NONBLOCK where available); fstat must still name the
+ * same regular file that was lstat'd. Any failure is "not a pointer".
+ */
+function isGitdirPointerFile(markerPath: string, marker: fs.Stats): boolean {
+	const constants = fs.constants as {
+		O_RDONLY: number;
+		O_NOFOLLOW?: number;
+		O_NONBLOCK?: number;
+	};
+	let descriptor: number | null = null;
+	try {
+		descriptor = _internals.openSync(
+			markerPath,
+			constants.O_RDONLY |
+				(constants.O_NOFOLLOW ?? 0) |
+				(constants.O_NONBLOCK ?? 0),
+		);
+		const opened = _internals.fstatSync(descriptor);
+		if (
+			!opened.isFile() ||
+			opened.dev !== marker.dev ||
+			opened.ino !== marker.ino
+		) {
+			return false;
+		}
+		const prefix = Buffer.alloc(GITDIR_POINTER_PREFIX.length);
+		const read = _internals.readSync(descriptor, prefix, 0, prefix.length, 0);
+		return (
+			read === prefix.length &&
+			prefix.toString('utf8') === GITDIR_POINTER_PREFIX
+		);
+	} catch {
+		return false;
+	} finally {
+		if (descriptor !== null) {
+			try {
+				_internals.closeSync(descriptor);
+			} catch {
+				// Best-effort close; the probe result is already decided.
+			}
+		}
+	}
+}
+
+/**
+ * Whether `directory` directly contains a REAL git checkout marker, i.e. it
+ * is a nested independent checkout (repository, linked worktree, or
+ * submodule) rather than an ordinary subdirectory.
+ *
+ * This is deliberately STRICTER than the `.git` half of the project-root
+ * boundary policy (`hasExplicitProjectBoundary`, #2127 / AGENTS.md
+ * invariant 4), which accepts malformed/empty markers as explicit local
+ * opt-ins. Here the answer narrows a security scan (secretscan skips the
+ * subtree), so a marker counts only when it is real, mirroring the
+ * `isRealGitRepository` precedent (`src/commands/close/orchestrator.ts`):
+ * - a regular `.git` FILE whose content starts with `gitdir:` (bounded
+ *   read — a linked worktree or submodule pointer), or
+ * - a `.git` DIRECTORY that directly contains a regular `HEAD` file.
+ * Symlinked markers (or a symlinked `HEAD`), empty or arbitrary `.git`
+ * files, `.git` directories without `HEAD`, and inaccessible markers all
+ * return false, so the subtree stays in the scan (fail-closed for scope).
+ * A direct `.opencode` directory does NOT count here.
  */
 export function hasGitBoundaryMarker(directory: unknown): boolean {
 	if (!isAbsoluteDirectoryInput(directory)) return false;
 
-	return hasLocalBoundaryMarker(directory, {
-		name: '.git',
-		accepts: (stat: fs.Stats) => stat.isFile() || stat.isDirectory(),
-	});
+	const markerPath = path.join(directory, '.git');
+	let marker: fs.Stats;
+	try {
+		marker = _internals.lstatSync(markerPath);
+	} catch {
+		return false;
+	}
+	if (marker.isSymbolicLink()) return false;
+	if (marker.isFile()) return isGitdirPointerFile(markerPath, marker);
+	if (!marker.isDirectory()) return false;
+	try {
+		const head = _internals.lstatSync(path.join(markerPath, 'HEAD'));
+		return !head.isSymbolicLink() && head.isFile();
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -371,6 +445,16 @@ export function resolveProjectRootDecision(
 }
 
 /** Narrow filesystem seam for deterministic marker error tests. */
-export const _internals: { lstatSync: typeof fs.lstatSync } = {
+export const _internals: {
+	lstatSync: typeof fs.lstatSync;
+	openSync: typeof fs.openSync;
+	fstatSync: typeof fs.fstatSync;
+	readSync: typeof fs.readSync;
+	closeSync: typeof fs.closeSync;
+} = {
 	lstatSync: fs.lstatSync,
+	openSync: fs.openSync,
+	fstatSync: fs.fstatSync,
+	readSync: fs.readSync,
+	closeSync: fs.closeSync,
 };
