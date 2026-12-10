@@ -2897,11 +2897,18 @@ export function isUnsettledWorktreeOwner(
  * behavior from its bodies: non-terminal, pending advisory, unfinished coder
  * settlement, unsettled worktree ownership, or admission-active coder owner
  * (mirrors isActiveCoderOwner + init-orphan-recovery's unsettled-worktree
- * predicate so compaction never changes a consumer's view of live state).
+ * predicate so compaction never changes a consumer's view of live state),
+ * or a drivable un-consumed ingestion ({@link hasDrivableUnconsumedIngestion}:
+ * the re-drive ingests from the record's own result body, which a closed
+ * summary drops).
  */
-function isCheckpointLiveRecord(record: BackgroundDelegationRecord): boolean {
+function isCheckpointLiveRecord(
+	record: BackgroundDelegationRecord,
+	now: number = Date.now(),
+): boolean {
 	if (!isTerminal(record.status)) return true;
 	if (record.advisoryInbox?.state === 'pending') return true;
+	if (hasDrivableUnconsumedIngestion(record, now)) return true;
 	// A pending legacy transfer still needs the terminal result body for the
 	// observer's durable replay after the WAL becomes writable again.
 	if (record.legacyCoderSettlementTransfer) return true;
@@ -3348,7 +3355,7 @@ function compactDelegationsLocked(
 	const live: BackgroundDelegationRecord[] = [];
 	const closedCandidates: BackgroundDelegationRecord[] = [];
 	for (const record of folded) {
-		if (isCheckpointLiveRecord(record)) {
+		if (isCheckpointLiveRecord(record, now)) {
 			live.push(record);
 		} else {
 			closedCandidates.push(buildClosedSummary(record) ?? record);
@@ -7395,34 +7402,70 @@ function livenessGiveUpUpdatedAt(record: BackgroundDelegationRecord): number {
 }
 
 /**
- * #4128 (review F-7): may the terminal-closeout re-drive (re)establish this
- * record's parent advisory slot? `reconcileTerminalCloseouts` replays a
- * recovery-set record through the journal-gated pipeline, whose
- * parent_advisory step calls `putPendingBackgroundAdvisory` — which writes a
- * FRESH slot (new `createdAt`) when none exists. Expiring the slot of such a
- * record would therefore resurrect it as checkpoint-live for another whole
- * TTL, with the same eventId also rehomed into `closeoutAdvisories` (double
- * delivery). Such records stay with the re-drive, which is bounded (Z43:
- * orphaned journals are retired, exhausted ones given up — then this
- * predicate releases them). Pure.
+ * #4128 (closeout-critic A): a completed-terminal record whose durable
+ * ingestion has not committed, and that a bounded driver can still ingest.
+ * The ingestion re-drive (the terminal-closeout replay of the Layer-23
+ * recovery set, or the completion observer) ingests from the record's OWN
+ * result body; `buildClosedSummary` drops that body, so compacting such a
+ * record turns the later re-drive into a durable `rejected` ingestion ("no
+ * valid structured verdict"). The hold is bounded by the ingestion's own
+ * termini: a consumed ingestion, an exhausted ingestion budget
+ * ({@link isIngestionRedriveExhausted}), and an ingestion the closeout
+ * give-up abandoned ({@link isIngestionCommitGivenUp}) all release it. A
+ * non-`completed` terminal is never ingested (`claimDelegationIngestion`
+ * refuses it), so it is never held here — an operator-finalized record with a
+ * leftover claim cannot become a permanent hold. Pure.
  */
-function closeoutRedriveMayReestablishAdvisory(
+function hasDrivableUnconsumedIngestion(
 	record: BackgroundDelegationRecord,
 	now: number,
 ): boolean {
+	const ingestion = record.ingestion;
+	if (!ingestion || ingestion.state === 'consumed') return false;
+	if (record.terminalResult?.status !== 'completed') return false;
+	return (
+		!isIngestionRedriveExhausted(record, now) &&
+		!isIngestionCommitGivenUp(record, now)
+	);
+}
+
+/**
+ * #4128 (review F-7, generalized by closeout-critic A/B): does a terminal
+ * re-drive still own this record, so a liveness give-up must leave it alone?
+ *
+ * - A pending terminal closeout ({@link hasPendingTerminalCloseout}) whose
+ *   re-drive gate is neither orphaned nor exhausted: `reconcileTerminalCloseouts`
+ *   will replay it through the journal-gated pipeline. That replay can
+ *   (re)establish the parent advisory slot (`putPendingBackgroundAdvisory`
+ *   writes a FRESH slot when none exists — an expired slot would resurrect as
+ *   checkpoint-live for another whole TTL, with the same eventId also rehomed
+ *   into `closeoutAdvisories`), can re-create an abandoned coder settlement
+ *   (`claimCoderSettlement` builds a fresh `pending` one), and ingests from
+ *   the record's result body.
+ * - A drivable un-consumed ingestion ({@link hasDrivableUnconsumedIngestion}).
+ *
+ * Bounded: the re-drive retires orphaned journals and gives exhausted ones
+ * up (then this predicate releases the record), and the ingestion hold ends
+ * at the ingestion's own termini. Pure.
+ */
+function terminalRedriveOwnsRecord(
+	record: BackgroundDelegationRecord,
+	now: number,
+): boolean {
+	if (hasDrivableUnconsumedIngestion(record, now)) return true;
 	if (!hasPendingTerminalCloseout(record)) return false;
 	const gate = closeoutRedriveGate(record, now);
-	if (gate === 'orphaned' || gate === 'exhausted') return false;
-	// No journal yet: the replay initializes one with every step pending.
-	// A journal without the step: the replay may upsert it as pending.
-	const step = record.closeout?.steps.parent_advisory;
-	return step === undefined || step.state === 'pending';
+	return gate !== 'orphaned' && gate !== 'exhausted';
 }
 
 export interface ExpireStaleTerminalAdvisoriesResult {
 	/** Slots cleared this pass (rehomed + droppedAtCap). */
 	expired: number;
-	/** Slots whose body now lives in `closeoutAdvisories` (still deliverable). */
+	/**
+	 * Slots whose body was rehomed into `closeoutAdvisories`: deliverable
+	 * only until compaction evicts the closed summary under byte-budget
+	 * pressure (possibly in this same pass) — not a delivery guarantee.
+	 */
 	rehomed: number;
 	/** Slots cleared WITHOUT a rehome because the list was full (cap 4). */
 	droppedAtCap: number;
@@ -7461,9 +7504,14 @@ export interface ExpireStaleTerminalAdvisoriesResult {
  *   append keeps the record's pre-disposal age ({@link livenessGiveUpUpdatedAt}).
  *
  * Skipped: records with a pending legacy coder-settlement transfer (the Z43
- * legacy replay owns their advisory lifecycle end-to-end), and records whose
- * closeout re-drive could re-establish the slot
- * ({@link closeoutRedriveMayReestablishAdvisory}).
+ * legacy replay owns their advisory lifecycle end-to-end), and records a
+ * terminal re-drive still owns ({@link terminalRedriveOwnsRecord}: a pending
+ * closeout whose re-drive gate is neither orphaned nor exhausted — the replay
+ * could re-establish the slot or ingest from the body — or a drivable
+ * un-consumed ingestion). Closeout-critic A: expiring a Layer-23 record
+ * (parent_advisory done, ingestion_commit pending) released its last
+ * checkpoint hold, the same pass compacted it into a body-less closed
+ * summary, and the re-drive then committed a durable `rejected` ingestion.
  *
  * Bounded to `maxRecords` expiries per pass (default
  * {@link DEFAULT_MAINTENANCE_BATCH}). Every per-record guard — including the
@@ -7515,7 +7563,7 @@ export async function expireStaleTerminalAdvisories(
 						record.legacyCoderSettlementTransfer ||
 						now - inbox.createdAt < ttlMs ||
 						(inbox.preparation?.leaseExpiresAt ?? 0) > now ||
-						closeoutRedriveMayReestablishAdvisory(record, now)
+						terminalRedriveOwnsRecord(record, now)
 					) {
 						continue;
 					}
@@ -7591,7 +7639,7 @@ export async function expireStaleTerminalAdvisories(
 	}
 	if (result.expired > 0) {
 		logger.warn(
-			`[background] expired ${result.expired} stale terminal advisory slot(s); the records can now leave the live checkpoint. Rehomed to the bounded closeout advisory list: ${result.rehomed}${
+			`[background] expired ${result.expired} stale terminal advisory slot(s); the records can now leave the live checkpoint. Rehomed to the bounded closeout advisory list (deliverable only until compaction evicts the closed summary under byte-budget pressure, possibly in this same pass): ${result.rehomed}${
 				result.rehomed > 0
 					? ` (${nameLivenessGiveUpIds(result.rehomedCorrelationIds)})`
 					: ''
@@ -7688,7 +7736,10 @@ export interface AbandonUnclaimableCoderSettlementsResult {
  * the pass's warning — never counted as announced. The append keeps the
  * record's pre-disposal age ({@link livenessGiveUpUpdatedAt}). Worktree
  * owners are skipped: `isUnsettledWorktreeOwner`/orphan cleanup owns that
- * liveness until the worktree itself is settled. Batch bound, pre-slice
+ * liveness until the worktree itself is settled. Records a terminal re-drive
+ * still owns ({@link terminalRedriveOwnsRecord}) are skipped too
+ * (closeout-critic B): the replay's `claimCoderSettlement` would re-create the
+ * settlement this pass just dropped. Batch bound, pre-slice
  * guards, and fail-open semantics match {@link expireStaleTerminalAdvisories}.
  */
 export async function abandonUnclaimableCoderSettlements(
@@ -7731,7 +7782,8 @@ export async function abandonUnclaimableCoderSettlements(
 						record.coderSettlement.state === 'settled' ||
 						record.worktree ||
 						record.legacyCoderSettlementTransfer ||
-						now - record.coderSettlement.updatedAt < ttlMs
+						now - record.coderSettlement.updatedAt < ttlMs ||
+						terminalRedriveOwnsRecord(record, now)
 					) {
 						continue;
 					}
@@ -11585,8 +11637,9 @@ export async function maintainBackgroundDelegations(
 	// so compaction skipped forever (lastUncertainty since 2026-11-30,
 	// closedSummaries: 0). Both get a bounded, visible give-up here; the
 	// records then leave the live checkpoint and the over-budget skip
-	// unblocks. Runs before the closeout reconcile so a record this phase
-	// releases is no longer re-driven as a recovery-set member.
+	// unblocks. Runs before the closeout reconcile; both phases skip every
+	// record a terminal re-drive still owns (terminalRedriveOwnsRecord), so a
+	// give-up never races the replay that follows in this same pass.
 	// Both phases fail open internally (each catches its own lock/store
 	// errors and reports them), so nothing here can throw. Facts: ONE summary
 	// fact per non-empty disposition per phase (review F-10), with a distinct
