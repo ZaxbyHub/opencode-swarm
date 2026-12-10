@@ -143,6 +143,12 @@ function crashingCommitSeam() {
  * durable coordination row — the typed r14 writers can no longer produce this
  * shape (same sanctioned raw-SQL pattern as the legacy-deadline-read fixture).
  * This is exactly the durable state an upgraded installation replays.
+ *
+ * `lastReason` must go with it: a genuine pre-r14/pre-#4066 consumed row
+ * never carried one (the pre-phase-2 writer never persisted it on consumed
+ * commits), and a consumed outcome-less row WITH one is exactly the shape
+ * the schema refinement refuses — leaving it behind would fail the legacy
+ * record closed before the replay arm could exercise its fail-closed path.
  */
 function stripIngestionOutcome(directory: string, correlationId: string): void {
 	const db = getProjectDb(directory);
@@ -160,6 +166,7 @@ function stripIngestionOutcome(directory: string, correlationId: string): void {
 		throw new Error('stripIngestionOutcome: record is not consumed');
 	}
 	delete payload.ingestion.outcome;
+	delete payload.ingestion.lastReason;
 	db.run(
 		`UPDATE coordination_state SET payload = ?
 		 WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,

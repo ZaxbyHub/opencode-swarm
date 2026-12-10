@@ -4,6 +4,11 @@ import { readRepoFile as read, section } from './skill-text';
 const OPENCODE_SKILL = '.opencode/skills/orchestrating-subagents/SKILL.md';
 const CLAUDE_SKILL = '.claude/skills/orchestrating-subagents/SKILL.md';
 
+// A host-specific type name may appear only inside an "(in ZCode, ...)" clause
+// with no nested parentheses.
+const withoutZcodeClauses = (text: string): string =>
+	text.replace(/\(in ZCode, [^()]*\)/g, '');
+
 describe('issue #3960 AC2 — pinned reviewer agent type in orchestrating-subagents', () => {
 	const raw = read(OPENCODE_SKILL);
 	const roleSection = section(raw, '## Role → tier mapping');
@@ -52,7 +57,22 @@ describe('issue #3960 AC2 — pinned reviewer agent type in orchestrating-subage
 	});
 
 	test('stays host-neutral and keeps .claude mirror byte-identical', () => {
-		expect(raw).not.toContain('swarm-reviewer');
+		expect(withoutZcodeClauses(raw)).not.toContain('swarm-reviewer');
 		expect(read(CLAUDE_SKILL)).toBe(raw);
+	});
+
+	test('the host-neutral check ignores only an "(in ZCode, ...)" clause', () => {
+		expect(
+			withoutZcodeClauses('type (in ZCode, `swarm-reviewer`), fresh'),
+		).not.toContain('swarm-reviewer');
+		expect(withoutZcodeClauses('type `swarm-reviewer`, fresh')).toContain(
+			'swarm-reviewer',
+		);
+		expect(
+			withoutZcodeClauses('type (in Claude, `swarm-reviewer`), fresh'),
+		).toContain('swarm-reviewer');
+		expect(
+			withoutZcodeClauses('(in ZCode, a (nested) `swarm-reviewer`)'),
+		).toContain('swarm-reviewer');
 	});
 });

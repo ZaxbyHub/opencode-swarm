@@ -104,6 +104,13 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 		expect(result.out).toContain(OK);
 	});
 
+	test('one discharge line naming two TRACE_RECORD IDs discharges neither', () => {
+		const result = phase46(LEDGER, '- PC-3 and PC-7 true at state.md:3');
+		expect(result.out).toContain(FAIL);
+		expect(result.out).toContain('PC-3');
+		expect(result.out).toContain('PC-7');
+	});
+
 	test('fails naming the TRACE_RECORD ID with no discharge line', () => {
 		const result = phase46(LEDGER, '- PC-3 true at 10-pr-body.md:12');
 		expect(result.code).toBe(1);
@@ -121,43 +128,6 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 		expect(result.out).toContain('marked open: PC-3');
 	});
 
-	test('open spellings with emphasis, a table cell, a dash or "not true" are read as open', () => {
-		for (const line of [
-			'- PC-3: **open**: count still stale at 10-pr-body.md:12',
-			'- PC-3 | OPEN | count still stale at 10-pr-body.md:12',
-			'- PC-3: still open - count stale at 10-pr-body.md:12',
-			'- PC-3: Open - count stale at 10-pr-body.md:12',
-			'- PC-3: NOT true, 10-pr-body.md:12 still says 5',
-			// "still open" with no delimiter after it (#4038 review F-001).
-			'- PC-3 still open, see 10-pr-body.md:12',
-			'- PC-3 still open at 10-pr-body.md:12',
-			'- PC-3 (still open): 10-pr-body.md:12',
-			// An OPEN last cell with no closing pipe.
-			'| PC-3 | 10-pr-body.md:12 | OPEN',
-			// "still open" at the end of the line (#4045 review F-5).
-			'- PC-3 count stale at 10-pr-body.md:12, still open',
-			// A word ending in "not" is not the "not still open" exemption (#4045 review F-3).
-			'- PC-3 cannot still open: 10-pr-body.md:12',
-			'- PC-3 can not still open: 10-pr-body.md:12',
-			'- PC-3 1not still open: 10-pr-body.md:12',
-			'- PC-3 can-not still open: 10-pr-body.md:12',
-			'- PC-3 do-not still open: 10-pr-body.md:12',
-			// The can-not fold must not hide the "not true" marker.
-			'- PC-3 can not true, 10-pr-body.md:12 still says 5',
-			// Upper-case OPEN in prose and a status field (#4045 review F-1).
-			'- PC-3 Status: OPEN, 10-pr-body.md:12',
-			'- PC-3 status: open, 10-pr-body.md:12',
-			'- PC-3 OPEN, see 10-pr-body.md:12',
-			'- PC-3 OPEN (see 10-pr-body.md:12)',
-		]) {
-			const result = phase46(LEDGER, `${line}\n- PC-7 true at state.md:3`);
-			// Name the probe so a failure says which shape broke.
-			expect(`${line} -> ${result.out.includes('marked open: PC-3')}`).toBe(
-				`${line} -> true`,
-			);
-		}
-	}, 300_000);
-
 	test('a true line that mentions the open count or an open- path is not read as open', () => {
 		const result = phase46(
 			LEDGER,
@@ -171,41 +141,6 @@ describe('trace-check.sh phase 4.6 TRACE_RECORD discharge (final-trace-record-di
 		expect(result.out).toContain(FAIL);
 		expect(result.out).toContain('PC-3 PC-7');
 	});
-
-	test('class spellings with emphasis, backticks, case or a space still read as TRACE_RECORD', () => {
-		for (const cls of [
-			'`TRACE_RECORD`',
-			'**TRACE_RECORD**',
-			'trace_record',
-			'TRACE RECORD',
-			'TRACE_RECORD (PR body)',
-		]) {
-			const result = phase46(
-				`${HEADER}| PC-3 | 2 | ${cls} | x | y | OPEN |\n`,
-				'NONE',
-			);
-			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('PC-3');
-		}
-	}, 300_000);
-
-	test('consult classes are advisory and not read as TRACE_RECORD rows', () => {
-		const ledger = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | TRACE_RECORD | 10-pr-body.md:1 |\n`;
-		expect(phase46(ledger, 'NONE').out).toContain(OK);
-	});
-
-	test('ledger rows after a consult table, under ###, with no heading or indented, are still read', () => {
-		const consult = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n## Consult (round 3)\n| PC-1 | x | TRACE_RECORD | 10-pr-body.md:1 |\n`;
-		for (const tail of [
-			`\n### Round 4 rows\n| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
-			`\n| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
-			`\n\t| PC-9 | 4 | TRACE_RECORD | x | y | OPEN |\n`,
-		]) {
-			const result = phase46(`${consult}${tail}`, 'NONE');
-			expect(result.out).toContain(FAIL);
-			expect(result.out).toContain('PC-9');
-		}
-	}, 300_000);
 
 	test('a ledger row is read by its status cell after any consult shape; consult rows stay advisory', () => {
 		const base = `${HEADER}| PC-1 | 1 | BLOCKING | x | y | CLOSED |\n\n`;

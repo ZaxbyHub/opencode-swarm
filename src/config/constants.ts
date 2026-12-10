@@ -476,7 +476,7 @@ export const SUMMARIZER_EXEMPT_TOOL_NAMES = [
 // omitted so it inherits the OpenCode UI model selection.
 // v7.189 (#3022): rotated off opencode/minimax-m2.5-free and opencode/gpt-5-nano
 // (both dropped from the zen keyless roster — `Model unavailable` at first
-// delegation). New ids verified keyless-live 2026-10-02 on @opencode/cli 2.0.21
+// delegation). #4084 refreshed keyless verification on OpenCode 2.3.2.
 // (see tests/fixtures/opencode-zen-keyless-roster.json + the roster-guard test
 // for the refresh procedure).
 export const DEFAULT_MODELS: Record<string, string> = {
@@ -484,7 +484,7 @@ export const DEFAULT_MODELS: Record<string, string> = {
 	explorer: 'opencode/big-pickle',
 
 	// Pipeline agents — differentiated models for writing vs reviewing
-	coder: 'opencode/nemotron-3-ultra-free',
+	coder: 'opencode/nemotron-3.5-lightning-free',
 	reviewer: 'opencode/big-pickle',
 	test_engineer: 'opencode/mimo-v2.6-flash-free',
 
@@ -531,7 +531,7 @@ export const DEFAULT_AGENT_CONFIGS: Record<
 	{ model: string; fallback_models: string[] }
 > = {
 	coder: {
-		model: 'opencode/nemotron-3-ultra-free',
+		model: 'opencode/nemotron-3.5-lightning-free',
 		fallback_models: ['opencode/mimo-v2.6-flash-free', 'opencode/big-pickle'],
 	},
 	reviewer: {

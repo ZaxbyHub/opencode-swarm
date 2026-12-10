@@ -211,7 +211,7 @@ export function resolveLineageSalt(): string {
  *
  * SCOPE of the AC3 claim: `cohortRef` and `worktreeRef` are computed only when a
  * caller supplies `cohortLabel` / `worktreeId` to `initObservability`. The sole
- * production caller (`src/index.ts:732-744`) supplies neither, so both are
+ * production caller (`src/index.ts:1691-1703`) supplies neither, so both are
  * `undefined` in every real run today; AC3 is asserted at unit level against
  * this API, not against a production emission path.
  *

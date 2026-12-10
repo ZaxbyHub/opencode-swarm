@@ -1,5 +1,82 @@
 # Changelog
 
+## [7.207.6](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.5...v7.207.6) (2026-12-10)
+
+
+### Bug Fixes
+
+* **background:** announce legacy-settlement give-up and unify abandoned-ingestion text ([c27eb6a](https://github.com/ZaxbyHub/opencode-swarm/commit/c27eb6a53331fa76fd4bd00a1528ad30c2bdef46))
+* **background:** bound the terminal-closeout re-drive churn ([006cf4d](https://github.com/ZaxbyHub/opencode-swarm/commit/006cf4d2a4a9a38cb7fb5bc192b28868ee634ace))
+* **background:** floor, give-up advisory, stale-sweep journal drop, legacy replay bound ([b7105af](https://github.com/ZaxbyHub/opencode-swarm/commit/b7105af05d291ea9268739024b42ae4db44a45ed))
+* **background:** make the re-drive floor symmetric and its stamp monotonic ([bef0698](https://github.com/ZaxbyHub/opencode-swarm/commit/bef0698b2ba08deaef12601fb3688909f178dea3))
+* **background:** re-check the re-drive floor under the store lock ([f225448](https://github.com/ZaxbyHub/opencode-swarm/commit/f2254482816ddbddfc555e8e6bf72521eb395ac8))
+
+## [7.207.5](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.4...v7.207.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* address swarm-pr-review findings ([#4119](https://github.com/ZaxbyHub/opencode-swarm/issues/4119)) ([d63cf5d](https://github.com/ZaxbyHub/opencode-swarm/commit/d63cf5d24d20935e6dd60ac44c0cf9d5e365930e))
+* address swarm-pr-review findings ([#4120](https://github.com/ZaxbyHub/opencode-swarm/issues/4120)) ([8fded28](https://github.com/ZaxbyHub/opencode-swarm/commit/8fded2826fb0cd8058147c74548eb71a32bd446c))
+* address swarm-pr-review findings ([#4121](https://github.com/ZaxbyHub/opencode-swarm/issues/4121)) ([f92682a](https://github.com/ZaxbyHub/opencode-swarm/commit/f92682adaf5a47d8ef97793c21789d664eac81ee))
+* **background:** bound park-to-apply latency with a scheduled reconcile ([7a30578](https://github.com/ZaxbyHub/opencode-swarm/commit/7a305783990af730de4ea663214ba7f01f529286))
+* **background:** bound park-to-apply latency with a scheduled reconcile ([6e547a9](https://github.com/ZaxbyHub/opencode-swarm/commit/6e547a9758ee8d2323ea6985ca4f69539507a942))
+* **host/v2:** parse the OpenCode 2.4 background-result completion wrapper ([bc07c69](https://github.com/ZaxbyHub/opencode-swarm/commit/bc07c6951e29fff3120dc5e4d40b7cc7e749157a))
+* **host/v2:** parse the OpenCode 2.4 background-result completion wrapper ([005eecb](https://github.com/ZaxbyHub/opencode-swarm/commit/005eecb674227742ae23bb81d916e6251b4115dd))
+* **issue-tracer:** pin gate role agent types and validate the dispatch record ([06ac19d](https://github.com/ZaxbyHub/opencode-swarm/commit/06ac19db464b64b118916d800be6199f1a033269))
+* **release:** verify archived evidence and packaged publication ([1c8265e](https://github.com/ZaxbyHub/opencode-swarm/commit/1c8265e1891120ccb0cba14cc3cac76a1e5aa7e2))
+* skip follow-up reconcile when the runner was disposed mid-pass ([#4121](https://github.com/ZaxbyHub/opencode-swarm/issues/4121)) ([81a7f5a](https://github.com/ZaxbyHub/opencode-swarm/commit/81a7f5ad620d99cb67e150dc63976f7f88c1ee59))
+* **workflow:** retry circuit does not consume content budget on infra failures ([07ba3cc](https://github.com/ZaxbyHub/opencode-swarm/commit/07ba3cc1c9a06f5827b45316560a665b0b2257b6))
+* **workflow:** retry circuit does not consume content budget on infra failures ([9301c26](https://github.com/ZaxbyHub/opencode-swarm/commit/9301c26284dd6bbc3441216fcf416423cc6912a2))
+
+## [7.207.4](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.3...v7.207.4) (2026-12-09)
+
+
+### Bug Fixes
+
+* **background:** durable native-subagent completion application ([#4094](https://github.com/ZaxbyHub/opencode-swarm/issues/4094)) ([8cd16d3](https://github.com/ZaxbyHub/opencode-swarm/commit/8cd16d38f3bd3bd5000a6a1fc6ec90c0d629f2bf))
+
+## [7.207.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.2...v7.207.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* **guardrails:** check link commands in the form bash and cmd.exe deliver ([dbc4d6f](https://github.com/ZaxbyHub/opencode-swarm/commit/dbc4d6f38c56b3f8977d25893f1ceb2d3db9bef6))
+
+## [7.207.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.1...v7.207.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **ci:** group repeated merge-queue flake incidents ([7c45bec](https://github.com/ZaxbyHub/opencode-swarm/commit/7c45bec71174a09f87540931b95a6354da4d9b3f))
+* **ci:** preserve flake reporting with partial run metadata ([37b479e](https://github.com/ZaxbyHub/opencode-swarm/commit/37b479e987a4fc15e7c8b6abb9fd2449ab73de0e))
+
+## [7.207.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.0...v7.207.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **observability:** flip phase-2 terminal ingestion reason persistence ([#4070](https://github.com/ZaxbyHub/opencode-swarm/issues/4070)) ([a8ef95e](https://github.com/ZaxbyHub/opencode-swarm/commit/a8ef95e10cbac28b5e5d99a03ac3d7a4defa285b))
+* session-scope Stage-B durable route evidence across continuation heads ([3fd7a10](https://github.com/ZaxbyHub/opencode-swarm/commit/3fd7a10945157da4732643aff308c187bc3bea03))
+* **stage-b:** fence superseded heads and session-scope every route consumer ([34dc5d2](https://github.com/ZaxbyHub/opencode-swarm/commit/34dc5d2e46424b903069d896a052e21f28135fbf))
+
+## [7.207.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.2...v7.207.0) (2026-12-07)
+
+
+### Features
+
+* **config:** add human-only project backup restore ([6a8c920](https://github.com/ZaxbyHub/opencode-swarm/commit/6a8c920d7e5ec85bbebbd4812c3f42ffb56e5f00))
+
+
+### Bug Fixes
+
+* bound native settlement proof and clarify tracking refusal ([6de81f0](https://github.com/ZaxbyHub/opencode-swarm/commit/6de81f0a9522cbe041e48aef8c1d5887984434bb))
+* **issue-tracer:** close CARRY discharge fail-opens left after [#4021](https://github.com/ZaxbyHub/opencode-swarm/issues/4021) ([dacf4e2](https://github.com/ZaxbyHub/opencode-swarm/commit/dacf4e2252e50fa20c15ccf66f5ebb30efec6841))
+* refresh OpenCode v2 host contract to 2.4.3 ([b314c21](https://github.com/ZaxbyHub/opencode-swarm/commit/b314c2167073fc18940524c94eea3f0f6b9d6992))
+* require full unborn task scope and clarify status help ([7e3b903](https://github.com/ZaxbyHub/opencode-swarm/commit/7e3b9033f5f3599bf615ba8b8da8953b1a09271c))
+* restore fresh OpenCode 2.3 task completion ([a4b956b](https://github.com/ZaxbyHub/opencode-swarm/commit/a4b956b259a37a9e202d42a2f94652dfb0a269d3))
+* restore fresh OpenCode 2.3 task completion ([817bd00](https://github.com/ZaxbyHub/opencode-swarm/commit/817bd0038439395051f3078bfee995e3e414081f))
+
 ## [7.206.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.206.1...v7.206.2) (2026-12-06)
 
 

@@ -208,7 +208,7 @@ fi
 if [ ! -e "$state_file" ]; then
   cat > "$state_file" <<EOF
 # Trace State: $slug
-protocol: 3.0.0
+protocol: 3.1.0
 phase: 0
 tier: unset
 classification: unset
@@ -221,6 +221,7 @@ handshake: unset
 tools: none
 merge: not-applicable
 next-action: unset
+<!-- gate-types: plan-critic=<type> implementation-review=<type> final-critic=<type> -->
 
 ## Gates
 | gate | verdict | reviewed-commit | tree-id | artifact |

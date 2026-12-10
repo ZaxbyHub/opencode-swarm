@@ -70,7 +70,8 @@ import {
 import {
 	isLegacyTaskGateRequirementsChain,
 	readTaskGateRequirementsReceiptsSync,
-	routeEvidenceFromTaskGateRequirements,
+	sessionRouteEvidenceFromTaskGateRequirements,
+	type TaskGateRequirementsReceipt,
 } from '../evidence/task-gate-requirements.js';
 import { isReadOnlyTool } from '../full-auto/policy';
 import {
@@ -121,7 +122,10 @@ import {
 	type ReviewRouteEvidence,
 	type ReviewRouteRecord,
 } from '../review/routing-enforcement.js';
-import { isStageBRouteCompleteAtSettlement } from '../review/stage-b-route-settlement.js';
+import {
+	isStageBRouteCompleteAtSettlement,
+	stageBRouteSupersessionReason,
+} from '../review/stage-b-route-settlement.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity';
 import {
 	canonicalWorkspaceIdentity,
@@ -4157,7 +4161,10 @@ export function createDelegationGateHook(
 	config: PluginConfig,
 	directory: string,
 	registeredAgents?: Record<string, { model?: unknown; mode?: unknown }>,
-	options?: { subagentDialect?: V2SubagentDialect },
+	options?: {
+		subagentDialect?: V2SubagentDialect;
+		backgroundSubagentsEnabled?: boolean;
+	},
 ): {
 	messagesTransform: (
 		input: Record<string, never>,
@@ -4202,19 +4209,15 @@ export function createDelegationGateHook(
 		((config.hooks as Record<string, unknown> | undefined)
 			?.delegation_max_chars as number | undefined) ?? 4000;
 
-	// Opt-in background-subagent support. The core initializes the separate
-	// backgroundCompletionObserver only when config.hooks.background_subagents
-	// is explicitly true. The dispatch gate MUST use that exact condition too:
-	// inferring the flag from the v2 host would persist a pending delegation
-	// without ANY enabled observer to consume its terminal event.
+	// Plugin initialization supplies the same effective flag to the gate and
+	// observer. Direct callers keep the config flag as their default.
 	// PR 3922: the v2 host mode is the captured, immutable per-setup dialect
 	// (bound once from the host version), not a per-directory registry read —
 	// unknown/omitted values stay legacy (foreground semantics).
 	const nativeV2AsyncSubagents = options?.subagentDialect === 'native-2.3';
-	const configuredBackgroundSubagents = (
-		config.hooks as Record<string, unknown> | undefined
-	)?.background_subagents;
-	const backgroundSubagentsEnabled = configuredBackgroundSubagents === true;
+	const backgroundSubagentsEnabled =
+		options?.backgroundSubagentsEnabled ??
+		config.hooks?.background_subagents === true;
 	const backgroundPendingTimeoutMs =
 		(((config.hooks as Record<string, unknown> | undefined)
 			?.background_pending_timeout_minutes as number | undefined) ?? 30) *
@@ -5373,9 +5376,9 @@ export function createDelegationGateHook(
 			if (nativeV2AsyncSubagents) {
 				throw new Error(
 					'SWARM_V2_NATIVE_ASYNC_REQUIRES_TRACKING: OpenCode 2.3.x always launches native subagents in the background. ' +
-						'Explicit hooks.background_subagents=false disables durable completion tracking. ' +
-						'Set hooks.background_subagents=true in the effective Swarm configuration, ' +
-						'then restart OpenCode so BOTH the gate and backgroundCompletionObserver are initialized; ' +
+						'Durable completion tracking is disabled for this session. ' +
+						'Remove an explicitly set hooks.background_subagents=false or set it to true. ' +
+						'If Swarm reported a configuration error, repair it. Restart OpenCode before retrying; ' +
 						'the dispatch was not started.',
 				);
 			}
@@ -8295,28 +8298,36 @@ export function createDelegationGateHook(
 													return false;
 												}
 											})();
-										const existingRouteEvidence = (() => {
-											// Pending reservations own capacity but never satisfy
-											// completeness. Durable siblings remain visible even
-											// after the first post-restart live binding settles.
-											const live = getSettledStageBRouteEvidence(
-												session,
+										// Pending reservations own capacity but never satisfy
+										// completeness. Durable siblings remain visible even
+										// after the first post-restart live binding settles.
+										// The durable view is scoped to THIS parent session:
+										// rows other parent sessions appended to the
+										// task-scoped chain (session-continuation heads) would
+										// fail this session-bound admission with
+										// ROUTE_RECEIPT_SESSION_MISMATCH and drop the verdict.
+										const liveRouteEvidence = getSettledStageBRouteEvidence(
+											session,
+											taskId,
+										);
+										let settlementChain: TaskGateRequirementsReceipt[] | null =
+											null;
+										let existingRouteEvidence = liveRouteEvidence;
+										try {
+											settlementChain = readTaskGateRequirementsReceiptsSync(
+												directory,
 												taskId,
 											);
-											try {
-												return mergeStageBRouteEvidence(
-													live,
-													routeEvidenceFromTaskGateRequirements(
-														readTaskGateRequirementsReceiptsSync(
-															directory,
-															taskId,
-														),
-													),
-												);
-											} catch {
-												return live;
-											}
-										})();
+											existingRouteEvidence = mergeStageBRouteEvidence(
+												liveRouteEvidence,
+												sessionRouteEvidenceFromTaskGateRequirements(
+													settlementChain,
+													input.sessionID,
+												),
+											);
+										} catch {
+											existingRouteEvidence = liveRouteEvidence;
+										}
 										const prospectiveRouteEvidence = routeBinding
 											? [
 													// Same-identity supersede (the Stage-B re-dispatch
@@ -8446,6 +8457,33 @@ export function createDelegationGateHook(
 												callID: input.callID,
 												reasonClass: 'route_blocked',
 												detail: `route receipt blocked: ${routeDecision.reason ?? 'unknown reason'}`,
+												drops: stageBSettlementDrops,
+											});
+											continue;
+										}
+										// Supersession fence: the session-scoped view above
+										// also hides a LATER head's rows from this session, so
+										// a superseded head's verdict would otherwise be
+										// admitted over the later head's settled gates.
+										const supersededReason =
+											routeEnforcementEnabled && routeBinding && settlementChain
+												? stageBRouteSupersessionReason({
+														directory,
+														sessionId: input.sessionID,
+														taskId,
+														receipts: settlementChain,
+													})
+												: null;
+										if (supersededReason) {
+											logger.warn(
+												`[delegation-gate] Stage B route receipt superseded ${taskId}: ${supersededReason}`,
+											);
+											warnStageBSettlementDropped(session, {
+												taskId,
+												agent: targetAgent,
+												callID: input.callID,
+												reasonClass: 'route_blocked',
+												detail: `route receipt superseded: ${supersededReason}`,
 												drops: stageBSettlementDrops,
 											});
 											continue;

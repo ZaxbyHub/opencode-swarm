@@ -1,13 +1,13 @@
 /**
  * Vendored structural types for the OpenCode 2 plugin API.
  *
- * Provenance: distilled from `@opencode/plugin@2.3.0`
+ * Provenance: distilled from `@opencode/plugin@2.4.3`
  * `dist/promise/{plugin,registration,tool,session,worktree,command,agent,event,storage,app,options}.d.ts`
- * and `@opencode/schema@2.3.0` `dist/{tool,agent,location}.d.ts`,
- * `@opencode/client@2.3.0` `dist/promise/generated/{client,types}.d.ts`,
+ * and `@opencode/schema@2.4.3` `dist/{tool,agent,location}.d.ts`,
+ * `@opencode/client@2.4.3` `dist/promise/generated/{client,types}.d.ts`,
  * `@opencode/ai` `dist/schema/messages.d.ts` (fetched 2026-10-09, issues #3004 / #3169;
  * the 2.3.0 refresh verified the drifted declarations against the tagged tarballs —
- * issues #3732 / #3552; see the actual-alias probe evidence in that trace).
+ * issues #3732 / #3552). Issue #4010 reconciled the 2.4.3 corpus and adapter.
  * Structural only — deliberately no runtime dependency on `@opencode/plugin`.
  *
  * Flattening note: the client's Effect-generated input types express optional fields as
@@ -26,8 +26,8 @@
  *
  * Only the surfaces this adapter consumes are typed. Unknown fields are
  * intentionally left off; the adapter never relies on their absence.
- * Upstream: @opencode/plugin@2.3.0, @opencode/schema@2.3.0 and
- * @opencode/client@2.3.0 (MIT, sst/opencode).
+ * Upstream: @opencode/plugin@2.4.3, @opencode/schema@2.4.3 and
+ * @opencode/client@2.4.3 (MIT, sst/opencode).
  */
 
 import type { V2SubagentDialect } from './native-async-mode';
@@ -148,6 +148,10 @@ export interface V2ToolDomain {
 
 export interface V2ToolHookInput {
 	readonly tool: string;
+	/** Required upstream in 2.4.3, absent on older hosts. */
+	readonly codemode?: boolean;
+	/** Descriptor supplied by newer hosts. The adapter does not inspect it. */
+	readonly info?: unknown;
 	readonly sessionID: string;
 	readonly agent: unknown;
 	readonly messageID: string;
@@ -265,10 +269,15 @@ export interface V2SessionModelResolve {
 }
 
 /**
- * @2.3.0 `SessionIdleBackground` — background work still running for the idle Session
+ * @2.4.3 `SessionIdleBackground` — background work still running for the idle Session
  * or one of its descendants; `sessionID` names the owning Session.
  */
 export type V2SessionIdleBackground =
+	| {
+			readonly kind: 'codemode';
+			readonly sessionID: string;
+			readonly jobID: string;
+	  }
 	| {
 			readonly kind: 'shell';
 			readonly sessionID: string;
@@ -287,10 +296,15 @@ export type V2SessionIdleBackground =
 			readonly sessionID: string;
 			readonly path: string;
 			readonly model: string;
+	  }
+	| {
+			readonly kind: 'video';
+			readonly sessionID: string;
+			readonly path: string;
 	  };
 
 /**
- * @2.3.0 `SessionIdle` (`experimental.idle` payload): runs when a Session finishes
+ * `SessionIdle` (`experimental.idle` payload): runs when a Session finishes
  * model work with no pending input, just before it goes idle. Semantically distinct
  * from the v1 `session.idle` event the adapter already translates
  * (src/host/v2/events.ts): the hook carries background-work state and runs on a

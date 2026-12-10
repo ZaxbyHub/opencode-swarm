@@ -67,6 +67,7 @@ These are invoked as `/swarm <subcommand>`, NOT as bare `/subcommand`. The list 
 
 - `/swarm diagnose` / `/swarm diagnosis` — run health check on swarm state (`diagnosis` is a deprecated alias)
 - `/swarm config doctor` — run config doctor checks
+- `/swarm config restore` — restore a verified project config backup (human-only)
 - `/swarm config-doctor` — deprecated alias for `/swarm config doctor`
 - `/swarm doctor` — deprecated alias for `/swarm config doctor`
 - `/swarm doctor tools` — run tool registration coherence check

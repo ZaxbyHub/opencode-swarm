@@ -117,3 +117,47 @@ export function isQuotaError(signal: string): boolean {
 export function isStickyModelError(signal: string): boolean {
 	return MODEL_UNAVAILABLE_PATTERN.test(signal) || isQuotaError(signal);
 }
+
+/** Network-level transient codes/phrases (provider connection died mid-dispatch). */
+const INFRA_NETWORK_PATTERN =
+	/\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN)\b|\bconnection[\s_-]+(?:refused|reset|timed[\s_-]?out|timeout|lost)\b|\bnetwork[\s_-]+connection[\s_-]+lost\b|\bbroken[\s_-]+pipe\b|\bdns[\s_-]+(?:resolution[\s_-]+)?fail|\bname[\s_-]+not[\s_-]+resolved\b/i;
+
+/** Server-side overload vocabulary (no numbers; word-bounded). */
+const INFRA_OVERLOAD_PATTERN =
+	/\boverloaded\b|\btemporarily[\s_-]+unavailable\b|\bservice[\s_-]+unavailable\b|\bbad[\s_-]+gateway\b|\bgateway[\s_-]+time-?out\b/i;
+
+/**
+ * An HTTP status in a status-shaped context only: `status: 503`, `HTTP 502`,
+ * `statusCode=429`, `"status":529`, a code directly followed by its reason
+ * phrase, or `429` beside rate-limit wording. A bare number in prose
+ * ("expected 5000 rows", "ruff reported 500 violations") never matches.
+ */
+const INFRA_STATUS_PATTERN =
+	/\b(?:http(?:\/\d(?:\.\d)?)?|status(?:[\s_-]?code)?|code|error)\b["']?\s*[:=]?\s*["']?(?:5\d\d|429)\b|\b(?:5\d\d|429)\s+(?:internal server error|bad gateway|service unavailable|gateway time-?out|too many requests|overloaded)\b|\brate[\s_-]?limit[^.\n]{0,40}\b429\b|\b429\b[^.\n]{0,40}\brate[\s_-]?limit/i;
+
+/**
+ * NARROW classifier for the task retry circuit's infrastructure exemption
+ * ONLY. True solely for genuinely transient infrastructure (network codes,
+ * overload/temporarily-unavailable vocabulary, HTTP 5xx/429 in a
+ * status-shaped context). Deliberately FALSE for permanent failures that
+ * {@link isTransientProviderError} lumps in for model-fallback purposes:
+ * unknown/unavailable models and quota/billing exhaustion can never succeed
+ * on a same-model retry, so they must keep consuming the retry budget.
+ * Do not use for failover decisions; use {@link isTransientProviderError}.
+ */
+export function isInfraTransientProviderError(signal: string): boolean {
+	if (!signal) return false;
+	if (
+		MODEL_UNAVAILABLE_PATTERN.test(signal) ||
+		/model[\s_-]?not[\s_-]?found/i.test(signal) ||
+		QUOTA_ERROR_PATTERN.test(signal) ||
+		REQUEST_SHAPE_REJECTION_PATTERN.test(signal)
+	) {
+		return false;
+	}
+	return (
+		INFRA_NETWORK_PATTERN.test(signal) ||
+		INFRA_OVERLOAD_PATTERN.test(signal) ||
+		INFRA_STATUS_PATTERN.test(signal)
+	);
+}
