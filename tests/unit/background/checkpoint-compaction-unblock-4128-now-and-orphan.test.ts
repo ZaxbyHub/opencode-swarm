@@ -21,6 +21,7 @@ import {
 	CODER_SETTLEMENT_ABANDON_TTL_MS,
 	expireStaleTerminalAdvisories,
 	findByCorrelationId,
+	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
 	MAX_INGESTION_REDRIVE_ATTEMPTS,
 	STALE_TERMINAL_ADVISORY_TTL_MS,
 } from '../../../src/background/pending-delegations';
@@ -33,7 +34,6 @@ import {
 	NOW_4128,
 	patchRecord,
 	seedAdvisory,
-	settleCloseoutJournal,
 	settlementFor,
 } from './_checkpoint-compaction-unblock-4128-helpers';
 import {
@@ -101,23 +101,19 @@ describe('#4128 — orphaned journals and the injected clock', () => {
 	}
 
 	/**
-	 * Un-consumed, completed-terminal ingestion with a claim lease, the
-	 * journal settled so ONLY the ingestion hold can own the record, and the
-	 * attempt budget spent so the lease alone decides exhaustion.
+	 * Un-consumed, completed-terminal ingestion with a claim lease on a record
+	 * whose pending closeout journal has spent its re-drive budget, so the
+	 * closeout hold is released and ONLY the ingestion hold (which requires a
+	 * pending journal to own the record) can keep it. The ingestion attempt
+	 * budget is spent too, so the lease alone decides exhaustion.
 	 */
 	function seedLeasedIngestion(fx: Z43Fixture, leaseExpiresAt: number): void {
-		settleCloseoutJournal(fx, fx.correlationId);
 		const record = requireClosed(fx);
-		const done = {
-			state: 'completed' as const,
-			completedAt: STALE_AT,
-			updatedAt: STALE_AT,
-		};
 		patchRecord(fx, fx.correlationId, {
 			status: 'completed',
 			closeout: {
 				...record.closeout,
-				steps: { ...record.closeout.steps, ingestion_commit: done },
+				redriveAttempts: MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
 			},
 			ingestion: {
 				state: 'claimed',
@@ -212,11 +208,11 @@ describe('#4128 — orphaned journals and the injected clock', () => {
 				OLD_SETTLEMENT,
 			),
 		});
-		// The hold under test is the ingestion, on a completed terminal result.
+		// A completed terminal on an `error` record: the claim gate refuses it.
 		expect(requireClosed(fx).terminalResult.status).toBe('completed');
 	}
 
-	test('abandonment: a lease live at the injected now holds the settlement even when the wall clock says expired', async () => {
+	test('abandonment: a live ingestion lease no longer holds a settlement on an error record (the claim gate refuses it)', async () => {
 		const fx = await seed('lease-live-abandon');
 		seedLeasedAbandonment(fx, NOW_4128 + 60_000);
 		freezeWallAt(WALL_LATER);
@@ -224,10 +220,10 @@ describe('#4128 — orphaned journals and the injected clock', () => {
 		const outcome = await abandonUnclaimableCoderSettlements(fx.dir, {
 			now: NOW_4128,
 		});
-		expect(outcome.abandoned).toBe(0);
+		expect(outcome.correlationIds).toEqual([fx.correlationId]);
 		expect(
 			findByCorrelationId(fx.dir, fx.correlationId)?.coderSettlement,
-		).toBeDefined();
+		).toBeUndefined();
 	});
 
 	test('abandonment: a lease expired at the injected now releases the settlement even when the wall clock says live', async () => {

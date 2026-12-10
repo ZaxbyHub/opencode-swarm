@@ -7411,10 +7411,14 @@ function livenessGiveUpUpdatedAt(record: BackgroundDelegationRecord): number {
  * valid structured verdict"). The hold is bounded by the ingestion's own
  * termini: a consumed ingestion, an exhausted ingestion budget
  * ({@link isIngestionRedriveExhausted}), and an ingestion the closeout
- * give-up abandoned ({@link isIngestionCommitGivenUp}) all release it. A
- * non-`completed` terminal is never ingested (`claimDelegationIngestion`
- * refuses it), so it is never held here — an operator-finalized record with a
- * leftover claim cannot become a permanent hold. Pure.
+ * give-up abandoned ({@link isIngestionCommitGivenUp}) all release it. The
+ * claim gate refuses a non-`completed` terminal AND a record status other than
+ * `completed`/`ingestion_error`, so neither is ever held here — an
+ * operator-finalized or `stale` record with a leftover claim cannot become a
+ * permanent hold. The hold applies only while a terminal-closeout re-drive
+ * owns the record ({@link hasPendingTerminalCloseout}): a lane record, or a
+ * settled closeout journal beside a `retryable` ingestion, has no driver that
+ * would ever charge the ingestion budget, so it is released. Pure.
  */
 function hasDrivableUnconsumedIngestion(
 	record: BackgroundDelegationRecord,
@@ -7423,6 +7427,10 @@ function hasDrivableUnconsumedIngestion(
 	const ingestion = record.ingestion;
 	if (!ingestion || ingestion.state === 'consumed') return false;
 	if (record.terminalResult?.status !== 'completed') return false;
+	if (record.status !== 'completed' && record.status !== 'ingestion_error') {
+		return false;
+	}
+	if (!hasPendingTerminalCloseout(record)) return false; // no re-drive owns it (lane, or settled journal)
 	return (
 		!isIngestionRedriveExhausted(record, now) &&
 		!isIngestionCommitGivenUp(record, now)

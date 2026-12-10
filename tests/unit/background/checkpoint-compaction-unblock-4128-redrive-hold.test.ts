@@ -192,11 +192,12 @@ describe('#4128 — a terminal re-drive owns the record (closeout-critic A/B)', 
 		);
 	});
 
-	test('the ingestion hold alone holds the record (journal settled, ingestion re-drivable)', async () => {
+	test('release: a driverless shape (journal settled, ingestion retryable) is not held', async () => {
 		const fx = await seed('ingonly');
 		const cid = fx.correlationId;
 		// A settled ingestion_commit step takes the record out of the closeout
-		// recovery set, so only the un-consumed ingestion can hold it.
+		// recovery set: no re-drive owns it and nothing would ever charge the
+		// ingestion budget, so the un-consumed ingestion must not hold it.
 		seedLayer23(fx, cid, {
 			ingestionCommit: {
 				state: 'completed',
@@ -205,7 +206,43 @@ describe('#4128 — a terminal re-drive owns the record (closeout-critic A/B)', 
 			},
 		});
 		await seedAdvisory(fx, cid, 'ingonly-body', STALE_AT);
-		expect((await expireStaleTerminalAdvisories(fx.dir, {})).expired).toBe(0);
+		expect((await expireStaleTerminalAdvisories(fx.dir, {})).expired).toBe(1);
+		await compactBackgroundDelegations(fx.dir, { force: true });
+		expect(bodyLength(fx, cid).result).toBe(0);
+	});
+
+	test('release: a lane record (batchId) with an un-consumed ingestion is not held', async () => {
+		const fx = await seed('lane');
+		const cid = fx.correlationId;
+		seedLayer23(fx, cid);
+		patchRecord(fx, cid, { batchId: 'batch-4128-lane' });
+		await seedAdvisory(fx, cid, 'lane-body', STALE_AT);
+		expect((await expireStaleTerminalAdvisories(fx.dir, {})).expired).toBe(1);
+		await compactBackgroundDelegations(fx.dir, { force: true });
+		expect(bodyLength(fx, cid).result).toBe(0);
+	});
+
+	test('release: a stale record with a completed terminal is not held (the claim gate refuses it)', async () => {
+		const fx = await seed('stale');
+		const cid = fx.correlationId;
+		seedLayer23(fx, cid);
+		const current = requireRecord(fx, cid);
+		// Pending journal whose re-drive budget is spent: only the ingestion
+		// hold could still keep the record, and the claim gate refuses `stale`.
+		patchRecord(fx, cid, {
+			status: 'stale',
+			closeout: {
+				...current.closeout,
+				redriveAttempts: MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
+			},
+		});
+		expect(findByCorrelationId(fx.dir, cid)?.terminalResult?.status).toBe(
+			'completed',
+		);
+		await seedAdvisory(fx, cid, 'stale-body', STALE_AT);
+		expect((await expireStaleTerminalAdvisories(fx.dir, {})).expired).toBe(1);
+		await compactBackgroundDelegations(fx.dir, { force: true });
+		expect(bodyLength(fx, cid).result).toBe(0);
 	});
 
 	test('release: an exhausted or given-up ingestion no longer holds the record, so it compacts', async () => {
