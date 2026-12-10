@@ -94,3 +94,4 @@ graphify-out/
 
 # Implementation lane worktrees (git worktrees under .worktrees/, local only)
 .worktrees/
+/.scratch/
