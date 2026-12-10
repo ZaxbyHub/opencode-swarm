@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.206.1",
+  "tagCommit": "8fd8197d6b01d22d6d6572259b28b3773b304b9b",
+  "targetCommitish": "8fd8197d6b01d22d6d6572259b28b3773b304b9b",
+  "releaseBodySha256": "0e9f8913d79b4025840159a737aa0cf2fde2f76ccd2d08c1b1c363ecfc3c089a",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/sb-consultation-slot-reconstruction.md",
+      "sha256": "6832e1605a772666b937e570d76d081ebaf0f9a0887b51a7c6cdc3aecad57659"
+    }
+  ]
+}
