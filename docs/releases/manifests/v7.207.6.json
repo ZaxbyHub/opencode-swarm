@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.6",
+  "tagCommit": "d1122e810237e0a6664c823bf4950106bb14d01b",
+  "targetCommitish": "d1122e810237e0a6664c823bf4950106bb14d01b",
+  "releaseBodySha256": "4e2ccfd53a95401e9694f73484ecaf704b6b7654c2e3f9bc92d91eb5f54a132e",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/terminal-closeout-redrive-bound.md",
+      "sha256": "c10b19e84c348bbe8dadef953958da1b874de26789d22120f37f0649317b0e77"
+    }
+  ]
+}
