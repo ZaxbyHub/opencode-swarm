@@ -76,12 +76,22 @@ just relocate the same conflict surface).
   `.release-please-manifest.json` — release-please continues to own
   those.
 
-## Known caveats
+## Consumption and retention
 
-- Pending fragments are NOT automatically deleted after release. A
-  maintainer prunes `docs/releases/pending/` after a release ships
-  (kept human-in-the-loop to avoid silently dropping notes).
-- The aggregation runs only when a release PR exists (post-merge to
-  `main`) or when a tag is cut. Local PR previews don't show the
-  aggregated body — that's by design, since the aggregation depends
-  on which PRs release-please actually bundles into the next release.
+After a tagged release is reconciled, each fragment included in the published
+marker block is recorded in that tag's manifest with its exact path and SHA-256.
+The materialized release block is byte-identical to the published marker
+block. Reconciliation automatically removes only pending files whose path and
+bytes match the recorded claims. A blank release body consumes no fragments. If verification
+fails, the affected fragment remains pending for investigation; it is never
+silently dropped.
+
+The retention audit verifies every manifest claim against its archived release
+body and digest. Unclaimed pending fragments are retained for a later release
+or maintainer review; maintainers do not prune them as a substitute for verified
+consumption. Contributors can check the state with
+`node scripts/release-notes-fragments.mjs verify-retention`.
+
+The aggregation runs when a release PR exists (post-merge to `main`) or when
+a tag is cut. Local PR previews do not show the aggregated body because
+aggregation follows the PRs release-please actually bundles into the release.

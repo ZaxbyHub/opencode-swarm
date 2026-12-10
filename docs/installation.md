@@ -695,7 +695,7 @@ Control agent execution limits:
 | `warning_threshold` | number | `0.75` | Inject warning at this percentage of any limit |
 | `profiles` | object | — | Per-agent overrides. Keys are agent names, values override base settings. |
 | `qa_gates.required_tools` | string[] | `diff,syntax_check,placeholder_scan,lint,pre_check_batch` | Tool gates that must be observed before task completion to avoid partial QA warning. |
-| `qa_gates.require_reviewer_test_engineer` | boolean | `true` | Require reviewer/test_engineer delegation evidence in the active phase for QA completion. |
+| `qa_gates.require_reviewer_test_engineer` | boolean | `true` | Add missing reviewer/test_engineer delegation warnings to the architect's prompt. Controls prompt warnings only; it does not change the completion gates. |
 
 Note: built-in per-role profiles override these base values for known roles; see [Guardrails core limits](./configuration.md#guardrails-core-limits-guardrails).
 
