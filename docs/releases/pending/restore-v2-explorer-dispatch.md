@@ -15,8 +15,7 @@ Changes:
   diagnostic: `dispatched: 0`, no child session is created, and the dispatch
   is not silently downgraded to a blocking lane. The existing `no_client`
   semantics for a wholly absent client are unchanged, so the two failure
-  modes are now told apart instead of reported as one.
-- **Blocking-lane timeout investigated, not reproduced.** The blocking-lane
-  timeout observed in the incident was investigated and could not be
-  reproduced; no deadline was changed and no timeout fix is claimed by this
-  change.
+  modes are now told apart for async dispatch (`dispatch_lanes_async`). Lane
+  collection (`collect_lane_results`) and cancellation (`cancel_lane_batch`)
+  are unchanged and still report `no_client` on a connected host that lacks
+  their client surfaces.

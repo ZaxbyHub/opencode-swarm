@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { findByBatchId } from '../../../src/background/pending-delegations.js';
 import {
 	_internals as dispatchInternals,
 	executeDispatchLanesAsync,
@@ -125,9 +126,9 @@ async function waitForSignal(
 	predicate: () => boolean,
 	what: string,
 ): Promise<void> {
-	const deadline = Date.now() + 2_000;
+	const deadline = performance.now() + 2_000;
 	while (!predicate()) {
-		if (Date.now() > deadline) {
+		if (performance.now() > deadline) {
 			throw new Error(`timed out waiting for ${what}`);
 		}
 		await new Promise((resolve) => setTimeout(resolve, 5));
@@ -196,6 +197,10 @@ describe('async dispatch host capability distinction (restore-v2-explorer-dispat
 		// No child is created and nothing is launched (no blocking substitute).
 		expect(calls.create).toBe(0);
 		expect(calls.prompt).toBe(0);
+		// The refusal returns before any pending/delegation record is written.
+		expect(
+			findByBatchId(directory, 'async-capabilities-no-prompt-async'),
+		).toEqual([]);
 	});
 
 	test('leg 3: a client with promptAsync launches the lane and returns the pending receipt', async () => {
