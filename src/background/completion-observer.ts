@@ -82,7 +82,6 @@ import {
 	markLegacyCoderSettlementTransferPending,
 	markTerminalCloseoutStepCompleted,
 	markTerminalCloseoutStepFailed,
-	noteTerminalCloseoutRedriveAttempt,
 	preparePendingBackgroundAdvisories,
 	promoteDelegationFallback,
 	putPendingBackgroundAdvisory,
@@ -947,14 +946,7 @@ export function createBackgroundCompletionObserver(opts: {
 						onLegacyCoderSettlementReconciled: reconcilePending,
 						onLegacyCoderSettlementAdvisoryReplaced:
 							notifyLegacyCoderSettlementAdvisoryReplaced,
-						onTerminalCloseoutPending: async (pendingRecord) => {
-							if (
-								inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)
-							) {
-								return;
-							}
-							await reconcilePending(pendingRecord);
-						},
+						onTerminalCloseoutPending: redriveTerminalCloseout,
 					});
 				} catch {
 					// observation only; another maintenance point will finish
@@ -1909,16 +1901,7 @@ export function createBackgroundCompletionObserver(opts: {
 								skipLegacyCoderSettlementReconciliation: legacyTransferPending,
 								onLegacyCoderSettlementAdvisoryReplaced:
 									notifyLegacyCoderSettlementAdvisoryReplaced,
-								onTerminalCloseoutPending: async (pendingRecord) => {
-									if (
-										inFlightCloseoutCorrelationIds.has(
-											pendingRecord.correlationId,
-										)
-									) {
-										return;
-									}
-									await reconcilePending(pendingRecord);
-								},
+								onTerminalCloseoutPending: redriveTerminalCloseout,
 							});
 						} catch {
 							// observation only; the facts ring records it
@@ -2271,6 +2254,28 @@ export function createBackgroundCompletionObserver(opts: {
 		}
 	};
 
+	/**
+	 * r13 audit repair (P0-3) + Z43: the ONE terminal-closeout re-drive body,
+	 * shared by the registered maintenance reconciler and the trusted-terminal
+	 * / ingestion-rejection maintenance overrides. It resolves `'skipped'` —
+	 * and the shared choke point (`reconcileTerminalCloseouts`) does NOT charge
+	 * the journal's bounded re-drive budget — when it deliberately does not
+	 * replay: the record is in flight in this observer right now, or another
+	 * replay holds the single-flight slot (`reconcilePending` would return
+	 * without replaying). Every replay that does run is charged there, so the
+	 * bound holds on every maintenance path, not only the registered one.
+	 */
+	const redriveTerminalCloseout = async (
+		pendingRecord: BackgroundDelegationRecord,
+	): Promise<'skipped' | undefined> => {
+		if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
+			return 'skipped';
+		}
+		if (replayInProgress) return 'skipped';
+		await reconcilePending(pendingRecord);
+		return undefined;
+	};
+
 	if (config.enabled) {
 		registerLegacyCoderSettlementReconciler(directory, reconcilePending);
 		// r13 audit repair (P0-3): register the terminal-closeout reconciler so
@@ -2278,29 +2283,7 @@ export function createBackgroundCompletionObserver(opts: {
 		// crashed closeouts WITHOUT depending on a new host completion event.
 		// The in-flight guard prevents re-entering a record this observer is
 		// currently processing live.
-		registerTerminalCloseoutReconciler(directory, async (pendingRecord) => {
-			if (inFlightCloseoutCorrelationIds.has(pendingRecord.correlationId)) {
-				return;
-			}
-			// Z43 (consumer coordination-event churn): bound the re-drive. A
-			// pending closeout whose replay always ends in a terminal-status
-			// sub-failure BEFORE any closeout step runs (a stale coder record
-			// fails the settlement claim, a gate record fails workspace
-			// freshness or a not_ready ingestion) can never be closed here —
-			// without a bound the record re-entered the recovery set on every
-			// maintenance pass forever, and each pass appended a fresh
-			// record-snapshot coordination event (field: ~968 stale events/day
-			// across 82 records). Count the attempt first; at the bound the
-			// counter call terminally fails the pending steps (visible give-up
-			// reason, F-002/r14 P0-2 semantics) and this re-drive is skipped —
-			// the record drops out of the recovery set on its own.
-			const attempt = await noteTerminalCloseoutRedriveAttempt(
-				directory,
-				pendingRecord.correlationId,
-			);
-			if (attempt === 'exhausted') return;
-			await reconcilePending(pendingRecord);
-		});
+		registerTerminalCloseoutReconciler(directory, redriveTerminalCloseout);
 	}
 
 	const prepareAdvisories = async (

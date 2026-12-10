@@ -15,155 +15,49 @@
  *    every step claim/ack is fenced against the journal's event, so the
  *    replay can never close it — the record re-entered the recovery set on
  *    every pass forever. `reconcileTerminalCloseouts` now retires an orphaned
- *    journal BEFORE re-driving (visible give-up reason, r14 P0-2 semantics).
+ *    journal instead of re-driving it (visible give-up reason, r14 P0-2
+ *    semantics); an orphan is never replayed.
  *
  * 2. UNCLOSEABLE PENDING STEPS (22 ingestion_commit / 13 parent_advisory / 1
  *    sounding_board): the full-pipeline replay ends in a terminal-status
  *    sub-failure BEFORE any closeout step runs (stale coder fails the
  *    settlement claim, gate records fail workspace freshness or a not_ready
  *    ingestion), so a pending step the replay cannot ack was re-driven
- *    forever. The registered reconciler body now counts each re-drive attempt
- *    against a bounded journal budget (MAX_CLOSEOUT_REDRIVE_ATTEMPTS); past
- *    the bound the pending steps are terminally failed (F-002 give-up
- *    semantics) and the record leaves the recovery set.
+ *    forever. `reconcileTerminalCloseouts` — the choke point every maintenance
+ *    caller shares — now charges each replay that actually ran against a
+ *    bounded journal budget (MAX_CLOSEOUT_REDRIVE_ATTEMPTS); at the bound the
+ *    pending steps are terminally failed (F-002 give-up semantics) and the
+ *    record leaves the recovery set.
+ *
+ * The PR #4127 review hardening (bypassing overrides, Layer-23 shape, live
+ * leases, uncharged skips, retirement preservation) is pinned in
+ * terminal-closeout-redrive-bound-z43-hardening.test.ts.
  *
  * Falsification (git-stash): without the fix this suite cannot load — the
- * store API is new; with only the observer wiring reverted, exactly the
- * bounded-budget end-to-end test is red; with only the reconciliation
- * mismatch branch reverted, exactly the orphaned-journal maintenance test is
- * red.
+ * store API is new; with the post-replay charge in reconcileTerminalCloseouts
+ * removed, the bounded-budget end-to-end test is red; with only the
+ * reconciliation mismatch branch reverted, exactly the orphaned-journal
+ * maintenance test is red.
  */
 
-import { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import * as path from 'node:path';
-import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
 import {
 	CLOSEOUT_REDRIVE_EXHAUSTED_REASON,
 	findByCorrelationId,
 	hasPendingTerminalCloseout,
+	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
 	maintainBackgroundDelegations,
 	noteTerminalCloseoutRedriveAttempt,
 	ORPHANED_CLOSEOUT_RETIREMENT_REASON,
-	recordPendingDelegation,
 	retireOrphanedTerminalCloseout,
 } from '../../../src/background/pending-delegations';
-import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
 import { closeAllProjectDbs } from '../../../src/db/project-db';
 import { resetStartupLedgerCheck } from '../../../src/plan/manager';
-import { ensureAgentSession, resetSwarmState } from '../../../src/state';
-import { createSafeTestDir } from '../../helpers/safe-test-dir';
-import { seedStageAPassed } from '../../helpers/task-workflow-evidence';
-
-const PARENT = 'ses_z43_parent';
-
-interface Fixture {
-	dir: string;
-	cleanup: () => void;
-	correlationId: string;
-}
-
-/**
- * Seed one reviewer delegation whose terminal landed with a closeout journal
- * and at least one pending step (the advisory sink is stubbed to null, so the
- * parent_advisory effect stays retryable-pending — the field shape).
- */
-async function seedTerminalRecordWithPendingCloseout(
-	prefix: string,
-): Promise<Fixture> {
-	const { dir, cleanup } = createSafeTestDir(`bg-z43-${prefix}-`);
-	const parent = ensureAgentSession(PARENT, 'architect', dir);
-	parent.taskWorkflowStates.set('1.1', 'coder_delegated');
-	const generation = await seedStageAPassed(dir, '1.1');
-	const correlationId = `ses_z43_${prefix}`;
-	await recordPendingDelegation(dir, {
-		correlationId,
-		jobId: `job-${correlationId}`,
-		subagentSessionId: correlationId,
-		parentSessionId: PARENT,
-		callID: `call-${correlationId}`,
-		normalizedAgent: 'reviewer',
-		swarmPrefixedAgent: 'reviewer',
-		planTaskId: '1.1',
-		evidenceTaskId: '1.1',
-		workflowGeneration: generation,
-		workspace: captureWorkspaceSnapshot(dir),
-	});
-	const observer = createBackgroundCompletionObserver({
-		config: { enabled: true },
-		directory: dir,
-		contextMap: { enabled: true },
-		putPendingBackgroundAdvisoryImpl: async () => null,
-	});
-	await observer.event({
-		event: {
-			type: 'message.part.updated',
-			properties: {
-				part: {
-					type: 'text',
-					synthetic: true,
-					sessionID: PARENT,
-					text: `<task id="${correlationId}" state="completed">\n<task_result>[REVIEWED] | 1.1 | APPROVED | fine</task_result>\n</task>`,
-				},
-			},
-		},
-	});
-	const record = findByCorrelationId(dir, correlationId);
-	if (!record?.terminalResult) throw new Error('seed failed: no terminal');
-	if (!record.closeout) throw new Error('seed failed: no closeout journal');
-	if (!hasPendingTerminalCloseout(record)) {
-		throw new Error('seed failed: closeout not pending (fixture invariant)');
-	}
-	return { dir, cleanup, correlationId };
-}
-
-/**
- * Inject the orphaned-journal field state directly into the authoritative
- * coordination row: a later terminal event superseded the one the journal was
- * initialized for, leaving `closeout.terminalEventId !== terminalResult.eventId`.
- *
- * The field produced this state through a historical superseded-terminal path
- * (59 of 82 churn records, 2026-12-09 forensics); the modern claim path
- * refuses a different terminal, so no public writer reproduces it — the
- * retirement must heal the state regardless of how it arose. Injection goes
- * through the store's own authoritative surface (the coordination_state row
- * payload), not a bypass of the schema: the mutated record stays
- * RecordSchema-valid.
- */
-function appendOrphanedTerminalVariant(
-	dir: string,
-	correlationId: string,
-): void {
-	const record = findByCorrelationId(dir, correlationId);
-	if (!record?.terminalResult || !record.closeout) {
-		throw new Error('orphan variant seed failed: no terminal/journal');
-	}
-	if (record.closeout.terminalEventId !== record.terminalResult.eventId) {
-		throw new Error('unexpected seed state: mismatch already present');
-	}
-	const variant = {
-		...record,
-		terminalResult: {
-			...record.terminalResult,
-			eventId: 'bgc1:z43-superseded-terminal-event',
-		},
-		updatedAt: record.updatedAt + 1000,
-	};
-	closeAllProjectDbs();
-	const db = new Database(path.join(dir, '.swarm', 'swarm.db'));
-	try {
-		const res = db
-			.query(
-				`UPDATE coordination_state SET payload = ? WHERE namespace = 'background.pending-delegation' AND entity_key = ?`,
-			)
-			.run(JSON.stringify(variant), correlationId);
-		if (res.changes !== 1) {
-			throw new Error(`orphan variant injection updated ${res.changes} rows`);
-		}
-	} finally {
-		db.close();
-	}
-}
+import { resetSwarmState } from '../../../src/state';
+import {
+	appendOrphanedTerminalVariant,
+	seedTerminalRecordWithPendingCloseout,
+} from './_terminal-closeout-redrive-z43-helpers';
 
 describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 	let fixtures: Array<() => void>;
@@ -255,9 +149,11 @@ describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 	test('the re-drive budget runs MAX attempts, then terminally fails the pending steps', async () => {
 		const fx = await seedTerminalRecordWithPendingCloseout('bound');
 		fixtures.push(fx.cleanup);
+		expect(MAX_CLOSEOUT_REDRIVE_ATTEMPTS).toBe(5);
 
-		// MAX attempts are granted (each pass may re-drive)…
-		for (let pass = 1; pass <= 5; pass += 1) {
+		// Each pass replays the record once and charges that replay; the
+		// replays before the bound leave the journal pending…
+		for (let pass = 1; pass < MAX_CLOSEOUT_REDRIVE_ATTEMPTS; pass += 1) {
 			await maintainBackgroundDelegations(fx.dir, {
 				maxRecords: 8,
 				reason: `z43-bound-pass-${pass}`,
@@ -268,13 +164,15 @@ describe('Z43 — bounded terminal-closeout re-drive (churn stop)', () => {
 			expect(hasPendingTerminalCloseout(mid)).toBe(true);
 		}
 
-		// …the attempt past the bound is refused and fails the pending steps.
+		// …the MAX-th charged replay exhausts the budget and fails the pending
+		// steps in the same pass: exactly MAX replays ran before the give-up.
 		await maintainBackgroundDelegations(fx.dir, {
 			maxRecords: 8,
 			reason: 'z43-bound-exhaustion-pass',
 		});
 		const after = findByCorrelationId(fx.dir, fx.correlationId);
 		if (!after?.closeout) throw new Error('journal lost after budget');
+		expect(after.closeout.redriveAttempts).toBe(MAX_CLOSEOUT_REDRIVE_ATTEMPTS);
 		expect(hasPendingTerminalCloseout(after)).toBe(false);
 		const failed = Object.values(after.closeout.steps).filter(
 			(s) => s.state === 'failed',
