@@ -22,7 +22,7 @@ fail-closed — no classifier change — but is now actionable.
   fixtures — piped and fixture-file shell `grep` shapes, malformed input, no
   write scope, read-only and write-capable roles, and a composed request whose
   extraction half is admitted while the appended inline eval is denied by the
-  eval arm at an in-scope cwd — asserting the shell read shapes are admitted
+  eval arm for a scope-less role — asserting the shell read shapes are admitted
   while every independent shell/file-authority check stays in force. Each
   eval-denial control runs as a scope-less role so the eval arm, not the cwd
   scope check, is the gate that denies; guard processing leaves the synthetic

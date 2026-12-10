@@ -29,12 +29,12 @@
  *      first sentence AND the actionable read-only alternative, and the
  *      input file + working tree are left unchanged.
  *
- * Pre-fix: step 4 FAILS — the installed denial lacks the actionable
+ * Pre-fix: step 5 FAILS — the installed denial lacks the actionable
  * read-only alternative sentence. Post-fix: it PASSES.
  *
- * Run from the repository root:  node scripts/repro-3648-host-smoke.mjs (use node, not bun: npm is resolved next to process.execPath)
- * (or: node scripts/repro-3648-host-smoke.mjs — the probe runs under the
- * same runtime that launched this harness). Portable across POSIX and
+ * Run from the repository root with node (not bun: npm is resolved next to
+ * process.execPath):  node scripts/repro-3648-host-smoke.mjs
+ * The probe runs under the same runtime that launched this harness. Portable across POSIX and
  * Windows: npm is resolved as an array-form argv (bundled npm-cli.js, then
  * $npm_execpath — the scripts/repro-2910-v2-host.mjs precedent) and no
  * POSIX-only binaries (uname/mkdir/grep) are spawned.

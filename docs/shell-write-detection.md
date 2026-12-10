@@ -23,7 +23,7 @@ POSIX commands are parsed into an AST with `bash-parser`. When the parser reject
 - Git destructive operations such as `git clean -fd` and `git reset --hard`.
 - Patch application (`git apply`, `patch`) and directory-copy destinations (`rsync`).
 
-Inline interpreter evaluations fail closed even when the program text looks read-only: the guard cannot statically verify what arbitrary inline code will do, so the invocation is judged as a write at its working directory or denied outright. The denial names the supported read-only alternative for field/record extraction — the `grep` or `read` tool on the input, with the field parsed client-side from the returned record; that route needs no write authority.
+Inline interpreter evaluations are never admitted on the strength of program text that looks read-only: the guard cannot statically verify what arbitrary inline code will do. For a role with no write scope the invocation is denied outright; for a scoped role it is judged as a write at its working directory, so an inline program run from an in-scope directory is admitted even when its text names an escaping redirect target (the program body is not analysed). `busybox awk` is not treated as an inline-eval spelling. The denial names the supported read-only alternative for field/record extraction — the `grep` or `read` tool on the input, with the field parsed client-side from the returned record; that route needs no write authority.
 
 ### PowerShell and cmd.exe
 
