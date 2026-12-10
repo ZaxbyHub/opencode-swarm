@@ -42,7 +42,10 @@ Changes:
   `pr-feedback`), the model-invoked `swarm_command` tool (the installed
   package root is now threaded into it), and the background auto
   `[MODE: PR_FEEDBACK]` emission (on a non-ready workflow the advisory
-  carries the refusal text instead of the mode signal). Refusals are
+  carries a background-specific refusal instead of the mode signal: it states
+  that automatic PR feedback was not started for the event, the per-cause
+  reason, and the recovery `/swarm pr-feedback <pr url>`; the event is not
+  authorized or queued). Refusals are
   distinct per cause: source missing from the package, restore failed
   (including an unexpected resync rejection, logged), readiness budget
   timeout, and in-flight sync limit reached. `SKILL.md` is now published

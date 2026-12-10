@@ -908,16 +908,10 @@ export async function ensureBundledWorkflowReady(
 	return { status: 'restore-failed', path: destPath };
 }
 
-/**
- * Typed, actionable refusal text for a mode whose bundled workflow is not
- * ready, or `null` when the workflow IS ready ('ready' / 'restored'). The
- * single source of the refusal wording for every mode-entry surface (slash
- * commands and the background PR_FEEDBACK emission).
- */
-export function bundledWorkflowRefusalText(
+function bundledWorkflowRefusalParts(
 	slug: BundledProjectSkill,
 	readiness: BundledWorkflowReadiness,
-): string | null {
+): { reason: string; recovery: string } | null {
 	const dest = `${BUNDLED_PROJECT_SKILL_ROOT}/${slug}/SKILL.md`;
 	switch (readiness.status) {
 		case 'ready':
@@ -926,29 +920,67 @@ export function bundledWorkflowRefusalText(
 		case 'source-missing':
 			// The staged-layout gap: the install does not carry the static
 			// workflow assets at all.
-			return (
-				`Bundled workflow '${slug}' is unavailable in this installation: expected ${dest}, and the installed package does not carry its source tree. ` +
-				`This usually means an incomplete install (for example a Homebrew tap layout that ships only dist/, package.json/, node_modules/ and server.js). ` +
-				`Recovery: reinstall the complete package (npm or bun, or upgrade the tap formula) and retry the command.`
-			);
+			return {
+				reason:
+					`Bundled workflow '${slug}' is unavailable in this installation: expected ${dest}, and the installed package does not carry its source tree. ` +
+					`This usually means an incomplete install (for example a Homebrew tap layout that ships only dist/, package.json/, node_modules/ and server.js).`,
+				recovery:
+					'reinstall the complete package (npm or bun, or upgrade the tap formula) and retry the command.',
+			};
 		case 'timeout':
-			return (
-				`Bundled workflow '${slug}' could not be materialised within its readiness budget. ` +
-				`Recovery: retry the command; if it persists, check the project directory for disk or permission problems.`
-			);
+			return {
+				reason: `Bundled workflow '${slug}' could not be materialised within its readiness budget.`,
+				recovery:
+					'retry the command; if it persists, check the project directory for disk or permission problems.',
+			};
 		case 'sync-busy':
-			return (
-				`Bundled workflow '${slug}' could not be restored to ${dest} because too many bundled-skill syncs are already in flight in this process. ` +
-				`Recovery: wait a moment and retry the command.`
-			);
+			return {
+				reason: `Bundled workflow '${slug}' could not be restored to ${dest} because too many bundled-skill syncs are already in flight in this process.`,
+				recovery: 'wait a moment and retry the command.',
+			};
 		case 'restore-failed':
 			// The package carries the source but the copy could not make the
 			// destination readable (copy failure, malformed destination).
-			return (
-				`Bundled workflow '${slug}' could not be restored to ${dest} (the installed package carries its source, but the copy failed). ` +
-				`Recovery: check that ${dest} is not corrupted (for example a directory or a symlink where the SKILL.md file belongs) or on a read-only location, then retry.`
-			);
+			return {
+				reason: `Bundled workflow '${slug}' could not be restored to ${dest} (the installed package carries its source, but the copy failed).`,
+				recovery: `check that ${dest} is not corrupted (for example a directory or a symlink where the SKILL.md file belongs) or on a read-only location, then retry.`,
+			};
 	}
+}
+
+/**
+ * Typed, actionable refusal text for a mode whose bundled workflow is not
+ * ready, or `null` when the workflow IS ready ('ready' / 'restored'). The
+ * single source of the refusal wording for the slash-command mode-entry
+ * surfaces; the background PR_FEEDBACK emission uses
+ * {@link bundledWorkflowBackgroundRefusalText} (no command was run there).
+ */
+export function bundledWorkflowRefusalText(
+	slug: BundledProjectSkill,
+	readiness: BundledWorkflowReadiness,
+): string | null {
+	const parts = bundledWorkflowRefusalParts(slug, readiness);
+	return parts ? `${parts.reason} Recovery: ${parts.recovery}` : null;
+}
+
+/**
+ * Refusal text for the background PR_FEEDBACK emission. No command was run on
+ * this path and the event is not re-attempted, so say plainly that automatic
+ * feedback was NOT started, why, and the exact manual recovery.
+ */
+export function bundledWorkflowBackgroundRefusalText(
+	slug: BundledProjectSkill,
+	readiness: BundledWorkflowReadiness,
+	prUrl: string,
+): string | null {
+	const parts = bundledWorkflowRefusalParts(slug, readiness);
+	if (!parts) return null;
+	const safePrUrl = prUrl.replace(/["<>\r\n[\]\s]/g, '');
+	return (
+		`Automatic PR feedback was not started for this event: ${parts.reason} ` +
+		`This event will not be re-attempted automatically. ` +
+		`Recovery: once the workflow is available, run \`/swarm pr-feedback ${safePrUrl}\`.`
+	);
 }
 export const _test_exports = {
 	collectBundledSkillFilesBoundedAsync,

@@ -25,7 +25,7 @@
  */
 
 import {
-	bundledWorkflowRefusalText,
+	bundledWorkflowBackgroundRefusalText,
 	ensureBundledWorkflowReady,
 } from '../config/bundled-skills.js';
 import type { PrMonitorConfig } from '../config/schema';
@@ -263,13 +263,14 @@ async function handlePrEvent(
 	// deliver the typed refusal text with the advisory instead, and no longer
 	// treat the event as an authorized auto-feedback entry.
 	if (modeSignal && packageRoot) {
-		const refusalText = bundledWorkflowRefusalText(
+		const refusalText = bundledWorkflowBackgroundRefusalText(
 			'swarm-pr-feedback',
 			await _internals.ensureBundledWorkflowReady(
 				directory,
 				packageRoot,
 				'swarm-pr-feedback',
 			),
+			String(payload.prUrl),
 		);
 		if (refusalText) {
 			modeSignal = null;

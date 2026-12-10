@@ -12,7 +12,10 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { executeSwarmCommand } from '../../../src/commands/command-dispatch';
-import { resolveCommand } from '../../../src/commands/registry';
+import {
+	COMMAND_REGISTRY,
+	resolveCommand,
+} from '../../../src/commands/registry';
 import {
 	_test_exports,
 	BUNDLED_PROJECT_SKILLS,
@@ -124,6 +127,26 @@ describe('every bundled-mode command refuses on an incomplete install and names 
 		for (const c of MODE_COMMANDS) {
 			expect(BUNDLED_PROJECT_SKILLS).toContain(c.slug);
 		}
+	});
+
+	test('table is pinned to COMMAND_REGISTRY: every registry command wired through the gated mode helpers is a table row, and vice versa', () => {
+		// A registry entry is a bundled-mode command iff its handler routes
+		// through one of the two gated helpers. Deriving the set from the
+		// registry itself means a newly wired mode command with no table row
+		// (an ungated-by-test slug) fails here.
+		const fromRegistry = Object.entries(COMMAND_REGISTRY)
+			.filter(([, entry]) =>
+				/handleModeCommandWithBundledSkills|handlePrFeedbackCommandWithTransition/.test(
+					String((entry as { handler: unknown }).handler),
+				),
+			)
+			.map(([key]) => key)
+			.sort();
+		const fromTable = [
+			...new Set(MODE_COMMANDS.map((c) => c.tokens[0])),
+		].sort();
+		expect(fromRegistry.length).toBeGreaterThan(0);
+		expect(fromTable).toEqual(fromRegistry);
 	});
 
 	for (const c of MODE_COMMANDS) {

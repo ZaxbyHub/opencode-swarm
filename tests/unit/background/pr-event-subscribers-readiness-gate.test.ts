@@ -132,6 +132,16 @@ describe('background PR_FEEDBACK emission readiness gate', () => {
 		expect(delivered).toContain(
 			"Bundled workflow 'swarm-pr-feedback' is unavailable",
 		);
+		// No command ran on the background path: the text must say the
+		// automatic feedback was NOT started and give the manual recovery,
+		// never the slash-command "retry the command" wording.
+		expect(delivered).toContain(
+			'Automatic PR feedback was not started for this event',
+		);
+		expect(delivered).toContain(
+			'`/swarm pr-feedback https://github.com/owner/repo/pull/42`',
+		);
+		expect(delivered).not.toContain('retry the command');
 	});
 
 	test('no packageRoot: the gate is skipped (direct-call fallback)', async () => {
