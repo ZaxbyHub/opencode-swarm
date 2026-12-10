@@ -26,6 +26,12 @@ export interface TaskEnvelope {
 	summary?: string;
 	resultText?: string;
 	errorText?: string;
+	/**
+	 * True only when `errorText` came from the host-authored `<task_error>` tag.
+	 * When the text fell back to `<task_result>` (model/subagent-authored
+	 * content) this is absent: it must never be trusted as an infra signal.
+	 */
+	errorTextHostAuthored?: boolean;
 	resultChars?: number;
 	resultTruncated?: boolean;
 }
@@ -57,6 +63,10 @@ export function parseTaskEnvelope(text: unknown): TaskEnvelope | null {
 			? (extractTagText(text, 'task_error') ??
 				extractTagText(text, 'task_result'))
 			: extractTagText(text, 'task_result');
+	const hostError =
+		state === 'error' || state === 'cancelled'
+			? extractTagText(text, 'task_error')
+			: undefined;
 	const bounded = boundEnvelopeText(resultRaw);
 	return {
 		sessionId,
@@ -67,6 +77,9 @@ export function parseTaskEnvelope(text: unknown): TaskEnvelope | null {
 					...(bounded
 						? {
 								errorText: bounded.text,
+								...(hostError !== undefined
+									? { errorTextHostAuthored: true }
+									: {}),
 								resultChars: bounded.chars,
 								resultTruncated: bounded.truncated,
 							}

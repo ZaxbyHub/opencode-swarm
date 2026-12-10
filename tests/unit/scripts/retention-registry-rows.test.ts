@@ -275,7 +275,9 @@ describe('retention registry rows — coverage plumbing', () => {
 			).length;
 		const durableWriter = lineOf(pending, /^function writeDurableFileSync\(/);
 
-		expect(mutationCount).toBe(28); // Includes durable review lane budget exhaustion.
+		// Includes durable review lane budget exhaustion and the Z43 closeout
+		// writers (retireOrphanedTerminalCloseout, noteTerminalCloseoutRedriveAttempt).
+		expect(mutationCount).toBe(30);
 		expect(row.writerCitations).toEqual([
 			`src/background/pending-delegations.ts:${appendRecord} appendRecord — SQLite coordination event+state transaction with post-commit JSON projection`,
 			`src/background/pending-delegations.ts:${durableWriter} writeDurableFileSync — fsync+rename-with-retry for legacy checkpoint/manifest/rolled-tail compatibility`,

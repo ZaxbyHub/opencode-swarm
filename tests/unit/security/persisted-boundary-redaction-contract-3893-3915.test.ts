@@ -90,6 +90,10 @@ const SPECIAL_CLASSIFIED: ReadonlyMap<string, string> = new Map([
 		'REDACTION_BY_OMISSION: telemetry intentionally omits sensitive fields (no paths, no raw reason text, no session content)',
 	],
 	[
+		'src/background/pending-completions.ts',
+		'REPLAY_BUFFER_PARITY: a bounded (64-entry) replay copy of a native child completion that is removed once applied; the text is replayed through the live completion-observer path into the background-delegations terminal result (pending-delegations.ts, TRIAGED_OUT), which persists the same text unredacted. Redacting only the parked copy would make a replayed result differ from a live one. Reclassify together with pending-delegations.ts if that sink gains redaction (#4094)',
+	],
+	[
 		'src/prm/replay.ts',
 		'REPLAY_BOUNDARY: persists LLM request/response pairs for deterministic replay; redaction strategy TBD (follow-up)',
 	],
@@ -330,7 +334,7 @@ describe('persisted-boundary redaction contract (#3893/#3915 guardrail v2)', () 
 		// SPECIAL files carry reasons and the census/deferred sets are exact.
 		// This leg documents that TRIAGED_OUT entries must be reclassified in
 		// the same PR that makes one persist free text.
-		expect(SPECIAL_CLASSIFIED.size).toBe(8);
+		expect(SPECIAL_CLASSIFIED.size).toBe(9);
 		for (const reason of SPECIAL_CLASSIFIED.values()) {
 			expect(reason.length).toBeGreaterThan(10);
 		}

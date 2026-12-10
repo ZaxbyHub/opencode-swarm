@@ -420,12 +420,42 @@ function readProgressChildSessionID(
  * produce a terminal result. Do not use session.execution.succeeded itself as
  * completion evidence: it has no final agent result/verdict text.
  */
-export function mapV2NativeSubagentCompletion(
+/** A parsed native-subagent completion notice, pre-verification. */
+export interface V2NativeSubagentCompletion {
+	child: string;
+	parent: string;
+	state: 'completed' | 'error' | 'cancelled';
+	/** The rendered v1 task envelope text (replayable through the observer). */
+	normalized: string;
+}
+
+/**
+ * The two shipped host renderer generations for a native-subagent completion
+ * notice, anchored full-string. Capture groups are identical in both:
+ * 1 = child session id, 2 = state, 3 = inner body. The 2.4+ form is gated on
+ * `kind="subagent"` FIRST — the same renderer also emits `kind="shell"`
+ * notices for background shell results, which must never parse as a subagent
+ * completion. Element open/close pairs stay matched per generation (a mixed
+ * pair is not the host's shape and fails closed).
+ */
+const V2_NATIVE_COMPLETION_WRAPPER_RES = [
+	/^<subagent sessionID="(ses_[A-Za-z0-9_-]{1,252})" state="(completed|error|cancelled)"(?: [a-zA-Z][\w-]*="[^"<>\r\n]*")*>\r?\n?([\s\S]*?)\r?\n?<\/subagent>\s*$/,
+	/^<background-result kind="subagent" sessionID="(ses_[A-Za-z0-9_-]{1,252})" state="(completed|error|cancelled)"(?: [a-zA-Z][\w-]*="[^"<>\r\n]*")*>\r?\n?([\s\S]*?)\r?\n?<\/background-result>\s*$/,
+] as const;
+
+/**
+ * Parse a native-subagent completion notice WITHOUT the verified-child gate —
+ * everything the mapping below checks except `getVerifiedParent`. The event
+ * pump uses this for its durable capture (#4094 drop point B): a completion
+ * that arrives before the child is registered as verified is parked durably
+ * and applied once the pending delegation row exists. The row is the durable
+ * dispatch proof, so application re-validates everything the live gate
+ * protects; a foreign notice has no row and expires with an audit event.
+ * Returns undefined for every non-completion envelope.
+ */
+export function parseV2NativeSubagentCompletion(
 	envelope: V2EventEnvelope,
-	getVerifiedParent: (
-		child: string,
-	) => string | undefined = verifiedNativeChildParent,
-): MappedEvent | undefined {
+): V2NativeSubagentCompletion | undefined {
 	const type = envelope?.type;
 	if (type !== 'session.inbox.enqueued' && type !== 'session.synthetic')
 		return undefined;
@@ -460,14 +490,19 @@ export function mapV2NativeSubagentCompletion(
 		if (state !== 'completed' && state !== 'error' && state !== 'cancelled')
 			return undefined;
 		if (typeof text !== 'string' || text.length > 131_072) return undefined;
-		if (getVerifiedParent(child) !== parent) return undefined;
 
 		// The host's notification has ordered sessionID/state attributes and an
 		// optional description; its body is result text, not status evidence.
-		const wrapper =
-			/^<subagent sessionID="(ses_[A-Za-z0-9_-]{1,252})" state="(completed|error|cancelled)"(?: [a-zA-Z][\w-]*="[^"<>\r\n]*")*>\r?\n?([\s\S]*?)\r?\n?<\/subagent>\s*$/.exec(
-				text,
-			);
+		// Two renderer generations ship in the wild: OpenCode ≤2.3 wraps the
+		// notice as `<subagent …>` (session/subagent-completion.ts), while
+		// OpenCode 2.4+ renamed the element to `<background-result>` and gated
+		// it on `kind="subagent"` — a `kind="shell"` notice is a shell result,
+		// never a subagent completion. Both forms are accepted; every other
+		// check (host metadata label, child id shape, state agreement, text
+		// bound) is unchanged and still fail-closed.
+		const wrapper = V2_NATIVE_COMPLETION_WRAPPER_RES.map((re) =>
+			re.exec(text),
+		).find((m) => m !== null);
 		if (!wrapper || wrapper[1] !== child || wrapper[2] !== state)
 			return undefined;
 
@@ -478,20 +513,32 @@ export function mapV2NativeSubagentCompletion(
 			state,
 			inner: wrapper[3],
 		});
-		return {
-			type: 'message.part.updated',
-			properties: {
-				part: {
-					type: 'text',
-					synthetic: true,
-					sessionID: parent,
-					text: normalized,
-				},
-			},
-		};
+		return { child, parent, state, normalized };
 	} catch {
 		return undefined;
 	}
+}
+
+export function mapV2NativeSubagentCompletion(
+	envelope: V2EventEnvelope,
+	getVerifiedParent: (
+		child: string,
+	) => string | undefined = verifiedNativeChildParent,
+): MappedEvent | undefined {
+	const parsed = parseV2NativeSubagentCompletion(envelope);
+	if (!parsed) return undefined;
+	if (getVerifiedParent(parsed.child) !== parsed.parent) return undefined;
+	return {
+		type: 'message.part.updated',
+		properties: {
+			part: {
+				type: 'text',
+				synthetic: true,
+				sessionID: parsed.parent,
+				text: parsed.normalized,
+			},
+		},
+	};
 }
 
 /** Map a v2 event envelope onto the v1 handler input (or undefined). */
@@ -810,12 +857,25 @@ export function seedSessionIdentityFromEnvelope(
 	if (sessionID && agent) recordSessionChatAgent(sessionID, agent);
 }
 
+export interface StartDeferredEventPumpOptions {
+	/**
+	 * Durable capture for native-subagent completion notices (#4094): called
+	 * for EVERY parsed completion, BEFORE the mapping's verified-child gate
+	 * can drop it. Best-effort by contract — a throwing callback must never
+	 * stop the pump; the live mapped path still runs afterwards.
+	 */
+	onNativeSubagentCompletion?: (
+		completion: V2NativeSubagentCompletion,
+	) => void | Promise<void>;
+}
+
 /** Start the detached event pump. Returns a stop function. Named per the C6
  * convention (deferred).
  */
 export function startDeferredEventPump(
 	ctx: V2PluginContext,
 	hooks: V1HooksSubset,
+	options: StartDeferredEventPumpOptions = {},
 ): () => void {
 	let stopped = false;
 	const unmappedSeen = new Set<string>();
@@ -861,6 +921,20 @@ export function startDeferredEventPump(
 				recordV2SessionErrorFromEnvelope(envelope);
 				// #3401: remember tool names for dispatch-gated synthesis below.
 				rememberToolNameFromEnvelope(envelope);
+				// #4094: park every native-subagent completion durably BEFORE the
+				// mapping's verified-child gate (drop point B) or any downstream
+				// one-shot drop can lose it; the maintenance reconcile applies it
+				// exactly once once the pending delegation row exists.
+				if (options.onNativeSubagentCompletion) {
+					const completion = parseV2NativeSubagentCompletion(envelope);
+					if (completion) {
+						try {
+							await options.onNativeSubagentCompletion(completion);
+						} catch {
+							// Capture is best-effort; the live mapped path still runs.
+						}
+					}
+				}
 				const mapped = mapV2EventToV1(envelope, lookupToolNameForDispatch);
 				// Host event timestamps: distinguish a slow child from a slow host
 				// tool hook. No prompts, results, filenames, or child content logged.
