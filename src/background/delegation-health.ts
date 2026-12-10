@@ -237,10 +237,13 @@ export const DelegationMaintenanceFactSchema = z
 			'maintenance-failure',
 			'lock-contention',
 			// #4128 (checkpoint compaction unblock): the two bounded terminal
-			// give-ups of the maintenance liveness-expiry phase. Additive enum
-			// entries — older artifacts never carry them, and an older reader
-			// rejecting a newer artifact only loses observability (the health
-			// artifact is a projection, never ownership state).
+			// give-ups of the maintenance liveness-expiry phase (one summary
+			// fact per disposition per pass). Additive enum entries — older
+			// artifacts never carry them. Downgrade: an older plugin's strict
+			// enum rejects the WHOLE artifact (the read returns null) and its
+			// next write rebuilds it from empty, so counters, facts, and the
+			// checkpoint/uncertainty sections reset; ownership state is
+			// unaffected (the health artifact is a projection, never authority).
 			'advisory-expired',
 			'settlement-abandoned',
 		]),

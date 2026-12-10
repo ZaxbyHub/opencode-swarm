@@ -288,11 +288,22 @@ export const LEGACY_CODER_SETTLEMENT_ABANDONED_OUTCOME = `legacy coder settlemen
 export const STALE_TERMINAL_ADVISORY_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
- * #4128: the maintenance-fact reason stamped for every expired advisory slot.
- * Bounded telemetry; the durable per-record disposition is the cleared slot
- * itself plus the rehomed `closeoutAdvisories` entry.
+ * #4128: the maintenance-fact reason of the per-pass summary fact for the
+ * advisory slots expired WITH a rehome. Bounded telemetry; the durable
+ * per-record disposition is the cleared slot itself plus the rehomed
+ * `closeoutAdvisories` entry.
  */
-export const TERMINAL_ADVISORY_EXPIRED_REASON = `terminal advisory expired: pending beyond the ${Math.round(STALE_TERMINAL_ADVISORY_TTL_MS / 86_400_000)}-day stale-advisory TTL with no live delivery lease (bounded give-up; the advisory body was rehomed to the bounded closeout advisory list where the cap allowed)`;
+export const TERMINAL_ADVISORY_EXPIRED_REASON = `terminal advisory expired: pending beyond the ${Math.round(STALE_TERMINAL_ADVISORY_TTL_MS / 86_400_000)}-day stale-advisory TTL with no live delivery lease (bounded give-up; the advisory body was rehomed to the bounded closeout advisory list and stays deliverable)`;
+
+/**
+ * #4128 (review F-5): the maintenance-fact reason of the per-pass summary
+ * fact for the advisory slots expired WITHOUT a rehome — the record's bounded
+ * closeout advisory list was already full, so the body was dropped and no
+ * durable copy survives the compaction of the ledger lines that carried it.
+ * Distinct from {@link TERMINAL_ADVISORY_EXPIRED_REASON} so the loss is
+ * never mistaken for a successful rehome.
+ */
+export const TERMINAL_ADVISORY_DROPPED_AT_CAP_REASON = `terminal advisory expired WITHOUT a rehome: pending beyond the ${Math.round(STALE_TERMINAL_ADVISORY_TTL_MS / 86_400_000)}-day stale-advisory TTL with no live delivery lease, and the bounded closeout advisory list was full (4 entries), so the advisory body was dropped (bounded give-up; the parent will not receive this advisory)`;
 
 /**
  * #4128: how long a coder settlement on a record that left the live
@@ -311,6 +322,16 @@ export const CODER_SETTLEMENT_ABANDON_TTL_MS = 7 * 24 * 60 * 60 * 1000;
  * the manual recovery path instead of silently dropping the state.
  */
 export const CODER_SETTLEMENT_ABANDONED_REASON = `coder settlement abandoned: the record left the live completion pipeline, so no automatic settle driver remains (bounded give-up; manual recovery: run /swarm recover for this task, or /swarm reset-session)`;
+
+/**
+ * #4128 (review F-4): the maintenance-fact reason of the per-pass summary
+ * fact for settlements abandoned WITHOUT a durable announcement — the
+ * record's bounded closeout advisory list was already full (cap 4), or the
+ * announcement entry would not validate. The settlement is still abandoned
+ * (it is the liveness blocker); this distinct reason keeps the missing
+ * announcement visible instead of counting it as announced.
+ */
+export const CODER_SETTLEMENT_ABANDONED_UNANNOUNCED_REASON = `coder settlement abandoned WITHOUT an announcement: the record left the live completion pipeline, so no automatic settle driver remains, and the bounded closeout advisory list was full (4 entries) or the announcement would not validate, so the parent will not be told (bounded give-up; manual recovery: run /swarm recover for this task, or /swarm reset-session)`;
 
 /**
  * The parent advisory text for one terminal event of a background delegation
@@ -6184,6 +6205,21 @@ export const _internals = {
 	readScopeRenewalOwner: findByCorrelationIdDetailed,
 	/** Maintenance scope-binding renewal (PR #3971): the binding CAS. */
 	renewClaimedScopeBinding: renewClaimedScopeBindingForDelegation,
+	/**
+	 * #4128 liveness-expiry phases (`expireStaleTerminalAdvisories`,
+	 * `abandonUnclaimableCoderSettlements`): the give-up record's schema
+	 * guard, and a fault-injection point run immediately before each give-up
+	 * `appendRecord` (a no-op in production; the append itself stays a direct
+	 * `appendRecord` call so the settle/admit census sees it). Test-only seam
+	 * for the fail-open branches (a record that would not validate never
+	 * occupies a batch slot; an append failure on one record never blocks the
+	 * others).
+	 */
+	livenessExpiryStore: {
+		isValid: (record: BackgroundDelegationRecord): boolean =>
+			RecordSchema.safeParse(record).success,
+		beforeAppend: (_record: BackgroundDelegationRecord): void => {},
+	},
 };
 
 /** Record an exact legacy-WAL transfer that must be retried after contention. */
@@ -7287,6 +7323,120 @@ export async function retireOrphanedTerminalCloseout(
 }
 
 /**
+ * #4128 (review F-10): at most this many correlation ids are named per
+ * liveness give-up fact and per give-up log line. The counts are always
+ * exact; only the id list is capped (the 20-entry maintenance-fact ring and
+ * the log line stay bounded however large the burst).
+ */
+const MAX_LIVENESS_GIVE_UP_IDS_NAMED = 8;
+
+/**
+ * #4128 (review F-11): failed give-up appends tolerated per phase per pass
+ * before the phase stops. A failed append never consumes a batch slot (one
+ * record the store keeps rejecting must not cost the healthy records behind
+ * it their disposal), and a store-wide failure (every append throws) still
+ * stops after this many attempts instead of walking the whole store.
+ */
+const MAX_LIVENESS_GIVE_UP_APPEND_FAILURES = 16;
+
+/** `a, b, c (+N more)` — the bounded id list of one give-up summary. */
+function nameLivenessGiveUpIds(ids: readonly string[]): string {
+	const named = ids
+		.slice(0, MAX_LIVENESS_GIVE_UP_IDS_NAMED)
+		.map((id) => (id.length > 128 ? `${id.slice(0, 128)}…` : id));
+	const more = ids.length - named.length;
+	return `${named.join(', ')}${more > 0 ? ` (+${more} more)` : ''}`;
+}
+
+/**
+ * #4128 (review F-10): ONE summary maintenance fact for one give-up
+ * disposition of one liveness-expiry phase — the count and a capped id list
+ * ride in the reason, the first id in `correlationId` — instead of one fact
+ * per record, which flooded the 20-entry fact ring and pushed earlier
+ * failure/contention facts out. Null when the disposition is empty.
+ */
+function livenessGiveUpFact(
+	at: number,
+	kind: 'advisory-expired' | 'settlement-abandoned',
+	reason: string,
+	correlationIds: readonly string[],
+): DelegationMaintenanceFact | null {
+	const first = correlationIds[0];
+	if (first === undefined) return null;
+	return {
+		at,
+		kind,
+		...(first.length <= 256 ? { correlationId: first } : {}),
+		reason:
+			`${reason} [${correlationIds.length} this pass: ${nameLivenessGiveUpIds(correlationIds)}]`.slice(
+				0,
+				2_000,
+			),
+	};
+}
+
+/**
+ * #4128 (review F-3): the `updatedAt` a liveness give-up append stamps —
+ * strictly newer than the record's own snapshot (so the checkpoint-baseline
+ * fold in {@link foldLedgerTail}, which admits a tail line only when it is
+ * strictly newer, still lands it), but NOT `now`. A give-up is bookkeeping on
+ * a record that has been idle for the whole TTL, not fresh activity: stamping
+ * `now` made every record of a disposal burst a YOUNG closed summary, and the
+ * {@link TOMBSTONE_MIN_AGE_MS} retention rule then refused to evict any of
+ * them while the checkpoint was over budget — compaction stayed blocked for
+ * up to 72 h after the burst (field: "checkpoint byte budget would evict a
+ * young closed summary"). Keeping the pre-disposal activity time also keeps
+ * `findLatestCoderTaskForParentSession` from electing an abandoned record as
+ * the parent's latest coder task. No persisted field is added (RecordSchema
+ * is strict; a new field would make older builds reject the row).
+ */
+function livenessGiveUpUpdatedAt(record: BackgroundDelegationRecord): number {
+	return record.updatedAt + 1;
+}
+
+/**
+ * #4128 (review F-7): may the terminal-closeout re-drive (re)establish this
+ * record's parent advisory slot? `reconcileTerminalCloseouts` replays a
+ * recovery-set record through the journal-gated pipeline, whose
+ * parent_advisory step calls `putPendingBackgroundAdvisory` — which writes a
+ * FRESH slot (new `createdAt`) when none exists. Expiring the slot of such a
+ * record would therefore resurrect it as checkpoint-live for another whole
+ * TTL, with the same eventId also rehomed into `closeoutAdvisories` (double
+ * delivery). Such records stay with the re-drive, which is bounded (Z43:
+ * orphaned journals are retired, exhausted ones given up — then this
+ * predicate releases them). Pure.
+ */
+function closeoutRedriveMayReestablishAdvisory(
+	record: BackgroundDelegationRecord,
+	now: number,
+): boolean {
+	if (!hasPendingTerminalCloseout(record)) return false;
+	const gate = closeoutRedriveGate(record, now);
+	if (gate === 'orphaned' || gate === 'exhausted') return false;
+	// No journal yet: the replay initializes one with every step pending.
+	// A journal without the step: the replay may upsert it as pending.
+	const step = record.closeout?.steps.parent_advisory;
+	return step === undefined || step.state === 'pending';
+}
+
+export interface ExpireStaleTerminalAdvisoriesResult {
+	/** Slots cleared this pass (rehomed + droppedAtCap). */
+	expired: number;
+	/** Slots whose body now lives in `closeoutAdvisories` (still deliverable). */
+	rehomed: number;
+	/** Slots cleared WITHOUT a rehome because the list was full (cap 4). */
+	droppedAtCap: number;
+	/** Eligible records skipped because the give-up record would not validate. */
+	skippedInvalid: number;
+	/** Eligible records whose give-up append threw (retried on a later pass). */
+	appendFailures: number;
+	/** Every expired record, in append order. */
+	correlationIds: string[];
+	rehomedCorrelationIds: string[];
+	droppedAtCapCorrelationIds: string[];
+}
+
+/**
  * #4128 (checkpoint compaction unblock): expire the pending advisory-inbox
  * slots of TERMINAL records that no delivery lease has served for the whole
  * {@link STALE_TERMINAL_ADVISORY_TTL_MS} window. Field shape (2026-12-10):
@@ -7294,40 +7444,55 @@ export async function retireOrphanedTerminalCloseout(
  * slot, so the serialized checkpoint stayed over its byte budget and
  * compaction skipped forever.
  *
- * Disposition (bounded, visible, nothing silently dropped):
+ * Disposition (bounded, visible):
  * - The advisory BODY is rehomed into the bounded `closeoutAdvisories` list
  *   (dedupe by eventId, cap 4 — the `putTerminalCloseoutAdvisory` semantics),
  *   which `preparePendingBackgroundAdvisories` also leases from, so a parent
  *   that returns later can still be delivered the message. A rehomed entry
  *   drops any expired preparation lease (a fresh delivery re-leases).
- * - At the cap (4 entries, no eventId duplicate) the slot is cleared without
- *   a rehome: the ledger append history retains the advisory body, and the
- *   give-up is reported (`droppedAtCap`).
+ * - At the cap (4 entries, no eventId duplicate) the slot is cleared WITHOUT
+ *   a rehome and the body is dropped: once compaction retires the ledger
+ *   lines that carried it, no durable copy remains. The drop is reported
+ *   separately from a rehome — `droppedAtCap` here, a distinct
+ *   {@link TERMINAL_ADVISORY_DROPPED_AT_CAP_REASON} maintenance fact, and the
+ *   pass's warning — never folded into the rehome count.
  * - The single-slot `advisoryInbox` field is removed in the same append as
- *   the rehome, so `isCheckpointLiveRecord` stops holding the record.
+ *   the rehome, so `isCheckpointLiveRecord` stops holding the record. The
+ *   append keeps the record's pre-disposal age ({@link livenessGiveUpUpdatedAt}).
  *
- * Records with a pending legacy coder-settlement transfer are skipped: the
- * Z43 legacy replay owns their advisory lifecycle end-to-end (interim
- * advisory replacement and the bounded transfer give-up). Bounded to
- * `maxRecords` mutations per pass (default {@link DEFAULT_MAINTENANCE_BATCH});
- * store errors on one record never block the others (fail-open, Z43
- * precedent). The compaction attempt runs ONCE after the batch, not per
+ * Skipped: records with a pending legacy coder-settlement transfer (the Z43
+ * legacy replay owns their advisory lifecycle end-to-end), and records whose
+ * closeout re-drive could re-establish the slot
+ * ({@link closeoutRedriveMayReestablishAdvisory}).
+ *
+ * Bounded to `maxRecords` expiries per pass (default
+ * {@link DEFAULT_MAINTENANCE_BATCH}). Every per-record guard — including the
+ * schema validation of the give-up record — runs BEFORE the batch is cut, so
+ * a record that can never be disposed never occupies a batch slot (no
+ * head-of-line starvation); such records are counted once per pass. A store
+ * error on one record never blocks the others (fail-open, Z43 precedent):
+ * failed appends do not consume the batch, and are themselves bounded by
+ * {@link MAX_LIVENESS_GIVE_UP_APPEND_FAILURES}. The compaction attempt runs ONCE after the batch, not per
  * append — a bulk pass would otherwise re-fold the whole ledger per record.
  */
 export async function expireStaleTerminalAdvisories(
 	directory: string,
 	options: { now?: number; ttlMs?: number; maxRecords?: number } = {},
-): Promise<{
-	expired: number;
-	rehomed: number;
-	droppedAtCap: number;
-	correlationIds: string[];
-}> {
+): Promise<ExpireStaleTerminalAdvisoriesResult> {
 	const now = options.now ?? Date.now();
 	const ttlMs = options.ttlMs ?? STALE_TERMINAL_ADVISORY_TTL_MS;
 	const maxRecords = options.maxRecords ?? DEFAULT_MAINTENANCE_BATCH;
-	const summary = { expired: 0, rehomed: 0, droppedAtCap: 0 };
-	const correlationIds: string[] = [];
+	const result: ExpireStaleTerminalAdvisoriesResult = {
+		expired: 0,
+		rehomed: 0,
+		droppedAtCap: 0,
+		skippedInvalid: 0,
+		appendFailures: 0,
+		correlationIds: [],
+		rehomedCorrelationIds: [],
+		droppedAtCapCorrelationIds: [],
+	};
+	let firstAppendError: string | null = null;
 	try {
 		await withEvidenceLock(
 			directory,
@@ -7337,57 +7502,82 @@ export async function expireStaleTerminalAdvisories(
 			async () => {
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return;
-				const eligible = records.filter(
-					(record) =>
-						isTerminal(record.status) &&
-						record.advisoryInbox?.state === 'pending' &&
-						!record.legacyCoderSettlementTransfer &&
-						now - record.advisoryInbox.createdAt >= ttlMs &&
-						(record.advisoryInbox.preparation?.leaseExpiresAt ?? 0) <= now,
-				);
-				for (const record of eligible.slice(0, maxRecords)) {
+				const planned: Array<{
+					record: BackgroundDelegationRecord;
+					next: BackgroundDelegationRecord;
+					rehome: boolean;
+				}> = [];
+				for (const record of records) {
 					const inbox = record.advisoryInbox;
-					if (!inbox) continue;
+					if (
+						!isTerminal(record.status) ||
+						inbox?.state !== 'pending' ||
+						record.legacyCoderSettlementTransfer ||
+						now - inbox.createdAt < ttlMs ||
+						(inbox.preparation?.leaseExpiresAt ?? 0) > now ||
+						closeoutRedriveMayReestablishAdvisory(record, now)
+					) {
+						continue;
+					}
 					const existing = record.closeoutAdvisories ?? [];
-					const duplicate = existing.find(
+					const duplicate = existing.some(
 						(entry) => entry.eventId === inbox.eventId,
 					);
 					const hasRoom = existing.length < 4;
-					const rehomed =
-						duplicate ??
-						({
-							eventId: inbox.eventId,
-							parentSessionId: inbox.parentSessionId,
-							state: 'pending' as const,
-							message: inbox.message,
-							createdAt: inbox.createdAt,
-						} satisfies BackgroundAdvisoryInboxEntry);
 					const { advisoryInbox: _expiredInbox, ...withoutInbox } = record;
 					const next: BackgroundDelegationRecord = {
 						...withoutInbox,
 						schemaVersion: record.schemaVersion === 4 ? 4 : 3,
 						...(duplicate || !hasRoom
 							? {}
-							: { closeoutAdvisories: [...existing, rehomed] }),
-						updatedAt: now,
+							: {
+									closeoutAdvisories: [
+										...existing,
+										{
+											eventId: inbox.eventId,
+											parentSessionId: inbox.parentSessionId,
+											state: 'pending' as const,
+											message: inbox.message,
+											createdAt: inbox.createdAt,
+										} satisfies BackgroundAdvisoryInboxEntry,
+									],
+								}),
+						updatedAt: livenessGiveUpUpdatedAt(record),
 					};
-					if (!RecordSchema.safeParse(next).success) continue;
-					try {
-						appendRecord(directory, next);
-					} catch (err) {
-						logger.warn(
-							`[background] advisory expiry append failed for ${record.correlationId}: ${
-								err instanceof Error ? err.message : String(err)
-							}`,
-						);
+					if (!_internals.livenessExpiryStore.isValid(next)) {
+						result.skippedInvalid += 1;
 						continue;
 					}
-					summary.expired += 1;
-					if (duplicate || hasRoom) summary.rehomed += 1;
-					else summary.droppedAtCap += 1;
-					correlationIds.push(record.correlationId);
+					planned.push({ record, next, rehome: duplicate || hasRoom });
 				}
-				if (summary.expired > 0) {
+				for (const { record, next, rehome } of planned) {
+					if (
+						result.expired >= maxRecords ||
+						result.appendFailures >= MAX_LIVENESS_GIVE_UP_APPEND_FAILURES
+					) {
+						break;
+					}
+					try {
+						_internals.livenessExpiryStore.beforeAppend(next);
+						appendRecord(directory, next);
+					} catch (err) {
+						result.appendFailures += 1;
+						firstAppendError ??= `${record.correlationId}: ${
+							err instanceof Error ? err.message : String(err)
+						}`;
+						continue;
+					}
+					result.expired += 1;
+					result.correlationIds.push(record.correlationId);
+					if (rehome) {
+						result.rehomed += 1;
+						result.rehomedCorrelationIds.push(record.correlationId);
+					} else {
+						result.droppedAtCap += 1;
+						result.droppedAtCapCorrelationIds.push(record.correlationId);
+					}
+				}
+				if (result.expired > 0) {
 					maybeCompactDelegationsLocked(directory);
 				}
 			},
@@ -7399,12 +7589,75 @@ export async function expireStaleTerminalAdvisories(
 			}`,
 		);
 	}
-	if (summary.expired > 0) {
+	if (result.expired > 0) {
 		logger.warn(
-			`[background] expired ${summary.expired} stale terminal advisory slot(s) (${summary.rehomed} rehomed to the bounded closeout advisory list, ${summary.droppedAtCap} dropped at the cap); the records can now leave the live checkpoint`,
+			`[background] expired ${result.expired} stale terminal advisory slot(s); the records can now leave the live checkpoint. Rehomed to the bounded closeout advisory list: ${result.rehomed}${
+				result.rehomed > 0
+					? ` (${nameLivenessGiveUpIds(result.rehomedCorrelationIds)})`
+					: ''
+			}. Dropped at the cap WITHOUT a rehome: ${result.droppedAtCap}${
+				result.droppedAtCap > 0
+					? ` (${nameLivenessGiveUpIds(result.droppedAtCapCorrelationIds)})`
+					: ''
+			}.`,
 		);
 	}
-	return { ...summary, correlationIds };
+	if (result.appendFailures > 0) {
+		logger.warn(
+			`[background] advisory expiry append failed for ${result.appendFailures} record(s) this pass (retried on a later pass); first: ${firstAppendError}`,
+		);
+	}
+	if (result.skippedInvalid > 0) {
+		logger.warn(
+			`[background] advisory expiry skipped ${result.skippedInvalid} eligible record(s) whose give-up record would not validate`,
+		);
+	}
+	return result;
+}
+
+/**
+ * #4128 (review F-12): the durable announcement of one settlement
+ * abandonment. Names the task and correlation id, the manual recovery path,
+ * and — for a `preserved` settlement — the recorded outcome the abandonment
+ * erases (the attribution-failure reason must not be lost with the field).
+ * Bounded to the advisory schema's message limit.
+ */
+function settlementAbandonmentMessage(
+	record: BackgroundDelegationRecord,
+): string {
+	const taskId = record.evidenceTaskId ?? record.planTaskId ?? 'unknown';
+	const settlement = record.coderSettlement;
+	const outcome = settlement?.outcome;
+	const preserved =
+		settlement?.state === 'preserved' && outcome
+			? ` The abandoned settlement was preserved with outcome ${outcome.kind}/${outcome.result}${
+					outcome.reason ? `: ${outcome.reason}` : ''
+				}.`
+			: '';
+	return `${CODER_SETTLEMENT_ABANDONED_REASON} [coder task ${taskId}, correlation ${record.correlationId}, settlement state ${settlement?.state ?? 'unknown'}]${preserved}`.slice(
+		0,
+		MAX_BACKGROUND_ADVISORY_CHARS,
+	);
+}
+
+export interface AbandonUnclaimableCoderSettlementsResult {
+	/** Settlements dropped this pass (announced + unannounced). */
+	abandoned: number;
+	/** Abandonments announced by a durable closeout advisory. */
+	announced: number;
+	/**
+	 * Abandonments WITHOUT an announcement: the bounded closeout advisory
+	 * list was full (cap 4), or the announcement entry would not validate.
+	 */
+	unannounced: number;
+	/** Eligible records skipped because the give-up record would not validate. */
+	skippedInvalid: number;
+	/** Eligible records whose give-up append threw (retried on a later pass). */
+	appendFailures: number;
+	/** Every abandoned record, in append order. */
+	correlationIds: string[];
+	announcedCorrelationIds: string[];
+	unannouncedCorrelationIds: string[];
 }
 
 /**
@@ -7424,22 +7677,38 @@ export async function expireStaleTerminalAdvisories(
  *
  * Disposition: after {@link CODER_SETTLEMENT_ABANDON_TTL_MS} untouched, the
  * settlement field is dropped in the same append as ONE closeout advisory
- * announcing the abandonment (synthetic eventId, deduped, cap 4 — the Critic
- * N-1 same-append rule; `closeoutAdvisories` never holds checkpoint
- * liveness, so the announcement does not re-block the record). Worktree
+ * announcing the abandonment ({@link settlementAbandonmentMessage}: manual
+ * recovery, and a `preserved` settlement's recorded outcome; synthetic
+ * eventId, deduped — the Critic N-1 same-append rule; `closeoutAdvisories`
+ * never holds checkpoint liveness, so the announcement does not re-block the
+ * record). When the list is already full (cap 4) or the announcement would
+ * not validate, the settlement is still abandoned (it is the liveness
+ * blocker) but reported as `unannounced` — a distinct
+ * {@link CODER_SETTLEMENT_ABANDONED_UNANNOUNCED_REASON} maintenance fact and
+ * the pass's warning — never counted as announced. The append keeps the
+ * record's pre-disposal age ({@link livenessGiveUpUpdatedAt}). Worktree
  * owners are skipped: `isUnsettledWorktreeOwner`/orphan cleanup owns that
- * liveness until the worktree itself is settled. Store errors on one record
- * never block the others (fail-open).
+ * liveness until the worktree itself is settled. Batch bound, pre-slice
+ * guards, and fail-open semantics match {@link expireStaleTerminalAdvisories}.
  */
 export async function abandonUnclaimableCoderSettlements(
 	directory: string,
 	options: { now?: number; ttlMs?: number; maxRecords?: number } = {},
-): Promise<{ abandoned: number; correlationIds: string[] }> {
+): Promise<AbandonUnclaimableCoderSettlementsResult> {
 	const now = options.now ?? Date.now();
 	const ttlMs = options.ttlMs ?? CODER_SETTLEMENT_ABANDON_TTL_MS;
 	const maxRecords = options.maxRecords ?? DEFAULT_MAINTENANCE_BATCH;
-	let abandoned = 0;
-	const correlationIds: string[] = [];
+	const result: AbandonUnclaimableCoderSettlementsResult = {
+		abandoned: 0,
+		announced: 0,
+		unannounced: 0,
+		skippedInvalid: 0,
+		appendFailures: 0,
+		correlationIds: [],
+		announcedCorrelationIds: [],
+		unannouncedCorrelationIds: [],
+	};
+	let firstAppendError: string | null = null;
 	try {
 		await withEvidenceLock(
 			directory,
@@ -7449,59 +7718,87 @@ export async function abandonUnclaimableCoderSettlements(
 			async () => {
 				const records = loadRecordsForWrite(directory);
 				if (records === null) return;
-				const eligible = records.filter(
-					(record) =>
-						isTerminal(record.status) &&
-						record.status !== 'completed' &&
-						record.coderSettlement !== undefined &&
-						record.coderSettlement.state !== 'settled' &&
-						!record.worktree &&
-						!record.legacyCoderSettlementTransfer &&
-						now - record.coderSettlement.updatedAt >= ttlMs,
-				);
-				for (const record of eligible.slice(0, maxRecords)) {
+				const planned: Array<{
+					record: BackgroundDelegationRecord;
+					next: BackgroundDelegationRecord;
+					announced: boolean;
+				}> = [];
+				for (const record of records) {
+					if (
+						!isTerminal(record.status) ||
+						record.status === 'completed' ||
+						record.coderSettlement === undefined ||
+						record.coderSettlement.state === 'settled' ||
+						record.worktree ||
+						record.legacyCoderSettlementTransfer ||
+						now - record.coderSettlement.updatedAt < ttlMs
+					) {
+						continue;
+					}
 					const {
 						coderSettlement: _abandonedSettlement,
 						...withoutSettlement
 					} = record;
 					const existing = record.closeoutAdvisories ?? [];
 					const announcementEventId = `bgc1:settlement-abandoned:${record.correlationId}`;
-					const duplicate = existing.find(
+					const duplicate = existing.some(
 						(entry) => entry.eventId === announcementEventId,
 					);
-					const hasRoom = existing.length < 4;
-					const announcement =
-						duplicate ??
-						({
-							eventId: announcementEventId,
-							parentSessionId: record.parentSessionId,
-							state: 'pending' as const,
-							message: CODER_SETTLEMENT_ABANDONED_REASON,
-							createdAt: now,
-						} satisfies BackgroundAdvisoryInboxEntry);
+					const announcement = AdvisoryInboxSchema.safeParse({
+						eventId: announcementEventId,
+						parentSessionId: record.parentSessionId,
+						state: 'pending',
+						message: settlementAbandonmentMessage(record),
+						createdAt: now,
+					} satisfies BackgroundAdvisoryInboxEntry);
+					const append =
+						!duplicate && existing.length < 4 && announcement.success
+							? (announcement.data as BackgroundAdvisoryInboxEntry)
+							: null;
 					const next: BackgroundDelegationRecord = {
 						...withoutSettlement,
 						schemaVersion: record.schemaVersion === 4 ? 4 : 3,
-						...(duplicate || !hasRoom
-							? {}
-							: { closeoutAdvisories: [...existing, announcement] }),
-						updatedAt: now,
+						...(append ? { closeoutAdvisories: [...existing, append] } : {}),
+						updatedAt: livenessGiveUpUpdatedAt(record),
 					};
-					if (!RecordSchema.safeParse(next).success) continue;
-					try {
-						appendRecord(directory, next);
-					} catch (err) {
-						logger.warn(
-							`[background] settlement abandonment append failed for ${record.correlationId}: ${
-								err instanceof Error ? err.message : String(err)
-							}`,
-						);
+					if (!_internals.livenessExpiryStore.isValid(next)) {
+						result.skippedInvalid += 1;
 						continue;
 					}
-					abandoned += 1;
-					correlationIds.push(record.correlationId);
+					planned.push({
+						record,
+						next,
+						announced: duplicate || append !== null,
+					});
 				}
-				if (abandoned > 0) {
+				for (const { record, next, announced } of planned) {
+					if (
+						result.abandoned >= maxRecords ||
+						result.appendFailures >= MAX_LIVENESS_GIVE_UP_APPEND_FAILURES
+					) {
+						break;
+					}
+					try {
+						_internals.livenessExpiryStore.beforeAppend(next);
+						appendRecord(directory, next);
+					} catch (err) {
+						result.appendFailures += 1;
+						firstAppendError ??= `${record.correlationId}: ${
+							err instanceof Error ? err.message : String(err)
+						}`;
+						continue;
+					}
+					result.abandoned += 1;
+					result.correlationIds.push(record.correlationId);
+					if (announced) {
+						result.announced += 1;
+						result.announcedCorrelationIds.push(record.correlationId);
+					} else {
+						result.unannounced += 1;
+						result.unannouncedCorrelationIds.push(record.correlationId);
+					}
+				}
+				if (result.abandoned > 0) {
 					maybeCompactDelegationsLocked(directory);
 				}
 			},
@@ -7513,12 +7810,30 @@ export async function abandonUnclaimableCoderSettlements(
 			}`,
 		);
 	}
-	if (abandoned > 0) {
+	if (result.abandoned > 0) {
 		logger.warn(
-			`[background] abandoned ${abandoned} unclaimable coder settlement(s) after the bounded TTL; manual recovery: /swarm recover (or /swarm reset-session)`,
+			`[background] abandoned ${result.abandoned} unclaimable coder settlement(s) after the bounded TTL; manual recovery: /swarm recover (or /swarm reset-session). Announced: ${result.announced}${
+				result.announced > 0
+					? ` (${nameLivenessGiveUpIds(result.announcedCorrelationIds)})`
+					: ''
+			}. Unannounced (advisory list full or announcement invalid): ${result.unannounced}${
+				result.unannounced > 0
+					? ` (${nameLivenessGiveUpIds(result.unannouncedCorrelationIds)})`
+					: ''
+			}.`,
 		);
 	}
-	return { abandoned, correlationIds };
+	if (result.appendFailures > 0) {
+		logger.warn(
+			`[background] settlement abandonment append failed for ${result.appendFailures} record(s) this pass (retried on a later pass); first: ${firstAppendError}`,
+		);
+	}
+	if (result.skippedInvalid > 0) {
+		logger.warn(
+			`[background] settlement abandonment skipped ${result.skippedInvalid} eligible record(s) whose give-up record would not validate`,
+		);
+	}
+	return result;
 }
 
 /**
@@ -11272,46 +11587,51 @@ export async function maintainBackgroundDelegations(
 	// records then leave the live checkpoint and the over-budget skip
 	// unblocks. Runs before the closeout reconcile so a record this phase
 	// releases is no longer re-driven as a recovery-set member.
-	try {
-		const advisoryOutcome = await expireStaleTerminalAdvisories(directory, {
+	// Both phases fail open internally (each catches its own lock/store
+	// errors and reports them), so nothing here can throw. Facts: ONE summary
+	// fact per non-empty disposition per phase (review F-10), with a distinct
+	// reason for the at-cap dispositions (review F-4/F-5).
+	const advisoryOutcome = await expireStaleTerminalAdvisories(directory, {
+		now,
+		maxRecords,
+	});
+	if (advisoryOutcome.expired > 0) {
+		result.expiredTerminalAdvisories = advisoryOutcome.expired;
+	}
+	const settlementOutcome = await abandonUnclaimableCoderSettlements(
+		directory,
+		{ now, maxRecords },
+	);
+	if (settlementOutcome.abandoned > 0) {
+		result.abandonedSettlements = settlementOutcome.abandoned;
+	}
+	for (const fact of [
+		livenessGiveUpFact(
 			now,
-			maxRecords,
-		});
-		if (advisoryOutcome.expired > 0) {
-			result.expiredTerminalAdvisories = advisoryOutcome.expired;
-			for (const correlationId of advisoryOutcome.correlationIds) {
-				facts.push({
-					at: now,
-					kind: 'advisory-expired',
-					correlationId,
-					reason: TERMINAL_ADVISORY_EXPIRED_REASON,
-				});
-			}
-		}
-		const settlementOutcome = await abandonUnclaimableCoderSettlements(
-			directory,
-			{
-				now,
-				maxRecords,
-			},
-		);
-		if (settlementOutcome.abandoned > 0) {
-			result.abandonedSettlements = settlementOutcome.abandoned;
-			for (const correlationId of settlementOutcome.correlationIds) {
-				facts.push({
-					at: now,
-					kind: 'settlement-abandoned',
-					correlationId,
-					reason: CODER_SETTLEMENT_ABANDONED_REASON,
-				});
-			}
-		}
-	} catch (error) {
-		logger.warn(
-			`[background] terminal liveness expiry pass failed: ${
-				error instanceof Error ? error.message : String(error)
-			}`,
-		);
+			'advisory-expired',
+			TERMINAL_ADVISORY_EXPIRED_REASON,
+			advisoryOutcome.rehomedCorrelationIds,
+		),
+		livenessGiveUpFact(
+			now,
+			'advisory-expired',
+			TERMINAL_ADVISORY_DROPPED_AT_CAP_REASON,
+			advisoryOutcome.droppedAtCapCorrelationIds,
+		),
+		livenessGiveUpFact(
+			now,
+			'settlement-abandoned',
+			CODER_SETTLEMENT_ABANDONED_REASON,
+			settlementOutcome.announcedCorrelationIds,
+		),
+		livenessGiveUpFact(
+			now,
+			'settlement-abandoned',
+			CODER_SETTLEMENT_ABANDONED_UNANNOUNCED_REASON,
+			settlementOutcome.unannouncedCorrelationIds,
+		),
+	]) {
+		if (fact) facts.push(fact);
 	}
 
 	// r13 audit repair (P0-3): re-drive closeouts whose journal still has

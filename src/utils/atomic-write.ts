@@ -191,7 +191,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/sdd/effective-spec.ts:1756',
 			'src/background/lane-output-store.ts:353',
 			'src/background/pending-delegations.ts:writeDurableFileSync',
-			'src/background/delegation-health.ts:429',
+			'src/background/delegation-health.ts:441',
 			'src/tools/submit-phase-council-verdicts.ts:477',
 			'src/summaries/store.ts (pre-#2035; migrated-to=src/summaries/store.ts:writeRawSidecar)',
 			'src/retention/jsonl-cap.ts:213',

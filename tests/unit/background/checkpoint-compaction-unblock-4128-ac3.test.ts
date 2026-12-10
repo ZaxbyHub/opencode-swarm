@@ -39,10 +39,17 @@ import {
 	scanDelegationsForRecovery,
 } from '../../../src/background/pending-delegations';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { freezeClock } from '../../helpers/test-clock.js';
+import { NOW_4128 } from './_checkpoint-compaction-unblock-4128-helpers';
 
 const { dir, cleanup } = createSafeTestDir('swarm-bg-4128-');
-afterEach(cleanup);
+let restoreClock: () => void;
+afterEach(() => {
+	restoreClock();
+	cleanup();
+});
 beforeEach(() => {
+	restoreClock = freezeClock({ fixedNow: NOW_4128 });
 	fs.rmSync(path.join(dir, '.swarm'), { recursive: true, force: true });
 	fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
 	fs.mkdirSync(path.join(dir, '.swarm'), { recursive: true });
@@ -72,8 +79,8 @@ function baseLine(
 		planTaskId: null,
 		evidenceTaskId: null,
 		status,
-		createdAt: status === 'pending' ? Date.now() : 1,
-		updatedAt: status === 'pending' ? Date.now() : 2,
+		createdAt: status === 'pending' ? NOW_4128 : 1,
+		updatedAt: status === 'pending' ? NOW_4128 : 2,
 		...(status === 'pending' ? {} : { completedAt: 2 }),
 		promptHash: 'x'.repeat(72),
 		prompt: PROMPT,
@@ -160,13 +167,11 @@ describe('#4128 AC3 — over-budget checkpoint of the two liveness shapes compac
 		expect(pass1.expiredTerminalAdvisories).toBe(150);
 		expect(pass1.abandonedSettlements).toBe(3);
 
-		const health1 = readDelegationHealthArtifact(dir);
-		expect(health1?.checkpoint?.closedSummaries ?? 0).toBeGreaterThanOrEqual(
-			150,
-		);
-		expect(health1?.checkpoint?.bytes ?? 0).toBeLessThanOrEqual(
-			MAX_CHECKPOINT_BYTES,
-		);
+		const checkpoint1 = readDelegationHealthArtifact(dir)?.checkpoint;
+		if (!checkpoint1) throw new Error('pass 1 published no checkpoint');
+		expect(checkpoint1.closedSummaries).toBeGreaterThanOrEqual(150);
+		expect(checkpoint1.bytes).toBeGreaterThan(0);
+		expect(checkpoint1.bytes).toBeLessThanOrEqual(MAX_CHECKPOINT_BYTES);
 
 		// Pass 2: the remaining advisory slots expire (the appends land in
 		// the coordination authority; the ledger file follows via the shadow
@@ -189,11 +194,11 @@ describe('#4128 AC3 — over-budget checkpoint of the two liveness shapes compac
 		});
 		expect(pass3.expiredTerminalAdvisories).toBeUndefined();
 
-		const health3 = readDelegationHealthArtifact(dir);
-		expect(health3?.checkpoint?.liveRecords ?? 0).toBeLessThanOrEqual(45);
-		expect(health3?.checkpoint?.closedSummaries ?? 0).toBeGreaterThanOrEqual(
-			300,
-		);
+		const checkpoint3 = readDelegationHealthArtifact(dir)?.checkpoint;
+		if (!checkpoint3) throw new Error('pass 3 published no checkpoint');
+		expect(checkpoint3.liveRecords).toBeGreaterThanOrEqual(1);
+		expect(checkpoint3.liveRecords).toBeLessThanOrEqual(45);
+		expect(checkpoint3.closedSummaries).toBeGreaterThanOrEqual(300);
 
 		// Converged: no pending advisory slot survives anywhere, every
 		// expired body was rehomed (nothing silently dropped), the settlement
