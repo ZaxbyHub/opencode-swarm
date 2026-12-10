@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.206.0",
+  "tagCommit": "8ec299aa92c6badb2a505fbb62950e728eef11b3",
+  "targetCommitish": "8ec299aa92c6badb2a505fbb62950e728eef11b3",
+  "releaseBodySha256": "e75307422d06927bf60b9babfc19f703711e646b4ecf79682a02dcf089bcb28b",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/3865-bounded-retrospective-extractor.md",
+      "sha256": "653d4d07ffdcc30f58fa8cb7639530a8e97a639d6e9a61ea22a9dac27aa37837"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/cli-uninstall-linked-artifacts-4030.md",
+      "sha256": "5e22b7e049c3843f0ba2a33dd1ab863d8b7a28df1b5580deec01f6ac80cb6378"
+    }
+  ]
+}
