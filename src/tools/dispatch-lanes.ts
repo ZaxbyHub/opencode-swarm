@@ -1418,7 +1418,7 @@ export async function executeDispatchLanesAsync(
 	}
 	// restore-v2-explorer-dispatch 1.1: a CONNECTED host that lacks
 	// `promptAsync` (the v2 session shim's deliberate surface —
-	// src/host/v2/session-client.ts exposes create/prompt/abort/delete only)
+	// src/host/v2/session-client.ts exposes create/prompt/abort/delete/get only)
 	// is a capability miss, not a missing client. The v2 shim's blocking
 	// `prompt` route is a DIFFERENT lifecycle contract (it blocks until
 	// completion), so this refusal must not claim the whole client is
