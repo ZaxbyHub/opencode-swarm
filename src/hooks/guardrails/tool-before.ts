@@ -1948,7 +1948,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 							continue;
 						}
 						throw new ShellWriteBlockedError(
-							`BLOCKED: ${write.original.operator} evaluates inline code whose write targets cannot be verified against the declared scope — rejecting for safety. Write files with the write/edit tools or a checked-in script, and invoke installed tools directly (e.g. \`pytest\`, \`ruff\`) instead of an inline \`python -c\` / \`node -e\` eval.`,
+							`BLOCKED: ${write.original.operator} evaluates inline code whose write targets cannot be verified against the declared scope — rejecting for safety. Write files with the write/edit tools or a checked-in script, and invoke installed tools directly (e.g. \`pytest\`, \`ruff\`) instead of an inline \`python -c\` / \`node -e\` eval. If the intent is read-only (field/record extraction), use the \`grep\` or \`read\` tool on the input and parse the field from the returned record client-side — that route needs no write authority.`,
 							{ writeOperator: write.original.operator },
 						);
 					}

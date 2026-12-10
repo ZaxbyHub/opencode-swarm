@@ -230,6 +230,22 @@ describe('guardrail explain parity regressions from PR feedback', () => {
 		expect(result).toContain('rejecting for safety');
 	});
 
+	test('F-9 (#3648): scope-less inline awk eval explanation carries the read-only extraction advice', async () => {
+		const result = await handleGuardrailExplain(tempDir, [
+			'--agent',
+			'architect',
+			"awk '{print $2}' f",
+		]);
+
+		expect(result).toMatch(/\|\s*Decision\s*\|\s*block\s*\|/i);
+		expect(result).toContain('inline_eval');
+		expect(result).toContain('rejecting for safety');
+		expect(result).toContain(
+			'If the intent is read-only (field/record extraction)',
+		);
+		expect(result).toContain('needs no write authority');
+	});
+
 	test('F-002: PowerShell env syntax routes through Windows write detection', async () => {
 		// Previous resolveShellType missed `$env:` heuristics and treated this as
 		// POSIX, diverging from the real hook's detectShellType routing.
