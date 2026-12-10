@@ -30,14 +30,17 @@ const FAKE_KEY = 'fakekey012345678';
 const FAKE_KEY_REDACTED = 'api_key=fake...5678';
 
 let testDir: string;
+let externalDir: string;
 
 beforeEach(() => {
 	testDir = canonicalMkdtemp('secretscan-nested-markers-');
+	externalDir = canonicalMkdtemp('secretscan-nested-markers-ext-');
 	fs.writeFileSync(path.join(testDir, 'root.txt'), `api_key = ${FAKE_KEY}\n`);
 });
 
 afterEach(() => {
 	removeTreeWithRetry(testDir);
+	removeTreeWithRetry(externalDir);
 });
 
 function successful(
@@ -101,6 +104,29 @@ describe('F-2: fake .git markers do not hide a subtree from the scan', () => {
 
 		expect(result.count).toBe(2);
 		expect(result.nested_checkouts).toEqual([]);
+	});
+
+	test('a .git directory junction/symlink to a real git dir is scanned, not excluded', async () => {
+		const realGit = path.join(externalDir, 'real-git');
+		fs.mkdirSync(realGit);
+		fs.writeFileSync(path.join(realGit, 'HEAD'), 'ref: refs/heads/main\n');
+		const dir = path.join(testDir, 'linked');
+		fs.mkdirSync(dir);
+		fs.writeFileSync(path.join(dir, 'inner.txt'), `api_key = ${FAKE_KEY}\n`);
+		try {
+			fs.symlinkSync(realGit, path.join(dir, '.git'), 'junction');
+		} catch {
+			return; // junction/dir-symlink creation unsupported on this host
+		}
+
+		const result = successful(await runSecretscan(testDir));
+
+		expect(result.count).toBe(2);
+		expect(
+			result.findings.some((f) => f.path.split(/[\\/]/).includes('linked')),
+		).toBe(true);
+		expect(result.nested_checkouts).toEqual([]);
+		expect(result.nested_checkouts_count).toBe(0);
 	});
 
 	for (const [label, marker] of [

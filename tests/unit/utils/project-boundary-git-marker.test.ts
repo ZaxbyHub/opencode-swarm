@@ -30,15 +30,28 @@ const FILE_SYMLINKS_SUPPORTED = canCreateFileSymlink();
 const originals = { ..._internals };
 
 let dir: string;
+let externalDir: string;
 
 beforeEach(() => {
 	dir = canonicalMkdtemp('git-boundary-marker-');
+	externalDir = canonicalMkdtemp('git-boundary-marker-ext-');
 });
 
 afterEach(() => {
 	Object.assign(_internals, originals);
 	removeTreeWithRetry(dir);
+	removeTreeWithRetry(externalDir);
 });
+
+/** Directory junction on Windows (no privilege), dir symlink on POSIX. */
+function tryLinkDirectory(target: string, linkPath: string): boolean {
+	try {
+		fs.symlinkSync(target, linkPath, 'junction');
+		return true;
+	} catch {
+		return false;
+	}
+}
 
 function gitPath(): string {
 	return path.join(dir, '.git');
@@ -96,12 +109,59 @@ describe('hasGitBoundaryMarker accepts only real markers', () => {
 	);
 });
 
+describe('hasGitBoundaryMarker rejects linked directory markers and HEAD', () => {
+	test('a .git directory junction/symlink to a real git dir is NOT real', () => {
+		const realGit = path.join(externalDir, 'real-git');
+		fs.mkdirSync(realGit);
+		fs.writeFileSync(path.join(realGit, 'HEAD'), 'ref: refs/heads/main\n');
+		if (!tryLinkDirectory(realGit, gitPath())) return; // creation unsupported
+		expect(hasGitBoundaryMarker(dir)).toBe(false);
+	});
+
+	for (const headIsFile of [false, true]) {
+		test(`a symlinked HEAD (stubbed lstat seam, isFile=${headIsFile}) is NOT real`, () => {
+			fs.mkdirSync(gitPath());
+			fs.writeFileSync(path.join(gitPath(), 'HEAD'), 'ref: x\n');
+			const realLstat = originals.lstatSync;
+			_internals.lstatSync = ((
+				target: fs.PathLike,
+				options?: fs.StatOptions,
+			) => {
+				const stat = realLstat(target, options as never) as fs.Stats;
+				if (!String(target).endsWith('HEAD')) return stat;
+				return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
+					isSymbolicLink: () => true,
+					isFile: () => headIsFile,
+				});
+			}) as unknown as typeof fs.lstatSync;
+
+			expect(hasGitBoundaryMarker(dir)).toBe(false);
+		});
+	}
+
+	test.skipIf(!FILE_SYMLINKS_SUPPORTED)(
+		'a real symlinked HEAD is NOT real',
+		() => {
+			fs.mkdirSync(gitPath());
+			const target = path.join(externalDir, 'HEAD');
+			fs.writeFileSync(target, 'ref: x\n');
+			fs.symlinkSync(target, path.join(gitPath(), 'HEAD'), 'file');
+			expect(hasGitBoundaryMarker(dir)).toBe(false);
+		},
+	);
+});
+
 describe('hasGitBoundaryMarker fails closed on probe hazards', () => {
 	test('an fstat identity mismatch after open (swapped marker) is NOT real', () => {
 		fs.writeFileSync(gitPath(), 'gitdir: /x\n');
 		const realFstat = originals.fstatSync;
 		// Bigint arithmetic: NTFS inodes exceed 2^53, so `ino + 1` on a number
 		// is a no-op on Windows.
+		const closed: number[] = [];
+		_internals.closeSync = ((fd: number) => {
+			closed.push(fd);
+			originals.closeSync(fd);
+		}) as typeof fs.closeSync;
 		_internals.fstatSync = ((fd: number, options?: fs.StatOptions) => {
 			const stat = realFstat(fd, { ...options, bigint: true });
 			return Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, {
@@ -110,6 +170,7 @@ describe('hasGitBoundaryMarker fails closed on probe hazards', () => {
 		}) as unknown as typeof fs.fstatSync;
 
 		expect(hasGitBoundaryMarker(dir)).toBe(false);
+		expect(closed).toHaveLength(1);
 	});
 
 	test('a read error is NOT real and the descriptor is still closed', () => {

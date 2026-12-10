@@ -973,7 +973,7 @@ excludes its subtree and is always disclosed (below). Anyone who can write the
 working tree can forge a well-formed marker to hide a subtree from the scan,
 so the disclosure is the mitigation; git itself refuses to track `.git` path
 components, so such a marker cannot arrive through a commit. Paths in the
-disclosure have control characters escaped (`\xNN`).
+disclosure have control characters escaped (`\xNN` (or `\uNNNN` for U+2028/U+2029)).
 
 Every exclusion is disclosed in the scan result (relative paths only, never
 values): `nested_checkouts` lists up to 25 paths, `nested_checkouts_count`

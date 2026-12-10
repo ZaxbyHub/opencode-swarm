@@ -50,7 +50,7 @@ Changes:
   `nested_checkouts` (bounded relative paths), `nested_checkouts_count` (the
   real, uncapped count) and `nested_checkouts_truncated`, and the preflight
   secrets message states the count and paths (control characters in paths
-  are escaped as `\xNN`). `pre_check_batch` scans an explicit changed-file
+  are escaped as `\xNN` (or `\uNNNN` for U+2028/U+2029)). `pre_check_batch` scans an explicit changed-file
   list, which is unchanged; when called with no files it still falls back to
   a directory scan (`runSecretscan(directory)`), and on that path its
   secretscan summary and persisted evidence (new optional `nested_checkouts*`
