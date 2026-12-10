@@ -1736,7 +1736,7 @@ describe('executeDispatchLanesAsync and executeCollectLaneResults', () => {
 		expect(_test_exports.nextCollectPollInterval(10_000)).toBe(10_000);
 	});
 
-	test('fails closed when promptAsync is unavailable', async () => {
+	test('fails closed with async_unsupported when a connected client lacks promptAsync (absent client: see dispatch-lanes-async-capabilities leg 1)', async () => {
 		const directory = makeTempDir();
 		const ops: SessionOps = {
 			create: mock(async () => ({ data: { id: 'session-1' } })),
@@ -1756,7 +1756,7 @@ describe('executeDispatchLanesAsync and executeCollectLaneResults', () => {
 		);
 
 		expect(result.success).toBe(false);
-		expect(result.failure_class).toBe('no_client');
+		expect(result.failure_class).toBe('async_unsupported');
 		expect(ops.create).not.toHaveBeenCalled();
 	});
 

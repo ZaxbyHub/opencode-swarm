@@ -93,8 +93,8 @@ describe('v2 session-client blast radius (issue #3169 Phase 2)', () => {
 				unknown
 			>;
 			expect(session).toBeTruthy();
-			// dispatch-lanes.ts:1347 guards `typeof session.promptAsync !== 'function'`
-			// (typed no_client refusal), :2175 `messages`, :4031/:4119 `status`;
+			// dispatch-lanes.ts:1428 guards `typeof session.promptAsync !== 'function'`
+			// (typed async_unsupported refusal), :2448 `messages`;
 			// cancel-lane-batch.ts:180 `status` (probe-unavailable). The shim
 			// deliberately omits all three so those guards route to typed refusals.
 			expect(typeof session.promptAsync).toBe('undefined');
