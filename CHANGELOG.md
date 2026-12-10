@@ -1,5 +1,23 @@
 # Changelog
 
+## [7.207.5](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.4...v7.207.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* address swarm-pr-review findings ([#4119](https://github.com/ZaxbyHub/opencode-swarm/issues/4119)) ([d63cf5d](https://github.com/ZaxbyHub/opencode-swarm/commit/d63cf5d24d20935e6dd60ac44c0cf9d5e365930e))
+* address swarm-pr-review findings ([#4120](https://github.com/ZaxbyHub/opencode-swarm/issues/4120)) ([8fded28](https://github.com/ZaxbyHub/opencode-swarm/commit/8fded2826fb0cd8058147c74548eb71a32bd446c))
+* address swarm-pr-review findings ([#4121](https://github.com/ZaxbyHub/opencode-swarm/issues/4121)) ([f92682a](https://github.com/ZaxbyHub/opencode-swarm/commit/f92682adaf5a47d8ef97793c21789d664eac81ee))
+* **background:** bound park-to-apply latency with a scheduled reconcile ([7a30578](https://github.com/ZaxbyHub/opencode-swarm/commit/7a305783990af730de4ea663214ba7f01f529286))
+* **background:** bound park-to-apply latency with a scheduled reconcile ([6e547a9](https://github.com/ZaxbyHub/opencode-swarm/commit/6e547a9758ee8d2323ea6985ca4f69539507a942))
+* **host/v2:** parse the OpenCode 2.4 background-result completion wrapper ([bc07c69](https://github.com/ZaxbyHub/opencode-swarm/commit/bc07c6951e29fff3120dc5e4d40b7cc7e749157a))
+* **host/v2:** parse the OpenCode 2.4 background-result completion wrapper ([005eecb](https://github.com/ZaxbyHub/opencode-swarm/commit/005eecb674227742ae23bb81d916e6251b4115dd))
+* **issue-tracer:** pin gate role agent types and validate the dispatch record ([06ac19d](https://github.com/ZaxbyHub/opencode-swarm/commit/06ac19db464b64b118916d800be6199f1a033269))
+* **release:** verify archived evidence and packaged publication ([1c8265e](https://github.com/ZaxbyHub/opencode-swarm/commit/1c8265e1891120ccb0cba14cc3cac76a1e5aa7e2))
+* skip follow-up reconcile when the runner was disposed mid-pass ([#4121](https://github.com/ZaxbyHub/opencode-swarm/issues/4121)) ([81a7f5a](https://github.com/ZaxbyHub/opencode-swarm/commit/81a7f5ad620d99cb67e150dc63976f7f88c1ee59))
+* **workflow:** retry circuit does not consume content budget on infra failures ([07ba3cc](https://github.com/ZaxbyHub/opencode-swarm/commit/07ba3cc1c9a06f5827b45316560a665b0b2257b6))
+* **workflow:** retry circuit does not consume content budget on infra failures ([9301c26](https://github.com/ZaxbyHub/opencode-swarm/commit/9301c26284dd6bbc3441216fcf416423cc6912a2))
+
 ## [7.207.4](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.3...v7.207.4) (2026-12-09)
 
 
