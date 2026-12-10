@@ -43,9 +43,10 @@ import { freezeClock } from '../../helpers/test-clock.js';
 import { NOW_4128 } from './_checkpoint-compaction-unblock-4128-helpers';
 
 const { dir, cleanup } = createSafeTestDir('swarm-bg-4128-');
-let restoreClock: () => void;
+let restoreClock: (() => void) | null = null;
 afterEach(() => {
-	restoreClock();
+	restoreClock?.();
+	restoreClock = null;
 	cleanup();
 });
 beforeEach(() => {

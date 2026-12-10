@@ -47,7 +47,7 @@ const STALE_AT = NOW_4128 - STALE_TERMINAL_ADVISORY_TTL_MS - DAY_MS;
 
 describe('#4128 — stale terminal advisory slot expiry', () => {
 	let fixtures: Array<() => void>;
-	let restoreClock: () => void;
+	let restoreClock: (() => void) | null = null;
 
 	beforeEach(() => {
 		restoreClock = freezeClock({ fixedNow: NOW_4128 });
@@ -57,7 +57,8 @@ describe('#4128 — stale terminal advisory slot expiry', () => {
 	});
 
 	afterEach(() => {
-		restoreClock();
+		restoreClock?.();
+		restoreClock = null;
 		resetSwarmState();
 		resetStartupLedgerCheck();
 		closeAllProjectDbs();
