@@ -17,5 +17,7 @@ Changes:
   semantics for a wholly absent client are unchanged, so the two failure
   modes are now told apart for async dispatch (`dispatch_lanes_async`). Lane
   collection (`collect_lane_results`) and cancellation (`cancel_lane_batch`)
-  are unchanged and still report `no_client` on a connected host that lacks
-  their client surfaces.
+  are unchanged: collection still reports `no_client` on a connected host
+  that lacks `messages`, and cancellation on a connected host without a
+  `status` probe keeps its existing behaviour (a no-op when no lanes are
+  active, otherwise a `probe_degraded` refusal).
