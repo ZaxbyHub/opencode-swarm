@@ -99,7 +99,7 @@ describe('issue #3967 review guards', () => {
 
 		expect(result.success).toBe(false);
 		expect(result.error).toContain('revoke its skill file before deleting');
-		expect(await store.get(candidate.id)).toBeDefined();
+		expect(await store.get(candidate.id)).not.toBeNull();
 	});
 
 	test('reject refuses a revoked candidate without changing its audit state', async () => {
@@ -146,8 +146,26 @@ describe('issue #3967 review guards', () => {
 			CandidatePromotionHistoryError,
 		);
 		expect(await store.evictIfNeeded()).toBe(1);
-		expect(await store.get(candidate.id)).toBeDefined();
+		expect(await store.get(candidate.id)).not.toBeNull();
 		expect(await store.get(overflowCandidate.id)).toBeNull();
 		expect(await fs.access(recordPath).then(() => true)).toBe(true);
+	});
+
+	test('unparseable candidate JSON is retained during deletion', async () => {
+		const store = createExternalSkillStore(directory, { max_candidates: 1 });
+		const candidate = await seed(store, 'rejected', []);
+		const recordPath = path.join(
+			directory,
+			'.swarm',
+			'skills',
+			'candidates',
+			`${candidate.id}.json`,
+		);
+		await fs.writeFile(recordPath, '{');
+
+		await expect(store.delete(candidate.id)).rejects.toThrow(
+			'Candidate record is malformed; inspect before deletion',
+		);
+		expect(await fs.readFile(recordPath, 'utf8')).toBe('{');
 	});
 });

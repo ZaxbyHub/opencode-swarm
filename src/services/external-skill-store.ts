@@ -531,9 +531,30 @@ export function createExternalSkillStore(
 	}
 
 	async function deleteLocked(id: string, filePath: string): Promise<boolean> {
-		const current = await get(id);
+		let raw: string;
+		try {
+			raw = await _internals.fs.readFile(filePath, 'utf-8');
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+			throw err;
+		}
+		let current: ExternalSkillCandidate;
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (
+				parsed === null ||
+				typeof parsed !== 'object' ||
+				Array.isArray(parsed)
+			) {
+				throw new Error('Invalid candidate record');
+			}
+			current = parsed as ExternalSkillCandidate;
+		} catch {
+			// get() returns null for malformed JSON; deletion must preserve the
+			// raw record because it may be the only recovery evidence.
+			throw new Error('Candidate record is malformed; inspect before deletion');
+		}
 		if (
-			current &&
 			hasPromotionHistory(current) &&
 			current.evaluation_verdict !== 'revoked'
 		) {
