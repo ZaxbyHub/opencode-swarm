@@ -45,6 +45,7 @@ import {
 import { closeAllProjectDbs } from '../../../src/db/project-db';
 import { resetStartupLedgerCheck } from '../../../src/plan/manager';
 import { resetSwarmState } from '../../../src/state';
+import { freezeClock } from '../../helpers/test-clock';
 import {
 	deliverZ43Completion,
 	overwriteRecordPayload,
@@ -55,6 +56,8 @@ import {
 } from './_terminal-closeout-redrive-z43-helpers';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Frozen reference (issue #2094): deterministic seed ages, no real clock. */
+const FROZEN_NOW = 1_755_000_000_000;
 
 /**
  * Let the completion observer's async continuations drain before injecting
@@ -117,14 +120,17 @@ function injectSettlement(
 
 describe('#4128 — checkpoint compaction unblock (liveness expiry)', () => {
 	let fixtures: Array<() => void>;
+	let restoreClock: (() => void) | null = null;
 
 	beforeEach(() => {
 		resetSwarmState();
 		resetStartupLedgerCheck();
+		restoreClock = freezeClock({ fixedNow: FROZEN_NOW });
 		fixtures = [];
 	});
 
 	afterEach(() => {
+		restoreClock?.();
 		resetSwarmState();
 		resetStartupLedgerCheck();
 		closeAllProjectDbs();

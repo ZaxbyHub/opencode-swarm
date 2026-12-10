@@ -39,13 +39,20 @@ import {
 	scanDelegationsForRecovery,
 } from '../../../src/background/pending-delegations';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { freezeClock } from '../../helpers/test-clock';
 
 const { dir, cleanup } = createSafeTestDir('swarm-bg-4128-');
-afterEach(cleanup);
+let restoreClock: (() => void) | null = null;
+afterEach(() => {
+	restoreClock?.();
+	cleanup();
+});
 beforeEach(() => {
 	fs.rmSync(path.join(dir, '.swarm'), { recursive: true, force: true });
 	fs.mkdirSync(path.join(dir, '.git'), { recursive: true });
 	fs.mkdirSync(path.join(dir, '.swarm'), { recursive: true });
+	// Frozen reference (issue #2094): deterministic seed ages, no real clock.
+	restoreClock = freezeClock({ fixedNow: 1_755_000_000_000 });
 });
 
 const PARENT = 'sess_parent';
