@@ -139,7 +139,11 @@ function hasPromotionHistory(candidate: ExternalSkillCandidate): boolean {
 	// must fail closed so eviction and deletion cannot discard recovery data.
 	if (!Array.isArray(candidate.evaluation_history)) return true;
 	return candidate.evaluation_history.some(
-		(entry) => entry?.verdict === 'promoted',
+		(entry) =>
+			!entry ||
+			typeof entry !== 'object' ||
+			typeof entry.verdict !== 'string' ||
+			entry.verdict === 'promoted',
 	);
 }
 

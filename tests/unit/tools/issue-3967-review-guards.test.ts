@@ -168,4 +168,30 @@ describe('issue #3967 review guards', () => {
 		);
 		expect(await fs.readFile(recordPath, 'utf8')).toBe('{');
 	});
+
+	test('junk history entries retain the candidate through delete and eviction', async () => {
+		const store = createExternalSkillStore(directory, { max_candidates: 1 });
+		const candidate = await seed(store, 'rejected', []);
+		const recordPath = path.join(
+			directory,
+			'.swarm',
+			'skills',
+			'candidates',
+			`${candidate.id}.json`,
+		);
+		const raw = JSON.parse(await fs.readFile(recordPath, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		raw.evaluation_history = [null, 1];
+		await fs.writeFile(recordPath, JSON.stringify(raw));
+		const overflowCandidate = await seed(store, 'rejected', []);
+
+		await expect(store.delete(candidate.id)).rejects.toBeInstanceOf(
+			CandidatePromotionHistoryError,
+		);
+		expect(await store.evictIfNeeded()).toBe(1);
+		expect(await store.get(candidate.id)).not.toBeNull();
+		expect(await store.get(overflowCandidate.id)).toBeNull();
+	});
 });
