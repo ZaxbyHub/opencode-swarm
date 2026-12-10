@@ -417,7 +417,7 @@ async function bundledWorkflowRefusal(
 
 /** Appended to the registry `details` of every bundled-mode command. */
 const BUNDLED_WORKFLOW_REFUSAL_NOTE =
-	' Before the mode signal is emitted the command verifies that its bundled workflow is readable under .swarm/bundled-skills/ (restoring it from the installed package when possible); on an incomplete install it refuses with an actionable recovery message instead of entering the mode.';
+	' Refuses with a recovery message if its bundled workflow cannot be restored.';
 
 async function handleModeCommandWithBundledSkills(
 	ctx: CommandContext,
