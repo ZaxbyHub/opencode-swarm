@@ -166,7 +166,7 @@ describe('package-smoke skill-list sync', () => {
 });
 
 describe('package-smoke homebrew staged layout simulation (ensure-bundled-workflows-ready)', () => {
-	test('builds exactly the tap libexec layout: dist, package.json, node_modules, server.js', () => {
+	test('builds exactly the tap libexec layout: dist, package.json, node_modules, server.js, .opencode', () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'package-smoke-staged-'));
 		try {
 			// Fake unpacked npm package: the tarball's `package/` folder.
@@ -177,8 +177,8 @@ describe('package-smoke homebrew staged layout simulation (ensure-bundled-workfl
 				'export default {};\n',
 			);
 			fs.writeFileSync(path.join(packageDir, 'package.json'), '{}\n');
-			// The unpacked tarball DOES carry the static workflow assets — the
-			// tap layout must still leave them out (that is the gap under test).
+			// The unpacked tarball carries the static workflow assets — the
+			// shipped tap layout (tap PR #236) installs them into libexec.
 			fs.mkdirSync(path.join(packageDir, '.opencode', 'skills', 'specify'), {
 				recursive: true,
 			});
@@ -199,9 +199,15 @@ describe('package-smoke homebrew staged layout simulation (ensure-bundled-workfl
 			expect(fs.readdirSync(libexec).sort()).toEqual(
 				[...HOMEBREW_STAGED_LAYOUT_ENTRIES].sort(),
 			);
-			// The static workflow assets stay out of the staged layout — the
-			// simulated tap layout must not gain a .opencode/ tree.
-			expect(fs.existsSync(path.join(libexec, '.opencode'))).toBe(false);
+			// The shipped tap layout installs .opencode/ — the formula's own
+			// test pins libexec/".opencode/skills/specify/SKILL.md", so the
+			// simulation must carry it byte-for-byte.
+			expect(
+				fs.readFileSync(
+					path.join(libexec, '.opencode', 'skills', 'specify', 'SKILL.md'),
+					'utf8',
+				),
+			).toBe('# specify\n');
 			expect(fs.existsSync(path.join(libexec, 'dist', 'index.js'))).toBe(true);
 			expect(
 				fs.existsSync(path.join(libexec, 'node_modules', 'dep', 'index.js')),
@@ -215,11 +221,12 @@ describe('package-smoke homebrew staged layout simulation (ensure-bundled-workfl
 	});
 
 	test('staged layout entry list matches the tap formula install set', () => {
-		// Formula/opencode-plugin-swarm.rb: `libexec.install "dist",
-		// "package.json", "node_modules", "server.js"`. If the tap layout ever
-		// changes, this pin and the staged probe in package:smoke must change
-		// with it.
+		// Formula/opencode-plugin-swarm.rb (tap PR #236): `libexec.install
+		// "dist", "package.json", "node_modules", "server.js", ".opencode"`.
+		// If the tap layout ever changes, this pin and the staged probe in
+		// package:smoke must change with it.
 		expect([...HOMEBREW_STAGED_LAYOUT_ENTRIES].sort()).toEqual([
+			'.opencode',
 			'dist',
 			'node_modules',
 			'package.json',

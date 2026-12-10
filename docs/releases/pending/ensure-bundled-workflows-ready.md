@@ -4,25 +4,30 @@
 
 The installed Swarm CLI announced `MODE: SPECIFY` (and would announce other
 bundled modes) even when the workflow's `SKILL.md` was absent from the
-project's `.swarm/bundled-skills/` tree — observed on the Homebrew tap install,
-whose staged layout ships only `dist/`, `package.json/`, `node_modules/` and
-`server.js`, so the static workflow assets under `.opencode/skills/` never
-reach the installation. The generated `session-retrospective` skill (built
-into `dist/`) was the only skill a staged install could materialize, and the
-readiness contract treated that partial copy as a complete success.
+project's `.swarm/bundled-skills/` tree — observed on a Homebrew tap install
+whose staged layout then shipped only `dist/`, `package.json/`,
+`node_modules/` and `server.js`, so the static workflow assets under
+`.opencode/skills/` never reached the installation. The generated
+`session-retrospective` skill (built into `dist/`) was the only skill that
+staged install could materialize, and the readiness contract treated that
+partial copy as a complete success.
 
 Changes:
 
-- **Packaging (npm path is verified complete; tap gap pinned).** The
+- **Packaging (npm path is verified complete; tap fix shipped).** The
   `package:smoke` gate now pins the FULL installed layout: after plugin init
   from the packed tarball, every bundled workflow (canonical
   `BUNDLED_PROJECT_SKILLS` allowlist, including the generated
   `session-retrospective` asset set) must be readable in the private runtime
-  tree. A new leg simulates the tap's staged layout (exactly `dist/`,
-  `package.json/`, `node_modules/`, `server.js` — the tap formula fix itself
-  lives in the separate tap repo) from the packed tarball and proves the
-  staged-layout gap: the static workflows are absent from the staged install,
-  so only the generated retrospective skill materializes from `dist/`.
+  tree. The tap formula now ships the assets (tap PR #236: `libexec.install`
+  gains `.opencode/`), and the `package:smoke` leg simulates the SHIPPED tap
+  staged layout (exactly `dist/`, `package.json/`, `node_modules/`,
+  `server.js`, `.opencode/`) from the packed tarball, pinning it: the
+  complete staged layout must yield a working bundled mode (specify
+  materializes from the staged `.opencode/` source), while the same layout
+  with only `.opencode/` removed must trigger the typed readiness refusal —
+  the gap-proof leg, targeting the incident shape still reachable from
+  pre-fix installs.
 - **Readiness at mode entry.** A bounded destination verification now runs
   before any bundled-mode command emits its `[MODE: …]` signal: a complete
   source restores a removed/missing destination workflow (one bounded

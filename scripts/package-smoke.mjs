@@ -286,21 +286,24 @@ export async function listExpectedProjectSkillFiles(root = ROOT) {
 // ---------------------------------------------------------------------------
 // Homebrew tap staged-install layout (ensure-bundled-workflows-ready).
 //
-// The out-of-repo tap (salman-homebrew-tap, Formula/opencode-plugin-swarm.rb)
-// installs exactly `dist`, `package.json`, `node_modules` and a generated
-// root-level `server.js` v2 shim into libexec. The static workflow assets
-// under `.opencode/skills` are NOT part of that layout, so a staged install
-// cannot supply the static bundled workflows — the generated retrospective
-// skill (dist/bundled-skills) is the only one it can materialize. The tap
-// formula fix lives in the tap repo; this simulation is the in-repo
-// verification surface: it proves the gap from the packed tarball and pins
-// the layout so any future layout change is verified here first.
+// The out-of-repo tap (salman-homebrew-tap, Formula/opencode-plugin-swarm.rb,
+// tap PR #236) installs exactly `dist`, `package.json`, `node_modules`, a
+// generated root-level `server.js` v2 shim, and `.opencode` (the static
+// bundled workflow assets) into libexec. This simulation is the in-repo
+// verification surface for the SHIPPED layout: the complete staged layout
+// must yield a working bundled mode (specify materializes — matching the
+// installed-Cellar reality the formula's own test pins), while the same
+// layout with ONLY `.opencode` removed must trigger the typed readiness
+// refusal (the gap-proof leg — the 2026-12-08 incident shape, still
+// reachable from pre-fix installs). When the tap layout changes, this
+// simulation and its probes must change with it.
 // ---------------------------------------------------------------------------
 export const HOMEBREW_STAGED_LAYOUT_ENTRIES = [
 	'dist',
 	'package.json',
 	'node_modules',
 	'server.js',
+	'.opencode',
 ];
 
 // Must match the shim the tap formula writes into buildpath before installing.
@@ -334,7 +337,10 @@ function copyDirectoryRecursive(sourceDir, destDir) {
  * Build the simulated tap libexec from an already-unpacked npm package
  * directory (the `package/` folder of an extracted tarball) and a
  * node_modules source directory (the same package.json's installed
- * dependency tree, so no second package-manager pass is needed).
+ * dependency tree, so no second package-manager pass is needed). Copies the
+ * five shipped entries: dist, package.json, node_modules, the server.js
+ * shim, and .opencode (tap PR #236 — without it a staged install can only
+ * materialize the generated retrospective skill, the 2026-12-08 incident).
  * Returns the staged libexec path.
  */
 export function buildHomebrewStagedLayoutFromExtracted({
@@ -354,14 +360,18 @@ export function buildHomebrewStagedLayoutFromExtracted({
 	);
 	copyDirectoryRecursive(nodeModulesSource, path.join(libexec, 'node_modules'));
 	writeFileSync(path.join(libexec, 'server.js'), HOMEBREW_SERVER_JS_SHIM);
+	copyDirectoryRecursive(
+		path.join(packageDir, '.opencode'),
+		path.join(libexec, '.opencode'),
+	);
 	return libexec;
 }
 
 /**
  * Simulate the tap's staged libexec from the packed tarball: extract the
- * tarball, keep only dist + package.json, reuse the tarball install's
- * node_modules (identical package.json ⇒ identical dependency tree), and
- * add the tap's server.js shim. Returns the staged libexec path.
+ * tarball, keep only dist + package.json + .opencode, reuse the tarball
+ * install's node_modules (identical package.json ⇒ identical dependency
+ * tree), and add the tap's server.js shim. Returns the staged libexec path.
  */
 export async function simulateHomebrewStagedLayout(tarball, installDir, stagedDir) {
 	const extractDir = path.join(stagedDir, 'extract');
@@ -721,13 +731,13 @@ async function main() {
 		});
 
 		// Homebrew staged-layout leg (ensure-bundled-workflows-ready):
-		// simulate the tap's libexec layout (dist, package.json, node_modules,
-		// server.js ONLY — no .opencode) from the packed tarball and PROVE the
-		// staged-layout gap: the static workflow assets are not installed, so
-		// materialization can only supply the generated retrospective skill
-		// from dist. This is the in-repo mirror of the tap-side fix (the tap
-		// formula lives in a separate repo); when the tap layout changes, this
-		// simulation and its probe must change with it.
+		// simulate the SHIPPED tap libexec layout (dist, package.json,
+		// node_modules, server.js, .opencode — tap PR #236) from the packed
+		// tarball. The complete staged layout must yield a working bundled
+		// mode (specify materializes — matching the installed-Cellar reality
+		// the formula's test pins). This is the in-repo mirror of the tap
+		// formula (a separate repo); when the tap layout changes, this
+		// simulation and its probes must change with it.
 		const stagedDir = mkdtempSync(path.join(tmpdir(), 'opencode-swarm-staged-'));
 		try {
 			const stagedRoot = await simulateHomebrewStagedLayout(
@@ -748,9 +758,19 @@ async function main() {
 					`staged layout simulation produced ${stagedTopLevel.join(', ')}; expected exactly ${HOMEBREW_STAGED_LAYOUT_ENTRIES.join(', ')}`,
 				);
 			}
-			if (existsSync(path.join(stagedRoot, '.opencode'))) {
+			// The shipped tap layout installs .opencode/ — the formula's own
+			// test pins libexec/".opencode/skills/specify/SKILL.md", so the
+			// simulation must ship it (byte-for-byte from the packed tarball).
+			const stagedSpecify = path.join(
+				stagedRoot,
+				'.opencode',
+				'skills',
+				'specify',
+				'SKILL.md',
+			);
+			if (!existsSync(stagedSpecify)) {
 				throw new Error(
-					'simulated Homebrew staged layout unexpectedly ships .opencode/',
+					'simulated Homebrew staged layout does not ship .opencode/skills/specify/SKILL.md (shipped layout: tap PR #236)',
 				);
 			}
 
@@ -787,33 +807,55 @@ async function main() {
 					"  await new Promise((resolve) => setTimeout(resolve, 25));",
 					"}",
 					"if (!generatedReady()) throw new Error('staged layout: generated retrospective skill did not materialize from dist');",
-					// The gap assertion: from a staged layout the STATIC bundled
-					// workflows cannot be materialized (their source tree is not
-					// installed). The generated dist skill is the only one that
-					// must appear — anything else means the simulated layout no
-					// longer matches the tap and this probe needs updating.
-					`const staticSlugs = ${JSON.stringify(REQUIRED_PROJECT_SKILL_SLUGS.filter((slug) => slug !== RETROSPECTIVE_SLUG))};`,
-					"const presentStatic = staticSlugs.filter((slug) => existsSync(path.join(bundledRoot, slug, 'SKILL.md')));",
-					"if (presentStatic.length !== 0) throw new Error('staged layout unexpectedly materialized static bundled workflows: ' + presentStatic.join(', '));",
+					// The shipped-layout assertion: the COMPLETE staged layout
+					// (tap PR #236 ships .opencode/) yields a working bundled
+					// mode — specify materializes from the staged .opencode
+					// source, matching the installed-Cellar reality the
+					// formula's test pins (libexec/.opencode/skills/specify/
+					// SKILL.md).
+					"const specifyDest = path.join(bundledRoot, 'specify', 'SKILL.md');",
+					"const specifyDeadline = Date.now() + 10_000;",
+					"while (!existsSync(specifyDest) && Date.now() < specifyDeadline) {",
+					"  await new Promise((resolve) => setTimeout(resolve, 25));",
+					"}",
+					"if (!existsSync(specifyDest)) throw new Error('shipped staged layout did not materialize specify (working bundled mode)');",
+					"const specifySrc = path.join(staged, '.opencode', 'skills', 'specify', 'SKILL.md');",
+					"if (!readFileSync(specifyDest).equals(readFileSync(specifySrc))) throw new Error('staged specify SKILL.md differs from the staged .opencode source');",
 					`const retrospectiveSrc = path.join(staged, ${JSON.stringify(RETROSPECTIVE_DIST)});`,
 					"for (const file of retrospectiveFiles) {",
 					"  if (!readFileSync(path.join(retrospectiveDest, file)).equals(readFileSync(path.join(retrospectiveSrc, file)))) {",
 					"    throw new Error('staged layout: materialized retrospective asset differs from staged dist source: ' + file);",
 					"  }",
 					"}",
-					"console.log('homebrew staged layout probe OK: gap pinned (only the generated retrospective skill materializes)');",
+					"console.log('homebrew staged layout probe OK: shipped layout pins a working bundled mode (specify materialized from staged .opencode)');",
 				].join('\n'),
 			);
 			runCommand(process.execPath, ['staged-layout-probe.mjs'], {
 				cwd: stagedDir,
 			});
 
+			// Gap-proof leg: the SAME shipped staged layout with ONLY
+			// .opencode removed (the 2026-12-08 incident shape — still
+			// reachable from pre-fix tap installs). The mode command below
+			// must refuse with a typed, actionable error.
+			rmSync(path.join(stagedRoot, '.opencode'), {
+				recursive: true,
+				force: true,
+			});
+			if (existsSync(path.join(stagedRoot, '.opencode'))) {
+				throw new Error(
+					'gap-proof setup: could not remove .opencode from the staged layout',
+				);
+			}
+
 			// Staged mode-entry leg (ensure-bundled-workflows-ready task 2.2):
-			// the same packaged entry points from an INCOMPLETE source. The
-			// mode command must refuse with a typed, actionable error (exit 1,
-			// no unusable [MODE: ...] signal, no destination writes), unrelated
-			// commands stay available, and host registration (v1 server() / v2
-			// setup()) stays fail-open within the repro-704 startup budget.
+			// the same packaged entry points from an INCOMPLETE source — the
+			// shipped staged layout with ONLY .opencode removed (the real
+			// gap). The mode command must refuse with a typed, actionable
+			// error (exit 1, no unusable [MODE: ...] signal, no destination
+			// writes), unrelated commands stay available, and host
+			// registration (v1 server() / v2 setup()) stays fail-open within
+			// the repro-704 startup budget.
 			writeFileSync(
 				path.join(stagedDir, 'staged-mode-entry-probe.mjs'),
 				[
