@@ -73,6 +73,7 @@ import {
 	type DurableIngestionOutcome,
 	findDelegationForCompletion,
 	formatBackgroundCompletionAdvisory,
+	formatIngestionAbandonedOutcome,
 	initializeTerminalCloseout,
 	isIngestionRedriveExhausted,
 	isTerminalCloseoutStepPending,
@@ -1615,7 +1616,11 @@ export function createBackgroundCompletionObserver(opts: {
 					// then ages and the stale sweep regains authority over it.
 					// Journal-gated: without a journal this pass the give-up is
 					// deferred to recovery instead of forging a fragment journal.
-					const exhaustedReason = `ingestion abandoned after ${MAX_INGESTION_REDRIVE_ATTEMPTS} failed attempts; re-dispatch the task if its result is still needed`;
+					// Round 3 (N-2): the one abandoned-ingestion outcome, shared
+					// with the store-side closeout re-drive give-up.
+					const exhaustedReason = formatIngestionAbandonedOutcome(
+						MAX_INGESTION_REDRIVE_ATTEMPTS,
+					);
 					logger.warn(
 						`[background] ingestion for ${record.correlationId} exhausted its re-drive budget; marking ingestion_commit failed`,
 					);

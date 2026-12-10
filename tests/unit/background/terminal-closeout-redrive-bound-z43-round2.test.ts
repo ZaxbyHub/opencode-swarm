@@ -20,9 +20,9 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
 	type BackgroundDelegationRecord,
 	CLOSEOUT_REDRIVE_EXHAUSTED_REASON,
-	CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME,
 	CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
 	findByCorrelationId,
+	formatIngestionAbandonedOutcome,
 	hasPendingTerminalCloseout,
 	initializeTerminalCloseout,
 	isIngestionCommitGivenUp,
@@ -43,6 +43,9 @@ import {
 
 const FLOOR = CLOSEOUT_REDRIVE_MIN_INTERVAL_MS;
 const STALE_TIMEOUT_MS = 30 * 60_000;
+const ABANDONED = formatIngestionAbandonedOutcome(
+	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
+);
 
 function mustRecord(dir: string, correlationId: string) {
 	const record = findByCorrelationId(dir, correlationId);
@@ -211,9 +214,7 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 			parentSessionId: givenUp.parentSessionId,
 			state: 'pending',
 		});
-		expect(givenUp.advisoryInbox?.message).toContain(
-			CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME,
-		);
+		expect(givenUp.advisoryInbox?.message).toContain(ABANDONED);
 		expect(givenUp.advisoryInbox?.message).toContain(
 			`[BACKGROUND COMPLETION ${givenUp.terminalResult.eventId}] coder task`,
 		);
@@ -288,9 +289,7 @@ describe('Z43 round 2 — floor, abandoned ingestion, sweep orphan, legacy repla
 		).toBe('exhausted');
 		const published = mustJournal(fx.dir, fx.correlationId);
 		expect(published.closeout.steps.parent_advisory?.state).toBe('completed');
-		expect(published.advisoryInbox?.message).toContain(
-			CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME,
-		);
+		expect(published.advisoryInbox?.message).toContain(ABANDONED);
 		expect(hasPendingTerminalCloseout(published)).toBe(false);
 	});
 

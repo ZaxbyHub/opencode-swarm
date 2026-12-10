@@ -239,11 +239,28 @@ export const CLOSEOUT_REDRIVE_MIN_INTERVAL_MS = 60_000;
 export const CLOSEOUT_REDRIVE_EXHAUSTED_REASON = `closeout re-drive exhausted after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts; pending obligations retired (bounded give-up)`;
 
 /**
- * Z43: parent-visible outcome published when the closeout re-drive give-up
- * abandons an ingestion that never committed (the F-002 re-dispatch remedy,
- * reached through the closeout budget instead of the ingestion budget).
+ * The ONE parent-visible outcome for an abandoned ingestion. Both give-ups
+ * that can abandon an un-consumed result publish it: the observer's F-002
+ * ingestion re-drive bound ({@link MAX_INGESTION_REDRIVE_ATTEMPTS} failed
+ * claims) and the store's closeout re-drive give-up
+ * ({@link MAX_CLOSEOUT_REDRIVE_ATTEMPTS} failed replays). The parent's remedy
+ * is the same either way, so the text is the same; only the spent budget is
+ * a parameter (both budgets are 5 today, so the published strings are
+ * byte-identical).
  */
-export const CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME = `ingestion abandoned after its closeout re-drive budget (${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts) was exhausted; re-dispatch the task if its result is still needed`;
+export function formatIngestionAbandonedOutcome(attempts: number): string {
+	return `ingestion abandoned after ${attempts} failed attempts; re-dispatch the task if its result is still needed`;
+}
+
+/**
+ * Z43: parent-visible outcome published when the closeout re-drive give-up
+ * abandons a pending legacy coder-settlement transfer and the
+ * abandoned-ingestion outcome does not apply (the terminal is not a
+ * completed, un-consumed result). It replaces the interim advisory, which
+ * promised that durable reconciliation would retry — the bound ends that
+ * promise.
+ */
+export const LEGACY_CODER_SETTLEMENT_ABANDONED_OUTCOME = `legacy coder settlement transfer abandoned after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} failed attempts; it requires manual recovery: run /swarm recover for this task (or /swarm reset-session)`;
 
 /**
  * The parent advisory text for one terminal event of a background delegation
@@ -7231,12 +7248,26 @@ export async function retireOrphanedTerminalCloseout(
  * lease/claim; `changed` reports whether any step state changed.
  *
  * Critic N-1: once the give-up has abandoned an un-consumed ingestion, the
- * parent must learn it (the F-002 re-dispatch remedy). `publishAdvisory`
+ * parent must learn it (the F-002 re-dispatch remedy). `advisoryOutcome`
  * asks the caller to establish that advisory in the SAME append — only when
- * the record holds no advisory yet (one advisory per record, so a later pass
- * can never publish a duplicate) and the parent_advisory step is not under a
- * live lease (its holder is establishing one). The step is then recorded
- * completed: the advisory obligation is discharged by that publication.
+ * the record holds no advisory yet, or holds only the interim legacy-transfer
+ * advisory (its "durable reconciliation will retry" promise is what the
+ * give-up ends; the corrected message no longer carries the marker, so it is
+ * replaced at most once). One advisory per record otherwise: a later pass can
+ * never publish a duplicate. Nothing is published while the parent_advisory
+ * step is under a live lease (its holder is establishing one). The step is
+ * then recorded completed: the advisory obligation is discharged by that
+ * publication.
+ *
+ * Round 3 (N-1): a pending legacy coder-settlement transfer is abandoned at
+ * the bound too (`abandonLegacyTransfer`: the caller drops the flag in the
+ * same append). Only the transfer flag re-drives that replay, so keeping it
+ * would hold the record checkpoint-live — and, carried through a later stale
+ * sweep, re-arm the replay under a fresh journal — forever. The parent learns
+ * it: the abandoned-ingestion re-dispatch advisory for a completed,
+ * un-consumed result, else the manual-recovery outcome replacing the interim
+ * advisory. Deferred, like the advisory, while parent_advisory is under a
+ * live lease (the holder may be the replay publishing the final outcome).
  */
 function giveUpExhaustedCloseoutSteps(
 	record: BackgroundDelegationRecord,
@@ -7246,7 +7277,8 @@ function giveUpExhaustedCloseoutSteps(
 	steps: BackgroundDelegationCloseout['steps'];
 	changed: boolean;
 	deferred: boolean;
-	publishAdvisory: boolean;
+	advisoryOutcome: string | null;
+	abandonLegacyTransfer: boolean;
 } {
 	const steps: BackgroundDelegationCloseout['steps'] = { ...closeout.steps };
 	let changed = false;
@@ -7282,17 +7314,40 @@ function giveUpExhaustedCloseoutSteps(
 			changed = true;
 		}
 	}
-	const ingestionAbandoned =
+	// After the loop a parent_advisory still `pending` is under a live lease.
+	const advisoryLeased = steps.parent_advisory?.state === 'pending';
+	const completedUnconsumed =
 		record.terminalResult?.status === 'completed' &&
+		record.status !== 'consumed' &&
+		ingestion?.state !== 'consumed';
+	const ingestionAbandoned =
+		completedUnconsumed &&
 		ingestion !== undefined &&
-		ingestion.state !== 'consumed' &&
 		steps.ingestion_commit?.state === 'failed' &&
 		steps.ingestion_commit.reason === CLOSEOUT_REDRIVE_EXHAUSTED_REASON;
-	const publishAdvisory =
-		ingestionAbandoned &&
-		record.advisoryInbox === undefined &&
-		steps.parent_advisory?.state !== 'pending';
-	if (publishAdvisory) {
+	const legacyPending = record.legacyCoderSettlementTransfer !== undefined;
+	const abandonLegacyTransfer = legacyPending && !advisoryLeased;
+	if (legacyPending && advisoryLeased) deferred = true;
+	if (abandonLegacyTransfer) changed = true;
+	const inbox = record.advisoryInbox;
+	const interimLegacyInbox =
+		inbox !== undefined &&
+		inbox.eventId === record.terminalResult?.eventId &&
+		inbox.parentSessionId === record.parentSessionId &&
+		inbox.message.includes(LEGACY_CODER_SETTLEMENT_PENDING_ADVISORY_MARKER);
+	const outcome =
+		ingestionAbandoned || (abandonLegacyTransfer && completedUnconsumed)
+			? formatIngestionAbandonedOutcome(MAX_CLOSEOUT_REDRIVE_ATTEMPTS)
+			: abandonLegacyTransfer
+				? LEGACY_CODER_SETTLEMENT_ABANDONED_OUTCOME
+				: null;
+	const advisoryOutcome =
+		outcome !== null &&
+		!advisoryLeased &&
+		(inbox === undefined || interimLegacyInbox)
+			? outcome
+			: null;
+	if (advisoryOutcome !== null) {
 		steps.parent_advisory = {
 			state: 'completed',
 			completedAt: now,
@@ -7300,7 +7355,7 @@ function giveUpExhaustedCloseoutSteps(
 		};
 		changed = true;
 	}
-	return { steps, changed, deferred, publishAdvisory };
+	return { steps, changed, deferred, advisoryOutcome, abandonLegacyTransfer };
 }
 
 /**
@@ -7368,32 +7423,40 @@ export async function noteTerminalCloseoutRedriveAttempt(
 							steps: current.closeout.steps,
 							changed: false,
 							deferred: false,
-							publishAdvisory: false,
+							advisoryOutcome: null,
+							abandonLegacyTransfer: false,
 						};
 				outcome = exhausted ? 'exhausted' : 'continue';
 				if (attempts === prior && !giveUp.changed) return;
-				// Critic N-1: the abandoned ingestion's re-dispatch advisory is
-				// established in the SAME append as the give-up, so a crash can
-				// never record the give-up without the parent-visible outcome.
-				const advisoryInbox = giveUp.publishAdvisory
-					? AdvisoryInboxSchema.safeParse({
-							eventId: current.terminalResult.eventId,
-							parentSessionId: current.parentSessionId,
-							state: 'pending',
-							message: formatBackgroundCompletionAdvisory(
-								current,
-								current.terminalResult.eventId,
-								CLOSEOUT_REDRIVE_INGESTION_ABANDONED_OUTCOME,
-							),
-							createdAt: now,
-						})
-					: undefined;
+				// Critic N-1: the give-up's parent-visible outcome is established
+				// in the SAME append as the give-up, so a crash can never record
+				// the give-up without it.
+				const advisoryInbox =
+					giveUp.advisoryOutcome !== null
+						? AdvisoryInboxSchema.safeParse({
+								eventId: current.terminalResult.eventId,
+								parentSessionId: current.parentSessionId,
+								state: 'pending',
+								message: formatBackgroundCompletionAdvisory(
+									current,
+									current.terminalResult.eventId,
+									giveUp.advisoryOutcome,
+								),
+								createdAt: now,
+							})
+						: undefined;
 				if (advisoryInbox && !advisoryInbox.success) {
 					outcome = 'ignored';
 					return;
 				}
+				// Round 3 (N-1): an abandoned legacy transfer drops its flag in
+				// the same append (nothing re-drives it any more).
+				const {
+					legacyCoderSettlementTransfer: _abandonedTransfer,
+					...withoutTransfer
+				} = current;
 				const next: BackgroundDelegationRecord = {
-					...current,
+					...(giveUp.abandonLegacyTransfer ? withoutTransfer : current),
 					schemaVersion: current.schemaVersion === 4 ? 4 : 3,
 					...(advisoryInbox ? { advisoryInbox: advisoryInbox.data } : {}),
 					closeout: {
@@ -7416,8 +7479,12 @@ export async function noteTerminalCloseoutRedriveAttempt(
 						`[background] terminal closeout re-drive exhausted for ${correlationId} after ${MAX_CLOSEOUT_REDRIVE_ATTEMPTS} attempts; pending steps failed (bounded give-up)${
 							giveUp.deferred ? '; a step under a live lease is deferred' : ''
 						}${
-							giveUp.publishAdvisory
-								? '; ingestion abandoned, parent re-dispatch advisory published'
+							giveUp.abandonLegacyTransfer
+								? '; legacy coder settlement transfer abandoned'
+								: ''
+						}${
+							giveUp.advisoryOutcome !== null
+								? '; parent advisory published'
 								: ''
 						}`,
 					);
@@ -10113,6 +10180,22 @@ async function reconcileLegacyCoderSettlements(
 	let transferred = 0;
 	for (const record of candidates) {
 		try {
+			// Z43: this replay is the same full trusted-terminal pipeline the
+			// terminal-closeout recovery runs, so it shares that path's gate
+			// (orphaned/exhausted journals are never replayed; the wall-clock
+			// floor applies) and its bounded budget below. An exhausted journal
+			// only (re)applies the give-up — a legacy abandonment deferred by a
+			// live parent_advisory lease lands on a later pass; once applied it
+			// drops the transfer flag and the record leaves this loop.
+			const gate = closeoutRedriveGate(record, now);
+			if (gate === 'exhausted') {
+				await noteTerminalCloseoutRedriveAttempt(
+					directory,
+					record.correlationId,
+					{ now, chargeSettledJournal: true },
+				);
+				continue;
+			}
 			const outcome = await transferCoderSettlementToBackground({
 				directory,
 				taskId: record.legacyCoderSettlementTransfer!.taskId,
@@ -10123,11 +10206,7 @@ async function reconcileLegacyCoderSettlements(
 					outcome === 'already-terminal' ||
 					outcome === 'missing') &&
 				reconciler &&
-				// Z43: this replay is the same full trusted-terminal pipeline the
-				// terminal-closeout recovery runs, so it shares that path's gate
-				// (orphaned/exhausted journals are never replayed; the wall-clock
-				// floor applies) and its bounded budget below.
-				closeoutRedriveGate(record, now) === 'ready'
+				gate === 'ready'
 			) {
 				const replayed = await reconciler(record);
 				if (replayed === true) {
