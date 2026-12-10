@@ -19,6 +19,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createBackgroundCompletionObserver } from '../../../src/background/completion-observer';
 import {
+	CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
 	claimTerminalCloseoutStep,
 	findByCorrelationId,
 	maintainBackgroundDelegations,
@@ -362,26 +363,23 @@ describe('background completion observer — durable closeout step leases (r14 P
 		};
 		// With a batch of 1, a naive head-first selection would examine
 		// ses_p4_a forever; the rotation cursor must advance through the list.
-		await maintainBackgroundDelegations(directory, {
-			maxRecords: 1,
-			reason: 'fairness-pass-1',
-			onTerminalCloseoutPending: examine,
-		});
-		await maintainBackgroundDelegations(directory, {
-			maxRecords: 1,
-			reason: 'fairness-pass-2',
-			onTerminalCloseoutPending: examine,
-		});
-		await maintainBackgroundDelegations(directory, {
-			maxRecords: 1,
-			reason: 'fairness-pass-3',
-			onTerminalCloseoutPending: examine,
-		});
-		await maintainBackgroundDelegations(directory, {
-			maxRecords: 1,
-			reason: 'fairness-pass-4',
-			onTerminalCloseoutPending: examine,
-		});
+		// Z43: the passes are spaced by the closeout re-drive wall-clock floor
+		// (the seeding completions' own maintenance passes already re-drove
+		// the earlier records), using an explicit `now` derived from the
+		// durable record timestamps.
+		const base = Math.max(
+			...['ses_p4_a', 'ses_p4_b', 'ses_p4_c'].map(
+				(id) => findByCorrelationId(directory, id)?.updatedAt ?? 0,
+			),
+		);
+		for (let pass = 1; pass <= 4; pass += 1) {
+			await maintainBackgroundDelegations(directory, {
+				maxRecords: 1,
+				reason: `fairness-pass-${pass}`,
+				now: base + pass * CLOSEOUT_REDRIVE_MIN_INTERVAL_MS,
+				onTerminalCloseoutPending: examine,
+			});
+		}
 
 		expect(examined.length).toBe(4);
 		// Every record was examined at least once across the passes — no

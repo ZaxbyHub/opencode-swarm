@@ -166,6 +166,59 @@ echo "Suggestions written to:       $SUGGESTIONS_FILE"
 # Known limitation (accepted, warn-only): two detection runs finishing
 # concurrently can both find no open issue and both create — a rare duplicate
 # that the next run's comment merges back onto one thread.
+# The workflow serializes writers to this issue. Require a complete current
+# comment listing before either creating or updating reports. Any failure leaves
+# the per-run artifact available and avoids an immediate retry of a write that
+# might already have reached GitHub.
+report_grouped_incidents() (
+    local formatter report_dir page comment_count comment_id update_index route method
+    formatter="$(dirname "$0")/report-flake-incidents.mjs"
+    report_dir="$(mktemp -d)" || return 1
+    trap 'rm -f -- "$report_dir"/*; rmdir -- "$report_dir"' EXIT
+    bounded_report_command() {
+        local seconds="$1"
+        shift
+        if command -v timeout >/dev/null 2>&1; then
+            timeout -k 2s "${seconds}s" "$@"
+        else
+            node "$formatter" run-bounded "$seconds" "$@"
+        fi
+    }
+
+    for ((page = 1; page <= 12; page += 1)); do
+        if ! bounded_report_command 6 gh api "repos/$REPO/issues/$existing_issue/comments?per_page=100&page=$page" \
+            2>/dev/null | head -c 8388609 > "$report_dir/comments-$page.json"; then
+            return 1
+        fi
+        comment_count="$(bounded_report_command 6 node "$formatter" page-size "$report_dir/comments-$page.json")" || return 1
+        if [ "$comment_count" -lt 100 ]; then
+            break
+        fi
+    done
+    if [ "$page" -gt 12 ]; then
+        echo "::warning::Flake report comment history exceeds the page limit. Review the tracking issue before resuming grouped reporting."
+        return 1
+    fi
+
+    bounded_report_command 10 node "$formatter" plan "$report_dir" "$REPO" "$SUGGESTIONS_FILE" "$ANNOTATIONS_FILE" "$page" "${INFRA_SIGNATURES[@]}" || return 1
+    while IFS=$'\t' read -r comment_id update_index; do
+        case "$update_index" in ''|*[!0-9]*) return 1 ;; esac
+        case "$comment_id" in
+            new)
+                route="repos/$REPO/issues/$existing_issue/comments"
+                method=POST
+                ;;
+            ''|0*|*[!0-9]*) return 1 ;;
+            *)
+                route="repos/$REPO/issues/comments/$comment_id"
+                method=PATCH
+                ;;
+        esac
+        bounded_report_command 6 gh api --method "$method" "$route" \
+            --input "$report_dir/$update_index.json" >/dev/null 2>&1 || return 1
+    done < "$report_dir/updates.tsv"
+)
+
 TRACKING_TITLE="Auto-detected flaky tests (merge-group) — review for quarantine"
 if [ "$suggestion_count" -gt 0 ]; then
     echo ""
@@ -254,6 +307,17 @@ EOF
         # create, but say so — a silent lookup failure would quietly resume
         # duplicate-filing (the exact defect this dedupe fixes).
         echo "::warning::gh issue list lookup failed; creating a new issue (possible duplicate until the lookup recovers)."
+    fi
+    if [ -n "$existing_issue" ] && [ -n "${FLAKE_TRACKING_ISSUE:-}" ] &&
+        [ -n "${DETECTION_RUN_ID:-}" ] &&
+        [ -n "${DETECTION_RUN_ATTEMPT:-}" ] &&
+        [ -n "${DETECTION_RUN_AT:-}" ] &&
+        [ -n "${DETECTION_RUN_URL:-}" ]; then
+        if ! report_grouped_incidents; then
+            echo "::warning::Grouped flake reporting did not complete. The flake-suggestions.txt artifact is the durable fallback."
+        fi
+        rm -f "$QUARANTINE_TMP" "$CANDIDATES_TMP"
+        exit 0
     fi
     # Build the report body via a redirect block. Using printf '%b' would
     # interpret backslash escapes in the SUGGESTIONS_FILE contents (which come

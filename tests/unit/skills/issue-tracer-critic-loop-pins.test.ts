@@ -17,6 +17,26 @@ const followup = read(
 	'.opencode/skills/swarm-pr-feedback/references/followup-dispositions.md',
 );
 
+// Host-specific agent names may appear only inside an "(in ZCode, ...)" clause
+// with no nested parentheses; the SolCritic and model-family names never may.
+const IN_ZCODE_CLAUSE = /\(in ZCode, [^()]*\)/g;
+const withoutZcodeClauses = (text: string): string =>
+	text.replace(IN_ZCODE_CLAUSE, '');
+const CLAUSE_SCOPED_NAMES = [
+	'swarm-plan-critic',
+	'swarm-counsel',
+	'swarm-reviewer',
+	'swarm-critic',
+];
+const ALWAYS_BANNED_NAMES = ['SolCritic', 'Kimi', 'GPT'];
+function hostNeutralViolations(text: string): string[] {
+	const stripped = withoutZcodeClauses(text);
+	return [
+		...CLAUSE_SCOPED_NAMES.filter((name) => stripped.includes(name)),
+		...ALWAYS_BANNED_NAMES.filter((name) => text.includes(name)),
+	];
+}
+
 describe('issue-tracer plan-critic loop', () => {
 	test('findings ledger with stable PC-n IDs is passed to later rounds', () => {
 		expect(gate).toContain(
@@ -150,17 +170,33 @@ describe('issue-tracer plan-critic loop', () => {
 		expect(skill).not.toContain('a critic returns `BLOCKED`;');
 	});
 
-	test('canonical gate and SKILL.md name no ZCode-only agent at all', () => {
-		for (const name of [
-			'SolCritic',
-			'swarm-counsel',
-			'swarm-reviewer',
-			'swarm-critic',
-			'Kimi',
-			'GPT',
-		]) {
-			expect(gate).not.toContain(name);
-			expect(skill).not.toContain(name);
+	test('canonical text names no ZCode-only agent outside an "in ZCode" clause', () => {
+		expect(hostNeutralViolations(gate)).toEqual([]);
+		expect(hostNeutralViolations(skill)).toEqual([]);
+	});
+
+	test('the in-ZCode clause rule still rejects a swarm-* name outside a clause', () => {
+		expect(
+			hostNeutralViolations('dispatch `swarm-reviewer` for the gate'),
+		).toEqual(['swarm-reviewer']);
+		expect(
+			hostNeutralViolations(
+				'gate type (in ZCode, `swarm-critic`) then `swarm-critic` again',
+			),
+		).toEqual(['swarm-critic']);
+		expect(
+			hostNeutralViolations('(in ZCode, a (nested) `swarm-counsel` clause)'),
+		).toEqual(['swarm-counsel']);
+		expect(
+			hostNeutralViolations('gate type (in ZCode, `swarm-plan-critic`)'),
+		).toEqual([]);
+	});
+
+	test('SolCritic and model-family names fail even inside an in-ZCode clause', () => {
+		for (const name of ALWAYS_BANNED_NAMES) {
+			expect(
+				hostNeutralViolations(`consult (in ZCode, ${name} as advisor)`),
+			).toEqual([name]);
 		}
 	});
 });

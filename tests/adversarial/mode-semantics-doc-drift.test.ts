@@ -20,8 +20,9 @@ import {
 	AutomationModeSchema,
 } from '../../src/config/schema';
 
-// README path
-const README_PATH = path.resolve(__dirname, '../../README.md');
+// The automation reference moved from README.md to docs/configuration.md.
+// The README_PATH / readmeContent names are kept to limit churn.
+const README_PATH = path.resolve(__dirname, '../../docs/configuration.md');
 
 describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 	let readmeContent: string;
@@ -57,7 +58,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// Find all mode-like references in README automation section
 			const automationSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			const modeReferences = automationSection.match(/`(\w+)`/g) || [];
 
 			const knownModeLikeWords = new Set([
@@ -131,7 +134,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// README should document true default
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('plan_sync') && readmeSection.includes('true'),
 				'README should document plan_sync defaults to true',
@@ -145,7 +150,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// README should document false default (opt-in)
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('phase_preflight') &&
 					(readmeSection.includes('false') || readmeSection.includes('opt-in')),
@@ -160,7 +167,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// README should document false default
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('config_doctor_on_startup') &&
 					readmeSection.includes('false'),
@@ -175,7 +184,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// README should document false default (opt-in for security)
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('config_doctor_autofix') &&
 					(readmeSection.includes('false') || readmeSection.includes('opt-in')),
@@ -190,7 +201,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// README should document true default
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('evidence_auto_summaries') &&
 					readmeSection.includes('true'),
@@ -205,7 +218,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// README should document true default
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			expect(
 				readmeSection.includes('decision_drift_detection') &&
 					readmeSection.includes('true'),
@@ -221,7 +236,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 		it('README correctly describes manual mode behavior', () => {
 			// Manual mode: no background automation
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 
 			// Check for key semantic descriptions
 			const hasManualDescription =
@@ -239,7 +256,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 		it('README correctly describes hybrid/auto mode behavior', () => {
 			// Hybrid/auto: background automation enabled
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 
 			// Check for key semantic descriptions
 			const hasHybridDescription =
@@ -263,7 +282,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const expectedDebounce = 500;
 
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			const debounceMatch = readmeSection.match(/debounce[sd]?.*?(\d+)\s*ms/i);
 
 			expect(
@@ -277,7 +298,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 			const expectedPoll = 2000;
 
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			const pollMatch = readmeSection.match(
 				/(\d+)\s*[-\w]*\s*(second|sec|ms|millisecond).*poll|poll.*?(\d+)\s*(ms|second|sec|millisecond)/i,
 			);
@@ -296,7 +319,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 		it('README documents fs.watch usage', () => {
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 
 			expect(
 				readmeSection.includes('fs.watch'),
@@ -339,7 +364,9 @@ describe('Mode-Semantics Documentation Drift (Adversarial)', () => {
 
 			// Check that capabilities mentioned in README are valid
 			const readmeSection =
-				readmeContent.split('### Automation')[1]?.split('---')[0] || '';
+				readmeContent
+					.split('## Automation (`automation`)')[1]
+					?.split('\n## ')[0] || '';
 			const capabilityRefs = readmeSection.match(/[`'"'](\w+)[`'"']/g) || [];
 
 			for (const ref of capabilityRefs) {
