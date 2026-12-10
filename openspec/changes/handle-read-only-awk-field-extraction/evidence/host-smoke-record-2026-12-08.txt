@@ -7,8 +7,8 @@ $ npm pack --pack-destination /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/s
 > opencode-swarm@7.207.0 prepare
 > bun run build
 
-config schema: unchanged (/Users/salman/projects/github.com/ZaxbyHub/opencode-swarm/.worktrees/fix-handle-read-only-awk/opencode-swarm.schema.json)
-config docs:   unchanged (/Users/salman/projects/github.com/ZaxbyHub/opencode-swarm/.worktrees/fix-handle-read-only-awk/docs/configuration.md)
+config schema: unchanged (<local-path-redacted>/opencode-swarm.schema.json)
+config docs:   unchanged (<local-path-redacted>/docs/configuration.md)
 Copied: tree-sitter.wasm (from web-tree-sitter)
 Copied: tree-sitter-go.wasm
 Copied: tree-sitter-python.wasm
@@ -1619,8 +1619,8 @@ $ npm pack --pack-destination /var/folders/zv/bs3_37fx0n54_8d5myqgjdk40000gn/T/s
 > opencode-swarm@7.207.0 prepare
 > bun run build
 
-config schema: unchanged (/Users/salman/projects/github.com/ZaxbyHub/opencode-swarm/.worktrees/fix-handle-read-only-awk/opencode-swarm.schema.json)
-config docs:   unchanged (/Users/salman/projects/github.com/ZaxbyHub/opencode-swarm/.worktrees/fix-handle-read-only-awk/docs/configuration.md)
+config schema: unchanged (<local-path-redacted>/opencode-swarm.schema.json)
+config docs:   unchanged (<local-path-redacted>/docs/configuration.md)
 Copied: tree-sitter.wasm (from web-tree-sitter)
 Copied: tree-sitter-go.wasm
 Copied: tree-sitter-python.wasm
