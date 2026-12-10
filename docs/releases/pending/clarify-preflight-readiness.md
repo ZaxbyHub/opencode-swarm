@@ -27,9 +27,8 @@ Changes:
   whose effective spec comes from OpenSpec or SpecKit but which has no
   `.swarm` plan yet now **fails** preflight (`Execution not ready: no Swarm
   plan found`) where it could previously pass. This applies to
-  `/swarm preflight`, `opencode-swarm run preflight`, and the automation
-  `phase_preflight` status, which now records a `failure` outcome with the
-  same summary. Create a Swarm plan to clear it.
+  `/swarm preflight` and `opencode-swarm run preflight`; the automation
+  `phase_preflight` trigger only fires for a loaded plan and is unaffected. Create a Swarm plan to clear it.
 - **`/swarm preflight` loads the plan once.** The command reuses its own
   plan load for readiness and the evidence check, and a `.swarm` plan store
   is not loaded at all when nothing consumes it.
@@ -45,13 +44,12 @@ Changes:
   markers do not exclude anything. A well-formed marker excludes its subtree
   and is always disclosed; anyone able to write the working tree can forge a
   well-formed marker to hide a subtree, so the disclosure is the mitigation
-  (git refuses to track `.git` path components, so such a marker cannot
-  arrive through a commit). Every exclusion is disclosed: the result carries
+  (git refuses to track `.git` path components directly, but an initialised
+  committed submodule carries a real marker, and is excluded and disclosed). Every exclusion is disclosed: the result carries
   `nested_checkouts` (bounded relative paths), `nested_checkouts_count` (the
   real, uncapped count) and `nested_checkouts_truncated`, and the preflight
   secrets message states the count and paths (control characters in paths
-  are escaped as `\xNN` (or `\uNNNN` for U+2028/U+2029)). `pre_check_batch` scans an explicit changed-file
-  list, which is unchanged; when called with no files it still falls back to
-  a directory scan (`runSecretscan(directory)`), and on that path its
-  secretscan summary and persisted evidence (new optional `nested_checkouts*`
-  fields) disclose the exclusion too.
+  are escaped as `\xNN` (or `\uNNNN` for U+2028/U+2029)). `pre_check_batch` always scans an explicit
+  changed-file list (no files fails closed as `invalid`), which is unchanged;
+  its internal directory fallback, if ever reached, carries the same
+  disclosure (new optional `nested_checkouts*` evidence fields).
