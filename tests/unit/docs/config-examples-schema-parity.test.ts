@@ -119,7 +119,7 @@ describe('masking-condition documentation matches the runtime predicate (#2583 f
 	// conjunction ("longer than this — and older than recent_window");
 	// this pins the OR joiner in every surface that documents the condition.
 	const surfaces = [
-		'README.md',
+		join('docs', 'configuration.md'),
 		join('docs', 'installation.md'),
 		join('docs', 'architecture.md'),
 	] as const;

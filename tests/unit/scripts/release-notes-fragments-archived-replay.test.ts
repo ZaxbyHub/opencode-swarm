@@ -331,7 +331,10 @@ describe('archived-claim resolution (#3500 claim-only design)', () => {
 		).rejects.toThrow(/malformed archived claim/);
 	});
 
-	test('an empty published body materializes empty history with no claims and no deletions', async () => {
+	test.each([
+		'',
+		' \t\r\n ',
+	])('a blank published body %j preserves its bytes with no claims or deletions', async (body) => {
 		const root = fixtureRoot();
 		const sha = hex64(9);
 		put(
@@ -346,7 +349,7 @@ describe('archived-claim resolution (#3500 claim-only design)', () => {
 			repoRoot: root,
 			tagName: 'v1.2.3',
 			tagCommit: '0123456789abcdef0123456789abcdef01234567',
-			release: { tagName: 'v1.2.3', targetCommitish: 'main', body: '' },
+			release: { tagName: 'v1.2.3', targetCommitish: 'main', body },
 			entries: [
 				{
 					prNumber: 1,
@@ -374,7 +377,7 @@ describe('archived-claim resolution (#3500 claim-only design)', () => {
 		expect(manifest.fragments).toEqual([]);
 		expect(
 			readFileSync(path.join(root, 'docs/releases/v1.2.3.md'), 'utf8'),
-		).toBe('');
+		).toBe(body);
 	});
 });
 

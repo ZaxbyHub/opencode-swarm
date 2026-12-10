@@ -15,8 +15,10 @@ import { createBackgroundCompletionObserver } from '../../../src/background/comp
 import {
 	type BackgroundDelegationRecord,
 	findByCorrelationId,
+	formatIngestionAbandonedOutcome,
 	hasPendingTerminalCloseout,
 	isIngestionRedriveExhausted,
+	MAX_CLOSEOUT_REDRIVE_ATTEMPTS,
 	MAX_INGESTION_REDRIVE_ATTEMPTS,
 	markTerminalCloseoutStepFailed,
 	recordPendingDelegation,
@@ -190,8 +192,12 @@ describe('ingestion_commit sweep immunity and bounded re-drive (Layer 23)', () =
 		expect(commitCalls).toBe(0);
 		expect(given?.ingestion?.attempt).toBe(MAX_INGESTION_REDRIVE_ATTEMPTS);
 		expect(given?.closeout?.steps.ingestion_commit?.state).toBe('failed');
-		expect(given?.closeout?.steps.ingestion_commit?.reason).toContain(
-			'abandoned',
+		// Z43 round 3 (N-2): the same outcome the store-side give-up publishes.
+		expect(given?.closeout?.steps.ingestion_commit?.reason).toBe(
+			formatIngestionAbandonedOutcome(MAX_INGESTION_REDRIVE_ATTEMPTS),
+		);
+		expect(given?.closeout?.steps.ingestion_commit?.reason).toBe(
+			formatIngestionAbandonedOutcome(MAX_CLOSEOUT_REDRIVE_ATTEMPTS),
 		);
 		expect(given?.closeout?.steps.parent_advisory?.state).toBe('completed');
 		expect(given?.closeout?.steps.context_map?.state).toBe('completed');

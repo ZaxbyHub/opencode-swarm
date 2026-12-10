@@ -37,6 +37,8 @@ import {
 	registerPrFeedbackLoopRuntime,
 } from './background';
 import { createBackgroundCompletionObserver } from './background/completion-observer.js';
+import { createParkedCompletionApplier } from './background/parked-completion-applier.js';
+import { setParkedCompletionReconcileRunner } from './background/pending-completions.js';
 import {
 	ensurePrSubscriptionDispatcherInstalled,
 	listActive as listActiveSubscriptions,
@@ -1955,6 +1957,7 @@ async function initializeOpenCodeSwarm(
 								backgroundCompletionObserver.reconcilePending,
 							onLegacyCoderSettlementAdvisoryReplaced:
 								backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+							onPendingCompletion: applyParkedPendingCompletion,
 						}),
 					)
 					.then(() =>
@@ -2533,6 +2536,16 @@ async function initializeOpenCodeSwarm(
 			validationScheduler: findingValidationScheduler,
 		},
 	});
+	// #4094 (+ the 2026-12-08 field variant, task 3.10 Teil-2b): apply one
+	// durably parked native-subagent completion through the SAME observer
+	// pipeline as a live event (claim + settlement landing + closeout +
+	// advisory). The synthesized event re-runs the observer's identity checks
+	// against the durable row, so application widens nothing — a fabricated
+	// or foreign notice has no matching row and never applies.
+	const applyParkedPendingCompletion = createParkedCompletionApplier({
+		observer: backgroundCompletionObserver,
+		directory: bootstrapRoot,
+	});
 	// Issue #2104 — maintenance point P3 helper. The dynamic import is
 	// memoized once so terminal session events never re-resolve the module
 	// (it stays off the init path entirely). The 2 s lock bound is a step
@@ -2568,8 +2581,44 @@ async function initializeOpenCodeSwarm(
 					backgroundCompletionObserver.reconcilePending,
 				onLegacyCoderSettlementAdvisoryReplaced:
 					backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+				onPendingCompletion: applyParkedPendingCompletion,
 			});
 		};
+	// Communication-latency bound (#4121-class): a durably parked completion
+	// must not wait for the next rare maintenance trigger. OpenCode 2.4 hosts
+	// never emit the v1 session.idle surface the session-close trigger rides,
+	// so in the field a parked entry sat 41 minutes with zero reconcile
+	// attempts. The park itself now schedules a short delayed reconcile
+	// (single-flight per root; bounded follow-up at the no-row TTL horizon).
+	// Map-set only — no I/O on the init path (invariant 1). Gated exactly like
+	// the session-close maintenance (feature on AND state writes allowed): with
+	// the feature off or the root fail-closed, parked entries are not applied.
+	// The disposer evicts the runner + pending timers on plugin dispose.
+	const disposeParkedReconcileRunner =
+		backgroundSubagentsEnabled && bootstrapStateWritesEnabled
+			? setParkedCompletionReconcileRunner(bootstrapRoot, async () => {
+					let modulePromise = pendingDelegationsModulePromise;
+					if (modulePromise === null) {
+						modulePromise = import('./background/pending-delegations.js').catch(
+							(err: unknown) => {
+								pendingDelegationsModulePromise = null;
+								throw err;
+							},
+						);
+						pendingDelegationsModulePromise = modulePromise;
+					}
+					const module = await modulePromise;
+					await module.maintainBackgroundDelegations(bootstrapRoot, {
+						lockTimeoutMs: 1_000,
+						reason: 'parked-completion-reconcile',
+						onLegacyCoderSettlementReconciled:
+							backgroundCompletionObserver.reconcilePending,
+						onLegacyCoderSettlementAdvisoryReplaced:
+							backgroundCompletionObserver.notifyLegacyCoderSettlementAdvisoryReplaced,
+						onPendingCompletion: applyParkedPendingCompletion,
+					});
+				})
+			: undefined;
 	const delegationSanitizerHook = createDelegationSanitizerHook(bootstrapRoot);
 	// #2486 (D7): the consent-gated training-content capture observer.
 	// Construction performs NO I/O (invariant 1) — consent is read lazily on
@@ -4024,6 +4073,7 @@ async function initializeOpenCodeSwarm(
 			// down. Best-effort and fail-open: cancellation is bookkeeping
 			// only and must never block teardown; a future re-init for the
 			// same directory (new system-enhancer instance) un-serves it.
+			disposeParkedReconcileRunner?.();
 			try {
 				cancelDeferredMaintenanceScans(bootstrapRoot);
 			} catch (err) {

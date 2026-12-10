@@ -13,8 +13,8 @@
  *   (a) a `Task` dispatch to a mutating/verifying role is ATTEMPTED — counted
  *       on the ATTEMPT, in `tool.execute.before`, so a dispatch that a LATER
  *       gate denies (the motivating `ACCEPTANCE_FIELD_REQUIRED` loop) still
- *       arms the episode. Guardrails' toolBefore runs at `src/index.ts:2710`,
- *       the delegation gate at `:2719`, so ordering guarantees this; or
+ *       arms the episode. Guardrails' toolBefore runs at `src/index.ts:5026`,
+ *       the delegation gate at `:5070`, so ordering guarantees this; or
  *   (b) `update_task_status(..., in_progress)` succeeds.
  *
  * An episode DISARMS on either of two conditions:
