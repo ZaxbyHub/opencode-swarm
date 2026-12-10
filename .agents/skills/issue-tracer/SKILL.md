@@ -9,13 +9,13 @@ description: >
   recurrence-class eradication, independent critic and implementation review,
   and PR-ready closure.
 metadata:
-  version: 3.0.5
+  version: 3.1.0
   audience: swarm-plugin
 ---
 
 # Issue Tracer
 
-Follow the canonical workflow at `../../../.opencode/skills/issue-tracer/SKILL.md`.
+Follow the canonical workflow at `../../../.opencode/skills/issue-tracer/SKILL.md` as the canonical workflow contract.
 
 ## Codex Tools
 
@@ -24,7 +24,7 @@ Follow the canonical workflow at `../../../.opencode/skills/issue-tracer/SKILL.m
 
 ## Gates and Delegation
 
-Plan critic (Phase 3), implementation review (Phase 4.5), and final critic (Phase 4.6) require subagent delegation when available. Receive only diff and artifacts from the canonical protocol's `.opencode/skills/issue-tracer/references/critic-gate.md`. When unavailable, record the failure, run the labeled fallback, and disclose it.
+Plan critic (Phase 3), implementation review (Phase 4.5), and final critic (Phase 4.6) require subagent delegation when available, using each gate's dedicated role type: the trace's `gate-types:` line in `state.md`, or the defaults (in ZCode, `swarm-plan-critic`, `swarm-reviewer`, and `swarm-critic`). When the runner lacks those defaults, declare the role types it does have in `gate-types:`; `general`, `general-purpose`, `explore`, and `Explore` are never gate types under `3.1.0`. The orchestrator writes each dispatch record from its own call. Receive only diff and artifacts from the canonical protocol's `.opencode/skills/issue-tracer/references/critic-gate.md`. Under protocol `3.1.0`, the self-pass fallback cannot carry a record and cannot pass; it remains available to `3.0.0` traces only. With no independent subagent available on `3.1.0`, stop and record why in `state.md`. A failed `general-purpose` attempt is never recorded as the producer of an artifact it did not produce.
 
 ## Scripts and Publication
 

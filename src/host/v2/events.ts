@@ -430,6 +430,20 @@ export interface V2NativeSubagentCompletion {
 }
 
 /**
+ * The two shipped host renderer generations for a native-subagent completion
+ * notice, anchored full-string. Capture groups are identical in both:
+ * 1 = child session id, 2 = state, 3 = inner body. The 2.4+ form is gated on
+ * `kind="subagent"` FIRST — the same renderer also emits `kind="shell"`
+ * notices for background shell results, which must never parse as a subagent
+ * completion. Element open/close pairs stay matched per generation (a mixed
+ * pair is not the host's shape and fails closed).
+ */
+const V2_NATIVE_COMPLETION_WRAPPER_RES = [
+	/^<subagent sessionID="(ses_[A-Za-z0-9_-]{1,252})" state="(completed|error|cancelled)"(?: [a-zA-Z][\w-]*="[^"<>\r\n]*")*>\r?\n?([\s\S]*?)\r?\n?<\/subagent>\s*$/,
+	/^<background-result kind="subagent" sessionID="(ses_[A-Za-z0-9_-]{1,252})" state="(completed|error|cancelled)"(?: [a-zA-Z][\w-]*="[^"<>\r\n]*")*>\r?\n?([\s\S]*?)\r?\n?<\/background-result>\s*$/,
+] as const;
+
+/**
  * Parse a native-subagent completion notice WITHOUT the verified-child gate —
  * everything the mapping below checks except `getVerifiedParent`. The event
  * pump uses this for its durable capture (#4094 drop point B): a completion
@@ -479,10 +493,16 @@ export function parseV2NativeSubagentCompletion(
 
 		// The host's notification has ordered sessionID/state attributes and an
 		// optional description; its body is result text, not status evidence.
-		const wrapper =
-			/^<subagent sessionID="(ses_[A-Za-z0-9_-]{1,252})" state="(completed|error|cancelled)"(?: [a-zA-Z][\w-]*="[^"<>\r\n]*")*>\r?\n?([\s\S]*?)\r?\n?<\/subagent>\s*$/.exec(
-				text,
-			);
+		// Two renderer generations ship in the wild: OpenCode ≤2.3 wraps the
+		// notice as `<subagent …>` (session/subagent-completion.ts), while
+		// OpenCode 2.4+ renamed the element to `<background-result>` and gated
+		// it on `kind="subagent"` — a `kind="shell"` notice is a shell result,
+		// never a subagent completion. Both forms are accepted; every other
+		// check (host metadata label, child id shape, state agreement, text
+		// bound) is unchanged and still fail-closed.
+		const wrapper = V2_NATIVE_COMPLETION_WRAPPER_RES.map((re) =>
+			re.exec(text),
+		).find((m) => m !== null);
 		if (!wrapper || wrapper[1] !== child || wrapper[2] !== state)
 			return undefined;
 
