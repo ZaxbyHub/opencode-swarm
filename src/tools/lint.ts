@@ -1498,8 +1498,7 @@ export const lint: ReturnType<typeof tool> = createSwarmTool({
 		const errorResult: LintErrorResult = {
 			success: false,
 			mode,
-			error:
-				'No linter found. Install biome or eslint for JS/TS projects, or a supported linter for your language (ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop).',
+			error: `No linter found. Install biome or eslint for JS/TS projects, or a supported linter for your language (${Object.values(ADDITIONAL_LINTER_DISPLAY_NAMES).join(', ')}).`,
 			message:
 				'For JS/TS: npm install -D @biomejs/biome eslint\nFor Python: pip install ruff\nFor Rust: rustup component add clippy',
 		};
