@@ -83,6 +83,30 @@ export type AdditionalLinter =
 	| 'php-cs-fixer'
 	| 'phpcs';
 
+/**
+ * Human-readable names for every AdditionalLinter. Typed as an exhaustive
+ * Record so adding a linter to the union without a display name fails
+ * typecheck; consumers (e.g. the pre_check_batch no-linter message) derive
+ * their lists from this single source of truth.
+ */
+export const ADDITIONAL_LINTER_DISPLAY_NAMES: Record<AdditionalLinter, string> =
+	{
+		ruff: 'ruff',
+		clippy: 'cargo clippy',
+		'golangci-lint': 'golangci-lint',
+		checkstyle: 'checkstyle',
+		ktlint: 'ktlint',
+		'dotnet-format': 'dotnet format',
+		cppcheck: 'cppcheck',
+		swiftlint: 'swiftlint',
+		'dart-analyze': 'dart analyze',
+		rubocop: 'rubocop',
+		phpstan: 'phpstan',
+		pint: 'pint',
+		'php-cs-fixer': 'php-cs-fixer',
+		phpcs: 'phpcs',
+	};
+
 // ============ Response Types ============
 export interface LintSuccessResult {
 	success: true;
@@ -1474,8 +1498,7 @@ export const lint: ReturnType<typeof tool> = createSwarmTool({
 		const errorResult: LintErrorResult = {
 			success: false,
 			mode,
-			error:
-				'No linter found. Install biome or eslint for JS/TS projects, or a supported linter for your language (ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop).',
+			error: `No linter found. Install biome or eslint for JS/TS projects, or a supported linter for your language (${Object.values(ADDITIONAL_LINTER_DISPLAY_NAMES).join(', ')}).`,
 			message:
 				'For JS/TS: npm install -D @biomejs/biome eslint\nFor Python: pip install ruff\nFor Rust: rustup component add clippy',
 		};

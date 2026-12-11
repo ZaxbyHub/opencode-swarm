@@ -28,7 +28,13 @@ import type {
 	LintSuccessResult,
 	ResolvedLinterCommand,
 } from './lint';
-import { detectResolvedLinter, _internals as lintInternals } from './lint';
+import {
+	ADDITIONAL_LINTER_DISPLAY_NAMES,
+	detectAdditionalLinter,
+	detectResolvedLinter,
+	_internals as lintInternals,
+	runAdditionalLint,
+} from './lint';
 import { resolveGatePreamble } from './phase-complete/gates/gate-helpers';
 import type { QualityBudgetResult } from './quality-budget';
 import { qualityBudget } from './quality-budget';
@@ -624,6 +630,8 @@ export const _internals: {
 	saveEvidence: typeof saveEvidence;
 	runExternalTool: typeof runExternalTool;
 	detectResolvedLinter: typeof detectResolvedLinter;
+	detectAdditionalLinter: typeof detectAdditionalLinter;
+	runAdditionalLint: typeof runAdditionalLint;
 	runLintOnFiles: typeof runLintOnFiles;
 	platform: () => NodeJS.Platform;
 	serializePreCheckResult: typeof serializePreCheckResult;
@@ -644,6 +652,8 @@ export const _internals: {
 	saveEvidence,
 	runExternalTool,
 	detectResolvedLinter,
+	detectAdditionalLinter,
+	runAdditionalLint,
 	runLintOnFiles,
 	platform: () => process.platform,
 	serializePreCheckResult,
@@ -1173,6 +1183,9 @@ async function runWithTimeout<T>(
 
 // ============ Wrapper Functions ============
 
+/** Derived from lint.ts so the message cannot drift from detectAdditionalLinter. */
+const NO_LINTER_MESSAGE = `No linter found (biome, eslint, or a supported language linter: ${Object.values(ADDITIONAL_LINTER_DISPLAY_NAMES).join(', ')})`;
+
 /**
  * Run lint with detection and timeout
  */
@@ -1191,9 +1204,35 @@ async function runLintWrapped(
 		);
 
 		if (!resolvedLinter) {
+			// Parity with the lint tool's fallback (src/tools/lint.ts handler):
+			// when no JS/TS linter resolves, try the additional language linters
+			// (ruff, clippy, golangci-lint, ...) before declaring the lint
+			// component dead. Lint stays informational-only for gates_passed;
+			// this restores real lint evidence for non-JS/TS projects. Field
+			// incident: a Python project with [tool.ruff] in pyproject.toml
+			// always reported "No linter found (biome or eslint)" with ran:false,
+			// so the batch's lint evidence never ran and the architect had to
+			// gather ruff proofs manually via the lint tool.
+			const additionalLinter = _internals.detectAdditionalLinter(directory);
+			if (additionalLinter) {
+				// Additional linters have no per-file mode; run the project-wide
+				// check, mirroring the lint tool's directory fallback. Bounded by
+				// LINTER_RUN_TIMEOUT_MS inside runAdditionalLint.
+				const result = await _internals.runAdditionalLint(
+					additionalLinter,
+					'check',
+					directory,
+					abortSignal,
+				);
+				return {
+					ran: true,
+					result,
+					duration_ms: Number(process.hrtime.bigint() - start) / 1_000_000,
+				};
+			}
 			return {
 				ran: false,
-				error: 'No linter found (biome or eslint)',
+				error: NO_LINTER_MESSAGE,
 				duration_ms: Number(process.hrtime.bigint() - start) / 1_000_000,
 			};
 		}
