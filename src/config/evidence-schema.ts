@@ -391,6 +391,17 @@ export const SecretscanEvidenceSchema = BaseEvidenceSchema.extend({
 	 * the pre-existing discount.
 	 */
 	diff_scoped: z.boolean().optional(),
+	/**
+	 * clarify-preflight-readiness: nested independent checkouts a DIRECTORY
+	 * scan excluded from its scope (bounded relative POSIX paths, the
+	 * uncapped count, and whether the list was clipped). Optional and
+	 * additive: the explicit-files path never writes them, legacy evidence
+	 * decodes unchanged, and an older reader's non-strict object schema
+	 * strips the unknown keys instead of rejecting the record.
+	 */
+	nested_checkouts: z.array(z.string()).optional(),
+	nested_checkouts_count: z.number().int().min(0).optional(),
+	nested_checkouts_truncated: z.boolean().optional(),
 	incomplete_files: z.number().int().min(0),
 	incomplete_paths: z.array(
 		z.object({

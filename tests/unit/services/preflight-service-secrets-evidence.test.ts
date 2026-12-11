@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resetGlobalEventBus } from '../../../src/background/event-bus';
@@ -208,6 +209,190 @@ describe('Preflight Service', () => {
 			const secretsCheck = report.checks.find((c) => c.type === 'secrets');
 			expect(secretsCheck?.status).toBe('fail');
 			expect(secretsCheck?.message).toContain('later.txt (deadline)');
+			expect(report.overall).toBe('fail');
+		});
+	});
+
+	describe('nested checkout scope disclosure (clarify-preflight-readiness)', () => {
+		// 16 chars: matches the api_key shape detector ({16,64}) but can
+		// never trip the high_entropy detector (value length >= 20).
+		const FAKE_KEY = 'fakekey012345678';
+
+		function git(cwd: string, args: string[]): void {
+			const proc = spawnSync('git', args, {
+				cwd,
+				stdin: 'ignore',
+				timeout: 30_000,
+				encoding: 'utf8',
+				env: {
+					...process.env,
+					GIT_CONFIG_GLOBAL: '/dev/null',
+					GIT_CONFIG_SYSTEM: '/dev/null',
+					GIT_TERMINAL_PROMPT: '0',
+				},
+			});
+			if (proc.error) {
+				throw new Error(`git ${args[0]} unavailable: ${proc.error.message}`);
+			}
+			if (proc.status !== 0) {
+				throw new Error(
+					`git ${args[0]} failed (${String(proc.status)}): ${proc.stderr?.slice(0, 400) ?? ''}`,
+				);
+			}
+		}
+
+		/**
+		 * Root checkout (clean.txt) + one linked worktree `wt-one`.
+		 * `worktreeSecret` puts a fake-credential file in the worktree only.
+		 */
+		function buildFixture(worktreeSecret: boolean, rootSecret: boolean): void {
+			git(testDir, ['init']);
+			fs.writeFileSync(
+				path.join(testDir, 'clean.txt'),
+				rootSecret ? `api_key = ${FAKE_KEY}\n` : 'clean\n',
+			);
+			git(testDir, ['add', 'clean.txt']);
+			git(testDir, [
+				'-c',
+				'user.name=fixture',
+				'-c',
+				'user.email=fixture@example.invalid',
+				'commit',
+				'-m',
+				'fixture',
+			]);
+			const wtOne = path.join(testDir, 'wt-one');
+			git(testDir, ['worktree', 'add', wtOne]);
+			if (worktreeSecret) {
+				fs.writeFileSync(
+					path.join(wtOne, 'secret.txt'),
+					`api_key = ${FAKE_KEY}\n`,
+				);
+			}
+		}
+
+		it('passes for a clean selected checkout and discloses the excluded nested worktree', async () => {
+			buildFixture(true, false);
+
+			const report = await runPreflight(testDir, 1, {
+				skipTests: true,
+				skipEvidence: true,
+				skipVersion: true,
+			});
+
+			const secretsCheck = report.checks.find((c) => c.type === 'secrets');
+			// The nested worktree's secret is out of scope for the selected
+			// checkout: the selected checkout is clean, and the report says
+			// so instead of silently claiming coverage of both checkouts.
+			expect(secretsCheck?.status).toBe('pass');
+			expect(secretsCheck?.message).toBe(
+				'No secrets detected (1 nested checkout(s) excluded from selected scope: wt-one)',
+			);
+			expect(secretsCheck?.details?.nestedCheckouts).toEqual(['wt-one']);
+			// Redaction: the raw fake value never appears in the report.
+			expect(JSON.stringify(report)).not.toContain(FAKE_KEY);
+		});
+
+		it('fails for a dirty selected checkout and still discloses the excluded nested worktree', async () => {
+			buildFixture(true, true);
+
+			const report = await runPreflight(testDir, 1, {
+				skipTests: true,
+				skipEvidence: true,
+				skipVersion: true,
+			});
+
+			const secretsCheck = report.checks.find((c) => c.type === 'secrets');
+			// Exactly one finding (the selected checkout's own file) — the
+			// worktree copy is not double-counted.
+			expect(secretsCheck?.status).toBe('fail');
+			expect(secretsCheck?.message).toContain(
+				'Found 1 secret(s): 0 critical, 1 high',
+			);
+			expect(secretsCheck?.message).toContain(
+				'1 nested checkout(s) excluded from selected scope: wt-one',
+			);
+			expect(secretsCheck?.details?.nestedCheckouts).toEqual(['wt-one']);
+			expect(report.overall).toBe('fail');
+		});
+
+		it('fail-closes on zero coverage and still discloses the excluded nested worktree', async () => {
+			_internals.runSecretscan = (async () => ({
+				scan_dir: testDir,
+				findings: [],
+				count: 0,
+				files_scanned: 0,
+				skipped_files: 0,
+				incomplete_files: 0,
+				incomplete_paths: [],
+				nested_checkouts: ['wt-one'],
+			})) as typeof _internals.runSecretscan;
+
+			const report = await runPreflight(testDir, 1, {
+				skipTests: true,
+				skipEvidence: true,
+				skipVersion: true,
+			});
+
+			const secretsCheck = report.checks.find((c) => c.type === 'secrets');
+			// Excluding nested checkouts must never make zero coverage look
+			// like a pass: the selected checkout still scanned no files.
+			expect(secretsCheck?.status).toBe('fail');
+			expect(secretsCheck?.message).toContain('zero requested files scanned');
+			expect(secretsCheck?.message).toContain(
+				'1 nested checkout(s) excluded from selected scope: wt-one',
+			);
+			expect(secretsCheck?.details?.nestedCheckouts).toEqual(['wt-one']);
+			expect(report.overall).toBe('fail');
+		});
+
+		it('fail-closes on incomplete coverage and still discloses the excluded nested worktree', async () => {
+			_internals.runSecretscan = (async () => ({
+				scan_dir: testDir,
+				findings: [],
+				count: 0,
+				files_scanned: 1,
+				skipped_files: 0,
+				incomplete_files: 1,
+				incomplete_paths: [{ path: 'later.txt', reason: 'deadline' }],
+				nested_checkouts: ['wt-one'],
+			})) as typeof _internals.runSecretscan;
+
+			const report = await runPreflight(testDir, 1, {
+				skipTests: true,
+				skipEvidence: true,
+				skipVersion: true,
+			});
+
+			const secretsCheck = report.checks.find((c) => c.type === 'secrets');
+			expect(secretsCheck?.status).toBe('fail');
+			expect(secretsCheck?.message).toContain('later.txt (deadline)');
+			expect(secretsCheck?.message).toContain(
+				'1 nested checkout(s) excluded from selected scope: wt-one',
+			);
+			expect(secretsCheck?.details?.nestedCheckouts).toEqual(['wt-one']);
+			expect(report.overall).toBe('fail');
+		});
+
+		it('an unreadable scan still fails closed', async () => {
+			_internals.runSecretscan = (async () => ({
+				error: 'scan failed: EACCES (fixture)',
+				scan_dir: testDir,
+				findings: [],
+				count: 0,
+				files_scanned: 0,
+				skipped_files: 0,
+			})) as typeof _internals.runSecretscan;
+
+			const report = await runPreflight(testDir, 1, {
+				skipTests: true,
+				skipEvidence: true,
+				skipVersion: true,
+			});
+
+			const secretsCheck = report.checks.find((c) => c.type === 'secrets');
+			expect(secretsCheck?.status).toBe('fail');
+			expect(secretsCheck?.message).toContain('Secrets check failed:');
 			expect(report.overall).toBe('fail');
 		});
 	});

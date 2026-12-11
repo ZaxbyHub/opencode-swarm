@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { GUARD_EXTRACTION_PROBE_SOURCE } from './guard-extraction-probe.mjs';
 import { verifyPackageArchive } from './verified-package-artifact.mjs';
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -967,6 +968,24 @@ async function main() {
 		} finally {
 			rmSync(stagedDir, { recursive: true, force: true });
 		}
+
+		// Exercise the installed guard's handling of the incident from the
+		// handle-read-only-awk-field-extraction change, outside the source
+		// checkout: the originally denied inline awk extraction must stay
+		// BLOCKED with the incident first sentence AND the actionable
+		// read-only alternative, while the supported read-only route (a
+		// plain read command over the authorised input) is admitted — with
+		// the input and the disposable working tree left unchanged.
+		// Single source of truth for the probe (see scripts/guard-extraction-probe.mjs):
+		// this CI smoke and the standalone host harness write the identical probe
+		// source, so the two entry points cannot drift apart.
+		writeFileSync(
+			path.join(installDir, 'guard-extraction-probe.mjs'),
+			GUARD_EXTRACTION_PROBE_SOURCE,
+		);
+		runCommand(process.execPath, ['guard-extraction-probe.mjs'], {
+			cwd: installDir,
+		});
 
 		// Execute the supported package-level evaluation API from the extracted
 		// tarball. This is a real disposable-git-worktree run and verifies that the

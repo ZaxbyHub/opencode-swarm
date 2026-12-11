@@ -925,6 +925,75 @@ All automation commands:
 - Log results to console
 - Store artifacts in `.swarm/`
 
+### Preflight Readiness States
+
+Preflight separates **planning readiness** from **execution readiness**. The
+plan-dependent checks (evidence, requirement coverage) cannot be evaluated
+before a Swarm plan exists, so preflight reports what must happen next
+instead of asserting execution readiness:
+
+| Plan store state | Effective spec | Overall | Report summary (exact) |
+|---|---|---|---|
+| No plan artifact (`.swarm/plan.json`, `plan.md`, `plan-ledger.jsonl` all absent) | present | `fail` | `Execution not ready: no Swarm plan found` |
+| Plan artifact present but unreadable or invalid, or the plan load throws | any (with or without a spec) | `fail` | `Execution not ready: Swarm plan is unreadable or invalid` |
+| Readiness probes themselves failed unexpectedly | any | `fail` | `Execution not ready: plan/spec readiness could not be resolved` |
+| No plan artifact | absent | unchanged aggregation | existing behaviour (coverage check skipped: no spec) |
+| Plan loaded | any | unchanged aggregation | existing behaviour (phase coverage gate enforced) |
+
+The artifact probe is fail-closed: any entry at an artifact path (including
+a dangling symlink) and any probe error other than "not found" counts as an
+attempted plan. A readable legacy `plan.md` is migrated by the plan loader
+and therefore counts as a loaded plan.
+
+**OpenSpec / SpecKit repositories:** an effective spec projected from
+OpenSpec or SpecKit counts as an effective spec, so such a repository with
+no `.swarm` plan fails preflight with `Execution not ready: no Swarm plan
+found` — on `/swarm preflight` and `opencode-swarm run preflight`. (The
+automation `phase_preflight` trigger only fires for a loaded plan, so it is
+unaffected.)
+
+In the two pre-plan rows the requirement-coverage check is reported as a
+skipped **prerequisite diagnostic** (not a coverage result), and the overall
+verdict is forced to `fail` — a pre-plan state with an effective spec can
+never aggregate to a pass (the service-level aggregation applies on every
+caller, though the automated phase-boundary trigger only fires for a loaded
+plan).
+With a loaded plan, the existing requirement-coverage failures (missing,
+malformed, or incomplete reports) still block execution readiness.
+
+### Preflight Secret Scan Scope
+
+The directory secret scan (the `secretscan` tool and the preflight secrets
+check) reports its own scope. Nested independent checkouts — linked git
+worktrees, submodules, or nested repositories — are excluded from the
+selected checkout's candidate set. Only a **real** marker directly inside a
+subdirectory counts: a regular `.git` file whose content starts with
+`gitdir:`, or a `.git` directory containing a regular `HEAD` file. An empty
+or arbitrary `.git` file, a `.git` directory without `HEAD`, a symlinked
+marker, or an unreadable marker excludes nothing. A well-formed marker
+excludes its subtree and is always disclosed (below). Anyone who can write the
+working tree can forge a well-formed marker to hide a subtree from the scan,
+so the disclosure is the mitigation. git refuses to track `.git` path
+components directly, but a committed submodule produces a real `gitdir:`
+marker once it is initialised, and that subtree is excluded and disclosed. Paths in the
+disclosure have control characters escaped (`\xNN` (or `\uNNNN` for U+2028/U+2029)).
+
+Every exclusion is disclosed in the scan result (relative paths only, never
+values): `nested_checkouts` lists up to 25 paths, `nested_checkouts_count`
+is the real uncapped count, and `nested_checkouts_truncated` is `true` when
+the list was clipped. The secrets check message states the exclusion on
+every outcome (`N nested checkout(s) excluded from selected scope: …`, with
+`(+M more, list truncated)` when clipped), so a report can never claim
+coverage of checkouts it did not scan. Selecting a nested worktree directly
+scans it in its own right. The explicit-files scan path
+(`runSecretscanOnFiles`, used by the `pre_check_batch` changed-file gate) is
+unchanged: it scans exactly the requested files and never emits the
+`nested_checkouts*` fields. `pre_check_batch` always scans an explicit file
+list (no files fails closed as `invalid`); its internal directory fallback, if
+ever reached, carries the same disclosure in its summary and persisted
+evidence (optional `nested_checkouts`, `nested_checkouts_count`,
+`nested_checkouts_truncated` fields).
+
 ---
 
 ## Quality Gates Configuration (v6.9.0)

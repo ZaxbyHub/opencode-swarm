@@ -1064,7 +1064,7 @@ export async function handleGuardrailExplain(
 							continue;
 						}
 						decision = 'block';
-						firingRule = `inline_eval: ${write.original.operator} evaluates inline code whose write targets cannot be verified against the declared scope — rejecting for safety`;
+						firingRule = `inline_eval: ${write.original.operator} evaluates inline code whose write targets cannot be verified against the declared scope — rejecting for safety. If the intent is read-only (field/record extraction), use the grep or read tool on the input and parse the field from the returned record client-side — that route needs no write authority`;
 						break;
 					}
 					// Every other null-path write (a withdrawn/dynamic redirect
