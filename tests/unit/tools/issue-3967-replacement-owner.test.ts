@@ -38,6 +38,16 @@ function target(directory: string, slug = SLUG): string {
 	);
 }
 
+function candidateRecordPath(directory: string, candidateId: string): string {
+	return path.join(
+		directory,
+		'.swarm',
+		'skills',
+		'candidates',
+		`${candidateId}.json`,
+	);
+}
+
 function artifact(candidateId: string, body = BODY): string {
 	return [
 		'---',
@@ -363,12 +373,10 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 		const bytes = artifact(candidateId);
 		await fs.mkdir(path.dirname(file), { recursive: true });
 		await fs.writeFile(file, bytes);
-
 		const result = await call(directory, candidateId);
-
 		expect(result.success).toBe(false);
 		expect(result.error).toContain(
-			'promotion history contains malformed entries',
+			'evaluation history contains malformed entries',
 		);
 		expect(result.error).toContain('manually inspect the candidate record');
 		expect(result.error).not.toContain('Failed to revoke candidate');
@@ -378,5 +386,105 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 			await fs.readFile(recordPath, 'utf8'),
 		) as Record<string, unknown>;
 		expect(unchanged.evaluation_verdict).toBe('rejected');
+	});
+
+	for (const [kind, malformedEntry] of [
+		['array', []],
+		['number', 42],
+		['string', 'x'],
+	] as const) {
+		test(`fails closed when rejected history contains a ${kind} entry`, async () => {
+			const candidateId = await seed(
+				directory,
+				`rejected-${kind}-history-entry`,
+				'structured',
+			);
+			const recordPath = candidateRecordPath(directory, candidateId);
+			const record = JSON.parse(
+				await fs.readFile(recordPath, 'utf8'),
+			) as Record<string, unknown>;
+			record.evaluation_verdict = 'rejected';
+			record.evaluation_history = [
+				malformedEntry,
+				...(record.evaluation_history as object[]),
+			];
+			await fs.writeFile(recordPath, JSON.stringify(record));
+			const recordBytes = await fs.readFile(recordPath);
+			const file = target(directory);
+			const bytes = artifact(candidateId);
+			await fs.mkdir(path.dirname(file), { recursive: true });
+			await fs.writeFile(file, bytes);
+			const result = await call(directory, candidateId);
+			expect(result.success).toBe(false);
+			expect(result.error).toContain(
+				'evaluation history contains malformed entries',
+			);
+			expect(result.error).toContain('manually inspect the candidate record');
+			expect(result.error).not.toContain('Failed to revoke candidate');
+			expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+			expect(await fs.readFile(recordPath)).toEqual(recordBytes);
+			const unchanged = JSON.parse(
+				await fs.readFile(recordPath, 'utf8'),
+			) as Record<string, unknown>;
+			expect(unchanged.evaluation_verdict).toBe('rejected');
+		});
+	}
+	test('refuses a legacy promotion with a non-string reason without mutation', async () => {
+		const candidateId = await seed(directory, 'numeric-reason', 'legacy');
+		const recordPath = candidateRecordPath(directory, candidateId);
+		const record = JSON.parse(await fs.readFile(recordPath, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		(record.evaluation_history as Record<string, unknown>[]).at(-1)!.reason =
+			42;
+		await fs.writeFile(recordPath, JSON.stringify(record));
+		const recordBytes = await fs.readFile(recordPath);
+		const result = await call(directory, candidateId);
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('incomplete structured artifact identity');
+		expect(result.error).not.toContain('Failed to revoke candidate');
+		expect(await fs.readFile(recordPath)).toEqual(recordBytes);
+	});
+	test('uses neutral recovery guidance for rejected history without a promotion', async () => {
+		const candidateId = await seed(
+			directory,
+			'rejected-without-promotion',
+			'structured',
+		);
+		const recordPath = candidateRecordPath(directory, candidateId);
+		const record = JSON.parse(await fs.readFile(recordPath, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		record.evaluation_verdict = 'rejected';
+		record.evaluation_history = [null];
+		await fs.writeFile(recordPath, JSON.stringify(record));
+		const result = await call(directory, candidateId);
+		expect(result.error).toContain('any related generated files');
+		expect(result.error).not.toContain('under .opencode/skills/generated/');
+	});
+	test('does not crash when a sibling legacy promotion has a non-string reason', async () => {
+		const oldId = await seed(directory, 'old-numeric-sibling', 'structured');
+		const newId = await seed(directory, 'new-numeric-sibling', 'legacy');
+		const file = target(directory);
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, artifact(newId));
+		const recordPath = candidateRecordPath(directory, newId);
+		const record = JSON.parse(await fs.readFile(recordPath, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		(record.evaluation_history as Record<string, unknown>[]).at(-1)!.reason =
+			42;
+		await fs.writeFile(recordPath, JSON.stringify(record));
+		const result = await call(directory, oldId);
+		expect(result.success).toBe(false);
+		expect(result.error).not.toContain('Failed to revoke candidate');
+		expect(await fs.readFile(file, 'utf8')).toBe(artifact(newId));
+		expect(
+			(await createExternalSkillStore(directory).get(oldId))
+				?.evaluation_verdict,
+		).toBe('promoted');
 	});
 });
