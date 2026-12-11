@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.2",
+  "tagCommit": "490d71caac6c68c84337c5541a8dd1ddbb1df4bc",
+  "targetCommitish": "490d71caac6c68c84337c5541a8dd1ddbb1df4bc",
+  "releaseBodySha256": "4cacaf60d64772649ceec92bb327e88513e4542717de34a64f44ac8ff376a086",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/3852-ci-flake-report-signatures.md",
+      "sha256": "7c373b8e2398349241b9c67af3e084089b7e35c9a3fec56ba0cde79ab3b9e9a3"
+    }
+  ]
+}

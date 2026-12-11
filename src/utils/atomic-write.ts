@@ -98,7 +98,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/commands/handoff.ts (pre-#2035; site=handoff.md; migrated-to=src/commands/handoff.ts:handleHandoffCommand)',
 			'src/commands/handoff.ts (pre-#2035; site=handoff-prompt.md; migrated-to=src/commands/handoff.ts:handleHandoffCommand)',
 			'src/memory/local-jsonl-provider.ts:1288',
-			'src/config/bundled-skills.ts:409',
+			'src/config/bundled-skills.ts:412',
 		],
 	},
 	{
@@ -191,7 +191,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 			'src/sdd/effective-spec.ts:1756',
 			'src/background/lane-output-store.ts:353',
 			'src/background/pending-delegations.ts:writeDurableFileSync',
-			'src/background/delegation-health.ts:429',
+			'src/background/delegation-health.ts:441',
 			'src/tools/submit-phase-council-verdicts.ts:477',
 			'src/summaries/store.ts (pre-#2035; migrated-to=src/summaries/store.ts:writeRawSidecar)',
 			'src/retention/jsonl-cap.ts:213',

@@ -43,6 +43,10 @@ export interface GateOptions {
 	blockDestructive?: boolean;
 	/** Extra workspace preparation (links, nested dirs). */
 	prep?: (ws: string) => void;
+	/** Agent role for the session (default `coder`). */
+	role?: string;
+	/** Install the active v2 scope binding (default true; false = scope-less session). */
+	installScope?: boolean;
 }
 
 export interface GateResult {
@@ -108,14 +112,16 @@ export async function gate(
 	const callID = `call-sw3616-${counter}`;
 	try {
 		resetSwarmState();
-		startAgentSession(sessionID, 'coder');
-		installActiveScopeBinding({
-			directory: ws,
-			childSessionId: sessionID,
-			taskId: '1.1',
-			files: opts?.files ?? ['src/'],
-			dispatchCallId: callID,
-		});
+		startAgentSession(sessionID, opts?.role ?? 'coder');
+		if (opts?.installScope !== false) {
+			installActiveScopeBinding({
+				directory: ws,
+				childSessionId: sessionID,
+				taskId: '1.1',
+				files: opts?.files ?? ['src/'],
+				dispatchCallId: callID,
+			});
+		}
 		const hooks = createGuardrailsHooks(
 			ws,
 			undefined,

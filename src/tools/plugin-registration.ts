@@ -43,6 +43,7 @@ export function buildPluginToolObject(
 	reviewAgentModelRegistry?: ReviewAgentModelRegistry,
 	getActiveAgentName?: (sessionID: string) => string | undefined,
 	backgroundSubagents?: boolean,
+	packageRoot?: string,
 ): Record<string, ToolDefinition> {
 	const tools: Record<string, ToolDefinition> = {};
 	const reviewAgentNames = Object.freeze([...generatedAgentNames]);
@@ -88,6 +89,7 @@ export function buildPluginToolObject(
 		reviewAgentModelRegistry,
 		getActiveAgentName,
 		backgroundSubagents,
+		packageRoot,
 	);
 	tools.phase_complete = createPhaseCompleteTool({
 		reviewModelDispatcher,

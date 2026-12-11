@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.206.2",
+  "tagCommit": "4aabb86ce0c26688bcdb590df64ca8d213acc165",
+  "targetCommitish": "4aabb86ce0c26688bcdb590df64ca8d213acc165",
+  "releaseBodySha256": "e99c212b7e055f71275803fc1e36587df48123334ffc4527d5dcf4e8a8dcfea4",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/3927-primary-fallback-advisories.md",
+      "sha256": "617627011e769e6a552cc496f952f7c6042b73e0f8e6b2ad8b7359b0a82e8bde"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/3970-bound-automount-paths.md",
+      "sha256": "4f4f75f3466c5c0ed7437dba66cf39d3f9b5d8f6808f069779f2fd295736afe9"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/issue-tracer-not-still-open-word-boundary.md",
+      "sha256": "e955fe940b6e70d0e36aa1c1e5b075cf62b2380ccc2fe66e6b1c0e6d74165a4d"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/junction-variable-target.md",
+      "sha256": "763a897ad61c656542e057e4e003c5531a0463e747d97c4afe3b79dfc4177795"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/receipt-ack-field-diagnostics.md",
+      "sha256": "07a7510fe45bebe0211dd4baa8e9e4618f382b6dfe95c4f678471ef78f2c4b54"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/stage-b-rejection-observability.md",
+      "sha256": "2a4cf3697dc6cf7f0650c72276bd90b6c7ac93449b1af7e7516fc951bb187786"
+    }
+  ]
+}

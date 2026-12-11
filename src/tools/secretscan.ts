@@ -7,7 +7,9 @@ import {
 	containsPathTraversal,
 	isCanonicalPathWithinRoot,
 } from '../utils/path-security';
+import { hasGitBoundaryMarker } from '../utils/project-boundary';
 import { createSwarmTool, type ToolResult } from './create-tool';
+import { MAX_NESTED_CHECKOUTS } from './secretscan-nested-scope';
 
 // ============ Constants ============
 const MAX_FILE_PATH_LENGTH = 500;
@@ -111,6 +113,26 @@ export interface SecretscanResult {
 	 * absence of new secrets.
 	 */
 	truncated?: boolean;
+	/**
+	 * Relative POSIX paths of nested independent checkouts (linked git
+	 * worktrees, submodules, nested repositories — a subdirectory that
+	 * DIRECTLY contains a REAL `.git` marker: a regular `gitdir:` pointer
+	 * file or a `.git` directory holding a regular `HEAD`; see
+	 * `hasGitBoundaryMarker`) excluded from this scan's candidate set
+	 * (clarify-preflight-readiness). The list is bounded to the first
+	 * `MAX_NESTED_CHECKOUTS` entries; `nested_checkouts_count` carries the
+	 * uncapped total and `nested_checkouts_truncated` says whether the list
+	 * was clipped. Directory path only: the explicit-files path
+	 * (`runSecretscanOnFiles`) scans exactly the requested files and has no
+	 * traversal scope to disclose, so it never emits these fields. Paths
+	 * only — never values; nested-checkout content is not claimed as
+	 * coverage of the selected checkout.
+	 */
+	nested_checkouts?: string[];
+	/** Uncapped number of nested checkouts excluded (directory path only). */
+	nested_checkouts_count?: number;
+	/** True when `nested_checkouts` lists fewer entries than the count. */
+	nested_checkouts_truncated?: boolean;
 	message?: string;
 }
 
@@ -947,6 +969,10 @@ interface DiscoveryState {
 	incompletePaths: IncompletePath[];
 	directoriesQueued: number;
 	unexaminedDirectories: number;
+	/** Relative POSIX paths of nested checkouts skipped (first N only). */
+	nestedCheckouts: string[];
+	/** Uncapped count of nested checkouts skipped. */
+	nestedCheckoutCount: number;
 }
 
 function toSafeRelativePath(rootDir: string, targetPath: string): string {
@@ -1099,6 +1125,22 @@ async function collectScannableFiles(
 				}
 
 				if (lstat.isDirectory()) {
+					// Independent checkout: out of scope for this scan.
+					// Only a REAL marker counts (a `gitdir:` pointer file or
+					// a `.git` directory holding `HEAD`); a fake, empty,
+					// symlinked, or inaccessible `.git` keeps the subtree in
+					// scope, so a planted marker cannot hide files. Not a
+					// discovery failure and not counted against the
+					// directory quota — it is scope information, disclosed
+					// in the result with an uncapped count
+					// (clarify-preflight-readiness).
+					if (hasGitBoundaryMarker(fullPath)) {
+						state.nestedCheckoutCount++;
+						if (state.nestedCheckouts.length < MAX_NESTED_CHECKOUTS) {
+							state.nestedCheckouts.push(relPath);
+						}
+						continue;
+					}
 					if (state.directoriesQueued >= MAX_DISCOVERY_DIRECTORIES) {
 						state.unexaminedDirectories++;
 						recordIncompletePath(
@@ -1330,6 +1372,8 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 				incompletePaths: [],
 				directoriesQueued: 1,
 				unexaminedDirectories: 0,
+				nestedCheckouts: [],
+				nestedCheckoutCount: 0,
 			};
 			await _internals.yieldToEventLoop();
 			await collectScannableFiles(
@@ -1472,6 +1516,13 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 				ignored_files: 0,
 				incomplete_files: incompleteFiles,
 				incomplete_paths: discovery.incompletePaths,
+				// Always emitted on the directory path (possibly empty) so
+				// consumers can distinguish "no nested checkouts" from
+				// "legacy producer" (clarify-preflight-readiness).
+				nested_checkouts: discovery.nestedCheckouts,
+				nested_checkouts_count: discovery.nestedCheckoutCount,
+				nested_checkouts_truncated:
+					discovery.nestedCheckoutCount > discovery.nestedCheckouts.length,
 				// #3092: structural truncation flag alongside the message below.
 				...(allFindings.length >= MAX_FINDINGS && { truncated: true }),
 			};
@@ -1494,6 +1545,11 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 			}
 			if (incompleteFiles > 0) {
 				parts.push(`${incompleteFiles} files were not completely scanned`);
+			}
+			if (discovery.nestedCheckoutCount > 0) {
+				parts.push(
+					`${discovery.nestedCheckoutCount} nested checkout(s) excluded from selected scope`,
+				);
 			}
 			if (
 				skippedFiles > 0 ||
@@ -1531,7 +1587,19 @@ export const secretscan: ReturnType<typeof createSwarmTool> = createSwarmTool({
 // ============ Standalone Run Function ============
 // Reusable function for programmatic calls (e.g., preflight service)
 /**
- * Run secretscan programmatically
+ * Run secretscan programmatically (directory path).
+ *
+ * Traversal scope: subdirectories that directly contain a REAL `.git`
+ * marker (a regular `gitdir:` pointer file, or a `.git` directory holding a
+ * regular `HEAD`) are nested independent checkouts (linked worktrees,
+ * submodules, nested repositories). They are NOT descended into and are
+ * reported as `nested_checkouts` (relative POSIX paths, bounded) plus an
+ * uncapped `nested_checkouts_count` and a `nested_checkouts_truncated` flag,
+ * so the caller can see what the selected checkout's candidate set does and
+ * does not cover (clarify-preflight-readiness). A fake/empty/symlinked
+ * `.git` marker does not exclude anything. Selecting a nested checkout
+ * directly scans it in its own right — its own `.git` is at the scan root
+ * and is handled by the default directory exclusion, not by this rule.
  */
 export async function runSecretscan(
 	directory: string,
@@ -1575,6 +1643,10 @@ export async function runSecretscan(
  * deliberate carve-out: the docs-safe extension-exclusion route is evaluated
  * FIRST (#2918, pinned by test), so an ignore-matched `.md`/`.markdown`/`.mdx`
  * file keeps its extension accounting and the ignore file is inert for it.
+ *
+ * Nested-checkout scoping (clarify-preflight-readiness) does NOT apply to
+ * this path: it scans exactly the requested files with no traversal, so
+ * there is no scope to exclude and `nested_checkouts` is never emitted.
  */
 export async function runSecretscanOnFiles(
 	files: string[],

@@ -1,5 +1,31 @@
 # Changelog
 
+## [7.207.8](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.7...v7.207.8) (2026-12-11)
+
+
+### Bug Fixes
+
+* **skills:** ensure bundled mode workflows are ready before mode entry ([cf42be2](https://github.com/ZaxbyHub/opencode-swarm/commit/cf42be2fc8650323cfa7155a43de04384b332dcc))
+
+## [7.207.7](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.6...v7.207.7) (2026-12-11)
+
+
+### Bug Fixes
+
+* **background:** address [#4128](https://github.com/ZaxbyHub/opencode-swarm/issues/4128) review findings F-1..F-12 ([2c51709](https://github.com/ZaxbyHub/opencode-swarm/commit/2c51709d1a4af9bfa4e06d61c2f5bc0ffdc1fe8d))
+* **background:** hold an un-consumed ingestion only while a closeout re-drive owns it ([#4128](https://github.com/ZaxbyHub/opencode-swarm/issues/4128)) ([4ce133b](https://github.com/ZaxbyHub/opencode-swarm/commit/4ce133b80fc656d685aa05ba1e17877ba694bbc4))
+* **background:** never release a record a terminal re-drive still owns ([#4128](https://github.com/ZaxbyHub/opencode-swarm/issues/4128) closeout-critic A/B/C) ([1fd8901](https://github.com/ZaxbyHub/opencode-swarm/commit/1fd8901b14a920e8d737b4cb66c32ebf8145ba99))
+* **background:** unblock delegations checkpoint compaction with a bounded liveness expiry ([9b05abc](https://github.com/ZaxbyHub/opencode-swarm/commit/9b05abc5241634c73e79321d2a2ef098b5640738))
+* **background:** unblock delegations checkpoint compaction with a bounded liveness expiry ([76b55eb](https://github.com/ZaxbyHub/opencode-swarm/commit/76b55eb28bc7c8cc73b271011ffa211e586b1631))
+* **dispatch:** address PR [#4134](https://github.com/ZaxbyHub/opencode-swarm/issues/4134) review findings ([1566624](https://github.com/ZaxbyHub/opencode-swarm/commit/1566624ad7fb6db213c5762f8da4a475985e4142))
+* **dispatch:** async lane dispatch distinguishes async_unsupported from no_client ([de7200b](https://github.com/ZaxbyHub/opencode-swarm/commit/de7200b5941cf6d31d60ada936a51b6227d26d04))
+* **guardrails:** actionable read-only field-extraction route for denied awk reads ([#3648](https://github.com/ZaxbyHub/opencode-swarm/issues/3648)) ([9c0e44d](https://github.com/ZaxbyHub/opencode-swarm/commit/9c0e44defb48ee84f8acb58676cfd49fd1967d18))
+* **guardrails:** isolate eval-arm controls, portable host smoke, explain advice ([#4136](https://github.com/ZaxbyHub/opencode-swarm/issues/4136) review) ([f8ceaac](https://github.com/ZaxbyHub/opencode-swarm/commit/f8ceaac2eae998d8d9d147663cef7fae5789190c))
+* **preflight:** address PR [#4135](https://github.com/ZaxbyHub/opencode-swarm/issues/4135) review findings F-1..F-9 ([9ea1ec5](https://github.com/ZaxbyHub/opencode-swarm/commit/9ea1ec5fcdd8ff846fdb5864749a45883894c486))
+* **preflight:** exact bigint boundary identity, honest marker docs, escape nested paths ([d610880](https://github.com/ZaxbyHub/opencode-swarm/commit/d610880a54312b671e5b45ea40c522032dd072c0))
+* **preflight:** separate pre-plan state from execution readiness ([426cd9a](https://github.com/ZaxbyHub/opencode-swarm/commit/426cd9a2566834c66857f4a563dda51cfdfaebb4))
+* **scripts:** run the [#3648](https://github.com/ZaxbyHub/opencode-swarm/issues/3648) host smoke under node; drop duplicate filter ([b69c3ea](https://github.com/ZaxbyHub/opencode-swarm/commit/b69c3eaaab8ba8dcdf2a919f56453f0c96274c8c))
+
 ## [7.207.6](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.5...v7.207.6) (2026-12-10)
 
 

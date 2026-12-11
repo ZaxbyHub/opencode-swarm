@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.0",
+  "tagCommit": "3b02e1e9988dc102efbe0f814693da2bb34b50bf",
+  "targetCommitish": "3b02e1e9988dc102efbe0f814693da2bb34b50bf",
+  "releaseBodySha256": "6aeaabec6f37b4dfb84d3cbffc9e7215039eb0d46243e8f65d9c042617b7bbff",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/3928-config-restore-command.md",
+      "sha256": "7b96bcb6b77574b108134181631bbfc6dace19aacf4f40dc78f5c6ac9369c885"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4010-refresh-v2-host-contract.md",
+      "sha256": "3129f8c6a671c14053ca06cd7a46ebf0a4eecab69bafb4d0fd9ac770914f12c5"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/4084-native-v23-fresh-install.md",
+      "sha256": "b7ddeff31b4cac38e2273022e843d508ca6e160b5e307f20d1bccf6b808ba12e"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/issue-tracer-carry-discharge-crosschecks.md",
+      "sha256": "a1605b249991ac532a7e05ef7a19476c500d789d106e468cc38ac3124a5346dd"
+    }
+  ]
+}

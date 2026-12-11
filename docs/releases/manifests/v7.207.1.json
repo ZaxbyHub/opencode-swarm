@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.1",
+  "tagCommit": "3c382cab71c173c7fff8e6331c23017df627bfb5",
+  "targetCommitish": "3c382cab71c173c7fff8e6331c23017df627bfb5",
+  "releaseBodySha256": "092f46c50524d4263859f2021411c2f9b436b04322435beead6eb8f72f6b3ed5",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/stage-b-route-cross-session-stale.md",
+      "sha256": "b1c1a5c1fe0a4a176c844d3928419035e1c30172276d0cd8289d79727d7e1147"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/terminal-ingestion-reason-phase-2.md",
+      "sha256": "b37e3cda81d04847c3df09fba7d5dee31190cc5f2984cd78245eef094e64b910"
+    }
+  ]
+}

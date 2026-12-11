@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.7",
+  "tagCommit": "8cf71957bbea2be289fc79efe42f6eac3431fbcd",
+  "targetCommitish": "8cf71957bbea2be289fc79efe42f6eac3431fbcd",
+  "releaseBodySha256": "0a97b69c2ac4be1e451c14e203f994c6cab532205932e41c10080b697b6de752",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/checkpoint-compaction-unblock-4128.md",
+      "sha256": "ccd7002d7895831ce82bb7e77c88bd3465bf1af4b0e3a9c8ba25cf05644b42da"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/clarify-preflight-readiness.md",
+      "sha256": "a7e86ec192d710df7039e2966fb82f0cc038013e36ff5286c3affb298ed4c7d7"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/handle-read-only-awk-field-extraction.md",
+      "sha256": "3fa1c31fafa360a3659d589f9df578fbdf11ad8793c8d7bc40a32b4edf41dcf3"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/restore-v2-explorer-dispatch.md",
+      "sha256": "2d614275e3846c0450cf77b7d0a2fde906eb4d04d21c16913d6be5962204db32"
+    }
+  ]
+}

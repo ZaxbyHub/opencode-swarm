@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.4",
+  "tagCommit": "cdd4af076268eea77b0d4571b1a87953964e588b",
+  "targetCommitish": "cdd4af076268eea77b0d4571b1a87953964e588b",
+  "releaseBodySha256": "49ece39873983062f977f101ab28ee40eb3b33ab0bf573abe24e5e11ed3aa527",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/1619-context-budget-and-run-memory-revived.md",
+      "sha256": "ee34c6d933c57d9381b29fac267b2e2e6d94b032572e0a5217c8c3147bce33ab"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/2059-2060-write-target-and-spiral.md",
+      "sha256": "f0d96dd6cb22d20ebfca8194c55c2ceef515c5131352c1374a06400f585a35e7"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/native-subagent-completion-durability.md",
+      "sha256": "8d1685a89717c7f83be0abbff4d9aa330254b01de365720a37c4943848c6be01"
+    }
+  ]
+}

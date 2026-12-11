@@ -1,5 +1,6 @@
 node_modules/
 .swarm/
+/.openspec-board.json
 .tmp/
 tmp/
 packages/
@@ -90,3 +91,9 @@ graphify-out/
 # Local build artifacts (release tarballs are built by CI from source).
 # Root-anchored: tarballs only land at the repo root.
 /*.tgz
+
+# Implementation lane worktrees (git worktrees under .worktrees/, local only)
+.worktrees/
+# Product-default worktree root (src/worktree/core.ts, issue #2527), local only
+.swarm-worktrees/
+/.scratch/

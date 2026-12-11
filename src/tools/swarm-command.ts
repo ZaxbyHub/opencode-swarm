@@ -25,6 +25,7 @@ export function createSwarmCommandTool(
 	reviewAgentModelRegistry?: ReviewAgentModelRegistry,
 	getActiveAgentName?: (sessionID: string) => string | undefined,
 	backgroundSubagents?: boolean,
+	packageRoot?: string,
 ): ReturnType<typeof createSwarmTool> {
 	return createSwarmTool({
 		description:
@@ -56,6 +57,9 @@ export function createSwarmCommandTool(
 				reviewAgentModelRegistry,
 				activeAgentName: getActiveAgentName?.(ctx?.sessionID ?? ''),
 				backgroundSubagents,
+				// Same readiness gate as the slash-command route: the tool must not
+				// admit a bundled-mode command the installation cannot serve.
+				packageRoot,
 			});
 			return result.text;
 		},
