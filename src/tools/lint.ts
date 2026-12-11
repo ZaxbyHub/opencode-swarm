@@ -83,6 +83,30 @@ export type AdditionalLinter =
 	| 'php-cs-fixer'
 	| 'phpcs';
 
+/**
+ * Human-readable names for every AdditionalLinter. Typed as an exhaustive
+ * Record so adding a linter to the union without a display name fails
+ * typecheck; consumers (e.g. the pre_check_batch no-linter message) derive
+ * their lists from this single source of truth.
+ */
+export const ADDITIONAL_LINTER_DISPLAY_NAMES: Record<AdditionalLinter, string> =
+	{
+		ruff: 'ruff',
+		clippy: 'cargo clippy',
+		'golangci-lint': 'golangci-lint',
+		checkstyle: 'checkstyle',
+		ktlint: 'ktlint',
+		'dotnet-format': 'dotnet format',
+		cppcheck: 'cppcheck',
+		swiftlint: 'swiftlint',
+		'dart-analyze': 'dart analyze',
+		rubocop: 'rubocop',
+		phpstan: 'phpstan',
+		pint: 'pint',
+		'php-cs-fixer': 'php-cs-fixer',
+		phpcs: 'phpcs',
+	};
+
 // ============ Response Types ============
 export interface LintSuccessResult {
 	success: true;

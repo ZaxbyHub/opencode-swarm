@@ -22,13 +22,13 @@
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	_internals,
 	type PreCheckBatchInput,
 	runPreCheckBatch,
 } from '../../../src/tools/pre-check-batch';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 // ---- seam capture (module scope, restored in afterEach) ----
 const realRunLintWrapped = _internals.runLintWrapped;
@@ -41,13 +41,11 @@ const realRunSastScanWrapped = _internals.runSastScanWrapped;
 const realRunQualityBudgetWrapped = _internals.runQualityBudgetWrapped;
 
 const NO_LINTER_MESSAGE =
-	'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)';
+	'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, checkstyle, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop, phpstan, pint, php-cs-fixer, phpcs)';
 
 function createTempDir(): string {
-	// realpathSync so a chdir'd cwd resolves symlinks consistently (macOS).
-	return fs.realpathSync(
-		fs.mkdtempSync(path.join(os.tmpdir(), 'pre-check-additional-linter-')),
-	);
+	// canonicalMkdtemp resolves symlinks so a chdir'd cwd compares equal (macOS).
+	return canonicalMkdtemp('pre-check-additional-linter-');
 }
 
 /** Python project fixture: pyproject.toml with a [tool.ruff] section. */
@@ -157,12 +155,70 @@ describe('pre_check_batch additional-linter fallback (lint parity)', () => {
 	test('no linter at all → ran:false with the full language-linter message', async () => {
 		writeRuffProject(tempDir);
 		_internals.detectResolvedLinter = async () => null;
-		_internals.detectAdditionalLinter = mock(() => null);
+		const detectAdditionalLinter = mock(() => null);
+		_internals.detectAdditionalLinter = detectAdditionalLinter;
 
 		const result = await _internals.runLintWrapped(undefined, tempDir);
 
+		// The fallback must have been consulted (fails without the fallback).
+		expect(detectAdditionalLinter).toHaveBeenCalledWith(tempDir);
 		expect(result.ran).toBe(false);
 		expect(result.error).toBe(NO_LINTER_MESSAGE);
+	});
+
+	test('abortSignal is forwarded to runAdditionalLint', async () => {
+		writeRuffProject(tempDir);
+		const runAdditionalLint = injectRuffFallback({
+			success: true,
+			exitCode: 0,
+			output: '',
+		});
+		const controller = new AbortController();
+
+		await _internals.runLintWrapped(
+			undefined,
+			tempDir,
+			undefined,
+			controller.signal,
+		);
+
+		expect(runAdditionalLint).toHaveBeenCalledWith(
+			'ruff',
+			'check',
+			tempDir,
+			controller.signal,
+		);
+	});
+
+	test('runAdditionalLint throwing yields the catch shape (ran:true with error)', async () => {
+		writeRuffProject(tempDir);
+		injectRuffFallback({ success: true, exitCode: 0, output: '' });
+		_internals.runAdditionalLint = (async () => {
+			throw new Error('ruff exploded');
+		}) as unknown as typeof _internals.runAdditionalLint;
+
+		const result = await _internals.runLintWrapped(undefined, tempDir);
+
+		expect(result.ran).toBe(true);
+		expect(result.error).toBe('ruff exploded');
+		expect(result.result).toBeUndefined();
+	});
+
+	test('runAdditionalLint failure result flows through unchanged', async () => {
+		writeRuffProject(tempDir);
+		injectRuffFallback({
+			success: false,
+			exitCode: 1,
+			output: 'sim.py:1:1: F401',
+			error: 'ruff check found issues',
+		});
+
+		const result = await _internals.runLintWrapped(undefined, tempDir);
+
+		expect(result.ran).toBe(true);
+		expect(result.error).toBeUndefined();
+		expect(result.result?.success).toBe(false);
+		expect(result.result?.linter).toBe('ruff');
 	});
 
 	test('resolved JS/TS linter wins — additional-linter fallback never fires', async () => {

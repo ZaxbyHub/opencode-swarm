@@ -18,8 +18,9 @@ own detection chain (`detectResolvedLinter` → `detectAdditionalLinter` →
   when the batch itself was invoked with a changed-files list. The result is
   real lint evidence where the component previously always died with
   `lint: { ran: false, error: 'No linter found (biome or eslint)' }`.
-- When nothing at all resolves, the error message now names the full linter
-  set instead of just biome/eslint.
+- When nothing at all resolves, the error message now names every supported
+  language linter (derived from a single exported list in `lint.ts`, so it
+  cannot drift from detection) instead of just biome/eslint.
 - Precedence is unchanged: a resolved biome/eslint always wins and the
   fallback never fires.
 
@@ -43,3 +44,9 @@ produced; gate semantics are untouched and pinned by regression tests.
   additional-linter findings) surface as evidence, never as a gate failure.
 - The additional-linter run is project-wide even for file-scoped batches;
   it is bounded by the existing linter execution timeout.
+- A linter that exceeds the 30s run timeout (`LINTER_RUN_TIMEOUT_MS`; a cold
+  `cargo clippy` or `dotnet format` may) or cannot start is reported as
+  `ran: true` with `success: false` rather than `ran: false`.
+- The fallback runs the project's own toolchain (cargo build scripts,
+  `dotnet restore`, `bundle exec`), which may write build artifacts such as
+  `Cargo.lock` or `obj/` into the project directory.

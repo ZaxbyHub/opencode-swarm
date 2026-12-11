@@ -9,6 +9,7 @@ import {
 	pre_check_batch,
 	runPreCheckBatch,
 } from '../../../src/tools/pre-check-batch';
+import { lintSeam } from '../../helpers/linter-seam';
 
 const mockDetectAvailableLinter = mock(async () => 'biome');
 const mockDetectResolvedLinter = async (directory?: string) =>
@@ -26,18 +27,6 @@ const mockRunLint = mock(async () => ({
 	mode: 'check',
 	linter: 'biome' as const,
 	command: ['biome', 'check', '.'],
-	exitCode: 0,
-	output: '',
-	message: 'No issues found',
-}));
-// Additional-linter fallback seam (parity with the lint tool): default to
-// "no additional linter" so existing no-linter tests keep ran:false.
-const mockDetectAdditionalLinter = mock(() => null);
-const mockRunAdditionalLint = mock(async () => ({
-	success: true,
-	mode: 'check',
-	linter: 'ruff' as const,
-	command: ['ruff', 'check', '.'],
 	exitCode: 0,
 	output: '',
 	message: 'No issues found',
@@ -113,9 +102,7 @@ const mockQualityBudget = mock(async () => ({
 
 mock.module('../../../src/tools/lint', () => ({
 	detectAvailableLinter: mockDetectAvailableLinter,
-	detectResolvedLinter: mockDetectResolvedLinter,
-	detectAdditionalLinter: mockDetectAdditionalLinter,
-	runAdditionalLint: mockRunAdditionalLint,
+	...lintSeam.install(mockDetectResolvedLinter),
 	runLint: mockRunLint,
 	_internals: { runResolvedLint: mockRunLint },
 }));
@@ -132,10 +119,6 @@ mock.module('../../../src/tools/sast-scan', () => ({
 mock.module('../../../src/utils', () => ({
 	warn: mock(() => {}),
 }));
-
-_internals.detectResolvedLinter = mockDetectResolvedLinter;
-_internals.detectAdditionalLinter = mockDetectAdditionalLinter;
-_internals.runAdditionalLint = mockRunAdditionalLint;
 
 function createTempDir(): string {
 	// process.cwd() (which resolves symlinks after chdir) matches tempDir.

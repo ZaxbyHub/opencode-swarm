@@ -29,6 +29,7 @@ import type {
 	ResolvedLinterCommand,
 } from './lint';
 import {
+	ADDITIONAL_LINTER_DISPLAY_NAMES,
 	detectAdditionalLinter,
 	detectResolvedLinter,
 	_internals as lintInternals,
@@ -1182,6 +1183,9 @@ async function runWithTimeout<T>(
 
 // ============ Wrapper Functions ============
 
+/** Derived from lint.ts so the message cannot drift from detectAdditionalLinter. */
+const NO_LINTER_MESSAGE = `No linter found (biome, eslint, or a supported language linter: ${Object.values(ADDITIONAL_LINTER_DISPLAY_NAMES).join(', ')})`;
+
 /**
  * Run lint with detection and timeout
  */
@@ -1228,8 +1232,7 @@ async function runLintWrapped(
 			}
 			return {
 				ran: false,
-				error:
-					'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+				error: NO_LINTER_MESSAGE,
 				duration_ms: Number(process.hrtime.bigint() - start) / 1_000_000,
 			};
 		}

@@ -89,7 +89,7 @@ describe('EC-001: execute() directory validation via wrapper', () => {
 		// The key assertion is that no directory validation error occurred.
 		if (!result.lint.ran) {
 			expect(result.lint.error).toBe(
-				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, checkstyle, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop, phpstan, pint, php-cs-fixer, phpcs)',
 			);
 		}
 	});
@@ -220,7 +220,7 @@ describe('runLintOnFiles: CWD fix verification', () => {
 			expect(result.lint.error).toBeUndefined();
 		} else {
 			expect(result.lint.error).toBe(
-				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, checkstyle, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop, phpstan, pint, php-cs-fixer, phpcs)',
 			);
 		}
 
@@ -280,7 +280,7 @@ describe('runLintOnFiles: CWD fix verification', () => {
 			}
 		} else {
 			expect(result.lint.error).toBe(
-				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, checkstyle, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop, phpstan, pint, php-cs-fixer, phpcs)',
 			);
 		}
 
