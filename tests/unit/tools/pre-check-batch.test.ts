@@ -30,6 +30,18 @@ const mockRunLint = mock(async () => ({
 	output: '',
 	message: 'No issues found',
 }));
+// Additional-linter fallback seam (parity with the lint tool): default to
+// "no additional linter" so existing no-linter tests keep ran:false.
+const mockDetectAdditionalLinter = mock(() => null);
+const mockRunAdditionalLint = mock(async () => ({
+	success: true,
+	mode: 'check',
+	linter: 'ruff' as const,
+	command: ['ruff', 'check', '.'],
+	exitCode: 0,
+	output: '',
+	message: 'No issues found',
+}));
 const mockRunSecretscan = mock(async () => ({
 	scan_dir: '.',
 	findings: [],
@@ -102,6 +114,8 @@ const mockQualityBudget = mock(async () => ({
 mock.module('../../../src/tools/lint', () => ({
 	detectAvailableLinter: mockDetectAvailableLinter,
 	detectResolvedLinter: mockDetectResolvedLinter,
+	detectAdditionalLinter: mockDetectAdditionalLinter,
+	runAdditionalLint: mockRunAdditionalLint,
 	runLint: mockRunLint,
 	_internals: { runResolvedLint: mockRunLint },
 }));
@@ -120,6 +134,8 @@ mock.module('../../../src/utils', () => ({
 }));
 
 _internals.detectResolvedLinter = mockDetectResolvedLinter;
+_internals.detectAdditionalLinter = mockDetectAdditionalLinter;
+_internals.runAdditionalLint = mockRunAdditionalLint;
 
 function createTempDir(): string {
 	// process.cwd() (which resolves symlinks after chdir) matches tempDir.

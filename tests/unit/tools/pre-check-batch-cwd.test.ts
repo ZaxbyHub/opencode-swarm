@@ -88,7 +88,9 @@ describe('EC-001: execute() directory validation via wrapper', () => {
 		// Lint either ran successfully or was skipped because no linter binary was found.
 		// The key assertion is that no directory validation error occurred.
 		if (!result.lint.ran) {
-			expect(result.lint.error).toBe('No linter found (biome or eslint)');
+			expect(result.lint.error).toBe(
+				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+			);
 		}
 	});
 
@@ -217,7 +219,9 @@ describe('runLintOnFiles: CWD fix verification', () => {
 		if (result.lint.ran) {
 			expect(result.lint.error).toBeUndefined();
 		} else {
-			expect(result.lint.error).toBe('No linter found (biome or eslint)');
+			expect(result.lint.error).toBe(
+				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+			);
 		}
 
 		// Cleanup
@@ -275,7 +279,9 @@ describe('runLintOnFiles: CWD fix verification', () => {
 				expect(command[0]).toContain(tempDir);
 			}
 		} else {
-			expect(result.lint.error).toBe('No linter found (biome or eslint)');
+			expect(result.lint.error).toBe(
+				'No linter found (biome, eslint, or a supported language linter: ruff, cargo clippy, golangci-lint, ktlint, dotnet format, cppcheck, swiftlint, dart analyze, rubocop)',
+			);
 		}
 
 		// Cleanup
