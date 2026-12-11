@@ -271,16 +271,14 @@ export interface V2SetupDependencies {
 	 * `getAgentConfigs` + the shared command-table builder — no
 	 * side-effecting init re-run. Registered as this setup instance's config
 	 * rebuild source so a successful `config doctor --fix` dispatch can
-	 * refresh the registration tables. `undefined` -> the adapter registers
-	 * no rebuild source (registration refresh stays a no-op).
-	 */
-	/**
-	 * Rebuild the v2 registration tables after a pin/config change.
+	 * refresh the registration tables (which now also carry the explicit agent
+	 * model pins, issue #4129). `undefined` -> the adapter registers no rebuild
+	 * source (registration refresh stays a no-op).
 	 *
-	 * Issue #4129 review IR-7: the production seam declares the pin map it now
-	 * depends on. The refresh treats an ABSENT map as 'keep the live pins', so a
-	 * narrower implementation would silently freeze pins forever — requiring the
-	 * field here makes that unrepresentable at the injection point while
+	 * Issue #4129 review IR-7: the seam declares the pin map it depends on. The
+	 * refresh treats an ABSENT map as "keep the live pins", so a narrower
+	 * implementation would silently freeze pins forever — requiring the field
+	 * here makes that unrepresentable at the injection point while
 	 * V2RegistrationTables stays permissive for other implementers.
 	 */
 	buildV2RegistrationTables?: (directory: string) => Promise<{
