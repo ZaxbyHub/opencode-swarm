@@ -109,6 +109,13 @@ const operatorWarningsSeen = new Map<string, true>();
 export interface V2RegistrationTables {
 	agentTable: Record<string, unknown>;
 	commandTable: Record<string, unknown>;
+	/**
+	 * Issue #4129: explicit agent model pins for THIS rebuild (generated agent
+	 * name → `provider/model`). The refresh compares them with the snapshot's
+	 * pins so a pin-only configuration edit (which leaves the stripped agent
+	 * table byte-identical) still reloads the agent domain.
+	 */
+	agentModelPins?: Record<string, string>;
 }
 
 /**
@@ -120,6 +127,19 @@ export interface V2RegistrationTables {
 interface V2RegistrationSnapshot {
 	agentTable: Record<string, V1AgentConfigLike>;
 	commandTable: Record<string, { template?: unknown; description?: unknown }>;
+	/**
+	 * Issue #4129: explicit pins for this owner, seeded from the init hooks and
+	 * replaced by every rebuild. Read by the transform (not the init closure),
+	 * so the host's post-reload re-run applies fresh pins.
+	 */
+	agentModelPins: Record<string, string>;
+	/**
+	 * Issue #4129 ownership record: generated agent names whose `model` the
+	 * plugin itself wrote. Only these may be cleared when a pin disappears, so
+	 * a host-owned model is never touched and a refreshed subagent default is
+	 * never erased.
+	 */
+	pinnedNames: Set<string>;
 	dirtyAgent: boolean;
 	dirtyCommand: boolean;
 }
@@ -362,6 +382,8 @@ interface V1AgentConfigLike {
 	prompt?: unknown;
 	description?: unknown;
 	model?: unknown;
+	/** Effective reasoning-effort variant (explicit `agents.*.variant` or the auto-split legacy embedded form). */
+	variant?: unknown;
 	disable?: unknown;
 	/** v1 permission block: name -> effect ('allow'|'deny'|'ask') or { [resourceGlob]: effect }. */
 	permission?: unknown;
@@ -469,6 +491,14 @@ export function mapV1AgentToV2(
 			providerID: config.model.slice(0, separator),
 			id: config.model.slice(separator + 1),
 		};
+		// Issue #4129: the v2 Agent.Info.model carries `variant?: string`
+		// (src/host/v2/types.ts). The v1 table row already holds the EFFECTIVE
+		// variant for both an explicit `agents.*.variant` and a legacy embedded
+		// `provider/model/high` pin (createAgents auto-splits it), so mapping
+		// this one field preserves configured reasoning effort on v2.
+		if (typeof config.variant === 'string' && config.variant.length > 0) {
+			info.model.variant = config.variant;
+		}
 	}
 	// #2910 W2: the v1 `permission` block is the ONLY enforceable tool-gating
 	// channel (getAgentConfigs deletes `sdkConfig.tools` at the emit site —
@@ -901,6 +931,11 @@ export async function registerV2AgentsAndCommands(
 	const registrationSnapshot: V2RegistrationSnapshot = {
 		agentTable,
 		commandTable,
+		// Issue #4129: the init-time pin seed. The refresh source replaces this
+		// map, and the transform reads the snapshot (never the init closure), so
+		// the host's post-reload re-run applies the fresh pins.
+		agentModelPins: { ...(hooks.agentModelPins ?? {}) },
+		pinnedNames: new Set<string>(),
 		dirtyAgent: false,
 		dirtyCommand: false,
 	};
@@ -923,7 +958,18 @@ export async function registerV2AgentsAndCommands(
 						editor.remove(name);
 						continue;
 					}
-					const mapped = mapV1AgentToV2(name, config);
+					const mapped = mapV1AgentToV2(
+						name,
+						// Issue #4129: an explicit pin overrides the (stripped) table
+						// model for this generated agent name. The snapshot, not the
+						// init closure, is the source so a refresh is honored.
+						registrationSnapshot.agentModelPins[name] === undefined
+							? config
+							: {
+									...config,
+									model: registrationSnapshot.agentModelPins[name],
+								},
+					);
 					// update(id, fn) is the v2 AgentEditor's create-or-update primitive.
 					editor.update(name, (agent: V2AgentInfo) => {
 						// #2910 W2 preserve-and-append: the host-shaped agent may
@@ -940,6 +986,22 @@ export async function registerV2AgentsAndCommands(
 								...existingPermissions,
 								...mapped.permissions,
 							];
+						}
+						// Issue #4129 ownership rule, expressed over the NEWLY MAPPED
+						// value: record ownership only when a pin actually produced a
+						// model; when nothing new was mapped, clear only a model this
+						// plugin wrote. That keeps a host-owned model untouched and a
+						// refreshed subagent default intact while still removing a
+						// stale plugin-applied pin.
+						if (
+							registrationSnapshot.agentModelPins[name] !== undefined &&
+							mapped.model !== undefined
+						) {
+							registrationSnapshot.pinnedNames.add(name);
+						} else if (registrationSnapshot.pinnedNames.delete(name)) {
+							if (mapped.model === undefined) {
+								agent.model = undefined;
+							}
 						}
 					});
 				}
@@ -1168,12 +1230,19 @@ export async function deferredV2RefreshRegistrations(
 		});
 		return;
 	}
+	const nextAgentModelPins: Record<string, string> = {
+		...(tables.agentModelPins ?? {}),
+	};
 	const changed =
 		snapshot.dirtyAgent ||
 		snapshot.dirtyCommand ||
 		JSON.stringify(snapshot.agentTable) !== JSON.stringify(tables.agentTable) ||
 		JSON.stringify(snapshot.commandTable) !==
-			JSON.stringify(tables.commandTable);
+			JSON.stringify(tables.commandTable) ||
+		// Issue #4129: a pin-only configuration edit leaves the stripped agent
+		// table byte-identical, so the pin map is part of the change signal.
+		JSON.stringify(snapshot.agentModelPins) !==
+			JSON.stringify(nextAgentModelPins);
 	if (!changed) {
 		log('v2 registration refresh — tables unchanged, no reload', {
 			directory,
@@ -1186,6 +1255,9 @@ export async function deferredV2RefreshRegistrations(
 		tables.agentTable as V2RegistrationSnapshot['agentTable'];
 	snapshot.commandTable =
 		tables.commandTable as V2RegistrationSnapshot['commandTable'];
+	// Issue #4129: swap the pins BEFORE the reload so the host's re-run of the
+	// registered transform replays the fresh pin map.
+	snapshot.agentModelPins = nextAgentModelPins;
 	const agentReloaded = await deferredV2ReloadRegistrationDomain(ctx, 'agent');
 	snapshot.dirtyAgent = !agentReloaded;
 	const commandReloaded = await deferredV2ReloadRegistrationDomain(

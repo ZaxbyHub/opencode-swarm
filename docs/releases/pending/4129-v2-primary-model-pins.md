@@ -1,0 +1,49 @@
+# v2: explicit agent model pins now reach host agent registration
+
+## What
+
+An explicit `agents.<role>.model` pin (or `swarms.<id>.agents.<role>.model`) in
+`opencode-swarm.json` is the configured model for that role. On a v2 host it
+never reached agent registration for **primary** roles: `getAgentConfigs`
+deletes `model` for every primary agent because the v1 host lets the UI choose
+the primary session model, and the v2 registration path consumes that same
+table. Subagent pins worked, so only the parent session fell back to a
+host-chosen model — which is what made a "faithful config" verification run
+impossible to perform.
+
+The registration transform now applies explicit pins from the per-owner
+registration snapshot:
+
+- initialization exposes `agentModelPins` (explicit pins only — never a role
+  default, so an unpinned role keeps host-controlled selection);
+- the rebuild source re-derives the pins, and the refresh compares them, so a
+  config edit that changes only a pin (which leaves the agent table
+  byte-identical) reloads the agent domain and applies the new pin;
+- removing a pin converges on the newly mapped value: a primary loses the
+  model the plugin applied, a subagent falls back to its table default, and a
+  model the plugin never wrote is never cleared.
+
+`config.variant` (explicit `agents.*.variant`, or a legacy embedded
+`provider/model/high` pin, which the factory auto-splits) now also maps to
+`Agent.Info.model.variant`, so configured reasoning effort survives the v1→v2
+boundary.
+
+## Compatibility
+
+- v1 hosts are unchanged: `getAgentConfigs` still strips primary models, and the
+  extra hooks field is ignored.
+- v2 agents without an explicit pin register exactly as before (no model).
+- A model-only pin without a provider (`"gpt-4o"`) cannot be represented in
+  `Agent.Info.model`, which requires `providerID`; it remains unmapped rather
+  than inventing a provider. The documented form is `provider/model`.
+
+## Verification
+
+- New unit family `tests/unit/host/v2/agent-model-pin-4129.test.ts`: pinned
+  primary, unpinned primary, subagent pin, explicit and embedded variants,
+  explicit-only pin resolution (blank/multi-swarm), pin removal for primary and
+  subagent, unmappable-value transitions, host-owned model preservation, and
+  pin-only refresh with reload idempotence.
+- Acceptance checks (frozen before the fix) exercised the real plugin
+  `server()` boot, the real `buildV2RegistrationTables` rebuild source, and a
+  real config-file edit.

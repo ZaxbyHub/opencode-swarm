@@ -122,6 +122,25 @@ export function resolveConfiguredAgentModel(
 	return trimmed ? splitEmbeddedAgentVariant(trimmed).model : undefined;
 }
 
+/**
+ * Issue #4129: explicit `agents.<role>.model` pins for exact generated agent
+ * names, keyed by that name. Only EXPLICIT pins are returned — never a role
+ * default — so a host that honors a registered model still lets an unpinned
+ * role keep its host-controlled selection. Values keep the resolver's trim,
+ * blank rejection, and embedded-variant stripping (`provider/model`).
+ */
+export function buildAgentModelPins(
+	config: PluginConfig,
+	agentNames: readonly string[],
+): Record<string, string> {
+	const pins: Record<string, string> = {};
+	for (const name of agentNames) {
+		const pin = resolveConfiguredAgentModel(config, name);
+		if (pin !== undefined) pins[name] = pin;
+	}
+	return pins;
+}
+
 /** Resolve the registered model for an exact generated agent target. */
 export function resolveRegisteredAgentModel(
 	config: PluginConfig,

@@ -861,6 +861,15 @@ export interface V1HooksSubset {
 		}
 	>;
 	agent?: Record<string, unknown>;
+	/**
+	 * Issue #4129: explicit `agents.<role>.model` pins keyed by the exact
+	 * generated agent name (`provider/model`). Only explicit pins appear here,
+	 * so an unpinned role keeps host-controlled model selection. The v2
+	 * registration transform seeds its per-owner snapshot from this and the
+	 * refresh source replaces it, which is why a pin-only config change is
+	 * observed even though the shared agent table strips primary models.
+	 */
+	agentModelPins?: Record<string, string>;
 	config?: (opencodeConfig: Record<string, unknown>) => Promise<void>;
 	event?: (input: {
 		event: { type?: string; properties?: Record<string, unknown> };
