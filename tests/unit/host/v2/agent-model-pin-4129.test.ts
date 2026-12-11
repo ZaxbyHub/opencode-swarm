@@ -23,7 +23,12 @@ import {
 	deferredV2RefreshRegistrations,
 	registerV2AgentsAndCommands,
 	registerV2ConfigRebuildSource,
+	resetV2OperatorWarningState,
 } from '../../../../src/host/v2/agents-commands';
+import {
+	clearDeferredWarnings,
+	getDeferredWarnings,
+} from '../../../../src/services/warning-buffer';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../../helpers/tmpdir';
 
 type CapturedModel = { providerID: string; id: string; variant?: string };
@@ -93,6 +98,7 @@ function tableFor(config: unknown, directory: string) {
 }
 
 afterEach(async () => {
+	resetV2OperatorWarningState();
 	registerV2ConfigRebuildSource(undefined);
 	for (const dir of tempDirs.splice(0)) {
 		await removeTreeWithRetry(dir);
@@ -351,6 +357,35 @@ describe('#4129 pin resolution and transitions', () => {
 		});
 	});
 
+	test('an unmappable pin warns instead of silently dropping the configured value', async () => {
+		const dir = trackedMkdtemp('swarm-4129-unmappable-warn-');
+		const table = tableFor({ agents: {} }, dir);
+		clearDeferredWarnings();
+
+		const h = makeHarness();
+		await registerV2AgentsAndCommands(
+			h.ctx as never,
+			{
+				config: async (cfg: Record<string, unknown>) => {
+					cfg.agent = table;
+				},
+				agentModelPins: { explorer: 'modelonly' },
+			} as never,
+			dir,
+			[],
+		);
+
+		const warnings = getDeferredWarnings();
+		expect(
+			warnings.some(
+				(w) =>
+					w.includes("agent 'explorer'") &&
+					w.includes('modelonly') &&
+					w.includes('provider/model'),
+			),
+		).toBe(true);
+		expect(h.agent('architect')?.model).toBeUndefined();
+	});
 	test('a pin-only change reloads once and applies the new pin; a no-op does not reload', async () => {
 		const dir = trackedMkdtemp('swarm-4129-refresh-');
 		const config = { agents: { architect: { model: 'acme/first-pin' } } };

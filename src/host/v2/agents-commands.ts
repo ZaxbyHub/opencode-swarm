@@ -970,6 +970,22 @@ export async function registerV2AgentsAndCommands(
 									model: registrationSnapshot.agentModelPins[name],
 								},
 					);
+					// Issue #4129: a configured pin that cannot be represented in
+					// `Agent.Info.model` (a provider-less value such as "gpt-4o")
+					// must never be dropped SILENTLY — that silent discard is the
+					// defect class this fix eradicates. The host shape requires a
+					// providerID, so the agent keeps host-controlled selection and
+					// the operator is told the required form once per agent.
+					if (
+						registrationSnapshot.agentModelPins[name] !== undefined &&
+						mapped.model === undefined
+					) {
+						deferredV2WarnOperator(
+							`[opencode-swarm] v2: agent '${name}' has an unmappable model pin (${registrationSnapshot.agentModelPins[name]}); v2 registration requires "provider/model", so the agent keeps host-controlled model selection.`,
+							`unmappable-model-pin:${name}`,
+							ownerToken,
+						);
+					}
 					// update(id, fn) is the v2 AgentEditor's create-or-update primitive.
 					editor.update(name, (agent: V2AgentInfo) => {
 						// #2910 W2 preserve-and-append: the host-shaped agent may
