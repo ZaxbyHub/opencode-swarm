@@ -338,6 +338,62 @@ describe('#4129 pin resolution and transitions', () => {
 		}
 	});
 
+	test('an explicit variant with no mappable model warns instead of being dropped', async () => {
+		const dir = trackedMkdtemp('swarm-4129-variant-warn-');
+		const table = tableFor({ agents: {} }, dir);
+		clearDeferredWarnings();
+		const h = makeHarness();
+		await registerV2AgentsAndCommands(
+			h.ctx as never,
+			{
+				config: async (cfg: Record<string, unknown>) => {
+					cfg.agent = { ...table, architect: { variant: 'high' } };
+				},
+			} as never,
+			dir,
+			[],
+		);
+		expect(h.agent('architect')?.model).toBeUndefined();
+		expect(
+			getDeferredWarnings().some(
+				(w) =>
+					w.includes('variant "high"') &&
+					w.includes('without a mappable model'),
+			),
+		).toBe(true);
+	});
+
+	test('a rebuild source that omits the pin map does not erase live pins', async () => {
+		const dir = trackedMkdtemp('swarm-4129-pins-preserved-');
+		const config = { agents: { architect: { model: 'acme/pinned-arch' } } };
+		const table = tableFor(config, dir);
+		const h = makeHarness();
+		const hooks = {
+			config: async (cfg: Record<string, unknown>) => {
+				cfg.agent = table;
+			},
+			agentModelPins: { architect: 'acme/pinned-arch' },
+		};
+		// A conforming rebuild source that omits `agentModelPins` entirely.
+		registerV2ConfigRebuildSource(async () => ({
+			agentTable: table,
+			commandTable: {},
+		}));
+		await registerV2AgentsAndCommands(h.ctx as never, hooks as never, dir, []);
+		await deferredV2RefreshRegistrations(
+			h.ctx as never,
+			hooks as never,
+			dir,
+			[],
+		);
+		h.replayTransform();
+
+		expect(h.agent('architect')?.model).toEqual({
+			providerID: 'acme',
+			id: 'pinned-arch',
+		});
+		expect(h.reloads()).toBe(0);
+	});
 	test('a pin-only change reloads once and applies the new pin; a no-op does not reload', async () => {
 		const dir = trackedMkdtemp('swarm-4129-refresh-');
 		const config = { agents: { architect: { model: 'acme/first-pin' } } };

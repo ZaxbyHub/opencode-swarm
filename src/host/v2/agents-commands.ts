@@ -980,6 +980,21 @@ export async function registerV2AgentsAndCommands(
 					// defect class this fix eradicates. The host shape requires a
 					// providerID, so the agent keeps host-controlled selection and
 					// the operator is told the required form once per agent.
+					// Issue #4129 review IR-1: an explicit `agents.*.variant` with no
+					// mappable model has no v2 carrier either (`variant` lives only
+					// inside `Agent.Info.model`), so warn instead of dropping it.
+					if (
+						registrationSnapshot.agentModelPins[name] === undefined &&
+						mapped.model === undefined &&
+						typeof config.variant === 'string' &&
+						config.variant.length > 0
+					) {
+						deferredV2WarnOperator(
+							`[opencode-swarm] v2: agent '${name}' configures variant "${config.variant}" without a mappable model; v2 carries a variant only inside Agent.Info.model, so the agent keeps host-controlled model selection.`,
+							`unmappable-variant:${ownerToken ?? AMBIENT_V2_OWNER}:${name}:${config.variant}`,
+							ownerToken,
+						);
+					}
 					if (
 						registrationSnapshot.agentModelPins[name] !== undefined &&
 						mapped.model === undefined
@@ -1264,9 +1279,18 @@ export async function deferredV2RefreshRegistrations(
 		});
 		return;
 	}
-	const nextAgentModelPins: Record<string, string> = {
-		...(tables.agentModelPins ?? {}),
-	};
+	// Issue #4129 review IR-2: a rebuild source that does NOT supply the pin map
+	// must not erase the live pins (that would silently undo the fix). The field
+	// stays optional on the rebuild contract, so the swap is conditional and an
+	// absent map means "no pin change" rather than "no pins".
+	const nextAgentModelPins: Record<string, string> | undefined =
+		tables.agentModelPins === undefined
+			? undefined
+			: { ...tables.agentModelPins };
+	const pinsChanged =
+		nextAgentModelPins !== undefined &&
+		JSON.stringify(snapshot.agentModelPins) !==
+			JSON.stringify(nextAgentModelPins);
 	const changed =
 		snapshot.dirtyAgent ||
 		snapshot.dirtyCommand ||
@@ -1275,8 +1299,7 @@ export async function deferredV2RefreshRegistrations(
 			JSON.stringify(tables.commandTable) ||
 		// Issue #4129: a pin-only configuration edit leaves the stripped agent
 		// table byte-identical, so the pin map is part of the change signal.
-		JSON.stringify(snapshot.agentModelPins) !==
-			JSON.stringify(nextAgentModelPins);
+		pinsChanged;
 	if (!changed) {
 		log('v2 registration refresh — tables unchanged, no reload', {
 			directory,
@@ -1290,8 +1313,11 @@ export async function deferredV2RefreshRegistrations(
 	snapshot.commandTable =
 		tables.commandTable as V2RegistrationSnapshot['commandTable'];
 	// Issue #4129: swap the pins BEFORE the reload so the host's re-run of the
-	// registered transform replays the fresh pin map.
-	snapshot.agentModelPins = nextAgentModelPins;
+	// registered transform replays the fresh pin map. An absent map (see above)
+	// leaves the live pins untouched.
+	if (nextAgentModelPins !== undefined) {
+		snapshot.agentModelPins = nextAgentModelPins;
+	}
 	const agentReloaded = await deferredV2ReloadRegistrationDomain(ctx, 'agent');
 	snapshot.dirtyAgent = !agentReloaded;
 	const commandReloaded = await deferredV2ReloadRegistrationDomain(
