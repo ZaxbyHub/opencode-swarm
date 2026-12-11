@@ -74,12 +74,29 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 		);
 	});
 
-	test('a candidate flood past the candidate cap fails closed at the gate', async () => {
-		// More distinct $(...) bodies than the candidate cap, each holding a
-		// destructive rm body; the gate must refuse rather than drop bodies.
+	test('a harmless candidate flood below the cap stays allowed at the gate', async () => {
+		// The same harmless substitution shape as the flood control stays allowed
+		// while its distinct candidate count is below the cap.
+		const parts: string[] = [];
+		for (let i = 0; i < DC_SUBST_MAX_CANDIDATES - 8; i++) {
+			parts.push(`$(echo bounds-fill-${i})`);
+		}
+		const command = `echo ${parts.join(' ')}`;
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		await expect(
+			hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'subst-cap-control' },
+				{ args: { command } },
+			),
+		).resolves.toBeUndefined();
+	});
+
+	test('a harmless candidate flood past the cap fails closed at the gate', async () => {
+		// Harmless bodies isolate the cap as the only refusal source; none of
+		// the individual echo candidates is destructive.
 		const parts: string[] = [];
 		for (let i = 0; i < DC_SUBST_MAX_CANDIDATES + 8; i++) {
-			parts.push(`$(rm -rf ../outside-bounds-${i}-x)`);
+			parts.push(`$(echo bounds-fill-${i})`);
 		}
 		const command = `echo ${parts.join(' ')}`;
 		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
