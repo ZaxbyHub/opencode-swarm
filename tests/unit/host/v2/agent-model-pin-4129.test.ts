@@ -460,6 +460,41 @@ describe('#4129 pin resolution and transitions', () => {
 		});
 	});
 
+	test('a host-rebuilt model with IDENTICAL fields still survives a pin removal', async () => {
+		const dir = trackedMkdtemp('swarm-4129-identical-rebuild-');
+		const pinned = { agents: { architect: { model: 'acme/pinned-arch' } } };
+		const table = tableFor(pinned, dir);
+		const h = makeHarness();
+		const hooks = {
+			config: async (cfg: Record<string, unknown>) => {
+				cfg.agent = table;
+			},
+			agentModelPins: { architect: 'acme/pinned-arch' },
+		};
+		registerV2ConfigRebuildSource(async () => ({
+			agentTable: table,
+			commandTable: {},
+			agentModelPins: {},
+		}));
+		await registerV2AgentsAndCommands(h.ctx as never, hooks as never, dir, []);
+		expect(h.agent('architect')?.model?.id).toBe('pinned-arch');
+
+		// The host rebuilds its own model object with the SAME provider/id: the
+		// value matches the former pin, but it is not the object we assigned.
+		h.setModel('architect', { providerID: 'acme', id: 'pinned-arch' });
+		await deferredV2RefreshRegistrations(
+			h.ctx as never,
+			hooks as never,
+			dir,
+			[],
+		);
+		h.replayTransform();
+
+		expect(h.agent('architect')?.model).toEqual({
+			providerID: 'acme',
+			id: 'pinned-arch',
+		});
+	});
 	test('a pin with an empty provider or model id is unmappable and warned', async () => {
 		const dir = trackedMkdtemp('swarm-4129-empty-id-');
 		const table = tableFor({ agents: {} }, dir);

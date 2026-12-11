@@ -135,14 +135,11 @@ interface V2RegistrationSnapshot {
 	agentModelPins: Record<string, string>;
 	/**
 	 * Issue #4129 ownership record: for each generated agent name, the exact
-	 * model value this plugin wrote. Only that value may be cleared when a pin
-	 * disappears — a host-config model (for example after the host rebuilt the
-	 * agent from its base and replayed transforms) is left untouched.
+	 * model OBJECT this plugin assigned. Clearing compares object identity, not
+	 * field equality, so a host-rebuilt model with identical fields is still
+	 * host-owned and survives a pin removal.
 	 */
-	appliedModels: Map<
-		string,
-		{ providerID: string; id: string; variant?: string }
-	>;
+	appliedModels: Map<string, NonNullable<V2AgentInfo['model']>>;
 	dirtyAgent: boolean;
 	dirtyCommand: boolean;
 }
@@ -1024,24 +1021,18 @@ export async function registerV2AgentsAndCommands(
 						// stale plugin-applied pin.
 						const pinnedModel = registrationSnapshot.agentModelPins[name];
 						if (pinnedModel !== undefined && mapped.model !== undefined) {
-							registrationSnapshot.appliedModels.set(name, {
-								...mapped.model,
-							});
+							// Record the exact object assigned below (Object.assign copies
+							// the reference), so ownership is provenance, not a guess from
+							// equal fields.
+							registrationSnapshot.appliedModels.set(name, mapped.model);
 						} else {
 							const applied = registrationSnapshot.appliedModels.get(name);
 							if (applied !== undefined) {
 								registrationSnapshot.appliedModels.delete(name);
-								// Clear ONLY the value this plugin wrote. A model the host
-								// put there (including a rebuilt base after a reload) must
-								// survive a pin removal untouched.
-								const current = agent.model;
-								if (
-									mapped.model === undefined &&
-									current !== undefined &&
-									current.providerID === applied.providerID &&
-									current.id === applied.id &&
-									current.variant === applied.variant
-								) {
+								// Clear ONLY the object this plugin assigned. A host-rebuilt
+								// model is a different object even when its fields match, so
+								// it survives a pin removal untouched.
+								if (mapped.model === undefined && agent.model === applied) {
 									agent.model = undefined;
 								}
 							}
