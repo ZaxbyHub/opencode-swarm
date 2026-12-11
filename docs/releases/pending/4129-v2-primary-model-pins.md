@@ -44,6 +44,7 @@ restart — applies the configured value; it is not a claim of live hot-reload.
 - An explicit `agents.*.variant` that has no mappable model has no v2 carrier
   either (`variant` lives only inside `Agent.Info.model`), so it emits its own
   bounded `unmappable-variant` warning rather than disappearing.
+- Existing explicit primary pins (including the architect's) that OpenCode 1 users were told the UI would override now TAKE EFFECT on OpenCode 2 hosts. This is the intended fix, but it is a visible change for configurations that already set `agents.<role>.model` on a primary; an unpinned primary is still UI-controlled on both hosts.
 - A model-only pin without a provider (`"gpt-4o"`, or an empty half such as
   `/gpt-4o`) cannot be represented in `Agent.Info.model`, which requires a
   non-empty `providerID` and id; it stays unmapped rather than inventing a

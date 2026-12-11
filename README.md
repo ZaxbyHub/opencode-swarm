@@ -204,7 +204,7 @@ The full tool contracts are in [architecture](docs/architecture.md#gate-and-work
 
 ## Models
 
-Swarm works with any provider that OpenCode supports. The architect's model is chosen in the OpenCode UI; set the other agents under `agents.<name>.model` in `opencode-swarm.json`. OpenCode Zen models such as `opencode/big-pickle` need no API key. A different model for the reviewer than for the coder helps, because the two models have different blind spots. See the [minimal example](docs/configuration.md#minimal-example), [model IDs by provider](docs/configuration.md#model-ids-by-provider), and [`fallback_models`](docs/configuration.md#model-preflight--configured-enabled-resolved-and-fallback-selections-issue-2680).
+Swarm works with any provider that OpenCode supports. On OpenCode 1 the architect's model is chosen in the OpenCode UI; on OpenCode 2 an explicit `agents.<name>.model` pin for a primary (including the architect) is registered as `Agent.Info.model`. Set any agent's model under `agents.<name>.model` in `opencode-swarm.json`. OpenCode Zen models such as `opencode/big-pickle` need no API key. A different model for the reviewer than for the coder helps, because the two models have different blind spots. See the [minimal example](docs/configuration.md#minimal-example), [model IDs by provider](docs/configuration.md#model-ids-by-provider), and [`fallback_models`](docs/configuration.md#model-preflight--configured-enabled-resolved-and-fallback-selections-issue-2680).
 
 ## Upgrading
 

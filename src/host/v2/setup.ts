@@ -275,6 +275,8 @@ export interface V2SetupDependencies {
 	 * no rebuild source (registration refresh stays a no-op).
 	 */
 	/**
+	 * Rebuild the v2 registration tables after a pin/config change.
+	 *
 	 * Issue #4129 review IR-7: the production seam declares the pin map it now
 	 * depends on. The refresh treats an ABSENT map as 'keep the live pins', so a
 	 * narrower implementation would silently freeze pins forever — requiring the

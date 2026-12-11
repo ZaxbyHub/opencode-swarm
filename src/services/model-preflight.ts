@@ -404,7 +404,7 @@ export function resolveAgainstCatalog(
 				...entry,
 				status: 'host-controlled' as const,
 				detail:
-					'primary agent: OpenCode UI owns the model selection; the registered model is intentionally not applied',
+					'primary agent: on OpenCode 1 the UI owns the model selection and the registered model is intentionally not applied; on OpenCode 2 an explicit agents.<role>.model pin for this primary is registered as Agent.Info.model and an unpinned primary stays UI-controlled',
 			};
 		}
 		const split = splitModelId(entry.model);

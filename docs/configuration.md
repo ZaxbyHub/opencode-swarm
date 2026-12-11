@@ -90,7 +90,7 @@ Swarm works with any provider that OpenCode supports. Model IDs change over time
 | MiniMax | `minimax-coding-plan/<model>` | `minimax-coding-plan/<model>` |
 | Kimi | `kimi-for-coding/<model>` | `kimi-for-coding/<model>` |
 
-The architect's model is chosen in the OpenCode UI. For the other roles, using a different model for the reviewer than for the coder helps, because the two models have different blind spots. To switch models on transient errors, set `fallback_models` per agent; see [Model preflight](#model-preflight--configured-enabled-resolved-and-fallback-selections-issue-2680).
+The architect's model is chosen in the OpenCode UI on OpenCode 1 hosts; on OpenCode 2 an explicit `agents.<role>.model` pin for a primary agent (including the architect) is registered as `Agent.Info.model`, while an unpinned primary stays UI-controlled. For the other roles, using a different model for the reviewer than for the coder helps, because the two models have different blind spots. To switch models on transient errors, set `fallback_models` per agent; see [Model preflight](#model-preflight--configured-enabled-resolved-and-fallback-selections-issue-2680).
 
 ## Disabling agents
 
@@ -522,7 +522,7 @@ Preflight outcome classes and operator actions:
 | `unresolved` (missing provider) | The resolved model's provider is absent from the host catalog. | Fix the `provider/...` prefix or configure a provider that exists. |
 | `unresolved` (missing model) | The provider exists but does not list the model. | Correct the model id on the matching swarm override (it wins over the top-level entry). |
 | `missing-selection` | An enabled role has no final selection at all (a blank `model: ""` override, or a registry name whose swarm is gone). | Set `agents.<role>.model` (or the matching swarm override) to a non-empty value. |
-| `host-controlled` | Primary agents (architects by default, or your `default_agent` target). OpenCode's UI owns their model; the registered model is intentionally not applied. | Select the model in the OpenCode UI; a config-vs-UI advisory surfaces mismatches at runtime. |
+| `host-controlled` | Primary agents (architects by default, or your `default_agent` target) with NO explicit `agents.<role>.model` pin. On OpenCode 1 (`@opencode-ai/plugin` 1.x) the UI owns their model and the registered model is intentionally not applied; on OpenCode 2 an explicit pin for a primary IS registered as `Agent.Info.model`, and an unpinned primary stays UI-controlled. | Select the model in the OpenCode UI; a config-vs-UI advisory surfaces mismatches at runtime (on both hosts, the advisory compares the configured pin with the UI selection). |
 
 Where the preflight acts:
 
