@@ -4283,7 +4283,8 @@ export function dcCollectSegmentOccurrences(
 	depthFailure: DcUnwrapDepthFailure | null;
 } {
 	const occurrences: DcSegmentOccurrence[] = [];
-	const boundedUnwrap = dcUnwrapWrappersBounded(command);
+	const neutralizedCommand = neutralizeQuotedHeredocBodies(command);
+	const boundedUnwrap = dcUnwrapWrappersBounded(neutralizedCommand);
 	const fail = (
 		at: DcUnwrapDepthFailure['at'],
 		bounded: { shCWithdrawal?: boolean },
@@ -4292,9 +4293,11 @@ export function dcCollectSegmentOccurrences(
 		depthFailure: { at, shCWithdrawal: bounded.shCWithdrawal === true },
 	});
 	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
-	const outerSegments = dcSplitSegments(command);
+	const outerSegments = dcSplitSegments(neutralizedCommand);
+	const candidateSegments = outerSegments;
+
 	const innerSegments = dcSplitSegments(boundedUnwrap.command);
-	const perSegmentBounded = outerSegments.map((s) =>
+	const perSegmentBounded = candidateSegments.map((s) =>
 		dcUnwrapWrappersBounded(s),
 	);
 	for (const bounded of perSegmentBounded) {
@@ -4316,7 +4319,7 @@ export function dcCollectSegmentOccurrences(
 	for (const segment of outerSegments) push(segment, null);
 	for (const segment of innerSegments) push(segment, null);
 	for (const segment of perSegmentUnwrapped) push(segment, null);
-	for (const entry of dcExpandDestructiveSegments(command, cwd)) {
+	for (const entry of dcExpandDestructiveSegments(neutralizedCommand, cwd)) {
 		push(entry.segment, entry.resolveFrom);
 	}
 
@@ -4324,16 +4327,28 @@ export function dcCollectSegmentOccurrences(
 	const procsubCandidates = new Set<string>();
 	for (const segment of outerSegments) {
 		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
-		if (segment.length <= 32_768) {
+		for (const body of dcSubstitutionBodies(segment)) seeded.set(body, 1);
+	}
+	const procsubCandidateSources = new Set(candidateSegments);
+	for (const segment of procsubCandidateSources) {
+		if (segment.length > 32_768) continue;
+		for (const body of procSubSpanBodies(segment)) procsubCandidates.add(body);
+	}
+	for (const body of dcSubstitutionBodies(command)) seeded.set(body, 1);
+	for (const liveSegment of outerSegments) {
+		const unwrapped = dcUnwrapWrappersBounded(liveSegment);
+		if (
+			unwrapped.command !== liveSegment &&
+			/\$\(|`|>\s*\(/.test(unwrapped.command)
+		) {
 			for (const body of procSubSpanBodies(
-				neutralizeQuotedHeredocBodies(segment),
+				neutralizeQuotedHeredocBodies(unwrapped.command),
 			)) {
 				procsubCandidates.add(body);
 			}
 		}
 	}
-	for (const body of dcSubstitutionBodies(command)) seeded.set(body, 1);
-	for (const segment of outerSegments) {
+	for (const segment of procsubCandidateSources) {
 		const unwrapped = dcUnwrapWrappersBounded(segment);
 		if (
 			unwrapped.command !== segment &&
@@ -4379,7 +4394,11 @@ export function dcCollectSegmentOccurrences(
 		}
 		const bodies = [
 			...dcSubstitutionBodies(candidate),
-			...procSubSpanBodies(neutralizeQuotedHeredocBodies(candidate)),
+			...procSubSpanBodies(
+				candidateSegments.includes(candidate)
+					? neutralizeQuotedHeredocBodies(candidate)
+					: candidate,
+			),
 		];
 		for (const entry of dcExpandDestructiveSegments(candidate, cwd))
 			bodies.push(entry.segment);
@@ -4401,9 +4420,14 @@ export function dcCollectSegmentOccurrences(
 			if (!processed.has(body)) queue.push([body, depth + 1]);
 		}
 	}
-	for (const body of procSubSpanBodies(
-		neutralizeQuotedHeredocBodies(command),
-	)) {
+	const candidateProcessSubstitutions = new Set<string>();
+	for (const segment of candidateSegments) {
+		if (segment.length > 32_768) continue;
+		for (const body of procSubSpanBodies(segment)) {
+			candidateProcessSubstitutions.add(body);
+		}
+	}
+	for (const body of candidateProcessSubstitutions) {
 		if (processed.size + 1 > DC_SUBST_MAX_CANDIDATES)
 			return fail('procsub-body', { shCWithdrawal: false });
 		for (const sub of dcSplitSegments(body)) {

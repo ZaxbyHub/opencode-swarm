@@ -293,6 +293,10 @@ function dcCmdAnalysisSegments(command: string): string[] {
 
 /** Build the one prefix-peeled string consumed by write detection. */
 export function dcCmdWriteAnalysisCommand(command: string): string {
+	// These are bash control-flow words, not cmd.exe statement heads. Preserve
+	// the complete command before splitting so THEN/FI/DO clauses cannot be
+	// separated from the leading `if`/`for` and accidentally cmd-peeled.
+	if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(command)) return command;
 	const segments = dcCmdAnalysisSegments(command);
 	if (
 		!segments.some((segment) =>
@@ -304,6 +308,7 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 	return segments
 		.map((segment) => {
 			const trimmed = segment.trim();
+			if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(trimmed)) return trimmed;
 			if (/^(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)/.test(trimmed)) return trimmed;
 			if (!/^(?:@|if\s|for\s|start\s)/i.test(trimmed)) return trimmed;
 			const bodies = dcCmdStatementPrefixBodies(trimmed);
