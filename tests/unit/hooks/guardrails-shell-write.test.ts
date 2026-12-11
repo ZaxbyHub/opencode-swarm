@@ -260,12 +260,15 @@ describe('guardrails shell write scope enforcement', () => {
 			coderSession('s16');
 			setDeclaredScope('s16', ['src/']);
 
+			// The destructive ln arm now denies first, before write-scope authorization.
 			await expect(
 				hooks.toolBefore(
 					makeBashInput('s16'),
 					makeOutput('ln -s target.txt /tmp/link.txt'),
 				),
-			).rejects.toThrow(OUTSIDE_DENIAL);
+			).rejects.toThrow(
+				/Symlink creation targeting path outside working directory: ln target/,
+			);
 		});
 
 		it('blocks truncate on file outside scope', async () => {

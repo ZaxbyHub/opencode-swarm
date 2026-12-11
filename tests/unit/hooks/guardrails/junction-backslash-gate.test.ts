@@ -369,7 +369,6 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 		'mklink lnk ./sub /J',
 		'cmd //c mklink /J lnk ./a^b',
 		'mklink /J lnk',
-		'mklink lnk ..\\outside-4065',
 		'mklink /J lnk ./dir',
 		'mklink /J,lnk,.\\sub',
 		'mklink /J lnk sub\\..\\inner',
@@ -386,6 +385,24 @@ describe('backslash-escaped link creation through the gate and explain (#4072)',
 			);
 		});
 	}
+
+	// #4072 switchless mklink now reaches containment, where the delivered
+	// `..` target is checked and rejected with the link-creation reason.
+	test('the gate blocks a switchless mklink outside target', async () => {
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		await expect(
+			hooks.toolBefore(
+				{
+					tool: 'bash',
+					sessionID: SESSION_ID,
+					callID: 'c4072-no-switch-outside',
+				},
+				{ args: { command: 'mklink lnk ..\\\\outside-4065' } },
+			),
+		).rejects.toThrow(
+			/junction\/symlink creation targeting path outside working directory/i,
+		);
+	});
 
 	test('many handle duplications still reach the raw argument bound', () => {
 		const command = `mklink /J lnk sub ${'2>&1 '.repeat(10)}`;

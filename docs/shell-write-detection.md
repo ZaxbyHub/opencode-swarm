@@ -54,6 +54,10 @@ The guardrails block destructive shell commands before they run. Blocked targets
 - Fork bombs and disk-wiping or disk-formatting commands (`mkfs`, `dd` data wipes, `diskpart`, `format`, `cipher`, `sdelete`).
 - Forced pushes, `git reset --hard`, `git clean -f`, recursive `rm`, `rsync --delete`, and the PowerShell and cmd.exe recursive-delete forms.
 
+The destructive-command guard also examines executable `$(...)` and backtick substitution bodies recursively (but not single-quoted literal text), including nested process substitutions and wrapper payloads. It unwraps cmd.exe statement prefixes such as `@`, `if`, `for ... do`, `start`, and parenthesized blocks for destructive-command checks. The write-detection parser separately removes supported statement heads while retaining redirect tokens, so a redirect such as `>../outside echo y` remains a write.
+
+For link creation, the guard checks cmd.exe `mklink` positional targets using switch-validity-aware token parsing; every `ln -s` operand and target-directory value; and `cp -s`, `cp -rs`, or `cp --symbolic-link` operands. PowerShell `New-Item` honors a literal `$PSDefaultParameterValues['New-Item:ItemType']` and supported piped property hashtables; abbreviated link item types are recognized, while unknown types and drive-relative targets fail closed. Timed commands using GNU `time -o FILE` are inspected from the execution tail. Literal in-working-directory targets remain allowed.
+
 Recursive deletes are evaluated as one set of targets. A bare safe artifact name is allowed after the common target checks. A nested target needs an allowlisted final path component and an active scope binding that covers the target. An arbitrary in-scope directory is never exempt, and a target that cannot be verified statically is denied.
 
 ## Scope persistence across processes

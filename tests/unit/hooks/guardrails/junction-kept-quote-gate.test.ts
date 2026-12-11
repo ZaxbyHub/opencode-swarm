@@ -337,20 +337,32 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 	// quadratically (20 s and 5 s for these inputs). Each launcher body is a
 	// suffix of the text, so the mklink commands once came back and were
 	// checked once per launcher (12 s for the last input).
-	for (const [name, command] of [
-		['many shell -c options', `echo ${'-/sh -c '.repeat(16_000)}`],
-		['a long option cluster', `echo bash -${'c'.repeat(160_000)}!`],
-		['a long run of braces', '{'.repeat(160_000)],
-		[
-			'mklink commands after several launchers',
-			`${`cmd //c '"x' `.repeat(8)}${`/mklink /J ${'/x '.repeat(12_000)}`.repeat(8)}`,
-		],
+	for (const { name, command, expectCap = false } of [
+		{
+			name: 'many shell -c options',
+			command: `echo ${'-/sh -c '.repeat(16_000)}`,
+		},
+		{
+			name: 'a long option cluster',
+			command: `echo bash -${'c'.repeat(160_000)}!`,
+		},
+		{ name: 'a long run of braces', command: '{'.repeat(160_000) },
+		{
+			name: 'mklink commands after several launchers',
+			command: `${`cmd //c '"x' `.repeat(8)}${`/mklink /J ${'/x '.repeat(12_000)}`.repeat(8)}`,
+			expectCap: true,
+		},
 	]) {
 		test(`${name} is read in linear time`, () => {
 			const started = performance.now();
 			const verdict = dcCheckJunctionCreation(command, CWD);
 			expect(performance.now() - started).toBeLessThan(5_000);
-			expect(verdict ?? null).toBeNull();
+			if (expectCap) {
+				// The /x targets are absolute POSIX paths the pre-fix grammar dropped from the positional loop (RC3); the fix rejoins them and the positional cap fails closed.
+				expect(verdict ?? '').toMatch(/path arguments, more than the/);
+			} else {
+				expect(verdict ?? null).toBeNull();
+			}
 		});
 	}
 
