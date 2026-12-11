@@ -980,9 +980,15 @@ export async function registerV2AgentsAndCommands(
 						registrationSnapshot.agentModelPins[name] !== undefined &&
 						mapped.model === undefined
 					) {
+						// Issue #4129 review IR-1: the dedupe key must identify the
+						// OWNER and the offending VALUE, not just the agent name. A
+						// name-only key in the shared, bounded map would let one
+						// owner's (or one value's) warning suppress another's — the
+						// same silent-discard class this fix removes. The helper's
+						// own bound keeps the map at V2_OPERATOR_WARNING_BOUND.
 						deferredV2WarnOperator(
 							`[opencode-swarm] v2: agent '${name}' has an unmappable model pin (${registrationSnapshot.agentModelPins[name]}); v2 registration requires "provider/model", so the agent keeps host-controlled model selection.`,
-							`unmappable-model-pin:${name}`,
+							`unmappable-model-pin:${ownerToken ?? AMBIENT_V2_OWNER}:${name}:${registrationSnapshot.agentModelPins[name]}`,
 							ownerToken,
 						);
 					}

@@ -386,6 +386,39 @@ describe('#4129 pin resolution and transitions', () => {
 		).toBe(true);
 		expect(h.agent('architect')?.model).toBeUndefined();
 	});
+	test('unmappable-pin warnings are per owner and per value, not per name', async () => {
+		const dir = trackedMkdtemp('swarm-4129-warn-dedupe-');
+		const table = tableFor({ agents: {} }, dir);
+		const register = async (
+			ownerToken: string,
+			pin: string,
+		): Promise<string[]> => {
+			clearDeferredWarnings();
+			const h = makeHarness();
+			await registerV2AgentsAndCommands(
+				h.ctx as never,
+				{
+					config: async (cfg: Record<string, unknown>) => {
+						cfg.agent = table;
+					},
+					agentModelPins: { explorer: pin },
+				} as never,
+				dir,
+				[],
+				ownerToken,
+			);
+			return getDeferredWarnings();
+		};
+
+		// First owner, first value: warns.
+		expect((await register('owner-a', 'modelonly')).length).toBe(1);
+		// Same owner, same value: deduped (bounded).
+		expect((await register('owner-a', 'modelonly')).length).toBe(0);
+		// Different owner, same value: must warn for that owner.
+		expect((await register('owner-b', 'modelonly')).length).toBe(1);
+		// Same owner, CHANGED value: the new configured value must be visible.
+		expect((await register('owner-a', 'othermodelonly')).length).toBe(1);
+	});
 	test('a pin-only change reloads once and applies the new pin; a no-op does not reload', async () => {
 		const dir = trackedMkdtemp('swarm-4129-refresh-');
 		const config = { agents: { architect: { model: 'acme/first-pin' } } };
