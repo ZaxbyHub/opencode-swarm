@@ -1063,17 +1063,18 @@ export const TOOL_METADATA = {
 		agents: [],
 	},
 	external_skill_reject: {
-		description: 'Reject candidates; promoted need revoke, revoked refused.',
+		description:
+			'Reject an external skill candidate after evaluation. Returns a disabled message when external_skills.curation_enabled is false.',
 		agents: [],
 	},
 	external_skill_delete: {
 		description:
-			'Delete candidates; revoke promotions, review malformed history.',
+			'Delete an external skill candidate from the quarantine store. Returns a disabled message when external_skills.curation_enabled is false.',
 		agents: [],
 	},
 	external_skill_revoke: {
 		description:
-			'Revoke owned skills; refuse malformed history or unowned files.',
+			'Revoke a promoted (or rejected-with-history) external skill. Returns a disabled message when external_skills.curation_enabled is false.',
 		agents: [],
 	},
 	epic_next_wave: {
