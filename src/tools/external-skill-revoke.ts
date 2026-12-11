@@ -367,6 +367,7 @@ function extractLegacySlugsFromHistory(
 		if (!entry) continue;
 		if (
 			entry.verdict === 'promoted' &&
+			typeof entry.reason === 'string' &&
 			entry.reason &&
 			entry.target_path === undefined &&
 			entry.promoted_content_hash === undefined
@@ -518,6 +519,21 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					});
 				}
 
+				if (
+					candidate.evaluation_verdict === 'rejected' &&
+					Array.isArray(candidate.evaluation_history) &&
+					candidate.evaluation_history.some(
+						(entry) =>
+							!entry || typeof entry !== 'object' || Array.isArray(entry),
+					)
+				) {
+					return JSON.stringify({
+						success: false,
+						error:
+							'Cannot revoke: evaluation history contains malformed entries. Candidate and files left unchanged; manually inspect the candidate record and any related generated files before recovery.',
+					});
+				}
+
 				// A historical promote-then-reject could strand an approved
 				// artifact. Allow recovery only when promotion history exists.
 				if (
@@ -554,6 +570,14 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					if (entry.verdict !== 'promoted') return false;
 					const hasPath = entry.target_path !== undefined;
 					const hasHash = entry.promoted_content_hash !== undefined;
+					if (
+						!hasPath &&
+						!hasHash &&
+						entry.reason !== undefined &&
+						typeof entry.reason !== 'string'
+					) {
+						return true;
+					}
 					if (hasPath) {
 						if (
 							typeof entry.target_path !== 'string' ||

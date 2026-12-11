@@ -420,8 +420,11 @@ export function createExternalSkillStore(
 			}
 
 			try {
-				const parsed = JSON.parse(raw) as ExternalSkillCandidate;
-				candidates.push(parsed);
+				const parsed: unknown = JSON.parse(raw);
+				if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+					continue;
+				}
+				candidates.push(parsed as ExternalSkillCandidate);
 			} catch {}
 		}
 
