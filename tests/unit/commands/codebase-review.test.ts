@@ -285,7 +285,7 @@ describe('codebase-review command dispatch bundled skill sync', () => {
 		expect(warnSpy).not.toHaveBeenCalled();
 	});
 
-	it('sync failure (copy bounds exceeded) does not write raw stderr under quiet=true', async () => {
+	it('sync failure (copy bounds exceeded) refuses the mode and does not write raw stderr under quiet=true', async () => {
 		// Inject a failure into the sync path: add a file in the packageRoot
 		// skill directory whose size exceeds MAX_SKILL_BYTES (512 KB).
 		// collectBundledSkillFilesBoundedAsync throws
@@ -311,10 +311,14 @@ describe('codebase-review command dispatch bundled skill sync', () => {
 			packageRoot,
 		});
 
-		// Fail-open: command dispatch proceeds despite the sync failure
-		expect(result.text).toBe(
-			'[MODE: CODEBASE_REVIEW mode=phase0 output=markdown update_main=true allow_dirty=false tracks="" continue_run=""] scope="repository root"',
-		);
+		// Readiness contract (ensure-bundled-workflows-ready): the requested
+		// workflow must be readable before the mode signal, or the mode
+		// reports why it cannot proceed. A copy-bounds failure cannot make
+		// the workflow readable, so the mode refuses with an actionable
+		// message instead of an unusable [MODE: ...] signal.
+		expect(result.text).not.toMatch(/^\[MODE:/);
+		expect(result.text).toContain('codebase-review-swarm');
+		expect(result.text).toMatch(/recovery/i);
 		// The failure was routed to advisoryWarn (buffered), not console.warn
 		expect(warnSpy).not.toHaveBeenCalled();
 	});

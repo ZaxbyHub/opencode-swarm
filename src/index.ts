@@ -3346,6 +3346,7 @@ async function initializeOpenCodeSwarm(
 			prEventCleanup = registerPrEventSubscribers({
 				directory: bootstrapRoot,
 				config: prMonitorConfig,
+				packageRoot: PACKAGE_ROOT,
 			});
 		} catch (err) {
 			log('[pr-monitor] Failed to register PR event subscribers (non-fatal)', {
@@ -4127,6 +4128,7 @@ async function initializeOpenCodeSwarm(
 			reviewAgentModelRegistry,
 			getActiveReviewAgentName,
 			backgroundSubagentsEnabled,
+			PACKAGE_ROOT,
 		),
 
 		// Observe and ingest trusted background-subagent terminal signals. Errors
