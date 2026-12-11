@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.207.10](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.9...v7.207.10) (2026-12-11)
+
+
+### Bug Fixes
+
+* **external-skills:** guide malformed revoke history recovery ([2eedc4b](https://github.com/ZaxbyHub/opencode-swarm/commit/2eedc4bc911a5b4bdaac93f9c0d5dc6ba8674bee))
+* **external-skills:** reject malformed revoke history records ([b8457c9](https://github.com/ZaxbyHub/opencode-swarm/commit/b8457c96d9627f994e83b0bc5f7ddc8aaf2eb237))
+
 ## [7.207.9](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.8...v7.207.9) (2026-12-11)
 
 
