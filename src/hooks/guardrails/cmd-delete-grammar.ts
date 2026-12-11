@@ -311,7 +311,7 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 				bodies.find((body) => !/^(?:@|if\s|for\s|start\s)/i.test(body)) ??
 				bodies.at(-1) ??
 				trimmed;
-			return peeled.replace(/\s+else\s+.*$/is, '').trim();
+			return peeled.replace(/\s+else\s+/i, '; ').trim();
 		})
 		.filter(Boolean)
 		.join('\n');

@@ -74,7 +74,7 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 		);
 	});
 
-	test('a candidate flood past the candidate cap fails closed at the gate', () => {
+	test('a candidate flood past the candidate cap fails closed at the gate', async () => {
 		// More distinct $(...) bodies than the candidate cap, each holding a
 		// destructive rm body; the gate must refuse rather than drop bodies.
 		const parts: string[] = [];
@@ -83,16 +83,37 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 		}
 		const command = `echo ${parts.join(' ')}`;
 		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
-		let message: string | null = null;
+		let refusal: unknown;
 		try {
-			// synchronous refusal path is exercised through the async hook
-			void hooks;
-		} catch {
-			// unreachable
+			await hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'subst-cap-flood' },
+				{ args: { command } },
+			);
+		} catch (error) {
+			refusal = error;
 		}
+		expect(refusal).toBeInstanceOf(Error);
+		expect((refusal as Error).message).toMatch(/^(?:BLOCKED|WRITE BLOCKED):/);
 		const collected = dcCollectSegmentOccurrences(command, CWD, command);
-		message = collected.depthFailure ? 'capped' : null;
-		expect(message).toBe('capped');
+		expect(collected.depthFailure).not.toBeNull();
+	});
+
+	test('an outside else-branch redirect is refused while an in-scope one is allowed', async () => {
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		const invoke = (command: string) =>
+			hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'else-write-redirect' },
+				{ args: { command } },
+			);
+
+		await expect(
+			invoke('if exist f echo ok else echo bad >../outside.txt'),
+		).rejects.toThrow(
+			/(?:WRITE BLOCKED|AUTHORITY_ROOT_ESCAPE|not authorised to write|scope_violation)/i,
+		);
+		await expect(
+			invoke('if exist f echo ok else echo bad >sub.txt'),
+		).resolves.toBeUndefined();
 	});
 
 	test('within the caps, a nested substitution is still checked', () => {
