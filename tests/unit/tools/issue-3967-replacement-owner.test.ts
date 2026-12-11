@@ -357,6 +357,7 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 		record.evaluation_verdict = 'rejected';
 		record.evaluation_history = [null];
 		await fs.writeFile(recordPath, JSON.stringify(record));
+		const recordBytes = await fs.readFile(recordPath);
 
 		const file = target(directory);
 		const bytes = artifact(candidateId);
@@ -370,8 +371,9 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 			'promotion history contains malformed entries',
 		);
 		expect(result.error).toContain('manually inspect the candidate record');
-		expect(result.error).not.toContain('Cannot read properties of null');
+		expect(result.error).not.toContain('Failed to revoke candidate');
 		expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+		expect(await fs.readFile(recordPath)).toEqual(recordBytes);
 		const unchanged = JSON.parse(
 			await fs.readFile(recordPath, 'utf8'),
 		) as Record<string, unknown>;
