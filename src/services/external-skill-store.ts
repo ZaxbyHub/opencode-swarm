@@ -566,7 +566,9 @@ export function createExternalSkillStore(
 		} catch {
 			// get() returns null for malformed JSON; deletion must preserve the
 			// raw record because it may be the only recovery evidence.
-			throw new Error('Candidate record is malformed; inspect before deletion');
+			throw new Error(
+				`Candidate record is malformed and was kept; inspect ${filePath} (and any generated skill file under .opencode/skills/generated/ it names) by hand before deleting it`,
+			);
 		}
 		if (
 			hasPromotionHistory(current) &&

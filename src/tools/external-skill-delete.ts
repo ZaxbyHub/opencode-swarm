@@ -110,8 +110,7 @@ export const external_skill_delete: ReturnType<typeof createSwarmTool> =
 				if (err instanceof CandidatePromotionHistoryError) {
 					return JSON.stringify({
 						success: false,
-						error:
-							'Candidate has promotion history; revoke its skill file before deleting the candidate record.',
+						error: `Candidate has promotion history and its record was kept. Run external_skill_revoke for this candidate first. If revoke also refuses it (for example an unreadable or unrecognized promotion history), inspect the record at .swarm/skills/candidates/${candidateId}.json and the generated skill file it names under .opencode/skills/generated/ by hand, remove the owned skill file yourself, then remove the record file.`,
 					});
 				}
 				const message = err instanceof Error ? err.message : 'Unknown error';

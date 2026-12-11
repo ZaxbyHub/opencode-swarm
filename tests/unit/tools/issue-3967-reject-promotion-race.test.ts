@@ -8,16 +8,15 @@ import {
 	createExternalSkillStore,
 	_internals as storeInternals,
 } from '../../../src/services/external-skill-store.js';
-import {
-	external_skill_promote,
-	_internals as promoteInternals,
-} from '../../../src/tools/external-skill-promote.js';
+import { _internals as validatorInternals } from '../../../src/services/external-skill-validator.js';
+import { external_skill_promote } from '../../../src/tools/external-skill-promote.js';
 import { external_skill_reject } from '../../../src/tools/external-skill-reject.js';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 const BODY = 'This is a safe skill body with no dangerous patterns.';
 const realReadFile = storeInternals.fs.readFile;
-const realPromoteClock = promoteInternals.getTimestamp;
+const FIXED_NOW = '2026-12-10T12:00:00.000Z';
+const realValidatorClock = validatorInternals.getTimestamp;
 
 type Tool = {
 	execute: (args: unknown, ctx: { directory: string }) => Promise<string>;
@@ -71,6 +70,9 @@ describe('external skill reject/promotion race - regression: F1', () => {
 
 	beforeEach(async () => {
 		directory = canonicalMkdtemp('skill-reject-promotion-race-3967-');
+		// Freeze the validator clock so the fixed fetched_at never ages past
+		// ttl_days and promote's revalidation stays deterministic.
+		validatorInternals.getTimestamp = () => FIXED_NOW;
 		await fs.mkdir(path.join(directory, '.opencode'), { recursive: true });
 		await fs.writeFile(
 			path.join(directory, '.opencode', 'opencode-swarm.json'),
@@ -93,7 +95,7 @@ describe('external skill reject/promotion race - regression: F1', () => {
 
 	afterEach(async () => {
 		storeInternals.fs.readFile = realReadFile;
-		promoteInternals.getTimestamp = realPromoteClock;
+		validatorInternals.getTimestamp = realValidatorClock;
 		if (directory) await removeTreeWithRetry(directory);
 		directory = '';
 	});

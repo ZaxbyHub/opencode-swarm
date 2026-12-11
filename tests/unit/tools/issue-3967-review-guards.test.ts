@@ -98,7 +98,11 @@ describe('issue #3967 review guards', () => {
 		});
 
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('revoke its skill file before deleting');
+		expect(result.error).toContain('Run external_skill_revoke');
+		expect(result.error).toContain(
+			`.swarm/skills/candidates/${candidate.id}.json`,
+		);
+		expect(result.error).toContain('.opencode/skills/generated/');
 		expect(await store.get(candidate.id)).not.toBeNull();
 	});
 
@@ -190,7 +194,7 @@ describe('issue #3967 review guards', () => {
 		await fs.writeFile(recordPath, '{');
 
 		await expect(store.delete(candidate.id)).rejects.toThrow(
-			'Candidate record is malformed; inspect before deletion',
+			'Candidate record is malformed and was kept',
 		);
 		expect(await fs.readFile(recordPath, 'utf8')).toBe('{');
 	});

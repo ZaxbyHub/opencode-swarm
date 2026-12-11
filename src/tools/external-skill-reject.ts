@@ -111,14 +111,18 @@ export const external_skill_reject: ReturnType<typeof createSwarmTool> =
 						error: 'Candidate not found',
 					});
 				}
-				if (
-					candidate.evaluation_verdict === 'promoted' ||
-					candidate.evaluation_verdict === 'revoked'
-				) {
+				if (candidate.evaluation_verdict === 'promoted') {
 					return JSON.stringify({
 						success: false,
 						error:
-							'A promoted or revoked candidate cannot be rejected; revoke a promoted candidate to remove its skill file.',
+							'A promoted candidate cannot be rejected; revoke it to remove its skill file.',
+					});
+				}
+				if (candidate.evaluation_verdict === 'revoked') {
+					return JSON.stringify({
+						success: false,
+						error:
+							'A revoked candidate cannot be rejected; its skill file was already removed and the revoke audit record is kept.',
 					});
 				}
 

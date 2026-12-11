@@ -16,6 +16,7 @@ import type {
 	ExternalSkillCandidate,
 	ExternalSkillsConfig,
 } from '../config/schema.js';
+import { SKILL_FRONTMATTER_READ_BYTES } from '../hooks/skill-scoring.js';
 import {
 	computeArtifactDigest,
 	PROMOTED_ARTIFACT_MAX_BYTES,
@@ -200,12 +201,16 @@ function pathKey(p: string): string {
 	return IS_WIN ? p.toLowerCase() : p;
 }
 
-/** Legacy recovery requires an unambiguous owner in generated frontmatter. */
+/**
+ * Legacy recovery requires an unambiguous owner in generated frontmatter. The
+ * frontmatter window matches the bound promote enforces when it writes the
+ * artifact, so any owner promote could write is recognizable here.
+ */
 function hasLegacyCandidateIdentity(
 	content: string,
 	candidateId: string,
 ): boolean {
-	const lines = content.slice(0, 8192).split(/\r?\n/);
+	const lines = content.slice(0, SKILL_FRONTMATTER_READ_BYTES).split(/\r?\n/);
 	if (lines[0] !== '---') return false;
 	const end = lines.findIndex((line, index) => index > 0 && line === '---');
 	if (end < 0) return false;
@@ -287,6 +292,21 @@ async function readTargetBounded(
 }
 
 /**
+ * A structured target without a recorded hash is a legitimate legacy identity
+ * (the identity service treats it the same way), but with no digest to pin the
+ * bytes it must still name a generated skill artifact: `<slug>/SKILL.md` with
+ * a safe slug directory. Containment under the generated root is enforced
+ * separately for every target.
+ */
+function isHashlessSkillTarget(directory: string, targetPath: string): boolean {
+	const resolved = path.resolve(directory, targetPath.trim());
+	return (
+		path.basename(resolved) === 'SKILL.md' &&
+		SAFE_SLUG_RE.test(path.basename(path.dirname(resolved)))
+	);
+}
+
+/**
  * Resolve every distinct structured promotion identity (#3967). Automatic
  * verdict entries lacking target fields do not describe artifacts. Hashed
  * targets take precedence over legacy target-only entries at the same path.
@@ -344,6 +364,7 @@ function extractLegacySlugsFromHistory(
 ): string[] | null {
 	const slugs: string[] = [];
 	for (const entry of history) {
+		if (!entry) continue;
 		if (
 			entry.verdict === 'promoted' &&
 			entry.reason &&
@@ -503,6 +524,7 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					candidate.evaluation_verdict !== 'promoted' &&
 					!(
 						candidate.evaluation_verdict === 'rejected' &&
+						Array.isArray(candidate.evaluation_history) &&
 						candidate.evaluation_history.some(
 							(entry) => entry.verdict === 'promoted',
 						)
@@ -516,19 +538,41 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 
 				// Refuse an incomplete structured identity rather than stamping
 				// the candidate revoked while one recorded target remains live.
+				// Rejected: an invalid/empty target_path, an invalid hash when one
+				// is present, a hash with no target_path, and a hash-less target
+				// that is not a <slug>/SKILL.md artifact. A target_path with no
+				// hash is a valid legacy identity and stays revocable.
+				const history: unknown = candidate.evaluation_history;
+				if (!Array.isArray(history)) {
+					return JSON.stringify({
+						success: false,
+						error: `Cannot revoke: promotion history is not a list. Candidate and files left unchanged; inspect .swarm/skills/candidates/${candidateId}.json and the generated skill file it names by hand.`,
+					});
+				}
 				const malformedIdentity = candidate.evaluation_history.some((entry) => {
 					if (!entry || typeof entry !== 'object') return true;
 					if (entry.verdict !== 'promoted') return false;
 					const hasPath = entry.target_path !== undefined;
 					const hasHash = entry.promoted_content_hash !== undefined;
+					if (hasPath) {
+						if (
+							typeof entry.target_path !== 'string' ||
+							entry.target_path.trim().length === 0
+						) {
+							return true;
+						}
+						if (
+							!hasHash &&
+							!isHashlessSkillTarget(directory, entry.target_path)
+						) {
+							return true;
+						}
+					}
 					return (
-						(hasPath &&
-							(typeof entry.target_path !== 'string' ||
-								entry.target_path.trim().length === 0)) ||
-						(hasHash &&
-							(!hasPath ||
-								typeof entry.promoted_content_hash !== 'string' ||
-								!HEX64_RE.test(entry.promoted_content_hash)))
+						hasHash &&
+						(!hasPath ||
+							typeof entry.promoted_content_hash !== 'string' ||
+							!HEX64_RE.test(entry.promoted_content_hash))
 					);
 				});
 				if (malformedIdentity) {
@@ -778,6 +822,7 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 						return JSON.stringify({
 							success: false,
 							candidate_id: candidateId,
+							skill_file_removed: removedPaths.length > 0,
 							removed_count: removedPaths.length,
 							removed_paths: removedPaths.slice(0, 16),
 							error:
@@ -793,7 +838,15 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					verdict: 'revoked' as const,
 					timestamp,
 					actor: 'user',
-					reason: `Revoked: ${reason}. ${skillFileRemoved ? 'Skill file removed.' : foreignOwnedPaths.length > 0 ? 'Replacement owner skill file retained.' : 'Skill file was already absent.'}`,
+					reason: `Revoked: ${reason}. ${
+						skillFileRemoved
+							? foreignOwnedPaths.length > 0
+								? 'Skill file removed; replacement owner skill file retained.'
+								: 'Skill file removed.'
+							: foreignOwnedPaths.length > 0
+								? 'Replacement owner skill file retained.'
+								: 'Skill file was already absent.'
+					}`,
 				};
 
 				// Update candidate: set verdict to revoked and append history.

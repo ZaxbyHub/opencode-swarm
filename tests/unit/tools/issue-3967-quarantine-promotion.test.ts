@@ -31,13 +31,16 @@ async function promote(
 	) as Result;
 }
 
-async function seed(directory: string): Promise<ExternalSkillCandidate> {
+async function seed(
+	directory: string,
+	fetchedAt = '2026-12-10T11:59:00.000Z',
+): Promise<ExternalSkillCandidate> {
 	return createExternalSkillStore(directory, { max_candidates: 500 }).add({
 		source_url: 'https://example.com/skill.md',
 		source_type: 'github',
 		publisher: 'fixture-publisher',
 		sha256: createHash('sha256').update(BODY).digest('hex'),
-		fetched_at: '2026-12-10T11:59:00.000Z',
+		fetched_at: fetchedAt,
 		skill_name: 'fixture-skill',
 		skill_body: BODY,
 		risk_flags: [],
@@ -118,5 +121,21 @@ describe('quarantined external skill promotion after revalidation (#3967)', () =
 		expect(updated?.evaluation_history.at(-1)?.original_verdict).toBe(
 			'quarantined',
 		);
+	});
+
+	test('quarantined candidate that fails fresh revalidation is refused', async () => {
+		// 200 days before the frozen clock exceeds ttl_days (90), so the fresh
+		// evaluation quarantines the candidate again. The quarantined starting
+		// verdict must not bypass that gate.
+		const candidate = await seed(directory, '2026-05-24T12:00:00.000Z');
+		const result = await promote(directory, candidate.id, 'stale-quarantine');
+		const store = createExternalSkillStore(directory, { max_candidates: 500 });
+
+		expect(result.success).toBe(false);
+		expect(result.error).toContain('Re-validation failed');
+		expect(await exists(target(directory, 'stale-quarantine'))).toBe(false);
+		const after = await store.get(candidate.id);
+		expect(after?.evaluation_verdict).toBe('quarantined');
+		expect(after?.evaluation_history).toEqual(candidate.evaluation_history);
 	});
 });

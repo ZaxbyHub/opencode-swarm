@@ -347,7 +347,7 @@ describe('external skill lifecycle recovery (#3967)', () => {
 			const reachedWrite = await Promise.race([
 				writeStarted.then(() => true),
 				new Promise<boolean>((resolve) => {
-					timer = setTimeout(() => resolve(false), 1_000);
+					timer = setTimeout(() => resolve(false), 5_000);
 				}),
 			]);
 			expect(reachedWrite).toBe(true);

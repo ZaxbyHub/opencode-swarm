@@ -149,6 +149,9 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 			expect(result.skill_file_removed).toBe(false);
 			expect(result.foreign_owned_files_retained).toBe(1);
 			expect((await store.get(oldId))?.evaluation_verdict).toBe('revoked');
+			expect((await store.get(oldId))?.evaluation_history.at(-1)?.reason).toBe(
+				'Revoked: operator requested removal. Replacement owner skill file retained.',
+			);
 			expect((await store.get(newId))?.evaluation_verdict).toBe('promoted');
 			expect(await fs.readFile(file, 'utf8')).toBe(newBytes);
 			expect(verifyPromotedExternalSkillSync(directory, file)).toEqual({
@@ -271,7 +274,66 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 		const result = await call(directory, oldId);
 		expect(result.success).toBe(false);
 		expect(result.error).toContain('Foreign-owned promotion target changed');
+		expect(result.skill_file_removed).toBe(true);
 		expect((await store.get(oldId))?.evaluation_verdict).toBe('promoted');
 		await expect(fs.stat(oldFile)).rejects.toMatchObject({ code: 'ENOENT' });
+	});
+
+	test('audit reason records both a removed file and a retained replacement', async () => {
+		const oldId = await seed(directory, 'old', 'structured');
+		const newId = await seed(directory, 'new', 'structured');
+		const oldFile = target(directory, 'older-owned-skill');
+		const oldBytes = artifact(oldId);
+		await fs.mkdir(path.dirname(oldFile), { recursive: true });
+		await fs.writeFile(oldFile, oldBytes);
+		const foreignFile = target(directory);
+		await fs.mkdir(path.dirname(foreignFile), { recursive: true });
+		await fs.writeFile(foreignFile, artifact(newId));
+		const store = createExternalSkillStore(directory);
+		await store.update(
+			oldId,
+			{
+				evaluation_history: [
+					{
+						verdict: 'promoted',
+						timestamp: NOW,
+						actor: 'user',
+						target_path: oldFile,
+						promoted_content_hash: computeArtifactDigest(oldBytes),
+					},
+				],
+			},
+			{ expectedVerdict: 'promoted' },
+		);
+
+		const result = await call(directory, oldId);
+		expect(result.success, result.error).toBe(true);
+		expect(result.skill_file_removed).toBe(true);
+		expect((await store.get(oldId))?.evaluation_history.at(-1)?.reason).toBe(
+			'Revoked: operator requested removal. Skill file removed; replacement owner skill file retained.',
+		);
+	});
+
+	test('a null history entry in a sibling record does not block revoke', async () => {
+		const oldId = await seed(directory, 'old', 'structured');
+		const newId = await seed(directory, 'new', 'legacy');
+		const file = target(directory);
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, artifact(newId));
+		const siblingFile = path.join(
+			directory,
+			'.swarm',
+			'skills',
+			'candidates',
+			`${newId}.json`,
+		);
+		const raw = JSON.parse(await fs.readFile(siblingFile, 'utf8'));
+		raw.evaluation_history = [null, ...raw.evaluation_history];
+		await fs.writeFile(siblingFile, JSON.stringify(raw));
+
+		const result = await call(directory, oldId);
+		expect(result.success, result.error).toBe(true);
+		expect(result.foreign_owned_files_retained).toBe(1);
+		expect(await fs.readFile(file, 'utf8')).toBe(artifact(newId));
 	});
 });
