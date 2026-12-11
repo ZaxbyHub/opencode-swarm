@@ -1,5 +1,17 @@
 # Changelog
 
+## [7.207.9](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.8...v7.207.9) (2026-12-11)
+
+
+### Bug Fixes
+
+* **external-skills:** address PR [#4138](https://github.com/ZaxbyHub/opencode-swarm/issues/4138) review findings ([7e8b240](https://github.com/ZaxbyHub/opencode-swarm/commit/7e8b2404df4e470fc00b4b1f220cc7df48eee2b7))
+* **external-skills:** preserve a revoke path for promoted candidates ([d962035](https://github.com/ZaxbyHub/opencode-swarm/commit/d962035f441a9c50a396f7a111ca3dc1a860371a))
+* **lint:** list every supported additional linter in the no-linter error ([211dea1](https://github.com/ZaxbyHub/opencode-swarm/commit/211dea133f8a8b505128e3c99dba672b8510d76e))
+* pre_check_batch lint falls back to additional language linters ([#4142](https://github.com/ZaxbyHub/opencode-swarm/issues/4142)) ([7507d56](https://github.com/ZaxbyHub/opencode-swarm/commit/7507d563d6efc7da5fa1d3af2effa2918899ca2c))
+* **pre-check-batch:** address PR [#4143](https://github.com/ZaxbyHub/opencode-swarm/issues/4143) review findings ([f4ab427](https://github.com/ZaxbyHub/opencode-swarm/commit/f4ab42763e60976151baf9e5df63348fdc33e0f7))
+* **tool-metadata:** keep external-skill descriptions within the architect prompt budget ([d70160c](https://github.com/ZaxbyHub/opencode-swarm/commit/d70160cb5f2478626a873bfad052fb98ef8b4dd1))
+
 ## [7.207.8](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.7...v7.207.8) (2026-12-11)
 
 
