@@ -336,4 +336,45 @@ describe('stale external skill promotion owner recovery (#3967)', () => {
 		expect(result.foreign_owned_files_retained).toBe(1);
 		expect(await fs.readFile(file, 'utf8')).toBe(artifact(newId));
 	});
+
+	test('fails closed with recovery guidance for rejected null history', async () => {
+		const candidateId = await seed(
+			directory,
+			'rejected-null-history',
+			'structured',
+		);
+		const recordPath = path.join(
+			directory,
+			'.swarm',
+			'skills',
+			'candidates',
+			`${candidateId}.json`,
+		);
+		const record = JSON.parse(await fs.readFile(recordPath, 'utf8')) as Record<
+			string,
+			unknown
+		>;
+		record.evaluation_verdict = 'rejected';
+		record.evaluation_history = [null];
+		await fs.writeFile(recordPath, JSON.stringify(record));
+
+		const file = target(directory);
+		const bytes = artifact(candidateId);
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(file, bytes);
+
+		const result = await call(directory, candidateId);
+
+		expect(result.success).toBe(false);
+		expect(result.error).toContain(
+			'promotion history contains malformed entries',
+		);
+		expect(result.error).toContain('manually inspect the candidate record');
+		expect(result.error).not.toContain('Cannot read properties of null');
+		expect(await fs.readFile(file, 'utf8')).toBe(bytes);
+		const unchanged = JSON.parse(
+			await fs.readFile(recordPath, 'utf8'),
+		) as Record<string, unknown>;
+		expect(unchanged.evaluation_verdict).toBe('rejected');
+	});
 });

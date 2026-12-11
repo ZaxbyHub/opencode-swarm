@@ -518,6 +518,20 @@ export const external_skill_revoke: ReturnType<typeof createSwarmTool> =
 					});
 				}
 
+				if (
+					candidate.evaluation_verdict === 'rejected' &&
+					Array.isArray(candidate.evaluation_history) &&
+					candidate.evaluation_history.some(
+						(entry) => !entry || typeof entry !== 'object',
+					)
+				) {
+					return JSON.stringify({
+						success: false,
+						error:
+							'Cannot revoke: promotion history contains malformed entries. Candidate and files left unchanged; manually inspect the candidate record and generated skill files under .opencode/skills/generated/ before recovery.',
+					});
+				}
+
 				// A historical promote-then-reject could strand an approved
 				// artifact. Allow recovery only when promotion history exists.
 				if (
