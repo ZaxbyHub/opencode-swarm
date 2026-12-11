@@ -4284,7 +4284,14 @@ export function dcCollectSegmentOccurrences(
 } {
 	const occurrences: DcSegmentOccurrence[] = [];
 	const neutralizedCommand = neutralizeQuotedHeredocBodies(command);
-	const boundedUnwrap = dcUnwrapWrappersBounded(neutralizedCommand);
+	const neutralizedRaw = neutralizeQuotedHeredocBodies(raw ?? command);
+	const normalizedNeutralizedCommand = command.includes('`')
+		? neutralizedCommand
+		: dcNormalizeCommand(neutralizedCommand);
+	const normalizedSubstitutionSource = dcNormalizeCommand(neutralizedRaw, {
+		keepBackticks: true,
+	});
+	const boundedUnwrap = dcUnwrapWrappersBounded(normalizedNeutralizedCommand);
 	const fail = (
 		at: DcUnwrapDepthFailure['at'],
 		bounded: { shCWithdrawal?: boolean },
@@ -4293,10 +4300,11 @@ export function dcCollectSegmentOccurrences(
 		depthFailure: { at, shCWithdrawal: bounded.shCWithdrawal === true },
 	});
 	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
-	const outerSegments = dcSplitSegments(neutralizedCommand);
+	const outerSegments = dcSplitSegments(normalizedNeutralizedCommand);
 	const candidateSegments = outerSegments;
 
 	const innerSegments = dcSplitSegments(boundedUnwrap.command);
+	const rawCommandSegments = dcSplitSegments(command);
 	const perSegmentBounded = candidateSegments.map((s) =>
 		dcUnwrapWrappersBounded(s),
 	);
@@ -4319,7 +4327,16 @@ export function dcCollectSegmentOccurrences(
 	for (const segment of outerSegments) push(segment, null);
 	for (const segment of innerSegments) push(segment, null);
 	for (const segment of perSegmentUnwrapped) push(segment, null);
-	for (const entry of dcExpandDestructiveSegments(neutralizedCommand, cwd)) {
+	for (const segment of rawCommandSegments) {
+		if (candidateSegments.includes(segment)) continue;
+		for (const body of dcSubstitutionBodies(segment)) {
+			for (const nested of dcSplitSegments(body)) push(nested, 'uncertain');
+		}
+	}
+	for (const entry of dcExpandDestructiveSegments(
+		normalizedNeutralizedCommand,
+		cwd,
+	)) {
 		push(entry.segment, entry.resolveFrom);
 	}
 
@@ -4327,14 +4344,15 @@ export function dcCollectSegmentOccurrences(
 	const procsubCandidates = new Set<string>();
 	for (const segment of outerSegments) {
 		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
-		for (const body of dcSubstitutionBodies(segment)) seeded.set(body, 1);
 	}
 	const procsubCandidateSources = new Set(candidateSegments);
 	for (const segment of procsubCandidateSources) {
 		if (segment.length > 32_768) continue;
 		for (const body of procSubSpanBodies(segment)) procsubCandidates.add(body);
 	}
-	for (const body of dcSubstitutionBodies(command)) seeded.set(body, 1);
+	for (const body of dcSubstitutionBodies(normalizedSubstitutionSource)) {
+		seeded.set(body, 1);
+	}
 	for (const liveSegment of outerSegments) {
 		const unwrapped = dcUnwrapWrappersBounded(liveSegment);
 		if (
@@ -4364,7 +4382,7 @@ export function dcCollectSegmentOccurrences(
 	for (const candidate of procsubCandidates) {
 		if (candidate.length <= 32_768) seeded.set(candidate, 1);
 	}
-	const backtickSource = dcNormalizeCommand(raw ?? command, {
+	const backtickSource = dcNormalizeCommand(neutralizedRaw, {
 		keepBackticks: true,
 	});
 	for (const body of dcSubstitutionBodies(backtickSource)) seeded.set(body, 1);
@@ -4394,21 +4412,13 @@ export function dcCollectSegmentOccurrences(
 		}
 		const bodies = [
 			...dcSubstitutionBodies(candidate),
-			...procSubSpanBodies(
-				candidateSegments.includes(candidate)
-					? neutralizeQuotedHeredocBodies(candidate)
-					: candidate,
-			),
+			...procSubSpanBodies(candidate),
 		];
 		for (const entry of dcExpandDestructiveSegments(candidate, cwd))
 			bodies.push(entry.segment);
 		for (const segment of dcSplitSegments(candidate)) {
 			for (const body of dcCmdStatementPrefixBodies(segment)) {
 				push(body, 'uncertain');
-				if (/^\s*(?:new-item|ni)\b/i.test(body)) {
-					const block = dcCheckJunctionCreation(body, cwd, commandOptions);
-					if (block) push(block, 'uncertain');
-				}
 			}
 		}
 		for (const body of bodies) {
@@ -4632,10 +4642,10 @@ export function dcCheckJunctionCreation(
 				...(targetDirectory ? [targetDirectory] : []),
 			];
 			if (targets.length === 0)
-				return dcUnresolvableLinkTargetReason('Symlink', 'ln', 'unknown', cwd);
+				return dcUnresolvableLinkTargetReason('Symlink', 'cp', 'unknown', cwd);
 			for (const target of targets) {
 				if (dcLinkTargetUnprovable(target))
-					return dcUnresolvableLinkTargetReason('Symlink', 'ln', target, cwd);
+					return dcUnresolvableLinkTargetReason('Symlink', 'cp', target, cwd);
 				const resolved = path.resolve(cwd, target);
 				const rel = path.relative(cwd, resolved);
 				if (rel.startsWith('..') || path.isAbsolute(rel)) {
@@ -5936,7 +5946,7 @@ function dcUnverifiableNewItemReason(why: string, cwd: string): string {
  */
 function dcUnresolvableLinkTargetReason(
 	linkKind: 'Junction/symlink' | 'Symlink',
-	verb: 'mklink' | 'New-Item' | 'ln',
+	verb: 'mklink' | 'New-Item' | 'ln' | 'cp',
 	target: string,
 	cwd: string,
 ): string {
