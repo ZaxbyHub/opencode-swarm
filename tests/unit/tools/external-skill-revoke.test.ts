@@ -207,7 +207,11 @@ describe('external_skill_revoke', () => {
 			'SKILL.md',
 		);
 		await fs.mkdir(path.dirname(skillPath), { recursive: true });
-		await fs.writeFile(skillPath, 'skill content', 'utf-8');
+		await fs.writeFile(
+			skillPath,
+			`---\npromoted_from: external-skill-candidate\ncandidate_id: ${candidate.id}\n---\nskill content`,
+			'utf-8',
+		);
 
 		const result = JSON.parse(
 			await callTool(
@@ -440,7 +444,7 @@ describe('external_skill_revoke', () => {
 
 		// The tool must return an error because the slug cannot be extracted
 		expect(result.success).toBe(false);
-		expect(result.error).toContain('unable to determine the skill slug');
+		expect(result.error).toContain('invalid legacy skill slug');
 		expect(retireCalled).toBe(false);
 	});
 

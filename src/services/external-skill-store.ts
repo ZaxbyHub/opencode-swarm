@@ -14,7 +14,8 @@
  * Invariants:
  *   - Candidate IDs are UUID v4 (cryptographically random), never derived from
  *     user input, to prevent path-traversal attacks.
- *   - `passed`, `promoted`, and `revoked` candidates are NEVER evicted.
+ *   - `passed`, `promoted`, `revoked`, and rejected candidates with promotion
+ *     history are NEVER evicted.
  *   - The store directory is derived from the injected `directory` parameter
  *     (typically `ctx.directory`); no `process.cwd()` calls.
  */
@@ -89,12 +90,15 @@ export interface ExternalSkillStore {
 		patch: ExternalSkillCandidatePatch,
 		options?: UpdateOptions,
 	): Promise<ExternalSkillCandidate | null>;
-	/** Remove a candidate file. Returns `true` if the file existed and was deleted. */
+	/**
+	 * Remove a candidate file. Returns `true` if the file existed and was
+	 * deleted. Throws `CandidatePromotionHistoryError` when the record still
+	 * identifies a promoted artifact that has not been revoked.
+	 */
 	delete(id: string): Promise<boolean>;
 	/**
-	 * Evict the oldest `pending` or `rejected` candidates when the store
-	 * exceeds `max_candidates`.  Never evicts `passed`, `promoted`, or
-	 * `revoked` candidates.  Returns the number of evicted files.
+	 * Evict the oldest `pending` or unpromoted `rejected` candidates when the
+	 * store exceeds `max_candidates`. Returns the number of evicted files.
 	 */
 	evictIfNeeded(): Promise<number>;
 }
@@ -122,6 +126,35 @@ const EVICTABLE_VERDICTS = new Set<ExternalSkillCandidateEvaluationVerdict>([
  */
 function isValidCandidateId(id: string): boolean {
 	return UUID_RE.test(id);
+}
+
+/** Keep rejected records available when they still identify promoted files. */
+function isEvictableCandidate(candidate: ExternalSkillCandidate): boolean {
+	if (!EVICTABLE_VERDICTS.has(candidate.evaluation_verdict)) return false;
+	return !hasPromotionHistory(candidate);
+}
+
+function hasPromotionHistory(candidate: ExternalSkillCandidate): boolean {
+	// Parsed on-disk records are not schema-validated here. Unknown history
+	// must fail closed so eviction and deletion cannot discard recovery data.
+	// The current verdict is independent evidence: a promoted record with a
+	// missing or empty history must still be retained for artifact recovery.
+	if (candidate.evaluation_verdict === 'promoted') return true;
+	if (!Array.isArray(candidate.evaluation_history)) return true;
+	return candidate.evaluation_history.some((entry) => {
+		switch (entry?.verdict) {
+			case 'pending':
+			case 'in_review':
+			case 'quarantined':
+			case 'passed':
+			case 'rejected':
+			case 'revoked':
+				return false;
+			default:
+				// Promoted and every unknown/corrupt entry retain the record.
+				return true;
+		}
+	});
 }
 
 /**
@@ -171,6 +204,13 @@ export const _internals = {
 /** Options for `ExternalSkillStore.update`. */
 export interface UpdateOptions {
 	/**
+	 * Require the current verdict to match this value after the store has
+	 * acquired the candidate lock and re-read the record. This is a
+	 * compare-and-set guard for lifecycle transitions that must not apply to a
+	 * stale caller snapshot.
+	 */
+	expectedVerdict?: ExternalSkillCandidateEvaluationVerdict;
+	/**
 	 * Byte cap applied to the ACTUAL merged candidate serialization
 	 * (`JSON.stringify(updated, null, '\t')`, UTF-8) immediately before the
 	 * atomic write. When the merged record exceeds the cap, update() throws
@@ -194,6 +234,37 @@ export class RecordTooLargeError extends Error {
 			`candidate record after merge is ${byteLength} bytes, exceeding the ${maxRecordBytes}-byte bound`,
 		);
 		this.name = 'RecordTooLargeError';
+	}
+}
+
+/**
+ * Typed refusal from `update({ expectedVerdict })` when a lifecycle
+ * transition's guarded verdict changed before the locked read-modify-write.
+ * The record is left untouched.
+ */
+export class CandidateVerdictMismatchError extends Error {
+	constructor(
+		public readonly candidateId: string,
+		public readonly expectedVerdict: ExternalSkillCandidateEvaluationVerdict,
+		public readonly actualVerdict: ExternalSkillCandidateEvaluationVerdict,
+	) {
+		super(
+			`candidate ${candidateId} has verdict '${actualVerdict}', expected '${expectedVerdict}'`,
+		);
+		this.name = 'CandidateVerdictMismatchError';
+	}
+}
+
+/** Refusal when deleting a record would lose an unrevoked promoted target. */
+export class CandidatePromotionHistoryError extends Error {
+	constructor(
+		public readonly candidateId: string,
+		public readonly verdict: ExternalSkillCandidateEvaluationVerdict,
+	) {
+		super(
+			`candidate ${candidateId} has promoted skill history and verdict '${verdict}'; revoke the promoted artifact before deleting its record`,
+		);
+		this.name = 'CandidatePromotionHistoryError';
 	}
 }
 
@@ -426,6 +497,16 @@ export function createExternalSkillStore(
 		if (existing === null) {
 			return null;
 		}
+		if (
+			options?.expectedVerdict !== undefined &&
+			existing.evaluation_verdict !== options.expectedVerdict
+		) {
+			throw new CandidateVerdictMismatchError(
+				id,
+				options.expectedVerdict,
+				existing.evaluation_verdict,
+			);
+		}
 
 		const updated = applyCandidatePatch(existing, patch);
 
@@ -460,10 +541,41 @@ export function createExternalSkillStore(
 		// write that RESURRECTS the record. The unlink is inlined under the
 		// lock (not routed through the public locked deleteCandidate) so
 		// eviction below never re-enters the same non-reentrant lock.
-		return withCandidateLock(id, () => deleteLocked(filePath));
+		return withCandidateLock(id, () => deleteLocked(id, filePath));
 	}
 
-	async function deleteLocked(filePath: string): Promise<boolean> {
+	async function deleteLocked(id: string, filePath: string): Promise<boolean> {
+		let raw: string;
+		try {
+			raw = await _internals.fs.readFile(filePath, 'utf-8');
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+			throw err;
+		}
+		let current: ExternalSkillCandidate;
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (
+				parsed === null ||
+				typeof parsed !== 'object' ||
+				Array.isArray(parsed)
+			) {
+				throw new Error('Invalid candidate record');
+			}
+			current = parsed as ExternalSkillCandidate;
+		} catch {
+			// get() returns null for malformed JSON; deletion must preserve the
+			// raw record because it may be the only recovery evidence.
+			throw new Error(
+				`Candidate record is malformed and was kept; inspect ${filePath} (and any generated skill file under .opencode/skills/generated/ it names) by hand before deleting it`,
+			);
+		}
+		if (
+			hasPromotionHistory(current) &&
+			current.evaluation_verdict !== 'revoked'
+		) {
+			throw new CandidatePromotionHistoryError(id, current.evaluation_verdict);
+		}
 		try {
 			await _internals.fs.unlink(filePath);
 			return true;
@@ -504,7 +616,7 @@ export function createExternalSkillStore(
 
 		// Collect evictable candidates sorted by fetched_at ascending (oldest first).
 		const evictable = all
-			.filter((c) => EVICTABLE_VERDICTS.has(c.evaluation_verdict))
+			.filter(isEvictableCandidate)
 			.sort((a, b) =>
 				a.fetched_at < b.fetched_at ? -1 : a.fetched_at > b.fetched_at ? 1 : 0,
 			);
@@ -523,10 +635,13 @@ export function createExternalSkillStore(
 			const deleted = await withCandidateLock(candidate.id, async () => {
 				const current = await get(candidate.id);
 				if (current === null) return false;
-				if (!EVICTABLE_VERDICTS.has(current.evaluation_verdict)) {
+				if (!isEvictableCandidate(current)) {
 					return false;
 				}
-				return deleteLocked(candidateFilePath(storePath, candidate.id)!);
+				return deleteLocked(
+					candidate.id,
+					candidateFilePath(storePath, candidate.id)!,
+				);
 			});
 			if (deleted) {
 				evicted++;

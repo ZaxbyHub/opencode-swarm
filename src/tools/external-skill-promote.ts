@@ -29,6 +29,7 @@ import {
 } from '../services/external-skill-identity.js';
 import {
 	applyCandidatePatch,
+	CandidateVerdictMismatchError,
 	createExternalSkillStore,
 } from '../services/external-skill-store.js';
 import { evaluateCandidate } from '../services/external-skill-validator.js';
@@ -496,6 +497,12 @@ export const external_skill_promote: ReturnType<typeof createSwarmTool> =
 						error: 'Candidate must be evaluated before promotion',
 					});
 				}
+				// The initial gate admits exactly these two states. A quarantined
+				// candidate must also pass the fresh evaluation below before any
+				// artifact is written; the locked store update must still compare
+				// against the state this caller actually reviewed.
+				const allowedInitialVerdict: 'passed' | 'quarantined' =
+					candidate.evaluation_verdict;
 
 				// FB-106 — every candidate field interpolated into the artifact
 				// frontmatter is refused when it carries CR/LF or any other
@@ -786,10 +793,24 @@ export const external_skill_promote: ReturnType<typeof createSwarmTool> =
 				let updatedRecord: ExternalSkillCandidate | null;
 				try {
 					updatedRecord = await store.update(candidateId, promotionPatch, {
+						expectedVerdict: allowedInitialVerdict,
 						maxRecordBytes: PROMOTION_RECORD_MAX_BYTES,
 					});
 				} catch (updateErr) {
-					await cleanupOrphanedArtifact(targetPath, skillMarkdown);
+					const cleaned = await cleanupOrphanedArtifact(
+						targetPath,
+						skillMarkdown,
+					);
+					if (updateErr instanceof CandidateVerdictMismatchError) {
+						return JSON.stringify({
+							success: false,
+							error: `Failed to promote candidate: its verdict changed from '${updateErr.expectedVerdict}' to '${updateErr.actualVerdict}' before the promotion record could be written. ${
+								cleaned
+									? 'The just-written artifact was removed.'
+									: `The just-written artifact could not be confirmed removed; inspect ${targetPath}.`
+							}`,
+						});
+					}
 					throw updateErr;
 				}
 				if (updatedRecord === null) {

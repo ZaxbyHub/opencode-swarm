@@ -2853,9 +2853,9 @@ When `curation_enabled: true`, the architect agent gains access to 7 tools:
 | `external_skill_list` | List candidates in the quarantine store |
 | `external_skill_inspect` | Inspect a specific candidate by ID |
 | `external_skill_promote` | Promote a validated candidate to an active generated skill |
-| `external_skill_reject` | Reject a candidate after evaluation |
-| `external_skill_delete` | Delete a candidate from the quarantine store |
-| `external_skill_revoke` | Revoke a previously promoted skill |
+| `external_skill_reject` | Reject a candidate after evaluation (promoted and revoked candidates are refused; revoke a promoted candidate instead) |
+| `external_skill_delete` | Delete a candidate from the quarantine store (records with unrevoked promotion history, malformed history, or unparseable JSON are kept and refused) |
+| `external_skill_revoke` | Revoke a previously promoted skill, including a rejected candidate with promotion history; refuses malformed or unverifiable promotion identities and leaves the record unchanged |
 
 **Example** — Enable external skill curation with a URL source:
 
