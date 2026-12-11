@@ -41,6 +41,9 @@ restart — applies the configured value; it is not a claim of live hot-reload.
 - v1 hosts are unchanged: `getAgentConfigs` still strips primary models, and the
   extra hooks field is ignored.
 - v2 agents without an explicit pin register exactly as before (no model).
+- An explicit `agents.*.variant` that has no mappable model has no v2 carrier
+  either (`variant` lives only inside `Agent.Info.model`), so it emits its own
+  bounded `unmappable-variant` warning rather than disappearing.
 - A model-only pin without a provider (`"gpt-4o"`, or an empty half such as
   `/gpt-4o`) cannot be represented in `Agent.Info.model`, which requires a
   non-empty `providerID` and id; it stays unmapped rather than inventing a
@@ -50,12 +53,14 @@ restart — applies the configured value; it is not a claim of live hot-reload.
 
 ## Verification
 
-- New unit family split across `tests/unit/host/v2/agent-model-pin-4129.test.ts` and `tests/unit/host/v2/agent-model-pin-transitions-4129.test.ts` (15 tests, each file under the 500-line cap):
+- New unit family split across `tests/unit/host/v2/agent-model-pin-4129.test.ts` and `tests/unit/host/v2/agent-model-pin-transitions-4129.test.ts` (17 tests, each file under the 500-line cap):
   pinned primary, unpinned primary, subagent pin, explicit and embedded
   variants, explicit-only pin resolution (blank/multi-swarm), pin removal for
   primary and subagent, unmappable-value transitions, host-owned and
   host-rebuilt model preservation, pin-only refresh with reload idempotence,
-  and the unmappable-pin warning with its owner/value dedupe.
+  the unmappable-pin warning with its owner/value dedupe, the model-less-variant
+  warning, and the pin-less-rebuild guard that keeps live pins from being
+  erased.
 - Acceptance checks (frozen before the fix) exercised the real plugin
   `server()` boot, the real `buildV2RegistrationTables` rebuild source, and a
   real config-file edit.

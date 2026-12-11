@@ -274,9 +274,17 @@ export interface V2SetupDependencies {
 	 * refresh the registration tables. `undefined` -> the adapter registers
 	 * no rebuild source (registration refresh stays a no-op).
 	 */
+	/**
+	 * Issue #4129 review IR-7: the production seam declares the pin map it now
+	 * depends on. The refresh treats an ABSENT map as 'keep the live pins', so a
+	 * narrower implementation would silently freeze pins forever — requiring the
+	 * field here makes that unrepresentable at the injection point while
+	 * V2RegistrationTables stays permissive for other implementers.
+	 */
 	buildV2RegistrationTables?: (directory: string) => Promise<{
 		agentTable: Record<string, unknown>;
 		commandTable: Record<string, unknown>;
+		agentModelPins: Record<string, string>;
 	}>;
 }
 
