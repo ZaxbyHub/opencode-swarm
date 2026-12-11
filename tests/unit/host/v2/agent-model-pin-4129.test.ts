@@ -88,6 +88,11 @@ function makeHarness(seed: Captured[] = []) {
 	return {
 		ctx,
 		agent: (id: string) => agents.get(id),
+		setModel: (id: string, model: CapturedModel) => {
+			const existing = agents.get(id) ?? { id };
+			existing.model = { ...model };
+			agents.set(id, existing);
+		},
 		replayTransform: () => transform?.(editor),
 		reloads: () => reloads,
 	};
@@ -418,6 +423,65 @@ describe('#4129 pin resolution and transitions', () => {
 		expect((await register('owner-b', 'modelonly')).length).toBe(1);
 		// Same owner, CHANGED value: the new configured value must be visible.
 		expect((await register('owner-a', 'othermodelonly')).length).toBe(1);
+	});
+	test('a pin removal leaves a host-rebuilt model untouched', async () => {
+		const dir = trackedMkdtemp('swarm-4129-rebuild-');
+		const pinned = { agents: { architect: { model: 'acme/pinned-arch' } } };
+		const table = tableFor(pinned, dir);
+		const h = makeHarness();
+		const hooks = {
+			config: async (cfg: Record<string, unknown>) => {
+				cfg.agent = table;
+			},
+			agentModelPins: { architect: 'acme/pinned-arch' },
+		};
+		registerV2ConfigRebuildSource(async () => ({
+			agentTable: table,
+			commandTable: {},
+			agentModelPins: {},
+		}));
+		await registerV2AgentsAndCommands(h.ctx as never, hooks as never, dir, []);
+		expect(h.agent('architect')?.model?.id).toBe('pinned-arch');
+
+		// The host rebuilt the agent from its base and replayed transforms with
+		// the host's own model: the pin removal must not wipe it.
+		h.setModel('architect', { providerID: 'host', id: 'host-pick' });
+		await deferredV2RefreshRegistrations(
+			h.ctx as never,
+			hooks as never,
+			dir,
+			[],
+		);
+		h.replayTransform();
+
+		expect(h.agent('architect')?.model).toEqual({
+			providerID: 'host',
+			id: 'host-pick',
+		});
+	});
+
+	test('a pin with an empty provider or model id is unmappable and warned', async () => {
+		const dir = trackedMkdtemp('swarm-4129-empty-id-');
+		const table = tableFor({ agents: {} }, dir);
+		for (const pin of ['/gpt-4o', 'acme/']) {
+			clearDeferredWarnings();
+			const h = makeHarness();
+			await registerV2AgentsAndCommands(
+				h.ctx as never,
+				{
+					config: async (cfg: Record<string, unknown>) => {
+						cfg.agent = table;
+					},
+					agentModelPins: { explorer: pin },
+				} as never,
+				dir,
+				[],
+			);
+			expect(h.agent('explorer')?.model).toBeUndefined();
+			expect(
+				getDeferredWarnings().some((w) => w.includes('unmappable model pin')),
+			).toBe(true);
+		}
 	});
 	test('a pin-only change reloads once and applies the new pin; a no-op does not reload', async () => {
 		const dir = trackedMkdtemp('swarm-4129-refresh-');

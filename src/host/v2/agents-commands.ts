@@ -134,12 +134,15 @@ interface V2RegistrationSnapshot {
 	 */
 	agentModelPins: Record<string, string>;
 	/**
-	 * Issue #4129 ownership record: generated agent names whose `model` the
-	 * plugin itself wrote. Only these may be cleared when a pin disappears, so
-	 * a host-owned model is never touched and a refreshed subagent default is
-	 * never erased.
+	 * Issue #4129 ownership record: for each generated agent name, the exact
+	 * model value this plugin wrote. Only that value may be cleared when a pin
+	 * disappears — a host-config model (for example after the host rebuilt the
+	 * agent from its base and replayed transforms) is left untouched.
 	 */
-	pinnedNames: Set<string>;
+	appliedModels: Map<
+		string,
+		{ providerID: string; id: string; variant?: string }
+	>;
 	dirtyAgent: boolean;
 	dirtyCommand: boolean;
 }
@@ -487,17 +490,21 @@ export function mapV1AgentToV2(
 	}
 	if (typeof config.model === 'string' && config.model.includes('/')) {
 		const separator = config.model.indexOf('/');
-		info.model = {
-			providerID: config.model.slice(0, separator),
-			id: config.model.slice(separator + 1),
-		};
-		// Issue #4129: the v2 Agent.Info.model carries `variant?: string`
-		// (src/host/v2/types.ts). The v1 table row already holds the EFFECTIVE
-		// variant for both an explicit `agents.*.variant` and a legacy embedded
-		// `provider/model/high` pin (createAgents auto-splits it), so mapping
-		// this one field preserves configured reasoning effort on v2.
-		if (typeof config.variant === 'string' && config.variant.length > 0) {
-			info.model.variant = config.variant;
+		const providerID = config.model.slice(0, separator);
+		const modelID = config.model.slice(separator + 1);
+		// Issue #4129 review FC-4: "/gpt-4o" and "acme/" parse to an empty
+		// provider or id. The v2 shape requires both, so treat them as
+		// unmappable (the transform warns) instead of registering an empty id.
+		if (providerID.length > 0 && modelID.length > 0) {
+			// Issue #4129: the v2 Agent.Info.model carries `variant?: string`
+			// (src/host/v2/types.ts). The v1 table row already holds the EFFECTIVE
+			// variant for both an explicit `agents.*.variant` and a legacy embedded
+			// `provider/model/high` pin (createAgents auto-splits it), so mapping
+			// this one field preserves configured reasoning effort on v2.
+			info.model = { providerID, id: modelID };
+			if (typeof config.variant === 'string' && config.variant.length > 0) {
+				info.model.variant = config.variant;
+			}
 		}
 	}
 	// #2910 W2: the v1 `permission` block is the ONLY enforceable tool-gating
@@ -935,7 +942,7 @@ export async function registerV2AgentsAndCommands(
 		// map, and the transform reads the snapshot (never the init closure), so
 		// the host's post-reload re-run applies the fresh pins.
 		agentModelPins: { ...(hooks.agentModelPins ?? {}) },
-		pinnedNames: new Set<string>(),
+		appliedModels: new Map(),
 		dirtyAgent: false,
 		dirtyCommand: false,
 	};
@@ -1015,14 +1022,28 @@ export async function registerV2AgentsAndCommands(
 						// plugin wrote. That keeps a host-owned model untouched and a
 						// refreshed subagent default intact while still removing a
 						// stale plugin-applied pin.
-						if (
-							registrationSnapshot.agentModelPins[name] !== undefined &&
-							mapped.model !== undefined
-						) {
-							registrationSnapshot.pinnedNames.add(name);
-						} else if (registrationSnapshot.pinnedNames.delete(name)) {
-							if (mapped.model === undefined) {
-								agent.model = undefined;
+						const pinnedModel = registrationSnapshot.agentModelPins[name];
+						if (pinnedModel !== undefined && mapped.model !== undefined) {
+							registrationSnapshot.appliedModels.set(name, {
+								...mapped.model,
+							});
+						} else {
+							const applied = registrationSnapshot.appliedModels.get(name);
+							if (applied !== undefined) {
+								registrationSnapshot.appliedModels.delete(name);
+								// Clear ONLY the value this plugin wrote. A model the host
+								// put there (including a rebuilt base after a reload) must
+								// survive a pin removal untouched.
+								const current = agent.model;
+								if (
+									mapped.model === undefined &&
+									current !== undefined &&
+									current.providerID === applied.providerID &&
+									current.id === applied.id &&
+									current.variant === applied.variant
+								) {
+									agent.model = undefined;
+								}
 							}
 						}
 					});
