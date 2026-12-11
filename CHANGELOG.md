@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.207.8](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.7...v7.207.8) (2026-12-11)
+
+
+### Bug Fixes
+
+* **skills:** ensure bundled mode workflows are ready before mode entry ([cf42be2](https://github.com/ZaxbyHub/opencode-swarm/commit/cf42be2fc8650323cfa7155a43de04384b332dcc))
+
 ## [7.207.7](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.6...v7.207.7) (2026-12-11)
 
 
