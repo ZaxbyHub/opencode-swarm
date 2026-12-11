@@ -50,7 +50,7 @@ restart — applies the configured value; it is not a claim of live hot-reload.
 
 ## Verification
 
-- New unit family `tests/unit/host/v2/agent-model-pin-4129.test.ts` (14 tests):
+- New unit family split across `tests/unit/host/v2/agent-model-pin-4129.test.ts` and `tests/unit/host/v2/agent-model-pin-transitions-4129.test.ts` (15 tests, each file under the 500-line cap):
   pinned primary, unpinned primary, subagent pin, explicit and embedded
   variants, explicit-only pin resolution (blank/multi-swarm), pin removal for
   primary and subagent, unmappable-value transitions, host-owned and
