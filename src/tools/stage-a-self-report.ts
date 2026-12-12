@@ -195,13 +195,24 @@ export async function reportToolSideStageA(
 		// mutation it should have carried — the wedge then heals on this very
 		// gate run instead of demanding a fresh coder round or a human
 		// /swarm recover.
+		//
+		// #4166: the same heal now covers the terminal-booking shape
+		// (`background-coder-terminal:<eventId>`): a background coder round
+		// whose terminal landed as stale/error AFTER real committed work.
+		// The completion observer's failed-terminal arm books the retry
+		// accounting (dispatch_no_mutation) but the ingestion-side
+		// settlement never ran, so until this extension the task wedged
+		// exactly like the mis-settled shape — human-only /swarm recover
+		// (field: 2026-12-12 task 3.6.1: commit landed, record flipped
+		// stale, no coderSettlement, no requirements receipt).
 		let effectiveSnapshot = snapshot;
 		if (
 			verdict.kind === 'pass' &&
 			snapshot.state === 'idle' &&
 			snapshot.lastOutcome === 'dispatch_no_mutation' &&
 			typeof snapshot.lastTransitionId === 'string' &&
-			snapshot.lastTransitionId.startsWith('background-coder:')
+			(snapshot.lastTransitionId.startsWith('background-coder:') ||
+				snapshot.lastTransitionId.startsWith('background-coder-terminal:'))
 		) {
 			const reconciled = await reconcileMisSettledBackgroundMutation(
 				input.directory,
@@ -298,12 +309,20 @@ export async function reportToolSideStageA(
 
 /**
  * Reconcile a mis-settled background coder completion: the last workflow
- * transition is a `background-coder:*` `dispatch_no_mutation`, but the
+ * transition is a `background-coder:*` `dispatch_no_mutation` — or, since
+ * #4166, the terminal-booking shape `background-coder-terminal:<eventId>`
+ * the completion observer's failed/stale-terminal arm writes — but the
  * delegation record's baseline re-derived with the fixed directory-aware
  * attribution shows real in-scope changes. Records the accepted mutation the
  * completion should have carried and returns the updated snapshot — or null
  * when nothing reconciles (record missing, later dispatch exists, baseline
  * unreadable, or genuinely no in-scope change). Fail-open, never throws.
+ *
+ * Record resolution by shape: the settlement shape keys on the correlationId
+ * embedded in the transition id; the terminal-booking shape keys on the
+ * terminal event id the observer processed, matched against the record's
+ * own `terminalResult.eventId` (the durable identity of the terminal that
+ * produced the booking).
  */
 async function reconcileMisSettledBackgroundMutation(
 	directory: string,
@@ -312,16 +331,22 @@ async function reconcileMisSettledBackgroundMutation(
 	input: ToolSideStageAInput,
 ): Promise<ReturnType<typeof getTaskWorkflowSnapshot> | null> {
 	try {
-		const correlationId = snapshot.lastTransitionId!.slice(
-			'background-coder:'.length,
-		);
+		const lastTransitionId = snapshot.lastTransitionId!;
 		const taskRecords = readDelegations(directory).filter(
 			(record) =>
 				record.evidenceTaskId === taskId || record.planTaskId === taskId,
 		);
-		const record = taskRecords.find(
-			(candidate) => candidate.correlationId === correlationId,
-		);
+		const record = lastTransitionId.startsWith('background-coder-terminal:')
+			? taskRecords.find(
+					(candidate) =>
+						candidate.terminalResult?.eventId ===
+						lastTransitionId.slice('background-coder-terminal:'.length),
+				)
+			: taskRecords.find(
+					(candidate) =>
+						candidate.correlationId ===
+						lastTransitionId.slice('background-coder:'.length),
+				);
 		if (!record?.taskChangeContext) return null;
 		// Only the LATEST dispatch for the task may reconcile: a later
 		// delegation (in flight or completed) owns the working tree now.
@@ -343,12 +368,12 @@ async function reconcileMisSettledBackgroundMutation(
 			type: 'accepted_mutation',
 			agentType: 'coder',
 			expectedGeneration: snapshot.generation,
-			transitionId: `background-coder-reconcile:${correlationId}`,
+			transitionId: `background-coder-reconcile:${record.correlationId}`,
 		});
 		emitDurableAttributionAdvisory(
 			input.sessionID,
 			`${directory}\u0000stage-a-reconciled`,
-			`STAGE A RECONCILED for task ${taskId}: its last background coder completion had been mis-settled as dispatch_no_mutation (the pre-fix directory-scope attribution bug); ${attributed.length} changed file(s) under the declared scope are now recorded as the accepted mutation, and this green pre_check_batch records stage_a_passed. No /swarm recover or fresh coder round needed.`,
+			`STAGE A RECONCILED for task ${taskId}: its last background coder completion had been mis-settled as dispatch_no_mutation (settlement shape: the pre-fix directory-scope attribution bug; terminal shape #4166: a stale/errored terminal after real committed work whose settlement never ran); ${attributed.length} changed file(s) under the declared scope are now recorded as the accepted mutation, and this green pre_check_batch records stage_a_passed. No /swarm recover or fresh coder round needed.`,
 		);
 		return getTaskWorkflowSnapshot(updated);
 	} catch (error) {
