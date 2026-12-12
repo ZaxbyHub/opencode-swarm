@@ -447,7 +447,7 @@ export function createMessagesTransformHandler(ctx: MessagesTransformContext) {
 					if (configDiffers) {
 						pushAdvisory(
 							session,
-							`MODEL CONFIG NOTE: your config pins the architect to "${configuredArchitect}", but the UI has "${observedFull}" active. The UI selection wins for the primary/architect role (its configured model is intentionally not applied), so this difference is expected — switch the UI model if you meant to run "${configuredArchitect}".`,
+							`MODEL CONFIG NOTE: your config pins the architect to "${configuredArchitect}", but the UI has "${observedFull}" active. On OpenCode 1 the UI selection wins for the primary/architect role (the configured model is not applied there); on OpenCode 2 a mappable explicit pin (a provider/model value) IS registered as Agent.Info.model, so a difference may mean the host did not apply it (it can also mean you picked another model in the UI) — switch the UI model if you meant to run "${configuredArchitect}".`,
 						);
 						session.configModelAdvisoryDone = true;
 					}

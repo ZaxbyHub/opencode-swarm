@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.10",
+  "tagCommit": "7e4b3bbdeb50a378a12de59ea2bc974e5970b65a",
+  "targetCommitish": "7e4b3bbdeb50a378a12de59ea2bc974e5970b65a",
+  "releaseBodySha256": "a45c1ed5876af96c12638f63620b83a1852a8775b6131d0b3cd8e179be8f47c1",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/external-skill-revoke-null-history.md",
+      "sha256": "b1e53e67a260b9fb7ac5ba359cb4b176058642d8c5045d95079b8ae0ff6eca59"
+    }
+  ]
+}

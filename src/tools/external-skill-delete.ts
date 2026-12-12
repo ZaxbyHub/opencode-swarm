@@ -1,9 +1,9 @@
 /**
  * external_skill_delete — Delete an external skill candidate from the quarantine store.
  *
- * Removes a candidate by ID.  If the candidate was previously promoted, the
- * promoted skill in `.opencode/skills/generated/` is NOT affected — it must be
- * separately retired or revoked.  Returns a disabled message when
+ * Removes a candidate by ID. A record with unrevoked promotion history is
+ * retained so its generated skill can still be removed through revoke.
+ * Returns a disabled message when
  * external_skills.curation_enabled is false.
  *
  * Uses an `_internals` DI seam for testability — no `mock.module` leakage.
@@ -12,7 +12,10 @@
 import { z } from 'zod';
 import { loadPluginConfig } from '../config/loader.js';
 import type { ExternalSkillsConfig } from '../config/schema.js';
-import { createExternalSkillStore } from '../services/external-skill-store.js';
+import {
+	CandidatePromotionHistoryError,
+	createExternalSkillStore,
+} from '../services/external-skill-store.js';
 import { createSwarmTool } from './create-tool.js';
 
 // ---------------------------------------------------------------------------
@@ -40,7 +43,7 @@ const DISABLED_MESSAGE =
 export const external_skill_delete: ReturnType<typeof createSwarmTool> =
 	createSwarmTool({
 		description:
-			'Delete an external skill candidate from the quarantine store. If the candidate was promoted, the promoted skill in .opencode/skills/generated/ remains unless separately retired or revoked. Returns a disabled message when external_skills.curation_enabled is false.',
+			'Delete an external skill candidate from the quarantine store. Candidates with unrevoked promotion history must be revoked first so generated skill files keep a removal path. Returns a disabled message when external_skills.curation_enabled is false.',
 		args: {
 			candidate_id: z
 				.string()
@@ -104,6 +107,12 @@ export const external_skill_delete: ReturnType<typeof createSwarmTool> =
 					deleted: true,
 				});
 			} catch (err) {
+				if (err instanceof CandidatePromotionHistoryError) {
+					return JSON.stringify({
+						success: false,
+						error: `Candidate has promotion history and its record was kept. Run external_skill_revoke for this candidate first. If revoke also refuses it (for example an unreadable or unrecognized promotion history), inspect the record at .swarm/skills/candidates/${candidateId}.json and the generated skill file it names under .opencode/skills/generated/ by hand, remove the owned skill file yourself, then remove the record file.`,
+					});
+				}
 				const message = err instanceof Error ? err.message : 'Unknown error';
 				return JSON.stringify({
 					success: false,

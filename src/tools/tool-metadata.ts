@@ -1074,7 +1074,7 @@ export const TOOL_METADATA = {
 	},
 	external_skill_revoke: {
 		description:
-			'Revoke a previously promoted external skill. Returns a disabled message when external_skills.curation_enabled is false.',
+			'Revoke a promoted (or rejected-with-history) external skill. Returns a disabled message when external_skills.curation_enabled is false.',
 		agents: [],
 	},
 	epic_next_wave: {

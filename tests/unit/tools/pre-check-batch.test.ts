@@ -9,6 +9,7 @@ import {
 	pre_check_batch,
 	runPreCheckBatch,
 } from '../../../src/tools/pre-check-batch';
+import { lintSeam } from '../../helpers/linter-seam';
 
 const mockDetectAvailableLinter = mock(async () => 'biome');
 const mockDetectResolvedLinter = async (directory?: string) =>
@@ -101,7 +102,7 @@ const mockQualityBudget = mock(async () => ({
 
 mock.module('../../../src/tools/lint', () => ({
 	detectAvailableLinter: mockDetectAvailableLinter,
-	detectResolvedLinter: mockDetectResolvedLinter,
+	...lintSeam.install(mockDetectResolvedLinter),
 	runLint: mockRunLint,
 	_internals: { runResolvedLint: mockRunLint },
 }));
@@ -118,8 +119,6 @@ mock.module('../../../src/tools/sast-scan', () => ({
 mock.module('../../../src/utils', () => ({
 	warn: mock(() => {}),
 }));
-
-_internals.detectResolvedLinter = mockDetectResolvedLinter;
 
 function createTempDir(): string {
 	// process.cwd() (which resolves symlinks after chdir) matches tempDir.

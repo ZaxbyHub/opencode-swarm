@@ -11,7 +11,10 @@
 import { z } from 'zod';
 import { loadPluginConfig } from '../config/loader.js';
 import type { ExternalSkillsConfig } from '../config/schema.js';
-import { createExternalSkillStore } from '../services/external-skill-store.js';
+import {
+	CandidateVerdictMismatchError,
+	createExternalSkillStore,
+} from '../services/external-skill-store.js';
 import { createSwarmTool } from './create-tool.js';
 
 // ---------------------------------------------------------------------------
@@ -108,6 +111,20 @@ export const external_skill_reject: ReturnType<typeof createSwarmTool> =
 						error: 'Candidate not found',
 					});
 				}
+				if (candidate.evaluation_verdict === 'promoted') {
+					return JSON.stringify({
+						success: false,
+						error:
+							'A promoted candidate cannot be rejected; revoke it to remove its skill file.',
+					});
+				}
+				if (candidate.evaluation_verdict === 'revoked') {
+					return JSON.stringify({
+						success: false,
+						error:
+							'A revoked candidate cannot be rejected; its skill file was already removed and the revoke audit record is kept.',
+					});
+				}
 
 				// Build the evaluation history entry with user actor and reason
 				const historyEntry = {
@@ -118,10 +135,20 @@ export const external_skill_reject: ReturnType<typeof createSwarmTool> =
 				};
 
 				// Update candidate: set verdict to rejected and append history
-				const updated = await store.update(candidateId, {
-					evaluation_verdict: 'rejected',
-					evaluation_history: [historyEntry],
-				});
+				const updated = await store.update(
+					candidateId,
+					{
+						evaluation_verdict: 'rejected',
+						evaluation_history: [historyEntry],
+					},
+					{ expectedVerdict: candidate.evaluation_verdict },
+				);
+				if (!updated) {
+					return JSON.stringify({
+						success: false,
+						error: 'Candidate not found',
+					});
+				}
 
 				return JSON.stringify({
 					success: true,
@@ -129,6 +156,13 @@ export const external_skill_reject: ReturnType<typeof createSwarmTool> =
 					evaluation_verdict: 'rejected',
 				});
 			} catch (err) {
+				if (err instanceof CandidateVerdictMismatchError) {
+					return JSON.stringify({
+						success: false,
+						error:
+							'Candidate verdict changed during rejection; re-read it before retrying. Promoted candidates must be revoked.',
+					});
+				}
 				const message = err instanceof Error ? err.message : 'Unknown error';
 				return JSON.stringify({
 					success: false,

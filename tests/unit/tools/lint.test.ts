@@ -4,8 +4,10 @@ import * as path from 'node:path';
 import {
 	_detectAvailableLinter,
 	_internals,
+	ADDITIONAL_LINTER_DISPLAY_NAMES,
 	detectAvailableLinter,
 	getLinterCommand,
+	lint,
 	MAX_COMMAND_LENGTH,
 	MAX_OUTPUT_BYTES,
 	type ResolvedLinterCommand,
@@ -19,6 +21,7 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 const realResolveLinterCommand = _internals.resolveLinterCommand;
 const realRunExternalTool = _internals.runExternalTool;
 const realDetectResolvedLinter = _internals.detectResolvedLinter;
+const realDetectAdditionalLinter = _internals.detectAdditionalLinter;
 
 function makeResolvedCommand(
 	linter: SupportedLinter,
@@ -53,12 +56,14 @@ describe('lint tool', () => {
 		_internals.resolveLinterCommand = realResolveLinterCommand;
 		_internals.runExternalTool = realRunExternalTool;
 		_internals.detectResolvedLinter = realDetectResolvedLinter;
+		_internals.detectAdditionalLinter = realDetectAdditionalLinter;
 	});
 
 	afterEach(() => {
 		_internals.resolveLinterCommand = realResolveLinterCommand;
 		_internals.runExternalTool = realRunExternalTool;
 		_internals.detectResolvedLinter = realDetectResolvedLinter;
+		_internals.detectAdditionalLinter = realDetectAdditionalLinter;
 	});
 
 	describe('validateArgs', () => {
@@ -346,6 +351,32 @@ describe('lint tool', () => {
 				command: ['x'.repeat(MAX_COMMAND_LENGTH + 10), 'check', '.'],
 				error: 'Command exceeds maximum allowed length',
 			});
+		});
+	});
+
+	describe('execute() no-linter error', () => {
+		it('lists every ADDITIONAL_LINTER_DISPLAY_NAMES entry (incl. checkstyle and PHP linters)', async () => {
+			const dir = canonicalMkdtemp('lint-no-linter-');
+			try {
+				_internals.detectResolvedLinter = async () => null;
+				_internals.detectAdditionalLinter = () => null;
+
+				const raw = await lint.execute({ mode: 'check' }, {
+					directory: dir,
+				} as any);
+				const parsed = JSON.parse(raw) as { success: boolean; error: string };
+
+				expect(parsed.success).toBe(false);
+				expect(parsed.error).toStartWith('No linter found.');
+				const names = Object.values(ADDITIONAL_LINTER_DISPLAY_NAMES);
+				expect(names).toContain('checkstyle');
+				expect(names).toContain('phpcs');
+				for (const name of names) {
+					expect(parsed.error).toContain(name);
+				}
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
 		});
 	});
 });

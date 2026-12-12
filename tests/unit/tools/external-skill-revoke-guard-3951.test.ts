@@ -74,9 +74,8 @@ const skillPathOf = (directory: string, slug: string): string =>
 /**
  * Seed a PROMOTED candidate carrying the structured identity
  * (target_path + promoted_content_hash) that the guard trusts. Pass
- * `withHash: false` for the legacy pre-#3822 shape (target_path present,
- * promoted_content_hash absent → findStructuredPromotionEntry skips it and
- * the tool falls back to the prose-slug derivation, unguarded).
+ * `withHash: false` for a legacy shape with no structured identity fields;
+ * the tool then falls back to the prose slug, without a digest guard.
  */
 async function seedPromoted(
 	directory: string,
@@ -93,7 +92,7 @@ async function seedPromoted(
 		timestamp: new Date(FIXED_NOW - 60_000).toISOString(),
 		actor: 'user' as const,
 		reason: `Promoted to .opencode/skills/generated/${slug}/SKILL.md — re-validation passed`,
-		target_path: target,
+		...(withHash ? { target_path: target } : {}),
 		...(withHash
 			? {
 					promoted_content_hash: options.hash ?? computeArtifactDigest(content),
@@ -215,10 +214,7 @@ describe('external_skill_revoke identity-guarded unlink (#3951 AC6 / D4)', () =>
 					expect(ack.candidate_id).toBe(id);
 					expect(ack.error ?? '').not.toContain('Failed to revoke candidate');
 
-					expect(
-						ack.skill_file_removed,
-						'no removal is claimed',
-					).toBeUndefined();
+					expect(ack.skill_file_removed, 'no removal is claimed').toBe(false);
 					expect(ack.error ?? '').toContain(
 						'no longer matches the recorded promoted digest',
 					);
@@ -352,7 +348,7 @@ describe('external_skill_revoke identity-guarded unlink (#3951 AC6 / D4)', () =>
 	);
 
 	test(
-		'legacy record without promoted_content_hash keeps today unguarded semantics',
+		'legacy record without promoted_content_hash checks owner but permits body edits',
 		() =>
 			withFrozenClockAsync(
 				async () => {
@@ -368,9 +364,13 @@ describe('external_skill_revoke identity-guarded unlink (#3951 AC6 / D4)', () =>
 						},
 					);
 					const target = skillPathOf(tmpDir, slug);
-					// A guard would have refused these bytes; there is no recorded digest
-					// to compare against, so the removal proceeds (recorded residual).
-					await fsp.writeFile(target, '# legacy skill\nTAMPERED\n', 'utf-8');
+					// The legacy record lacks a digest. A body edit is allowed when
+					// generated frontmatter still proves this candidate owns the file.
+					await fsp.writeFile(
+						target,
+						`---\npromoted_from: external-skill-candidate\ncandidate_id: ${id}\n---\n# legacy skill\nTAMPERED\n`,
+						'utf-8',
+					);
 
 					const ack = JSON.parse(
 						await callRevoke(

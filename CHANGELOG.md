@@ -1,5 +1,40 @@
 # Changelog
 
+## [7.207.11](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.10...v7.207.11) (2026-12-12)
+
+
+### Bug Fixes
+
+* **host/v2:** apply explicit agent model pins on the v2 host registration ([6989935](https://github.com/ZaxbyHub/opencode-swarm/commit/6989935d924f30556ce77629bb8e769b12219abc))
+* **host/v2:** cover the v2 model-pin wiring and correct the review disclosures ([0b5df2d](https://github.com/ZaxbyHub/opencode-swarm/commit/0b5df2d710fda04483021d8347629ef5f6c60423))
+
+## [7.207.10](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.9...v7.207.10) (2026-12-11)
+
+
+### Bug Fixes
+
+* **external-skills:** guide malformed revoke history recovery ([2eedc4b](https://github.com/ZaxbyHub/opencode-swarm/commit/2eedc4bc911a5b4bdaac93f9c0d5dc6ba8674bee))
+* **external-skills:** reject malformed revoke history records ([b8457c9](https://github.com/ZaxbyHub/opencode-swarm/commit/b8457c96d9627f994e83b0bc5f7ddc8aaf2eb237))
+
+## [7.207.9](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.8...v7.207.9) (2026-12-11)
+
+
+### Bug Fixes
+
+* **external-skills:** address PR [#4138](https://github.com/ZaxbyHub/opencode-swarm/issues/4138) review findings ([7e8b240](https://github.com/ZaxbyHub/opencode-swarm/commit/7e8b2404df4e470fc00b4b1f220cc7df48eee2b7))
+* **external-skills:** preserve a revoke path for promoted candidates ([d962035](https://github.com/ZaxbyHub/opencode-swarm/commit/d962035f441a9c50a396f7a111ca3dc1a860371a))
+* **lint:** list every supported additional linter in the no-linter error ([211dea1](https://github.com/ZaxbyHub/opencode-swarm/commit/211dea133f8a8b505128e3c99dba672b8510d76e))
+* pre_check_batch lint falls back to additional language linters ([#4142](https://github.com/ZaxbyHub/opencode-swarm/issues/4142)) ([7507d56](https://github.com/ZaxbyHub/opencode-swarm/commit/7507d563d6efc7da5fa1d3af2effa2918899ca2c))
+* **pre-check-batch:** address PR [#4143](https://github.com/ZaxbyHub/opencode-swarm/issues/4143) review findings ([f4ab427](https://github.com/ZaxbyHub/opencode-swarm/commit/f4ab42763e60976151baf9e5df63348fdc33e0f7))
+* **tool-metadata:** keep external-skill descriptions within the architect prompt budget ([d70160c](https://github.com/ZaxbyHub/opencode-swarm/commit/d70160cb5f2478626a873bfad052fb98ef8b4dd1))
+
+## [7.207.8](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.7...v7.207.8) (2026-12-11)
+
+
+### Bug Fixes
+
+* **skills:** ensure bundled mode workflows are ready before mode entry ([cf42be2](https://github.com/ZaxbyHub/opencode-swarm/commit/cf42be2fc8650323cfa7155a43de04384b332dcc))
+
 ## [7.207.7](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.6...v7.207.7) (2026-12-11)
 
 

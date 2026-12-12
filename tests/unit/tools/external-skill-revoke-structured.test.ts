@@ -8,7 +8,7 @@
  * traversal, and symlink/junction escapes are refused. The recorded hash
  * gates the unlink: on mismatch the file AND the candidate verdict stay
  * unchanged. A missing file is an idempotent success. Legacy candidates
- * without structured fields keep the prose-slug fallback, containment-checked.
+ * without structured fields keep the prose-slug fallback with owner checks.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -284,6 +284,10 @@ describe('external_skill_revoke — structured identity (#3822 K2)', () => {
 					'Promoted to .opencode/skills/generated/legacy-slug/SKILL.md — re-validation passed',
 			},
 		});
+		fs.writeFileSync(
+			skillPath,
+			`---\npromoted_from: external-skill-candidate\ncandidate_id: ${candidate.id}\n---\nlegacy skill content`,
+		);
 
 		const raw = await callRevoke(
 			{ candidate_id: candidate.id, reason: 'legacy revoke' },

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.9",
+  "tagCommit": "05dcc9443bf91d19796ccf32214cec57719085b5",
+  "targetCommitish": "05dcc9443bf91d19796ccf32214cec57719085b5",
+  "releaseBodySha256": "5dced34d94d064bf9a91624d6b1ce9caef2074cf06857d11cb18cb3f0c9706bd",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/external-skill-recovery-3967.md",
+      "sha256": "7ff9a131009624376ea1f8de0cc0944fd02645e00c5371a4cca2e52904afb786"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/pre-check-batch-additional-linter-fallback.md",
+      "sha256": "0fd5240047044fc4d0bd0762187ead1a709e7dacafd3c4e2f902cd06f16816d2"
+    }
+  ]
+}
