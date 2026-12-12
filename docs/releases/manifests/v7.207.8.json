@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.8",
+  "tagCommit": "f49fb4d9b6536cbf0558f8d618d2a41a3b85f1ac",
+  "targetCommitish": "f49fb4d9b6536cbf0558f8d618d2a41a3b85f1ac",
+  "releaseBodySha256": "3c451d24f624d7822ce69b1e7608f12309c38049e35145b70f7f51d965620769",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/ensure-bundled-workflows-ready.md",
+      "sha256": "23dcbda71d3bfa247f549ddf8df51d9b0bca71ab56e8ae5fbdab536f2d1d8622"
+    }
+  ]
+}
