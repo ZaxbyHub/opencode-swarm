@@ -1719,36 +1719,57 @@ function rollbackWithLock(swarmRoot: string, batchId?: string): RollbackResult {
 				swarmRoot,
 				readManifest(drained)?.entries ?? [],
 			);
-			if (!inFlight) {
+			// Final rmdir can fail after the manifests are removed. Revisit a
+			// marker-only batch through the guarded drained cleanup below. A
+			// malformed or unreadable manifest is still evidence to retain.
+			const manifestSurfaces = [
+				BATCH_MANIFEST,
+				BATCH_RECOVERY_MANIFEST,
+				BATCH_INTENT_MANIFEST,
+			].map((name) => path.join(swarmRoot, 'quarantine', drained, name));
+			manifestSurfaces.push(parentSiblingRecoveryPath(swarmRoot, drained));
+			const noManifestSurface = manifestSurfaces.every((surface) => {
 				try {
-					fs.rmSync(parentSiblingRecoveryPath(swarmRoot, drained), {
-						force: true,
-					});
-				} catch {
-					/* drained batches no longer need their sibling recovery surface */
+					fs.lstatSync(surface);
+					return false;
+				} catch (err) {
+					return (err as NodeJS.ErrnoException).code === 'ENOENT';
 				}
+			});
+			if (!inFlight && noManifestSurface) {
+				selected = drained;
+			} else {
+				if (!inFlight) {
+					try {
+						fs.rmSync(parentSiblingRecoveryPath(swarmRoot, drained), {
+							force: true,
+						});
+					} catch {
+						/* drained batches no longer need their sibling recovery surface */
+					}
+				}
+				return {
+					batchRelDir: path.posix.join('quarantine', drained),
+					items: [],
+					drained: !inFlight,
+					batchDirRetained: true,
+					nothingToRestore: !inFlight,
+					...(inFlight
+						? {
+								batchDirRetentionReason: 'in-flight-batch' as const,
+							}
+						: {}),
+					skippedBatches: [...skippedBatches].filter(
+						(b) => !unsupportedByBatch.has(b),
+					),
+					unsupportedBatches: [...unsupportedByBatch.entries()].map(
+						([unsupportedBatch, version]) => ({
+							batchId: unsupportedBatch,
+							version,
+						}),
+					),
+				};
 			}
-			return {
-				batchRelDir: path.posix.join('quarantine', drained),
-				items: [],
-				drained: !inFlight,
-				batchDirRetained: true,
-				nothingToRestore: !inFlight,
-				...(inFlight
-					? {
-							batchDirRetentionReason: 'in-flight-batch' as const,
-						}
-					: {}),
-				skippedBatches: [...skippedBatches].filter(
-					(b) => !unsupportedByBatch.has(b),
-				),
-				unsupportedBatches: [...unsupportedByBatch.entries()].map(
-					([unsupportedBatch, version]) => ({
-						batchId: unsupportedBatch,
-						version,
-					}),
-				),
-			};
 		} else if (readable.length > 0) {
 			selected = readable[0]!;
 		} else {
