@@ -278,8 +278,11 @@ export interface V2SetupDependencies {
 	 * Issue #4129 review IR-7: the seam declares the pin map it depends on. The
 	 * refresh treats an ABSENT map as "keep the live pins", so a narrower
 	 * implementation would silently freeze pins forever — requiring the field
-	 * here makes that unrepresentable at the injection point while
-	 * V2RegistrationTables stays permissive for other implementers.
+	 * here makes that unrepresentable for TYPED implementers of this injection
+	 * point, while V2RegistrationTables stays permissive for other implementers.
+	 * It is not unrepresentable at runtime: `tsconfig` excludes tests and some
+	 * existing mocks omit the field, and the refresh reads an absent map as
+	 * "keep the live pins" rather than as an error.
 	 */
 	buildV2RegistrationTables?: (directory: string) => Promise<{
 		agentTable: Record<string, unknown>;

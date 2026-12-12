@@ -81,7 +81,17 @@ export function makeHarness(seed: Captured[] = []) {
 			existing.model = { ...model };
 			agents.set(id, existing);
 		},
-		replayTransform: () => transform?.(editor),
+		// A replay only means something if registration actually installed a
+		// transform. Optional-calling it here would make every replay-based test
+		// pass vacuously whenever the transform went missing (review F-13).
+		replayTransform: () => {
+			if (!transform) {
+				throw new Error(
+					'harness: replayTransform() found no installed agent transform - registration never installed one, so the replay would have been a no-op',
+				);
+			}
+			transform(editor);
+		},
 		reloads: () => reloads,
 	};
 }

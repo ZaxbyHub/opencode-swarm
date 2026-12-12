@@ -15,13 +15,18 @@ The registration transform now applies explicit pins from the per-owner
 registration snapshot:
 
 - initialization exposes `agentModelPins` (explicit pins only — never a role
-  default, so an unpinned role keeps host-controlled selection);
+  default, so an unpinned **primary** keeps host-controlled selection, while an
+  unpinned **subagent** keeps the table model mapped for it);
 - the rebuild source re-derives the pins, and the refresh compares them, so a
   config edit that changes only a pin (which leaves the agent table
   byte-identical) reloads the agent domain and applies the new pin;
-- removing a pin converges on the newly mapped value: a primary loses the
-  model the plugin applied, a subagent falls back to its table default, and a
-  model the plugin never wrote is never cleared.
+- removing a pin clears the model the plugin itself applied: clearing is
+  ownership-based (it compares the model OBJECT the transform wrote), so a
+  primary stops carrying the pin and a subagent falls back to its table
+  default, while a model the plugin never wrote is never cleared. The host is
+  assumed to keep that object across a reload; if it cloned the object the
+  clear would not fire, and the failure direction is a stale pin — never a
+  wiped host model.
 
 `config.variant` (explicit `agents.*.variant`, or a legacy embedded
 `provider/model/high` pin, which the factory auto-splits) now also maps to
@@ -38,9 +43,14 @@ restart — applies the configured value; it is not a claim of live hot-reload.
 
 ## Compatibility
 
-- v1 hosts are unchanged: `getAgentConfigs` still strips primary models, and the
-  extra hooks field is ignored.
-- v2 agents without an explicit pin register exactly as before (no model).
+- v1 hosts are unchanged in this repository's own table: `getAgentConfigs` still
+  strips primary models. The extra hooks field is expected to be ignored by the
+  v1 host — an assumption about host consumption, which this repository cannot
+  observe.
+- v2 primaries without an explicit pin register exactly as before (no model).
+  Unpinned subagents keep their mapped table default: `getAgentConfigs` strips
+  `model` only for `mode === 'primary'`, so the v2 transform still carries a
+  subagent's configured table model onto `Agent.Info.model`.
 - An explicit `agents.*.variant` that has no mappable model has no v2 carrier
   either (`variant` lives only inside `Agent.Info.model`), so it emits its own
   bounded `unmappable-variant` warning rather than disappearing.
@@ -54,7 +64,10 @@ restart — applies the configured value; it is not a claim of live hot-reload.
 
 ## Verification
 
-- New unit family split across `tests/unit/host/v2/agent-model-pin-4129.test.ts` and `tests/unit/host/v2/agent-model-pin-transitions-4129.test.ts` (17 tests, each file under the 500-line cap):
+- New unit family split across `tests/unit/host/v2/agent-model-pin-4129.test.ts`,
+  `agent-model-pin-transitions-4129.test.ts` and
+  `agent-model-pin-wiring-4129.test.ts` (19 tests, each file under the 500-line
+  cap):
   pinned primary, unpinned primary, subagent pin, explicit and embedded
   variants, explicit-only pin resolution (blank/multi-swarm), pin removal for
   primary and subagent, unmappable-value transitions, host-owned and
@@ -62,6 +75,11 @@ restart — applies the configured value; it is not a claim of live hot-reload.
   the unmappable-pin warning with its owner/value dedupe, the model-less-variant
   warning, and the pin-less-rebuild guard that keeps live pins from being
   erased.
+- Wiring coverage (`agent-model-pin-wiring-4129.test.ts`) boots the real
+  `server()` manifest and the exported `buildV2RegistrationTables` rebuild
+  source, so dropping either producer turns a test red instead of silently
+  restoring #4129. The shared harness now fails loudly if a replay runs without
+  an installed transform rather than no-opping.
 - Acceptance checks (frozen before the fix) exercised the real plugin
   `server()` boot, the real `buildV2RegistrationTables` rebuild source, and a
   real config-file edit.

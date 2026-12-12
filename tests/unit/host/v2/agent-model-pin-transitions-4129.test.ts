@@ -205,7 +205,12 @@ describe('#4129 pin resolution and transitions', () => {
 					w.includes('provider/model'),
 			),
 		).toBe(true);
-		expect(h.agent('architect')?.model).toBeUndefined();
+		// Assert on the PINNED agent. Asserting on `architect` here was vacuous:
+		// it has neither a pin nor a table model, so the expectation held with or
+		// without the unmappable-pin path. The row must also EXIST, so an absent
+		// record cannot satisfy the negative assertion.
+		expect(h.agent('explorer')).toBeDefined();
+		expect(h.agent('explorer')?.model).toBeUndefined();
 	});
 
 	test('unmappable-pin warnings are per owner and per value, not per name', async () => {
