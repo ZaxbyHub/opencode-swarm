@@ -24,7 +24,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { listActiveLocks } from '../parallel/file-locks';
+import { listActiveLocks, tryAcquireLock } from '../parallel/file-locks';
 import { telemetry } from '../telemetry';
 import {
 	atomicWriteSwarmFileSync,
@@ -33,6 +33,7 @@ import {
 	type SwarmTempGrammar,
 } from '../utils/atomic-write';
 import { bunSpawnSync } from '../utils/bun-compat';
+import { assertProjectRoot } from '../utils/project-boundary';
 
 /** Age gate: a temp older than this is "old". 30 min exceeds any legitimate
  * single bounded write (≤256 MiB + AV/rename-retry adds seconds), while still
@@ -128,9 +129,9 @@ export const _internals = {
 			fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL,
 			0o600,
 		),
-	removeDrainedBatch: (target: string): void => {
-		fs.rmSync(target, { recursive: true, force: true });
-	},
+	removeDrainedBatch: (target: string): void =>
+		removeOwnedBatchMetadata(target),
+	beforeFinalBatchRmdir: (_batchAbs: string): void => {},
 	mkdirResidueParent: (target: string): void => {
 		fs.mkdirSync(target, { recursive: true });
 	},
@@ -512,7 +513,7 @@ function isUsableManifestSurface(absPath: string): boolean {
 function removeBatchDirIfOnlyOwnedMetadata(batchAbs: string): void {
 	try {
 		if (!batchDirContainsOnlyMetadata(batchAbs)) return;
-		fs.rmSync(batchAbs, { recursive: true, force: true });
+		removeOwnedBatchMetadata(batchAbs);
 	} catch {
 		/* best-effort removal of an owned-metadata-only dir */
 	}
@@ -670,7 +671,24 @@ export async function quarantineSwarmResidue(
 	if (options?.dryRun || eligible.length === 0) {
 		return { inventory, quarantined: 0, preserved };
 	}
-	const swarmRoot = inventory.swarmRoot;
+	return withResidueMutationLock(directory, (swarmRoot) =>
+		quarantineWithLock(
+			swarmRoot,
+			inventory,
+			eligible,
+			preserved,
+			options?.trigger,
+		),
+	);
+}
+
+function quarantineWithLock(
+	swarmRoot: string,
+	inventory: ResidueInventory,
+	eligible: readonly ResidueEntry[],
+	preserved: QuarantineOutcomeItem[],
+	trigger: string | undefined,
+): QuarantineResult {
 	const batchId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${Math.random()
 		.toString(36)
 		.slice(2, 10)}`;
@@ -680,7 +698,7 @@ export async function quarantineSwarmResidue(
 		schema_version: 1,
 		batch_id: batchId,
 		created_at: new Date().toISOString(),
-		trigger: options?.trigger ?? 'manual',
+		trigger: trigger ?? 'manual',
 		entries: [],
 	};
 	const moved: QuarantineOutcomeItem[] = [];
@@ -967,7 +985,7 @@ export async function quarantineSwarmResidue(
 	}
 	try {
 		telemetry.residueHealth({
-			trigger: options?.trigger ?? 'manual',
+			trigger: trigger ?? 'manual',
 			scanned: inventory.scannedEntries,
 			matched: inventory.summary.matched,
 			eligible: inventory.summary.eligible,
@@ -1069,6 +1087,67 @@ const BATCH_INTENT_MANIFEST = 'manifest.intent.json';
 const ROLLBACK_ATTEMPTED_MARKER = 'rollback.attempted';
 const ROLLBACK_DRAINED_MARKER = 'rollback.drained';
 
+const RESIDUE_LOCK_TARGET = path.join('.swarm', 'quarantine');
+const BATCH_METADATA_NAMES = new Set([
+	BATCH_MANIFEST,
+	BATCH_RECOVERY_MANIFEST,
+	BATCH_INTENT_MANIFEST,
+	ROLLBACK_ATTEMPTED_MARKER,
+	ROLLBACK_DRAINED_MARKER,
+]);
+// Exact atomic-write temp grammar. Similar-looking operator files are foreign.
+const BATCH_METADATA_TEMP =
+	/^(manifest\.json|manifest\.recovery\.json|manifest\.intent\.json)\.[0-9a-f]{32}\.tmp$/;
+
+function isBatchMetadataName(name: string): boolean {
+	return BATCH_METADATA_NAMES.has(name) || BATCH_METADATA_TEMP.test(name);
+}
+
+function assertResidueDirectory(directory: string, allowMissing = false): void {
+	try {
+		const stat = fs.lstatSync(directory);
+		if (!stat.isDirectory() || stat.isSymbolicLink()) {
+			throw new Error('Expected a regular residue directory');
+		}
+	} catch (err) {
+		if (allowMissing && (err as NodeJS.ErrnoException).code === 'ENOENT') {
+			return;
+		}
+		throw err;
+	}
+}
+
+async function withResidueMutationLock<T>(
+	directory: string,
+	run: (swarmRoot: string) => T,
+): Promise<T> {
+	assertProjectRoot(directory);
+	const projectRoot = fs.realpathSync(directory);
+	const swarmRoot = path.join(projectRoot, '.swarm');
+	assertResidueDirectory(swarmRoot);
+	assertResidueDirectory(path.join(swarmRoot, 'locks'), true);
+	assertResidueDirectory(path.join(swarmRoot, 'quarantine'), true);
+
+	// The writer takes ownership before mkdir makes its batch visible. Rollback
+	// shares the same owner-fenced lock, including across process boundaries.
+	const result = await tryAcquireLock(
+		projectRoot,
+		RESIDUE_LOCK_TARGET,
+		'residue-quarantine',
+		'residue-mutation',
+	);
+	if (!result.acquired) {
+		throw new Error('Another residue operation is running. Retry later.');
+	}
+	try {
+		assertResidueDirectory(swarmRoot);
+		assertResidueDirectory(path.join(swarmRoot, 'quarantine'), true);
+		return run(swarmRoot);
+	} finally {
+		await result.lock._release?.();
+	}
+}
+
 /** Parent-sibling recovery surface: `.swarm/quarantine/<batchId>.recovery.json`. */
 function parentSiblingRecoveryPath(swarmRoot: string, batchId: string): string {
 	return path.join(swarmRoot, 'quarantine', `${batchId}.recovery.json`);
@@ -1123,19 +1202,6 @@ function subtreeHoldsOnlyDirectories(dir: string, depth: number): boolean {
 function classifyBatchDirectory(
 	batchAbs: string,
 ): BatchDirectoryClassification {
-	const METADATA_NAMES = new Set([
-		BATCH_MANIFEST,
-		BATCH_RECOVERY_MANIFEST,
-		BATCH_INTENT_MANIFEST,
-		ROLLBACK_ATTEMPTED_MARKER,
-		ROLLBACK_DRAINED_MARKER,
-	]);
-	// Atomic-write temps ONLY in their documented grammar
-	// `<target>.<hex32>.tmp` (the grammar registry entry is
-	// src/utils/atomic-write.ts:76) — a bare prefix match would admit foreign
-	// lookalikes such as `manifest.json.operator-notes.txt` (round-3 review probe).
-	const METADATA_TEMP =
-		/^(manifest\.json|manifest\.recovery\.json|manifest\.intent\.json)\.[0-9a-f]{32}\.tmp$/;
 	let hasForeignContent = false;
 	let scanFailed = false;
 	const walk = (dir: string, isBatchRoot: boolean): void => {
@@ -1154,6 +1220,10 @@ function classifyBatchDirectory(
 			return;
 		}
 		for (const entry of entries) {
+			if (entry.isSymbolicLink()) {
+				hasForeignContent = true;
+				continue;
+			}
 			if (entry.isDirectory()) {
 				// Only an empty directory occupying a manifest name at the batch
 				// root is the atomic-write fault-injection artifact. Any other
@@ -1187,8 +1257,7 @@ function classifyBatchDirectory(
 			// Owned names and the atomic-write temp grammar are metadata only at
 			// the batch root; matching basenames deeper in the tree are foreign.
 			const isMetadata =
-				isBatchRoot &&
-				(METADATA_NAMES.has(entry.name) || METADATA_TEMP.test(entry.name));
+				isBatchRoot && entry.isFile() && isBatchMetadataName(entry.name);
 			if (!isMetadata) hasForeignContent = true;
 		}
 	};
@@ -1199,6 +1268,128 @@ function classifyBatchDirectory(
 
 function batchDirContainsOnlyMetadata(batchAbs: string): boolean {
 	return classifyBatchDirectory(batchAbs) === 'only-metadata';
+}
+
+/**
+ * Classification alone does not authorize a sweep. Unlink only known root
+ * metadata files and let the OS verify that each directory is still empty.
+ * Keep a drained marker until the last removal step so an interrupted
+ * cleanup cannot make already-restored payloads selectable again.
+ */
+function removeOwnedBatchMetadata(batchAbs: string): void {
+	let visited = 0;
+	const directories: string[] = [];
+	const metadata: string[] = [];
+	const collect = (dir: string, depth: number): void => {
+		assertResidueDirectory(dir);
+		if (depth > RESIDUE_SCAN_DEPTH) {
+			throw new Error('Residue cleanup depth exceeded');
+		}
+		const entries = fs.opendirSync(dir);
+		try {
+			for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
+				if (++visited > MAX_RESIDUE_SCAN_ENTRIES) {
+					throw new Error('Residue cleanup entry budget exceeded');
+				}
+				const child = path.join(dir, entry.name);
+				if (entry.isDirectory() && !entry.isSymbolicLink()) {
+					if (
+						depth === 0 &&
+						(entry.name === BATCH_MANIFEST ||
+							entry.name === BATCH_RECOVERY_MANIFEST)
+					) {
+						// These fault artifacts are owned only when already empty.
+						directories.push(child);
+					} else {
+						collect(child, depth + 1);
+						directories.push(child);
+					}
+					continue;
+				}
+				if (
+					depth !== 0 ||
+					!entry.isFile() ||
+					!isBatchMetadataName(entry.name)
+				) {
+					throw Object.assign(
+						new Error('Residue batch contains foreign content'),
+						{ code: 'ENOTEMPTY' },
+					);
+				}
+				if (entry.name !== ROLLBACK_DRAINED_MARKER) metadata.push(child);
+			}
+		} finally {
+			try {
+				entries.closeSync();
+			} catch (err) {
+				if ((err as NodeJS.ErrnoException).code !== 'ERR_DIR_CLOSED') throw err;
+			}
+		}
+	};
+	collect(batchAbs, 0);
+	for (const child of directories) {
+		// No recursive delete: a new entry makes the native operation fail.
+		assertResidueDirectory(child);
+		if (path.relative(child, fs.realpathSync(child)) !== '') {
+			throw new Error(
+				'Residue directory no longer resolves to its original path',
+			);
+		}
+		fs.rmdirSync(child);
+	}
+	for (const child of metadata) {
+		assertResidueDirectory(batchAbs);
+		if (!fs.lstatSync(child).isFile()) {
+			throw Object.assign(new Error('Residue metadata type changed'), {
+				code: 'ENOTEMPTY',
+			});
+		}
+		fs.unlinkSync(child);
+	}
+
+	const marker = path.join(batchAbs, ROLLBACK_DRAINED_MARKER);
+	let markerRemoved = false;
+	try {
+		if (fs.lstatSync(marker).isFile()) {
+			fs.unlinkSync(marker);
+			markerRemoved = true;
+		}
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+	}
+	try {
+		_internals.beforeFinalBatchRmdir(batchAbs);
+		fs.rmdirSync(batchAbs);
+	} catch (err) {
+		if (markerRemoved) {
+			try {
+				assertResidueDirectory(batchAbs);
+				fs.writeFileSync(
+					marker,
+					JSON.stringify({
+						at: new Date().toISOString(),
+						batchId: path.basename(batchAbs),
+					}) + '\n',
+					{ encoding: 'utf-8', flag: 'wx' },
+				);
+			} catch {
+				// Preserve an existing replacement marker and the cleanup error.
+			}
+		}
+		throw err;
+	}
+}
+
+function classifyCleanupFailure(
+	batchAbs: string,
+	err: unknown,
+): RollbackResult['batchDirRetentionReason'] {
+	if ((err as NodeJS.ErrnoException).code === 'ENOTEMPTY') {
+		const classification = classifyBatchDirectory(batchAbs);
+		if (classification === 'foreign-content') return classification;
+		if (classification === 'unknown') return 'metadata-scan-failed';
+	}
+	return 'owned-metadata-retained';
 }
 
 /**
@@ -1337,13 +1528,7 @@ function publishRecoveryManifest(
 ): boolean {
 	const remaining = summary.uncompensated.length + summary.collisions.length;
 	if (remaining === 0) {
-		if (batchDirContainsOnlyMetadata(batchAbs)) {
-			try {
-				fs.rmSync(batchAbs, { recursive: true, force: true });
-			} catch {
-				/* best-effort removal of the metadata-only batch dir */
-			}
-		}
+		removeBatchDirIfOnlyOwnedMetadata(batchAbs);
 		return true;
 	}
 	const recoveryManifest: QuarantineManifest = {
@@ -1408,7 +1593,16 @@ export async function rollbackResidueQuarantine(
 	directory: string,
 	batchId?: string,
 ): Promise<RollbackResult> {
-	const swarmRoot = path.normalize(path.resolve(directory, '.swarm'));
+	const quarantineRoot = path.resolve(directory, '.swarm', 'quarantine');
+	if (!fs.existsSync(quarantineRoot)) {
+		throw new Error('No quarantine batches found under .swarm/quarantine/');
+	}
+	return withResidueMutationLock(directory, (swarmRoot) =>
+		rollbackWithLock(swarmRoot, batchId),
+	);
+}
+
+function rollbackWithLock(swarmRoot: string, batchId?: string): RollbackResult {
 	const batches = listQuarantineBatches(swarmRoot);
 	if (batches.length === 0) {
 		throw new Error('No quarantine batches found under .swarm/quarantine/');
@@ -1625,9 +1819,9 @@ export async function rollbackResidueQuarantine(
 				// uses, so foreign content is never removed.
 				try {
 					_internals.removeDrainedBatch(batchAbs);
-				} catch {
+				} catch (err) {
 					cleanupFailed = true;
-					retainedReason = 'owned-metadata-retained';
+					retainedReason = classifyCleanupFailure(batchAbs, err);
 				}
 			}
 		}
@@ -1894,9 +2088,9 @@ export async function rollbackResidueQuarantine(
 				} else {
 					try {
 						_internals.removeDrainedBatch(batchAbs);
-					} catch {
+					} catch (err) {
 						batchDirCleanupFailed = true;
-						batchDirRetentionReason = 'owned-metadata-retained';
+						batchDirRetentionReason = classifyCleanupFailure(batchAbs, err);
 					}
 				}
 			} catch {
