@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.207.11](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.10...v7.207.11) (2026-12-12)
+
+
+### Bug Fixes
+
+* **host/v2:** apply explicit agent model pins on the v2 host registration ([6989935](https://github.com/ZaxbyHub/opencode-swarm/commit/6989935d924f30556ce77629bb8e769b12219abc))
+* **host/v2:** cover the v2 model-pin wiring and correct the review disclosures ([0b5df2d](https://github.com/ZaxbyHub/opencode-swarm/commit/0b5df2d710fda04483021d8347629ef5f6c60423))
+
 ## [7.207.10](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.9...v7.207.10) (2026-12-11)
 
 
