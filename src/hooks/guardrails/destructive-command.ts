@@ -4304,7 +4304,9 @@ export function dcCollectSegmentOccurrences(
 	const candidateSegments = outerSegments;
 
 	const innerSegments = dcSplitSegments(boundedUnwrap.command);
-	const rawCommandSegments = dcSplitSegments(command);
+	const rawCommandSegments = dcSplitSegments(
+		neutralizeQuotedHeredocBodies(command),
+	);
 	const perSegmentBounded = candidateSegments.map((s) =>
 		dcUnwrapWrappersBounded(s),
 	);

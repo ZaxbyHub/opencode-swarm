@@ -15,6 +15,7 @@ import {
 	DC_SUBST_RECURSION_CAP,
 	dcCollectSegmentOccurrences,
 } from '../../../../src/hooks/guardrails/destructive-command';
+import { handleGuardrailExplain } from '../../../../src/services/guardrail-explain-service';
 import { resetSwarmState, startAgentSession } from '../../../../src/state';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../../helpers/tmpdir';
 
@@ -43,6 +44,61 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 	beforeEach(() => {
 		resetSwarmState();
 		startAgentSession(SESSION_ID, 'architect', CWD);
+	});
+
+	test('R4 inert quoted-heredoc substitution text stays allowed and absent from explain', async () => {
+		// Before heredoc-aware candidate seeding, the literal body was scanned as
+		// executable substitution text and falsely triggered recursive-delete.
+		const command =
+			"cat > heredoc-r4.txt <<'EOF'\ninert $(rm -rf ../outside-r4-x) text\nEOF";
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		await expect(
+			hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'r4-heredoc-inert' },
+				{ args: { command } },
+			),
+		).resolves.toBeUndefined();
+
+		const explained = await handleGuardrailExplain(CWD, [command]);
+		expect(explained).not.toMatch(/recursive delete/i);
+	});
+
+	test('R4 live outside recursive substitution is blocked with explain parity', async () => {
+		const command = 'echo $(rm -rf ../outside-r4-x)';
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		let refusal: unknown;
+		try {
+			await hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'r4-live-outside' },
+				{ args: { command } },
+			);
+		} catch (error) {
+			refusal = error;
+		}
+		expect(refusal).toBeInstanceOf(Error);
+		expect((refusal as Error).message).toMatch(/recursive delete/i);
+
+		const explained = await handleGuardrailExplain(CWD, [command]);
+		expect(explained).toMatch(/\| *Decision *\| *block */i);
+		expect(explained).toMatch(/recursive delete/i);
+	});
+
+	test('R4 live in-scope recursive substitution keeps its recorded block verdict', async () => {
+		// Observed before the R4 collector edit: the current head refuses this
+		// in-scope destructive form with the recursive-delete family.
+		const command = 'echo $(rm -rf heredoc-r4-live-target)';
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		let refusal: unknown;
+		try {
+			await hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'r4-live-inscope' },
+				{ args: { command } },
+			);
+		} catch (error) {
+			refusal = error;
+		}
+		expect(refusal).toBeInstanceOf(Error);
+		expect((refusal as Error).message).toMatch(/recursive delete/i);
 	});
 
 	test('the published cap constants exist', () => {
