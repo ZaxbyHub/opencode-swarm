@@ -56,6 +56,7 @@ import {
 	resetConfigAdvisoryDedup,
 } from './config';
 import {
+	buildAgentModelPins,
 	resolveRegisteredAgentModel,
 	resolveRuntimeAgentModel,
 } from './config/agent-model.js';
@@ -2112,6 +2113,16 @@ async function initializeOpenCodeSwarm(
 		undefined,
 		projectContext ?? undefined,
 	);
+	// Issue #4129: explicit `agents.*.model` pins for the generated agent names.
+	// The shared table above strips primary models (a v1-host rule), so the v2
+	// registration path cannot recover a pinned primary from it; this map is the
+	// channel that carries the pins to `ctx.agent.transform` (and the rebuild
+	// source re-computes it on refresh). Explicit pins only — an unpinned role
+	// keeps host-controlled selection. Pure in-memory work: no I/O, no await.
+	const agentModelPins = buildAgentModelPins(
+		configWithResolvedAutoReview,
+		Object.keys(agents),
+	);
 	// PRR-004 (issue #1649 observability): emit the rendered architect prompt
 	// size at session init so operators and support traces can see the budget
 	// without re-running tests. Debug-gated — visible only when
@@ -4052,6 +4063,10 @@ async function initializeOpenCodeSwarm(
 
 	return {
 		name: 'opencode-swarm',
+		// Issue #4129: explicit agent model pins for the v2 registration snapshot
+		// (see the computation next to `getAgentConfigs`). v1 hosts ignore the
+		// unknown key; the v2 adapter seeds its per-owner snapshot from it.
+		agentModelPins,
 
 		// #2480: durable-state close hook. The Hooks type declares
 		// `dispose?` (@opencode-ai/plugin dist/index.d.ts); whether the host
@@ -7097,6 +7112,7 @@ function applySwarmRegistrationTables(
 export async function buildV2RegistrationTables(directory: string): Promise<{
 	agentTable: Record<string, unknown>;
 	commandTable: Record<string, unknown>;
+	agentModelPins: Record<string, string>;
 }> {
 	const loaded = await withTimeout(
 		loadPluginConfigWithMetaAsync(directory),
@@ -7176,6 +7192,13 @@ export async function buildV2RegistrationTables(directory: string): Promise<{
 	return {
 		agentTable: (synthetic.agent ?? {}) as Record<string, unknown>,
 		commandTable: (synthetic.command ?? {}) as Record<string, unknown>,
+		// Issue #4129: the refresh re-reads configuration, so it must also
+		// re-derive the pins; otherwise a pin-only edit (which leaves the
+		// stripped table byte-identical) would never reach the transform.
+		agentModelPins: buildAgentModelPins(
+			configWithResolvedAutoReview,
+			Object.keys(agents),
+		),
 	};
 }
 
