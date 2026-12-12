@@ -297,6 +297,32 @@ describe('stage-a-self-report terminal-booking reconciliation (#4166)', () => {
 		expect(snapshot.lastOutcome).toBe('stage_a_passed');
 	});
 
+	test('a FAILING gate never reconciles — no accepted mutation is credited on a red run', async () => {
+		await buildTerminalBookingWedge('9.4', { withInScopeChange: true });
+		const failPayload = JSON.stringify({
+			...JSON.parse(PASS_PAYLOAD),
+			gates_passed: false,
+		});
+
+		await report(failPayload, { sessionTaskId: '9.4' });
+
+		// Reconciliation is gated on verdict.kind === 'pass': a red gate must
+		// leave the booking untouched (no STAGE A RECONCILED advisory, no
+		// reconcile transition, no accepted mutation credited).
+		const session = ensureAgentSession('architect');
+		expect(
+			session.pendingAdvisoryMessages?.some((m) =>
+				m.includes('STAGE A RECONCILED'),
+			),
+		).not.toBe(true);
+		const evidence = await readTaskEvidence(directory, '9.4');
+		expect(JSON.stringify(evidence)).not.toContain(
+			'background-coder-reconcile:',
+		);
+		const snapshot = getTaskWorkflowSnapshot(evidence);
+		expect(snapshot.lastOutcome).not.toBe('stage_a_passed');
+	});
+
 	describe('negatives: the workflow stays idle and never reaches stage_a_passed', () => {
 		const cases: Array<{
 			name: string;
