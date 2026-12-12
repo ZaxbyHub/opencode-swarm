@@ -110,8 +110,16 @@ function routeEvents(directory: string): Array<{ route: string }> {
  */
 async function buildTerminalBookingWedge(
 	taskId: string,
-	options: { withInScopeChange: boolean },
+	options: {
+		withInScopeChange: boolean;
+		terminalStatus?: string;
+		withTaskChangeContext?: boolean;
+		laterRecord?: boolean;
+		outOfScopeOnly?: boolean;
+		bookedEventId?: string;
+	},
 ): Promise<string> {
+	const terminalStatus = options.terminalStatus ?? 'stale';
 	const { spawnSync } = await import('node:child_process');
 	const git = (...args: string[]) => {
 		const result = spawnSync('git', args, {
@@ -127,12 +135,18 @@ async function buildTerminalBookingWedge(
 	git('config', 'user.name', 'Test');
 	fs.mkdirSync(path.join(directory, 'context'), { recursive: true });
 	fs.writeFileSync(path.join(directory, 'context/entry-a.md'), 'v1\n');
-	git('add', 'context/entry-a.md');
+	fs.mkdirSync(path.join(directory, 'other'), { recursive: true });
+	fs.writeFileSync(path.join(directory, 'other/entry-b.md'), 'b1\n');
+	git('add', 'context/entry-a.md', 'other/entry-b.md');
 	git('commit', '-m', 'fixture');
 	const { captureWorkspaceSnapshot } = await import(
 		'../../../src/background/workspace-snapshot'
 	);
 	const baseline = captureWorkspaceSnapshot(directory);
+	if (options.outOfScopeOnly) {
+		// A real change, but outside the declared scope.
+		fs.writeFileSync(path.join(directory, 'other/entry-b.md'), 'b2\n');
+	}
 	if (options.withInScopeChange) {
 		// The coder's real (uncommitted) change under the declared scope.
 		fs.writeFileSync(path.join(directory, 'context/entry-a.md'), 'v2\n');
@@ -140,33 +154,51 @@ async function buildTerminalBookingWedge(
 
 	const correlationId = 'child-terminal-1';
 	const terminalEventId = 'bgc1:fixture-terminal-1';
+	const record = {
+		schemaVersion: 3,
+		correlationId,
+		jobId: null,
+		subagentSessionId: correlationId,
+		parentSessionId: 'architect-parent',
+		callID: 'call-terminal-1',
+		normalizedAgent: 'coder',
+		swarmPrefixedAgent: 'astra_coder',
+		planTaskId: taskId,
+		evidenceTaskId: taskId,
+		status: terminalStatus,
+		createdAt: Date.now() - 120_000,
+		updatedAt: Date.now() - 60_000,
+		...(options.withTaskChangeContext === false
+			? {}
+			: {
+					taskChangeContext: {
+						baseline,
+						declaredFiles: ['context'],
+					},
+				}),
+		terminalResult: {
+			eventId: terminalEventId,
+			status: terminalStatus,
+			recordedAt: Date.now() - 60_000,
+			result: { chars: 0, truncated: false, digest: '0'.repeat(64) },
+		},
+	};
+	const records = [record];
+	if (options.laterRecord) {
+		// A later delegation for the same task owns the working tree now.
+		records.push({
+			...record,
+			correlationId: 'child-later-1',
+			subagentSessionId: 'child-later-1',
+			callID: 'call-later-1',
+			status: 'running',
+			updatedAt: Date.now() - 1_000,
+			terminalResult: undefined as never,
+		});
+	}
 	fs.writeFileSync(
 		path.join(directory, '.swarm', 'background-delegations.jsonl'),
-		`${JSON.stringify({
-			schemaVersion: 3,
-			correlationId,
-			jobId: null,
-			subagentSessionId: correlationId,
-			parentSessionId: 'architect-parent',
-			callID: 'call-terminal-1',
-			normalizedAgent: 'coder',
-			swarmPrefixedAgent: 'astra_coder',
-			planTaskId: taskId,
-			evidenceTaskId: taskId,
-			status: 'stale',
-			createdAt: Date.now() - 120_000,
-			updatedAt: Date.now() - 60_000,
-			taskChangeContext: {
-				baseline,
-				declaredFiles: ['context'],
-			},
-			terminalResult: {
-				eventId: terminalEventId,
-				status: 'stale',
-				recordedAt: Date.now() - 60_000,
-				result: { chars: 0, truncated: false, digest: '0'.repeat(64) },
-			},
-		})}\n`,
+		records.map((entry) => JSON.stringify(entry)).join('\n') + '\n',
 	);
 
 	// The wedge: idle with the observer's terminal booking as the last
@@ -196,7 +228,7 @@ async function buildTerminalBookingWedge(
 		type: 'dispatch_no_mutation',
 		agentType: 'coder',
 		expectedGeneration: 2,
-		transitionId: `background-coder-terminal:${terminalEventId}`,
+		transitionId: `background-coder-terminal:${options.bookedEventId ?? terminalEventId}`,
 	});
 	return terminalEventId;
 }
@@ -248,5 +280,76 @@ describe('stage-a-self-report terminal-booking reconciliation (#4166)', () => {
 		);
 		expect(mutationRequired).toBeDefined();
 		expect(mutationRequired).toContain('/swarm recover 9.2');
+	});
+
+	test('an error terminal over real in-scope work also reconciles', async () => {
+		await buildTerminalBookingWedge('9.3', {
+			withInScopeChange: true,
+			terminalStatus: 'error',
+		});
+
+		await report(PASS_PAYLOAD, { sessionTaskId: '9.3' });
+
+		const snapshot = getTaskWorkflowSnapshot(
+			await readTaskEvidence(directory, '9.3'),
+		);
+		expect(snapshot.state).toBe('pre_check_passed');
+		expect(snapshot.lastOutcome).toBe('stage_a_passed');
+	});
+
+	describe('negatives: the workflow stays idle and never reaches stage_a_passed', () => {
+		const cases: Array<{
+			name: string;
+			options: Parameters<typeof buildTerminalBookingWedge>[1];
+		}> = [
+			{
+				name: 'a cancelled terminal (deliberate abort) does not reconcile',
+				options: { withInScopeChange: true, terminalStatus: 'cancelled' },
+			},
+			{
+				name: 'a rejected terminal does not reconcile',
+				options: { withInScopeChange: true, terminalStatus: 'rejected' },
+			},
+			{
+				name: 'a booked eventId that matches no record terminal does not reconcile',
+				options: {
+					withInScopeChange: true,
+					bookedEventId: 'bgc1:some-other-terminal',
+				},
+			},
+			{
+				name: 'a record without taskChangeContext does not reconcile',
+				options: { withInScopeChange: true, withTaskChangeContext: false },
+			},
+			{
+				name: 'a later delegation record for the task blocks reconciliation',
+				options: { withInScopeChange: true, laterRecord: true },
+			},
+			{
+				name: 'a change only outside the declared scope does not reconcile',
+				options: { withInScopeChange: false, outOfScopeOnly: true },
+			},
+		];
+		for (const [index, { name, options }] of cases.entries()) {
+			test(name, async () => {
+				const taskId = `9.${10 + index}`;
+				await buildTerminalBookingWedge(taskId, options);
+
+				await report(PASS_PAYLOAD, { sessionTaskId: taskId });
+
+				const snapshot = getTaskWorkflowSnapshot(
+					await readTaskEvidence(directory, taskId),
+				);
+				expect(snapshot.state).toBe('idle');
+				expect(snapshot.lastOutcome).toBe('dispatch_no_mutation');
+				expect(snapshot.lastOutcome).not.toBe('stage_a_passed');
+				const session = ensureAgentSession('architect');
+				expect(
+					session.pendingAdvisoryMessages?.some((m) =>
+						m.includes('STAGE A RECONCILED'),
+					),
+				).not.toBe(true);
+			});
+		}
 	});
 });

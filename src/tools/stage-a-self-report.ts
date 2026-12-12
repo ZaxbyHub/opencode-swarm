@@ -285,7 +285,7 @@ export async function reportToolSideStageA(
 					`${input.directory}\u0000stage-a-mutation-required`,
 					`STAGE A WRITE FAILED (TASK_WORKFLOW_CODER_MUTATION_REQUIRED) for task ${taskId}: pre_check_batch ${
 						verdict.kind === 'pass' ? 'passed' : 'failed'
-					} but no accepted coder mutation is recorded for the current generation. If a background coder round just completed for this task, its settlement never landed — run /swarm recover ${taskId} to settle the stale settlement, then re-run pre_check_batch. Otherwise dispatch a coder round that performs a real in-scope change, then re-run pre_check_batch.`,
+					} but no accepted coder mutation is recorded for the current generation. If a background coder round was cancelled or rejected, or its settlement never landed and the tree is unchanged, run /swarm recover ${taskId}, then re-run pre_check_batch. Otherwise dispatch a coder round that performs a real in-scope change, then re-run pre_check_batch.`,
 				);
 			} else {
 				warn(
@@ -322,7 +322,9 @@ export async function reportToolSideStageA(
  * embedded in the transition id; the terminal-booking shape keys on the
  * terminal event id the observer processed, matched against the record's
  * own `terminalResult.eventId` (the durable identity of the terminal that
- * produced the booking).
+ * produced the booking). The terminal shape reconciles ONLY for `stale` and
+ * `error` terminals: cancelled (host/user abort) and rejected rounds were
+ * deliberately stopped, so they return null and keep the recover remediation.
  */
 async function reconcileMisSettledBackgroundMutation(
 	directory: string,
@@ -340,7 +342,14 @@ async function reconcileMisSettledBackgroundMutation(
 			? taskRecords.find(
 					(candidate) =>
 						candidate.terminalResult?.eventId ===
-						lastTransitionId.slice('background-coder-terminal:'.length),
+							lastTransitionId.slice('background-coder-terminal:'.length) &&
+						// The observer books this shape for EVERY non-completed
+						// terminal. Only stale/error are unintended losses of a
+						// round's settlement; cancelled (host/user abort) and
+						// rejected rounds were deliberately stopped, so partial
+						// edits must not be credited as an accepted mutation.
+						(candidate.terminalResult?.status === 'stale' ||
+							candidate.terminalResult?.status === 'error'),
 				)
 			: taskRecords.find(
 					(candidate) =>

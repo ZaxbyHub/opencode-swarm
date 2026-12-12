@@ -48,3 +48,9 @@ for that case.
   baseline diff (the authoritative mutation evidence) is only needed then.
 - The retry accounting from the stale/error terminal is unchanged — the
   reconciled mutation lands beside it, not instead of it.
+- Only `stale` and `error` terminals reconcile. Cancelled (host/user abort) and
+  rejected rounds were deliberately stopped, so their partial edits are never
+  credited as an accepted coder mutation; they still need `/swarm recover`.
+- The stale flip is time-based and does not kill the child. A round that is
+  still running can have its edits credited at the green gate — the same race
+  as a manual recover or re-dispatch.
