@@ -1286,6 +1286,7 @@ function removeOwnedBatchMetadata(batchAbs: string): void {
 			throw new Error('Residue cleanup depth exceeded');
 		}
 		const entries = fs.opendirSync(dir);
+		let closeError: unknown;
 		try {
 			for (let entry = entries.readSync(); entry; entry = entries.readSync()) {
 				if (++visited > MAX_RESIDUE_SCAN_ENTRIES) {
@@ -1322,9 +1323,12 @@ function removeOwnedBatchMetadata(batchAbs: string): void {
 			try {
 				entries.closeSync();
 			} catch (err) {
-				if ((err as NodeJS.ErrnoException).code !== 'ERR_DIR_CLOSED') throw err;
+				if ((err as NodeJS.ErrnoException).code !== 'ERR_DIR_CLOSED') {
+					closeError = err;
+				}
 			}
 		}
+		if (closeError !== undefined) throw closeError;
 	};
 	collect(batchAbs, 0);
 	for (const child of directories) {
@@ -1366,10 +1370,10 @@ function removeOwnedBatchMetadata(batchAbs: string): void {
 				assertResidueDirectory(batchAbs);
 				fs.writeFileSync(
 					marker,
-					JSON.stringify({
+					`${JSON.stringify({
 						at: new Date().toISOString(),
 						batchId: path.basename(batchAbs),
-					}) + '\n',
+					})}\n`,
 					{ encoding: 'utf-8', flag: 'wx' },
 				);
 			} catch {
