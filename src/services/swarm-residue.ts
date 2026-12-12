@@ -1772,6 +1772,65 @@ function rollbackWithLock(swarmRoot: string, batchId?: string): RollbackResult {
 			}
 		} else if (readable.length > 0) {
 			selected = readable[0]!;
+		} else if (batches.length === 1 && unsupportedByBatch.size === 0) {
+			// Cleanup can be interrupted after unlinking the last manifest and
+			// drained marker but before removing the batch directory. Only an
+			// empty directory with our generated batch name has no recovery data
+			// left to preserve. A malformed manifest or any remaining entry still
+			// takes the diagnostic path below.
+			const orphan = batches[0]!;
+			const orphanAbs = path.join(swarmRoot, 'quarantine', orphan);
+			let empty = false;
+			let siblingAbsent = false;
+			try {
+				fs.lstatSync(parentSiblingRecoveryPath(swarmRoot, orphan));
+			} catch (err) {
+				siblingAbsent = (err as NodeJS.ErrnoException).code === 'ENOENT';
+			}
+			if (
+				siblingAbsent &&
+				/^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z-[a-z0-9]{1,8}$/.test(
+					orphan,
+				)
+			) {
+				try {
+					assertResidueDirectory(orphanAbs);
+					const dir = fs.opendirSync(orphanAbs);
+					try {
+						empty = dir.readSync() === null;
+					} finally {
+						dir.closeSync();
+					}
+				} catch {
+					// An unreadable batch is not evidence of completed cleanup.
+				}
+			}
+			if (!empty) {
+				throw new Error(
+					`Quarantine batch has no readable manifest surface (manifest.json, ${BATCH_INTENT_MANIFEST}, ${BATCH_RECOVERY_MANIFEST}, <batchId>.recovery.json): ${batches.join(', ')}`,
+				);
+			}
+			let retentionReason: RollbackResult['batchDirRetentionReason'];
+			try {
+				_internals.removeDrainedBatch(orphanAbs);
+			} catch (err) {
+				retentionReason = classifyCleanupFailure(orphanAbs, err);
+			}
+			return {
+				batchRelDir: path.posix.join('quarantine', orphan),
+				items: [],
+				drained: true,
+				nothingToRestore: true,
+				batchDirRetained: fs.existsSync(orphanAbs),
+				...(retentionReason
+					? {
+							batchDirRetentionReason: retentionReason,
+							batchDirCleanupFailed: true,
+						}
+					: {}),
+				skippedBatches: [],
+				unsupportedBatches: [],
+			};
 		} else {
 			if (unsupportedByBatch.size > 0) {
 				const [unsupportedBatch, version] = unsupportedByBatch.entries().next()
