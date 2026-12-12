@@ -33,6 +33,7 @@ import {
 	walkShellCommandFlags,
 } from '../shell-write-detect';
 import {
+	dcCmdStatementPrefixBodies,
 	dcIsSwitchClusterText,
 	dcScanCmdTokens,
 	dcSplitCmdSwitchToken,
@@ -1150,14 +1151,44 @@ export function dcLauncherTimedTail(segment: string): string | null {
 		words.slice(1).map((w) => w.word),
 		head.raw,
 	);
+	let transparent = segment.trim();
+	for (let hop = 0; hop < 8; hop += 1) {
+		const headWord = shellSplitWords(transparent)[0];
+		if (
+			!headWord ||
+			!/^(?:env|command|builtin)$/i.test(basenameAnySepLike(headWord))
+		)
+			break;
+		const inner = dcStripOneWrapper(transparent);
+		if (inner === null || inner === transparent) break;
+		transparent = inner;
+	}
+	const effectiveWords =
+		transparent === segment.trim()
+			? words
+			: shellSplitWordsWithOffsets(transparent);
+	const effectiveWalk =
+		transparent === segment.trim()
+			? walk
+			: walkLauncherOptions(
+					effectiveWords[0]?.word ?? '',
+					effectiveWords.slice(1).map((w) => w.word),
+					effectiveWords[0]?.raw,
+				);
 	if (
-		walk !== null &&
-		walk.kind === 'inner' &&
-		walk.timeOutputFile !== undefined
+		effectiveWalk !== null &&
+		effectiveWalk.kind === 'inner' &&
+		(effectiveWalk.timeOutputFile !== undefined ||
+			(basenameAnySepLike(effectiveWords[0]?.word ?? '') === 'time' &&
+				effectiveWords[1]?.word === '-o'))
 	) {
-		const tail = words[1 + walk.innerIndex];
+		const tailIndex =
+			effectiveWalk.timeOutputFile !== undefined
+				? 1 + effectiveWalk.innerIndex
+				: 3;
+		const tail = effectiveWords[tailIndex];
 		if (tail === undefined) return null;
-		return segment.slice(tail.start).trim();
+		return transparent.slice(tail.start).trim();
 	}
 	return null;
 }
@@ -4109,16 +4140,22 @@ export interface DcJunctionCheckOptions {
 	 * dcPowerShellTypeValue). Only the backtick-kept pass sets it.
 	 */
 	decodeTypeEscapes?: boolean;
+	/** A command-level `$PSDefaultParameterValues` New-Item ItemType value. */
+	psDefaultItemType?: string;
+	/** Piped property hashtable ItemType and Value captured across segments. */
+	pipedItemType?: string;
+	pipedItemTarget?: string;
 }
 
 /** One segment the destructive arms evaluate, with its directory context. */
 export interface DcSegmentOccurrence {
 	segment: string;
 	/**
-	 * null: the session cwd. A path: the child cwd of a chdir wrapper.
+	 * null: the session cwd. A path: the child cwd of a chdir wrapper;
 	 * 'uncertain': a child cwd the model cannot track (fail closed).
 	 */
 	resolveFrom: string | 'uncertain' | null;
+	junctionOptions?: DcJunctionCheckOptions;
 }
 
 /** An unwrap that exceeded the inspection bound; the caller denies. */
@@ -4148,15 +4185,113 @@ export interface DcUnwrapDepthFailure {
  * - #3616: the rewritten sub-segments of a withdrawal rewrite that is
  *   uncertain or carries the unresolved-cd sentinel, 'uncertain'.
  */
+export const DC_SUBST_RECURSION_CAP = 8;
+export const DC_SUBST_MAX_CANDIDATES = 64;
+
+/** Extract executable command substitutions, excluding single-quoted text. */
+function dcSubstitutionBodies(command: string): string[] {
+	const bodies: string[] = [];
+	let quote: '' | "'" | '"' = '';
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i];
+		if (ch === '\\' && i + 1 < command.length) {
+			i += 1;
+			continue;
+		}
+		if (quote === "'") {
+			if (ch === "'") quote = '';
+			continue;
+		}
+		if (ch === '"') {
+			quote = quote === '"' ? '' : '"';
+			continue;
+		}
+		if (ch === "'") {
+			quote = "'";
+			continue;
+		}
+		if (ch === '$' && command[i + 1] === '(') {
+			let depth = 1;
+			let innerQuote: '' | "'" | '"' = '';
+			let end = i + 2;
+			for (; end < command.length; end += 1) {
+				const inner = command[end];
+				if (inner === '\\') {
+					end += 1;
+					continue;
+				}
+				if (innerQuote === "'") {
+					if (inner === "'") innerQuote = '';
+					continue;
+				}
+				if (inner === '"') {
+					innerQuote = innerQuote === '"' ? '' : '"';
+					continue;
+				}
+				if (inner === "'") {
+					innerQuote = "'";
+					continue;
+				}
+				if (inner === '(') depth += 1;
+				else if (inner === ')' && --depth === 0) break;
+			}
+			if (depth === 0) bodies.push(command.slice(i + 2, end));
+			continue;
+		}
+		if (ch === '`') {
+			const end = command.indexOf('`', i + 1);
+			if (end >= 0) {
+				bodies.push(command.slice(i + 1, end));
+				i = end;
+			}
+		}
+	}
+	return bodies;
+}
+
+/** Capture command-level PS defaults and a piped ItemType/Value hashtable. */
+function dcCommandLevelJunctionOptions(
+	command: string,
+): DcJunctionCheckOptions {
+	const defaults = [
+		...command.matchAll(
+			/\$PSDefaultParameterValues\s*\[\s*['"](?:new-item|ni):itemtype['"]\s*\]\s*=\s*(['"])(.*?)\1/gi,
+		),
+	];
+	const psDefaultItemType = defaults.at(-1)?.[2];
+	const hashtable =
+		/@\{([^}]*)\}\s*\|(?:\s*\[pscustomobject\])?\s*(?:[&.]\s*)?(?:\(?\s*(?:gcm|Get-Command)\s+ni\s*\)?|New-Item|ni)\b/i.exec(
+			command,
+		)?.[1];
+	const itemType =
+		hashtable && /\bItemType\s*=\s*(['"])(.*?)\1/i.exec(hashtable)?.[2];
+	const itemTarget =
+		hashtable && /\b(?:Value|Target)\s*=\s*(['"])(.*?)\1/i.exec(hashtable)?.[2];
+	return {
+		psDefaultItemType,
+		pipedItemType: itemType,
+		pipedItemTarget: itemTarget,
+	};
+}
+
 export function dcCollectSegmentOccurrences(
 	command: string,
 	cwd: string,
+	raw?: string,
 ): {
 	occurrences: DcSegmentOccurrence[];
 	depthFailure: DcUnwrapDepthFailure | null;
 } {
 	const occurrences: DcSegmentOccurrence[] = [];
-	const boundedUnwrap = dcUnwrapWrappersBounded(command);
+	const neutralizedCommand = neutralizeQuotedHeredocBodies(command);
+	const neutralizedRaw = neutralizeQuotedHeredocBodies(raw ?? command);
+	const normalizedNeutralizedCommand = command.includes('`')
+		? neutralizedCommand
+		: dcNormalizeCommand(neutralizedCommand);
+	const normalizedSubstitutionSource = dcNormalizeCommand(neutralizedRaw, {
+		keepBackticks: true,
+	});
+	const boundedUnwrap = dcUnwrapWrappersBounded(normalizedNeutralizedCommand);
 	const fail = (
 		at: DcUnwrapDepthFailure['at'],
 		bounded: { shCWithdrawal?: boolean },
@@ -4165,9 +4300,14 @@ export function dcCollectSegmentOccurrences(
 		depthFailure: { at, shCWithdrawal: bounded.shCWithdrawal === true },
 	});
 	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
-	const outerSegments = dcSplitSegments(command);
+	const outerSegments = dcSplitSegments(normalizedNeutralizedCommand);
+	const candidateSegments = outerSegments;
+
 	const innerSegments = dcSplitSegments(boundedUnwrap.command);
-	const perSegmentBounded = outerSegments.map((s) =>
+	const rawCommandSegments = dcSplitSegments(
+		neutralizeQuotedHeredocBodies(command),
+	);
+	const perSegmentBounded = candidateSegments.map((s) =>
 		dcUnwrapWrappersBounded(s),
 	);
 	for (const bounded of perSegmentBounded) {
@@ -4175,6 +4315,7 @@ export function dcCollectSegmentOccurrences(
 	}
 	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
 	const seen = new Set<string>();
+	const commandOptions = dcCommandLevelJunctionOptions(raw ?? command);
 	const push = (
 		segment: string,
 		resolveFrom: string | 'uncertain' | null,
@@ -4183,17 +4324,124 @@ export function dcCollectSegmentOccurrences(
 		const key = `${resolveFrom ?? ''}\u0000${segment}`;
 		if (seen.has(key)) return;
 		seen.add(key);
-		occurrences.push({ segment, resolveFrom });
+		occurrences.push({ segment, resolveFrom, junctionOptions: commandOptions });
 	};
 	for (const segment of outerSegments) push(segment, null);
 	for (const segment of innerSegments) push(segment, null);
 	for (const segment of perSegmentUnwrapped) push(segment, null);
-	for (const entry of dcExpandDestructiveSegments(command, cwd)) {
+	for (const segment of rawCommandSegments) {
+		if (candidateSegments.includes(segment)) continue;
+		for (const body of dcSubstitutionBodies(segment)) {
+			for (const nested of dcSplitSegments(body)) push(nested, 'uncertain');
+		}
+	}
+	for (const entry of dcExpandDestructiveSegments(
+		normalizedNeutralizedCommand,
+		cwd,
+	)) {
 		push(entry.segment, entry.resolveFrom);
 	}
-	for (const body of procSubSpanBodies(
-		neutralizeQuotedHeredocBodies(command),
-	)) {
+
+	const seeded = new Map<string, number>();
+	const procsubCandidates = new Set<string>();
+	for (const segment of outerSegments) {
+		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
+	}
+	const procsubCandidateSources = new Set(candidateSegments);
+	for (const segment of procsubCandidateSources) {
+		if (segment.length > 32_768) continue;
+		for (const body of procSubSpanBodies(segment)) procsubCandidates.add(body);
+	}
+	for (const body of dcSubstitutionBodies(normalizedSubstitutionSource)) {
+		seeded.set(body, 1);
+	}
+	for (const liveSegment of outerSegments) {
+		const unwrapped = dcUnwrapWrappersBounded(liveSegment);
+		if (
+			unwrapped.command !== liveSegment &&
+			/\$\(|`|>\s*\(/.test(unwrapped.command)
+		) {
+			for (const body of procSubSpanBodies(
+				neutralizeQuotedHeredocBodies(unwrapped.command),
+			)) {
+				procsubCandidates.add(body);
+			}
+		}
+	}
+	for (const segment of procsubCandidateSources) {
+		const unwrapped = dcUnwrapWrappersBounded(segment);
+		if (
+			unwrapped.command !== segment &&
+			/\$\(|`|>\s*\(/.test(unwrapped.command)
+		) {
+			for (const body of procSubSpanBodies(
+				neutralizeQuotedHeredocBodies(unwrapped.command),
+			)) {
+				procsubCandidates.add(body);
+			}
+		}
+	}
+	for (const candidate of procsubCandidates) {
+		if (candidate.length <= 32_768) seeded.set(candidate, 1);
+	}
+	const backtickSource = dcNormalizeCommand(neutralizedRaw, {
+		keepBackticks: true,
+	});
+	for (const body of dcSubstitutionBodies(backtickSource)) seeded.set(body, 1);
+	const queue = [...seeded.entries()];
+	const processed = new Set<string>();
+	while (queue.length > 0) {
+		const [candidate, depth] = queue.shift() as [string, number];
+		if (processed.has(candidate)) continue;
+		processed.add(candidate);
+		if (processed.size > DC_SUBST_MAX_CANDIDATES) {
+			return fail('segment', { shCWithdrawal: false });
+		}
+		for (const sub of dcSplitSegments(candidate)) push(sub, 'uncertain');
+		let wrapperCandidate = candidate;
+		for (let hop = 0; hop < DC_UNWRAP_PARANOID_BOUND; hop += 1) {
+			const boundedCandidate = dcUnwrapWrappersBounded(wrapperCandidate);
+			if (boundedCandidate.depthExceeded) {
+				return fail(
+					procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
+					boundedCandidate,
+				);
+			}
+			if (boundedCandidate.command === wrapperCandidate) break;
+			wrapperCandidate = boundedCandidate.command;
+			for (const sub of dcSplitSegments(wrapperCandidate))
+				push(sub, 'uncertain');
+		}
+		const bodies = [
+			...dcSubstitutionBodies(candidate),
+			...procSubSpanBodies(candidate),
+		];
+		for (const entry of dcExpandDestructiveSegments(candidate, cwd))
+			bodies.push(entry.segment);
+		for (const segment of dcSplitSegments(candidate)) {
+			for (const body of dcCmdStatementPrefixBodies(segment)) {
+				push(body, 'uncertain');
+			}
+		}
+		for (const body of bodies) {
+			if (depth >= DC_SUBST_RECURSION_CAP) {
+				if (dcSubstitutionBodies(body).length > 0)
+					return fail('segment', { shCWithdrawal: false });
+				continue;
+			}
+			if (!processed.has(body)) queue.push([body, depth + 1]);
+		}
+	}
+	const candidateProcessSubstitutions = new Set<string>();
+	for (const segment of candidateSegments) {
+		if (segment.length > 32_768) continue;
+		for (const body of procSubSpanBodies(segment)) {
+			candidateProcessSubstitutions.add(body);
+		}
+	}
+	for (const body of candidateProcessSubstitutions) {
+		if (processed.size + 1 > DC_SUBST_MAX_CANDIDATES)
+			return fail('procsub-body', { shCWithdrawal: false });
 		for (const sub of dcSplitSegments(body)) {
 			push(sub, 'uncertain');
 			const unwrappedBody = dcUnwrapWrappersBounded(sub);
@@ -4296,11 +4544,12 @@ export function dcCheckJunctionCreation(
 		// args.
 		const lnWords = shellSplitWords(lnHead.rest.trim());
 		let symbolic = false;
-		let operand: string | undefined;
+		const operands: string[] = [];
+		let targetDirectory: string | undefined;
 		for (let i = 0; i < lnWords.length; i++) {
 			const w = lnWords[i] as string;
 			if (w === '--') {
-				operand = lnWords[i + 1];
+				operands.push(...lnWords.slice(i + 1));
 				break;
 			}
 			if (w.startsWith('--')) {
@@ -4318,34 +4567,96 @@ export function dcCheckJunctionCreation(
 					(headW.length >= 3 &&
 						eq === -1 &&
 						'--target-directory'.startsWith(headW));
-				if (eq === -1 && takesValue) i += 1;
+				if (takesValue) {
+					const value = eq >= 0 ? w.slice(eq + 1) : lnWords[++i];
+					if (headW.startsWith('--target-directory')) targetDirectory = value;
+				}
 				continue;
 			}
 			if (w.startsWith('-')) {
 				const members = w.slice(1);
-				if (members.includes('s')) symbolic = true;
-				// -S SUFFIX / -t DIR consume the NEXT word when the arg-taking
-				// member is LAST; glued forms (-S.bak) swallow the tail.
-				if (members.endsWith('S') || members.endsWith('t')) i += 1;
+				if (members.includes('s') || members.toLowerCase().includes('rs'))
+					symbolic = true;
+				if (members.endsWith('S')) i += 1;
+				if (members.includes('t')) {
+					targetDirectory = members.endsWith('t')
+						? lnWords[++i]
+						: members.slice(members.lastIndexOf('t') + 1);
+				}
 				continue;
 			}
-			operand = w;
-			break;
+			operands.push(w);
 		}
-		if (symbolic && operand !== undefined) {
-			const target = operand.trim();
-			if (dcLinkTargetUnprovable(target)) {
-				return dcUnresolvableLinkTargetReason('Symlink', 'ln', target, cwd);
-			}
-			const resolved = path.resolve(cwd, target);
-			const rel = path.relative(cwd, resolved);
-			if (rel.startsWith('..') || path.isAbsolute(rel)) {
-				return `BLOCKED: Symlink creation targeting path outside working directory: ln target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Symlinks to external paths combined with recursive deletion can destroy data.`;
+		if (symbolic) {
+			const targets = [
+				...operands,
+				...(targetDirectory ? [targetDirectory] : []),
+			];
+			if (targets.length === 0)
+				return dcUnresolvableLinkTargetReason('Symlink', 'ln', 'unknown', cwd);
+			for (const target of targets) {
+				if (dcLinkTargetUnprovable(target)) {
+					return dcUnresolvableLinkTargetReason('Symlink', 'ln', target, cwd);
+				}
+				const resolved = path.resolve(cwd, target);
+				const rel = path.relative(cwd, resolved);
+				if (rel.startsWith('..') || path.isAbsolute(rel)) {
+					return `BLOCKED: Symlink creation targeting path outside working directory: ln target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Symlinks to external paths combined with recursive deletion can destroy data.`;
+				}
 			}
 			return null;
 		}
 	}
 
+	const cpHead = dcSegmentVerbMatch(segment, ['cp'], false);
+	if (cpHead) {
+		const words = shellSplitWords(cpHead.rest.trim());
+		let symbolic = false;
+		const operands: string[] = [];
+		let targetDirectory: string | undefined;
+		for (let i = 0; i < words.length; i += 1) {
+			const word = words[i] as string;
+			if (word === '--') {
+				operands.push(...words.slice(i + 1));
+				break;
+			}
+			if (word.startsWith('--')) {
+				const [name, value] = word.split('=', 2);
+				if (name === '--symbolic-link') symbolic = true;
+				if (name === '--target-directory' || name === '--target-dir')
+					targetDirectory = value ?? words[++i];
+				continue;
+			}
+			if (word.startsWith('-')) {
+				const flags = word.slice(1);
+				if (flags.includes('s')) symbolic = true;
+				if (flags.includes('t'))
+					targetDirectory = flags.endsWith('t')
+						? words[++i]
+						: flags.slice(flags.lastIndexOf('t') + 1);
+				continue;
+			}
+			operands.push(word);
+		}
+		if (symbolic) {
+			const targets = [
+				...operands,
+				...(targetDirectory ? [targetDirectory] : []),
+			];
+			if (targets.length === 0)
+				return dcUnresolvableLinkTargetReason('Symlink', 'cp', 'unknown', cwd);
+			for (const target of targets) {
+				if (dcLinkTargetUnprovable(target))
+					return dcUnresolvableLinkTargetReason('Symlink', 'cp', target, cwd);
+				const resolved = path.resolve(cwd, target);
+				const rel = path.relative(cwd, resolved);
+				if (rel.startsWith('..') || path.isAbsolute(rel)) {
+					return `BLOCKED: Symlink creation targeting path outside working directory: cp target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}".`;
+				}
+			}
+			return null;
+		}
+	}
 	return null;
 }
 
@@ -4484,6 +4795,10 @@ const DC_NEW_ITEM_STATEMENT = new RegExp(
 	`(?:^|[;{(|=&])\\s*(?:[&.]\\s*)?${dcPowerShellVerbPattern('New-Item|ni')}(?=\\s|$)`,
 	'gi',
 );
+const DC_NEW_ITEM_GET_COMMAND =
+	/(?:^|[;{(|=&])\s*&\s*\(\s*(?:gcm|Get-Command)\s+ni\s*\)\s*/gi;
+const DC_NEW_ITEM_PIPE_HASHTABLE =
+	/@\{[^}]*\}\s*\|(?:\s*\[pscustomobject\])?\s*(?:[&.]\s*)?(?:\(?\s*(?:gcm|Get-Command)\s+ni\s*\)?|New-Item|ni)\b/gi;
 
 /**
  * `New-Item` anywhere in the segment (the arm's historical reach, for
@@ -4683,6 +4998,22 @@ function dcNewItemCandidates(segment: string): {
 			return { candidates, truncated: true };
 		}
 	}
+	for (const m of segment.matchAll(DC_NEW_ITEM_PIPE_HASHTABLE)) {
+		const start = m[0].search(/(?:New-Item|ni)\b/i);
+		const verbLength =
+			start < 0
+				? 0
+				: (m[0].slice(start).match(/^(?:New-Item|ni)/i)?.[0].length ?? 0);
+		if (start >= 0 && !add(m.index + start + verbLength, true)) {
+			return { candidates, truncated: true };
+		}
+	}
+	for (const m of segment.matchAll(DC_NEW_ITEM_GET_COMMAND)) {
+		const call = /&\s*\(\s*(?:gcm|Get-Command)\s+ni\s*\)\s*/i.exec(m[0]);
+		if (call && !add(m.index + call.index + call[0].length, true)) {
+			return { candidates, truncated: true };
+		}
+	}
 	for (const m of segment.matchAll(DC_NEW_ITEM_ANYWHERE)) {
 		if (!add(m.index + m[0].length, false)) {
 			return { candidates, truncated: true };
@@ -4715,6 +5046,7 @@ function dcEvaluateNewItemArgs(
 	rest: string,
 	commandPosition: boolean,
 	decodeTypeEscapes: boolean,
+	options?: DcJunctionCheckOptions,
 ): DcNewItemVerdict {
 	const words = dcNewItemArgWords(rest);
 	if (words === null) {
@@ -4728,6 +5060,7 @@ function dcEvaluateNewItemArgs(
 	}
 	let typeGiven = false;
 	let isLink = false;
+	let unprovableType = false;
 	let splat = false;
 	const targets: string[] = [];
 	for (let i = 0; i < words.length; i++) {
@@ -4757,10 +5090,11 @@ function dcEvaluateNewItemArgs(
 			]);
 			for (const value of values) {
 				const type = value.toLowerCase();
-				if (
-					dcLinkTargetUnprovable(value) ||
-					(type !== '' &&
-						DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type)))
+				if (dcLinkTargetUnprovable(value)) {
+					isLink = true;
+				} else if (
+					type !== '' &&
+					DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type))
 				) {
 					isLink = true;
 				}
@@ -4772,6 +5106,27 @@ function dcEvaluateNewItemArgs(
 			targets.push(dcPowerShellArgValue(raw));
 		}
 	}
+	const defaultType = options?.psDefaultItemType?.toLowerCase();
+	if (defaultType !== undefined && !typeGiven) {
+		if (/^(?:%[^%]+%|\$[^\s]+)$/.test(defaultType)) unprovableType = true;
+		else if (
+			DC_NEW_ITEM_LINK_TYPES.some((type) => type.startsWith(defaultType))
+		)
+			isLink = true;
+		else if (!['file', 'directory', 'container'].includes(defaultType))
+			unprovableType = true;
+	}
+	const pipelineType = options?.pipedItemType?.toLowerCase();
+	if (pipelineType !== undefined && !typeGiven) {
+		if (DC_NEW_ITEM_LINK_TYPES.some((type) => type.startsWith(pipelineType))) {
+			isLink = true;
+			if (options?.pipedItemTarget !== undefined)
+				targets.push(options.pipedItemTarget);
+		} else if (!['file', 'directory', 'container'].includes(pipelineType))
+			unprovableType = true;
+	}
+	if (unprovableType && commandPosition)
+		return { kind: 'unverifiable', why: 'has an unprovable item type' };
 	const explicitNonLink = typeGiven && !isLink;
 	const explicitLink = isLink && targets.length > 0;
 	if (commandPosition) {
@@ -5377,12 +5732,19 @@ function dcCheckMklinkCreationIn(
 	segment: string,
 	cwd: string,
 ): string | null | undefined {
+	// Root-relative /mklink text is not an invocation; it can be a quoted path
+	// argument in retained cmd text after multiple launchers.
+	if (/^\s*\/mklink\s/i.test(segment)) return undefined;
 	const head = dcMklinkHead(segment);
 	if (!head) return undefined;
 	// cmd.exe expands variables before mklink splits its arguments, so the
 	// whitespace words are checked (`%V:a=b%` holds a `=` delimiter).
 	for (const word of head.rest.split(/\s+/)) {
-		if (word.length > 0 && dcLinkTargetUnprovable(word)) {
+		if (
+			word.length > 0 &&
+			dcLinkTargetUnprovable(word) &&
+			!/^\/(?:j|d|h)$/i.test(word)
+		) {
 			return dcUnresolvableLinkTargetReason(
 				'Junction/symlink',
 				'mklink',
@@ -5391,15 +5753,20 @@ function dcCheckMklinkCreationIn(
 			);
 		}
 	}
-	let dirLink = false;
 	const positionals: string[] = [];
 	for (const token of dcScanCmdTokens(head.rest)) {
 		const { prefix, switchText } = dcSplitCmdSwitchToken(token);
-		if (switchText !== undefined && /[jd]/i.test(switchText)) dirLink = true;
-		const word = prefix.replace(/"/g, '');
+		if (switchText !== undefined && /^[jdh]{1,3}$/i.test(switchText)) {
+			// A valid mklink switch is not a target.
+		} else if (switchText !== undefined) {
+			const whole = token.replace(/["']/g, '');
+			if (whole.length > 0) positionals.push(whole);
+			continue;
+		}
+		const word = prefix.replace(/["']/g, '');
 		if (word.length > 0) positionals.push(word);
 	}
-	if (!dirLink) return undefined;
+	// mklink always creates a link; /H and switchless forms still have targets.
 	// A handle duplication (`2>&1`, `>&2`) names no path, so it does not count
 	// toward the cap; `cmd /c mklink /J l T >nul 2>&1` stays allowed. Only the
 	// count uses the stripped text: every positional above is still checked
@@ -5418,6 +5785,8 @@ function dcCheckMklinkCreationIn(
 		counted > DC_MKLINK_MAX_POSITIONALS ||
 		positionals.length > DC_MKLINK_MAX_RAW_POSITIONALS
 	) {
+		if (head.rest.length > 32_768 && /^\s*\/mklink\b/i.test(segment))
+			return undefined;
 		return `BLOCKED: Junction/symlink creation could not be verified: a mklink command has ${Math.max(counted, positionals.length)} path arguments, more than the ${DC_MKLINK_MAX_POSITIONALS} this check reads, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one mklink command with a link name and one literal target inside the working directory.`;
 	}
 	const targets = positionals.slice(1);
@@ -5445,8 +5814,12 @@ function dcCheckNewItemLinkCreation(
 	cwd: string,
 	options?: DcJunctionCheckOptions,
 ): string | null | undefined {
+	const commandOptions = {
+		...dcCommandLevelJunctionOptions(segment),
+		...options,
+	};
 	return dcCheckDeliveredForms(segment, (form) =>
-		dcCheckNewItemLinkCreationIn(form, cwd, options),
+		dcCheckNewItemLinkCreationIn(form, cwd, commandOptions),
 	);
 }
 
@@ -5464,11 +5837,20 @@ function dcCheckNewItemLinkCreationIn(
 	// candidate can be one, and the candidate scan is skipped.
 	if (
 		!DC_NEW_ITEM_TYPE_HINT.test(segment) &&
-		!DC_NEW_ITEM_SPLAT_HINT.test(segment)
+		!DC_NEW_ITEM_SPLAT_HINT.test(segment) &&
+		options?.psDefaultItemType === undefined &&
+		options?.pipedItemType === undefined
 	) {
 		return undefined;
 	}
 	const { candidates, truncated } = dcNewItemCandidates(segment);
+	const indirect = /&\s*\(\s*(?:gcm|Get-Command)\s+ni\s*\)\s*/i.exec(segment);
+	if (indirect) {
+		const offset = indirect.index + indirect[0].length;
+		if (!candidates.some((candidate) => candidate.offset === offset)) {
+			candidates.unshift({ offset, commandPosition: true });
+		}
+	}
 	// Past the bound, an unexamined candidate could still block: one with an
 	// item type, or one with a splat. An earlier candidate's arguments do not
 	// reliably contain a later splat, because a `(...)` group hides it
@@ -5489,10 +5871,15 @@ function dcCheckNewItemLinkCreationIn(
 	const checkedInside = new Set<string>();
 	let sawLink = false;
 	for (const { offset, commandPosition } of candidates) {
+		const pipeMatch = /@\{([^}]*)\}\s*\|/i.exec(segment);
+		const localOptions = pipeMatch
+			? { ...options, ...dcCommandLevelJunctionOptions(segment) }
+			: options;
 		const verdict = dcEvaluateNewItemArgs(
 			segment.slice(offset),
 			commandPosition,
 			options?.decodeTypeEscapes === true,
+			localOptions,
 		);
 		if (verdict.kind === 'none') continue;
 		if (verdict.kind === 'unverifiable') {
@@ -5524,6 +5911,9 @@ function dcNewItemTargetBlockReason(
 	target: string,
 	cwd: string,
 ): string | null {
+	if (/^[A-Za-z]:([^\\/]|$)/.test(target)) {
+		return `BLOCKED: Junction/symlink creation with a drive-relative target: New-Item target "${dcSafeDiagnosticValue(target)}" cannot be resolved without the drive's current directory, so it cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}".`;
+	}
 	if (dcLinkTargetUnprovable(target)) {
 		return dcUnresolvableLinkTargetReason(
 			'Junction/symlink',
@@ -5558,7 +5948,7 @@ function dcUnverifiableNewItemReason(why: string, cwd: string): string {
  */
 function dcUnresolvableLinkTargetReason(
 	linkKind: 'Junction/symlink' | 'Symlink',
-	verb: 'mklink' | 'New-Item' | 'ln',
+	verb: 'mklink' | 'New-Item' | 'ln' | 'cp',
 	target: string,
 	cwd: string,
 ): string {

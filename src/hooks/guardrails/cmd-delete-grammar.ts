@@ -147,6 +147,182 @@ export function dcHasCmdDeleteSwitch(args: string, letters: string): boolean {
 }
 
 /**
+ * Extract bounded cmd.exe statement bodies hidden behind common prefixes.
+ * Candidates are never verdicts; callers still pass every result through the
+ * normal verb-anchored guard arms. Redirect prefixes are retained as candidates
+ * and an additional post-redirect body is exposed for destructive matching.
+ */
+export function dcCmdStatementPrefixBodies(segment: string): string[] {
+	const candidates = new Set<string>();
+	const push = (value: string | undefined): void => {
+		const body = value?.trim();
+		if (body) candidates.add(body);
+	};
+	let current = segment.trim();
+	push(current);
+	for (let depth = 0; depth < 8; depth += 1) {
+		const before = current;
+		current = current.replace(/^@\s*/, '');
+		if (current !== before) {
+			push(current);
+			continue;
+		}
+
+		const redirect =
+			/^(?:(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)\s*(?:"[^"]*"|\S+)\s*)+/s.exec(
+				current,
+			);
+		if (redirect) {
+			push(current.slice(redirect[0].length));
+			current = current.slice(redirect[0].length).trim();
+			push(current);
+			continue;
+		}
+
+		const ifHead = /^if\s+/i.exec(current);
+		if (ifHead) {
+			let rest = current.slice(ifHead[0].length).trimStart();
+			rest = rest.replace(/^not\s+/i, '').replace(/^\/i\s+/i, '');
+			let condition: RegExpExecArray | null = null;
+			for (const pattern of [
+				/^(?:exist|errorlevel|defined)\s+\S+\s+/i,
+				/^\S+\s*(?:==|EQU|NEQ|LSS|LEQ|GTR|GEQ)\s*\S+\s+/i,
+			]) {
+				condition = pattern.exec(rest);
+				if (condition) break;
+			}
+			const body = condition ? rest.slice(condition[0].length) : rest;
+			push(body);
+			const blockStart = body.indexOf('(');
+			if (blockStart >= 0) {
+				let nesting = 0;
+				let quoted = false;
+				for (let i = blockStart; i < body.length; i += 1) {
+					if (body[i] === '"') quoted = !quoted;
+					if (quoted) continue;
+					if (body[i] === '(') nesting += 1;
+					else if (body[i] === ')' && --nesting === 0) {
+						push(body.slice(blockStart + 1, i));
+						break;
+					}
+				}
+			}
+			const elseAt = body.search(/\s+else\s+/i);
+			if (elseAt >= 0) push(body.slice(elseAt).replace(/^\s+else\s+/i, ''));
+			current = body.trim();
+			continue;
+		}
+
+		const forHead = /^for\s+%[^\s]+\s+in\s*\([^)]*\)\s+do\s+/i.exec(current);
+		if (forHead) {
+			current = current.slice(forHead[0].length).trim();
+			push(current);
+			continue;
+		}
+
+		const startHead = /^start\s+/i.exec(current);
+		if (startHead) {
+			push(current.slice(startHead[0].length));
+			const startWords = shellLikeCmdWords(current.slice(startHead[0].length));
+			let index = 0;
+			while (/^\/(?:b|wait|min|max)$/i.test(startWords[index] ?? ''))
+				index += 1;
+			if (startWords[index]?.startsWith('"')) index += 1;
+			current = startWords.slice(index).join(' ').trim();
+			if (/^(?:cmd|cmd\.exe)\b/i.test(current)) {
+				const match = /\s\/(?:c|k)\s+/i.exec(current);
+				if (match)
+					current = current.slice(match.index + match[0].length).trim();
+			}
+			push(current);
+			continue;
+		}
+
+		if (current.startsWith('(') && current.endsWith(')')) {
+			push(current.slice(1, -1));
+			current = current.slice(1, -1).trim();
+			continue;
+		}
+		break;
+	}
+	return [...candidates];
+}
+
+/** Split a small cmd prefix body without interpreting quoted whitespace. */
+function shellLikeCmdWords(input: string): string[] {
+	return input.match(/"[^"]*"|\S+/g) ?? [];
+}
+
+/** Split shell command segments without separating quoted text or clobber redirects. */
+function dcCmdAnalysisSegments(command: string): string[] {
+	const segments: string[] = [];
+	let current = '';
+	let quote: '' | "'" | '"' = '';
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i] as string;
+		if (ch === '\\' && i + 1 < command.length && quote !== "'") {
+			current += ch + command[++i];
+			continue;
+		}
+		if (ch === '"' && quote !== "'") quote = quote === '"' ? '' : '"';
+		else if (ch === "'" && quote !== '"') quote = quote === "'" ? '' : "'";
+		if (quote === '') {
+			const pair = command.slice(i, i + 2);
+			if (pair === '&&' || pair === '||') {
+				segments.push(current);
+				current = '';
+				i += 1;
+				continue;
+			}
+			if (
+				(ch === '|' && command[i - 1] !== '>') ||
+				ch === ';' ||
+				ch === '\n' ||
+				ch === '\r'
+			) {
+				segments.push(current);
+				current = '';
+				continue;
+			}
+		}
+		current += ch;
+	}
+	segments.push(current);
+	return segments;
+}
+
+/** Build the one prefix-peeled string consumed by write detection. */
+export function dcCmdWriteAnalysisCommand(command: string): string {
+	// These are bash control-flow words, not cmd.exe statement heads. Preserve
+	// the complete command before splitting so THEN/FI/DO clauses cannot be
+	// separated from the leading `if`/`for` and accidentally cmd-peeled.
+	if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(command)) return command;
+	const segments = dcCmdAnalysisSegments(command);
+	if (
+		!segments.some((segment) =>
+			/^(?:@|if\s|for\s|start\s)/i.test(segment.trim()),
+		)
+	) {
+		return command;
+	}
+	return segments
+		.map((segment) => {
+			const trimmed = segment.trim();
+			if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(trimmed)) return trimmed;
+			if (/^(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)/.test(trimmed)) return trimmed;
+			if (!/^(?:@|if\s|for\s|start\s)/i.test(trimmed)) return trimmed;
+			const bodies = dcCmdStatementPrefixBodies(trimmed);
+			const peeled =
+				bodies.find((body) => !/^(?:@|if\s|for\s|start\s)/i.test(body)) ??
+				bodies.at(-1) ??
+				trimmed;
+			return peeled.replace(/\s+else\s+/i, '; ').trim();
+		})
+		.filter(Boolean)
+		.join('\n');
+}
+
+/**
  * Parse the argument text of a cmd.exe rd/rmdir/del command for the
  * recursion switch and its deletion targets.
  *

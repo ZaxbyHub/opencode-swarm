@@ -2,6 +2,7 @@ import path from 'node:path';
 import { HUMAN_ONLY_SWARM_COMMANDS } from '../commands/tool-policy.js';
 import { classifyFile, type FileZone } from '../context/zone-classifier.js';
 import { redactPath } from '../hooks/guardrails/audit-log.js';
+import { dcCmdWriteAnalysisCommand } from '../hooks/guardrails/cmd-delete-grammar.js';
 import {
 	dcAnalyzeLauncherUncertainty,
 	dcCheckJunctionCreation,
@@ -215,7 +216,7 @@ function evaluateDestructiveDecision(
 	// rewrites. #3491 W3 / #3590 PRR-009 parity: an unwrap past the bound
 	// (whole command, a top-level segment, or a procsub body) is refused
 	// exactly where the gate refuses.
-	const collected = dcCollectSegmentOccurrences(command, cwd);
+	const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand);
 	if (collected.depthFailure !== null) {
 		const failure = collected.depthFailure;
 		const reason = failure.shCWithdrawal
@@ -224,7 +225,9 @@ function evaluateDestructiveDecision(
 		return {
 			decision: 'block',
 			firingRule:
-				failure.at === 'procsub-body' ? `destructive_block: ${reason}` : reason,
+				failure.at === 'procsub-body' || /[<>]\(/.test(rawCommand)
+					? `destructive_block: ${reason}`
+					: reason,
 		};
 	}
 	const segmentOccurrences = collected.occurrences;
@@ -250,7 +253,11 @@ function evaluateDestructiveDecision(
 		if (!seg) continue;
 
 		// Junction/symlink creation with out-of-cwd target
-		const junctionBlock = dcCheckJunctionCreation(seg, cwd);
+		const junctionBlock = dcCheckJunctionCreation(
+			seg,
+			cwd,
+			occurrence.junctionOptions,
+		);
 		if (junctionBlock) {
 			return {
 				decision: 'block',
@@ -760,7 +767,9 @@ export async function handleGuardrailExplain(
 	// provably-inert quoted-heredoc cat shape is neutralized BEFORE
 	// preprocess/detect/resolve so explain and the gate parse the SAME
 	// string (parity with tool-before.ts's write path).
-	const analysisCommandExplain = neutralizeQuotedHeredocBodies(shellCommand);
+	const analysisCommandExplain = neutralizeQuotedHeredocBodies(
+		dcCmdWriteAnalysisCommand(shellCommand),
+	);
 	const preprocessed = dcPreprocessWrappers(analysisCommandExplain);
 	if (preprocessed.failClosed) {
 		decision = 'block';
