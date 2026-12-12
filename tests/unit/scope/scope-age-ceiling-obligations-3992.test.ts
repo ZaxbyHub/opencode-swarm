@@ -27,6 +27,7 @@ import {
 	refreshScopeBindingLease,
 	renewClaimedScopeBindingForDelegation,
 	resolveAuthorizedPrFeedbackScopeBindingFromDisk,
+	resolveAuthorizedScopeBindingDetailed,
 	resolveAuthorizedScopeBindingForSessionDetailed,
 } from '../../../src/scope/scope-persistence';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
@@ -46,6 +47,8 @@ import {
 const HOUR = 60 * 60 * 1000;
 const roots: string[] = [];
 const clock = createClock();
+const originalBeforeIdleRevivalRecheck =
+	_scopePersistenceInternals.beforeIdleRevivalRecheck;
 let directory = '';
 let plan: Plan;
 
@@ -103,6 +106,8 @@ beforeEach(() => {
 }, 120_000);
 
 afterEach(() => {
+	_scopePersistenceInternals.beforeIdleRevivalRecheck =
+		originalBeforeIdleRevivalRecheck;
 	clearScopeBindings();
 	_resetChildActivityForTesting();
 	clock.restore();
@@ -111,7 +116,7 @@ afterEach(() => {
 }, 120_000);
 
 describe('durable declaration age ceiling obligations (#3992)', () => {
-	test('O1: maintenance renewal and shared refresh both refuse over-age live rows', async () => {
+	test('O1: maintenance leaves over-age live rows unchanged and claimed renewal refuses', async () => {
 		const claimed = await seedClaimedBinding(directory, plan);
 		const reservationId = await seedLiveRound(directory);
 		await seedPendingRecord(directory, reservationId);
@@ -182,6 +187,35 @@ describe('durable declaration age ceiling obligations (#3992)', () => {
 		},
 		120_000,
 	);
+
+	test('O2 guardrail: revival re-read refuses a row that became over-age after the initial check', async () => {
+		const claimed = await seedClaimedBinding(directory, plan);
+		patchDurableBinding(directory, claimed.generationId, {
+			declaredAt: NOW - 23 * HOUR,
+			updatedAt: NOW - 5 * 60_000,
+			leaseStartedAt: NOW - 5 * 60_000,
+			expiresAt: NOW - 5 * 60_000,
+		});
+		_scopePersistenceInternals.beforeIdleRevivalRecheck = () => {
+			patchDurableBinding(directory, claimed.generationId, {
+				declaredAt: NOW - 25 * HOUR,
+			});
+		};
+		clearScopeBindings();
+
+		const resolution = resolveAuthorizedScopeBindingDetailed({
+			directory,
+			taskId: TASK,
+			activeSessionId: CHILD,
+		});
+
+		expect(resolution.status).toBe('expired');
+		expect(durable(claimed.generationId)).toMatchObject({
+			revision: claimed.revision,
+			declaredAt: NOW - 25 * HOUR,
+			expiresAt: NOW - 5 * 60_000,
+		});
+	}, 120_000);
 
 	test('O3: PR-feedback durable reader refuses an over-age unexpired row but admits an in-window control', async () => {
 		const old = createPrFeedbackScopeBinding({

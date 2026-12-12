@@ -183,14 +183,18 @@ describe('scope-binding retirement at a stale revision — the deny is never dro
 			await flushMicrotasks();
 
 			const rowAfter = authoritativeRow(dir, claimed.generationId);
-			const interleavingHeld =
-				bump?.ok === true ||
-				rowAfter === null ||
-				rowAfter.lifecycleState !== 'live';
 			expect(
-				interleavingHeld,
-				"premise: the other process's committed renewal must have advanced the durable revision between the CAS and the retirement (or the generation was already retired before the CAS)",
+				bump?.ok,
+				"premise: the other process's queued revision bump must commit successfully",
 			).toBe(true);
+			expect(
+				rowAfter?.lifecycleState,
+				'premise: the revision bump must leave a live authoritative row',
+			).toBe('live');
+			expect(
+				rowAfter?.revision,
+				'premise: the committed revision bump must advance the durable revision',
+			).toBe(claimed.revision + 2);
 			expect(
 				renewal?.ok,
 				'AC6: the renewal must be refused once the launch terminal has committed',

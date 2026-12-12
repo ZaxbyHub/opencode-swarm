@@ -128,8 +128,9 @@ const maintenanceJobs = new Map<string, Promise<void>>();
 const SCOPE_BINDING_DENY_NAMESPACE = 'scope-binding-deny';
 const DENY_LEDGER_ENTITY_KEY = 'deny-ledger';
 /**
- * Soft cap for TERMINAL entries: exceeded only by entries whose scope-binding
- * row is still live, plus a bounded backlog that shrinks by up to 256 entries
+ * Soft cap for TERMINAL entries: FIFO pruning skips entries already marked
+ * rowLive without rechecking the row, so overshoot persists until the 24 h
+ * deny-ledger TTL prunes them; any other backlog shrinks by up to 256 entries
  * per ledger write. Admission-pending entries are never evicted.
  */
 const MAX_DENY_LEDGER_TERMINAL_ENTRIES = 2048;
@@ -2168,6 +2169,7 @@ export function resolveScopeBindingFromDisk(input: {
 	const live = candidates.filter(
 		(candidate) =>
 			candidate.lifecycleState === 'live' &&
+			!isScopeBindingPastAgeCeiling(candidate) &&
 			candidate.expiresAt > Date.now() &&
 			denyEntries?.[candidate.generationId]?.kind !== 'admission-pending' &&
 			denyEntries?.[candidate.generationId]?.kind !== 'terminal',
@@ -2183,6 +2185,7 @@ export function resolveScopeBindingFromDisk(input: {
 		(candidate) =>
 			candidate.lifecycleState !== 'live' ||
 			candidate.expiresAt <= Date.now() ||
+			isScopeBindingPastAgeCeiling(candidate) ||
 			denyEntries?.[candidate.generationId]?.kind === 'admission-pending',
 	);
 	if (candidates.length > 0 && !input.includeExpired) {
@@ -3511,6 +3514,7 @@ function attemptIdleScopeBindingRevival(
 	if (now - candidate.expiresAt > SCOPE_BINDING_AUTO_REVIVE_WINDOW_MS)
 		return null;
 	if (isScopeBindingPastAgeCeiling(candidate, now)) return null;
+	_scopePersistenceInternals.beforeIdleRevivalRecheck();
 	// v4c R5-1: an admission-pending ledger entry denies by generationId,
 	// revision-ungated — revival must refuse while one covers the generation.
 	const revivalDeny = readDenyLedger(directory);
@@ -4140,6 +4144,9 @@ export const _scopePersistenceInternals = {
 	// Narrow DI seam for the launch consult that precedes the lease CAS
 	// (PR #3971, F-03): a test commits a terminal after it answers.
 	consultLaunch: consultDelegationLaunchForRenewal,
+	// Test seam for the idle-revival CAS re-read race: mutate the durable row
+	// after the initial age guard but before the authoritative snapshot refresh.
+	beforeIdleRevivalRecheck: () => {},
 };
 
 /**
