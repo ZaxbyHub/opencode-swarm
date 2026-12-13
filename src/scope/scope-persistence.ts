@@ -93,6 +93,7 @@ import {
 	installScopeBindingRetirementIntent,
 	installScopeBindingTombstone,
 	isScopeBindingIdentity,
+	isScopeBindingPastAgeCeiling,
 	MAX_PENDING_SCOPE_BINDINGS,
 	MAX_SCOPE_BINDING_AGE_MS,
 	normalizeScopeFiles,
@@ -126,8 +127,14 @@ const maintenanceJobs = new Map<string, Promise<void>>();
 // evidence survives (plan v3/v4/v4b/v4c/v4d; critic rounds 1-7).
 const SCOPE_BINDING_DENY_NAMESPACE = 'scope-binding-deny';
 const DENY_LEDGER_ENTITY_KEY = 'deny-ledger';
-/** FIFO cap for TERMINAL entries only (disclosed bound; pending never evicted). */
+/**
+ * Soft cap for TERMINAL entries: FIFO pruning skips entries already marked
+ * rowLive without rechecking the row, so overshoot persists until the 24 h
+ * deny-ledger TTL prunes them; any other backlog shrinks by up to 256 entries
+ * per ledger write. Admission-pending entries are never evicted.
+ */
 const MAX_DENY_LEDGER_TERMINAL_ENTRIES = 2048;
+const MAX_DENY_LEDGER_ROW_READS_PER_PRUNE = 256;
 /** Terminal entries prunable once no in-memory authority can remain alive. */
 const DENY_LEDGER_TERMINAL_TTL_MS = MAX_SCOPE_BINDING_AGE_MS;
 
@@ -138,6 +145,13 @@ interface ScopeDenyLedgerEntry {
 	at: number;
 	/** The retired/claimed row's own expiresAt — pending terminalization bound. */
 	rowExpiresAt: number;
+	/**
+	 * Set by FIFO pruning when the denied scope-binding row is still live.
+	 * Later FIFO walks skip flagged entries without a row read; any writer that
+	 * rewrites the entry starts it unflagged. TTL pruning removes it normally.
+	 * Optional so builds without this field ignore it.
+	 */
+	rowLive?: true;
 }
 
 interface ScopeDenyLedger {
@@ -190,6 +204,9 @@ function parseDenyLedgerPayload(payload: string): ScopeDenyLedger | null {
 			revision: entry.revision as number,
 			at: entry.at as number,
 			rowExpiresAt: entry.rowExpiresAt as number,
+			...(entry.kind === 'terminal' && entry.rowLive === true
+				? { rowLive: true as const }
+				: {}),
 		};
 	}
 	return { version: 1, entries };
@@ -255,12 +272,29 @@ function readDenyLedger(directory: string): DenyLedgerRead {
 
 /**
  * Ledger maintenance, kind-aware (v4c R5-2 / v4d): TERMINAL entries are
- * pruned past DENY_LEDGER_TERMINAL_TTL_MS and FIFO-capped at
- * MAX_DENY_LEDGER_TERMINAL_ENTRIES; admission-pending entries are never
- * evicted here — released only by compare-and-remove or the v4d
- * revival-window terminalization.
+ * pruned past DENY_LEDGER_TERMINAL_TTL_MS and softly FIFO-capped at
+ * MAX_DENY_LEDGER_TERMINAL_ENTRIES. A live-row-aware bounded FIFO walk marks
+ * protected rows once and keeps progressing past them, so the backlog behind
+ * them shrinks by up to MAX_DENY_LEDGER_ROW_READS_PER_PRUNE entries per ledger
+ * write. Admission-pending entries are never evicted here — released only by
+ * compare-and-remove or the v4d revival-window terminalization.
  */
+function terminalDenyRowIsLive(
+	directory: string,
+	generationId: string,
+): boolean {
+	const row = getCoordinationStateRaw(
+		directory,
+		SCOPE_BINDING_COORDINATION_NAMESPACE,
+		generationId,
+	);
+	if (!row) return false;
+	const binding = parseCoordinationScopeBinding(directory, row);
+	return binding === null || binding.lifecycleState === 'live';
+}
+
 function pruneDenyLedgerEntries(
+	directory: string,
 	entries: Record<string, ScopeDenyLedgerEntry>,
 	now: number,
 ): Record<string, ScopeDenyLedgerEntry> {
@@ -283,9 +317,21 @@ function pruneDenyLedgerEntries(
 			.filter(([, entry]) => entry.kind === 'terminal')
 			.sort((left, right) => left[1].at - right[1].at)
 			.map(([generationId]) => generationId);
-		const overflow = terminalCount - MAX_DENY_LEDGER_TERMINAL_ENTRIES;
-		for (let index = 0; index < overflow; index += 1) {
-			delete kept[terminalIds[index]!];
+		let overflow = terminalCount - MAX_DENY_LEDGER_TERMINAL_ENTRIES;
+		let rowReads = 0;
+		for (const generationId of terminalIds) {
+			if (overflow === 0 || rowReads >= MAX_DENY_LEDGER_ROW_READS_PER_PRUNE)
+				break;
+			const entry = kept[generationId];
+			if (!entry || entry.kind !== 'terminal' || entry.rowLive === true)
+				continue;
+			rowReads += 1;
+			if (terminalDenyRowIsLive(directory, generationId)) {
+				kept[generationId] = { ...entry, rowLive: true };
+				continue;
+			}
+			delete kept[generationId];
+			overflow -= 1;
 		}
 	}
 	return kept;
@@ -306,7 +352,7 @@ function writeDenyLedgerWithinTransaction(
 	const entries: Record<string, ScopeDenyLedgerEntry> =
 		read.status === 'valid' ? { ...read.ledger.entries } : {};
 	mutate(entries);
-	const pruned = pruneDenyLedgerEntries(entries, Date.now());
+	const pruned = pruneDenyLedgerEntries(directory, entries, Date.now());
 	const payload = JSON.stringify({
 		version: 1,
 		entries: pruned,
@@ -2123,6 +2169,7 @@ export function resolveScopeBindingFromDisk(input: {
 	const live = candidates.filter(
 		(candidate) =>
 			candidate.lifecycleState === 'live' &&
+			!isScopeBindingPastAgeCeiling(candidate) &&
 			candidate.expiresAt > Date.now() &&
 			denyEntries?.[candidate.generationId]?.kind !== 'admission-pending' &&
 			denyEntries?.[candidate.generationId]?.kind !== 'terminal',
@@ -2138,6 +2185,7 @@ export function resolveScopeBindingFromDisk(input: {
 		(candidate) =>
 			candidate.lifecycleState !== 'live' ||
 			candidate.expiresAt <= Date.now() ||
+			isScopeBindingPastAgeCeiling(candidate) ||
 			denyEntries?.[candidate.generationId]?.kind === 'admission-pending',
 	);
 	if (candidates.length > 0 && !input.includeExpired) {
@@ -2310,10 +2358,21 @@ export async function tombstoneScopeBinding(
 		return persistenceFailure('Exact generation disappeared before tombstone.');
 	}
 	if (current.revision !== binding.revision) {
+		if (reason === 'expired') {
+			return {
+				ok: false,
+				code: 'SCOPE_BINDING_STALE',
+				message: 'Tombstone CAS revision is stale.',
+			};
+		}
+		const requestDeny = recordRetirementRequestDeny(directory, current);
+		installScopeBindingRetirementIntent(current);
+		if (requestDeny) return requestDeny;
 		return {
 			ok: false,
 			code: 'SCOPE_BINDING_STALE',
-			message: 'Tombstone CAS revision is stale.',
+			message:
+				'Tombstone CAS revision is stale; a durable retirement deny was recorded for the current revision.',
 		};
 	}
 	if (current.lifecycleState !== 'live') return { ok: true, value: current };
@@ -2444,6 +2503,14 @@ function refreshScopeBindingLeaseAgainst(
 	}
 	if (renewalDeny.status === 'unreadable') {
 		return persistenceFailure(renewalDeny.reason);
+	}
+	if (isScopeBindingPastAgeCeiling(current)) {
+		return {
+			ok: false,
+			code: 'SCOPE_BINDING_EXPIRED',
+			message:
+				'Renewal refused: the generation exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS).',
+		};
 	}
 	if (
 		current.lifecycleState !== 'live' ||
@@ -2589,9 +2656,10 @@ async function consultDelegationLaunchForRenewal(input: {
  *
  * Declaration age cap (PR #3971 closeout): renewal refuses (typed
  * SCOPE_BINDING_EXPIRED; remedy is a fresh declare_scope) a generation already
- * older than MAX_SCOPE_BINDING_AGE_MS from its declaredAt, so renewals cannot
- * chain past the 24 h cap; a renewal just under the cap can still set the lease
- * deadline up to one TTL beyond it (the deadline is not clamped).
+ * past MAX_SCOPE_BINDING_AGE_MS from its declaredAt, so renewals cannot chain
+ * past the 24 h cap; a renewal just under the cap can still set the lease
+ * deadline up to one TTL beyond it (the deadline is not clamped). The shared
+ * refresh CAS also enforces the same cap for file-mutation renewals.
  */
 export async function renewClaimedScopeBindingForDelegation(input: {
 	directory: string;
@@ -2614,7 +2682,7 @@ export async function renewClaimedScopeBindingForDelegation(input: {
 			candidate.activation === 'active',
 	);
 	if (!match) return null;
-	if (Date.now() - match.declaredAt > MAX_SCOPE_BINDING_AGE_MS) {
+	if (isScopeBindingPastAgeCeiling(match)) {
 		return {
 			ok: false,
 			code: 'SCOPE_BINDING_EXPIRED',
@@ -2700,10 +2768,16 @@ interface ScopeClaimReceipt {
  *   - no live pending generation for the pair → SCOPE_NOT_DECLARED (no scope
  *     binding claimed, no session identity mutated; the caller's #3036 lineage
  *     write is separate and is kept on this path);
- *   - an active successor already owned by the same child → ok (idempotent);
+ *   - an active successor already owned by the same child → ok (idempotent),
+ *     unless its declaration age exceeds MAX_SCOPE_BINDING_AGE_MS;
  *   - a different child already owns it → SCOPE_BINDING_ALREADY_CLAIMED;
  *   - more than one live generation matches → SCOPE_BINDING_AMBIGUOUS;
  *   - the generation has expired → SCOPE_BINDING_EXPIRED;
+ *   - a binding past MAX_SCOPE_BINDING_AGE_MS from its declaration →
+ *     SCOPE_BINDING_EXPIRED at each of the three registration sites (the
+ *     same-child successor, the already-claimed transaction branch, the new
+ *     claim), with nothing registered and nothing written; the remedy is a
+ *     fresh declare_scope and a new dispatch;
  *   - storage failures → SCOPE_BINDING_PERSISTENCE_FAILED / store-overload codes.
  * The caller (delegation-gate taskMetadata) stamps the winner's session
  * identity after a successful claim and rolls its lineage write back on every
@@ -2768,6 +2842,14 @@ export async function claimScopeBindingForChildDurably(input: {
 		}
 		const existing = successors[0];
 		if (existing?.ownerSessionId === input.childSessionId) {
+			if (isScopeBindingPastAgeCeiling(existing)) {
+				return {
+					ok: false,
+					code: 'SCOPE_BINDING_EXPIRED',
+					message:
+						'Claim refused: the binding exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); declare the scope again and redispatch.',
+				};
+			}
 			const admission = registerScopeBinding(existing);
 			return admission.ok
 				? { ok: true, value: { previous: existing, claimed: existing } }
@@ -2843,6 +2925,14 @@ export async function claimScopeBindingForChildDurably(input: {
 							'This pending generation has a winner in another child session.',
 					});
 				}
+				if (isScopeBindingPastAgeCeiling(existing)) {
+					throw new ScopeCoordinationAbort({
+						ok: false,
+						code: 'SCOPE_BINDING_EXPIRED',
+						message:
+							'Claim refused: the binding exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); declare the scope again and redispatch.',
+					});
+				}
 				alreadyClaimed = existing;
 				return;
 			}
@@ -2855,6 +2945,14 @@ export async function claimScopeBindingForChildDurably(input: {
 					ok: false,
 					code: 'SCOPE_BINDING_EXPIRED',
 					message: 'The pending predecessor expired before claim.',
+				});
+			}
+			if (isScopeBindingPastAgeCeiling(currentPredecessor)) {
+				throw new ScopeCoordinationAbort({
+					ok: false,
+					code: 'SCOPE_BINDING_EXPIRED',
+					message:
+						'Claim refused: the binding exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); declare the scope again and redispatch.',
 				});
 			}
 			predecessor = currentPredecessor;
@@ -3397,7 +3495,8 @@ function appendScopeBindingRevivalEvent(
  * revocation always wins.
  *
  * Returns the revived binding, or null when revival is not permitted (the
- * caller then keeps the original expired resolution — fail closed).
+ * caller then keeps the original expired resolution — fail closed). A binding
+ * past MAX_SCOPE_BINDING_AGE_MS from its original declaration is not revived.
  */
 function attemptIdleScopeBindingRevival(
 	directory: string,
@@ -3414,6 +3513,8 @@ function attemptIdleScopeBindingRevival(
 	if (candidate.expiresAt > now) return null;
 	if (now - candidate.expiresAt > SCOPE_BINDING_AUTO_REVIVE_WINDOW_MS)
 		return null;
+	if (isScopeBindingPastAgeCeiling(candidate, now)) return null;
+	_scopePersistenceInternals.beforeIdleRevivalRecheck();
 	// v4c R5-1: an admission-pending ledger entry denies by generationId,
 	// revision-ungated — revival must refuse while one covers the generation.
 	const revivalDeny = readDenyLedger(directory);
@@ -3445,7 +3546,8 @@ function attemptIdleScopeBindingRevival(
 		current.revision !== candidate.revision ||
 		current.lifecycleState !== 'live' ||
 		current.expiresAt > Date.now() ||
-		Date.now() - current.expiresAt > SCOPE_BINDING_AUTO_REVIVE_WINDOW_MS
+		Date.now() - current.expiresAt > SCOPE_BINDING_AUTO_REVIVE_WINDOW_MS ||
+		isScopeBindingPastAgeCeiling(current)
 	) {
 		return null;
 	}
@@ -3497,15 +3599,18 @@ function resolveAuthorizedScopeBindingForPlanDetailed(input: {
 		includeExpired: true,
 	});
 	if (durable.status === 'found') {
-		// PR #3971 round 3 (New-2): a deliberate local revocation — a failed
+		// PR #3971 round 3 / #3994 (New-2): a deliberate local revocation — a failed
 		// teardown's surviving retirement intent, a failed-revocation overlay,
 		// a completed revoke/supersede — denies at ANY revision. Another
 		// process's committed renewals can advance the durable row past the
 		// in-memory tombstone revision; the deny must not be outrun and let a
 		// revoked generation authorize again in the process that retired it.
-		// Purely time-based sweep tombstones ('expired') keep the ordinary
+		// A stale retirement CAS also records durable deny evidence before
+		// installing its generation-wide in-memory retirement intent. Purely
+		// time-based sweep tombstones ('expired') keep the ordinary
 		// revision-compared semantics of the first check below.
 		if (
+			isScopeBindingPastAgeCeiling(durable.binding) ||
 			hasScopeBindingDenyOverlay(durable.binding) ||
 			hasDeliberateScopeBindingDenyOverlay(durable.binding)
 		)
@@ -3646,6 +3751,7 @@ export function resolveAuthorizedPrFeedbackScopeBindingFromDisk(input: {
 			parsed.planId === `pr-feedback:${parsed.workflowSessionId}` &&
 			parsed.planStructureHash === parsed.workflowRevisionDigest &&
 			parsed.declaredAt <= now &&
+			!isScopeBindingPastAgeCeiling(parsed, now) &&
 			parsed.expiresAt > now &&
 			parsed.lifecycleState === 'live' &&
 			!hasScopeBindingDenyOverlay(parsed),
@@ -4038,6 +4144,9 @@ export const _scopePersistenceInternals = {
 	// Narrow DI seam for the launch consult that precedes the lease CAS
 	// (PR #3971, F-03): a test commits a terminal after it answers.
 	consultLaunch: consultDelegationLaunchForRenewal,
+	// Test seam for the idle-revival CAS re-read race: mutate the durable row
+	// after the initial age guard but before the authoritative snapshot refresh.
+	beforeIdleRevivalRecheck: () => {},
 };
 
 /**
