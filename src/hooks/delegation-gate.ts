@@ -22,6 +22,7 @@ import {
 	buildBackgroundCoderReservationId,
 	findLatestCoderTaskForParentSession,
 	findLatestSettledCoderFilesForTask,
+	isTerminalDelegationStatus,
 	readDelegationsDetailedForDecisions,
 	readDurableIngestionOutcome,
 } from '../background/pending-delegations.js';
@@ -3172,6 +3173,12 @@ export function canRunWhileTaskAwaitsCompletion(input: {
 	/** True only when the v2 adapter marked this exact call as the host's
 	 * Code Mode `execute` wrapper (see code-mode-wrapper.ts). */
 	codeModeWrapper?: boolean;
+	/** #4168: the calling session. A session that is an ACTIVE (non-terminal)
+	 * gate-agent delegation round for the awaiting task is finishing work on
+	 * that task — its in-round tool calls must not be blocked by the gate a
+	 * parallel receipt armed mid-round. Optional: absent callers (legacy
+	 * tests, other call sites) keep the pre-#4168 verdicts. */
+	sessionID?: string;
 }): boolean {
 	const normalizedTool = input.normalizedTool.toLowerCase();
 	// The wrapper only carries a program; each nested `tools.<name>()` call
@@ -3251,6 +3258,38 @@ export function canRunWhileTaskAwaitsCompletion(input: {
 			} catch {
 				// Fail closed: unreadable evidence keeps the block.
 			}
+		}
+	}
+
+	// #4168: an ACTIVE gate-agent delegation round for the awaiting task is
+	// finishing work on that task, not new work — the same rationale the
+	// dispatch allowance above states, extended to the round's own tool
+	// calls. Live shape: a parallel gate receipt completes the required set
+	// mid-round, the gate arms, and the still-running reviewer/TE round's
+	// execution tools (shell, swarm_command, knowledge_receipt) were denied
+	// with TASK_COMPLETION_GATE_VIOLATION, cutting the round short (field:
+	// 2026-12-12 task 3.6.1, route 2xR+2xTE, the T2 round blocked after T1's
+	// pass receipt armed the gate). Narrow: the caller must BE a
+	// non-terminal gate-agent delegation record for exactly the awaiting
+	// task (coder is not a gate agent — the post-verification mutation
+	// prohibition is untouched), and the decision-grade store read fails
+	// closed on uncertainty.
+	if (input.sessionID && input.directory) {
+		try {
+			const outcome = readDelegationsDetailedForDecisions(input.directory);
+			if (outcome.status === 'ok') {
+				const activeGateRound = outcome.records.some(
+					(record) =>
+						record.subagentSessionId === input.sessionID &&
+						(record.planTaskId === input.awaitingTaskId ||
+							record.evidenceTaskId === input.awaitingTaskId) &&
+						!isTerminalDelegationStatus(record.status) &&
+						TASK_GATE_AGENTS.has(stripKnownSwarmPrefix(record.normalizedAgent)),
+				);
+				if (activeGateRound) return true;
+			}
+		} catch {
+			// Fail closed: an unreadable delegation store keeps the block.
 		}
 	}
 
@@ -5337,6 +5376,7 @@ export function createDelegationGateHook(
 					awaitingTaskId: taskAwaitingCompletion,
 					requestedTaskId,
 					codeModeWrapper: isCodeModeWrapperCall(input.sessionID, input.callID),
+					sessionID: input.sessionID,
 				});
 				if (!permitted) {
 					throw new Error(
