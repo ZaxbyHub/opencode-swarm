@@ -358,7 +358,15 @@ jobs:
           fetch-depth: 0
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: needs.detect-release.outputs.is-release != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -378,6 +386,10 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Type check
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun run typecheck
@@ -584,7 +596,15 @@ jobs:
           clean: false
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -604,6 +624,10 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Memory recall regression gate
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun run check:memory-recall
@@ -695,7 +719,15 @@ jobs:
           fetch-depth: 0
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: needs.detect-release.outputs.is-release != 'true'
         with:
@@ -722,6 +754,10 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Verify automount path checks on the Mac pool
         if: runner.environment == 'self-hosted' && matrix.os == 'macos-latest' && matrix.shard == 1 && needs.detect-release.outputs.is-release != 'true'
         run: bun --smol test ./tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts ./tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts --timeout 30000
@@ -1149,7 +1185,15 @@ jobs:
           fetch-depth: 0
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -1169,6 +1213,10 @@ jobs:
       - name: Install dependencies
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       # The full suite includes tests/unit/build/ tests that load the bundle, so
       # dist/ must exist (matches the unit job's rationale).
       - name: Build
@@ -1279,7 +1327,15 @@ jobs:
           clean: false
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -1397,7 +1453,15 @@ jobs:
           clean: false
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -1417,6 +1481,10 @@ jobs:
       - name: Install dependencies
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Integration tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
@@ -1542,7 +1610,15 @@ jobs:
           clean: false
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -1566,6 +1642,10 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Build
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun run build
@@ -1594,7 +1674,15 @@ jobs:
           clean: false
       - name: Clean checkout but keep node_modules
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: git clean -ffdx -e node_modules
+        shell: bash
+        run: |
+          git clean -ffdx -e node_modules
+          # bun install --frozen-lockfile neither restores edited files nor prunes
+          # extraneous packages, so a kept node_modules is only trustworthy when it
+          # was built from this exact bun.lock. Wipe it otherwise.
+          if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then
+            rm -rf node_modules
+          fi
       - name: Use the preinstalled Bun when it matches the pin
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true' && runner.environment == 'self-hosted'
         shell: bash
@@ -1614,6 +1702,10 @@ jobs:
       - name: Install dependencies
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun install --frozen-lockfile
+      - name: Record node_modules lockfile hash
+        if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        shell: bash
+        run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Security tests
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun test tests/security --timeout 120000

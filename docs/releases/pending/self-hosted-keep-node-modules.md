@@ -2,7 +2,11 @@
 
 ## What
 
-Merge-queue jobs that can land on a persistent runner no longer let `actions/checkout` delete `node_modules`. Each of those jobs runs `git clean -ffdx -e node_modules` instead. Self-hosted macOS jobs skip `actions/cache`, which was restoring into a per-job temp directory and hanging.
+Merge-queue jobs that run on a persistent self-hosted runner (`quality`, `memory-recall-regression`, `unit`, `coverage-shard`, `coverage`, `integration`, `package-check`, `security`), plus the `host-contract-check` workflow's `check` job on its schedule and manual dispatch, no longer let `actions/checkout` delete `node_modules`. Each of those jobs runs `git clean -ffdx -e node_modules` instead. GitHub-hosted legs (pull requests, fresh VMs) are unchanged.
+
+`node_modules` is wiped whenever `bun.lock` changes. The clean step compares `git hash-object bun.lock` with `node_modules/.bun-lock-hash` and removes `node_modules` on a mismatch or a missing marker. A "Record node_modules lockfile hash" step writes the marker only after `bun install --frozen-lockfile` succeeds. This is needed because `bun install --frozen-lockfile` neither restores edited files in `node_modules` nor prunes extraneous packages, so a dependency removed from `bun.lock` would otherwise stay resolvable and pass the gate.
+
+Self-hosted macOS jobs skip `actions/cache` for the bun install cache. That applies to `memory-recall-regression`, and to `unit` when `UNIT_MAC_POOL` routes it to the Mac pool.
 
 ## Why
 
