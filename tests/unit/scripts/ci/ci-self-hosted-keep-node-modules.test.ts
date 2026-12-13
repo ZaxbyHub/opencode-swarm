@@ -59,7 +59,9 @@ function assertKeepsNodeModules(label: string, job: any): void {
 		checkoutIdx,
 	);
 	const clean = steps[cleanIdx];
-	expect(String(clean.run)).toContain('git clean -ffdx -e node_modules');
+	expect(String(clean.run)).toMatch(
+		/git clean -ffdx -e \/node_modules(?![\w./-])/,
+	);
 	expect(String(clean.if)).toContain("runner.environment == 'self-hosted'");
 	if (checkout.if) {
 		expect(String(clean.if), `${label} clean inherits checkout if`).toContain(

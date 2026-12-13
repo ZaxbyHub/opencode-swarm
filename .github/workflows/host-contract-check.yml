@@ -76,7 +76,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.

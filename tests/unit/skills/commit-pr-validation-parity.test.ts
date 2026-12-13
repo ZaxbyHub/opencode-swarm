@@ -88,7 +88,7 @@ const NON_QUALITY_SETUP_COMMANDS = new Set([
 	// Self-hosted keep-node_modules plumbing: the workspace clean (wipes
 	// node_modules unless built from this exact bun.lock) and the marker the
 	// next run checks. Runner preparation only, never a contributor gate.
-	'git clean -ffdx -e node_modules && # bun install --frozen-lockfile neither restores edited files nor prunes && # extraneous packages, so a kept node_modules is only trustworthy when it && # was built from this exact bun.lock. Wipe it otherwise. && if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then && rm -rf node_modules && fi',
+	'git clean -ffdx -e /node_modules && # bun install --frozen-lockfile neither restores edited files nor prunes && # extraneous packages, so a kept node_modules is only trustworthy when it && # was built from this exact bun.lock. Wipe it otherwise. && if [ ! -f node_modules/.bun-lock-hash ] || ! git hash-object bun.lock | cmp -s - node_modules/.bun-lock-hash; then && rm -rf node_modules && fi',
 	'git hash-object bun.lock > node_modules/.bun-lock-hash',
 ]);
 

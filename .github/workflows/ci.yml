@@ -360,7 +360,7 @@ jobs:
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -598,7 +598,7 @@ jobs:
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -721,7 +721,7 @@ jobs:
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -1187,7 +1187,7 @@ jobs:
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -1329,7 +1329,7 @@ jobs:
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -1455,7 +1455,7 @@ jobs:
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -1612,7 +1612,7 @@ jobs:
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
@@ -1676,7 +1676,7 @@ jobs:
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: |
-          git clean -ffdx -e node_modules
+          git clean -ffdx -e /node_modules
           # bun install --frozen-lockfile neither restores edited files nor prunes
           # extraneous packages, so a kept node_modules is only trustworthy when it
           # was built from this exact bun.lock. Wipe it otherwise.
