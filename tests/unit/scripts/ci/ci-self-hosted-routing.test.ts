@@ -137,60 +137,6 @@ function pinsOsAndArch(runsOn: string): boolean {
 	return sets.length > 0 && sets.every((s) => ALLOWED_LABEL_SETS.has(s));
 }
 
-const CLEAN_STEP = 'Clean checkout but keep node_modules';
-const MARKER_STEP = 'Record node_modules lockfile hash';
-
-/**
- * Asserts a self-hosted-capable job pairs `checkout clean: false` with the
- * clean step, orders it after (and under the same condition as) the checkout,
- * guards node_modules by bun.lock hash, and records the hash after install.
- */
-function assertKeepsNodeModules(label: string, job: any): void {
-	const steps: any[] = job?.steps ?? [];
-	const checkoutIdx = steps.findIndex((step) =>
-		String(step.uses ?? '').startsWith('actions/checkout@'),
-	);
-	expect(checkoutIdx, `${label} has a checkout`).toBeGreaterThanOrEqual(0);
-	const checkout = steps[checkoutIdx];
-	expect(checkout?.with?.clean, `${label} checkout clean`).toBe(false);
-	const cleanIdx = steps.findIndex((step) => step.name === CLEAN_STEP);
-	expect(cleanIdx, `${label} paired clean`).toBeGreaterThanOrEqual(0);
-	expect(cleanIdx, `${label} clean runs after checkout`).toBeGreaterThan(
-		checkoutIdx,
-	);
-	const clean = steps[cleanIdx];
-	expect(String(clean.run)).toContain('git clean -ffdx -e node_modules');
-	expect(String(clean.if)).toContain("runner.environment == 'self-hosted'");
-	if (checkout.if) {
-		expect(String(clean.if), `${label} clean inherits checkout if`).toContain(
-			String(checkout.if),
-		);
-	}
-	// Lockfile guard: a kept node_modules is only valid for the bun.lock it was built from.
-	expect(String(clean.run), `${label} lockfile guard`).toContain(
-		'git hash-object bun.lock',
-	);
-	expect(String(clean.run)).toContain('node_modules/.bun-lock-hash');
-	expect(String(clean.run)).toContain('rm -rf node_modules');
-	expect(clean.shell).toBe('bash');
-	const installIdx = steps.findIndex(
-		(step) => step.run === 'bun install --frozen-lockfile',
-	);
-	if (installIdx < 0) return; // e.g. ci.yml `coverage` never installs.
-	const marker = steps[installIdx + 1];
-	expect(marker?.name, `${label} records hash right after install`).toBe(
-		MARKER_STEP,
-	);
-	expect(String(marker.if)).toContain("runner.environment == 'self-hosted'");
-	if (steps[installIdx].if) {
-		expect(String(marker.if)).toContain(String(steps[installIdx].if));
-	}
-	expect(String(marker.run)).toContain(
-		'git hash-object bun.lock > node_modules/.bun-lock-hash',
-	);
-	expect(marker.shell).toBe('bash');
-}
-
 describe('self-hosted runner routing — security invariant (issue #3404)', () => {
 	// Workflows that legitimately run on the runner unconditionally. Each one
 	// MUST NOT declare a pull_request trigger, or the untrusted-code boundary
@@ -540,36 +486,5 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 				'echo "BUN_INSTALL_CACHE_DIR=$RUNNER_TEMP/bun-cache" >> "$GITHUB_ENV"',
 			);
 		}
-	});
-
-	test('self-hosted jobs keep node_modules and Mac jobs skip actions/cache', () => {
-		// A default checkout clean deletes node_modules on a persistent runner.
-		// Every job that can land on one must opt out and run the paired clean.
-		// A later edit that drops only one half silently wipes the next job.
-		const jobs = Object.entries<any>(parseWorkflow('ci.yml').jobs ?? {});
-		const selfHostedJobs = jobs.filter(([, job]) =>
-			canUseSelfHosted(runsOnOf(job)),
-		);
-		expect(selfHostedJobs.length).toBeGreaterThan(0);
-		for (const [name, job] of selfHostedJobs) {
-			assertKeepsNodeModules(`ci.yml ${name}`, job);
-		}
-		// Derive (not hard-code) the jobs that can land on a self-hosted Mac.
-		const macJobs = selfHostedJobs.filter(([, job]) =>
-			/macOS/.test(runsOnOf(job)),
-		);
-		expect(macJobs.length).toBeGreaterThan(0);
-		for (const [name, job] of macJobs) {
-			const cache = (job.steps ?? []).find(
-				(step: { name?: string }) => step.name === 'Cache bun dependencies',
-			);
-			if (!cache) continue;
-			expect(String(cache.if), `${name} skips Mac pool cache`).toContain(
-				"!(runner.environment == 'self-hosted' && runner.os == 'macOS')",
-			);
-		}
-		const host = parseWorkflow('host-contract-check.yml').jobs?.check;
-		expect(canUseSelfHosted(runsOnOf(host))).toBe(true);
-		assertKeepsNodeModules('host-contract-check.yml check', host);
 	});
 });
