@@ -265,7 +265,7 @@ describe('guardrails shell write scope enforcement', () => {
 					makeBashInput('s16'),
 					makeOutput('ln -s target.txt /tmp/link.txt'),
 				),
-			).rejects.toThrow(/ln target/);
+			).rejects.toThrow(/Symlink creation targeting path outside/i);
 		});
 
 		it('blocks truncate on file outside scope', async () => {

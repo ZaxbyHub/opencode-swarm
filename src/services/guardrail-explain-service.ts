@@ -219,9 +219,11 @@ function evaluateDestructiveDecision(
 	const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand);
 	if (collected.depthFailure !== null) {
 		const failure = collected.depthFailure;
-		const reason = failure.shCWithdrawal
-			? 'BLOCKED: shell chain nests 3 or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)'
-			: 'BLOCKED: shell wrapper nesting exceeds the inspection bound — rejecting for safety';
+		const reason =
+			failure.reason ??
+			(failure.shCWithdrawal
+				? 'BLOCKED: shell chain nests 3 or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)'
+				: 'BLOCKED: shell wrapper nesting exceeds the inspection bound — rejecting for safety');
 		return {
 			decision: 'block',
 			firingRule:

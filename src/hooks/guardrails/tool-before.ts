@@ -792,9 +792,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		if (collected.depthFailure !== null) {
 			throwDestructiveBlock(
 				'wrapper unwrap depth',
-				collected.depthFailure.shCWithdrawal
-					? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
-					: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`,
+				collected.depthFailure.reason ??
+					(collected.depthFailure.shCWithdrawal
+						? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
+						: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`),
 			);
 		}
 		const segmentOccurrences = collected.occurrences;

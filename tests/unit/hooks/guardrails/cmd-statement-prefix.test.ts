@@ -81,10 +81,18 @@ async function gateVerdict(
 
 /** The explain surface's verdict class: 'allow' or 'block'. */
 function explainVerdictClass(explained: string): 'allow' | 'block' {
+	// TI-04: a missing or unrecognized decision cell is NOT a block verdict —
+	// fail the assertion loudly instead of letting a block-side parity row
+	// pass on a surface that never emitted a decision.
 	const decision = /\| *Decision *\| *(\w+)/i
 		.exec(explained)?.[1]
 		?.toLowerCase();
-	return decision === 'allow' ? 'allow' : 'block';
+	if (decision !== 'allow' && decision !== 'block') {
+		throw new Error(
+			`explain surface emitted no parseable decision row: ${explained.slice(0, 200)}`,
+		);
+	}
+	return decision;
 }
 
 /**
@@ -284,11 +292,19 @@ describe('#4082 prefixed forms that stay blocked', () => {
 	 * (==, EQU, NEQ, LSS, LEQ, GTR, GEQ), the `/i` switch, and a command
 	 * carried by an `else` clause are covered.
 	 */
+	// F-01: every documented operator is exercised — the docstring claims
+	// ==, EQU, NEQ, LSS, LEQ, GTR, GEQ are all covered, and the peel treats
+	// each the same way (unparenthesized comparison, body runs).
 	const COMPARISON_BLOCKS: ReadonlyArray<string> = [
 		'if 1==1 mklink /J lnk ../outside-4082-x',
 		'if not 1==1 mklink /J lnk ../outside-4082-x',
 		'if 1 EQU 1 mklink /J lnk ../outside-4082-x',
 		'if /i 1 EQU 1 mklink /J lnk ../outside-4082-x',
+		'if 1 NEQ 1 mklink /J lnk ../outside-4082-x',
+		'if 1 LSS 1 mklink /J lnk ../outside-4082-x',
+		'if 1 LEQ 1 mklink /J lnk ../outside-4082-x',
+		'if 1 GTR 1 mklink /J lnk ../outside-4082-x',
+		'if 1 GEQ 1 mklink /J lnk ../outside-4082-x',
 		'if not 1==1 echo y else mklink /J lnk ../outside-4082-x',
 	];
 
@@ -440,6 +456,11 @@ describe('#4082 benign cmd statements stay allowed', () => {
 		'if 1==1 echo y',
 		'if 1 EQU 1 echo y',
 		'if /i 1 EQU 1 echo y',
+		'if 1 NEQ 1 echo y',
+		'if 1 LSS 1 echo y',
+		'if 1 LEQ 1 echo y',
+		'if 1 GTR 1 echo y',
+		'if 1 GEQ 1 echo y',
 	];
 
 	for (const command of COMPARISON_ALLOWED) {

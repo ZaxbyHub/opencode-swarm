@@ -182,7 +182,10 @@ export function dcCmdStatementPrefixBodies(segment: string): string[] {
 		const ifHead = /^if\s+/i.exec(current);
 		if (ifHead) {
 			let rest = current.slice(ifHead[0].length).trimStart();
-			rest = rest.replace(/^not\s+/i, '').replace(/^\/i\s+/i, '');
+			// cmd.exe spells the /I flag BEFORE `not` (`if /i not exist …`), so
+			// strip /i first, then `not` — stripping `not` first leaves the /i
+			// ahead and the body unrecognized (PR #4160, C-01).
+			rest = rest.replace(/^\/i\s+/i, '').replace(/^not\s+/i, '');
 			let condition: RegExpExecArray | null = null;
 			for (const pattern of [
 				/^(?:exist|errorlevel|defined)\s+\S+\s+/i,
@@ -213,7 +216,11 @@ export function dcCmdStatementPrefixBodies(segment: string): string[] {
 			continue;
 		}
 
-		const forHead = /^for\s+%[^\s]+\s+in\s*\([^)]*\)\s+do\s+/i.exec(current);
+		// cmd.exe spells the FOR loop switch before the variable (/d, /r, /l,
+		// /f) — peel it too, or the variable sits ahead of the body and the
+		// peel stops (PR #4160, U-03).
+		const forHead =
+			/^for\s+(?:\/[a-z]+\s+)?%[^\s]+\s+in\s*\([^)]*\)\s+do\s+/i.exec(current);
 		if (forHead) {
 			current = current.slice(forHead[0].length).trim();
 			push(current);
@@ -225,14 +232,43 @@ export function dcCmdStatementPrefixBodies(segment: string): string[] {
 			push(current.slice(startHead[0].length));
 			const startWords = shellLikeCmdWords(current.slice(startHead[0].length));
 			let index = 0;
-			while (/^\/(?:b|wait|min|max)$/i.test(startWords[index] ?? ''))
-				index += 1;
-			if (startWords[index]?.startsWith('"')) index += 1;
+			// Peel no-argument start switches before the quoted title AND after
+			// it — cmd.exe accepts both orders, so `start "t" /wait …` keeps
+			// /wait ahead of the payload (PR #4160, SP-01/U-01). /d consumes a
+			// directory argument.
+			const noArgSwitch =
+				/^\/(?:b|wait|min|max|low|high|abovenormal|belownormal|separate)$/i;
+			for (let pass = 0; pass < 2; pass += 1) {
+				for (;;) {
+					const w = startWords[index];
+					if (w === undefined) break;
+					if (noArgSwitch.test(w)) {
+						index += 1;
+						continue;
+					}
+					if (/^\/d$/i.test(w)) {
+						index += 2; // consume the /d directory argument
+						continue;
+					}
+					break;
+				}
+				if (pass === 0 && startWords[index]?.startsWith('"')) {
+					index += 1; // skip the quoted title
+					continue;
+				}
+				break;
+			}
 			current = startWords.slice(index).join(' ').trim();
 			if (/^(?:cmd|cmd\.exe)\b/i.test(current)) {
-				const match = /\s\/(?:c|k)\s+/i.exec(current);
-				if (match)
-					current = current.slice(match.index + match[0].length).trim();
+				// Accept both slash spellings (//c is the Git Bash form, #3145)
+				// and strip one surrounding pair of quotes — the payload keeps
+				// its quotes otherwise and the verb never reaches the head
+				// (PR #4160, F-2).
+				const match = /\s\/{1,2}(?:c|k)\s+/i.exec(current);
+				if (match) {
+					const payload = current.slice(match.index + match[0].length).trim();
+					current = payload.replace(/^(['"])([^'"]*)\1$/, '$2');
+				}
 			}
 			push(current);
 			continue;
@@ -291,6 +327,49 @@ function dcCmdAnalysisSegments(command: string): string[] {
 	return segments;
 }
 
+/**
+ * cmd.exe write builtins the POSIX write detector does not model
+ * (`detectPosixWrites` is verb-anchored to the POSIX set — cp, mv, tee, …).
+ * A peeled body whose leading verb is in this set would parse cleanly as
+ * POSIX with zero writes, silently dropping the fail-closed parse gate the
+ * unpeeled shape gave — `for %i in (a) do copy a.md b` was BLOCKED at base
+ * (bash-parser throws on the for-loop) and ALLOWED after the peel (PR #4160, F-3).
+ *
+ * Narrowed contract (PR #4160, R2): the fail-closed return only blocks when
+ * the unpeeled segment is itself un-parseable by bash-parser — exactly the
+ * bare `for … do` / `if …` shapes. A plain simple-command form (e.g. the
+ * bare `start "" /b copy a.md b`) parses cleanly, and a `cmd /c` wrapper-led
+ * segment never enters this peel at all (the outer gate only matches
+ * @/if/for/start-led segments) — both vacuously allow the write. Both are
+ * tracked as follow-ups (see the PR's "Considered, not filed" table and the
+ * follow-up issue); this docblock does NOT claim the peel covers them.
+ */
+const CMD_WRITE_ONLY_VERBS = new Set([
+	'copy',
+	'xcopy',
+	'move',
+	'del',
+	'rd',
+	'erase',
+	'ren',
+	'md',
+	'deltree',
+]);
+
+/**
+ * Strip a leading cmd.exe wrapper (`cmd /d /s /c …`) before verb judgment.
+ * Also strips one surrounding pair of quotes — the payload keeps its quotes
+ * otherwise and the verb is never visible at the head (PR #4160, F-2).
+ */
+function stripCmdWrapperHead(value: string): string {
+	const match = /^cmd(?:\.exe)?\s+(?:\/[a-z]+\s+)*\/{1,2}[ck]\s+/i.exec(value);
+	if (!match) return value;
+	return value
+		.slice(match[0].length)
+		.trim()
+		.replace(/^(['"])([^'"]*)\1$/, '$2');
+}
+
 /** Build the one prefix-peeled string consumed by write detection. */
 export function dcCmdWriteAnalysisCommand(command: string): string {
 	// These are bash control-flow words, not cmd.exe statement heads. Preserve
@@ -312,10 +391,29 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 			if (/^(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)/.test(trimmed)) return trimmed;
 			if (!/^(?:@|if\s|for\s|start\s)/i.test(trimmed)) return trimmed;
 			const bodies = dcCmdStatementPrefixBodies(trimmed);
-			const peeled =
-				bodies.find((body) => !/^(?:@|if\s|for\s|start\s)/i.test(body)) ??
-				bodies.at(-1) ??
-				trimmed;
+			// Prefer the LAST non-wrapper body — the fully peeled tail — over the
+			// first non-wrapper body. `start /b copy a b` enumerates `/b copy a b`
+			// (switch-led, still wrapper-adjacent) before `copy a b`; picking the
+			// first keeps the /b head and hides the copy (PR #4160, U-02).
+			const nonWrapper = bodies.filter(
+				(body) => !/^(?:@|if\s|for\s|start\s)/i.test(body),
+			);
+			const peeledRaw = nonWrapper.at(-1) ?? bodies.at(-1) ?? trimmed;
+			// #4160 F-3 composition: a peeled body that itself starts with a
+			// cmd /c wrapper is unwrapped before the verb is judged — the verb
+			// the write detector must see is the one the wrapper hands down.
+			const peeled = stripCmdWrapperHead(peeledRaw);
+			// F-3: a peeled cmd write verb the write detector cannot model would
+			// parse cleanly and drop the fail-closed parse gate — hand the segment
+			// back unpeeled so the caller's parse gate blocks it exactly as at base.
+			// Scoped honestly (PR #4160, R2): this only blocks when the unpeeled
+			// segment is itself un-parseable (the bare `for … do` / `if …` shapes);
+			// a plain simple-command form (e.g. bare `start "" /b copy a.md b`) and
+			// every `cmd /c`-wrapper-led segment (never enters this peel) vacuously
+			// allow — tracked as follow-up, not closed here.
+			const leadingVerb =
+				peeled.match(/^\s*(?:[(]{0,2})([^\s("']+)/)?.[1]?.toLowerCase() ?? '';
+			if (CMD_WRITE_ONLY_VERBS.has(leadingVerb)) return trimmed;
 			return peeled.replace(/\s+else\s+/i, '; ').trim();
 		})
 		.filter(Boolean)

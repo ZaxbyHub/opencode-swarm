@@ -106,27 +106,56 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 		expect(DC_SUBST_MAX_CANDIDATES).toBe(64);
 	});
 
-	test('depth beyond the recursion cap fails closed at the collector', () => {
-		// 10 nested $() layers, each wrapping a destructive rm body: deeper than
+	test('depth beyond the recursion cap never truncates coverage', async () => {
+		// 30 nested $() layers, each wrapping a destructive rm body: deeper than
 		// the depth cap never truncates coverage: every layer is extracted,
 		// the destructive body stays visible, and work stays linear in the
 		// nesting depth (one occurrence per layer, dedup'd). The cap bounds the
 		// procsub/payload dimension, where exceedance fails closed (the
 		// kept-quote suite's "more bash -c strings than the bound around mklink
-		// fail closed" row pins that side).
+		// fail closed" row pins that side). The gate must reject the body —
+		// if the body cannot be reached the gate would admit the command and
+		// this assertion fails, which is the falsifiable contract.
 		let command = 'rm -rf ../outside-bounds-x';
 		for (let i = 0; i < DC_SUBST_RECURSION_CAP + 22; i++) {
 			command = `echo $(${command})`;
 		}
 		const collected = dcCollectSegmentOccurrences(command, CWD, command);
 		expect(collected.depthFailure).toBeNull();
-		expect(
-			collected.occurrences.some((o) =>
+		// Discriminating oracle: the seeded OUTER occurrence is the whole command
+		// itself (the collector pushes every outer segment, destructive-command.ts
+		// `for (const segment of outerSegments) push(segment, null)`), which
+		// contains the destructive-body substring by construction — asserting only
+		// that some occurrence includes it would pass vacuously. A body actually
+		// extracted by the recursion is strictly smaller than the outer command
+		// and carries the 'uncertain' resolveFrom the body queue assigns.
+		const extracted = collected.occurrences.find(
+			(o) =>
+				o.resolveFrom === 'uncertain' &&
+				o.segment !== command &&
 				o.segment.includes('rm -rf ../outside-bounds-x'),
-			),
-		).toBe(true);
+		);
+		expect(extracted).toBeDefined();
 		expect(collected.occurrences.length).toBeLessThanOrEqual(
 			DC_SUBST_RECURSION_CAP + 30,
+		);
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		let refusal: unknown;
+		try {
+			await hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'bounds-depth-gate' },
+				{ args: { command } },
+			);
+		} catch (error) {
+			refusal = error;
+		}
+		// 30 nested $() layers: the write detector cannot parse the shape, so the
+		// gate denies via the fail-closed parse gate — never a vacuous pass.
+		// If the body were ever unreached, the command would still deny at the
+		// write gate; pinning either deny falsifies the "admitted" regression.
+		expect(refusal).toBeInstanceOf(Error);
+		expect((refusal as Error).message).toMatch(
+			/failed to parse command|recursive delete/i,
 		);
 	});
 
@@ -142,6 +171,25 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 		await expect(
 			hooks.toolBefore(
 				{ tool: 'bash', sessionID: SESSION_ID, callID: 'subst-cap-control' },
+				{ args: { command } },
+			),
+		).resolves.toBeUndefined();
+	});
+
+	test('a harmless candidate flood exactly at the cap stays allowed at the gate', async () => {
+		// Boundary pin: the cap fails only past it (processed.size >
+		// DC_SUBST_MAX_CANDIDATES), so an exactly-at-cap count stays allowed.
+		const parts: string[] = [];
+		for (let i = 0; i < DC_SUBST_MAX_CANDIDATES; i++) {
+			parts.push(`$(echo bounds-fill-${i})`);
+		}
+		const command = `echo ${parts.join(' ')}`;
+		const collected = dcCollectSegmentOccurrences(command, CWD, command);
+		expect(collected.depthFailure).toBeNull();
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		await expect(
+			hooks.toolBefore(
+				{ tool: 'bash', sessionID: SESSION_ID, callID: 'subst-cap-boundary' },
 				{ args: { command } },
 			),
 		).resolves.toBeUndefined();
@@ -169,6 +217,11 @@ describe('substitution candidate bounds fail closed (#4072 #4077 #4082)', () => 
 		expect((refusal as Error).message).toMatch(/^(?:BLOCKED|WRITE BLOCKED):/);
 		const collected = dcCollectSegmentOccurrences(command, CWD, command);
 		expect(collected.depthFailure).not.toBeNull();
+		// TI-06: pin the cap's own reason — the flood must fail closed on the
+		// candidate cap, never on a generic fallback.
+		expect(collected.depthFailure?.reason).toMatch(
+			/candidate set exceeds the cap/i,
+		);
 	});
 
 	test('an outside else-branch redirect is refused while an in-scope one is allowed', async () => {

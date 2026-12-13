@@ -240,6 +240,46 @@ describe('#4077 substitution bodies that stay allowed', () => {
 });
 
 /**
+ * #4160 S-01 — an escaped-backtick nested-substitution body. Bash re-parses the
+ * seeded outer body as a command and executes the substitution hidden inside it
+ * (`echo \`echo \`rm -rf X\`` runs the inner rm — the innermost command is the rm).
+ * The gate's extraction cannot re-discover a nested body whose closer is itself
+ * escaped, so the nested rm used to be invisible and the command ALLOWED. The
+ * deny-direction fix (see dcCollectSegmentOccurrences) refuses the whole
+ * command; the simple backtick shapes (no nested substitution in the body)
+ * stay allowed.
+ */
+describe('#4160 S-01 escaped-backtick nested substitution', () => {
+	beforeEach(() => {
+		resetSwarmState();
+		startAgentSession(SESSION_ID, 'architect', CWD);
+	});
+
+	test('the gate refuses a nested backtick substitution in the seeded body', async () => {
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		const message = await gateVerdict(
+			hooks,
+			'echo `echo \\`rm -rf ../outside-4077-s01\\``',
+			'c4160-s01',
+		);
+		expect(message).not.toBeNull();
+		expect(message ?? '').toMatch(/^(?:BLOCKED|WRITE BLOCKED):/);
+		expect(message ?? '').toMatch(/nested substitution/i);
+	});
+
+	test('the gate still blocks the simple backtick destructive body', async () => {
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		const message = await gateVerdict(
+			hooks,
+			'echo `rm -rf ../outside-4077-s01b`',
+			'c4160-s01-simple',
+		);
+		expect(message).not.toBeNull();
+		expect(message ?? '').toMatch(RM_REASON);
+	});
+});
+
+/**
  * PC-14 controls: a PowerShell default item type that is NOT a link type
  * leaves the invocation un-armed. The direct junction seam's base verdict for
  * both commands below is `null`, and the base GATE verdict is `allow` (both
