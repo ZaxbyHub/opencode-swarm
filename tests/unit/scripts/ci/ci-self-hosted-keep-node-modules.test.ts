@@ -36,6 +36,9 @@ function canUseSelfHosted(runsOn: string): boolean {
 
 const CLEAN_STEP = 'Clean checkout but keep node_modules';
 const MARKER_STEP = 'Record node_modules lockfile hash';
+const CACHE_STEP = 'Cache bun dependencies';
+/** Labels of keep-node_modules jobs that legitimately never run bun install. */
+const NO_INSTALL_JOBS = ['ci.yml coverage'];
 
 /**
  * Asserts a self-hosted-capable job pairs `checkout clean: false` with the
@@ -64,16 +67,21 @@ function assertKeepsNodeModules(label: string, job: any): void {
 		);
 	}
 	// Lockfile guard: a kept node_modules is only valid for the bun.lock it was built from.
-	expect(String(clean.run), `${label} lockfile guard`).toContain(
-		'git hash-object bun.lock',
+	// Exact command (not a prefix): `bun.lockX` or a dropped cmp must not pass.
+	expect(String(clean.run), `${label} lockfile guard`).toMatch(
+		/! git hash-object bun\.lock \| cmp -s - node_modules\/\.bun-lock-hash(?![\w./-])/,
 	);
 	expect(String(clean.run)).toContain('node_modules/.bun-lock-hash');
 	expect(String(clean.run)).toContain('rm -rf node_modules');
 	expect(clean.shell).toBe('bash');
 	const installIdx = steps.findIndex(
-		(step) => step.run === 'bun install --frozen-lockfile',
+		(step) => String(step.run ?? '').trim() === 'bun install --frozen-lockfile',
 	);
-	if (installIdx < 0) return; // e.g. ci.yml `coverage` never installs.
+	if (installIdx < 0) {
+		// Only jobs that genuinely never install may skip the marker checks.
+		expect(NO_INSTALL_JOBS, `${label} has no install step`).toContain(label);
+		return;
+	}
 	const marker = steps[installIdx + 1];
 	expect(marker?.name, `${label} records hash right after install`).toBe(
 		MARKER_STEP,
@@ -82,8 +90,8 @@ function assertKeepsNodeModules(label: string, job: any): void {
 	if (steps[installIdx].if) {
 		expect(String(marker.if)).toContain(String(steps[installIdx].if));
 	}
-	expect(String(marker.run)).toContain(
-		'git hash-object bun.lock > node_modules/.bun-lock-hash',
+	expect(String(marker.run).trim()).toMatch(
+		/^git hash-object bun\.lock > node_modules\/\.bun-lock-hash$/,
 	);
 	expect(marker.shell).toBe('bash');
 }
@@ -106,11 +114,15 @@ describe('self-hosted runner keep-node_modules contract', () => {
 			/macOS/.test(runsOnOf(job)),
 		);
 		expect(macJobs.length).toBeGreaterThan(0);
+		// The jobs known to run on the Mac pool must be in the derived set.
+		const macNames = macJobs.map(([name]) => name);
+		expect(macNames).toContain('memory-recall-regression');
+		expect(macNames).toContain('unit');
 		for (const [name, job] of macJobs) {
 			const cache = (job.steps ?? []).find(
-				(step: { name?: string }) => step.name === 'Cache bun dependencies',
+				(step: { name?: string }) => step.name === CACHE_STEP,
 			);
-			if (!cache) continue;
+			expect(cache, `${name} has a '${CACHE_STEP}' step`).toBeDefined();
 			expect(String(cache.if), `${name} skips Mac pool cache`).toContain(
 				"!(runner.environment == 'self-hosted' && runner.os == 'macOS')",
 			);
