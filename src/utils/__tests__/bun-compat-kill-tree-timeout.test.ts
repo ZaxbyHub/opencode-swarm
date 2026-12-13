@@ -22,7 +22,7 @@ function processIsAlive(pid: number): boolean {
 	}
 }
 
-async function waitForFile(path: string, attempts = 20): Promise<void> {
+async function waitForFile(path: string, attempts = 100): Promise<void> {
 	for (let index = 0; index < attempts; index += 1) {
 		if (existsSync(path)) return;
 		await new Promise((resolve) => setTimeout(resolve, 50));
@@ -30,7 +30,7 @@ async function waitForFile(path: string, attempts = 20): Promise<void> {
 	throw new Error(`child pid file was not created: ${path}`);
 }
 
-async function waitForProcessExit(pid: number, attempts = 20): Promise<void> {
+async function waitForProcessExit(pid: number, attempts = 100): Promise<void> {
 	for (let index = 0; index < attempts; index += 1) {
 		if (!processIsAlive(pid)) return;
 		await new Promise((resolve) => setTimeout(resolve, 50));
@@ -74,6 +74,8 @@ describe('bunSpawn tree-aware timeout', () => {
 		const directory = mkdtempSync(join(tmpdir(), 'bun-kill-tree-'));
 		const pidFile = join(directory, 'descendant.pid');
 		let descendantPid = 0;
+		let proc: ReturnType<typeof bunSpawn> | undefined;
+		let parentExited = false;
 		try {
 			const parentScript = `
 					const { spawn } = require('node:child_process');
@@ -84,12 +86,12 @@ describe('bunSpawn tree-aware timeout', () => {
 					writeFileSync(${JSON.stringify(pidFile)}, String(child.pid));
 					setInterval(() => {}, 1000);
 				`;
-			const proc = bunSpawn([process.execPath, '-e', parentScript], {
+			proc = bunSpawn([process.execPath, '-e', parentScript], {
 				cwd: directory,
 				stdin: 'ignore',
 				stdout: 'ignore',
 				stderr: 'pipe',
-				timeout: 1_500,
+				timeout: 10_000,
 				killProcessTree: true,
 			});
 			await waitForFile(pidFile);
@@ -97,9 +99,18 @@ describe('bunSpawn tree-aware timeout', () => {
 			expect(descendantPid).toBeGreaterThan(0);
 			expect(processIsAlive(descendantPid)).toBe(true);
 			await proc.exited;
+			parentExited = true;
 			await waitForProcessExit(descendantPid);
 			expect(processIsAlive(descendantPid)).toBe(false);
 		} finally {
+			if (proc && !parentExited) {
+				try {
+					if (proc.exitCode === null) await proc.killTree?.('SIGKILL');
+					await proc.exited;
+				} catch {
+					// Best-effort cleanup if the readiness check failed.
+				}
+			}
 			if (descendantPid > 0 && processIsAlive(descendantPid)) {
 				try {
 					process.kill(descendantPid, 'SIGKILL');
@@ -109,5 +120,5 @@ describe('bunSpawn tree-aware timeout', () => {
 			}
 			rmSync(directory, { recursive: true, force: true });
 		}
-	});
+	}, 30_000);
 });

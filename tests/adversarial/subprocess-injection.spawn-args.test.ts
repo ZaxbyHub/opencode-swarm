@@ -33,9 +33,12 @@ for (const arg of args) { console.log('arg:' + arg); }`,
 		);
 		const result = await runNodeScript(script, ['--dangerous-flag'], {
 			cwd: tmpDir,
+			timeout: 20_000,
 		});
 
 		// The flag must appear literally
+		expect(result.spawnError).toBeNull();
+		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain('arg:--dangerous-flag');
 	});
 
@@ -52,9 +55,12 @@ for (const arg of args) { console.log('arg:' + arg); }`,
 
 		const result = await runNodeScript(script, ['-rf', tmpDir], {
 			cwd: tmpDir,
+			timeout: 20_000,
 		});
 
 		// -rf should appear as literal arg
+		expect(result.spawnError).toBeNull();
+		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain('arg:-rf');
 		expect(result.stdout).toContain(`arg:${tmpDir}`);
 		// tmpDir should NOT have been recursively deleted
@@ -73,10 +79,12 @@ console.log('ARGV_COUNT:' + args.length);`,
 		const result = await runNodeScript(
 			script,
 			['--no-preserve-root', '--recursive', '/'],
-			{ cwd: tmpDir },
+			{ cwd: tmpDir, timeout: 20_000 },
 		);
 
 		// The flags should appear literally
+		expect(result.spawnError).toBeNull();
+		expect(result.exitCode).toBe(0);
 		expect(result.stdout).toContain('arg:--no-preserve-root');
 		expect(result.stdout).toContain('arg:--recursive');
 		expect(result.stdout).toContain('arg:/');

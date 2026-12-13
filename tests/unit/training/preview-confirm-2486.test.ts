@@ -31,6 +31,9 @@ import {
 } from '../../../src/training/vault.js';
 import { withFrozenClock } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { useHealthyTrainingDiskFloor } from '../../helpers/training-disk-floor.js';
+
+useHealthyTrainingDiskFloor();
 
 type Consent = ReturnType<typeof grantTrainingConsent>;
 

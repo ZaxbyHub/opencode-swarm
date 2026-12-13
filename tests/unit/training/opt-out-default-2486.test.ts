@@ -31,6 +31,9 @@ import {
 	readTrainingVault,
 } from '../../../src/training/vault.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { useHealthyTrainingDiskFloor } from '../../helpers/training-disk-floor.js';
+
+useHealthyTrainingDiskFloor();
 
 const NOW = new Date('2026-03-15T00:00:00.000Z');
 
