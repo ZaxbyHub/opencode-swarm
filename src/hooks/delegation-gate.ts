@@ -22,7 +22,6 @@ import {
 	buildBackgroundCoderReservationId,
 	findLatestCoderTaskForParentSession,
 	findLatestSettledCoderFilesForTask,
-	isTerminalDelegationStatus,
 	readDelegationsDetailedForDecisions,
 	readDurableIngestionOutcome,
 } from '../background/pending-delegations.js';
@@ -3164,6 +3163,14 @@ function evidenceTaskResolutionOptions(
 	return undefined;
 }
 
+/** #4168: plan/status mutators that never qualify for the in-flight gate-round
+ * exemption (host Task dispatch is excluded separately via isTaskToolId). */
+const ROUND_EXEMPTION_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
+	'update_task_status',
+	'save_plan',
+	'declare_scope',
+]);
+
 export function canRunWhileTaskAwaitsCompletion(input: {
 	directory: string | undefined;
 	normalizedTool: string;
@@ -3173,8 +3180,8 @@ export function canRunWhileTaskAwaitsCompletion(input: {
 	/** True only when the v2 adapter marked this exact call as the host's
 	 * Code Mode `execute` wrapper (see code-mode-wrapper.ts). */
 	codeModeWrapper?: boolean;
-	/** #4168: the calling session. A session that is an ACTIVE (non-terminal)
-	 * gate-agent delegation round for the awaiting task is finishing work on
+	/** #4168: the calling session. A session that is an ACTIVE ('pending' or
+	 * 'running') gate-agent delegation round for the awaiting task is finishing work on
 	 * that task — its in-round tool calls must not be blocked by the gate a
 	 * parallel receipt armed mid-round. Optional: absent callers (legacy
 	 * tests, other call sites) keep the pre-#4168 verdicts. */
@@ -3263,18 +3270,30 @@ export function canRunWhileTaskAwaitsCompletion(input: {
 
 	// #4168: an ACTIVE gate-agent delegation round for the awaiting task is
 	// finishing work on that task, not new work — the same rationale the
-	// dispatch allowance above states, extended to the round's own tool
-	// calls. Live shape: a parallel gate receipt completes the required set
-	// mid-round, the gate arms, and the still-running reviewer/TE round's
+	// dispatch allowance above states, extended to the round's own EXECUTION
+	// tool calls. Live shape: a parallel gate receipt completes the required
+	// set mid-round, the gate arms, and the still-running reviewer/TE round's
 	// execution tools (shell, swarm_command, knowledge_receipt) were denied
 	// with TASK_COMPLETION_GATE_VIOLATION, cutting the round short (field:
 	// 2026-12-12 task 3.6.1, route 2xR+2xTE, the T2 round blocked after T1's
-	// pass receipt armed the gate). Narrow: the caller must BE a
-	// non-terminal gate-agent delegation record for exactly the awaiting
-	// task (coder is not a gate agent — the post-verification mutation
-	// prohibition is untouched), and the decision-grade store read fails
-	// closed on uncertainty.
-	if (input.sessionID && input.directory) {
+	// pass receipt armed the gate). Narrow, all of:
+	//  - the caller must BE a gate-agent delegation record (TASK_GATE_AGENTS;
+	//    coder is not one, so the post-verification mutation prohibition is
+	//    untouched) for exactly the awaiting task (plan or evidence id);
+	//  - the record must be in an ACTIVE round status, 'pending' or 'running'
+	//    (terminal statuses AND the never-swept 'rejected'/'ingestion_error'
+	//    do not qualify; 'ingesting' is a TS-only status absent from the
+	//    persisted ledger schema, so no stored record can carry it);
+	//  - plan/status/dispatch mutators are EXCLUDED and keep flowing through
+	//    their own narrowing rules above and below: update_task_status,
+	//    save_plan, declare_scope, and host Task dispatch;
+	//  - the decision-grade store read fails closed on uncertainty.
+	if (
+		input.sessionID &&
+		input.directory &&
+		!ROUND_EXEMPTION_EXCLUDED_TOOLS.has(normalizedTool) &&
+		!isTaskToolId(normalizedTool)
+	) {
 		try {
 			const outcome = readDelegationsDetailedForDecisions(input.directory);
 			if (outcome.status === 'ok') {
@@ -3283,7 +3302,7 @@ export function canRunWhileTaskAwaitsCompletion(input: {
 						record.subagentSessionId === input.sessionID &&
 						(record.planTaskId === input.awaitingTaskId ||
 							record.evidenceTaskId === input.awaitingTaskId) &&
-						!isTerminalDelegationStatus(record.status) &&
+						(record.status === 'pending' || record.status === 'running') &&
 						TASK_GATE_AGENTS.has(stripKnownSwarmPrefix(record.normalizedAgent)),
 				);
 				if (activeGateRound) return true;

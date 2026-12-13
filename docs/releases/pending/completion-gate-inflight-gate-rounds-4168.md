@@ -5,11 +5,16 @@
 The `tests_run` completion gate no longer blocks the tool calls of a gate
 round that is still running for the awaiting task. When every required gate
 has bound evidence, `canRunWhileTaskAwaitsCompletion` now additionally
-allows calls whose calling session is an ACTIVE (non-terminal) gate-agent
-delegation record for exactly that task (reviewer, test_engineer, critic
-family, docs, designer, explorer, sme). The caller is resolved against the
-decision-grade delegation store read (`readDelegationsDetailedForDecisions`),
-which fails closed on uncertainty; a terminal record loses the exemption.
+allows EXECUTION-tool calls whose calling session is an ACTIVE gate-agent
+delegation record for exactly that task (plan or evidence task id; reviewer,
+test_engineer, critic family, docs, designer, explorer, sme). Active means
+status `pending` or `running` only: terminal records and the never-swept
+`rejected` / `ingestion_error` records lose the exemption. The caller is
+resolved against the decision-grade delegation store read
+(`readDelegationsDetailedForDecisions`), which fails closed on uncertainty.
+The plan/status/dispatch tools `update_task_status`, `save_plan`,
+`declare_scope` and host Task dispatch are excluded and keep flowing through
+their existing narrowing rules unchanged.
 
 ## Why
 
@@ -25,7 +30,7 @@ protocol short mid-route. The allowance's own dispatch had become a trap.
 
 An active gate-agent round for the awaiting task is finishing work on that
 task — the same rationale the dispatch allowance states, extended to the
-round's own tool calls.
+round's own execution tool calls.
 
 ## Caveats
 
