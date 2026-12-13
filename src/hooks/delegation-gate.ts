@@ -2427,7 +2427,8 @@ export async function forceRecordRetrySoundingBoardApproval(
 
 	// The durable gate artifact the mechanical toolAfter recorder would have
 	// written: same gate_recorded transition, same retention semantics
-	// (clearWorkflowGateProof clears it on accepted_mutation/repair_idle), so
+	// (clearWorkflowGateProof on accepted_mutation/repair_idle, and the opt-in
+	// retaining repair_idle's clearVerdictGateProof — #4164 — clear it), so
 	// the manual entry cannot outlive its generation any more than a
 	// mechanical one can. expectedGeneration (review PRR-C1) fails the write
 	// closed if a concurrent accepted_mutation/repair_idle rotated the

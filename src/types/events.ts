@@ -150,6 +150,12 @@ export interface TaskWorkflowRepairedEvent {
 	oldWorkflowState: string;
 	newWorkflowState: 'idle';
 	generation: number;
+	/**
+	 * #4164: whether the operator opted in to keeping the reviewer/
+	 * test_engineer/critic receipts across this repair. Absent on events
+	 * recorded before the flag existed (those repairs cleared every receipt).
+	 */
+	retainStageBVerdicts?: boolean;
 }
 
 /**
