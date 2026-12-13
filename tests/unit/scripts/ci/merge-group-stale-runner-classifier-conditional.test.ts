@@ -122,10 +122,11 @@ describe('runner provenance', () => {
 	});
 
 	test('without accepted labels the routing tables decide, and a conditional cell is unknown', () => {
-		expect(provenance(checkoutDeath('quality', 1))).toBe('pool');
+		expect(provenance(checkoutDeath('coverage-shard (2)', 1))).toBe('pool');
 		expect(
 			provenance(checkoutDeath('memory-recall-regression (macos-latest)', 1)),
 		).toBe('pool');
+		expect(provenance(checkoutDeath('quality', 1))).toBe('hosted');
 		for (const name of 'unit (macos-latest, 1)|unit (macos-latest, 2)|unit (macos-latest, 3)'.split(
 			'|',
 		)) {
@@ -139,6 +140,8 @@ describe('runner provenance', () => {
 			'unit-passed',
 			'smoke (macos-latest)',
 			'memory-recall-regression (windows-latest)',
+			'memory-recall-regression (ubuntu-latest)',
+			'quality',
 		];
 		for (const name of hosted) {
 			expect(provenance(checkoutDeath(name, 1)), name).toBe('hosted');
@@ -185,7 +188,7 @@ describe('a checkout death in a switch-conditional cell', () => {
 
 	test('is not cleared by a pool job dying at checkout beside it', () => {
 		const result = classify([
-			checkoutDeath('quality', 8),
+			checkoutDeath('coverage-shard (2)', 8),
 			checkoutDeath(CELL, 21),
 			green('detect-release', 1),
 		]);
@@ -245,7 +248,7 @@ describe('a checkout death in a switch-conditional cell', () => {
 	test('with hosted labels is a known-hosted death: unexplained, no pool hint', () => {
 		const result = classify(
 			[
-				checkoutDeath('quality', 8),
+				checkoutDeath('coverage-shard (2)', 8),
 				checkoutDeath(CELL, 21, HOSTED_LABELS),
 				green('detect-release', 1),
 			],
@@ -321,7 +324,7 @@ describe('a checkout death in a switch-conditional cell', () => {
 });
 
 describe('the runner-stale-clone reason says only what the evidence shows', () => {
-	const poolDeath = () => checkoutDeath('quality', 8);
+	const poolDeath = () => checkoutDeath('coverage-shard (2)', 8);
 
 	test('asserts "hosted legs green" only when every leg is green', () => {
 		const clean = classify([poolDeath(), green('detect-release', 1)]);
@@ -387,7 +390,7 @@ describe('the runner-stale-clone reason says only what the evidence shows', () =
 	test('does not list the pool checkout deaths again as pool legs not green', () => {
 		const result = classify([poolDeath(), green('detect-release', 1)]);
 		expect(result.reason).toContain(
-			'routed jobs failed at checkout (quality), 0 downstream jobs skipped, hosted legs green modulo cascade;',
+			'routed jobs failed at checkout (coverage-shard (2)), 0 downstream jobs skipped, hosted legs green modulo cascade;',
 		);
 		expect(result.reason).not.toContain('pool legs not green');
 	});
@@ -399,7 +402,7 @@ describe('the runner-stale-clone reason says only what the evidence shows', () =
 		);
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.reason).toContain(
-			'log fetched for quality without the stale-clone signature',
+			'log fetched for coverage-shard (2) without the stale-clone signature',
 		);
 		expect(result.reason).toContain('suspected pool checkout failure');
 		expect(result.reason).not.toContain('no log signature fetched');
@@ -424,16 +427,18 @@ describe('the runner-stale-clone reason says only what the evidence shows', () =
 	test('two pool jobs sharing only a display name are confirmed by id', () => {
 		const result = classify(
 			[
-				checkoutDeath('quality', 8),
-				checkoutDeath('quality', 9),
+				checkoutDeath('coverage-shard (2)', 8),
+				checkoutDeath('coverage-shard (2)', 9),
 				green('detect-release', 1),
 			],
 			logsOf([8, SIGNATURE]),
 		);
 		expect(result.verdict).toBe('runner-stale-clone');
-		expect(result.reason).toContain('confirmed by quality: ' + SIGNATURE);
 		expect(result.reason).toContain(
-			'no log signature fetched for quality — step evidence only',
+			'confirmed by coverage-shard (2): ' + SIGNATURE,
+		);
+		expect(result.reason).toContain(
+			'no log signature fetched for coverage-shard (2) — step evidence only',
 		);
 		expect(result.reason).not.toContain('log identity ambiguous');
 	});
@@ -441,15 +446,15 @@ describe('the runner-stale-clone reason says only what the evidence shows', () =
 	test('a log for an id two jobs share confirms neither', () => {
 		const result = classify(
 			[
-				checkoutDeath('quality', 8),
-				checkoutDeath('coverage', 8),
+				checkoutDeath('coverage-shard (2)', 8),
+				checkoutDeath('memory-recall-regression (macos-latest)', 8),
 				green('detect-release', 1),
 			],
 			logsOf([8, SIGNATURE]),
 		);
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.reason).toContain(
-			'log identity ambiguous for quality, coverage (more than one job shares the id) — step evidence only',
+			'log identity ambiguous for coverage-shard (2), memory-recall-regression (macos-latest) (more than one job shares the id) — step evidence only',
 		);
 		expect(result.reason).not.toContain('confirmed by');
 		expect(result.reason).not.toContain('no log signature fetched');

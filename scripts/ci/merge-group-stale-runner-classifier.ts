@@ -18,9 +18,8 @@
  *
  * Job routing tables follow the security floor pinned by
  * tests/unit/scripts/ci/ci-self-hosted-routing.test.ts (issue #3404). On
- * merge_group, quality/coverage/coverage-shard/integration/package-check/
- * security and the ubuntu+macos memory-recall-regression legs run on the
- * self-hosted pool on every build.
+ * merge_group, the coverage-shard matrix and the macOS memory-recall-regression
+ * legs run on the self-hosted pool on every build.
  *
  * Where a failing job executed is decided by RUNNER PROVENANCE
  * (`runnerProvenance`): the runner labels accepted for that job when there
@@ -39,8 +38,9 @@
  * log counts as a job's own only when fetched by that job's id (the REST job
  * logs endpoint — `gh run view --job --log` associates archive files by a
  * normalized job NAME) and that id denotes exactly one job in the run. The
- * windows memory-recall leg, unit macOS shards 4-6, the ubuntu and windows
- * unit legs, and every other job are always GitHub-hosted.
+ * The ubuntu and windows memory-recall legs, unit macOS shards 4-6, the
+ * ubuntu and windows unit legs, and every other job are always
+ * GitHub-hosted.
  *
  * The aggregate whitelist is exact — `unit-passed` verifying the unit matrix
  * reports (`Check unit job result` / `Verify unit validation matrix
@@ -78,12 +78,7 @@ export interface FailureClassification {
  * to the pool by step evidence alone.
  */
 export const SELF_HOSTED_ROUTED_BASE_NAMES: readonly string[] = [
-	'quality',
-	'coverage',
 	'coverage-shard',
-	'integration',
-	'package-check',
-	'security',
 	'memory-recall-regression',
 ];
 
@@ -107,7 +102,7 @@ export const UNIT_MAC_POOL_MAX_SHARD = 3;
  * Linux unit shards past the job's time ceiling.
  */
 const HOSTED_MATRIX_OSES: Readonly<Record<string, readonly string[]>> = {
-	'memory-recall-regression': ['windows-latest'],
+	'memory-recall-regression': ['ubuntu-latest', 'windows-latest'],
 	unit: ['ubuntu-latest', 'windows-latest'],
 };
 

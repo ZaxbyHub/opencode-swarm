@@ -242,7 +242,7 @@ describe('runner evidence reaches a job only through acceptRunnerEvidence', () =
 
 	test('attaches nothing to a job whose id is not usable', () => {
 		for (const databaseId of [0, 2 ** 53]) {
-			const death = checkoutDeath('quality', databaseId);
+			const death = checkoutDeath('coverage-shard (2)', databaseId);
 			expect(
 				acceptRunnerEvidence(
 					death,
@@ -422,7 +422,10 @@ describe('the CLI attributes a conditional cell only on accepted runner evidence
 
 	test('needs no runner request when only unconditionally pool-routed jobs fail', () => {
 		const { calls, out, io } = harness({
-			payloadJobs: [checkoutDeath('quality', 8), green('detect-release', 1)],
+			payloadJobs: [
+				checkoutDeath('coverage-shard (2)', 8),
+				green('detect-release', 1),
+			],
 			log: SIGNATURE,
 		});
 		expect(run(io)).toBe(0);
@@ -457,8 +460,8 @@ describe('a job id must denote exactly one job in the run', () => {
 	test('no log is read for a pool job whose id another job shares', () => {
 		const { calls, out, io } = harness({
 			payloadJobs: [
-				checkoutDeath('quality', 8),
-				checkoutDeath('coverage', 8),
+				checkoutDeath('coverage-shard (2)', 8),
+				checkoutDeath('memory-recall-regression (macos-latest)', 8),
 				green('detect-release', 1),
 			],
 			log: SIGNATURE,
@@ -467,7 +470,7 @@ describe('a job id must denote exactly one job in the run', () => {
 		expect(calls).toEqual([RUN_VIEW]);
 		expect(out[0]).toBe('runner-stale-clone run=777');
 		expect(out[1]).toContain(
-			'log identity ambiguous for quality, coverage (more than one job shares the id) — step evidence only',
+			'log identity ambiguous for coverage-shard (2), memory-recall-regression (macos-latest) (more than one job shares the id) — step evidence only',
 		);
 		expect(out[1]).not.toContain('confirmed by');
 	});
@@ -475,8 +478,8 @@ describe('a job id must denote exactly one job in the run', () => {
 	test('two jobs sharing only a display name each get their own log', () => {
 		const { calls, out, io } = harness({
 			payloadJobs: [
-				checkoutDeath('quality', 8),
-				checkoutDeath('quality', 9),
+				checkoutDeath('coverage-shard (2)', 8),
+				checkoutDeath('coverage-shard (2)', 9),
 				green('detect-release', 1),
 			],
 			log: SIGNATURE,
@@ -488,6 +491,6 @@ describe('a job id must denote exactly one job in the run', () => {
 			['api', 'repos/{owner}/{repo}/actions/jobs/9/logs'],
 		]);
 		expect(out[0]).toBe('runner-stale-clone run=777');
-		expect(out[1]).toContain('confirmed by quality: ' + SIGNATURE);
+		expect(out[1]).toContain('confirmed by coverage-shard (2): ' + SIGNATURE);
 	});
 });
