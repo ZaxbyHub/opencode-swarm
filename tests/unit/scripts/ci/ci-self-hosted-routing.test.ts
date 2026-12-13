@@ -487,4 +487,41 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			);
 		}
 	});
+
+	test('self-hosted jobs keep node_modules and Mac jobs skip actions/cache', () => {
+		// A default checkout clean deletes node_modules on a persistent runner.
+		// Every job that can land on one must opt out and run the paired clean.
+		// A later edit that drops only one half silently wipes the next job.
+		const jobs = Object.entries<any>(parseWorkflow('ci.yml').jobs ?? {});
+		for (const [name, job] of jobs) {
+			if (!canUseSelfHosted(runsOnOf(job))) continue;
+			const steps = job.steps ?? [];
+			const checkout = steps.find((step: { uses?: string }) =>
+				String(step.uses ?? '').startsWith('actions/checkout@'),
+			);
+			expect(checkout?.with?.clean, `${name} checkout clean`).toBe(false);
+			const clean = steps.find(
+				(step: { name?: string }) =>
+					step.name === 'Clean checkout but keep node_modules',
+			);
+			expect(clean, `${name} paired clean`).toBeDefined();
+			expect(String(clean?.run)).toContain('git clean -ffdx -e node_modules');
+			expect(String(clean?.if)).toContain("runner.environment == 'self-hosted'");
+		}
+		for (const name of ['memory-recall-regression', 'unit']) {
+			const steps =
+				jobs.find(([jobName]) => jobName === name)?.[1]?.steps ?? [];
+			const cache = steps.find(
+				(step: { name?: string }) => step.name === 'Cache bun dependencies',
+			);
+			expect(String(cache?.if), `${name} skips Mac pool cache`).toContain(
+				"!(runner.environment == 'self-hosted' && runner.os == 'macOS')",
+			);
+		}
+		const host = parseWorkflow('host-contract-check.yml').jobs?.check;
+		const hostCheckout = (host?.steps ?? []).find((step: { uses?: string }) =>
+			String(step.uses ?? '').startsWith('actions/checkout@'),
+		);
+		expect(hostCheckout?.with?.clean).toBe(false);
+	});
 });
