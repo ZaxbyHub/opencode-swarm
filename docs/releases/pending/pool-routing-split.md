@@ -9,7 +9,9 @@ self-hosted Linux pool; they run on `ubuntu-latest` unconditionally. The pool no
 `memory-recall-regression`, unchanged). `integration`'s job ceiling rises 10 → 20 minutes to
 cover the hosted cold checkout and install on top of its 8.8-minute worst observed run. The
 sanctioned router shapes and the declared routed-job set are re-pinned in
-`ci-self-hosted-routing.test.ts`.
+`ci-self-hosted-routing.test.ts`, and the merge-group failure classifier's routing tables
+(`SELF_HOSTED_ROUTED_BASE_NAMES`, hosted matrix legs) follow the new routing, so a checkout
+death in a moved job is never attributed to the pool.
 
 ## Why
 

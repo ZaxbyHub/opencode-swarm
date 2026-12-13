@@ -183,7 +183,10 @@ describe('untested production branches (FB-07/FB-13)', () => {
 		const out: string[] = [];
 		const io = {
 			ghJson: () => ({
-				jobs: [checkoutDeath('quality', 8), green('detect-release', 1)],
+				jobs: [
+					checkoutDeath('coverage-shard (2)', 8),
+					green('detect-release', 1),
+				],
 			}),
 			ghText(args: string[]) {
 				calls.push(args);
@@ -298,7 +301,7 @@ describe('feedback-round-2 pins (FB-18/19/20)', () => {
 		const ESC = String.fromCharCode(27);
 		const NL = String.fromCharCode(10);
 		const jobs = [
-			checkoutDeath('quality', 8),
+			checkoutDeath('coverage-shard (2)', 8),
 			job(
 				'unit (windows-latest, 3)',
 				`cancelled${NL}forged-reason: runner-stale-clone${ESC}[31m`,

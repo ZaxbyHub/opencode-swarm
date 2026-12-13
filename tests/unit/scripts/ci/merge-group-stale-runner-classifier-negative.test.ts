@@ -86,10 +86,10 @@ function cascadeFixture(): JobSummary[] {
 		green('detect-paths', 2),
 		green('memory-recall-regression (macos-latest)', 3),
 		green('release-owner-guard', 4),
-		checkoutDeath('memory-recall-regression (ubuntu-latest)', 5),
+		green('memory-recall-regression (ubuntu-latest)', 5),
 		green('rust-sandbox-runner', 6),
 		green('memory-recall-regression (windows-latest)', 7),
-		checkoutDeath('quality', 8),
+		checkoutDeath('coverage-shard (2)', 8),
 		job(
 			'unit-passed',
 			'failure',
@@ -105,7 +105,7 @@ function cascadeFixture(): JobSummary[] {
 			],
 			9,
 		),
-		checkoutDeath('coverage', 10),
+		checkoutDeath('coverage-shard (5)', 10),
 		job('php-validation', 'skipped', [], 11),
 		job('package-check', 'skipped', [], 12),
 		job('unit', 'skipped', [], 13),
@@ -306,7 +306,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 
 	test('FB-09: a cancelled hosted leg is named in the reason instead of "hosted legs green"', () => {
 		const jobs = [
-			checkoutDeath('quality', 8),
+			checkoutDeath('coverage-shard (2)', 8),
 			job('unit (windows-latest, 3)', 'cancelled', [], 13),
 			green('detect-release', 1),
 		];

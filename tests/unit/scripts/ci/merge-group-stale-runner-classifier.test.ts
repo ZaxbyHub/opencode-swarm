@@ -90,10 +90,10 @@ function incidentJobs(): FixtureJob[] {
 		greenJob('detect-paths', 2),
 		greenJob('memory-recall-regression (macos-latest)', 3),
 		greenJob('release-owner-guard', 4),
-		checkoutDeathJob('memory-recall-regression (ubuntu-latest)', 5),
+		greenJob('memory-recall-regression (ubuntu-latest)', 5),
 		greenJob('rust-sandbox-runner', 6),
 		greenJob('memory-recall-regression (windows-latest)', 7),
-		checkoutDeathJob('quality', 8),
+		checkoutDeathJob('coverage-shard (2)', 8),
 		{
 			name: 'unit-passed',
 			databaseId: 9,
@@ -115,7 +115,7 @@ function incidentJobs(): FixtureJob[] {
 				{ name: 'Complete job', conclusion: 'success' },
 			],
 		},
-		checkoutDeathJob('coverage', 10),
+		checkoutDeathJob('coverage-shard (5)', 10),
 		skippedJob('php-validation', 11),
 		skippedJob('package-check', 12),
 		skippedJob('unit', 13),
@@ -140,7 +140,7 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.verdict).not.toBe('test-failure');
 		expect(result.reason).toContain(NOT_OUR_REF_LINE);
-		expect(result.reason).toContain('quality');
+		expect(result.reason).toContain('coverage-shard');
 		expect(result.reason).toContain('7 downstream jobs skipped');
 	});
 
@@ -168,12 +168,15 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 	});
 
 	test('routing table: unconditional pool jobs, and the switch-conditional unit macOS cells', () => {
-		expect(isRoutedJob('memory-recall-regression (ubuntu-latest)')).toBe(true);
+		expect(isRoutedJob('memory-recall-regression (ubuntu-latest)')).toBe(false);
 		expect(isRoutedJob('memory-recall-regression (macos-latest)')).toBe(true);
 		expect(isRoutedJob('memory-recall-regression (windows-latest)')).toBe(
 			false,
 		);
-		expect(isRoutedJob('quality')).toBe(true);
+		expect(isRoutedJob('coverage-shard (2)')).toBe(true);
+		// The routing split moved these to GitHub-hosted runners: a checkout
+		// death in one of them is never pool evidence.
+		expect(isRoutedJob('quality')).toBe(false);
 		// Sharded matrix cells read `(os, shard)`. Unit macOS cells up to the
 		// bounded shard are switch-conditional: never unconditionally routed,
 		// because where they ran depends on a variable this classifier cannot
@@ -245,10 +248,10 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		expect(jsonCalls).toEqual([
 			['run', 'view', '40542293866', '--json', 'jobs'],
 		]);
-		// Failing routed jobs: quality (8), memory-recall ubuntu (5), coverage (10).
-		// unit-passed (9) is hosted — no log fetch for it.
+		// Failing routed jobs: coverage-shard (2) (8), coverage-shard (5) (10).
+		// The macos memory-recall leg (3) is routed and green — no fetch. unit-passed (9)
+		// is hosted — no log fetch for it either.
 		expect(textCalls).toEqual([
-			['api', 'repos/{owner}/{repo}/actions/jobs/5/logs'],
 			['api', 'repos/{owner}/{repo}/actions/jobs/8/logs'],
 			['api', 'repos/{owner}/{repo}/actions/jobs/10/logs'],
 		]);
@@ -310,8 +313,8 @@ describe('every verdict reason carries the legs that are not green and the unver
 
 	test('the test-failure reason names a leg that ended cancelled', () => {
 		const result = classifyMergeGroupFailure([
-			checkoutDeathJob('quality', 8),
-			ran('security', 24, 'failure'),
+			checkoutDeathJob('coverage-shard (2)', 8),
+			ran('memory-recall-regression (macos-latest)', 24, 'failure'),
 			ran('smoke (macos-latest)', 41, 'cancelled', 'cancelled'),
 		]);
 		expect(result.verdict).toBe('test-failure');
