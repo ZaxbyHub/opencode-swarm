@@ -328,7 +328,11 @@ jobs:
     # step below turns either failed/skipped dependency into a failed quality
     # context before the release fast path can skip the expensive checks.
     if: always()
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    # GitHub-hosted everywhere: a ~4-minute lint/typecheck job that used to
+    # queue 10-36 minutes for a persistent Linux pool slot behind the ~40
+    # minute coverage shards, and `unit` waits on it. Hosted pickup is
+    # seconds, which also shortens the merge-group needs chain.
+    runs-on: ubuntu-latest
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
       # per-job RUNNER_TEMP (emptied by the runner each job) so files left by
@@ -577,7 +581,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && fromJSON('["self-hosted","Linux","X64"]') || github.event_name == 'merge_group' && matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.os }}
+    runs-on: ${{ github.event_name == 'merge_group' && matrix.os == 'macos-latest' && fromJSON('["self-hosted","macOS","ARM64"]') || matrix.os }}
     timeout-minutes: 10
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
@@ -1308,7 +1312,10 @@ jobs:
     # the aggregator's own failure annotation name its upstream layer.
     needs: [coverage-shard, detect-release, quality]
     if: always()
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    # GitHub-hosted everywhere: a ~1.5-minute report merge that used to queue
+    # behind the coverage shards it aggregates (21-minute mean pickup under
+    # stacked groups) — the pool is reserved for the shards themselves.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
@@ -1434,8 +1441,11 @@ jobs:
   # tests/unit/scripts/ci/ci-merge-queue-critical-path.test.ts pins this.
   integration:
     needs: [detect-release, quality]
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
-    timeout-minutes: 10
+    # GitHub-hosted everywhere: 7-9 minutes of work that used to queue 10-60
+    # minutes for a pool slot. 20m ceiling covers the hosted cold
+    # checkout + install on top of the 8.8m worst observed run (was 10).
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
       # per-job RUNNER_TEMP (emptied by the runner each job) so files left by
@@ -1592,7 +1602,9 @@ jobs:
   # Release-please PRs skip package-check (version bumps don't change the bundle).
   package-check:
     needs: [detect-release, quality]
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    # GitHub-hosted everywhere: a ~4-minute job that used to queue 10-48
+    # minutes for a pool slot behind the coverage shards.
+    runs-on: ubuntu-latest
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
       # per-job RUNNER_TEMP (emptied by the runner each job) so files left by
@@ -1656,7 +1668,9 @@ jobs:
   # Release-please PRs skip security tests (version bumps don't affect security).
   security:
     needs: [detect-release, quality]
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    # GitHub-hosted everywhere: a ~2-minute job that used to queue 10-63
+    # minutes for a pool slot behind the coverage shards.
+    runs-on: ubuntu-latest
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
       # per-job RUNNER_TEMP (emptied by the runner each job) so files left by
