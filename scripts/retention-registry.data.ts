@@ -1797,13 +1797,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/scope/scope-persistence.ts'],
 		writerCitations: [
-		'src/scope/scope-persistence.ts:1794 writeScopeToDisk (v1 projection) / :1870 writeScopeBindingToDisk (v2) / :2786 claimScopeBindingForChildDurably / :3059 replaceExistingScopeDeclaration / :2334 tombstoneScopeBinding / :2432 refreshScopeBindingLease / :2664 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2459 refreshScopeBindingLeaseAgainst) / :961 transitionScopeBindingState / :1084 importScopeBindingStateRows',
+		'src/scope/scope-persistence.ts:1836 writeScopeToDisk (v1 projection) / :1912 writeScopeBindingToDisk (v2) / :2828 claimScopeBindingForChildDurably / :3101 replaceExistingScopeDeclaration / :2376 tombstoneScopeBinding / :2474 refreshScopeBindingLease / :2706 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2501 refreshScopeBindingLeaseAgainst) / :1003 transitionScopeBindingState / :1126 importScopeBindingStateRows',
 	],
 	readerCitations: [
-		'src/scope/scope-persistence.ts:4161 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
-		'src/scope/scope-persistence.ts:1415 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
+		'src/scope/scope-persistence.ts:4203 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
+		'src/scope/scope-persistence.ts:1457 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
 		],
-		schemaVersion: 'v1 projection + v2 exact-generation bindings (v1 never authorizes: :1978)',
+		schemaVersion:
+			'v1 projection + v2 exact-generation bindings (v1 never authorizes: src/scope/scope-persistence.ts:2069-2070 readScopeBindingFromDisk)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -1811,7 +1812,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2036,
 		},
 		writeLimits: {
-			bound: 'MAX_FILES_PER_SCOPE 10k (:110); MAX_SCOPE_BYTES 2 MiB (:112); MAX_BINDING_FILES_TO_SCAN 10k (:113); tombstones ≤256 / 7-day TTL (:114-115, scope-binding.ts:14-16); pending ≤256; v2 deny ledger (coordination_state row scope-binding-deny/deny-ledger): terminal entries capped at MAX_DENY_LEDGER_TERMINAL_ENTRIES (2048) — exceeded by entries marked rowLive (that observation is persisted and never rechecked, so such an entry can outlast its row until the TTL), plus a backlog that shrinks by up to MAX_DENY_LEDGER_ROW_READS_PER_PRUNE (256) entries per ledger write — and pruned at DENY_LEDGER_TERMINAL_TTL_MS (24 h), admission-pending entries are never evicted',
+			bound: 'MAX_FILES_PER_SCOPE 10k (:110); MAX_SCOPE_BYTES 2 MiB (:112); MAX_BINDING_FILES_TO_SCAN 10k (:113); tombstones ≤256 / 7-day TTL (:114-115, scope-binding.ts:14-16); pending ≤256; v2 deny ledger (coordination_state row scope-binding-deny/deny-ledger): terminal entries capped at MAX_DENY_LEDGER_TERMINAL_ENTRIES (2048) — exceeded by entries marked rowLive (the observation is persisted and skipped without recheck, but the terminal sink never marks the generation whose row it deletes in the same transaction, so a dead-row entry follows normal TTL/FIFO eviction; a stale marker can only come from an older plugin version), plus a backlog that shrinks by up to MAX_DENY_LEDGER_ROW_READS_PER_PRUNE (256) entries per ledger write — and pruned at DENY_LEDGER_TERMINAL_TTL_MS (24 h), admission-pending entries are never evicted',
 			scope: 'global',
 			citation: 'src/scope/scope-persistence.ts:110-115',
 		},

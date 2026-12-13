@@ -3,6 +3,7 @@ import type { Plan } from '../../../src/config/plan-schema';
 import {
 	closeAllProjectDbs,
 	listCoordinationStateRowsRaw,
+	transitionCoordinationState,
 } from '../../../src/db';
 import { getProjectDb } from '../../../src/db/project-db';
 import {
@@ -18,7 +19,7 @@ import {
 	resolveAuthorizedScopeBindingDetailed,
 	tombstoneScopeBinding,
 } from '../../../src/scope/scope-persistence';
-import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import {
 	createClock,
 	makeProject,
@@ -69,6 +70,24 @@ function ledgerEntries(): Record<string, Record<string, unknown>> {
 		: {};
 }
 
+/** Replace the deny ledger with exactly these entries (F-019 fixture). */
+function seedDenyLedger(entries: Record<string, unknown>): void {
+	const existing = listCoordinationStateRowsRaw(
+		directory,
+		'scope-binding-deny',
+		10,
+	).find((row) => row.entityKey === 'deny-ledger');
+	const result = transitionCoordinationState(directory, {
+		namespace: 'scope-binding-deny',
+		entityKey: 'deny-ledger',
+		expectedRevision: existing?.revision ?? null,
+		generation: (existing?.generation ?? 0) + 1,
+		status: 'active',
+		payload: JSON.stringify({ version: 1, entries }),
+	});
+	if (result.outcome !== 'applied') throw new Error('deny-ledger seed failed');
+}
+
 function resolution(owner = 'owner') {
 	return resolveAuthorizedScopeBindingDetailed({
 		directory,
@@ -95,13 +114,18 @@ function bumpDurableRevision(value: ScopeBinding): void {
 beforeEach(() => {
 	clock.set(NOW);
 	({ dir: directory, plan } = makeProject());
+	// Register the fixture dir: the afterEach root drain previously ran against
+	// an empty array and leaked one project dir per test (F-012).
+	roots.push(directory);
 }, 120_000);
 
 afterEach(() => {
 	clock.restore();
 	clearScopeBindings();
 	closeAllProjectDbs();
-	for (const root of roots.splice(0)) removeTreeWithRetry(root);
+	// safeRmRecursive covers the Windows EBUSY class the 4×25 ms
+	// removeTreeWithRetry budget cannot (F-013).
+	for (const root of roots.splice(0)) safeRmRecursive(root);
 }, 120_000);
 
 describe('scope retirement deny obligations (#3994)', () => {
@@ -255,5 +279,74 @@ describe('scope retirement deny obligations (#3994)', () => {
 		);
 		expect(ledgerEntries()[original.generationId]).toBeUndefined();
 		expect(resolution().status).toBe('expired');
+	}, 120_000);
+
+	// F-019 (swarm-pr-review): the sink's ledger write prunes while the row
+	// it is about to delete still exists. Under FIFO pressure that prune used
+	// to mark the retiring generation rowLive — a marker that outlives the
+	// row it protects and holds the entry FIFO-protected until its 24 h TTL.
+	// The write now names the generation whose row dies in the same
+	// transaction; the prune keeps the entry but never marks it, so it
+	// follows normal dead-row eviction instead.
+	test('O12: a successful retire under FIFO pressure leaves an unmarked, evictable dead-row entry', async () => {
+		const original = binding();
+		const persisted = await persistAndRegisterScopeBinding(directory, original);
+		expect(persisted.ok).toBe(true);
+		if (!persisted.ok) throw new Error(persisted.message);
+		_scopePersistenceInternals.releaseAdmissionPending(
+			directory,
+			original.generationId,
+			persisted.value.revision,
+		);
+		// 2048 already-marked terminals plus the fresh terminal each ledger
+		// write records for the target = 2049 > 2048, so every write's prune
+		// runs its FIFO pass with the target entry inside it.
+		const fillers: Record<string, unknown> = {};
+		for (let index = 0; index < 2048; index += 1) {
+			fillers[`filler-${String(index).padStart(5, '0')}`] = {
+				bindingId: `filler-${index}`,
+				kind: 'terminal',
+				revision: 1,
+				at: NOW - 10_000,
+				rowExpiresAt: NOW + HOUR,
+				rowLive: true,
+			};
+		}
+		seedDenyLedger(fillers);
+		const retired = await tombstoneScopeBinding(
+			directory,
+			persisted.value,
+			'revoked',
+		);
+		expect(retired.ok).toBe(true);
+		const row = listCoordinationStateRowsRaw(
+			directory,
+			'scope-binding',
+			100,
+		).find((item) => item.entityKey === original.generationId);
+		expect(
+			row,
+			'premise: the successful retire deletes the durable row',
+		).toBeUndefined();
+		const entry = ledgerEntries()[original.generationId];
+		expect(
+			entry,
+			'the terminal deny for the deleted row stays recorded',
+		).toMatchObject({ kind: 'terminal' });
+		expect(
+			entry?.rowLive,
+			'the rowLive marker must not outlive the row it protects (F-019)',
+		).toBeUndefined();
+		// One more pressured ledger write: a dead-row entry is evictable
+		// under the FIFO cap instead of staying protected until its TTL.
+		_scopePersistenceInternals.releaseAdmissionPending(
+			directory,
+			'no-such-generation',
+			1,
+		);
+		expect(
+			ledgerEntries()[original.generationId],
+			'a dead-row entry must be evictable under FIFO pressure',
+		).toBeUndefined();
 	}, 120_000);
 });

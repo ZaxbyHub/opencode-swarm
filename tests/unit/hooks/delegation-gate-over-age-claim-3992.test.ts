@@ -18,7 +18,8 @@ import {
 	resolveDispatchParent,
 } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
-import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import {
 	authoritativeRow,
 	CALL,
@@ -53,7 +54,9 @@ afterEach(() => {
 	clearScopeBindings();
 	clock.restore();
 	closeAllProjectDbs();
-	for (const root of roots.splice(0)) removeTreeWithRetry(root);
+	// safeRmRecursive covers the Windows EBUSY class the 4×25 ms
+	// removeTreeWithRetry budget cannot (F-013).
+	for (const root of roots.splice(0)) safeRmRecursive(root);
 }, 120_000);
 
 describe('delegation gate over-age durable claim (#3992)', () => {

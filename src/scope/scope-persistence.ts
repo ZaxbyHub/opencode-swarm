@@ -131,7 +131,10 @@ const DENY_LEDGER_ENTITY_KEY = 'deny-ledger';
  * Soft cap for TERMINAL entries: FIFO pruning skips entries already marked
  * rowLive without rechecking the row, so overshoot persists until the 24 h
  * deny-ledger TTL prunes them; any other backlog shrinks by up to 256 entries
- * per ledger write. Admission-pending entries are never evicted.
+ * per ledger write. Admission-pending entries are never evicted. The terminal
+ * sink never sets rowLive on the generation whose row it deletes in the same
+ * transaction, so a dead-row entry follows normal TTL/FIFO eviction — a stale
+ * marker can only come from an older plugin version's sink (version skew).
  */
 const MAX_DENY_LEDGER_TERMINAL_ENTRIES = 2048;
 const MAX_DENY_LEDGER_ROW_READS_PER_PRUNE = 256;
@@ -148,7 +151,9 @@ interface ScopeDenyLedgerEntry {
 	/**
 	 * Set by FIFO pruning when the denied scope-binding row is still live.
 	 * Later FIFO walks skip flagged entries without a row read; any writer that
-	 * rewrites the entry starts it unflagged. TTL pruning removes it normally.
+	 * rewrites the entry starts it unflagged, and the terminal sink's own
+	 * write never flags the generation whose row that transaction deletes
+	 * (the flag would outlive the row). TTL pruning removes it normally.
 	 * Optional so builds without this field ignore it.
 	 */
 	rowLive?: true;
@@ -297,6 +302,14 @@ function pruneDenyLedgerEntries(
 	directory: string,
 	entries: Record<string, ScopeDenyLedgerEntry>,
 	now: number,
+	/**
+	 * Generation whose row is being deleted by the caller's transaction.
+	 * Its entry is kept but never marked rowLive: the mark is meant to
+	 * protect an entry whose row still exists, and this row dies in the
+	 * same transaction — a marker set here would outlive the row and hold
+	 * the entry FIFO-protected until its 24 h TTL.
+	 */
+	retiringGenerationId?: string,
 ): Record<string, ScopeDenyLedgerEntry> {
 	const kept: Record<string, ScopeDenyLedgerEntry> = {};
 	let terminalCount = 0;
@@ -325,6 +338,13 @@ function pruneDenyLedgerEntries(
 			const entry = kept[generationId];
 			if (!entry || entry.kind !== 'terminal' || entry.rowLive === true)
 				continue;
+			// The row of this entry dies in the caller's transaction: keep
+			// the entry (it is the denial being recorded) but never mark it
+			// and never spend a row read on it — an unmarked entry whose row
+			// is still live (a failed delete that committed) is marked by the
+			// next prune before any eviction, and one whose row is gone is
+			// evictable under the normal dead-row semantics.
+			if (generationId === retiringGenerationId) continue;
 			rowReads += 1;
 			if (terminalDenyRowIsLive(directory, generationId)) {
 				kept[generationId] = { ...entry, rowLive: true };
@@ -345,6 +365,12 @@ function pruneDenyLedgerEntries(
 function writeDenyLedgerWithinTransaction(
 	directory: string,
 	mutate: (entries: Record<string, ScopeDenyLedgerEntry>) => void,
+	/**
+	 * A generation whose scope-binding row the caller's transaction is
+	 * deleting: the prune must keep its entry but never mark it rowLive
+	 * (the marker would outlive the row — see the terminal sink).
+	 */
+	retiringGenerationId?: string,
 ): ScopePersistenceFailure | null {
 	const { read, row } = readDenyLedgerWithRow(directory);
 	if (read.status === 'unreadable')
@@ -352,7 +378,12 @@ function writeDenyLedgerWithinTransaction(
 	const entries: Record<string, ScopeDenyLedgerEntry> =
 		read.status === 'valid' ? { ...read.ledger.entries } : {};
 	mutate(entries);
-	const pruned = pruneDenyLedgerEntries(directory, entries, Date.now());
+	const pruned = pruneDenyLedgerEntries(
+		directory,
+		entries,
+		Date.now(),
+		retiringGenerationId,
+	);
 	const payload = JSON.stringify({
 		version: 1,
 		entries: pruned,
@@ -502,6 +533,7 @@ function retireScopeBindingGenerationWithinTransaction(
 				rowExpiresAt: binding.expiresAt,
 			};
 		},
+		binding.generationId,
 	);
 	if (ledgerFailure) return ledgerFailure;
 	const deleted = deleteCoordinationStateWithinTransaction(
@@ -514,6 +546,16 @@ function retireScopeBindingGenerationWithinTransaction(
 		return persistenceFailure(
 			'Terminal retirement delete did not match the exact coordination row.',
 		) as ScopePersistenceFailure;
+	// The prune inside the ledger write above runs while this row still
+	// exists, so under FIFO pressure it would mark this entry rowLive —
+	// a marker that outlives the row it was meant to protect (the entry
+	// would stay FIFO-protected until its 24 h TTL even though its row is
+	// gone). The write was told this generation's row dies in this same
+	// transaction, so the prune keeps the entry but never marks it: an
+	// unmarked entry whose row is still live (a failed delete that commits)
+	// is marked by the next prune before any eviction, and an unmarked
+	// entry whose row is gone is evictable under the normal dead-row
+	// TTL/FIFO semantics.
 	return null;
 }
 

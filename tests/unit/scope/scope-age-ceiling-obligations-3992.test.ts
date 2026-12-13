@@ -30,7 +30,8 @@ import {
 	resolveAuthorizedScopeBindingDetailed,
 	resolveAuthorizedScopeBindingForSessionDetailed,
 } from '../../../src/scope/scope-persistence';
-import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import {
 	CALL,
 	CHILD,
@@ -103,6 +104,9 @@ beforeEach(() => {
 	clock.set(NOW);
 	_resetChildActivityForTesting();
 	({ dir: directory, plan } = makeProject());
+	// Register the fixture dir: without this the afterEach root drain ran
+	// against an empty array and one project dir leaked per test (F-011).
+	roots.push(directory);
 }, 120_000);
 
 afterEach(() => {
@@ -112,7 +116,9 @@ afterEach(() => {
 	_resetChildActivityForTesting();
 	clock.restore();
 	closeProjectDbs();
-	for (const root of roots.splice(0)) removeTreeWithRetry(root);
+	// safeRmRecursive (≈15 s + GC hedge) covers the Windows EBUSY class that
+	// removeTreeWithRetry's 4×25 ms budget cannot (F-013).
+	for (const root of roots.splice(0)) safeRmRecursive(root);
 }, 120_000);
 
 describe('durable declaration age ceiling obligations (#3992)', () => {

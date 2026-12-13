@@ -21,8 +21,9 @@ import {
 	resolveAuthorizedScopeBindingDetailed,
 	tombstoneScopeBinding,
 } from '../../../src/scope/scope-persistence';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { freezeClock, type Restore } from '../../helpers/test-clock';
-import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const NOW = 1_800_000_000_000;
 const CAP = 2048;
@@ -269,7 +270,11 @@ afterEach(() => {
 	restoreClock = undefined;
 	clearScopeBindings();
 	closeAllProjectDbs();
-	for (const directory of roots.splice(0)) removeTreeWithRetry(directory);
+	// safeRmRecursive (≈15 s + GC hedge) instead of removeTreeWithRetry's
+	// 4×25 ms budget: persistAndRegisterScopeBinding schedules background
+	// maintenance this afterEach does not drain, and a later coordination
+	// read can reopen the DB — the Windows EBUSY class (F-013).
+	for (const directory of roots.splice(0)) safeRmRecursive(directory);
 }, 120_000);
 
 describe('live-row-aware scope deny-ledger FIFO obligations (#3994 O10)', () => {

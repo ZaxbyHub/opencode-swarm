@@ -1,4 +1,5 @@
 import { sanitizeDiagnosticText } from './path-identity.js';
+import { isScopeBindingPastAgeCeiling } from './scope-binding.js';
 import type { DurableScopeBindingResolution } from './scope-persistence.js';
 
 function candidateSummary(
@@ -35,7 +36,16 @@ export function formatScopeResolutionDiagnostic(input: {
 		const expiredAt = Number.isFinite(lastExpiry)
 			? new Date(lastExpiry).toISOString()
 			: 'unknown';
-		return `SCOPE_BINDING_EXPIRED: the exact generation for task ${task} and session ${session} expired while idle; expiredAt=${expiredAt}; candidates ${candidateSummary(input.resolution)}. ACTION[architect]: call declare_scope with replace_existing=true for this task/workspace, then dispatch a new Task call.`;
+		// An over-age candidate can carry a FUTURE lease (the age cap fires
+		// before expiresAt); calling that "expired while idle" with a future
+		// timestamp contradicts itself. Name the actual cause instead.
+		const pastCap = input.resolution.candidates.some((candidate) =>
+			isScopeBindingPastAgeCeiling(candidate),
+		);
+		const cause = pastCap
+			? `exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); leaseExpiresAt=${expiredAt}`
+			: `expired while idle; expiredAt=${expiredAt}`;
+		return `SCOPE_BINDING_EXPIRED: the exact generation for task ${task} and session ${session} ${cause}; candidates ${candidateSummary(input.resolution)}. ACTION[architect]: call declare_scope with replace_existing=true for this task/workspace, then dispatch a new Task call.`;
 	}
 	if (input.resolution.status === 'overloaded') {
 		return 'SCOPE_BINDING_STORE_OVERLOADED: the complete live binding set exceeds the safe admission budget. ACTION[architect]: complete or expire terminal tasks, then retry declare_scope.';
