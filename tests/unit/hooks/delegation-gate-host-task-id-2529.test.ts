@@ -57,12 +57,13 @@ describe('delegation gate host task tool id (issue #2529)', () => {
 		expect(violations.map((v) => `${v.kind}:${v.line}: ${v.source}`)).toEqual(
 			[],
 		);
-		// Exactly six guards call the boundary directly (toolBefore
+		// Exactly seven guards call the boundary directly (toolBefore
 		// coder-scope prep, toolAfter background-noop, critic preflight,
-		// post-preflight early-out, the isTaskTool projection, and the
-		// tests_run catch-22 gate-dispatch exception); the
-		// completion-revoke block reuses that projected boolean.
+		// post-preflight early-out, the isTaskTool projection, the
+		// tests_run catch-22 gate-dispatch exception, and the #4168
+		// in-flight gate-round exemption's host-Task-dispatch exclusion);
+		// the completion-revoke block reuses that projected boolean.
 		const boundaryUses = source.match(/\bisTaskToolId\(/g)?.length ?? 0;
-		expect(boundaryUses).toBe(6);
+		expect(boundaryUses).toBe(7);
 	});
 });
