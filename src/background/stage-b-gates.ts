@@ -913,12 +913,39 @@ export async function ingestBackgroundStageBCompletion(args: {
 					}
 				}
 			}
+			const accepted = attributedFiles.length > 0;
+			const expectedGeneration =
+				args.record.taskChangeContext?.workflowGeneration ?? 0;
+			const transitionId = `background-coder:${args.record.correlationId}`;
+			const existingEvidence = await readTaskEvidence(args.directory, taskId);
+			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
 			const parentSession = swarmState.agentSessions.get(
 				args.record.parentSessionId,
 			);
 			if (parentSession) {
 				const state = getTaskState(parentSession, taskId);
+				// #4170: a completion whose durable workflow's LAST transition is
+				// this very record's coder dispatch answers the CURRENT round,
+				// whatever the task state holds. A re-dispatch onto a task that
+				// already passed Stage A leaves the state at pre_check_passed
+				// (dispatch_attempted does not rotate it), and misclassifying
+				// that completion as "late" defers the settlement of real,
+				// clean, in-scope work while the un-gated mutation collapses
+				// the task (field: 2026-12-13 task 3.24 round 2 — the
+				// completion was refused as late, pre_check_batch failed
+				// against the unsettled mutation, stage_a_failed consumed the
+				// retry budget, and the deferred settlement only landed twelve
+				// minutes later, admitted because the wedge's own damage had
+				// collapsed the state to rework_required in the meantime).
+				// Any other last transition means a newer round or a
+				// post-completion move already superseded this record — the
+				// refusal below stays.
+				const answersLatestDispatch =
+					existingWorkflow.authoritative &&
+					existingWorkflow.lastOutcome === 'dispatch_attempted' &&
+					existingWorkflow.lastTransitionId === `coder:${args.record.callID}`;
 				if (
+					!answersLatestDispatch &&
 					state !== 'idle' &&
 					state !== 'coder_delegated' &&
 					state !== 'rework_required'
@@ -930,12 +957,6 @@ export async function ingestBackgroundStageBCompletion(args: {
 					};
 				}
 			}
-			const accepted = attributedFiles.length > 0;
-			const expectedGeneration =
-				args.record.taskChangeContext?.workflowGeneration ?? 0;
-			const transitionId = `background-coder:${args.record.correlationId}`;
-			const existingEvidence = await readTaskEvidence(args.directory, taskId);
-			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
 			const alreadyApplied =
 				existingWorkflow.authoritative &&
 				existingWorkflow.lastTransitionId === transitionId &&

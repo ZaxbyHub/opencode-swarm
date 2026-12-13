@@ -1,0 +1,43 @@
+# Current-round background coder completions settle immediately on Stage-A-passed tasks
+
+## What
+
+The background coder completion path no longer refuses the CURRENT round's
+completion as "late" when the task already passed Stage A in a prior round.
+`ingestBackgroundStageBCompletion`'s state check now admits a completion whose
+durable workflow's last transition is this very record's coder dispatch
+(`lastOutcome === 'dispatch_attempted'` and `lastTransitionId ===
+'coder:<callID>'`). Every other last transition (a newer round's dispatch, a
+post-completion move) keeps the existing "late" refusal.
+
+## Why
+
+A re-dispatch onto a task that already passed Stage A legitimately holds
+`pre_check_passed` while the new round is in flight — `dispatch_attempted`
+does not rotate the state — and the old state-only check misclassified the
+new round's completion as late, deferring the settlement of real, clean,
+in-scope work. In the field (2026-12-13, task 3.24 round 2) the deferred
+settlement took twelve minutes while `pre_check_batch` failed against the
+unsettled mutation: the content-classified failures filed `stage_a_failed`,
+collapsed the task to `rework_required`, and exhausted the retry budget —
+escalation ladder, a critic_sounding_board round, two manual persistence
+tools, and finally a user-authorized audited repair (issue #3389) for a round
+whose content was green and double-verified throughout. The deferred
+settlement only landed because the wedge's own damage had collapsed the state
+to `rework_required`, which the check admits.
+
+Settling at DONE rotates the generation immediately and correctly invalidates
+the prior generation's Stage-A proof (issue #3422 semantics) — the exact flow
+the state machine intends for a re-dispatch.
+
+## Caveats
+
+- Complementary to #4166/#4167 (stale/error terminals with real work settled
+  as `dispatch_no_mutation`): here the terminal is CLEAN `completed`, the work
+  is in-scope, and the defect is the timing misclassification.
+- The verdict-persistence loss for background plan-critic and
+  critic_sounding_board dispatches observed in the same incident (the
+  #2012/#2703 family) is a separate defect and NOT addressed here.
+- The retry-accounting facets (stage_a_failed filings and rejected dispatches
+  consuming budget) were wedge symptoms; with the settlement admitted at DONE
+  they do not occur.
