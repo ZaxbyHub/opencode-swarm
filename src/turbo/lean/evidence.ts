@@ -192,8 +192,8 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	);
 	let handle: fs.FileHandle | undefined;
 	try {
-		handle = await fs.open(tempPath, 'wx');
-		await handle.writeFile(content, 'utf-8');
+		await fs.writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx' });
+		handle = await fs.open(tempPath, 'r');
 		await handle.sync();
 		await handle.close();
 		handle = undefined;
