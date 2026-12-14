@@ -9,7 +9,7 @@
  *
  * All writes use atomic temp+rename to prevent partial-file artifacts on failure.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
@@ -188,7 +188,7 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	// Atomic write: temp file in same directory, then rename
 	const tempPath = path.join(
 		dir,
-		`.tmp-${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
+		`.tmp.${process.pid}.${Date.now()}.${randomBytes(12).toString('hex')}.tmp`,
 	);
 	let handle: fs.FileHandle | undefined;
 	try {

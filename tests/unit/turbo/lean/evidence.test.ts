@@ -18,7 +18,11 @@ import {
 	writeLaneEvidence,
 	writePhaseEvidence,
 } from '../../../../src/turbo/lean/evidence';
-import { _internals as atomicWriteInternals } from '../../../../src/utils/atomic-write';
+import {
+	_internals as atomicWriteInternals,
+	matchTempGrammar,
+	parseTargetBasename,
+} from '../../../../src/utils/atomic-write';
 
 const PHASE = 1;
 
@@ -68,6 +72,33 @@ describe('LaneEvidence', () => {
 			'lane-1.json',
 		);
 		expect(fs.existsSync(filePath)).toBe(true);
+	});
+
+	test('evidence temp basename matches its registered residue grammar', async () => {
+		const evidence: LaneEvidence = {
+			laneId: 'lane-grammar',
+			taskIds: [],
+			files: [],
+			status: 'completed',
+			startedAt: '2025-01-01T00:00:00.000Z',
+			completedAt: '2025-01-01T00:01:00.000Z',
+			agent: 'coder',
+			sessionId: 'sess-grammar',
+		};
+		const renames: string[] = [];
+		const realRename = atomicWriteInternals.renameSync;
+		atomicWriteInternals.renameSync = ((src: string, dest: string) => {
+			renames.push(path.basename(src));
+			return realRename(src, dest);
+		}) as typeof atomicWriteInternals.renameSync;
+		try {
+			await writeLaneEvidence(tmpDir, PHASE, evidence);
+		} finally {
+			atomicWriteInternals.renameSync = realRename;
+		}
+		expect(renames).toHaveLength(1);
+		expect(matchTempGrammar(renames[0]!)?.id).toBe('dot-numeric-instance-tmp');
+		expect(parseTargetBasename(renames[0]!)).toBeNull();
 	});
 
 	test('readLaneEvidence round-trip', async () => {
