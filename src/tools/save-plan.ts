@@ -1289,9 +1289,20 @@ export async function executeSavePlan(
 			? { execution_profile: resolvedProfile }
 			: {}),
 		phases: args.phases.map((phase): Phase => {
-			const existingPhase = reconcileLedgerProjection
-				? existingPlan?.phases.find((candidate) => candidate.id === phase.id)
-				: undefined;
+			// #4190: the existing-phase lookup must be UNCONDITIONAL. Gating it
+			// on reconcileLedgerProjection left every per-task preservation
+			// fallback below (size, depends, acceptance, fr_refs — the
+			// `task.X ?? existingTask?.X ?? default` arms) dead code in ordinary
+			// revisions, so an omitted field reset to its default despite the
+			// schema contract ("the existing task keeps its size"). status and
+			// files_touched already had their own unconditional lookups
+			// (existingStatusMap, resolvedFilesByTask) — that asymmetry is the
+			// field-observed shape. existingPlan is null for a brand-new plan,
+			// so new plans keep defaulting naturally; the recovery-mode gate
+			// stays on migration_status/current_phase above, where it belongs.
+			const existingPhase = existingPlan?.phases.find(
+				(candidate) => candidate.id === phase.id,
+			);
 			return {
 				id: phase.id,
 				name: phase.name,
