@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
+import { WINDOWS_CI_MAX_OUTPUT_BYTES } from '../../../scripts/ci/windows-container/run-suite';
 import {
 	parseBunCounts,
 	partitionFiles,
@@ -55,6 +56,17 @@ test('Bun receipts require reconciled terminal test-case counts', () => {
 	expect(() => parseBunCounts(summary.replace('0 fail', '1 fail'))).toThrow(
 		'non-green',
 	);
+});
+
+test('Windows CI capture budget retains the Bun footer after verbose output', () => {
+	// config-doctor printed more than 370 kB on the pinned Bun CLI.
+	const stdout =
+		'x'.repeat(400 * 1024) +
+		'\n 1536 pass\n 0 fail\nRan 1536 tests across 1 file. [1.34s]\n';
+	expect(
+		parseBunCounts(stdout.slice(0, WINDOWS_CI_MAX_OUTPUT_BYTES)).total,
+	).toBe(1536);
+	expect(() => parseBunCounts(stdout.slice(0, 65_536))).toThrow('missing');
 });
 
 test('Windows container smoke commands and cold gate match their source contracts', () => {

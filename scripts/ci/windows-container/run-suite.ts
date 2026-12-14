@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { buildSurfaceItems, type ValidationSurface, validateRepository } from '../repository-validation';
@@ -7,6 +8,9 @@ const root = process.cwd();
 const unitFile = /^(?:src\/|tests\/(?:(?:unit|adversarial|architect|cli|tools|helpers)\/|[^/]+\.test\.ts$))/;
 const integrationFile = /^(?:tests\/integration\/|test\/)/;
 const shardCount = 6;
+// Bun prints the footer after the case log. Some real files emit > 64 KiB;
+// keep the larger buffer local to this bounded, 32-file CI batch.
+export const WINDOWS_CI_MAX_OUTPUT_BYTES = 1024 * 1024;
 let evidenceLines = 0;
 
 function git(...argv: string[]): string {
@@ -23,7 +27,7 @@ function digest(files: readonly string[]): string {
 	return createHash('sha256').update(files.join('\n')).digest('hex');
 }
 
-async function execute(
+export async function execute(
 	surfaces: ValidationSurface[],
 	expected: string[],
 	testFiles?: string[],
@@ -36,7 +40,7 @@ async function execute(
 		testTimeoutMs: 120_000,
 		perItemTimeoutMs: 180_000,
 		suiteTimeoutMs: 1_500_000,
-		maxOutputBytes: 65_536,
+		maxOutputBytes: WINDOWS_CI_MAX_OUTPUT_BYTES,
 	});
 	for (const row of result.results) {
 		if (row.status === 'passed' && row.exitCode === 0) continue;
@@ -59,8 +63,13 @@ async function execute(
 		}
 		if (row.argv[0] === 'bun' && row.argv.includes('test')) {
 			const stream = /Ran \d+ tests? across /.test(row.stderr ?? '') ? row.stderr : row.stdout;
-			const counts = parseBunCounts(stream ?? '');
 			const file = relative(row.file);
+			let counts: ReturnType<typeof parseBunCounts>;
+			try {
+				counts = parseBunCounts(stream ?? '');
+			} catch (error) {
+				throw new Error(`Missing or invalid Bun counts for ${file}; captured stdout=${Buffer.byteLength(row.stdout ?? '')}, stderr=${Buffer.byteLength(row.stderr ?? '')}`, { cause: error });
+			}
 			if (row.kind === 'test' && counts.files !== 1) {
 				throw new Error(`Expected a single Bun file result: ${file}`);
 			}

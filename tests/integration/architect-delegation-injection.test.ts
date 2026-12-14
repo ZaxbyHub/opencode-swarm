@@ -131,7 +131,12 @@ describe('injectDelegateDirectivesBefore (architect → coder)', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(dir, { recursive: true, force: true });
+		fs.rmSync(dir, {
+			recursive: true,
+			force: true,
+			maxRetries: 5,
+			retryDelay: 50,
+		});
 	});
 
 	it('prepends the delegate directive block to the coder prompt', async () => {
