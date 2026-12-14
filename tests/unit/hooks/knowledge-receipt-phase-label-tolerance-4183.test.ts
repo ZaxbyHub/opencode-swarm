@@ -239,12 +239,35 @@ describe('knowledge_receipt phase-label tolerance (#4183) — id parsing edges',
 		'+3',
 		'-3',
 		'x3',
-		'0',
 		'03x',
 	])('non-decimal form %j is not id-equivalent and rejects wrong_phase', async (phase) => {
 		const dir = scratch();
 		await seedMembership(dir, { phase_id: 3 });
 		const batch = await fileReceipt(dir, phase);
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(0);
+		}
+	});
+
+	test('a composed label whose name or status drifted still matches by id', async () => {
+		const dir = scratch();
+		await seedMembership(dir, { phase_id: 3 });
+		const batch = await fileReceipt(dir, 'Phase 3: Renamed [IN_PROGRESS]');
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(1);
+		}
+	});
+
+	test('phase "0" never yields an id and rejects wrong_phase', async () => {
+		const dir = scratch();
+		await seedMembership(dir, { phase_id: 3 });
+		const batch = await fileReceipt(dir, '0');
 		expect(batch.ok).toBe(true);
 		if (batch.ok) {
 			expect(batch.rejected).toEqual([
