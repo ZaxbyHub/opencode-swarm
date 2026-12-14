@@ -1,0 +1,44 @@
+# Branch-only diagnostic. Not a full matrix run.
+name: Windows Rust in-container build canary
+on:
+  push:
+    branches: [ci/windows-rust-build-capability]
+    paths:
+      - .github/workflows/zz-windows-rust-build.yml
+      - scripts/ci/windows-container/Dockerfile.rust
+      - scripts/ci/windows-container/prepare-rust.ps1
+permissions:
+  contents: read
+jobs:
+  rust-build-canary:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stage pinned Rust, MSVC, SDK, and locked source
+        shell: pwsh
+        run: >-
+          ./scripts/ci/windows-container/prepare-rust.ps1
+          -Source $env:GITHUB_WORKSPACE
+          -Context (Join-Path $env:RUNNER_TEMP 'swarm-rust-context')
+      - name: Build the Rust runner in the Windows container
+        shell: pwsh
+        run: |
+          docker build --pull --isolation=process -t swarm-ci-rust-build:local (Join-Path $env:RUNNER_TEMP 'swarm-rust-context')
+          if ($LASTEXITCODE -ne 0) { throw 'In-container cargo build failed' }
+          docker image inspect swarm-ci-rust-build:local --format 'id={{.Id}} windows={{.OsVersion}} platform={{.Os}}/{{.Architecture}}'
+          if ($LASTEXITCODE -ne 0) { throw 'Image identity unavailable' }
+      - name: Test all Rust targets in the Windows container
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process swarm-ci-rust-build:local cargo.exe test --locked --all-targets -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw 'In-container cargo test failed' }
+      - name: Probe the in-container release binary
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process swarm-ci-rust-build:local C:/runner/target/release/swarm-sandbox-runner.exe --probe
+          if ($LASTEXITCODE -ne 0) { throw 'In-container release probe failed' }
