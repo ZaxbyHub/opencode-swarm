@@ -181,8 +181,12 @@ tree_id() {
 }
 
 handshake() {
-  local version candidate value shim verdict worst="MATCH"
-  version="$(awk '{ sub(/\r$/, "", $0) } /^metadata:/{in_metadata=1; next} in_metadata && /^  version:/{sub(/^  version:[[:space:]]*/, ""); print; exit}' "$root/.opencode/skills/issue-tracer/SKILL.md" 2>/dev/null || true)"
+  local version= candidate value shim verdict skill_root worst="MATCH"
+  for skill_root in .opencode .agents; do
+    version="$(awk '{ sub(/\r$/, "", $0) } /^metadata:/{in_metadata=1; next} in_metadata && /^  version:/{sub(/^  version:[[:space:]]*/, ""); print; exit}' "$root/$skill_root/skills/issue-tracer/SKILL.md" 2>/dev/null || true)"
+    if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then break; fi
+    version=
+  done
   [ -n "$version" ] || version="unknown"
   for candidate in "${HOME:-}/.claude/skills/issue-tracer/SKILL.md" "${HOME:-}/.codex/skills/issue-tracer/SKILL.md" "${HOME:-}/.agents/skills/issue-tracer/SKILL.md" "${HOME:-}/.zcode/skills/issue-tracer/SKILL.md"; do
     if [ ! -f "$candidate" ]; then

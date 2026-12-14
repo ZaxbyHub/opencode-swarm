@@ -26,7 +26,7 @@ afterEach(() => {
 function fixture(layout: Layout) {
 	const root = canonicalMkdtemp('issue-tracer-portable-replay-');
 	roots.push(root);
-	const home = path.join(root, 'isolated-home');
+	const home = path.join(root, 'isolated home');
 	const homeScripts = path.join(home, '.agents/skills/issue-tracer/scripts');
 	const runnerRoots: Record<Layout, string> = {
 		opencode: path.join(root, '.opencode/skills/issue-tracer/scripts'),
@@ -51,7 +51,7 @@ function fixture(layout: Layout) {
 			cwd: root,
 			env: {
 				...process.env,
-				HOME: home.replaceAll('\\', '/'),
+				HOME: home,
 				GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
 				GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
 			},
@@ -199,6 +199,72 @@ test('canonical, repository .agents, and HOME .agents layouts replay their base 
 		);
 	}
 }, 120_000);
+
+test('portable replay propagates the first runner verification failure', () => {
+	const f = fixture('agents');
+	f.makeDriver('C1');
+	f.checkpoint('C1', ['driver-c1.sh']);
+
+	f.write(
+		'.agents/skills/issue-tracer/scripts/repro-check.sh',
+		'printf "vendored: %s\\n" "$1"\nexit 23\n',
+	);
+	f.write(
+		'isolated home/.agents/skills/issue-tracer/scripts/repro-check.sh',
+		'echo home-runner-invoked\nexit 24\n',
+	);
+	f.write(
+		'.opencode/skills/issue-tracer/scripts/repro-check.sh',
+		'echo canonical-runner-invoked\nexit 25\n',
+	);
+	const replay = f.run(path.join(f.root, trace, 'repro/replay-base.sh'));
+	expect(replay.code, replay.output).toBe(23);
+	expect(replay.stdout.trim()).toBe('vendored: verify-generated');
+
+	fs.renameSync(f.scripts, path.join(f.root, 'retired-vendored-runner'));
+	const homeReplay = f.run(path.join(f.root, trace, 'repro/replay-base.sh'));
+	expect(homeReplay.code, homeReplay.output).toBe(24);
+	expect(homeReplay.stdout.trim()).toBe('home-runner-invoked');
+}, 60_000);
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+	'an unreadable canonical runner selects portable checkpoint format',
+	() => {
+		const f = fixture('agents');
+		const canonical = '.opencode/skills/issue-tracer/scripts/repro-check.sh';
+		f.write(canonical, '#!/usr/bin/env bash\nexit 1\n');
+		const runner = path.join(f.root, canonical);
+		fs.chmodSync(runner, 0);
+		try {
+			f.makeDriver('C1');
+			f.checkpoint('C1', ['driver-c1.sh']);
+			expect(f.read(trace + '/repro/checkpoint.manifest')).toContain(
+				'checkpoint manifest v3 rows=1',
+			);
+		} finally {
+			fs.chmodSync(runner, 0o600);
+		}
+	},
+	60_000,
+);
+
+test('handshake uses the vendored stamp when the canonical stamp is absent', () => {
+	const f = fixture('agents');
+	const skill = 'skills/issue-tracer/SKILL.md';
+	const stamp = (version: string) => `metadata:\n  version: ${version}\n`;
+	f.write('.agents/' + skill, stamp('3.1.1'));
+	f.write('isolated home/.agents/' + skill, stamp('3.1.1'));
+	const script = path.join(f.scripts, 'trace-check.sh');
+
+	const vendored = f.run(script, ['handshake']);
+	expect(vendored.code, vendored.output).toBe(0);
+	expect(vendored.stdout).toMatch(/^handshake: MATCH .*\.agents\/skills/m);
+
+	f.write('.opencode/' + skill, stamp('3.1.2'));
+	const canonical = f.run(script, ['handshake']);
+	expect(canonical.code, canonical.output).toBe(0);
+	expect(canonical.stdout).toMatch(/^handshake: STALE:.*\.agents\/skills/m);
+}, 60_000);
 
 test('v3 output matches across downstream layouts, remains v3 on append, and rejects whole-template swaps', () => {
 	const repoAgents = fixture('agents');

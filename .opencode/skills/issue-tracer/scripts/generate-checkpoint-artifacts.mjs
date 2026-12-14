@@ -93,12 +93,13 @@ try {
 		// The manifest fixes the template; runner discovery happens only at replay time.
 		driver.push(
 			'cd -- "$repo_root"',
-			'candidates=(.opencode/skills/issue-tracer/scripts/repro-check.sh .agents/skills/issue-tracer/scripts/repro-check.sh)',
+			'candidates=(.agents/skills/issue-tracer/scripts/repro-check.sh)',
 			'if [ -n "${HOME:-}" ]; then',
 			'  for skill_root in .claude .codex .agents .zcode; do',
 			'    candidates+=("$HOME/$skill_root/skills/issue-tracer/scripts/repro-check.sh")',
 			'  done',
 			'fi',
+			'candidates+=(.opencode/skills/issue-tracer/scripts/repro-check.sh)',
 			'script=',
 			'for candidate in "${candidates[@]}"; do',
 			'  if [ -f "$candidate" ] && [ -r "$candidate" ]; then script="$candidate"; break; fi',
