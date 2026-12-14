@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.207.13](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.12...v7.207.13) (2026-12-14)
+
+
+### Bug Fixes
+
+* **issue-tracer:** address portable replay review ([9174f21](https://github.com/ZaxbyHub/opencode-swarm/commit/9174f21a161ad4b06ae2836fdad7e08b78efe479))
+* **issue-tracer:** replay checkpoints with portable skill paths ([266d426](https://github.com/ZaxbyHub/opencode-swarm/commit/266d4262f19e93d52e13443da6d790b3b9dbd4f3))
+
 ## [7.207.12](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.11...v7.207.12) (2026-12-14)
 
 
