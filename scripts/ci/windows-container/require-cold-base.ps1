@@ -11,8 +11,11 @@ if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT) { throw 'Unexpected Docker environ
 $maxReadinessProbes = 24
 $PSNativeCommandUseErrorActionPreference = $false
 for ($probe = 1; $probe -le $maxReadinessProbes; $probe++) {
+    $savedErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     $output = @(docker --context default info --format '{{.OSType}}/{{.Driver}}' 2>&1)
     $probeExit = $LASTEXITCODE
+    $ErrorActionPreference = $savedErrorActionPreference
     $engine = $output -join "`n"
     if ($probeExit -eq 0 -and $engine -ceq 'windows/windowsfilter') { break }
     if ($probeExit -eq 0 -or $engine -notmatch 'open //\./pipe/docker_engine: The system cannot find the file specified\.' -or $probe -eq $maxReadinessProbes) {
@@ -29,11 +32,18 @@ docker --context default image prune --all --force
 if ($LASTEXITCODE -ne 0) { throw 'Preloaded images cleanup failed' }
 $imageIds = @(docker --context default image ls -aq)
 if ($LASTEXITCODE -ne 0 -or $imageIds.Count) { throw 'Docker image graph is not empty' }
-$buildCache = docker --context default system df --format '{{if eq .Type "Build Cache"}}{{.TotalCount}}{{end}}'
-if ($LASTEXITCODE -ne 0 -or ($buildCache | Where-Object { $_ }) -cne '0') { throw 'Cannot prove build cache is empty' }
+$diskUsage = @(docker --context default system df)
+if ($LASTEXITCODE -ne 0) { throw 'Docker disk usage query failed' }
+$buildCacheRows = @($diskUsage | Where-Object { $_ -match '^Build Cache\s+' })
+if ($buildCacheRows.Count -ne 1 -or $buildCacheRows[0] -notmatch '^Build Cache\s+0\s+0\s+0B\s+0B\s*$') {
+    throw "Cannot prove build cache is empty: $($diskUsage -join ' | ')"
+}
 Write-Host 'cold_before_pull: containers=0 images=0 build_cache=0'
+$savedErrorActionPreference = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 $output = @(docker --context default pull $baseImage 2>&1)
 $pullExit = $LASTEXITCODE
+$ErrorActionPreference = $savedErrorActionPreference
 $output | ForEach-Object { Write-Host $_ }
 if ($pullExit -ne 0) { throw 'Pinned base pull did not complete' }
 if ($output -match 'Already exists|Already present|up to date' -or @($output -match '^\w+: Pull complete\s*$').Count -ne 2) { throw 'Expected a fresh pull of both pinned base layers' }
