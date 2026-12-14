@@ -1,0 +1,42 @@
+# Stages only a checked-out source tree and hash-pinned portable Windows tools.
+param(
+    [Parameter(Mandatory)][string]$Source,
+    [Parameter(Mandatory)][string]$Context
+)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if (Test-Path -LiteralPath $Context) { throw 'Build context must not exist' }
+$tools = Join-Path $Context 'tools'
+$downloads = Join-Path $env:RUNNER_TEMP 'swarm-tools-download'
+New-Item -ItemType Directory -ErrorAction Stop -Path $tools, $downloads | Out-Null
+
+function Get-PinnedFile([string]$Uri, [string]$Name, [string]$Sha256) {
+    $file = Join-Path $downloads $Name
+    Invoke-WebRequest -Uri $Uri -OutFile $file
+    $actual = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -cne $Sha256) { throw "Unexpected SHA256 for $Name (observed $actual)" }
+    Write-Host "$Name sha256=$actual"
+    return $file
+}
+
+$bun = Get-PinnedFile 'https://registry.npmjs.org/@oven/bun-windows-x64-baseline/-/bun-windows-x64-baseline-1.3.13.tgz' 'bun.tgz' 'c0697bc227cc36fda73fa9d24095152e4dfe7c241b06b8e9fa445d8aa89d6755'
+$node = Get-PinnedFile 'https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip' 'node.zip' '4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366'
+$git = Get-PinnedFile 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe' 'git.7z.exe' '61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391'
+$gh = Get-PinnedFile 'https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_windows_amd64.zip' 'gh.zip' 'c3614688f33174151507c695fecdcf6cb66455106a6c6bcd765d6b1ef71c2135'
+$bunDir = Join-Path $tools 'bun'
+New-Item -ItemType Directory -Path $bunDir | Out-Null
+& tar.exe -xzf $bun -C $bunDir --strip-components 2 package/bin/bun.exe
+if ($LASTEXITCODE -ne 0) { throw 'Bun archive extraction failed' }
+Expand-Archive -LiteralPath $node -DestinationPath $tools
+Rename-Item -LiteralPath (Join-Path $tools 'node-v22.24.0-win-x64') -NewName 'node'
+Expand-Archive -LiteralPath $gh -DestinationPath (Join-Path $tools 'gh')
+$sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+& $sevenZip x $git ('-o' + (Join-Path $tools 'git')) -y -bd -bb0
+if ($LASTEXITCODE -ne 0) { throw 'Portable Git archive extraction failed' }
+foreach ($path in @('bun/bun.exe','node/node.exe','git/cmd/git.exe','git/bin/bash.exe','gh/bin/gh.exe')) {
+    if (!(Test-Path -LiteralPath (Join-Path $tools $path) -PathType Leaf)) { throw "Tool missing after extraction: $path" }
+}
+Copy-Item -LiteralPath (Join-Path $Source 'scripts/ci/windows-container/Dockerfile.bun') -Destination (Join-Path $Context 'Dockerfile')
+& robocopy.exe $Source (Join-Path $Context 'repo') /E /COPY:DAT /DCOPY:DAT /R:1 /W:1 /XJ /SL /NJH /NJS /NFL /NDL /NP
+if ($LASTEXITCODE -ge 8) { throw "Source staging failed (robocopy $LASTEXITCODE)" }
+exit 0

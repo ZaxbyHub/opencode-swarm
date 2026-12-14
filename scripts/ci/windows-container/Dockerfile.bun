@@ -1,0 +1,10 @@
+# escape=`
+ARG BASE_IMAGE=mcr.microsoft.com/windows/servercore@sha256:0b20e2a69f6596cccca3921b52c6d7c3590fe462885b33c9b2e65f5205357764
+FROM ${BASE_IMAGE}
+COPY tools/ C:/swarm-tools/
+ENV PATH="C:\swarm-tools\bun;C:\swarm-tools\node;C:\swarm-tools\git\cmd;C:\swarm-tools\git\bin;C:\swarm-tools\git\usr\bin;C:\swarm-tools\gh\bin;C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0"
+WORKDIR C:/swarm
+COPY repo/ ./
+RUN powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; & icacls.exe C:\swarm /grant '*S-1-5-93-2-2:(OI)(CI)M' /T /Q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+USER ContainerUser
+RUN bun --version && node --version && git --version && gh --version && bun install --frozen-lockfile && bun run build
