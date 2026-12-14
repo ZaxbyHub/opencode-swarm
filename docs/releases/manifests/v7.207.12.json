@@ -1,0 +1,45 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.12",
+  "tagCommit": "9ed7cf518979694a96d5027858e723e5ff43e9d2",
+  "targetCommitish": "9ed7cf518979694a96d5027858e723e5ff43e9d2",
+  "releaseBodySha256": "d1ec1fe5476e510cfdd75b4433a102a1cc9f078f8b93154dc7fe4f05bc9552d5",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/completion-gate-inflight-gate-rounds-4168.md",
+      "sha256": "ed317b0f2e77f323a70b402a87b653f0b252ce5db1060e401b3650195507e82a"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/repair-idle-retains-stage-b-gate-proofs.md",
+      "sha256": "2a95e180b078453b7789449583ee8fb1667e7ddda8c9a539eebdc81e639d1196"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/residue-quarantine-rollback-ownership.md",
+      "sha256": "0a5f4c76a4c18beab6aafb5d2d680829fd41f3d49ee5b734be7e715da0ff1382"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/scope-binding-durable-age-ceiling-and-retirement-deny.md",
+      "sha256": "93fcb5f0dc3a24c95a413ee551e6c522ba4b5b1cfe19bf60f9d6da0b7f6bf39b"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/scope-deny-ledger-retiring-generation-and-age-cap-diagnostic.md",
+      "sha256": "611f0c97590129db693eccabbe517f79ff68a830b4f77e9a22031b8df3a6eae0"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/stale-terminal-reconcile-4166.md",
+      "sha256": "1d1514ef62076ef6635a5780b002a7d500c8f274442ae0079e95fc3b2fa68721"
+    }
+  ]
+}
