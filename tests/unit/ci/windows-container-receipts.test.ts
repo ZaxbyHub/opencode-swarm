@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { load } from 'js-yaml';
 import {
+	parseBunCounts,
 	partitionFiles,
 	verifyReceipts,
 } from '../../../scripts/ci/windows-container/suite-receipts';
@@ -33,4 +36,72 @@ test('a green Windows CI batch must contain one successful native receipt per ex
 	expect(() => verifyReceipts(files, [a, { ...b, file: 'c.test.ts' }])).toThrow(
 		'unexpected',
 	);
+});
+
+test('Bun receipts require reconciled terminal test-case counts', () => {
+	const summary =
+		' 1 pass\n 1 skip\n 1 todo\n 0 fail\n 1 expect() calls\nRan 3 tests across 1 file. [18ms]\n';
+	expect(parseBunCounts(summary)).toEqual({
+		passed: 1,
+		skipped: 1,
+		todo: 1,
+		total: 3,
+		files: 1,
+	});
+	expect(() => parseBunCounts('acknowledged')).toThrow('missing');
+	expect(() => parseBunCounts(summary.replace('Ran 3', 'Ran 4'))).toThrow(
+		'inconsistent',
+	);
+	expect(() => parseBunCounts(summary.replace('0 fail', '1 fail'))).toThrow(
+		'non-green',
+	);
+});
+
+test('Windows container smoke commands and cold gate match their source contracts', () => {
+	type Step = { run?: string; env?: Record<string, string> };
+	type Workflow = { jobs: Record<string, { steps: Step[] }> };
+	const read = (rel: string) =>
+		readFileSync(new URL(`../../../${rel}`, import.meta.url), 'utf8');
+	const bare = (load(read('.github/workflows/ci.yml')) as Workflow).jobs.smoke
+		.steps;
+	const windows = (
+		load(read('.github/workflows/windows-container-ci.yml')) as Workflow
+	).jobs['windows-container'].steps;
+	const matchCommand = (line: string) =>
+		line.match(
+			/node(?:\.exe)? (scripts\/repro-(?:2910-v2(?:-host)?|2670)\.mjs(?: --ci)?)$/,
+		)?.[1];
+	const commands = (steps: Step[]) =>
+		steps
+			.flatMap((step) =>
+				(step.run ?? '')
+					.split('\n')
+					.flatMap((line) => matchCommand(line.trim()) ?? []),
+			)
+			.sort();
+	expect(commands(bare)).toHaveLength(3);
+	expect(commands(windows)).toEqual(commands(bare));
+	const reps = bare.find((step) =>
+		step.run?.includes('node scripts/repro-2670.mjs --ci'),
+	)?.env?.REPRO_2670_REPS;
+	expect(reps).toBe('2');
+	expect(
+		windows.some((step) =>
+			step.run?.includes(
+				`-e REPRO_2670_REPS=${reps} swarm-ci-win:local node.exe scripts/repro-2670.mjs --ci`,
+			),
+		),
+	).toBe(true);
+	const pins = [
+		'Dockerfile.bun',
+		'Dockerfile.rust',
+		'require-cold-base.ps1',
+	].map(
+		(file) =>
+			read(`scripts/ci/windows-container/${file}`).match(
+				/mcr\.microsoft\.com\/windows\/servercore@sha256:[0-9a-f]{64}/,
+			)?.[0],
+	);
+	expect(pins[0]).toBeDefined();
+	expect(pins).toEqual([pins[0], pins[0], pins[0]]);
 });

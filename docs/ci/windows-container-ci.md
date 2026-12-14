@@ -6,12 +6,12 @@ This lane is additive to the existing Linux, macOS and Windows CI. It runs on PR
 | --- | --- |
 | `unit-1`–`unit-6` | `bun.exe scripts/ci/windows-container/run-suite.ts unit N` |
 | `integration` | `bun.exe scripts/ci/windows-container/run-suite.ts integration` |
-| `checks` | `bun.exe scripts/ci/windows-container/run-suite.ts checks`; `node.exe --test` from `scripts/swarm-model`; `bun.exe run package:smoke` |
+| `checks` | `bun.exe scripts/ci/windows-container/run-suite.ts checks`; `node.exe --test` from `scripts/swarm-model`; the Node v2 startup, real v2 host and startup-latency smoke commands; `bun.exe run package:smoke` with the packed x64 runner probe |
 | `rust` | `cargo.exe build --locked --release`; `cargo.exe test --locked --all-targets -- --nocapture`; `target/release/swarm-sandbox-runner.exe --probe` |
 
 Bun jobs build the release plugin with the frozen lockfile. `run-suite.ts` uses the existing per-command repository validation authority and independently compares the unit and integration file inventories against tracked Git paths. No unit or integration files are filtered for Windows; platform predicates already in the tests remain unchanged, and native Linux-only behavior stays in its Linux gate. The `checks` lane also runs security, memory/retrieval regression, smoke and PHP validation commands from the same authority. The packaging smoke remains a separate command. Coverage measurement and the existing required CI contexts remain unchanged.
 
-The base digest is pinned to a Server Core image on the same OS build family as the runner. `prepare-bun.ps1` verifies portable tool archive hashes; `prepare-rust.ps1` stages the pinned Rust, approved installed MSVC and SDK version paths, and the Rust lockfile. Toolchain staging is not test execution. Require the native build, test and probe results, not merely the job name or image creation.
+The base digest is pinned to a Server Core image on the same OS build family as the runner. `prepare-bun.ps1` verifies portable tool archive hashes; the image imports the pinned Pester module and the unit lane verifies the Pester-dependent case ran. `prepare-rust.ps1` stages the pinned Rust, approved installed MSVC and SDK version paths, and the Rust lockfile. The checks lane rebuilds the x64 executable, compares it byte-for-byte by SHA-256 with the installed npm tarball executable, and probes the installed copy. Package smoke still exercises normal consumer npm dependency resolution rather than substituting the build tree. Toolchain staging is not test execution. Require native build, test and probe results, not merely the job name or image creation. Bun receipts record pass/skip/todo counts; any platform or capability skip must be accounted for in the qualification evidence.
 
 ## Cold proof
 

@@ -1,3 +1,5 @@
+import { stripVTControlCharacters } from 'node:util';
+
 type Receipt = { file: string; status: string; exitCode: number | null; startedAt: string | null };
 
 export function partitionFiles(files: readonly string[], shard: number, count: number): string[] {
@@ -23,4 +25,18 @@ export function verifyReceipts(expected: readonly string[], receipts: readonly R
 		}
 	}
 	if (pending.size > 0) throw new Error(`missing ${pending.size} test receipts: ${[...pending].slice(0, 5).join(', ')}`);
+}
+
+/** Parse the terminal summary of the pinned Bun test CLI, not its status code alone. */
+export function parseBunCounts(output: string) {
+	const text = stripVTControlCharacters(output).replaceAll('\r\n', '\n').trimEnd();
+	const summary = /^\s*(\d+) pass\n(?:\s*(\d+) skip\n)?(?:\s*(\d+) todo\n)?\s*(\d+) fail\n(?:\s*\d+ expect\(\) calls?\n)?\s*Ran (\d+) tests? across (\d+) files?\. \[[^\n]+\]$/m.exec(text);
+	if (!summary || summary.index + summary[0].length !== text.length) {
+		throw new Error('missing terminal Bun test counts');
+	}
+	const [passed, skipped, todo, failed, total, files] = summary.slice(1).map((n) => Number(n ?? 0));
+	if (failed !== 0 || total < 1 || files < 1 || passed + skipped + todo + failed !== total) {
+		throw new Error('inconsistent or non-green Bun test counts');
+	}
+	return { passed, skipped, todo, total, files };
 }

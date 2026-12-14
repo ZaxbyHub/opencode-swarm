@@ -1,10 +1,12 @@
 #!/usr/bin/env node
+import { createHash } from 'node:crypto';
 import {
 	constants,
 	copyFileSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	readdirSync,
 	rmSync,
 	writeFileSync,
@@ -571,6 +573,27 @@ async function main() {
 			tarball,
 		]);
 		runCommand(install.command, install.args, { cwd: installDir });
+	if (process.env.SWARM_PACKAGE_SMOKE_PROBE_WIN_X64 === '1') {
+		if (process.platform !== 'win32' || process.arch !== 'x64') {
+			throw new Error('The packed x64 runner probe requires native Windows x64');
+		}
+		const executable = 'binaries/win32-x64/swarm-sandbox-runner.exe';
+		const packageRoot = path.join(installDir, 'node_modules', 'opencode-swarm');
+		const distDir = path.dirname(path.join(packageRoot, 'dist', 'index.js'));
+		const candidate = path.resolve(distDir, '..', executable);
+		const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
+		const expected = hash(path.join(ROOT, executable));
+		if (!(packEntry.files ?? []).some((entry) => entry.path === executable) ||
+			!existsSync(path.join(distDir, 'index.js')) || hash(candidate) !== expected) {
+			throw new Error('The npm tarball did not ship the exact staged Windows runner and bundle');
+		}
+		const probe = JSON.parse(runCommand(candidate, ['--probe'], { cwd: packageRoot }).stdout);
+		if (probe.protocol_schema_version !== 1 || probe.arch !== 'x86_64' ||
+			typeof probe.runner_version !== 'string' || probe.runner_version.length === 0) {
+			throw new Error('The shipped Windows runner did not satisfy the probe contract');
+		}
+		console.log(JSON.stringify({ packedRunner: executable, sha256: expected, probe }));
+	}
 
 		// Exercise the installed tarball's real plugin-init path, not the source
 		// checkout. The package must materialize plugin-owned skills under the

@@ -128,7 +128,12 @@ describe('confidence filter removed (Task 6.1)', () => {
 
 	afterEach(() => {
 		swarmState.activeAgent.delete(SESSION_ID);
-		fs.rmSync(dir, { recursive: true, force: true });
+		fs.rmSync(dir, {
+			recursive: true,
+			force: true,
+			maxRetries: 5,
+			retryDelay: 50,
+		});
 	});
 
 	it('surfaces a 0.55-confidence in-scope entry that the old filter would have dropped', async () => {
