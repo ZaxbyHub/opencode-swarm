@@ -673,10 +673,16 @@ async function main() {
 		const proj = path.join(scratch, 'proj');
 		const pluginsDir = path.join(proj, '.opencode', 'plugins');
 		mkdirSync(pluginsDir, { recursive: true });
-		writeFileSync(
-			path.join(pluginsDir, 'local-v2-smoke.js'),
-			`import plugin from ${JSON.stringify(pathToFileURL(DIST).href)};\nexport default plugin;\n`,
-		);
+		// Diagnostic branch only. The no-shim arm is a negative control;
+		// the unchanged verdict must still reject it as a plugin smoke.
+		if (process.env.SWARM_OBSERVE_NO_SHIM === '1') {
+			console.log('host_observer_control=without-local-plugin-shim');
+		} else {
+			writeFileSync(
+				path.join(pluginsDir, 'local-v2-smoke.js'),
+				`import plugin from ${JSON.stringify(pathToFileURL(DIST).href)};\nexport default plugin;\n`,
+			);
+		}
 
 		let full = '';
 		let bannerCount = 0;
