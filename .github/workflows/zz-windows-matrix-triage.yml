@@ -1,0 +1,63 @@
+# Diagnostic only. None of these jobs counts as a full Windows matrix attempt.
+name: Windows container failure triage
+on:
+  push:
+    branches: [ci/windows-container-matrix-triage]
+    paths: [.github/workflows/zz-windows-matrix-triage.yml]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the candidate Bun image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $context = Join-Path $env:RUNNER_TEMP 'windows-triage-context'
+          ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          if ($LASTEXITCODE -ne 0) { throw 'Staging failed' }
+          docker build --pull --no-cache --isolation=process -t swarm-ci-triage:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
+      - name: Replay the exact files that failed in the first full matrix
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(
+            'tests/integration/cross-process-init-orphan-recovery.test.ts',
+            'tests/integration/cross-process-port-binding.cross-platform.test.ts',
+            'tests/integration/knowledge-injector-confidence-filter-removed.test.ts',
+            'tests/unit/ci/pr-standards-placeholders.test.ts',
+            'tests/unit/evidence/archive.test.ts',
+            'tests/unit/hooks/system-enhancer-budget-ledger-finally.test.ts',
+            'tests/unit/lang/dispatch-manifest-root-cache-bounded.test.ts',
+            'tests/unit/plan/manager.test.ts',
+            'tests/unit/scripts/check-pending-fragment-strictness-3306-3308-3361.test.ts',
+            'tests/unit/scripts/drift-check.test.ts',
+            'tests/unit/scripts/fragment-gate-cleanup-transport-3299.test.ts',
+            'tests/unit/scripts/fragment-gate-workflow-contract.test.ts',
+            'tests/unit/scripts/pr-standards-dispatch-guard-3307.test.ts',
+            'tests/unit/scripts/required-check-contract-wiring-2677.test.ts',
+            'tests/unit/skills/retrospective-extractor.test.ts',
+            'tests/unit/turbo/lean/evidence.test.ts',
+            'tests/unit/utils/external-tool-runner.test.ts'
+          )
+          $failed = @()
+          foreach ($file in $files) {
+            docker run --rm --isolation=process -e CI=true swarm-ci-triage:local bun.exe --smol --preload C:/swarm/scripts/ci/bun-32056-keepalive.ts test "C:/swarm/$file" --timeout 120000
+            $rc = $LASTEXITCODE
+            Write-Host "triage_native_exit=$rc file=$file"
+            if ($rc -ne 0) { $failed += $file }
+          }
+          docker run --rm --isolation=process -e CI=true swarm-ci-triage:local bun.exe run package:smoke
+          $rc = $LASTEXITCODE
+          Write-Host "triage_native_exit=$rc package:smoke"
+          if ($rc -ne 0) { $failed += 'package:smoke' }
+          if ($failed.Count) { throw ('Failed native commands: ' + ($failed -join ', ')) }
