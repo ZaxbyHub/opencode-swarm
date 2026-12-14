@@ -1,0 +1,40 @@
+# Diagnostic only; this is never a qualifying matrix run.
+name: Windows receipt and runtime replay
+on:
+  push:
+    branches: [ci/windows-container-receipt-replay]
+    paths: [.github/workflows/zz-windows-receipt-replay.yml]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    env:
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the exact candidate container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $context = Join-Path $env:RUNNER_TEMP 'windows-triage-context'
+          ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          if ($LASTEXITCODE -ne 0) { throw 'Staging failed' }
+          docker build --pull --no-cache --isolation=process -t swarm-ci-triage:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
+      - name: Check Windows metadata behavior and replay affected test files
+        id: tests
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e CI=true -e GITHUB_SHA swarm-ci-triage:local bun.exe scripts/ci/windows-container/diagnose-windows.ts
+          if ($LASTEXITCODE -ne 0) { throw 'Native targeted replay failed' }
+      - name: Replay the original real OpenCode host smoke command
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e CI=true swarm-ci-triage:local node.exe scripts/repro-2910-v2-host.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Real Node v2 host contract failed' }
