@@ -27,8 +27,12 @@
  *       (fs.openSync temp files, stdio ['ignore', outFd, errFd] — NOT
  *       pipes: the v2 CLI's nested serve child does not reliably flush
  *       through Node pipes on Windows).
- *   (e) AUTH-FREE evidence only (CI has no model auth — the model reply is
- *       NOT asserted): a `loading plugin` line naming local-v2-smoke.js,
+ *   (e) Default: AUTH-FREE evidence only (CI has no model auth — the model
+ *       reply is NOT asserted). With OPENCODE_SWARM_LOOPBACK_HOST_SMOKE=1,
+ *       use the pinned real CLI with a deterministic loopback model instead:
+ *       require the actual prompt request, distinctive model reply, and
+ *       natural native exit 0, in addition to the load evidence below.
+ *       Evidence: a `loading plugin` line naming local-v2-smoke.js,
  *       the /[opencode-swarm] running v/ banner, at least one
  *       agent.updated or command.updated event line, and `.swarm/`
  *       materialization under the project dir. An expired/absent API key
@@ -500,7 +504,9 @@ function childEnv(scratchRoot, proj) {
 	const opencodeDir = path.join(cfgRoot, 'opencode');
 	mkdirSync(opencodeDir, { recursive: true });
 	const configFile = path.join(opencodeDir, 'config.json');
-	if (!existsSync(configFile)) writeFileSync(configFile, '{}\n');
+	if (!existsSync(configFile) && !process.env.OPENCODE_SWARM_LOOPBACK_HOST_SMOKE) {
+		writeFileSync(configFile, '{}\n');
+	}
 	const env = {
 		...process.env,
 		OPENCODE_SWARM_DEBUG: '1',
@@ -550,9 +556,11 @@ function printEvidenceLines(label, lines, cap) {
  *     /[opencode-swarm] running v/ banner, an agent.updated or
  *     command.updated event line, and `.swarm/` materialization
  *     (swarmDirExists = the directory exists AND is populated);
- *   - `exitCode` is NOT itself a verdict input: an AUTH-ERROR exit
- *     (exitCode 1) with FULL evidence PASSES — every evidence condition is
- *     auth-free by design (CI has no model auth).
+ *   - `exitCode` is NOT itself a verdict input in the default mode: an
+ *     AUTH-ERROR exit (exitCode 1) with FULL evidence PASSES — every
+ *     evidence condition is auth-free by design (CI has no model auth).
+ *   - in the explicit loopback mode, `loopback` supplies the observed
+ *     prompt request count, stdout, and native exit; all three are asserted.
  *
  * @returns {{ pass: boolean, reasons: string[] }}
  */
@@ -562,9 +570,26 @@ export function classifyHostRun({
 	output,
 	swarmDirExists,
 	priorFailures = [],
+	loopback,
 }) {
 	if (priorFailures.length > 0) {
 		return { pass: false, reasons: [...priorFailures] };
+	}
+	if (loopback) {
+		const reasons = [];
+		if (timedOut) {
+			reasons.push('loopback model host timed out');
+		}
+		if (!(loopback.promptRequests > 0)) {
+			reasons.push('loopback model did not receive the test prompt');
+		}
+		if (!loopback.response.includes('loopback-probe-accepted')) {
+			reasons.push('loopback model reply missing from CLI stdout');
+		}
+		if (loopback.exitCode !== 0) {
+			reasons.push(`loopback model host exited nonzero: ${loopback.exitCode}`);
+		}
+		return { pass: reasons.length === 0, reasons };
 	}
 	const reasons = [];
 	if (timedOut) {
@@ -659,23 +684,41 @@ async function main() {
 		let swarmDirPopulated = false;
 		let runTimedOut = false;
 		let runExitCode;
+		let loopbackEvidence;
 		if (priorFailures.length === 0) {
 			// (c)+(d) Run the pinned host against the scratch project with
-			// fd-backed capture. The model reply is NOT part of the verdict.
+			// fd-backed capture. The default remains auth-free; CI can opt into
+			// a deterministic loopback model without stubbing the real CLI,
+			// standalone service, plugin loader, events, or native exit.
+			const prompt = 'Reply with the single word: loaded';
+			const diagnostic = process.env.OPENCODE_SWARM_LOOPBACK_HOST_SMOKE === '1'
+				? await import('./ci/windows-container/loopback-host-provider.mjs')
+				: undefined;
+			const provider = await diagnostic?.startLoopbackProvider(proj, prompt);
 			const r = await run(
 				[
 					bin,
 					'run',
 					'--standalone',
 					'--print-logs',
-					'Reply with the single word: loaded',
+					prompt,
 				],
 				{
 					cwd: proj,
 					env: childEnv(scratch, proj),
 					timeoutMs: RUN_TIMEOUT_MS,
 				},
-			);
+			).finally(() => provider?.close());
+			if (provider) {
+				const counts = provider.counts();
+				const reply = r.out.includes(diagnostic.RESPONSE);
+				console.log(`host_loopback_model=${JSON.stringify({ ...counts, reply, nativeExit: r.code, timedOut: r.timedOut })}`);
+				loopbackEvidence = {
+					promptRequests: counts.promptRequests,
+					response: r.out,
+					exitCode: r.code,
+				};
+			}
 			full = r.out + r.err;
 			runTimedOut = r.timedOut;
 			runExitCode = r.code;
@@ -735,6 +778,7 @@ async function main() {
 			output: full,
 			swarmDirExists: swarmDirPopulated,
 			priorFailures,
+			loopback: loopbackEvidence,
 		});
 		failures.push(...verdict.reasons);
 

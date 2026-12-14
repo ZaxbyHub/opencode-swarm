@@ -458,11 +458,23 @@ describe('Atomic write', () => {
 			const collision = writeLaneEvidence(tmpDir, PHASE, evidence);
 			// The first atomic rename has not necessarily happened yet. Its
 			// sibling temporary name must not truncate this valid destination.
-			await expect(writeLaneEvidence(tmpDir, PHASE, evidence)).resolves.toBeUndefined();
+			await expect(
+				writeLaneEvidence(tmpDir, PHASE, evidence),
+			).resolves.toBeUndefined();
 			await expect(collision).resolves.toBeUndefined();
-			await expect(readLaneEvidence(tmpDir, PHASE, evidence.laneId)).resolves.toEqual(evidence);
-			const dir = path.join(tmpDir, '.swarm', 'evidence', String(PHASE), 'lean-turbo');
-			expect(fs.readdirSync(dir).filter((name) => name.startsWith('.tmp-'))).toEqual([]);
+			await expect(
+				readLaneEvidence(tmpDir, PHASE, evidence.laneId),
+			).resolves.toEqual(evidence);
+			const dir = path.join(
+				tmpDir,
+				'.swarm',
+				'evidence',
+				String(PHASE),
+				'lean-turbo',
+			);
+			expect(
+				fs.readdirSync(dir).filter((name) => name.startsWith('.tmp-')),
+			).toEqual([]);
 		} finally {
 			if (originalTmpDir === undefined) delete process.env.TMPDIR;
 			else process.env.TMPDIR = originalTmpDir;

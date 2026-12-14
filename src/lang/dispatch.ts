@@ -234,7 +234,8 @@ async function readDirectoryForManifestWalk(
 	dir: string,
 ): Promise<DirectoryWalkSnapshot> {
 	const entries = await tryReadDirectoryAsync(dir);
-	const fingerprint = entries === null ? null : await directoryFingerprint(dir, entries);
+	const fingerprint =
+		entries === null ? null : await directoryFingerprint(dir, entries);
 	const after = await tryReadDirectoryAsync(dir);
 	if (entries === null || fingerprint === null || after === null) {
 		return { entries: null, complete: false, stopAtCurrent: true };
@@ -255,7 +256,10 @@ async function isManifestRootCacheEntryValid(
 	entry: ManifestRootCacheValue,
 ): Promise<boolean> {
 	for (const fingerprint of entry.trace) {
-		const current = await directoryFingerprint(fingerprint.directory, fingerprint.entries);
+		const current = await directoryFingerprint(
+			fingerprint.directory,
+			fingerprint.entries,
+		);
 		if (current === null || !fingerprintsMatch(fingerprint, current)) {
 			return false;
 		}

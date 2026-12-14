@@ -104,6 +104,74 @@ describe('repro-2910-v2-host classifyHostRun decision rules', () => {
 		expect(verdict.reasons).toEqual([]);
 	});
 
+	test('loopback fixture with a prompt reply and native exit 0 PASSES', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: {
+				promptRequests: 2,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(verdict.pass).toBe(true);
+		expect(verdict.reasons).toEqual([]);
+	});
+
+	test('loopback fixture without the requested prompt FAILS even with a reply', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: {
+				promptRequests: 0,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toContain(
+			'loopback model did not receive the test prompt',
+		);
+	});
+
+	test('loopback fixture without its distinctive reply FAILS', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: { promptRequests: 1, response: '', exitCode: 0 },
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toContain(
+			'loopback model reply missing from CLI stdout',
+		);
+	});
+
+	test('loopback fixture with a timeout FAILS even with a zero exit', () => {
+		const result = classifyHostRun({
+			timedOut: true,
+			exitCode: 0,
+			output: '',
+			swarmDirExists: true,
+			loopback: {
+				promptRequests: 1,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(result.pass).toBe(false);
+		expect(result.reasons).toContain('loopback model host timed out');
+	});
+
+	test('loopback fixture with a nonzero native exit FAILS', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: {
+				promptRequests: 1,
+				response: 'loopback-probe-accepted',
+				exitCode: 1,
+			},
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toContain('loopback model host exited nonzero: 1');
+	});
+
 	test('main() is entry-guarded: importing the script is inert under both node and bun', () => {
 		const source = readFileSync(
 			path.resolve(import.meta.dir, '../../../scripts/repro-2910-v2-host.mjs'),

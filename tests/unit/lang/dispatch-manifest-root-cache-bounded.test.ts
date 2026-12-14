@@ -417,12 +417,17 @@ describe('language dispatch manifest-root cache capacity (#2489)', () => {
 				return frozen.get(key);
 			}) as typeof fs.promises.stat);
 			let warmReaddirCount = 0;
-			const readdirSpy = spyOn(fs.promises, 'readdir').mockImplementation((async (...args: Parameters<typeof fs.readdirSync>) => {
-				warmReaddirCount++;
-				return fs.readdirSync(...args);
-			}) as typeof fs.promises.readdir);
+			const readdirSpy = spyOn(fs.promises, 'readdir').mockImplementation(
+				(async (...args: Parameters<typeof fs.readdirSync>) => {
+					warmReaddirCount++;
+					return fs.readdirSync(...args);
+				}) as typeof fs.promises.readdir,
+			);
 			try {
-				fs.writeFileSync(path.join(closerRoot, 'Cargo.toml'), '[package]\nname = "worker"\n');
+				fs.writeFileSync(
+					path.join(closerRoot, 'Cargo.toml'),
+					'[package]\nname = "worker"\n',
+				);
 				expect((await pickBackend(sourceDir))?.id).toBe('rust');
 				expect(warmReaddirCount).toBeGreaterThan(0);
 			} finally {

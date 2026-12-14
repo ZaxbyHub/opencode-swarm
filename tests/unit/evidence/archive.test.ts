@@ -23,6 +23,7 @@ describe('archiveEvidence', () => {
 	beforeEach(() => {
 		_internals.now = () => new Date(FIXED_NOW);
 		tempDir = mkdtemp();
+		mkdirSync(path.join(tempDir, '.opencode'));
 		mkdirSync(path.join(tempDir, '.swarm'), { recursive: true });
 	});
 

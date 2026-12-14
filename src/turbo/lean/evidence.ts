@@ -185,7 +185,10 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	await fs.mkdir(dir, { recursive: true });
 
 	// Atomic write: temp file in same directory, then rename
-	const tempPath = path.join(dir, `.tmp-${process.pid}-${Date.now()}-${randomUUID()}.json`);
+	const tempPath = path.join(
+		dir,
+		`.tmp-${process.pid}-${Date.now()}-${randomUUID()}.json`,
+	);
 	let handle: fs.FileHandle | undefined;
 	try {
 		handle = await fs.open(tempPath, 'wx');

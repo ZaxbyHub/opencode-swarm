@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import {
+	mkdir,
+	mkdtemp,
+	readFile,
+	rm,
+	stat,
+	utimes,
+	writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plan } from '../../../src/config/plan-schema';
@@ -147,6 +155,7 @@ describe('loadPlan (auto-heal behavior)', () => {
 	beforeEach(async () => {
 		resetSwarmArtifactCache();
 		tempDir = await mkdtemp(join(tmpdir(), 'opencode-swarm-test-'));
+		await mkdir(join(tempDir, '.opencode'));
 	});
 
 	afterEach(async () => {
@@ -199,7 +208,9 @@ describe('loadPlan (auto-heal behavior)', () => {
 		await writePlanJson(tempDir, changed);
 		await utimes(planPath, originalStat.atime, originalStat.mtime);
 		expect((await stat(planPath)).size).toBe(originalStat.size);
-		expect(Math.trunc((await stat(planPath)).mtimeMs)).toBe(Math.trunc(originalStat.mtimeMs));
+		expect(Math.trunc((await stat(planPath)).mtimeMs)).toBe(
+			Math.trunc(originalStat.mtimeMs),
+		);
 
 		expect(await readFile(planPath, 'utf-8')).toContain('Changed titlXX');
 		const loaded = await loadPlan(tempDir);

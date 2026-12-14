@@ -266,7 +266,12 @@ export function readCachedParsedFileSync<T>(
 	const value = parse(content);
 	const afterReadStamp = getStampSync(resolvedPath);
 	if (canStoreRead(stamp, afterReadStamp)) {
-		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value, sourceText: content }, 'parsed');
+		setBounded(
+			parsedCache,
+			cacheKey,
+			{ ...afterReadStamp, value, sourceText: content },
+			'parsed',
+		);
 	}
 	return cloneCachedValue(value);
 }
@@ -303,13 +308,18 @@ export async function readCachedParsedFile<T>(
 
 	stats.parsedCacheMissCount++;
 	stats.parsedReadCount++;
-	const content = currentText ?? await readText();
+	const content = currentText ?? (await readText());
 	if (content === null) return null;
 	stats.parseCount++;
 	const value = parse(content);
 	const afterReadStamp = await getStamp(resolvedPath);
 	if (canStoreRead(stamp, afterReadStamp)) {
-		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value, sourceText: content }, 'parsed');
+		setBounded(
+			parsedCache,
+			cacheKey,
+			{ ...afterReadStamp, value, sourceText: content },
+			'parsed',
+		);
 	}
 	return cloneCachedValue(value);
 }

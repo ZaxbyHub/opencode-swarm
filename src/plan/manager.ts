@@ -520,7 +520,10 @@ async function surfaceLedgerStaleIfPersisted(
 	return plan;
 }
 
-async function parsePlanJsonCached(directory: string, currentText?: string): Promise<Plan | null> {
+async function parsePlanJsonCached(
+	directory: string,
+	currentText?: string,
+): Promise<Plan | null> {
 	const planJsonPath = path.resolve(directory, '.swarm', 'plan.json');
 	return readCachedParsedFile<Plan>(
 		planJsonPath,
