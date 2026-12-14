@@ -6,17 +6,19 @@ $endpoint = docker context inspect default --format '{{.Endpoints.docker.Host}}'
 if ($LASTEXITCODE -ne 0 -or $endpoint -cne 'npipe:////./pipe/docker_engine') { throw 'Expected local Docker named pipe' }
 if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT) { throw 'Unexpected Docker environment override' }
 # The hosted VM can start executing the job before dockerd publishes its pipe.
-# Retry only that read-only readiness failure, never a prune, pull, or test.
+# Nine cold lanes can contend for that first engine start; allow two minutes for
+# the read-only readiness probe, never a prune, pull, or test.
+$maxReadinessProbes = 24
 $PSNativeCommandUseErrorActionPreference = $false
-for ($probe = 1; $probe -le 8; $probe++) {
+for ($probe = 1; $probe -le $maxReadinessProbes; $probe++) {
     $output = @(docker --context default info --format '{{.OSType}}/{{.Driver}}' 2>&1)
     $probeExit = $LASTEXITCODE
     $engine = $output -join "`n"
     if ($probeExit -eq 0 -and $engine -ceq 'windows/windowsfilter') { break }
-    if ($probeExit -eq 0 -or $engine -notmatch 'open //\./pipe/docker_engine: The system cannot find the file specified\.' -or $probe -eq 8) {
+    if ($probeExit -eq 0 -or $engine -notmatch 'open //\./pipe/docker_engine: The system cannot find the file specified\.' -or $probe -eq $maxReadinessProbes) {
         throw "Expected Windows local layer store (probe $probe, exit $probeExit): $engine"
     }
-    Write-Host "Waiting for the local Docker named pipe (probe $probe/8)"
+    Write-Host "Waiting for the local Docker named pipe (probe $probe/$maxReadinessProbes)"
     Start-Sleep -Seconds 5
 }
 $containerIds = @(docker --context default ps -aq)
