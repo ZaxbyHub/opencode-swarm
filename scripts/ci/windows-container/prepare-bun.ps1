@@ -39,6 +39,9 @@ Rename-Item -LiteralPath (Join-Path $tools 'node-v22.24.0-win-x64') -NewName 'no
 Expand-Archive -LiteralPath $gh -DestinationPath (Join-Path $tools 'gh')
 Copy-Item -LiteralPath $jq -Destination (Join-Path $tools 'gh/bin/jq.exe')
 Expand-Archive -LiteralPath $python -DestinationPath (Join-Path $tools 'python')
+# The embeddable interpreter does not add the launched script directory to
+# sys.path. Expose only the checked-out sibling modules needed by the CLI.
+Add-Content -LiteralPath (Join-Path $tools 'python/python313._pth') -Encoding ascii -Value 'C:\swarm\scripts'
 Expand-Archive -LiteralPath $pwsh -DestinationPath (Join-Path $tools 'pwsh')
 Expand-Archive -LiteralPath $pester -DestinationPath (Join-Path $tools 'pwsh/Modules/Pester/5.7.1')
 Expand-Archive -LiteralPath $php -DestinationPath (Join-Path $tools 'php')

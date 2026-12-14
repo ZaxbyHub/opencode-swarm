@@ -54,7 +54,7 @@ describe('bounded retrospective extractor fixture integration', () => {
 		const result = runPython([EXTRACTOR_PATH, '--fixture', FIXTURE_PATH]);
 
 		expect(result.error).toBeUndefined();
-		expect(result.status).toBe(0);
+		expect(result.status, result.stderr?.slice(0, 512)).toBe(0);
 		expect(result.stderr).toBe('');
 		expect(Buffer.byteLength(result.stdout ?? '', 'utf8')).toBeLessThanOrEqual(
 			fixture.limits.max_output_bytes,
