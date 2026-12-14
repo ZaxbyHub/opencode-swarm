@@ -1,5 +1,28 @@
 # Changelog
 
+## [7.207.12](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.11...v7.207.12) (2026-12-14)
+
+
+### Bug Fixes
+
+* completion gate exempts in-flight gate rounds for the awaiting task ([#4168](https://github.com/ZaxbyHub/opencode-swarm/issues/4168)) ([23d2de9](https://github.com/ZaxbyHub/opencode-swarm/commit/23d2de96cd6773574e754087690bc507c0bd25df))
+* completion gate exempts in-flight gate rounds for the awaiting task ([#4168](https://github.com/ZaxbyHub/opencode-swarm/issues/4168)) ([65c6601](https://github.com/ZaxbyHub/opencode-swarm/commit/65c66015f1106caf1b2e0fe3ae6098353b051f5c))
+* **delegation-gate:** bound the in-flight round exemption to active rounds and execution tools ([#4168](https://github.com/ZaxbyHub/opencode-swarm/issues/4168)) ([312adec](https://github.com/ZaxbyHub/opencode-swarm/commit/312adec367524157e07febe37611c805c03c2a66))
+* **gate-evidence:** narrow receipt-lifetime claim; pin dispatch-after-reopen ([#4164](https://github.com/ZaxbyHub/opencode-swarm/issues/4164)) ([054ffe2](https://github.com/ZaxbyHub/opencode-swarm/commit/054ffe2cdccab3df707ca4c3f55108d662b85b76))
+* reconcile stale background coder terminals with real work into Stage A ([#4166](https://github.com/ZaxbyHub/opencode-swarm/issues/4166)) ([ee01c16](https://github.com/ZaxbyHub/opencode-swarm/commit/ee01c1619b7646582ad9d58fac4693531f6af496))
+* reconcile stale background coder terminals with real work into Stage A ([#4166](https://github.com/ZaxbyHub/opencode-swarm/issues/4166)) ([99711e1](https://github.com/ZaxbyHub/opencode-swarm/commit/99711e1b8cd7944a16d84910fb4d318f8cd6d30b))
+* **registry:** re-point gate-evidence citations shifted by [#4165](https://github.com/ZaxbyHub/opencode-swarm/issues/4165) review edit ([f05bba4](https://github.com/ZaxbyHub/opencode-swarm/commit/f05bba4ca65b31e95c955539b86c74a241dd6bef))
+* repair_idle reopens keep verified Stage-B gate receipts ([#4164](https://github.com/ZaxbyHub/opencode-swarm/issues/4164)) ([6d9a213](https://github.com/ZaxbyHub/opencode-swarm/commit/6d9a213ad549b1103271f81b1c53de3c6bb87bf5))
+* repair_idle reopens keep verified Stage-B gate receipts ([#4164](https://github.com/ZaxbyHub/opencode-swarm/issues/4164)) ([c4f2573](https://github.com/ZaxbyHub/opencode-swarm/commit/c4f2573cebeb4f72237c74a35c22c6951d68ff3f))
+* **repair:** make Stage-B receipt retention an explicit opt-in ([#4164](https://github.com/ZaxbyHub/opencode-swarm/issues/4164)) ([c572a48](https://github.com/ZaxbyHub/opencode-swarm/commit/c572a48b62e5d8333f2f0ef95bd230caa7fd0d51))
+* **residue:** recover empty markerless quarantine batch ([07cba95](https://github.com/ZaxbyHub/opencode-swarm/commit/07cba95db5bff8f9ba35e418a3d0ed124a5cd006))
+* **residue:** serialize quarantine and rollback cleanup ([cb507b5](https://github.com/ZaxbyHub/opencode-swarm/commit/cb507b58be2aecae3cab5670b32c808f55be068c))
+* **scope:** enforce the declaration age cap on every durable path and keep stale-revision retirement denies ([4ff2e8e](https://github.com/ZaxbyHub/opencode-swarm/commit/4ff2e8e1206d11f72a59e52b58dca64ed411a335))
+* **scope:** resolve PR [#4179](https://github.com/ZaxbyHub/opencode-swarm/issues/4179) review feedback — mixed-cause diagnostic, fragment accuracy, teardown hardening ([c466424](https://github.com/ZaxbyHub/opencode-swarm/commit/c4664244da411d51bad7dcf32ba4ea9369e7f697))
+* **scope:** ship the PR [#4150](https://github.com/ZaxbyHub/opencode-swarm/issues/4150) feedback-round remainder ([7a61d34](https://github.com/ZaxbyHub/opencode-swarm/commit/7a61d34526365edfe79e8df3018acccad5140f1c))
+* **scope:** ship the PR [#4150](https://github.com/ZaxbyHub/opencode-swarm/issues/4150) feedback-round remainder ([53db25f](https://github.com/ZaxbyHub/opencode-swarm/commit/53db25fafaa8a3d6f124a00282b2192f4ae22581))
+* **stage-a:** reconcile only stale/error terminals; add negative tests and docs ([#4166](https://github.com/ZaxbyHub/opencode-swarm/issues/4166)) ([6896e18](https://github.com/ZaxbyHub/opencode-swarm/commit/6896e18ac78a123dc12a03c8a4418d8488ed2607))
+
 ## [7.207.11](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.10...v7.207.11) (2026-12-12)
 
 
