@@ -52,9 +52,10 @@ try {
 	const manifestLines = manifestBytes.toString('utf8').split(/\r?\n/);
 	if (manifestLines.at(-1) === '') manifestLines.pop();
 	const [header, ...rows] = manifestLines;
-	if (header !== `# issue-tracer checkpoint manifest v2 rows=${rows.length}`) {
-		throw new Error('generated artifacts require a version 2 checkpoint manifest');
-	}
+	const format = [2, 3].find((version) =>
+		header === `# issue-tracer checkpoint manifest v${version} rows=${rows.length}`
+	);
+	if (!format) throw new Error('generated artifacts require a version 2 or 3 checkpoint manifest');
 	const pairs = new Map();
 	for (const [index, line] of rows.entries()) {
 		const fields = line.split('\t');
@@ -76,17 +77,41 @@ try {
 		}
 		check.files.set(file, blob);
 	}
+	const portable = format === 3;
+	const runScript = portable ? 'bash -- "$script"' : 'bash "$script"';
 	const driver = [
 		'#!/usr/bin/env bash',
 		'# GENERATED from checkpoint.manifest. Run from the repository root.',
-		'# checkpoint-artifacts-format: 2',
+		`# checkpoint-artifacts-format: ${format}`,
 		'set -eu',
 		'trace_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && git rev-parse --show-toplevel)"',
 		'trace_prefix="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && git rev-parse --show-prefix)"',
-		'trace_dir="${trace_dir}/${trace_prefix%/}"',
-		'script=.opencode/skills/issue-tracer/scripts/repro-check.sh',
-		'bash "$script" verify-generated --slug ' + quote(slug) + ' --trace-dir "$trace_dir"',
 	];
+	if (portable) driver.push('repo_root="$trace_dir"');
+	driver.push('trace_dir="${trace_dir}/${trace_prefix%/}"');
+	if (portable) {
+		// The manifest fixes the template; runner discovery happens only at replay time.
+		driver.push(
+			'cd -- "$repo_root"',
+			'candidates=(.opencode/skills/issue-tracer/scripts/repro-check.sh .agents/skills/issue-tracer/scripts/repro-check.sh)',
+			'if [ -n "${HOME:-}" ]; then',
+			'  for skill_root in .claude .codex .agents .zcode; do',
+			'    candidates+=("$HOME/$skill_root/skills/issue-tracer/scripts/repro-check.sh")',
+			'  done',
+			'fi',
+			'script=',
+			'for candidate in "${candidates[@]}"; do',
+			'  if [ -f "$candidate" ] && [ -r "$candidate" ]; then script="$candidate"; break; fi',
+			'done',
+			'if [ -z "$script" ]; then',
+			'  echo "issue-tracer replay: no readable repro-check.sh found" >&2',
+			'  exit 127',
+			'fi',
+		);
+	} else {
+		driver.push('script=.opencode/skills/issue-tracer/scripts/repro-check.sh');
+	}
+	driver.push(runScript + ' verify-generated --slug ' + quote(slug) + ' --trace-dir "$trace_dir"');
 	const inventory = ['## Test inventory', '', '<!-- GENERATED from checkpoint.manifest -->', ''];
 	for (const [id, { files, argv, expect, base }] of checks) {
 		const criterion = classes.get(id);
@@ -97,7 +122,7 @@ try {
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
 		for (const [file, blob] of files) flags.push('--frozen-copy', file, blob);
-		driver.push('bash "$script" run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));
+		driver.push(runScript + ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));
 		inventory.push(`- ${id} — ${argv}`);
 		for (const [file, blob] of files) inventory.push(`  - ${file} (${blob})`);
 	}

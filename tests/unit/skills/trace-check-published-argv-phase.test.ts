@@ -50,7 +50,7 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 		const validator = path.resolve(
 			'.opencode/skills/issue-tracer/scripts/trace-check.sh',
 		);
-		const phase4 = () =>
+		const phase = (number: string) =>
 			run([
 				bashCommand(validator)[0],
 				'-c',
@@ -58,11 +58,11 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 				'bash',
 				validator,
 				'phase',
-				'4',
+				number,
 				'--slug',
 				'published-test',
 			]);
-		const result = phase4();
+		const result = phase('4');
 		const output = result.stdout.toString() + result.stderr.toString();
 		expect(result.exitCode, output).toBe(1);
 		expect(output).toContain(
@@ -112,6 +112,14 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 			),
 		);
 		expect(checkpoint.exitCode, checkpoint.stderr.toString()).toBe(0);
+		const manifest = path.join(trace, 'repro/checkpoint.manifest');
+		expect(fs.readFileSync(manifest, 'utf8')).toStartWith(
+			'# issue-tracer checkpoint manifest v3 rows=1\n',
+		);
+		const checkpointPhase = phase('2.5');
+		expect(checkpointPhase.stdout.toString()).toContain(
+			'OK checkpoint-manifest',
+		);
 		const replay = path.join(trace, 'repro/published-replay.tsv');
 		fs.writeFileSync(
 			replay,
@@ -134,13 +142,13 @@ test('phase 4 reports the acceptance command that diverges from the live issue',
 			runner,
 			fs
 				.readFileSync(runner, 'utf8')
-				.replace('# checkpoint-artifacts-format: 2\n', ''),
+				.replace('# checkpoint-artifacts-format: 3\n', ''),
 		);
 		const verifyTampered = verifyGenerated();
 		expect(verifyTampered.exitCode).not.toBe(0);
 		expect(verifyTampered.stderr.toString()).toContain('generated');
 		fs.unlinkSync(runner);
-		const missing = phase4();
+		const missing = phase('4');
 		expect(missing.stderr.toString()).toContain(
 			'AC1 published argv was green at both ends',
 		);

@@ -979,7 +979,7 @@ EOF
   # that repro-check refuses a header with no count; awk rather than a
   # `head | grep -q` pipeline so no SIGPIPE can decide the verdict, and the
   # END guard makes an empty manifest fail instead of vacuously passing.
-  trace_path_safe "$manifest_path" file && awk 'NR == 1 { sub(/\r$/, "", $0); if ($0 ~ /^# issue-tracer checkpoint manifest v[12] rows=[0-9]+$/) exit 0; exit 1 } END { if (NR == 0) exit 1 }' "$manifest_path" && rule_ok checkpoint-manifest || { rule_bad checkpoint-manifest "missing or invalid"; return; }
+  trace_path_safe "$manifest_path" file && awk 'NR == 1 { sub(/\r$/, "", $0); if ($0 ~ /^# issue-tracer checkpoint manifest v[123] rows=[0-9]+$/) exit 0; exit 1 } END { if (NR == 0) exit 1 }' "$manifest_path" && rule_ok checkpoint-manifest || { rule_bad checkpoint-manifest "missing or invalid"; return; }
   # A checkpoint tree has one effective blob per path. Multiple acceptance
   # checks may share a path when they captured identical bytes; those rows can
   # be deduplicated while deriving the tree. Divergent effective blobs for one
@@ -1179,9 +1179,9 @@ phase4() {
     rule_bad acceptance-manifest-semantics "acceptance table semantics do not match checkpoint manifest"
   fi
   if bash "$script_dir/repro-check.sh" verify-checkpoint --slug "$slug" --trace-dir "$trace" >/dev/null 2>&1; then rule_ok checkpoint-verification; else rule_bad checkpoint-verification "verify-checkpoint failed"; fi
-  # Version 1 is the legacy manifest format. Version 2 commits to the
+  # Version 1 is the legacy manifest format. Versions 2 and 3 commit to the
   # generated artifacts through the manifest covered by the checkpoint anchor.
-  if IFS= read -r row < "$manifest" && [[ "${row%$'\r'}" =~ ^#\ issue-tracer\ checkpoint\ manifest\ v2\ rows=[0-9]+$ ]]; then
+  if IFS= read -r row < "$manifest" && [[ "${row%$'\r'}" =~ ^#\ issue-tracer\ checkpoint\ manifest\ v[23]\ rows=[0-9]+$ ]]; then
     if bash "$script_dir/repro-check.sh" verify-generated --slug "$slug" --trace-dir "$trace"; then
       rule_ok generated-checkpoint
     else
