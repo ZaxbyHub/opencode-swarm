@@ -26,6 +26,7 @@ import { buildGuidanceCarrier } from '../../src/hooks/system-guidance-carrier.js
 // sessionID on every message.
 import { swarmState } from '../../src/state';
 import { canonicalMkdtemp } from '../helpers/tmpdir.js';
+import { safeRmRecursive } from '../helpers/safe-test-dir.js';
 
 const SESSION_ID = 'budget-session';
 
@@ -173,7 +174,7 @@ describe('Knowledge injector budget regression', () => {
 
 	afterEach(() => {
 		swarmState.activeAgent.delete(SESSION_ID);
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 	});
 
 	// -----------------------------------------------------------------------

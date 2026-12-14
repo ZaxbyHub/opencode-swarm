@@ -193,7 +193,8 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	let handle: fs.FileHandle | undefined;
 	try {
 		await fs.writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx' });
-		handle = await fs.open(tempPath, 'r');
+		// Windows requires a write-capable handle for fsync; 'r' fails EPERM.
+		handle = await fs.open(tempPath, 'r+');
 		await handle.sync();
 		await handle.close();
 		handle = undefined;
