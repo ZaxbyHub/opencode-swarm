@@ -1,0 +1,34 @@
+name: Focused Windows filesystem diagnostic
+on:
+  push:
+    branches: [diagnostic/windows-focused]
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    env:
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize cold Docker
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/ci/windows-container/require-cold-base.ps1
+      - name: Build candidate image
+        shell: pwsh
+        run: |
+          $context = Join-Path $env:RUNNER_TEMP 'swarm-focused-context'
+          ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          docker build --pull --no-cache --isolation=process -t swarm-focused:local $context
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Reproduce filesystem failures without output truncation
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e CI=true swarm-focused:local bun.exe test tests/security/evidence.adversarial.test.ts tests/integration/knowledge-injector-budget.test.ts tests/integration/knowledge-injector-confidence-filter-removed.test.ts --timeout 120000
+          exit $LASTEXITCODE
