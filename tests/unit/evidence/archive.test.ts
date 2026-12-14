@@ -10,6 +10,7 @@ import {
 	loadEvidence,
 	saveEvidence,
 } from '../../../src/evidence/manager';
+import { invalidateCachedArtifact } from '../../../src/utils/swarm-artifact-cache';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 
 const realLoadEvidence = _internals.loadEvidence;
@@ -311,6 +312,7 @@ async function makeBundleOld(
 		'evidence.json',
 	);
 	await Bun.write(evidencePath, JSON.stringify(bundle));
+	invalidateCachedArtifact(evidencePath);
 }
 
 // Helper function to create note evidence with required fields

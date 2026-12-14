@@ -130,6 +130,7 @@ const MAX_MANIFEST_SEARCH_DEPTH = 32;
 
 type DirectoryFingerprint = {
 	directory: string;
+	entries: ReadonlySet<string>;
 	dev: number;
 	ino: number;
 	size: number;
@@ -185,12 +186,14 @@ function cacheProfileKey(input: string, cacheKey: string): void {
 
 async function directoryFingerprint(
 	dir: string,
+	entries: ReadonlySet<string>,
 ): Promise<DirectoryFingerprint | null> {
 	try {
 		const stat = await fs.promises.stat(dir);
 		if (!stat.isDirectory()) return null;
 		return {
 			directory: dir,
+			entries: new Set(entries),
 			dev: stat.dev,
 			ino: stat.ino,
 			size: stat.size,
@@ -201,7 +204,6 @@ async function directoryFingerprint(
 		return null;
 	}
 }
-
 function fingerprintsMatch(
 	expected: DirectoryFingerprint,
 	actual: DirectoryFingerprint,
@@ -211,7 +213,9 @@ function fingerprintsMatch(
 		expected.ino === actual.ino &&
 		expected.size === actual.size &&
 		expected.mtimeMs === actual.mtimeMs &&
-		expected.ctimeMs === actual.ctimeMs
+		expected.ctimeMs === actual.ctimeMs &&
+		expected.entries.size === actual.entries.size &&
+		[...expected.entries].every((entry) => actual.entries.has(entry))
 	);
 }
 
@@ -230,7 +234,7 @@ async function readDirectoryForManifestWalk(
 	dir: string,
 ): Promise<DirectoryWalkSnapshot> {
 	const entries = await tryReadDirectoryAsync(dir);
-	const fingerprint = await directoryFingerprint(dir);
+	const fingerprint = entries === null ? null : await directoryFingerprint(dir, entries);
 	const after = await tryReadDirectoryAsync(dir);
 	if (entries === null || fingerprint === null || after === null) {
 		return { entries: null, complete: false, stopAtCurrent: true };
@@ -251,7 +255,7 @@ async function isManifestRootCacheEntryValid(
 	entry: ManifestRootCacheValue,
 ): Promise<boolean> {
 	for (const fingerprint of entry.trace) {
-		const current = await directoryFingerprint(fingerprint.directory);
+		const current = await directoryFingerprint(fingerprint.directory, fingerprint.entries);
 		if (current === null || !fingerprintsMatch(fingerprint, current)) {
 			return false;
 		}

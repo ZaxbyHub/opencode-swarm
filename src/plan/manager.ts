@@ -520,7 +520,7 @@ async function surfaceLedgerStaleIfPersisted(
 	return plan;
 }
 
-async function parsePlanJsonCached(directory: string): Promise<Plan | null> {
+async function parsePlanJsonCached(directory: string, currentText?: string): Promise<Plan | null> {
 	const planJsonPath = path.resolve(directory, '.swarm', 'plan.json');
 	return readCachedParsedFile<Plan>(
 		planJsonPath,
@@ -537,6 +537,7 @@ async function parsePlanJsonCached(directory: string): Promise<Plan | null> {
 			const parsed = JSON.parse(planJsonContent);
 			return PlanSchema.parse(parsed);
 		},
+		currentText,
 	);
 }
 
@@ -857,7 +858,7 @@ export async function loadPlan(
 			warn('Plan rejected: .swarm/plan.json contains null bytes');
 		} else {
 			try {
-				const validated = await parsePlanJsonCached(directory);
+				const validated = await parsePlanJsonCached(directory, planJsonContent);
 				if (validated === null) {
 					warn(
 						'[loadPlan] plan.json disappeared during cached parse. Falling back to plan.md migration or ledger recovery.',

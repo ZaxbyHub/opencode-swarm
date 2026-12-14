@@ -9,10 +9,10 @@
  *
  * All writes use atomic temp+rename to prevent partial-file artifacts on failure.
  */
+import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { bunWrite } from '../../utils/bun-compat';
 import { invalidateCachedArtifact } from '../../utils/swarm-artifact-cache';
 
 /**
@@ -185,13 +185,19 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	await fs.mkdir(dir, { recursive: true });
 
 	// Atomic write: temp file in same directory, then rename
-	const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+	const tempPath = path.join(dir, `.tmp-${process.pid}-${Date.now()}-${randomUUID()}.json`);
+	let handle: fs.FileHandle | undefined;
 	try {
-		await bunWrite(tempPath, content);
+		handle = await fs.open(tempPath, 'wx');
+		await handle.writeFile(content, 'utf-8');
+		await handle.sync();
+		await handle.close();
+		handle = undefined;
 		await fs.rename(tempPath, filePath);
 		invalidateCachedArtifact(filePath);
 	} catch (error) {
-		// Clean up temp file on failure
+		// Close only the handle owned by this attempt before removing its temp.
+		if (handle) await handle.close().catch(() => undefined);
 		try {
 			rmSync(tempPath, { force: true });
 		} catch {}

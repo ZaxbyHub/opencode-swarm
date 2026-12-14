@@ -16,6 +16,7 @@ interface TextCacheEntry extends ArtifactStamp {
 
 interface ParsedCacheEntry<T> extends ArtifactStamp {
 	value: T;
+	sourceText?: string;
 }
 
 export interface SwarmArtifactCacheStats {
@@ -265,7 +266,7 @@ export function readCachedParsedFileSync<T>(
 	const value = parse(content);
 	const afterReadStamp = getStampSync(resolvedPath);
 	if (canStoreRead(stamp, afterReadStamp)) {
-		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value }, 'parsed');
+		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value, sourceText: content }, 'parsed');
 	}
 	return cloneCachedValue(value);
 }
@@ -275,6 +276,7 @@ export async function readCachedParsedFile<T>(
 	namespace: string,
 	readText: () => Promise<string | null>,
 	parse: (content: string) => T,
+	currentText?: string,
 ): Promise<T | null> {
 	const resolvedPath = path.resolve(filePath);
 	const cacheKey = `${resolvedPath}\0${namespace}`;
@@ -289,19 +291,25 @@ export async function readCachedParsedFile<T>(
 
 	const cached = parsedCache.get(cacheKey) as ParsedCacheEntry<T> | undefined;
 	if (cached && sameStamp(cached, stamp)) {
-		stats.parsedCacheHitCount++;
-		return cloneCachedValue(cached.value);
+		if (currentText === undefined) {
+			stats.parsedCacheHitCount++;
+			return cloneCachedValue(cached.value);
+		}
+		if (currentText === cached.sourceText) {
+			stats.parsedCacheHitCount++;
+			return cloneCachedValue(cached.value);
+		}
 	}
 
 	stats.parsedCacheMissCount++;
 	stats.parsedReadCount++;
-	const content = await readText();
+	const content = currentText ?? await readText();
 	if (content === null) return null;
 	stats.parseCount++;
 	const value = parse(content);
 	const afterReadStamp = await getStamp(resolvedPath);
 	if (canStoreRead(stamp, afterReadStamp)) {
-		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value }, 'parsed');
+		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value, sourceText: content }, 'parsed');
 	}
 	return cloneCachedValue(value);
 }

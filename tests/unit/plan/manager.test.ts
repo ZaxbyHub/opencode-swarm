@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plan } from '../../../src/config/plan-schema';
@@ -182,7 +182,33 @@ describe('loadPlan (auto-heal behavior)', () => {
 		const stats = getSwarmArtifactCacheStats();
 		expect(stats.parsedReadCount).toBe(1);
 		expect(stats.parseCount).toBe(1);
-		expect(stats.parsedCacheHitCount).toBeGreaterThanOrEqual(1);
+		expect(stats.parsedCacheHitCount).toBe(1);
+	});
+
+	test('validates a parsed cache hit against text decoded before the read', async () => {
+		const original = createTestPlan({ title: 'Original title' });
+		const changed = createTestPlan({ title: 'Changed titlXX' });
+		await writePlanJson(tempDir, original);
+		await writePlanMd(tempDir, derivePlanMarkdown(original));
+
+		const planPath = join(tempDir, '.swarm', 'plan.json');
+		const originalStat = await stat(planPath);
+		expect(await loadPlan(tempDir)).toEqual(original);
+		expect(await readFile(planPath, 'utf-8')).toContain('Original title');
+
+		await writePlanJson(tempDir, changed);
+		await utimes(planPath, originalStat.atime, originalStat.mtime);
+		expect((await stat(planPath)).size).toBe(originalStat.size);
+		expect(Math.trunc((await stat(planPath)).mtimeMs)).toBe(Math.trunc(originalStat.mtimeMs));
+
+		expect(await readFile(planPath, 'utf-8')).toContain('Changed titlXX');
+		const loaded = await loadPlan(tempDir);
+		expect(loaded).toEqual(changed);
+		const stats = getSwarmArtifactCacheStats();
+		expect(stats.parseCount).toBeGreaterThanOrEqual(1);
+		expect(stats.parsedReadCount).toBeGreaterThanOrEqual(1);
+		expect(stats.parsedReadCount).toBe(2);
+		expect(stats.parseCount).toBe(2);
 	});
 
 	// ====== Auto-heal tests (Task 5.1) ======

@@ -445,6 +445,30 @@ describe('Atomic write', () => {
 		cleanup(tmpDir);
 	});
 
+	test('uses exclusive temporary files without lengthening a valid deep destination', async () => {
+		const originalTmpDir = process.env.TMPDIR;
+		process.env.TMPDIR = tmpDir;
+		try {
+			const evidence: LaneEvidence = {
+				laneId: 'a'.repeat(128),
+				taskIds: ['task-1'],
+				files: [],
+				status: 'completed',
+			};
+			const collision = writeLaneEvidence(tmpDir, PHASE, evidence);
+			// The first atomic rename has not necessarily happened yet. Its
+			// sibling temporary name must not truncate this valid destination.
+			await expect(writeLaneEvidence(tmpDir, PHASE, evidence)).resolves.toBeUndefined();
+			await expect(collision).resolves.toBeUndefined();
+			await expect(readLaneEvidence(tmpDir, PHASE, evidence.laneId)).resolves.toEqual(evidence);
+			const dir = path.join(tmpDir, '.swarm', 'evidence', String(PHASE), 'lean-turbo');
+			expect(fs.readdirSync(dir).filter((name) => name.startsWith('.tmp-'))).toEqual([]);
+		} finally {
+			if (originalTmpDir === undefined) delete process.env.TMPDIR;
+			else process.env.TMPDIR = originalTmpDir;
+		}
+	});
+
 	test('atomic write does not leave temp files on success', async () => {
 		const evidence: LaneEvidence = {
 			laneId: 'lane-atomic',
