@@ -18,7 +18,7 @@ import {
 	resolveDispatchParent,
 } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { safeRmAllRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import {
 	authoritativeRow,
@@ -54,9 +54,11 @@ afterEach(() => {
 	clearScopeBindings();
 	clock.restore();
 	closeAllProjectDbs();
-	// safeRmRecursive covers the Windows EBUSY class the 4×25 ms
-	// removeTreeWithRetry budget cannot (F-013).
-	for (const root of roots.splice(0)) safeRmRecursive(root);
+	// safeRmAllRecursive attempts EVERY drained target before aggregating
+	// failures, so one EBUSY throw cannot strand the remaining roots (F-004);
+	// each target keeps the safeRmRecursive budget, covering the Windows
+	// EBUSY class the 4×25 ms removeTreeWithRetry budget cannot (F-013).
+	safeRmAllRecursive(roots.splice(0));
 }, 120_000);
 
 describe('delegation gate over-age durable claim (#3992)', () => {

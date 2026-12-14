@@ -30,7 +30,7 @@ import {
 	resolveAuthorizedScopeBindingDetailed,
 	resolveAuthorizedScopeBindingForSessionDetailed,
 } from '../../../src/scope/scope-persistence';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { safeRmAllRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import {
 	CALL,
@@ -116,9 +116,11 @@ afterEach(() => {
 	_resetChildActivityForTesting();
 	clock.restore();
 	closeProjectDbs();
-	// safeRmRecursive (≈15 s + GC hedge) covers the Windows EBUSY class that
-	// removeTreeWithRetry's 4×25 ms budget cannot (F-013).
-	for (const root of roots.splice(0)) safeRmRecursive(root);
+	// safeRmAllRecursive attempts EVERY drained target before aggregating
+	// failures, so one EBUSY throw cannot strand the remaining roots (F-004);
+	// each target keeps the safeRmRecursive ≈15 s + GC budget, covering the
+	// Windows EBUSY class removeTreeWithRetry's 4×25 ms budget cannot (F-013).
+	safeRmAllRecursive(roots.splice(0));
 }, 120_000);
 
 describe('durable declaration age ceiling obligations (#3992)', () => {

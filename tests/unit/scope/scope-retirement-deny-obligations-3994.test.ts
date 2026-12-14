@@ -19,7 +19,7 @@ import {
 	resolveAuthorizedScopeBindingDetailed,
 	tombstoneScopeBinding,
 } from '../../../src/scope/scope-persistence';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { safeRmAllRecursive } from '../../helpers/safe-test-dir';
 import {
 	createClock,
 	makeProject,
@@ -123,9 +123,11 @@ afterEach(() => {
 	clock.restore();
 	clearScopeBindings();
 	closeAllProjectDbs();
-	// safeRmRecursive covers the Windows EBUSY class the 4×25 ms
-	// removeTreeWithRetry budget cannot (F-013).
-	for (const root of roots.splice(0)) safeRmRecursive(root);
+	// safeRmAllRecursive attempts EVERY drained target before aggregating
+	// failures, so one EBUSY throw cannot strand the remaining roots (F-004);
+	// each target keeps the safeRmRecursive budget, covering the Windows
+	// EBUSY class the 4×25 ms removeTreeWithRetry budget cannot (F-013).
+	safeRmAllRecursive(roots.splice(0));
 }, 120_000);
 
 describe('scope retirement deny obligations (#3994)', () => {
@@ -298,9 +300,12 @@ describe('scope retirement deny obligations (#3994)', () => {
 			original.generationId,
 			persisted.value.revision,
 		);
-		// 2048 already-marked terminals plus the fresh terminal each ledger
-		// write records for the target = 2049 > 2048, so every write's prune
-		// runs its FIFO pass with the target entry inside it.
+		// 2048 already-marked terminals plus one UNMARKED dead-row filler
+		// plus the fresh terminal each ledger write records for the target =
+		// 2050 > 2048, so every write's prune runs its FIFO pass with both
+		// unmarked entries inside it — the dead filler (oldest, no row) is
+		// the first evictable victim, which exercises victim selection
+		// instead of leaving the target as the sole candidate (F-009).
 		const fillers: Record<string, unknown> = {};
 		for (let index = 0; index < 2048; index += 1) {
 			fillers[`filler-${String(index).padStart(5, '0')}`] = {
@@ -312,6 +317,13 @@ describe('scope retirement deny obligations (#3994)', () => {
 				rowLive: true,
 			};
 		}
+		fillers['dead-filler-00000'] = {
+			bindingId: 'dead-filler',
+			kind: 'terminal',
+			revision: 1,
+			at: NOW - 20_000,
+			rowExpiresAt: NOW + HOUR,
+		};
 		seedDenyLedger(fillers);
 		const retired = await tombstoneScopeBinding(
 			directory,
@@ -336,6 +348,10 @@ describe('scope retirement deny obligations (#3994)', () => {
 		expect(
 			entry?.rowLive,
 			'the rowLive marker must not outlive the row it protects (F-019)',
+		).toBeUndefined();
+		expect(
+			ledgerEntries()['dead-filler-00000'],
+			'the oldest unmarked dead-row entry is evicted as the FIFO victim (F-009)',
 		).toBeUndefined();
 		// One more pressured ledger write: a dead-row entry is evictable
 		// under the FIFO cap instead of staying protected until its TTL.

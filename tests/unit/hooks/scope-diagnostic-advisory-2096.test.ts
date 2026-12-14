@@ -149,8 +149,10 @@ describe('issue #2096 direct scope diagnostic advisories', () => {
 	// message must read "expired while idle" with its own timestamp.
 	test('lapsed in-window generation with a pending deny reports the idle expiry', async () => {
 		// Frozen so the fixture's "5 minutes ago / an hour before that"
-		// arithmetic is exact and the file carries no raw clock read
-		// (check:test-clock).
+		// arithmetic is exact: every Date.now() in this file — the fixture
+		// stamps and the formatter's own now — reads the same fixed instant.
+		// check:test-clock passes on the freezeClock reference, not on an
+		// absence of clock reads (F-016).
 		const restoreClock = freezeClock({ fixedNow: 1_800_000_000_000 });
 		try {
 			ensureAgentSession('coder-idle', 'coder', directory);

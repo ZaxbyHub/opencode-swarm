@@ -30,21 +30,75 @@ export function formatScopeResolutionDiagnostic(input: {
 		return `SCOPE_BINDING_AMBIGUOUS: ${input.resolution.totalCandidates} exact live generations match task ${task} and session ${session}; candidates ${candidateSummary(input.resolution)}. ACTION[architect]: call declare_scope with replace_existing=true for this task/workspace, then dispatch a new Task call.`;
 	}
 	if (input.resolution.status === 'expired') {
-		const lastExpiry = Math.max(
-			...input.resolution.candidates.map((candidate) => candidate.expiresAt),
-		);
-		const expiredAt = Number.isFinite(lastExpiry)
-			? new Date(lastExpiry).toISOString()
-			: 'unknown';
-		// An over-age candidate can carry a FUTURE lease (the age cap fires
-		// before expiresAt); calling that "expired while idle" with a future
-		// timestamp contradicts itself. Name the actual cause instead.
-		const pastCap = input.resolution.candidates.some((candidate) =>
-			isScopeBindingPastAgeCeiling(candidate),
-		);
-		const cause = pastCap
-			? `exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); leaseExpiresAt=${expiredAt}`
-			: `expired while idle; expiredAt=${expiredAt}`;
+		const { candidates, totalCandidates } = input.resolution;
+		const iso = (milliseconds: number): string =>
+			Number.isFinite(milliseconds)
+				? new Date(milliseconds).toISOString()
+				: 'unknown';
+		// F-014: prefer the resolver's age-cap facts computed over the FULL
+		// expired set; the candidates array carries only the first 8 shown.
+		// Fall back to the shown slice for resolutions built without them.
+		const ageCaps = input.resolution.ageCaps ?? {
+			count: candidates.filter((candidate) =>
+				isScopeBindingPastAgeCeiling(candidate),
+			).length,
+			maxLeaseExpiresAt: Number.NaN,
+		};
+		const overAgeLease = Number.isFinite(ageCaps.maxLeaseExpiresAt)
+			? ageCaps.maxLeaseExpiresAt
+			: Math.max(
+					...candidates
+						.filter((candidate) => isScopeBindingPastAgeCeiling(candidate))
+						.map((candidate) => candidate.expiresAt),
+				);
+		let cause: string;
+		if (totalCandidates > 0 && ageCaps.count === totalCandidates) {
+			// Every expired candidate is over-age. An over-age candidate can
+			// carry a FUTURE lease (the age cap fires before expiresAt);
+			// calling that "expired while idle" with a future timestamp
+			// contradicts itself. Name the actual cause instead. Wording is
+			// kept byte-stable for the F-021 test pin.
+			cause = `exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); leaseExpiresAt=${iso(overAgeLease)}`;
+		} else if (ageCaps.count > 0) {
+			// F-001/F-007: a MIXED set (some over-age, some idle-lapsed or
+			// pending). Name the cap for the over-age subset only, with THAT
+			// subset's lease — never one candidate's cause or deadline
+			// attributed to the whole result.
+			cause = `expired; ${ageCaps.count} of ${totalCandidates} candidates exceeded the declaration age cap (MAX_SCOPE_BINDING_AGE_MS); leaseExpiresAt=${iso(overAgeLease)}`;
+		} else {
+			// F-012/R1: active-lease facts also come from the FULL set — the
+			// shown slice alone can miss a future lease past index 8, and a
+			// shown mix of lapsed and active candidates must not be reported
+			// as one whole-set cause.
+			const active = input.resolution.activeLeases ?? {
+				count: candidates.filter(
+					(candidate) => candidate.expiresAt > Date.now(),
+				).length,
+				maxLeaseExpiresAt: Number.NaN,
+			};
+			const activeMax = Number.isFinite(active.maxLeaseExpiresAt)
+				? active.maxLeaseExpiresAt
+				: Math.max(
+						...candidates
+							.filter((candidate) => candidate.expiresAt > Date.now())
+							.map((candidate) => candidate.expiresAt),
+					);
+			if (totalCandidates > 0 && active.count === totalCandidates) {
+				// Every expired candidate still holds its lease: admission-
+				// pending deny evidence or a deny overlay put it here.
+				// "Expired while idle" with a future timestamp would
+				// contradict itself.
+				cause = `denied while its lease is still active; leaseExpiresAt=${iso(activeMax)}`;
+			} else if (active.count > 0) {
+				// Mixed set: some lapsed, some still active — name the subset.
+				cause = `expired; ${active.count} of ${totalCandidates} candidates still hold an active lease (deny-ledger entry); leaseExpiresAt=${iso(activeMax)}`;
+			} else {
+				const lastExpiry = Math.max(
+					...candidates.map((candidate) => candidate.expiresAt),
+				);
+				cause = `expired while idle; expiredAt=${iso(lastExpiry)}`;
+			}
+		}
 		return `SCOPE_BINDING_EXPIRED: the exact generation for task ${task} and session ${session} ${cause}; candidates ${candidateSummary(input.resolution)}. ACTION[architect]: call declare_scope with replace_existing=true for this task/workspace, then dispatch a new Task call.`;
 	}
 	if (input.resolution.status === 'overloaded') {
