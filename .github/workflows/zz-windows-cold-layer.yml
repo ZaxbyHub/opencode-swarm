@@ -1,0 +1,46 @@
+# Branch-only diagnostic: qualify the cold-layer gate on a disposable hosted VM.
+name: Windows cold-layer capability canary
+on:
+  push:
+    branches: [ci/windows-cold-layer-capability]
+    paths: [.github/workflows/zz-windows-cold-layer.yml]
+permissions:
+  contents: read
+jobs:
+  verify-cold-layers:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      BASE_IMAGE: mcr.microsoft.com/windows/servercore@sha256:0b20e2a69f6596cccca3921b52c6d7c3590fe462885b33c9b2e65f5205357764
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - name: Prove an empty local Docker store and pull both base layers
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted') { throw 'Refusing cache operations outside a GitHub-hosted VM' }
+          $endpoint = docker context inspect default --format '{{.Endpoints.docker.Host}}'
+          if ($LASTEXITCODE -ne 0 -or $endpoint -cne 'npipe:////./pipe/docker_engine') { throw 'Expected local Docker named pipe' }
+          if ($env:DOCKER_HOST -or $env:DOCKER_CONTEXT) { throw 'Unexpected Docker environment override' }
+          $engine = docker --context default info --format '{{.OSType}}/{{.Driver}}'
+          if ($LASTEXITCODE -ne 0 -or $engine -cne 'windows/windowsfilter') { throw 'Expected Windows local layer store' }
+          $containerIds = @(docker --context default ps -aq)
+          if ($LASTEXITCODE -ne 0 -or $containerIds.Count) { throw 'Refusing to clear a Docker graph with existing containers' }
+          docker --context default builder prune --all --force
+          if ($LASTEXITCODE -ne 0) { throw 'Build cache cleanup failed' }
+          docker --context default image prune --all --force
+          if ($LASTEXITCODE -ne 0) { throw 'Preloaded images cleanup failed' }
+          $imageIds = @(docker --context default image ls -aq)
+          if ($LASTEXITCODE -ne 0 -or $imageIds.Count) { throw 'Docker image graph is not empty' }
+          $buildCache = docker --context default system df --format '{{if eq .Type "Build Cache"}}{{.TotalCount}}{{end}}'
+          if ($LASTEXITCODE -ne 0 -or ($buildCache | Where-Object { $_ }) -cne '0') { throw 'Cannot prove build cache is empty' }
+          Write-Host 'cold_before_pull: containers=0 images=0 build_cache=0'
+          $output = @(docker --context default pull $env:BASE_IMAGE 2>&1)
+          $pullExit = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($pullExit -ne 0) { throw 'Pinned base pull did not complete' }
+          if ($output -match 'Already exists|Already present|up to date' -or @($output -match '^\w+: Pull complete\s*$').Count -ne 2) { throw 'Expected a fresh pull of both pinned base layers' }
+          docker --context default run --rm --isolation=process $env:BASE_IMAGE cmd.exe /d /c ver
+          if ($LASTEXITCODE -ne 0) { throw 'Cold-pulled base failed to start' }
