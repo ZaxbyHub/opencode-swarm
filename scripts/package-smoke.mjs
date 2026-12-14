@@ -379,7 +379,12 @@ export function buildHomebrewStagedLayoutFromExtracted({
 export async function simulateHomebrewStagedLayout(tarball, installDir, stagedDir) {
 	const extractDir = path.join(stagedDir, 'extract');
 	mkdirSync(extractDir, { recursive: true });
-	runCommand('tar', ['-xzf', tarball, '-C', extractDir]);
+	// GNU tar interprets the drive colon of an absolute Windows archive as a
+	// remote host separator. Use a local archive name for both tar implementations.
+	const archive = path.resolve(tarball);
+	runCommand('tar', ['-xzf', `./${path.basename(archive)}`, '-C', path.resolve(extractDir)], {
+		cwd: path.dirname(archive),
+	});
 	const libexec = buildHomebrewStagedLayoutFromExtracted({
 		packageDir: path.join(extractDir, 'package'),
 		nodeModulesSource: path.join(installDir, 'node_modules'),
