@@ -1,0 +1,76 @@
+# Branch-only diagnostic. Not the release workflow or a matrix acceptance run.
+name: Windows container capability canary
+on:
+  push:
+    branches: [ci/windows-container-capability]
+    paths: [.github/workflows/zz-windows-container-capability.yml]
+permissions:
+  contents: read
+jobs:
+  sandbox-canary:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      BASE_IMAGE: mcr.microsoft.com/windows/servercore@sha256:0b20e2a69f6596cccca3921b52c6d7c3590fe462885b33c9b2e65f5205357764
+      RUST_VERSION: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check base preloading and prove a no-cache image build and start
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dockerOS = docker info --format '{{.OSType}}'
+          if ($LASTEXITCODE -ne 0 -or $dockerOS -cne 'windows') { throw 'Expected a Windows Docker daemon' }
+          $hostBuild = [Environment]::OSVersion.Version.Build
+          if ($hostBuild -ne 20348) { throw "Unexpected Windows host build: $hostBuild" }
+          $context = Join-Path $env:RUNNER_TEMP 'win-container-cold'
+          New-Item -ItemType Directory -Path $context -ErrorAction Stop | Out-Null
+          docker image inspect $env:BASE_IMAGE *> $null
+          $baseWasPreloaded = $LASTEXITCODE -eq 0
+          "base_present_before_pull=$baseWasPreloaded"
+          docker pull $env:BASE_IMAGE
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned base pull failed' }
+          "FROM $env:BASE_IMAGE" | Set-Content (Join-Path $context 'Dockerfile') -Encoding ascii
+          $env:DOCKER_BUILDKIT = '0'
+          docker build --pull --no-cache --isolation=process -t swarm-ci-cold-canary:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'No-cache Windows image build failed' }
+          docker run --rm --isolation=process swarm-ci-cold-canary:local cmd.exe /d /c ver
+          if ($LASTEXITCODE -ne 0) { throw 'Windows container failed to start' }
+          docker image inspect swarm-ci-cold-canary:local --format 'id={{.Id}} windows={{.OsVersion}} platform={{.Os}}/{{.Architecture}}'
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to read image identity' }
+      - name: Compile baseline Rust test artifacts on the disposable hosted VM
+        shell: pwsh
+        working-directory: runners/swarm-sandbox-runner
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust setup failed' }
+          $toolchain = '+' + $env:RUST_VERSION
+          rustc $toolchain --version
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned Rust is unavailable' }
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          $messages = cargo $toolchain test --all-targets --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { throw 'Native Rust test compilation failed' }
+          $artifacts = @($messages | ForEach-Object { ConvertFrom-Json -InputObject $_ } | Where-Object { $_.reason -ceq 'compiler-artifact' -and $_.profile.test -eq $true -and $_.executable })
+          $expected = @('swarm_sandbox_runner','swarm-sandbox-runner','integration_app_container','integration_job_object','integration_probe','integration_restricted_token','integration_temp_cap')
+          if ($artifacts.Count -ne $expected.Count -or @(Compare-Object $expected @($artifacts | ForEach-Object { $_.target.name }) -CaseSensitive).Count) { throw 'Missing or unexpected Rust test executable' }
+          $context = Join-Path $env:RUNNER_TEMP 'win-container-rust'
+          New-Item -ItemType Directory -Path $context -ErrorAction Stop | Out-Null
+          foreach ($artifact in $artifacts) { Copy-Item -LiteralPath $artifact.executable -Destination (Join-Path $context ($artifact.target.name + '.exe')) }
+          [IO.File]::WriteAllText((Join-Path $context 'Dockerfile'), "FROM $env:BASE_IMAGE`nWORKDIR C:/canary`nCOPY *.exe ./`nUSER ContainerUser`n")
+      - name: Run every Rust test executable in the Windows container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $context = Join-Path $env:RUNNER_TEMP 'win-container-rust'
+          $env:DOCKER_BUILDKIT = '0'
+          docker build --isolation=process -t swarm-ci-rust-canary:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Rust fixture image build failed' }
+          $expected = @('swarm_sandbox_runner','swarm-sandbox-runner','integration_app_container','integration_job_object','integration_probe','integration_restricted_token','integration_temp_cap')
+          foreach ($target in $expected) {
+            "rust_test_target=$target isolation=process"
+            docker run --rm --isolation=process swarm-ci-rust-canary:local "C:/canary/$target.exe" --nocapture
+            if ($LASTEXITCODE -ne 0) { throw "Rust sandbox test failed in container: $target" }
+          }
