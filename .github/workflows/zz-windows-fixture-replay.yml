@@ -1,0 +1,45 @@
+# Diagnostic only. None of these jobs counts as a full Windows matrix attempt.
+name: Windows remaining fixture replay
+on:
+  push:
+    branches: [ci/windows-container-fixture-replay]
+    paths: [.github/workflows/zz-windows-fixture-replay.yml]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the candidate Bun image
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $context = Join-Path $env:RUNNER_TEMP 'windows-triage-context'
+          ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          if ($LASTEXITCODE -ne 0) { throw 'Staging failed' }
+          docker build --pull --no-cache --isolation=process -t swarm-ci-triage:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
+      - name: Replay the three files still failing in Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(
+            'tests/integration/cross-process-port-binding.cross-platform.test.ts',
+            'tests/unit/hooks/system-enhancer-budget-ledger-finally.test.ts',
+            'tests/unit/skills/retrospective-extractor.test.ts'
+          )
+          $failed = @()
+          foreach ($file in $files) {
+            docker run --rm --isolation=process -e CI=true swarm-ci-triage:local bun.exe --smol --preload C:/swarm/scripts/ci/bun-32056-keepalive.ts test "C:/swarm/$file" --timeout 120000
+            $rc = $LASTEXITCODE
+            Write-Host "triage_native_exit=$rc file=$file"
+            if ($rc -ne 0) { $failed += $file }
+          }
+          if ($failed.Count) { throw ('Failed native commands: ' + ($failed -join ', ')) }
