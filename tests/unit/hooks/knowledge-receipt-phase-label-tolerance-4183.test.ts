@@ -188,3 +188,69 @@ describe('knowledge_receipt phase-label tolerance (#4183) — base parity and fe
 		}
 	});
 });
+
+describe('knowledge_receipt phase-label tolerance (#4183) — id parsing edges', () => {
+	test('the membership explicit phase_id wins over an unparsable stored label: bare "3" commits', async () => {
+		const dir = scratch();
+		await seedMembership(dir, { phase_id: 3, phase: 'repair re-evaluation' });
+		const batch = await fileReceipt(dir, '3');
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(1);
+		}
+	});
+
+	test('the membership explicit phase_id wins over a skewed stored label: phase_id 3 labelled "Phase 4" rejects bare "4"', async () => {
+		const dir = scratch();
+		await seedMembership(dir, {
+			phase_id: 3,
+			phase: 'Phase 4: Skewed [PENDING]',
+		});
+		const batch = await fileReceipt(dir, '4');
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(0);
+		}
+	});
+
+	test.each([
+		' 3 ',
+		'\t3',
+		'3\n',
+	])('surrounding whitespace %j is trimmed and commits', async (phase) => {
+		const dir = scratch();
+		await seedMembership(dir, { phase_id: 3 });
+		const batch = await fileReceipt(dir, phase);
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(1);
+		}
+	});
+
+	test.each([
+		'3.',
+		'3e0',
+		'0x3',
+		'+3',
+		'-3',
+		'x3',
+		'0',
+		'03x',
+	])('non-decimal form %j is not id-equivalent and rejects wrong_phase', async (phase) => {
+		const dir = scratch();
+		await seedMembership(dir, { phase_id: 3 });
+		const batch = await fileReceipt(dir, phase);
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(0);
+		}
+	});
+});

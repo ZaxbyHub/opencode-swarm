@@ -14,15 +14,16 @@ instead of failing `wrong_phase` (#4183).
   cannot be attributed to another phase.
 - The membership's id comes from its explicit `phase_id`, or is parsed from
   its stored label when there is none.
-- The short form is accepted only when the caller passes no `phase_id`. When
-  a `phase_id` is given, it decides the match on its own, as before.
+- The short form is accepted only when the caller passes no `phase_id`.
+  Callers that pass an explicit `phase_id` (internal only; the receipt tool
+  has no such argument) keep the existing matching rules unchanged.
 
 ## Caveats
 
-- `no_relevant_knowledge` receipts are unchanged. A re-filing is compared
-  exactly against the phase recorded by the first filing, so re-filing `"3"`
-  after `"Phase 3: <name>"` still rejects `wrong_phase`. File the same phase
-  string both times.
+- `no_relevant_knowledge` receipts filed without a trace id (the `none`
+  sentinel) are unchanged. A re-filing is compared exactly against the phase
+  recorded by the first filing, so re-filing `"3"` after `"Phase 3: <name>"`
+  still rejects `wrong_phase`. File the same phase string both times.
 
 ## Why
 
