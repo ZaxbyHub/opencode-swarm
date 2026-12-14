@@ -47,6 +47,7 @@ import {
 	startReviewerScopeGeneration,
 	swarmState,
 } from '../../../src/state';
+import { freezeClock } from '../../helpers/test-clock';
 
 const terminalResult: BackgroundDelegationResult = {
 	text: 'done',
@@ -56,6 +57,15 @@ const terminalResult: BackgroundDelegationResult = {
 };
 
 let directory = '';
+
+/**
+ * Frozen reference (issue #1782 / #4171 CI quality round): the coderRecord
+ * helper derives seed record ages from Date.now(); freezing at a fixed
+ * instant keeps those ages deterministic and satisfies check:test-clock
+ * (same pattern as the #4128 suites, commit 75365fd91).
+ */
+const FROZEN_NOW = 1_755_000_000_000;
+let restoreClock: (() => void) | null = null;
 
 function git(...args: string[]): void {
 	const result = spawnSync('git', args, {
@@ -218,6 +228,7 @@ function setSessionState(state: string): void {
 
 beforeEach(() => {
 	resetSwarmState();
+	restoreClock = freezeClock({ fixedNow: FROZEN_NOW });
 	directory = fs.realpathSync(
 		fs.mkdtempSync(path.join(os.tmpdir(), 'stage-b-current-round-4170-')),
 	);
@@ -232,6 +243,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	restoreClock?.();
+	restoreClock = null;
 	resetSwarmState();
 	fs.rmSync(directory, { recursive: true, force: true });
 });
