@@ -256,7 +256,7 @@ validate_manifest() {
     *$'\r'*) problem="header" ;;
     *) problem="$(awk -F '\t' -v allow_conflicts="$allow_conflicts" -v allow_legacy_format_only="$allow_legacy_format_only" '
     NR == 1 {
-      if ($0 !~ /^# issue-tracer checkpoint manifest v[12] rows=[0-9]+$/) { bad = "header"; exit }
+      if ($0 !~ /^# issue-tracer checkpoint manifest v[123] rows=[0-9]+$/) { bad = "header"; exit }
       declared = $0
       sub(/^.*rows=/, "", declared)
       declared = declared + 0
@@ -315,7 +315,7 @@ validate_manifest() {
       counts="${problem#count }"
       echo "repro-check: checkpoint manifest header records ${counts%% *} rows, found ${counts#* } (rows deleted or truncated)" >&2
       ;;
-    *) echo "repro-check: invalid manifest header (expected version 1 or 2 and row count on line 1)" >&2 ;;
+    *) echo "repro-check: invalid manifest header (expected version 1, 2, or 3 and row count on line 1)" >&2 ;;
   esac
   exit 2
 }
@@ -725,7 +725,7 @@ verify_manifest_semantics() {
 
 do_checkpoint() (
   local reason="-" check_id="" argv="" expect="" base="" path manifest seq=0 kind mode blob row
-  local candidate original="" table="" checked
+  local candidate original="" table="" checked manifest_version=2 manifest_header=""
   local paths=() rows=()
   trace_dir=""; slug=""
   while [ "$#" -gt 0 ]; do
@@ -806,10 +806,20 @@ do_checkpoint() (
   if trace_path_safe "$trace_dir/02-reproduction.md" file; then
     table="$(acceptance_rows)" || { echo "repro-check: invalid acceptance table for replay generation" >&2; exit 2; }
   fi
+  # Keep historical canonical drivers byte-compatible. Once a checkpoint
+  # uses a portable driver, its format must survive a later layout change.
+  if [ -n "$original" ]; then
+    IFS= read -r manifest_header < "$manifest" || [ -n "$manifest_header" ]
+  fi
+  if [[ "$manifest_header" == '# issue-tracer checkpoint manifest v3 rows='* ]] ||
+     ! repo_file_safe '.opencode/skills/issue-tracer/scripts/repro-check.sh' ||
+     [ ! -r "$root_real/.opencode/skills/issue-tracer/scripts/repro-check.sh" ]; then
+    manifest_version=3
+  fi
   candidate="$(mktemp "$trace_dir/repro/.checkpoint-manifest.XXXXXX")"
   trap 'rm -f -- "$candidate"' EXIT
   {
-    printf '# issue-tracer checkpoint manifest v2 rows=%s\n' "$seq"
+    printf '# issue-tracer checkpoint manifest v%s rows=%s\n' "$manifest_version" "$seq"
     if [ -n "$original" ]; then awk 'NR > 1' "$manifest"; fi
     printf '%s\n' "${rows[@]}"
   } >"$candidate"
