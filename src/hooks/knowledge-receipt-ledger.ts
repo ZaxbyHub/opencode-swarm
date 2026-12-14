@@ -3384,12 +3384,22 @@ export async function validateAndCommitTerminalBatch(
 			}
 			if (
 				input.phase !== undefined &&
-				!membershipMatchesPhaseIdentity(membership, input.phase, input.phase_id) &&
+				!membershipMatchesPhaseIdentity(
+					membership,
+					input.phase,
+					input.phase_id,
+				) &&
 				// #4183: the tool path can never supply phase_id (the receipt
 				// tool has no such argument), so the verbatim arm alone decided.
 				// Accept an id-equivalent short form ("3"/"Phase 3") against the
 				// membership's stable id; id-unequal labels still reject below.
-				!receiptPhaseLabelIdEquivalent(input.phase, membership)
+				// Only when the caller supplied NO phase_id: an explicit id is
+				// authoritative for the #2947 id-first arm, and a label that
+				// disagrees with it must not re-open the match.
+				!(
+					input.phase_id === undefined &&
+					receiptPhaseLabelIdEquivalent(input.phase, membership)
+				)
 			) {
 				rejected.push({ entry_id: item.entry_id, reason: 'wrong_phase' });
 				continue;

@@ -44,11 +44,16 @@ async function seedMembership(
 	expect(committed.ok).toBe(true);
 }
 
-async function fileReceipt(dir: string, phase: string | undefined) {
+async function fileReceipt(
+	dir: string,
+	phase: string | undefined,
+	phase_id?: number,
+) {
 	return validateAndCommitTerminalBatch(dir, {
 		trace_id: 't1',
 		session_id: 's1',
 		...(phase !== undefined ? { phase } : {}),
+		...(phase_id !== undefined ? { phase_id } : {}),
 		items: [
 			{
 				entry_id: 'e1',
@@ -124,7 +129,9 @@ describe('knowledge_receipt phase-label tolerance (#4183) — base parity and fe
 		const batch = await fileReceipt(dir, '4');
 		expect(batch.ok).toBe(true);
 		if (batch.ok) {
-			expect(batch.rejected).toEqual([{ entry_id: 'e1', reason: 'wrong_phase' }]);
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
 			expect(batch.committed.length + batch.idempotent.length).toBe(0);
 		}
 	});
@@ -135,7 +142,9 @@ describe('knowledge_receipt phase-label tolerance (#4183) — base parity and fe
 		const batch = await fileReceipt(dir, 'Phase 4: Other [PENDING]');
 		expect(batch.ok).toBe(true);
 		if (batch.ok) {
-			expect(batch.rejected).toEqual([{ entry_id: 'e1', reason: 'wrong_phase' }]);
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
 			expect(batch.committed.length + batch.idempotent.length).toBe(0);
 		}
 	});
@@ -146,7 +155,35 @@ describe('knowledge_receipt phase-label tolerance (#4183) — base parity and fe
 		const batch = await fileReceipt(dir, 'mainstream-audit');
 		expect(batch.ok).toBe(true);
 		if (batch.ok) {
-			expect(batch.rejected).toEqual([{ entry_id: 'e1', reason: 'wrong_phase' }]);
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(0);
+		}
+	});
+
+	test('a membership with no phase_id and an unparsable label never matches an unparsable filing (no undefined === undefined acceptance)', async () => {
+		const dir = scratch();
+		await seedMembership(dir, { phase: 'repair re-evaluation' });
+		const batch = await fileReceipt(dir, 'mainstream-audit');
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
+			expect(batch.committed.length + batch.idempotent.length).toBe(0);
+		}
+	});
+
+	test('an explicit phase_id that disagrees with the membership still rejects, even when the label parses to the membership id', async () => {
+		const dir = scratch();
+		await seedMembership(dir, { phase_id: 3 });
+		const batch = await fileReceipt(dir, 'Phase 3: Other [PENDING]', 4);
+		expect(batch.ok).toBe(true);
+		if (batch.ok) {
+			expect(batch.rejected).toEqual([
+				{ entry_id: 'e1', reason: 'wrong_phase' },
+			]);
 			expect(batch.committed.length + batch.idempotent.length).toBe(0);
 		}
 	});
