@@ -1,0 +1,110 @@
+name: Windows container smoke parity diagnostic
+on:
+  push:
+    branches: [ci/windows-container-smoke-parity]
+    paths: [.github/workflows/zz-windows-smoke-parity.yml]
+permissions:
+  contents: read
+jobs:
+  windows-container:
+    name: Windows container (${{ matrix.lane }})
+    runs-on: windows-2022
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [checks]
+    env:
+      DOCKER_BUILDKIT: '0'
+      CI_LANE: ${{ matrix.lane }}
+      SWARM_CI_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # Required-check contract tests resolve historical capture blobs.
+          fetch-depth: 0
+      - name: Build the pinned image using the checked-out source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $kind = if ($env:CI_LANE -ceq 'rust') { 'rust' } else { 'bun' }
+          $context = Join-Path $env:RUNNER_TEMP 'swarm-windows-context'
+          if ($kind -ceq 'rust') {
+            ./scripts/ci/windows-container/prepare-rust.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          } else {
+            ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows build input staging failed' }
+          docker build --pull --no-cache --isolation=process -t swarm-ci-win:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Native Windows container build failed' }
+          docker image inspect swarm-ci-win:local --format 'image={{.Id}} os={{.Os}}/{{.Architecture}} windows={{.OsVersion}}'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not attest the image identity' }
+      - name: Execute the Windows CI suite in the built container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          switch -Regex -CaseSensitive ($env:CI_LANE) {
+            '^unit-[1-6]$' {
+              $n = $env:CI_LANE.Substring(5)
+              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts unit $n
+            }
+            '^(integration|checks)$' {
+              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts $env:CI_LANE
+            }
+            '^rust$' {
+              docker run --rm --isolation=process swarm-ci-win:local cargo.exe test --locked --all-targets -- --nocapture
+            }
+            default { throw 'Unknown Windows CI lane' }
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Native Windows CI step failed: $env:CI_LANE (exit $LASTEXITCODE)" }
+      - name: Test the full Node CLI suite in the container
+        if: matrix.lane == 'checks'
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process --workdir C:/swarm/scripts/swarm-model swarm-ci-win:local node.exe --test
+          if ($LASTEXITCODE -ne 0) { throw 'Native Node CLI suite failed' }
+      - name: Verify the Pester-dependent test really ran
+        shell: pwsh
+        run: |
+          $output = @(docker run --rm --isolation=process -e CI=true swarm-ci-win:local bun.exe test ./tests/unit/tools/test-runner.test.ts --timeout 120000 2>&1)
+          $rc = $LASTEXITCODE
+          $output | ForEach-Object { Write-Host $_ }
+          if ($rc -ne 0 -or !($output -match '\(pass\).*accepts direct test files for convention scope without source extensions')) { throw 'Pester-specific integration did not pass' }
+      - name: Verify Windows Node smoke parity in the container
+        if: matrix.lane == 'checks'
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e CI=true swarm-ci-win:local node.exe scripts/repro-2910-v2.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Node v2 startup contract failed' }
+          docker run --rm --isolation=process -e CI=true swarm-ci-win:local node.exe scripts/repro-2910-v2-host.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Real Node v2 host contract failed' }
+          docker run --rm --isolation=process -e CI=true -e REPRO_2670_REPS=2 swarm-ci-win:local node.exe scripts/repro-2670.mjs --ci
+          if ($LASTEXITCODE -ne 0) { throw 'Node startup and first-use latency contract failed' }
+      - name: Stage the exact in-container Rust build for packaging
+        if: matrix.lane == 'checks'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $context = Join-Path $env:RUNNER_TEMP 'swarm-packed-rust-context'
+          ./scripts/ci/windows-container/prepare-rust.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          if ($LASTEXITCODE -ne 0) { throw 'Packed runner input staging failed' }
+          docker build --pull --no-cache --isolation=process -t swarm-ci-packed-builder:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Packed runner in-container build failed' }
+          $overlay = Join-Path $env:RUNNER_TEMP 'swarm-packed-bun-context'
+          New-Item -ItemType Directory -Path $overlay | Out-Null
+          Copy-Item -LiteralPath scripts/ci/windows-container/Dockerfile.packed -Destination (Join-Path $overlay 'Dockerfile')
+          docker build --no-cache --isolation=process -t swarm-ci-packed:local $overlay
+          if ($LASTEXITCODE -ne 0) { throw 'Packed runner staging failed' }
+      - name: Test the packed Plugin and its shipped Rust executable in the container
+        if: matrix.lane == 'checks'
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e CI=true -e SWARM_PACKAGE_SMOKE_PROBE_WIN_X64=1 swarm-ci-packed:local bun.exe run package:smoke
+          if ($LASTEXITCODE -ne 0) { throw 'Native package smoke failed' }
+      - name: Probe the Rust binary built in the container
+        if: matrix.lane == 'rust'
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process swarm-ci-win:local C:/runner/target/release/swarm-sandbox-runner.exe --probe
+          if ($LASTEXITCODE -ne 0) { throw 'Native Rust probe failed' }
