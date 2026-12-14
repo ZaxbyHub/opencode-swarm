@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
 import {
 	parseBunCounts,
+	parseBunRowCounts,
 	partitionFiles,
 	verifyReceipts,
+	WINDOWS_CI_MAX_OUTPUT_BYTES,
 } from '../../../scripts/ci/windows-container/suite-receipts';
 
 test('Windows CI shards cover every tracked test file exactly once regardless of discovery order', () => {
@@ -57,11 +59,37 @@ test('Bun receipts require reconciled terminal test-case counts', () => {
 	);
 });
 
+test('Windows Bun capture retains terminal counts after a verbose prefix', () => {
+	expect(WINDOWS_CI_MAX_OUTPUT_BYTES).toBe(1_048_576);
+	const summary =
+		' 2 pass\n 0 fail\n 2 expect() calls\nRan 2 tests across 1 file. [18ms]\n';
+	const stdout = `${'x'.repeat(65_536)}\n${summary}`;
+	expect(
+		parseBunRowCounts({
+			file: 'tests/unit/verbose.test.ts',
+			argv: ['bun', 'test', 'tests/unit/verbose.test.ts'],
+			stdout,
+			stderr: '',
+		}),
+	).toEqual({ passed: 2, skipped: 0, todo: 0, total: 2, files: 1 });
+	expect(() =>
+		parseBunRowCounts({
+			file: 'tests/unit/verbose.test.ts',
+			argv: ['bun', 'test', 'tests/unit/verbose.test.ts'],
+			stdout: stdout.slice(0, 65_536),
+			stderr: '',
+		}),
+	).toThrow(/verbose\.test\.ts.*stdout=65536.*stderr=0/);
+});
+
 test('Windows container smoke commands and cold gate match their source contracts', () => {
 	type Step = { run?: string; env?: Record<string, string> };
 	type Workflow = { jobs: Record<string, { steps: Step[] }> };
 	const read = (rel: string) =>
 		readFileSync(new URL(`../../../${rel}`, import.meta.url), 'utf8');
+	expect(read('scripts/ci/windows-container/run-suite.ts')).toContain(
+		'maxOutputBytes: WINDOWS_CI_MAX_OUTPUT_BYTES',
+	);
 	const bare = (load(read('.github/workflows/ci.yml')) as Workflow).jobs.smoke
 		.steps;
 	const windows = (

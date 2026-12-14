@@ -1661,7 +1661,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/turbo/lean/evidence.ts', 'src/turbo/lean/integration.ts', 'src/turbo/lean/reviewer.ts', 'src/epic/phase-readiness.ts'],
 		writerCitations: [
-			'src/turbo/lean/evidence.ts:222 writeLaneEvidence / :275 writePhaseEvidence — atomic',
+			'src/turbo/lean/evidence.ts:232 writeLaneEvidence / :285 writePhaseEvidence — atomic',
 			'src/turbo/lean/integration.ts:403 writeCriticEvidence / src/turbo/lean/reviewer.ts:379 writeReviewerEvidence — atomic',
 			'src/epic/phase-readiness.ts:904 runEpicPhaseReview — one atomic evidence/{phase}/epic-phase-review.json per phase, overwritten on re-review',
 		],
@@ -2162,7 +2162,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/commands/rollback.ts — lifecycle-locked checkpoint projection publication with prior-byte compensation after authoritative re-root',
 			'src/commands/reset.ts — lifecycle-locked critical projection deletion with prior-byte compensation when authority cleanup aborts',
 		],
-		readerCitations: ['src/plan/manager.ts:832 loadPlan — full-file with auto-heal + ledger-replay fallback, async; :412 loadPlanJsonOnly'],
+		readerCitations: ['src/plan/manager.ts:836 loadPlan — full-file with auto-heal + ledger-replay fallback, async; :412 loadPlanJsonOnly'],
 		schemaVersion: 'plan schema (projections of the ledger)',
 		stateClass: 'derived-rebuildable',
 		privacyClass: 'content',

@@ -121,8 +121,8 @@ async function manifestHash(
 
 /**
  * Cache of input-dir → resolved-manifest-root plus a bounded directory
- * metadata trace. The trace proves the topology observed during the upward
- * walk is unchanged without re-enumerating directories on warm lookups.
+ * listing trace. Live listings prove the topology observed during the upward
+ * walk is unchanged without another metadata fanout on warm lookups.
  *
  * Cleared by `clearDispatchCache` along with the main cache.
  */
@@ -204,18 +204,13 @@ async function directoryFingerprint(
 		return null;
 	}
 }
-function fingerprintsMatch(
-	expected: DirectoryFingerprint,
-	actual: DirectoryFingerprint,
+function directoryEntriesMatch(
+	expected: ReadonlySet<string>,
+	actual: ReadonlySet<string>,
 ): boolean {
 	return (
-		expected.dev === actual.dev &&
-		expected.ino === actual.ino &&
 		expected.size === actual.size &&
-		expected.mtimeMs === actual.mtimeMs &&
-		expected.ctimeMs === actual.ctimeMs &&
-		expected.entries.size === actual.entries.size &&
-		[...expected.entries].every((entry) => actual.entries.has(entry))
+		[...expected].every((entry) => actual.has(entry))
 	);
 }
 
@@ -256,11 +251,17 @@ async function isManifestRootCacheEntryValid(
 	entry: ManifestRootCacheValue,
 ): Promise<boolean> {
 	for (const fingerprint of entry.trace) {
-		const current = await directoryFingerprint(
-			fingerprint.directory,
-			fingerprint.entries,
-		);
-		if (current === null || !fingerprintsMatch(fingerprint, current)) {
+		// Directory metadata alone is not a freshness proof on every supported
+		// filesystem. Re-read each live listing instead of validating the cached
+		// entries against themselves. One readdir per traced directory preserves
+		// the warm-path bound while detecting manifests added without an mtime
+		// or ctime change. The selected root's manifest hash separately detects
+		// same-listing content replacements.
+		const entries = await tryReadDirectoryAsync(fingerprint.directory);
+		if (
+			entries === null ||
+			!directoryEntriesMatch(fingerprint.entries, entries)
+		) {
 			return false;
 		}
 	}

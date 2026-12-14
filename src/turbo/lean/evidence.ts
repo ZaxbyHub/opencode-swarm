@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import { renameSyncWithRetry } from '../../utils/atomic-write';
 import { invalidateCachedArtifact } from '../../utils/swarm-artifact-cache';
 
 /**
@@ -187,7 +188,7 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	// Atomic write: temp file in same directory, then rename
 	const tempPath = path.join(
 		dir,
-		`.tmp-${process.pid}-${Date.now()}-${randomUUID()}.json`,
+		`.tmp-${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
 	);
 	let handle: fs.FileHandle | undefined;
 	try {
@@ -196,7 +197,7 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 		await handle.sync();
 		await handle.close();
 		handle = undefined;
-		await fs.rename(tempPath, filePath);
+		renameSyncWithRetry(tempPath, filePath);
 		invalidateCachedArtifact(filePath);
 	} catch (error) {
 		// Close only the handle owned by this attempt before removing its temp.

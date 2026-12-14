@@ -2,6 +2,31 @@ import { stripVTControlCharacters } from 'node:util';
 
 type Receipt = { file: string; status: string; exitCode: number | null; startedAt: string | null };
 
+export const WINDOWS_CI_MAX_OUTPUT_BYTES = 1_048_576;
+
+type BunRow = {
+	file: string;
+	argv: readonly string[];
+	stdout?: string;
+	stderr?: string;
+};
+
+/** Parse one fully drained row and name the evidence boundary on failure. */
+export function parseBunRowCounts(row: BunRow) {
+	const stdout = row.stdout ?? '';
+	const stderr = row.stderr ?? '';
+	const stream = /Ran \d+ tests? across /.test(stderr) ? stderr : stdout;
+	try {
+		return parseBunCounts(stream);
+	} catch (error) {
+		const detail = error instanceof Error ? error.message : String(error);
+		throw new Error(
+			`${row.file}: ${detail}; stdout=${stdout.length} stderr=${stderr.length}`,
+			{ cause: error },
+		);
+	}
+}
+
 export function partitionFiles(files: readonly string[], shard: number, count: number): string[] {
 	if (!Number.isSafeInteger(count) || !Number.isSafeInteger(shard) || shard < 1 || shard > count) {
 		throw new Error('invalid shard geometry');

@@ -18,6 +18,7 @@ import {
 	writeLaneEvidence,
 	writePhaseEvidence,
 } from '../../../../src/turbo/lean/evidence';
+import { _internals as atomicWriteInternals } from '../../../../src/utils/atomic-write';
 
 const PHASE = 1;
 
@@ -501,5 +502,42 @@ describe('Atomic write', () => {
 		const files = fs.readdirSync(evidenceDir);
 		const tempFiles = files.filter((f) => f.includes('.tmp.'));
 		expect(tempFiles).toHaveLength(0);
+	});
+
+	test('retries a transient Windows target lock without losing the new evidence', async () => {
+		const original: LaneEvidence = {
+			laneId: 'lane-retry',
+			taskIds: ['task-before'],
+			files: [],
+			status: 'completed',
+		};
+		await writeLaneEvidence(tmpDir, PHASE, original);
+		const replacement = { ...original, taskIds: ['task-after'] };
+		const realRename = atomicWriteInternals.renameSync;
+		let attempts = 0;
+		atomicWriteInternals.renameSync = (from, to) => {
+			attempts++;
+			if (attempts === 1) {
+				const error = Object.assign(
+					new Error('simulated Windows target lock'),
+					{
+						code: 'EPERM',
+					},
+				);
+				throw error;
+			}
+			return realRename(from, to);
+		};
+		try {
+			await expect(
+				writeLaneEvidence(tmpDir, PHASE, replacement),
+			).resolves.toBeUndefined();
+		} finally {
+			atomicWriteInternals.renameSync = realRename;
+		}
+		expect(attempts).toBe(2);
+		await expect(
+			readLaneEvidence(tmpDir, PHASE, original.laneId),
+		).resolves.toEqual(replacement);
 	});
 });

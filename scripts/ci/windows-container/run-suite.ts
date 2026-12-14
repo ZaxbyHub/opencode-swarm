@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { buildSurfaceItems, type ValidationSurface, validateRepository } from '../repository-validation';
-import { parseBunCounts, partitionFiles, verifyReceipts } from './suite-receipts';
+import {
+	parseBunRowCounts,
+	partitionFiles,
+	verifyReceipts,
+	WINDOWS_CI_MAX_OUTPUT_BYTES,
+} from './suite-receipts';
 
 const root = process.cwd();
 const unitFile = /^(?:src\/|tests\/(?:(?:unit|adversarial|architect|cli|tools|helpers)\/|[^/]+\.test\.ts$))/;
@@ -36,7 +41,7 @@ async function execute(
 		testTimeoutMs: 120_000,
 		perItemTimeoutMs: 180_000,
 		suiteTimeoutMs: 1_500_000,
-		maxOutputBytes: 65_536,
+		maxOutputBytes: WINDOWS_CI_MAX_OUTPUT_BYTES,
 	});
 	for (const row of result.results) {
 		if (row.status === 'passed' && row.exitCode === 0) continue;
@@ -58,13 +63,12 @@ async function execute(
 			}
 		}
 		if (row.argv[0] === 'bun' && row.argv.includes('test')) {
-			const stream = /Ran \d+ tests? across /.test(row.stderr ?? '') ? row.stderr : row.stdout;
-			const counts = parseBunCounts(stream ?? '');
+			const counts = parseBunRowCounts(row);
 			const file = relative(row.file);
 			if (row.kind === 'test' && counts.files !== 1) {
 				throw new Error(`Expected a single Bun file result: ${file}`);
 			}
-			if (file === 'tests/unit/tools/test-runner.test.ts' && !/\(pass\)[^\r\n]*accepts direct test files for convention scope without source extensions/.test(stream ?? '')) {
+			if (file === 'tests/unit/tools/test-runner.test.ts' && !/\(pass\)[^\r\n]*accepts direct test files for convention scope without source extensions/.test(`${row.stdout ?? ''}\n${row.stderr ?? ''}`)) {
 				throw new Error('Pester-dependent test did not run and pass');
 			}
 			console.log(JSON.stringify({ bunTestReceipt: file, ...counts }));

@@ -364,32 +364,34 @@ describe('language dispatch manifest-root cache capacity (#2489)', () => {
 		const cargoManifest = path.join(closerRoot, 'Cargo.toml');
 		fs.mkdirSync(sourceDir, { recursive: true });
 		fs.writeFileSync(path.join(packageRoot, 'package.json'), '{}');
-		const realStat = fs.promises.stat;
+		const realReaddir = fs.promises.readdir;
 
 		try {
 			expect((await pickBackend(sourceDir))?.id).toBe('typescript');
 			let createdAfterObservation = false;
-			const statSpy = spyOn(fs.promises, 'stat').mockImplementation((async (
-				file: fs.PathLike,
-				options?: Parameters<typeof fs.promises.stat>[1],
-			) => {
-				const result = await realStat(file, options);
-				if (
-					!createdAfterObservation &&
-					path.resolve(String(file)) === closerRoot
-				) {
-					createdAfterObservation = true;
-					fs.writeFileSync(cargoManifest, '[package]\nname = "worker"\n');
-				}
-				return result;
-			}) as typeof fs.promises.stat);
+			const readdirSpy = spyOn(fs.promises, 'readdir').mockImplementation(
+				(async (
+					file: fs.PathLike,
+					options?: Parameters<typeof fs.promises.readdir>[1],
+				) => {
+					const result = await realReaddir(file, options);
+					if (
+						!createdAfterObservation &&
+						path.resolve(String(file)) === closerRoot
+					) {
+						createdAfterObservation = true;
+						fs.writeFileSync(cargoManifest, '[package]\nname = "worker"\n');
+					}
+					return result;
+				}) as typeof fs.promises.readdir,
+			);
 			try {
 				// This lookup observed closerRoot before the mutation, so returning the
 				// warmed result is linearizable. The next lookup must see the new root.
 				expect((await pickBackend(sourceDir))?.id).toBe('typescript');
 				expect(createdAfterObservation).toBe(true);
 			} finally {
-				statSpy.mockRestore();
+				readdirSpy.mockRestore();
 			}
 			expect((await pickBackend(sourceDir))?.id).toBe('rust');
 		} finally {
