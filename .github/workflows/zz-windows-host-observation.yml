@@ -1,0 +1,33 @@
+# Diagnostic only; never count this as a qualification matrix run.
+name: Observe the pinned OpenCode Windows host
+on:
+  push:
+    branches: [ci/windows-container-host-observation]
+    paths: [.github/workflows/zz-windows-host-observation.yml]
+permissions:
+  contents: read
+jobs:
+  observe:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      DOCKER_BUILDKIT: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build the pinned Windows container
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $context = Join-Path $env:RUNNER_TEMP 'windows-host-observation-context'
+          ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
+          if ($LASTEXITCODE -ne 0) { throw 'Staging failed' }
+          docker build --pull --no-cache --isolation=process -t swarm-ci-observe:local $context
+          if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
+      - name: Observe the original 120-second standalone host smoke
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e CI=true -e SWARM_OBSERVE_WINDOWS_HOST=1 swarm-ci-observe:local node.exe scripts/repro-2910-v2-host.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Real Node v2 host contract failed' }

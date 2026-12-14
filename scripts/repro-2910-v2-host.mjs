@@ -39,7 +39,7 @@
  * every printed line; scratch cleanup is best-effort.
  */
 
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import {
 	closeSync,
 	existsSync,
@@ -207,7 +207,7 @@ function killTree(child) {
  * best-effort kill on every exit path. Captured output is home-path
  * redacted at read time and truncated to MAX_CAPTURE.
  */
-function run(argv, { cwd, env, timeoutMs }) {
+function run(argv, { cwd, env, timeoutMs, observe = false }) {
 	return new Promise((resolve) => {
 		const outPath = path.join(
 			os.tmpdir(),
@@ -230,6 +230,9 @@ function run(argv, { cwd, env, timeoutMs }) {
 		}
 		let killed = false;
 		let finished = false;
+		const observers = [];
+		const startedAt = performance.now();
+		const elapsed = () => Math.round(performance.now() - startedAt);
 		const closeAndCleanup = () => {
 			try {
 				closeSync(outFd);
@@ -255,6 +258,7 @@ function run(argv, { cwd, env, timeoutMs }) {
 		const finish = (code, note) => {
 			if (finished) return;
 			finished = true;
+			for (const observer of observers) clearTimeout(observer);
 			let out = '';
 			let err = note ?? '';
 			let outTail = '';
@@ -305,8 +309,28 @@ function run(argv, { cwd, env, timeoutMs }) {
 			finish(-1, `spawn failed: ${String(e)}`);
 			return;
 		}
+		if (observe) {
+			child.once('exit', (code, signal) => {
+				console.log('host_observer_exit=' + JSON.stringify({ pid: child.pid, code, signal, elapsedMs: elapsed() }));
+			});
+			for (const delay of [15_000, 100_000]) {
+				observers.push(setTimeout(() => {
+					const snapshotAt = elapsed();
+					const script = path.join(HERE, 'ci', 'windows-container', 'observe-opencode.ps1');
+					execFile('pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', script, '-RootProcessId', String(child.pid)],
+						{ timeout: 8_000, maxBuffer: 32_768, windowsHide: true }, (error, stdout) => {
+							let observation = null;
+							if (!error) {
+								try { observation = JSON.parse(stdout); } catch { /* unavailable */ }
+							}
+							console.log('host_observer_snapshot=' + JSON.stringify({ pid: child.pid, snapshotAt, observation }));
+						});
+				}, delay));
+			}
+		}
 		const timer = setTimeout(() => {
 			killed = true;
+			if (observe) console.log('host_observer_watchdog=' + JSON.stringify({ pid: child.pid, elapsedMs: elapsed(), exitCode: child.exitCode, signalCode: child.signalCode }));
 			killTree(child);
 		}, timeoutMs);
 		child.on('error', (e) => {
@@ -314,8 +338,9 @@ function run(argv, { cwd, env, timeoutMs }) {
 			killTree(child);
 			finish(-1, `spawn error: ${String(e)}`);
 		});
-		child.on('close', (code) => {
+		child.on('close', (code, signal) => {
 			clearTimeout(timer);
+			if (observe) console.log('host_observer_close=' + JSON.stringify({ pid: child.pid, code, signal, elapsedMs: elapsed() }));
 			killTree(child);
 			finish(code ?? -1);
 		});
@@ -674,6 +699,7 @@ async function main() {
 					cwd: proj,
 					env: childEnv(scratch, proj),
 					timeoutMs: RUN_TIMEOUT_MS,
+					observe: process.platform === 'win32' && process.env.SWARM_OBSERVE_WINDOWS_HOST === '1',
 				},
 			);
 			full = r.out + r.err;
