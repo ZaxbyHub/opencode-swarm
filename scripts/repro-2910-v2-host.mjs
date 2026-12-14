@@ -693,13 +693,17 @@ async function main() {
 		if (priorFailures.length === 0) {
 			// (c)+(d) Run the pinned host against the scratch project with
 			// fd-backed capture. The model reply is NOT part of the verdict.
+			const prompt = 'Reply with the single word: loaded';
+			const diagnostic = process.env.SWARM_OBSERVE_LOOPBACK_MODEL === '1'
+				? await import('./ci/windows-container/loopback-host-provider.mjs') : undefined;
+			const provider = await diagnostic?.startLoopbackProvider(proj, prompt);
 			const r = await run(
 				[
 					bin,
 					'run',
 					'--standalone',
 					'--print-logs',
-					'Reply with the single word: loaded',
+					prompt,
 				],
 				{
 					cwd: proj,
@@ -707,7 +711,15 @@ async function main() {
 					timeoutMs: RUN_TIMEOUT_MS,
 					observe: process.platform === 'win32' && process.env.SWARM_OBSERVE_WINDOWS_HOST === '1',
 				},
-			);
+			).finally(() => provider?.close());
+			if (provider) {
+				const counts = provider.counts();
+				const reply = r.out.includes(diagnostic.RESPONSE);
+				console.log(`host_loopback_model=${JSON.stringify({ ...counts, reply, nativeExit: r.code, timedOut: r.timedOut })}`);
+				if (r.code !== 0 || r.timedOut || counts.promptRequests < 1 || !reply) {
+					failures.push('loopback diagnostic did not prove a model turn and natural native exit');
+				}
+			}
 			full = r.out + r.err;
 			runTimedOut = r.timedOut;
 			runExitCode = r.code;

@@ -26,19 +26,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Staging failed' }
           docker build --pull --no-cache --isolation=process -t swarm-ci-observe:local $context
           if ($LASTEXITCODE -ne 0) { throw 'Image build failed' }
-      - name: Observe the original 120-second standalone host smoke
-        id: original
+      - name: Run the original 120-second standalone plugin smoke with a loopback model
         shell: pwsh
         run: |
-          docker run --rm --isolation=process -e CI=true -e SWARM_OBSERVE_WINDOWS_HOST=1 swarm-ci-observe:local node.exe scripts/repro-2910-v2-host.mjs
-          if ($LASTEXITCODE -ne 0) { throw 'Real Node v2 host contract failed' }
-      - name: Observe the identical host command without the local plugin shim
-        if: ${{ !cancelled() && (steps.original.outcome == 'success' || steps.original.outcome == 'failure') }}
-        shell: pwsh
-        run: |
-          $PSNativeCommandUseErrorActionPreference = $false
-          $control = @(docker run --rm --isolation=process -e CI=true -e SWARM_OBSERVE_WINDOWS_HOST=1 -e SWARM_OBSERVE_NO_SHIM=1 swarm-ci-observe:local node.exe scripts/repro-2910-v2-host.mjs 2>&1)
-          $rc = $LASTEXITCODE
-          $control | ForEach-Object { Write-Host $_ }
-          Write-Host "control_smoke_script_exit=$rc"
-          if ($rc -ne 1 -or !($control -match '^host_observer_close=') -or !($control -match '^host-load: banner=0 .*swarm-dir=0$')) { throw 'The no-shim control did not provide native close evidence without the plugin' }
+          docker run --rm --isolation=process -e CI=true -e SWARM_OBSERVE_WINDOWS_HOST=1 -e SWARM_OBSERVE_LOOPBACK_MODEL=1 swarm-ci-observe:local node.exe scripts/repro-2910-v2-host.mjs
+          if ($LASTEXITCODE -ne 0) { throw 'Real standalone host failed with the loopback model' }
