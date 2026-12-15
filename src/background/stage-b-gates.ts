@@ -340,6 +340,12 @@ export interface StageBIngestionResult {
 	 * proof was cleared, and the task remains Stage B eligible for
 	 * re-dispatch (issues #2756 / #4193). */
 	skipped?: boolean;
+	/** Why `skipped` is set, so the observer advisory can name the right
+	 * remedy: `tests_not_run` = the #2756 TESTED SKIPPED verdict (re-dispatch
+	 * the test gate); `capture_loss` = the #4193 empty captured body
+	 * (re-dispatch the gate that returned it). Undefined is treated as
+	 * `tests_not_run` (legacy shape). Never persisted. */
+	skipKind?: 'tests_not_run' | 'capture_loss';
 	reason?: string;
 }
 
@@ -1087,6 +1093,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 				ok: false,
 				consumed: true,
 				skipped: true,
+				skipKind: 'tests_not_run',
 				reason: `background ${stageBRole} skipped task ${taskId} — tests not run; re-dispatch the test gate (task stays Stage B eligible; reviewer proof preserved)`,
 			};
 		}
@@ -1109,7 +1116,8 @@ export async function ingestBackgroundStageBCompletion(args: {
 				ok: false,
 				consumed: true,
 				skipped: true,
-				reason: `background ${stageBRole} returned an empty captured result for task ${taskId} — the session's verdict did not reach the delegation terminal (capture loss, not a content verdict); re-dispatch the gate (task stays Stage B eligible; sibling gate proofs preserved)`,
+				skipKind: 'capture_loss',
+				reason: `background ${stageBRole} returned an empty captured result for task ${taskId} (capture loss, chars=${args.result.chars ?? 0}) — no verdict booked`,
 			};
 		}
 		if (stageBRole && verdict !== 'pass') {

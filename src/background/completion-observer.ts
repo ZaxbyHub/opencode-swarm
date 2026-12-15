@@ -1844,7 +1844,9 @@ export function createBackgroundCompletionObserver(opts: {
 						};
 						const outcomeMessage = applied.skipped
 							? withReason(
-									'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
+									applied.skipKind === 'capture_loss'
+										? `skipped (empty captured result — capture loss, not a content verdict) — re-dispatch the ${record.normalizedAgent} gate; sibling gate proofs preserved; task remains Stage B eligible`
+										: 'skipped (tests not run) — re-dispatch the test gate; reviewer proof preserved; task remains Stage B eligible',
 								)
 							: legacyTransferPending
 								? 'ingestion failed; legacy coder settlement transfer is pending; durable reconciliation will retry'
@@ -1962,7 +1964,7 @@ export function createBackgroundCompletionObserver(opts: {
 								? 'ingestion consumed without a provable semantic outcome (legacy record); fail-closed — not treated as success'
 								: persistedOutcome.kind === 'skipped'
 									? withReplayReason(
-											'skipped (durable semantic outcome preserved across replay) — re-dispatch the test gate; task remains Stage B eligible',
+											`skipped (durable semantic outcome preserved across replay) — re-dispatch the ${record.normalizedAgent === 'reviewer' ? 'reviewer' : 'test'} gate; task remains Stage B eligible`,
 										)
 									: persistedOutcome.kind === 'stale'
 										? withReplayReason(

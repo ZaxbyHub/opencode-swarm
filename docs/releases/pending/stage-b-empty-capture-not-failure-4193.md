@@ -5,7 +5,9 @@
 A Stage-B gate delegation (reviewer or test engineer) whose terminal result
 body is **empty** is no longer booked as a gate failure. The completion now
 returns the same retryable shape as a TESTED SKIPPED verdict (issue #2756):
-the record is consumed, the observer publishes a capture-loss advisory, no
+the record is consumed, the observer publishes a role-specific capture-loss
+advisory (it names the gate that returned the empty body and says the sibling
+gate proofs are preserved, instead of the TESTED SKIPPED "tests not run" text), no
 `stage_b_failed` transition fires, no gate proof is cleared, and the task
 stays Stage B eligible for a re-dispatch. Non-empty text without a parseable
 `[REVIEWED] | task-N | … |` / `[TESTED] | task-N | … |` line keeps the
@@ -37,17 +39,10 @@ real verdict was lost by the result capture on a long-running session (the
 field case) or the session produced no output at all — both infrastructure
 shapes, not code-content rejections.
 
-## Verification
+## Caveats
 
-- Regression matrix on `ingestBackgroundStageBCompletion`: reviewer empty
-  capture (the field shape, with a sibling TE proof booked — the receipt
-  must survive) and test engineer empty capture both return the skip shape
-  with no transition; non-empty unparseable text keeps the strict
-  `stage_b_failed` rejection.
-- Falsified via git-stash of the source fix: pre-fix exactly the two
-  empty-capture tests are red while the strict-rejection boundary stays
-  green; post-fix 3/3.
-- The 68-file stage-b + completion-observer families are green in per-file
-  isolation (two one-off flakes in `stage-b-coder-attribution` /
-  `stage-b-directory-scope-owner` reproduced 0-for-3 on re-runs and neither
-  file exercises an empty-text ingest — load artifacts, not regressions).
+- Repeated empty captures are not counted or escalated. Each re-dispatch is an
+  explicit architect action, the same as a repeated TESTED SKIPPED verdict.
+- A replayed terminal whose body was stripped is also consumed as a skip. That
+  is less destructive than before, when it was booked as a failure and deleted
+  the sibling gate's receipt.

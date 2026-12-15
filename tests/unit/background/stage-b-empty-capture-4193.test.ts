@@ -79,7 +79,10 @@ function stageBRecord(
 	};
 }
 
-async function ingest(agent: 'reviewer' | 'test_engineer', text: string) {
+async function ingest(
+	agent: 'reviewer' | 'test_engineer' | 'docs',
+	text: string | undefined,
+) {
 	return ingestBackgroundStageBCompletion({
 		directory,
 		record: stageBRecord(
@@ -89,7 +92,7 @@ async function ingest(agent: 'reviewer' | 'test_engineer', text: string) {
 		),
 		result: {
 			text,
-			chars: text.length,
+			chars: text?.length ?? 0,
 			truncated: false,
 			digest: `call-4193-${agent}:digest`,
 		},
@@ -180,7 +183,10 @@ describe('empty captured Stage B result is a capture loss, not a failure (#4193)
 		expect(outcome.skipped).toBe(true);
 		expect(outcome.consumed).toBe(true);
 		expect(outcome.ok).toBe(false);
+		expect(outcome.skipKind).toBe('capture_loss');
 		expect(outcome.reason ?? '').toMatch(/empty captured result/);
+		expect(outcome.reason ?? '').toMatch(/chars=0/);
+		expect((outcome.reason ?? '').length).toBeLessThan(160);
 		expect(outcome.reason ?? '').not.toMatch(/no valid structured verdict/);
 
 		const session = swarmState.agentSessions.get('parent-4193')!;
@@ -229,5 +235,33 @@ describe('empty captured Stage B result is a capture loss, not a failure (#4193)
 		const evidence = await readTaskEvidence(directory, TASK_ID);
 		expect(evidence?.workflow?.lastOutcome).toBe('stage_b_failed');
 		expect(evidence?.gates?.reviewer).toBeUndefined();
+	});
+
+	test.each([
+		['whitespace-only text', '  \n\t'],
+		['undefined text', undefined],
+	])('%s takes the capture-loss skip', async (_label, text) => {
+		await prepareTask(true);
+
+		const outcome = await ingest('reviewer', text);
+
+		expect(outcome.skipped).toBe(true);
+		expect(outcome.skipKind).toBe('capture_loss');
+		expect(outcome.consumed).toBe(true);
+		expect(outcome.ok).toBe(false);
+
+		const evidence = await readTaskEvidence(directory, TASK_ID);
+		expect(evidence?.workflow?.lastOutcome).not.toBe('stage_b_failed');
+		expect(evidence?.gates?.reviewer).toBeDefined();
+	});
+
+	test('a non-Stage-B gate-bearing role (docs) with empty text does NOT take the capture-loss skip', async () => {
+		await prepareTask(true);
+
+		const outcome = await ingest('docs', '');
+
+		expect(outcome.skipped).toBeUndefined();
+		expect(outcome.skipKind).toBeUndefined();
+		expect(outcome.reason ?? '').not.toMatch(/capture loss/);
 	});
 });
