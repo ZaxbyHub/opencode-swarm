@@ -1625,10 +1625,7 @@ export async function executeSavePlan(
 			for (const priorTask of priorPhase.tasks) {
 				// A finished end made a prior forward edge harmless; if a reset
 				// reopens it, the edge must not be exempt.
-				if (
-					priorTask.status === 'completed' ||
-					priorTask.status === 'closed'
-				) {
+				if (priorTask.status === 'completed' || priorTask.status === 'closed') {
 					continue;
 				}
 				priorRank.set(priorTask.id, priorRanks[pi]);
