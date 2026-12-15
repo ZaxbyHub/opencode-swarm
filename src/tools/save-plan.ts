@@ -1645,7 +1645,9 @@ export async function executeSavePlan(
 	// array order; see `runsLater`) would not become eligible while the
 	// dependent's phase is active; reject it before any plan or ledger write.
 	// Edges the prior plan already stored as forward are accepted unchanged when
-	// neither task changed phase. Under an identity change nothing is inherited,
+	// neither task changed phase and, for each order in which the edge runs
+	// later now, it already ran later in that order before (see
+	// findInheritedForwardPhaseDepends). Under an identity change nothing is inherited,
 	// and a successful reconcile cannot move phases, so no special case is
 	// needed.
 	const priorSlot = new Map<string, PhaseSlot>();
