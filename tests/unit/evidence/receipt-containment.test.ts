@@ -338,8 +338,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(fs.existsSync(path.join(physical, 'receipt.md'))).toBe(true);
 			expect(fs.existsSync(path.join(physical, 'artifacts'))).toBe(true);
 		} finally {
-			fs.rmSync(real, { recursive: true, force: true });
-			fs.rmSync(linkParent, { recursive: true, force: true });
+			safeRmRecursive(real);
+			safeRmRecursive(linkParent);
 		}
 	});
 
