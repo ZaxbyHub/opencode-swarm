@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { rm } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { Plan } from '../../../src/config/plan-schema';
+import { loadPlanJsonOnly } from '../../../src/plan/manager';
 import {
 	executeSavePlan,
 	type SavePlanArgs,
@@ -9,7 +12,9 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 /**
  * #4190: the identity predicate that disables inheritance compares both
  * swarm_id and title, and one cycle closed by several new edges is reported
- * once.
+ * once. Inherited depends that would point at a later phase are rejected
+ * unless explicit or already stored as forward; identity-change inheritance
+ * of blocked_reason / evidence_path is pinned non-vacuously.
  */
 
 type TaskIn = NonNullable<SavePlanArgs['phases']>[number]['tasks'][number];
@@ -28,7 +33,25 @@ function plan(
 	};
 }
 
-describe('save_plan #4190 identity predicate and cycle dedupe', () => {
+function phased(
+	directory: string,
+	phases: Array<{ id: number; tasks: TaskIn[] }>,
+	extra: Partial<SavePlanArgs> = {},
+): SavePlanArgs {
+	return {
+		title: 'Cycle identity probe',
+		swarm_id: 'test-swarm',
+		working_directory: directory,
+		phases: phases.map((p) => ({
+			id: p.id,
+			name: `Phase ${p.id}`,
+			tasks: p.tasks,
+		})),
+		...extra,
+	};
+}
+
+describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () => {
 	let directory: string;
 
 	beforeEach(() => {
@@ -75,5 +98,142 @@ describe('save_plan #4190 identity predicate and cycle dedupe', () => {
 		);
 		expect(result.success).toBe(false);
 		expect(result.errors).toHaveLength(1);
+	});
+
+	async function storedDepends(id: string): Promise<string[] | undefined> {
+		const loaded = await loadPlanJsonOnly(directory);
+		return loaded?.phases.flatMap((p) => p.tasks).find((t) => t.id === id)
+			?.depends;
+	}
+
+	const FORWARD_ERROR =
+		'Inherited depends 1.2 -> 1.1 points at a task in a later phase (phase 1 -> phase 2)';
+
+	test('an inherited depends moved to a later phase is rejected', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'First' },
+						{ id: '1.2', description: 'Second', depends: ['1.1'] },
+					],
+				},
+			]),
+		);
+		expect(first.success).toBe(true);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.2', description: 'Second' }] },
+				{ id: 2, tasks: [{ id: '1.1', description: 'First' }] },
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.message).toBe(
+			'Plan rejected: an inherited depends would point at a task in a later phase',
+		);
+		expect(result.errors).toEqual([FORWARD_ERROR]);
+		expect(result.recovery_guidance).toBe(
+			'Pass depends explicitly on the dependent task (use [] to clear the old edge) or keep both tasks in compatible phases, then retry save_plan.',
+		);
+		expect(await storedDepends('1.2')).toEqual(['1.1']);
+	});
+
+	test('the same move with depends [] passed explicitly is accepted', async () => {
+		await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'First' },
+						{ id: '1.2', description: 'Second', depends: ['1.1'] },
+					],
+				},
+			]),
+		);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.2', description: 'Second', depends: [] }] },
+				{ id: 2, tasks: [{ id: '1.1', description: 'First' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.2')).toEqual([]);
+	});
+
+	test('an edge already stored as forward is accepted when omitted', async () => {
+		const seed = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [{ id: '1.2', description: 'Second', depends: ['1.1'] }],
+				},
+				{ id: 2, tasks: [{ id: '1.1', description: 'First' }] },
+			]),
+		);
+		expect(seed.success).toBe(true);
+		expect(await storedDepends('1.2')).toEqual(['1.1']);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.2', description: 'Second' }] },
+				{ id: 2, tasks: [{ id: '1.1', description: 'First' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.2')).toEqual(['1.1']);
+	});
+
+	test('moving the target to an earlier phase is accepted', async () => {
+		await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.0', description: 'Zero' }] },
+				{
+					id: 2,
+					tasks: [
+						{ id: '1.1', description: 'First' },
+						{ id: '1.2', description: 'Second', depends: ['1.1'] },
+					],
+				},
+			]),
+		);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.0', description: 'Zero' },
+						{ id: '1.1', description: 'First' },
+					],
+				},
+				{ id: 2, tasks: [{ id: '1.2', description: 'Second' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.2')).toEqual(['1.1']);
+	});
+
+	test('an identity change does not inherit blocked_reason or evidence_path', async () => {
+		const seed = (): SavePlanArgs =>
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'First' }] },
+			]);
+		await executeSavePlan(seed());
+		const file = path.join(directory, '.swarm', 'plan.json');
+		const parsed = JSON.parse(await readFile(file, 'utf8')) as Plan;
+		parsed.phases[0].tasks[0].status = 'blocked';
+		parsed.phases[0].tasks[0].blocked_reason = 'waiting on infra';
+		parsed.phases[0].tasks[0].evidence_path = '.swarm/evidence/1.1';
+		await writeFile(file, JSON.stringify(parsed, null, 2));
+		const result = await executeSavePlan({
+			...seed(),
+			title: 'Different title',
+			confirm_identity_change: true,
+		});
+		expect(result.success).toBe(true);
+		const loaded = await loadPlanJsonOnly(directory);
+		const t = loaded?.phases[0].tasks[0];
+		expect(t?.status).toBe('blocked');
+		expect(t?.blocked_reason).toBeUndefined();
+		expect(t?.evidence_path).toBeUndefined();
 	});
 });

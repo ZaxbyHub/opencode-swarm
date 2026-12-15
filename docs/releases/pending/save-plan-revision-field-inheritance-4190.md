@@ -41,6 +41,11 @@ the same way (#4190).
   checked, unless it shares a task with a stored cycle that runs through an
   inherited `depends`; then the combined walk is reported and passing
   `depends` explicitly on the inheriting task resolves it.
+- Forward phases: a revision whose omitted `depends` would inherit an edge
+  to a task in a LATER phase (the target moved later) is rejected, since the
+  dependent would never become eligible. Pass `depends` explicitly (`[]` to
+  clear) or keep the tasks in compatible phases. Edges the stored plan already
+  has as forward, and explicit `depends`, are accepted unchanged.
 - A confirmed identity change (`confirm_identity_change: true` with a different
   swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
   `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new

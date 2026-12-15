@@ -567,11 +567,13 @@ function findInheritedDependsCycles(
 	// adjacency: node -> [(dep, inherited)] in deterministic insertion order.
 	const adjacency = new Map<string, Array<[string, boolean]>>();
 	const newEdges: Array<[string, string]> = [];
+	let anyInherited = false;
 	argPhases.forEach((phase, pi) => {
 		phase.tasks.forEach((task, ti) => {
 			const inherited = task.depends === undefined;
 			const edges = adjacency.get(task.id) ?? [];
 			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
+				if (inherited) anyInherited = true;
 				edges.push([dep, inherited]);
 				if (!priorEdges.has(`${task.id}->${dep}`)) {
 					newEdges.push([task.id, dep]);
@@ -580,6 +582,9 @@ function findInheritedDependsCycles(
 			adjacency.set(task.id, edges);
 		});
 	});
+	// A cycle needs a new edge and an inherited edge; skip every BFS otherwise
+	// (a dense first save has all edges new and none inherited).
+	if (!anyInherited || newEdges.length === 0) return [];
 	const cycles: string[][] = [];
 	const seen = new Set<string>();
 	for (const [from, to] of newEdges) {
@@ -621,6 +626,57 @@ function findInheritedDependsCycles(
 		}
 	}
 	return cycles;
+}
+
+/**
+ * #4190: find INHERITED depends edges `a -> b` (a's `depends` omitted in the
+ * call) that point at a task in a LATER phase of the resolved plan, where the
+ * prior plan did not already store that edge as forward. Phases run in plan
+ * order (array position), so a forward dependency never becomes eligible
+ * while a's phase is active. O(E). `argPhases` and `resolvedPhases` are
+ * index-aligned; `priorPhasePos` maps task id to its phase position in the
+ * prior plan (empty under an identity change, where nothing is inherited).
+ */
+function findInheritedForwardPhaseDepends(
+	argPhases: SavePlanArgs['phases'],
+	resolvedPhases: Plan['phases'],
+	priorPhasePos: ReadonlyMap<string, number>,
+): Array<{ from: string; to: string; fromPhase: number; toPhase: number }> {
+	const resolvedPos = new Map<string, number>();
+	resolvedPhases.forEach((phase, pi) => {
+		for (const t of phase.tasks) resolvedPos.set(t.id, pi);
+	});
+	const found: Array<{
+		from: string;
+		to: string;
+		fromPhase: number;
+		toPhase: number;
+	}> = [];
+	argPhases.forEach((phase, pi) => {
+		phase.tasks.forEach((task, ti) => {
+			if (task.depends !== undefined) return;
+			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
+				const depPos = resolvedPos.get(dep);
+				if (depPos === undefined || depPos <= pi) continue;
+				const priorFrom = priorPhasePos.get(task.id);
+				const priorTo = priorPhasePos.get(dep);
+				if (
+					priorFrom !== undefined &&
+					priorTo !== undefined &&
+					priorTo > priorFrom
+				) {
+					continue; // already stored as forward: accepted unchanged
+				}
+				found.push({
+					from: task.id,
+					to: dep,
+					fromPhase: phase.id,
+					toPhase: resolvedPhases[depPos].id,
+				});
+			}
+		});
+	});
+	return found;
 }
 
 /**
@@ -1482,8 +1538,9 @@ export async function executeSavePlan(
 	};
 
 	// #4190: a revision whose NEW depends edge closes a cycle through an
-	// inherited depends edge is rejected before any durable mutation. Cycles
-	// made only of edges already in the prior plan, and explicit-only cycles,
+	// inherited depends edge is rejected before any plan or ledger write. Cycles
+	// made only of edges already in the prior plan, and explicit-only cycles
+	// (except the figure-eight case described on findInheritedDependsCycles),
 	// keep their prior behaviour (accepted). No reconcile exemption is needed:
 	// a successful reconcile equals the stored projection, so it has no new
 	// edge; a reconcile request carrying a new edge is rejected either here or
@@ -1514,6 +1571,39 @@ export async function executeSavePlan(
 			recovery_guidance:
 				'Pass depends explicitly on the tasks in each cycle (use [] to clear an old edge) ' +
 				'so the prior dependency is not inherited, then retry save_plan.',
+		};
+	}
+
+	// #4190: an inherited depends edge that would point at a task in a LATER
+	// phase (the target moved later in this revision) never becomes eligible
+	// while the dependent's phase is active; reject it before any plan or
+	// ledger write. Edges the prior plan already stored as forward are
+	// accepted unchanged. Under an identity change nothing is inherited, and a
+	// successful reconcile cannot move phases, so no special case is needed.
+	const priorPhasePos = new Map<string, number>();
+	if (!identityReplaced) {
+		existingPlan?.phases.forEach((priorPhase, pi) => {
+			for (const priorTask of priorPhase.tasks) {
+				priorPhasePos.set(priorTask.id, pi);
+			}
+		});
+	}
+	const forwardDepends = findInheritedForwardPhaseDepends(
+		args.phases,
+		plan.phases,
+		priorPhasePos,
+	);
+	if (forwardDepends.length > 0) {
+		return {
+			success: false,
+			message:
+				'Plan rejected: an inherited depends would point at a task in a later phase',
+			errors: forwardDepends.map(
+				(edge) =>
+					`Inherited depends ${edge.from} -> ${edge.to} points at a task in a later phase (phase ${edge.fromPhase} -> phase ${edge.toPhase})`,
+			),
+			recovery_guidance:
+				'Pass depends explicitly on the dependent task (use [] to clear the old edge) or keep both tasks in compatible phases, then retry save_plan.',
 		};
 	}
 
@@ -2031,7 +2121,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends is rejected; pass depends explicitly on both tasks to reverse an edge.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends, or whose inherited depends would point at a later phase, is rejected; pass depends explicitly to reverse an edge or clear a moved dependency.',
 									),
 								acceptance: z
 									.string()

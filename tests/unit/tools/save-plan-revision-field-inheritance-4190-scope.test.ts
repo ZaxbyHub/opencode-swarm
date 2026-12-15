@@ -266,8 +266,6 @@ describe('save_plan revision inheritance scope (#4190)', () => {
 			expect(t1.fr_refs).toBeUndefined();
 			const t2 = await task('1.2');
 			expect(t2.depends).toEqual([]);
-			expect(t2.blocked_reason).toBeUndefined();
-			expect(t2.evidence_path).toBeUndefined();
 		});
 
 		test('explicit values are still honored under an identity change', async () => {
