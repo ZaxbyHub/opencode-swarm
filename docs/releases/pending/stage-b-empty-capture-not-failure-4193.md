@@ -5,7 +5,7 @@
 A Stage-B gate delegation (reviewer or test engineer) whose terminal result
 body is **empty** is no longer booked as a gate failure. The completion now
 returns the same retryable shape as a TESTED SKIPPED verdict (issue #2756):
-the record is consumed, the observer publishes a role-specific capture-loss
+the record is consumed, the parent session receives a role-specific capture-loss
 advisory (it names the gate that returned the empty body and says the sibling
 gate proofs are preserved, instead of the TESTED SKIPPED "tests not run" text), no
 `stage_b_failed` transition fires, no gate proof is cleared, and the task
@@ -24,15 +24,9 @@ spelled it out as "returned no valid structured verdict"). The
 (`delete gates.reviewer; delete gates.test_engineer`), so one capture loss
 destroyed the other gate's still-valid proof and collapsed the workflow.
 
-Field impact (consumer project, 2026-12-15): a reviewer corroboration
-session ran a 12h34m chain test, ended with VERDICT APPROVED (RISK LOW,
-REUSE VERIFIED — 2/2 chain tests passed including boundary-64 fail-closed),
-but the delegation terminal's captured text was empty. The completion was
-booked as `background-gate-failed`, which deleted the sibling test
-engineer's PASS 7/7 receipt (booked the previous evening), collapsed the
-task to `rework_required`, and forced a full recovery round (fresh
-pre_check_batch + recover_rework_task + re-dispatches) on double-verified
-green substance (#4193).
+In the field, a long reviewer session's approval was lost in capture; the
+resulting failure deleted the test engineer's valid receipt and forced a full
+recovery round (#4193).
 
 An empty captured body is never a content verdict: either the session's
 real verdict was lost by the result capture on a long-running session (the
@@ -43,6 +37,9 @@ shapes, not code-content rejections.
 
 - Repeated empty captures are not counted or escalated. Each re-dispatch is an
   explicit architect action, the same as a repeated TESTED SKIPPED verdict.
+- An empty capture also keeps the same gate's own earlier receipt from this
+  generation. If a re-dispatched reviewer's real verdict was lost, an earlier
+  APPROVED receipt for the same task still stands.
 - A replayed terminal whose body was stripped is also consumed as a skip. That
   is less destructive than before, when it was booked as a failure and deleted
   the sibling gate's receipt.
