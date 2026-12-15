@@ -334,9 +334,11 @@ export interface StageBIngestionResult {
 	ok: boolean;
 	consumed: boolean;
 	stale?: boolean;
-	/** True when the gate reported a not-run outcome (TESTED SKIPPED): no
-	 * transition fired, no proof was cleared, and the task remains Stage B
-	 * eligible for re-dispatch (issue #2756). */
+	/** True when the gate reported a not-run outcome (TESTED SKIPPED) or the
+	 * captured result body was EMPTY (#4193 capture loss — the session's
+	 * verdict never reached the delegation terminal): no transition fired, no
+	 * proof was cleared, and the task remains Stage B eligible for
+	 * re-dispatch (issues #2756 / #4193). */
 	skipped?: boolean;
 	reason?: string;
 }
@@ -1086,6 +1088,28 @@ export async function ingestBackgroundStageBCompletion(args: {
 				consumed: true,
 				skipped: true,
 				reason: `background ${stageBRole} skipped task ${taskId} — tests not run; re-dispatch the test gate (task stays Stage B eligible; reviewer proof preserved)`,
+			};
+		}
+		if (stageBRole && verdict === null && !(args.result.text ?? '').trim()) {
+			// #4193: an EMPTY captured result body is never a content verdict.
+			// The session's real verdict can be lost by the result capture on
+			// long-running gate sessions (field: a 12h34m reviewer corroboration
+			// round delivered VERDICT APPROVED in its output, but the delegation
+			// terminal carried empty text — the completion was still booked as
+			// stage_b_failed, which deleted the sibling TE PASS receipt and
+			// collapsed the workflow to rework_required on double-verified-green
+			// substance). Treat the empty capture exactly like the #2756 skip
+			// shape: consume the record (the observer publishes this advisory,
+			// no retry loop forms), fire NO stage_b_failed transition, clear no
+			// gate proof, keep the task Stage B eligible for a re-dispatch.
+			// Non-empty text without a parseable verdict keeps the strict
+			// rejection below — the structured-verdict protocol obligation
+			// stands for content that was actually captured.
+			return {
+				ok: false,
+				consumed: true,
+				skipped: true,
+				reason: `background ${stageBRole} returned an empty captured result for task ${taskId} — the session's verdict did not reach the delegation terminal (capture loss, not a content verdict); re-dispatch the gate (task stays Stage B eligible; sibling gate proofs preserved)`,
 			};
 		}
 		if (stageBRole && verdict !== 'pass') {
