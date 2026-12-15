@@ -168,14 +168,35 @@ describe('save_plan ordinary-revision field inheritance (#4190)', () => {
 	});
 
 	test('an explicitly emptied depends ([]) clears instead of inheriting', async () => {
-		await seed({ depends: ['1.0'] });
+		// Both tasks stay in the plan so the inherited-depends filter would
+		// keep '1.0'; only the explicit [] can clear it.
+		const seeded = await executeSavePlan(
+			revisionArgs(directory, 'Inheritance probe', [
+				{ id: '1.0', description: 'Predecessor' },
+				{ id: '1.1', description: 'Existing task', depends: ['1.0'] },
+			]),
+		);
+		expect(seeded.success).toBe(true);
+		expect((await taskOf(directory, '1.1'))?.depends).toEqual(['1.0']);
 		const revised = await executeSavePlan(
 			revisionArgs(directory, 'Inheritance probe', [
+				{ id: '1.0', description: 'Predecessor' },
 				{ id: '1.1', description: 'Existing task', depends: [] },
 			]),
 		);
 		expect(revised.success).toBe(true);
 		expect((await taskOf(directory, '1.1'))?.depends).toEqual([]);
+	});
+
+	test('an explicitly emptied fr_refs ([]) clears instead of inheriting', async () => {
+		await seed({ frRefs: ['FR-002'] });
+		const revised = await executeSavePlan(
+			revisionArgs(directory, 'Inheritance probe', [
+				{ id: '1.1', description: 'Existing task', fr_refs: [] },
+			]),
+		);
+		expect(revised.success).toBe(true);
+		expect((await taskOf(directory, '1.1'))?.fr_refs).toEqual([]);
 	});
 
 	test('an explicit empty acceptance ("") clears instead of inheriting', async () => {

@@ -1264,16 +1264,14 @@ export async function executeSavePlan(
 		}
 	}
 
-	// #4190 (F-8): plan-wide prior-task lookup keyed on task id only (last
-	// wins, like existingFilesMap) so a task that moved to another phase still
-	// inherits size/depends/acceptance/fr_refs. Not used for evidence_path or
+	// Plan-wide prior-task lookup keyed on task id only (last wins, like
+	// existingFilesMap) so a task that moved to another phase still inherits
+	// size/depends/acceptance/fr_refs. Not used for evidence_path or
 	// blocked_reason, which stay keyed on the same-phase prior task.
 	const priorTaskById = new Map<string, Task>();
 	for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ?? []) {
 		priorTaskById.set(priorTask.id, priorTask);
 	}
-	// #4190 (F-4): inherited depends are filtered against incomingTaskIds (all
-	// task ids in the incoming plan) so they never dangle.
 
 	// Step 4: Build the Plan object from args
 	const plan: Plan = {
@@ -1344,13 +1342,15 @@ export async function executeSavePlan(
 					// same-phase prior task, falling back to the plan-wide prior
 					// task so a moved task keeps them.
 					const inheritedFrom = existingTask ?? priorTaskById.get(task.id);
-					// Inherited depends only: drop ids no longer in the plan.
-					// Explicit depends is kept verbatim.
+					// Explicit depends is kept verbatim. Inherited depends drops ids no
+					// longer in the incoming plan so they never dangle; reconcile mode
+					// re-saves unchanged state, so it keeps inherited depends verbatim.
+					const inheritedDepends = inheritedFrom?.depends ?? [];
 					const resolvedDepends =
 						task.depends ??
-						(inheritedFrom?.depends ?? []).filter((id) =>
-							incomingTaskIds.has(id),
-						);
+						(reconcileLedgerProjection
+							? inheritedDepends
+							: inheritedDepends.filter((id) => incomingTaskIds.has(id)));
 					return {
 						id: task.id,
 						phase: phase.id,
@@ -1895,7 +1895,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. To reverse an edge, pass depends explicitly on both tasks: an inherited depends is not cycle-checked.',
 									),
 								acceptance: z
 									.string()

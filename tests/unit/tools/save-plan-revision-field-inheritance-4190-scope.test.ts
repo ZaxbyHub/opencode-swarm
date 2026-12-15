@@ -10,7 +10,7 @@ import {
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
- * #4190 scope boundaries (review F-2/F-3/F-4/F-8): inheriting omitted task
+ * #4190 scope boundaries: inheriting omitted task
  * size/depends/acceptance/fr_refs must NOT widen into phase type /
  * required_agents, stale blocked_reason / evidence_path, dangling depends, and
  * must follow a task that moves between phases.

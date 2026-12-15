@@ -33,6 +33,10 @@ the same way (#4190).
 - An inherited `depends` list is filtered to task ids present in the new plan,
   so removing a predecessor via `removed_task_ids` does not leave a dangling
   dependency. An explicit `depends` is kept verbatim.
+- Dependency-cycle caveat: an inherited `depends` is not cycle-checked. To
+  reverse an edge, pass `depends` explicitly on both tasks.
+- `reconcile_ledger_projection` keeps inherited fields verbatim: no `depends`
+  filtering, and unchanged `evidence_path` / `blocked_reason` carry over.
 - A task that moves to another phase keeps its prior `size`, `depends`,
   `acceptance` and `fr_refs` (the lookup falls back to the plan-wide prior task
   by id).
@@ -40,6 +44,9 @@ the same way (#4190).
   after `reset_statuses: true` it is dropped.
 - `evidence_path` carries over on ordinary revisions and is dropped under
   `reset_statuses: true`.
+- `reset_statuses: true` still inherits `size`, `depends`, `acceptance` and
+  `fr_refs` for reused ids; only `status`, `blocked_reason` and
+  `evidence_path` reset.
 - Phase `type` and `required_agents` are unchanged: they are still not
   inherited on ordinary revisions (they are preserved only by the
   reconcile-ledger-projection recovery path), so a reused phase id never
