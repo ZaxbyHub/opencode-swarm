@@ -22,6 +22,7 @@ type TaskIn = NonNullable<SavePlanArgs['phases']>[number]['tasks'][number];
 function phased(
 	directory: string,
 	phases: Array<{ id: number; tasks: TaskIn[] }>,
+	extra: Partial<SavePlanArgs> = {},
 ): SavePlanArgs {
 	return {
 		title: 'Cursor order probe',
@@ -32,6 +33,7 @@ function phased(
 			name: `Phase ${p.id}`,
 			tasks: p.tasks,
 		})),
+		...extra,
 	};
 }
 
@@ -182,4 +184,91 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 			expect(await storedDepends('1.2')).toEqual(['1.1']);
 		});
 	}
+
+	test('a closed target moved later keeps the inherited edge', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'Target' },
+						{ id: '1.2', description: 'Dependent', depends: ['1.1'] },
+						{ id: '1.3', description: 'Keeps phase 1 active' },
+					],
+				},
+			]),
+		);
+		expect(first.success).toBe(true);
+		await editStored((p) => {
+			p.phases[0].tasks[0].status = 'closed';
+		});
+		const result = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.2', description: 'Dependent' },
+						{ id: '1.3', description: 'Keeps phase 1 active' },
+					],
+				},
+				{ id: 2, tasks: [{ id: '1.1', description: 'Target' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.2')).toEqual(['1.1']);
+	});
+
+	test('reset_statuses reopening a completed forward target is rejected', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [{ id: '1.1', description: 'Dependent', depends: ['2.1'] }],
+				},
+				{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+			]),
+		);
+		expect(first.success).toBe(true);
+		await editStored((p) => {
+			p.phases[1].tasks[0].status = 'completed';
+		});
+		const result = await executeSavePlan(
+			phased(
+				directory,
+				[
+					{ id: 1, tasks: [{ id: '1.1', description: 'Dependent' }] },
+					{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+				],
+				{ reset_statuses: true },
+			),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 1.1 -> 2.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 2)',
+		]);
+	});
+
+	test('the same forward edge without a reset is still accepted', async () => {
+		await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [{ id: '1.1', description: 'Dependent', depends: ['2.1'] }],
+				},
+				{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+			]),
+		);
+		const result = await executeSavePlan(
+			phased(
+				directory,
+				[
+					{ id: 1, tasks: [{ id: '1.1', description: 'Dependent' }] },
+					{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+				],
+				{ reset_statuses: true },
+			),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.1')).toEqual(['2.1']);
+	});
 });

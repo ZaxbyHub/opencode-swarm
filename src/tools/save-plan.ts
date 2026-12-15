@@ -648,12 +648,15 @@ function phaseExecutionRanks(plan: Plan): number[] {
  * the preserved `current_phase` cursor), where the prior plan did not already
  * store that edge as forward in its own execution order. Such a dependency
  * would not become eligible while a's phase is active. A target already
- * `completed` satisfies the dependency wherever it sits, and a dependent that
- * is already completed or closed is never scheduled again; both are skipped.
+ * completed or closed satisfies the dependency wherever it sits (as in the
+ * delegation gate), and a dependent that is already completed or closed is
+ * never scheduled again; both are skipped.
  * O(E). `argPhases` and `resolvedPhases` are index-aligned; `resolvedRanks` is
  * indexed like `resolvedPhases`; `priorRank` maps task id to its phase's
- * execution rank in the prior plan (empty under an identity change, where
- * nothing is inherited).
+ * execution rank in the prior plan for tasks that were not yet completed or
+ * closed there (empty under an identity change, where nothing is inherited).
+ * A finished end made the prior edge harmless, so when a reset reopens it the
+ * edge gets no exemption.
  */
 function findInheritedForwardPhaseDepends(
 	argPhases: SavePlanArgs['phases'],
@@ -689,7 +692,8 @@ function findInheritedForwardPhaseDepends(
 				const depPos = resolvedPos.get(dep);
 				if (depPos === undefined) continue;
 				if (resolvedRanks[depPos] <= resolvedRanks[pi]) continue;
-				if (resolvedStatus.get(dep) === 'completed') continue;
+				const depStatus = resolvedStatus.get(dep);
+				if (depStatus === 'completed' || depStatus === 'closed') continue;
 				const priorFrom = priorRank.get(task.id);
 				const priorTo = priorRank.get(dep);
 				if (
@@ -1619,6 +1623,14 @@ export async function executeSavePlan(
 		const priorRanks = phaseExecutionRanks(existingPlan);
 		existingPlan.phases.forEach((priorPhase, pi) => {
 			for (const priorTask of priorPhase.tasks) {
+				// A finished end made a prior forward edge harmless; if a reset
+				// reopens it, the edge must not be exempt.
+				if (
+					priorTask.status === 'completed' ||
+					priorTask.status === 'closed'
+				) {
+					continue;
+				}
 				priorRank.set(priorTask.id, priorRanks[pi]);
 			}
 		});

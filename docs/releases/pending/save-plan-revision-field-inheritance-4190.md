@@ -45,11 +45,12 @@ the same way (#4190).
   to an uncompleted task in a phase that runs after the dependent's is
   rejected, since the dependent would not become eligible while its own phase
   runs. Execution order follows the active-phase cursor: the current phase
-  runs first, then the remaining phases in array order. A completed target
-  already satisfies the dependency, and a completed or closed dependent is
-  never scheduled again; both are accepted. Pass `depends` explicitly (`[]` to
-  clear) or keep the tasks in compatible phases. Edges the stored plan already
-  has as forward, and explicit `depends`, are accepted unchanged.
+  runs first, then the remaining phases in array order. A completed or closed
+  target already satisfies the dependency, and a completed or closed dependent
+  is never scheduled again; both are accepted. Pass `depends` explicitly (`[]`
+  to clear) or keep the tasks in compatible phases. Edges the stored plan
+  already has as forward, and explicit `depends`, are accepted unchanged,
+  unless `reset_statuses: true` reopens an end that was completed or closed.
 - A confirmed identity change (`confirm_identity_change: true` with a different
   swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
   `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new
