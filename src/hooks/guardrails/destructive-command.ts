@@ -3115,10 +3115,37 @@ export function dcSplitSegments(cmd: string): string[] {
 	let current = '';
 	let inDoubleQuote = false;
 	let inSingleQuote = false;
+	// A bash comment (`#` at a word start, outside quotes) runs to the end of
+	// the line, and the quotes in it are literal. Toggling on them let an
+	// apostrophe in a comment swallow the next line, so `echo x # it's` then
+	// a newline and `rm -rf ../x` hid the rm (PR #4160 round 2, addendum B3).
+	// The comment text is still split like any other text — cmd.exe has no
+	// `#` comment — so this only ever adds segments.
+	let inComment = false;
 
 	for (let i = 0; i < cmd.length; i++) {
 		const ch = cmd[i];
 		const next = cmd[i + 1];
+
+		if (inComment) {
+			if (ch === '\n' || ch === '\r') inComment = false;
+		} else if (
+			ch === '#' &&
+			!inDoubleQuote &&
+			!inSingleQuote &&
+			(i === 0 || /[\s;&|()]/.test(cmd[i - 1] ?? ''))
+		) {
+			inComment = true;
+		}
+		if (inComment) {
+			if (ch === ';' || ch === '|' || ch === '&') {
+				segments.push(current.trim());
+				current = '';
+				continue;
+			}
+			current += ch;
+			continue;
+		}
 
 		// #3567 review P-A (backslash-quote desync): bash honors backslash
 		// escapes OUTSIDE single quotes, and before `"` / `\` inside double

@@ -59,6 +59,7 @@ The guardrails block destructive shell commands before they run. Blocked targets
 The destructive-command guard examines executable `$(...)` and backtick substitution bodies recursively, including nested process substitutions and wrapper payloads. Single-quoted literal text is not examined. The scanners follow bash:
 - A backtick body ends at the first unescaped backtick. Quotes and parentheses inside it do not nest. The body is de-escaped one level (`` \` ``, `\$` and `\\`) before it is read again, as bash does, so a nested `` \`rm …\` `` is read as a command.
 - A `$(...)` body tracks single quotes, double quotes (inside which `(` and `)` do not count, but a nested `$(` opens a new body), `#` comments and here-documents.
+- The segment split treats a quote inside a bash `#` comment as a plain character, so an apostrophe in a comment cannot hide the next line. The comment text is still split on `;`, `&`, `|` and newlines, because cmd.exe has no `#` comment.
 - A `'` inside a double-quoted string is a literal character.
 - An escaped backtick inside `$(...)` is a literal character, so a quoted here-document commit message holding `` \`code\` `` is not refused.
 
@@ -76,7 +77,15 @@ Every segment is peeled, unwrapped and split again until no new form appears. Ea
 
 ### Write analysis of prefixed commands
 
-The write-detection parser separately removes supported statement heads while retaining redirect tokens, so a redirect such as `>../outside echo y` remains a write. When every `if` and `for` head is read exactly, the peeled body is analysed like the bare body, and its Windows executor (for example `powershell -c`) is judged from the peeled text. A head that is not read exactly leaves the whole command unpeeled.
+The write-detection parser separately removes supported statement heads and nothing else. A redirect ahead of the body stays in front of it, so `if exist x >../outside echo y` is analysed as `>../outside echo y`. The then-branch and the else-branch are analysed together, so `if exist x cp a ../o else echo b` is analysed as `cp a ../o; echo b`. When every `if` and `for` head is read exactly, the peeled body is analysed like the bare body, and its Windows executor (for example `powershell -c`) is judged from the peeled text.
+
+The whole command is analysed unpeeled, and is refused on the parse failure, when a head cannot be carried by the peeled text:
+- an `if` or `for` head that is not read exactly;
+- a `for /f` loop, whose set can run a command (`for /f %i in ('cp a ../o') do …`);
+- `start /d DIR`, which moves the directory the write resolves against;
+- a redirect inside the `if` condition (`if exist x>../o echo a`, which cmd.exe applies to the whole statement).
+
+The destructive rules also check the command a `for /f` set runs.
 
 A prefixed command whose command-position verbs include a cmd.exe write verb the detector does not model is analysed unpeeled instead, and is refused on the parse failure. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`.
 
@@ -89,7 +98,7 @@ A `cd`, `cd /d` or `pushd` in an earlier segment of the same command is not trac
 - `cd ../x && mklink /J l sub`, `pushd ..\x & mklink /J l sub`;
 - `start "" cmd /c "cd .. & rd /s /q build"`.
 
-The link rule also ignores a working directory moved by a prefix or wrapper (`start /d ..\x mklink /J l sub`).
+The link rule also ignores a working directory moved by a prefix or wrapper (`start /d ..\x mklink /J l sub`). So does the write check of a bare `start /d`: an architect's `start /d ..\x echo a > o.md` resolves `o.md` against the session working directory and is allowed, as before this release.
 
 ### Spellings not read
 

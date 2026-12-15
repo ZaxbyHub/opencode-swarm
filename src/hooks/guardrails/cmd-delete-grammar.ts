@@ -304,6 +304,44 @@ export interface DcCmdPrefixAnalysis {
 	 * command so its parse gate still judges it.
 	 */
 	unrecognised: boolean;
+	/**
+	 * The text the peel chain ended on (the body of the last prefix it
+	 * read), for write analysis. Unlike {@link bodies} it is never an
+	 * else-branch or a paren-block interior on its own: the then-branch and
+	 * the else-branch stay together.
+	 */
+	chainBody: string;
+	/**
+	 * Each leading redirect the chain stripped, in order. A redirect ahead
+	 * of a statement applies to the whole statement (`if exist x >o echo a`
+	 * writes `o`), so write analysis puts them back in front of
+	 * {@link chainBody} (PR #4160 round 2, addendum B1).
+	 */
+	chainRedirects: string[];
+	/**
+	 * True when a peeled head changed something write analysis cannot see
+	 * in {@link chainBody}: a `start /d` working directory, or a `for /f`
+	 * set that runs a command. Write analysis then keeps the original
+	 * command (PR #4160 round 2, addendum).
+	 */
+	writeOpaque: boolean;
+}
+
+/**
+ * The command a `for /f` set runs: the text after `in ('` (or `` in (` ``
+ * with usebackq), both up to its last matching quote and to the end of the
+ * line. `for /f %i in ('rd /s /q ..\x') do echo %i` runs the rd; peeling
+ * the head to `echo %i` dropped it (PR #4160 round 2, addendum).
+ */
+function cmdForCommandSet(text: string): string[] {
+	if (!/^for\s+\/f(?=[\s"])/i.test(text)) return [];
+	const open = /\bin\s*\(\s*(['`])/i.exec(text);
+	if (!open) return [];
+	const start = open.index + open[0].length;
+	const sets = [text.slice(start)];
+	const close = text.lastIndexOf(open[1] as string);
+	if (close > start) sets.push(text.slice(start, close));
+	return sets;
 }
 
 /**
@@ -319,6 +357,8 @@ export function dcCmdStatementPrefixAnalysis(
 	const candidates = new Map<string, boolean>();
 	let chdir = false;
 	let unrecognised = false;
+	let writeOpaque = false;
+	const chainRedirects: string[] = [];
 	const push = (value: string | undefined): void => {
 		const body = value?.trim();
 		if (body) candidates.set(body, (candidates.get(body) ?? false) || chdir);
@@ -349,6 +389,7 @@ export function dcCmdStatementPrefixAnalysis(
 				current,
 			);
 		if (redirect) {
+			chainRedirects.push(redirect[0].trim());
 			push(current.slice(redirect[0].length));
 			current = current.slice(redirect[0].length).trim();
 			push(current);
@@ -409,6 +450,11 @@ export function dcCmdStatementPrefixAnalysis(
 		// /f), with an optional root (/r DIR) or option string (/f "…") —
 		// peel them too, or the variable sits ahead of the body and the peel
 		// stops (PR #4160, U-03). `in(…)do` needs no spaces.
+		const forSets = cmdForCommandSet(current);
+		if (forSets.length > 0 || /^for\s+\/f(?=[\s"])/i.test(current)) {
+			writeOpaque = true;
+			for (const set of forSets) push(set);
+		}
 		const forHead = CMD_FOR_HEAD.exec(current);
 		if (forHead) {
 			current = current.slice(forHead[0].length).trim();
@@ -466,19 +512,26 @@ export function dcCmdStatementPrefixAnalysis(
 				const w = startWords[index];
 				if (w === undefined) break;
 				if (START_ARG_SWITCH.test(w)) {
-					if (/d$/i.test(w)) chdir = true;
+					if (/d$/i.test(w)) {
+						chdir = true;
+						writeOpaque = true;
+					}
 					index += 2;
 					continue;
 				}
 				if (START_GLUED_DIR_SWITCH.test(w) && !START_NO_ARG_SWITCH.test(w)) {
 					chdir = true;
+					writeOpaque = true;
 					index += 1;
 					continue;
 				}
 				if (START_NO_ARG_SWITCH.test(w)) {
 					// `/dsrc` is all letters, so it also lands here: a glued /d
 					// directory spelled with letters only still moves the cwd.
-					if (/^(?:\/{1,2}|-)d/i.test(w)) chdir = true;
+					if (/^(?:\/{1,2}|-)d/i.test(w)) {
+						chdir = true;
+						writeOpaque = true;
+					}
 					index += 1;
 					continue;
 				}
@@ -521,6 +574,9 @@ export function dcCmdStatementPrefixAnalysis(
 	return {
 		bodies: [...candidates].map(([body, chdir]) => ({ body, chdir })),
 		unrecognised,
+		chainBody: current,
+		chainRedirects,
+		writeOpaque,
 	};
 }
 
@@ -653,13 +709,34 @@ function cmdCommandPositionVerbs(text: string): string[] {
 	return verbs;
 }
 
+/** The number of `>` outside double quotes in `text` (cmd.exe quoting). */
+function cmdUnquotedRedirectCount(text: string): number {
+	let count = 0;
+	let quoted = false;
+	for (const ch of text) {
+		if (ch === '"') quoted = !quoted;
+		else if (ch === '>' && !quoted) count += 1;
+	}
+	return count;
+}
+
 /**
  * Peel one prefix-led segment to its fixed point for write analysis: the
- * last non-wrapper body of each peel round (and a `cmd /c` head it hands
- * down) is peeled again until nothing changes. One peel call stops after
- * eight steps, so taking its last body alone left `@` ×9 or a ninth nested
- * `if` partially peeled (PR #4160, F-1). Every body seen is reported for the
+ * body the peel chain ended on (and a `cmd /c` head it hands down), with
+ * the leading redirects the chain stripped put back in front, is peeled
+ * again until nothing changes. One peel call stops after eight steps, so
+ * taking its last body alone left `@` ×9 or a ninth nested `if` partially
+ * peeled (PR #4160, F-1). Every body seen is reported for the
  * unmodeled-verb scan.
+ *
+ * STRUCTURAL RULE (PR #4160 round 2, addendum B1/B2): the peel may drop
+ * only the prefix heads themselves. The pick used to be the last
+ * non-wrapper candidate body, which is the redirect-stripped text
+ * (`if exist x >../o echo a` became `echo a`) or the else-branch
+ * (`if exist x cp a ../o else echo b` became `echo b`), so the write was
+ * dropped and allowed where base refused. A head whose effect the peeled
+ * text cannot carry (`start /d`, a `for /f` command set, an unread
+ * condition) keeps the original command.
  */
 function cmdPeelForWriteAnalysis(segment: string): {
 	peeled: string;
@@ -670,24 +747,19 @@ function cmdPeelForWriteAnalysis(segment: string): {
 	let current = segment;
 	for (let round = 0; round < 64; round += 1) {
 		const analysis = dcCmdStatementPrefixAnalysis(current);
-		if (analysis.unrecognised) {
-			// An `if`/`for` head the peel does not read exactly: no peeled
-			// text is trustworthy, so the caller keeps the original command
-			// (PR #4160 round 2, F1).
+		if (analysis.unrecognised || analysis.writeOpaque) {
+			// An `if`/`for` head the peel does not read exactly (PR #4160
+			// round 2, F1), or one whose effect the peeled text cannot carry:
+			// no peeled text is trustworthy, so the caller keeps the original
+			// command.
 			return { peeled: segment, bodies: seen, unrecognised: true };
 		}
 		const bodies = analysis.bodies.map((entry) => entry.body);
 		seen.push(...bodies);
-		// Prefer the LAST non-wrapper body — the fully peeled tail — over the
-		// first non-wrapper body. `start /b copy a b` enumerates `/b copy a b`
-		// (switch-led, still wrapper-adjacent) before `copy a b`; picking the
-		// first keeps the /b head and hides the copy (PR #4160, U-02).
-		const nonWrapper = bodies.filter((body) => !CMD_PREFIX_HEAD.test(body));
-		const next = stripCmdWrapperHead(
-			nonWrapper.at(-1) ?? bodies.at(-1) ?? current,
-		);
-		seen.push(next);
-		if (next === current || !CMD_PREFIX_HEAD.test(next)) {
+		const body = stripCmdWrapperHead(analysis.chainBody.trim());
+		const next = [...analysis.chainRedirects, body].join(' ').trim();
+		seen.push(body);
+		if (next === current || !CMD_PREFIX_HEAD.test(body)) {
 			return { peeled: next, bodies: seen, unrecognised: false };
 		}
 		current = next;
@@ -720,7 +792,14 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 		if (analysis.unrecognised) unrecognised = true;
 		const { peeled, bodies } = analysis;
 		verbTexts.push(...bodies.map(stripCmdWrapperHead));
-		return peeled.replace(/\s+else\s+/i, '; ').trim();
+		const result = peeled.replace(/\s+else\s+/i, '; ').trim();
+		// Backstop for the structural rule: a redirect the peeled text lost
+		// (one inside the condition, `if exist x>../o echo a`, which cmd.exe
+		// applies to the whole statement) keeps the original command.
+		if (cmdUnquotedRedirectCount(result) < cmdUnquotedRedirectCount(trimmed)) {
+			unrecognised = true;
+		}
+		return result;
 	});
 	// F-3/W-01: an unmodeled cmd write verb anywhere in a command that had a
 	// prefix peeled — in the peeled body, behind a single `&`, or in a sibling

@@ -50,6 +50,10 @@ const BLOCKS: ReadonlyArray<string> = [
 	'X=$(echo a; echo b) rm -rf ../outside-x',
 	'X=$(echo a; echo b) mklink /J l ../outside-x',
 	'X=`echo a; echo b` rm -rf ../outside-x',
+	// Inside a single-quoted payload the blanked split sees no substitution,
+	// so only the assignment scan reaches the verb.
+	"bash -c 'X=$(echo a) rm -rf ../outside-x'",
+	"bash -c 'X=$(echo a b) mklink /J l ../outside-x'",
 	// cmd.exe launcher spellings
 	'start/b rd /s /q ..\\outside-x',
 	'start/b/wait rd /s /q ..\\outside-x',
@@ -67,6 +71,8 @@ const BLOCKS: ReadonlyArray<string> = [
 	'start "" /b "rm" -rf ../outside-x',
 	'@"rm" -rf ../outside-x',
 	'X=1 "rm" -rf ../outside-x',
+	'bash -c \'X=1 "rm" -rf ../outside-x\'',
+	'if exist x "rm" -rf ../outside-x',
 ];
 
 /** Must stay allowed in all four cells. */

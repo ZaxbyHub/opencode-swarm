@@ -22,6 +22,9 @@ The destructive-command guard now reads command text hidden behind syntactic wra
   - A `'` inside a double-quoted string is literal, so `echo "it's $(rm -rf ../x)"` is read.
   - An escaped backtick inside `$(...)` is a literal character. A commit message such as `git commit -m "$(cat <<'EOF' … \`x\` … EOF)"` is allowed again.
 - **Write analysis of prefixed commands:** when every `if` and `for` head is read exactly, the peeled body is checked by the write detector like the bare body. A peeled `powershell -c "Copy-Item …"` is judged with its own executor.
+  - Only the prefix heads are removed. A redirect ahead of the body stays with it (`if exist x >../o echo a`), and the then-branch is checked with the else-branch (`if exist x cp a ../o else echo b`).
+  - A `for /f` loop, `start /d DIR` and a redirect inside the `if` condition keep the whole command unpeeled, so it is refused on the parse failure as before this release. The destructive rules also check the command a `for /f` set runs.
+- **Comments in the segment split:** a quote inside a bash `#` comment no longer opens a quoted span, so `echo x # it's` followed by a line holding `rm -rf ../x` is refused.
   - A prefixed command whose verbs include a cmd.exe write verb the detector does not model is analysed unpeeled. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`. Such a command keeps the fail-closed parse refusal it had before.
   - Bare forms are unchanged.
 - **Link-creation forms (#4072):**
@@ -43,7 +46,7 @@ Literal in-scope targets remain allowed. Targets that cannot be verified fail cl
   - A launcher named by a bash variable (`"$COMSPEC"`) or a glob (`cm?`), and input piped to `cmd`.
   - A kept quote around a link name (`cmd //c 'mklink /J "my link" sub'`). This creates the link at `\my link\` on the current drive, and only the target is checked.
   - The abbreviated `--target-d=` / `--target-dir=` options of `ln`, and `--target-d=` of `cp -s`. A scoped coder is still refused by the write scope check.
-- **Working directory changes in another segment are not tracked.** `cd .. && rm -rf build`, `cd /d .. & rd /s /q build`, `pushd ..\x & mklink /J l sub` and `start "" cmd /c "cd .. & rd /s /q build"` resolve the later targets against the session working directory and are allowed, as before this release. The link rule also ignores a directory moved by `start /d`.
+- **Working directory changes in another segment are not tracked.** `cd .. && rm -rf build`, `cd /d .. & rd /s /q build`, `pushd ..\x & mklink /J l sub` and `start "" cmd /c "cd .. & rd /s /q build"` resolve the later targets against the session working directory and are allowed, as before this release. The link rule, and the write check of a bare `start /d ..\x echo a > o.md`, also ignore a directory moved by `start /d`.
 - **Spellings cmd.exe does not run** are not read: `if/i …` (cmd.exe looks for a program named `if`), a glued numeric `start` switch such as `/affinity3` ("Invalid switch"), and a quoted built-in name such as `"rd"` or `"mklink"`. Each was checked on cmd.exe.
 - **Unchanged write gaps:** some cmd write forms parse cleanly, so a declared-scope write in them is allowed as before this release.
   - Prefixed forms that are not lower-case `if` or `for` led: `start "" /b copy …`, `@copy …`, `@mkdir …`, `IF CMDEXTVERSION 2 copy …`.
