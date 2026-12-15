@@ -10,11 +10,12 @@ import {
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
- * #4190: the forward-phase guard ranks phases in execution order, which
- * honours the preserved `current_phase` cursor (the active phase runs first,
- * then the rest in array order), not raw array position. A dependent that is
- * already completed or closed is never scheduled again, so its inherited edge
- * is not checked.
+ * #4190: the forward-phase guard flags an inherited edge whose target runs
+ * later in either order the plan is executed in: cursor order (the delegation
+ * gate: the active `current_phase` first, then the rest in array order) or
+ * array order (epic wave selection). Finished targets and dependents are
+ * skipped; a stored forward edge stays exempt only while neither task changes
+ * phase; `reset_statuses` restarts the cursor at the first phase.
  */
 
 type TaskIn = NonNullable<SavePlanArgs['phases']>[number]['tasks'][number];
@@ -438,5 +439,29 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 		expect(result.errors).toEqual([
 			'Inherited depends 1.1 -> 2.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 3)',
 		]);
+	});
+
+	test('an edge stored forward only in array order is accepted unchanged', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [{ id: '1.1', description: 'Dependent', depends: ['2.1'] }],
+				},
+				{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+			]),
+		);
+		expect(first.success).toBe(true);
+		await editStored((p) => {
+			p.current_phase = 2;
+		});
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'Dependent' }] },
+				{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.1')).toEqual(['2.1']);
 	});
 });

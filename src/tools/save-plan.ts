@@ -2247,7 +2247,8 @@ export const save_plan: ToolDefinition = createSwarmTool({
 			.boolean()
 			.optional()
 			.describe(
-				'When true, reset ALL task statuses to pending regardless of prior completion state. ' +
+				'When true, reset ALL task statuses to pending regardless of prior completion state, ' +
+					'and restart the phase cursor at the first phase. ' +
 					'Use only when deliberately re-planning a phase from scratch. ' +
 					'Default false (preserves existing task statuses across plan revisions).',
 			),
