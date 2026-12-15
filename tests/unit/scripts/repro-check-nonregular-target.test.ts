@@ -174,7 +174,7 @@ describe('repro-check.sh opens manifest temp files without following links', () 
 			]);
 			expect(result.code, result.err).toBe(0);
 			expect(fs.readFileSync(manifest, 'utf8')).toContain(
-				'# issue-tracer checkpoint manifest v2 rows=1',
+				'# issue-tracer checkpoint manifest v3 rows=1',
 			);
 			expect(fs.lstatSync(`${manifest}.append.tmp`).isSymbolicLink()).toBe(
 				true,

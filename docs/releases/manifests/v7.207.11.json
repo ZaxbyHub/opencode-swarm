@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.11",
+  "tagCommit": "5c14921637ed65503d7e106afc410f4cace8f85c",
+  "targetCommitish": "5c14921637ed65503d7e106afc410f4cace8f85c",
+  "releaseBodySha256": "a1bee58bc691ef030dac453affdd7cf655b83da82f44a8f91b524f9b131ea233",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4129-v2-primary-model-pins.md",
+      "sha256": "bafc047272cd20732ba11257e7bf7c1a318638c5a7ba6c03b3f6749eb6470af3"
+    }
+  ]
+}

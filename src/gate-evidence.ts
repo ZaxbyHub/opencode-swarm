@@ -603,6 +603,13 @@ export type TaskWorkflowTransitionEvent =
 			type: 'repair_idle';
 			expectedGeneration: number;
 			transitionId?: string;
+			/**
+			 * #4164: operator opt-in (update_task_status force repair
+			 * `retain_stage_b_verdicts: true`) to keep the reviewer/
+			 * test_engineer/critic receipts across the reopen. Absent/false is
+			 * the full workflow-gate clear (clearWorkflowGateProof).
+			 */
+			retainStageBVerdicts?: boolean;
 	  }
 	| {
 			/**
@@ -1046,6 +1053,51 @@ function clearWorkflowGateProof(
 	delete retained.council;
 	delete retained.critic;
 	delete retained.critic_sounding_board;
+	return retained;
+}
+
+/**
+ * #4164: the narrower, OPT-IN repair_idle clear. It applies only when the
+ * operator's force repair set `retain_stage_b_verdicts: true` (carried on the
+ * repair_idle event as `retainStageBVerdicts`); every other repair_idle uses
+ * clearWorkflowGateProof, exactly like accepted_mutation. Retention exists for
+ * administrative reopens of UNCHANGED code — e.g. the documented tests_run
+ * completion-gate catch-22 escape (field: 2026-12-12 task 3.6 — reviewer
+ * APPROVED + TE PASS 81/81 on an untouched commit had to be re-earned after
+ * the administrative reopen). It is not the default because a repair is also
+ * how a task is reopened after a post-completion defect, where the old
+ * approvals must not survive.
+ *
+ * Still cleared alongside the verdict gates:
+ * - `pre_check` — the Stage-A proof is generation-scoped by its consumers:
+ *   the #2828 settlement-wedge scan treats an absent pre_check as the normal
+ *   post-repair_idle shape and refuses to repair an idle task whose
+ *   pre_check is still present, so retaining it would mask the wedge the
+ *   recovery exists for. The settlement-backed recovery re-stamps it fresh.
+ * - `critic_sounding_board` — the retry escalation ladder's criticSatisfied
+ *   is a bare presence check, so a retained receipt would violate its
+ *   exact-generation intent.
+ * - `council` — its completion barrier checks workflowGeneration anyway;
+ *   keeping presence and generation in sync avoids a half-stale read.
+ *
+ * The mutation invariant is untouched: `accepted_mutation` still clears the
+ * full set (via clearWorkflowGateProof), so genuinely new work after a reopen
+ * always starts gateless. The retained Stage-B receipts cannot outlive an
+ * ACCEPTED MUTATION; they carry no code digest, so out-of-band edits are not
+ * detected. Nothing downstream re-validates them either: the settlement-backed
+ * Stage A recovery (#2828) that leads from the reopened `idle` back into
+ * Stage B is justified task-wide (a COMMITTED accepted settlement plus green
+ * post-settlement scans), not bound to the reopened generation or to the code
+ * the receipts verified. Choosing retention is therefore the operator's
+ * assertion that the code is unchanged, and the operator is responsible for it.
+ */
+function clearVerdictGateProof(
+	gates: Record<string, GateEvidence>,
+): Record<string, GateEvidence> {
+	const retained = { ...gates };
+	delete retained.pre_check;
+	delete retained.critic_sounding_board;
+	delete retained.council;
 	return retained;
 }
 
@@ -1921,8 +1973,17 @@ function updateEvidenceForTransition(
 		...(existing?.gates ?? {}),
 	};
 
-	if (event.type === 'accepted_mutation' || event.type === 'repair_idle') {
+	if (event.type === 'accepted_mutation') {
 		gates = clearWorkflowGateProof(gates);
+	} else if (event.type === 'repair_idle') {
+		// #4164: by default a repair reopen clears the full gate set, like
+		// accepted_mutation. Only an explicit operator opt-in
+		// (retain_stage_b_verdicts) keeps the reviewer/test_engineer/critic
+		// receipts for unchanged code (see clearVerdictGateProof).
+		gates =
+			event.retainStageBVerdicts === true
+				? clearVerdictGateProof(gates)
+				: clearWorkflowGateProof(gates);
 	}
 
 	if (event.type === 'stage_a_passed') {

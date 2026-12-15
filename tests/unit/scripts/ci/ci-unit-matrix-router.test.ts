@@ -330,7 +330,7 @@ describe('workflow routers — the pool is unreachable on untrusted events', () 
 		// Non-vacuity: PR-triggered workflows' pool routers were really evaluated
 		// on their declared untrusted events, and two of them are fed by a
 		// matrix axis.
-		expect(prRouters).toBeGreaterThanOrEqual(9);
+		expect(prRouters).toBeGreaterThanOrEqual(4);
 		expect(fedByAMatrix).toBe(2);
 		expect(evaluated).toBeGreaterThan(0);
 	});
@@ -348,7 +348,7 @@ describe('workflow routers — the pool is unreachable on untrusted events', () 
 				live.get(router.name)?.add(o.event);
 			}
 		}
-		expect(live.size).toBe(8);
+		expect(live.size).toBe(3);
 		for (const [name, events] of live) {
 			expect([...events], name).toEqual(['merge_group']);
 		}

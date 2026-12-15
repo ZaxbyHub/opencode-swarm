@@ -83,7 +83,7 @@ try {
 		const manifest = read(options.get('--checkpoint-manifest'));
 		if (manifest.at(-1) === '') manifest.pop();
 		const [manifestHeader, ...baseLines] = manifest;
-		if (![1, 2].some((version) => manifestHeader === `# issue-tracer checkpoint manifest v${version} rows=${baseLines.length}`)) {
+		if (![1, 2, 3].some((version) => manifestHeader === `# issue-tracer checkpoint manifest v${version} rows=${baseLines.length}`)) {
 			throw new Error('invalid checkpoint manifest header');
 		}
 		const pairs = new Map();

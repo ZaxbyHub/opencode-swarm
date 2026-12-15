@@ -396,6 +396,32 @@ describe('reconcile_ledger_projection', () => {
 		expect((await loadPlan(tmpDir))?._ledgerReplayStale).not.toBe(true);
 	});
 
+	test('keeps a dangling inherited depends verbatim in reconcile mode', async () => {
+		const projected = seedSemanticUnknownEventLedger(tmpDir);
+		projected.phases[0].tasks[0].depends = ['9.9'];
+		fs.writeFileSync(
+			join(tmpDir, '.swarm', 'plan.json'),
+			JSON.stringify(projected, null, 2),
+			'utf8',
+		);
+
+		const result = await executeSavePlan(makeArgs(tmpDir));
+		expect(result.success).toBe(true);
+
+		const events = await readLedgerEvents(tmpDir);
+		const recovery = events.find(
+			(event) => event.source === 'save_plan_stale_projection_reconcile',
+		);
+		expect(
+			(recovery?.payload as { plan?: Plan } | undefined)?.plan?.phases[0]
+				.tasks[0].depends,
+		).toEqual(['9.9']);
+		resetStartupLedgerCheck();
+		expect((await loadPlan(tmpDir))?.phases[0].tasks[0].depends).toEqual([
+			'9.9',
+		]);
+	});
+
 	test('restores ordinary task completion reachability after semantic replay recovery', async () => {
 		seedSemanticUnknownEventLedger(tmpDir, 'in_progress');
 

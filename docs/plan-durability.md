@@ -305,7 +305,17 @@ Settled-task reopen is deliberately narrow. Architect-only
 `expected_generation`, `target_state: "idle"`, a non-empty reason, and a caller
 transition ID. Under plan-lock then task-evidence-lock ordering it writes a
 PREPARED task-repair record before moving the ledger projection, clears only
-that task's QA proof, appends one audited event, and commits. Retrying the same
+that task's QA proof, appends one audited event, and commits. By default the
+clear covers every workflow gate proof (`pre_check`, `reviewer`,
+`test_engineer`, `critic`, `critic_sounding_board`, `council`). The optional
+`retain_stage_b_verdicts: true` (issue #4164) is for administrative reopens of
+unchanged code only: it keeps the `reviewer`, `test_engineer` and `critic`
+receipts and still clears the rest. The operator who sets it asserts the code
+is unchanged; nothing re-checks the kept receipts against the code. The flag
+is stored in the PREPARED record (a record without it replays as the full
+clear), is part of the transition ID's idempotency identity (the same
+transition ID with a different flag fails `TASK_REPAIR_IDEMPOTENCY_CONFLICT`),
+and is recorded in the `task_workflow_repaired` audit event. Retrying the same
 transition lazily resumes that exact task; plugin initialization never scans
 repair records. One `in_progress` case shares this exact transaction (issue
 #3389): a task whose coder retry ladder recorded its durable `user_escalation`
@@ -693,7 +703,7 @@ generation) admits completion without any coder settlement.
 
 On a `save_plan` revision, omitting both fields **preserves** the task's prior
 declaration (an ordinary-revision lookup keyed by task id, independent of the
-reconcile-only `existingPhase` path); an explicit `evidence_class:
+same-phase `existingPhase` match); an explicit `evidence_class:
 'coder_mutation'` **clears** it (and `evidence_anchors` must then be
 absent/empty). A declaration CHANGE (or removing a declared task) revokes the
 task's nonterminal external proof (`external_evidence_revoked` transition)

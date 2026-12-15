@@ -425,6 +425,49 @@ function membershipMatchesPhaseIdentity(
 }
 
 /**
+ * #4183: receipt-filing phase tolerance. The knowledge_receipt tool exposes
+ * only a free-form `phase` string — there is no phase_id argument and no
+ * server-side plan resolution on that path — while the exposure side stamps
+ * memberships with the full composed plan label ("Phase 3: <name> [STATUS]").
+ * A filer who honestly abbreviates that label to "3" or "Phase 3" therefore
+ * failed the verbatim arm and was PERMANENTLY rejected wrong_phase (field:
+ * 2026-12-12..14, every orchestrator filing across tasks and plan
+ * generations; delegates passed only because the delegate-ack collector
+ * files with phase undefined, which skips the check entirely). Id-equivalence
+ * EXTENDS matching in the #2947 spirit — it never narrows: verbatim still
+ * wins, an id-equal short form is accepted, and an id-UNEQUAL or unparsable
+ * label still rejects, so the cross-phase misattribution fence stays
+ * fail-closed.
+ */
+function receiptFilingPhaseId(label: string): number | undefined {
+	const strict = extractPhaseIdFromLabel(label);
+	if (strict !== undefined) return strict;
+	const trimmed = label.trim();
+	if (/^\d+$/.test(trimmed)) {
+		const id = Number(trimmed);
+		return Number.isSafeInteger(id) && id >= 1 ? id : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * #4183: true when the filer's phase label and the membership resolve to the
+ * same stable phase id (input side: "Phase 3…" or bare "3"; membership side:
+ * explicit phase_id with label-parse fallback). Both sides must parse — a
+ * label that carries no id never becomes equivalent.
+ */
+function receiptPhaseLabelIdEquivalent(
+	inputPhase: string,
+	membership: { phase?: string; phase_id?: number },
+): boolean {
+	const inputId = receiptFilingPhaseId(inputPhase);
+	if (inputId === undefined) return false;
+	const membershipId =
+		membership.phase_id ?? extractPhaseIdFromLabel(membership.phase);
+	return membershipId === inputId;
+}
+
+/**
  * #2947: resolve a lifecycle entry for a phase scope. The exact label key is
  * tried first (cheap), but only trusted when it does not CONTRADICT the
  * caller's phase id — a lifecycle created under a cursor-skewed label can
@@ -3341,7 +3384,22 @@ export async function validateAndCommitTerminalBatch(
 			}
 			if (
 				input.phase !== undefined &&
-				!membershipMatchesPhaseIdentity(membership, input.phase, input.phase_id)
+				!membershipMatchesPhaseIdentity(
+					membership,
+					input.phase,
+					input.phase_id,
+				) &&
+				// #4183: the tool path can never supply phase_id (the receipt
+				// tool has no such argument), so the verbatim arm alone decided.
+				// Accept an id-equivalent short form ("3"/"Phase 3") against the
+				// membership's stable id; id-unequal labels still reject below.
+				// Only when the caller supplied NO phase_id: an explicit id is
+				// authoritative for the #2947 id-first arm, and a label that
+				// disagrees with it must not re-open the match.
+				!(
+					input.phase_id === undefined &&
+					receiptPhaseLabelIdEquivalent(input.phase, membership)
+				)
 			) {
 				rejected.push({ entry_id: item.entry_id, reason: 'wrong_phase' });
 				continue;

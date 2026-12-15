@@ -278,7 +278,7 @@ describe('repro-check.sh checkpoint manifest integrity', () => {
 		const base = git(worktree, 'rev-parse', 'HEAD');
 		expect(checkpoint(worktree, base, CHECK_FILES).code).toBe(0);
 		const lines = manifestLines(worktree);
-		expect(lines[0]).toBe('# issue-tracer checkpoint manifest v2 rows=3');
+		expect(lines[0]).toBe('# issue-tracer checkpoint manifest v3 rows=3');
 		expect(run(worktree, ['verify-checkpoint', '--slug', 'issue-1']).code).toBe(
 			0,
 		);
@@ -329,12 +329,12 @@ describe('repro-check.sh checkpoint manifest integrity', () => {
 		const base = git(worktree, 'rev-parse', 'HEAD');
 		expect(checkpoint(worktree, base, ['check-a.sh']).code).toBe(0);
 		const lines = manifestLines(worktree);
-		expect(lines[0]).toBe('# issue-tracer checkpoint manifest v2 rows=1');
+		expect(lines[0]).toBe('# issue-tracer checkpoint manifest v3 rows=1');
 
 		// Only the header changes; the single data row is untouched and valid.
 		fs.writeFileSync(
 			manifestFile(worktree),
-			`# issue-tracer checkpoint manifest v2 rows=4\n${lines[1]}\n`,
+			`# issue-tracer checkpoint manifest v3 rows=4\n${lines[1]}\n`,
 		);
 
 		const verify = run(worktree, ['verify-checkpoint', '--slug', 'issue-1']);

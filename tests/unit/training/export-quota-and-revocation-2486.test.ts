@@ -27,6 +27,9 @@ import {
 	buildTrainingVaultRecord,
 } from '../../../src/training/vault.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { useHealthyTrainingDiskFloor } from '../../helpers/training-disk-floor.js';
+
+useHealthyTrainingDiskFloor();
 
 const NOW = new Date('2026-08-01T10:00:00.000Z');
 

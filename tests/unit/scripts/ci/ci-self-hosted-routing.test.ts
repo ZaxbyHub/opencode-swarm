@@ -84,10 +84,12 @@ const MAC_RUNNER_LABELS = `fromJSON('["self-hosted","macOS","ARM64"]')`;
 const SANCTIONED_ROUTER_SHAPES: string[] = [
 	`github.event_name == 'merge_group' && ${RUNNER_LABELS} || 'ubuntu-latest'`,
 	`github.event_name == 'pull_request' && 'ubuntu-latest' || ${RUNNER_LABELS}`,
-	// Per-OS matrix jobs: only the merge_group legs of the Linux and macOS
-	// matrix cells move; every other leg (pull_request, and Windows always)
-	// falls through to the GitHub-hosted matrix.os label.
-	`github.event_name == 'merge_group' && matrix.os == 'ubuntu-latest' && ${RUNNER_LABELS} || github.event_name == 'merge_group' && matrix.os == 'macos-latest' && ${MAC_RUNNER_LABELS} || matrix.os`,
+	// Per-OS matrix jobs: only the merge_group leg of the macOS matrix cell
+	// moves; every other leg (pull_request, and Linux/Windows always) falls
+	// through to the GitHub-hosted matrix.os label. The Linux cell moved to
+	// GitHub-hosted with the pool-routing split (2026-12-13) so the pool's
+	// Linux slots stay reserved for the coverage shards.
+	`github.event_name == 'merge_group' && matrix.os == 'macos-latest' && ${MAC_RUNNER_LABELS} || matrix.os`,
 	// macOS-only matrix job (`unit`), bounded and inert by default: only the
 	// merge_group leg of macOS shards 1-3 moves, and only while the repository
 	// variable UNIT_MAC_POOL is 'on'. The Linux cells stay GitHub-hosted (the
@@ -377,8 +379,14 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 
 	test('the runner-routed ci.yml jobs are the declared set', () => {
 		// Guards the migration's scope. A new runner-routed job in ci.yml must be
-		// a deliberate edit here. `unit` is routed for its macOS merge_group leg
-		// only (pinned by the per-leg test below). `smoke` is deliberately NOT
+		// a deliberate edit here. The pool-routing split (2026-12-13) moved the
+		// small merge_group jobs — quality, security, package-check,
+		// integration, memory-recall's Linux cell, and the coverage aggregator —
+		// to GitHub-hosted runners: they queued 10-60 minutes for pool slots
+		// behind the ~40-minute coverage shards. What remains routed:
+		// coverage-shard (the pool's reason to exist), `unit` for its macOS
+		// merge_group leg only (pinned by the per-leg test below), and
+		// memory-recall-regression's macOS leg. `smoke` is deliberately NOT
 		// routed: in the first routed queue run the self-hosted Linux hosts
 		// could not finish it inside its 15-minute window, and its macOS leg has
 		// not been re-proven on the pool since the runner state changed.
@@ -388,13 +396,8 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			.map(([name]) => name)
 			.sort();
 		expect(routed).toEqual([
-			'coverage',
 			'coverage-shard',
-			'integration',
 			'memory-recall-regression',
-			'package-check',
-			'quality',
-			'security',
 			'unit',
 		]);
 	});

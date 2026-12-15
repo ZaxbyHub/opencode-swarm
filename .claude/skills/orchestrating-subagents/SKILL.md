@@ -95,6 +95,8 @@ Every delegation prompt must state:
    critic verdicts are APPROVE / NEEDS_REVISION / BLOCKED.
 5. **Output bound** — compact structured returns; no full-file dumps.
 
+A **dispatch that returns no file edit is a failed dispatch, not a slow one**: if the subagent's report shows no change to the files it was asked to edit, do not wait for more output — take the small edits over yourself, or re-dispatch with verbatim `file:line` anchors and an explicit per-file edit list.
+
 For reviewers and critics additionally:
 - Give the **claims and locations**, not the author's justification — the
   reviewer must re-derive, not confirm, the reasoning.

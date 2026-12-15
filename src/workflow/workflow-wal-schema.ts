@@ -55,6 +55,15 @@ export interface TaskRepairWal {
 	newWorkflowState: 'idle';
 	oldGeneration: number;
 	generation: number;
+	/**
+	 * #4164: the operator opted in (update_task_status
+	 * `retain_stage_b_verdicts: true`) to keeping the reviewer/test_engineer/
+	 * critic receipts across this repair's repair_idle. Absent on WALs written
+	 * before the flag existed; an absent field replays as `false` (the full
+	 * workflow-gate clear), so a legacy PREPARED WAL never retains receipts.
+	 * Part of the transition's idempotency identity.
+	 */
+	retainStageBVerdicts?: boolean;
 	recordedAt: string;
 }
 
@@ -379,6 +388,8 @@ export function parseTaskRepairWal(
 		!Number.isInteger(parsed.oldGeneration) ||
 		(parsed.oldGeneration ?? -1) < 0 ||
 		parsed.generation !== (parsed.oldGeneration ?? -1) + 1 ||
+		(parsed.retainStageBVerdicts !== undefined &&
+			typeof parsed.retainStageBVerdicts !== 'boolean') ||
 		typeof parsed.recordedAt !== 'string' ||
 		!Number.isFinite(Date.parse(parsed.recordedAt))
 	) {
