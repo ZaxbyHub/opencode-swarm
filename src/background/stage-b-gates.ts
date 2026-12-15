@@ -968,7 +968,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// naming it and charge the round twice. A verifier dispatch or
 				// a Stage A pass recorded while the round is open leaves it
 				// open. A newer round's dispatch, or a settlement of this one,
-				// closes it — the refusal below stays.
+				// closes it — the refusal below stays. Only the native 2.3
+				// background path records the coder dispatch (via
+				// beginCoderSettlement); a legacy-dialect background coder
+				// opens no round and keeps the state-only rule.
 				const answersOpenDispatch =
 					existingWorkflow.authoritative &&
 					existingWorkflow.openCoderDispatchId ===

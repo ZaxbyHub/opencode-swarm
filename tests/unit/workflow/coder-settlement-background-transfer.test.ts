@@ -105,6 +105,35 @@ describe('coder settlement background ownership transfer', () => {
 		).toBe('already-terminal');
 	});
 
+	test('opens the coder round on the durable workflow and keeps it open across the background transfer (#4170)', async () => {
+		// The real dispatch producer is the only writer of openCoderDispatchId:
+		// background completion admission (stage-b-gates) answers the current
+		// round only when this field names `coder:<callID>`.
+		await begin();
+		const readWorkflow = (): Record<string, unknown> =>
+			(
+				JSON.parse(
+					fs.readFileSync(
+						path.join(directory, '.swarm', 'evidence', `${taskId}.json`),
+						'utf8',
+					),
+				) as { workflow: Record<string, unknown> }
+			).workflow;
+		expect(readWorkflow().lastOutcome).toBe('dispatch_attempted');
+		expect(readWorkflow().openCoderDispatchId).toBe(transitionId);
+
+		expect(
+			await transferCoderSettlementToBackground({
+				directory,
+				taskId,
+				transitionId,
+			}),
+		).toBe('transferred');
+		// The transfer aborts the WAL without a workflow transition, so the
+		// background settlement still finds its round open.
+		expect(readWorkflow().openCoderDispatchId).toBe(transitionId);
+	});
+
 	test('does not physically clean a background-owned worktree', async () => {
 		git(directory, ['init', '--initial-branch=main']);
 		git(directory, ['config', 'user.email', 'tests@example.invalid']);

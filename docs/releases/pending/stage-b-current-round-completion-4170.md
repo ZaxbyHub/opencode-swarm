@@ -54,6 +54,13 @@ the state machine intends for a re-dispatch.
 
 ## Caveats
 
+- The admission applies to background coders dispatched through the native
+  2.3 background path, which records the coder dispatch on the durable
+  workflow. A background coder on the legacy dialect (opted in through
+  `hooks.background_subagents`) records no dispatch, so its completion keeps
+  the previous state-only rule and can still be refused as late on a
+  Stage-A-passed task.
+
 - Evidence written before this release has no `openCoderDispatchId`. A round
   that was already dispatched when the plugin is upgraded is therefore not
   recognised as open, and its completion follows the previous state-only rule.
