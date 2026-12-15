@@ -271,4 +271,65 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 		expect(result.success).toBe(true);
 		expect(await storedDepends('1.1')).toEqual(['2.1']);
 	});
+
+	test('an edge stored forward in the prior execution order is accepted unchanged', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'Target' }] },
+				{
+					id: 2,
+					tasks: [{ id: '2.1', description: 'Dependent', depends: ['1.1'] }],
+				},
+			]),
+		);
+		expect(first.success).toBe(true);
+		await editStored((p) => {
+			p.current_phase = 2;
+		});
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'Target' }] },
+				{ id: 2, tasks: [{ id: '2.1', description: 'Dependent' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('2.1')).toEqual(['1.1']);
+	});
+
+	test('every offending inherited edge of one dependent is reported', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'First target' },
+						{ id: '1.2', description: 'Second target' },
+						{
+							id: '1.3',
+							description: 'Dependent',
+							depends: ['1.1', '1.2'],
+						},
+					],
+				},
+			]),
+		);
+		expect(first.success).toBe(true);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.3', description: 'Dependent' }] },
+				{
+					id: 2,
+					tasks: [
+						{ id: '1.1', description: 'First target' },
+						{ id: '1.2', description: 'Second target' },
+					],
+				},
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 1.3 -> 1.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 2)',
+			'Inherited depends 1.3 -> 1.2 points at an uncompleted task in a phase that runs later (phase 1 -> phase 2)',
+		]);
+	});
 });
