@@ -12,6 +12,7 @@ import {
 	writeExportBundle,
 	writeReceiptArtifact,
 } from '../../../src/evidence/receipt-store';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
@@ -93,8 +94,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			// Nothing landed outside the project.
 			expect(fs.readdirSync(outside)).toHaveLength(0);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -104,18 +105,15 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 		try {
 			await seedReport(dir);
 			const receipt = await buildVerificationReceipt(dir, 'phase', '1');
-			fs.rmSync(path.join(dir, '.swarm', 'evidence', 'receipts'), {
-				recursive: true,
-				force: true,
-			});
+			safeRmRecursive(path.join(dir, '.swarm', 'evidence', 'receipts'));
 			junction(outside, path.join(dir, '.swarm', 'evidence', 'receipts'));
 			await expect(writeReceiptArtifact(dir, receipt)).rejects.toThrow(
 				'RECEIPT_WRITE_PATH_ESCAPE',
 			);
 			expect(fs.readdirSync(outside)).toHaveLength(0);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -145,18 +143,15 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					.digest('hex'),
 				entries,
 			};
-			fs.rmSync(path.join(dir, '.swarm', 'evidence', 'receipts'), {
-				recursive: true,
-				force: true,
-			});
+			safeRmRecursive(path.join(dir, '.swarm', 'evidence', 'receipts'));
 			junction(outside, path.join(dir, '.swarm', 'evidence', 'receipts'));
 			await expect(
 				capturePhaseGateReport(dir, report as never),
 			).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
 			expect(fs.readdirSync(outside)).toHaveLength(0);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -199,15 +194,15 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			// Swap the (real, already-validated) receipts dir for a junction
 			// while the emission waits on the lock.
 			const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
-			fs.rmSync(receiptsPath, { recursive: true, force: true });
+			safeRmRecursive(receiptsPath);
 			junction(outside, receiptsPath);
 			release();
 			await holder;
 			await expect(writing).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
 			expect(fs.readdirSync(outside)).toEqual([]);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -235,7 +230,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					stat = null;
 				}
 				if (stat && !stat.isSymbolicLink()) {
-					fs.rmSync(receiptsPath, { recursive: true, force: true });
+					safeRmRecursive(receiptsPath);
 					fs.symlinkSync(outside, receiptsPath, 'junction');
 					swapped = true;
 					return;
@@ -257,8 +252,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(swapped).toBe(true);
 			expect(fs.readdirSync(outside)).toEqual([]);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -300,7 +295,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					stat = null;
 				}
 				if (stat && !stat.isSymbolicLink()) {
-					fs.rmSync(receiptsPath, { recursive: true, force: true });
+					safeRmRecursive(receiptsPath);
 					fs.symlinkSync(outside, receiptsPath, 'junction');
 					swapped = true;
 					return;
@@ -318,8 +313,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(swapped).toBe(true);
 			expect(fs.readdirSync(outside)).toEqual([]);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -362,8 +357,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 				),
 			).toThrow('RECEIPT_ARTIFACT_UNSAFE_PATH');
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -380,7 +375,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 				),
 			).toThrow('RECEIPT_ARTIFACT_NON_REGULAR');
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			safeRmRecursive(dir);
 		}
 	});
 
@@ -402,7 +397,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(ids).not.toContain('receipts');
 			expect(ids).toContain('1.1');
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			safeRmRecursive(dir);
 		}
 	});
 });
