@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { createKnowledgeInjectorHook } from '../../src/hooks/knowledge-injector.js';
 import type {
 	KnowledgeConfig,
@@ -160,7 +161,7 @@ describe('Knowledge injection long session integration', () => {
 
 	afterEach(() => {
 		swarmState.activeAgent.delete(SESSION_ID);
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 	});
 
 	// -----------------------------------------------------------------------
