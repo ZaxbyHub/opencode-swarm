@@ -53,8 +53,11 @@ the same way (#4190).
   completed or closed dependent is never scheduled again; both are accepted.
   Pass `depends` explicitly (`[]` to clear) or keep the tasks in compatible
   phases. Edges the stored plan already has as forward are accepted unchanged
-  when neither task changes phase, unless `reset_statuses: true` reopens an
-  end that was completed or closed. Explicit `depends` are never checked.
+  when neither task changes phase and the edge already ran later in each
+  order it runs later in now, unless `reset_statuses: true` reopens an end
+  that was completed or closed (a reset restarts the cursor, which can make an
+  edge newly forward in cursor order; such an edge is checked). Explicit
+  `depends` are never checked.
 - A confirmed identity change (`confirm_identity_change: true` with a different
   swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
   `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new

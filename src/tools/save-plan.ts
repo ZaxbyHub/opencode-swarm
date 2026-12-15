@@ -663,7 +663,8 @@ function runsLater(from: PhaseSlot, to: PhaseSlot): boolean {
  * satisfied, as the delegation gate does, and a dependent that is completed or
  * closed is never scheduled again; both are skipped. An edge the prior plan
  * already stored as later-running is accepted unchanged only when neither
- * task changed phase; `priorSlot` holds only tasks that were not yet completed
+ * task changed phase and, for each order in which it runs later now, it
+ * already ran later in that order before; `priorSlot` holds only tasks that were not yet completed
  * or closed in the prior plan (empty under an identity change, where nothing
  * is inherited), so a reset that reopens a finished end gets no exemption.
  * O(E). `argPhases` and `resolvedPhases` are index-aligned; `resolvedRanks` is
@@ -719,7 +720,11 @@ function findInheritedForwardPhaseDepends(
 					priorTo !== undefined &&
 					priorFrom.phaseId === fromSlot.phaseId &&
 					priorTo.phaseId === toSlot.phaseId &&
-					runsLater(priorFrom, priorTo)
+					// Per order: a reset can move the cursor under an edge that
+					// was forward only in array order, making it newly forward in
+					// cursor order; that must not inherit the exemption.
+					(toSlot.rank <= fromSlot.rank || priorTo.rank > priorFrom.rank) &&
+					(toSlot.pos <= fromSlot.pos || priorTo.pos > priorFrom.pos)
 				) {
 					continue; // already stored as forward, neither task moved
 				}

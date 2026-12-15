@@ -400,7 +400,7 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 						{ id: '2.1', description: 'Dependent' },
 					],
 				},
-				{ id: 2, tasks: [] },
+				{ id: 2, tasks: [{ id: '2.9', description: 'Filler' }] },
 				{ id: 3, tasks: [{ id: '3.1', description: 'Target' }] },
 			]),
 		);
@@ -425,7 +425,7 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 		const result = await executeSavePlan(
 			phased(directory, [
 				{ id: 1, tasks: [{ id: '1.1', description: 'Dependent' }] },
-				{ id: 2, tasks: [] },
+				{ id: 2, tasks: [{ id: '2.9', description: 'Filler' }] },
 				{
 					id: 3,
 					tasks: [
@@ -463,5 +463,45 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 		);
 		expect(result.success).toBe(true);
 		expect(await storedDepends('1.1')).toEqual(['2.1']);
+	});
+
+	test('a reset that moves the cursor under an array-only forward edge is rejected', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'Done' },
+						{ id: '1.2', description: 'Dependent', depends: ['2.1'] },
+					],
+				},
+				{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+			]),
+		);
+		expect(first.success).toBe(true);
+		await editStored((p) => {
+			p.phases[0].tasks[0].status = 'completed';
+			p.current_phase = 2;
+		});
+		const result = await executeSavePlan(
+			phased(
+				directory,
+				[
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'Done' },
+							{ id: '1.2', description: 'Dependent' },
+						],
+					},
+					{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+				],
+				{ reset_statuses: true },
+			),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 1.2 -> 2.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 2)',
+		]);
 	});
 });
