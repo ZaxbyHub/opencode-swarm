@@ -12,7 +12,7 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 /**
  * #4190: the identity predicate that disables inheritance compares both
  * swarm_id and title, and one cycle closed by several new edges is reported
- * once. Inherited depends that would point at a later phase are rejected
+ * once. Inherited depends that would point at a phase that runs later are rejected
  * unless explicit or already stored as forward; identity-change inheritance
  * of blocked_reason / evidence_path is pinned non-vacuously.
  */
@@ -107,7 +107,7 @@ describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () 
 	}
 
 	const FORWARD_ERROR =
-		'Inherited depends 1.2 -> 1.1 points at an uncompleted task in a later-positioned phase (phase 1 -> phase 2)';
+		'Inherited depends 1.2 -> 1.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 2)';
 
 	test('an inherited depends moved to a later phase is rejected', async () => {
 		const first = await executeSavePlan(
@@ -130,7 +130,7 @@ describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () 
 		);
 		expect(result.success).toBe(false);
 		expect(result.message).toBe(
-			'Plan rejected: an inherited depends would point at an uncompleted task in a later-positioned phase',
+			'Plan rejected: an inherited depends would point at an uncompleted task in a phase that runs later',
 		);
 		expect(result.errors).toEqual([FORWARD_ERROR]);
 		expect(result.recovery_guidance).toBe(
@@ -256,7 +256,7 @@ describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () 
 		);
 		expect(result.success).toBe(false);
 		expect(result.errors).toEqual([
-			'Inherited depends 1.2 -> 9.9 points at an uncompleted task in a later-positioned phase (phase 1 -> phase 9)',
+			'Inherited depends 1.2 -> 9.9 points at an uncompleted task in a phase that runs later (phase 1 -> phase 9)',
 		]);
 	});
 

@@ -15,6 +15,7 @@ import {
 	type Phase,
 	type Plan,
 	PlanSchema,
+	resolveActivePhaseId,
 	type RuntimePlan,
 	type Task,
 	type TaskStatus,
@@ -629,21 +630,36 @@ function findInheritedDependsCycles(
 }
 
 /**
+ * #4190: execution rank of each phase, by array index. Mirrors the canonical
+ * active-phase resolver (`resolveActivePhaseId`): the active phase (a
+ * non-terminal `current_phase`, else the first non-terminal phase) runs first;
+ * when it finishes the cursor falls back to the first non-terminal phase in
+ * array order, so every other phase ranks by array position after it.
+ */
+function phaseExecutionRanks(plan: Plan): number[] {
+	const activeId = resolveActivePhaseId(plan);
+	return plan.phases.map((phase, pi) => (phase.id === activeId ? 0 : pi + 1));
+}
+
+/**
  * #4190: find INHERITED depends edges `a -> b` (a's `depends` omitted in the
- * call) that point at a task in a phase positioned AFTER a's phase in the
- * resolved plan (array position), where the prior plan did not already store
- * that edge as forward. Without a phase cursor, phases run in array order, so
- * such a dependency would not become eligible while a's phase is active; the
- * check is conservative when a cursor reorders execution. A target already
- * `completed` satisfies the dependency wherever it sits and is skipped. O(E).
- * `argPhases` and `resolvedPhases` are
- * index-aligned; `priorPhasePos` maps task id to its phase position in the
- * prior plan (empty under an identity change, where nothing is inherited).
+ * call) that point at an uncompleted task in a phase that runs AFTER a's phase
+ * in the resolved plan's execution order (`phaseExecutionRanks`, which honours
+ * the preserved `current_phase` cursor), where the prior plan did not already
+ * store that edge as forward in its own execution order. Such a dependency
+ * would not become eligible while a's phase is active. A target already
+ * `completed` satisfies the dependency wherever it sits, and a dependent that
+ * is already completed or closed is never scheduled again; both are skipped.
+ * O(E). `argPhases` and `resolvedPhases` are index-aligned; `resolvedRanks` is
+ * indexed like `resolvedPhases`; `priorRank` maps task id to its phase's
+ * execution rank in the prior plan (empty under an identity change, where
+ * nothing is inherited).
  */
 function findInheritedForwardPhaseDepends(
 	argPhases: SavePlanArgs['phases'],
 	resolvedPhases: Plan['phases'],
-	priorPhasePos: ReadonlyMap<string, number>,
+	resolvedRanks: readonly number[],
+	priorRank: ReadonlyMap<string, number>,
 ): Array<{ from: string; to: string; fromPhase: number; toPhase: number }> {
 	const resolvedPos = new Map<string, number>();
 	const resolvedStatus = new Map<string, string>();
@@ -662,12 +678,20 @@ function findInheritedForwardPhaseDepends(
 	argPhases.forEach((phase, pi) => {
 		phase.tasks.forEach((task, ti) => {
 			if (task.depends !== undefined) return;
-			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
+			const resolvedTask = resolvedPhases[pi].tasks[ti];
+			if (
+				resolvedTask.status === 'completed' ||
+				resolvedTask.status === 'closed'
+			) {
+				return; // a finished dependent is never scheduled again
+			}
+			for (const dep of resolvedTask.depends) {
 				const depPos = resolvedPos.get(dep);
-				if (depPos === undefined || depPos <= pi) continue;
+				if (depPos === undefined) continue;
+				if (resolvedRanks[depPos] <= resolvedRanks[pi]) continue;
 				if (resolvedStatus.get(dep) === 'completed') continue;
-				const priorFrom = priorPhasePos.get(task.id);
-				const priorTo = priorPhasePos.get(dep);
+				const priorFrom = priorRank.get(task.id);
+				const priorTo = priorRank.get(dep);
 				if (
 					priorFrom !== undefined &&
 					priorTo !== undefined &&
@@ -1583,32 +1607,36 @@ export async function executeSavePlan(
 	}
 
 	// #4190: an inherited depends edge that would point at an uncompleted task
-	// in a phase positioned after the dependent's (the target moved later in
-	// this revision) would not become eligible while the dependent's phase is
-	// active; reject it before any plan or ledger write. Edges the prior plan already stored as forward are
-	// accepted unchanged. Under an identity change nothing is inherited, and a
-	// successful reconcile cannot move phases, so no special case is needed.
-	const priorPhasePos = new Map<string, number>();
-	if (!identityReplaced) {
-		existingPlan?.phases.forEach((priorPhase, pi) => {
+	// in a phase that runs after the dependent's (by execution order, which
+	// honours the preserved `current_phase` cursor) would not become eligible
+	// while the dependent's phase is active; reject it before any plan or
+	// ledger write. Edges the prior plan already stored as forward (in its own
+	// execution order) are accepted unchanged. Under an identity change nothing
+	// is inherited, and a successful reconcile cannot move phases, so no special
+	// case is needed.
+	const priorRank = new Map<string, number>();
+	if (!identityReplaced && existingPlan) {
+		const priorRanks = phaseExecutionRanks(existingPlan);
+		existingPlan.phases.forEach((priorPhase, pi) => {
 			for (const priorTask of priorPhase.tasks) {
-				priorPhasePos.set(priorTask.id, pi);
+				priorRank.set(priorTask.id, priorRanks[pi]);
 			}
 		});
 	}
 	const forwardDepends = findInheritedForwardPhaseDepends(
 		args.phases,
 		plan.phases,
-		priorPhasePos,
+		phaseExecutionRanks(plan),
+		priorRank,
 	);
 	if (forwardDepends.length > 0) {
 		return {
 			success: false,
 			message:
-				'Plan rejected: an inherited depends would point at an uncompleted task in a later-positioned phase',
+				'Plan rejected: an inherited depends would point at an uncompleted task in a phase that runs later',
 			errors: forwardDepends.map(
 				(edge) =>
-					`Inherited depends ${edge.from} -> ${edge.to} points at an uncompleted task in a later-positioned phase (phase ${edge.fromPhase} -> phase ${edge.toPhase})`,
+					`Inherited depends ${edge.from} -> ${edge.to} points at an uncompleted task in a phase that runs later (phase ${edge.fromPhase} -> phase ${edge.toPhase})`,
 			),
 			recovery_guidance:
 				'Pass depends explicitly on the dependent task (use [] to clear the old edge) or keep both tasks in compatible phases, then retry save_plan.',
@@ -2129,7 +2157,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends, or whose inherited depends would point at an uncompleted task in a later-positioned phase, is rejected; pass depends explicitly to reverse an edge or clear a moved dependency.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends, or whose inherited depends would point at an uncompleted task in a phase that runs later, is rejected; pass depends explicitly to reverse an edge or clear a moved dependency.',
 									),
 								acceptance: z
 									.string()

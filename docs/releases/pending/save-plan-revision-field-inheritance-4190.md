@@ -42,11 +42,12 @@ the same way (#4190).
   inherited `depends`; then the combined walk is reported and passing
   `depends` explicitly on the inheriting task resolves it.
 - Forward phases: a revision whose omitted `depends` would inherit an edge
-  to an uncompleted task in a phase positioned after the dependent's (the
-  target moved later) is rejected, since the dependent would not become
-  eligible while its own phase runs (the check uses array position, so it is
-  conservative when a phase cursor reorders execution). A completed target
-  already satisfies the dependency and is accepted. Pass `depends` explicitly (`[]` to
+  to an uncompleted task in a phase that runs after the dependent's is
+  rejected, since the dependent would not become eligible while its own phase
+  runs. Execution order follows the active-phase cursor: the current phase
+  runs first, then the remaining phases in array order. A completed target
+  already satisfies the dependency, and a completed or closed dependent is
+  never scheduled again; both are accepted. Pass `depends` explicitly (`[]` to
   clear) or keep the tasks in compatible phases. Edges the stored plan already
   has as forward, and explicit `depends`, are accepted unchanged.
 - A confirmed identity change (`confirm_identity_change: true` with a different

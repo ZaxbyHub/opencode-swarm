@@ -1,0 +1,185 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { Plan } from '../../../src/config/plan-schema';
+import { loadPlanJsonOnly } from '../../../src/plan/manager';
+import {
+	executeSavePlan,
+	type SavePlanArgs,
+} from '../../../src/tools/save-plan';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
+
+/**
+ * #4190: the forward-phase guard ranks phases in execution order, which
+ * honours the preserved `current_phase` cursor (the active phase runs first,
+ * then the rest in array order), not raw array position. A dependent that is
+ * already completed or closed is never scheduled again, so its inherited edge
+ * is not checked.
+ */
+
+type TaskIn = NonNullable<SavePlanArgs['phases']>[number]['tasks'][number];
+
+function phased(
+	directory: string,
+	phases: Array<{ id: number; tasks: TaskIn[] }>,
+): SavePlanArgs {
+	return {
+		title: 'Cursor order probe',
+		swarm_id: 'test-swarm',
+		working_directory: directory,
+		phases: phases.map((p) => ({
+			id: p.id,
+			name: `Phase ${p.id}`,
+			tasks: p.tasks,
+		})),
+	};
+}
+
+describe('save_plan #4190 forward-phase guard follows execution order', () => {
+	let directory: string;
+
+	beforeEach(() => {
+		directory = canonicalMkdtemp('save-plan-4190-cursor-order-');
+		process.env.SWARM_SKIP_SPEC_GATE = '1';
+		process.env.SWARM_SKIP_GATE_SELECTION = '1';
+	});
+
+	afterEach(async () => {
+		delete process.env.SWARM_SKIP_SPEC_GATE;
+		delete process.env.SWARM_SKIP_GATE_SELECTION;
+		await rm(directory, { recursive: true, force: true });
+	});
+
+	async function editStored(mutate: (plan: Plan) => void): Promise<void> {
+		const file = path.join(directory, '.swarm', 'plan.json');
+		const parsed = JSON.parse(await readFile(file, 'utf8')) as Plan;
+		mutate(parsed);
+		await writeFile(file, JSON.stringify(parsed, null, 2));
+	}
+
+	async function storedDepends(id: string): Promise<string[] | undefined> {
+		const loaded = await loadPlanJsonOnly(directory);
+		return loaded?.phases.flatMap((p) => p.tasks).find((t) => t.id === id)
+			?.depends;
+	}
+
+	test('moving the target into an earlier phase behind the cursor is rejected', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'One' }] },
+				{
+					id: 2,
+					tasks: [
+						{ id: '2.1', description: 'Target' },
+						{ id: '2.2', description: 'Dependent', depends: ['2.1'] },
+					],
+				},
+				{ id: 3, tasks: [{ id: '3.1', description: 'Three' }] },
+			]),
+		);
+		expect(first.success).toBe(true);
+		await editStored((p) => {
+			p.phases[0].tasks[0].status = 'completed';
+			p.current_phase = 2;
+		});
+		const result = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'One' },
+						{ id: '2.1', description: 'Target' },
+					],
+				},
+				{ id: 2, tasks: [{ id: '2.2', description: 'Dependent' }] },
+				{ id: 3, tasks: [{ id: '3.1', description: 'Three' }] },
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 2.2 -> 2.1 points at an uncompleted task in a phase that runs later (phase 2 -> phase 1)',
+		]);
+		expect(await storedDepends('2.2')).toEqual(['2.1']);
+	});
+
+	test('moving the target into a phase placed before the cursor phase is rejected', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'Target' },
+						{ id: '1.2', description: 'Dependent', depends: ['1.1'] },
+					],
+				},
+			]),
+		);
+		expect(first.success).toBe(true);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 2, tasks: [{ id: '1.1', description: 'Target' }] },
+				{ id: 1, tasks: [{ id: '1.2', description: 'Dependent' }] },
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 1.2 -> 1.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 2)',
+		]);
+	});
+
+	test('swapping whole phases while the cursor keeps the target phase first is accepted', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'Target' }] },
+				{
+					id: 2,
+					tasks: [{ id: '2.1', description: 'Dependent', depends: ['1.1'] }],
+				},
+			]),
+		);
+		expect(first.success).toBe(true);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 2, tasks: [{ id: '2.1', description: 'Dependent' }] },
+				{ id: 1, tasks: [{ id: '1.1', description: 'Target' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('2.1')).toEqual(['1.1']);
+	});
+
+	for (const status of ['completed', 'closed'] as const) {
+		test(`a ${status} dependent keeps its inherited edge when the target moves later`, async () => {
+			const first = await executeSavePlan(
+				phased(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'Target' },
+							{ id: '1.2', description: 'Dependent', depends: ['1.1'] },
+							{ id: '1.3', description: 'Keeps phase 1 active' },
+						],
+					},
+				]),
+			);
+			expect(first.success).toBe(true);
+			await editStored((p) => {
+				p.phases[0].tasks[1].status = status;
+			});
+			const result = await executeSavePlan(
+				phased(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.2', description: 'Dependent' },
+							{ id: '1.3', description: 'Keeps phase 1 active' },
+						],
+					},
+					{ id: 2, tasks: [{ id: '1.1', description: 'Target' }] },
+				]),
+			);
+			expect(result.success).toBe(true);
+			expect(await storedDepends('1.2')).toEqual(['1.1']);
+		});
+	}
+});
