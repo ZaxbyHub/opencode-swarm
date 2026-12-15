@@ -14,6 +14,7 @@ import {
 	serializeBaseline,
 	toBaselineEntry,
 } from '../../../scripts/check-registry-citations.ts';
+import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 // Issue #1534 — anchor ratchet semantics. Fixtures are hand-built so a passing
@@ -235,7 +236,7 @@ describe('baseline round-trip and --write', () => {
 			expect(loaded.map((e) => e.rowId)).toEqual(['a', 'z']);
 			expect(fs.readFileSync(file, 'utf-8')).toContain('may only SHRINK');
 		} finally {
-			fs.rmSync(tmp, { recursive: true, force: true });
+			safeRmRecursive(tmp);
 		}
 	});
 
@@ -244,7 +245,7 @@ describe('baseline round-trip and --write', () => {
 		try {
 			expect(loadBaseline(path.join(tmp, 'nope.json'))).toEqual([]);
 		} finally {
-			fs.rmSync(tmp, { recursive: true, force: true });
+			safeRmRecursive(tmp);
 		}
 	});
 
@@ -261,7 +262,7 @@ describe('baseline round-trip and --write', () => {
 			expect(exit).toBe(1);
 			expect(fs.existsSync(file)).toBe(false);
 		} finally {
-			fs.rmSync(tmp, { recursive: true, force: true });
+			safeRmRecursive(tmp);
 		}
 	});
 });

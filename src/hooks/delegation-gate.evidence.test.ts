@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createIsolatedTestEnv } from '../../tests/helpers/isolated-test-env.js';
+import { safeRmRecursive } from '../../tests/helpers/safe-test-dir.js';
 import type { PluginConfig } from '../config';
 import { closeProjectDb } from '../db/project-db';
 import {
@@ -41,12 +42,7 @@ beforeEach(() => {
 afterEach(() => {
 	resetSwarmState();
 	closeProjectDb(tmpDir);
-	rmSync(tmpDir, {
-		recursive: true,
-		force: true,
-		maxRetries: 5,
-		retryDelay: 100,
-	});
+	safeRmRecursive(tmpDir);
 	isolatedEnv?.cleanup();
 	isolatedEnv = undefined;
 });
