@@ -75,6 +75,9 @@ async function recoverPreparedTaskRepairWithPlanLock(
 		actor: wal.actor,
 		reason: wal.reason,
 		transitionId: wal.transitionId,
+		// #4164: replay exactly what was requested. A WAL written before the
+		// flag existed has no field and replays as the full clear.
+		retainStageBVerdicts: wal.retainStageBVerdicts === true,
 		expectedState: wal.oldWorkflowState,
 		expectedGeneration: wal.oldGeneration,
 		currentPlanStatus: task.status,
@@ -189,6 +192,7 @@ async function ensureAuditEvent(
 				oldWorkflowState: wal.oldWorkflowState,
 				newWorkflowState: wal.newWorkflowState,
 				generation: wal.generation,
+				retainStageBVerdicts: wal.retainStageBVerdicts === true,
 			},
 			{ dedupeOnAuthorityKey: true },
 		);
@@ -228,6 +232,12 @@ export async function repairTaskWorkflowUnderPlanLock<TPlan>(options: {
 	actor: string;
 	reason: string;
 	transitionId: string;
+	/**
+	 * #4164: operator opt-in to keep the reviewer/test_engineer/critic
+	 * receipts across the repair_idle (default false: the full workflow-gate
+	 * clear). Persisted in the WAL and part of the idempotency identity.
+	 */
+	retainStageBVerdicts?: boolean;
 	expectedState: string;
 	expectedGeneration: number;
 	currentPlanStatus: string;
@@ -238,6 +248,7 @@ export async function repairTaskWorkflowUnderPlanLock<TPlan>(options: {
 		options.directory,
 		`task-repairs/${options.taskId}.json`,
 	);
+	const retainStageBVerdicts = options.retainStageBVerdicts === true;
 
 	return withTaskEvidenceTransaction(
 		options.directory,
@@ -263,10 +274,12 @@ export async function repairTaskWorkflowUnderPlanLock<TPlan>(options: {
 				existingWal &&
 				(existingWal.reason !== options.reason ||
 					existingWal.oldWorkflowState !== options.expectedState ||
-					existingWal.oldGeneration !== options.expectedGeneration)
+					existingWal.oldGeneration !== options.expectedGeneration ||
+					// #4164: a legacy WAL (no field) is the full clear, i.e. false.
+					(existingWal.retainStageBVerdicts === true) !== retainStageBVerdicts)
 			) {
 				throw new Error(
-					`TASK_REPAIR_IDEMPOTENCY_CONFLICT: transition ${options.transitionId} was prepared with different reason or workflow CAS fields`,
+					`TASK_REPAIR_IDEMPOTENCY_CONFLICT: transition ${options.transitionId} was prepared with different reason, workflow CAS fields, or retain_stage_b_verdicts`,
 				);
 			}
 
@@ -353,6 +366,7 @@ export async function repairTaskWorkflowUnderPlanLock<TPlan>(options: {
 					newWorkflowState: 'idle',
 					oldGeneration: options.expectedGeneration,
 					generation: options.expectedGeneration + 1,
+					retainStageBVerdicts,
 					recordedAt: new Date().toISOString(),
 				} satisfies TaskRepairWal);
 
@@ -388,6 +402,7 @@ export async function repairTaskWorkflowUnderPlanLock<TPlan>(options: {
 					type: 'repair_idle',
 					expectedGeneration: wal.oldGeneration,
 					transitionId: wal.transitionId,
+					retainStageBVerdicts: wal.retainStageBVerdicts === true,
 				});
 				snapshot = getTaskWorkflowSnapshot(evidence);
 				if (

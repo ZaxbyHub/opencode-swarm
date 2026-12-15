@@ -509,6 +509,7 @@ export const CONFIG_CONSUMERS: Record<
 			'src/commands/pr-review.ts:parseArgs',
 			'src/full-auto/policy.ts:resolveAgentCapabilityTools',
 			'src/gate-evidence.ts:clearWorkflowGateProof',
+			'src/gate-evidence.ts:clearVerdictGateProof',
 		],
 	},
 	parallelization: {

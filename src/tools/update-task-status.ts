@@ -203,6 +203,13 @@ export interface UpdateTaskStatusArgs {
 	target_state?: 'idle';
 	reason?: string;
 	transition_id?: string;
+	/**
+	 * #4164: force-repair-only opt-in. When true, the repair keeps the
+	 * reviewer/test_engineer/critic receipts (the operator asserts the code is
+	 * unchanged); default false clears every workflow gate proof. Ignored
+	 * without force:true, like the other repair-only fields.
+	 */
+	retain_stage_b_verdicts?: boolean;
 }
 
 /**
@@ -2147,14 +2154,16 @@ export async function executeUpdateTaskStatus(
 			args.reason.length <= 2000 &&
 			typeof args.transition_id === 'string' &&
 			args.transition_id.trim().length > 0 &&
-			args.transition_id.length <= 200;
+			args.transition_id.length <= 200 &&
+			(args.retain_stage_b_verdicts === undefined ||
+				typeof args.retain_stage_b_verdicts === 'boolean');
 		if (!repairFieldsValid) {
 			return {
 				success: false,
 				message:
 					'TASK_REPAIR_INVALID: force repair requires an exact CAS and audit identity',
 				errors: [
-					'Provide expected_state, expected_generation, target_state="idle", a non-empty reason (max 2000 chars), and a non-empty transition_id (max 200 chars).',
+					'Provide expected_state, expected_generation, target_state="idle", a non-empty reason (max 2000 chars), and a non-empty transition_id (max 200 chars); retain_stage_b_verdicts, when given, must be a boolean.',
 				],
 			};
 		}
@@ -2444,6 +2453,7 @@ export async function executeUpdateTaskStatus(
 					actor: agentName,
 					reason: args.reason as string,
 					transitionId: args.transition_id as string,
+					retainStageBVerdicts: args.retain_stage_b_verdicts === true,
 					expectedState: args.expected_state as string,
 					expectedGeneration: args.expected_generation as number,
 					currentPlanStatus: lockedTask.status,
@@ -2721,7 +2731,7 @@ export const update_task_status: ToolDefinition = createSwarmTool({
 			.optional()
 			.default(false)
 			.describe(
-				'Enable the audited repair contract: re-open a settled task, or an in_progress task that reached the retry ladder user_escalation rung (issue #3389). Requires expected_state, expected_generation, target_state="idle", reason, and transition_id.',
+				'Enable the audited repair contract: re-open a settled task, or an in_progress task that reached the retry ladder user_escalation rung (issue #3389). Requires expected_state, expected_generation, target_state="idle", reason, and transition_id. Clears every workflow gate proof unless retain_stage_b_verdicts is true.',
 			),
 		expected_state: z
 			.string()
@@ -2752,6 +2762,12 @@ export const update_task_status: ToolDefinition = createSwarmTool({
 			.optional()
 			.describe(
 				'Caller-generated idempotency key for an audited force repair.',
+			),
+		retain_stage_b_verdicts: z
+			.boolean()
+			.optional()
+			.describe(
+				'Force repair only (issue #4164; ignored without force:true). Default false: the repair clears every workflow gate proof (pre_check, reviewer, test_engineer, critic, critic_sounding_board, council), so the reopened task must be re-reviewed and re-tested. Set true ONLY for an administrative reopen of UNCHANGED code (e.g. the tests_run completion-gate catch-22 escape): the reviewer, test_engineer and critic receipts are kept, and pre_check, critic_sounding_board and council are still cleared. Never set it when reopening for a defect or new work: nothing re-checks the kept receipts against the code. Part of the transition_id idempotency identity and recorded in the task_workflow_repaired audit event.',
 			),
 	},
 	execute: async (args: unknown, _directory: string, _ctx?: ToolContext) => {

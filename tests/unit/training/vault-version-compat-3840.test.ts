@@ -26,6 +26,9 @@ import {
 	readTrainingVault,
 	sweepTrainingVaultExpiry,
 } from '../../../src/training/vault';
+import { useHealthyTrainingDiskFloor } from '../../helpers/training-disk-floor.js';
+
+useHealthyTrainingDiskFloor();
 
 const NOW = new Date('2026-01-01T00:00:00Z');
 

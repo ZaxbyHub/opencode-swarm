@@ -96,5 +96,33 @@ describe('tool-contract defaults (issue #2493)', () => {
 			expect(sizeField.description).not.toContain('(default: small)');
 			expect(sizeField.description).toContain('existing task keeps its size');
 		});
+
+		test('depends/acceptance/fr_refs describe revision inheritance and how to clear', () => {
+			const shape = (
+				save_plan.args as unknown as {
+					phases: {
+						element: {
+							shape: {
+								tasks: {
+									element: {
+										shape: Record<string, { description?: string }>;
+									};
+								};
+							};
+						};
+					};
+				}
+			).phases.element.shape.tasks.element.shape;
+			expect(shape.depends.description).toContain(
+				'Omit on revision to keep the prior dependencies',
+			);
+			expect(shape.depends.description).toContain('pass [] to clear');
+			expect(shape.acceptance.description).toContain(
+				'Omit on revision to keep the prior criteria; pass "" to clear',
+			);
+			expect(shape.fr_refs.description).toContain(
+				'Omit on revision to keep the prior mapping; pass [] to clear',
+			);
+		});
 	});
 });

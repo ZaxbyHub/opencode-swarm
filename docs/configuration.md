@@ -222,7 +222,7 @@ Generated from `PluginConfigSchema` (`src/config/schema.ts`) - do not edit insid
 | `incremental_verify` | object | — | Incremental verification settings (v6.29). | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `compaction_service` | object | — | Compaction service settings (v6.29). | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `prm` | object | — | PRM (Process Remediation Manager) settings. | src/index.ts:initializeOpenCodeSwarm (+1) |
-| `council` | object (strict) | — | Work Complete Council — parallel five-member verification gate, off by default. | src/agents/index.ts:createSwarmAgents (+3) |
+| `council` | object (strict) | — | Work Complete Council — parallel five-member verification gate, off by default. | src/agents/index.ts:createSwarmAgents (+4) |
 | `parallelization` | object | — | Parallelization (PR 1 dark foundation) — disabled by default; no production code path branches on enabled=true yet. | (inert) |
 | `worktree` | object | — | Worktree isolation policy for parallel coder dispatch lanes (general surface; Lean Turbo keeps its legacy per-mode fields). | src/background/completion-observer.ts:createBackgroundCompletionObserver (+3) |
 | `turbo` | object | — | Turbo execution strategy block (Phase 1). Absent means current behavior unchanged. | src/agents/index.ts:createSwarmAgents (+4) |

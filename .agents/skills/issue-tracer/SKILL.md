@@ -9,7 +9,7 @@ description: >
   recurrence-class eradication, independent critic and implementation review,
   and PR-ready closure.
 metadata:
-  version: 3.1.0
+  version: 3.1.1
   audience: swarm-plugin
 ---
 

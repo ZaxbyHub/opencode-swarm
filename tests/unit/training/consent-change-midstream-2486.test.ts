@@ -22,6 +22,9 @@ import { trainingVaultRecordsPath } from '../../../src/training/paths.js';
 import { readTrainingVault } from '../../../src/training/vault.js';
 import { withFrozenClockAsync } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { useHealthyTrainingDiskFloor } from '../../helpers/training-disk-floor.js';
+
+useHealthyTrainingDiskFloor();
 
 function rmDir(dir: string): void {
 	fs.rmSync(dir, { recursive: true, force: true });

@@ -250,6 +250,40 @@ describe('retention registry rows — disposition rules (issue #2036)', () => {
 });
 
 describe('retention registry rows — coverage plumbing', () => {
+	// F-010 (PR #4150 feedback): the scopes-family schemaVersion clause used
+	// to carry a bare `:1978` continuation with no path in its own string —
+	// unresolvable, skipped by check:registry-citations, and landing on a
+	// blank line. The clause must cite a FILE-QUALIFIED range, and that range
+	// must resolve to the v1-never-authorizes reader, so the exact old pin
+	// fails here even though the citation gate cannot see it.
+	test('scopes-family schemaVersion cites a file-qualified range on the v1-never-authorizes reader', () => {
+		const row = rows().find((candidate) => candidate.id === 'scopes-family');
+		if (!row) throw new Error('missing scopes-family row');
+		const match =
+			/v1 never authorizes: (src\/scope\/scope-persistence\.ts):(\d+)(?:-(\d+))?/.exec(
+				row.schemaVersion,
+			);
+		expect(
+			match,
+			'the schemaVersion clause must cite src/scope/scope-persistence.ts with a line or line range (a bare :N is an unresolvable continuation the citation gate skips)',
+		).not.toBeNull();
+		if (!match) throw new Error('unreachable');
+		const [, file, startRaw, endRaw] = match;
+		const start = Number(startRaw);
+		const end = endRaw ? Number(endRaw) : start;
+		const span = sourceLines(file)
+			.slice(start - 1, end)
+			.join('\n');
+		expect(
+			span,
+			'the cited span must carry the v1-never-authorizes claim',
+		).toContain('v1 records never authorize');
+		expect(
+			span,
+			'the cited span must carry the readScopeBindingFromDisk declaration',
+		).toContain('export function readScopeBindingFromDisk');
+	});
+
 	test('background delegation citations track their live source anchors', () => {
 		const row = rows().find(
 			(candidate) => candidate.id === 'background-delegations-ledger',
