@@ -225,6 +225,23 @@ export interface TaskWorkflowMetadata {
 	infraExemptStreak?: number;
 	lastOutcome: TaskWorkflowTransitionOutcome;
 	lastTransitionId: string | null;
+	/**
+	 * The coder round that is dispatched and not yet settled (issue #4170):
+	 * the transition id of the last coder `dispatch_attempted` that carried
+	 * one. Cleared by any settlement of the round (`dispatch_no_mutation`,
+	 * `accepted_mutation`), by `repair_idle` and by the terminal transitions;
+	 * an id-less coder dispatch also clears it (a new round supersedes the old
+	 * one even when its id is unknown). Every other event, including a
+	 * non-coder `dispatch_attempted`, carries it unchanged.
+	 *
+	 * Tracked explicitly because the tail cannot answer "which coder dispatch
+	 * is open": `lastTransitionId` is carried forward by id-less events, so a
+	 * verifier dispatch after a settled coder call rebuilds a
+	 * `dispatch_attempted` tail that still names the settled call. Absent on
+	 * evidence written before this field existed, which reads as "no open
+	 * dispatch" (the pre-#4170 refusal); an older reader strips the key.
+	 */
+	openCoderDispatchId?: string;
 	updatedAt: string;
 	/**
 	 * True when this task reached `complete` via a QA-exempt forced completion
@@ -716,6 +733,7 @@ const TaskWorkflowMetadataSchema = z.object({
 	infraExemptStreak: z.number().int().min(0).optional(),
 	lastOutcome: z.enum(TASK_WORKFLOW_OUTCOMES).default('none'),
 	lastTransitionId: z.string().min(1).nullable().optional().default(null),
+	openCoderDispatchId: z.string().min(1).optional(),
 	updatedAt: z.string(),
 	forcedCompletion: z.boolean().optional(),
 	supervisedRecovery: z.boolean().optional(),
@@ -1320,6 +1338,18 @@ export function isExternalEvidenceInitialCompletionEligible(
 	return snapshot.authoritative && snapshot.state === 'idle';
 }
 
+/**
+ * Issue #4170: a terminal transition ends the task's coder lifecycle, so no
+ * coder round stays open — a completion that arrives afterwards is refused
+ * as late instead of being admitted into a reducer that rejects it.
+ */
+function withoutOpenCoderDispatch(
+	workflow: TaskWorkflowMetadata,
+): TaskWorkflowMetadata {
+	const { openCoderDispatchId: _closed, ...rest } = workflow;
+	return rest;
+}
+
 export function reduceTaskWorkflowSnapshot(
 	current: TaskWorkflowSnapshot,
 	event: TaskWorkflowTransitionEvent,
@@ -1362,6 +1392,12 @@ export function reduceTaskWorkflowSnapshot(
 		retryEpoch: current.retryEpoch,
 		lastOutcome: outcome,
 		lastTransitionId: event.transitionId ?? current.lastTransitionId,
+		// Issue #4170: the open coder round is carried by default; only a coder
+		// dispatch, a settlement, repair_idle and the terminal arms below
+		// replace or clear it.
+		...(current.openCoderDispatchId
+			? { openCoderDispatchId: current.openCoderDispatchId }
+			: {}),
 		updatedAt: context.nowIso,
 		// Preserved across transitions that re-enter the terminal record so a forced
 		// completion stays visible downstream. Cleared by repair_idle, which opens a new
@@ -1403,21 +1439,43 @@ export function reduceTaskWorkflowSnapshot(
 			const {
 				noMutationSettlement: _clearedSettlement,
 				externalEvidence: _clearedExternalEvidence,
+				openCoderDispatchId: _priorOpenCoderDispatch,
 				...withoutSettlement
 			} = base;
+			// Issue #4170: a CODER dispatch opens a new round and supersedes any
+			// prior open one — recorded by its id, or cleared when it has none
+			// (an unknown round can never admit a completion, the safe side). A
+			// non-coder dispatch (recordAgentDispatch's id-less verifiers) is not
+			// a coder round: it neither opens nor closes one.
+			const openCoderDispatch =
+				event.agentType === 'coder'
+					? event.transitionId
+						? { openCoderDispatchId: event.transitionId }
+						: {}
+					: current.openCoderDispatchId
+						? { openCoderDispatchId: current.openCoderDispatchId }
+						: {};
 			// A new dispatch does not resolve prior infra-exempt rounds: carry the
 			// bounded streak so only a counted outcome or success resets it.
-			return current.infraExemptStreak
-				? { ...withoutSettlement, infraExemptStreak: current.infraExemptStreak }
-				: withoutSettlement;
+			return {
+				...withoutSettlement,
+				...openCoderDispatch,
+				...(current.infraExemptStreak
+					? { infraExemptStreak: current.infraExemptStreak }
+					: {}),
+			};
 		}
 		case 'dispatch_no_mutation': {
 			// Same attribution-window rule as dispatch_attempted (issue #3422): a
 			// dispatch that settled no-mutation still supersedes external proof
-			// pinned before it.
+			// pinned before it. It also settles the open coder round (issue
+			// #4170), whatever id the settlement itself carries (a background
+			// settlement is `background-coder:<correlationId>`, never the
+			// dispatch's `coder:<callID>`).
 			const {
 				noMutationSettlement: _clearedSettlement,
 				externalEvidence: _clearedExternalEvidence,
+				openCoderDispatchId: _settledCoderDispatch,
 				...withoutSettlement
 			} = base;
 			// An infra-classified dispatch (context.infraFailure — provider/network
@@ -1481,9 +1539,12 @@ export function reduceTaskWorkflowSnapshot(
 		case 'accepted_mutation': {
 			// An accepted mutation rotates the generation (issue #3422): external
 			// proof pinned for the old generation no longer describes this task.
+			// Like dispatch_no_mutation it settles the open coder round (issue
+			// #4170), including the settlementFailed arm.
 			const {
 				noMutationSettlement: _clearedSettlement,
 				externalEvidence: _clearedExternalEvidence,
+				openCoderDispatchId: _settledCoderDispatch,
 				...withoutSettlement
 			} = base;
 			if (event.context?.settlementFailed === true) {
@@ -1713,7 +1774,7 @@ export function reduceTaskWorkflowSnapshot(
 				);
 			}
 			return {
-				...base,
+				...withoutOpenCoderDispatch(base),
 				state: 'complete',
 				// Record the QA-exempt path in durable evidence so downstream readers can
 				// distinguish a forced completion from one that passed the gates. Only set
@@ -1723,12 +1784,12 @@ export function reduceTaskWorkflowSnapshot(
 		}
 		case 'task_blocked':
 			return {
-				...base,
+				...withoutOpenCoderDispatch(base),
 				state: 'blocked',
 			};
 		case 'task_closed':
 			return {
-				...base,
+				...withoutOpenCoderDispatch(base),
 				state: 'closed',
 			};
 		case 'repair_idle': {
@@ -1743,6 +1804,8 @@ export function reduceTaskWorkflowSnapshot(
 				settlementRecovery: _clearedSettlementMarker,
 				noMutationSettlement: _clearedSettlement,
 				externalEvidence: _clearedExternalEvidence,
+				// Issue #4170: the new generation has no coder round open.
+				openCoderDispatchId: _clearedOpenCoderDispatch,
 				...withoutForced
 			} = base;
 			return {

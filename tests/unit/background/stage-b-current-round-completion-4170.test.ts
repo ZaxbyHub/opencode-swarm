@@ -13,14 +13,14 @@
  * the deferred settlement only landed because the wedge's own damage had
  * collapsed the state to rework_required in the meantime.
  *
- * Pins: the admission itself (the completion answers the workflow's own last
- * transition — this record's dispatch), and three boundaries — a genuinely
- * late completion (the workflow tail is a NEWER round's dispatch) keeps the
- * refusal, a non-dispatch tail keeps the refusal, and the pre-existing
- * rework_required admission is unchanged. A tail that already settled this
- * call (same transition id, a settlement outcome) is not the live dispatch
- * and keeps the refusal; a retry of this record's own settlement is answered
- * as already applied.
+ * Pins: the admission itself (the completion's call is the workflow's OPEN
+ * coder dispatch, `openCoderDispatchId`), and three boundaries — a genuinely
+ * late completion (a NEWER round's dispatch is open) keeps the refusal, a
+ * workflow with no open round keeps the refusal, and the pre-existing
+ * rework_required admission is unchanged. A settlement of this same call
+ * closes its round and keeps the refusal; a retry of this record's own
+ * settlement is answered as already applied. The open-dispatch rule (vs the
+ * tail) is pinned in stage-b-open-coder-dispatch-4170.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -64,7 +64,7 @@ describe('background coder completion of the current round (#4170)', () => {
 			}),
 		);
 
-		// The completion answers the workflow's own last transition (round 2's
+		// The completion answers the workflow's open coder round (round 2's
 		// dispatch) — it must settle, not defer.
 		expect(result).toEqual({ ok: true, consumed: true });
 		expect(
@@ -101,14 +101,14 @@ describe('background coder completion of the current round (#4170)', () => {
 			}),
 		);
 
-		// The workflow's tail is round 3's dispatch — round 2's completion is
+		// Round 3's dispatch is the open round — round 2's completion is
 		// genuinely late and the refusal stands.
 		expect(result.ok).toBe(false);
 		expect(result.consumed).toBe(false);
 		expect(result.reason ?? '').toContain('late');
 	});
 
-	test('keeps the late refusal when the workflow tail is not a dispatch at all', async () => {
+	test('keeps the late refusal when no coder round is open', async () => {
 		const snapshot = baseline(['src/a.ts']);
 		await seedWedgeWorkflow('round-1-passed');
 		setSessionState('pre_check_passed');
@@ -125,8 +125,8 @@ describe('background coder completion of the current round (#4170)', () => {
 			}),
 		);
 
-		// The tail is round 1's stage_a_passed — this completion answers no
-		// live dispatch and stays late.
+		// Round 1 settled and passed Stage A; round 2 was never dispatched, so
+		// no round is open — this completion answers none and stays late.
 		expect(result.ok).toBe(false);
 		expect(result.consumed).toBe(false);
 		expect(result.reason ?? '').toContain('late');
@@ -177,9 +177,8 @@ describe('background coder completion of the current round (#4170)', () => {
 			}),
 		);
 
-		// The tail carries this call's id but is already a settlement, not the
-		// live dispatch: admitting it would settle the call a second time and
-		// discard the Stage A pass.
+		// The foreground settlement of this call closed its round: admitting
+		// it would settle the call a second time and discard the Stage A pass.
 		expect(result.ok).toBe(false);
 		expect(result.consumed).toBe(false);
 		expect(result.reason ?? '').toContain('late');
@@ -204,7 +203,7 @@ describe('background coder completion of the current round (#4170)', () => {
 		expect(settled.lastOutcome).toBe('dispatch_no_mutation');
 		expect(settled.lastTransitionId).toBe('background-coder:child-call-r2');
 
-		// The workflow tail moved off the dispatch, so without the
+		// The settlement closed the open round, so without the
 		// already-applied answer the retry would be refused as late and the
 		// applied settlement would stay unconsumed.
 		const retry = await ingest(record, false);

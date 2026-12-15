@@ -920,10 +920,12 @@ export async function ingestBackgroundStageBCompletion(args: {
 			const existingEvidence = await readTaskEvidence(args.directory, taskId);
 			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
 			// A retry of a completion this record already settled is answered
-			// from the durable workflow before the late check: settling moves
-			// the workflow tail off this record's dispatch, so the late check
-			// below would otherwise refuse the retry and leave an applied
-			// settlement unconsumed.
+			// from the durable workflow before the late check: settling closes
+			// this record's open coder dispatch, so the late check below would
+			// otherwise refuse the retry and leave an applied settlement
+			// unconsumed. (This answer still reads the tail: an id-less event
+			// after the settlement hides it, and the retry is then refused —
+			// unconsumed, never applied twice.)
 			const alreadyApplied =
 				existingWorkflow.authoritative &&
 				existingWorkflow.lastTransitionId === transitionId &&
@@ -935,10 +937,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 			);
 			if (parentSession && !alreadyApplied) {
 				const state = getTaskState(parentSession, taskId);
-				// #4170: a completion whose durable workflow's LAST transition is
-				// this very record's coder dispatch answers the CURRENT round,
-				// whatever the task state holds. A re-dispatch onto a task that
-				// already passed Stage A leaves the state at pre_check_passed
+				// #4170: a completion whose call is the durable workflow's OPEN
+				// coder dispatch answers the CURRENT round, whatever the task
+				// state holds. A re-dispatch onto a task that already passed
+				// Stage A leaves the state at pre_check_passed
 				// (dispatch_attempted does not rotate it), and misclassifying
 				// that completion as "late" defers the settlement of real,
 				// clean, in-scope work while the un-gated mutation collapses
@@ -948,15 +950,23 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// retry budget, and the deferred settlement only landed twelve
 				// minutes later, admitted because the wedge's own damage had
 				// collapsed the state to rework_required in the meantime).
-				// Any other last transition means a newer round or a
-				// post-completion move already superseded this record — the
-				// refusal below stays.
-				const answersLatestDispatch =
+				// The open dispatch is tracked explicitly
+				// (`openCoderDispatchId`: set by a coder dispatch_attempted,
+				// cleared by any settlement of the round, repair_idle and the
+				// terminal transitions, carried by everything else) rather
+				// than read off the tail: `lastTransitionId` is carried forward
+				// by id-less events, so a verifier dispatch after this call
+				// already settled would rebuild a dispatch_attempted tail still
+				// naming it and charge the round twice. A verifier dispatch or
+				// a Stage A pass recorded while the round is open leaves it
+				// open. A newer round's dispatch, or a settlement of this one,
+				// closes it — the refusal below stays.
+				const answersOpenDispatch =
 					existingWorkflow.authoritative &&
-					existingWorkflow.lastOutcome === 'dispatch_attempted' &&
-					existingWorkflow.lastTransitionId === `coder:${args.record.callID}`;
+					existingWorkflow.openCoderDispatchId ===
+						`coder:${args.record.callID}`;
 				if (
-					!answersLatestDispatch &&
+					!answersOpenDispatch &&
 					state !== 'idle' &&
 					state !== 'coder_delegated' &&
 					state !== 'rework_required'

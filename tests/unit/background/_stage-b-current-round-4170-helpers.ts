@@ -167,8 +167,11 @@ export async function ingest(
 export function readWorkflow(): {
 	generation: number;
 	state: string;
+	retryCount: number;
+	retryHistory: string[];
 	lastOutcome: string;
 	lastTransitionId: string;
+	openCoderDispatchId?: string;
 } {
 	return JSON.parse(
 		fs.readFileSync(

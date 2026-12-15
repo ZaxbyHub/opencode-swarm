@@ -47,8 +47,8 @@ describe('already-applied answer gates the late check (#4170 mutation gaps)', ()
 		expect(settled.lastOutcome).toBe('accepted_mutation');
 		expect(settled.lastTransitionId).toBe('background-coder:child-call-r2');
 
-		// Tail moved off the dispatch; the retry must be answered from the
-		// durable workflow, not refused as late and not re-applied.
+		// The settlement closed the open round; the retry must be answered
+		// from the durable workflow, not refused as late and not re-applied.
 		expect(await ingest(record)).toEqual({ ok: true, consumed: true });
 		expect(readWorkflow()).toEqual(settled);
 	});

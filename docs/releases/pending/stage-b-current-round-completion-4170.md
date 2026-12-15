@@ -5,11 +5,25 @@
 The background coder completion path no longer refuses the CURRENT round's
 completion as "late" when the task already passed Stage A in a prior round.
 `ingestBackgroundStageBCompletion`'s state check now admits a completion whose
-durable workflow's last transition is this very record's coder dispatch
-(`lastOutcome === 'dispatch_attempted'` and `lastTransitionId ===
-'coder:<callID>'`). Every other last transition (a newer round's dispatch, a
-post-completion move) keeps the existing "late" refusal, including a tail that
-already settled this same call in the foreground.
+call is the durable workflow's OPEN coder dispatch: a new optional
+`workflow.openCoderDispatchId` field in the task evidence, set to
+`coder:<callID>` by a coder `dispatch_attempted` and admitted only on an exact
+match. Any settlement of the round (`dispatch_no_mutation` or
+`accepted_mutation`, foreground or background), `repair_idle`, and the terminal
+transitions clear it; an id-less coder dispatch clears it as well. Every other
+event carries it unchanged: a non-coder dispatch such as a critic verifier, a
+Stage A pass, and gate evidence. So a newer round's dispatch, or a settlement
+of this same call (including one the foreground already recorded), keeps the
+existing "late" refusal. A verifier dispatched while the round is still
+running, or a Stage A pass recorded before the completion is ingested (for
+example after a transient first ingestion failure), does not.
+
+The open round is tracked explicitly rather than read off the workflow tail.
+`lastTransitionId` is carried forward by events that have no id of their own,
+so after the foreground settled `coder:<callID>`, an id-less verifier dispatch
+rebuilt a `dispatch_attempted` tail that still named the settled call. A
+late completion of that call would then have been admitted and charged to the
+retry budget a second time.
 
 A retry of a completion this record already settled (for example after a
 crash between the evidence write and the completion acknowledgement) is now
@@ -39,6 +53,15 @@ the prior generation's Stage-A proof (issue #3422 semantics) — the exact flow
 the state machine intends for a re-dispatch.
 
 ## Caveats
+
+- Evidence written before this release has no `openCoderDispatchId`. A round
+  that was already dispatched when the plugin is upgraded is therefore not
+  recognised as open, and its completion follows the previous state-only rule.
+  An older plugin reading newer evidence drops the field, with the same
+  fallback.
+- The already-applied answer still reads the workflow tail. If an id-less
+  event lands between a settlement and its retry, the retry is refused as late
+  and left unconsumed; it is never applied twice.
 
 - Complementary to #4166/#4167 (stale/error terminals with real work settled
   as `dispatch_no_mutation`): here the terminal is CLEAN `completed`, the work
