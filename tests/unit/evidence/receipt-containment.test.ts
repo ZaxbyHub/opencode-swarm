@@ -189,10 +189,13 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					return 1;
 				},
 			);
-			// Let the holder acquire the lock file.
-			await new Promise((resolve) => setTimeout(resolve, 250));
+			// Let the holder acquire the lock file. The settle waits must clear
+			// Windows Server Core filesystem latency (mktemp + lockfile creation
+			// can exceed 250 ms there); swapping too early lets the writer skip
+			// the lock wait entirely, which surfaces as an unhandled rejection.
+			await new Promise((resolve) => setTimeout(resolve, 2000));
 			const writing = writeReceiptArtifact(dir, receipt);
-			await new Promise((resolve) => setTimeout(resolve, 250));
+			await new Promise((resolve) => setTimeout(resolve, 2000));
 			// Swap the (real, already-validated) receipts dir for a junction
 			// while the emission waits on the lock.
 			const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
