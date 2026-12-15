@@ -125,7 +125,9 @@ describe('completion observer — empty Stage B capture advisory (#4193)', () =>
 		expect(record?.ingestion?.outcome).toBe('skipped');
 		const message = record?.advisoryInbox?.message ?? '';
 		expect(message).toContain(`re-dispatch the ${agent} gate`);
-		expect(message).toContain('capture loss');
+		expect(message).toContain(
+			'skipped (empty captured result — capture loss, not a content verdict)',
+		);
 		expect(message).toContain('sibling gate proofs preserved');
 		expect(message).not.toContain('tests not run');
 		expect(message).not.toContain('test gate');
@@ -167,7 +169,9 @@ describe('completion observer — empty Stage B capture advisory (#4193)', () =>
 		expect(message).toContain(
 			'skipped (durable semantic outcome preserved across replay)',
 		);
-		expect(message).toContain(`re-dispatch the ${expected}`);
+		expect(message).toContain(
+			`across replay) — re-dispatch the ${expected}; task remains Stage B eligible`,
+		);
 		expect(message).not.toContain(forbidden);
 	});
 });

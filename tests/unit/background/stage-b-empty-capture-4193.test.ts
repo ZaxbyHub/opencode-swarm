@@ -186,6 +186,9 @@ describe('empty captured Stage B result is a capture loss, not a failure (#4193)
 		expect(outcome.skipKind).toBe('capture_loss');
 		expect(outcome.reason ?? '').toMatch(/empty captured result/);
 		expect(outcome.reason ?? '').toMatch(/chars=0/);
+		expect(outcome.reason ?? '').toContain('background reviewer');
+		expect(outcome.reason ?? '').toContain(`task ${TASK_ID}`);
+		expect(outcome.reason ?? '').toContain('no verdict booked');
 		expect((outcome.reason ?? '').length).toBeLessThan(160);
 		expect(outcome.reason ?? '').not.toMatch(/no valid structured verdict/);
 
@@ -249,6 +252,7 @@ describe('empty captured Stage B result is a capture loss, not a failure (#4193)
 		expect(outcome.skipKind).toBe('capture_loss');
 		expect(outcome.consumed).toBe(true);
 		expect(outcome.ok).toBe(false);
+		expect(outcome.reason ?? '').toContain(`chars=${text?.length ?? 0}`);
 
 		const evidence = await readTaskEvidence(directory, TASK_ID);
 		expect(evidence?.workflow?.lastOutcome).not.toBe('stage_b_failed');
