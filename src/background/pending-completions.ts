@@ -88,6 +88,17 @@ const MAX_PENDING_COMPLETION_ATTEMPTS = 5;
  */
 const PENDING_COMPLETION_NO_ROW_TTL_MS = 15 * 60_000;
 /**
+ * Retention cap for a parked entry file, independent of the row-driven
+ * reconcile. A parked completion older than this can no longer be applied
+ * (the delegation stale-sweep horizon is 30 minutes), so an entry that
+ * survives this long unapplied is dead weight: the reconcile pass never
+ * reaps attempt-exhausted entries and never expires entries whose row
+ * lookup is uncertain. 2026-12-15 field incident: 64 entries from a single
+ * subagent wave held every capacity slot for days and refused every later
+ * capture with `capacity`.
+ */
+const PENDING_COMPLETION_MAX_ENTRY_AGE_MS = 24 * 60 * 60_000;
+/**
  * The capture runs inline in the serial v2 event pump, so it must never wait
  * out the evidence lock's 60 s default behind a wedged holder; the lock's
  * critical sections here are short, so a 2 s bound only refuses (audited)
@@ -202,6 +213,7 @@ const _internals = {
 	noRowTtlMs: PENDING_COMPLETION_NO_ROW_TTL_MS,
 	maxAttempts: MAX_PENDING_COMPLETION_ATTEMPTS,
 	maxEntries: MAX_PENDING_COMPLETIONS,
+	maxEntryAgeMs: PENDING_COMPLETION_MAX_ENTRY_AGE_MS,
 	maxScan: MAX_PENDING_COMPLETION_SCAN,
 	captureLockTimeoutMs: PENDING_COMPLETION_CAPTURE_LOCK_TIMEOUT_MS,
 	maxInFlightJoinMs: PENDING_COMPLETION_MAX_INFLIGHT_JOIN_MS,
@@ -443,6 +455,56 @@ async function reapCorruptEntriesLocked(directory: string): Promise<number> {
 }
 
 /**
+ * Reap entry files that are dead by entry-local evidence alone — no row
+ * lookups, so the pass stays safe when the delegation store is uncertain
+ * (the #2511 fail-closed state, where the row-driven reconcile retains
+ * everything). Classes: corrupt (read fine, does not parse), attempt-
+ * exhausted (the reconcile skips these forever), and older than the
+ * retention cap. Each reaped file is audited as `stale-reaped` with its
+ * reason. MUST run under the pending-completions lock. Returns the number
+ * of files reaped.
+ */
+async function reapStaleEntriesLocked(
+	directory: string,
+	now: number,
+): Promise<number> {
+	const dir = pendingCompletionsDir(directory);
+	let reaped = 0;
+	for (const name of listEntryFileNames(directory).slice(
+		0,
+		_internals.maxScan,
+	)) {
+		const file = path.join(dir, name);
+		const read = await readEntryFile(file);
+		let reason: 'corrupt' | 'attempts-exhausted' | 'max-age' | null = null;
+		if (read.kind === 'corrupt') {
+			reason = 'corrupt';
+		} else if (read.kind === 'ok') {
+			if (read.entry.attempts >= _internals.maxAttempts) {
+				reason = 'attempts-exhausted';
+			} else if (now - read.entry.receivedAt > _internals.maxEntryAgeMs) {
+				reason = 'max-age';
+			}
+		}
+		if (reason === null) continue;
+		try {
+			await fs.promises.unlink(file);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+		}
+		reaped++;
+		const stem = name.slice(0, -'.json'.length);
+		appendPendingCompletionEvent(
+			directory,
+			'stale-reaped',
+			SESSION_ID_RE.test(stem) ? { childSessionId: stem } : {},
+			{ reason },
+		);
+	}
+	return reaped;
+}
+
+/**
  * Park one completion envelope durably. Idempotent: an existing valid entry
  * for the child wins (the earliest observation is kept); a corrupt one is
  * reaped and replaced. Capacity overflow, schema failure, and lock/IO failure
@@ -499,6 +561,14 @@ export async function recordPendingCompletion(
 				}
 				let count = listEntryFileNames(directory).length;
 				if (count >= _internals.maxEntries) {
+					// Entry-locally dead files must not hold capacity slots
+					// forever: the row-driven reconcile neither reaps
+					// attempt-exhausted entries nor expires entries whose row
+					// lookup is uncertain (2026-12-15 field incident).
+					await reapStaleEntriesLocked(
+						directory,
+						input.now ?? Date.now(),
+					);
 					// Corrupt files must not hold capacity slots forever.
 					await reapCorruptEntriesLocked(directory);
 					count = listEntryFileNames(directory).length;
@@ -670,6 +740,7 @@ type PendingCompletionAction =
 	| 'no-row-expired'
 	| 'exhausted'
 	| 'corrupt-discarded'
+	| 'stale-reaped'
 	| 'capture-refused';
 
 /** Durable operator-visible outcome of a capture or reconcile decision. */
