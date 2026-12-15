@@ -4,45 +4,43 @@
 
 An ordinary `save_plan` revision no longer silently resets task fields that
 the payload omits. When a revision leaves `size`, `depends`, `acceptance`,
-or `fr_refs` unspecified for an existing task, the saved plan now keeps the
-task's prior value — exactly what the tool's field documentation always
-promised ("When omitted on a revision, the existing task keeps its size;
-new tasks default to small"). Explicit values still override, an explicitly
-emptied `depends: []` still clears, and brand-new plans still default to
-`small` / `[]`.
+or `fr_refs` unspecified for an existing task, the saved plan keeps the
+task's prior value. Previously only the `size` description promised this; the
+`depends`, `acceptance` and `fr_refs` descriptions now document it too, along
+with how to clear each field:
+
+| Field | Omit on revision | Clear explicitly |
+| --- | --- | --- |
+| `size` | keeps prior size (new tasks default to `small`) | n/a (pass a different size) |
+| `depends` | keeps prior dependencies | `depends: []` |
+| `acceptance` | keeps prior criteria | `acceptance: ""` |
+| `fr_refs` | keeps prior mapping | `fr_refs: []` |
+
+Explicit values always override. Brand-new plans still default to `small` /
+`[]`.
 
 ## Why
 
-The per-task preservation fallbacks in the plan builder
-(`task.size ?? existingTask?.size ?? 'small'` and friends) were dead code in
-ordinary revisions: the `existingPhase` lookup feeding them only ran in the
-reconcile-ledger-projection recovery mode (a deliberate scoping from #3422,
-whose comment anticipated exactly this consequence), while the schema
-description — pinned as truthful by a tool-contract test — promised
-inheritance. `status` and `files_touched` already had their own
-unconditional lookups, which is why those two survived revisions and the
-others did not. Field impact (consumer project, 2026-12-13): a 56→58-task
-revision that omitted `size` reset all 36 non-small tasks to `small`, and
-`depends`/`acceptance`/`fr_refs` were dropped silently the same way
-(#4190).
+The per-task preservation fallbacks in the plan builder were dead code in
+ordinary revisions: the existing-phase lookup feeding them only ran in the
+reconcile-ledger-projection recovery mode. Field impact (consumer project,
+2026-12-13): a 56 to 58-task revision that omitted `size` reset all 36
+non-small tasks to `small`, and `depends`/`acceptance`/`fr_refs` were dropped
+the same way (#4190).
 
-The fix resolves `existingPhase` from the existing plan unconditionally
-(naturally absent for a brand-new plan); the recovery-mode gate stays on
-`migration_status`/`current_phase`, where it belongs, and the #3422
-evidence-declaration map is untouched (it additionally covers tasks that
-move between phases).
+## Behaviour notes
 
-## Verification
-
-- Regression matrix on `executeSavePlan` + `loadPlanJsonOnly`: omitted
-  `size` on a revision keeps `large` (the field case) while a newly added
-  task defaults to `small`; omitted `depends`/`acceptance`/`fr_refs` keep
-  their prior values; an explicit `size` overrides; a brand-new plan
-  defaults; an explicitly emptied `depends: []` clears.
-- Falsified via git-stash of the one-line source fix: pre-fix exactly the
-  two inheritance tests are red while all boundary tests stay green;
-  post-fix 5/5.
-- The 87-file save_plan + plan families are green in per-file isolation
-  (one pre-existing, environment-dependent 5s-timeout in
-  `auto-checkpoint-hardening-2582.test.ts` reproduces identically on
-  pristine main and is unrelated).
+- An inherited `depends` list is filtered to task ids present in the new plan,
+  so removing a predecessor via `removed_task_ids` does not leave a dangling
+  dependency. An explicit `depends` is kept verbatim.
+- A task that moves to another phase keeps its prior `size`, `depends`,
+  `acceptance` and `fr_refs` (the lookup falls back to the plan-wide prior task
+  by id).
+- `blocked_reason` carries over only while the task's status stays `blocked`;
+  after `reset_statuses: true` it is dropped.
+- `evidence_path` carries over on ordinary revisions and is dropped under
+  `reset_statuses: true`.
+- Phase `type` and `required_agents` are unchanged: they are still not
+  inherited on ordinary revisions (they are preserved only by the
+  reconcile-ledger-projection recovery path), so a reused phase id never
+  inherits QA-gate settings.

@@ -1240,13 +1240,11 @@ export async function executeSavePlan(
 		}
 	}
 
-	// #3422: ordinary-revision declaration lookup. The builder's
-	// `existingPhase`/`existingTask` lookups below only exist on the
-	// reconcile-ledger-projection path, so without this map every ordinary
-	// revision would silently DROP an external_git declaration (an omitted
-	// declaration field means "preserve the prior one", never "clear"). Scoped
-	// to evidence declarations only — making `existingPhase` unconditional
-	// would change type/required_agents/size/depends/acceptance preservation.
+	// #3422: plan-wide declaration lookup, keyed on task id only. The builder's
+	// phase-keyed `existingTask` lookup below misses a task that moved to a
+	// different phase, so without this map such a move would silently DROP an
+	// external_git declaration (an omitted declaration field means "preserve
+	// the prior one", never "clear"). Scoped to evidence declarations only.
 	const priorDeclarationById = new Map<
 		string,
 		{
@@ -1265,6 +1263,17 @@ export async function executeSavePlan(
 			});
 		}
 	}
+
+	// #4190 (F-8): plan-wide prior-task lookup keyed on task id only (last
+	// wins, like existingFilesMap) so a task that moved to another phase still
+	// inherits size/depends/acceptance/fr_refs. Not used for evidence_path or
+	// blocked_reason, which stay keyed on the same-phase prior task.
+	const priorTaskById = new Map<string, Task>();
+	for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ?? []) {
+		priorTaskById.set(priorTask.id, priorTask);
+	}
+	// #4190 (F-4): inherited depends are filtered against incomingTaskIds (all
+	// task ids in the incoming plan) so they never dangle.
 
 	// Step 4: Build the Plan object from args
 	const plan: Plan = {
@@ -1289,17 +1298,16 @@ export async function executeSavePlan(
 			? { execution_profile: resolvedProfile }
 			: {}),
 		phases: args.phases.map((phase): Phase => {
-			// #4190: the existing-phase lookup must be UNCONDITIONAL. Gating it
-			// on reconcileLedgerProjection left every per-task preservation
-			// fallback below (size, depends, acceptance, fr_refs — the
-			// `task.X ?? existingTask?.X ?? default` arms) dead code in ordinary
-			// revisions, so an omitted field reset to its default despite the
-			// schema contract ("the existing task keeps its size"). status and
-			// files_touched already had their own unconditional lookups
-			// (existingStatusMap, resolvedFilesByTask) — that asymmetry is the
-			// field-observed shape. existingPlan is null for a brand-new plan,
-			// so new plans keep defaulting naturally; the recovery-mode gate
-			// stays on migration_status/current_phase above, where it belongs.
+			// #4190: the existing-phase lookup is UNCONDITIONAL so an omitted
+			// task size/depends/acceptance/fr_refs inherits the prior value on an
+			// ordinary revision (the schema promises it; it was dead code when
+			// gated on reconcileLedgerProjection). existingPlan is null for a
+			// brand-new plan, so new plans still default. Phase `type` and
+			// `required_agents` are NOT task fields and stay reconcile-only:
+			// they feed QA/reviewer gates, no save_plan arg can clear them, and
+			// carrying them across a reused phase id or reset_statuses would
+			// fail unsafe. blocked_reason/evidence_path inherit conditionally
+			// (see below).
 			const existingPhase = existingPlan?.phases.find(
 				(candidate) => candidate.id === phase.id,
 			);
@@ -1307,10 +1315,11 @@ export async function executeSavePlan(
 				id: phase.id,
 				name: phase.name,
 				status: 'pending',
-				type: existingPhase?.type,
-				required_agents: existingPhase?.required_agents
-					? [...existingPhase.required_agents]
-					: undefined,
+				type: reconcileLedgerProjection ? existingPhase?.type : undefined,
+				required_agents:
+					reconcileLedgerProjection && existingPhase?.required_agents
+						? [...existingPhase.required_agents]
+						: undefined,
 				tasks: phase.tasks.map((task): Task => {
 					const existingTask = existingPhase?.tasks.find(
 						(candidate) => candidate.id === task.id,
@@ -1330,18 +1339,40 @@ export async function executeSavePlan(
 								existingTask?.evidence_anchors ??
 								priorDeclarationById.get(task.id)?.evidence_anchors)
 							: undefined;
+					const resolvedStatus = existingStatusMap.get(task.id) ?? 'pending';
+					// #4190: size/depends/acceptance/fr_refs inherit from the
+					// same-phase prior task, falling back to the plan-wide prior
+					// task so a moved task keeps them.
+					const inheritedFrom = existingTask ?? priorTaskById.get(task.id);
+					// Inherited depends only: drop ids no longer in the plan.
+					// Explicit depends is kept verbatim.
+					const resolvedDepends =
+						task.depends ??
+						(inheritedFrom?.depends ?? []).filter((id) =>
+							incomingTaskIds.has(id),
+						);
 					return {
 						id: task.id,
 						phase: phase.id,
-						status: existingStatusMap.get(task.id) ?? 'pending',
-						size: task.size ?? existingTask?.size ?? 'small',
+						status: resolvedStatus,
+						size: task.size ?? inheritedFrom?.size ?? 'small',
 						description: task.description,
-						depends: task.depends ?? existingTask?.depends ?? [],
-						acceptance: task.acceptance ?? existingTask?.acceptance,
+						depends: resolvedDepends,
+						acceptance: task.acceptance ?? inheritedFrom?.acceptance,
 						files_touched: resolvedFilesByTask.get(task.id) ?? [],
-						evidence_path: existingTask?.evidence_path,
-						blocked_reason: existingTask?.blocked_reason,
-						fr_refs: task.fr_refs ?? existingTask?.fr_refs,
+						// Reconcile mode copies verbatim (it refuses reset_statuses and
+						// re-saves unchanged state). Ordinary revisions keep
+						// evidence_path unless statuses are reset, and blocked_reason
+						// only while the task is still blocked.
+						evidence_path:
+							reconcileLedgerProjection || !args.reset_statuses
+								? existingTask?.evidence_path
+								: undefined,
+						blocked_reason:
+							reconcileLedgerProjection || resolvedStatus === 'blocked'
+								? existingTask?.blocked_reason
+								: undefined,
+						fr_refs: task.fr_refs ?? inheritedFrom?.fr_refs,
 						evidence_class: resolvedEvidenceClass,
 						evidence_anchors: resolvedEvidenceAnchors,
 					};
@@ -1864,12 +1895,14 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly.',
 									),
 								acceptance: z
 									.string()
 									.optional()
-									.describe('Acceptance criteria for this task'),
+									.describe(
+										'Acceptance criteria for this task. Omit on revision to keep the prior criteria; pass "" to clear them explicitly.',
+									),
 								files_touched: z
 									.array(z.string())
 									.max(10_000)
@@ -1881,7 +1914,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]',
+										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]. Omit on revision to keep the prior mapping; pass [] to clear it explicitly.',
 									),
 								evidence_class: z
 									.enum(['coder_mutation', 'external_git'])

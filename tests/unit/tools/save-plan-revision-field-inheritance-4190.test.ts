@@ -16,7 +16,9 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
  * revisions silently reset size/depends/acceptance/fr_refs to their defaults
  * (field incident 2026-12-13: a 56→58 revision reset all 36 non-small tasks
  * to small). status and files_touched already had unconditional lookups —
- * that asymmetry is the observed shape.
+ * that asymmetry is the observed shape. Scope boundaries (phase type,
+ * blocked_reason, evidence_path, depends filtering, moved tasks) live in
+ * save-plan-revision-field-inheritance-4190-scope.test.ts.
  */
 
 type SeedOptions = {
@@ -61,19 +63,14 @@ function revisionArgs(
 	};
 }
 
-function seedArgs(
-	directory: string,
-	seed: SeedOptions,
-): SavePlanArgs {
+function seedArgs(directory: string, seed: SeedOptions): SavePlanArgs {
 	return revisionArgs(directory, 'Inheritance probe', [
 		{
 			id: '1.1',
 			description: 'Existing task',
 			...(seed.size !== undefined ? { size: seed.size } : {}),
 			...(seed.depends !== undefined ? { depends: seed.depends } : {}),
-			...(seed.acceptance !== undefined
-				? { acceptance: seed.acceptance }
-				: {}),
+			...(seed.acceptance !== undefined ? { acceptance: seed.acceptance } : {}),
 			...(seed.frRefs !== undefined ? { fr_refs: seed.frRefs } : {}),
 		},
 	]);
@@ -102,8 +99,24 @@ describe('save_plan ordinary-revision field inheritance (#4190)', () => {
 		await rm(directory, { recursive: true, force: true });
 	});
 
+	async function seed(options: SeedOptions): Promise<void> {
+		expect((await executeSavePlan(seedArgs(directory, options))).success).toBe(
+			true,
+		);
+	}
+
+	async function reviseWithoutFields(): Promise<void> {
+		const revised = await executeSavePlan(
+			revisionArgs(directory, 'Inheritance probe', [
+				{ id: '1.0', description: 'Predecessor' },
+				{ id: '1.1', description: 'Existing task' },
+			]),
+		);
+		expect(revised.success).toBe(true);
+	}
+
 	test('an omitted size on a revision keeps the existing task size (the field case)', async () => {
-		expect((await executeSavePlan(seedArgs(directory, { size: 'large' }))).success).toBe(true);
+		await seed({ size: 'large' });
 		const revised = await executeSavePlan(
 			revisionArgs(directory, 'Inheritance probe', [
 				{ id: '1.1', description: 'Existing task' },
@@ -115,32 +128,26 @@ describe('save_plan ordinary-revision field inheritance (#4190)', () => {
 		expect((await taskOf(directory, '1.2'))?.size).toBe('small');
 	});
 
-	test('omitted depends, acceptance and fr_refs keep the prior values', async () => {
-		expect(
-			(
-				await executeSavePlan(
-					seedArgs(directory, {
-						depends: ['1.0'],
-						acceptance: 'all gates pass',
-						frRefs: ['FR-002'],
-					}),
-				)
-			).success,
-		).toBe(true);
-		const revised = await executeSavePlan(
-			revisionArgs(directory, 'Inheritance probe', [
-				{ id: '1.1', description: 'Existing task' },
-			]),
-		);
-		expect(revised.success).toBe(true);
-		const task = await taskOf(directory, '1.1');
-		expect(task?.depends).toEqual(['1.0']);
-		expect(task?.acceptance).toBe('all gates pass');
-		expect(task?.fr_refs).toEqual(['FR-002']);
+	test('omitted depends keeps the prior dependencies', async () => {
+		await seed({ depends: ['1.0'] });
+		await reviseWithoutFields();
+		expect((await taskOf(directory, '1.1'))?.depends).toEqual(['1.0']);
+	});
+
+	test('omitted acceptance keeps the prior acceptance', async () => {
+		await seed({ acceptance: 'all gates pass' });
+		await reviseWithoutFields();
+		expect((await taskOf(directory, '1.1'))?.acceptance).toBe('all gates pass');
+	});
+
+	test('omitted fr_refs keeps the prior mapping', async () => {
+		await seed({ frRefs: ['FR-002'] });
+		await reviseWithoutFields();
+		expect((await taskOf(directory, '1.1'))?.fr_refs).toEqual(['FR-002']);
 	});
 
 	test('an explicit size on a revision overrides the prior value', async () => {
-		expect((await executeSavePlan(seedArgs(directory, { size: 'large' }))).success).toBe(true);
+		await seed({ size: 'large' });
 		const revised = await executeSavePlan(
 			revisionArgs(directory, 'Inheritance probe', [
 				{ id: '1.1', description: 'Existing task', size: 'medium' },
@@ -161,9 +168,7 @@ describe('save_plan ordinary-revision field inheritance (#4190)', () => {
 	});
 
 	test('an explicitly emptied depends ([]) clears instead of inheriting', async () => {
-		expect(
-			(await executeSavePlan(seedArgs(directory, { depends: ['1.0'] }))).success,
-		).toBe(true);
+		await seed({ depends: ['1.0'] });
 		const revised = await executeSavePlan(
 			revisionArgs(directory, 'Inheritance probe', [
 				{ id: '1.1', description: 'Existing task', depends: [] },
@@ -171,5 +176,16 @@ describe('save_plan ordinary-revision field inheritance (#4190)', () => {
 		);
 		expect(revised.success).toBe(true);
 		expect((await taskOf(directory, '1.1'))?.depends).toEqual([]);
+	});
+
+	test('an explicit empty acceptance ("") clears instead of inheriting', async () => {
+		await seed({ acceptance: 'all gates pass' });
+		const revised = await executeSavePlan(
+			revisionArgs(directory, 'Inheritance probe', [
+				{ id: '1.1', description: 'Existing task', acceptance: '' },
+			]),
+		);
+		expect(revised.success).toBe(true);
+		expect((await taskOf(directory, '1.1'))?.acceptance).toBe('');
 	});
 });
