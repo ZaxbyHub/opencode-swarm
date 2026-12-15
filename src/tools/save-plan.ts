@@ -15,8 +15,8 @@ import {
 	type Phase,
 	type Plan,
 	PlanSchema,
-	resolveActivePhaseId,
 	type RuntimePlan,
+	resolveActivePhaseId,
 	type Task,
 	type TaskStatus,
 } from '../config/plan-schema';
