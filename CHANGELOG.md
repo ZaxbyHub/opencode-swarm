@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.207.14](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.13...v7.207.14) (2026-12-15)
+
+
+### Bug Fixes
+
+* **knowledge-receipt:** accept id-equivalent short-form phase labels in receipt filing ([#4183](https://github.com/ZaxbyHub/opencode-swarm/issues/4183)) ([d709bbd](https://github.com/ZaxbyHub/opencode-swarm/commit/d709bbd65feaa4c971efe43d7abd68798121808c))
+* **knowledge-receipt:** address review feedback on short-form phase tolerance ([#4183](https://github.com/ZaxbyHub/opencode-swarm/issues/4183)) ([8878593](https://github.com/ZaxbyHub/opencode-swarm/commit/8878593bd2fb178ad1c23b4eea270451b633903a))
+* **stage-b:** name the capture loss in the observer advisory ([#4193](https://github.com/ZaxbyHub/opencode-swarm/issues/4193)) ([f8ec637](https://github.com/ZaxbyHub/opencode-swarm/commit/f8ec63734a496fdcac571b12e7383af01c96af51))
+* **stage-b:** treat an empty captured gate result as a capture loss, not a failure ([#4193](https://github.com/ZaxbyHub/opencode-swarm/issues/4193)) ([7340167](https://github.com/ZaxbyHub/opencode-swarm/commit/7340167db6a541cea96b584901f0ed25be0672ec))
+* **stage-b:** treat an empty captured gate result as a capture loss, not a failure ([#4193](https://github.com/ZaxbyHub/opencode-swarm/issues/4193)) ([ed17eeb](https://github.com/ZaxbyHub/opencode-swarm/commit/ed17eebdb78362ad1434308af92a4fa0ff4b17f8))
+
 ## [7.207.13](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.12...v7.207.13) (2026-12-14)
 
 
