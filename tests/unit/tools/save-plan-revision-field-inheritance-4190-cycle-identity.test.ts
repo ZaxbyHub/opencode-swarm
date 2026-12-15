@@ -107,7 +107,7 @@ describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () 
 	}
 
 	const FORWARD_ERROR =
-		'Inherited depends 1.2 -> 1.1 points at a task in a later phase (phase 1 -> phase 2)';
+		'Inherited depends 1.2 -> 1.1 points at an uncompleted task in a later-positioned phase (phase 1 -> phase 2)';
 
 	test('an inherited depends moved to a later phase is rejected', async () => {
 		const first = await executeSavePlan(
@@ -130,7 +130,7 @@ describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () 
 		);
 		expect(result.success).toBe(false);
 		expect(result.message).toBe(
-			'Plan rejected: an inherited depends would point at a task in a later phase',
+			'Plan rejected: an inherited depends would point at an uncompleted task in a later-positioned phase',
 		);
 		expect(result.errors).toEqual([FORWARD_ERROR]);
 		expect(result.recovery_guidance).toBe(
@@ -210,6 +210,54 @@ describe('save_plan #4190 identity predicate, cycle dedupe, forward phases', () 
 		);
 		expect(result.success).toBe(true);
 		expect(await storedDepends('1.2')).toEqual(['1.1']);
+	});
+
+	test('an inherited depends on a completed task moved later is accepted', async () => {
+		await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'First' },
+						{ id: '1.2', description: 'Second', depends: ['1.1'] },
+					],
+				},
+			]),
+		);
+		const file = path.join(directory, '.swarm', 'plan.json');
+		const parsed = JSON.parse(await readFile(file, 'utf8')) as Plan;
+		parsed.phases[0].tasks[0].status = 'completed';
+		await writeFile(file, JSON.stringify(parsed, null, 2));
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.2', description: 'Second' }] },
+				{ id: 2, tasks: [{ id: '1.1', description: 'First' }] },
+			]),
+		);
+		expect(result.success).toBe(true);
+		expect(await storedDepends('1.2')).toEqual(['1.1']);
+	});
+
+	test('an inherited dangling depends whose target is added in a later phase is rejected', async () => {
+		await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [{ id: '1.2', description: 'Second', depends: ['9.9'] }],
+				},
+			]),
+		);
+		expect(await storedDepends('1.2')).toEqual(['9.9']);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.2', description: 'Second' }] },
+				{ id: 9, tasks: [{ id: '9.9', description: 'Late' }] },
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 1.2 -> 9.9 points at an uncompleted task in a later-positioned phase (phase 1 -> phase 9)',
+		]);
 	});
 
 	test('an identity change does not inherit blocked_reason or evidence_path', async () => {

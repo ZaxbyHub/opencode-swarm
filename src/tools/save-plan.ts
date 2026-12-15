@@ -630,10 +630,13 @@ function findInheritedDependsCycles(
 
 /**
  * #4190: find INHERITED depends edges `a -> b` (a's `depends` omitted in the
- * call) that point at a task in a LATER phase of the resolved plan, where the
- * prior plan did not already store that edge as forward. Phases run in plan
- * order (array position), so a forward dependency never becomes eligible
- * while a's phase is active. O(E). `argPhases` and `resolvedPhases` are
+ * call) that point at a task in a phase positioned AFTER a's phase in the
+ * resolved plan (array position), where the prior plan did not already store
+ * that edge as forward. Without a phase cursor, phases run in array order, so
+ * such a dependency would not become eligible while a's phase is active; the
+ * check is conservative when a cursor reorders execution. A target already
+ * `completed` satisfies the dependency wherever it sits and is skipped. O(E).
+ * `argPhases` and `resolvedPhases` are
  * index-aligned; `priorPhasePos` maps task id to its phase position in the
  * prior plan (empty under an identity change, where nothing is inherited).
  */
@@ -643,8 +646,12 @@ function findInheritedForwardPhaseDepends(
 	priorPhasePos: ReadonlyMap<string, number>,
 ): Array<{ from: string; to: string; fromPhase: number; toPhase: number }> {
 	const resolvedPos = new Map<string, number>();
+	const resolvedStatus = new Map<string, string>();
 	resolvedPhases.forEach((phase, pi) => {
-		for (const t of phase.tasks) resolvedPos.set(t.id, pi);
+		for (const t of phase.tasks) {
+			resolvedPos.set(t.id, pi);
+			resolvedStatus.set(t.id, t.status);
+		}
 	});
 	const found: Array<{
 		from: string;
@@ -658,6 +665,7 @@ function findInheritedForwardPhaseDepends(
 			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
 				const depPos = resolvedPos.get(dep);
 				if (depPos === undefined || depPos <= pi) continue;
+				if (resolvedStatus.get(dep) === 'completed') continue;
 				const priorFrom = priorPhasePos.get(task.id);
 				const priorTo = priorPhasePos.get(dep);
 				if (
@@ -1574,10 +1582,10 @@ export async function executeSavePlan(
 		};
 	}
 
-	// #4190: an inherited depends edge that would point at a task in a LATER
-	// phase (the target moved later in this revision) never becomes eligible
-	// while the dependent's phase is active; reject it before any plan or
-	// ledger write. Edges the prior plan already stored as forward are
+	// #4190: an inherited depends edge that would point at an uncompleted task
+	// in a phase positioned after the dependent's (the target moved later in
+	// this revision) would not become eligible while the dependent's phase is
+	// active; reject it before any plan or ledger write. Edges the prior plan already stored as forward are
 	// accepted unchanged. Under an identity change nothing is inherited, and a
 	// successful reconcile cannot move phases, so no special case is needed.
 	const priorPhasePos = new Map<string, number>();
@@ -1597,10 +1605,10 @@ export async function executeSavePlan(
 		return {
 			success: false,
 			message:
-				'Plan rejected: an inherited depends would point at a task in a later phase',
+				'Plan rejected: an inherited depends would point at an uncompleted task in a later-positioned phase',
 			errors: forwardDepends.map(
 				(edge) =>
-					`Inherited depends ${edge.from} -> ${edge.to} points at a task in a later phase (phase ${edge.fromPhase} -> phase ${edge.toPhase})`,
+					`Inherited depends ${edge.from} -> ${edge.to} points at an uncompleted task in a later-positioned phase (phase ${edge.fromPhase} -> phase ${edge.toPhase})`,
 			),
 			recovery_guidance:
 				'Pass depends explicitly on the dependent task (use [] to clear the old edge) or keep both tasks in compatible phases, then retry save_plan.',
@@ -2121,7 +2129,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends, or whose inherited depends would point at a later phase, is rejected; pass depends explicitly to reverse an edge or clear a moved dependency.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends, or whose inherited depends would point at an uncompleted task in a later-positioned phase, is rejected; pass depends explicitly to reverse an edge or clear a moved dependency.',
 									),
 								acceptance: z
 									.string()
