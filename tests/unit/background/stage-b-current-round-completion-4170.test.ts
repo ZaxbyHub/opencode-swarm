@@ -17,12 +17,14 @@
  * transition — this record's dispatch), and three boundaries — a genuinely
  * late completion (the workflow tail is a NEWER round's dispatch) keeps the
  * refusal, a non-dispatch tail keeps the refusal, and the pre-existing
- * rework_required admission is unchanged.
+ * rework_required admission is unchanged. A tail that already settled this
+ * call (same transition id, a settlement outcome) is not the live dispatch
+ * and keeps the refusal; a retry of this record's own settlement is answered
+ * as already applied.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import type {
 	BackgroundDelegationRecord,
@@ -48,6 +50,7 @@ import {
 	swarmState,
 } from '../../../src/state';
 import { freezeClock } from '../../helpers/test-clock';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const terminalResult: BackgroundDelegationResult = {
 	text: 'done',
@@ -160,15 +163,32 @@ function fingerprint(callID: string, file: string): void {
 	).toBe(true);
 }
 
-async function ingest(record: BackgroundDelegationRecord) {
+async function ingest(
+	record: BackgroundDelegationRecord,
+	receipts: boolean = true,
+) {
 	return ingestBackgroundStageBCompletion({
 		directory,
 		record,
 		result: terminalResult,
 		reviewerReceiptOptions: {
-			config: resolveAutoReviewConfig({ enabled: true }),
+			config: resolveAutoReviewConfig({ enabled: receipts }),
 		},
 	});
+}
+
+function readWorkflow(): {
+	generation: number;
+	state: string;
+	lastOutcome: string;
+	lastTransitionId: string;
+} {
+	return JSON.parse(
+		fs.readFileSync(
+			path.join(directory, '.swarm', 'evidence', '1.1.json'),
+			'utf8',
+		),
+	).workflow;
 }
 
 /** Seed the wedge's exact durable workflow shape through the real reducer:
@@ -229,9 +249,7 @@ function setSessionState(state: string): void {
 beforeEach(() => {
 	resetSwarmState();
 	restoreClock = freezeClock({ fixedNow: FROZEN_NOW });
-	directory = fs.realpathSync(
-		fs.mkdtempSync(path.join(os.tmpdir(), 'stage-b-current-round-4170-')),
-	);
+	directory = canonicalMkdtemp('stage-b-current-round-4170-');
 	git('init');
 	git('config', 'user.email', 'test@example.com');
 	git('config', 'user.name', 'Test');
@@ -355,5 +373,63 @@ describe('background coder completion of the current round (#4170)', () => {
 		// rework_required was always admissible — even without the
 		// current-round predicate.
 		expect(result).toEqual({ ok: true, consumed: true });
+	});
+
+	test('keeps the late refusal when the same call already settled in the foreground', async () => {
+		const snapshot = baseline(['src/a.ts']);
+		await seedWedgeWorkflow('round-2-dispatch');
+		await transitionTaskWorkflowEvidence(directory, '1.1', {
+			type: 'dispatch_no_mutation',
+			agentType: 'coder',
+			expectedGeneration: 1,
+			transitionId: 'coder:call-r2',
+		});
+		setSessionState('pre_check_passed');
+		startCoder('call-r2', ['src/a.ts']);
+		route('call-r2', 'src/a.ts');
+		writeFile('src/a.ts', 'export const a = 2;\n');
+		fingerprint('call-r2', 'src/a.ts');
+
+		const result = await ingest(
+			coderRecord({
+				callID: 'call-r2',
+				baseline: snapshot,
+				declaredFiles: ['src/a.ts'],
+			}),
+		);
+
+		// The tail carries this call's id but is already a settlement, not the
+		// live dispatch: admitting it would settle the call a second time and
+		// discard the Stage A pass.
+		expect(result.ok).toBe(false);
+		expect(result.consumed).toBe(false);
+		expect(result.reason ?? '').toContain('late');
+		const workflow = readWorkflow();
+		expect(workflow.generation).toBe(1);
+		expect(workflow.lastOutcome).toBe('dispatch_no_mutation');
+	});
+
+	test('a retry of an admitted no-mutation settlement is consumed as already applied', async () => {
+		const snapshot = baseline(['src/a.ts']);
+		await seedWedgeWorkflow('round-2-dispatch');
+		setSessionState('pre_check_passed');
+		const record = coderRecord({
+			callID: 'call-r2',
+			baseline: snapshot,
+			declaredFiles: ['src/a.ts'],
+		});
+
+		const first = await ingest(record, false);
+		expect(first).toEqual({ ok: true, consumed: true });
+		const settled = readWorkflow();
+		expect(settled.lastOutcome).toBe('dispatch_no_mutation');
+		expect(settled.lastTransitionId).toBe('background-coder:child-call-r2');
+
+		// The workflow tail moved off the dispatch, so without the
+		// already-applied answer the retry would be refused as late and the
+		// applied settlement would stay unconsumed.
+		const retry = await ingest(record, false);
+		expect(retry).toEqual({ ok: true, consumed: true });
+		expect(readWorkflow()).toEqual(settled);
 	});
 });

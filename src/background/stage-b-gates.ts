@@ -919,10 +919,21 @@ export async function ingestBackgroundStageBCompletion(args: {
 			const transitionId = `background-coder:${args.record.correlationId}`;
 			const existingEvidence = await readTaskEvidence(args.directory, taskId);
 			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
+			// A retry of a completion this record already settled is answered
+			// from the durable workflow before the late check: settling moves
+			// the workflow tail off this record's dispatch, so the late check
+			// below would otherwise refuse the retry and leave an applied
+			// settlement unconsumed.
+			const alreadyApplied =
+				existingWorkflow.authoritative &&
+				existingWorkflow.lastTransitionId === transitionId &&
+				existingWorkflow.lastOutcome ===
+					(accepted ? 'accepted_mutation' : 'dispatch_no_mutation') &&
+				existingWorkflow.generation === expectedGeneration + (accepted ? 1 : 0);
 			const parentSession = swarmState.agentSessions.get(
 				args.record.parentSessionId,
 			);
-			if (parentSession) {
+			if (parentSession && !alreadyApplied) {
 				const state = getTaskState(parentSession, taskId);
 				// #4170: a completion whose durable workflow's LAST transition is
 				// this very record's coder dispatch answers the CURRENT round,
@@ -957,12 +968,6 @@ export async function ingestBackgroundStageBCompletion(args: {
 					};
 				}
 			}
-			const alreadyApplied =
-				existingWorkflow.authoritative &&
-				existingWorkflow.lastTransitionId === transitionId &&
-				existingWorkflow.lastOutcome ===
-					(accepted ? 'accepted_mutation' : 'dispatch_no_mutation') &&
-				existingWorkflow.generation === expectedGeneration + (accepted ? 1 : 0);
 			const updated = alreadyApplied
 				? existingEvidence!
 				: await transitionTaskWorkflowEvidence(

@@ -8,7 +8,15 @@ completion as "late" when the task already passed Stage A in a prior round.
 durable workflow's last transition is this very record's coder dispatch
 (`lastOutcome === 'dispatch_attempted'` and `lastTransitionId ===
 'coder:<callID>'`). Every other last transition (a newer round's dispatch, a
-post-completion move) keeps the existing "late" refusal.
+post-completion move) keeps the existing "late" refusal, including a tail that
+already settled this same call in the foreground.
+
+A retry of a completion this record already settled (for example after a
+crash between the evidence write and the completion acknowledgement) is now
+answered as already applied before the late check. Previously the settlement
+had moved the workflow tail off the dispatch, so the retry was refused as
+late, left unconsumed, and eventually reported as abandoned although the work
+had settled.
 
 ## Why
 
