@@ -540,6 +540,69 @@ export function validateTargetWorkspace(
 }
 
 /**
+ * #4190: find dependency cycles that pass through an INHERITED depends edge
+ * (a task whose `depends` was omitted in the call and resolved from the prior
+ * plan). Cycles made only of explicit depends are intentionally not reported.
+ * Iterative DFS: an inherited edge u -> v is on a cycle iff v reaches u.
+ * `argPhases` and `resolvedPhases` are index-aligned.
+ */
+function findInheritedDependsCycles(
+	argPhases: SavePlanArgs['phases'],
+	resolvedPhases: Plan['phases'],
+): string[][] {
+	const adjacency = new Map<string, Set<string>>();
+	for (const phase of resolvedPhases) {
+		for (const task of phase.tasks) {
+			const edges = adjacency.get(task.id) ?? new Set<string>();
+			for (const dep of task.depends) edges.add(dep);
+			adjacency.set(task.id, edges);
+		}
+	}
+	const cycles: string[][] = [];
+	const seen = new Set<string>();
+	argPhases.forEach((phase, pi) => {
+		phase.tasks.forEach((task, ti) => {
+			if (task.depends !== undefined) return;
+			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
+				const parent = new Map<string, string | null>([[dep, null]]);
+				const stack = [dep];
+				let found = false;
+				while (stack.length > 0 && !found) {
+					const node = stack.pop() as string;
+					if (node === task.id) {
+						found = true;
+						break;
+					}
+					for (const next of adjacency.get(node) ?? []) {
+						if (!parent.has(next)) {
+							parent.set(next, node);
+							stack.push(next);
+						}
+					}
+				}
+				if (!found) continue;
+				const cycle: string[] = [];
+				for (
+					let cur: string | null | undefined = task.id;
+					cur !== null && cur !== undefined;
+					cur = parent.get(cur)
+				) {
+					cycle.push(cur);
+				}
+				// cycle is task.id <- ... <- dep; reverse to read dep -> ... -> task.id
+				cycle.reverse();
+				const key = [...cycle].sort().join('|');
+				if (!seen.has(key)) {
+					seen.add(key);
+					cycles.push(cycle);
+				}
+			}
+		});
+	});
+	return cycles;
+}
+
+/**
  * Execute the save_plan tool.
  * Validates for placeholder content, builds a Plan object, and saves to disk.
  * @param args - The save plan arguments
@@ -961,6 +1024,15 @@ export async function executeSavePlan(
 	// Step 2.5: Read current plan for status preservation (merge mode).
 	// Status merge: ensures all task statuses are preserved across plan revisions.
 	// When args.reset_statuses is true the map is intentionally left empty.
+	// True when the stored plan's raw swarm/title differ from the incoming
+	// identity (an identity replacement). The Step 2.6 gate below rejects it
+	// unless confirm_identity_change is set; when confirmed, the save starts
+	// fresh: omitted task fields are NOT inherited from the unrelated old plan.
+	const identityReplaced =
+		existingPlan !== null &&
+		!(
+			existingPlan.swarm === args.swarm_id && existingPlan.title === args.title
+		);
 	{
 		const existing = existingPlan;
 		if (existing) {
@@ -968,9 +1040,7 @@ export async function executeSavePlan(
 			// unless explicitly confirmed (FR-001). Prevents accidental overwrite
 			// when an architect passes the wrong title or swarm_id.
 			if (args.confirm_identity_change !== true) {
-				const sameRawIdentity =
-					existing.swarm === args.swarm_id && existing.title === args.title;
-				if (!sameRawIdentity) {
+				if (identityReplaced) {
 					const existingId = derivePlanId(existing);
 					const incomingId = derivePlanId({
 						swarm: args.swarm_id,
@@ -1267,10 +1337,15 @@ export async function executeSavePlan(
 	// Plan-wide prior-task lookup keyed on task id only (last wins, like
 	// existingFilesMap) so a task that moved to another phase still inherits
 	// size/depends/acceptance/fr_refs. Not used for evidence_path or
-	// blocked_reason, which stay keyed on the same-phase prior task.
+	// blocked_reason, which stay keyed on the same-phase prior task. Empty when
+	// the save replaces the plan identity (confirm_identity_change): a new plan
+	// does not inherit from an unrelated one.
 	const priorTaskById = new Map<string, Task>();
-	for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ?? []) {
-		priorTaskById.set(priorTask.id, priorTask);
+	if (!identityReplaced) {
+		for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ??
+			[]) {
+			priorTaskById.set(priorTask.id, priorTask);
+		}
 	}
 
 	// Step 4: Build the Plan object from args
@@ -1319,9 +1394,11 @@ export async function executeSavePlan(
 						? [...existingPhase.required_agents]
 						: undefined,
 				tasks: phase.tasks.map((task): Task => {
-					const existingTask = existingPhase?.tasks.find(
-						(candidate) => candidate.id === task.id,
-					);
+					const existingTask = identityReplaced
+						? undefined
+						: existingPhase?.tasks.find(
+								(candidate) => candidate.id === task.id,
+							);
 					// #3422 declaration semantics: an omitted field preserves the
 					// prior declaration (the reconcile-path existingTask or the
 					// ordinary-revision lookup above); an explicit 'coder_mutation'
@@ -1380,6 +1457,28 @@ export async function executeSavePlan(
 			};
 		}),
 	};
+
+	// #4190: inheriting an omitted `depends` must never CREATE a dependency
+	// cycle (e.g. 1.2 keeps [1.1] while the revision sets 1.1 to [1.2]). Reject
+	// before any durable mutation. Explicit-only cycles keep their prior
+	// behaviour (accepted); reconcile mode re-saves unchanged state verbatim.
+	if (!reconcileLedgerProjection) {
+		const cycles = findInheritedDependsCycles(args.phases, plan.phases);
+		if (cycles.length > 0) {
+			return {
+				success: false,
+				message:
+					'Plan rejected: inherited depends would create a dependency cycle',
+				errors: cycles.map(
+					(cycle) =>
+						`Dependency cycle created by an inherited depends: ${[...cycle, cycle[0]].join(' -> ')}`,
+				),
+				recovery_guidance:
+					'Pass depends explicitly on the tasks in each cycle (use [] to clear an old edge) ' +
+					'so the prior dependency is not inherited, then retry save_plan.',
+			};
+		}
+	}
 
 	// Count total tasks
 	const tasksCount = plan.phases.reduce(
@@ -1895,13 +1994,13 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. save_plan does not check depends for cycles; to reverse an edge, pass depends explicitly on both tasks so the old edge is not inherited.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A cycle created by an inherited depends is rejected; pass depends explicitly on both tasks to reverse an edge.',
 									),
 								acceptance: z
 									.string()
 									.optional()
 									.describe(
-										'Acceptance criteria for this task. Omit on revision to keep the prior criteria; pass "" to clear them explicitly.',
+										'Acceptance criteria for this task. Omit on revision to keep the prior criteria; pass "" to clear them explicitly. The requirement-coverage check counts only values passed in this call, so re-pass them for FR-mapped tasks when a spec is active.',
 									),
 								files_touched: z
 									.array(z.string())
@@ -1914,7 +2013,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]. Omit on revision to keep the prior mapping; pass [] to clear it explicitly.',
+										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]. Omit on revision to keep the prior mapping; pass [] to clear it explicitly. The requirement-coverage check counts only values passed in this call, so re-pass them for FR-mapped tasks when a spec is active.',
 									),
 								evidence_class: z
 									.enum(['coder_mutation', 'external_git'])

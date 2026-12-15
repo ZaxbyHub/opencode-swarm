@@ -33,14 +33,24 @@ the same way (#4190).
 - An inherited `depends` list is filtered to task ids present in the new plan,
   so removing a predecessor via `removed_task_ids` does not leave a dangling
   dependency. An explicit `depends` is kept verbatim.
-- Dependency-cycle caveat: `save_plan` does not check `depends` for cycles.
-  To reverse an edge, pass `depends` explicitly on both tasks so the old edge
-  is not inherited.
+- Dependency cycles: a cycle created by an inherited `depends` is rejected
+  (for example 1.2 keeps `[1.1]` while the revision sets 1.1 to `[1.2]`); pass
+  `depends` explicitly on both tasks to reverse an edge. Cycles made only of
+  explicit `depends` are still not checked.
+- A confirmed identity change (`confirm_identity_change: true` with a different
+  swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
+  `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new
+  plan and are not inherited from the replaced plan.
+- Requirement-coverage caveat: the coverage check counts only `fr_refs` and
+  `acceptance` passed in the current call, so re-pass them for FR-mapped tasks
+  when a spec is active.
 - `reconcile_ledger_projection` keeps inherited fields verbatim: no `depends`
   filtering, and unchanged `evidence_path` / `blocked_reason` carry over.
 - A task that moves to another phase keeps its prior `size`, `depends`,
   `acceptance` and `fr_refs` (the lookup falls back to the plan-wide prior task
   by id).
+- `blocked_reason` and `evidence_path` carry over only within the same phase
+  (a task moved to another phase does not carry them).
 - `blocked_reason` carries over only while the task's status stays `blocked`;
   after `reset_statuses: true` it is dropped.
 - `evidence_path` carries over on ordinary revisions and is dropped under

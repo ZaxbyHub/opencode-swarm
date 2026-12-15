@@ -171,7 +171,7 @@ describe('save_plan revision inheritance scope (#4190)', () => {
 		expect((await task('1.1')).depends).toEqual(['9.9']);
 	});
 
-	test('a task moved to another phase keeps size, acceptance and fr_refs', async () => {
+	test('a task moved to another phase keeps size, depends, acceptance and fr_refs', async () => {
 		await save(
 			plan(directory, [
 				{
@@ -180,6 +180,7 @@ describe('save_plan revision inheritance scope (#4190)', () => {
 						{
 							id: '1.1',
 							description: 'Mover',
+							depends: ['1.2'],
 							size: 'large',
 							acceptance: 'ships',
 							fr_refs: ['FR-007'],
@@ -205,7 +206,159 @@ describe('save_plan revision inheritance scope (#4190)', () => {
 		const t = await task('1.1');
 		expect(t.phase).toBe(2);
 		expect(t.size).toBe('large');
+		expect(t.depends).toEqual(['1.2']);
 		expect(t.acceptance).toBe('ships');
 		expect(t.fr_refs).toEqual(['FR-007']);
+	});
+
+	test('same-phase prior task wins over the plan-wide one for a duplicate id', async () => {
+		const dup = (a: TaskIn['size'], b: TaskIn['size']): SavePlanArgs =>
+			plan(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'In P1', size: a }] },
+				{ id: 2, tasks: [{ id: '1.1', description: 'In P2', size: b }] },
+			]);
+		await save(dup('large', 'medium'));
+		await save(dup(undefined, undefined));
+		const loaded = await loadPlanJsonOnly(directory);
+		expect(loaded?.phases[0].tasks[0].size).toBe('large');
+		expect(loaded?.phases[1].tasks[0].size).toBe('medium');
+	});
+
+	describe('confirmed identity change starts fresh', () => {
+		const seed = (): SavePlanArgs =>
+			plan(
+				directory,
+				[
+					{
+						id: 1,
+						tasks: [
+							{
+								id: '1.1',
+								description: 'First',
+								size: 'large',
+								acceptance: 'OLD',
+								fr_refs: ['FR-009'],
+							},
+							{ id: '1.2', description: 'Second', depends: ['1.1'] },
+						],
+					},
+				],
+				{ title: 'Probe' },
+			);
+		const replace = (tasks: TaskIn[]): SavePlanArgs =>
+			plan(directory, [{ id: 1, tasks }], {
+				title: 'Different title',
+				confirm_identity_change: true,
+				reset_statuses: true,
+			});
+
+		test('omitted fields default instead of inheriting from the old plan', async () => {
+			await save(seed());
+			await save(
+				replace([
+					{ id: '1.1', description: 'First' },
+					{ id: '1.2', description: 'Second' },
+				]),
+			);
+			const t1 = await task('1.1');
+			expect(t1.size).toBe('small');
+			expect(t1.acceptance).toBeUndefined();
+			expect(t1.fr_refs).toBeUndefined();
+			const t2 = await task('1.2');
+			expect(t2.depends).toEqual([]);
+			expect(t2.blocked_reason).toBeUndefined();
+			expect(t2.evidence_path).toBeUndefined();
+		});
+
+		test('explicit values are still honored under an identity change', async () => {
+			await save(seed());
+			await save(
+				replace([
+					{
+						id: '1.1',
+						description: 'First',
+						size: 'medium',
+						acceptance: 'NEW',
+						fr_refs: ['FR-001'],
+					},
+					{ id: '1.2', description: 'Second', depends: ['1.1'] },
+				]),
+			);
+			const t1 = await task('1.1');
+			expect(t1.size).toBe('medium');
+			expect(t1.acceptance).toBe('NEW');
+			expect(t1.fr_refs).toEqual(['FR-001']);
+			expect((await task('1.2')).depends).toEqual(['1.1']);
+		});
+	});
+
+	describe('inherited depends cycle guard', () => {
+		const seed = (): SavePlanArgs =>
+			plan(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'First' },
+						{ id: '1.2', description: 'Second', depends: ['1.1'] },
+					],
+				},
+			]);
+
+		test('rejects a revision whose inherited depends closes a cycle', async () => {
+			await save(seed());
+			const result = await executeSavePlan(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First', depends: ['1.2'] },
+							{ id: '1.2', description: 'Second' },
+						],
+					},
+				]),
+			);
+			expect(result.success).toBe(false);
+			expect(result.message).toContain('inherited depends');
+			const text = JSON.stringify(result);
+			expect(text).toContain('1.1');
+			expect(text).toContain('1.2');
+			expect(text).toContain('depends explicitly');
+			// Rejected before any mutation: the prior edge is untouched.
+			expect((await task('1.2')).depends).toEqual(['1.1']);
+			expect((await task('1.1')).depends).toEqual([]);
+		});
+
+		test('explicit depends: [] on the inheriting task reverses the edge', async () => {
+			await save(seed());
+			await save(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First', depends: ['1.2'] },
+							{ id: '1.2', description: 'Second', depends: [] },
+						],
+					},
+				]),
+			);
+			expect((await task('1.1')).depends).toEqual(['1.2']);
+			expect((await task('1.2')).depends).toEqual([]);
+		});
+
+		test('an explicit-only cycle is still accepted (scope pin)', async () => {
+			await save(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First', depends: ['1.2'] },
+							{ id: '1.2', description: 'Second', depends: ['1.1'] },
+						],
+					},
+				]),
+			);
+			expect((await task('1.1')).depends).toEqual(['1.2']);
+			expect((await task('1.2')).depends).toEqual(['1.1']);
+		});
 	});
 });
