@@ -4421,6 +4421,54 @@ function dcDollarParenBodyEnd(s: string, from: number): number {
  * command as its body: analysing more text only adds checks, while dropping
  * the body (the previous behaviour) hid whatever bash runs inside it.
  */
+/**
+ * `command` with every top-level `$( … )` and backtick span replaced by `_`,
+ * or null when it has none (or one is unterminated). `dcSplitSegments` does
+ * not know substitutions, so `X=$(echo a; echo b) rm -rf ../x` split inside
+ * the `$( … )` and the rm sat in a segment led by `echo b)`. Splitting the
+ * blanked text gives `X=_ rm -rf ../x`, which the assignment peel reaches
+ * (PR #4160 round 2, F2). The bodies themselves are still collected by
+ * {@link dcSubstitutionBodies}.
+ */
+function dcBlankSubstitutions(command: string): string | null {
+	let out = '';
+	let changed = false;
+	let quote: '' | "'" | '"' = '';
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i] as string;
+		if (quote === "'") {
+			if (ch === "'") quote = '';
+			out += ch;
+			continue;
+		}
+		if (ch === '\\' && i + 1 < command.length) {
+			out += ch + command[i + 1];
+			i += 1;
+			continue;
+		}
+		if (ch === '"') quote = quote === '"' ? '' : '"';
+		else if (ch === "'" && quote === '') quote = "'";
+		if (ch === '$' && command[i + 1] === '(') {
+			const end = dcDollarParenBodyEnd(command, i + 2);
+			if (end < 0) return null;
+			out += '_';
+			changed = true;
+			i = end;
+			continue;
+		}
+		if (ch === '`') {
+			const end = dcBacktickBodyEnd(command, i + 1);
+			if (end < 0) return null;
+			out += '_';
+			changed = true;
+			i = end;
+			continue;
+		}
+		out += ch;
+	}
+	return changed ? out : null;
+}
+
 function dcSubstitutionBodies(command: string): string[] {
 	const bodies: string[] = [];
 	let quote: '' | "'" | '"' = '';
@@ -4517,8 +4565,10 @@ export const DC_PREFIX_CLOSURE_REASON =
 
 /**
  * One bash-side prefix step the cmd.exe statement peel does not cover:
- * a compound-command keyword (`then`, `do`, `else`, `elif`), a group brace
- * `{`, the pipeline negation `!`, or a leading `NAME=value` assignment.
+ * a compound-command keyword (`then`, `do`, `else`, `elif`, `while`,
+ * `until`), a group brace `{`, the pipeline negation `!`, a `case W in`
+ * head or `pat)` clause, a function head (`f() `, `function f `), or a
+ * leading run of `NAME=value` assignments.
  * `dcSplitSegments` cuts `if true; then cmd //c …; fi` at the `;`, leaving
  * `then cmd //c …`, and `x=1 mklink …` runs mklink — each must reach the
  * verb arms like the bare command (PR #4160, F-4 / #4082 comment 1).
@@ -4526,17 +4576,124 @@ export const DC_PREFIX_CLOSURE_REASON =
  */
 function dcBashPrefixPeel(segment: string): string | null {
 	const text = segment.trim();
-	const keyword = /^(?:then|do|else|elif|\{|!)(?=\s)\s*/.exec(text);
+	// `while`/`until` run their condition list; `case W in` and a `pat)`
+	// clause lead the clause body after `;;` splits; `f() {` and
+	// `function f {` lead a function body (judged as if run — the call is
+	// usually right behind it). PR #4160 round 2, F2.
+	const keyword =
+		/^(?:then|do|else|elif|while|until|\{|!)(?=\s)\s*|^case\s+(?:"[^"]*"|'[^']*'|[^\s"';])+\s+in(?=\s)\s*|^\(?\s*(?:"[^"]*"|'[^']*'|[^\s()"';|])+(?:\s*\|\s*(?:"[^"]*"|'[^']*'|[^\s()"';|])+)*\s*\)\s*|^(?:function\s+[^\s(){}]+(?:\s*\(\s*\))?|[A-Za-z_][\w.:-]*\s*\(\s*\))\s*/.exec(
+			text,
+		);
 	if (keyword) return text.slice(keyword[0].length).trim() || null;
 	// A whole run of leading assignments is one step (like an `@` run): a
 	// long `A=1 B=2 … cmd` must not spend the closure's step bound and be
 	// refused as too deeply nested.
-	const assignment =
-		/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*\s+)+/.exec(
-			text,
-		);
-	if (assignment) return text.slice(assignment[0].length).trim() || null;
+	const assignmentEnd = dcAssignmentRunEnd(text);
+	if (assignmentEnd > 0) return text.slice(assignmentEnd).trim() || null;
 	return null;
+}
+
+/**
+ * End of the leading run of `NAME=value` words of `text` (and the blanks
+ * after it), or 0 when `text` does not start with one. A value is scanned as
+ * bash scans a word: quotes, `\x`, `$( … )`, `${ … }` and backtick spans
+ * keep their blanks inside the word, so `X=$(echo a) mklink …` and
+ * ``X=`echo a b` rm …`` peel to the command (PR #4160 round 2, F2). An
+ * unterminated quote or substitution ends the scan with no peel.
+ */
+function dcAssignmentRunEnd(text: string): number {
+	let end = 0;
+	let i = 0;
+	for (;;) {
+		const name = /^[A-Za-z_][A-Za-z0-9_]*\+?=/.exec(text.slice(i, i + 256));
+		if (!name) return end;
+		let j = i + name[0].length;
+		while (j < text.length && !/\s/.test(text[j] as string)) {
+			const c = text[j];
+			if (c === '\\') {
+				j += 2;
+			} else if (c === "'") {
+				const close = text.indexOf("'", j + 1);
+				if (close < 0) return end;
+				j = close + 1;
+			} else if (c === '"') {
+				const close = dcDoubleQuoteEnd(text, j + 1);
+				if (close < 0) return end;
+				j = close + 1;
+			} else if (c === '`') {
+				const close = dcBacktickBodyEnd(text, j + 1);
+				if (close < 0) return end;
+				j = close + 1;
+			} else if (c === '$' && text[j + 1] === '(') {
+				const close = dcDollarParenBodyEnd(text, j + 2);
+				if (close < 0) return end;
+				j = close + 1;
+			} else if (c === '$' && text[j + 1] === '{') {
+				const close = text.indexOf('}', j + 2);
+				if (close < 0) return end;
+				j = close + 1;
+			} else {
+				j += 1;
+			}
+		}
+		const blanks = /^\s+/.exec(text.slice(j));
+		if (!blanks) return end;
+		i = j + blanks[0].length;
+		end = i;
+	}
+}
+
+/**
+ * Index of the `"` closing a double-quoted span whose body starts at
+ * `from`, or -1: `\x` escapes, and `$( … )` / backtick spans inside the
+ * quotes are skipped whole.
+ */
+function dcDoubleQuoteEnd(s: string, from: number): number {
+	for (let j = from; j < s.length; j += 1) {
+		const c = s[j];
+		if (c === '\\') {
+			j += 1;
+		} else if (c === '"') {
+			return j;
+		} else if (c === '`') {
+			const close = dcBacktickBodyEnd(s, j + 1);
+			if (close < 0) return -1;
+			j = close;
+		} else if (c === '$' && s[j + 1] === '(') {
+			const close = dcDollarParenBodyEnd(s, j + 2);
+			if (close < 0) return -1;
+			j = close;
+		}
+	}
+	return -1;
+}
+
+/**
+ * A cmd.exe launcher the wrapper unwrap does not spell, rewritten to the
+ * plain `cmd /x …` form it does: switches glued to the binary (`cmd/c`,
+ * `cmd/d/c`), `%COMSPEC%` and a quoted binary path
+ * (`"C:\Windows\System32\cmd.exe" /c`). All three run the payload on cmd.exe
+ * (verified: `cmd/c rd /s /q v`, `cmd/d/c …` and `%COMSPEC% /c …` removed
+ * v). Returns null when `segment` has no such launcher (PR #4160 round 2,
+ * F2).
+ */
+function dcCmdLauncherNormalize(segment: string): string | null {
+	const head =
+		/^("[^"]*"|%comspec%|[^\s/"]+)((?:\/{1,2}[a-z](?::(?:on|off))?)*)(?=\s|$)/i.exec(
+			segment.trim(),
+		);
+	if (!head) return null;
+	const binary = (head[1] as string).replace(/^"|"$/g, '');
+	const quoted = (head[1] as string).startsWith('"');
+	const comspec = binary.toLowerCase() === '%comspec%';
+	const base = (binary.split(/[\\/]/).pop() ?? '')
+		.replace(/\.exe$/i, '')
+		.toLowerCase();
+	if (!comspec && base !== 'cmd') return null;
+	const switches = (head[2] as string).match(/\/{1,2}[a-z](?::(?:on|off))?/gi);
+	if (!comspec && !quoted && switches === null) return null;
+	const rest = segment.trim().slice(head[0].length);
+	return `cmd${switches ? ` ${switches.join(' ')}` : ''}${rest}`;
 }
 
 /** A closure product with the directory context it runs in. */
@@ -4561,7 +4718,10 @@ type DcClosureFailure =
  * the others until nothing new appears (PR #4160, F-1). Peel and unwrap used
  * to compose in one fixed order only, so `if exist x cmd /c @rd /s ../x`
  * (peel, unwrap, peel) and `@cmd /c @rd` were allowed while each single
- * layer was blocked.
+ * layer was blocked. Two rewrites join the closure (PR #4160 round 2, F2):
+ * a cmd.exe launcher the unwrap does not spell ({@link
+ * dcCmdLauncherNormalize}) and a quoted command word (`"rm" …`), which the
+ * top-level normalization dequotes but peel products never saw.
  *
  * Directory context: a prefix peel (`@`, redirects, `if`, `for`, `start`
  * without `/d`, a parenthesized block, the bash keywords and assignments)
@@ -4633,6 +4793,27 @@ function dcPrefixUnwrapClosure(
 			}
 			const bashPeeled = dcBashPrefixPeel(sub);
 			if (bashPeeled !== null && !add(bashPeeled, ctx, next, false)) {
+				return nesting;
+			}
+			const launcher = dcCmdLauncherNormalize(sub);
+			if (launcher !== null && !add(launcher, ctx, next, false)) {
+				return nesting;
+			}
+			// A quoted command word runs the program it names (`"rm" -rf …`
+			// is rm; on cmd.exe a quoted name resolves on PATH, so `"rmdir"`
+			// ran Git's rmdir.exe). The top-level normalization dequotes it;
+			// peel and unwrap products are not re-normalized, so a product led
+			// by `"rm"` reached no arm (PR #4160 round 2, F2).
+			const quotedHead = /^(["'])([^"'\s]+)\1(?=\s|$)/.exec(sub.trim());
+			if (
+				quotedHead &&
+				!add(
+					`${quotedHead[2]}${sub.trim().slice(quotedHead[0].length)}`,
+					ctx,
+					next,
+					false,
+				)
+			) {
 				return nesting;
 			}
 			const bounded = dcUnwrapWrappersBounded(sub);
@@ -4745,6 +4926,15 @@ export function dcCollectSegmentOccurrences(
 	for (const segment of outerSegments) {
 		const failure = pushClosed(segment, null, 'segment');
 		if (failure) return failure;
+	}
+	// The backtick-kept normalization: the gate's normalized command has its
+	// backticks folded away, which would hide the span boundaries.
+	const blanked = dcBlankSubstitutions(normalizedSubstitutionSource);
+	if (blanked !== null) {
+		for (const segment of dcSplitSegments(blanked)) {
+			const failure = pushClosed(segment, null, 'segment');
+			if (failure) return failure;
+		}
 	}
 	for (const segment of innerSegments) {
 		const failure = pushClosed(segment, null, 'segment');

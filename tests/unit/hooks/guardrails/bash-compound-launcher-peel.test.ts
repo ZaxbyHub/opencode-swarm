@@ -1,0 +1,133 @@
+/**
+ * PR #4160 round 2, F2: spellings that hid a destructive verb from every
+ * arm at base and at the round-1 head (all allowed in all four cells):
+ *
+ * - bash compound heads the split leaves in front of a command:
+ *   `while`/`until` conditions, `case W in pat)` clauses, `f() {` and
+ *   `function f {` bodies;
+ * - an assignment whose value holds a blank inside `$( … )`, backticks or
+ *   `${ … }`, and a substitution holding `;` (the segment split does not
+ *   know substitutions: `X=$(echo a; echo b) rm …` split inside the `$(`);
+ * - cmd.exe launchers the unwrap did not spell: `start/b`, `start/b/wait`,
+ *   `cmd/c`, `cmd/d/c`, `CMD.EXE/C`, `%COMSPEC%`, a quoted `cmd.exe` path
+ *   (each verified to run the payload on cmd.exe);
+ * - a quoted command word behind a peel (`@"rm" …`, `start "" /b "rm" …`):
+ *   the top-level normalization dequotes it, peel products were not.
+ *
+ * Every row is judged in four cells: gate as architect, gate as a coder
+ * scoped to `src/`, explain unscoped and explain `--scope src`.
+ */
+import { afterAll, describe, expect, test } from 'bun:test';
+import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
+import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
+
+const matrix = createDestructiveGateMatrix('bash-compound-peel-');
+
+afterAll(() => {
+	matrix.dispose();
+});
+
+const BLOCKED = /^(?:WRITE )?BLOCKED:/;
+
+const BLOCKS: ReadonlyArray<string> = [
+	// bash compound heads
+	'while true; do rm -rf ../outside-x; done',
+	'until false; do rm -rf ../outside-x; done',
+	'while rm -rf ../outside-x; do :; done',
+	'if rm -rf ../outside-x; then echo; fi',
+	'case a in a) rm -rf ../outside-x;; esac',
+	'case "$x" in *.txt|*.md) rm -rf ../outside-x;; esac',
+	'f() { rm -rf ../outside-x; }; f',
+	'f () { rm -rf ../outside-x; }',
+	'function f() { rm -rf ../outside-x; }',
+	// assignment values with blanks inside a substitution or expansion
+	'X=$(echo a) mklink /J l ../outside-x',
+	'X=$(echo a) rm -rf ../outside-x',
+	'X=`echo a b` mklink /J l ../outside-x',
+	'X="$(echo a b)" rm -rf ../outside-x',
+	'X=${a:-b c} rm -rf ../outside-x',
+	'x=1 y="a b" z=$(date) rm -rf ../outside-x',
+	'X=$(echo a; echo b) rm -rf ../outside-x',
+	'X=$(echo a; echo b) mklink /J l ../outside-x',
+	'X=`echo a; echo b` rm -rf ../outside-x',
+	// cmd.exe launcher spellings
+	'start/b rd /s /q ..\\outside-x',
+	'start/b/wait rd /s /q ..\\outside-x',
+	'start/b cmd /c rd /s /q ..\\outside-x',
+	'start/d..\\x rd /s /q build',
+	'cmd/c rd /s /q ..\\outside-x',
+	'cmd/c "rd /s /q ..\\outside-x"',
+	'cmd/d/c rd /s /q ..\\outside-x',
+	'cmd/c mklink /J l ..\\outside-x',
+	'CMD.EXE/C rd /s /q ..\\outside-x',
+	'%COMSPEC% /c rd /s /q ..\\outside-x',
+	'%comspec% /d /s /c "rd /s /q ..\\outside-x"',
+	'"C:\\Windows\\System32\\cmd.exe" /c rd /s /q ..\\outside-x',
+	// quoted command word behind a peel
+	'start "" /b "rm" -rf ../outside-x',
+	'@"rm" -rf ../outside-x',
+	'X=1 "rm" -rf ../outside-x',
+];
+
+/** Must stay allowed in all four cells. */
+const ALLOWED: ReadonlyArray<string> = [
+	'case a in a) echo hi;; esac',
+	'case $1 in start) npm start;; stop) npm stop;; esac',
+	'f() { echo hi; }; f',
+	'f () { echo hi; }',
+	'while read l; do echo "$l"; done < f',
+	'until false; do echo hi; break; done',
+	'for f in *.txt; do echo "$f"; done',
+	'x=1 y="a b" z=$(date) echo ok',
+	'X=`echo a b` echo hi',
+	'OUT=$(cd src; ls) && echo $OUT',
+	'start "title" echo hi',
+	'git log --format=%H | while read c; do echo $c; done',
+];
+
+describe('bash compound heads, assignments and launchers reach the verb (F2)', () => {
+	for (const command of BLOCKS) {
+		test(`blocks in every cell: ${command}`, async () => {
+			const row = await matrix.run(command);
+			expect(row.architect).toMatch(BLOCKED);
+			expect(row.coder).toMatch(BLOCKED);
+			expect(row.explain.decision).toBe('block');
+			expect(row.explainScoped.decision).toBe('block');
+		});
+	}
+
+	for (const command of ALLOWED) {
+		test(`allows in every cell: ${command}`, async () => {
+			const row = await matrix.run(command);
+			expect(row.architect).toBeNull();
+			expect(row.coder).toBeNull();
+			expect(row.explain.decision).toBe('allow');
+			expect(row.explainScoped.decision).toBe('allow');
+		});
+	}
+
+	test('the collector exposes the command behind a blanked substitution', () => {
+		const segments = dcCollectSegmentOccurrences(
+			'X=$(echo a; echo b) rm -rf ../outside-x',
+			process.cwd(),
+		).occurrences.map((entry) => entry.segment);
+		// The raw split leaves `echo b) rm …`; only the blanked split and the
+		// assignment peel reach the rm.
+		expect(segments).toContain('X=_ rm -rf ../outside-x');
+		expect(segments).toContain('rm -rf ../outside-x');
+	});
+
+	test('launcher spellings are rewritten to the unwrapped payload', () => {
+		for (const command of [
+			'cmd/d/c rd /s /q ../o',
+			'%COMSPEC% /c rd /s /q ../o',
+			'"C:\\Windows\\System32\\cmd.exe" /c rd /s /q ../o',
+		]) {
+			const segments = dcCollectSegmentOccurrences(
+				command,
+				process.cwd(),
+			).occurrences.map((entry) => entry.segment);
+			expect(segments).toContain('rd /s /q ../o');
+		}
+	});
+});

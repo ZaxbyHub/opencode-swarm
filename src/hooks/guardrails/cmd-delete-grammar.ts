@@ -189,8 +189,136 @@ export function dcCmdStatementPrefixBodies(segment: string): string[] {
 
 /** {@link dcCmdStatementPrefixBodies} with the per-body `start /d` flag. */
 export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
+	return dcCmdStatementPrefixAnalysis(segment).bodies;
+}
+
+/**
+ * cmd.exe argument delimiters in an `if` condition and around `for … do`.
+ * Verified on cmd.exe: `if ;exist; .;rd /s /q v`, `if exist .,rd /s /q v`,
+ * `if a==a,rd /s /q v`, `if /i;a==A rd /s /q v` and `if not=exist=x rd /s /q
+ * v` all run the rd. A double-quoted span is part of the token it touches:
+ * `if exist "."rd /s /q v` runs nothing (`"."rd` is one operand).
+ */
+const CMD_IF_DELIMITER = /[\s,;=]/;
+/** Unary `if` condition keywords (each takes one operand). */
+const CMD_IF_UNARY = new Set([
+	'exist',
+	'errorlevel',
+	'defined',
+	'cmdextversion',
+]);
+/** Binary `if` comparison keywords (`if [/i] a EQU b`). */
+const CMD_IF_COMPARE = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq']);
+/**
+ * Token boundaries examined after an `if` whose condition is not recognised.
+ * The longest valid condition (`/i not a EQU b`) is five tokens, so the body
+ * cmd.exe runs, if any, starts at one of the first six.
+ */
+export const CMD_IF_CANDIDATE_TOKENS = 8;
+
+/** One cmd.exe token of an `if` condition: its text and where it starts. */
+interface CmdToken {
+	text: string;
+	start: number;
+	end: number;
+}
+
+/**
+ * The first `limit` cmd.exe tokens of `text`: runs of non-delimiters, with a
+ * double-quoted span glued into the token around it. `unbalanced` reports an
+ * unterminated quote; cmd.exe rejects such a line ("The syntax of the
+ * command is incorrect") and runs nothing from the quote on, so no token is
+ * produced past it.
+ */
+function cmdConditionTokens(
+	text: string,
+	limit: number,
+): { tokens: CmdToken[]; unbalanced: boolean } {
+	const tokens: CmdToken[] = [];
+	let i = 0;
+	while (tokens.length < limit) {
+		while (i < text.length && CMD_IF_DELIMITER.test(text[i] as string)) i += 1;
+		if (i >= text.length) break;
+		const start = i;
+		let quoted = false;
+		while (
+			i < text.length &&
+			(quoted || !CMD_IF_DELIMITER.test(text[i] as string))
+		) {
+			if (text[i] === '"') quoted = !quoted;
+			i += 1;
+		}
+		if (quoted) return { tokens, unbalanced: true };
+		tokens.push({ text: text.slice(start, i), start, end: i });
+	}
+	return { tokens, unbalanced: false };
+}
+
+/**
+ * Index (into `tokens`) of the token that starts the body of a recognised
+ * `if` condition, `tokens.length` when the condition has no body, or -1
+ * when the condition is not one cmd.exe accepts in the shapes modelled here:
+ * `[/i] [not] exist|errorlevel|defined|cmdextversion X`, `[/i] [not] a==b`
+ * (only delimiters other than `=` around the `==`), and `[/i] [not] a OP b`
+ * for OP in EQU/NEQ/LSS/LEQ/GTR/GEQ. Keywords match case-insensitively.
+ */
+function cmdIfBodyToken(text: string, tokens: CmdToken[]): number {
+	const word = (k: number): string => tokens[k]?.text.toLowerCase() ?? '';
+	const between = (k: number): string =>
+		text.slice(tokens[k]?.end ?? 0, tokens[k + 1]?.start ?? text.length);
+	let k = 0;
+	if (word(k) === '/i') k += 1;
+	if (word(k) === 'not') k += 1;
+	if (k >= tokens.length) return -1;
+	if (CMD_IF_UNARY.has(word(k))) {
+		return k + 1 < tokens.length ? Math.min(k + 2, tokens.length) : -1;
+	}
+	if (k + 1 >= tokens.length) return -1;
+	if (/^[\s,;]*==[\s,;]*$/.test(between(k))) {
+		return Math.min(k + 2, tokens.length);
+	}
+	if (
+		CMD_IF_COMPARE.has(word(k + 1)) &&
+		k + 2 < tokens.length &&
+		/^[\s,;]+$/.test(between(k)) &&
+		/^[\s,;]+$/.test(between(k + 1))
+	) {
+		return Math.min(k + 3, tokens.length);
+	}
+	return -1;
+}
+
+/** A cmd.exe `for` head the peel reads exactly (switch, its argument, set, `do`). */
+const CMD_FOR_HEAD =
+	/^for\s+(?:\/[a-z]+\s+(?:"[^"]*"\s+|(?![%"])[^\s"]+\s+)?)?%{1,2}[^\s%"]+\s+in\s*\((?:"[^"]*"|[^)"])*\)\s*do(?=[\s,;=(])[\s,;=]*/i;
+
+/** Result of {@link dcCmdStatementPrefixAnalysis}. */
+export interface DcCmdPrefixAnalysis {
+	bodies: DcCmdPrefixBody[];
+	/**
+	 * True when an `if` or `for` head was found whose condition or loop
+	 * header the peel does not read exactly (PR #4160 round 2, F1). The
+	 * bodies then hold every place cmd.exe could start the body (each of the
+	 * first {@link CMD_IF_CANDIDATE_TOKENS} condition tokens, each text after
+	 * a `do`), never one guessed body; write analysis keeps the original
+	 * command so its parse gate still judges it.
+	 */
+	unrecognised: boolean;
+}
+
+/**
+ * {@link dcCmdStatementPrefixPeel} plus whether a prefix head was left
+ * unread. STRUCTURAL RULE (PR #4160 round 2, F1): a head with no positive
+ * grammar match is never peeled to "the rest". `if cmdextversion 2 rd …`
+ * used to peel to `cmdextversion 2 rd …`, whose verb is `cmdextversion`, so
+ * every arm missed the rd and the clean parse removed base's refusal.
+ */
+export function dcCmdStatementPrefixAnalysis(
+	segment: string,
+): DcCmdPrefixAnalysis {
 	const candidates = new Map<string, boolean>();
 	let chdir = false;
+	let unrecognised = false;
 	const push = (value: string | undefined): void => {
 		const body = value?.trim();
 		if (body) candidates.set(body, (candidates.get(body) ?? false) || chdir);
@@ -207,8 +335,17 @@ export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
 			continue;
 		}
 
-		const redirect =
+		// The redirect target is one cmd/bash word: a quoted span glues into
+		// it (`>a"b c" rd …` writes to `ab c` and runs the rd — verified on
+		// cmd.exe), so `\S+` alone stopped inside the quote and hid the verb
+		// (PR #4160 round 2, F1 audit). The `\S+` reading stays a candidate.
+		const loose =
 			/^(?:(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)\s*(?:"[^"]*"|\S+)\s*)+/s.exec(
+				current,
+			);
+		if (loose) push(current.slice(loose[0].length));
+		const redirect =
+			/^(?:(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)\s*(?:"[^"]*"|[^\s"])+\s*)+/s.exec(
 				current,
 			);
 		if (redirect) {
@@ -218,22 +355,35 @@ export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
 			continue;
 		}
 
-		const ifHead = /^if\s+/i.exec(current);
+		const ifHead = /^if(?=[\s,;=])/i.exec(current);
 		if (ifHead) {
-			let rest = current.slice(ifHead[0].length).trimStart();
-			// cmd.exe spells the /I flag BEFORE `not` (`if /i not exist …`), so
-			// strip /i first, then `not` — stripping `not` first leaves the /i
-			// ahead and the body unrecognized (PR #4160, C-01).
-			rest = rest.replace(/^\/i\s+/i, '').replace(/^not\s+/i, '');
-			let condition: RegExpExecArray | null = null;
-			for (const pattern of [
-				/^(?:exist|errorlevel|defined)\s+\S+\s+/i,
-				/^\S+\s*(?:==|EQU|NEQ|LSS|LEQ|GTR|GEQ)\s*\S+\s+/i,
-			]) {
-				condition = pattern.exec(rest);
-				if (condition) break;
+			// cmd.exe reads `if [/i] [not] <condition> <body>` in that order
+			// (`if not /i …` and `if /i /i …` are syntax errors; PR #4160,
+			// C-01), with `,;=` as delimiters and quoted spans glued into their
+			// token. The body is taken only when the condition parses exactly;
+			// otherwise every token start that could begin the body is a
+			// candidate and the segment is reported unrecognised — never the
+			// whole rest as the body (PR #4160 round 2, F1).
+			const rest = current.slice(ifHead[0].length);
+			const { tokens, unbalanced } = cmdConditionTokens(
+				rest,
+				CMD_IF_CANDIDATE_TOKENS,
+			);
+			// An unterminated quote is fatal only where the condition or the
+			// body start lies inside it (`if exist "a b rd …` is a syntax
+			// error); a quote left open later in the body leaves the command
+			// running (`if exist "a b" rd /s /q v "` runs the rd).
+			let bodyToken = cmdIfBodyToken(rest, tokens);
+			if (unbalanced && bodyToken >= tokens.length) bodyToken = -1;
+			if (bodyToken < 0) {
+				unrecognised = true;
+				for (const token of tokens) push(rest.slice(token.start));
+				break;
 			}
-			const body = condition ? rest.slice(condition[0].length) : rest;
+			const body =
+				bodyToken < tokens.length
+					? rest.slice((tokens[bodyToken] as CmdToken).start)
+					: '';
 			push(body);
 			const blockStart = body.indexOf('(');
 			if (blockStart >= 0) {
@@ -256,20 +406,53 @@ export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
 		}
 
 		// cmd.exe spells the FOR loop switch before the variable (/d, /r, /l,
-		// /f) — peel it too, or the variable sits ahead of the body and the
-		// peel stops (PR #4160, U-03).
-		const forHead =
-			/^for\s+(?:\/[a-z]+\s+)?%[^\s]+\s+in\s*\([^)]*\)\s+do\s+/i.exec(current);
+		// /f), with an optional root (/r DIR) or option string (/f "…") —
+		// peel them too, or the variable sits ahead of the body and the peel
+		// stops (PR #4160, U-03). `in(…)do` needs no spaces.
+		const forHead = CMD_FOR_HEAD.exec(current);
 		if (forHead) {
 			current = current.slice(forHead[0].length).trim();
 			push(current);
 			continue;
 		}
+		if (/^for(?=[\s,;=])/i.test(current)) {
+			// A `for` head the grammar above does not read (a quoted `)` in
+			// the set, an unmodelled switch): the body cmd.exe runs starts
+			// after a `do`, so the text after each unquoted `do` word is a
+			// candidate (PR #4160 round 2, F1 — never the whole rest).
+			unrecognised = true;
+			let quoted = false;
+			let found = 0;
+			for (
+				let i = 0;
+				i < current.length && found < CMD_IF_CANDIDATE_TOKENS;
+				i += 1
+			) {
+				if (current[i] === '"') quoted = !quoted;
+				if (quoted) continue;
+				const doWord = /^do(?=[\s,;=(])[\s,;=]*/i.exec(
+					current.slice(i, i + 64),
+				);
+				if (doWord && /[\s,;=)"]/.test(current[i - 1] ?? '')) {
+					push(current.slice(i + doWord[0].length));
+					found += 1;
+				}
+			}
+			break;
+		}
 
-		const startHead = /^start\s+/i.exec(current);
+		// `start/b …` runs like `start /b …` (verified on cmd.exe), and a
+		// glued switch run `/b/wait` is two switches.
+		const startHead = /^start(?=[\s/])\s*/i.exec(current);
 		if (startHead) {
 			push(current.slice(startHead[0].length));
-			const startWords = shellLikeCmdWords(current.slice(startHead[0].length));
+			const startWords = shellLikeCmdWords(
+				current.slice(startHead[0].length),
+			).flatMap((word) =>
+				/^(?:\/[a-z]+){2,}$/i.test(word)
+					? (word.match(/\/[a-z]+/gi) ?? [word])
+					: [word],
+			);
 			let index = 0;
 			// The full start switch grammar, in any order and any number: the
 			// quoted title may sit before or after switches (`start "t" /wait …`,
@@ -300,6 +483,12 @@ export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
 					continue;
 				}
 				if (!titleSkipped && w.startsWith('"')) {
+					// The first quoted word is the title — unless the title was
+					// an empty `""` the top-level normalization already removed,
+					// in which case this word is the command (`start "" /b "rm"
+					// -rf …` reaches here as `start /b "rm" -rf …`). Keep that
+					// reading as a candidate too (PR #4160 round 2, F2).
+					push(startWords.slice(index).join(' '));
 					titleSkipped = true;
 					index += 1;
 					continue;
@@ -329,7 +518,10 @@ export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
 		}
 		break;
 	}
-	return [...candidates].map(([body, chdir]) => ({ body, chdir }));
+	return {
+		bodies: [...candidates].map(([body, chdir]) => ({ body, chdir })),
+		unrecognised,
+	};
 }
 
 /** Split a small cmd prefix body without interpreting quoted whitespace. */
@@ -472,11 +664,19 @@ function cmdCommandPositionVerbs(text: string): string[] {
 function cmdPeelForWriteAnalysis(segment: string): {
 	peeled: string;
 	bodies: string[];
+	unrecognised: boolean;
 } {
 	const seen: string[] = [];
 	let current = segment;
 	for (let round = 0; round < 64; round += 1) {
-		const bodies = dcCmdStatementPrefixBodies(current);
+		const analysis = dcCmdStatementPrefixAnalysis(current);
+		if (analysis.unrecognised) {
+			// An `if`/`for` head the peel does not read exactly: no peeled
+			// text is trustworthy, so the caller keeps the original command
+			// (PR #4160 round 2, F1).
+			return { peeled: segment, bodies: seen, unrecognised: true };
+		}
+		const bodies = analysis.bodies.map((entry) => entry.body);
 		seen.push(...bodies);
 		// Prefer the LAST non-wrapper body — the fully peeled tail — over the
 		// first non-wrapper body. `start /b copy a b` enumerates `/b copy a b`
@@ -488,14 +688,14 @@ function cmdPeelForWriteAnalysis(segment: string): {
 		);
 		seen.push(next);
 		if (next === current || !CMD_PREFIX_HEAD.test(next)) {
-			return { peeled: next, bodies: seen };
+			return { peeled: next, bodies: seen, unrecognised: false };
 		}
 		current = next;
 	}
 	// Past the bound the body is still prefix-led; report it unpeeled so the
 	// caller's parse gate judges the original text (fail-closed direction for
 	// the un-parseable if/for shapes).
-	return { peeled: segment, bodies: seen };
+	return { peeled: segment, bodies: seen, unrecognised: false };
 }
 
 /** Build the one prefix-peeled string consumed by write detection. */
@@ -509,13 +709,16 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 		return command;
 	}
 	const verbTexts: string[] = [];
+	let unrecognised = false;
 	const peeledSegments = segments.map((segment) => {
 		const trimmed = segment.trim();
 		verbTexts.push(trimmed);
 		if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(trimmed)) return trimmed;
 		if (/^(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)/.test(trimmed)) return trimmed;
 		if (!CMD_PREFIX_HEAD.test(trimmed)) return trimmed;
-		const { peeled, bodies } = cmdPeelForWriteAnalysis(trimmed);
+		const analysis = cmdPeelForWriteAnalysis(trimmed);
+		if (analysis.unrecognised) unrecognised = true;
+		const { peeled, bodies } = analysis;
 		verbTexts.push(...bodies.map(stripCmdWrapperHead));
 		return peeled.replace(/\s+else\s+/i, '; ').trim();
 	});
@@ -523,7 +726,10 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 	// prefix peeled — in the peeled body, behind a single `&`, or in a sibling
 	// segment (`if exist x echo hi && copy a ..\o`) — hands the ORIGINAL
 	// command back, so the caller's parse gate judges it exactly as at base.
+	// PR #4160 round 2, F1: an `if`/`for` head the peel could not read
+	// exactly anywhere in the command hands the ORIGINAL command back too.
 	if (
+		unrecognised ||
 		verbTexts.some((text) =>
 			cmdCommandPositionVerbs(text).some((verb) =>
 				CMD_UNMODELED_WRITE_VERBS.has(verb),

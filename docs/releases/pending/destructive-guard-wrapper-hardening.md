@@ -6,20 +6,22 @@
 
 The destructive-command guard now reads command text hidden behind syntactic wrappers. This closes the fail-open surface in three areas (#4072, #4077, #4082).
 
-- **Prefixes and wrapper hops compose (#4082):** the guard reads a command hidden behind any order and depth of cmd.exe statement prefixes and wrapper hops.
-  - The cmd.exe prefixes are `@` (a whole run of them), leading redirects, `if [not] [/i] [exist|errorlevel|defined|comparison]`, `for ... do`, `start ...` and parenthesized blocks.
-  - The bash prefixes are `then`, `do`, `else`, `elif`, `{`, `!` and `NAME=value` assignments.
-  - The wrapper hops are `cmd /c`, `cmd //c`, `bash -c`, `start cmd /c "..."` and the other unwrapped launchers.
+- **Prefixes and wrapper hops compose (#4082):** the guard reads a command hidden behind cmd.exe statement prefixes and wrapper hops in any order, up to the bound below.
+  - The cmd.exe prefixes are `@` (a whole run of them), leading redirects (a quoted span glued to the target is part of it), `if`, `for ... do`, `start ...` and parenthesized blocks.
+  - The `if` condition is tokenized as cmd.exe does it: a space, `,`, `;` or `=` separates tokens, and a quoted span is part of its token. The forms read are `[/i] [not] exist|errorlevel|defined|cmdextversion X`, `a==b` and `a EQU|NEQ|LSS|LEQ|GTR|GEQ b`, in any letter case.
+  - An `if` condition or `for` head outside that grammar is never peeled to the rest of the line. Each place the body could start is checked, and write analysis keeps the original command, so `if cmdextversion 2 rd /s /q ..\x` and `if "a b"=="a b" mklink …` are refused.
+  - The bash prefixes are `then`, `do`, `else`, `elif`, `while`, `until`, `{`, `!`, `case WORD in`, `pattern)`, `name() {`, `function name {` and `NAME=value` assignments. An assignment value keeps blanks inside quotes, `$( … )`, `${ … }` and backticks. A substitution holding `;` is also read as one word.
+  - The wrapper hops are `cmd /c`, `cmd //c`, `bash -c`, `start cmd /c "..."` and the other unwrapped launchers. `cmd/c`, `cmd/d/c`, `%COMSPEC% /c` and a quoted `"…\cmd.exe" /c` are read as `cmd /c`, and a quoted command word behind a prefix (`@"rm" …`) is read without its quotes.
   - Every segment is peeled and unwrapped again until nothing new appears. So `if exist x cmd /c @rd /s ../outside` and `@cmd /c @mklink /J l ../x` get the verdict of the bare `rd` or `mklink`.
   - A command that nests these more than 32 steps deep, or produces more than 256 forms from one segment, is refused with one reason ("too deeply to analyse"). The gate and `/swarm guardrail explain` give the same reason.
-- **`start` switch grammar (#4082):** `start` switches are skipped in any order and number, before or after the quoted title, in any letter case. The guard reads the `/`, `//` and `-` spellings. `/d`, `/affinity`, `/node` and `/machine` take an argument.
-- **Working directory of a peeled body:** a prefix or a `cmd /c` hop does not change the working directory. A peeled delete is judged like the bare command, so `@rd /s /q build` is allowed exactly when `rd /s /q build` is. `start /d DIR` (and the glued `/dDIR`) does change the directory, so a recursive delete behind it is refused as uncertain.
+- **`start` switch grammar (#4082):** `start` switches are skipped in any order and number, before or after the quoted title, in any letter case, separated or glued (`start/b/wait`). The guard reads the `/`, `//` and `-` spellings. `/d`, `/affinity`, `/node` and `/machine` take an argument.
+- **Working directory of a peeled body:** a prefix or a `cmd /c` hop does not change the working directory. A peeled delete's targets resolve as the bare command's do, so `@rd /s /q build` is allowed exactly when `rd /s /q build` is. `start /d DIR` (and the glued `/dDIR`) does change the directory, so a recursive delete behind it is refused as uncertain.
 - **Substitution bodies (#4077):** `$(...)` and backtick bodies are extracted recursively, and the depth and candidate caps fail closed. Bodies are read inside double quotes but never inside single quotes. Nested process substitutions and bodies inside `bash -c` payloads are included.
   - A backtick body ends at the first unescaped backtick, as in bash. It is de-escaped one level before it is read again, so a nested `` \`rm …\` `` is judged by the recursive-delete rule.
   - A `$(...)` body follows bash quoting, comments and here-documents.
   - A `'` inside a double-quoted string is literal, so `echo "it's $(rm -rf ../x)"` is read.
   - An escaped backtick inside `$(...)` is a literal character. A commit message such as `git commit -m "$(cat <<'EOF' … \`x\` … EOF)"` is allowed again.
-- **Write analysis of prefixed commands:** a peeled body is checked by the write detector like the bare body. A peeled `powershell -c "Copy-Item …"` is judged with its own executor.
+- **Write analysis of prefixed commands:** when every `if` and `for` head is read exactly, the peeled body is checked by the write detector like the bare body. A peeled `powershell -c "Copy-Item …"` is judged with its own executor.
   - A prefixed command whose verbs include a cmd.exe write verb the detector does not model is analysed unpeeled. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`. Such a command keeps the fail-closed parse refusal it had before.
   - Bare forms are unchanged.
 - **Link-creation forms (#4072):**
@@ -35,15 +37,16 @@ Literal in-scope targets remain allowed. Targets that cannot be verified fail cl
 ## Caveats
 
 - **Spellings the guard still does not read** (each probed against this release):
-  - A launcher glued to its switch: `cmd //cmklink …`, `cmd /c"rd /s /q ..\x"`, `cmd //c"mklink …"`.
+  - A launcher whose switch is glued to the payload: `cmd //cmklink …`, `cmd /c"rd /s /q ..\x"`, `cmd //c"mklink …"`.
   - A brace-expanded link verb: `m{k,}link …`.
   - A `trap '…' EXIT` body, for any verb, `rm -rf` included.
-  - A launcher named by a variable (`"$COMSPEC"`) or a glob (`cm?`), and input piped to `cmd`.
-  - A quoted full-path launcher such as `"C:\Windows\System32\cmd.exe" /c rd /s /q ..\x`. This is read only when its body holds a kept quote; the unquoted `C:/Windows/System32/cmd.exe //c …` form is read.
+  - A launcher named by a bash variable (`"$COMSPEC"`) or a glob (`cm?`), and input piped to `cmd`.
   - A kept quote around a link name (`cmd //c 'mklink /J "my link" sub'`). This creates the link at `\my link\` on the current drive, and only the target is checked.
   - The abbreviated `--target-d=` / `--target-dir=` options of `ln`, and `--target-d=` of `cp -s`. A scoped coder is still refused by the write scope check.
+- **Working directory changes in another segment are not tracked.** `cd .. && rm -rf build`, `cd /d .. & rd /s /q build`, `pushd ..\x & mklink /J l sub` and `start "" cmd /c "cd .. & rd /s /q build"` resolve the later targets against the session working directory and are allowed, as before this release. The link rule also ignores a directory moved by `start /d`.
+- **Spellings cmd.exe does not run** are not read: `if/i …` (cmd.exe looks for a program named `if`), a glued numeric `start` switch such as `/affinity3` ("Invalid switch"), and a quoted built-in name such as `"rd"` or `"mklink"`. Each was checked on cmd.exe.
 - **Unchanged write gaps:** some cmd write forms parse cleanly, so a declared-scope write in them is allowed as before this release.
-  - Prefixed forms that are not `if` or `for` led: `start "" /b copy …`, `@copy …`, `@mkdir …`.
+  - Prefixed forms that are not lower-case `if` or `for` led: `start "" /b copy …`, `@copy …`, `@mkdir …`, `IF CMDEXTVERSION 2 copy …`.
   - `cmd /c robocopy …`.
 - **Keyword `time`:** bash's keyword `time` accepts only `-p`. `time -o FILE cmd` runs a command named `-o` and writes nothing, so it is not treated as a write. The write goes through `command time`, `env time` or `/usr/bin/time`.
 - **Redirect-heavy commands:** superlinear time on these is tracked on #4082 as a separate bound or linear fix, with a timing test. It is a known follow-up and is not fixed here.
