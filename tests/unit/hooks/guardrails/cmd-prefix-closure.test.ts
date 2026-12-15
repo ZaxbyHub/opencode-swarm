@@ -87,8 +87,13 @@ describe('prefix peel and wrapper unwrap compose to a fixed point (F-1)', () => 
 
 describe('nesting past the closure bound fails closed with one reason', () => {
 	// In-workspace and harmless bodies isolate the bound as the only refusal.
+	// Literal depths (not derived from the constant) so the rows stay over
+	// the bound if the bound itself is ever raised or removed by mistake.
+	test('the literal depths below exceed the step bound', () => {
+		expect(DC_PREFIX_CLOSURE_MAX_STEPS).toBeLessThan(40);
+	});
 	const OVER_BOUND: ReadonlyArray<string> = [
-		`${'cmd /c if exist x '.repeat(DC_PREFIX_CLOSURE_MAX_STEPS)}rd /s /q build`,
+		`${'cmd /c if exist x '.repeat(40)}rd /s /q build`,
 		`${'start "" /b '.repeat(200)}echo ok`,
 	];
 	for (const command of OVER_BOUND) {

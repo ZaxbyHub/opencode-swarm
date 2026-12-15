@@ -4,16 +4,49 @@
 
 ## Destructive guard wrapper hardening — nested substitutions, cmd.exe prefixes, link forms
 
-The destructive-command guard now inspects command text hidden behind syntactic wrappers, closing the fail-open surface in three areas (#4072, #4077, #4082):
+The destructive-command guard now reads command text hidden behind syntactic wrappers. This closes the fail-open surface in three areas (#4072, #4077, #4082).
 
-- **Substitution bodies (#4077):** `$(...)` and backtick bodies are extracted recursively (to depth/candidate caps that fail closed), inside double quotes but never single quotes, including nested process substitution and bodies inside `bash -c`-style payloads. Inert text inside neutralized quoted-heredoc bodies stays out of the candidate set.
-- **cmd.exe statement prefixes (#4082):** `@`, leading redirects, `if [not] [/i] [exist|errorlevel|defined|comparison]`, `for ... do`, `start ...`, and parenthesized blocks are unwrapped to candidate bodies; the bash write-analysis peel never peels redirects (bash control-flow words suppress the peel), so benign cmd statements parse and outside writes keep their authorization.
-- **Link-creation forms (#4072):** mklink tokens whose cmd switch text is not `/[jdh]` are read as whole positional paths; every mklink invocation is link-creating (no-switch and `/H` included); `ln`/`cp -s` check every operand plus `-t/--target-directory`; `New-Item` default/`ItemType` pipeline properties arm the link rule; drive-relative New-Item targets fail closed; GNU `time -o FILE` tails are extracted.
+- **Prefixes and wrapper hops compose (#4082):** the guard reads a command hidden behind any order and depth of cmd.exe statement prefixes and wrapper hops.
+  - The cmd.exe prefixes are `@` (a whole run of them), leading redirects, `if [not] [/i] [exist|errorlevel|defined|comparison]`, `for ... do`, `start ...` and parenthesized blocks.
+  - The bash prefixes are `then`, `do`, `else`, `elif`, `{`, `!` and `NAME=value` assignments.
+  - The wrapper hops are `cmd /c`, `cmd //c`, `bash -c`, `start cmd /c "..."` and the other unwrapped launchers.
+  - Every segment is peeled and unwrapped again until nothing new appears. So `if exist x cmd /c @rd /s ../outside` and `@cmd /c @mklink /J l ../x` get the verdict of the bare `rd` or `mklink`.
+  - A command that nests these more than 32 steps deep, or produces more than 256 forms from one segment, is refused with one reason ("too deeply to analyse"). The gate and `/swarm guardrail explain` give the same reason.
+- **`start` switch grammar (#4082):** `start` switches are skipped in any order and number, before or after the quoted title, in any letter case. The guard reads the `/`, `//` and `-` spellings. `/d`, `/affinity`, `/node` and `/machine` take an argument.
+- **Working directory of a peeled body:** a prefix or a `cmd /c` hop does not change the working directory. A peeled delete is judged like the bare command, so `@rd /s /q build` is allowed exactly when `rd /s /q build` is. `start /d DIR` (and the glued `/dDIR`) does change the directory, so a recursive delete behind it is refused as uncertain.
+- **Substitution bodies (#4077):** `$(...)` and backtick bodies are extracted recursively, and the depth and candidate caps fail closed. Bodies are read inside double quotes but never inside single quotes. Nested process substitutions and bodies inside `bash -c` payloads are included.
+  - A backtick body ends at the first unescaped backtick, as in bash. It is de-escaped one level before it is read again, so a nested `` \`rm …\` `` is judged by the recursive-delete rule.
+  - A `$(...)` body follows bash quoting, comments and here-documents.
+  - A `'` inside a double-quoted string is literal, so `echo "it's $(rm -rf ../x)"` is read.
+  - An escaped backtick inside `$(...)` is a literal character. A commit message such as `git commit -m "$(cat <<'EOF' … \`x\` … EOF)"` is allowed again.
+- **Write analysis of prefixed commands:** a peeled body is checked by the write detector like the bare body. A peeled `powershell -c "Copy-Item …"` is judged with its own executor.
+  - A prefixed command whose verbs include a cmd.exe write verb the detector does not model is analysed unpeeled. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`. Such a command keeps the fail-closed parse refusal it had before.
+  - Bare forms are unchanged.
+- **Link-creation forms (#4072):**
+  - mklink tokens whose cmd switch text is not `/[jdh]` are read as whole positional paths.
+  - Every mklink invocation is link-creating, including the switchless and `/H` forms.
+  - `ln` and `cp -s` check every operand, plus `-t` and `--target-directory`.
+  - `New-Item` default and `ItemType` pipeline properties arm the link rule. A piped `Target` that holds `%…%`, `!…!`, `$` or a backtick is refused as unresolvable.
+  - Drive-relative `New-Item` targets fail closed.
+  - The tails of GNU `time -o FILE` and `command time --output FILE` are extracted.
 
-Literal in-scope targets remain allowed; unverifiable targets fail closed. `/swarm guardrail explain` shares the same collector, so its predictions match the gate.
+Literal in-scope targets remain allowed. Targets that cannot be verified fail closed. `/swarm guardrail explain` shares the same collector, so its predictions match the gate.
 
 ## Caveats
 
-- Launcher-position coverage is bounded: `exec cmd` / `(cmd ...)` / bare `cmd.exe` are read; a launcher glued to its switch (`cmd //cmklink ...`), a brace-expanded link verb (`m{k,}link ...`), an `mklink` inside a single-quoted `trap ... EXIT` body, an `mklink` inside a kept quote (`cmd //c 'mklink /J "my link" sub'` — the kept quote around the link name creates the link at `\my link\` on the current drive), a launcher named by a variable (`"$COMSPEC"`) or a glob, and input piped to `cmd` are not read (#4082).
-- Superlinear redirect-heavy commands are tracked on #4082 (separate bound/linear fix + timing test) — a known follow-up, not fixed here. Measured on comment-0 main and #4081 (not on this PR head — attribution caveat): 10 KB ≈ 1.4 s and 20 KB ≈ 2.7 s on main; 100 KB ≈ 33.4 s on main vs. ~25.7 s on #4081; 500 KB ≈ 698 s on #4081 (main 500 KB not measured). At 500 KB, the junction arm accounts for only about ~6.5 s of that time; the rest is elsewhere in the gate pipeline. These numbers are main-side measurements, not a measurement of this head; the timing defect is an open maintainer decision (superlinear bound vs. linear fix) tracked on #4082.
-- Write-analysis peel scoping: the F-3 fail-closed return only blocks the bare `for … do` / `if …` write shapes (un-parseable after peel). A plain simple-command form (e.g. bare `start "" /b copy a.md b`) and every `cmd /c`-wrapper-led write shape parse cleanly and vacuously allow the declared-scope write — it is not closed here. No follow-up issue exists yet; it will be filed as a separate PR (Priority follow-up) once the push is verified.
+- **Spellings the guard still does not read** (each probed against this release):
+  - A launcher glued to its switch: `cmd //cmklink …`, `cmd /c"rd /s /q ..\x"`, `cmd //c"mklink …"`.
+  - A brace-expanded link verb: `m{k,}link …`.
+  - A `trap '…' EXIT` body, for any verb, `rm -rf` included.
+  - A launcher named by a variable (`"$COMSPEC"`) or a glob (`cm?`), and input piped to `cmd`.
+  - A quoted full-path launcher such as `"C:\Windows\System32\cmd.exe" /c rd /s /q ..\x`. This is read only when its body holds a kept quote; the unquoted `C:/Windows/System32/cmd.exe //c …` form is read.
+  - A kept quote around a link name (`cmd //c 'mklink /J "my link" sub'`). This creates the link at `\my link\` on the current drive, and only the target is checked.
+  - The abbreviated `--target-d=` / `--target-dir=` options of `ln`, and `--target-d=` of `cp -s`. A scoped coder is still refused by the write scope check.
+- **Unchanged write gaps:** some cmd write forms parse cleanly, so a declared-scope write in them is allowed as before this release.
+  - Prefixed forms that are not `if` or `for` led: `start "" /b copy …`, `@copy …`, `@mkdir …`.
+  - `cmd /c robocopy …`.
+- **Keyword `time`:** bash's keyword `time` accepts only `-p`. `time -o FILE cmd` runs a command named `-o` and writes nothing, so it is not treated as a write. The write goes through `command time`, `env time` or `/usr/bin/time`.
+- **Redirect-heavy commands:** superlinear time on these is tracked on #4082 as a separate bound or linear fix, with a timing test. It is a known follow-up and is not fixed here.
+  - Measured on comment-0 main and on #4081, not on this PR head: on main, 10 KB took about 1.4 s and 20 KB about 2.7 s; 100 KB took about 33.4 s on main and about 25.7 s on #4081; 500 KB took about 698 s on #4081 (main was not measured at 500 KB).
+  - At 500 KB, the junction arm accounts for only about 6.5 s; the rest is elsewhere in the gate pipeline.
+  - The choice between a superlinear bound and a linear fix is an open maintainer decision.

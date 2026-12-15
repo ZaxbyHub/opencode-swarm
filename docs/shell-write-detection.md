@@ -54,7 +54,40 @@ The guardrails block destructive shell commands before they run. Blocked targets
 - Fork bombs and disk-wiping or disk-formatting commands (`mkfs`, `dd` data wipes, `diskpart`, `format`, `cipher`, `sdelete`).
 - Forced pushes, `git reset --hard`, `git clean -f`, recursive `rm`, `rsync --delete`, and the PowerShell and cmd.exe recursive-delete forms.
 
-The destructive-command guard also examines executable `$(...)` and backtick substitution bodies recursively (but not single-quoted literal text), including nested process substitutions and wrapper payloads. It unwraps cmd.exe statement prefixes such as `@`, `if`, `for ... do`, `start`, and parenthesized blocks for destructive-command checks. The write-detection parser separately removes supported statement heads while retaining redirect tokens, so a redirect such as `>../outside echo y` remains a write.
+### Substitutions, statement prefixes and wrapper hops
+
+The destructive-command guard examines executable `$(...)` and backtick substitution bodies recursively, including nested process substitutions and wrapper payloads. Single-quoted literal text is not examined. The scanners follow bash:
+- A backtick body ends at the first unescaped backtick. Quotes and parentheses inside it do not nest. The body is de-escaped one level (`` \` ``, `\$` and `\\`) before it is read again, as bash does, so a nested `` \`rm …\` `` is read as a command.
+- A `$(...)` body tracks single quotes, double quotes (inside which `(` and `)` do not count, but a nested `$(` opens a new body), `#` comments and here-documents.
+- A `'` inside a double-quoted string is a literal character.
+- An escaped backtick inside `$(...)` is a literal character, so a quoted here-document commit message holding `` \`code\` `` is not refused.
+
+The guard reads through cmd.exe statement prefixes, bash prefixes and wrapper hops in any order and to any depth:
+- cmd.exe prefixes: a run of `@`, leading redirects, `if …`, `for … do`, `start …` and parenthesized blocks.
+- `start` switches: any number, before or after the quoted title, in any case, spelled `/`, `//` or `-`. `/d`, `/affinity`, `/node` and `/machine` take an argument.
+- Bash prefixes: `then`, `do`, `else`, `elif`, `{`, `!` and `NAME=value` assignments.
+- Wrapper hops: `cmd /c`, `bash -c` and the other unwrapped launchers.
+
+Every segment is peeled, unwrapped and split again until no new form appears. Each form is checked by every destructive rule, and the command is blocked if any form blocks. A prefix or a `cmd /c` hop keeps the caller's working directory, so a peeled body is judged like the bare command. `start /d DIR` moves it, so a recursive delete behind `start /d` is refused as uncertain. A chain of more than 32 peel or unwrap steps, or more than 256 forms from one segment, is refused with one reason ("too deeply to analyse").
+
+### Write analysis of prefixed commands
+
+The write-detection parser separately removes supported statement heads while retaining redirect tokens, so a redirect such as `>../outside echo y` remains a write. A peeled body is analysed like the bare body, and its Windows executor (for example `powershell -c`) is judged from the peeled text.
+
+A prefixed command whose command-position verbs include a cmd.exe write verb the detector does not model is analysed unpeeled instead, and is refused on the parse failure. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`.
+
+Bare cmd.exe write verbs, the `start`- and `@`-led forms, and `cmd /c robocopy …` parse cleanly. A declared-scope write in these forms is not refused.
+
+### Spellings not read
+
+The following spellings are not read:
+- A launcher glued to its switch: `cmd //cmklink …`, `cmd /c"rd /s /q ..\x"`.
+- A brace-expanded verb: `m{k,}link …`.
+- A `trap '…' EXIT` body, for any verb.
+- A launcher named by a variable (`"$COMSPEC"`) or a glob.
+- Input piped to `cmd`.
+- A quoted full-path launcher (`"C:\Windows\System32\cmd.exe" /c …`) whose body holds no kept quote.
+- The abbreviated target-directory options `ln --target-d=`, `ln --target-dir=` and `cp -s --target-d=`. A scoped coder is still refused by the write scope check.
 
 For link creation, the guard checks cmd.exe `mklink` positional targets using switch-validity-aware token parsing; every `ln -s` operand and target-directory value; and `cp -s`, `cp -rs`, or `cp --symbolic-link` operands. PowerShell `New-Item` honors a literal `$PSDefaultParameterValues['New-Item:ItemType']` and supported piped property hashtables; abbreviated link item types are recognized, while unknown types and drive-relative targets fail closed. Timed commands using GNU `time -o FILE` or its `--output[=]` spelling — including the `-a -o FILE` form — are inspected from the execution tail; bash's keyword `time -p` is the only keyword form. Literal in-working-directory targets remain allowed.
 

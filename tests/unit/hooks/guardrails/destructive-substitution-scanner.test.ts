@@ -17,6 +17,7 @@
  *   `git commit -m "$(cat <<'EOF' … \`foo\` … EOF)"` commands (FP-01).
  */
 import { afterAll, describe, expect, test } from 'bun:test';
+import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('dc-subst-scanner-');
@@ -29,6 +30,8 @@ const BLOCKS: ReadonlyArray<string> = [
 	'echo "`echo "("; rm -rf ../outside-x`"',
 	'echo "`echo "\'"; rm -rf ../outside-x`"',
 	'echo "$(echo "("; rm -rf ../outside-x)"',
+	'echo "$(echo ")"; rm -rf ../outside-x)"',
+	'echo "$(printf %s ")"; rm -rf ../outside-x)"',
 	'echo "$(echo "\'"; rm -rf ../outside-x)"',
 	'echo $(echo "$(echo ")")"; rm -rf ../outside-x)',
 	'echo "`echo ")"; rm -rf ../outside-x`"',
@@ -60,6 +63,27 @@ describe('a substitution body bash runs is analysed (C-1)', () => {
 		);
 		expect(message).toMatch(/recursive delete/i);
 	});
+
+	// The gate has other arms that also refuse some of these rows, so the
+	// scanner itself is pinned at the collector: the body must be cut where
+	// bash cuts it, or the rm never becomes a segment.
+	for (const command of [
+		'echo "$(echo ")"; rm -rf ../outside-x)"',
+		'echo "$(echo "("; rm -rf ../outside-x)"',
+		'echo "it\'s $(rm -rf ../outside-x)"',
+		'echo "`echo "("; rm -rf ../outside-x`"',
+		'echo `echo \\`rm -rf ../outside-x\\``',
+	]) {
+		test(`the collector extracts the rm as a segment: ${JSON.stringify(command)}`, () => {
+			const { occurrences } = dcCollectSegmentOccurrences(
+				command,
+				matrix.workspace,
+			);
+			expect(occurrences.map((o) => o.segment)).toContain(
+				'rm -rf ../outside-x',
+			);
+		});
+	}
 });
 
 const ALLOWS: ReadonlyArray<string> = [
