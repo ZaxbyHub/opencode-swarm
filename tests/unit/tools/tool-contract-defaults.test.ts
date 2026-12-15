@@ -96,5 +96,46 @@ describe('tool-contract defaults (issue #2493)', () => {
 			expect(sizeField.description).not.toContain('(default: small)');
 			expect(sizeField.description).toContain('existing task keeps its size');
 		});
+
+		test('depends/acceptance/fr_refs describe the revision inheritance and the explicit clear', () => {
+			// #4190: the inheritance contract is not size-only. Every omitted
+			// revision field preserves the prior value, so each description must
+			// say so — and name the explicit clear shape, so callers know an
+			// omitted field never means "reset".
+			const taskFields = (
+				save_plan.args as unknown as {
+					phases: {
+						element: {
+							shape: {
+								tasks: {
+									element: {
+										shape: Record<string, { description?: string }>;
+									};
+								};
+							};
+						};
+					};
+				}
+			).phases.element.shape.tasks.element.shape;
+
+			expect(taskFields.depends?.description).toContain(
+				'Omit on a revision to preserve the prior list',
+			);
+			expect(taskFields.depends?.description).toContain(
+				'pass [] to clear it explicitly',
+			);
+			expect(taskFields.acceptance?.description).toContain(
+				'Omit on a revision to preserve the prior criteria',
+			);
+			expect(taskFields.acceptance?.description).toContain(
+				'pass "" to clear them explicitly',
+			);
+			expect(taskFields.fr_refs?.description).toContain(
+				'Omit on a revision to preserve the prior refs',
+			);
+			expect(taskFields.fr_refs?.description).toContain(
+				'pass [] to clear them explicitly',
+			);
+		});
 	});
 });

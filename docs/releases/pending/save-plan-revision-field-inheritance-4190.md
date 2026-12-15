@@ -1,48 +1,38 @@
-# save_plan revisions keep omitted size/depends/acceptance/fr_refs
+# save_plan revisions preserve omitted task fields, scoped against over-inheritance
 
 ## What
 
-An ordinary `save_plan` revision no longer silently resets task fields that
-the payload omits. When a revision leaves `size`, `depends`, `acceptance`,
-or `fr_refs` unspecified for an existing task, the saved plan now keeps the
-task's prior value — exactly what the tool's field documentation always
-promised ("When omitted on a revision, the existing task keeps its size;
-new tasks default to small"). Explicit values still override, an explicitly
-emptied `depends: []` still clears, and brand-new plans still default to
-`small` / `[]`.
+On an ordinary plan revision, an omitted task field now preserves the
+existing task's value instead of silently resetting it: `size` (no longer
+forced back to `small`), `depends`, `acceptance` and `fr_refs`. An explicit
+value still overrides; `[]` / `""` still clears. The schema descriptions for
+all four fields now state the inheritance and the explicit-clear shape.
+
+The inheritance is scoped so it cannot over-inherit:
+
+- Phase `type` and `required_agents` stay reconcile-path-only; an ordinary
+  revision drops them again (the previous behavior). A reused phase id must
+  not inherit gating attributes that no save_plan argument can clear — a
+  stale `non-code` type or a `required_agents` list without `reviewer` would
+  silently skip the reviewer gate and drift verification.
+- `blocked_reason` carries only when the task's resolved status is
+  `blocked`; a stale reason on a pending task is dropped instead of being
+  reported as a high-severity blocker by the evidence summary.
+- `reset_statuses: true` drops the status-coupled `evidence_path` too — a
+  destructive reset means a fresh start.
+- An inherited `depends` list is filtered against the task ids present in
+  the new plan (plan-wide, so cross-phase dependencies survive). A
+  dependency on a removed task no longer dangles forever with the task
+  permanently delegation-ineligible.
+
+The reconcile-ledger-projection path is unchanged and lossless: the ledger
+projection is re-saved verbatim.
 
 ## Why
 
-The per-task preservation fallbacks in the plan builder
-(`task.size ?? existingTask?.size ?? 'small'` and friends) were dead code in
-ordinary revisions: the `existingPhase` lookup feeding them only ran in the
-reconcile-ledger-projection recovery mode (a deliberate scoping from #3422,
-whose comment anticipated exactly this consequence), while the schema
-description — pinned as truthful by a tool-contract test — promised
-inheritance. `status` and `files_touched` already had their own
-unconditional lookups, which is why those two survived revisions and the
-others did not. Field impact (consumer project, 2026-12-13): a 56→58-task
-revision that omitted `size` reset all 36 non-small tasks to `small`, and
-`depends`/`acceptance`/`fr_refs` were dropped silently the same way
-(#4190).
-
-The fix resolves `existingPhase` from the existing plan unconditionally
-(naturally absent for a brand-new plan); the recovery-mode gate stays on
-`migration_status`/`current_phase`, where it belongs, and the #3422
-evidence-declaration map is untouched (it additionally covers tasks that
-move between phases).
-
-## Verification
-
-- Regression matrix on `executeSavePlan` + `loadPlanJsonOnly`: omitted
-  `size` on a revision keeps `large` (the field case) while a newly added
-  task defaults to `small`; omitted `depends`/`acceptance`/`fr_refs` keep
-  their prior values; an explicit `size` overrides; a brand-new plan
-  defaults; an explicitly emptied `depends: []` clears.
-- Falsified via git-stash of the one-line source fix: pre-fix exactly the
-  two inheritance tests are red while all boundary tests stay green;
-  post-fix 5/5.
-- The 87-file save_plan + plan families are green in per-file isolation
-  (one pre-existing, environment-dependent 5s-timeout in
-  `auto-checkpoint-hardening-2582.test.ts` reproduces identically on
-  pristine main and is unrelated).
+The per-task preservation fallbacks (`task.size ?? existingTask?.size ??
+'small'` and friends) were dead code in ordinary revisions — the
+existing-phase lookup feeding them only ran in the recovery mode, while the
+schema contract promised inheritance on revisions ("the existing task keeps
+its size"). Field impact (2026-12-13): a 56→58-task revision reset all 36
+non-small tasks to `small`; depends/acceptance/fr_refs dropped the same way.

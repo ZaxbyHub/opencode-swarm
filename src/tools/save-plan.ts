@@ -1240,13 +1240,14 @@ export async function executeSavePlan(
 		}
 	}
 
-	// #3422: ordinary-revision declaration lookup. The builder's
-	// `existingPhase`/`existingTask` lookups below only exist on the
-	// reconcile-ledger-projection path, so without this map every ordinary
-	// revision would silently DROP an external_git declaration (an omitted
-	// declaration field means "preserve the prior one", never "clear"). Scoped
-	// to evidence declarations only — making `existingPhase` unconditional
-	// would change type/required_agents/size/depends/acceptance preservation.
+	// #3422: plan-wide declaration lookup. The builder's `existingTask`
+	// lookup below is PHASE-scoped, so a revision that moves a task to
+	// another phase re-declares it and would silently DROP an external_git
+	// declaration without this map (an omitted declaration field means
+	// "preserve the prior one", never "clear"). Scoped to evidence
+	// declarations only — the builder's own unconditional lookup covers
+	// size/depends/acceptance/fr_refs within a phase (#4190), and phase
+	// type/required_agents stay reconcile-scoped (see the builder below).
 	const priorDeclarationById = new Map<
 		string,
 		{
@@ -1289,32 +1290,45 @@ export async function executeSavePlan(
 			? { execution_profile: resolvedProfile }
 			: {}),
 		phases: args.phases.map((phase): Phase => {
-			// #4190: the existing-phase lookup must be UNCONDITIONAL. Gating it
-			// on reconcileLedgerProjection left every per-task preservation
-			// fallback below (size, depends, acceptance, fr_refs — the
-			// `task.X ?? existingTask?.X ?? default` arms) dead code in ordinary
-			// revisions, so an omitted field reset to its default despite the
-			// schema contract ("the existing task keeps its size"). status and
-			// files_touched already had their own unconditional lookups
-			// (existingStatusMap, resolvedFilesByTask) — that asymmetry is the
-			// field-observed shape. existingPlan is null for a brand-new plan,
-			// so new plans keep defaulting naturally; the recovery-mode gate
-			// stays on migration_status/current_phase above, where it belongs.
+			// #4190: the existing-phase lookup must be UNCONDITIONAL for the
+			// per-task preservation fallbacks below (size, depends,
+			// acceptance, fr_refs — the `task.X ?? existingTask?.X ?? default`
+			// arms). Gating it on reconcileLedgerProjection left them dead
+			// code in ordinary revisions, so an omitted field reset to its
+			// default despite the schema contract ("the existing task keeps
+			// its size"). status and files_touched already had their own
+			// unconditional lookups (existingStatusMap, resolvedFilesByTask)
+			// — that asymmetry is the field-observed shape. existingPlan is
+			// null for a brand-new plan, so new plans keep defaulting
+			// naturally; the recovery-mode gate stays on
+			// migration_status/current_phase above, where it belongs.
+			//
+			// Review hardening: the PHASE-level type/required_agents stay
+			// reconcile-only (phaseAttrs below). Carrying them on ordinary
+			// revisions would let a reused phase id inherit a stale
+			// `non-code` type or a required_agents list without `reviewer`,
+			// silently skipping the reviewer gate and drift verification —
+			// and no save_plan arg can clear them (PhaseInput has no
+			// type/required_agents), so the stale attrs would be stuck.
+			// Dropping them on ordinary revisions fails safe (the
+			// base-branch behavior).
 			const existingPhase = existingPlan?.phases.find(
 				(candidate) => candidate.id === phase.id,
 			);
+			const phaseAttrs = reconcileLedgerProjection ? existingPhase : undefined;
 			return {
 				id: phase.id,
 				name: phase.name,
 				status: 'pending',
-				type: existingPhase?.type,
-				required_agents: existingPhase?.required_agents
-					? [...existingPhase.required_agents]
+				type: phaseAttrs?.type,
+				required_agents: phaseAttrs?.required_agents
+					? [...phaseAttrs.required_agents]
 					: undefined,
 				tasks: phase.tasks.map((task): Task => {
 					const existingTask = existingPhase?.tasks.find(
 						(candidate) => candidate.id === task.id,
 					);
+					const resolvedStatus = existingStatusMap.get(task.id) ?? 'pending';
 					// #3422 declaration semantics: an omitted field preserves the
 					// prior declaration (the reconcile-path existingTask or the
 					// ordinary-revision lookup above); an explicit 'coder_mutation'
@@ -1333,14 +1347,47 @@ export async function executeSavePlan(
 					return {
 						id: task.id,
 						phase: phase.id,
-						status: existingStatusMap.get(task.id) ?? 'pending',
+						status: resolvedStatus,
 						size: task.size ?? existingTask?.size ?? 'small',
 						description: task.description,
-						depends: task.depends ?? existingTask?.depends ?? [],
+						// Review hardening: an INHERITED depends list is
+						// filtered against the task ids present in the new
+						// plan (incomingTaskIds is plan-wide, so cross-phase
+						// dependencies survive). A dependency on a removed
+						// task would otherwise dangle forever — delegation
+						// eligibility and the epic wave selector treat the
+						// task as blocked, and nothing re-resolves it. An
+						// explicit task.depends passes through verbatim (the
+						// caller's own declaration); the reconcile path stays
+						// lossless (ledger snapshot equality contract).
+						depends:
+							task.depends ??
+							(reconcileLedgerProjection
+								? (existingTask?.depends ?? [])
+								: existingTask?.depends
+									? existingTask.depends.filter((id) => incomingTaskIds.has(id))
+									: []),
 						acceptance: task.acceptance ?? existingTask?.acceptance,
 						files_touched: resolvedFilesByTask.get(task.id) ?? [],
-						evidence_path: existingTask?.evidence_path,
-						blocked_reason: existingTask?.blocked_reason,
+						// Review hardening: evidence_path and blocked_reason
+						// are status-coupled metadata. A destructive reset
+						// (reset_statuses) drops evidence_path — the reset
+						// means a fresh start, and evidence-summary would
+						// otherwise keep reporting the retired path.
+						// blocked_reason carries only when the resolved
+						// status is `blocked`: a pending task keeping a
+						// stale reason is reported as a high-severity
+						// blocker. Reconcile mode stays lossless for both —
+						// the ledger projection is re-saved verbatim (pinned
+						// by the reconcile snapshot equality suite).
+						evidence_path:
+							args.reset_statuses === true
+								? undefined
+								: existingTask?.evidence_path,
+						blocked_reason:
+							reconcileLedgerProjection || resolvedStatus === 'blocked'
+								? existingTask?.blocked_reason
+								: undefined,
 						fr_refs: task.fr_refs ?? existingTask?.fr_refs,
 						evidence_class: resolvedEvidenceClass,
 						evidence_anchors: resolvedEvidenceAnchors,
@@ -1864,12 +1911,14 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on a revision to preserve the prior list (entries for tasks no longer in the plan are dropped); pass [] to clear it explicitly.',
 									),
 								acceptance: z
 									.string()
 									.optional()
-									.describe('Acceptance criteria for this task'),
+									.describe(
+										'Acceptance criteria for this task. Omit on a revision to preserve the prior criteria; pass "" to clear them explicitly.',
+									),
 								files_touched: z
 									.array(z.string())
 									.max(10_000)
@@ -1881,7 +1930,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]',
+										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]. Omit on a revision to preserve the prior refs; pass [] to clear them explicitly.',
 									),
 								evidence_class: z
 									.enum(['coder_mutation', 'external_git'])
