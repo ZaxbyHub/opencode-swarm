@@ -71,7 +71,8 @@ the same way (#4190).
   `reset_statuses: true`.
 - `reset_statuses: true` still inherits `size`, `depends`, `acceptance` and
   `fr_refs` for reused ids; only `status`, `blocked_reason` and
-  `evidence_path` reset.
+  `evidence_path` reset. Because every task returns to pending, the phase
+  cursor restarts at the first phase instead of keeping the prior one.
 - Phase `type` and `required_agents` are unchanged: they are still not
   inherited on ordinary revisions (they are preserved only by the
   reconcile-ledger-projection recovery path), so a reused phase id never

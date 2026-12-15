@@ -1476,10 +1476,15 @@ export async function executeSavePlan(
 		// single-writer normalization (`normalizeCurrentPhaseInPlace` in
 		// savePlan) then advances it off any completed phase. New plans still
 		// start at the first phase. The reconcile-ledger-projection recovery
-		// mode keeps copying the existing cursor verbatim.
+		// mode keeps copying the existing cursor verbatim. #4190:
+		// `reset_statuses: true` returns every task to pending, so execution
+		// restarts at the first phase; keeping a later cursor would rank the
+		// earlier phases after it and stall dependents on them.
 		current_phase: reconcileLedgerProjection
 			? existingPlan?.current_phase
-			: (existingPlan?.current_phase ?? args.phases[0]?.id),
+			: args.reset_statuses
+				? args.phases[0]?.id
+				: (existingPlan?.current_phase ?? args.phases[0]?.id),
 		specMtime,
 		specHash,
 		...(resolvedProfile !== undefined
@@ -1515,8 +1520,8 @@ export async function executeSavePlan(
 								(candidate) => candidate.id === task.id,
 							);
 					// #3422 declaration semantics: an omitted field preserves the
-					// prior declaration (the reconcile-path existingTask or the
-					// ordinary-revision lookup above); an explicit 'coder_mutation'
+					// prior declaration (the same-phase existingTask or the
+					// prior-plan declaration lookup); an explicit 'coder_mutation'
 					// clears it. A cleared/non-external declaration carries no
 					// anchors, so stale anchors can never reactivate one.
 					const resolvedEvidenceClass =
