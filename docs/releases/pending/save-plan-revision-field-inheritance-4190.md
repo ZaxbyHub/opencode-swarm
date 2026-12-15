@@ -33,10 +33,11 @@ the same way (#4190).
 - An inherited `depends` list is filtered to task ids present in the new plan,
   so removing a predecessor via `removed_task_ids` does not leave a dangling
   dependency. An explicit `depends` is kept verbatim.
-- Dependency cycles: a cycle created by an inherited `depends` is rejected
-  (for example 1.2 keeps `[1.1]` while the revision sets 1.1 to `[1.2]`); pass
-  `depends` explicitly on both tasks to reverse an edge. Cycles made only of
-  explicit `depends` are still not checked.
+- Dependency cycles: a revision whose new `depends` edge closes a cycle through
+  an inherited `depends` is rejected (for example 1.2 keeps `[1.1]` while the
+  revision sets 1.1 to `[1.2]`); pass `depends` explicitly on both tasks to
+  reverse an edge. Cycles made entirely of edges already in the stored plan
+  are accepted, and cycles made only of explicit `depends` are not checked.
 - A confirmed identity change (`confirm_identity_change: true` with a different
   swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
   `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new

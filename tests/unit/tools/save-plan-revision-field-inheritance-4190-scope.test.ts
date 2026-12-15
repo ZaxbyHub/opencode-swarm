@@ -345,6 +345,97 @@ describe('save_plan revision inheritance scope (#4190)', () => {
 			expect((await task('1.2')).depends).toEqual([]);
 		});
 
+		const storedCycle = (): SavePlanArgs =>
+			plan(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'First', depends: ['1.2'] },
+						{ id: '1.2', description: 'Second', depends: ['1.1'] },
+						{ id: '1.3', description: 'Third' },
+					],
+				},
+			]);
+		const unrelatedEdit = (extra: Partial<SavePlanArgs> = {}): SavePlanArgs =>
+			plan(
+				directory,
+				[
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First' },
+							{ id: '1.2', description: 'Second' },
+							{ id: '1.3', description: 'Third edited' },
+						],
+					},
+				],
+				extra,
+			);
+
+		test('a stored explicit cycle survives an unrelated edit that omits depends', async () => {
+			await save(storedCycle());
+			await save(unrelatedEdit());
+			expect((await task('1.1')).depends).toEqual(['1.2']);
+			expect((await task('1.2')).depends).toEqual(['1.1']);
+			expect((await task('1.3')).description).toBe('Third edited');
+		});
+
+		test('a stored explicit cycle survives reset_statuses with omitted depends', async () => {
+			await save(storedCycle());
+			await save(unrelatedEdit({ reset_statuses: true }));
+			expect((await task('1.1')).depends).toEqual(['1.2']);
+			expect((await task('1.2')).depends).toEqual(['1.1']);
+		});
+
+		test('a stored self-dependency survives a revision that omits depends', async () => {
+			await save(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [{ id: '1.1', description: 'First', depends: ['1.1'] }],
+					},
+				]),
+			);
+			await save(
+				plan(directory, [
+					{ id: 1, tasks: [{ id: '1.1', description: 'First edited' }] },
+				]),
+			);
+			expect((await task('1.1')).depends).toEqual(['1.1']);
+		});
+
+		test('rejects a 3-node cycle closed by one new edge through two inherited edges', async () => {
+			await save(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First' },
+							{ id: '1.2', description: 'Second', depends: ['1.3'] },
+							{ id: '1.3', description: 'Third', depends: ['1.1'] },
+						],
+					},
+				]),
+			);
+			const result = await executeSavePlan(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First', depends: ['1.2'] },
+							{ id: '1.2', description: 'Second' },
+							{ id: '1.3', description: 'Third' },
+						],
+					},
+				]),
+			);
+			expect(result.success).toBe(false);
+			expect(result.errors).toEqual([
+				'Dependency cycle created by an inherited depends: 1.2 -> 1.3 -> 1.1 -> 1.2',
+			]);
+			expect((await task('1.1')).depends).toEqual([]);
+		});
+
 		test('an explicit-only cycle is still accepted (scope pin)', async () => {
 			await save(
 				plan(directory, [

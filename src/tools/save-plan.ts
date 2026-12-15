@@ -540,65 +540,86 @@ export function validateTargetWorkspace(
 }
 
 /**
- * #4190: find dependency cycles that pass through an INHERITED depends edge
- * (a task whose `depends` was omitted in the call and resolved from the prior
- * plan). Cycles made only of explicit depends are intentionally not reported.
- * Iterative DFS: an inherited edge u -> v is on a cycle iff v reaches u.
- * `argPhases` and `resolvedPhases` are index-aligned.
+ * #4190: find dependency cycles that this revision CREATES through an
+ * INHERITED depends edge (a task whose `depends` was omitted in the call and
+ * resolved from the prior plan). Edge `u -> v` means "u depends on v".
+ *
+ * A cycle is reported only if it contains at least one NEW edge (absent from
+ * `priorEdges`, the prior plan's edge set) AND at least one inherited edge.
+ * Cycles made entirely of pre-existing edges are accepted, as base would
+ * accept re-saving them explicitly, and explicit-only new cycles are not
+ * checked. Inherited edges are always prior edges, so the new edge is what the
+ * revision added (explicit, or an inherited edge of a task that moved).
+ *
+ * Algorithm: for every new edge `a -> b`, run a BFS from `b` to `a` over the
+ * product graph (node, sawInherited). Reaching (a, true) means a closed walk
+ * through the new edge that uses an inherited edge. This is O(new * (V+E)).
+ * It is exact except for a conservative figure-eight case: a closed walk that
+ * joins an explicit-only new cycle and a separate old inherited cycle sharing
+ * a node is also reported, since both lie in one strongly connected component
+ * of the resolved graph. `argPhases` and `resolvedPhases` are index-aligned.
  */
 function findInheritedDependsCycles(
 	argPhases: SavePlanArgs['phases'],
 	resolvedPhases: Plan['phases'],
+	priorEdges: ReadonlySet<string>,
 ): string[][] {
-	const adjacency = new Map<string, Set<string>>();
-	for (const phase of resolvedPhases) {
-		for (const task of phase.tasks) {
-			const edges = adjacency.get(task.id) ?? new Set<string>();
-			for (const dep of task.depends) edges.add(dep);
-			adjacency.set(task.id, edges);
-		}
-	}
-	const cycles: string[][] = [];
-	const seen = new Set<string>();
+	// adjacency: node -> [(dep, inherited)] in deterministic insertion order.
+	const adjacency = new Map<string, Array<[string, boolean]>>();
+	const newEdges: Array<[string, string]> = [];
 	argPhases.forEach((phase, pi) => {
 		phase.tasks.forEach((task, ti) => {
-			if (task.depends !== undefined) return;
+			const inherited = task.depends === undefined;
+			const edges = adjacency.get(task.id) ?? [];
 			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
-				const parent = new Map<string, string | null>([[dep, null]]);
-				const stack = [dep];
-				let found = false;
-				while (stack.length > 0 && !found) {
-					const node = stack.pop() as string;
-					if (node === task.id) {
-						found = true;
-						break;
-					}
-					for (const next of adjacency.get(node) ?? []) {
-						if (!parent.has(next)) {
-							parent.set(next, node);
-							stack.push(next);
-						}
-					}
-				}
-				if (!found) continue;
-				const cycle: string[] = [];
-				for (
-					let cur: string | null | undefined = task.id;
-					cur !== null && cur !== undefined;
-					cur = parent.get(cur)
-				) {
-					cycle.push(cur);
-				}
-				// cycle is task.id <- ... <- dep; reverse to read dep -> ... -> task.id
-				cycle.reverse();
-				const key = [...cycle].sort().join('|');
-				if (!seen.has(key)) {
-					seen.add(key);
-					cycles.push(cycle);
+				edges.push([dep, inherited]);
+				if (!priorEdges.has(`${task.id}->${dep}`)) {
+					newEdges.push([task.id, dep]);
 				}
 			}
+			adjacency.set(task.id, edges);
 		});
 	});
+	const cycles: string[][] = [];
+	const seen = new Set<string>();
+	for (const [from, to] of newEdges) {
+		// BFS over (node, sawInherited) from `to`; goal is (from, true).
+		const startKey = `${to}|0`;
+		const parent = new Map<string, string | null>([[startKey, null]]);
+		const queue: Array<[string, boolean]> = [[to, false]];
+		let goal: string | null = null;
+		for (let head = 0; head < queue.length && goal === null; head++) {
+			const [node, flag] = queue[head];
+			if (node === from && flag) {
+				goal = `${node}|1`;
+				break;
+			}
+			for (const [next, edgeInherited] of adjacency.get(node) ?? []) {
+				const nextFlag = flag || edgeInherited;
+				const key = `${next}|${nextFlag ? 1 : 0}`;
+				if (!parent.has(key)) {
+					parent.set(key, `${node}|${flag ? 1 : 0}`);
+					queue.push([next, nextFlag]);
+				}
+			}
+		}
+		if (goal === null) continue;
+		const cycle: string[] = [];
+		for (
+			let cur: string | null | undefined = goal;
+			cur !== null && cur !== undefined;
+			cur = parent.get(cur)
+		) {
+			cycle.push(cur.slice(0, cur.lastIndexOf('|')));
+		}
+		// cycle is from <- ... <- to; reverse to read to -> ... -> from
+		cycle.reverse();
+		const key = [...cycle].sort().join('|');
+		if (!seen.has(key)) {
+			seen.add(key);
+			cycles.push(cycle);
+		}
+	}
 	return cycles;
 }
 
@@ -1027,7 +1048,9 @@ export async function executeSavePlan(
 	// True when the stored plan's raw swarm/title differ from the incoming
 	// identity (an identity replacement). The Step 2.6 gate below rejects it
 	// unless confirm_identity_change is set; when confirmed, the save starts
-	// fresh: omitted task fields are NOT inherited from the unrelated old plan.
+	// fresh: omitted size/depends/acceptance/fr_refs/blocked_reason/evidence_path
+	// are NOT inherited from the unrelated old plan (files_touched, status
+	// without reset_statuses, and declarations still carry by id, as on base).
 	const identityReplaced =
 		existingPlan !== null &&
 		!(
@@ -1458,26 +1481,38 @@ export async function executeSavePlan(
 		}),
 	};
 
-	// #4190: inheriting an omitted `depends` must never CREATE a dependency
-	// cycle (e.g. 1.2 keeps [1.1] while the revision sets 1.1 to [1.2]). Reject
-	// before any durable mutation. Explicit-only cycles keep their prior
-	// behaviour (accepted); reconcile mode re-saves unchanged state verbatim.
-	if (!reconcileLedgerProjection) {
-		const cycles = findInheritedDependsCycles(args.phases, plan.phases);
-		if (cycles.length > 0) {
-			return {
-				success: false,
-				message:
-					'Plan rejected: inherited depends would create a dependency cycle',
-				errors: cycles.map(
-					(cycle) =>
-						`Dependency cycle created by an inherited depends: ${[...cycle, cycle[0]].join(' -> ')}`,
-				),
-				recovery_guidance:
-					'Pass depends explicitly on the tasks in each cycle (use [] to clear an old edge) ' +
-					'so the prior dependency is not inherited, then retry save_plan.',
-			};
+	// #4190: a revision whose NEW depends edge closes a cycle through an
+	// inherited depends edge is rejected before any durable mutation. Cycles
+	// made only of edges already in the prior plan, and explicit-only cycles,
+	// keep their prior behaviour (accepted). No reconcile exemption is needed:
+	// a reconcile save may not change the task graph, so it has no new edge.
+	const priorEdges = new Set<string>();
+	if (!identityReplaced) {
+		for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ??
+			[]) {
+			for (const dep of priorTask.depends) {
+				priorEdges.add(`${priorTask.id}->${dep}`);
+			}
 		}
+	}
+	const cycles = findInheritedDependsCycles(
+		args.phases,
+		plan.phases,
+		priorEdges,
+	);
+	if (cycles.length > 0) {
+		return {
+			success: false,
+			message:
+				'Plan rejected: inherited depends would create a dependency cycle',
+			errors: cycles.map(
+				(cycle) =>
+					`Dependency cycle created by an inherited depends: ${[...cycle, cycle[0]].join(' -> ')}`,
+			),
+			recovery_guidance:
+				'Pass depends explicitly on the tasks in each cycle (use [] to clear an old edge) ' +
+				'so the prior dependency is not inherited, then retry save_plan.',
+		};
 	}
 
 	// Count total tasks
@@ -1994,7 +2029,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A cycle created by an inherited depends is rejected; pass depends explicitly on both tasks to reverse an edge.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends is rejected; pass depends explicitly on both tasks to reverse an edge.',
 									),
 								acceptance: z
 									.string()
