@@ -8,13 +8,13 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import type { PluginConfig } from '../../src/config';
 import { closeAllProjectDbs } from '../../src/db/project-db.js';
 import { transitionTaskWorkflowEvidence } from '../../src/gate-evidence';
 import { createDelegationGateHook } from '../../src/hooks/delegation-gate';
 import { ensureAgentSession, resetSwarmState } from '../../src/state';
 import { writeApprovedPlan } from '../helpers/approved-plan';
+import { safeRmRecursive } from '../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../helpers/tmpdir';
 
 const CONFIG = { hooks: { delegation_gate: true } } as unknown as PluginConfig;

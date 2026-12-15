@@ -10,7 +10,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { createKnowledgeInjectorHook } from '../../src/hooks/knowledge-injector.js';
 import type {
 	KnowledgeConfig,
@@ -21,6 +20,7 @@ import type {
 // message. Fixtures set swarmState.activeAgent and stamp a consistent
 // sessionID on every message.
 import { swarmState } from '../../src/state';
+import { safeRmRecursive } from '../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../helpers/tmpdir.js';
 
 const SESSION_ID = 'long-session';
