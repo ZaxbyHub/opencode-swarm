@@ -548,8 +548,8 @@ export function validateTargetWorkspace(
  * `priorEdges`, the prior plan's edge set) AND at least one inherited edge.
  * Cycles made entirely of pre-existing edges are accepted, as base would
  * accept re-saving them explicitly, and explicit-only new cycles are not
- * checked. Inherited edges are always prior edges, so the new edge is what the
- * revision added (explicit, or an inherited edge of a task that moved).
+ * checked. Inherited edges are always prior edges (keyed by task id, so a
+ * moved task's inherited edge is not new); a new edge is always explicit.
  *
  * Algorithm: for every new edge `a -> b`, run a BFS from `b` to `a` over the
  * product graph (node, sawInherited). Reaching (a, true) means a closed walk
@@ -1485,7 +1485,9 @@ export async function executeSavePlan(
 	// inherited depends edge is rejected before any durable mutation. Cycles
 	// made only of edges already in the prior plan, and explicit-only cycles,
 	// keep their prior behaviour (accepted). No reconcile exemption is needed:
-	// a reconcile save may not change the task graph, so it has no new edge.
+	// a successful reconcile equals the stored projection, so it has no new
+	// edge; a reconcile request carrying a new edge is rejected either here or
+	// by the later projection-mismatch check.
 	const priorEdges = new Set<string>();
 	if (!identityReplaced) {
 		for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ??

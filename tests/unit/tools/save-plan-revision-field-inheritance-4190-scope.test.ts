@@ -436,6 +436,37 @@ describe('save_plan revision inheritance scope (#4190)', () => {
 			expect((await task('1.1')).depends).toEqual([]);
 		});
 
+		test('an inherited edge in the middle of the walk is still detected', async () => {
+			await save(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First' },
+							{ id: '1.2', description: 'Second', depends: ['1.3'] },
+							{ id: '1.3', description: 'Third', depends: ['1.1'] },
+						],
+					},
+				]),
+			);
+			const result = await executeSavePlan(
+				plan(directory, [
+					{
+						id: 1,
+						tasks: [
+							{ id: '1.1', description: 'First', depends: ['1.2'] },
+							{ id: '1.2', description: 'Second' },
+							{ id: '1.3', description: 'Third', depends: ['1.1'] },
+						],
+					},
+				]),
+			);
+			expect(result.success).toBe(false);
+			expect(result.errors).toEqual([
+				'Dependency cycle created by an inherited depends: 1.2 -> 1.3 -> 1.1 -> 1.2',
+			]);
+		});
+
 		test('an explicit-only cycle is still accepted (scope pin)', async () => {
 			await save(
 				plan(directory, [

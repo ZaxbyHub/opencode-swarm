@@ -37,7 +37,10 @@ the same way (#4190).
   an inherited `depends` is rejected (for example 1.2 keeps `[1.1]` while the
   revision sets 1.1 to `[1.2]`); pass `depends` explicitly on both tasks to
   reverse an edge. Cycles made entirely of edges already in the stored plan
-  are accepted, and cycles made only of explicit `depends` are not checked.
+  are accepted, and a new cycle made only of explicit `depends` is not
+  checked, unless it shares a task with a stored cycle that runs through an
+  inherited `depends`; then the combined walk is reported and passing
+  `depends` explicitly on the inheriting task resolves it.
 - A confirmed identity change (`confirm_identity_change: true` with a different
   swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
   `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new
