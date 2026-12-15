@@ -33,8 +33,9 @@ the same way (#4190).
 - An inherited `depends` list is filtered to task ids present in the new plan,
   so removing a predecessor via `removed_task_ids` does not leave a dangling
   dependency. An explicit `depends` is kept verbatim.
-- Dependency-cycle caveat: an inherited `depends` is not cycle-checked. To
-  reverse an edge, pass `depends` explicitly on both tasks.
+- Dependency-cycle caveat: `save_plan` does not check `depends` for cycles.
+  To reverse an edge, pass `depends` explicitly on both tasks so the old edge
+  is not inherited.
 - `reconcile_ledger_projection` keeps inherited fields verbatim: no `depends`
   filtering, and unchanged `evidence_path` / `blocked_reason` carry over.
 - A task that moves to another phase keeps its prior `size`, `depends`,

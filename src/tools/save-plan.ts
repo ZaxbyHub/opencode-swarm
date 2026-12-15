@@ -1895,7 +1895,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. To reverse an edge, pass depends explicitly on both tasks: an inherited depends is not cycle-checked.',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. save_plan does not check depends for cycles; to reverse an edge, pass depends explicitly on both tasks so the old edge is not inherited.',
 									),
 								acceptance: z
 									.string()
