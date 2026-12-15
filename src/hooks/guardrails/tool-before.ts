@@ -508,6 +508,21 @@ export function resolveWindowsWriteAuthority(
 }
 
 /**
+ * Whether a PowerShell pipeline-property link target (`@{…; Target=…} |
+ * New-Item`) cannot be statically resolved: missing, or carrying a `$`,
+ * backtick, `%VAR%` or `!VAR!` expansion, a leading `~`, or a leading
+ * expression opener. The predicate used to require a SPACE after the
+ * expansion character (`/[$`%!] /`), so `%TEMP%\x` and `!X!` read as literal
+ * paths (PR #4160, C-2). Exported so the predicate is pinned directly: at
+ * the gate the junction arm usually refuses these targets first.
+ */
+export function isUnresolvablePipedLinkTarget(
+	target: string | undefined,
+): boolean {
+	return !target || /[$`%!]|^~|^[({@]/.test(target);
+}
+
+/**
  * Creates a toolBefore handler with the given shared context.
  *
  * @param ctx Shared configuration and closures from createGuardrailsHooks
@@ -1479,18 +1494,44 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		//   3. otherwise the tool's own executor: `bash` runs a POSIX shell, and
 		//      the `shell` tool keeps base content detection on Windows (off
 		//      Windows it is a POSIX executor too — #3323).
-		const windowsShell = resolveWindowsWriteAuthority(
-			normalizedTool,
-			command,
-			detectedShellType,
-			shaped,
-			process.platform,
-			// #3346: the v2 host reports the shell the `shell` tool actually
-			// executes (observed-host-shell store); keying inheritance on that
-			// report closes the Git-Bash-on-Windows false positive class. The
-			// `bash` tool and unreported hosts keep the platform interim.
-			normalizedTool === 'shell' ? getObservedHostShell() : undefined,
-		);
+		// #4160 F-3/W-01: a body peeled from a cmd.exe statement prefix
+		// (`for … do powershell -c "Copy-Item …"`) is analysed exactly as the
+		// bare body is — including the executor its own wrapper declares. The
+		// declaration regexes anchor at the command start, so judged on the
+		// unpeeled text the peeled `powershell -c` never declared PowerShell
+		// and its Copy-Item went unmodeled (base blocked it on a parse
+		// failure; the peel had turned that into an allow).
+		const writeAnalysisCommand = dcCmdWriteAnalysisCommand(command);
+		const peeledAuthorityCommand =
+			writeAnalysisCommand !== command ? writeAnalysisCommand : null;
+		const windowsShell =
+			(peeledAuthorityCommand !== null
+				? resolveWindowsWriteAuthority(
+						normalizedTool,
+						peeledAuthorityCommand,
+						detectShellType(peeledAuthorityCommand) as
+							| 'posix'
+							| 'powershell'
+							| 'cmd'
+							| 'unix'
+							| 'bash',
+						isPowerShellShaped(peeledAuthorityCommand),
+						process.platform,
+						normalizedTool === 'shell' ? getObservedHostShell() : undefined,
+					)
+				: null) ??
+			resolveWindowsWriteAuthority(
+				normalizedTool,
+				command,
+				detectedShellType,
+				shaped,
+				process.platform,
+				// #3346: the v2 host reports the shell the `shell` tool actually
+				// executes (observed-host-shell store); keying inheritance on that
+				// report closes the Git-Bash-on-Windows false positive class. The
+				// `bash` tool and unreported hosts keep the platform interim.
+				normalizedTool === 'shell' ? getObservedHostShell() : undefined,
+			);
 
 		// Shared constructs resolve to the POSIX reading whenever the POSIX
 		// parse succeeded AND no explicit wrapper declared the executor. On
@@ -1507,7 +1548,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// parse, because that is what a POSIX executor actually ran. The
 		// declaration predicate is the shared one from
 		// shell-executor-context.ts (single definition; switch-tolerant).
-		const wrapperDeclaredHere = declaresWindowsWrapperLoose(command);
+		const wrapperDeclaredHere =
+			declaresWindowsWrapperLoose(command) ||
+			(peeledAuthorityCommand !== null &&
+				declaresWindowsWrapperLoose(peeledAuthorityCommand));
 		const windowsAuthoritative =
 			wrapperDeclaredHere || normalizedTool !== 'bash';
 		// #3616 D9: when the destructive-command policy is disabled, the
@@ -1538,7 +1582,6 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			// bash-parser neither throws on them nor misreads them as live
 			// commands; every other shape is returned unchanged (fail-closed
 			// exactly as before). The executor keeps the ORIGINAL command.
-			const writeAnalysisCommand = dcCmdWriteAnalysisCommand(command);
 			const analysisCommand =
 				neutralizeQuotedHeredocBodies(writeAnalysisCommand);
 			// Fail-closed parse gate runs on the ANALYSIS command so a genuinely
@@ -1711,11 +1754,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 						)
 					) {
 						const target = options.pipedItemTarget;
-						if (
-							!target ||
-							/[$`%!] |^~|^[({@]/.test(target) ||
-							/\$./s.test(target)
-						) {
+						if (!target || isUnresolvablePipedLinkTarget(target)) {
 							throw new Error(
 								'BLOCKED: bash/shell write to a dynamic path target that cannot be statically resolved (PowerShell pipeline property input) — rejecting for safety',
 							);

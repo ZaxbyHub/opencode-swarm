@@ -769,9 +769,45 @@ export async function handleGuardrailExplain(
 	// provably-inert quoted-heredoc cat shape is neutralized BEFORE
 	// preprocess/detect/resolve so explain and the gate parse the SAME
 	// string (parity with tool-before.ts's write path).
-	const analysisCommandExplain = neutralizeQuotedHeredocBodies(
-		dcCmdWriteAnalysisCommand(shellCommand),
-	);
+	const peeledExplainCommand = dcCmdWriteAnalysisCommand(shellCommand);
+	const analysisCommandExplain =
+		neutralizeQuotedHeredocBodies(peeledExplainCommand);
+	// #4160 F-3/W-01 gate parity: a body peeled from a cmd.exe statement
+	// prefix keeps the executor its own wrapper declares (see the gate's
+	// writeAnalysisCommand authority in tool-before.ts).
+	const explainAuthority = (): {
+		authority: 'powershell' | 'cmd' | null;
+		wrapperDeclared: boolean;
+	} => {
+		const resolveFor = (text: string) =>
+			resolveWindowsWriteAuthority(
+				'shell',
+				text,
+				resolveShellType(text) as
+					| 'posix'
+					| 'powershell'
+					| 'cmd'
+					| 'unix'
+					| 'bash',
+				isPowerShellShaped(text),
+				// #3346 gate parity: explain evaluates as the `shell` tool, so it
+				// keys grammar inheritance on the same observed host shell the
+				// gate consumes (never wider than the platform interim when no
+				// host report exists).
+				process.platform,
+				getObservedHostShell(),
+			);
+		const peeled =
+			peeledExplainCommand !== shellCommand ? peeledExplainCommand : null;
+		return {
+			authority:
+				(peeled !== null ? resolveFor(peeled) : null) ??
+				resolveFor(shellCommand),
+			wrapperDeclared:
+				declaresWindowsWrapperLoose(shellCommand) ||
+				(peeled !== null && declaresWindowsWrapperLoose(peeled)),
+		};
+	};
 	const preprocessed = dcPreprocessWrappers(analysisCommandExplain);
 	if (preprocessed.failClosed) {
 		decision = 'block';
@@ -795,24 +831,8 @@ export async function handleGuardrailExplain(
 		: analysisCommandExplain;
 
 	if (decision === 'allow') {
-		const detected = resolveShellType(shellCommand) as
-			| 'posix'
-			| 'powershell'
-			| 'cmd'
-			| 'unix'
-			| 'bash';
-		const authority = resolveWindowsWriteAuthority(
-			'shell',
-			shellCommand,
-			detected,
-			isPowerShellShaped(shellCommand),
-			// #3346 gate parity: explain evaluates as the `shell` tool, so it
-			// keys grammar inheritance on the same observed host shell the
-			// gate consumes (never wider than the platform interim when no
-			// host report exists).
-			process.platform,
-			getObservedHostShell(),
-		);
+		const { authority, wrapperDeclared: peeledWrapperDeclared } =
+			explainAuthority();
 		// Mirrors the gate's wrapper-priority flag (round-5 blocker: omitting it
 		// made explain keep the POSIX reading for explicit cmd/powershell -Command
 		// wrappers while the gate kept the Windows one — explain answered allow
@@ -827,7 +847,7 @@ export async function handleGuardrailExplain(
 		// same object the gate uses, so parity is structural rather than
 		// conventional; pinned by the wrapper parity rows in
 		// guardrail-explain-service-accuracy.test.ts.
-		const wrapperDeclaredHere = declaresWindowsWrapperLoose(shellCommand);
+		const wrapperDeclaredHere = peeledWrapperDeclared;
 		const posix = detectPosixWrites(detectionCommand);
 		let analysis =
 			authority === null
@@ -1102,24 +1122,11 @@ export async function handleGuardrailExplain(
 	} else {
 		// Already blocked; still collect write categories for reporting. Same
 		// #3099 authority routing as the allow branch — no stale second path.
-		const detected = resolveShellType(shellCommand) as
-			| 'posix'
-			| 'powershell'
-			| 'cmd'
-			| 'unix'
-			| 'bash';
-		const authority = resolveWindowsWriteAuthority(
-			'shell',
-			shellCommand,
-			detected,
-			isPowerShellShaped(shellCommand),
-			// #3346 gate parity (see the allow branch).
-			process.platform,
-			getObservedHostShell(),
-		);
-		// Same wrapper-priority flag as the allow branch; recomputed because
-		// the gate's detect() closure recomputes it on its blocked path too.
-		const wrapperDeclaredElse = declaresWindowsWrapperLoose(shellCommand);
+		// Same authority and wrapper-priority flag as the allow branch;
+		// recomputed because the gate's detect() closure recomputes it on its
+		// blocked path too.
+		const { authority, wrapperDeclared: wrapperDeclaredElse } =
+			explainAuthority();
 		const posix = detectPosixWrites(detectionCommand);
 		const analysis =
 			authority === null
