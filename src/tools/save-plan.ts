@@ -630,39 +630,50 @@ function findInheritedDependsCycles(
 }
 
 /**
- * #4190: execution rank of each phase, by array index. Mirrors the canonical
- * active-phase resolver (`resolveActivePhaseId`): the active phase (a
- * non-terminal `current_phase`, else the first non-terminal phase) runs first;
- * when it finishes the cursor falls back to the first non-terminal phase in
- * array order, so every other phase ranks by array position after it.
+ * #4190: cursor rank of each phase, indexed like `plan.phases`. Mirrors the
+ * canonical active-phase resolver (`resolveActivePhaseId`) used by the
+ * delegation gate: the active phase (a non-terminal `current_phase`, else the
+ * first non-terminal phase) runs first; when it finishes the cursor falls back
+ * to the first non-terminal phase in array order, so every other phase ranks by
+ * array position after it.
  */
 function phaseExecutionRanks(plan: Plan): number[] {
 	const activeId = resolveActivePhaseId(plan);
 	return plan.phases.map((phase, pi) => (phase.id === activeId ? 0 : pi + 1));
 }
 
+/** #4190: where a task sits, for the forward-phase guard. */
+type PhaseSlot = { phaseId: number; pos: number; rank: number };
+
+/**
+ * #4190: whether `to` runs later than `from`. Two schedulers read the plan:
+ * the delegation gate follows the cursor order (`phaseExecutionRanks`) and
+ * epic wave selection follows array order (`epicCurrentPhase`), so a target
+ * that is later in EITHER order can stall the dependent.
+ */
+function runsLater(from: PhaseSlot, to: PhaseSlot): boolean {
+	return to.rank > from.rank || to.pos > from.pos;
+}
+
 /**
  * #4190: find INHERITED depends edges `a -> b` (a's `depends` omitted in the
- * call) that point at an uncompleted task in a phase that runs AFTER a's phase
- * in the resolved plan's execution order (`phaseExecutionRanks`, which honours
- * the preserved `current_phase` cursor), where the prior plan did not already
- * store that edge as forward in its own execution order. Such a dependency
- * would not become eligible while a's phase is active. A target already
- * completed or closed satisfies the dependency wherever it sits (as in the
- * delegation gate), and a dependent that is already completed or closed is
- * never scheduled again; both are skipped.
+ * call) that point at an uncompleted task in a phase that runs later than a's
+ * phase (`runsLater`). Such a dependency would not become eligible while a's
+ * phase is active. A target that is completed or closed is treated as
+ * satisfied, as the delegation gate does, and a dependent that is completed or
+ * closed is never scheduled again; both are skipped. An edge the prior plan
+ * already stored as later-running is accepted unchanged only when neither
+ * task changed phase; `priorSlot` holds only tasks that were not yet completed
+ * or closed in the prior plan (empty under an identity change, where nothing
+ * is inherited), so a reset that reopens a finished end gets no exemption.
  * O(E). `argPhases` and `resolvedPhases` are index-aligned; `resolvedRanks` is
- * indexed like `resolvedPhases`; `priorRank` maps task id to its phase's
- * execution rank in the prior plan for tasks that were not yet completed or
- * closed there (empty under an identity change, where nothing is inherited).
- * A finished end made the prior edge harmless, so when a reset reopens it the
- * edge gets no exemption.
+ * indexed like `resolvedPhases`.
  */
 function findInheritedForwardPhaseDepends(
 	argPhases: SavePlanArgs['phases'],
 	resolvedPhases: Plan['phases'],
 	resolvedRanks: readonly number[],
-	priorRank: ReadonlyMap<string, number>,
+	priorSlot: ReadonlyMap<string, PhaseSlot>,
 ): Array<{ from: string; to: string; fromPhase: number; toPhase: number }> {
 	const resolvedPos = new Map<string, number>();
 	const resolvedStatus = new Map<string, string>();
@@ -671,6 +682,11 @@ function findInheritedForwardPhaseDepends(
 			resolvedPos.set(t.id, pi);
 			resolvedStatus.set(t.id, t.status);
 		}
+	});
+	const slotAt = (pos: number): PhaseSlot => ({
+		phaseId: resolvedPhases[pos].id,
+		pos,
+		rank: resolvedRanks[pos],
 	});
 	const found: Array<{
 		from: string;
@@ -688,26 +704,30 @@ function findInheritedForwardPhaseDepends(
 			) {
 				return; // a finished dependent is never scheduled again
 			}
+			const fromSlot = slotAt(pi);
 			for (const dep of resolvedTask.depends) {
 				const depPos = resolvedPos.get(dep);
 				if (depPos === undefined) continue;
-				if (resolvedRanks[depPos] <= resolvedRanks[pi]) continue;
+				const toSlot = slotAt(depPos);
+				if (!runsLater(fromSlot, toSlot)) continue;
 				const depStatus = resolvedStatus.get(dep);
 				if (depStatus === 'completed' || depStatus === 'closed') continue;
-				const priorFrom = priorRank.get(task.id);
-				const priorTo = priorRank.get(dep);
+				const priorFrom = priorSlot.get(task.id);
+				const priorTo = priorSlot.get(dep);
 				if (
 					priorFrom !== undefined &&
 					priorTo !== undefined &&
-					priorTo > priorFrom
+					priorFrom.phaseId === fromSlot.phaseId &&
+					priorTo.phaseId === toSlot.phaseId &&
+					runsLater(priorFrom, priorTo)
 				) {
-					continue; // already stored as forward: accepted unchanged
+					continue; // already stored as forward, neither task moved
 				}
 				found.push({
 					from: task.id,
 					to: dep,
-					fromPhase: phase.id,
-					toPhase: resolvedPhases[depPos].id,
+					fromPhase: fromSlot.phaseId,
+					toPhase: toSlot.phaseId,
 				});
 			}
 		});
@@ -1616,14 +1636,14 @@ export async function executeSavePlan(
 	}
 
 	// #4190: an inherited depends edge that would point at an uncompleted task
-	// in a phase that runs after the dependent's (by execution order, which
-	// honours the preserved `current_phase` cursor) would not become eligible
-	// while the dependent's phase is active; reject it before any plan or
-	// ledger write. Edges the prior plan already stored as forward (in its own
-	// execution order) are accepted unchanged. Under an identity change nothing
-	// is inherited, and a successful reconcile cannot move phases, so no special
-	// case is needed.
-	const priorRank = new Map<string, number>();
+	// in a phase that runs later than the dependent's (in cursor order or in
+	// array order; see `runsLater`) would not become eligible while the
+	// dependent's phase is active; reject it before any plan or ledger write.
+	// Edges the prior plan already stored as forward are accepted unchanged when
+	// neither task changed phase. Under an identity change nothing is inherited,
+	// and a successful reconcile cannot move phases, so no special case is
+	// needed.
+	const priorSlot = new Map<string, PhaseSlot>();
 	if (!identityReplaced && existingPlan) {
 		const priorRanks = phaseExecutionRanks(existingPlan);
 		existingPlan.phases.forEach((priorPhase, pi) => {
@@ -1633,7 +1653,11 @@ export async function executeSavePlan(
 				if (priorTask.status === 'completed' || priorTask.status === 'closed') {
 					continue;
 				}
-				priorRank.set(priorTask.id, priorRanks[pi]);
+				priorSlot.set(priorTask.id, {
+					phaseId: priorPhase.id,
+					pos: pi,
+					rank: priorRanks[pi],
+				});
 			}
 		});
 	}
@@ -1641,7 +1665,7 @@ export async function executeSavePlan(
 		args.phases,
 		plan.phases,
 		phaseExecutionRanks(plan),
-		priorRank,
+		priorSlot,
 	);
 	if (forwardDepends.length > 0) {
 		return {

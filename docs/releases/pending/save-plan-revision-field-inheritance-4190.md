@@ -44,13 +44,17 @@ the same way (#4190).
 - Forward phases: a revision whose omitted `depends` would inherit an edge
   to an uncompleted task in a phase that runs after the dependent's is
   rejected, since the dependent would not become eligible while its own phase
-  runs. Execution order follows the active-phase cursor: the current phase
-  runs first, then the remaining phases in array order. A completed or closed
-  target already satisfies the dependency, and a completed or closed dependent
-  is never scheduled again; both are accepted. Pass `depends` explicitly (`[]`
-  to clear) or keep the tasks in compatible phases. Edges the stored plan
-  already has as forward, and explicit `depends`, are accepted unchanged,
-  unless `reset_statuses: true` reopens an end that was completed or closed.
+  runs. A phase runs later if it comes after the dependent's phase in either
+  order the plan is executed in: array order (epic wave selection), or
+  active-phase cursor order (the current phase first, then the remaining
+  phases in array order). A completed or closed target is treated as
+  satisfied, as the delegation gate does (epic wave selection additionally
+  requires the work to be committed and reports a closed dependency), and a
+  completed or closed dependent is never scheduled again; both are accepted.
+  Pass `depends` explicitly (`[]` to clear) or keep the tasks in compatible
+  phases. Edges the stored plan already has as forward are accepted unchanged
+  when neither task changes phase, unless `reset_statuses: true` reopens an
+  end that was completed or closed. Explicit `depends` are never checked.
 - A confirmed identity change (`confirm_identity_change: true` with a different
   swarm/title) starts fresh: omitted `size`, `depends`, `acceptance`,
   `fr_refs`, `blocked_reason` and `evidence_path` default as for a brand-new

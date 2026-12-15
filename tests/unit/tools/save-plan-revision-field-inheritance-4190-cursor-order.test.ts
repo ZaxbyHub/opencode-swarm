@@ -129,7 +129,7 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 		]);
 	});
 
-	test('swapping whole phases while the cursor keeps the target phase first is accepted', async () => {
+	test('swapping whole phases is rejected because epic runs phases in array order', async () => {
 		const first = await executeSavePlan(
 			phased(directory, [
 				{ id: 1, tasks: [{ id: '1.1', description: 'Target' }] },
@@ -146,7 +146,13 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 				{ id: 1, tasks: [{ id: '1.1', description: 'Target' }] },
 			]),
 		);
-		expect(result.success).toBe(true);
+		// The cursor keeps phase 1 first, but epic wave selection takes the
+		// first unfinished phase in array order (phase 2), where 2.1 would wait
+		// on 1.1 in a later phase.
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 2.1 -> 1.1 points at an uncompleted task in a phase that runs later (phase 2 -> phase 1)',
+		]);
 		expect(await storedDepends('2.1')).toEqual(['1.1']);
 	});
 
@@ -370,5 +376,67 @@ describe('save_plan #4190 forward-phase guard follows execution order', () => {
 		expect(await storedDepends('3.1')).toEqual(['1.1']);
 		const loaded = await loadPlanJsonOnly(directory);
 		expect(loaded?.current_phase).toBe(1);
+	});
+
+	test('a stored forward edge loses its exemption when the dependent changes phase', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'Active' }] },
+				{
+					id: 2,
+					tasks: [{ id: '2.1', description: 'Dependent', depends: ['3.1'] }],
+				},
+				{ id: 3, tasks: [{ id: '3.1', description: 'Target' }] },
+			]),
+		);
+		expect(first.success).toBe(true);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [
+						{ id: '1.1', description: 'Active' },
+						{ id: '2.1', description: 'Dependent' },
+					],
+				},
+				{ id: 2, tasks: [] },
+				{ id: 3, tasks: [{ id: '3.1', description: 'Target' }] },
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 2.1 -> 3.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 3)',
+		]);
+	});
+
+	test('a stored forward edge loses its exemption when the target changes phase', async () => {
+		const first = await executeSavePlan(
+			phased(directory, [
+				{
+					id: 1,
+					tasks: [{ id: '1.1', description: 'Dependent', depends: ['2.1'] }],
+				},
+				{ id: 2, tasks: [{ id: '2.1', description: 'Target' }] },
+				{ id: 3, tasks: [{ id: '3.1', description: 'Three' }] },
+			]),
+		);
+		expect(first.success).toBe(true);
+		const result = await executeSavePlan(
+			phased(directory, [
+				{ id: 1, tasks: [{ id: '1.1', description: 'Dependent' }] },
+				{ id: 2, tasks: [] },
+				{
+					id: 3,
+					tasks: [
+						{ id: '3.1', description: 'Three' },
+						{ id: '2.1', description: 'Target' },
+					],
+				},
+			]),
+		);
+		expect(result.success).toBe(false);
+		expect(result.errors).toEqual([
+			'Inherited depends 1.1 -> 2.1 points at an uncompleted task in a phase that runs later (phase 1 -> phase 3)',
+		]);
 	});
 });
