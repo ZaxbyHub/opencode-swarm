@@ -243,11 +243,13 @@ describe('#4077 substitution bodies that stay allowed', () => {
  * #4160 S-01 — an escaped-backtick nested-substitution body. Bash re-parses the
  * seeded outer body as a command and executes the substitution hidden inside it
  * (`echo \`echo \`rm -rf X\`` runs the inner rm — the innermost command is the rm).
- * The gate's extraction cannot re-discover a nested body whose closer is itself
- * escaped, so the nested rm used to be invisible and the command ALLOWED. The
- * deny-direction fix (see dcCollectSegmentOccurrences) refuses the whole
- * command; the simple backtick shapes (no nested substitution in the body)
- * stay allowed.
+ * The gate's extraction could not re-discover a nested body whose closer is
+ * itself escaped, so the nested rm used to be invisible and the command
+ * ALLOWED. The first fix refused every body holding an escaped backtick, which
+ * also refused `$( … \` … )` bodies where the backtick is a literal (PR #4160,
+ * FP-01). Now a backtick body is de-escaped one level when extracted, exactly
+ * as bash does before re-parsing it, so the nested rm is found and judged by
+ * the recursive-delete arm itself.
  */
 describe('#4160 S-01 escaped-backtick nested substitution', () => {
 	beforeEach(() => {
@@ -255,7 +257,7 @@ describe('#4160 S-01 escaped-backtick nested substitution', () => {
 		startAgentSession(SESSION_ID, 'architect', CWD);
 	});
 
-	test('the gate refuses a nested backtick substitution in the seeded body', async () => {
+	test('the gate judges the rm inside a nested backtick substitution', async () => {
 		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
 		const message = await gateVerdict(
 			hooks,
@@ -264,7 +266,7 @@ describe('#4160 S-01 escaped-backtick nested substitution', () => {
 		);
 		expect(message).not.toBeNull();
 		expect(message ?? '').toMatch(/^(?:BLOCKED|WRITE BLOCKED):/);
-		expect(message ?? '').toMatch(/nested substitution/i);
+		expect(message ?? '').toMatch(RM_REASON);
 	});
 
 	test('the gate still blocks the simple backtick destructive body', async () => {

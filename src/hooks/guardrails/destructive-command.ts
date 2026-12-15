@@ -34,7 +34,7 @@ import {
 	walkShellCommandFlags,
 } from '../shell-write-detect';
 import {
-	dcCmdStatementPrefixBodies,
+	dcCmdStatementPrefixPeel,
 	dcIsSwitchClusterText,
 	dcScanCmdTokens,
 	dcSplitCmdSwitchToken,
@@ -564,26 +564,6 @@ function collapseUnescapedBacktickPairs(s: string): string {
 		i += 1;
 	}
 	return out;
-}
-
-/**
- * #4160 S-01: true when any backtick in the string is preceded by an odd run
- * of consecutive backslashes (an escaped literal backtick — the `\` + backtick
- * shape). Such a backtick is invisible to the unescaped-closer scan, so bash's
- * re-parse of a substitution body is not re-discoverable through it.
- */
-function containsEscapedBacktick(s: string): boolean {
-	for (let i = 0; i < s.length; i += 1) {
-		if (s[i] !== '`') continue;
-		let run = 0;
-		let j = i - 1;
-		while (j >= 0 && s[j] === '\\') {
-			run += 1;
-			j -= 1;
-		}
-		if (run % 2 === 1) return true;
-	}
-	return false;
 }
 
 /**
@@ -4290,7 +4270,157 @@ export interface DcUnwrapDepthFailure {
 export const DC_SUBST_RECURSION_CAP = 8;
 export const DC_SUBST_MAX_CANDIDATES = 64;
 
-/** Extract executable command substitutions, excluding single-quoted text. */
+/**
+ * Index of the backtick that closes an old-style substitution whose body
+ * starts at `from`, or -1. Bash ends the body at the FIRST unescaped
+ * backtick: quotes, parentheses and `$(` inside the body do not nest
+ * (executed: `` `echo "a`"b" `` ends the body at the second backtick, and
+ * `` `echo $(echo `x`)` `` ends it at the backtick before `x`). Only a
+ * backslash escapes the next character. Tracking quotes or parentheses here
+ * made the scanner miss the closer bash uses and drop the body, so
+ * `` echo "`echo "("; rm -rf ../x`" `` was allowed (PR #4160, C-1).
+ */
+function dcBacktickBodyEnd(s: string, from: number): number {
+	for (let j = from; j < s.length; j += 1) {
+		if (s[j] === '\\') {
+			j += 1;
+			continue;
+		}
+		if (s[j] === '`') return j;
+	}
+	return -1;
+}
+
+/**
+ * Bash removes one level of backslash escaping from an old-style
+ * substitution body before it re-parses it: a backslash keeps its literal
+ * meaning except before `$`, a backtick or a backslash. The de-escaped body
+ * is what bash executes, so a nested `` \`rm …\` `` becomes a live
+ * substitution the next scan finds (`` echo `echo \`rm -rf X\`` `` runs the
+ * inner rm). This replaces the refusal of every body holding an escaped
+ * backtick, which also refused `$( … \` … )` bodies where the escaped
+ * backtick is a plain literal character (PR #4160, FP-01).
+ */
+function dcDeescapeBacktickBody(body: string): string {
+	return body.replace(/\\([\\`$])/g, '$1');
+}
+
+/** Whether index `j` of `s` starts a word (a shell comment position). */
+function dcAtWordStart(s: string, j: number, bodyStart: number): boolean {
+	return j === bodyStart || /[\s;&|()]/.test(s[j - 1] ?? '');
+}
+
+/** Bound on the here-document opener text examined at one `<<`. */
+const DC_HEREDOC_OPENER_WINDOW = 512;
+
+/**
+ * Index of the `)` that closes a `$(` whose body starts at `from`, or -1.
+ * Modeled on how bash parses a command substitution: single quotes are
+ * literal, a double quote opens a context in which `(` and `)` do not count
+ * but `$(` opens a NEW command context (with its own quotes), a backtick
+ * span is skipped whole, a `#` at a word start comments out the rest of the
+ * line, and a here-document body is skipped up to its delimiter line.
+ * Counting `(` or `'` inside a double quote (the previous scanner) missed
+ * the closer bash uses and dropped the body: `echo "$(echo "("; rm -rf
+ * ../x)"` was allowed (PR #4160, C-1). Iterative (an explicit context
+ * stack), so a deep nest cannot exhaust the call stack.
+ */
+function dcDollarParenBodyEnd(s: string, from: number): number {
+	const stack: Array<{ dq: boolean; depth: number }> = [
+		{ dq: false, depth: 1 },
+	];
+	const heredocs: Array<{ delimiter: string; stripTabs: boolean }> = [];
+	for (let j = from; j < s.length; j += 1) {
+		const c = s[j];
+		const top = stack[stack.length - 1] as { dq: boolean; depth: number };
+		if (c === '\\') {
+			j += 1;
+			continue;
+		}
+		if (c === '`') {
+			const close = dcBacktickBodyEnd(s, j + 1);
+			if (close < 0) return -1;
+			j = close;
+			continue;
+		}
+		if (c === '$' && s[j + 1] === '(') {
+			stack.push({ dq: false, depth: 1 });
+			j += 1;
+			continue;
+		}
+		if (top.dq) {
+			if (c === '"') stack.pop();
+			continue;
+		}
+		if (c === "'") {
+			const close = s.indexOf("'", j + 1);
+			if (close < 0) return -1;
+			j = close;
+			continue;
+		}
+		if (c === '"') {
+			stack.push({ dq: true, depth: 0 });
+			continue;
+		}
+		if (c === '#' && dcAtWordStart(s, j, from)) {
+			const eol = s.indexOf('\n', j);
+			if (eol < 0) return -1;
+			j = eol - 1;
+			continue;
+		}
+		if (c === '<' && s[j + 1] === '<' && s[j + 2] !== '<') {
+			const opener =
+				/^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;&|()<>'"]+))/.exec(
+					s.slice(j, j + DC_HEREDOC_OPENER_WINDOW),
+				);
+			if (opener) {
+				heredocs.push({
+					delimiter: opener[2] ?? opener[3] ?? opener[4] ?? '',
+					stripTabs: opener[1] === '-',
+				});
+				j += opener[0].length - 1;
+			} else {
+				j += 1;
+			}
+			continue;
+		}
+		if (c === '\n' && heredocs.length > 0) {
+			// The pending here-document bodies start on the next line; each
+			// runs to the first line that equals its delimiter.
+			let lineStart = j + 1;
+			for (const doc of heredocs) {
+				for (;;) {
+					if (lineStart > s.length) return -1;
+					const eol = s.indexOf('\n', lineStart);
+					const lineEnd = eol < 0 ? s.length : eol;
+					const line = s.slice(lineStart, lineEnd);
+					lineStart = lineEnd + 1;
+					const compared = doc.stripTabs ? line.replace(/^\t+/, '') : line;
+					if (compared === doc.delimiter) break;
+				}
+			}
+			heredocs.length = 0;
+			j = lineStart - 2;
+			continue;
+		}
+		if (c === '(') top.depth += 1;
+		else if (c === ')') {
+			top.depth -= 1;
+			if (top.depth === 0) {
+				stack.pop();
+				if (stack.length === 0) return j;
+			}
+		}
+	}
+	return -1;
+}
+
+/**
+ * Extract executable command substitutions, excluding single-quoted text.
+ * An opener with no closer the scanner can find contributes the rest of the
+ * command as its body: analysing more text only adds checks, while dropping
+ * the body (the previous behaviour) hid whatever bash runs inside it.
+ */
 function dcSubstitutionBodies(command: string): string[] {
 	const bodies: string[] = [];
 	let quote: '' | "'" | '"' = '';
@@ -4312,96 +4442,34 @@ function dcSubstitutionBodies(command: string): string[] {
 			quote = quote === '"' ? '' : '"';
 			continue;
 		}
-		if (ch === "'") {
+		// A single quote inside a double-quoted string is a literal character;
+		// opening a quote there hid `echo "it's $(rm -rf ../x)"` (PR #4160, C-1).
+		if (ch === "'" && quote === '') {
 			quote = "'";
 			continue;
 		}
 		if (ch === '$' && command[i + 1] === '(') {
-			let depth = 1;
-			let innerQuote: '' | "'" | '"' = '';
-			let end = i + 2;
-			for (; end < command.length; end += 1) {
-				const inner = command[end];
-				if (inner === '\\' && end + 1 < command.length) {
-					end += 1;
-					continue;
-				}
-				if (innerQuote === "'") {
-					if (inner === "'") innerQuote = '';
-					continue;
-				}
-				if (inner === '"') {
-					innerQuote = innerQuote === '"' ? '' : '"';
-					continue;
-				}
-				if (inner === "'") {
-					innerQuote = "'";
-					continue;
-				}
-				if (inner === '(') depth += 1;
-				else if (inner === ')' && --depth === 0) break;
+			const end = dcDollarParenBodyEnd(command, i + 2);
+			if (end < 0) {
+				bodies.push(command.slice(i + 2));
+				break;
 			}
-			if (depth === 0) {
-				bodies.push(command.slice(i + 2, end));
-				// Skip the whole span: nested $(…) bodies are re-discovered at
-				// the next recursion level (the queue re-runs this scan over
-				// each body), and re-scanning the same suffix per nested opener
-				// is quadratic (PR #4160, R-01).
-				i = end;
-			}
+			bodies.push(command.slice(i + 2, end));
+			// Skip the whole span: nested $(…) bodies are re-discovered at
+			// the next recursion level (the queue re-runs this scan over
+			// each body), and re-scanning the same suffix per nested opener
+			// is quadratic (PR #4160, R-01).
+			i = end;
 			continue;
 		}
 		if (ch === '`') {
-			// Escape-aware scan: an escaped backtick inside the body is not the
-			// terminator, and a nested $() span must not confuse the closing
-			// backtick (PR #4160, S-01). Quoted content inside the body is
-			// tracked the same way as the $() span.
-			let end = i + 1;
-			let innerQuote: '' | "'" | '"' = '';
-			let parenDepth = 0;
-			while (end < command.length) {
-				const inner = command[end];
-				if (innerQuote === "'") {
-					if (inner === "'") innerQuote = '';
-					end += 1;
-					continue;
-				}
-				if (inner === '\\' && end + 1 < command.length) {
-					end += 2;
-					continue;
-				}
-				if (inner === '"') {
-					innerQuote = innerQuote === '"' ? '' : '"';
-					end += 1;
-					continue;
-				}
-				if (inner === "'") {
-					innerQuote = "'";
-					end += 1;
-					continue;
-				}
-				if (inner === '$' && command[end + 1] === '(') {
-					parenDepth += 1;
-					end += 2;
-					continue;
-				}
-				if (inner === '(') {
-					parenDepth += 1;
-					end += 1;
-					continue;
-				}
-				if (inner === ')') {
-					if (parenDepth > 0) parenDepth -= 1;
-					end += 1;
-					continue;
-				}
-				if (inner === '`' && parenDepth === 0) break;
-				end += 1;
+			const end = dcBacktickBodyEnd(command, i + 1);
+			if (end < 0) {
+				bodies.push(dcDeescapeBacktickBody(command.slice(i + 1)));
+				break;
 			}
-			if (end < command.length) {
-				bodies.push(command.slice(i + 1, end));
-				i = end;
-			}
+			bodies.push(dcDeescapeBacktickBody(command.slice(i + 1, end)));
+			i = end;
 		}
 	}
 	return bodies;
@@ -4430,6 +4498,158 @@ function dcCommandLevelJunctionOptions(
 		pipedItemType: itemType,
 		pipedItemTarget: itemTarget,
 	};
+}
+
+/**
+ * Bound on successive peel/unwrap steps along one chain of the prefix/wrapper
+ * closure ({@link dcPrefixUnwrapClosure}). A legitimate command composes a
+ * handful (`if exist x cmd /c @rd …` is three); past the bound the closure
+ * fails closed with {@link DC_PREFIX_CLOSURE_REASON} instead of dropping the
+ * remainder (PR #4160, F-1: 9+ leading `@` and 10+ `start "" /b` were
+ * allowed because a fixed eight-step peel dropped the rest silently).
+ */
+export const DC_PREFIX_CLOSURE_MAX_STEPS = 32;
+/** Bound on distinct products the closure derives from one root segment. */
+export const DC_PREFIX_CLOSURE_MAX_ITEMS = 256;
+/** The refusal the gate and explain both give when a closure bound is hit. */
+export const DC_PREFIX_CLOSURE_REASON =
+	'BLOCKED: command nests statement prefixes and shell wrappers (`@`, `if`, `for`, `start`, redirects, `cmd /c`, bash groups) too deeply to analyse — rejecting for safety';
+
+/**
+ * One bash-side prefix step the cmd.exe statement peel does not cover:
+ * a compound-command keyword (`then`, `do`, `else`, `elif`), a group brace
+ * `{`, the pipeline negation `!`, or a leading `NAME=value` assignment.
+ * `dcSplitSegments` cuts `if true; then cmd //c …; fi` at the `;`, leaving
+ * `then cmd //c …`, and `x=1 mklink …` runs mklink — each must reach the
+ * verb arms like the bare command (PR #4160, F-4 / #4082 comment 1).
+ * Returns null when the segment has no such prefix.
+ */
+function dcBashPrefixPeel(segment: string): string | null {
+	const text = segment.trim();
+	const keyword = /^(?:then|do|else|elif|\{|!)(?=\s)\s*/.exec(text);
+	if (keyword) return text.slice(keyword[0].length).trim() || null;
+	const assignment =
+		/^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*\s+/.exec(
+			text,
+		);
+	if (assignment) return text.slice(assignment[0].length).trim() || null;
+	return null;
+}
+
+/** A closure product with the directory context it runs in. */
+interface DcClosureProduct {
+	segment: string;
+	resolveFrom: string | 'uncertain' | null;
+	/** Produced by a wrapper unwrap (its text may expose new substitutions). */
+	unwrapped: boolean;
+}
+
+/** Why a closure stopped early; the caller denies. */
+type DcClosureFailure =
+	| { kind: 'unwrap'; bounded: { shCWithdrawal?: boolean } }
+	| { kind: 'nesting' };
+
+/**
+ * Close one segment under the cmd.exe statement-prefix peel
+ * ({@link dcCmdStatementPrefixPeel}), the bash prefix peel
+ * ({@link dcBashPrefixPeel}), the shell-wrapper unwrap
+ * ({@link dcUnwrapWrappersBounded}) and the chdir-wrapper expansion
+ * ({@link dcExpandDestructiveSegments}), applying each to every product of
+ * the others until nothing new appears (PR #4160, F-1). Peel and unwrap used
+ * to compose in one fixed order only, so `if exist x cmd /c @rd /s ../x`
+ * (peel, unwrap, peel) and `@cmd /c @rd` were allowed while each single
+ * layer was blocked.
+ *
+ * Directory context: a prefix peel (`@`, redirects, `if`, `for`, `start`
+ * without `/d`, a parenthesized block, the bash keywords and assignments)
+ * and a wrapper unwrap keep the parent's context — none moves the cwd, so
+ * `@rd /s /q build` gets the verdict of `rd /s /q build` (PR #4160,
+ * F-8-new). `start /d DIR` makes the body 'uncertain'. A chdir wrapper
+ * (`env -C`, `sudo -D`, …) contributes its relocated inner segments through
+ * the expansion, exactly as at top level, so the union still sees the
+ * relocated target.
+ *
+ * `known` is the caller's set of already-closed (context, text) keys, shared
+ * across roots so each distinct item is expanded once per collection.
+ */
+function dcPrefixUnwrapClosure(
+	root: string,
+	resolveFrom: string | 'uncertain' | null,
+	cwd: string,
+	known: Set<string>,
+): { products: DcClosureProduct[]; failure: DcClosureFailure | null } {
+	const products: DcClosureProduct[] = [];
+	const work: Array<{
+		text: string;
+		resolveFrom: string | 'uncertain' | null;
+		steps: number;
+	}> = [];
+	let added = 0;
+	const keyOf = (text: string, ctx: string | 'uncertain' | null) =>
+		`${ctx ?? ''}\u0000${text}`;
+	const add = (
+		text: string,
+		ctx: string | 'uncertain' | null,
+		steps: number,
+		unwrapped: boolean,
+	): boolean => {
+		const trimmed = text.trim();
+		if (trimmed.length === 0) return true;
+		const key = keyOf(trimmed, ctx);
+		if (known.has(key)) return true;
+		if (
+			steps > DC_PREFIX_CLOSURE_MAX_STEPS ||
+			added >= DC_PREFIX_CLOSURE_MAX_ITEMS
+		) {
+			return false;
+		}
+		known.add(key);
+		added += 1;
+		products.push({ segment: trimmed, resolveFrom: ctx, unwrapped });
+		work.push({ text: trimmed, resolveFrom: ctx, steps });
+		return true;
+	};
+	const rootKey = keyOf(root.trim(), resolveFrom);
+	if (root.trim().length === 0 || known.has(rootKey)) {
+		return { products, failure: null };
+	}
+	known.add(rootKey);
+	work.push({ text: root.trim(), resolveFrom, steps: 0 });
+	const nesting = { products, failure: { kind: 'nesting' } as const };
+	while (work.length > 0) {
+		const item = work.pop() as (typeof work)[number];
+		const ctx = item.resolveFrom;
+		const next = item.steps + 1;
+		for (const sub of dcSplitSegments(item.text)) {
+			if (sub !== item.text && !add(sub, ctx, item.steps, false))
+				return nesting;
+			for (const peeled of dcCmdStatementPrefixPeel(sub)) {
+				if (peeled.body === sub.trim()) continue;
+				const peeledCtx = peeled.chdir ? 'uncertain' : ctx;
+				if (!add(peeled.body, peeledCtx, next, false)) return nesting;
+			}
+			const bashPeeled = dcBashPrefixPeel(sub);
+			if (bashPeeled !== null && !add(bashPeeled, ctx, next, false)) {
+				return nesting;
+			}
+			const bounded = dcUnwrapWrappersBounded(sub);
+			if (bounded.depthExceeded) {
+				return { products, failure: { kind: 'unwrap', bounded } };
+			}
+			if (
+				bounded.command !== sub.trim() &&
+				!add(bounded.command, ctx, next, true)
+			) {
+				return nesting;
+			}
+			if (ctx === 'uncertain') continue;
+			for (const entry of dcExpandDestructiveSegments(sub, ctx ?? cwd)) {
+				if (entry.resolveFrom === null) continue;
+				if (!add(entry.segment, entry.resolveFrom, next, false)) return nesting;
+			}
+		}
+	}
+	return { products, failure: null };
 }
 
 export function dcCollectSegmentOccurrences(
@@ -4489,9 +4709,48 @@ export function dcCollectSegmentOccurrences(
 		seen.add(key);
 		occurrences.push({ segment, resolveFrom, junctionOptions: commandOptions });
 	};
-	for (const segment of outerSegments) push(segment, null);
-	for (const segment of innerSegments) push(segment, null);
-	for (const segment of perSegmentUnwrapped) push(segment, null);
+	// #4160 F-1: every occurrence the collector produces is closed under the
+	// prefix peel and the wrapper unwrap (dcPrefixUnwrapClosure). The closure
+	// products are pushed with their own directory context; an unwrap product
+	// that exposes substitution text is queued below like the outer-segment
+	// unwrap products already are.
+	const closedKeys = new Set<string>();
+	const unwrapSubstitutionSources: string[] = [];
+	const pushClosed = (
+		segment: string,
+		resolveFrom: string | 'uncertain' | null,
+		at: DcUnwrapDepthFailure['at'],
+	): ReturnType<typeof fail> | null => {
+		push(segment, resolveFrom);
+		const closure = dcPrefixUnwrapClosure(
+			segment,
+			resolveFrom,
+			cwd,
+			closedKeys,
+		);
+		for (const product of closure.products) {
+			push(product.segment, product.resolveFrom);
+			if (product.unwrapped && /\$\(|`|[<>]\s*\(/.test(product.segment)) {
+				unwrapSubstitutionSources.push(product.segment);
+			}
+		}
+		if (closure.failure === null) return null;
+		return closure.failure.kind === 'unwrap'
+			? fail(at, closure.failure.bounded)
+			: fail(at, { shCWithdrawal: false }, DC_PREFIX_CLOSURE_REASON);
+	};
+	for (const segment of outerSegments) {
+		const failure = pushClosed(segment, null, 'segment');
+		if (failure) return failure;
+	}
+	for (const segment of innerSegments) {
+		const failure = pushClosed(segment, null, 'segment');
+		if (failure) return failure;
+	}
+	for (const segment of perSegmentUnwrapped) {
+		const failure = pushClosed(segment, null, 'segment');
+		if (failure) return failure;
+	}
 	for (const segment of rawCommandSegments) {
 		if (candidateSegments.includes(segment)) continue;
 		for (const body of dcSubstitutionBodies(segment)) {
@@ -4502,23 +4761,45 @@ export function dcCollectSegmentOccurrences(
 		normalizedNeutralizedCommand,
 		cwd,
 	)) {
-		push(entry.segment, entry.resolveFrom);
+		const failure = pushClosed(entry.segment, entry.resolveFrom, 'segment');
+		if (failure) return failure;
 	}
 
+	// The isolated sh -c payloads, `time -o` tails and withdrawal rewrites are
+	// closed BEFORE the substitution queue so any substitution text their
+	// unwrap exposes is queued too (never left undrained).
+	for (let i = 0; i < outerSegments.length; i += 1) {
+		const seg = outerSegments[i] as string;
+		if (!dcShellPayloadRunsIsolated(seg)) continue;
+		for (const sub of dcSplitSegments(perSegmentUnwrapped[i] ?? seg)) {
+			const failure = pushClosed(sub, 'uncertain', 'segment');
+			if (failure) return failure;
+		}
+	}
+	for (const segment of outerSegments) {
+		const tail = dcLauncherTimedTail(segment);
+		if (tail !== null) {
+			for (const sub of dcSplitSegments(tail)) {
+				const failure = pushClosed(sub, null, 'segment');
+				if (failure) return failure;
+			}
+		}
+	}
+	for (const segment of outerSegments) {
+		const segWithdrawal = dcPreprocessWrappers(segment);
+		if (!segWithdrawal.changed) continue;
+		if (
+			segWithdrawal.uncertain ||
+			segWithdrawal.command.includes('$__swarm_unresolved_chdir')
+		) {
+			for (const sub of dcSplitSegments(segWithdrawal.command)) {
+				const failure = pushClosed(sub, 'uncertain', 'segment');
+				if (failure) return failure;
+			}
+		}
+	}
 	const seeded = new Map<string, number>();
 	const procsubCandidates = new Set<string>();
-	for (const segment of outerSegments) {
-		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
-	}
-	// #4160 F-1 follow-through: the wrapper-hop product is itself a segment
-	// worth peeling — a cmd /c (or powershell -Command) body whose unwrapped
-	// form carries a cmd.exe statement prefix (`cmd /c if exist x rd …`,
-	// `cmd /c >nul rd …`, `cmd /c start "" /b rd …`, `cmd /c "start cmd /c …"`)
-	// must reach the destructive arms through the same peel-then-unwrap
-	// composition as the seeded outer form, never as a bare unpeeled word.
-	for (const segment of innerSegments) {
-		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
-	}
 	const procsubCandidateSources = new Set(candidateSegments);
 	// #4077 regression (U-04): do NOT size-gate the procsub extraction — a
 	// >32KB segment still carries >(…) bodies the base extracted. The scans
@@ -4556,6 +4837,25 @@ export function dcCollectSegmentOccurrences(
 			}
 		}
 	}
+	// #4160 F-1: an unwrap reached only through a prefix peel
+	// (`if exist x bash -c "echo \$(rm …)"`) exposes its substitution text the
+	// same way the outer-segment unwrap above does.
+	const queueUnwrapSubstitutions = (
+		sources: string[],
+		depth: number,
+		into: (body: string, procsub: boolean, depth: number) => void,
+	): void => {
+		for (const source of sources.splice(0)) {
+			const neutral = neutralizeQuotedHeredocBodies(source);
+			for (const body of dcSubstitutionBodies(neutral))
+				into(body, false, depth);
+			for (const body of procSubSpanBodies(neutral)) into(body, true, depth);
+		}
+	};
+	queueUnwrapSubstitutions(unwrapSubstitutionSources, 1, (body, procsub) => {
+		if (procsub) procsubCandidates.add(body);
+		else if (!seeded.has(body)) seeded.set(body, 1);
+	});
 	for (const candidate of procsubCandidates) {
 		seeded.set(candidate, 1);
 	}
@@ -4576,80 +4876,18 @@ export function dcCollectSegmentOccurrences(
 				`BLOCKED: substitution candidate set exceeds the cap (${DC_SUBST_MAX_CANDIDATES}) — denying for safety`,
 			);
 		}
-		// #4160 S-01: a seeded candidate body that contains an ESCAPED backtick
-		// is a nested-substitution shape whose closer the gate's scanner cannot
-		// re-discover (the escaped closer is skipped, so a hidden substitution
-		// inside the body is never seen). Bash re-parses the body as a command
-		// and executes the substitution hidden inside it (e.g.
-		// `echo \`echo \`rm -rf X\`` runs the inner rm), so the nested destructive
-		// verb would be invisible and allowed. Fail closed, mirroring the
-		// depth-cap / shell-flag-cluster shapes. A body with ONLY unescaped
-		// backticks — including the legitimate #4065 backtick-kept link signal
-		// (`ln -s \`echo /etc\` lnk`) — is unaffected, and a body with no backtick
-		// (simple `echo \`rm -rf X\`` → body `rm -rf X`) is unaffected.
-		if (containsEscapedBacktick(candidate)) {
-			return fail(
-				'segment',
-				{ shCWithdrawal: false },
-				'BLOCKED: nested substitution in a seeded candidate body cannot be re-analyzed faithfully — denying for safety',
-			);
-		}
-		for (const sub of dcSplitSegments(candidate)) push(sub, 'uncertain');
-		let wrapperCandidate = candidate;
-		for (let hop = 0; hop < DC_UNWRAP_PARANOID_BOUND; hop += 1) {
-			const boundedCandidate = dcUnwrapWrappersBounded(wrapperCandidate);
-			if (boundedCandidate.depthExceeded) {
-				return fail(
-					procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
-					boundedCandidate,
-				);
-			}
-			if (boundedCandidate.command === wrapperCandidate) break;
-			wrapperCandidate = boundedCandidate.command;
-			for (const sub of dcSplitSegments(wrapperCandidate))
-				push(sub, 'uncertain');
-		}
-		// #4160 F-1/SP-02: the prefix peel and the wrapper unwrap must compose.
-		// The wrapper-hop product is prefix-peeled, and every peeled body is
-		// ALSO pushed with its own bounded unwrap chain — a destructive verb
-		// hidden behind BOTH a cmd prefix and a shell wrapper (`cmd /c @rd /s`,
-		// `cmd /c start "" /b rd /s`, `if exist x cmd /c rd`) must be visible.
-		// Peeling after the unwrap (never the reverse) keeps one fixed point
-		// bounded: the peel is a pure bounded function and the unwrap is
-		// bounded, and the peel output is never peel-peeled.
-		const pushWithUnwrapVariants = (body: string) => {
-			push(body, 'uncertain');
-			let variant = body;
-			for (let hop = 0; hop < DC_UNWRAP_PARANOID_BOUND; hop += 1) {
-				const bounded = dcUnwrapWrappersBounded(variant);
-				if (bounded.depthExceeded) return bounded;
-				if (bounded.command === variant) return null;
-				variant = bounded.command;
-				push(variant, 'uncertain');
-			}
-			return null;
-		};
-		for (const segment of dcSplitSegments(candidate)) {
-			for (const body of dcCmdStatementPrefixBodies(segment)) {
-				const exceeded = pushWithUnwrapVariants(body);
-				if (exceeded) {
-					return fail(
-						procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
-						exceeded,
-					);
-				}
-			}
-		}
-		for (const segment of dcSplitSegments(wrapperCandidate)) {
-			for (const body of dcCmdStatementPrefixBodies(segment)) {
-				const exceeded = pushWithUnwrapVariants(body);
-				if (exceeded) {
-					return fail(
-						procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
-						exceeded,
-					);
-				}
-			}
+		// #4160 FP-01: no blanket refusal of an escaped backtick here any more.
+		// A backtick body is de-escaped one level when it is extracted
+		// (dcDeescapeBacktickBody), so a nested `\`…\`` substitution becomes a
+		// live span the scan below re-discovers and analyses; inside `$(…)` an
+		// escaped backtick is a literal character and needs no refusal.
+		// #4160 F-1: the candidate's segments, their wrapper unwraps and their
+		// prefix peels, closed to a fixed point ('uncertain': a substitution
+		// body's cwd is not tracked).
+		const at = procsubCandidates.has(candidate) ? 'procsub-body' : 'segment';
+		for (const sub of dcSplitSegments(candidate)) {
+			const failure = pushClosed(sub, 'uncertain', at);
+			if (failure) return failure;
 		}
 		// The depth cap bounds RE-DISCOVERY, never coverage: the raw outer
 		// segment already carries every nested layer as text, so the destructive
@@ -4668,6 +4906,11 @@ export function dcCollectSegmentOccurrences(
 		];
 		for (const entry of dcExpandDestructiveSegments(candidate, cwd))
 			bodies.push({ body: entry.segment, procsub: false });
+		queueUnwrapSubstitutions(
+			unwrapSubstitutionSources,
+			depth,
+			(body, procsub) => bodies.push({ body, procsub }),
+		);
 		for (const { body, procsub } of bodies) {
 			if (depth >= DC_SUBST_RECURSION_CAP) {
 				if (
@@ -4706,31 +4949,6 @@ export function dcCollectSegmentOccurrences(
 		}
 		for (const entry of dcExpandDestructiveSegments(body, cwd)) {
 			push(entry.segment, 'uncertain');
-		}
-	}
-	for (let i = 0; i < outerSegments.length; i += 1) {
-		const seg = outerSegments[i] as string;
-		if (!dcShellPayloadRunsIsolated(seg)) continue;
-		for (const sub of dcSplitSegments(perSegmentUnwrapped[i] ?? seg)) {
-			push(sub, 'uncertain');
-		}
-	}
-	for (const segment of outerSegments) {
-		const tail = dcLauncherTimedTail(segment);
-		if (tail !== null) {
-			for (const sub of dcSplitSegments(tail)) push(sub, null);
-		}
-	}
-	for (const segment of outerSegments) {
-		const segWithdrawal = dcPreprocessWrappers(segment);
-		if (!segWithdrawal.changed) continue;
-		if (
-			segWithdrawal.uncertain ||
-			segWithdrawal.command.includes('$__swarm_unresolved_chdir')
-		) {
-			for (const sub of dcSplitSegments(segWithdrawal.command)) {
-				push(sub, 'uncertain');
-			}
 		}
 	}
 	return { occurrences, depthFailure: null };
