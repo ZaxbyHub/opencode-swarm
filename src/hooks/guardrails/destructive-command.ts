@@ -4528,8 +4528,11 @@ function dcBashPrefixPeel(segment: string): string | null {
 	const text = segment.trim();
 	const keyword = /^(?:then|do|else|elif|\{|!)(?=\s)\s*/.exec(text);
 	if (keyword) return text.slice(keyword[0].length).trim() || null;
+	// A whole run of leading assignments is one step (like an `@` run): a
+	// long `A=1 B=2 … cmd` must not spend the closure's step bound and be
+	// refused as too deeply nested.
 	const assignment =
-		/^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*\s+/.exec(
+		/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^\s"'\\])*\s+)+/.exec(
 			text,
 		);
 	if (assignment) return text.slice(assignment[0].length).trim() || null;

@@ -112,6 +112,17 @@ describe('nesting past the closure bound fails closed with one reason', () => {
 		expect(row.architect).toBeNull();
 		expect(row.coder).toBeNull();
 	});
+
+	test('a long assignment run is one peel step, not a bound exhaustion', async () => {
+		const assigns = Array.from({ length: 60 }, (_, i) => `A${i}=1`).join(' ');
+		const row = await matrix.run(`${assigns} echo hi`);
+		expect(row.architect).toBeNull();
+		expect(row.coder).toBeNull();
+		// …and the verb behind the run is still reached.
+		const link = await matrix.gate(`${assigns} mklink /J l ../x`, 'architect');
+		expect(link).toMatch(/^BLOCKED:/);
+		expect(link ?? '').not.toContain(DC_PREFIX_CLOSURE_REASON);
+	});
 });
 
 /**
