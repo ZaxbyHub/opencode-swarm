@@ -63,6 +63,17 @@ if (!globalRegistry[LIVE_DISPATCHES_SYMBOL]) {
 const liveDispatches = globalRegistry[LIVE_DISPATCHES_SYMBOL];
 const runtimeId = randomUUID();
 const MAX_LIVE_DISPATCHES = 512;
+/**
+ * Age at which an in-process coder-dispatch ownership claim is stale and
+ * reclaimable without --force (2026-12-15 field incident: a background
+ * coder completion lost to a capacity-refused pending-completion capture
+ * left its DISPATCHED WAL and in-process ownership key forever, wedging
+ * every later dispatch with CODER_DISPATCH_IN_PROGRESS). The 30-minute
+ * delegation stale-sweep horizon bounds every legitimate live pipeline, so
+ * two hours leaves a wide safety margin. A foreign live pid is never
+ * auto-released.
+ */
+export const CODER_DISPATCH_STALE_TTL_MS = 2 * 60 * 60_000;
 
 function dispatchKey(
 	directory: string,
@@ -1255,8 +1266,21 @@ export async function recoverCoderSettlement(
 			return null;
 		}
 		const key = dispatchKey(directory, taskId, wal.transitionId);
+		// 2026-12-15 field incident: when a background coder completion is
+		// lost (capacity-refused pending-completion capture), nothing ever
+		// settles the WAL and the in-process claim has no aging — this guard
+		// wedged the task forever until a human ran --force. An in-process
+		// claim older than the stale TTL is reclaimed by falling through to
+		// the DISPATCHED retry path below instead of throwing. A foreign
+		// live pid is never auto-released.
+		const inProcessStale =
+			liveDispatches.has(key) &&
+			typeof wal.recordedAt === 'string' &&
+			!Number.isNaN(Date.parse(wal.recordedAt)) &&
+			Date.now() - Date.parse(wal.recordedAt) >=
+				_internals.dispatchStaleTtlMs;
 		if (
-			liveDispatches.has(key) ||
+			(liveDispatches.has(key) && !inProcessStale) ||
 			(wal.processId !== process.pid && isProcessAlive(wal.processId))
 		) {
 			throw new Error(
@@ -1492,6 +1516,17 @@ export async function recoverCoderSettlement(
 					...committedWal,
 					cleanupComplete: true,
 				});
+				// 2026-12-15 field incident: recovery settles a WAL whose original
+				// settlement never ran (completion lost), so the ownership release
+				// that normally fires in settleCoderDispatch never did. The
+				// transition is terminal now — release the in-process claim (as
+				// the forced recover path already does) instead of leaking it
+				// against MAX_LIVE_DISPATCHES.
+				releaseCoderDispatchOwnership(
+					directory,
+					taskId,
+					wal.transitionId,
+				);
 				return recovered;
 			}
 
@@ -1568,6 +1603,16 @@ export async function recoverCoderSettlement(
 			await writeWal(filePath, wal);
 		}
 		const committed = await commitPrepared(directory, wal);
+		// 2026-12-15 field incident: recovery settles a WAL whose original
+		// settlement never ran (completion lost), so settleCoderDispatch's
+		// ownership release never fired. The transition is terminal now —
+		// release the in-process claim (same as the forced recover path)
+		// instead of leaking it against MAX_LIVE_DISPATCHES.
+		releaseCoderDispatchOwnership(
+			directory,
+			taskId,
+			wal.transitionId,
+		);
 		if (wal.worktree) {
 			if (
 				(await cleanupRecoveredWorktree(directory, wal.worktree)) ===
@@ -1771,7 +1816,17 @@ export async function recoverStaleCoderSettlements(
 			continue;
 		}
 		// Non-terminal (DISPATCHED/PREPARED).
-		if (entry.ownedInProcess && options?.force !== true) {
+		// 2026-12-15 field incident: an in-process claim whose WAL is older
+		// than the stale TTL is reclaimed WITHOUT --force — the completion
+		// that would have settled it is gone (capacity-refused capture) and
+		// only a human could otherwise unblock the task.
+		const staleOwned =
+			entry.ownedInProcess &&
+			typeof entry.recordedAt === 'string' &&
+			!Number.isNaN(Date.parse(entry.recordedAt)) &&
+			Date.now() - Date.parse(entry.recordedAt) >=
+				_internals.dispatchStaleTtlMs;
+		if (entry.ownedInProcess && options?.force !== true && !staleOwned) {
 			results.push({
 				taskId: entry.taskId,
 				outcome: 'owned_in_process',
@@ -1787,7 +1842,8 @@ export async function recoverStaleCoderSettlements(
 			});
 			continue;
 		}
-		const forced = entry.ownedInProcess && options?.force === true;
+		const forced =
+			entry.ownedInProcess && (options?.force === true || staleOwned);
 		// `force` is established at this ownership-release layer only —
 		// recoverCoderSettlement below is the normal recovery path; `forced`
 		// in the result reports that a release was necessary, not that the
@@ -1806,7 +1862,11 @@ export async function recoverStaleCoderSettlements(
 					transitionId: entry.transitionId,
 					actor: 'swarm-recovery',
 				},
-				{ forced: true, stage: 'ownership-release' },
+				{
+					forced: true,
+					stage: 'ownership-release',
+					mode: options?.force === true ? 'operator-force' : 'stale-ttl',
+				},
 			);
 		}
 		try {
@@ -1903,6 +1963,11 @@ export async function recoverStaleCoderSettlements(
 
 export const _internals = {
 	liveDispatches,
+	// Test seam: ownership key shape (canonical root key, not the raw
+	// directory string) so assertions stay independent of path resolution.
+	dispatchKey,
+	/** Stale in-process ownership TTL (see CODER_DISPATCH_STALE_TTL_MS). */
+	dispatchStaleTtlMs: CODER_DISPATCH_STALE_TTL_MS,
 	withSettlementArtifactLifecycle,
 	validateSettlementLane,
 	// Test seam: owner cleanup is a mutation boundary whose failure must leave
