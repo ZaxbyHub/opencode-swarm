@@ -15,6 +15,7 @@ import { createScopeGuardHook } from '../../../src/hooks/scope-guard';
 import { TASK_ID_RESOLUTION_LIMITS } from '../../../src/hooks/task-id-resolver';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import {
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 	createDelegationGateHook,
 	makeConfig,
 	recordPlanCriticApproval,
@@ -59,7 +60,7 @@ describe('prepareCoderScope — issue #1914 membership gate + diagnostics', () =
 
 	afterEach(() => {
 		resetSwarmState();
-		fs.rmSync(directory, { recursive: true, force: true });
+		safeRmRecursive(directory);
 	});
 
 	async function writePlan(
