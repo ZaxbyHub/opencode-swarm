@@ -122,8 +122,10 @@ function renderOutcome(outcome: StaleSettlementRecoveryOutcome): string {
 				outcome.transitionId,
 			)} is still registered as in flight in this process. ${
 				outcome.staleTtlMs === null
-					? 'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off, or the plugin registered no stale-claim TTL here), so only --force releases it.'
-					: `Without --force, the next recovery of this task (a dispatch retry, update_task_status, /swarm close or /swarm recover) reclaims it once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h); nothing reclaims it on a timer.`
+					? 'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off, hooks.agent_activity is off, or the plugin registered no stale-claim TTL here), so only --force releases it.'
+					: outcome.staleReclaimVeto !== undefined
+						? `Its WAL is past the stale-claim TTL (${formatTtl(outcome.staleTtlMs)}), but the reclaim is vetoed: ${sanitizeDiagnosticText(outcome.staleReclaimVeto)}. It stays claimed until no coder session in this process has a tool call in flight or activity in the last 30 minutes.`
+						: `Without --force, the next recovery of this task reclaims it once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h) and no coder session in this process has a tool call in flight or activity in the last 30 minutes. Recovery runs on any tool call that names the task (a dispatch retry, update_task_status, declare_scope), on /swarm close and on /swarm recover; nothing reclaims it on a timer.`
 			} If no coder is genuinely running, re-run with --force to release it now.`;
 		case 'owned_by_live_foreign_pid':
 			return `ℹ️ Task ${outcome.taskId}: owned by live process pid ${outcome.processId} (another OpenCode instance). Close that instance or run /swarm recover there; this command never interrupts another live process's dispatch.`;
@@ -189,7 +191,9 @@ function renderStageARepairOutcome(outcome: StageARepairOutcome): string {
  * in-process claims older than the stale-claim TTL (#4199: coder
  * max_duration_minutes + 30 min, at least 2 h, from the guardrails config
  * plugin init registered; disabled when that limit is 0, guardrails are off,
- * or no TTL was registered for the project); --force additionally releases ownership
+ * agent_activity is off, or no TTL was registered for the project) unless
+ * a coder session in this process is still active (the liveness guard,
+ * #4200 review R1); --force additionally releases ownership
  * keys still held by THIS process (an operator assertion that no dispatch is
  * genuinely in flight — a still-running dispatch's late completion will then
  * fail settlement with CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe

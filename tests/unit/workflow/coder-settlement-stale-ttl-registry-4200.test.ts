@@ -237,14 +237,14 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 		ownedByLiveForeignPid: false,
 	};
 
-	test('diagnose: an in-process claim with no TTL says why reclaim is off, naming all three causes', () => {
+	test('diagnose: an in-process claim with no TTL says why reclaim is off, naming all four causes', () => {
 		for (const ttl of [null, undefined]) {
 			const s = classifySettlementWalState(
 				{ ...base, ownedInProcess: true, inProcessClaimTtlMs: ttl } as never,
 				null,
 			);
 			expect(s.explanation).toContain(
-				'(stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off, or the plugin registered no stale-claim TTL for this project)',
+				'(stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off, hooks.agent_activity is off, or the plugin registered no stale-claim TTL for this project)',
 			);
 			expect(s.explanation).not.toContain('reclaims it without --force');
 		}
@@ -328,7 +328,7 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 			settlementInternals.resolveDispatchStaleTtlMs = () => null;
 			const out = await handleRecoverCommand(directory, []);
 			expect(out).toContain(
-				'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off, or the plugin registered no stale-claim TTL here), so only --force releases it.',
+				'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off, hooks.agent_activity is off, or the plugin registered no stale-claim TTL here), so only --force releases it.',
 			);
 			expect(out).not.toContain('reclaims it once its WAL is older than');
 		});

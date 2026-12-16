@@ -2700,7 +2700,11 @@ async function initializeOpenCodeSwarm(
 	// Cost: one bounded synchronous realpath of the already-warm bootstrap
 	// root plus one map write, never throws (the #3364 precedent below);
 	// no config re-read, no awaited I/O.
-	registerCoderDispatchStaleTtl(bootstrapRoot, guardrailsConfig);
+	// #4200 review R1: with agent_activity off, in-flight tool calls are
+	// invisible to the reclaim's liveness guard, so the reclaim is disabled.
+	registerCoderDispatchStaleTtl(bootstrapRoot, guardrailsConfig, {
+		toolCallsTracked: config.hooks?.agent_activity !== false,
+	});
 
 	// Issue #2507 (G3): dispatch protection for native task delegations.
 	// Zod defaults fill enabled/threshold/half-open/rate/burst when the

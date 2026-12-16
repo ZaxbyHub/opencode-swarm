@@ -149,6 +149,22 @@ describe('classifySettlementWalState (issue #2665)', () => {
 		expect(dead.explanation).not.toContain('already released');
 	});
 
+	test('#4200 review R1: no stale branch claims CODER_DISPATCH_IN_PROGRESS; each names the recovery a tool call runs first', () => {
+		const branches = [
+			walEntry({ ownedInProcess: false, staleInProcessClaim: true }),
+			walEntry({ processId: process.pid, ownedInProcess: false }),
+			walEntry({ processId: process.pid + 1, ownedInProcess: false }),
+		];
+		for (const entry of branches) {
+			const status = classifySettlementWalState(entry, null);
+			expect(status.category).toBe('stale');
+			expect(status.explanation).not.toContain('CODER_DISPATCH_IN_PROGRESS');
+			expect(status.explanation).toContain(
+				'— any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first and fails with its error until it finishes',
+			);
+		}
+	});
+
 	test('dead owner classifies as stale with repair allowed and identity retained', () => {
 		const status = classifySettlementWalState(
 			walEntry({

@@ -182,6 +182,17 @@ describe('real plugin boot registers the stale-claim TTL it enforces (#4200 NF2)
 		writeProjectConfig(dir, coderLimit(45));
 		expect(resolve(dir)).toBeNull();
 	}, 60_000);
+
+	test('#4200 review R1: hooks.agent_activity off at boot registers "disabled" (no in-flight visibility), not the TTL', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-noactivity-');
+		writeProjectConfig(dir, {
+			...coderLimit(240),
+			hooks: { agent_activity: false },
+		});
+		await boot(dir);
+		expect(settlementInternals.staleTtlByRoot.size).toBe(1);
+		expect(resolve(dir)).toBeNull();
+	}, 60_000);
 });
 
 describe('a config file that cannot be loaded (#4200 NF1)', () => {

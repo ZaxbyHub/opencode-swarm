@@ -114,9 +114,11 @@ export function classifySettlementWalState(
 			repairAllowed: false,
 			uncertainExternalEffect: true,
 			explanation: `in flight, in this process — the dispatch may still complete on its own; releasing it is an operator assertion, not a status claim (${
-				typeof entry.inProcessClaimTtlMs === 'number'
-					? `the next recovery of this task reclaims it without --force once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes`
-					: 'stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off, or the plugin registered no stale-claim TTL for this project'
+				typeof entry.inProcessClaimTtlMs !== 'number'
+					? 'stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off, hooks.agent_activity is off, or the plugin registered no stale-claim TTL for this project'
+					: entry.staleReclaimVeto !== undefined
+						? `the WAL is past the ${Math.round(entry.inProcessClaimTtlMs / 60_000)}-minute stale-claim TTL, but the reclaim is vetoed: ${entry.staleReclaimVeto}`
+						: `the next recovery of this task reclaims it without --force once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes and no coder session in this process has a tool call in flight or activity in the last 30 minutes`
 			})`,
 			suggestedNextCommand: `wait for the dispatch to settle, or re-run /swarm recover ${entry.taskId} --force only if no coder is genuinely running`,
 		};
@@ -143,7 +145,7 @@ export function classifySettlementWalState(
 				generationConflict
 					? ` — the WAL's generation fence (${entry.expectedGeneration}) no longer matches the workflow generation (${workflow?.generation}), so the stale receipt cannot be consumed by a normal settle and recovery is the only deterministic path`
 					: ''
-			} — blocks dispatches with CODER_DISPATCH_IN_PROGRESS`,
+			} — any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first and fails with its error until it finishes`,
 			suggestedNextCommand: `/swarm recover ${entry.taskId}`,
 		};
 	}
