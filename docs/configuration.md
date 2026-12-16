@@ -1457,6 +1457,13 @@ duration limit (`0`/`0`), and `coder` runs with `max_tool_calls: 400`,
 takes precedence over the built-in profile; the defaults in the table apply to
 roles without one.
 
+The coder duration also bounds coder-settlement recovery (issue #4199): an
+in-process coder dispatch claim is reclaimed without `--force` once its
+settlement record is older than the longest coder-role `max_duration_minutes`
+plus 30 minutes (at least 2 hours). Setting any coder-role
+`max_duration_minutes` to `0`, or `guardrails.enabled` to `false`, turns that
+automatic reclaim off. See `docs/coder-settlement-recovery.md`.
+
 The built-in per-role limits:
 
 | Role | Tool calls | Minutes | Consecutive errors |

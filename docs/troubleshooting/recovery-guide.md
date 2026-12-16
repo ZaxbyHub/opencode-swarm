@@ -316,10 +316,14 @@ guard, so the session cannot progress on its own.
 **Recovery:**
 
 - `/swarm recover [task_id]` — settles stale records whose owning process is
-  gone. Human-only; the swarm's agents already self-heal this case via
-  `update_task_status`.
-- `/swarm recover <task_id> --force` — additionally releases ownership keys
-  still held by the current process. Only use when no coder dispatch is
+  gone, and reclaims an ownership key still held by the current process once
+  its record is older than the stale-claim TTL (issue #4199: the coder
+  `max_duration_minutes` plus 30 minutes, at least 2 hours; off when that
+  limit is `0` or guardrails are disabled — see
+  `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
+  self-heal both cases via `update_task_status`.
+- `/swarm recover <task_id> --force` — additionally releases younger ownership
+  keys still held by the current process. Only use when no coder dispatch is
   genuinely still running: a still-running dispatch's late completion will
   report `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, which is safe to ignore.
 - `/swarm reset-session` — recovers all stale coder settlements as part of

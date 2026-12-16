@@ -135,7 +135,7 @@ export function classifySettlementWalState(
 			uncertainExternalEffect: false,
 			explanation: `${entry.state.toLowerCase()} settlement whose ${
 				entry.staleInProcessClaim === true
-					? 'in-process ownership claim is older than the stale-claim TTL (no live coder can still be running under the coder duration limit), so recovery reclaims it without --force'
+					? 'in-process ownership claim is older than the stale-claim TTL (the coder duration limit plus a margin), so the dispatch is presumed dead and recovery reclaims it without --force'
 					: 'owning process is gone'
 			}${
 				generationConflict
