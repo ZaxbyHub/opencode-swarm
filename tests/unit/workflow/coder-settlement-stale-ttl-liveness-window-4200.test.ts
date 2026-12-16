@@ -234,11 +234,17 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		await expectVetoed('(started 60 min ago)');
 	});
 
-	test('a call with a non-finite start time is ignored, not read as in flight forever', async () => {
+	test('a call with a non-finite start time (NaN, or Infinity, which would never age out) is ignored', async () => {
 		session('child', 'coder', 3 * 60 * MIN);
-		inFlight('child', 0);
-		const entry = swarmState.activeToolCalls.get('call-child');
-		if (entry) entry.startTime = Number.NaN;
+		for (const startTime of [Number.POSITIVE_INFINITY, Number.NaN]) {
+			swarmState.activeToolCalls.set('call-child', {
+				tool: 'bash',
+				sessionID: 'child',
+				callID: 'call-child',
+				startTime,
+			});
+			expect(settlementInternals.findLiveCoderActivity(TTL_MS)).toBeNull();
+		}
 		await expectReclaimed();
 	});
 
