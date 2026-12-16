@@ -10,12 +10,21 @@ export const _internals: {
 	realpathSyncNative: (path: fs.PathLike) => string;
 	realpathSync: typeof fs.realpathSync;
 	rmSync: typeof fs.rmSync;
+	readdirWithTypes: (
+		dir: string,
+	) => Array<{ name: string; isSymbolicLink: boolean; isDirectory: boolean }>;
 	collectGarbageBestEffort: () => void;
 	wait: (ms: number) => void;
 } = {
 	realpathSyncNative: fs.realpathSync.native,
 	realpathSync: fs.realpathSync,
 	rmSync: fs.rmSync,
+	readdirWithTypes: (dir: string) =>
+		fs.readdirSync(dir, { withFileTypes: true }) as unknown as Array<{
+			name: string;
+			isSymbolicLink: boolean;
+			isDirectory: boolean;
+		}>,
 	collectGarbageBestEffort,
 	wait: (ms: number) => {
 		Atomics.wait(RETRY_WAIT, 0, 0, ms);
@@ -138,6 +147,40 @@ export function createSafeTestDir(prefix = 'swarm-safe-test-'): {
 /**
  * Recursively remove a test path only after proving it is under os.tmpdir().
  */
+/**
+ * Unlink every symlink/junction found under `root` WITHOUT following it.
+ * Directory junctions on Windows and symlinks everywhere report as
+ * symbolic links via lstat; rmSync(path) on the link itself removes the
+ * reparse point only. Best-effort per entry: unreadable entries are left
+ * for the caller's normal removal path.
+ */
+function unlinkReparsePoints(root: string): void {
+	let entries: Array<{
+		name: string;
+		isSymbolicLink: boolean;
+		isDirectory: boolean;
+	}>;
+	try {
+		entries = _internals.readdirWithTypes(root);
+	} catch {
+		return;
+	}
+	for (const entry of entries) {
+		const entryPath = path.join(root, entry.name);
+		if (entry.isSymbolicLink) {
+			try {
+				fs.rmSync(entryPath, { force: true });
+			} catch {
+				// leave it; the recursive rm (or its retry) handles it
+			}
+			continue;
+		}
+		if (entry.isDirectory) {
+			unlinkReparsePoints(entryPath);
+		}
+	}
+}
+
 export function safeRmRecursive(targetPath: string): void {
 	if (typeof targetPath !== 'string' || targetPath.trim() === '') {
 		throw new Error('safeRmRecursive: targetPath must be a non-empty string');
@@ -198,6 +241,19 @@ export function safeRmRecursive(targetPath: string): void {
 	// Windows no matter how long we retry. Release it first, best-effort
 	// (closeProjectDb never throws and is a no-op without a cached handle).
 	closeProjectDb(lexicalTarget);
+
+	// Junction/symlink sweep BEFORE the recursive rm: bun's rmSync on Windows
+	// can TRAVERSE directory junctions instead of unlinking the reparse
+	// point, deadlocking inside the synchronous call (bun retries EBUSY
+	// internally; the per-test timeout cannot fire while the thread is
+	// blocked, so the file run dies to the wrapper's kill, exitCode 124).
+	// Containment tests plant junctions inside their temp roots on purpose;
+	// unlink every reparse point first so the recursive rm never crosses one.
+	try {
+		unlinkReparsePoints(lexicalTarget);
+	} catch {
+		// best-effort: the rm retry loop below still runs
+	}
 
 	// Bun does not consistently honor fs.rmSync's maxRetries on Windows. Retry
 	// transient handle-release failures on the PRODUCTION delay schedule
