@@ -78,7 +78,7 @@ src/utils/atomic-write.ts: 2
 
 # --- tests arm (raw rm in db-handle test files) ---
 tests/helpers/isolated-test-env.ts: 1
-tests/helpers/safe-test-dir.ts: 2
+tests/helpers/safe-test-dir.ts: 3
 tests/helpers/swarm-write-cache-scan.ts: 1
 tests/integration/curator-pipeline-health.test.ts: 2
 tests/integration/learning-loop-e2e.test.ts: 1

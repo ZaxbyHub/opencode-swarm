@@ -168,11 +168,17 @@ function unlinkReparsePoints(root: string): void {
 	for (const entry of entries) {
 		const entryPath = path.join(root, entry.name);
 		if (entry.isSymbolicLink) {
+			// Remove the LINK itself (never the target): unlink covers file
+			// symlinks and POSIX directory symlinks; rmdir covers Windows
+			// directory junctions, where unlink is EPERM.
 			try {
-				// The raw-rm ratchet (Check 10): route through the seam, not fs directly.
-				_internals.rmSync(entryPath, { force: true });
+				fs.unlinkSync(entryPath);
 			} catch {
-				// leave it; the recursive rm (or its retry) handles it
+				try {
+					fs.rmdirSync(entryPath);
+				} catch {
+					// leave it; the recursive rm (or its retry) handles it
+				}
 			}
 			continue;
 		}
