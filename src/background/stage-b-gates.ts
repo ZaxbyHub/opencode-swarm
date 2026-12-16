@@ -932,8 +932,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 			// this record's open coder dispatch, so the late check below would
 			// otherwise refuse the retry and leave an applied settlement
 			// unconsumed. (This answer still reads the tail: an id-less event
-			// after the settlement hides it, and the retry is then refused —
-			// unconsumed, never applied twice.)
+			// after the settlement hides it. An accepted retry is then refused
+			// by the generation pin; a no-mutation retry on an idle,
+			// coder_delegated or rework_required task passes the state rule
+			// and is charged a second time — pre-existing, unchanged here.)
 			const alreadyApplied =
 				existingWorkflow.authoritative &&
 				existingWorkflow.lastTransitionId === transitionId &&

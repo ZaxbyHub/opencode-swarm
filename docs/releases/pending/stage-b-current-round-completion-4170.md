@@ -27,10 +27,11 @@ retry budget a second time.
 
 A retry of a completion this record already settled (for example after a
 crash between the evidence write and the completion acknowledgement) is now
-answered as already applied before the late check. Previously the settlement
-had moved the workflow tail off the dispatch, so the retry was refused as
-late, left unconsumed, and eventually reported as abandoned although the work
-had settled.
+answered as already applied before the late check, so a settlement admitted
+on a Stage-A-passed task is not later refused as late, left unconsumed and
+reported as abandoned although the work had settled. An accepted retry
+answered this way resets the in-memory session state to `coder_delegated`;
+no durable event can have landed in between.
 
 ## Why
 
@@ -67,8 +68,12 @@ the state machine intends for a re-dispatch.
   An older plugin reading newer evidence drops the field, with the same
   fallback.
 - The already-applied answer still reads the workflow tail. If an id-less
-  event lands between a settlement and its retry, the retry is refused as late
-  and left unconsumed; it is never applied twice.
+  event (for example a verifier dispatch) lands between a settlement and its
+  retry, the answer misses it. An accepted retry is then refused by the
+  generation pin. A no-mutation retry on an idle, `coder_delegated` or
+  `rework_required` task passes the state rule and is charged to the retry
+  budget a second time; this was already possible before this change and is
+  unchanged by it.
 
 - Complementary to #4166/#4167 (stale/error terminals with real work settled
   as `dispatch_no_mutation`): here the terminal is CLEAN `completed`, the work
