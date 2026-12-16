@@ -70,6 +70,7 @@ import {
 	declaresWindowsWrapperLoose,
 	getObservedHostShell,
 	hostShellGrammarFamily,
+	hostShellIsCmd,
 } from '../shell-executor-context';
 import {
 	classifyWriteParseFailure,
@@ -803,7 +804,12 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// each top-level segment (#3491 W3 review: the whole-command chain
 		// stops at the FIRST non-wrapper segment), then each procsub body
 		// (#3569 4.5 review Critical 2).
-		const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand);
+		// The `shell` tool runs on the host's shell: on a host that reported
+		// cmd.exe, a top-level `if`/`for` head is a cmd.exe statement (PR #4160
+		// round 2, Stage B). The `bash` tool always runs bash.
+		const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand, {
+			topLevelCmd: tool === 'shell' && hostShellIsCmd(getObservedHostShell()),
+		});
 		if (collected.depthFailure !== null) {
 			throwDestructiveBlock(
 				'wrapper unwrap depth',

@@ -4753,6 +4753,30 @@ type DcClosureFailure =
 	| { kind: 'unread' };
 
 /**
+ * True when unwrapping `text` crosses a cmd.exe layer at any depth: `cmd /c`
+ * or `cmd //c` with any switches, a launcher {@link dcCmdLauncherNormalize}
+ * rewrites (`cmd/c`, `%COMSPEC% /c`, a quoted cmd.exe path), and one behind
+ * other wrappers (`env cmd //c …`, `sudo cmd /c …`, `powershell -Command
+ * "cmd /c …"`). {@link dcUnwrapWrappersBounded} returns only the innermost
+ * command, so the layers are walked again here (PR #4160 round 2, Stage B).
+ */
+function dcUnwrapCrossesCmd(text: string): boolean {
+	let current = text.trim();
+	for (let depth = 0; depth < DC_UNWRAP_PARANOID_BOUND; depth += 1) {
+		if (
+			CMD_STRIP_PREFIX.test(current) ||
+			dcCmdLauncherNormalize(current) !== null
+		) {
+			return true;
+		}
+		const inner = dcStripOneWrapper(current);
+		if (inner === null || inner.trim() === current) return false;
+		current = inner.trim();
+	}
+	return false;
+}
+
+/**
  * Close one segment under the cmd.exe statement-prefix peel
  * ({@link dcCmdStatementPrefixAnalysis}), the bash prefix peel
  * ({@link dcBashPrefixPeel}), the shell-wrapper unwrap
@@ -4775,34 +4799,62 @@ type DcClosureFailure =
  * the expansion, exactly as at top level, so the union still sees the
  * relocated target.
  *
- * `known` is the caller's set of already-closed (context, text) keys, shared
- * across roots so each distinct item is expanded once per collection.
+ * cmd.exe provenance: an item is cmd-executed when cmd.exe runs it: the
+ * root when `rootCmdExecuted` says so, a product of an unwrap that crossed
+ * a cmd launcher ({@link dcUnwrapCrossesCmd}), a body behind a `start` head
+ * (`DcCmdPrefixAnalysis.startPeeled`), and every product of a cmd-executed
+ * item. The bit is never cleared. Only a cmd-executed `if`/`for` head that
+ * the guard cannot read is refused ({@link DC_PREFIX_UNREAD_REASON}). Bash
+ * runs a top-level segment, and there a cmd-style `if … body` with no
+ * `then` is a syntax error and `IF`/`FOR` is a command that is not found,
+ * so a long bash `if [ … ]; then` condition keeps its verdict (PR #4160
+ * round 2, Stage B).
+ *
+ * `known` is the caller's set of already-closed (context, provenance, text)
+ * keys, shared across roots so each distinct item is expanded once per
+ * collection, and once more when it is reached again as cmd-executed: a
+ * text first closed as bash text is still checked as cmd text.
  */
 function dcPrefixUnwrapClosure(
 	root: string,
 	resolveFrom: string | 'uncertain' | null,
 	cwd: string,
 	known: Set<string>,
+	rootCmdExecuted = false,
 ): { products: DcClosureProduct[]; failure: DcClosureFailure | null } {
 	const products: DcClosureProduct[] = [];
 	const work: Array<{
 		text: string;
 		resolveFrom: string | 'uncertain' | null;
 		steps: number;
+		cmdExecuted: boolean;
 	}> = [];
 	let added = 0;
-	const keyOf = (text: string, ctx: string | 'uncertain' | null) =>
-		`${ctx ?? ''}\u0000${text}`;
+	const keyOf = (
+		text: string,
+		ctx: string | 'uncertain' | null,
+		cmdExecuted: boolean,
+	) => `${cmdExecuted ? 'c' : ''}\u0001${ctx ?? ''}\u0000${text}`;
+	// A text already closed as cmd-executed covers its bash reading too; the
+	// reverse does not hold.
+	const isKnown = (
+		text: string,
+		ctx: string | 'uncertain' | null,
+		cmdExecuted: boolean,
+	) =>
+		known.has(keyOf(text, ctx, true)) ||
+		known.has(keyOf(text, ctx, cmdExecuted));
 	const add = (
 		text: string,
 		ctx: string | 'uncertain' | null,
 		steps: number,
 		unwrapped: boolean,
+		cmdExecuted: boolean,
 	): boolean => {
 		const trimmed = text.trim();
 		if (trimmed.length === 0) return true;
-		const key = keyOf(trimmed, ctx);
-		if (known.has(key)) return true;
+		if (isKnown(trimmed, ctx, cmdExecuted)) return true;
+		const key = keyOf(trimmed, ctx, cmdExecuted);
 		if (
 			steps > DC_PREFIX_CLOSURE_MAX_STEPS ||
 			added >= DC_PREFIX_CLOSURE_MAX_ITEMS
@@ -4812,38 +4864,49 @@ function dcPrefixUnwrapClosure(
 		known.add(key);
 		added += 1;
 		products.push({ segment: trimmed, resolveFrom: ctx, unwrapped });
-		work.push({ text: trimmed, resolveFrom: ctx, steps });
+		work.push({ text: trimmed, resolveFrom: ctx, steps, cmdExecuted });
 		return true;
 	};
-	const rootKey = keyOf(root.trim(), resolveFrom);
-	if (root.trim().length === 0 || known.has(rootKey)) {
+	if (
+		root.trim().length === 0 ||
+		isKnown(root.trim(), resolveFrom, rootCmdExecuted)
+	) {
 		return { products, failure: null };
 	}
-	known.add(rootKey);
-	work.push({ text: root.trim(), resolveFrom, steps: 0 });
+	known.add(keyOf(root.trim(), resolveFrom, rootCmdExecuted));
+	work.push({
+		text: root.trim(),
+		resolveFrom,
+		steps: 0,
+		cmdExecuted: rootCmdExecuted,
+	});
 	const nesting = { products, failure: { kind: 'nesting' } as const };
 	while (work.length > 0) {
 		const item = work.pop() as (typeof work)[number];
 		const ctx = item.resolveFrom;
 		const next = item.steps + 1;
+		const cmd = item.cmdExecuted;
 		for (const sub of dcSplitSegments(item.text)) {
-			if (sub !== item.text && !add(sub, ctx, item.steps, false))
+			if (sub !== item.text && !add(sub, ctx, item.steps, false, cmd))
 				return nesting;
 			const prefix = dcCmdStatementPrefixAnalysis(sub);
-			if (prefix.exhausted) {
+			const prefixCmd = cmd || prefix.startPeeled;
+			if (prefix.exhausted && prefixCmd) {
 				return { products, failure: { kind: 'unread' } };
 			}
 			for (const peeled of prefix.bodies) {
 				if (peeled.body === sub.trim()) continue;
 				const peeledCtx = peeled.chdir ? 'uncertain' : ctx;
-				if (!add(peeled.body, peeledCtx, next, false)) return nesting;
+				if (!add(peeled.body, peeledCtx, next, false, prefixCmd)) {
+					return nesting;
+				}
 			}
 			const bashPeeled = dcBashPrefixPeel(sub);
-			if (bashPeeled !== null && !add(bashPeeled, ctx, next, false)) {
+			if (bashPeeled !== null && !add(bashPeeled, ctx, next, false, cmd)) {
 				return nesting;
 			}
 			const launcher = dcCmdLauncherNormalize(sub);
-			if (launcher !== null && !add(launcher, ctx, next, false)) {
+			if (launcher !== null && !add(launcher, ctx, next, false, cmd)) {
 				return nesting;
 			}
 			// A quoted command word runs the program it names (`"rm" -rf …`
@@ -4855,7 +4918,10 @@ function dcPrefixUnwrapClosure(
 			// `{ cmd //c 'rd /s /q ..\x'; }` unwraps to `'rd /s /q ..\x'`,
 			// which cmd.exe runs as `rd /s /q ..\x`.
 			const wholeQuoted = /^(["'])([^"']*)\1$/.exec(sub.trim());
-			if (wholeQuoted && !add(wholeQuoted[2] as string, ctx, next, false)) {
+			if (
+				wholeQuoted &&
+				!add(wholeQuoted[2] as string, ctx, next, false, cmd)
+			) {
 				return nesting;
 			}
 			const quotedHead = /^(["'])([^"'\s]+)\1(?=\s|$)/.exec(sub.trim());
@@ -4866,6 +4932,7 @@ function dcPrefixUnwrapClosure(
 					ctx,
 					next,
 					false,
+					cmd,
 				)
 			) {
 				return nesting;
@@ -4876,14 +4943,16 @@ function dcPrefixUnwrapClosure(
 			}
 			if (
 				bounded.command !== sub.trim() &&
-				!add(bounded.command, ctx, next, true)
+				!add(bounded.command, ctx, next, true, cmd || dcUnwrapCrossesCmd(sub))
 			) {
 				return nesting;
 			}
 			if (ctx === 'uncertain') continue;
 			for (const entry of dcExpandDestructiveSegments(sub, ctx ?? cwd)) {
 				if (entry.resolveFrom === null) continue;
-				if (!add(entry.segment, entry.resolveFrom, next, false)) return nesting;
+				if (!add(entry.segment, entry.resolveFrom, next, false, cmd)) {
+					return nesting;
+				}
 			}
 		}
 	}
@@ -4894,6 +4963,14 @@ export function dcCollectSegmentOccurrences(
 	command: string,
 	cwd: string,
 	raw?: string,
+	options?: {
+		/**
+		 * cmd.exe runs the command itself: the `shell` tool on a host that
+		 * reported cmd.exe as its shell. Every root is then cmd-executed for
+		 * the unread-head refusal ({@link DC_PREFIX_UNREAD_REASON}).
+		 */
+		topLevelCmd?: boolean;
+	},
 ): {
 	occurrences: DcSegmentOccurrence[];
 	depthFailure: DcUnwrapDepthFailure | null;
@@ -4965,6 +5042,7 @@ export function dcCollectSegmentOccurrences(
 			resolveFrom,
 			cwd,
 			closedKeys,
+			options?.topLevelCmd === true,
 		);
 		for (const product of closure.products) {
 			push(product.segment, product.resolveFrom);

@@ -18,7 +18,9 @@
  *   escaped character into its token;
  * - the backstop: an unread `if` condition or `for` head with text past the
  *   last of the CMD_IF_CANDIDATE_TOKENS candidates is refused with
- *   DC_PREFIX_UNREAD_REASON instead of being enumerated further.
+ *   DC_PREFIX_UNREAD_REASON instead of being enumerated further, when
+ *   cmd.exe runs it (cmd-unread-head-provenance.test.ts). Bash runs a
+ *   top-level segment, so a long bash `if` condition keeps its verdict.
  *
  * Every block row is judged in four cells: gate as architect, gate as a
  * coder scoped to `src/`, explain unscoped and explain `--scope src`. The
@@ -137,16 +139,19 @@ const UPPER_CASE_ROWS: ReadonlyArray<string> = [
 	'IF EXIST x >a^ b rd /s /q ..\\outside-x',
 ];
 
-/** Past the candidate bound: refused with the unread-head reason. */
+/**
+ * Past the candidate bound inside cmd.exe: refused with the unread-head
+ * reason. The first eight are the long-condition rows above.
+ */
 const UNREAD_ROWS: ReadonlyArray<string> = [
+	...LONG_CONDITION_ROWS.slice(0, 8),
 	// rd is the ninth token after `if`; main and 23a78e952: AABB
 	'cmd /c if zz a b c d rd /s /q ..\\outside-x',
 	'cmd /c if zz a b c d e f g h i rd /s /q ..\\outside-x',
-	// a ninth `do` after an unread `for` head
+	// main AAAA
+	'cmd /c @if zz a b c d e f g h i rd /s /q ..\\outside-x',
+	// a ninth `do` after an unread `for` head; main BBBB
 	`cmd /c for %i in a ${'do '.repeat(9)}rd /s /q ..\\outside-x`,
-	// the same bound with upper-case heads (no bash parse refusal)
-	'IF zz a b c d rd /s /q ..\\outside-x',
-	`FOR %i in a ${'do '.repeat(9)}rd /s /q ..\\outside-x`,
 ];
 
 async function expectBlocked(command: string): Promise<void> {
@@ -288,7 +293,7 @@ describe('the write peel decodes the carets cmd.exe decodes', () => {
 	});
 });
 
-describe('bash `if` statements', () => {
+describe('bash `if` statements keep their main verdicts', () => {
 	test('short conditions stay allowed in every cell', async () => {
 		for (const command of [
 			'if [ -f x ]; then echo hi; fi',
@@ -303,14 +308,26 @@ describe('bash `if` statements', () => {
 		}
 	});
 
-	test('a condition of nine or more cmd.exe tokens is refused (known cost)', async () => {
-		// The segment split leaves `if <condition>` on its own, and the guard
-		// cannot tell which shell runs it, so the backstop refuses a long one.
-		// Allowed at main in all four cells.
-		const row = await matrix.run(
+	test('a long condition is bash text, not an unread cmd.exe head', async () => {
+		// Nine or more cmd.exe tokens, but bash runs the segment: main AAAA,
+		// head AAAA.
+		const plain = await matrix.run(
 			'if [ -n "$x" -a -f "$y" -a -d "$z" ]; then echo ok; fi',
 		);
-		expect(row.architect).toBe(DC_PREFIX_UNREAD_REASON);
-		expect(row.explain.decision).toBe('block');
+		expect(plain.architect).toBeNull();
+		expect(plain.coder).toBeNull();
+		expect(plain.explain.decision).toBe('allow');
+		expect(plain.explainScoped.decision).toBe('allow');
+		// main ABBB, head ABBB: curl -o writes `y` outside the coder's `src/`
+		// scope, and that is the only block
+		const curl = await matrix.run(
+			'if curl -fsSL https://example.com -o y --retry 3 --max-time 10; then echo ok; fi',
+		);
+		expect(curl.architect).toBeNull();
+		expect(curl.coder).toMatch(/^WRITE BLOCKED .*SCOPE_VIOLATION/);
+		expect(curl.explain.decision).toBe('block');
+		expect(curl.explain.text).not.toContain(DC_PREFIX_UNREAD_REASON);
+		expect(curl.explainScoped.decision).toBe('block');
+		expect(curl.explainScoped.text).not.toContain(DC_PREFIX_UNREAD_REASON);
 	});
 });

@@ -51,9 +51,8 @@ const CANDIDATE_BLOCKS: ReadonlyArray<string> = [
 	'IF EXIST x echo a ELSE rm -rf ../outside-x',
 	'IF EXIST x echo a ELSE mklink /J l ..\\outside-x',
 	'if exist x echo a else rm -rf ../outside-x',
-	// the eighth condition token starts a body (the text past it also
-	// trips the unread-head refusal; the candidate itself is pinned in
-	// cmd-prefix-grammar-unit-pins.test.ts)
+	// the eighth condition token starts a body (the candidate itself is
+	// pinned in cmd-prefix-grammar-unit-pins.test.ts)
 	`IF a b c d e f g ${RD}`,
 	// a body within the bound is reached by the candidates alone
 	`IF a b c d ${RD}`,
@@ -108,11 +107,21 @@ const READ_ALLOWED: ReadonlyArray<string> = [
 ];
 
 /**
- * Past the candidate bound. The test engineer pinned this row as allowed,
- * for parity with main (the ninth token was never a candidate). Stage B
- * F-A refuses it instead: text past the last candidate could hold the body.
+ * Past the candidate bound, run by cmd.exe: text past the last candidate
+ * could hold the body, so Stage B F-A refuses it. Main AABB.
  */
-const UNREAD_REFUSED: ReadonlyArray<string> = [`IF a b c d e f g h ${RD}`];
+const UNREAD_REFUSED: ReadonlyArray<string> = [
+	`cmd /c IF a b c d e f g h ${RD}`,
+	`cmd //c IF a b c d e f g h ${RD}`,
+];
+
+/**
+ * The same head at top level, run by bash: bash finds no command `IF`, so
+ * nothing runs and the row keeps main's verdict (AAAA). The test engineer
+ * pinned it as allowed; the refusal is scoped to cmd.exe text
+ * (cmd-unread-head-provenance.test.ts).
+ */
+const PAST_BOUND_BASH: ReadonlyArray<string> = [`IF a b c d e f g h ${RD}`];
 
 describe('unread head candidates reach the destructive arms', () => {
 	for (const command of CANDIDATE_BLOCKS) {
@@ -149,6 +158,11 @@ describe('a head past the candidate bound is refused (F-A)', () => {
 			const row = await matrix.run(command);
 			expect(row.architect).toBe(DC_PREFIX_UNREAD_REASON);
 			expect(row.explain.text).toContain(DC_PREFIX_UNREAD_REASON);
+		});
+	}
+	for (const command of PAST_BOUND_BASH) {
+		test(`bash text keeps main's verdict: ${command}`, async () => {
+			await expectAllowed(command);
 		});
 	}
 });

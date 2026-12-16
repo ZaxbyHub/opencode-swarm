@@ -32,7 +32,10 @@ import {
 	resolveWindowsWriteAuthority,
 } from '../hooks/guardrails/tool-before.js';
 import { declaresWindowsWrapperLoose } from '../hooks/shell-executor-context';
-import { getObservedHostShell } from '../hooks/shell-executor-context.js';
+import {
+	getObservedHostShell,
+	hostShellIsCmd,
+} from '../hooks/shell-executor-context.js';
 import {
 	classifyWriteParseFailure,
 	describeWriteParseFailure,
@@ -216,7 +219,11 @@ function evaluateDestructiveDecision(
 	// rewrites. #3491 W3 / #3590 PRR-009 parity: an unwrap past the bound
 	// (whole command, a top-level segment, or a procsub body) is refused
 	// exactly where the gate refuses.
-	const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand);
+	// Explain evaluates as the `shell` tool (as its write path does): on a host
+	// that reported cmd.exe, top-level segments are cmd.exe statements.
+	const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand, {
+		topLevelCmd: hostShellIsCmd(getObservedHostShell()),
+	});
 	if (collected.depthFailure !== null) {
 		const failure = collected.depthFailure;
 		const reason =

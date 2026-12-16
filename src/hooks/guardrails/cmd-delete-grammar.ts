@@ -358,9 +358,19 @@ export interface DcCmdPrefixAnalysis {
 	 * True when an unread `if` or `for` head has more text past the last
 	 * candidate it examined ({@link CMD_IF_CANDIDATE_TOKENS}): the body could
 	 * start there, so the candidates do not cover it. The destructive gate
-	 * refuses such a segment (PR #4160 round 2, Stage B F-A).
+	 * refuses such a segment when cmd.exe runs it (PR #4160 round 2, Stage B
+	 * F-A); under bash such a head is inert (see {@link startPeeled}).
 	 */
 	exhausted: boolean;
+	/**
+	 * True when the chain peeled a `start` head. What follows `start` runs
+	 * on cmd.exe even from bash: Git Bash's `/usr/bin/start` is
+	 * `"$COMSPEC" //c start "$@"`, and cmd.exe's start runs a built-in such
+	 * as `if` as `cmd /K if …` (verified: `start //b //wait if a==a echo
+	 * HIT` from bash printed HIT). Every body and an {@link exhausted} head
+	 * of such a chain are cmd-executed (PR #4160 round 2, Stage B).
+	 */
+	startPeeled: boolean;
 	/**
 	 * The text the peel chain ended on (the body of the last prefix it
 	 * read), for write analysis. Unlike {@link bodies} it is never an
@@ -415,6 +425,7 @@ export function dcCmdStatementPrefixAnalysis(
 	let chdir = false;
 	let unrecognised = false;
 	let exhausted = false;
+	let startPeeled = false;
 	let writeOpaque = false;
 	const chainRedirects: string[] = [];
 	const push = (value: string | undefined): void => {
@@ -568,6 +579,7 @@ export function dcCmdStatementPrefixAnalysis(
 		// glued switch run `/b/wait` is two switches.
 		const startHead = /^start(?=[\s/])\s*/i.exec(current);
 		if (startHead) {
+			startPeeled = true;
 			push(current.slice(startHead[0].length));
 			const startWords = shellLikeCmdWords(
 				current.slice(startHead[0].length),
@@ -652,6 +664,7 @@ export function dcCmdStatementPrefixAnalysis(
 		bodies: [...candidates].map(([body, chdir]) => ({ body, chdir })),
 		unrecognised,
 		exhausted,
+		startPeeled,
 		chainBody: current,
 		chainRedirects,
 		writeOpaque,

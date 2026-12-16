@@ -139,6 +139,24 @@ export function resetObservedHostShell(): void {
 }
 
 /**
+ * True when a host-reported shell is cmd.exe (`cmd`, `cmd.exe`, alone or at
+ * the end of a path; separator-independent like {@link
+ * hostShellGrammarFamily}). The destructive guard then treats every
+ * top-level segment of a `shell`-tool command as a cmd.exe statement
+ * (PR #4160 round 2, Stage B). Undefined (no host report) is false.
+ */
+export function hostShellIsCmd(hostShell: string | undefined): boolean {
+	if (typeof hostShell !== 'string') return false;
+	const leaf = hostShell.split(/[\\/]/).filter(Boolean).pop() ?? hostShell;
+	return (
+		leaf
+			.trim()
+			.replace(/\.exe$/i, '')
+			.toLowerCase() === 'cmd'
+	);
+}
+
+/**
  * Classify a host-reported shell path into the grammar family the write
  * detectors should apply for the `shell` tool: a PowerShell-family binary
  * (powershell/pwsh) or cmd.exe keeps a Windows grammar eligible; ANY other
