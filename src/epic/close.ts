@@ -346,6 +346,9 @@ async function liveCoderRefusal(directory: string): Promise<string[] | null> {
 			'Run `/swarm recover` to settle stale WALs, then re-run `/swarm epic close`.',
 		];
 	}
+	// `ownedInProcess` excludes an in-process claim past the stale-claim TTL
+	// (#4199): no coder can still be running under it, and recovery reclaims
+	// it exactly like a dead-owner WAL, which never blocked close either.
 	const live = wal.states.filter(
 		(state) =>
 			state.state !== 'unreadable' &&

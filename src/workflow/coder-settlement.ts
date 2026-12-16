@@ -10,6 +10,13 @@ import {
 	captureWorkspaceSnapshotAsync,
 	changedFilesSinceSnapshotAsync,
 } from '../background/workspace-snapshot.js';
+import { loadPluginConfig } from '../config/loader.js';
+import {
+	type GuardrailsConfig,
+	GuardrailsConfigSchema,
+	resolveGuardrailsConfig,
+	stripKnownSwarmPrefix,
+} from '../config/schema.js';
 import { appendCoreEventSync } from '../events/core-events.js';
 import {
 	ensureTaskGateRequirementsReceiptForSettledTransition,
@@ -64,16 +71,108 @@ const liveDispatches = globalRegistry[LIVE_DISPATCHES_SYMBOL];
 const runtimeId = randomUUID();
 const MAX_LIVE_DISPATCHES = 512;
 /**
- * Age at which an in-process coder-dispatch ownership claim is stale and
- * reclaimable without --force (2026-12-15 field incident: a background
- * coder completion lost to a capacity-refused pending-completion capture
- * left its DISPATCHED WAL and in-process ownership key forever, wedging
- * every later dispatch with CODER_DISPATCH_IN_PROGRESS). The 30-minute
- * delegation stale-sweep horizon bounds every legitimate live pipeline, so
- * two hours leaves a wide safety margin. A foreign live pid is never
- * auto-released.
+ * Stale in-process ownership reclaim (#4199, 2026-12-15 field incident: a
+ * background coder completion lost to a capacity-refused pending-completion
+ * capture left its DISPATCHED WAL and in-process ownership key forever,
+ * wedging every later dispatch with CODER_DISPATCH_IN_PROGRESS).
+ *
+ * An in-process claim is reclaimable without --force once its WAL's
+ * `recordedAt` (written once, at dispatch) is older than the TTL from
+ * {@link computeCoderDispatchStaleTtlMs}. The only bound on how long a live
+ * coder can run is the guardrails coder `max_duration_minutes` (the 30-minute
+ * delegation stale sweep exempts children that show activity, so it bounds
+ * nothing). That limit is enforced only at the coder's NEXT tool call
+ * (tool-before checks elapsed time before each call), so a coder inside one
+ * long tool call overruns it until the call returns and the coder winds
+ * down. The 30-minute margin covers that overrun (test_runner caps a call at
+ * 5 min) plus dispatch-to-session-start latency; it is a heuristic bound, not
+ * a proof, which is why the 2 h floor stays: with the default 45-minute coder
+ * limit the TTL is still 2 h. When the limit is 0 (unlimited) or
+ * guardrails are disabled, nothing bounds a live coder, so automatic reclaim
+ * is OFF and only an operator --force releases the claim. A foreign live pid
+ * is never auto-released.
  */
-export const CODER_DISPATCH_STALE_TTL_MS = 2 * 60 * 60_000;
+export const CODER_DISPATCH_STALE_TTL_FLOOR_MS = 2 * 60 * 60_000;
+/** Overrun margin added to the coder duration limit (see above). */
+export const CODER_DISPATCH_STALE_TTL_MARGIN_MS = 30 * 60_000;
+
+/**
+ * Pure TTL derivation for the stale in-process ownership reclaim. Returns
+ * `null` (automatic reclaim disabled) when guardrails are disabled or any
+ * coder profile has an unlimited (0) duration; otherwise
+ * max(FLOOR, longest coder duration + MARGIN).
+ *
+ * The WAL records the dispatching session, not the agent name, so the
+ * duration is the most permissive one across every coder variant the config
+ * can produce: the canonical `coder` plus each `guardrails.profiles` key whose
+ * canonical role is `coder` (a multi-swarm `mega_coder` profile resolves
+ * through its own key first in resolveGuardrailsConfig).
+ */
+export function computeCoderDispatchStaleTtlMs(
+	guardrails: GuardrailsConfig,
+): number | null {
+	if (guardrails.enabled === false) return null;
+	const names = new Set<string>(['coder']);
+	for (const name of Object.keys(guardrails.profiles ?? {})) {
+		if (stripKnownSwarmPrefix(name) === 'coder') names.add(name);
+	}
+	let longestMinutes = 0;
+	for (const name of names) {
+		const minutes = resolveGuardrailsConfig(
+			guardrails,
+			name,
+		).max_duration_minutes;
+		if (!(minutes > 0)) return null;
+		longestMinutes = Math.max(longestMinutes, minutes);
+	}
+	return Math.max(
+		CODER_DISPATCH_STALE_TTL_FLOOR_MS,
+		longestMinutes * 60_000 + CODER_DISPATCH_STALE_TTL_MARGIN_MS,
+	);
+}
+
+/**
+ * Resolve the stale-claim TTL for a project from its effective plugin config
+ * (same guardrails fallback as plugin init: an explicit `enabled: false` is
+ * kept, otherwise schema defaults fill in). Any load or parse failure fails
+ * safe to `null` — no automatic reclaim, the merge-base `--force`-only
+ * behaviour.
+ */
+function resolveCoderDispatchStaleTtlMs(directory: string): number | null {
+	try {
+		const config = loadPluginConfig(directory);
+		const guardrails = GuardrailsConfigSchema.parse(
+			config.guardrails?.enabled === false
+				? { ...config.guardrails, enabled: false }
+				: (config.guardrails ?? {}),
+		);
+		return computeCoderDispatchStaleTtlMs(guardrails);
+	} catch (error) {
+		logger.warn(
+			`[coder-settlement] stale-claim TTL unresolved; automatic reclaim disabled: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+		return null;
+	}
+}
+
+/**
+ * Age of an in-process claim's WAL when it is past the stale TTL, else
+ * `null`. A missing/unparseable `recordedAt`, or a disabled TTL, is never
+ * stale. A future-dated `recordedAt` (clock skew) has a negative age and is
+ * never stale either: reclaim only ever errs towards keeping the claim.
+ */
+function staleClaimAgeMs(
+	recordedAt: string | undefined,
+	ttlMs: number | null,
+): number | null {
+	if (ttlMs === null || typeof recordedAt !== 'string') return null;
+	const recorded = Date.parse(recordedAt);
+	if (Number.isNaN(recorded)) return null;
+	const ageMs = _internals.now() - recorded;
+	return ageMs >= ttlMs ? ageMs : null;
+}
 
 function dispatchKey(
 	directory: string,
@@ -1266,24 +1365,52 @@ export async function recoverCoderSettlement(
 			return null;
 		}
 		const key = dispatchKey(directory, taskId, wal.transitionId);
-		// 2026-12-15 field incident: when a background coder completion is
-		// lost (capacity-refused pending-completion capture), nothing ever
-		// settles the WAL and the in-process claim has no aging — this guard
-		// wedged the task forever until a human ran --force. An in-process
-		// claim older than the stale TTL is reclaimed by falling through to
-		// the DISPATCHED retry path below instead of throwing. A foreign
-		// live pid is never auto-released.
-		const inProcessStale =
-			liveDispatches.has(key) &&
-			typeof wal.recordedAt === 'string' &&
-			!Number.isNaN(Date.parse(wal.recordedAt)) &&
-			Date.now() - Date.parse(wal.recordedAt) >= _internals.dispatchStaleTtlMs;
+		// #4199 (2026-12-15 field incident): when a background coder completion
+		// is lost (capacity-refused pending-completion capture), nothing ever
+		// settles the WAL — this guard wedged the task forever until a human
+		// ran --force. An in-process claim older than the stale TTL (coder
+		// duration limit + margin, see CODER_DISPATCH_STALE_TTL_FLOOR_MS; off
+		// when that limit is unbounded) is reclaimed: released here, audited,
+		// and the WAL falls through to the normal recovery below. Every caller
+		// (dispatch retry, update_task_status, close-terminal, /swarm recover)
+		// shares this one reclaim point. A foreign live pid is never released.
+		const claimedInProcess = liveDispatches.has(key);
+		const ttlMs = claimedInProcess
+			? _internals.resolveDispatchStaleTtlMs(directory)
+			: null;
+		const staleAgeMs = claimedInProcess
+			? staleClaimAgeMs(wal.recordedAt, ttlMs)
+			: null;
 		if (
-			(liveDispatches.has(key) && !inProcessStale) ||
+			(claimedInProcess && staleAgeMs === null) ||
 			(wal.processId !== process.pid && isProcessAlive(wal.processId))
 		) {
 			throw new Error(
 				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Wait for that dispatch to settle or run /swarm recover ${taskId} (or /swarm reset-session) to unwedge it; do not remove the WAL by hand.`,
+			);
+		}
+		if (claimedInProcess) {
+			// Release before recovery so every exit below (settled, self-healed,
+			// uncertain throw) leaves no leaked key, and a retry after a failed
+			// recovery is not re-audited as a second reclaim. A late completion
+			// of the reclaimed dispatch is refused by settleCoderDispatch with
+			// CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT once the WAL is terminal.
+			releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
+			await appendSettlementEvent(
+				directory,
+				'recovered',
+				{
+					taskId,
+					transitionId: wal.transitionId,
+					actor: 'swarm-recovery',
+				},
+				{
+					forced: true,
+					stage: 'ownership-release',
+					mode: 'stale-ttl',
+					ageMs: staleAgeMs,
+					ttlMs,
+				},
 			);
 		}
 		if (wal.state === 'DISPATCHED') {
@@ -1515,13 +1642,6 @@ export async function recoverCoderSettlement(
 					...committedWal,
 					cleanupComplete: true,
 				});
-				// 2026-12-15 field incident: recovery settles a WAL whose original
-				// settlement never ran (completion lost), so the ownership release
-				// that normally fires in settleCoderDispatch never did. The
-				// transition is terminal now — release the in-process claim (as
-				// the forced recover path already does) instead of leaking it
-				// against MAX_LIVE_DISPATCHES.
-				releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
 				return recovered;
 			}
 
@@ -1598,12 +1718,6 @@ export async function recoverCoderSettlement(
 			await writeWal(filePath, wal);
 		}
 		const committed = await commitPrepared(directory, wal);
-		// 2026-12-15 field incident: recovery settles a WAL whose original
-		// settlement never ran (completion lost), so settleCoderDispatch's
-		// ownership release never fired. The transition is terminal now —
-		// release the in-process claim (same as the forced recover path)
-		// instead of leaking it against MAX_LIVE_DISPATCHES.
-		releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
 		if (wal.worktree) {
 			if (
 				(await cleanupRecoveredWorktree(directory, wal.worktree)) ===
@@ -1666,8 +1780,27 @@ export interface CoderSettlementWalState {
 	 * scanned, rather than attributing on task-state cardinality alone.
 	 */
 	declaredFiles?: string[] | null;
-	/** The in-process ownership registry still holds this dispatch (toolAfter never drained it). */
+	/**
+	 * The in-process ownership registry still holds this dispatch (toolAfter
+	 * never drained it) AND the claim is not stale — i.e. a coder may still be
+	 * running here. A claim past the stale TTL is reported by
+	 * `staleInProcessClaim` instead: every recovery caller reclaims it without
+	 * --force, so it must not block anything that waits for live coders.
+	 */
 	ownedInProcess: boolean;
+	/**
+	 * The in-process registry holds this dispatch but its WAL is older than
+	 * the stale TTL (#4199): recoverCoderSettlement reclaims it without
+	 * --force. Absent/false otherwise.
+	 */
+	staleInProcessClaim?: boolean;
+	/**
+	 * Stale-claim TTL resolved for this project, present only when the
+	 * in-process registry holds this dispatch: milliseconds, or `null` when
+	 * automatic reclaim is disabled (coder duration unlimited or guardrails
+	 * off) and only --force releases the claim.
+	 */
+	inProcessClaimTtlMs?: number | null;
 	/** A different, still-alive host process owns the dispatch. Never force-releasable from here. */
 	ownedByLiveForeignPid: boolean;
 	/**
@@ -1684,8 +1817,10 @@ export interface CoderSettlementWalState {
  * recovery surfaces (/swarm diagnose, /swarm recover, /swarm reset-session).
  * Ownership predicates mirror recoverCoderSettlement's refusal guard exactly:
  * `ownedInProcess` means this process's liveDispatches registry holds the
- * dispatch (its completion may still be pending or was lost); a foreign live
- * pid can never be released from this process by construction.
+ * dispatch and the claim is younger than the stale TTL (its completion may
+ * still be pending); `staleInProcessClaim` means the registry holds it but
+ * the WAL is past the TTL, so recovery reclaims it without --force (#4199).
+ * A foreign live pid can never be released from this process by construction.
  *
  * `truncated` is true when the directory held more matching files than
  * MAX_SETTLEMENT_WAL_SCAN — consumers MUST surface that so a wedge sorted
@@ -1706,11 +1841,23 @@ export async function listCoderSettlementWalStates(
 		SETTLEMENT_WAL_FILE_PATTERN.test(entry),
 	);
 	const states: CoderSettlementWalState[] = [];
+	// Resolved at most once per listing, and only when a claim needs it.
+	let ttlResolved = false;
+	let ttlMs: number | null = null;
 	for (const entry of matching.sort().slice(0, MAX_SETTLEMENT_WAL_SCAN)) {
 		const taskId = entry.slice(0, -'.json'.length);
 		try {
 			const wal = await readWal(walPath(directory, taskId), taskId);
 			if (wal === null) continue;
+			const claimed = liveDispatches.has(
+				dispatchKey(directory, taskId, wal.transitionId),
+			);
+			if (claimed && !ttlResolved) {
+				ttlMs = _internals.resolveDispatchStaleTtlMs(directory);
+				ttlResolved = true;
+			}
+			const staleClaim =
+				claimed && staleClaimAgeMs(wal.recordedAt, ttlMs) !== null;
 			states.push({
 				taskId,
 				state: wal.state,
@@ -1720,9 +1867,10 @@ export async function listCoderSettlementWalStates(
 				accepted: wal.accepted === true ? true : undefined,
 				declaredFiles: wal.context?.declaredFiles ?? null,
 				expectedGeneration: wal.expectedGeneration,
-				ownedInProcess: liveDispatches.has(
-					dispatchKey(directory, taskId, wal.transitionId),
-				),
+				ownedInProcess: claimed && !staleClaim,
+				...(claimed
+					? { staleInProcessClaim: staleClaim, inProcessClaimTtlMs: ttlMs }
+					: {}),
 				ownedByLiveForeignPid:
 					wal.processId !== process.pid && isProcessAlive(wal.processId),
 			});
@@ -1738,8 +1886,24 @@ export async function listCoderSettlementWalStates(
 	return { states, truncated: matching.length > MAX_SETTLEMENT_WAL_SCAN };
 }
 
+/**
+ * How an in-process ownership claim was released before recovery:
+ * `operator-force` — /swarm recover --force or /swarm reset-session asserted
+ * no coder is running; `stale-ttl` — the claim's WAL was past the stale TTL
+ * and recoverCoderSettlement reclaimed it automatically (#4199).
+ */
+export type CoderDispatchReleaseMode = 'operator-force' | 'stale-ttl';
+
 export type StaleSettlementRecoveryOutcome =
-	| { taskId: string; outcome: 'recovered'; accepted: boolean; forced: boolean }
+	| {
+			taskId: string;
+			outcome: 'recovered';
+			accepted: boolean;
+			/** An in-process ownership release was necessary (see releaseMode). */
+			forced: boolean;
+			/** Present exactly when `forced` is true. */
+			releaseMode?: CoderDispatchReleaseMode;
+	  }
 	| {
 			taskId: string;
 			outcome: 'already_terminal';
@@ -1749,6 +1913,11 @@ export type StaleSettlementRecoveryOutcome =
 			taskId: string;
 			outcome: 'owned_in_process';
 			transitionId: string;
+			/**
+			 * Stale-claim TTL in ms after which recovery reclaims this claim
+			 * without --force, or `null` when automatic reclaim is disabled.
+			 */
+			staleTtlMs: number | null;
 	  }
 	| {
 			taskId: string;
@@ -1769,6 +1938,10 @@ export type StaleSettlementRecoveryOutcome =
  * recover --force, /swarm reset-session): if the dispatch was genuinely still
  * in flight, its late completion will fail settlement with
  * CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT against the already-recovered WAL.
+ * Without `force`, a claim whose WAL is past the stale TTL (#4199: coder
+ * duration limit + margin, never when that limit is unbounded) is reclaimed
+ * by recoverCoderSettlement itself, which audits it as `mode: "stale-ttl"`;
+ * the TTL bounds how long a live coder can run, so no assertion is needed.
  * A foreign live pid is NEVER forced — its dispatch lives in another process.
  */
 export async function recoverStaleCoderSettlements(
@@ -1806,22 +1979,15 @@ export async function recoverStaleCoderSettlements(
 			}
 			continue;
 		}
-		// Non-terminal (DISPATCHED/PREPARED).
-		// 2026-12-15 field incident: an in-process claim whose WAL is older
-		// than the stale TTL is reclaimed WITHOUT --force — the completion
-		// that would have settled it is gone (capacity-refused capture) and
-		// only a human could otherwise unblock the task.
-		const staleOwned =
-			entry.ownedInProcess &&
-			typeof entry.recordedAt === 'string' &&
-			!Number.isNaN(Date.parse(entry.recordedAt)) &&
-			Date.now() - Date.parse(entry.recordedAt) >=
-				_internals.dispatchStaleTtlMs;
-		if (entry.ownedInProcess && options?.force !== true && !staleOwned) {
+		// Non-terminal (DISPATCHED/PREPARED). A stale in-process claim
+		// (#4199) is not `ownedInProcess`: recoverCoderSettlement below
+		// reclaims and audits it as `stale-ttl`, so it needs no --force here.
+		if (entry.ownedInProcess && options?.force !== true) {
 			results.push({
 				taskId: entry.taskId,
 				outcome: 'owned_in_process',
 				transitionId: entry.transitionId ?? '',
+				staleTtlMs: entry.inProcessClaimTtlMs ?? null,
 			});
 			continue;
 		}
@@ -1833,13 +1999,18 @@ export async function recoverStaleCoderSettlements(
 			});
 			continue;
 		}
-		const forced =
-			entry.ownedInProcess && (options?.force === true || staleOwned);
+		const operatorForced = entry.ownedInProcess && options?.force === true;
+		const releaseMode: CoderDispatchReleaseMode | undefined = operatorForced
+			? 'operator-force'
+			: entry.staleInProcessClaim === true
+				? 'stale-ttl'
+				: undefined;
+		const forced = releaseMode !== undefined;
 		// `force` is established at this ownership-release layer only —
-		// recoverCoderSettlement below is the normal recovery path; `forced`
-		// in the result reports that a release was necessary, not that the
-		// caller passed --force.
-		if (forced && entry.transitionId) {
+		// recoverCoderSettlement below is the normal recovery path (and the
+		// single stale-ttl reclaim point); `forced` in the result reports that
+		// a release was necessary, `releaseMode` which kind.
+		if (operatorForced && entry.transitionId) {
 			releaseCoderDispatchOwnership(
 				directory,
 				entry.taskId,
@@ -1856,7 +2027,7 @@ export async function recoverStaleCoderSettlements(
 				{
 					forced: true,
 					stage: 'ownership-release',
-					mode: options?.force === true ? 'operator-force' : 'stale-ttl',
+					mode: 'operator-force',
 				},
 			);
 		}
@@ -1907,6 +2078,7 @@ export async function recoverStaleCoderSettlements(
 				},
 				{
 					forced,
+					...(releaseMode ? { releaseMode } : {}),
 					accepted: recovered.accepted,
 					// Issue #2665: the recovered receipt names its predecessor —
 					// the wedged dispatch's transition, its pre-recovery state,
@@ -1924,6 +2096,7 @@ export async function recoverStaleCoderSettlements(
 				outcome: 'recovered',
 				accepted: recovered.accepted,
 				forced,
+				...(releaseMode ? { releaseMode } : {}),
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -1957,8 +2130,11 @@ export const _internals = {
 	// Test seam: ownership key shape (canonical root key, not the raw
 	// directory string) so assertions stay independent of path resolution.
 	dispatchKey,
-	/** Stale in-process ownership TTL (see CODER_DISPATCH_STALE_TTL_MS). */
-	dispatchStaleTtlMs: CODER_DISPATCH_STALE_TTL_MS,
+	// Test seams for the #4199 stale in-process reclaim: the clock every TTL
+	// comparison reads, and the per-project TTL resolver (config-derived;
+	// tests inject a fixed TTL or null instead of reading real config).
+	now: (): number => Date.now(),
+	resolveDispatchStaleTtlMs: resolveCoderDispatchStaleTtlMs,
 	withSettlementArtifactLifecycle,
 	validateSettlementLane,
 	// Test seam: owner cleanup is a mutation boundary whose failure must leave

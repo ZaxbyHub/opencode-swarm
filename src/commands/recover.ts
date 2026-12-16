@@ -86,6 +86,27 @@ function inspectTaskEvidenceState(
  * they are length-validated only at the schema layer (issue #2268 review,
  * PRR-001/002).
  */
+/** Human-readable duration for the stale-claim TTL (whole minutes). */
+function formatTtl(ms: number): string {
+	const minutes = Math.round(ms / 60_000);
+	return minutes % 60 === 0 ? `${minutes / 60}h` : `${minutes}m`;
+}
+
+function renderReleaseMode(
+	mode: Extract<
+		StaleSettlementRecoveryOutcome,
+		{ outcome: 'recovered' }
+	>['releaseMode'],
+): string {
+	if (mode === 'stale-ttl') {
+		return ', stale in-process ownership (WAL older than the stale-claim TTL) reclaimed automatically';
+	}
+	if (mode === 'operator-force') {
+		return ', in-process ownership released by --force';
+	}
+	return '';
+}
+
 function renderOutcome(outcome: StaleSettlementRecoveryOutcome): string {
 	switch (outcome.outcome) {
 		case 'recovered':
@@ -93,13 +114,17 @@ function renderOutcome(outcome: StaleSettlementRecoveryOutcome): string {
 				outcome.accepted
 					? 'changes attributed'
 					: 'no workspace change to attribute'
-			}${outcome.forced ? ', in-process ownership released by --force' : ''})`;
+			}${renderReleaseMode(outcome.releaseMode)})`;
 		case 'already_terminal':
 			return `⏭️ Task ${outcome.taskId}: settlement already ${outcome.state} (nothing to recover)`;
 		case 'owned_in_process':
 			return `ℹ️ Task ${outcome.taskId}: dispatch ${sanitizeDiagnosticText(
 				outcome.transitionId,
-			)} is still registered as in flight in this process. If no coder is genuinely running, re-run with --force to release it.`;
+			)} is still registered as in flight in this process. ${
+				outcome.staleTtlMs === null
+					? 'Automatic stale reclaim is disabled for this project (coder max_duration_minutes is 0 or guardrails are off), so only --force releases it.'
+					: `It is reclaimed automatically once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h).`
+			} If no coder is genuinely running, re-run with --force to release it now.`;
 		case 'owned_by_live_foreign_pid':
 			return `ℹ️ Task ${outcome.taskId}: owned by live process pid ${outcome.processId} (another OpenCode instance). Close that instance or run /swarm recover there; this command never interrupts another live process's dispatch.`;
 		case 'unreadable_wal':
@@ -160,10 +185,13 @@ function renderStageARepairOutcome(outcome: StageARepairOutcome): string {
  * arrived — every dispatch retry is refused with CODER_SETTLEMENT_IN_PROGRESS
  * / CODER_DISPATCH_IN_PROGRESS and internal sinks (update_task_status, /swarm
  * close) are paused too. Safe mode recovers settlements whose owning process
- * is gone; --force additionally releases ownership keys still held by THIS
- * process (an operator assertion that no dispatch is genuinely in flight —
- * a still-running dispatch's late completion will then fail settlement with
- * CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe to ignore).
+ * is gone, plus in-process claims older than the stale-claim TTL (#4199:
+ * coder max_duration_minutes + 30 min, at least 2 h; disabled when that
+ * limit is 0 or guardrails are off); --force additionally releases ownership
+ * keys still held by THIS process (an operator assertion that no dispatch is
+ * genuinely in flight — a still-running dispatch's late completion will then
+ * fail settlement with CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe
+ * to ignore).
  *
  * Human-only by policy: agents already self-heal dead-owner settlements via
  * update_task_status, and --force must stay an operator decision.
@@ -353,10 +381,20 @@ export async function handleRecoverCommand(
 				'⚠️ More settlement WALs exist than the recovery scan cap (200) — older settlements were NOT listed or processed. Re-run after the tasks above are settled to reach the rest.',
 			);
 		}
-		if (force && recoveredCount > 0) {
+		const released = results.filter(
+			(r) => r.outcome === 'recovered' && r.releaseMode !== undefined,
+		);
+		if (released.length > 0) {
+			const byForce = released.some(
+				(r) => r.outcome === 'recovered' && r.releaseMode === 'operator-force',
+			);
 			report.push(
 				'',
-				'⚠️ --force released in-process ownership before recovery. If any of these dispatches was genuinely still running, its completion will report CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT — that error is expected and safe to ignore; the settlement is already durably recovered.',
+				`⚠️ ${
+					byForce
+						? '--force released in-process ownership before recovery'
+						: 'Stale in-process ownership (older than the stale-claim TTL) was reclaimed before recovery'
+				}. If any of these dispatches was genuinely still running, its completion will report CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT — that error is expected and safe to ignore; the settlement is already durably recovered.`,
 			);
 		}
 	}

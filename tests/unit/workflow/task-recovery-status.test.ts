@@ -87,6 +87,52 @@ describe('classifySettlementWalState (issue #2665)', () => {
 		expect(status.explanation).toContain('in flight, in this process');
 	});
 
+	test('#4199: a fresh in-process claim names when automatic stale reclaim applies', () => {
+		const withTtl = classifySettlementWalState(
+			walEntry({
+				ownedInProcess: true,
+				staleInProcessClaim: false,
+				inProcessClaimTtlMs: 120 * 60_000,
+			}),
+			null,
+		);
+		expect(withTtl.category).toBe('ambiguous');
+		expect(withTtl.explanation).toContain(
+			'automatic stale reclaim applies once the WAL is older than 120 minutes',
+		);
+		const disabled = classifySettlementWalState(
+			walEntry({
+				ownedInProcess: true,
+				staleInProcessClaim: false,
+				inProcessClaimTtlMs: null,
+			}),
+			null,
+		);
+		expect(disabled.category).toBe('ambiguous');
+		expect(disabled.explanation).toContain(
+			'automatic stale reclaim is disabled',
+		);
+	});
+
+	test('#4199: a stale in-process claim classifies as stale (recover reclaims it without --force)', () => {
+		const status = classifySettlementWalState(
+			walEntry({
+				ownedInProcess: false,
+				staleInProcessClaim: true,
+				inProcessClaimTtlMs: 120 * 60_000,
+				transitionId: 'coder:stale-claim',
+			}),
+			null,
+		);
+		expect(status.category).toBe('stale');
+		expect(status.repairAllowed).toBe(true);
+		expect(status.explanation).toContain(
+			'in-process ownership claim is older than the stale-claim TTL',
+		);
+		expect(status.explanation).not.toContain('owning process is gone');
+		expect(status.suggestedNextCommand).toBe('/swarm recover 1.1');
+	});
+
 	test('dead owner classifies as stale with repair allowed and identity retained', () => {
 		const status = classifySettlementWalState(
 			walEntry({

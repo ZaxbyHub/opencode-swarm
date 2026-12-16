@@ -59,7 +59,10 @@ function identitySuffix(status: {
  * - `unreadable` → corrupt (facts corrupt; recovery refuses, never rewrites)
  * - owned in this process / by a live foreign pid → ambiguous (external
  *   effect stays uncertain; never force a foreign owner)
- * - `DISPATCHED`/`PREPARED` with a dead owner → stale (deterministic repair)
+ * - `DISPATCHED`/`PREPARED` with a dead owner, or with an in-process claim
+ *   past the stale-claim TTL (#4199 — /swarm recover reclaims it without
+ *   --force, exactly as recover itself classifies it) → stale
+ *   (deterministic repair)
  * - terminal → healthy
  *
  * When the WAL records an `expectedGeneration` that disagrees with the
@@ -110,8 +113,11 @@ export function classifySettlementWalState(
 			category: 'ambiguous',
 			repairAllowed: false,
 			uncertainExternalEffect: true,
-			explanation:
-				'in flight, in this process — the dispatch may still complete on its own; releasing it is an operator assertion, not a status claim',
+			explanation: `in flight, in this process — the dispatch may still complete on its own; releasing it is an operator assertion, not a status claim (${
+				typeof entry.inProcessClaimTtlMs === 'number'
+					? `automatic stale reclaim applies once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes`
+					: 'automatic stale reclaim is disabled: coder max_duration_minutes is 0 or guardrails are off'
+			})`,
 			suggestedNextCommand: `wait for the dispatch to settle, or re-run /swarm recover ${entry.taskId} --force only if no coder is genuinely running`,
 		};
 	}
@@ -127,7 +133,11 @@ export function classifySettlementWalState(
 			category: 'stale',
 			repairAllowed: true,
 			uncertainExternalEffect: false,
-			explanation: `${entry.state.toLowerCase()} settlement whose owning process is gone${
+			explanation: `${entry.state.toLowerCase()} settlement whose ${
+				entry.staleInProcessClaim === true
+					? 'in-process ownership claim is older than the stale-claim TTL (no live coder can still be running under the coder duration limit), so recovery reclaims it without --force'
+					: 'owning process is gone'
+			}${
 				generationConflict
 					? ` — the WAL's generation fence (${entry.expectedGeneration}) no longer matches the workflow generation (${workflow?.generation}), so the stale receipt cannot be consumed by a normal settle and recovery is the only deterministic path`
 					: ''

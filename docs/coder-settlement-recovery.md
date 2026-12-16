@@ -88,6 +88,40 @@ The expected object ID prevents deleting a ref that changed after inspection.
 Retained refs keep their source commits reachable to Git garbage collection;
 they do not replace the settlement log or authorize reopening an old task.
 
+## Stale in-process ownership (issue #4199)
+
+A coder dispatch registers an in-process ownership claim next to its
+`DISPATCHED` WAL. If its completion is lost (for example a background
+completion whose pending-completion capture was refused), nothing releases
+that claim, and every retry used to fail `CODER_DISPATCH_IN_PROGRESS` until an
+operator ran `/swarm recover <task-id> --force`.
+
+The claim is now reclaimed automatically once the WAL's `recordedAt` (written
+once, at dispatch) is older than the stale-claim TTL:
+
+- TTL = max(2 hours, longest coder guardrails `max_duration_minutes` + 30
+  minutes). The longest value is taken over the canonical `coder` profile and
+  every `guardrails.profiles` entry whose role is `coder` (for example
+  `mega_coder`). With the default 45-minute coder limit the TTL is 2 hours.
+- The 30-minute margin exists because the duration limit is enforced only at
+  the coder's next tool call, so a coder inside one long call overruns it.
+- Automatic reclaim is **off** when any coder profile's
+  `max_duration_minutes` is `0` (unlimited) or `guardrails.enabled` is
+  `false`: nothing then bounds a live coder, so only `--force` releases the
+  claim. A config that cannot be loaded also disables it.
+- Every recovery caller shares the reclaim (dispatch retry,
+  `update_task_status`, the `/swarm close` preflight, `/swarm recover`). Each reclaim
+  appends one `coder_settlement` `recovered` event with
+  `stage: "ownership-release"`, `mode: "stale-ttl"`, `ageMs` and `ttlMs` to
+  `.swarm/events.jsonl`; an operator `--force` release records
+  `mode: "operator-force"`.
+- A claim owned by another live process is never reclaimed.
+
+If a reclaimed coder was in fact still running, its late completion reports
+`CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, exactly as after `--force`. Raise the
+coder `max_duration_minutes` (or set it to `0`) if your coders legitimately
+run longer than the TTL.
+
 ## Operator-visible error codes
 
 These codes are new with this recovery surface. Each one refuses an operation

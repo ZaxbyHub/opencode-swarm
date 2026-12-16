@@ -193,6 +193,7 @@ export const CONFIG_CONSUMERS: Record<
 			'src/hooks/full-auto-permission.ts:createFullAutoPermissionHook',
 			'src/index.ts:initializeOpenCodeSwarm',
 			'src/services/config-doctor.ts:validateConfigKey',
+			'src/workflow/coder-settlement.ts:resolveCoderDispatchStaleTtlMs',
 		],
 	},
 	watchdog: {

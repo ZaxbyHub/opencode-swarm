@@ -1,6 +1,6 @@
 /**
  * Stale in-process ownership reclaim for coder-settlement WALs
- * (2026-12-15 field incident, companion to the pending-completions
+ * (#4199, 2026-12-15 field incident, companion to the pending-completions
  * capacity saturation): a background coder completion was lost to a
  * capacity-refused capture, so the DISPATCHED settlement WAL and its
  * in-process liveDispatches key were never released. Every later dispatch
@@ -8,12 +8,16 @@
  * /swarm recover refused as owned_in_process — the task stayed wedged
  * until a human ran --force.
  *
- * These tests pin the TTL reclaim: an in-process-owned non-terminal WAL
- * older than CODER_DISPATCH_STALE_TTL_MS is reclaimable WITHOUT --force
- * (the recover path releases the key and settles the WAL) and no longer
- * blocks the dispatch retry path (recoverCoderSettlement falls through to
- * the existing DISPATCHED retry). A FRESH in-process wedge is still
- * refused without --force; a foreign live pid is still never released.
+ * These tests pin the reclaim at recoverCoderSettlement's single reclaim
+ * point: a claim whose WAL is at least the TTL old is released, audited once
+ * as `mode: "stale-ttl"` with its age, and recovered WITHOUT --force, on both
+ * the /swarm recover path and the implicit (dispatch / update_task_status /
+ * close-terminal) path. One millisecond younger is still refused, a disabled
+ * TTL never reclaims, an operator --force is labelled `operator-force`, and a
+ * foreign live pid is refused by the guard itself. The TTL and the clock are
+ * injected through `_internals` (resolveDispatchStaleTtlMs, now): the clock
+ * is pinned relative to the WAL's own recordedAt, never read from the wall.
+ * Config derivation of the TTL is pinned in coder-settlement-stale-ttl-config.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -23,7 +27,6 @@ import type { PluginConfig } from '../../../src/config';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import {
-	CODER_DISPATCH_STALE_TTL_MS,
 	listCoderSettlementWalStates,
 	recoverStaleCoderSettlements,
 	_internals as settlementInternals,
@@ -46,7 +49,12 @@ const CODER_ARGS = {
 		'TASK: 1.1\nFILE: src/feature.ts\nACCEPTANCE: feature is implemented and verified',
 };
 
+/** Injected stale-claim TTL for this file (config derivation is pinned elsewhere). */
+const TTL_MS = 2 * 60 * 60_000;
+
 const realRecoverCoderSettlement = settlementInternals.recoverCoderSettlement;
+const realNow = settlementInternals.now;
+const realResolveTtl = settlementInternals.resolveDispatchStaleTtlMs;
 
 function git(directory: string, args: string[]): void {
 	const result = spawnSync('git', ['-C', directory, ...args], {
@@ -82,13 +90,48 @@ function readWalJson(
 	) as Record<string, unknown>;
 }
 
-function backdateWal(directory: string, taskId: string, ageMs: number): void {
+/**
+ * Pin the settlement clock `ageMs` after the WAL's own recordedAt, so the
+ * claim's age is exact and no wall-clock read is involved.
+ */
+function ageClaim(directory: string, taskId: string, ageMs: number): void {
+	const recordedAt = Date.parse(
+		String(readWalJson(directory, taskId).recordedAt),
+	);
+	settlementInternals.now = () => recordedAt + ageMs;
+}
+
+function writeWalProcessId(
+	directory: string,
+	taskId: string,
+	processId: number,
+): void {
 	const wal = readWalJson(directory, taskId);
-	wal.recordedAt = new Date(Date.now() - ageMs).toISOString();
+	wal.processId = processId;
 	fs.writeFileSync(walPath(directory, taskId), JSON.stringify(wal));
 }
 
-describe('stale in-process ownership reclaim (2026-12-15 field incident)', () => {
+type SettlementEvent = Record<string, unknown>;
+
+function settlementEvents(directory: string): SettlementEvent[] {
+	const file = path.join(directory, '.swarm', 'events.jsonl');
+	if (!fs.existsSync(file)) return [];
+	return fs
+		.readFileSync(file, 'utf8')
+		.split('\n')
+		.filter(Boolean)
+		.map((line) => JSON.parse(line) as SettlementEvent)
+		.filter((event) => event.type === 'coder_settlement');
+}
+
+function releaseEvents(directory: string): SettlementEvent[] {
+	return settlementEvents(directory).filter(
+		(event) =>
+			event.action === 'recovered' && event.stage === 'ownership-release',
+	);
+}
+
+describe('stale in-process ownership reclaim (#4199)', () => {
 	let directory = '';
 	let cleanup = (): void => {};
 
@@ -96,6 +139,7 @@ describe('stale in-process ownership reclaim (2026-12-15 field incident)', () =>
 		resetSwarmState();
 		settlementInternals.liveDispatches.clear();
 		settlementInternals.recoverCoderSettlement = realRecoverCoderSettlement;
+		settlementInternals.resolveDispatchStaleTtlMs = () => TTL_MS;
 		({ dir: directory, cleanup } = createSafeTestDir('coder-stale-reclaim-'));
 		git(directory, ['init']);
 		git(directory, ['config', 'user.email', 'tests@example.com']);
@@ -116,6 +160,8 @@ describe('stale in-process ownership reclaim (2026-12-15 field incident)', () =>
 
 	afterEach(() => {
 		settlementInternals.recoverCoderSettlement = realRecoverCoderSettlement;
+		settlementInternals.now = realNow;
+		settlementInternals.resolveDispatchStaleTtlMs = realResolveTtl;
 		resetSwarmState();
 		settlementInternals.liveDispatches.clear();
 		cleanup();
@@ -129,71 +175,174 @@ describe('stale in-process ownership reclaim (2026-12-15 field incident)', () =>
 		);
 	}
 
-	test('an in-process-owned WAL older than the TTL is reclaimed WITHOUT --force', async () => {
+	function claimHeld(transitionId: string): boolean {
+		return settlementInternals.liveDispatches.has(
+			settlementInternals.dispatchKey(directory, '1.1', transitionId),
+		);
+	}
+
+	test('/swarm recover path: a claim past the TTL is reclaimed WITHOUT --force and audited once as stale-ttl', async () => {
 		await beginRealDispatch('stale-reclaim');
 		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
-		backdateWal(directory, '1.1', 2 * 60 * 60_000 + 60_000);
+		ageClaim(directory, '1.1', TTL_MS + 60_000);
+
+		const { states } = await listCoderSettlementWalStates(directory);
+		expect(states[0]).toMatchObject({
+			ownedInProcess: false,
+			staleInProcessClaim: true,
+			inProcessClaimTtlMs: TTL_MS,
+		});
 
 		const { results } = await recoverStaleCoderSettlements(directory);
 		expect(results).toEqual([
-			{ taskId: '1.1', outcome: 'recovered', accepted: false, forced: true },
+			{
+				taskId: '1.1',
+				outcome: 'recovered',
+				accepted: false,
+				forced: true,
+				releaseMode: 'stale-ttl',
+			},
 		]);
 		expect(readWalJson(directory, '1.1').state).toBe('COMMITTED');
-		expect(
-			settlementInternals.liveDispatches.has(
-				settlementInternals.dispatchKey(
-					directory,
-					'1.1',
-					'coder:stale-reclaim',
-				),
-			),
-		).toBe(false);
-
-		const events = fs.readFileSync(
-			path.join(directory, '.swarm', 'events.jsonl'),
-			'utf8',
+		expect(claimHeld('coder:stale-reclaim')).toBe(false);
+		// Exactly ONE ownership-release event: the reclaim point emits it,
+		// recoverStaleCoderSettlements does not add a second one.
+		expect(releaseEvents(directory)).toEqual([
+			expect.objectContaining({
+				taskId: '1.1',
+				transitionId: 'coder:stale-reclaim',
+				forced: true,
+				mode: 'stale-ttl',
+				ageMs: TTL_MS + 60_000,
+				ttlMs: TTL_MS,
+			}),
+		]);
+		const final = settlementEvents(directory).filter(
+			(event) => event.action === 'recovered' && event.stage === undefined,
 		);
-		expect(events).toContain('"action":"recovered"');
-		expect(events).toContain('"forced":true');
-		expect(events).toContain('"mode":"stale-ttl"');
+		expect(final).toEqual([
+			expect.objectContaining({ forced: true, releaseMode: 'stale-ttl' }),
+		]);
 	});
 
-	test('a fresh in-process-owned WAL is still refused without --force (control)', async () => {
-		await beginRealDispatch('fresh-keep');
+	test('implicit path (dispatch / update_task_status / close-terminal): recoverCoderSettlement reclaims, releases and audits the stale claim', async () => {
+		await beginRealDispatch('retry-path');
+		ageClaim(directory, '1.1', TTL_MS + 5 * 60_000);
+
+		// Before #4199 this threw CODER_DISPATCH_IN_PROGRESS forever.
+		await settlementInternals.recoverCoderSettlement(directory, '1.1');
+		expect(readWalJson(directory, '1.1').state).toBe('COMMITTED');
+		expect(claimHeld('coder:retry-path')).toBe(false);
+		expect(releaseEvents(directory)).toEqual([
+			expect.objectContaining({
+				transitionId: 'coder:retry-path',
+				actor: 'swarm-recovery',
+				mode: 'stale-ttl',
+				ageMs: TTL_MS + 5 * 60_000,
+				ttlMs: TTL_MS,
+			}),
+		]);
+		const { states } = await listCoderSettlementWalStates(directory);
+		expect(states).toHaveLength(1);
+		expect(states[0]?.ownedInProcess).toBe(false);
+		expect(states[0]?.staleInProcessClaim).toBeUndefined();
+	});
+
+	test('TTL boundary: one millisecond under the TTL is refused; exactly the TTL is reclaimed', async () => {
+		await beginRealDispatch('boundary');
+		ageClaim(directory, '1.1', TTL_MS - 1);
+		await expect(
+			settlementInternals.recoverCoderSettlement(directory, '1.1'),
+		).rejects.toThrow('CODER_DISPATCH_IN_PROGRESS');
+		expect(claimHeld('coder:boundary')).toBe(true);
+		expect(releaseEvents(directory)).toHaveLength(0);
 		const { results } = await recoverStaleCoderSettlements(directory);
 		expect(results).toEqual([
 			{
 				taskId: '1.1',
 				outcome: 'owned_in_process',
-				transitionId: 'coder:fresh-keep',
+				transitionId: 'coder:boundary',
+				staleTtlMs: TTL_MS,
+			},
+		]);
+
+		ageClaim(directory, '1.1', TTL_MS);
+		await settlementInternals.recoverCoderSettlement(directory, '1.1');
+		expect(readWalJson(directory, '1.1').state).toBe('COMMITTED');
+		expect(claimHeld('coder:boundary')).toBe(false);
+	});
+
+	test('a disabled TTL (unlimited coder duration / guardrails off) never reclaims, however old', async () => {
+		settlementInternals.resolveDispatchStaleTtlMs = () => null;
+		await beginRealDispatch('disabled');
+		ageClaim(directory, '1.1', 365 * 24 * 60 * 60_000);
+
+		await expect(
+			settlementInternals.recoverCoderSettlement(directory, '1.1'),
+		).rejects.toThrow('CODER_DISPATCH_IN_PROGRESS');
+		const { states } = await listCoderSettlementWalStates(directory);
+		expect(states[0]).toMatchObject({
+			ownedInProcess: true,
+			staleInProcessClaim: false,
+			inProcessClaimTtlMs: null,
+		});
+		const { results } = await recoverStaleCoderSettlements(directory);
+		expect(results).toEqual([
+			{
+				taskId: '1.1',
+				outcome: 'owned_in_process',
+				transitionId: 'coder:disabled',
+				staleTtlMs: null,
 			},
 		]);
 		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
-		expect(
-			settlementInternals.liveDispatches.has(
-				settlementInternals.dispatchKey(directory, '1.1', 'coder:fresh-keep'),
-			),
-		).toBe(true);
+		expect(claimHeld('coder:disabled')).toBe(true);
+		expect(releaseEvents(directory)).toHaveLength(0);
 	});
 
-	test('stale in-process ownership no longer blocks the dispatch retry path', async () => {
-		await beginRealDispatch('retry-path');
-		backdateWal(directory, '1.1', 2 * 60 * 60_000 + 60_000);
+	test('a fresh claim is still refused without --force; --force is audited as operator-force', async () => {
+		await beginRealDispatch('fresh-keep');
+		ageClaim(directory, '1.1', 60_000);
+		const refused = await recoverStaleCoderSettlements(directory);
+		expect(refused.results).toEqual([
+			{
+				taskId: '1.1',
+				outcome: 'owned_in_process',
+				transitionId: 'coder:fresh-keep',
+				staleTtlMs: TTL_MS,
+			},
+		]);
+		expect(claimHeld('coder:fresh-keep')).toBe(true);
 
-		// Before the fix this threw CODER_DISPATCH_IN_PROGRESS forever.
-		await settlementInternals.recoverCoderSettlement(directory, '1.1');
-		expect(readWalJson(directory, '1.1').state).toBe('COMMITTED');
-		expect(
-			settlementInternals.liveDispatches.has(
-				settlementInternals.dispatchKey(directory, '1.1', 'coder:retry-path'),
-			),
-		).toBe(false);
-		const { states } = await listCoderSettlementWalStates(directory);
-		expect(states).toHaveLength(1);
-		expect(states[0]?.ownedInProcess).toBe(false);
+		const forced = await recoverStaleCoderSettlements(directory, {
+			force: true,
+		});
+		expect(forced.results).toEqual([
+			{
+				taskId: '1.1',
+				outcome: 'recovered',
+				accepted: false,
+				forced: true,
+				releaseMode: 'operator-force',
+			},
+		]);
+		expect(claimHeld('coder:fresh-keep')).toBe(false);
+		expect(releaseEvents(directory)).toEqual([
+			expect.objectContaining({ mode: 'operator-force', forced: true }),
+		]);
 	});
 
-	test('the production TTL default is at least 2h (longer than any live coder horizon)', () => {
-		expect(CODER_DISPATCH_STALE_TTL_MS).toBeGreaterThanOrEqual(2 * 60 * 60_000);
+	test('the dispatch guard itself refuses a live foreign pid (no in-process claim)', async () => {
+		await beginRealDispatch('foreign-live');
+		settlementInternals.liveDispatches.clear();
+		// process.ppid is alive for the whole test run and is not this process.
+		writeWalProcessId(directory, '1.1', process.ppid);
+		ageClaim(directory, '1.1', 365 * 24 * 60 * 60_000);
+
+		await expect(
+			settlementInternals.recoverCoderSettlement(directory, '1.1'),
+		).rejects.toThrow('CODER_DISPATCH_IN_PROGRESS');
+		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
+		expect(releaseEvents(directory)).toHaveLength(0);
 	});
 });

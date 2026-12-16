@@ -315,8 +315,10 @@ export async function findInFlightCoderWork(
 		UNSETTLED_WAL_STATES.has(state.state),
 	);
 	// A settlement whose owner is alive (this process or a live foreign pid)
-	// is a coder still running; a stale one (owner gone) or an unreadable WAL
-	// would wedge that task's next dispatch — both block, with their remedy.
+	// is a coder still running; a stale one (owner gone, or an in-process
+	// claim past the stale-claim TTL — `ownedInProcess` already excludes it,
+	// #4199) or an unreadable WAL would wedge that task's next dispatch — both
+	// block, with their remedy.
 	const live = unsettled.filter(
 		(state) =>
 			state.state !== 'unreadable' &&
