@@ -8,8 +8,12 @@ The destructive-command guard now reads command text hidden behind syntactic wra
 
 - **Prefixes and wrapper hops compose (#4082):** the guard reads a command hidden behind cmd.exe statement prefixes and wrapper hops in any order, up to the bound below.
   - The cmd.exe prefixes are `@` (a whole run of them), leading redirects (a quoted span glued to the target is part of it), `if`, `for ... do`, `start ...` and parenthesized blocks.
-  - The `if` condition is tokenized as cmd.exe does it: a space, `,`, `;` or `=` separates tokens, and a quoted span is part of its token. The forms read are `[/i] [not] exist|errorlevel|defined|cmdextversion X`, `a==b` and `a EQU|NEQ|LSS|LEQ|GTR|GEQ b`, in any letter case.
-  - An `if` condition or `for` head outside that grammar is never peeled to the rest of the line. Each place the body could start is checked, and write analysis keeps the original command, so `if cmdextversion 2 rd /s /q ..\x` and `if "a b"=="a b" mklink …` are refused.
+  - The `if` condition is split into tokens by cmd.exe's rules. A space, `,`, `;` or `=` separates tokens, and a quoted span is part of its token. The forms read are `[/i] [not] exist|errorlevel|defined|cmdextversion X`, `a==b` and `a EQU|NEQ|LSS|LEQ|GTR|GEQ b`, in any letter case.
+  - A caret escape outside quotes stays in its token, as on cmd.exe, so `cmd /c if a^ b^ c^ d==a^ b^ c^ d rd /s /q ..\x` and `if exist x^ y rd …` reach the rd. The same applies to a leading redirect target (`>a^ b rd …`). A caret inside a keyword, switch or verb (`ex^ist`, `^/i`, `d^o`, `co^py`) is removed before the word is read.
+  - An `if` condition or `for` head outside that grammar is never peeled to the rest of the line.
+    - The first eight places the body could start are checked: the condition tokens for `if`, and the text after each `do` for `for`.
+    - When text remains past the eighth place, the command is refused with one reason ("runs past the 8 places its command could start"). The gate and `/swarm guardrail explain` give the same reason.
+    - Write analysis keeps the original command. So `if cmdextversion 2 rd /s /q ..\x` and `if "a b"=="a b" mklink …` are refused.
   - The bash prefixes are `then`, `do`, `else`, `elif`, `while`, `until`, `{`, `!`, `case WORD in`, `pattern)`, `name() {`, `function name {` and `NAME=value` assignments. An assignment value keeps blanks inside quotes, `$( … )`, `${ … }` and backticks. A substitution holding `;` is also read as one word.
   - The wrapper hops are `cmd /c`, `cmd //c`, `bash -c`, `start cmd /c "..."` and the other unwrapped launchers. `cmd/c`, `cmd/d/c`, `%COMSPEC% /c` and a quoted `"…\cmd.exe" /c` are read as `cmd /c`, and a quoted command word behind a prefix (`@"rm" …`) is read without its quotes. A payload in one quoted span behind a prefix (`@cmd //c 'rd /s /q ..\x'`) is read as the command line it holds.
   - Every segment is peeled and unwrapped again until nothing new appears. So `if exist x cmd /c @rd /s ../outside` and `@cmd /c @mklink /J l ../x` get the verdict of the bare `rd` or `mklink`.
@@ -35,7 +39,9 @@ The destructive-command guard now reads command text hidden behind syntactic wra
   - Drive-relative `New-Item` targets fail closed.
   - The tails of GNU `time -o FILE` and `command time --output FILE` are extracted.
 
-Literal in-scope targets remain allowed. Targets that cannot be verified fail closed. `/swarm guardrail explain` shares the same collector, so its predictions match the gate.
+Literal in-scope targets remain allowed. Targets that cannot be verified fail closed.
+
+`/swarm guardrail explain` builds its destructive-rule forms with the same collector as the gate, so its destructive refusals match the gate's. Its write prediction differs for some cmd.exe write verbs. For example, explain refuses bare `copy a ..\o`, `del /q ..\o` and `cmd /c if exist x^ y copy a ..\o`, but the gate allows them (see the unchanged write gaps below).
 
 ## Caveats
 
@@ -47,10 +53,13 @@ Literal in-scope targets remain allowed. Targets that cannot be verified fail cl
   - A kept quote around a link name (`cmd //c 'mklink /J "my link" sub'`). This creates the link at `\my link\` on the current drive, and only the target is checked.
   - The abbreviated `--target-d=` / `--target-dir=` options of `ln`, and `--target-d=` of `cp -s`. A scoped coder is still refused by the write scope check.
 - **Working directory changes in another segment are not tracked.** `cd .. && rm -rf build`, `cd /d .. & rd /s /q build`, `pushd ..\x & mklink /J l sub` and `start "" cmd /c "cd .. & rd /s /q build"` resolve the later targets against the session working directory and are allowed, as before this release. The link rule also ignores a directory moved by `start /d`, and the write check does not read the body of a bare or `@`-led `start /d DIR` (`start /d .. cp a.md ../o.md` is allowed for the architect, as before this release).
+- **Long bash `if` conditions are refused.** The refusal past the eighth place also applies to a bash `if` whose condition has nine or more cmd.exe tokens. Examples are `if [ -n "$x" -a -f "$y" -a -d "$z" ]; then …` and `if curl -fsSL URL -o y --retry 3 --max-time 10; then …`. Before this release the first was allowed in every check, and the second was allowed for the architect. The guard cannot tell whether bash or cmd.exe runs the segment. Shorter conditions, such as `if [ -f x ]; then` and `if true; then`, are not affected.
 - **Spellings cmd.exe does not run** are not read: `if/i …` (cmd.exe looks for a program named `if`), a glued numeric `start` switch such as `/affinity3` ("Invalid switch"), and a quoted built-in name such as `"rd"` or `"mklink"`. Each was checked on cmd.exe.
 - **Unchanged write gaps:** some cmd write forms parse cleanly, so a declared-scope write in them is allowed as before this release.
   - Prefixed forms that are not lower-case `if` or `for` led: `start "" /b copy …`, `@copy …`, `@mkdir …`, `IF CMDEXTVERSION 2 copy …`.
   - `cmd /c robocopy …`.
+  - Caret spellings behind `cmd /c`: `cmd /c co^py a ..\o`, `cmd /c i^f exist x copy a ..\o` and `cmd /c if exist x^ y copy a ..\o`. The write detector does not decode the caret.
+  - Non-recursive `del` behind a prefix: `cmd /c if exist x del /q ..\o`.
 - **Keyword `time`:** bash's keyword `time` accepts only `-p`. `time -o FILE cmd` runs a command named `-o` and writes nothing, so it is not treated as a write. The write goes through `command time`, `env time` or `/usr/bin/time`.
 - **Redirect-heavy commands:** superlinear time on these is tracked on #4082 as a separate bound or linear fix, with a timing test. It is a known follow-up and is not fixed here.
   - Measured on comment-0 main and on #4081, not on this PR head: on main, 10 KB took about 1.4 s and 20 KB about 2.7 s; 100 KB took about 33.4 s on main and about 25.7 s on #4081; 500 KB took about 698 s on #4081 (main was not measured at 500 KB).

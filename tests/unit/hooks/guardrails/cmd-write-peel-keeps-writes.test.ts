@@ -41,6 +41,11 @@ const BLOCKS: ReadonlyArray<string> = [
 	'start /b >../outside.md echo a',
 	// a redirect inside the condition (cmd.exe applies it to the statement)
 	'if exist x>../outside.md echo a',
+	// B1 with the cmd.exe backslash separator (Stage B F-C)
+	'if exist x>..\\outside.md echo a',
+	// B1 with an absolute forward-slash path
+	'if exist x >/tmp/outside.md echo a',
+	'@>/tmp/outside.md echo a',
 	// B2: the then-branch stays with the else-branch
 	'if exist x cp a.md ../outside.md else echo b',
 	'if exist x (echo a > ../outside.md) else echo b',
@@ -121,6 +126,35 @@ describe('the destructive rules read the command a for /f set runs', () => {
 		expect(row.explain.text).toMatch(/Recursive delete/);
 		expect(row.explainScoped.text).toMatch(/Recursive delete/);
 	});
+});
+
+describe('a backslash B1 target gets the bare redirect verdict (Stage B F-C)', () => {
+	// Under the bash tool, `>..\\outside.md` writes `..outside.md` in the
+	// working directory (bash drops the backslash), so the bare form is
+	// allowed for the architect and refused for the scoped coder. A peeled
+	// prefix gives exactly that verdict. At main the prefixed rows were
+	// refused in every cell on the parse failure (`@` and `start /b` rows:
+	// the bare verdict at main too).
+	const bare = '>..\\outside.md echo a';
+	for (const prefixed of [
+		'if exist x >..\\outside.md echo a',
+		'if exist x 2>..\\outside.md echo a',
+		'for %i in (a) do >..\\outside.md echo a',
+		'@>..\\outside.md echo a',
+		'@if exist x >..\\outside.md echo a',
+		'start /b >..\\outside.md echo a',
+	]) {
+		test(`${prefixed} matches ${bare}`, async () => {
+			const bareRow = await matrix.run(bare);
+			// the scope check names `..outside.md`: the bash reading
+			expect(bareRow.coder).toMatch(/SCOPE_VIOLATION: .*\.\.outside\.md/);
+			const row = await matrix.run(prefixed);
+			expect(row.architect).toBe(bareRow.architect);
+			expect(row.coder).toBe(bareRow.coder);
+			expect(row.explain.decision).toBe(bareRow.explain.decision);
+			expect(row.explainScoped.decision).toBe('block');
+		});
+	}
 });
 
 describe('in-workspace writes behind a prefix keep the bare verdict', () => {

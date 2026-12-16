@@ -34,7 +34,8 @@ import {
 	walkShellCommandFlags,
 } from '../shell-write-detect';
 import {
-	dcCmdStatementPrefixPeel,
+	CMD_IF_CANDIDATE_TOKENS,
+	dcCmdStatementPrefixAnalysis,
 	dcIsSwitchClusterText,
 	dcScanCmdTokens,
 	dcSplitCmdSwitchToken,
@@ -482,7 +483,7 @@ export function dcSegmentVerbMatch(
  */
 export function dcNormalizeCommand(
 	cmd: string,
-	options?: { keepBackticks?: boolean },
+	options?: { keepBackticks?: boolean; keepCaretBlanks?: boolean },
 ): string {
 	// Step 1: NFKC — collapses Unicode fullwidth letters and homoglyphs
 	let s = cmd.normalize('NFKC');
@@ -509,7 +510,13 @@ export function dcNormalizeCommand(
 	// caret-letter sequences. `/` is included: cmd decodes `^/` to `/`
 	// (`rmdir ^/^s zzz` is `rmdir /s zzz` — verified against real cmd.exe),
 	// so a caret-escaped recursion switch must normalize like a literal one.
-	s = s.replace(/\^([a-zA-Z0-9 /])/g, '$1');
+	// `keepCaretBlanks` keeps `^ `: cmd.exe glues an escaped blank into the
+	// token around it (`if exist x^ y rd …` tests `x y` and runs the rd), so
+	// decoding it to a plain blank moves a token boundary. The collector
+	// reads that form too (PR #4160 round 2, Stage B F-A).
+	s = options?.keepCaretBlanks
+		? s.replace(/\^([a-zA-Z0-9/])/g, '$1')
+		: s.replace(/\^([a-zA-Z0-9 /])/g, '$1');
 
 	// Step 4: quote-splicing evasion e.g. r""m""dir or R''e''m''o''v''e''-''I''t''e''m
 	// Collapse both doubled double-quotes and doubled single-quotes (PS single-quote splice).
@@ -4589,6 +4596,14 @@ export const DC_PREFIX_CLOSURE_MAX_ITEMS = 256;
 /** The refusal the gate and explain both give when a closure bound is hit. */
 export const DC_PREFIX_CLOSURE_REASON =
 	'BLOCKED: command nests statement prefixes and shell wrappers (`@`, `if`, `for`, `start`, redirects, `cmd /c`, bash groups) too deeply to analyse — rejecting for safety';
+/**
+ * The refusal the gate and explain both give when an `if` condition or a
+ * `for` head the cmd.exe grammar cannot read runs past the candidate bound
+ * ({@link CMD_IF_CANDIDATE_TOKENS}): the statement body could start past the
+ * last candidate examined, so it is refused rather than guessed (PR #4160
+ * round 2, Stage B F-A).
+ */
+export const DC_PREFIX_UNREAD_REASON = `BLOCKED: cmd.exe \`if\`/\`for\` head is not one the guard can read and runs past the ${CMD_IF_CANDIDATE_TOKENS} places its command could start — rejecting for safety`;
 
 /**
  * One bash-side prefix step the cmd.exe statement peel does not cover:
@@ -4734,11 +4749,12 @@ interface DcClosureProduct {
 /** Why a closure stopped early; the caller denies. */
 type DcClosureFailure =
 	| { kind: 'unwrap'; bounded: { shCWithdrawal?: boolean } }
-	| { kind: 'nesting' };
+	| { kind: 'nesting' }
+	| { kind: 'unread' };
 
 /**
  * Close one segment under the cmd.exe statement-prefix peel
- * ({@link dcCmdStatementPrefixPeel}), the bash prefix peel
+ * ({@link dcCmdStatementPrefixAnalysis}), the bash prefix peel
  * ({@link dcBashPrefixPeel}), the shell-wrapper unwrap
  * ({@link dcUnwrapWrappersBounded}) and the chdir-wrapper expansion
  * ({@link dcExpandDestructiveSegments}), applying each to every product of
@@ -4813,7 +4829,11 @@ function dcPrefixUnwrapClosure(
 		for (const sub of dcSplitSegments(item.text)) {
 			if (sub !== item.text && !add(sub, ctx, item.steps, false))
 				return nesting;
-			for (const peeled of dcCmdStatementPrefixPeel(sub)) {
+			const prefix = dcCmdStatementPrefixAnalysis(sub);
+			if (prefix.exhausted) {
+				return { products, failure: { kind: 'unread' } };
+			}
+			for (const peeled of prefix.bodies) {
 				if (peeled.body === sub.trim()) continue;
 				const peeledCtx = peeled.chdir ? 'uncertain' : ctx;
 				if (!add(peeled.body, peeledCtx, next, false)) return nesting;
@@ -4953,13 +4973,35 @@ export function dcCollectSegmentOccurrences(
 			}
 		}
 		if (closure.failure === null) return null;
-		return closure.failure.kind === 'unwrap'
-			? fail(at, closure.failure.bounded)
-			: fail(at, { shCWithdrawal: false }, DC_PREFIX_CLOSURE_REASON);
+		if (closure.failure.kind === 'unwrap') {
+			return fail(at, closure.failure.bounded);
+		}
+		return fail(
+			at,
+			{ shCWithdrawal: false },
+			closure.failure.kind === 'unread'
+				? DC_PREFIX_UNREAD_REASON
+				: DC_PREFIX_CLOSURE_REASON,
+		);
 	};
 	for (const segment of outerSegments) {
 		const failure = pushClosed(segment, null, 'segment');
 		if (failure) return failure;
+	}
+	// The caret-blank-kept normalization: the gate's normalized command
+	// decodes `^ ` to a blank, but cmd.exe keeps an escaped blank inside its
+	// token, so `if exist x^ y rd …`, `>a^ b rd …` and `if a^ b^ c^ d==a^ b^
+	// c^ d rd …` run a body the decoded text puts elsewhere. Both readings
+	// are closed, so this only adds occurrences (PR #4160 round 2, Stage B
+	// F-A).
+	if (/\^[ \t]/.test(neutralizedRaw)) {
+		const caretKept = dcNormalizeCommand(neutralizedRaw, {
+			keepCaretBlanks: true,
+		});
+		for (const segment of dcSplitSegments(caretKept)) {
+			const failure = pushClosed(segment, null, 'segment');
+			if (failure) return failure;
+		}
 	}
 	// The backtick-kept normalization: the gate's normalized command has its
 	// backticks folded away, which would hide the span boundaries.

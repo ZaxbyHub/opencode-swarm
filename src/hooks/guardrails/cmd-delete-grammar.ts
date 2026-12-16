@@ -213,11 +213,46 @@ const CMD_IF_UNARY = new Set([
 /** Binary `if` comparison keywords (`if [/i] a EQU b`). */
 const CMD_IF_COMPARE = new Set(['equ', 'neq', 'lss', 'leq', 'gtr', 'geq']);
 /**
- * Token boundaries examined after an `if` whose condition is not recognised.
- * The longest valid condition (`/i not a EQU b`) is five tokens, so the body
- * cmd.exe runs, if any, starts at one of the first six.
+ * Token boundaries examined after an `if` whose condition is not recognised
+ * (and `do` words examined after an unread `for` head). The longest
+ * condition the grammar reads (`/i not a EQU b`) is five tokens, counted with
+ * caret escapes glued into their tokens. A condition the grammar cannot read
+ * (an unmodelled expansion, or a spelling the tokenizer gets wrong) has no
+ * such limit, so when text is left past the last examined boundary the
+ * segment is reported {@link DcCmdPrefixAnalysis.exhausted} and the
+ * destructive gate refuses it instead of guessing (PR #4160 round 2, Stage B
+ * F-A: decoding `^ ` to a blank once made a one-comparison condition read as
+ * eight tokens, which hid the body past the bound).
  */
 export const CMD_IF_CANDIDATE_TOKENS = 8;
+
+/**
+ * `text` with each caret escape outside double quotes resolved where it
+ * cannot change a token boundary: `^X` becomes `X` for a letter, digit or `/`
+ * (`ex^ist` is `exist`, `^/i` is `/i`, `c^md` is `cmd`; verified on cmd.exe).
+ * An escaped delimiter (`a^ b`, `x^,y`) is kept, because cmd.exe glues it
+ * into the token and decoding it would split the token; the tokenizers below
+ * read it. Inside double quotes a caret is literal.
+ */
+export function cmdUncaretLetters(text: string): string {
+	if (!text.includes('^')) return text;
+	let out = '';
+	let quoted = false;
+	for (let i = 0; i < text.length; i += 1) {
+		const ch = text[i] as string;
+		if (!quoted && ch === '^') {
+			// An escaped character never opens or closes a quoted span (the
+			// tokenizer below reads `^"` the same way).
+			const next = text[i + 1] ?? '';
+			out += /[a-z0-9/]/i.test(next) ? next : ch + next;
+			i += 1;
+			continue;
+		}
+		if (ch === '"') quoted = !quoted;
+		out += ch;
+	}
+	return out;
+}
 
 /** One cmd.exe token of an `if` condition: its text and where it starts. */
 interface CmdToken {
@@ -228,10 +263,14 @@ interface CmdToken {
 
 /**
  * The first `limit` cmd.exe tokens of `text`: runs of non-delimiters, with a
- * double-quoted span glued into the token around it. `unbalanced` reports an
- * unterminated quote; cmd.exe rejects such a line ("The syntax of the
- * command is incorrect") and runs nothing from the quote on, so no token is
- * produced past it.
+ * double-quoted span glued into the token around it. Outside quotes a caret
+ * escapes the next character, which stays in the token even when it is a
+ * delimiter: `a^ b^ c==a^ b^ c` is one comparison of `a b c` (verified on
+ * cmd.exe; reading `^ ` as a delimiter made the condition look like eight
+ * tokens and hid the body, PR #4160 round 2, Stage B F-A). An escaped quote
+ * does not open a quoted span. `unbalanced` reports an unterminated quote;
+ * cmd.exe rejects such a line ("The syntax of the command is incorrect") and
+ * runs nothing from the quote on, so no token is produced past it.
  */
 function cmdConditionTokens(
 	text: string,
@@ -248,9 +287,14 @@ function cmdConditionTokens(
 			i < text.length &&
 			(quoted || !CMD_IF_DELIMITER.test(text[i] as string))
 		) {
+			if (!quoted && text[i] === '^') {
+				i += 2;
+				continue;
+			}
 			if (text[i] === '"') quoted = !quoted;
 			i += 1;
 		}
+		i = Math.min(i, text.length);
 		if (quoted) return { tokens, unbalanced: true };
 		tokens.push({ text: text.slice(start, i), start, end: i });
 	}
@@ -264,6 +308,9 @@ function cmdConditionTokens(
  * `[/i] [not] exist|errorlevel|defined|cmdextversion X`, `[/i] [not] a==b`
  * (only delimiters other than `=` around the `==`), and `[/i] [not] a OP b`
  * for OP in EQU/NEQ/LSS/LEQ/GTR/GEQ. Keywords match case-insensitively.
+ * A caret inside a keyword (`ex^ist`, `^/i`) is decoded before this runs:
+ * by dcNormalizeCommand on the gate's text, and by cmdUncaretLetters on
+ * the write analysis's.
  */
 function cmdIfBodyToken(text: string, tokens: CmdToken[]): number {
 	const word = (k: number): string => tokens[k]?.text.toLowerCase() ?? '';
@@ -307,6 +354,13 @@ export interface DcCmdPrefixAnalysis {
 	 * command so its parse gate still judges it.
 	 */
 	unrecognised: boolean;
+	/**
+	 * True when an unread `if` or `for` head has more text past the last
+	 * candidate it examined ({@link CMD_IF_CANDIDATE_TOKENS}): the body could
+	 * start there, so the candidates do not cover it. The destructive gate
+	 * refuses such a segment (PR #4160 round 2, Stage B F-A).
+	 */
+	exhausted: boolean;
 	/**
 	 * The text the peel chain ended on (the body of the last prefix it
 	 * read), for write analysis. Unlike {@link bodies} it is never an
@@ -360,6 +414,7 @@ export function dcCmdStatementPrefixAnalysis(
 	const candidates = new Map<string, boolean>();
 	let chdir = false;
 	let unrecognised = false;
+	let exhausted = false;
 	let writeOpaque = false;
 	const chainRedirects: string[] = [];
 	const push = (value: string | undefined): void => {
@@ -381,14 +436,16 @@ export function dcCmdStatementPrefixAnalysis(
 		// The redirect target is one cmd/bash word: a quoted span glues into
 		// it (`>a"b c" rd …` writes to `ab c` and runs the rd — verified on
 		// cmd.exe), so `\S+` alone stopped inside the quote and hid the verb
-		// (PR #4160 round 2, F1 audit). The `\S+` reading stays a candidate.
+		// (PR #4160 round 2, F1 audit). A caret-escaped blank glues too:
+		// `>a^ b rd …` writes `a b` and runs the rd (verified on cmd.exe;
+		// Stage B F-A audit). The `\S+` reading stays a candidate.
 		const loose =
 			/^(?:(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)\s*(?:"[^"]*"|\S+)\s*)+/s.exec(
 				current,
 			);
 		if (loose) push(current.slice(loose[0].length));
 		const redirect =
-			/^(?:(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)\s*(?:"[^"]*"|[^\s"])+\s*)+/s.exec(
+			/^(?:(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)\s*(?:"[^"]*"|\^[\s\S]|[^\s"^])+\s*)+/s.exec(
 				current,
 			);
 		if (redirect) {
@@ -422,6 +479,16 @@ export function dcCmdStatementPrefixAnalysis(
 			if (bodyToken < 0) {
 				unrecognised = true;
 				for (const token of tokens) push(rest.slice(token.start));
+				// Text left past the last candidate could hold the body: the
+				// gate refuses rather than guess (Stage B F-A). An unbalanced
+				// quote is a syntax error on cmd.exe, so that line never runs.
+				if (
+					!unbalanced &&
+					cmdConditionTokens(rest, CMD_IF_CANDIDATE_TOKENS + 1).tokens.length >
+						CMD_IF_CANDIDATE_TOKENS
+				) {
+					exhausted = true;
+				}
 				break;
 			}
 			const body =
@@ -477,17 +544,19 @@ export function dcCmdStatementPrefixAnalysis(
 			unrecognised = true;
 			let quoted = false;
 			let found = 0;
-			for (
-				let i = 0;
-				i < current.length && found < CMD_IF_CANDIDATE_TOKENS;
-				i += 1
-			) {
+			for (let i = 0; i < current.length; i += 1) {
 				if (current[i] === '"') quoted = !quoted;
 				if (quoted) continue;
 				const doWord = /^do(?=[\s,;=(])[\s,;=]*/i.exec(
 					current.slice(i, i + 64),
 				);
 				if (doWord && /[\s,;=)"]/.test(current[i - 1] ?? '')) {
+					if (found === CMD_IF_CANDIDATE_TOKENS) {
+						// A further `do` past the bound: refuse, never guess
+						// (Stage B F-A).
+						exhausted = true;
+						break;
+					}
 					push(current.slice(i + doWord[0].length));
 					found += 1;
 				}
@@ -582,6 +651,7 @@ export function dcCmdStatementPrefixAnalysis(
 	return {
 		bodies: [...candidates].map(([body, chdir]) => ({ body, chdir })),
 		unrecognised,
+		exhausted,
 		chainBody: current,
 		chainRedirects,
 		writeOpaque,
@@ -790,14 +860,21 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 	// the complete command before splitting so THEN/FI/DO clauses cannot be
 	// separated from the leading `if`/`for` and accidentally cmd-peeled.
 	if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(command)) return command;
-	const segments = dcCmdAnalysisSegments(command);
-	if (!segments.some((segment) => CMD_PREFIX_HEAD.test(segment.trim()))) {
+	// Resolve the caret escapes that cannot move a token boundary, as cmd.exe
+	// does before it reads a keyword or a verb: a peeled `co^py a ..\o` was
+	// handed to the write detector, which does not decode the caret, so the
+	// copy was allowed where `copy a ..\o` behind the same prefix was refused
+	// (PR #4160 round 2, Stage B F-A). The gate's destructive text is decoded
+	// the same way by dcNormalizeCommand.
+	const segments = dcCmdAnalysisSegments(command).map((segment) =>
+		cmdUncaretLetters(segment.trim()),
+	);
+	if (!segments.some((segment) => CMD_PREFIX_HEAD.test(segment))) {
 		return command;
 	}
 	const verbTexts: string[] = [];
 	let unrecognised = false;
-	const peeledSegments = segments.map((segment) => {
-		const trimmed = segment.trim();
+	const peeledSegments = segments.map((trimmed) => {
 		verbTexts.push(trimmed);
 		if (/\b(?:then|fi|done|elif|pushd|popd)\b/i.test(trimmed)) return trimmed;
 		if (/^(?:\d+)?(?:>>?|<<?|>&\d+|<&\d+)/.test(trimmed)) return trimmed;

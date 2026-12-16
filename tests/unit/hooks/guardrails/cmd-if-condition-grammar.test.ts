@@ -10,10 +10,12 @@
  * removed the parse-failure refusal base relied on. Base blocked every row
  * below; the PR allowed them in all four cells.
  *
- * Now the condition is tokenized like cmd.exe (delimiters `\s,;=`, a quoted
- * span glued into its token) and the body is taken only on an exact match.
- * Otherwise the segment is unrecognised: each of the first condition tokens
- * is a candidate body start, and write analysis keeps the original command.
+ * Now the condition is split by cmd.exe's token rules (delimiters `\s,;=`, a
+ * quoted span glued into its token; caret escapes are pinned in
+ * cmd-caret-escape-grammar.test.ts) and the body is taken only on an exact
+ * match. Otherwise the segment is unrecognised: each of the first
+ * CMD_IF_CANDIDATE_TOKENS condition tokens is a candidate body start, text
+ * past them is refused, and write analysis keeps the original command.
  *
  * Every row is judged in four cells: gate as architect, gate as a coder
  * scoped to `src/`, explain unscoped and explain `--scope src`.
