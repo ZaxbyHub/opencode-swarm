@@ -337,7 +337,7 @@ export async function findInFlightCoderWork(
 	}
 	if (stale.length > 0) {
 		found.push(
-			`${stale.length} stale or unreadable coder settlement(s): ${describe(stale)} — run \`/swarm recover <taskId>\` for each (it settles WALs whose owner process is gone)`,
+			`${stale.length} stale or unreadable coder settlement(s): ${describe(stale)} — run \`/swarm recover <taskId>\` for each (it settles WALs whose owner process is gone, reclaims in-process claims older than the stale-claim TTL, and retries settlements whose earlier recovery did not finish; an unreadable WAL needs the recovery runbook)`,
 		);
 	}
 	if (wal.truncated) {

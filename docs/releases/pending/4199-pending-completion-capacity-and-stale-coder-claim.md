@@ -20,16 +20,21 @@ Fixes #4199. Two linked wedges are closed.
 **A lost coder completion no longer blocks its task until someone runs
 `/swarm recover --force`.**
 
-- A coder dispatch's in-process ownership claim is now reclaimed
-  automatically once its settlement WAL is older than the stale-claim TTL:
+- A coder dispatch's in-process ownership claim is now reclaimed without
+  `--force` by the next recovery of that task once its settlement WAL is
+  older than the stale-claim TTL:
   - the TTL is the larger of 2 hours and the longest coder
     `guardrails` `max_duration_minutes` plus 30 minutes;
   - with the default 45-minute coder limit, the TTL is 2 hours.
 - Automatic reclaim is **off** in these cases, and only `--force` releases
   the claim:
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);
-  - `guardrails.enabled` is `false`;
-  - the config cannot be loaded.
+  - `guardrails.enabled` is `false`.
+- The TTL comes from the guardrails config the plugin loaded at startup, the
+  same one the duration limit is enforced with, so a mid-session config edit
+  changes neither until OpenCode restarts. A config file that cannot be read
+  or parsed falls back to the defaults for both, which gives the default
+  2-hour TTL; it does not disable the reclaim.
 - Every recovery path reclaims a stale claim: a dispatch retry,
   `update_task_status`, the `/swarm close` preflight, and
   `/swarm recover`. Each reclaim appends one `coder_settlement` `recovered`

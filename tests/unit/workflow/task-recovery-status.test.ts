@@ -87,7 +87,7 @@ describe('classifySettlementWalState (issue #2665)', () => {
 		expect(status.explanation).toContain('in flight, in this process');
 	});
 
-	test('#4199: a fresh in-process claim names when automatic stale reclaim applies', () => {
+	test('#4199: a fresh in-process claim names when the stale reclaim applies', () => {
 		const withTtl = classifySettlementWalState(
 			walEntry({
 				ownedInProcess: true,
@@ -98,7 +98,7 @@ describe('classifySettlementWalState (issue #2665)', () => {
 		);
 		expect(withTtl.category).toBe('ambiguous');
 		expect(withTtl.explanation).toContain(
-			'automatic stale reclaim applies once the WAL is older than 120 minutes',
+			'the next recovery of this task reclaims it without --force once the WAL is older than 120 minutes',
 		);
 		const disabled = classifySettlementWalState(
 			walEntry({
@@ -109,9 +109,7 @@ describe('classifySettlementWalState (issue #2665)', () => {
 			null,
 		);
 		expect(disabled.category).toBe('ambiguous');
-		expect(disabled.explanation).toContain(
-			'automatic stale reclaim is disabled',
-		);
+		expect(disabled.explanation).toContain('stale reclaim is disabled');
 	});
 
 	test('#4199: a stale in-process claim classifies as stale (recover reclaims it without --force)', () => {
@@ -131,6 +129,24 @@ describe('classifySettlementWalState (issue #2665)', () => {
 		);
 		expect(status.explanation).not.toContain('owning process is gone');
 		expect(status.suggestedNextCommand).toBe('/swarm recover 1.1');
+	});
+
+	test('#4200 NF4: a WAL owned by this live process with its claim already released is not described as a dead owner', () => {
+		const released = classifySettlementWalState(
+			walEntry({ processId: process.pid, ownedInProcess: false }),
+			null,
+		);
+		expect(released.category).toBe('stale');
+		expect(released.explanation).toContain(
+			'owner is this process but whose in-process claim was already released',
+		);
+		expect(released.explanation).not.toContain('owning process is gone');
+		const dead = classifySettlementWalState(
+			walEntry({ processId: process.pid + 1, ownedInProcess: false }),
+			null,
+		);
+		expect(dead.explanation).toContain('owning process is gone');
+		expect(dead.explanation).not.toContain('already released');
 	});
 
 	test('dead owner classifies as stale with repair allowed and identity retained', () => {

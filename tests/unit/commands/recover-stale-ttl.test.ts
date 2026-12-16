@@ -2,7 +2,7 @@
  * #4199 / PR #4200 review F6: the /swarm recover operator surface tells a
  * stale-ttl reclaim apart from an operator --force release, warns about a
  * late CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT after either, and names when
- * (or whether) a fresh in-process claim will be reclaimed automatically.
+ * (or whether) a fresh in-process claim will be reclaimed without --force.
  * The TTL and the settlement clock are injected through the coder-settlement
  * `_internals` seams; the clock is pinned relative to the WAL's recordedAt.
  */
@@ -114,7 +114,7 @@ describe('/swarm recover stale-ttl surface (#4199)', () => {
 		const out = await handleRecoverCommand(directory, []);
 		expect(out).toContain('Task 1.1: settlement recovered');
 		expect(out).toContain(
-			'stale in-process ownership (WAL older than the stale-claim TTL) reclaimed automatically',
+			'stale in-process ownership (WAL older than the stale-claim TTL) reclaimed without --force',
 		);
 		expect(out).not.toContain('released by --force');
 		expect(out).toContain(
@@ -131,7 +131,8 @@ describe('/swarm recover stale-ttl surface (#4199)', () => {
 		expect(out).toContain(
 			'--force released in-process ownership before recovery',
 		);
-		expect(out).not.toContain('reclaimed automatically');
+		expect(out).not.toContain('reclaimed without --force');
+		expect(out).not.toContain('Stale in-process ownership (older than');
 	});
 
 	test('a fresh claim names its automatic reclaim horizon', async () => {
@@ -139,8 +140,9 @@ describe('/swarm recover stale-ttl surface (#4199)', () => {
 		const out = await handleRecoverCommand(directory, []);
 		expect(out).toContain('still registered as in flight');
 		expect(out).toContain(
-			'reclaimed automatically once its WAL is older than 2h',
+			'the next recovery of this task (a dispatch retry, update_task_status, /swarm close or /swarm recover) reclaims it once its WAL is older than 2h',
 		);
+		expect(out).toContain('nothing reclaims it on a timer');
 		expect(out).toContain('re-run with --force to release it now');
 		expect(out).not.toContain('CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT');
 		expect(walJson(directory).state).toBe('DISPATCHED');
@@ -150,7 +152,7 @@ describe('/swarm recover stale-ttl surface (#4199)', () => {
 		settlementInternals.resolveDispatchStaleTtlMs = () => null;
 		ageClaim(directory, 365 * 24 * 60 * 60_000);
 		const out = await handleRecoverCommand(directory, []);
-		expect(out).toContain('Automatic stale reclaim is disabled');
+		expect(out).toContain('Stale reclaim is disabled for this project');
 		expect(out).toContain('only --force releases it');
 		expect(walJson(directory).state).toBe('DISPATCHED');
 	});

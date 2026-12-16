@@ -115,8 +115,8 @@ export function classifySettlementWalState(
 			uncertainExternalEffect: true,
 			explanation: `in flight, in this process — the dispatch may still complete on its own; releasing it is an operator assertion, not a status claim (${
 				typeof entry.inProcessClaimTtlMs === 'number'
-					? `automatic stale reclaim applies once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes`
-					: 'automatic stale reclaim is disabled: coder max_duration_minutes is 0 or guardrails are off'
+					? `the next recovery of this task reclaims it without --force once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes`
+					: 'stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off, or the plugin registered no stale-claim TTL for this project'
 			})`,
 			suggestedNextCommand: `wait for the dispatch to settle, or re-run /swarm recover ${entry.taskId} --force only if no coder is genuinely running`,
 		};
@@ -136,7 +136,9 @@ export function classifySettlementWalState(
 			explanation: `${entry.state.toLowerCase()} settlement whose ${
 				entry.staleInProcessClaim === true
 					? 'in-process ownership claim is older than the stale-claim TTL (the coder duration limit plus a margin), so the dispatch is presumed dead and recovery reclaims it without --force'
-					: 'owning process is gone'
+					: entry.processId === process.pid
+						? 'owner is this process but whose in-process claim was already released (by --force, a stale-ttl reclaim, or a completion that did not settle it), so it is no longer tracked as in flight and recovery has not finished'
+						: 'owning process is gone'
 			}${
 				generationConflict
 					? ` — the WAL's generation fence (${entry.expectedGeneration}) no longer matches the workflow generation (${workflow?.generation}), so the stale receipt cannot be consumed by a normal settle and recovery is the only deterministic path`

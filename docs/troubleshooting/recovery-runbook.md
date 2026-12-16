@@ -15,7 +15,7 @@ Recovery runs through the host command path (the OpenCode TUI/GUI command line).
 | Host command path (TUI/GUI) | `/swarm recover <task_id>` | Typed verbatim into the host — no shell rewrites it. |
 | PowerShell (headless) | `opencode run --dir <project-dir> '/swarm recover <task_id>'` | Single quotes keep the `/swarm …` message argument literal in PowerShell parsing. |
 | Git Bash / MSYS (headless) | `opencode run --dir <project-dir> "//swarm recover <task_id>"` | The leading slash is **doubled**: MSYS path conversion rewrites a single leading-slash argument to a path under the Git install root (`C:/Program Files/Git/swarm recover …`) before OpenCode ever sees it. |
-| Shell-neutral CLI | `bunx opencode-swarm run recover <task_id> [--force]` | Identical in every shell; `--force` is an operator assertion that no dispatch is genuinely in flight. Without it, an in-process claim older than the stale-claim TTL is reclaimed automatically (see `docs/coder-settlement-recovery.md`, issue #4199). |
+| Shell-neutral CLI | `bunx opencode-swarm run recover <task_id> [--force]` | Identical in every shell; `--force` is an operator assertion that no dispatch is genuinely in flight. The CLI is its own process: it holds no in-process claims and never reclaims a running OpenCode's claim (that WAL reports as owned by a live process). A stale in-process claim is reclaimed without `--force` by `/swarm recover` or any other recovery inside the OpenCode process that dispatched it (see `docs/coder-settlement-recovery.md`, issue #4199). |
 
 For coordination readiness, use the same forms with `recover --coordination`
 (for example, `bunx opencode-swarm run recover --coordination`). This retries a

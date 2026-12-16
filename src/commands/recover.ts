@@ -99,7 +99,7 @@ function renderReleaseMode(
 	>['releaseMode'],
 ): string {
 	if (mode === 'stale-ttl') {
-		return ', stale in-process ownership (WAL older than the stale-claim TTL) reclaimed automatically';
+		return ', stale in-process ownership (WAL older than the stale-claim TTL) reclaimed without --force';
 	}
 	if (mode === 'operator-force') {
 		return ', in-process ownership released by --force';
@@ -122,8 +122,8 @@ function renderOutcome(outcome: StaleSettlementRecoveryOutcome): string {
 				outcome.transitionId,
 			)} is still registered as in flight in this process. ${
 				outcome.staleTtlMs === null
-					? 'Automatic stale reclaim is disabled for this project (coder max_duration_minutes is 0 or guardrails are off), so only --force releases it.'
-					: `It is reclaimed automatically once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h).`
+					? 'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off, or the plugin registered no stale-claim TTL here), so only --force releases it.'
+					: `Without --force, the next recovery of this task (a dispatch retry, update_task_status, /swarm close or /swarm recover) reclaims it once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h); nothing reclaims it on a timer.`
 			} If no coder is genuinely running, re-run with --force to release it now.`;
 		case 'owned_by_live_foreign_pid':
 			return `ℹ️ Task ${outcome.taskId}: owned by live process pid ${outcome.processId} (another OpenCode instance). Close that instance or run /swarm recover there; this command never interrupts another live process's dispatch.`;
@@ -185,9 +185,11 @@ function renderStageARepairOutcome(outcome: StageARepairOutcome): string {
  * arrived — every dispatch retry is refused with CODER_SETTLEMENT_IN_PROGRESS
  * / CODER_DISPATCH_IN_PROGRESS and internal sinks (update_task_status, /swarm
  * close) are paused too. Safe mode recovers settlements whose owning process
- * is gone, plus in-process claims older than the stale-claim TTL (#4199:
- * coder max_duration_minutes + 30 min, at least 2 h; disabled when that
- * limit is 0 or guardrails are off); --force additionally releases ownership
+ * is gone, and reclaims (when this run reaches them — there is no timer)
+ * in-process claims older than the stale-claim TTL (#4199: coder
+ * max_duration_minutes + 30 min, at least 2 h, from the guardrails config
+ * plugin init registered; disabled when that limit is 0, guardrails are off,
+ * or no TTL was registered for the project); --force additionally releases ownership
  * keys still held by THIS process (an operator assertion that no dispatch is
  * genuinely in flight — a still-running dispatch's late completion will then
  * fail settlement with CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe
@@ -388,13 +390,18 @@ export async function handleRecoverCommand(
 			const byForce = released.some(
 				(r) => r.outcome === 'recovered' && r.releaseMode === 'operator-force',
 			);
+			const byStaleTtl = released.some(
+				(r) => r.outcome === 'recovered' && r.releaseMode === 'stale-ttl',
+			);
+			const what =
+				byForce && byStaleTtl
+					? '--force released in-process ownership, and stale in-process ownership (older than the stale-claim TTL) was reclaimed, before recovery'
+					: byForce
+						? '--force released in-process ownership before recovery'
+						: 'Stale in-process ownership (older than the stale-claim TTL) was reclaimed before recovery';
 			report.push(
 				'',
-				`⚠️ ${
-					byForce
-						? '--force released in-process ownership before recovery'
-						: 'Stale in-process ownership (older than the stale-claim TTL) was reclaimed before recovery'
-				}. If any of these dispatches was genuinely still running, its completion will report CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT — that error is expected and safe to ignore; the settlement is already durably recovered.`,
+				`⚠️ ${what}. If any of these dispatches was genuinely still running, its completion will report CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT — that error is expected and safe to ignore; the settlement is already durably recovered.`,
 			);
 		}
 	}

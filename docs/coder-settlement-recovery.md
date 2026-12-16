@@ -96,8 +96,11 @@ completion whose pending-completion capture was refused), nothing releases
 that claim, and every retry used to fail `CODER_DISPATCH_IN_PROGRESS` until an
 operator ran `/swarm recover <task-id> --force`.
 
-The claim is now reclaimed automatically once the WAL's `recordedAt` (written
-once, at dispatch) is older than the stale-claim TTL:
+The claim is now reclaimed without `--force` once the WAL's `recordedAt`
+(written once, at dispatch) is older than the stale-claim TTL. Nothing runs on
+a timer: the reclaim happens at the next recovery of that task (a dispatch
+retry, `update_task_status`, the `/swarm close` preflight, or `/swarm recover`)
+after the TTL has passed.
 
 - TTL = max(2 hours, longest coder guardrails `max_duration_minutes` + 30
   minutes). The longest value is taken over the canonical `coder` profile and
@@ -108,7 +111,15 @@ once, at dispatch) is older than the stale-claim TTL:
 - Automatic reclaim is **off** when any coder profile's
   `max_duration_minutes` is `0` (unlimited) or `guardrails.enabled` is
   `false`: nothing then bounds a live coder, so only `--force` releases the
-  claim. A config that cannot be loaded also disables it.
+  claim.
+- The TTL is computed once, at plugin startup, from the same parsed
+  guardrails config the duration limit is enforced with. Editing the config
+  file mid-session changes neither until OpenCode restarts. A config file
+  that cannot be read or parsed is replaced by the defaults for both, so the
+  TTL is then the default 2 hours (it does **not** disable reclaim).
+- A process that never started the plugin for the project (the
+  `bunx opencode-swarm run recover` CLI) holds no in-process claims and never
+  stale-reclaims; the dispatching OpenCode process does.
 - Every recovery caller shares the reclaim (dispatch retry,
   `update_task_status`, the `/swarm close` preflight, `/swarm recover`). Each reclaim
   appends one `coder_settlement` `recovered` event with
