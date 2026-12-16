@@ -43,7 +43,7 @@ The destructive-command guard now reads command text hidden behind syntactic wra
 
 Literal in-scope targets remain allowed. Targets that cannot be verified fail closed.
 
-`/swarm guardrail explain` builds its destructive-rule forms with the same collector as the gate, so its destructive refusals match the gate's. Its write prediction differs for some cmd.exe write verbs. For example, explain refuses bare `copy a ..\o`, `del /q ..\o` and `cmd /c if exist x^ y copy a ..\o`, but the gate allows them (see the unchanged write gaps below).
+`/swarm guardrail explain` builds its destructive-rule forms with the same collector as the gate, so its destructive refusals match the gate's, with one exception. On a host that reported cmd.exe as its shell, explain reads top-level segments as cmd.exe text, as the `shell` tool does. So it also refuses an unread `if`/`for` head that the `bash` tool allows. Its write prediction differs for some cmd.exe write verbs. For example, explain refuses bare `copy a ..\o`, `del /q ..\o` and `cmd /c if exist x^ y copy a ..\o`, but the gate allows them (see the unchanged write gaps below).
 
 ## Caveats
 
