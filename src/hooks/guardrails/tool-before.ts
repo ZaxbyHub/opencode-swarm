@@ -1284,11 +1284,29 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				// require a literal subcommand name.
 				const RUNNER_SHAPE =
 					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node|opencode-swarm)\b[^|;&]*?\brun\s+\$/i;
+				// A subcommand word that is exactly a literal `for` loop variable
+				// (`for c in build test; do npm run $c; done`) is resolved: the
+				// collector checks one body copy per list word, so the runner
+				// check reads it as a literal here (PR #4160 round 7b). The word ends
+				// at a blank or an operator (the cmd.exe statement reading keeps
+				// `npm run $c; done` whole). Any other `$` in that position stays
+				// unresolvable.
+				const loopVars = collected.loopResolvedVars;
+				const resolveLoopWord = (input: string): string =>
+					loopVars.size === 0
+						? input
+						: input.replace(
+								/(\brun\s+)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=[\s;&|<>]|$)/g,
+								(full: string, lead: string, braced?: string, bare?: string) =>
+									loopVars.has((braced ?? bare) as string)
+										? `${lead}loop-word`
+										: full,
+							);
 				for (const variant of [
 					resolveVars(probe),
 					dequote(resolveVars(probe)),
 				]) {
-					if (RUNNER_SHAPE.test(variant)) {
+					if (RUNNER_SHAPE.test(resolveLoopWord(variant))) {
 						throwDestructiveBlock(
 							'human-only swarm command',
 							'BLOCKED: "opencode-swarm run" invoked with an unresolvable shell variable or command substitution in the subcommand position. ' +
