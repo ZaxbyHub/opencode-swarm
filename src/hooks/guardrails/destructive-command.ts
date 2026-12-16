@@ -4693,12 +4693,21 @@ const DC_FOR_LOOP_BODY_KEYWORDS = new Set([
  */
 const DC_FOR_LOOP_UNREAD_TEXT = /[\\`#()]|<<|\$\[/;
 /**
- * A word that can set a variable without naming it as `NAME=`: `read`,
- * `printf -v`, `declare`, `eval`, `source`, … — or that changes how an
- * expansion splits (`IFS`).
+ * A word that can change a loop variable's value anywhere in the command:
+ * code it runs or defines (`eval`, `source`, `.`, `alias`, `trap`,
+ * `enable`), an attribute that survives the loop's assignment (`declare -l`,
+ * `typeset`, `local`), or the splitting of an expansion (`IFS`).
  */
 const DC_FOR_LOOP_REBINDING_WORD =
-	/(?<![\w.-])(?:eval|source|declare|typeset|local|export|readonly|let|read|mapfile|readarray|printf|getopts|unset|alias|trap|enable|IFS)(?![\w-])|(?:^|[\s;&|])\.(?=[\s;&|]|$)/;
+	/(?<![\w.-])(?:eval|source|declare|typeset|local|alias|trap|enable|IFS)(?![\w-])|(?:^|[\s;&|])\.(?=[\s;&|]|$)/;
+/**
+ * A word that can set a variable without naming it as `NAME=` (`read`,
+ * `printf -v`, `export "$v=…"`, …). `for` assigns its variable again at
+ * every iteration, so only a loop body holding one leaves the variable
+ * unresolved; `export CI=true && for …` keeps it.
+ */
+const DC_FOR_LOOP_BODY_REBINDING_WORD =
+	/(?<![\w.-])(?:export|readonly|let|read|mapfile|readarray|printf|getopts|unset)(?![\w-])/;
 
 /**
  * The bash `for NAME in WORDS; do BODY; done` loops of `text` whose variable
@@ -4707,9 +4716,10 @@ const DC_FOR_LOOP_REBINDING_WORD =
  * substitution), so the body runs once per word with `$NAME` / `${NAME}`
  * equal to it — and nothing else can change that: every use of the name in
  * the command is the loop head or a `$NAME` / `${NAME}` (outside single
- * quotes) inside that loop's body, and the command holds no escape,
- * substitution, subshell, group, comment, heredoc or rebinding builtin
- * (`read`, `printf -v`, `eval`, …). A body holding another loop or a `case`
+ * quotes) inside that loop's body, the body holds no builtin that can
+ * assign it indirectly ({@link DC_FOR_LOOP_BODY_REBINDING_WORD}), and the
+ * command holds no escape, substitution, subshell, group, comment, heredoc
+ * or {@link DC_FOR_LOOP_REBINDING_WORD}. A body holding another loop or a `case`
  * is not read, so a nested loop's outer variable stays unresolved, and
  * `while` / `select` loops (whose values come from input) are never read.
  *
@@ -4845,11 +4855,20 @@ function dcLiteralForLoopExpansion(text: string): {
 			unresolvable.add(name);
 			continue;
 		}
+		const bodyStart = (tokens[bodyFirst] as { start: number }).start;
+		if (
+			DC_FOR_LOOP_BODY_REBINDING_WORD.test(
+				text.slice(bodyStart, beforeDone.start),
+			)
+		) {
+			unresolvable.add(name);
+			continue;
+		}
 		loops.push({
 			name,
 			nameStart: nameToken.start,
 			words,
-			bodyStart: (tokens[bodyFirst] as { start: number }).start,
+			bodyStart,
 			bodyEnd: beforeDone.start,
 		});
 	}

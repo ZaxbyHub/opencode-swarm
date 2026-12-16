@@ -11,11 +11,14 @@
  *
  * A variable stays unresolved (today's refusal) when its list holds anything
  * but plain words (`$X`, a glob, a brace, a quote, `~`, a substitution), when
- * the name is used outside its loop body or assigned (`c=…`, `read c`,
- * `printf -v`, `eval`, …), when the command holds an escape, substitution,
- * subshell, group, comment or heredoc, when the body holds another loop or a
- * `case`, and past the expansion bound. `while` and `select` loops take their
- * values from input and are never read this way.
+ * the name is used outside its loop body or assigned (`c=…`, `read c`), when
+ * the loop body holds a word that can assign it indirectly (`read`,
+ * `printf -v`, `export`, …), when the command holds `eval`, `source`,
+ * `declare`, `IFS`, an escape, substitution, subshell, group, comment or
+ * heredoc, when the body holds another loop or a `case`, and past the
+ * expansion bound. Only a `$NAME` written in the subcommand position counts:
+ * `x=$c; bunx opencode-swarm run $x` stays unresolved. `while` and `select`
+ * loops take their values from input and are never read this way.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
@@ -74,6 +77,9 @@ const ROWS: [string, string, RegExp?][] = [
 	['for cmd in build test lint; do npm run $cmd; done', 'AAAA|A'],
 	['for cmd in build test lint; do npm run "$cmd"; done', 'AAAA|A'],
 	['npm ci && for c in build test; do npm run $c; done', 'AAAA|A'],
+	['cd web && for c in build test; do npm run $c; done', 'AAAA|A'],
+	// a rebinding word before the loop: `for` assigns the variable again
+	['export CI=true && for c in lint test; do npm run $c; done', 'AAAA|A'],
 	['for s in a b; do bun run $s; done', 'AAAA|A'],
 	// main BBAA|B (the newline split left `npm run $c` alone), r6 BBAA|B
 	['for c in build test\ndo\n  npm run $c\ndone', 'AAAA|A'],
@@ -119,7 +125,14 @@ const ROWS: [string, string, RegExp?][] = [
 	['for c in build; do npm run $c$X; done', 'BBAA|B', UNRESOLVABLE],
 	// a top-level `$X` subcommand next to a resolved loop: main BBAA|B
 	['for c in build; do npm run $c; done; npm run $X', 'BBAA|B', UNRESOLVABLE],
-	// a command substitution anywhere: main AAAA|A, r6 BBAA|B
+	// text the reading does not follow, still refused where main allowed it:
+	// a command substitution, a comment, a subshell (main AAAA|A, r6 BBAA|B)
+	['for c in build test; do npm run $c; done # all', 'BBAA|B', UNRESOLVABLE],
+	[
+		'(cd web && for c in build test; do npm run $c; done)',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
 	['for c in build; do npm run $c; done; echo `date`', 'BBAA|B', UNRESOLVABLE],
 	// the raw text must resolve the name too: NFKC folds a fullwidth `ｃ`
 	// (not a bash name; bash refuses the loop) to `c`. Explain refuses the
@@ -147,9 +160,39 @@ const ROWS: [string, string, RegExp?][] = [
 		'BBAA|B',
 		UNRESOLVABLE,
 	],
-	// no `c` word outside the loop: only the rebinding builtin stops it
+	// no `c` word outside the loop: only the rebinding builtin in the body
+	// stops it (main BBAA|B, r6 BBAA|B)
 	[
 		'for c in build; do read -r "$1"; bunx opencode-swarm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'for c in build; do export "$1=acknowledge-spec-drift"; bunx opencode-swarm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	// an attribute set before the loop survives its assignment (`declare -l`
+	// would lowercase the word): main AAAA|A, r6 BBAA|B
+	[
+		'declare -l "$1"; for c in ACKNOWLEDGE-SPEC-DRIFT; do bunx opencode-swarm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	// the loop word laundered through an assignment: the runner check reads
+	// only a `$NAME` written there (main BBAA|B, r6 BBAA|B)
+	[
+		'for c in acknowledge-spec-drift; do x=$c; bunx opencode-swarm run $x; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'for c in acknowledge-spec-drift; do x=$c; done; bunx opencode-swarm run $x',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'for c in acknowledge-spec-drift; do x="$c"; bunx opencode-swarm run "$x"; done',
 		'BBAA|B',
 		UNRESOLVABLE,
 	],
@@ -186,6 +229,7 @@ describe('a literal for loop is read once per list word', () => {
 });
 
 describe('the expansion bound', () => {
+	// main AAAA|A and r6 BBAA|B for every row of this block
 	const words = (n: number) =>
 		Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
 	test(`${DC_FOR_LOOP_EXPANSION_MAX_COPIES} copies are read, one more is not`, async () => {

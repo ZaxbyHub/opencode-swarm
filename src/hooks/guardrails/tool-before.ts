@@ -1290,7 +1290,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				// check reads it as a literal here (PR #4160 round 7b). The word ends
 				// at a blank or an operator (the cmd.exe statement reading keeps
 				// `npm run $c; done` whole). Any other `$` in that position stays
-				// unresolvable.
+				// unresolvable. Only a `$NAME` written in that position counts: the
+				// rewrite runs before the harvested assignments are applied, so
+				// `x=$c; bunx opencode-swarm run $x` stays unresolvable (its copies
+				// keep `run $x`).
 				const loopVars = collected.loopResolvedVars;
 				const resolveLoopWord = (input: string): string =>
 					loopVars.size === 0
@@ -1302,11 +1305,13 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 										? `${lead}loop-word`
 										: full,
 							);
-				for (const variant of [
-					resolveVars(probe),
-					dequote(resolveVars(probe)),
-				]) {
-					if (RUNNER_SHAPE.test(resolveLoopWord(variant))) {
+				for (const variant of loopVars.size === 0
+					? [resolveVars(probe), dequote(resolveVars(probe))]
+					: [
+							resolveVars(resolveLoopWord(probe)),
+							dequote(resolveVars(resolveLoopWord(dequote(probe)))),
+						]) {
+					if (RUNNER_SHAPE.test(variant)) {
 						throwDestructiveBlock(
 							'human-only swarm command',
 							'BLOCKED: "opencode-swarm run" invoked with an unresolvable shell variable or command substitution in the subcommand position. ' +
