@@ -100,12 +100,14 @@ The claim is now reclaimed without `--force` when two checks pass:
 
 - **Age heuristic:** the WAL's `recordedAt` (written once, at dispatch) is
   older than the stale-claim TTL.
-- **Liveness guard:** no coder session of the project in this OpenCode
-  process has a tool call in flight or any activity (a tool call or an
-  agent message) in the last 30 minutes. The WAL names the dispatching
-  session, not the coder's own session, so any live coder session keeps the
-  claim. A kept claim fails with `CODER_DISPATCH_IN_PROGRESS` as before, and
-  the message names the coder session that kept it.
+- **Liveness guard:** no coder session in this OpenCode process has a tool
+  call in flight that started less than one TTL ago, or any activity (a tool
+  call or an agent message) in the last 30 minutes. The WAL names the
+  dispatching session, not the coder's own session, so any live coder
+  session keeps the claim, whatever project it is registered under: a
+  worktree-lane coder is registered under its lane path. A kept claim fails
+  with `CODER_DISPATCH_IN_PROGRESS` as before, and the message names the
+  coder session that kept it.
 
 Nothing runs on a timer. The reclaim happens at the next recovery of that
 task: any tool call that names the task (a dispatch retry,
@@ -127,8 +129,21 @@ task: any tool call that names the task (a dispatch retry,
   - `guardrails.enabled` is `false`;
   - `hooks.agent_activity` is `false`, because the liveness guard then
     cannot see a tool call in flight.
+- A tool call counts as a coder's when the session was a coder at the call's
+  start (the agent-activity hook records the agent then) or is one now, so a
+  session that is swept and restarted under another agent mid-call still
+  counts. A call whose session is gone entirely counts too.
+- A tool call in flight keeps the claim for at most one TTL. Only the call's
+  completion clears it, and a killed or aborted coder may never complete, so
+  an unbounded in-flight check would bring the wedge back. The trade-off: a
+  single tool call that runs longer than the whole TTL is treated as dead.
+  If it does finish after the reclaim, its completion reports
+  `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, which is safe to ignore.
+- An activity timestamp that is not a finite number is ignored, so it can
+  neither keep a claim forever nor hide a valid recent timestamp.
 - The guard can keep a claim longer than needed. For example, a restored
-  snapshot counts every restored session as just active. That only delays
+  snapshot counts every restored session as just active, and a coder of an
+  unrelated project in the same process keeps the claim. That only delays
   the reclaim, and `--force` still releases the claim.
 - The TTL is computed once, at plugin startup, from the same parsed
   guardrails config the duration limit is enforced with. Editing the config

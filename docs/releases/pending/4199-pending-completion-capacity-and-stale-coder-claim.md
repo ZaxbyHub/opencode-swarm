@@ -26,12 +26,18 @@ Fixes #4199. Two linked wedges are closed.
     the larger of 2 hours and the longest coder `guardrails`
     `max_duration_minutes` plus 30 minutes (2 hours with the default
     45-minute coder limit);
-  - no coder session of the project in that OpenCode process has a tool call
-    in flight or any activity in the last 30 minutes. This liveness guard
-    matters because the duration limit restarts with each invocation window
-    and is checked only at the next tool call, so it does not bound a live
-    coder. A claim the guard keeps still fails with
-    `CODER_DISPATCH_IN_PROGRESS`, and the message names the active coder.
+  - no coder session in that OpenCode process, including a worktree-lane
+    coder, has a tool call in flight that started less than one TTL ago, or
+    any activity in the last 30 minutes. This liveness guard matters because
+    the duration limit restarts with each invocation window and is checked
+    only at the next tool call, so it does not bound a live coder. A claim
+    the guard keeps still fails with `CODER_DISPATCH_IN_PROGRESS`, and the
+    message names the active coder.
+- A tool call in flight keeps the claim for at most one TTL, because a
+  killed coder's call may never complete. A single tool call that runs
+  longer than the whole TTL is therefore treated as dead; if it finishes
+  later, its completion reports `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`,
+  which is safe to ignore.
 - Automatic reclaim is **off** in these cases, and only `--force` releases
   the claim:
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);
