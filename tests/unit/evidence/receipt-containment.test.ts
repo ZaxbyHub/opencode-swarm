@@ -155,56 +155,67 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 		}
 	});
 
-	test('FB-001 round 2: a junction planted DURING the lock wait is rejected by the in-critical-section re-validation', async () => {
-		const dir = makeDir('receipt-junc-toctou-');
-		const outside = canonicalMkdtemp('receipt-junc-out5-');
-		try {
-			// Seed a task receipt fixture (evidence/1.1.json with gates).
-			fs.writeFileSync(
-				path.join(dir, '.swarm', 'evidence', '1.1.json'),
-				JSON.stringify({
-					taskId: '1.1',
-					gates: { g: { sessionId: 's', timestamp: STATIC_TIME, agent: 'a' } },
-				}),
-			);
-			const receipt = await buildVerificationReceipt(dir, 'task', '1.1');
-			// Hold the exact unit lock the emission needs, from another writer.
-			const { withEvidenceLock } = await import('../../../src/evidence/lock');
-			let release!: () => void;
-			const gate = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const holder = withEvidenceLock(
-				fs.realpathSync(dir),
-				path.posix.join('evidence', 'receipts', 'unit-task-1.1.lock'),
-				'architect',
-				'holder',
-				async () => {
-					await gate;
-					return 1;
-				},
-			);
-			// Let the holder acquire the lock file. The settle waits must clear
-			// Windows Server Core filesystem latency (mktemp + lockfile creation
-			// can exceed 250 ms there); swapping too early lets the writer skip
-			// the lock wait entirely, which surfaces as an unhandled rejection.
-			await new Promise((resolve) => setTimeout(resolve, 2000));
-			const writing = writeReceiptArtifact(dir, receipt);
-			await new Promise((resolve) => setTimeout(resolve, 2000));
-			// Swap the (real, already-validated) receipts dir for a junction
-			// while the emission waits on the lock.
-			const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
-			safeRmRecursive(receiptsPath);
-			junction(outside, receiptsPath);
-			release();
-			await holder;
-			await expect(writing).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
-			expect(fs.readdirSync(outside)).toEqual([]);
-		} finally {
-			safeRmRecursive(dir);
-			safeRmRecursive(outside);
-		}
-	});
+	// Windows cannot express this swap: the receipts dir contains the HELD,
+	// OPEN lock file, and a Windows directory with an open child handle cannot
+	// be removed (the holder releases only after the delete returns), so the
+	// junction can never be planted while the emission waits. Rounds 1 and 3
+	// cover the same in-critical-section re-validation on Windows via a
+	// same-tick swap that does not delete a locked file.
+	test.skipIf(process.platform === 'win32')(
+		'FB-001 round 2: a junction planted DURING the lock wait is rejected by the in-critical-section re-validation',
+		async () => {
+			const dir = makeDir('receipt-junc-toctou-');
+			const outside = canonicalMkdtemp('receipt-junc-out5-');
+			try {
+				// Seed a task receipt fixture (evidence/1.1.json with gates).
+				fs.writeFileSync(
+					path.join(dir, '.swarm', 'evidence', '1.1.json'),
+					JSON.stringify({
+						taskId: '1.1',
+						gates: {
+							g: { sessionId: 's', timestamp: STATIC_TIME, agent: 'a' },
+						},
+					}),
+				);
+				const receipt = await buildVerificationReceipt(dir, 'task', '1.1');
+				// Hold the exact unit lock the emission needs, from another writer.
+				const { withEvidenceLock } = await import('../../../src/evidence/lock');
+				let release!: () => void;
+				const gate = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				const holder = withEvidenceLock(
+					fs.realpathSync(dir),
+					path.posix.join('evidence', 'receipts', 'unit-task-1.1.lock'),
+					'architect',
+					'holder',
+					async () => {
+						await gate;
+						return 1;
+					},
+				);
+				// Let the holder acquire the lock file. The settle waits must clear
+				// Windows Server Core filesystem latency (mktemp + lockfile creation
+				// can exceed 250 ms there); swapping too early lets the writer skip
+				// the lock wait entirely, which surfaces as an unhandled rejection.
+				await new Promise((resolve) => setTimeout(resolve, 2000));
+				const writing = writeReceiptArtifact(dir, receipt);
+				await new Promise((resolve) => setTimeout(resolve, 2000));
+				// Swap the (real, already-validated) receipts dir for a junction
+				// while the emission waits on the lock.
+				const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
+				safeRmRecursive(receiptsPath);
+				junction(outside, receiptsPath);
+				release();
+				await holder;
+				await expect(writing).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
+				expect(fs.readdirSync(outside)).toEqual([]);
+			} finally {
+				safeRmRecursive(dir);
+				safeRmRecursive(outside);
+			}
+		},
+	);
 
 	test('FB-001 round 3: a setImmediate swapper cannot land emission bytes outside (same-tick validator)', async () => {
 		const dir = makeDir('receipt-swap-emit-');
