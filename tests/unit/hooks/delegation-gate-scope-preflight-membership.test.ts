@@ -14,8 +14,8 @@ import type { Plan } from '../../../src/config/plan-schema';
 import { createScopeGuardHook } from '../../../src/hooks/scope-guard';
 import { TASK_ID_RESOLUTION_LIMITS } from '../../../src/hooks/task-id-resolver';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
-import {
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import {
 	createDelegationGateHook,
 	makeConfig,
 	recordPlanCriticApproval,
