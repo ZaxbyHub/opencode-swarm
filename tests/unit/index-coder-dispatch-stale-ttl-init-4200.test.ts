@@ -227,6 +227,24 @@ describe('a config file that cannot be loaded (#4200 NF1)', () => {
 		await boot(dir);
 		expect(resolve(dir)).toBe(270 * MIN);
 	}, 60_000);
+
+	test('a broken user-level config resets guardrails to the defaults: the valid project 240 is ignored, 2 h', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-user-corrupt-');
+		fs.mkdirSync(path.dirname(userConfigFile()), { recursive: true });
+		fs.writeFileSync(userConfigFile(), '{ "guardrails": { "profiles": ');
+		writeProjectConfig(dir, coderLimit(240));
+		await boot(dir);
+		expect(resolve(dir)).toBe(120 * MIN);
+	}, 60_000);
+
+	test('a project config with one malformed value and no user config recovers with guardrails enabled: 2 h, not disabled', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-7b-');
+		writeProjectConfig(dir, {
+			guardrails: { profiles: { coder: { max_duration_minutes: 'soon' } } },
+		});
+		await boot(dir);
+		expect(resolve(dir)).toBe(120 * MIN);
+	}, 60_000);
 });
 
 describe('registration semantics (#4200 NF2)', () => {
