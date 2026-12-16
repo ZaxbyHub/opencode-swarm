@@ -169,7 +169,8 @@ function unlinkReparsePoints(root: string): void {
 		const entryPath = path.join(root, entry.name);
 		if (entry.isSymbolicLink) {
 			try {
-				fs.rmSync(entryPath, { force: true });
+				// The raw-rm ratchet (Check 10): route through the seam, not fs directly.
+				_internals.rmSync(entryPath, { force: true });
 			} catch {
 				// leave it; the recursive rm (or its retry) handles it
 			}
