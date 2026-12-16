@@ -174,7 +174,7 @@ Generated from `PluginConfigSchema` (`src/config/schema.ts`) - do not edit insid
 | `gates` | object | — | Quality gate configuration (v6.9 anti-slop features). | src/config/loader.ts:sanitizeGatesConfig (+2) |
 | `context_budget` | object | — | Context budget thresholds. | src/hooks/context-budget.ts:createContextBudgetHandler (+3) |
 | `pricing` | object | — | Token/cost estimation fallback table. Provider-reported cost wins when present; entries only estimate from usage tokens when reports omit cost. | src/background/delegation-lifecycle.ts:emitDelegationCostObservation (+3) |
-| `guardrails` | object | — | Loop containment and safety guardrails: tool-call caps, denial tracking, destructive-command blocking, shell audit. | src/config/loader.ts:buildConfigWithMeta (+4) |
+| `guardrails` | object | — | Loop containment and safety guardrails: tool-call caps, denial tracking, destructive-command blocking, shell audit. | src/config/loader.ts:buildConfigWithMeta (+3) |
 | `watchdog` | object | — | Scope-guard and delegation-ledger watchdog settings. | src/hooks/pr-workflow-gate.ts:evaluateLaneLivenessWatchdogEscalation (+2) |
 | `self_review` | object | — | Advisory self-review after coder delegation. | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `auto_review` | object | — | Opt-in execution-diff review by the reviewer model in a fresh ephemeral session at task/phase boundaries. | src/agents/index.ts:createSwarmAgents (+3) |
@@ -1458,11 +1458,14 @@ takes precedence over the built-in profile; the defaults in the table apply to
 roles without one.
 
 The coder duration also bounds coder-settlement recovery (issue #4199): an
-in-process coder dispatch claim is reclaimed without `--force` once its
-settlement record is older than the longest coder-role `max_duration_minutes`
-plus 30 minutes (at least 2 hours). Setting any coder-role
-`max_duration_minutes` to `0`, or `guardrails.enabled` to `false`, turns that
-automatic reclaim off. See `docs/coder-settlement-recovery.md`.
+in-process coder dispatch claim is reclaimed without `--force`, by the next
+recovery of that task, once its settlement record is older than the longest
+coder-role `max_duration_minutes` plus 30 minutes (at least 2 hours). Setting
+any coder-role `max_duration_minutes` to `0`, or `guardrails.enabled` to
+`false`, turns that reclaim off. Like the duration limit itself, the value is
+taken from the config loaded at plugin startup; editing the file mid-session
+changes neither until OpenCode restarts. See
+`docs/coder-settlement-recovery.md`.
 
 The built-in per-role limits:
 

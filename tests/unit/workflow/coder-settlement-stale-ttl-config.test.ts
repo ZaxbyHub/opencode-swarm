@@ -8,10 +8,11 @@
  *   off: nothing bounds a live coder, so only an operator --force releases.
  *
  * The pure derivation is pinned directly; the wiring is pinned through the
- * real per-project resolver (user config dir pinned to an empty temp dir via
- * XDG_CONFIG_HOME so the developer's own config never leaks in) and an
- * end-to-end dispatch whose reclaim decision follows the project config. The
- * settlement clock is pinned relative to the WAL's own recordedAt.
+ * plugin-init registration (registerCoderDispatchStaleTtl, #4200 NF2) and the
+ * real per-project resolver, plus an end-to-end dispatch whose reclaim
+ * decision follows the registered limit. The real plugin boot is pinned in
+ * tests/unit/index-coder-dispatch-stale-ttl-init-4200.test.ts. The settlement
+ * clock is pinned relative to the WAL's own recordedAt.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -25,6 +26,7 @@ import {
 	CODER_DISPATCH_STALE_TTL_FLOOR_MS,
 	CODER_DISPATCH_STALE_TTL_MARGIN_MS,
 	computeCoderDispatchStaleTtlMs,
+	registerCoderDispatchStaleTtl,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
@@ -134,21 +136,15 @@ function walJson(directory: string): Record<string, unknown> {
 	) as Record<string, unknown>;
 }
 
-describe('stale-claim TTL wiring through the project config', () => {
+describe('stale-claim TTL wiring through the plugin-init registration', () => {
 	let directory = '';
 	let cleanup = (): void => {};
-	let userConfigDir = '';
-	let cleanupUser = (): void => {};
-	let originalXdg: string | undefined;
 	const realNow = settlementInternals.now;
 
 	beforeEach(async () => {
 		resetSwarmState();
 		settlementInternals.liveDispatches.clear();
-		originalXdg = process.env.XDG_CONFIG_HOME;
-		({ dir: userConfigDir, cleanup: cleanupUser } =
-			createSafeTestDir('coder-ttl-xdg-'));
-		process.env.XDG_CONFIG_HOME = userConfigDir;
+		settlementInternals.staleTtlByRoot.clear();
 		({ dir: directory, cleanup } = createSafeTestDir('coder-ttl-config-'));
 		git(directory, ['init']);
 		git(directory, ['config', 'user.email', 'tests@example.com']);
@@ -173,33 +169,43 @@ describe('stale-claim TTL wiring through the project config', () => {
 
 	afterEach(() => {
 		settlementInternals.now = realNow;
-		if (originalXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-		else process.env.XDG_CONFIG_HOME = originalXdg;
+		settlementInternals.staleTtlByRoot.clear();
 		resetSwarmState();
 		settlementInternals.liveDispatches.clear();
 		cleanup();
-		cleanupUser();
 	});
 
-	test('the resolver reads the effective project config', () => {
+	test('the resolver returns the registered limit and never re-reads the config file', () => {
 		const resolve = settlementInternals.resolveDispatchStaleTtlMs;
-		expect(resolve(directory)).toBe(2 * HOUR);
+		// Unregistered: disabled, even though the schema defaults would give 2 h.
 		writeProjectConfig(directory, {
-			guardrails: { profiles: { coder: { max_duration_minutes: 240 } } },
+			guardrails: { profiles: { coder: { max_duration_minutes: 45 } } },
 		});
+		expect(resolve(directory)).toBeNull();
+		expect(
+			registerCoderDispatchStaleTtl(
+				directory,
+				guardrails({ profiles: { coder: { max_duration_minutes: 240 } } }),
+			),
+		).toBe(270 * MIN);
 		expect(resolve(directory)).toBe(270 * MIN);
+		// Mid-session edits to the file change nothing: enforcement still uses
+		// the init config, and so does the reclaim.
 		writeProjectConfig(directory, {
 			guardrails: { profiles: { coder: { max_duration_minutes: 0 } } },
 		});
-		expect(resolve(directory)).toBeNull();
+		expect(resolve(directory)).toBe(270 * MIN);
 		writeProjectConfig(directory, { guardrails: { enabled: false } });
-		expect(resolve(directory)).toBeNull();
+		expect(resolve(directory)).toBe(270 * MIN);
+		// The same root through a differently spelled path resolves the same key.
+		expect(resolve(path.join(directory, '.', 'src', '..'))).toBe(270 * MIN);
 	});
 
 	test('end to end: a 3 h old claim is kept under a 4 h coder limit and reclaimed past 4.5 h', async () => {
-		writeProjectConfig(directory, {
-			guardrails: { profiles: { coder: { max_duration_minutes: 240 } } },
-		});
+		registerCoderDispatchStaleTtl(
+			directory,
+			guardrails({ profiles: { coder: { max_duration_minutes: 240 } } }),
+		);
 		const hook = createDelegationGateHook(config, directory);
 		await hook.toolBefore(
 			{ tool: 'Task', sessionID: 'parent', callID: 'ttl-config' },

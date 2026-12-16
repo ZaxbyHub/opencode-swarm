@@ -10,10 +10,8 @@ import {
 	captureWorkspaceSnapshotAsync,
 	changedFilesSinceSnapshotAsync,
 } from '../background/workspace-snapshot.js';
-import { loadPluginConfig } from '../config/loader.js';
 import {
 	type GuardrailsConfig,
-	GuardrailsConfigSchema,
 	resolveGuardrailsConfig,
 	stripKnownSwarmPrefix,
 } from '../config/schema.js';
@@ -91,6 +89,12 @@ const MAX_LIVE_DISPATCHES = 512;
  * guardrails are disabled, nothing bounds a live coder, so automatic reclaim
  * is OFF and only an operator --force releases the claim. A foreign live pid
  * is never auto-released.
+ *
+ * The TTL comes from the SAME parsed guardrails object the duration limit is
+ * enforced with: plugin init registers it per project root
+ * ({@link registerCoderDispatchStaleTtl}); recovery never re-reads the config
+ * file, so a config edit made mid-session cannot shorten the TTL below what
+ * the running guardrails hooks actually enforce (#4200 review NF2).
  */
 export const CODER_DISPATCH_STALE_TTL_FLOOR_MS = 2 * 60 * 60_000;
 /** Overrun margin added to the coder duration limit (see above). */
@@ -131,28 +135,78 @@ export function computeCoderDispatchStaleTtlMs(
 	);
 }
 
+const STALE_TTL_BY_ROOT_SYMBOL = Symbol.for(
+	'opencode-swarm.workflow.coder-settlement.stale-ttl-by-root',
+);
+const ttlRegistry = globalThis as typeof globalThis & {
+	[STALE_TTL_BY_ROOT_SYMBOL]?: Map<string, number | null>;
+};
+if (!ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL]) {
+	ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL] = new Map<string, number | null>();
+}
 /**
- * Resolve the stale-claim TTL for a project from its effective plugin config
- * (same guardrails fallback as plugin init: an explicit `enabled: false` is
- * kept, otherwise schema defaults fill in). Any load or parse failure fails
- * safe to `null` — no automatic reclaim, the merge-base `--force`-only
- * behaviour.
+ * Stale-claim TTL per canonical project root, as registered by plugin init.
+ * On globalThis (like `liveDispatches`) so a claim made by one loaded copy of
+ * the plugin is judged by the TTL that copy registered.
  */
-function resolveCoderDispatchStaleTtlMs(directory: string): number | null {
+const staleTtlByRoot = ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL];
+/** Bound on registered roots; an evicted root falls back to "disabled". */
+const MAX_STALE_TTL_ROOTS = 256;
+
+/**
+ * Register the stale-claim TTL for a project root from the guardrails config
+ * plugin init parsed — the object `createGuardrailsHooks` enforces the coder
+ * duration limit with. Called once per plugin init (src/index.ts).
+ *
+ * A second registration for the same root (a re-initialised plugin in the
+ * same process, whose older hooks may still be enforcing the older config)
+ * merges conservatively: disabled if either is disabled, else the longer TTL.
+ * Never throws: a failure leaves the root unregistered, which resolves to
+ * "disabled" (the merge-base --force-only behaviour).
+ */
+export function registerCoderDispatchStaleTtl(
+	directory: string,
+	guardrails: GuardrailsConfig,
+): number | null {
 	try {
-		const config = loadPluginConfig(directory);
-		const guardrails = GuardrailsConfigSchema.parse(
-			config.guardrails?.enabled === false
-				? { ...config.guardrails, enabled: false }
-				: (config.guardrails ?? {}),
-		);
-		return computeCoderDispatchStaleTtlMs(guardrails);
+		const key = canonicalRootKeyFresh(directory);
+		const ttlMs = computeCoderDispatchStaleTtlMs(guardrails);
+		let merged = ttlMs;
+		if (staleTtlByRoot.has(key)) {
+			const previous = staleTtlByRoot.get(key) ?? null;
+			merged =
+				previous === null || ttlMs === null ? null : Math.max(previous, ttlMs);
+			staleTtlByRoot.delete(key);
+		} else if (staleTtlByRoot.size >= MAX_STALE_TTL_ROOTS) {
+			const oldest = staleTtlByRoot.keys().next().value;
+			if (oldest !== undefined) staleTtlByRoot.delete(oldest);
+		}
+		staleTtlByRoot.set(key, merged);
+		return merged;
 	} catch (error) {
 		logger.warn(
-			`[coder-settlement] stale-claim TTL unresolved; automatic reclaim disabled: ${
+			`[coder-settlement] stale-claim TTL not registered; automatic reclaim disabled for this root: ${
 				error instanceof Error ? error.message : String(error)
 			}`,
 		);
+		return null;
+	}
+}
+
+/**
+ * The stale-claim TTL plugin init registered for this project root. No disk
+ * read and no diagnostics, so it is safe on per-tool-call paths. A root with
+ * no registration (a process that never initialised the plugin for it — the
+ * CLI, a test — or any key failure) resolves to `null`: automatic reclaim
+ * off. Such a process cannot know which duration limit the dispatching
+ * process enforces, and an in-process claim only exists where the plugin's
+ * delegation gate ran, i.e. after init registered the root.
+ */
+function resolveCoderDispatchStaleTtlMs(directory: string): number | null {
+	try {
+		const ttlMs = staleTtlByRoot.get(canonicalRootKeyFresh(directory));
+		return ttlMs === undefined ? null : ttlMs;
+	} catch {
 		return null;
 	}
 }
@@ -1797,8 +1851,9 @@ export interface CoderSettlementWalState {
 	/**
 	 * Stale-claim TTL resolved for this project, present only when the
 	 * in-process registry holds this dispatch: milliseconds, or `null` when
-	 * automatic reclaim is disabled (coder duration unlimited or guardrails
-	 * off) and only --force releases the claim.
+	 * stale reclaim is disabled (coder duration unlimited, guardrails off, or
+	 * no TTL registered by plugin init for this root) and only --force
+	 * releases the claim.
 	 */
 	inProcessClaimTtlMs?: number | null;
 	/** A different, still-alive host process owns the dispatch. Never force-releasable from here. */
@@ -1890,7 +1945,8 @@ export async function listCoderSettlementWalStates(
  * How an in-process ownership claim was released before recovery:
  * `operator-force` — /swarm recover --force or /swarm reset-session asserted
  * no coder is running; `stale-ttl` — the claim's WAL was past the stale TTL
- * and recoverCoderSettlement reclaimed it automatically (#4199).
+ * and recoverCoderSettlement reclaimed it without --force when that recovery
+ * ran (#4199; there is no timer).
  */
 export type CoderDispatchReleaseMode = 'operator-force' | 'stale-ttl';
 
@@ -2135,6 +2191,7 @@ export const _internals = {
 	// tests inject a fixed TTL or null instead of reading real config).
 	now: (): number => Date.now(),
 	resolveDispatchStaleTtlMs: resolveCoderDispatchStaleTtlMs,
+	staleTtlByRoot,
 	withSettlementArtifactLifecycle,
 	validateSettlementLane,
 	// Test seam: owner cleanup is a mutation boundary whose failure must leave

@@ -387,6 +387,7 @@ import {
 } from './utils/provider-error-classification.js';
 import { withTimeout, withTimeoutSignal } from './utils/timeout';
 import { truncateToolOutput } from './utils/tool-output';
+import { registerCoderDispatchStaleTtl } from './workflow/coder-settlement.js';
 
 // Startup latency contract (#2670): one performance.now() capture at the end
 // of module evaluation marks the import stage. This is the only module-load
@@ -2692,6 +2693,14 @@ async function initializeOpenCodeSwarm(
 			? { ...config.guardrails, enabled: false }
 			: (config.guardrails ?? {});
 	const guardrailsConfig = GuardrailsConfigSchema.parse(guardrailsFallback);
+	// #4199 / #4200 NF2: the stale in-process coder-claim TTL is derived from
+	// THIS parsed object (the one createGuardrailsHooks enforces below), never
+	// from a later re-read of the config file, so a mid-session config edit
+	// cannot let recovery reclaim a coder the running hooks still allow.
+	// Cost: one bounded synchronous realpath of the already-warm bootstrap
+	// root plus one map write, never throws (the #3364 precedent below);
+	// no config re-read, no awaited I/O.
+	registerCoderDispatchStaleTtl(bootstrapRoot, guardrailsConfig);
 
 	// Issue #2507 (G3): dispatch protection for native task delegations.
 	// Zod defaults fill enabled/threshold/half-open/rate/burst when the
