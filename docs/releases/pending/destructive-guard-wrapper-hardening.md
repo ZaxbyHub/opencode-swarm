@@ -24,7 +24,7 @@ The destructive-command guard now reads command text hidden behind syntactic wra
     - Git's start script (a path ending in `usr/bin/start`) as `start`; any other path to a `start` is another program;
     - a `//s` word behind a cmd launcher or `start` as the `/s` Git Bash passes to cmd.exe (`"$COMSPEC" //c rd //s //q ..\x`).
 
-    Each was checked on cmd.exe or from Git Bash; the delete forms removed a real directory. A quoted command word behind a prefix (`@"rm" …`) is read without its quotes. A payload in one quoted span behind a prefix (`@cmd //c 'rd /s /q ..\x'`) is read as the command line it holds.
+    Each ran its payload on cmd.exe or from Git Bash, checked with a real directory removal or with an `echo` payload. A quoted command word behind a prefix (`@"rm" …`) is read without its quotes. A payload in one quoted span behind a prefix (`@cmd //c 'rd /s /q ..\x'`) is read as the command line it holds.
   - Every segment is peeled and unwrapped again until nothing new appears. So `if exist x cmd /c @rd /s ../outside` and `@cmd /c @mklink /J l ../x` get the verdict of the bare `rd` or `mklink`.
   - A command that nests these more than 32 steps deep, or produces more than 256 forms from one segment, is refused with one reason ("too deeply to analyse"). The gate and `/swarm guardrail explain` give the same reason.
 - **`start` switch grammar (#4082):** `start` switches are skipped in any order and number, before or after the quoted title, in any letter case, separated or glued (`start/b/wait`), with a quoted directory glued to `/d` (`/d"..\x y"`) read as part of the switch. The guard reads the `/`, `//` and `-` spellings. `/d`, `/affinity`, `/node` and `/machine` take an argument.

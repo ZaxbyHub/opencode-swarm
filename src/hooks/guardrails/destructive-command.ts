@@ -4836,7 +4836,10 @@ function dcUnwrapCrossesCmd(text: string): boolean {
 		current = inner.trim();
 	}
 	// Past the bound the layers are unread: count them as crossing cmd.exe,
-	// the stricter reading (Stage B round 5, F1 audit).
+	// the stricter reading (Stage B round 5, F1 audit). The closure calls
+	// this only after dcUnwrapWrappersBounded, which strips with the same
+	// dcStripOneWrapper under the same bound, returned without
+	// depthExceeded, so that caller never reaches this line.
 	return true;
 }
 

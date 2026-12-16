@@ -147,6 +147,13 @@ describe('F4: COMSPEC with a default, and a path with an apostrophe', () => {
 		);
 	});
 
+	test('a quoted binary must name cmd.exe in either quote', async () => {
+		// Kills: the leaf check skipped for a single-quoted binary.
+		await expectAllowed(`'/opt/tool' /c ${RD}`);
+		await expectAllowed(`'/opt/tool' /d/c ${RD}`);
+		await expectAllowed(`'C:\\Users\\x\\cmdx.exe' /c ${RD}`);
+	});
+
 	test('a double-quoted path holding an apostrophe', async () => {
 		await expectRefused(`"C:\\Users\\O'Brien\\cmd.exe" /c ${RD}`, RD_REASON);
 		await expectRefused(
