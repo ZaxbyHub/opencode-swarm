@@ -32,10 +32,14 @@ Fixes #4199. Two linked wedges are closed.
   - `guardrails.enabled` is `false`.
 - The TTL comes from the guardrails config the plugin loaded at startup, the
   same one the duration limit is enforced with, so a mid-session config edit
-  changes neither until OpenCode restarts. A project config file that cannot
-  be read or parsed is skipped for both: the user-level config applies if it
-  is valid, otherwise the defaults (a 2-hour TTL). It does not disable the
-  reclaim.
+  changes neither until OpenCode restarts.
+- If any config file, project or user-level, exists but cannot be loaded
+  (unreadable, invalid JSON, or not a JSON object), the loader resets
+  guardrails to the defaults and ignores valid guardrails in the other file.
+  The duration limit and the TTL then both use the defaults (a 2-hour TTL).
+  A file that is valid JSON but fails schema validation keeps whichever
+  guardrails values survive the loader's repair. A broken config does not by
+  itself disable the reclaim.
 - Every recovery path reclaims a stale claim: a dispatch retry,
   `update_task_status`, the `/swarm close` preflight, and
   `/swarm recover`. Each reclaim appends one `coder_settlement` `recovered`

@@ -114,11 +114,17 @@ after the TTL has passed.
   claim.
 - The TTL is computed once, at plugin startup, from the same parsed
   guardrails config the duration limit is enforced with. Editing the config
-  file mid-session changes neither until OpenCode restarts. A project config
-  file that cannot be read or parsed is skipped for both: the user-level
-  config applies if it is valid, otherwise the defaults with guardrails
-  enabled, which give the default 2-hour TTL. A broken config does **not**
-  disable reclaim.
+  file mid-session changes neither until OpenCode restarts.
+- If any config file, project or user-level, exists but cannot be loaded
+  (unreadable, not a regular file, over 100 KB, invalid JSON, or not a JSON
+  object), the loader resets the whole `guardrails` block to the defaults
+  with guardrails enabled. Valid guardrails in the other file are ignored in
+  that case. The duration limit and the TTL then both use the defaults: a
+  45-minute coder limit and a 2-hour TTL. A file that is valid JSON but fails
+  schema validation is handled differently: the loader drops the invalid
+  keys or falls back to the user-level config, and the TTL follows whichever
+  guardrails values survive. A broken config does **not** by itself disable
+  reclaim.
 - A process that never started the plugin for the project (the
   `bunx opencode-swarm run recover` CLI) holds no in-process claims and never
   stale-reclaims; the dispatching OpenCode process does.

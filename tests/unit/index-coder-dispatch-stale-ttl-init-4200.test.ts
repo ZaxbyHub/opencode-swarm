@@ -184,12 +184,48 @@ describe('real plugin boot registers the stale-claim TTL it enforces (#4200 NF2)
 	}, 60_000);
 });
 
-describe('a project config that cannot be parsed (#4200 NF1)', () => {
+describe('a config file that cannot be loaded (#4200 NF1)', () => {
+	// The user-level config lives under the suite's isolated XDG_CONFIG_HOME.
+	const userConfigFile = () =>
+		path.join(isolatedEnvRoot, 'opencode', 'opencode-swarm.json');
+	afterEach(() => {
+		fs.rmSync(userConfigFile(), { force: true });
+	});
+	function writeUserConfig(value: unknown): void {
+		fs.mkdirSync(path.dirname(userConfigFile()), { recursive: true });
+		fs.writeFileSync(userConfigFile(), JSON.stringify(value));
+	}
+
 	test('boot falls back to the defaults for the TTL too (2 h), not to disabled', async () => {
 		const dir = fixtureRoot('swarm4200-ttl-broken-');
 		writeProjectConfig(dir, '{ "guardrails": { "profiles": ');
 		await boot(dir);
 		expect(resolve(dir)).toBe(120 * MIN);
+	}, 60_000);
+
+	test('control: a valid user-level coder limit of 240 alone gives 270 min', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-user-');
+		writeUserConfig(coderLimit(240));
+		await boot(dir);
+		expect(resolve(dir)).toBe(270 * MIN);
+	}, 60_000);
+
+	test('a broken project config resets guardrails to the defaults: the valid user-level 240 is ignored, 2 h', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-user-broken-');
+		writeUserConfig(coderLimit(240));
+		writeProjectConfig(dir, '{ "guardrails": { "profiles": ');
+		await boot(dir);
+		expect(resolve(dir)).toBe(120 * MIN);
+	}, 60_000);
+
+	test('a project config that is valid JSON but fails the schema keeps the user-level 240: 270 min', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-user-invalid-');
+		writeUserConfig(coderLimit(240));
+		writeProjectConfig(dir, {
+			guardrails: { profiles: { coder: { max_duration_minutes: 'soon' } } },
+		});
+		await boot(dir);
+		expect(resolve(dir)).toBe(270 * MIN);
 	}, 60_000);
 });
 
