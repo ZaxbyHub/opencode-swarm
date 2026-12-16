@@ -9,6 +9,53 @@
 import { describe, expect, test } from 'bun:test';
 import { _internals as gateInternals } from '../../../src/hooks/phase-complete-directive-gate.js';
 
+describe('directive-gate failure classifier (#3767 request-rejection codes)', () => {
+	const transientLacedDetail =
+		'receipt authority pending re-evaluation for repaired scope — temporarily unavailable, transient, EBUSY';
+
+	test('ledger receipt_conflict maps to RECEIPT_CONFLICT ahead of detail sniffing', () => {
+		const classified = gateInternals.classifyDirectiveGateFailure({
+			ok: false,
+			code: 'receipt_conflict',
+			detail: transientLacedDetail,
+		});
+		expect(classified.failure?.code).toBe('RECEIPT_CONFLICT');
+		expect(classified.failure?.action_id).toBe('knowledge_receipt');
+		expect(classified.recovery?.kind).toBe('tool');
+		expect(classified.recovery?.action).toBe('knowledge_receipt');
+	});
+
+	test('ledger receipt_policy_rejected maps to RECEIPT_POLICY_REJECTED ahead of detail sniffing', () => {
+		const classified = gateInternals.classifyDirectiveGateFailure({
+			ok: false,
+			code: 'receipt_policy_rejected',
+			detail: transientLacedDetail,
+		});
+		expect(classified.failure?.code).toBe('RECEIPT_POLICY_REJECTED');
+		expect(classified.failure?.action_id).toBe(
+			'repair_knowledge_receipt_ledger',
+		);
+		expect(classified.recovery?.kind).toBe('tool');
+		expect(classified.recovery?.action).toBe('repair_knowledge_receipt_ledger');
+	});
+
+	test('validator-shaped rejections (reason field) classify by the same routing', () => {
+		for (const [reason, expected] of [
+			['receipt_conflict', 'RECEIPT_CONFLICT'],
+			['receipt_policy_rejected', 'RECEIPT_POLICY_REJECTED'],
+		] as const) {
+			const classified = gateInternals.classifyDirectiveGateFailure({
+				ok: false,
+				rejected: true,
+				reason,
+				detail: transientLacedDetail,
+			});
+			expect(classified.failure?.code).toBe(expected);
+			expect(classified.recovery?.kind).toBe('tool');
+		}
+	});
+});
+
 describe('directive-gate failure classifier (#2965, synthetic seam tests)', () => {
 	test('ledger-shaped conflict codes map to RECEIPT_CONFLICT ahead of detail sniffing', () => {
 		const transientLacedDetail =

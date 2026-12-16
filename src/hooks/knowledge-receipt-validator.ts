@@ -61,6 +61,13 @@ export interface ReceiptValidationContext {
 	no_relevant_knowledge: boolean;
 }
 
+/**
+ * Rejection reasons surfaced by {@link validateReceipt}. The last two are the
+ * #3767 typed ledger request-rejection codes: a whole-batch ledger rejection
+ * (conflicting immutable record, failed policy precondition, invalid payload)
+ * is cast into this union by the commit call sites, so the codes the ledger
+ * reports must be members here for that cast to stay honest.
+ */
 export type ReceiptRejectReason =
 	| 'trace_not_found'
 	| 'no_relevant_on_nonempty_trace'
@@ -75,7 +82,9 @@ export type ReceiptRejectReason =
 	| 'lock_timeout'
 	| 'store_unavailable'
 	| 'store_corrupt'
-	| 'legacy_unverifiable';
+	| 'legacy_unverifiable'
+	| 'receipt_conflict'
+	| 'receipt_policy_rejected';
 
 export type ReceiptValidationResult =
 	| {

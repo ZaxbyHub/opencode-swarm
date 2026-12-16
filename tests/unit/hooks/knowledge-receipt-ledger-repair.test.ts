@@ -133,7 +133,9 @@ describe('repairKnowledgeReceiptLedger', () => {
 		});
 		expect(blocked.ok).toBe(false);
 		if (blocked.ok) throw new Error('expected blocked live read');
-		expect(blocked.code).toBe('store_unavailable');
+		// #3767: the pending re-evaluation block is a deterministic policy
+		// state, so it reports the typed rejection code, not store_unavailable.
+		expect(blocked.code).toBe('receipt_policy_rejected');
 		expect(blocked.detail).toContain('pending re-evaluation');
 
 		const rerun = await repairKnowledgeReceiptLedger(directory, {
@@ -466,6 +468,8 @@ describe('repairKnowledgeReceiptLedger', () => {
 		});
 
 		expect(overCap.ok).toBe(false);
+		// #3767: the capacity bound is a deterministic policy rejection.
+		if (!overCap.ok) expect(overCap.code).toBe('receipt_policy_rejected');
 		expect(fs.readFileSync(quarantine, 'utf8')).toBe(preserved);
 		expect(fs.readFileSync(journal, 'utf8')).toBe(corruptBefore);
 	});

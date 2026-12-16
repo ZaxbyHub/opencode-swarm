@@ -80,7 +80,12 @@ test('executeRepairKnowledgeReceiptLedger rejects a generic repair reason withou
 		directory,
 	);
 
-	expect(result).toMatchObject({ success: false, code: 'store_unavailable' });
+	// #3767: the generic-reason precondition is a deterministic policy
+	// rejection, not a store failure.
+	expect(result).toMatchObject({
+		success: false,
+		code: 'receipt_policy_rejected',
+	});
 });
 
 test('executeRepairKnowledgeReceiptLedger rejects a non-architect runtime caller', async () => {

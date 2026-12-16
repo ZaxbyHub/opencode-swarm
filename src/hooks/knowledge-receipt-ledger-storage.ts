@@ -36,10 +36,33 @@ export interface ReceiptLedgerPaths {
 	linkPointer: string;
 }
 
+/**
+ * #3767 (census site class): typed codes for deterministic request rejections
+ * emitted by the ledger's policy/validation layer. A request rejection is a
+ * permanent outcome of the request itself — a conflicting immutable record, a
+ * failed precondition, an invalid payload — so it must never ride the
+ * retry-inviting `store_unavailable` store channel (AGENTS.md invariant 9).
+ * `receipt_conflict` means recorded authority disagrees with the filing
+ * (remedy: re-file with the recorded identity); `receipt_policy_rejected`
+ * means the operation is disallowed as filed (retrying the identical request
+ * fails forever).
+ */
+export type ReceiptRequestRejectionCode =
+	| 'receipt_conflict'
+	| 'receipt_policy_rejected';
+
+/**
+ * Error codes carried across the ledger lock boundary. The three base codes
+ * are store conditions (infrastructure/correctness); the request-rejection
+ * codes are deterministic request outcomes. Genuine I/O failures stay on
+ * `store_unavailable` — only the policy/validation/conflict sites use the
+ * rejection codes.
+ */
 export type ReceiptStoreErrorCode =
 	| 'lock_timeout'
 	| 'store_unavailable'
-	| 'store_corrupt';
+	| 'store_corrupt'
+	| ReceiptRequestRejectionCode;
 
 export class ReceiptStoreError extends Error {
 	constructor(

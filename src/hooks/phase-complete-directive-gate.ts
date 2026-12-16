@@ -22,6 +22,7 @@ import {
 	queryLiveMemberships,
 	type ReceiptEmptyTraceConflictCode,
 	type ReceiptMembership,
+	type ReceiptRequestRejectionCode,
 	type ReceiptUnavailable,
 	validateAndCommitTerminalBatch,
 } from './knowledge-receipt-ledger.js';
@@ -36,6 +37,7 @@ export type DirectiveGateFailureCode =
 	| 'RECEIPT_PERMISSION'
 	| 'RECEIPT_TRANSIENT'
 	| 'RECEIPT_CONFLICT'
+	| 'RECEIPT_POLICY_REJECTED'
 	| 'RECEIPT_STORE_UNAVAILABLE';
 
 /**
@@ -54,6 +56,50 @@ const EMPTY_TRACE_CONFLICT_CODE_RECORD: Record<
 };
 const EMPTY_TRACE_CONFLICT_CODES: ReadonlySet<string> = new Set(
 	Object.keys(EMPTY_TRACE_CONFLICT_CODE_RECORD),
+);
+
+/**
+ * #3767: the ledger's typed request-rejection codes are PERMANENT — a
+ * deterministic conflict or policy rejection never indicates store
+ * unavailability and never warrants a retry. The Record keys must stay
+ * exhaustive with `ReceiptRequestRejectionCode` — adding a third code to the
+ * ledger union without listing it here is a compile error, so the permanent
+ * routing can never silently miss one. `receipt_conflict` joins the #2965
+ * RECEIPT_CONFLICT bucket (recovery: re-file with the recorded identity);
+ * `receipt_policy_rejected` names a failed precondition or policy state whose
+ * remedy runs through the repair tool (the repair re-evaluation flow clears
+ * the pending-re-evaluation block). Both arms run before every detail-string
+ * heuristic, so a transient-sounding rejection detail can never reach
+ * RECEIPT_TRANSIENT, and they accept both the ledger shape (`code`) and the
+ * validator's rejection shape (`reason`).
+ */
+const REQUEST_REJECTION_ROUTING: Record<
+	ReceiptRequestRejectionCode,
+	{
+		failure: {
+			code: DirectiveGateFailureCode;
+			action_id: NonNullable<DirectiveGateResult['failure']>['action_id'];
+		};
+		recovery: NonNullable<DirectiveGateResult['recovery']>;
+	}
+> = {
+	receipt_conflict: {
+		failure: { code: 'RECEIPT_CONFLICT', action_id: 'knowledge_receipt' },
+		recovery: { kind: 'tool', action: 'knowledge_receipt' },
+	},
+	receipt_policy_rejected: {
+		failure: {
+			code: 'RECEIPT_POLICY_REJECTED',
+			action_id: 'repair_knowledge_receipt_ledger',
+		},
+		recovery: {
+			kind: 'tool',
+			action: 'repair_knowledge_receipt_ledger',
+		},
+	},
+};
+const REQUEST_REJECTION_CODES: ReadonlySet<string> = new Set(
+	Object.keys(REQUEST_REJECTION_ROUTING),
 );
 
 export interface DirectiveGateResult {
@@ -144,6 +190,14 @@ function classifyDirectiveGateFailure(
 				},
 				recovery: { kind: 'tool', action: 'knowledge_receipt' },
 			};
+		}
+		// #3767: ledger request-rejection codes route to their permanent
+		// buckets here — ahead of the store arms and every detail-string
+		// heuristic (see REQUEST_REJECTION_ROUTING above).
+		if (typedCode !== undefined && REQUEST_REJECTION_CODES.has(typedCode)) {
+			return REQUEST_REJECTION_ROUTING[
+				typedCode as ReceiptRequestRejectionCode
+			];
 		}
 		if (failure.code === 'store_corrupt') {
 			return {
