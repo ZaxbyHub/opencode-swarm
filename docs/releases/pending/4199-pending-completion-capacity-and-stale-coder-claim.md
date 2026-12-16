@@ -1,0 +1,78 @@
+# A full pending-completion store and a lost coder completion no longer wedge a project
+
+## What
+
+Fixes #4199. Two linked wedges are closed.
+
+**The pending-completion store no longer stays full forever.**
+
+- When the store (`.swarm/pending-completions/`, 64 entries) is full, a new
+  capture first reaps two kinds of entry:
+  - corrupt entries, audited as `corrupt-discarded` as before;
+  - entries parked more than 24 hours away from the capture time, in either
+    direction, so a future-dated entry from clock skew also counts. These are
+    audited as `stale-reaped` with `reason: "max-age"`, the child and parent
+    session ids, `receivedAt` and `attempts`.
+- Below capacity, nothing is reaped by age. Entries whose apply attempts are
+  exhausted are kept, because they may still be the only replay copy of a live
+  completion.
+
+**A lost coder completion no longer blocks its task until someone runs
+`/swarm recover --force`.**
+
+- A coder dispatch's in-process ownership claim is now reclaimed
+  automatically once its settlement WAL is older than the stale-claim TTL:
+  - the TTL is the larger of 2 hours and the longest coder
+    `guardrails` `max_duration_minutes` plus 30 minutes;
+  - with the default 45-minute coder limit, the TTL is 2 hours.
+- Automatic reclaim is **off** in these cases, and only `--force` releases
+  the claim:
+  - any coder profile sets `max_duration_minutes` to `0` (unlimited);
+  - `guardrails.enabled` is `false`;
+  - the config cannot be loaded.
+- Every recovery path reclaims a stale claim: a dispatch retry,
+  `update_task_status`, the `/swarm close` preflight, and
+  `/swarm recover`. Each reclaim appends one `coder_settlement` `recovered`
+  event to `.swarm/events.jsonl`, with `stage: "ownership-release"`,
+  `mode: "stale-ttl"`, `ageMs` and `ttlMs`. An operator `--force` release is
+  recorded with `mode: "operator-force"`.
+- A claim held by another live OpenCode process is never reclaimed.
+
+**Operator surfaces describe the new behaviour.**
+
+- `/swarm recover` shows an automatic reclaim separately from a `--force`
+  release.
+- For a claim that is still fresh, it says when the claim will be reclaimed,
+  or that automatic reclaim is disabled.
+- `/swarm diagnose` classifies a stale in-process claim as `stale`, so it
+  agrees with `/swarm recover`.
+- Epic start and close treat a stale claim like a settlement whose owning
+  process is gone.
+
+## Why
+
+In the incident that prompted this (2026-12-15), one subagent wave left 64
+completions in the store. None of them was ever reconciled, so for days
+every later background completion was refused with
+`capture-refused reason=capacity`. One of the refused completions was a
+coder's. Its settlement WAL and in-process claim were therefore never
+released. Every later dispatch of that task then failed with
+`CODER_DISPATCH_IN_PROGRESS`.
+
+## Migration
+
+None.
+
+## Caveats
+
+- If your coders legitimately run longer than the TTL, raise the coder
+  `max_duration_minutes`, or set it to `0` to turn automatic reclaim off.
+  Otherwise, a coder that is still running when its claim is reclaimed will
+  report `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT` when it finishes, exactly as
+  after `--force`.
+- The 30-minute margin is a heuristic. The duration limit is checked only at
+  the coder's next tool call, so a coder in the middle of one long call can
+  overrun it.
+- At capacity, an entry older than 24 hours is reaped even if its delegation
+  row is still technically live. This is a deliberate trade-off: keeping the
+  entry would refuse every newer completion instead.
