@@ -174,7 +174,7 @@ Generated from `PluginConfigSchema` (`src/config/schema.ts`) - do not edit insid
 | `gates` | object | — | Quality gate configuration (v6.9 anti-slop features). | src/config/loader.ts:sanitizeGatesConfig (+2) |
 | `context_budget` | object | — | Context budget thresholds. | src/hooks/context-budget.ts:createContextBudgetHandler (+3) |
 | `pricing` | object | — | Token/cost estimation fallback table. Provider-reported cost wins when present; entries only estimate from usage tokens when reports omit cost. | src/background/delegation-lifecycle.ts:emitDelegationCostObservation (+3) |
-| `guardrails` | object | — | Loop containment and safety guardrails: tool-call caps, denial tracking, destructive-command blocking, shell audit. | src/config/loader.ts:buildConfigWithMeta (+3) |
+| `guardrails` | object | — | Loop containment and safety guardrails: tool-call caps, denial tracking, destructive-command blocking, shell audit. | src/config/loader.ts:buildConfigWithMeta (+4) |
 | `watchdog` | object | — | Scope-guard and delegation-ledger watchdog settings. | src/hooks/pr-workflow-gate.ts:evaluateLaneLivenessWatchdogEscalation (+2) |
 | `self_review` | object | — | Advisory self-review after coder delegation. | src/index.ts:initializeOpenCodeSwarm (+1) |
 | `auto_review` | object | — | Opt-in execution-diff review by the reviewer model in a fresh ephemeral session at task/phase boundaries. | src/agents/index.ts:createSwarmAgents (+3) |
