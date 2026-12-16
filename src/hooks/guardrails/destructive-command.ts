@@ -4623,7 +4623,7 @@ function dcCommandLevelJunctionOptions(
  */
 export const DC_PREFIX_CLOSURE_MAX_STEPS = 32;
 /** Bound on distinct products the closure derives from one root segment. */
-export const DC_PREFIX_CLOSURE_MAX_ITEMS = 256;
+const DC_PREFIX_CLOSURE_MAX_ITEMS = 256;
 /** The refusal the gate and explain both give when a closure bound is hit. */
 export const DC_PREFIX_CLOSURE_REASON =
 	'BLOCKED: command nests statement prefixes and shell wrappers (`@`, `if`, `for`, `start`, redirects, `cmd /c`, bash groups) too deeply to analyse — rejecting for safety';
@@ -4652,7 +4652,13 @@ export const DC_CMD_LAUNCHER_UNREAD_REASON =
  * keeps the unresolved reading it had before the expansion existed.
  */
 export const DC_FOR_LOOP_EXPANSION_MAX_COPIES = DC_PREFIX_CLOSURE_MAX_ITEMS;
-/** Bound on the characters those copies add (list words times body length). */
+/**
+ * Bound on the characters of those copies after substitution: each copy is
+ * its body with every `$NAME` / `${NAME}` replaced by one list word. The
+ * total is computed before any copy is built (PR #4160 round 8: counting
+ * list words times the unsubstituted body let a 3,000-character word and
+ * 3,000 references build a 9,000,005-character segment).
+ */
 export const DC_FOR_LOOP_EXPANSION_MAX_CHARS = 16_384;
 /** A list word bash leaves as it is: no expansion, quoting, glob or brace. */
 const DC_FOR_LOOP_LITERAL_WORD = /^[A-Za-z0-9_.:@%+,/-]+$/;
@@ -4688,10 +4694,11 @@ const DC_FOR_LOOP_BODY_KEYWORDS = new Set([
 	'coproc',
 ]);
 /**
- * Text the reading does not follow: escapes, command and process
- * substitution, subshells and groups, comments, heredocs and `$[ ]`.
+ * Text the reading does not follow anywhere in the command, comments
+ * included: escapes, command and process substitution, heredocs and `$[ ]`.
+ * Parentheses and `#` are read by {@link dcForLoopReadableText}.
  */
-const DC_FOR_LOOP_UNREAD_TEXT = /[\\`#()]|<<|\$\[/;
+const DC_FOR_LOOP_UNREAD_TEXT = /[\\`]|<<|\$[[(]|[<>]\(/;
 /**
  * A word that can change a loop variable's value anywhere in the command:
  * code it runs or defines (`eval`, `source`, `.`, `alias`, `trap`,
@@ -4710,6 +4717,78 @@ const DC_FOR_LOOP_BODY_REBINDING_WORD =
 	/(?<![\w.-])(?:export|readonly|let|read|mapfile|readarray|printf|getopts|unset)(?![\w-])/;
 
 /**
+ * `source` with what bash does not run as command text blanked, character
+ * for character so every offset still points at the same place: a comment
+ * (an unquoted `#` that starts a word, up to the line end) and one outer
+ * subshell pair, `( … )`, whose `(` starts a statement and whose `)` ends
+ * one. A `#` inside quotes or a word (`"#1"`, `a#b`, `$#`) is a plain
+ * character. Null when the text holds anything else this reading does not
+ * follow: a parenthesis in quotes, after a `<` / `>`, or beside a `#`, a
+ * second pair, or a pair that does not wrap whole statements (`((`, `$(`,
+ * `<(`, `arr=(…)`, `do (…)`, `f() (…)`, case patterns). PR #4160 round 8.
+ */
+function dcForLoopReadableText(
+	source: string,
+): { text: string; open: number; close: number } | null {
+	const out = source.split('');
+	const startsWord = (c: string | undefined) =>
+		c === undefined ||
+		c === ' ' ||
+		c === '\t' ||
+		c === ';' ||
+		c === '&' ||
+		c === '|' ||
+		c === '\n';
+	let open = -1;
+	let close = -1;
+	for (let i = 0; i < source.length; i += 1) {
+		const c = source[i];
+		if (c === "'" || c === '"') {
+			const end = source.indexOf(c, i + 1);
+			if (end < 0) return null;
+			const parenAt = source.slice(i + 1, end).search(/[()]/);
+			if (parenAt >= 0) return null;
+			i = end;
+			continue;
+		}
+		if (c === '#') {
+			const prev = source[i - 1];
+			if (startsWord(prev)) {
+				const lineEnd = source.indexOf('\n', i);
+				const end = lineEnd < 0 ? source.length : lineEnd;
+				for (let j = i; j < end; j += 1) out[j] = ' ';
+				i = end - 1;
+				continue;
+			}
+			if (prev === '<' || prev === '>' || prev === '(' || prev === ')') {
+				return null;
+			}
+			continue;
+		}
+		if (c === '(') {
+			if (open >= 0) return null;
+			open = i;
+		} else if (c === ')') {
+			if (open < 0 || close >= 0) return null;
+			close = i;
+		}
+	}
+	if (open >= 0) {
+		if (close < 0) return null;
+		const separator = (c: string | undefined) =>
+			c === undefined || c === ';' || c === '&' || c === '|' || c === '\n';
+		let before = open - 1;
+		while (out[before] === ' ' || out[before] === '\t') before -= 1;
+		let after = close + 1;
+		while (out[after] === ' ' || out[after] === '\t') after += 1;
+		if (!separator(out[before]) || !separator(out[after])) return null;
+		out[open] = ' ';
+		out[close] = ' ';
+	}
+	return { text: out.join(''), open, close };
+}
+
+/**
  * The bash `for NAME in WORDS; do BODY; done` loops of `text` whose variable
  * is resolvable, and the body statements they run. A variable is resolvable
  * when its list is plain literal words (no `$`, glob, brace, quote or
@@ -4718,8 +4797,11 @@ const DC_FOR_LOOP_BODY_REBINDING_WORD =
  * the command is the loop head or a `$NAME` / `${NAME}` (outside single
  * quotes) inside that loop's body, the body holds no builtin that can
  * assign it indirectly ({@link DC_FOR_LOOP_BODY_REBINDING_WORD}), and the
- * command holds no escape, substitution, subshell, group, comment, heredoc
- * or {@link DC_FOR_LOOP_REBINDING_WORD}. A body holding another loop or a `case`
+ * command holds no escape, substitution, group, heredoc or
+ * {@link DC_FOR_LOOP_REBINDING_WORD}. Comments and one outer subshell pair
+ * are read as blanks ({@link dcForLoopReadableText}); the name and
+ * rebinding checks still read the text they blank, so a `$NAME` in a
+ * comment after `done` leaves the name unresolved. A body holding another loop or a `case`
  * is not read, so a nested loop's outer variable stays unresolved, and
  * `while` / `select` loops (whose values come from input) are never read.
  *
@@ -4731,16 +4813,19 @@ const DC_FOR_LOOP_BODY_REBINDING_WORD =
  * {@link DC_FOR_LOOP_EXPANSION_MAX_CHARS}; past them a loop is not expanded
  * and its variable is not resolvable. PR #4160 round 7b.
  */
-function dcLiteralForLoopExpansion(text: string): {
+function dcLiteralForLoopExpansion(source: string): {
 	segments: { name: string; segment: string }[];
 	vars: Set<string>;
 } {
 	const none = { segments: [], vars: new Set<string>() };
-	if (!/(?:^|[\s;&|])for\s/.test(text)) return none;
-	if (DC_FOR_LOOP_UNREAD_TEXT.test(text)) return none;
-	if (DC_FOR_LOOP_REBINDING_WORD.test(text)) return none;
-	if (/[{}]/.test(text.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '')))
+	if (!/(?:^|[\s;&|(])for\s/.test(source)) return none;
+	if (DC_FOR_LOOP_UNREAD_TEXT.test(source)) return none;
+	if (DC_FOR_LOOP_REBINDING_WORD.test(source)) return none;
+	if (/[{}]/.test(source.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '')))
 		return none;
+	const readable = dcForLoopReadableText(source);
+	if (readable === null) return none;
+	const { text, open, close } = readable;
 
 	// Tokens: words (quotes kept inside the word) and the operator characters.
 	const isBlank = (c: string) => c === ' ' || c === '\t';
@@ -4858,11 +4943,20 @@ function dcLiteralForLoopExpansion(text: string): {
 		const bodyStart = (tokens[bodyFirst] as { start: number }).start;
 		if (
 			DC_FOR_LOOP_BODY_REBINDING_WORD.test(
-				text.slice(bodyStart, beforeDone.start),
+				source.slice(bodyStart, beforeDone.start),
 			)
 		) {
 			unresolvable.add(name);
 			continue;
+		}
+		const doneEnd = (tokens[done] as { start: number }).start + 4;
+		// a subshell pair wraps a loop whole or not at all
+		if (
+			open >= 0 &&
+			!(open < head.start && doneEnd <= close) &&
+			!(doneEnd <= open || head.start > close)
+		) {
+			return none;
 		}
 		loops.push({
 			name,
@@ -4876,12 +4970,14 @@ function dcLiteralForLoopExpansion(text: string): {
 
 	// Every use of a loop name must be a loop head or a `$NAME` / `${NAME}`
 	// inside that loop's body, outside single quotes. Loop bodies hold no
-	// other loop, so they are disjoint and in order.
+	// other loop, so they are disjoint and in order. The scan reads the text
+	// before comments were blanked: a use in a comment outside the body
+	// leaves the name unresolved.
 	const loopNames = new Set(loops.map((l) => l.name));
 	const heads = new Map(loops.map((l) => [l.nameStart, l.name]));
 	let loopAt = 0;
 	let quoteAt = 0;
-	for (const match of text.matchAll(
+	for (const match of source.matchAll(
 		/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)|[A-Za-z_][A-Za-z0-9_]*/g,
 	)) {
 		const at = match.index ?? 0;
@@ -4903,7 +4999,7 @@ function dcLiteralForLoopExpansion(text: string): {
 		}
 		const loop = loops[loopAt];
 		if (
-			text[at - 1] === '$' ||
+			source[at - 1] === '$' ||
 			(quote !== undefined && quote[0] < at && at < quote[1]) ||
 			loop === undefined ||
 			loop.bodyStart > at ||
@@ -4916,13 +5012,27 @@ function dcLiteralForLoopExpansion(text: string): {
 	const segments: { name: string; segment: string }[] = [];
 	let copies = 0;
 	let chars = 0;
-	const expanded: { loop: Loop; body: string; statements: number }[] = [];
+	const expanded: { loop: Loop; body: string; reference: RegExp }[] = [];
 	for (const loop of loops) {
 		if (unresolvable.has(loop.name)) continue;
 		const body = text.slice(loop.bodyStart, loop.bodyEnd);
-		const statements = dcSplitSegments(body).length;
-		copies += loop.words.length * statements;
-		chars += loop.words.length * body.length;
+		const reference = new RegExp(
+			`\\$\\{${loop.name}\\}|\\$${loop.name}(?![A-Za-z0-9_])`,
+			'g',
+		);
+		let references = 0;
+		let referenceChars = 0;
+		for (const match of body.matchAll(reference)) {
+			references += 1;
+			referenceChars += match[0].length;
+		}
+		let wordChars = 0;
+		for (const word of loop.words) wordChars += word.length;
+		copies += loop.words.length * dcSplitSegments(body).length;
+		// the copies' length after substitution, before any copy is built
+		chars +=
+			loop.words.length * (body.length - referenceChars) +
+			references * wordChars;
 		if (
 			copies > DC_FOR_LOOP_EXPANSION_MAX_COPIES ||
 			chars > DC_FOR_LOOP_EXPANSION_MAX_CHARS
@@ -4930,16 +5040,12 @@ function dcLiteralForLoopExpansion(text: string): {
 			unresolvable.add(loop.name);
 			continue;
 		}
-		expanded.push({ loop, body, statements });
+		expanded.push({ loop, body, reference });
 	}
 	const vars = new Set<string>();
-	for (const { loop, body } of expanded) {
+	for (const { loop, body, reference } of expanded) {
 		if (unresolvable.has(loop.name)) continue;
 		vars.add(loop.name);
-		const reference = new RegExp(
-			`\\$\\{${loop.name}\\}|\\$${loop.name}(?![A-Za-z0-9_])`,
-			'g',
-		);
 		for (const word of loop.words) {
 			const substituted = body.replace(reference, () => word);
 			for (const segment of dcSplitSegments(substituted)) {

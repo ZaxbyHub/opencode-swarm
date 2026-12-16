@@ -14,9 +14,11 @@
  * the name is used outside its loop body or assigned (`c=…`, `read c`), when
  * the loop body holds a word that can assign it indirectly (`read`,
  * `printf -v`, `export`, …), when the command holds `eval`, `source`,
- * `declare`, `IFS`, an escape, substitution, subshell, group, comment or
- * heredoc, when the body holds another loop or a `case`, and past the
- * expansion bound. Only a `$NAME` written in the subcommand position counts:
+ * `declare`, `IFS`, an escape, substitution, group or heredoc, or a
+ * parenthesis other than one outer subshell pair, when the body holds
+ * another loop or a `case`, and past the expansion bound. Comments and that
+ * subshell pair are read since round 8 (cmd-launcher-round8-loop-comments-
+ * subshells.test.ts). Only a `$NAME` written in the subcommand position counts:
  * `x=$c; bunx opencode-swarm run $x` stays unresolved. `while` and `select`
  * loops take their values from input and are never read this way.
  *
@@ -125,14 +127,8 @@ const ROWS: [string, string, RegExp?][] = [
 	['for c in build; do npm run $c$X; done', 'BBAA|B', UNRESOLVABLE],
 	// a top-level `$X` subcommand next to a resolved loop: main BBAA|B
 	['for c in build; do npm run $c; done; npm run $X', 'BBAA|B', UNRESOLVABLE],
-	// text the reading does not follow, still refused where main allowed it:
-	// a command substitution, a comment, a subshell (main AAAA|A, r6 BBAA|B)
-	['for c in build test; do npm run $c; done # all', 'BBAA|B', UNRESOLVABLE],
-	[
-		'(cd web && for c in build test; do npm run $c; done)',
-		'BBAA|B',
-		UNRESOLVABLE,
-	],
+	// a command substitution anywhere: still refused where main allowed it
+	// (main AAAA|A, r6 BBAA|B)
 	['for c in build; do npm run $c; done; echo `date`', 'BBAA|B', UNRESOLVABLE],
 	// the raw text must resolve the name too: NFKC folds a fullwidth `ｃ`
 	// (not a bash name; bash refuses the loop) to `c`. Explain refuses the
@@ -259,10 +255,16 @@ describe('the expansion bound', () => {
 		);
 	});
 	test(`the copies add at most ${DC_FOR_LOOP_EXPANSION_MAX_CHARS} characters`, async () => {
-		// two words times a body of 10 + 2k characters (short arguments: a
-		// word over 4096 characters is refused before any parsing)
+		// the copies `npm run build a a …` and `npm run test a a …`, after
+		// substitution (short arguments: a word over 4096 characters is
+		// refused before any parsing)
 		const body = (k: number) => `npm run $c${' a'.repeat(k)}`;
-		const k = (DC_FOR_LOOP_EXPANSION_MAX_CHARS / 2 - 10) / 2;
+		const copies = (k: number) =>
+			`npm run build${' a'.repeat(k)}`.length +
+			`npm run test${' a'.repeat(k)}`.length;
+		const k = Math.floor((DC_FOR_LOOP_EXPANSION_MAX_CHARS - copies(0)) / 4);
+		expect(copies(k)).toBeLessThanOrEqual(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
+		expect(copies(k + 1)).toBeGreaterThan(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
 		await expectCells(`for c in build test; do ${body(k)}; done`, 'AAAA|A');
 		await expectCells(
 			`for c in build test; do ${body(k + 1)}; done`,

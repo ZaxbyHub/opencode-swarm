@@ -179,3 +179,25 @@ describe('the gate on long separator and blank runs', () => {
 		}, 600_000);
 	}
 });
+
+describe('the gate on a long loop word with many references', () => {
+	// PR #4160 round 8: the literal `for` loop bound counted the template, so
+	// an n-character word and n references built n * n characters of copies
+	// (4,000 and 4,000 took 9.1 s at the gate, 0.88 s at main). The
+	// references are glued in words of 1,000 (under the 4,096-character word
+	// limit): many separate `$c` words take superlinear time at the gate at
+	// main too, which would hide the step this checks.
+	test('takes time linear in its length', async () => {
+		const references = (n: number) =>
+			Array.from({ length: Math.ceil(n / 1_000) }, (_, i) =>
+				'$c'.repeat(Math.min(1_000, n - i * 1_000)),
+			).join(' ');
+		const shape = (n: number) =>
+			`for c in ${'w'.repeat(n)}; do echo ${references(n)}; done`;
+		const result = await measureLinearRatio(
+			(n) => gate('bash', shape(n), false),
+			{ start: 125, max: 250, overhead: 1, factor: 16, floorMs: 100 },
+		);
+		expect(result.ratio).toBeLessThan(result.limit);
+	}, 600_000);
+});
