@@ -6,11 +6,13 @@
  * for days, because the capacity branch only reaped corrupt files and the
  * row-driven reconcile never ran for the stranded children).
  *
- * The capture path must reap entries that are entry-locally provably dead —
- * corrupt files (pre-existing), attempt-exhausted entries (the reconcile
- * pass skips them forever) and entries older than the max-entry-age cap
- * (older than any delegation can still be applied) — before refusing a
- * fresh capture. Fresh valid entries are never reaped by capacity pressure.
+ * At capacity, the capture path reaps entries that are dead by entry-local
+ * evidence — corrupt files (audited `corrupt-discarded`) and entries parked
+ * more than the max-entry-age cap away from the capture instant, in either
+ * direction (audited `stale-reaped`) — before refusing a fresh capture.
+ * Fresh valid entries are never reaped, and neither are attempt-exhausted
+ * ones: the reconcile still re-applies those while their row is live, so
+ * each may be the only replay copy (#4200 review F4).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -75,24 +77,29 @@ async function park(
 	});
 }
 
-function reapEvents(directory: string): Array<{ reason?: string }> {
+type PendingEvent = {
+	type?: string;
+	action?: string;
+	reason?: string;
+	childSessionId?: string;
+	parentSessionId?: string;
+	receivedAt?: string;
+	attempts?: number;
+};
+
+function pendingEvents(directory: string, action: string): PendingEvent[] {
 	const file = path.join(directory, '.swarm', 'events.jsonl');
 	if (!fs.existsSync(file)) return [];
 	return fs
 		.readFileSync(file, 'utf8')
 		.split('\n')
 		.filter(Boolean)
-		.map(
-			(line) =>
-				JSON.parse(line) as {
-					type?: string;
-					action?: string;
-					reason?: string;
-				},
-		)
-		.filter(
-			(e) => e.type === 'pending_completion' && e.action === 'stale-reaped',
-		);
+		.map((line) => JSON.parse(line) as PendingEvent)
+		.filter((e) => e.type === 'pending_completion' && e.action === action);
+}
+
+function reapEvents(directory: string): PendingEvent[] {
+	return pendingEvents(directory, 'stale-reaped');
 }
 
 function captureRefusedCount(directory: string): number {
@@ -124,7 +131,7 @@ describe('pending-completions capacity-time stale reaping (2026-12-15 field inci
 		cleanup();
 	});
 
-	test('corrupt, exhausted and max-age entries are reaped to free capacity; the fresh capture lands', async () => {
+	test('corrupt and max-age entries are reaped to free capacity; a fresh exhausted entry is retained; the capture lands', async () => {
 		const realMax = pendingCompletionsInternals.maxEntries;
 		const realAge = pendingCompletionsInternals.maxEntryAgeMs;
 		pendingCompletionsInternals.maxEntries = 3;
@@ -133,11 +140,10 @@ describe('pending-completions capacity-time stale reaping (2026-12-15 field inci
 			fs.mkdirSync(path.dirname(entryPath(directory, CHILD_A)), {
 				recursive: true,
 			});
-			// (a) corrupt file — the pre-existing reap class.
+			// (a) corrupt file — audited as corrupt-discarded, not stale-reaped.
 			fs.writeFileSync(entryPath(directory, CHILD_A), 'not json');
-			// (b) attempt-exhausted but fresh: the reconcile pass skips these
-			// forever (attempts >= maxAttempts), so only the capacity reap
-			// can ever remove them.
+			// (b) attempt-exhausted but fresh: the reconcile still re-applies
+			// it while its row is live, so it is the replay copy — RETAINED.
 			writeEntryFile(
 				directory,
 				CHILD_B,
@@ -150,17 +156,75 @@ describe('pending-completions capacity-time stale reaping (2026-12-15 field inci
 			expect(await park(directory, NEW_CHILD, NOW)).toBe(true);
 
 			const remaining = await listPendingCompletions(directory);
-			expect(remaining.map((e) => e.childSessionId)).toEqual([NEW_CHILD]);
-
-			const reasons = reapEvents(directory)
-				.map((e) => e.reason)
-				.sort();
-			expect(reasons).toEqual(
-				['attempts-exhausted', 'corrupt', 'max-age'].sort(),
+			expect(remaining.map((e) => e.childSessionId).sort()).toEqual(
+				[CHILD_B, NEW_CHILD].sort(),
 			);
+
+			// Exactly one stale-reaped event, carrying the entry identity.
+			expect(reapEvents(directory)).toEqual([
+				expect.objectContaining({
+					reason: 'max-age',
+					childSessionId: CHILD_C,
+					parentSessionId: PARENT,
+					receivedAt: new Date(NOW - 25 * 60 * 60_000).toISOString(),
+					attempts: 0,
+				}),
+			]);
+			// The corrupt file keeps its own audit action, emitted once (the
+			// capacity path scans the directory a single time).
+			expect(pendingEvents(directory, 'corrupt-discarded')).toEqual([
+				expect.objectContaining({
+					childSessionId: CHILD_A,
+					reason: 'unparseable-or-schema-invalid',
+				}),
+			]);
 		} finally {
 			pendingCompletionsInternals.maxEntries = realMax;
 			pendingCompletionsInternals.maxEntryAgeMs = realAge;
+		}
+	});
+
+	test('a future-dated entry past the cap is reaped; one inside the cap is not (absolute age)', async () => {
+		const realMax = pendingCompletionsInternals.maxEntries;
+		const realAge = pendingCompletionsInternals.maxEntryAgeMs;
+		pendingCompletionsInternals.maxEntries = 2;
+		pendingCompletionsInternals.maxEntryAgeMs = 24 * 60 * 60_000;
+		try {
+			// Clock skew: parked 25 h in the future relative to this capture.
+			writeEntryFile(directory, CHILD_A, NOW + 25 * 60 * 60_000, 0);
+			// 23 h in the future: inside the cap, must survive.
+			writeEntryFile(directory, CHILD_B, NOW + 23 * 60 * 60_000, 0);
+
+			expect(await park(directory, NEW_CHILD, NOW)).toBe(true);
+			const remaining = await listPendingCompletions(directory);
+			expect(remaining.map((e) => e.childSessionId).sort()).toEqual(
+				[CHILD_B, NEW_CHILD].sort(),
+			);
+			expect(reapEvents(directory).map((e) => e.childSessionId)).toEqual([
+				CHILD_A,
+			]);
+		} finally {
+			pendingCompletionsInternals.maxEntries = realMax;
+			pendingCompletionsInternals.maxEntryAgeMs = realAge;
+		}
+	});
+
+	test('a full store of attempt-exhausted entries is not reaped: the capture is refused', async () => {
+		const realMax = pendingCompletionsInternals.maxEntries;
+		pendingCompletionsInternals.maxEntries = 2;
+		try {
+			const max = pendingCompletionsInternals.maxAttempts;
+			writeEntryFile(directory, CHILD_A, NOW - 1000, max);
+			writeEntryFile(directory, CHILD_B, NOW - 2000, max);
+			expect(await park(directory, NEW_CHILD, NOW)).toBe(false);
+			const remaining = await listPendingCompletions(directory);
+			expect(remaining.map((e) => e.childSessionId).sort()).toEqual(
+				[CHILD_A, CHILD_B].sort(),
+			);
+			expect(reapEvents(directory)).toHaveLength(0);
+			expect(captureRefusedCount(directory)).toBe(1);
+		} finally {
+			pendingCompletionsInternals.maxEntries = realMax;
 		}
 	});
 
