@@ -117,6 +117,26 @@ const KEYWORD_ROWS: ReadonlyArray<string> = [
 	'if exist x c^md /c copy a ..\\o',
 ];
 
+/**
+ * Upper-case heads. A lower-case `if` or `for` without `then`/`done` is also
+ * a bash parse error, which the gate refuses on its own, so a lower-case row
+ * cannot show that the grammar read the head. Bash reads `IF` and `FOR` as
+ * ordinary words, so only the destructive arms can block these.
+ */
+const UPPER_CASE_ROWS: ReadonlyArray<string> = [
+	`IF ${LONG_CONDITION} rd /s /q ..\\outside-x`,
+	`@IF ${LONG_CONDITION} rd /s /q ..\\outside-x`,
+	'IF EXIST x^ y rd /s /q ..\\outside-x',
+	'IF EXIST x^,y rd /s /q ..\\outside-x',
+	'IF EXIST x^ y mklink /J l ..\\outside-x',
+	'IF a^=b==a^=b rd /s /q ..\\outside-x',
+	'IF ex^ist x rd /s /q ..\\outside-x',
+	'IF ^/i a==A rd /s /q ..\\outside-x',
+	'IF n^ot a==b rd /s /q ..\\outside-x',
+	'FOR %i in (a) d^o rd /s /q ..\\outside-x',
+	'IF EXIST x >a^ b rd /s /q ..\\outside-x',
+];
+
 /** Past the candidate bound: refused with the unread-head reason. */
 const UNREAD_ROWS: ReadonlyArray<string> = [
 	// rd is the ninth token after `if`; main and 23a78e952: AABB
@@ -124,6 +144,9 @@ const UNREAD_ROWS: ReadonlyArray<string> = [
 	'cmd /c if zz a b c d e f g h i rd /s /q ..\\outside-x',
 	// a ninth `do` after an unread `for` head
 	`cmd /c for %i in a ${'do '.repeat(9)}rd /s /q ..\\outside-x`,
+	// the same bound with upper-case heads (no bash parse refusal)
+	'IF zz a b c d rd /s /q ..\\outside-x',
+	`FOR %i in a ${'do '.repeat(9)}rd /s /q ..\\outside-x`,
 ];
 
 async function expectBlocked(command: string): Promise<void> {
@@ -139,6 +162,7 @@ describe('cmd.exe caret escapes reach the body in every cell (F-A)', () => {
 		...LONG_CONDITION_ROWS,
 		...GLUED_BLANK_ROWS,
 		...KEYWORD_ROWS,
+		...UPPER_CASE_ROWS,
 	]) {
 		test(`blocks: ${command}`, async () => {
 			await expectBlocked(command);
