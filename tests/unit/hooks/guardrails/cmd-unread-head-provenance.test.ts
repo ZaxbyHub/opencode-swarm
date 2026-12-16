@@ -15,8 +15,7 @@
  *   runs a built-in as `cmd /K` (verified: `start //b //wait if a==a echo
  *   HIT5` from Git Bash printed HIT5);
  * - every top-level segment of the `shell` tool on a host that reported
- *   cmd.exe as its shell, or on win32 before any report (explain keeps the
- *   report-only reading).
+ *   cmd.exe as its shell (the report alone decides: no report reads bash).
  *
  * Each group comments its four-cell verdict (gate architect, gate coder on
  * `src/`, explain, explain `--scope src`; A = allowed) at main (fcf939bdd)
@@ -191,12 +190,10 @@ describe('the `shell` tool on a cmd.exe host', () => {
 
 		recordObservedHostShell(GIT_BASH);
 		expect(await gate('shell', UNREAD_IF)).toBeNull();
-		// No report yet: win32 counts as cmd.exe for the shell tool (round 4,
-		// R-1); explain keeps the report-only reading on every platform.
+		// No report yet: nothing is read as cmd.exe on any platform (round 5
+		// reverted round 4's win32 default, R-1).
 		resetObservedHostShell();
-		expect(await gate('shell', UNREAD_IF)).toBe(
-			process.platform === 'win32' ? DC_PREFIX_UNREAD_REASON : null,
-		);
+		expect(await gate('shell', UNREAD_IF)).toBeNull();
 		expect(
 			await handleGuardrailExplain(matrix.workspace, [UNREAD_IF]),
 		).not.toContain(DC_PREFIX_UNREAD_REASON);

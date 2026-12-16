@@ -7,9 +7,10 @@
  *   "…"`, `/e:on/f:off/v:on/c`), `/r` as `/c`, and the command glued to
  *   `/c` (`cmd /c"rd …"`, `cmd /crd …`).
  * - P-2 (Git Bash): `$COMSPEC` and `${COMSPEC}`, quoted or not, like
- *   `%COMSPEC%`; a path-qualified `start` (`/usr/bin/start`, and any path
- *   whose leaf is `start`) like bare `start`; and the MSYS argument rewrite
- *   that turns a `//s` word into `/s` before cmd.exe starts.
+ *   `%COMSPEC%`; Git's start script (`/usr/bin/start`, any path ending in
+ *   `usr/bin/start`) like bare `start` (round 5, F6: no other path); and the
+ *   MSYS argument rewrite that turns a `//s` word into `/s` before cmd.exe
+ *   starts.
  *
  * Four-cell verdicts (gate architect, gate coder on `src/`, explain, explain
  * `--scope src`) are BBBB at this head for every refused row below. At main
@@ -29,7 +30,6 @@ import {
 	hostShellIsCmd,
 	recordObservedHostShell,
 	resetObservedHostShell,
-	shellToolTopLevelIsCmd,
 } from '../../../../src/hooks/shell-executor-context';
 import { handleGuardrailExplain } from '../../../../src/services/guardrail-explain-service';
 import { resetSwarmState, startAgentSession } from '../../../../src/state';
@@ -191,8 +191,8 @@ describe('spellings that run no cmd.exe payload stay allowed', () => {
 	}
 });
 
-describe('the prefix analysis peels a path-qualified start', () => {
-	test('any path whose leaf is start', () => {
+describe("the prefix analysis peels Git's start script", () => {
+	test('a path ending in usr/bin/start', () => {
 		for (const head of [
 			'/usr/bin/start',
 			'"/usr/bin/start"',
@@ -204,9 +204,17 @@ describe('the prefix analysis peels a path-qualified start', () => {
 			expect(analysis.startPeeled).toBe(true);
 			expect(analysis.bodies.map((b) => b.body)).toContain(RD);
 		}
-		expect(
-			dcCmdStatementPrefixAnalysis(`/usr/bin/restart //b ${RD}`).startPeeled,
-		).toBe(false);
+		for (const head of [
+			'/usr/bin/restart',
+			'./scripts/start',
+			'bin/start',
+			'/opt/usr/bin2/start',
+			'"./scripts/start"',
+		]) {
+			expect(
+				dcCmdStatementPrefixAnalysis(`${head} //b ${RD}`).startPeeled,
+			).toBe(false);
+		}
 	});
 });
 
@@ -273,45 +281,28 @@ describe('the `shell` tool and the host report', () => {
 		}
 	});
 
-	// R-1: before any host report, the `shell` tool on win32 reads a
-	// top-level segment as cmd.exe, as the write authority's interim does.
-	// Explain has no tool context and keeps the report-only reading.
-	test.if(process.platform === 'win32')(
-		'win32, no report: the shell tool refuses an unread head',
-		async () => {
-			expect(await gate('shell', UNREAD_IF)).toBe(DC_PREFIX_UNREAD_REASON);
-			expect(await gate('bash', UNREAD_IF)).toBeNull();
+	// Round 5 (R-1 revert): before any host report, the host report alone
+	// decides, on every platform. A win32 default refused these bash
+	// conditions on the shell tool, which main allowed.
+	test('no report: the shell tool keeps bash conditions and an IF word', async () => {
+		for (const command of [
+			'if [ -n "$x" -a -f "$y" -a -d "$z" ]; then echo ok; fi',
+			'if test -f a -a -f b -a -f c; then echo y; fi',
+			UNREAD_IF,
+		]) {
+			expect(await gate('shell', command)).toBeNull();
+			expect(await gate('bash', command)).toBeNull();
 			const explained = await handleGuardrailExplain(matrix.workspace, [
-				UNREAD_IF,
+				command,
 			]);
 			expect(explained).not.toContain(DC_PREFIX_UNREAD_REASON);
-		},
-	);
-	test.if(process.platform !== 'win32')(
-		'off win32, no report: the shell tool runs a POSIX shell',
-		async () => {
-			expect(await gate('shell', UNREAD_IF)).toBeNull();
-		},
-	);
-});
-
-describe('shellToolTopLevelIsCmd', () => {
-	test('a host report decides; without one, win32 does', () => {
-		expect(shellToolTopLevelIsCmd('shell', undefined, 'win32')).toBe(true);
-		expect(shellToolTopLevelIsCmd('shell', '', 'win32')).toBe(true);
-		expect(shellToolTopLevelIsCmd('shell', '  ', 'win32')).toBe(true);
-		expect(shellToolTopLevelIsCmd('shell', undefined, 'linux')).toBe(false);
-		expect(shellToolTopLevelIsCmd('shell', undefined, 'darwin')).toBe(false);
-		expect(shellToolTopLevelIsCmd('shell', 'cmd.exe', 'linux')).toBe(true);
-		expect(
-			shellToolTopLevelIsCmd('shell', 'C:\\Git\\bin\\bash.exe', 'win32'),
-		).toBe(false);
-		expect(shellToolTopLevelIsCmd('shell', 'pwsh.exe', 'win32')).toBe(false);
+		}
 	});
 
-	test('the bash tool always runs bash', () => {
-		expect(shellToolTopLevelIsCmd('bash', undefined, 'win32')).toBe(false);
-		expect(shellToolTopLevelIsCmd('bash', 'cmd.exe', 'win32')).toBe(false);
+	test('a cmd.exe report makes the shell tool read cmd.exe', async () => {
+		recordObservedHostShell(CMD_EXE);
+		expect(await gate('shell', UNREAD_IF)).toBe(DC_PREFIX_UNREAD_REASON);
+		expect(await gate('bash', UNREAD_IF)).toBeNull();
 	});
 });
 

@@ -70,7 +70,7 @@ import {
 	declaresWindowsWrapperLoose,
 	getObservedHostShell,
 	hostShellGrammarFamily,
-	shellToolTopLevelIsCmd,
+	hostShellIsCmd,
 } from '../shell-executor-context';
 import {
 	classifyWriteParseFailure,
@@ -805,15 +805,15 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// stops at the FIRST non-wrapper segment), then each procsub body
 		// (#3569 4.5 review Critical 2).
 		// The `shell` tool runs on the host's shell: on a host that reported
-		// cmd.exe, or on win32 before any report, a top-level `if`/`for` head
-		// is a cmd.exe statement (PR #4160 round 2, Stage B). The `bash` tool
-		// always runs bash.
+		// cmd.exe, a top-level `if`/`for` head is a cmd.exe statement (PR #4160
+		// round 2, Stage B). The report alone decides: with none yet, no
+		// top-level segment is read as a cmd.exe statement, though the first
+		// shell call can run before the host reports (create.before fires
+		// after toolBefore). A win32 default refused bash `if … -a …`
+		// conditions the shell tool runs (Stage B round 5, R-1 revert). The
+		// `bash` tool always runs bash.
 		const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand, {
-			topLevelCmd: shellToolTopLevelIsCmd(
-				tool,
-				getObservedHostShell(),
-				process.platform,
-			),
+			topLevelCmd: tool === 'shell' && hostShellIsCmd(getObservedHostShell()),
 		});
 		if (collected.depthFailure !== null) {
 			throwDestructiveBlock(

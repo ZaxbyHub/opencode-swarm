@@ -577,10 +577,13 @@ export function dcCmdStatementPrefixAnalysis(
 
 		// `start/b …` runs like `start /b …` (verified on cmd.exe), and a
 		// glued switch run `/b/wait` is two switches.
-		// A path-qualified head runs the same: Git Bash's `/usr/bin/start` is
-		// the script that runs `"$COMSPEC" //c start` (Stage B round 4, P-2).
+		// Git Bash's `/usr/bin/start` is the script that runs `"$COMSPEC" //c
+		// start` (Stage B round 4, P-2), so a path ending in `usr/bin/start`
+		// (either separator, any prefix, quoted or with an escaped blank) runs
+		// the same. Any other path to a `start` is another program
+		// (`./scripts/start`, `bin/start`; Stage B round 5, F6).
 		const startHead =
-			/^(?:"(?:[^"]*[\\/])?start"|'(?:[^']*[\\/])?start'|(?:(?:[^\s"'\\]|\\[\s\S])*[\\/])?start)(?=[\s/])\s*/i.exec(
+			/^(?:"(?:(?:[^"]*[\\/])?usr[\\/]bin[\\/])?start"|'(?:(?:[^']*[\\/])?usr[\\/]bin[\\/])?start'|(?:(?:(?:[^\s"'\\]|\\[\s\S])*[\\/])?usr[\\/]bin[\\/])?start)(?=[\s/])\s*/i.exec(
 				current,
 			);
 		if (startHead) {

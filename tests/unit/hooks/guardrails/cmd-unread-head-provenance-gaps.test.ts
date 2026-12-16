@@ -91,10 +91,8 @@ describe('dcCollectSegmentOccurrences topLevelCmd option', () => {
 
 	// Kills: `options?.topLevelCmd !== false` (Y3), which turns the omitted
 	// option (junction-check and backtick-form callers) into cmd-executed.
-	// Round 4 R-1 put the win32 shell-tool default in the gate's caller
-	// (shellToolTopLevelIsCmd); the option itself still defaults to bash.
-	// The matrix rows in this file run the `bash` tool, so R-1 leaves them
-	// unchanged on every platform.
+	// The gate's caller sets it only for the `shell` tool on a host that
+	// reported cmd.exe; the matrix rows in this file run the `bash` tool.
 	test('omitted option means bash', () => {
 		expect(
 			dcCollectSegmentOccurrences(UNREAD_IF, cwd, UNREAD_IF).depthFailure,
