@@ -5,6 +5,7 @@
  * Records timing, success/failure, and periodically flushes aggregated stats.
  */
 
+import * as fsPromises from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import type { PluginConfig } from '../config/schema';
 import { atomicWriteFile } from '../evidence/task-file';
@@ -210,40 +211,120 @@ async function flushActivityToFile(directory: string): Promise<void> {
 }
 
 /**
+ * Stat stamp shape for the lost-update guard — deliberately identical to the
+ * swarm-artifact-cache stamp (mtimeMs + ctimeMs + size) so both surfaces
+ * discriminate rewrites the same way.
+ */
+interface ContextStatStamp {
+	mtimeMs: number;
+	ctimeMs: number;
+	size: number;
+}
+
+/**
+ * Bounds the lost-update retries in {@link doFlush}: when context.md changed
+ * between a flush's read and its compare-before-write (a concurrent host
+ * tool edit — the 2026-12-16 field incident class, issue #4209), the flush
+ * re-reads and re-applies its section. Past this bound it skips the flush
+ * entirely (fail-open): the activity table is reconstructible in-memory
+ * state the next trigger re-flushes, while concurrently written body
+ * content is not reconstructible and must never be sacrificed.
+ */
+const MAX_FLUSH_CONFLICT_RETRIES = 2;
+
+/**
+ * Dependency-injection seam for the lost-update guard's stat stamps — the
+ * same pattern as swarm-artifact-cache's `_internals`. Tests hook successive
+ * stat calls to inject a concurrent write between the flush's read and its
+ * compare-before-write (agent-activity-lost-update-regression.test.ts);
+ * production always uses the real `node:fs/promises`.stat. Restore in
+ * afterEach via the saved original reference.
+ */
+export const _internals = {
+	stat: fsPromises.stat,
+};
+
+async function statStampOrNull(path: string): Promise<ContextStatStamp | null> {
+	try {
+		const s = await _internals.stat(path);
+		if (!s.isFile()) return null;
+		return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size };
+	} catch {
+		return null;
+	}
+}
+
+function sameContextStatStamp(
+	a: ContextStatStamp | null,
+	b: ContextStatStamp | null,
+): boolean {
+	if (a === null || b === null) return a === b;
+	return (
+		a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size
+	);
+}
+
+/**
  * Actually performs the flush operation to update context.md
  * @param directory Project directory path
  */
 async function doFlush(directory: string): Promise<void> {
 	try {
-		// Read existing context.md
-		const content = await readSwarmFileAsync(directory, 'context.md');
-		const existing = content ?? '';
-
-		// Build the Agent Activity section
-		const activitySection = renderActivitySection();
-
-		// Replace or append the ## Agent Activity section
-		const updated = replaceOrAppendSection(
-			existing,
-			'## Agent Activity',
-			activitySection,
-		);
-
-		// Capture pending count before write (new events may arrive during I/O)
-		const flushedCount = swarmState.pendingEvents;
-
-		// Write back (atomic: write to temp then rename; invalidates the swarm
-		// artifact cache after a successful rename so the next read-modify-write
-		// of context.md — this function reads the same path at line ~151 — never
-		// observes stale content, issue #1729)
 		const path = nodePath.join(directory, '.swarm', 'context.md');
-		await atomicWriteFile(path, updated);
+		for (let attempt = 0; ; attempt++) {
+			// Stamp BEFORE the read — the artifact cache's stamp validation
+			// makes the read itself fresh, but the whole read→write span is
+			// otherwise unguarded against a concurrent external write (host
+			// edit tool).
+			const stampBefore = await statStampOrNull(path);
 
-		// Subtract flushed count (preserves events that arrived during write)
-		swarmState.pendingEvents = Math.max(
-			0,
-			swarmState.pendingEvents - flushedCount,
-		);
+			// Read existing context.md
+			const content = await readSwarmFileAsync(directory, 'context.md');
+			const existing = content ?? '';
+
+			// Build the Agent Activity section
+			const activitySection = renderActivitySection();
+
+			// Replace or append the ## Agent Activity section
+			const updated = replaceOrAppendSection(
+				existing,
+				'## Agent Activity',
+				activitySection,
+			);
+
+			// Lost-update guard (issue #4209): if anything wrote context.md
+			// between our read and now, writing `updated` would clobber their
+			// content with our seconds-old body. Re-read and re-apply the
+			// section instead (bounded); on persistent conflict skip the flush
+			// entirely — the activity table is reconstructible in-memory state
+			// the next trigger re-flushes, the concurrently-written body is not.
+			const stampAfterRead = await statStampOrNull(path);
+			if (!sameContextStatStamp(stampBefore, stampAfterRead)) {
+				if (attempt >= MAX_FLUSH_CONFLICT_RETRIES) {
+					warn(
+						'[agent-activity] flush skipped: context.md changed concurrently (lost-update guard, issue #4209)',
+					);
+					return;
+				}
+				continue;
+			}
+
+			// Capture pending count before write (new events may arrive during I/O)
+			const flushedCount = swarmState.pendingEvents;
+
+			// Write back (atomic: write to temp then rename; invalidates the swarm
+			// artifact cache after a successful rename so the next read-modify-write
+			// of context.md — this function's own read — never observes stale
+			// content, issue #1729)
+			await atomicWriteFile(path, updated);
+
+			// Subtract flushed count (preserves events that arrived during write)
+			swarmState.pendingEvents = Math.max(
+				0,
+				swarmState.pendingEvents - flushedCount,
+			);
+			return;
+		}
 	} catch (error) {
 		warn('Agent activity flush failed:', error);
 		// Don't reset pendingEvents — will retry on next trigger
