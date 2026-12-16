@@ -1966,16 +1966,20 @@ export interface CoderSettlementWalState {
 	declaredFiles?: string[] | null;
 	/**
 	 * The in-process ownership registry still holds this dispatch (toolAfter
-	 * never drained it) AND the claim is not stale — i.e. a coder may still be
-	 * running here. A claim past the stale TTL is reported by
-	 * `staleInProcessClaim` instead: every recovery caller reclaims it without
-	 * --force, so it must not block anything that waits for live coders.
+	 * never drained it) AND the claim is not reclaimable — i.e. a coder may
+	 * still be running here: its WAL is younger than the stale TTL, or past it
+	 * while the liveness guard vetoes the reclaim (`staleReclaimVeto` then
+	 * says why). A claim past the TTL with no active coder session is reported
+	 * by `staleInProcessClaim` instead: every recovery caller reclaims it
+	 * without --force, so it must not block anything that waits for live
+	 * coders.
 	 */
 	ownedInProcess: boolean;
 	/**
-	 * The in-process registry holds this dispatch but its WAL is older than
-	 * the stale TTL (#4199): recoverCoderSettlement reclaims it without
-	 * --force. Absent/false otherwise.
+	 * The in-process registry holds this dispatch, its WAL is older than the
+	 * stale TTL (#4199) and no coder session in this process is active (the
+	 * liveness guard, #4200 review R1): recoverCoderSettlement reclaims it
+	 * without --force. Absent/false otherwise.
 	 */
 	staleInProcessClaim?: boolean;
 	/**
@@ -2008,9 +2012,11 @@ export interface CoderSettlementWalState {
  * recovery surfaces (/swarm diagnose, /swarm recover, /swarm reset-session).
  * Ownership predicates mirror recoverCoderSettlement's refusal guard exactly:
  * `ownedInProcess` means this process's liveDispatches registry holds the
- * dispatch and the claim is younger than the stale TTL (its completion may
- * still be pending); `staleInProcessClaim` means the registry holds it but
- * the WAL is past the TTL, so recovery reclaims it without --force (#4199).
+ * dispatch and the claim is younger than the stale TTL, or past it while the
+ * liveness guard sees an active coder session (its completion may still be
+ * pending); `staleInProcessClaim` means the registry holds it, the WAL is past
+ * the TTL and no coder session is active, so recovery reclaims it without
+ * --force (#4199).
  * A foreign live pid can never be released from this process by construction.
  *
  * `truncated` is true when the directory held more matching files than

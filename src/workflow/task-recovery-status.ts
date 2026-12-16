@@ -137,7 +137,7 @@ export function classifySettlementWalState(
 			uncertainExternalEffect: false,
 			explanation: `${entry.state.toLowerCase()} settlement whose ${
 				entry.staleInProcessClaim === true
-					? 'in-process ownership claim is older than the stale-claim TTL (the coder duration limit plus a margin), so the dispatch is presumed dead and recovery reclaims it without --force'
+					? 'in-process ownership claim is older than the stale-claim TTL (the coder duration limit plus a margin) and no coder session in this process is active, so the dispatch is presumed dead and recovery reclaims it without --force'
 					: entry.processId === process.pid
 						? 'owner is this process but whose in-process claim was already released (by --force, a stale-ttl reclaim, or a completion that did not settle it), so it is no longer tracked as in flight and recovery has not finished'
 						: 'owning process is gone'
@@ -145,7 +145,7 @@ export function classifySettlementWalState(
 				generationConflict
 					? ` — the WAL's generation fence (${entry.expectedGeneration}) no longer matches the workflow generation (${workflow?.generation}), so the stale receipt cannot be consumed by a normal settle and recovery is the only deterministic path`
 					: ''
-			} — any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first and fails with its error until it finishes`,
+			} — any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first; that call fails only if the recovery cannot finish`,
 			suggestedNextCommand: `/swarm recover ${entry.taskId}`,
 		};
 	}

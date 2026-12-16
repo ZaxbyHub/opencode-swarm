@@ -1428,7 +1428,7 @@ export async function getDiagnoseData(
 				status: '⚠️',
 				detail: `${lines.join('; ')}${
 					healthyCount > 0 ? `; ${healthyCount} healthy settlement(s)` : ''
-				}. Categories: missing/stale/ambiguous/corrupt/live_wedge/settlement_wedge — a stale settlement is recovered by the next tool call that names its task, which fails with the recovery error until that recovery finishes. ${renderRecoveryInvocationQuickForms()}${truncationNote}`,
+				}. Categories: missing/stale/ambiguous/corrupt/live_wedge/settlement_wedge — a stale settlement is recovered by the next tool call that names its task; that call fails only if the recovery cannot finish. ${renderRecoveryInvocationQuickForms()}${truncationNote}`,
 			});
 		}
 	} catch (error) {

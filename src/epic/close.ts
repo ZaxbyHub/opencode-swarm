@@ -347,8 +347,10 @@ async function liveCoderRefusal(directory: string): Promise<string[] | null> {
 		];
 	}
 	// `ownedInProcess` excludes an in-process claim past the stale-claim TTL
-	// (#4199): no coder can still be running under it, and recovery reclaims
-	// it exactly like a dead-owner WAL, which never blocked close either.
+	// with no active coder session (#4199; liveness guard, #4200 review R1):
+	// recovery reclaims it exactly like a dead-owner WAL, which never blocked
+	// close either. A past-TTL claim the guard vetoes stays `ownedInProcess`
+	// and blocks close like any live coder.
 	const live = wal.states.filter(
 		(state) =>
 			state.state !== 'unreadable' &&

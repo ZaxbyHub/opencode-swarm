@@ -160,7 +160,7 @@ describe('classifySettlementWalState (issue #2665)', () => {
 			expect(status.category).toBe('stale');
 			expect(status.explanation).not.toContain('CODER_DISPATCH_IN_PROGRESS');
 			expect(status.explanation).toContain(
-				'— any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first and fails with its error until it finishes',
+				'— any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first; that call fails only if the recovery cannot finish',
 			);
 		}
 	});

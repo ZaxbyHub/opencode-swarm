@@ -316,8 +316,9 @@ export async function findInFlightCoderWork(
 	);
 	// A settlement whose owner is alive (this process or a live foreign pid)
 	// is a coder still running; a stale one (owner gone, or an in-process
-	// claim past the stale-claim TTL — `ownedInProcess` already excludes it,
-	// #4199) or an unreadable WAL would wedge that task's next dispatch — both
+	// claim past the stale-claim TTL with no active coder session —
+	// `ownedInProcess` already excludes it, #4199) or an unreadable WAL would
+	// wedge that task's next dispatch — both
 	// block, with their remedy.
 	const live = unsettled.filter(
 		(state) =>
@@ -337,7 +338,7 @@ export async function findInFlightCoderWork(
 	}
 	if (stale.length > 0) {
 		found.push(
-			`${stale.length} stale or unreadable coder settlement(s): ${describe(stale)} — run \`/swarm recover <taskId>\` for each (it settles WALs whose owner process is gone, reclaims in-process claims older than the stale-claim TTL, and retries settlements whose earlier recovery did not finish; an unreadable WAL needs the recovery runbook)`,
+			`${stale.length} stale or unreadable coder settlement(s): ${describe(stale)} — run \`/swarm recover <taskId>\` for each (it settles WALs whose owner process is gone, reclaims in-process claims older than the stale-claim TTL once no coder session is active, and retries settlements whose earlier recovery did not finish; an unreadable WAL needs the recovery runbook)`,
 		);
 	}
 	if (wal.truncated) {
