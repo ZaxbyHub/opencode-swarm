@@ -81,6 +81,10 @@ const BLOCKS: ReadonlyArray<string> = [
 	// A quoted external program name behind a prefix
 	'@"rmdir" /s /q ..\\outside-x',
 	'if exist x "rmdir" /s /q ..\\outside-x',
+	// A quoted directory glued to `start /d` is one switch word
+	'start /d"C:\\x y" rd /s /q build',
+	'start /d"..\\x y" rd /s /q ..\\outside-x',
+	'start "t" /d"a b" rd /s /q ../outside-x',
 ];
 
 /** Must stay allowed in all four cells. */

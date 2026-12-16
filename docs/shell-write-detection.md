@@ -65,7 +65,7 @@ The destructive-command guard examines executable `$(...)` and backtick substitu
 
 The guard reads through cmd.exe statement prefixes, bash prefixes and wrapper hops in any order, up to the bound below:
 - cmd.exe prefixes: a run of `@`, leading redirects, `if …`, `for … do`, `start …` and parenthesized blocks. A redirect target is one word, and a quoted span glued to it is part of it: `>a"b c" rd …` writes to `ab c` and runs the `rd`.
-- `start` switches: any number, before or after the quoted title, in any case, spelled `/`, `//` or `-`, separated or glued (`start/b/wait …`). `/d`, `/affinity`, `/node` and `/machine` take an argument.
+- `start` switches: any number, before or after the quoted title, in any case, spelled `/`, `//` or `-`, separated or glued (`start/b/wait …`). `/d`, `/affinity`, `/node` and `/machine` take an argument; a quoted directory glued to `/d` (`/d"..\x y"`) is part of the switch.
 - Bash prefixes: `then`, `do`, `else`, `elif`, `while`, `until`, `{`, `!`, `case WORD in`, a `pattern)` clause, `name() {`, `function name {` and `NAME=value` assignments. An assignment value keeps the blanks inside quotes, `$( … )`, `${ … }` and backticks, so `X=$(echo a) mklink …` reaches the `mklink`.
 - Wrapper hops: `cmd /c`, `bash -c` and the other unwrapped launchers. `cmd/c`, `cmd/d/c`, `%COMSPEC% /c` and a quoted `"…\cmd.exe" /c` are read as `cmd /c`.
 - A quoted command word behind a prefix (`@"rm" -rf …`) is read without its quotes.

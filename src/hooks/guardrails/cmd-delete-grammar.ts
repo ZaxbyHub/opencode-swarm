@@ -155,8 +155,11 @@ export function dcHasCmdDeleteSwitch(args: string, letters: string): boolean {
  * fail-closed direction (PR #4160, F-2).
  */
 const START_ARG_SWITCH = /^(?:\/{1,2}|-)(?:d|affinity|node|machine)$/i;
-/** `start /dDIR` — the directory glued to the switch. */
-const START_GLUED_DIR_SWITCH = /^(?:\/{1,2}|-)d\S+$/i;
+/**
+ * `start /dDIR` — the directory glued to the switch, which may hold a quoted
+ * span with blanks (`/d"..\x y"`; PR #4160 round 2, addendum).
+ */
+const START_GLUED_DIR_SWITCH = /^(?:\/{1,2}|-)d(?:"[^"]*"|\S)+$/i;
 /** Any other `start` switch word (`/b`, `/realtime`, `/separate`, …). */
 const START_NO_ARG_SWITCH = /^(?:\/{1,2}|-)[a-z]+$/i;
 
@@ -580,9 +583,15 @@ export function dcCmdStatementPrefixAnalysis(
 	};
 }
 
-/** Split a small cmd prefix body without interpreting quoted whitespace. */
+/**
+ * Split a small cmd prefix body without interpreting quoted whitespace. A
+ * quoted span glues into the word it touches, as cmd.exe reads it:
+ * `/d"..\x y"` is one switch word, not `/d"..\x` and `y"` (which left `y"`
+ * as the command and hid the payload; PR #4160 round 2, addendum). A word
+ * with an unterminated quote is read to its next blank.
+ */
 function shellLikeCmdWords(input: string): string[] {
-	return input.match(/"[^"]*"|\S+/g) ?? [];
+	return input.match(/(?:"[^"]*"|[^\s"])+|\S+/g) ?? [];
 }
 
 /** Split shell command segments without separating quoted text or clobber redirects. */
