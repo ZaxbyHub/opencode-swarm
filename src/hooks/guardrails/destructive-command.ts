@@ -4967,6 +4967,12 @@ export function dcSplitCmdSegments(text: string): string[] {
  * is `rd /s /q ..\x` (it removed the directory on cmd.exe). `==` is kept
  * for an `if` comparison. Returns null when nothing changes; the closure
  * adds this as one more reading of the statement (PR #4160 round 6).
+ *
+ * Only cmd.exe's own built-ins read these characters as blanks: an external
+ * program receives its arguments unsplit. So the reading is added only when
+ * the text holds a delete, link or launcher word
+ * ({@link DC_CMD_LAUNCHER_RISK_WORD}); a long `set k=v & …` chain adds no
+ * forms and keeps its distance from the closure's form cap.
  */
 function dcCmdBlankSeparators(text: string): string | null {
 	let out = '';
@@ -4986,7 +4992,8 @@ function dcCmdBlankSeparators(text: string): string | null {
 			out += ch;
 		}
 	}
-	return changed ? out : null;
+	if (!changed) return null;
+	return DC_CMD_LAUNCHER_RISK_WORD.test(out.replace(/\^/g, '')) ? out : null;
 }
 
 /**
@@ -5117,8 +5124,13 @@ function dcPrefixUnwrapClosure(
 		}
 		const subs = dcSplitSegments(item.text);
 		if (cmd) {
+			// a Set keeps the union linear in the number of statements
+			const seen = new Set(subs);
 			for (const statement of dcSplitCmdSegments(item.text)) {
-				if (!subs.includes(statement)) subs.push(statement);
+				if (!seen.has(statement)) {
+					seen.add(statement);
+					subs.push(statement);
+				}
 			}
 		}
 		for (const sub of subs) {

@@ -55,6 +55,18 @@ describe('a long cmd.exe switch run', () => {
 		expect(large / Math.max(small, 1)).toBeLessThan(24);
 	}, 120_000);
 
+	test('a cmd.exe statement chain with `;` takes time linear in its length', () => {
+		// bash splits each statement at `;`, cmd.exe does not, so every cmd.exe
+		// statement joins the bash pieces; the union must stay linear
+		const chain = (n: number) =>
+			`cmd /c "${Array.from({ length: n }, (_, i) => `echo a${i};b`).join(' && ')}"`;
+		fastest(chain(250));
+		// sixteen times the statements: linear time gives about 16
+		const small = fastest(chain(2_000));
+		const large = fastest(chain(32_000));
+		expect(large / Math.max(small, 1)).toBeLessThan(40);
+	}, 120_000);
+
 	test('with no command switch, takes time linear in its length', () => {
 		fastest(switchless(1_000));
 		const small = fastest(switchless(12_500));

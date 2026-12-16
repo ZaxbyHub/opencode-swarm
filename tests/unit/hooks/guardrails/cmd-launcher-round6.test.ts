@@ -318,6 +318,16 @@ describe('ordinary commands stay allowed', () => {
 		}
 	});
 
+	// `,` `;` `=` are blanks only to cmd.exe built-ins, so a statement with no
+	// delete, link or launcher word adds no reading and a long chain stays
+	// under the form cap, as at round 5
+	test('a long `set k=v` chain inside cmd /c', async () => {
+		const chain = Array.from({ length: 200 }, (_, i) => `set k${i}=v`).join(
+			' & ',
+		);
+		await expectAllowed(`cmd /c "${chain}"`);
+	});
+
 	test('on the shell tool on a cmd.exe host', async () => {
 		recordObservedHostShell(CMD_EXE);
 		for (const command of ordinary) {
