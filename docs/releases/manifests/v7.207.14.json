@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.14",
+  "tagCommit": "322a719d8c082fa00893215e25b8baa1a7e5745f",
+  "targetCommitish": "322a719d8c082fa00893215e25b8baa1a7e5745f",
+  "releaseBodySha256": "02c833b5c7efee4936c3907dff82bf5a475e8c6713ee540d051068978e66a091",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/knowledge-receipt-phase-label-tolerance-4183.md",
+      "sha256": "9ae7613c992db349ac39be1ba61d6a009c69e77c5308f063c485fca312698c73"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/stage-b-empty-capture-not-failure-4193.md",
+      "sha256": "9bc587e1cf32c28c2cf9a59753c3d64eb1a96c44b78f4f729bb3636258335954"
+    }
+  ]
+}
