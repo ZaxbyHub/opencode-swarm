@@ -17,6 +17,96 @@
  */
 
 /**
+ * Whether the path components read so far (`.` and empty ones dropped, `..`
+ * resolved) put a next component `start` at Git Bash's start script:
+ * `usr/bin/start` under any prefix, or the absolute `/bin/start` (Git Bash
+ * mounts `/bin` on `/usr/bin`).
+ */
+function cmdStartStackIsGitBin(stack: string[], absolute: boolean): boolean {
+	const n = stack.length;
+	if (absolute && n === 1 && stack[0] === 'bin') return true;
+	return n >= 2 && stack[n - 1] === 'bin' && stack[n - 2] === 'usr';
+}
+
+/**
+ * Push one path component onto `stack` the way a path resolves: an empty
+ * component (`//`) and `.` are dropped, `..` drops the component before it.
+ */
+function cmdStartPushComponent(stack: string[], part: string): void {
+	if (part === '' || part === '.') return;
+	if (part === '..' && stack.length > 0 && stack[stack.length - 1] !== '..') {
+		stack.pop();
+		return;
+	}
+	stack.push(part);
+}
+
+/**
+ * Length of a `start` head at the start of `text`, trailing blanks
+ * included, or 0 when the text starts with no `start` that runs cmd.exe's
+ * start: the bare word (`start`, `"start"`, `'start'`), or Git Bash's
+ * `/usr/bin/start`, the script that runs `"$COMSPEC" //c start "$@"` (Stage
+ * B round 4, P-2). That script is reached by any path that resolves to it:
+ * `usr/bin/start` under any prefix, either separator, quoted or with an
+ * escaped blank (`/c/Program\ Files/Git/usr/bin/start`), the absolute
+ * `/bin/start`, and doubled, `.` and `..` components (`/usr//bin/start`,
+ * `/usr/./bin/start`; PR #4160 round 6, from the round-5 test engineer's
+ * runs). Any other path to a `start` is another program (`./scripts/start`,
+ * `bin/start`, `./bin/start`; Stage B round 5, F6). The head must be
+ * followed by a blank or a glued switch (`start/b`). One forward pass over
+ * the word: linear.
+ */
+export function cmdStartHeadLength(text: string): number {
+	let length = 0;
+	const quoted = /^(?:"([^"]*)"|'([^']*)')(?=[\s/])/.exec(text);
+	if (quoted) {
+		const word = (quoted[1] ?? quoted[2] ?? '').toLowerCase();
+		const stack: string[] = [];
+		const parts = word.split(/[\\/]/);
+		const last = parts.pop();
+		for (const part of parts) cmdStartPushComponent(stack, part);
+		if (
+			last === 'start' &&
+			(parts.length === 0 || cmdStartStackIsGitBin(stack, word.startsWith('/')))
+		) {
+			length = quoted[0].length;
+		}
+	} else {
+		const word = /^(?:[^\s"'\\]|\\[\s\S])*/.exec(text)?.[0] ?? '';
+		const absolute = /^[\\/]/.test(word);
+		const stack: string[] = [];
+		let part = '';
+		let partStart = 0;
+		for (let i = 0; i <= word.length; i += 1) {
+			const ch = word[i];
+			if (ch === '\\' && /\s/.test(word[i + 1] ?? '')) {
+				part += word[i + 1];
+				i += 1;
+				continue;
+			}
+			if (ch !== undefined && ch !== '/' && ch !== '\\') {
+				part += ch.toLowerCase();
+				continue;
+			}
+			if (
+				part === 'start' &&
+				/[\s/]/.test(text[i] ?? '') &&
+				(partStart === 0 || cmdStartStackIsGitBin(stack, absolute))
+			) {
+				length = i;
+				break;
+			}
+			cmdStartPushComponent(stack, part);
+			part = '';
+			partStart = i + 1;
+		}
+	}
+	if (length === 0) return 0;
+	while (length < text.length && /\s/.test(text[length] as string)) length += 1;
+	return length;
+}
+
+/**
  * Whether slash-separated switch TEXT (the characters after the first
  * unquoted `/` of a cmd.exe argument) parses as a switch cluster: every
  * slash-separated segment is 1–2 ASCII letters — `s`, `S`, `q`, `s/q`,
@@ -576,21 +666,14 @@ export function dcCmdStatementPrefixAnalysis(
 		}
 
 		// `start/b …` runs like `start /b …` (verified on cmd.exe), and a
-		// glued switch run `/b/wait` is two switches.
-		// Git Bash's `/usr/bin/start` is the script that runs `"$COMSPEC" //c
-		// start` (Stage B round 4, P-2), so a path ending in `usr/bin/start`
-		// (either separator, any prefix, quoted or with an escaped blank) runs
-		// the same. Any other path to a `start` is another program
-		// (`./scripts/start`, `bin/start`; Stage B round 5, F6).
-		const startHead =
-			/^(?:"(?:(?:[^"]*[\\/])?usr[\\/]bin[\\/])?start"|'(?:(?:[^']*[\\/])?usr[\\/]bin[\\/])?start'|(?:(?:(?:[^\s"'\\]|\\[\s\S])*[\\/])?usr[\\/]bin[\\/])?start)(?=[\s/])\s*/i.exec(
-				current,
-			);
-		if (startHead) {
+		// glued switch run `/b/wait` is two switches. Git Bash's start script
+		// runs the same ({@link cmdStartHeadLength}).
+		const startHeadLength = cmdStartHeadLength(current);
+		if (startHeadLength > 0) {
 			startPeeled = true;
-			push(current.slice(startHead[0].length));
+			push(current.slice(startHeadLength));
 			const startWords = shellLikeCmdWords(
-				current.slice(startHead[0].length),
+				current.slice(startHeadLength),
 			).flatMap((word) =>
 				/^(?:\/[a-z]+){2,}$/i.test(word)
 					? (word.match(/\/[a-z]+/gi) ?? [word])

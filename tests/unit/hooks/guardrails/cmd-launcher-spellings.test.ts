@@ -167,8 +167,9 @@ describe('P-2: Git Bash launchers', () => {
 describe('spellings that run no cmd.exe payload stay allowed', () => {
 	for (const command of [
 		// a letter glued to a switch is no switch run: cmd.exe opens an
-		// interactive shell (verified)
-		'cmd /dc rd /s /q ..\\outside-x',
+		// interactive shell (verified). With a delete word in the arguments
+		// the guard refuses it instead (round 6, cmd-launcher-round6.test.ts).
+		'cmd /dc echo hi',
 		// bash has no rd; the MSYS reading needs a cmd.exe layer
 		RD_MSYS,
 		'echo //s //q',
@@ -283,19 +284,35 @@ describe('the `shell` tool and the host report', () => {
 
 	// Round 5 (R-1 revert): before any host report, the host report alone
 	// decides, on every platform. A win32 default refused these bash
-	// conditions on the shell tool, which main allowed.
+	// conditions on the shell tool, which main allowed. The platform is set
+	// for the test, so a default keyed on it fails on every CI host (round 6).
 	test('no report: the shell tool keeps bash conditions and an IF word', async () => {
-		for (const command of [
-			'if [ -n "$x" -a -f "$y" -a -d "$z" ]; then echo ok; fi',
-			'if test -f a -a -f b -a -f c; then echo y; fi',
-			UNREAD_IF,
-		]) {
-			expect(await gate('shell', command)).toBeNull();
-			expect(await gate('bash', command)).toBeNull();
-			const explained = await handleGuardrailExplain(matrix.workspace, [
-				command,
-			]);
-			expect(explained).not.toContain(DC_PREFIX_UNREAD_REASON);
+		const real = Object.getOwnPropertyDescriptor(process, 'platform');
+		try {
+			for (const platform of ['win32', 'linux', 'darwin']) {
+				Object.defineProperty(process, 'platform', {
+					value: platform,
+					configurable: true,
+				});
+				for (const command of [
+					'if [ -n "$x" -a -f "$y" -a -d "$z" ]; then echo ok; fi',
+					'if test -f a -a -f b -a -f c; then echo y; fi',
+					UNREAD_IF,
+				]) {
+					expect({
+						platform,
+						command,
+						verdict: await gate('shell', command),
+					}).toEqual({ platform, command, verdict: null });
+					expect(await gate('bash', command)).toBeNull();
+					const explained = await handleGuardrailExplain(matrix.workspace, [
+						command,
+					]);
+					expect(explained).not.toContain(DC_PREFIX_UNREAD_REASON);
+				}
+			}
+		} finally {
+			if (real) Object.defineProperty(process, 'platform', real);
 		}
 	});
 
