@@ -4763,11 +4763,27 @@ function dcDoubleQuoteEnd(s: string, from: number): number {
  * normalization and the quoted command-word step of the closure both do
  * that. An unquoted path may end in one stray `"`: when cmd.exe strips the
  * outer quotes of `cmd /c ""C:\…\cmd.exe" /c …"`, the unwrap leaves
- * `C:\…\cmd.exe" /c …`, which still runs cmd.exe. cmd.exe takes `,` `;` and
- * `=` as blanks, so any of them may end the binary (`cmd,/c`).
+ * `C:\…\cmd.exe" /c …`, which still runs cmd.exe.
+ *
+ * What may follow the binary depends on who reads the text. cmd.exe takes
+ * `,` `;` and `=` as blanks and a bare `cmd` may have a switch glued on, so
+ * in cmd-executed text any of `/` `,` `;` `=` may end the binary
+ * (`cmd,/c`, `cmd/c`). In bash text only a blank (or the stray `"` above)
+ * does: `cmd=…` is an assignment, `cmd/…` and `./cmd/…` are paths, and
+ * `cmd,x` is one word ({@link DC_CMD_LAUNCHER_BINARY_BASH}; PR #4160 round
+ * 7: reading those as launchers refused `CMD="npm start"; $CMD` and
+ * `./cmd/server/start.sh`).
  */
-const DC_CMD_LAUNCHER_BINARY =
-	/^(?:"([^"]*)"|'([^']*)'|(%comspec%|\$comspec|\$\{comspec(?::?[-=?][^}]*)?\})|((?:(?:[^\s"'\\]|\\[\s\S])*[\\/])?cmd(?:\.exe)?"?))(?=[\s/",;=]|$)/i;
+const DC_CMD_LAUNCHER_HEAD = String.raw`^(?:"([^"]*)"|'([^']*)'|(%comspec%|\$comspec|\$\{comspec(?::?[-=?][^}]*)?\})|((?:(?:[^\s"'\\]|\\[\s\S])*[\\/])?cmd(?:\.exe)?"?))`;
+const DC_CMD_LAUNCHER_BINARY = new RegExp(
+	`${DC_CMD_LAUNCHER_HEAD}(?=[\\s/",;=]|$)`,
+	'i',
+);
+/** {@link DC_CMD_LAUNCHER_BINARY} as bash reads it: a blank ends the binary. */
+const DC_CMD_LAUNCHER_BINARY_BASH = new RegExp(
+	`${DC_CMD_LAUNCHER_HEAD}(?=[\\s"]|$)`,
+	'i',
+);
 
 /**
  * True when a quoted launcher word names cmd.exe: a path whose leaf is `cmd`
@@ -4830,7 +4846,10 @@ function dcCmdStatementEnd(text: string, from: number): number {
  * round 6). One forward scan: linear in the text.
  */
 function dcCmdLauncherNormalize(segment: string): string | null {
-	const reading = dcCmdLauncherRead(segment, true);
+	// The unwrap walks bash layers (`nohup cmd/c rd …` runs the file
+	// `cmd/c`, not cmd.exe); a layer of cmd-executed text belongs to an item
+	// whose products already carry the cmd.exe bit (PR #4160 round 7).
+	const reading = dcCmdLauncherRead(segment, false);
 	return typeof reading === 'object' ? reading.command : null;
 }
 
@@ -4843,24 +4862,51 @@ const DC_CMD_LAUNCHER_RISK_WORD =
 	/(?:^|[\s,;=@("'/\\])(?:rd|rmdir|del|erase|rm|mklink|robocopy|if|for|cmd|start|%comspec%|\$\{?comspec|powershell|pwsh|bash|sh)(?=$|[\s,;=)"'/\\.])/i;
 
 /**
+ * The delete and link words of {@link DC_CMD_LAUNCHER_RISK_WORD}: a
+ * launcher with no command switch is refused when its arguments hold one,
+ * whatever else they hold.
+ */
+const DC_CMD_LAUNCHER_DELETE_WORD =
+	/(?:^|[\s,;=@("'/\\])(?:rd|rmdir|del|erase|rm|mklink|robocopy)(?=$|[\s,;=)"'/\\.])/i;
+
+/**
+ * Launcher arguments that can hold no command switch, read by bash or by
+ * cmd.exe: letters, digits, blanks, `-`, `.`, `_` and `=`. No `/` to be a
+ * switch, and no quote, escape, `$`, `%`, `^`, `~`, glob or `,`/`;` that
+ * could build one (`cmd x"/"c …` and `cmd $'\x2f\x2f'c …` both run their
+ * payload from Git Bash; `-c` is no cmd.exe switch).
+ */
+const DC_CMD_LAUNCHER_PLAIN_ARGS = /^[A-Za-z0-9\s._=-]*$/;
+
+/**
  * {@link dcCmdLauncherNormalize} with the case it does not read made
- * explicit: `'none'` when `segment` is no cmd.exe launcher, or is one whose
- * arguments hold no command switch and no {@link DC_CMD_LAUNCHER_RISK_WORD}
- * (`cmd`, `bin/cmd --help`); `'unread'` when they hold no command switch
- * but do hold such a word (`cmd x /dc rd …`). cmd.exe runs nothing from
- * either, but the guard refuses the second rather than allow on that
- * reading. `cmdText` says whether cmd.exe runs `segment`: in bash text a
- * `;` also ends the launcher's arguments for this check.
+ * explicit: `'none'` when `segment` is no cmd.exe launcher, or is one with
+ * no command switch whose arguments hold no delete or link word
+ * ({@link DC_CMD_LAUNCHER_DELETE_WORD}) and are either plain
+ * ({@link DC_CMD_LAUNCHER_PLAIN_ARGS}: `cmd help if`, `cmd --shell=bash`)
+ * or hold no other {@link DC_CMD_LAUNCHER_RISK_WORD} (`cmd`,
+ * `bin/cmd --help`); `'unread'` otherwise (`cmd foo rd`,
+ * `cmd x /dc start a`). cmd.exe runs nothing from either, but the guard
+ * refuses the second rather than allow on that reading. `cmdText` says
+ * whether cmd.exe runs `segment`: it picks the binary's end
+ * ({@link DC_CMD_LAUNCHER_BINARY}), and in bash text a `;` also ends the
+ * launcher's arguments for this check. In cmd-executed text an unquoted
+ * path with a `/` names no cmd.exe: cmd.exe ends the command word there
+ * (`./cmd/x` runs `.`, `C:/Windows/System32/cmd.exe` and
+ * `C:\Windows/System32/cmd.exe` are syntax errors).
  */
 function dcCmdLauncherRead(
 	segment: string,
 	cmdText: boolean,
 ): { command: string } | 'none' | 'unread' {
 	const text = segment.trim();
-	const head = DC_CMD_LAUNCHER_BINARY.exec(text);
+	const head = (
+		cmdText ? DC_CMD_LAUNCHER_BINARY : DC_CMD_LAUNCHER_BINARY_BASH
+	).exec(text);
 	if (!head) return 'none';
 	const quoted = head[1] ?? head[2];
 	if (quoted !== undefined && !dcQuotedWordNamesCmd(quoted)) return 'none';
+	if (cmdText && head[4]?.includes('/')) return 'none';
 	const end = dcCmdStatementEnd(text, head[0].length);
 	const commandSwitch = /\/([ckr])/gi;
 	commandSwitch.lastIndex = head[0].length;
@@ -4871,9 +4917,10 @@ function dcCmdLauncherRead(
 			const semicolon = args.indexOf(';');
 			if (semicolon >= 0) args = args.slice(0, semicolon);
 		}
-		return DC_CMD_LAUNCHER_RISK_WORD.test(args.replace(/\^/g, ''))
-			? 'unread'
-			: 'none';
+		const bare = args.replace(/\^/g, '');
+		if (DC_CMD_LAUNCHER_DELETE_WORD.test(bare)) return 'unread';
+		if (DC_CMD_LAUNCHER_PLAIN_ARGS.test(args)) return 'none';
+		return DC_CMD_LAUNCHER_RISK_WORD.test(bare) ? 'unread' : 'none';
 	}
 	let start = found.index + found[0].length;
 	while (start < text.length && /[\s,;=]/.test(text[start] as string)) {
@@ -4931,7 +4978,7 @@ function dcMsysSwitchWords(segment: string): string | null {
  * `>` or `<` is a handle redirect (`2>&1`). The closure reads cmd-executed
  * text both ways, so this only adds statements (PR #4160 round 6).
  */
-export function dcSplitCmdSegments(text: string): string[] {
+function dcSplitCmdSegments(text: string): string[] {
 	const out: string[] = [];
 	let from = 0;
 	let inQuote = false;
@@ -4965,8 +5012,11 @@ export function dcSplitCmdSegments(text: string): string[] {
  * cmd-executed text with `,` `;` and a lone `=` outside double quotes read
  * as the blanks cmd.exe takes them for between words, so `rd;/s;/q ..\x`
  * is `rd /s /q ..\x` (it removed the directory on cmd.exe). `==` is kept
- * for an `if` comparison. Returns null when nothing changes; the closure
- * adds this as one more reading of the statement (PR #4160 round 6).
+ * for an `if` comparison. A run of them becomes ONE blank: a blank run as
+ * long as the input reached later per-segment checks that scan trailing
+ * blanks, and `cmd ` + 80,000 `,` took 7 s on the shell tool (PR #4160
+ * round 7). Returns null when nothing changes; the closure adds this as one
+ * more reading of the statement (PR #4160 round 6).
  *
  * Only cmd.exe's own built-ins read these characters as blanks: an external
  * program receives its arguments unsplit. So the reading is added only when
@@ -4978,6 +5028,7 @@ function dcCmdBlankSeparators(text: string): string | null {
 	let out = '';
 	let inQuote = false;
 	let changed = false;
+	let inRun = false;
 	for (let i = 0; i < text.length; i += 1) {
 		const ch = text[i] as string;
 		if (ch === '"') inQuote = !inQuote;
@@ -4986,10 +5037,12 @@ function dcCmdBlankSeparators(text: string): string | null {
 			ch === ';' ||
 			(ch === '=' && text[i - 1] !== '=' && text[i + 1] !== '=');
 		if (!inQuote && lone) {
-			out += ' ';
+			if (!inRun) out += ' ';
+			inRun = true;
 			changed = true;
 		} else {
 			out += ch;
+			inRun = false;
 		}
 	}
 	if (!changed) return null;
@@ -5204,22 +5257,22 @@ function dcPrefixUnwrapClosure(
 			if (bounded.depthExceeded) {
 				return { products, failure: { kind: 'unwrap', bounded } };
 			}
+			// cmd.exe runs what the unwrap reaches when a layer it read is a
+			// launcher; the directory-context readings of the same `sub`
+			// (`env -C .. cmd //c 'cmd;/c rd …'`) reach the same payload, so
+			// they carry the bit too (PR #4160 round 7: without it only the
+			// bash reading of `cmd;/c` had read that payload from `..`).
+			const crossedCmd = cmd || bounded.crossedCmd === true;
 			if (
 				bounded.command !== sub.trim() &&
-				!add(
-					bounded.command,
-					ctx,
-					next,
-					true,
-					cmd || bounded.crossedCmd === true,
-				)
+				!add(bounded.command, ctx, next, true, crossedCmd)
 			) {
 				return nesting;
 			}
 			if (ctx === 'uncertain') continue;
 			for (const entry of dcExpandDestructiveSegments(sub, ctx ?? cwd)) {
 				if (entry.resolveFrom === null) continue;
-				if (!add(entry.segment, entry.resolveFrom, next, false, cmd)) {
+				if (!add(entry.segment, entry.resolveFrom, next, false, crossedCmd)) {
 					return nesting;
 				}
 			}

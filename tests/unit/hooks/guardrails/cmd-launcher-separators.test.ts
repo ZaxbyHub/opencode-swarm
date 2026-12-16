@@ -6,6 +6,11 @@
  *   `echo` payload on cmd.exe. The segment split cuts `cmd;/c …` at the `;`,
  *   so the launcher is also read from the unsplit text, at top level and for
  *   every closure item.
+ *   Round 7: a glued launcher (`cmd/c`, `cmd,/c`, `cmd;/c`, `cmd.exe=/c`) is
+ *   cmd.exe text only. Git Bash finds no program `cmd/c` or `cmd,/c`, and
+ *   `cmd;/c` runs a bare cmd and then `/c` (probed with an `echo` payload;
+ *   `cmd //c echo` ran as the control). Those rows are refused on a cmd.exe
+ *   host (`gateOnCmdHost`) and allowed in the four bash cells.
  * - F3: a quoted cmd.exe path inside a `/c` payload. The unwrap of
  *   `cmd /s /c ""C:\…\cmd.exe" /c rd …"` leaves `C:\…\cmd.exe" /c rd …`
  *   with one stray quote, which still runs cmd.exe.
@@ -25,6 +30,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { DC_PREFIX_UNREAD_REASON } from '../../../../src/hooks/guardrails/destructive-command';
+import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-launcher-separators-');
@@ -61,11 +67,18 @@ describe('F2: `,` `;` and `=` separate like a blank', () => {
 	// Kills: the binary lookahead without `,;=`, the switch-gap skip without
 	// them, the post-value check without them, and either whole-text
 	// launcher reading dropped.
+	// A separator glued to the binary: cmd.exe text only (round 7).
+	for (const head of ['cmd,/c', 'cmd;/c', 'cmd.exe=/c', 'cmd.exe;/c']) {
+		test(`rd behind, on a cmd.exe host: ${head}`, async () => {
+			expect(await gateOnCmdHost(matrix.workspace, `${head} ${RD}`)).toMatch(
+				RD_REASON,
+			);
+		});
+		test(`no launcher in bash text: ${head}`, async () => {
+			await expectAllowed(`${head} ${RD}`);
+		});
+	}
 	for (const head of [
-		'cmd,/c',
-		'cmd;/c',
-		'cmd.exe=/c',
-		'cmd.exe;/c',
 		'cmd /d,/c',
 		'cmd /d;/c',
 		'cmd /d=/c',
@@ -78,15 +91,24 @@ describe('F2: `,` `;` and `=` separate like a blank', () => {
 		});
 	}
 
-	test('unread head behind a separator', async () => {
-		await expectRefused(`cmd;/c ${UNREAD_IF}`, DC_PREFIX_UNREAD_REASON);
-		await expectRefused(`cmd,/c ${UNREAD_IF}`, DC_PREFIX_UNREAD_REASON);
-		await expectRefused(`cmd.exe,/c ${UNREAD_IF}`, DC_PREFIX_UNREAD_REASON);
+	test('unread head behind a separator, on a cmd.exe host', async () => {
+		for (const head of ['cmd;/c', 'cmd,/c', 'cmd.exe,/c']) {
+			const command = `${head} ${UNREAD_IF}`;
+			expect(await gateOnCmdHost(matrix.workspace, command)).toBe(
+				DC_PREFIX_UNREAD_REASON,
+			);
+			await expectAllowed(command);
+		}
 	});
 
-	test('a junction behind a separator', async () => {
-		await expectRefused('cmd,/c mklink /J l ..\\outside-x', LINK_REASON);
-		await expectRefused('cmd;/c mklink /J l ..\\outside-x', LINK_REASON);
+	test('a junction behind a separator, on a cmd.exe host', async () => {
+		for (const head of ['cmd,/c', 'cmd;/c']) {
+			const command = `${head} mklink /J l ..\\outside-x`;
+			expect(await gateOnCmdHost(matrix.workspace, command)).toMatch(
+				LINK_REASON,
+			);
+			await expectAllowed(command);
+		}
 	});
 
 	test('inside a cmd payload from Git Bash', async () => {

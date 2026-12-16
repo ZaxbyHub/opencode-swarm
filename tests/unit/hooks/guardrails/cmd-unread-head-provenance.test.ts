@@ -8,7 +8,8 @@
  * (`if [ -n "$x" -a -f "$y" -a -d "$z" ]; then`) keeps its main verdict.
  * cmd.exe runs:
  * - the payload of a cmd launcher at any wrapper depth: `cmd /c`, `cmd //c`,
- *   `cmd/c`, `%COMSPEC% /c`, a quoted cmd.exe path, and one behind `env`,
+ *   `cmd/c` (in cmd.exe text only: Git Bash finds no program `cmd/c`; PR
+ *   #4160 round 7), `%COMSPEC% /c`, a quoted cmd.exe path, and one behind `env`,
  *   `sudo`, `bash -c` or `powershell -Command`;
  * - the text after a `start` head, even from bash: Git Bash's
  *   `/usr/bin/start` is `"$COMSPEC" //c start "$@"`, and cmd.exe's start
@@ -33,6 +34,7 @@ import {
 } from '../../../../src/hooks/shell-executor-context';
 import { handleGuardrailExplain } from '../../../../src/services/guardrail-explain-service';
 import { resetSwarmState, startAgentSession } from '../../../../src/state';
+import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-unread-provenance-');
@@ -62,7 +64,6 @@ describe('cmd-executed text keeps the unread-head refusal', () => {
 		`cmd /c ${UNREAD_IF}`,
 		`cmd //c ${UNREAD_IF}`,
 		`cmd /c @${UNREAD_IF}`,
-		`cmd/c ${UNREAD_IF}`,
 		`%COMSPEC% /c ${UNREAD_IF}`,
 		`"C:\\Windows\\System32\\cmd.exe" /c ${UNREAD_IF}`,
 		`env cmd //c "${UNREAD_IF}"`,
@@ -85,6 +86,16 @@ describe('cmd-executed text keeps the unread-head refusal', () => {
 			await expectUnread(command);
 		});
 	}
+	test('a glued `cmd/c` is a launcher in cmd.exe text only (round 7)', async () => {
+		const command = `cmd/c ${UNREAD_IF}`;
+		expect(await gateOnCmdHost(matrix.workspace, command)).toBe(
+			DC_PREFIX_UNREAD_REASON,
+		);
+		const row = await matrix.run(command);
+		expect([row.architect, row.coder]).toEqual([null, null]);
+		expect(row.explain.decision).toBe('allow');
+		expect(row.explainScoped.decision).toBe('allow');
+	});
 });
 
 // The long bash `if` parity rows (main AAAA / ABBB) are pinned in

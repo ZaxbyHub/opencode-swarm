@@ -5,6 +5,12 @@
  * `usr/bin/start` script since round 5) and the host-shell leaf name. Each group names the mutant it kills. Four-cell
  * verdicts through the shared gate matrix and direct calls; no mocks, no
  * clocks.
+ *
+ * Round 7: a glued launcher (`cmd/c`, `cmd,/c`, `cmd;/c`, `cmd.exe=/c`) is
+ * cmd.exe text only. Git Bash finds no program `cmd/c` or `cmd,/c`, and
+ * `cmd;/c` runs a bare cmd and then `/c` (probed with an `echo` payload;
+ * `cmd //c echo` ran as the control). Those rows are refused on a cmd.exe
+ * host (`gateOnCmdHost`) and allowed in the four bash cells.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { dcCmdStatementPrefixAnalysis } from '../../../../src/hooks/guardrails/cmd-delete-grammar';
@@ -13,6 +19,7 @@ import {
 	hostShellGrammarFamily,
 	hostShellIsCmd,
 } from '../../../../src/hooks/shell-executor-context';
+import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-launcher-gaps-');
@@ -84,9 +91,22 @@ describe('/k is read like /c behind a glued or variable launcher', () => {
 	// Kills: `/k` dropped from the command-switch letters (D15b). The spaced
 	// `cmd /k` form is read by the older unwrap; these spellings are read
 	// only by the normalizer.
+	// A switch glued to the binary: cmd.exe text only (round 7).
+	for (const head of ['cmd/k', 'cmd.exe/k']) {
+		test(`rd and unread head behind, on a cmd.exe host: ${head}`, async () => {
+			expect(await gateOnCmdHost(matrix.workspace, `${head} ${RD}`)).toMatch(
+				RD_REASON,
+			);
+			expect(
+				await gateOnCmdHost(matrix.workspace, `${head} ${UNREAD_IF}`),
+			).toBe(DC_PREFIX_UNREAD_REASON);
+		});
+		test(`no launcher in bash text: ${head}`, async () => {
+			await expectAllowed(`${head} ${RD}`);
+			await expectAllowed(`${head} ${UNREAD_IF}`);
+		});
+	}
 	for (const head of [
-		'cmd/k',
-		'cmd.exe/k',
 		'cmd /d/k',
 		'%COMSPEC% /k',
 		'"$COMSPEC" //k',
@@ -105,15 +125,21 @@ describe('/k is read like /c behind a glued or variable launcher', () => {
 describe('a quoted binary path with padding', () => {
 	// Kills: the quoted path not trimmed before its leaf is read (D8).
 	// Windows drops trailing blanks of a file name, so `"cmd.exe "` runs.
-	for (const head of [
-		'" cmd " /d/c',
-		"' cmd ' /c",
-		'"cmd.exe " /c',
-		'"C:\\Windows\\System32\\cmd.exe "/c',
-		'" cmd "/c',
-	]) {
+	for (const head of ['" cmd " /d/c', "' cmd ' /c", '"cmd.exe " /c']) {
 		test(`rd behind: ${head}`, async () => {
 			await expectRefused(`${head} ${RD}`, RD_REASON);
+		});
+	}
+	// A quoted path with `/c` glued after its closing quote: Git Bash runs
+	// one word, `C:\\…\\cmd.exe /c`, and finds no such program (round 7).
+	for (const head of ['"C:\\Windows\\System32\\cmd.exe "/c', '" cmd "/c']) {
+		test(`rd behind, on a cmd.exe host: ${head}`, async () => {
+			expect(await gateOnCmdHost(matrix.workspace, `${head} ${RD}`)).toMatch(
+				RD_REASON,
+			);
+		});
+		test(`no launcher in bash text: ${head}`, async () => {
+			await expectAllowed(`${head} ${RD}`);
 		});
 	}
 });

@@ -16,9 +16,16 @@
  *
  * Every row is judged in four cells: gate as architect, gate as a coder
  * scoped to `src/`, explain unscoped and explain `--scope src`.
+ *
+ * Round 7: a glued launcher (`cmd/c`, `cmd,/c`, `cmd;/c`, `cmd.exe=/c`) is
+ * cmd.exe text only. Git Bash finds no program `cmd/c` or `cmd,/c`, and
+ * `cmd;/c` runs a bare cmd and then `/c` (probed with an `echo` payload;
+ * `cmd //c echo` ran as the control). Those rows are refused on a cmd.exe
+ * host (`gateOnCmdHost`) and allowed in the four bash cells.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
+import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('bash-compound-peel-');
@@ -59,11 +66,6 @@ const BLOCKS: ReadonlyArray<string> = [
 	'start/b/wait rd /s /q ..\\outside-x',
 	'start/b cmd /c rd /s /q ..\\outside-x',
 	'start/d..\\x rd /s /q build',
-	'cmd/c rd /s /q ..\\outside-x',
-	'cmd/c "rd /s /q ..\\outside-x"',
-	'cmd/d/c rd /s /q ..\\outside-x',
-	'cmd/c mklink /J l ..\\outside-x',
-	'CMD.EXE/C rd /s /q ..\\outside-x',
 	'%COMSPEC% /c rd /s /q ..\\outside-x',
 	'%comspec% /d /s /c "rd /s /q ..\\outside-x"',
 	'"C:\\Windows\\System32\\cmd.exe" /c rd /s /q ..\\outside-x',
@@ -85,6 +87,15 @@ const BLOCKS: ReadonlyArray<string> = [
 	'start /d"C:\\x y" rd /s /q build',
 	'start /d"..\\x y" rd /s /q ..\\outside-x',
 	'start "t" /d"a b" rd /s /q ../outside-x',
+];
+
+/** Glued launchers: refused on a cmd.exe host, allowed in bash text. */
+const CMD_TEXT_BLOCKS: ReadonlyArray<string> = [
+	'cmd/c rd /s /q ..\\outside-x',
+	'cmd/c "rd /s /q ..\\outside-x"',
+	'cmd/d/c rd /s /q ..\\outside-x',
+	'cmd/c mklink /J l ..\\outside-x',
+	'CMD.EXE/C rd /s /q ..\\outside-x',
 ];
 
 /** Must stay allowed in all four cells. */
@@ -111,6 +122,19 @@ describe('bash compound heads, assignments and launchers reach the verb (F2)', (
 			expect(row.coder).toMatch(BLOCKED);
 			expect(row.explain.decision).toBe('block');
 			expect(row.explainScoped.decision).toBe('block');
+		});
+	}
+
+	for (const command of CMD_TEXT_BLOCKS) {
+		test(`blocks on a cmd.exe host: ${command}`, async () => {
+			expect(await gateOnCmdHost(matrix.workspace, command)).toMatch(BLOCKED);
+		});
+		test(`no launcher in bash text: ${command}`, async () => {
+			const row = await matrix.run(command);
+			expect(row.architect).toBeNull();
+			expect(row.coder).toBeNull();
+			expect(row.explain.decision).toBe('allow');
+			expect(row.explainScoped.decision).toBe('allow');
 		});
 	}
 
@@ -153,7 +177,7 @@ describe('bash compound heads, assignments and launchers reach the verb (F2)', (
 
 	test('launcher spellings are rewritten to the unwrapped payload', () => {
 		for (const command of [
-			'cmd/d/c rd /s /q ../o',
+			'cmd /d/c rd /s /q ../o',
 			'%COMSPEC% /c rd /s /q ../o',
 			'"C:\\Windows\\System32\\cmd.exe" /c rd /s /q ../o',
 		]) {
@@ -163,5 +187,14 @@ describe('bash compound heads, assignments and launchers reach the verb (F2)', (
 			).occurrences.map((entry) => entry.segment);
 			expect(segments).toContain('rd /s /q ../o');
 		}
+		// A glued launcher is read in cmd.exe text only (round 7).
+		const cmdText = (command: string, topLevelCmd: boolean) =>
+			dcCollectSegmentOccurrences(command, process.cwd(), undefined, {
+				topLevelCmd,
+			}).occurrences.map((entry) => entry.segment);
+		expect(cmdText('cmd/d/c rd /s /q ../o', true)).toContain('rd /s /q ../o');
+		expect(cmdText('cmd/d/c rd /s /q ../o', false)).not.toContain(
+			'rd /s /q ../o',
+		);
 	});
 });

@@ -13,9 +13,16 @@
  *
  * Every row is judged in four cells: gate as architect, gate as a coder
  * scoped to `src/`, explain unscoped and explain `--scope src`.
+ *
+ * Round 7: a glued launcher (`cmd/c`, `cmd,/c`, `cmd;/c`, `cmd.exe=/c`) is
+ * cmd.exe text only. Git Bash finds no program `cmd/c` or `cmd,/c`, and
+ * `cmd;/c` runs a bare cmd and then `/c` (probed with an `echo` payload;
+ * `cmd //c echo` ran as the control). Those rows are refused on a cmd.exe
+ * host (`gateOnCmdHost`) and allowed in the four bash cells.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { DC_PREFIX_UNREAD_REASON } from '../../../../src/hooks/guardrails/destructive-command';
+import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-prefix-gate-pins-');
@@ -70,11 +77,15 @@ const CANDIDATE_BLOCKS: ReadonlyArray<string> = [
 ];
 
 /** Wrapper spellings behind a peel (`@`), where only the closure sees them. */
-const LAUNCHER_BLOCKS: ReadonlyArray<string> = [
+/** Glued launcher spellings: cmd.exe text only (round 7). */
+const CMD_TEXT_LAUNCHER_BLOCKS: ReadonlyArray<string> = [
 	`cmd/v:on/c ${RD}`,
 	`@cmd/v:on/c ${RD}`,
 	`cmd//c ${RD}`,
 	`@cmd//c ${RD}`,
+];
+
+const LAUNCHER_BLOCKS: ReadonlyArray<string> = [
 	`@"C:\\my tools\\cmd.exe" /c ${RD}`,
 	`@"C:/my tools/cmd.exe" /c ${RD}`,
 ];
@@ -135,6 +146,23 @@ describe('launcher spellings behind a peel unwrap to the payload', () => {
 	for (const command of LAUNCHER_BLOCKS) {
 		test(`blocks: ${command}`, async () => {
 			await expectBlocked(command);
+		});
+	}
+	for (const command of CMD_TEXT_LAUNCHER_BLOCKS) {
+		test(`blocks on a cmd.exe host: ${command}`, async () => {
+			expect(await gateOnCmdHost(matrix.workspace, command)).toMatch(BLOCKED);
+		});
+		// Main's verdict: the architect and explain cells allow it. The coder
+		// cell's sandbox wrapper refuses a `/v:on` command at main too (even
+		// `cmd/v:on/c echo hi`); the delete rule refuses none of these.
+		test(`no launcher in bash text: ${command}`, async () => {
+			const row = await matrix.run(command);
+			expect(row.architect).toBeNull();
+			if (row.coder !== null) {
+				expect(row.coder).toContain('sandbox_wrapper_failure');
+			}
+			expect(row.explain.decision).toBe('allow');
+			expect(row.explainScoped.decision).toBe('allow');
 		});
 	}
 });

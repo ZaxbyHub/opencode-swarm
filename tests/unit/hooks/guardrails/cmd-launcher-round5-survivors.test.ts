@@ -6,12 +6,18 @@
  * where the anchor mutants are visible without the matrix's other readers
  * masking them. No mocks, no clocks.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { dcCmdStatementPrefixAnalysis } from '../../../../src/hooks/guardrails/cmd-delete-grammar';
+import { resetObservedHostShell } from '../../../../src/hooks/shell-executor-context';
+import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-launcher-r5-survivors-');
 afterAll(() => matrix.dispose());
+afterEach(() => resetObservedHostShell());
+
+/** The `shell` tool on a cmd.exe host: the command is cmd.exe text. */
+const cmdHost = (command: string) => gateOnCmdHost(matrix.workspace, command);
 
 const RD = 'rd /s /q ..\\outside-x';
 const RD_MSYS = 'rd //s //q ..\\outside-x';
@@ -63,10 +69,19 @@ describe('the whole-text launcher reading keeps the closure item context', () =>
 
 describe('the top-level whole-text launcher reads the normalized command', () => {
 	// Kills: the top-level reading fed the raw text instead of the normalized
-	// command (C8). A caret inside the binary only disappears there.
+	// command (C8). A caret inside the binary only disappears there. Round 7:
+	// cmd.exe drops the `^` and takes `;` as a blank, so each of these ran
+	// `echo` on cmd.exe; Git Bash runs `cm^d` (or a bare `cmd`) and then the
+	// directory `/c`, so in bash text there is no launcher to read.
 	for (const head of ['cm^d;/c', 'c^md;/c', '"cmd";/c']) {
-		test(`rd behind: ${head}`, async () => {
-			await expectRefused(`${head} ${RD}`, RD_REASON);
+		test(`rd behind, on a cmd.exe host: ${head}`, async () => {
+			expect(await cmdHost(`${head} ${RD}`)).toMatch(RD_REASON);
+		});
+		test(`no launcher in bash text: ${head}`, async () => {
+			const row = await matrix.run(`${head} ${RD}`);
+			expect([row.architect, row.coder]).toEqual([null, null]);
+			expect(row.explain.decision).toBe('allow');
+			expect(row.explainScoped.decision).toBe('allow');
 		});
 	}
 });

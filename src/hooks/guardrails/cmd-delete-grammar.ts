@@ -56,7 +56,7 @@ function cmdStartPushComponent(stack: string[], part: string): void {
  * followed by a blank or a glued switch (`start/b`). One forward pass over
  * the word: linear.
  */
-export function cmdStartHeadLength(text: string): number {
+function cmdStartHeadLength(text: string): number {
 	let length = 0;
 	const quoted = /^(?:"([^"]*)"|'([^']*)')(?=[\s/])/.exec(text);
 	if (quoted) {

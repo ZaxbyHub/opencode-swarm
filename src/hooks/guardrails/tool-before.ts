@@ -1239,11 +1239,12 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					.replace(/^eval(?:\s+--)?\s+["']?/, '')
 					.replace(/["']\s*$/, '')
 					.replace(/^\$\(\s*/, '')
-					.replace(/^\(\s*/, '')
-					.replace(/\s*\)$/, '')
-					.replace(/^`/, '')
-					.replace(/`$/, '')
-					.trim();
+					.replace(/^\(\s*/, '');
+				// `.replace(/\s*\)$/, '')` in one pass: the regex retried its
+				// blank run from every start, quadratic on a long run (`cmd `
+				// and 80,000 blanks took 9 s on the shell tool; PR #4160 round 7).
+				if (probe.endsWith(')')) probe = probe.slice(0, -1).trimEnd();
+				probe = probe.replace(/^`/, '').replace(/`$/, '').trim();
 
 				for (let i = 0; i < 4; i++) {
 					const before = probe;
