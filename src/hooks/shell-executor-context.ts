@@ -147,13 +147,38 @@ export function resetObservedHostShell(): void {
  */
 export function hostShellIsCmd(hostShell: string | undefined): boolean {
 	if (typeof hostShell !== 'string') return false;
-	const leaf = hostShell.split(/[\\/]/).filter(Boolean).pop() ?? hostShell;
-	return (
-		leaf
-			.trim()
-			.replace(/\.exe$/i, '')
-			.toLowerCase() === 'cmd'
-	);
+	return hostShellLeafName(hostShell) === 'cmd';
+}
+
+/**
+ * The lower-case leaf name of a host-reported shell, without `.exe`. A
+ * report may carry surrounding quotes (`"C:\Program Files\…\pwsh.exe"`),
+ * which are not part of the name (Stage B round 4, R-2).
+ */
+function hostShellLeafName(hostShell: string): string {
+	const unquoted = hostShell.trim().replace(/^(["'])(.*)\1$/s, '$2');
+	const leaf = unquoted.split(/[\\/]/).filter(Boolean).pop() ?? unquoted;
+	return leaf.replace(/\.exe$/i, '').toLowerCase();
+}
+
+/**
+ * Whether the destructive guard reads a top-level segment as a cmd.exe
+ * statement. Only the `shell` tool runs on the host's shell: when the host
+ * reported one, that report decides ({@link hostShellIsCmd}); with no report
+ * yet, win32 counts as cmd.exe, the platform interim the write authority
+ * also applies before the first report (Stage B round 4, R-1). The `bash`
+ * tool always runs bash.
+ */
+export function shellToolTopLevelIsCmd(
+	tool: string,
+	hostShell: string | undefined,
+	platform: NodeJS.Platform,
+): boolean {
+	if (tool !== 'shell') return false;
+	if (typeof hostShell === 'string' && hostShell.trim() !== '') {
+		return hostShellIsCmd(hostShell);
+	}
+	return platform === 'win32';
 }
 
 /**
@@ -167,8 +192,7 @@ export function hostShellIsCmd(hostShell: string | undefined): boolean {
  * never used here (mirrors `basenameAnySep` in shell-write-detect.ts).
  */
 export function hostShellGrammarFamily(hostShell: string): 'windows' | 'posix' {
-	const leaf = hostShell.split(/[\\/]/).filter(Boolean).pop() ?? hostShell;
-	const name = leaf.replace(/\.exe$/i, '').toLowerCase();
+	const name = hostShellLeafName(hostShell);
 	return name === 'powershell' || name === 'pwsh' || name === 'cmd'
 		? 'windows'
 		: 'posix';

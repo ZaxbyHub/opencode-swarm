@@ -220,7 +220,11 @@ function evaluateDestructiveDecision(
 	// (whole command, a top-level segment, or a procsub body) is refused
 	// exactly where the gate refuses.
 	// Explain evaluates as the `shell` tool (as its write path does): on a host
-	// that reported cmd.exe, top-level segments are cmd.exe statements.
+	// that reported cmd.exe, top-level segments are cmd.exe statements. The
+	// gate's win32 interim before any report (shellToolTopLevelIsCmd) is not
+	// applied here: explain has no tool context, and that interim would make
+	// every bash-text answer depend on the machine explain runs on (Stage B
+	// round 4, R-1).
 	const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand, {
 		topLevelCmd: hostShellIsCmd(getObservedHostShell()),
 	});
