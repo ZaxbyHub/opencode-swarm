@@ -96,22 +96,40 @@ completion whose pending-completion capture was refused), nothing releases
 that claim, and every retry used to fail `CODER_DISPATCH_IN_PROGRESS` until an
 operator ran `/swarm recover <task-id> --force`.
 
-The claim is now reclaimed without `--force` once the WAL's `recordedAt`
-(written once, at dispatch) is older than the stale-claim TTL. Nothing runs on
-a timer: the reclaim happens at the next recovery of that task (a dispatch
-retry, `update_task_status`, the `/swarm close` preflight, or `/swarm recover`)
-after the TTL has passed.
+The claim is now reclaimed without `--force` when two checks pass:
+
+- **Age heuristic:** the WAL's `recordedAt` (written once, at dispatch) is
+  older than the stale-claim TTL.
+- **Liveness guard:** no coder session of the project in this OpenCode
+  process has a tool call in flight or any activity (a tool call or an
+  agent message) in the last 30 minutes. The WAL names the dispatching
+  session, not the coder's own session, so any live coder session keeps the
+  claim. A kept claim fails with `CODER_DISPATCH_IN_PROGRESS` as before, and
+  the message names the coder session that kept it.
+
+Nothing runs on a timer. The reclaim happens at the next recovery of that
+task: any tool call that names the task (a dispatch retry,
+`update_task_status`, `declare_scope`), the `/swarm close` preflight, or
+`/swarm recover`.
 
 - TTL = max(2 hours, longest coder guardrails `max_duration_minutes` + 30
   minutes). The longest value is taken over the canonical `coder` profile and
   every `guardrails.profiles` entry whose role is `coder` (for example
   `mega_coder`). With the default 45-minute coder limit the TTL is 2 hours.
-- The 30-minute margin exists because the duration limit is enforced only at
-  the coder's next tool call, so a coder inside one long call overruns it.
-- Automatic reclaim is **off** when any coder profile's
-  `max_duration_minutes` is `0` (unlimited) or `guardrails.enabled` is
-  `false`: nothing then bounds a live coder, so only `--force` releases the
-  claim.
+- The TTL is a heuristic, not a bound on how long a live coder runs. The
+  duration limit applies per invocation window, and a window restarts on
+  every agent message, when a session is restored from a snapshot, and
+  whenever none exists. The limit is also checked only at the coder's next
+  tool call, so one long shell or MCP call overruns it. The liveness guard
+  covers these cases.
+- Automatic reclaim is **off**, and only `--force` releases the claim, when:
+  - any coder profile's `max_duration_minutes` is `0` (unlimited);
+  - `guardrails.enabled` is `false`;
+  - `hooks.agent_activity` is `false`, because the liveness guard then
+    cannot see a tool call in flight.
+- The guard can keep a claim longer than needed. For example, a restored
+  snapshot counts every restored session as just active. That only delays
+  the reclaim, and `--force` still releases the claim.
 - The TTL is computed once, at plugin startup, from the same parsed
   guardrails config the duration limit is enforced with. Editing the config
   file mid-session changes neither until OpenCode restarts.
@@ -128,18 +146,18 @@ after the TTL has passed.
 - A process that never started the plugin for the project (the
   `bunx opencode-swarm run recover` CLI) holds no in-process claims and never
   stale-reclaims; the dispatching OpenCode process does.
-- Every recovery caller shares the reclaim (dispatch retry,
-  `update_task_status`, the `/swarm close` preflight, `/swarm recover`). Each reclaim
+- Every recovery caller shares the reclaim and the guard. Each reclaim
   appends one `coder_settlement` `recovered` event with
   `stage: "ownership-release"`, `mode: "stale-ttl"`, `ageMs` and `ttlMs` to
   `.swarm/events.jsonl`; an operator `--force` release records
   `mode: "operator-force"`.
 - A claim owned by another live process is never reclaimed.
 
-If a reclaimed coder was in fact still running, its late completion reports
-`CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, exactly as after `--force`. Raise the
-coder `max_duration_minutes` (or set it to `0`) if your coders legitimately
-run longer than the TTL.
+If a reclaimed coder was in fact still running (for example, silent for
+more than 30 minutes with tool-call tracking unable to see it), its late
+completion reports `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, exactly as after
+`--force`. Raise the coder `max_duration_minutes`, or set it to `0`, if your
+coders legitimately run longer than the TTL.
 
 ## Operator-visible error codes
 

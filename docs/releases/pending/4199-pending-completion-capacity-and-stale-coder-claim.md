@@ -21,15 +21,23 @@ Fixes #4199. Two linked wedges are closed.
 `/swarm recover --force`.**
 
 - A coder dispatch's in-process ownership claim is now reclaimed without
-  `--force` by the next recovery of that task once its settlement WAL is
-  older than the stale-claim TTL:
-  - the TTL is the larger of 2 hours and the longest coder
-    `guardrails` `max_duration_minutes` plus 30 minutes;
-  - with the default 45-minute coder limit, the TTL is 2 hours.
+  `--force` by the next recovery of that task, once two checks pass:
+  - its settlement WAL is older than the stale-claim TTL, an age heuristic:
+    the larger of 2 hours and the longest coder `guardrails`
+    `max_duration_minutes` plus 30 minutes (2 hours with the default
+    45-minute coder limit);
+  - no coder session of the project in that OpenCode process has a tool call
+    in flight or any activity in the last 30 minutes. This liveness guard
+    matters because the duration limit restarts with each invocation window
+    and is checked only at the next tool call, so it does not bound a live
+    coder. A claim the guard keeps still fails with
+    `CODER_DISPATCH_IN_PROGRESS`, and the message names the active coder.
 - Automatic reclaim is **off** in these cases, and only `--force` releases
   the claim:
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);
-  - `guardrails.enabled` is `false`.
+  - `guardrails.enabled` is `false`;
+  - `hooks.agent_activity` is `false` (the guard cannot see tool calls in
+    flight).
 - The TTL comes from the guardrails config the plugin loaded at startup, the
   same one the duration limit is enforced with, so a mid-session config edit
   changes neither until OpenCode restarts.
@@ -40,9 +48,9 @@ Fixes #4199. Two linked wedges are closed.
   A file that is valid JSON but fails schema validation keeps whichever
   guardrails values survive the loader's repair. A broken config does not by
   itself disable the reclaim.
-- Every recovery path reclaims a stale claim: a dispatch retry,
-  `update_task_status`, the `/swarm close` preflight, and
-  `/swarm recover`. Each reclaim appends one `coder_settlement` `recovered`
+- Every recovery path reclaims a stale claim: any tool call that names the
+  task (a dispatch retry, `update_task_status`, `declare_scope`), the
+  `/swarm close` preflight, and `/swarm recover`. Each reclaim appends one `coder_settlement` `recovered`
   event to `.swarm/events.jsonl`, with `stage: "ownership-release"`,
   `mode: "stale-ttl"`, `ageMs` and `ttlMs`. An operator `--force` release is
   recorded with `mode: "operator-force"`.

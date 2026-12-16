@@ -319,8 +319,9 @@ guard, so the session cannot progress on its own.
   gone, and reclaims an ownership key still held by the current process once
   its record is older than the stale-claim TTL (issue #4199: the coder
   `max_duration_minutes` plus 30 minutes, at least 2 hours, from the config
-  loaded at plugin startup; off when that limit is `0` or guardrails are
-  disabled — see
+  loaded at plugin startup; kept while a coder session in this process has
+  a tool call in flight or activity in the last 30 minutes; off when that
+  limit is `0`, guardrails are disabled or `hooks.agent_activity` is off — see
   `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
   self-heal both cases via `update_task_status`.
 - `/swarm recover <task_id> --force` — additionally releases younger ownership
