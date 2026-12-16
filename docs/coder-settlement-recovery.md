@@ -114,9 +114,11 @@ after the TTL has passed.
   claim.
 - The TTL is computed once, at plugin startup, from the same parsed
   guardrails config the duration limit is enforced with. Editing the config
-  file mid-session changes neither until OpenCode restarts. A config file
-  that cannot be read or parsed is replaced by the defaults for both, so the
-  TTL is then the default 2 hours (it does **not** disable reclaim).
+  file mid-session changes neither until OpenCode restarts. A project config
+  file that cannot be read or parsed is skipped for both: the user-level
+  config applies if it is valid, otherwise the defaults with guardrails
+  enabled, which give the default 2-hour TTL. A broken config does **not**
+  disable reclaim.
 - A process that never started the plugin for the project (the
   `bunx opencode-swarm run recover` CLI) holds no in-process claims and never
   stale-reclaims; the dispatching OpenCode process does.

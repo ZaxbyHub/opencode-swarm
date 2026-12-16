@@ -184,6 +184,15 @@ describe('real plugin boot registers the stale-claim TTL it enforces (#4200 NF2)
 	}, 60_000);
 });
 
+describe('a project config that cannot be parsed (#4200 NF1)', () => {
+	test('boot falls back to the defaults for the TTL too (2 h), not to disabled', async () => {
+		const dir = fixtureRoot('swarm4200-ttl-broken-');
+		writeProjectConfig(dir, '{ "guardrails": { "profiles": ');
+		await boot(dir);
+		expect(resolve(dir)).toBe(120 * MIN);
+	}, 60_000);
+});
+
 describe('registration semantics (#4200 NF2)', () => {
 	test('an unregistered root resolves to null (disabled) whatever its config file says', () => {
 		const dir = fixtureRoot('swarm4200-ttl-unreg-');
