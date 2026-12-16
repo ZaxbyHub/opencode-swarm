@@ -1271,8 +1271,9 @@ execution_receipts() {
 }
 
 phase4_published_argv() {
-  local issue repo origin number replay replay_head
+  local issue repo origin number replay replay_head extra raw_urls url urls_csv ac_map fetch_args
   local replay_args=()
+  local numbers=()
   issue="$(state_value published-issue)"
   [ -n "$issue" ] || return 0
   if [[ ! "$issue" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)$ ]]; then
@@ -1287,6 +1288,36 @@ phase4_published_argv() {
     "https://github.com/$repo"|"git@github.com:$repo"|"ssh://git@github.com/$repo") ;;
     *) rule_bad published-argv "published issue repository differs from origin"; return ;;
   esac
+  numbers+=("$number")
+  # Optional additional bound issues: published-on holds a comma-separated list
+  # of issue URLs on the SAME origin repo (see the "Published acceptance
+  # commands" section of references/acceptance-checks.md). Blank entries are
+  # skipped; anything that is not a valid same-repo issues URL fails the rule.
+  raw_urls="$(state_value published-on)"
+  if [ -n "$raw_urls" ]; then
+    bound_extras=0
+    while IFS= read -r url; do
+      [ -n "$url" ] || continue
+      url="$(printf '%s' "$url" | tr -d '[:space:]')"
+      [ -n "$url" ] || continue
+      if [[ ! "$url" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)$ ]]; then
+        rule_bad published-argv "invalid published-on URL: $url"
+        return
+      fi
+      local extra_repo="${BASH_REMATCH[1]}"
+      extra_repo="$(printf '%s' "$extra_repo" | tr '[:upper:]' '[:lower:]')"
+      if [ "$extra_repo" != "$repo" ]; then
+        rule_bad published-argv "published-on issue repository differs from origin: $url"
+        return
+      fi
+      numbers+=("${BASH_REMATCH[2]}")
+      bound_extras=1
+    done < <(printf '%s\n' "$raw_urls" | tr ',' '\n')
+    if [ "$bound_extras" -eq 0 ]; then
+      rule_bad published-argv "published-on lists no valid issue URLs"
+      return
+    fi
+  fi
   replay="$trace/repro/published-replay.tsv"
   if [ -e "$replay" ] || [ -L "$replay" ]; then
     trace_path_safe "$replay" file || { rule_bad published-argv "unsafe published argv replay"; return; }
@@ -1294,14 +1325,51 @@ phase4_published_argv() {
     replay_head="$(git rev-parse HEAD)" || { rule_bad published-argv "unable to identify replay head"; return; }
     replay_args=(--published-replay "$replay" --expected-head "$replay_head" --checkpoint-manifest "$trace/repro/checkpoint.manifest")
   fi
+  urls_csv="$(printf '%s\n' "${numbers[@]}" | paste -sd, -)"
+  # Fail-closed pass-through of the optional renumbered-criteria map; the checker
+  # validates the grammar and every referenced issue/source.
+  ac_map="$(state_value published-ac-map)"
+  if [ "${#numbers[@]}" -ge 2 ]; then
+    fetch_args=(--searched-issues "$urls_csv")
+    [ -n "$ac_map" ] && fetch_args+=(--ac-map "$ac_map")
+  elif [ -n "$ac_map" ]; then
+    # A renumbering map only makes sense for a collated trace: with a single
+    # bound issue every criterion resolves by literal id, and the checker has
+    # no numeric issue key to bind map entries against. Fail closed instead of
+    # silently rejecting every mapped row as an unbound issue.
+    rule_bad published-argv "published-ac-map requires at least two bound issues (published-on)"
+    return
+  fi
   if (
     set -o pipefail
-    bounded_gh_api 30 "repos/$repo/issues/$number" --jq '.body' |
-      bash "$script_dir/check-published-argv.sh" --reproduction "$trace/02-reproduction.md" --published-issue-body - ${replay_args[@]+"${replay_args[@]}"}
+    if [ "${#numbers[@]}" -ge 2 ]; then
+      # Several bound issues: fetch each body bounded, join on stdin with the
+      # documented marker line. Every failed fetch aborts the producer
+      # immediately — a compound loop's own exit status would otherwise mask an
+      # intermediate failure (the assignment after a failed fetch succeeds).
+      local separator_printed=0
+      for n in "${numbers[@]}"; do
+        if [ "$separator_printed" -eq 1 ]; then
+          printf '%s\n' '<<<published-issue-body-separator>>>'
+        fi
+        if ! bounded_gh_api 30 "repos/$repo/issues/$n" --jq '.body'; then
+          echo "trace-check: published-argv fetch failed for issue $n" >&2
+          exit 1
+        fi
+        separator_printed=1
+      done
+    else
+      bounded_gh_api 30 "repos/$repo/issues/$number" --jq '.body'
+    fi |
+      bash "$script_dir/check-published-argv.sh" --reproduction "$trace/02-reproduction.md" --published-issue-body - ${fetch_args[@]+"${fetch_args[@]}"} ${replay_args[@]+"${replay_args[@]}"}
   ); then
     rule_ok published-argv
   else
-    rule_bad published-argv "could not verify published acceptance commands"
+    if [ "${#numbers[@]}" -ge 2 ]; then
+      rule_bad published-argv "could not verify published acceptance commands (searched issues: $urls_csv)"
+    else
+      rule_bad published-argv "could not verify published acceptance commands"
+    fi
   fi
 }
 

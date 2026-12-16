@@ -2,6 +2,9 @@ import { lstatSync, readFileSync, readSync } from 'node:fs';
 
 const sha = /^[0-9a-f]{40}$/;
 const classes = new Set(['DISCRIMINATING', 'PRESERVING', 'NEW-SURFACE', 'NON-EXECUTABLE']);
+// Multi-issue mode joins the bound bodies on stdin with this exact marker line
+// (see the "Published acceptance commands" section of references/acceptance-checks.md).
+const BODY_SEPARATOR = '<<<published-issue-body-separator>>>';
 
 function read(file) {
 	if (file === '-') {
@@ -50,6 +53,108 @@ function publishedCriteria(lines) {
 	return criteria;
 }
 
+// Split the joined stdin payload into per-issue bodies. In single-issue (legacy)
+// mode there is no --searched-issues option: the payload is one body exactly as
+// before, and a marker line inside it is ordinary body text. In multi-issue mode
+// the body count must equal the number of bound issues, so a marker line inside
+// a body cannot create a phantom split without failing closed.
+function splitBodies(payloadLines, searchedIssues) {
+	if (!searchedIssues) return [payloadLines];
+	const parts = [];
+	let current = [];
+	for (const line of payloadLines) {
+		if (line.trim() === BODY_SEPARATOR) {
+			parts.push(current);
+			current = [];
+		} else {
+			current.push(line);
+		}
+	}
+	parts.push(current);
+	if (parts.length !== searchedIssues.length) {
+		throw new Error(`expected ${searchedIssues.length} published issue bodies, found ${parts.length}`);
+	}
+	return parts;
+}
+
+function acNumericOrder(a, b) {
+	return Number(a.slice(2)) - Number(b.slice(2));
+}
+
+// Parse the raw `published-ac-map` value: comma-separated AC<trace>=<issue>#<source> pairs.
+// Fail closed on malformed grammar, duplicate trace ids, and double-consumed sources.
+function parseAcMap(raw) {
+	const map = new Map();
+	const consumed = new Set();
+	if (!raw) return map;
+	for (const pieceRaw of raw.split(',')) {
+		const piece = pieceRaw.trim();
+		if (!piece) continue;
+		const pair = /^(AC\d+)=(\d+)#(AC\d+)$/.exec(piece);
+		if (!pair) throw new Error(`malformed published-ac-map pair: ${piece}`);
+		const [, traceId, issue, source] = pair;
+		if (map.has(traceId)) throw new Error(`trace ${traceId} mapped more than once`);
+		const consumeKey = `${issue}#${source}`;
+		if (consumed.has(consumeKey)) throw new Error(`source ${consumeKey} consumed by more than one mapping`);
+		consumed.add(consumeKey);
+		map.set(traceId, { issue, source });
+	}
+	return map;
+}
+
+// Build the union of published criteria across bound bodies. Mapping applies
+// PER BODY, BEFORE the cross-body literal merge: a mapped source is consumed
+// inside its own body and contributes nothing to the literal union; the merge
+// then applies only to unmapped ids (identical duplicates accepted, differing
+// duplicates fail closed); a mapped trace id that also exists literally fails
+// closed; the union is built in canonical numeric AC order so diagnostics are
+// deterministic regardless of pair order.
+function resolveUnion(bodiesByNumber, acMapRaw, canonicalOrder) {
+	const acMap = parseAcMap(acMapRaw);
+	// Binding + conflict checks first, so a mapped-and-literal id fails closed
+	// even when its source would also be missing (order-independent diagnostics).
+	for (const [traceId, { issue }] of acMap) {
+		if (!bodiesByNumber.has(issue)) throw new Error(`mapped issue ${issue} is not a bound issue`);
+		for (const criteria of bodiesByNumber.values()) {
+			if (criteria.has(traceId)) throw new Error(`trace ${traceId} is both mapped and literally present`);
+		}
+	}
+	const mapped = new Map();
+	for (const [traceId, { issue, source }] of acMap) {
+		const criteria = bodiesByNumber.get(issue);
+		const sourceCriterion = criteria.get(source);
+		if (!sourceCriterion) throw new Error(`mapped source ${issue}#${source} not found`);
+		mapped.set(traceId, { class: sourceCriterion.class, argv: sourceCriterion.argv });
+	}
+	const literals = new Map();
+	for (const [issue, criteria] of bodiesByNumber) {
+		for (const [id, criterion] of criteria) {
+			if ([...acMap.values()].some((entry) => entry.issue === issue && entry.source === id)) continue;
+			if (literals.has(id)) {
+				const previous = literals.get(id);
+				if (previous.class !== criterion.class || previous.argv !== criterion.argv) {
+					throw new Error(`duplicate published ${id} across bound issues differ`);
+				}
+			} else {
+				literals.set(id, { class: criterion.class, argv: criterion.argv });
+			}
+		}
+	}
+	for (const traceId of acMap.keys()) {
+		if (literals.has(traceId)) throw new Error(`trace ${traceId} is both mapped and literally present`);
+	}
+	// Canonical numeric ordering applies only in multi-issue/mapped mode (it is
+	// what makes mapping diagnostics order-independent). The legacy single-issue
+	// path keeps the published body's own insertion order byte-for-byte.
+	const union = new Map();
+	const ids = [...literals.keys(), ...mapped.keys()];
+	if (canonicalOrder) ids.sort(acNumericOrder);
+	for (const id of ids) {
+		union.set(id, literals.get(id) ?? mapped.get(id));
+	}
+	return union;
+}
+
 function traceChecks(lines) {
 	const rows = new Map();
 	for (const line of section(lines, '## Acceptance checks')) {
@@ -67,11 +172,26 @@ try {
 	const argv = process.argv.slice(2);
 	for (let i = 0; i < argv.length; i += 2) {
 		const name = argv[i];
-		if (!['--reproduction', '--published-issue-body', '--published-replay', '--expected-head', '--checkpoint-manifest'].includes(name) ||
+		if (!['--reproduction', '--published-issue-body', '--published-replay', '--expected-head', '--checkpoint-manifest', '--searched-issues', '--ac-map'].includes(name) ||
 			options.has(name) || !argv[i + 1]) throw new Error('invalid arguments');
 		options.set(name, argv[i + 1]);
 	}
-	const published = publishedCriteria(read(options.get('--published-issue-body')));
+	const payloadLines = read(options.get('--published-issue-body'));
+	const searchedIssues = options.has('--searched-issues')
+		? options.get('--searched-issues').split(',').map((entry) => entry.trim()).filter(Boolean)
+		: null;
+	if (searchedIssues && searchedIssues.length < 2) {
+		throw new Error('--searched-issues requires at least two bound issues');
+	}
+	const bodies = splitBodies(payloadLines, searchedIssues);
+	const bodiesByNumber = new Map();
+	for (const [index, lines] of bodies.entries()) {
+		const number = searchedIssues ? String(searchedIssues[index]) : null;
+		if (number && bodiesByNumber.has(number)) throw new Error(`bound issue ${number} listed more than once`);
+		bodiesByNumber.set(number ?? 'single', publishedCriteria(lines));
+	}
+	const acMapRaw = options.get('--ac-map') ?? '';
+	const published = resolveUnion(bodiesByNumber, acMapRaw, searchedIssues !== null || acMapRaw !== '');
 	const traced = traceChecks(read(options.get('--reproduction')));
 	if (!published.size || !traced.size) throw new Error('acceptance criteria or checks are empty');
 	const evidence = new Map();
@@ -144,7 +264,12 @@ try {
 	}
 	for (const [id, check] of traced) {
 		if (!published.has(id)) {
-			console.error(`${id} published argv: (missing) | trace argv: ${check.argv}`);
+			if (searchedIssues) {
+				console.error(`${id} published argv: (missing) | trace argv: ${check.argv} | searched issues: ${searchedIssues.join(',')}`);
+			} else {
+				// Legacy single-issue diagnostic, byte-identical to the pre-multi-issue behavior.
+				console.error(`${id} published argv: (missing) | trace argv: ${check.argv}`);
+			}
 			process.exitCode = 1;
 		}
 	}
