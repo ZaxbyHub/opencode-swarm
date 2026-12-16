@@ -4312,7 +4312,13 @@ function dcSubstitutionBodies(command: string): string[] {
 			quote = quote === '"' ? '' : '"';
 			continue;
 		}
-		if (ch === "'") {
+		if (ch === "'" && quote === '') {
+			// A single quote opens a quoted span only from the UNQUOTED state.
+			// Inside double quotes an apostrophe is literal (bash), so entering
+			// single-quote mode here would hide the live `$(...)`/backtick
+			// bodies after common spellings like "it's $(rm -rf x)" — the
+			// substitution runs but the scanner skips to the next apostrophe
+			// (PR #4160 closeout FC-2).
 			quote = "'";
 			continue;
 		}
@@ -4322,19 +4328,25 @@ function dcSubstitutionBodies(command: string): string[] {
 			let end = i + 2;
 			for (; end < command.length; end += 1) {
 				const inner = command[end];
-				if (inner === '\\' && end + 1 < command.length) {
-					end += 1;
-					continue;
-				}
+				// POSIX single quotes make backslash literal. Match the outer
+				// scanner's ordering so `'x\'` cannot swallow the closing quote
+				// and hide the rest of a nested substitution body (PR #4160
+				// re-gate FB-07).
 				if (innerQuote === "'") {
 					if (inner === "'") innerQuote = '';
+					continue;
+				}
+				if (inner === '\\' && end + 1 < command.length) {
+					end += 1;
 					continue;
 				}
 				if (inner === '"') {
 					innerQuote = innerQuote === '"' ? '' : '"';
 					continue;
 				}
-				if (inner === "'") {
+				if (inner === "'" && innerQuote === '') {
+					// Quote-aware: an apostrophe inside an already-double-quoted
+					// span is literal (bash), never a mode switch (FC-2).
 					innerQuote = "'";
 					continue;
 				}
@@ -4375,7 +4387,9 @@ function dcSubstitutionBodies(command: string): string[] {
 					end += 1;
 					continue;
 				}
-				if (inner === "'") {
+				if (inner === "'" && innerQuote === '') {
+					// Quote-aware: an apostrophe inside an already-double-quoted
+					// span is literal (bash), never a mode switch (FC-2).
 					innerQuote = "'";
 					end += 1;
 					continue;
@@ -4813,15 +4827,15 @@ export function dcCheckJunctionCreation(
 					headW === '--suffix' ||
 					headW === '--target-directory' ||
 					(headW.length >= 3 &&
-						eq === -1 &&
 						'--suffix'.startsWith(headW) &&
 						!'--symbolic'.startsWith(headW)) ||
-					(headW.length >= 3 &&
-						eq === -1 &&
-						'--target-directory'.startsWith(headW));
+					(headW.length >= 3 && '--target-directory'.startsWith(headW));
 				if (takesValue) {
 					const value = eq >= 0 ? w.slice(eq + 1) : lnWords[++i];
-					if (headW.startsWith('--target-directory')) targetDirectory = value;
+					// `takesValue` accepts exact and abbreviated spellings; retain
+					// the value for every one of them, not only the canonical
+					// option name (PR #4160 re-gate R1 / FB-24).
+					if ('--target-directory'.startsWith(headW)) targetDirectory = value;
 				}
 				continue;
 			}
@@ -5797,8 +5811,11 @@ function dcMsysWordValue(word: string): string {
  * (dcMsysDelivered), or undefined past DC_MSYS_MAX_MKLINK launchers (#4072).
  * A launcher is a bash word, anywhere in the command, that is `cmd` or
  * `cmd.exe` alone or at the end of a path after MSYS quote stripping
- * (`exec cmd`, `(cmd ...)`, bare `cmd.exe`, past a bash prefix such as a
- * variable assignment (`FOO=1 cmd`), or behind a quoted path (`"C:/.../cmd.exe"`)).
+ * (`exec cmd`, `(cmd ...)`, bare `cmd.exe`, or behind a quoted path
+ * (`"C:/.../cmd.exe"`)). A launcher past a variable assignment
+ * (`FOO=1 cmd`) is NOT read — the demonstrated launcher positions above are
+ * the supported set, and the assignment-prefixed spelling is disclosed as
+ * not read in docs/shell-write-detection.md and tracked on #4082.
  * Text inside an argument
  * MSYS quotes is not a launcher, so `git commit -m 'fix cmd: mklink ...'`
  * is not read. After a launcher, further launchers, bash redirects

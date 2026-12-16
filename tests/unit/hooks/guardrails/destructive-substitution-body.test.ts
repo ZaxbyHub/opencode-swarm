@@ -18,6 +18,7 @@ import type { GuardrailsConfig } from '../../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../../src/hooks/guardrails';
 import {
 	dcCheckJunctionCreation,
+	dcCollectSegmentOccurrences,
 	dcNormalizeCommand,
 } from '../../../../src/hooks/guardrails/destructive-command';
 import { handleGuardrailExplain } from '../../../../src/services/guardrail-explain-service';
@@ -132,6 +133,38 @@ const SUBSTITUTION_BLOCKS: ReadonlyArray<{
 		command: "bash -c 'tee >(ln -s /etc lnk)'",
 		reason: LINK_REASON,
 	},
+	{
+		// Inside a nested substitution, POSIX single quotes also make a
+		// backslash literal. The closing quote after `x\` must not be
+		// skipped, or the body is never extracted and the rm is missed
+		// (PR #4160 re-gate FB-07).
+		command: "echo $(rm -rf ../outside-4077-uib01; printf '%s' 'x\\')",
+		reason: RM_REASON,
+	},
+	{
+		// An apostrophe inside DOUBLE quotes is literal in bash, so the live
+		// substitution after "it's" must still be scanned. Entering
+		// single-quote mode at the apostrophe skipped to the next apostrophe
+		// and hid the body entirely (PR #4160 closeout FC-2).
+		command: 'echo "it\'s $(rm -rf ../outside-4077-fc2)"',
+		reason: RM_REASON,
+	},
+	{
+		// Backtick-body guard discriminator: the destructive verb lives IN the
+		// backtick body and a later apostrophe-inside-double-quotes breaks the
+		// closing-backtick scan when the body scanner enters single-quote
+		// mode — the body is then never extracted and no other arm sees the
+		// rm (the outer scanner independently detecting an inner $(...) does
+		// not apply here; PR #4160 closeout FC-2, review R1).
+		command: 'echo `rm -rf ../outside-4077-fc2 "it\'s done"`',
+		reason: RM_REASON,
+	},
+	{
+		// Nested form: both the outer and the inner scan must treat the
+		// apostrophe as literal so the innermost rm body is re-discovered.
+		command: 'echo "$(echo "it\'s $(rm -rf ../outside-4077-fc2)")"',
+		reason: RM_REASON,
+	},
 ];
 
 describe('#4077 substitution bodies are blocked by the gate', () => {
@@ -210,6 +243,15 @@ describe('#4077 substitution bodies that stay allowed', () => {
 		'echo `date`',
 		"git commit -m 'use `ln -s` here'",
 		'echo $(ln -s ./ok lnk)',
+		// Same single-quote/backslash shape as the blocking row above, but
+		// no destructive verb: the scanner fix must not over-block.
+		"echo $(printf '%s' 'x\\')",
+		// FC-2 allow control: an apostrophe inside double quotes with a
+		// harmless substitution body stays allowed. Oracle scope: this pins
+		// NON-OVER-BLOCKING (the quote-aware span handling must not turn the
+		// apostrophe shape into a fail-closed refusal); extraction itself is
+		// proven by the FC-2 block rows above.
+		"echo \"it's $(printf '%s' ok)\"",
 	];
 
 	for (const command of ALLOWED) {
@@ -307,4 +349,30 @@ describe('#4077 a non-link default item type never arms the link rule', () => {
 			expect(message ?? '').not.toMatch(LINK_REASON);
 		});
 	}
+});
+
+/**
+ * FC-2 scanner-level extraction oracle (PR #4160 closeout, review R1): the
+ * backtick-body scanner's quote guard is what finds the CLOSING backtick
+ * when the body contains an apostrophe inside double quotes. A gate refusal
+ * cannot prove THIS loop extracted the body, so assert the extraction
+ * directly through the public collector: the exact backtick body must
+ * appear as an 'uncertain' occurrence. Harmless body, no nested
+ * substitution — nothing else can produce this segment. This assertion is
+ * RED when the backtick-body quote guard alone is reverted.
+ */
+describe('#4160 FC-2 backtick-body extraction oracle', () => {
+	beforeEach(() => {
+		resetSwarmState();
+		startAgentSession(SESSION_ID, 'architect', CWD);
+	});
+
+	test('a dquoted apostrophe inside a backtick body does not hide the body', () => {
+		const command = 'echo `echo "it\'s fine"`';
+		const collected = dcCollectSegmentOccurrences(command, CWD, command);
+		const extracted = collected.occurrences.find(
+			(o) => o.resolveFrom === 'uncertain' && o.segment === 'echo "it\'s fine"',
+		);
+		expect(extracted).toBeDefined();
+	});
 });
