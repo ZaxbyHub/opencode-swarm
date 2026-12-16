@@ -45,6 +45,9 @@ const BLOCKS: ReadonlyArray<string> = [
 	'if exist x cp a.md ../outside.md else echo b',
 	'if exist x (echo a > ../outside.md) else echo b',
 	'if exist x (cp a.md ../outside.md) else (echo b)',
+	// every later branch of an else chain is read too
+	'if exist x echo a else echo b else rd /s /q ..\\outside-x',
+	'if exist x echo a else echo b else cp a.md ../outside.md',
 	// a `for /f` set runs a command
 	"for /f %i in ('cp a ../outside.md') do echo %i",
 	"for /f %i in ('rd /s /q ..\\outside-x') do echo %i",
@@ -84,6 +87,9 @@ describe('the write peel keeps redirects and both branches', () => {
 		expect(dcCmdWriteAnalysisCommand('if exist x cp a ../o else echo b')).toBe(
 			'cp a ../o; echo b',
 		);
+		expect(
+			dcCmdWriteAnalysisCommand('if exist x echo a else echo b else cp a ../o'),
+		).toBe('echo a; echo b; cp a ../o');
 	});
 
 	test('heads the peeled text cannot carry keep the original command', () => {

@@ -445,6 +445,11 @@ export function dcCmdStatementPrefixAnalysis(
 			}
 			const elseAt = body.search(/\s+else\s+/i);
 			if (elseAt >= 0) push(body.slice(elseAt).replace(/^\s+else\s+/i, ''));
+			// Every later `else` starts a candidate too: the second branch of
+			// `if a echo x else echo y else rd …` sat behind the first one and
+			// was never a head (PR #4160 round 2, addendum). The pieces sum to
+			// the body's length, so a long chain stays linear.
+			for (const branch of body.split(/\s+else\s+/i).slice(2)) push(branch);
 			current = body.trim();
 			continue;
 		}
@@ -801,7 +806,7 @@ export function dcCmdWriteAnalysisCommand(command: string): string {
 		if (analysis.unrecognised) unrecognised = true;
 		const { peeled, bodies } = analysis;
 		verbTexts.push(...bodies.map(stripCmdWrapperHead));
-		const result = peeled.replace(/\s+else\s+/i, '; ').trim();
+		const result = peeled.replace(/\s+else\s+/gi, '; ').trim();
 		// Backstop for the structural rule: a redirect the peeled text lost
 		// (one inside the condition, `if exist x>../o echo a`, which cmd.exe
 		// applies to the whole statement) keeps the original command.

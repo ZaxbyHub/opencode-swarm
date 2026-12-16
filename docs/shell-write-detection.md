@@ -78,7 +78,7 @@ Every segment is peeled, unwrapped and split again until no new form appears. Ea
 
 ### Write analysis of prefixed commands
 
-The write-detection parser separately removes supported statement heads and nothing else. A redirect ahead of the body stays in front of it, so `if exist x >../outside echo y` is analysed as `>../outside echo y`. The then-branch and the else-branch are analysed together, so `if exist x cp a ../o else echo b` is analysed as `cp a ../o; echo b`. When every `if` and `for` head is read exactly, the peeled body is analysed like the bare body, and its Windows executor (for example `powershell -c`) is judged from the peeled text.
+The write-detection parser separately removes supported statement heads and nothing else. A redirect ahead of the body stays in front of it, so `if exist x >../outside echo y` is analysed as `>../outside echo y`. The then-branch and every else-branch are analysed together, so `if exist x cp a ../o else echo b` is analysed as `cp a ../o; echo b`, and the destructive rules check each branch of an `else` chain. When every `if` and `for` head is read exactly, the peeled body is analysed like the bare body, and its Windows executor (for example `powershell -c`) is judged from the peeled text.
 
 The whole command is analysed unpeeled, and is refused on the parse failure, when a head cannot be carried by the peeled text:
 - an `if` or `for` head that is not read exactly;

@@ -22,7 +22,7 @@ The destructive-command guard now reads command text hidden behind syntactic wra
   - A `'` inside a double-quoted string is literal, so `echo "it's $(rm -rf ../x)"` is read.
   - An escaped backtick inside `$(...)` is a literal character. A commit message such as `git commit -m "$(cat <<'EOF' … \`x\` … EOF)"` is allowed again.
 - **Write analysis of prefixed commands:** when every `if` and `for` head is read exactly, the peeled body is checked by the write detector like the bare body. A peeled `powershell -c "Copy-Item …"` is judged with its own executor.
-  - Only the prefix heads are removed. A redirect ahead of the body stays with it (`if exist x >../o echo a`), and the then-branch is checked with the else-branch (`if exist x cp a ../o else echo b`).
+  - Only the prefix heads are removed. A redirect ahead of the body stays with it (`if exist x >../o echo a`), and the then-branch is checked with every else-branch (`if exist x cp a ../o else echo b`).
   - A `for /f` loop, `start /d DIR` and a redirect inside the `if` condition keep the whole command unpeeled, so it is refused on the parse failure as before this release. The destructive rules also check the command a `for /f` set runs.
 - **Comments in the segment split:** a quote inside a bash `#` comment no longer opens a quoted span, so `echo x # it's` followed by a line holding `rm -rf ../x` is refused.
   - A prefixed command whose verbs include a cmd.exe write verb the detector does not model is analysed unpeeled. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`. Such a command keeps the fail-closed parse refusal it had before.
