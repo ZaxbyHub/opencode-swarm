@@ -165,9 +165,10 @@ function hostShellLeafName(hostShell: string): string {
  * Whether the destructive guard reads a top-level segment as a cmd.exe
  * statement. Only the `shell` tool runs on the host's shell: when the host
  * reported one, that report decides ({@link hostShellIsCmd}); with no report
- * yet, win32 counts as cmd.exe, the platform interim the write authority
- * also applies before the first report (Stage B round 4, R-1). The `bash`
- * tool always runs bash.
+ * yet, win32 counts as cmd.exe for every segment (Stage B round 4, R-1).
+ * This is stricter than the write authority's interim, which before a report
+ * picks a Windows grammar on win32 only when the command's content looks
+ * like one. The `bash` tool always runs bash.
  */
 export function shellToolTopLevelIsCmd(
 	tool: string,

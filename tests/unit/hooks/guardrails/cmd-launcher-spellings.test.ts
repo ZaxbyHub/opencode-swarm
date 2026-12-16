@@ -12,8 +12,12 @@
  *   that turns a `//s` word into `/s` before cmd.exe starts.
  *
  * Four-cell verdicts (gate architect, gate coder on `src/`, explain, explain
- * `--scope src`) were AAAA at main (fcf939bdd) for every row below and are
- * BBBB at this head.
+ * `--scope src`) are BBBB at this head for every refused row below. At main
+ * (fcf939bdd) they were AAAA, except the rd form behind the six spaced
+ * switch runs at the top of P1_HEADS (already BBBB) and the `/e:on /c IF`,
+ * `/f:off /c IF`, `/e:on/c`, `/v:on/c`, `/e:on/f:off/v:on/c` and `/t:0a /c`
+ * rows (ABAA: the coder cell was refused by the sandbox wrapper, not by the
+ * destructive rules).
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../../src/config/schema';
@@ -50,6 +54,14 @@ const RD_REASON = /^BLOCKED: Recursive delete target "\.\.\\outside-x"/;
 
 /** Launcher heads; `{}` is the payload. */
 const P1_HEADS = [
+	// spaced switch runs: the rd form was already read at main, the unread
+	// head behind them was not
+	'cmd /k {}',
+	'CMD /D /C {}',
+	'cmd /q /c {}',
+	'cmd /a /c {}',
+	'cmd /e:on /c {}',
+	'cmd /f:off /c {}',
 	'cmd /d/c {}',
 	'cmd /s/c "{}"',
 	'cmd /r {}',
