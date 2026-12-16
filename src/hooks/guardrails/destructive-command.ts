@@ -4830,7 +4830,14 @@ function dcPrefixUnwrapClosure(
 			// is rm; on cmd.exe a quoted name resolves on PATH, so `"rmdir"`
 			// ran Git's rmdir.exe). The top-level normalization dequotes it;
 			// peel and unwrap products are not re-normalized, so a product led
-			// by `"rm"` reached no arm (PR #4160 round 2, F2).
+			// by `"rm"` reached no arm (PR #4160 round 2, F2). A product that is
+			// one quoted span is a whole command line handed to a launcher:
+			// `{ cmd //c 'rd /s /q ..\x'; }` unwraps to `'rd /s /q ..\x'`,
+			// which cmd.exe runs as `rd /s /q ..\x`.
+			const wholeQuoted = /^(["'])([^"']*)\1$/.exec(sub.trim());
+			if (wholeQuoted && !add(wholeQuoted[2] as string, ctx, next, false)) {
+				return nesting;
+			}
 			const quotedHead = /^(["'])([^"'\s]+)\1(?=\s|$)/.exec(sub.trim());
 			if (
 				quotedHead &&

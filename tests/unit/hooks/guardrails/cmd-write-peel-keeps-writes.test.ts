@@ -17,7 +17,10 @@
  * coder scoped to `src/`, explain unscoped and explain `--scope src`.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { dcCmdWriteAnalysisCommand } from '../../../../src/hooks/guardrails/cmd-delete-grammar';
+import {
+	dcCmdStatementPrefixAnalysis,
+	dcCmdWriteAnalysisCommand,
+} from '../../../../src/hooks/guardrails/cmd-delete-grammar';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-write-peel-keeps-');
@@ -92,6 +95,25 @@ describe('the write peel keeps redirects and both branches', () => {
 		]) {
 			expect(dcCmdWriteAnalysisCommand(command)).toBe(command);
 		}
+	});
+});
+
+describe('the destructive rules read the command a for /f set runs', () => {
+	test('the set command is a candidate body', () => {
+		const bodies = dcCmdStatementPrefixAnalysis(
+			"for /f %i in ('rd /s /q ..\\outside-x') do echo %i",
+		).bodies.map((entry) => entry.body);
+		expect(bodies).toContain('rd /s /q ..\\outside-x');
+	});
+
+	test('the refusal names the delete, not only the parse failure', async () => {
+		// Without the set read, the row is still refused, but only by the write
+		// parse check; explain must name the recursive delete.
+		const row = await matrix.run(
+			"for /f %i in ('rd /s /q ..\\outside-x') do echo %i",
+		);
+		expect(row.explain.text).toMatch(/Recursive delete/);
+		expect(row.explainScoped.text).toMatch(/Recursive delete/);
 	});
 });
 

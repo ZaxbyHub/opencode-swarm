@@ -73,6 +73,14 @@ const BLOCKS: ReadonlyArray<string> = [
 	'X=1 "rm" -rf ../outside-x',
 	'bash -c \'X=1 "rm" -rf ../outside-x\'',
 	'if exist x "rm" -rf ../outside-x',
+	// A launcher payload in one quoted span is the whole command line
+	"{ cmd //c 'rd /s /q ..\\outside-x'; }",
+	"@cmd //c 'rd /s /q ..\\outside-x'",
+	"f() { cmd //c 'rd /s /q ..\\outside-x'; }",
+	"f () { cmd //c 'mklink /J lnk ../x'; }",
+	// A quoted external program name behind a prefix
+	'@"rmdir" /s /q ..\\outside-x',
+	'if exist x "rmdir" /s /q ..\\outside-x',
 ];
 
 /** Must stay allowed in all four cells. */
@@ -121,6 +129,22 @@ describe('bash compound heads, assignments and launchers reach the verb (F2)', (
 		// assignment peel reach the rm.
 		expect(segments).toContain('X=_ rm -rf ../outside-x');
 		expect(segments).toContain('rm -rf ../outside-x');
+	});
+
+	test('function heads expose the function body to the collector', () => {
+		// Other layers also refuse these rows, so the collector is pinned
+		// directly: without the `function` arm it stops at the head.
+		for (const command of [
+			'function f { rm -rf ../outside-x; }',
+			'function f() { rm -rf ../outside-x; }',
+			'f() { rm -rf ../outside-x; }',
+		]) {
+			const segments = dcCollectSegmentOccurrences(
+				command,
+				process.cwd(),
+			).occurrences.map((entry) => entry.segment);
+			expect(segments).toContain('rm -rf ../outside-x');
+		}
 	});
 
 	test('launcher spellings are rewritten to the unwrapped payload', () => {
