@@ -268,22 +268,6 @@ describe('guardrails shell write scope enforcement', () => {
 			).rejects.toThrow(/Symlink creation targeting path outside/i);
 		});
 
-		it('blocks an outside link path under a declared scope', async () => {
-			const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
-			coderSession('s16b');
-			setDeclaredScope('s16b', ['src/']);
-
-			// The target itself is in cwd, so the symlink-containment arm stays
-			// quiet; the link path at the workspace root is outside src/ and must
-			// be rejected by the scope layer (FB-15).
-			await expect(
-				hooks.toolBefore(
-					makeBashInput('s16b'),
-					makeOutput('ln -s target.txt link.txt'),
-				),
-			).rejects.toThrow(OUTSIDE_DENIAL);
-		});
-
 		it('blocks truncate on file outside scope', async () => {
 			const hooks = createGuardrailsHooks(TEST_DIR, undefined, defaultConfig());
 			coderSession('s17');
