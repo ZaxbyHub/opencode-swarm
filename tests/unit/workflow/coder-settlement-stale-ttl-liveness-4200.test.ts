@@ -2,8 +2,9 @@
  * PR #4200 review R1 (#4199): the stale-claim TTL is an age heuristic, not a
  * bound on a live coder (the duration limit runs per invocation window, the
  * window restarts, and the limit is checked only at the next tool call). So
- * the stale-ttl reclaim is vetoed while any coder session of the project in
- * this process has a tool call in flight or activity within the quiet period.
+ * the stale-ttl reclaim is vetoed while any coder session in this process
+ * (of any project: a worktree-lane coder is keyed to its lane) has a tool
+ * call in flight or activity within the quiet period.
  *
  * A real delegation-gate coder dispatch creates the in-process claim; the
  * settlement clock and the TTL are injected through the coder-settlement
@@ -219,7 +220,7 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		await expectVetoed('coder session swept has a tool call in flight');
 	});
 
-	test('a coder session with no project key counts as this project', async () => {
+	test('a coder session with no project key vetoes', async () => {
 		session('child', 'coder', 10 * MIN, null);
 		expect(swarmState.agentSessions.get('child')?.owningProjectKey).toBe(
 			undefined,
@@ -238,13 +239,15 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		await expectReclaimed();
 	});
 
-	test('a live coder session of another project does not veto', async () => {
-		session('elsewhere', 'coder', 0, otherRoot);
+	test('a live coder session keyed to another root vetoes too (#4200 round 5: lane coders are keyed to their lane)', async () => {
+		session('elsewhere', 'coder', 3 * 60 * MIN, otherRoot);
 		inFlight('elsewhere', MIN);
 		expect(
 			swarmState.agentSessions.get('elsewhere')?.owningProjectKey,
 		).toBeDefined();
-		await expectReclaimed();
+		await expectVetoed(
+			'coder session elsewhere has a tool call in flight (started 1 min ago)',
+		);
 	});
 
 	test('a failing guard reads as live, never as idle', async () => {

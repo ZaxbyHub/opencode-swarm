@@ -1,0 +1,240 @@
+/**
+ * PR #4200 round 5 (#4199): the stale-ttl liveness veto must see a coder
+ * running in a worktree lane. The lane child session is created by
+ * precreateStandardWorktreeSession with the LANE path as its directory, so
+ * its `owningProjectKey` names the lane, not the project; a project filter
+ * on that key dropped every lane coder from the guard.
+ *
+ * A real delegation-gate coder dispatch into a standard worktree lane (a
+ * parallel execution profile, a stubbed OpenCode session client, and a
+ * provisionWorktree stub that runs a real `git worktree add`) creates the
+ * in-process claim and the lane child session. The settlement clock and the
+ * TTL come from the coder-settlement `_internals` seams.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { PluginConfig } from '../../../src/config';
+import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
+import {
+	_internals as isolationInternals,
+	resetStandardWorktreeIsolationState,
+} from '../../../src/hooks/delegation-gate/worktree-isolation';
+import { hydrationProjectKey } from '../../../src/session/hydration-ownership';
+import {
+	ensureAgentSession,
+	resetSwarmState,
+	swarmState,
+} from '../../../src/state';
+import {
+	CODER_LIVENESS_QUIET_MS,
+	recoverCoderSettlement,
+	_internals as settlementInternals,
+} from '../../../src/workflow/coder-settlement';
+import { writeApprovedPlan } from '../../helpers/approved-plan';
+import { createSafeTestDir } from '../../helpers/safe-test-dir';
+
+const MIN = 60_000;
+const TTL_MS = 2 * 60 * MIN;
+const LANE_CHILD = 'lane-child';
+const realNow = settlementInternals.now;
+const realResolveTtl = settlementInternals.resolveDispatchStaleTtlMs;
+const realProvision = isolationInternals.provisionWorktree;
+const config = {
+	max_iterations: 5,
+	qa_retry_limit: 3,
+	inject_phase_reminders: true,
+	hooks: { delegation_gate: true },
+	worktree: { policy: 'auto', merge_strategy: 'merge', deps_strategy: 'skip' },
+} as PluginConfig;
+
+function git(directory: string, args: string[]): void {
+	const result = spawnSync('git', ['-C', directory, ...args], {
+		cwd: directory,
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		encoding: 'utf8',
+		timeout: 10_000,
+		maxBuffer: 1024 * 1024,
+		windowsHide: true,
+	});
+	if (result.status !== 0)
+		throw new Error(`git ${args.join(' ')}: ${result.stderr || result.stdout}`);
+}
+
+function walJson(directory: string): Record<string, unknown> {
+	return JSON.parse(
+		fs.readFileSync(
+			path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
+			'utf8',
+		),
+	) as Record<string, unknown>;
+}
+
+describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', () => {
+	let directory = '';
+	let lane = '';
+	let cleanup = (): void => {};
+	/** The injected settlement clock: the claim is just past the TTL. */
+	let nowMs = 0;
+
+	const claimHeld = (): boolean =>
+		settlementInternals.liveDispatches.has(
+			settlementInternals.dispatchKey(
+				directory,
+				'1.1',
+				String(walJson(directory).transitionId),
+			),
+		);
+
+	/** The lane child, last active `idleMs` ago on the settlement clock. */
+	function laneCoder(idleMs: number) {
+		const s = swarmState.agentSessions.get(LANE_CHILD);
+		if (s === undefined) throw new Error('lane child session missing');
+		s.lastToolCallTime = nowMs - idleMs;
+		s.lastAgentEventTime = nowMs - idleMs;
+		return s;
+	}
+
+	async function expectVetoed(fragment: string): Promise<void> {
+		let message = '';
+		try {
+			await recoverCoderSettlement(directory, '1.1');
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		expect(message).toContain('CODER_DISPATCH_IN_PROGRESS');
+		expect(message).toContain(fragment);
+		expect(claimHeld()).toBe(true);
+		expect(walJson(directory).state).toBe('DISPATCHED');
+	}
+
+	beforeEach(async () => {
+		resetSwarmState();
+		resetStandardWorktreeIsolationState();
+		settlementInternals.liveDispatches.clear();
+		settlementInternals.resolveDispatchStaleTtlMs = () => TTL_MS;
+		({ dir: directory, cleanup } = createSafeTestDir('liveness-lanes-4200-'));
+		git(directory, ['init']);
+		git(directory, ['config', 'user.email', 'tests@example.com']);
+		git(directory, ['config', 'user.name', 'Tests']);
+		fs.mkdirSync(path.join(directory, 'src'), { recursive: true });
+		fs.writeFileSync(
+			path.join(directory, 'src', 'feature.ts'),
+			'export const feature = 1;\n',
+		);
+		git(directory, ['add', '.']);
+		git(directory, ['commit', '-m', 'seed']);
+		fs.appendFileSync(
+			path.join(directory, '.git', 'info', 'exclude'),
+			'\n.swarm/\n.swarm-worktrees/\n',
+		);
+		await writeApprovedPlan(
+			directory,
+			[{ id: '1.1', files: ['src/feature.ts'] }],
+			{
+				executionProfile: {
+					parallelization_enabled: true,
+					max_concurrent_tasks: 2,
+					locked: true,
+				},
+			},
+		);
+		lane = path.join(directory, '.swarm-worktrees', 'lane-1');
+		isolationInternals.provisionWorktree = async () => {
+			git(directory, ['worktree', 'add', '-b', 'swarm/lane/parent/1.1', lane]);
+			return {
+				worktreePath: lane,
+				branchName: 'swarm/lane/parent/1.1',
+				purpose: 'lane',
+				id: '1.1',
+				sessionId: 'parent',
+			};
+		};
+		swarmState.opencodeClient = {
+			session: { create: async () => ({ data: { id: LANE_CHILD } }) },
+		} as unknown as typeof swarmState.opencodeClient;
+		ensureAgentSession('parent', 'architect', directory).currentTaskId = '1.1';
+		const output = {
+			args: {
+				subagent_type: 'coder',
+				task_id: '1.1',
+				prompt:
+					'TASK: 1.1\nFILE: src/feature.ts\nACCEPTANCE: feature is implemented and verified',
+			} as Record<string, unknown>,
+		};
+		await createDelegationGateHook(config, directory).toolBefore(
+			{ tool: 'Task', sessionID: 'parent', callID: 'lane-call' },
+			output,
+		);
+		// The dispatch really went into the lane.
+		expect(output.args.task_id).toBe(LANE_CHILD);
+		nowMs = Date.parse(String(walJson(directory).recordedAt)) + TTL_MS + MIN;
+		settlementInternals.now = () => nowMs;
+		// The dispatching architect itself is always active; it never vetoes.
+		ensureAgentSession('parent', 'architect', directory).lastToolCallTime =
+			nowMs;
+		expect(claimHeld()).toBe(true);
+	});
+
+	afterEach(() => {
+		settlementInternals.now = realNow;
+		settlementInternals.resolveDispatchStaleTtlMs = realResolveTtl;
+		isolationInternals.provisionWorktree = realProvision;
+		swarmState.opencodeClient = null;
+		resetStandardWorktreeIsolationState();
+		resetSwarmState();
+		settlementInternals.liveDispatches.clear();
+		cleanup();
+	});
+
+	test('precondition: the lane coder session is keyed to the lane, not to the project', () => {
+		const child = swarmState.agentSessions.get(LANE_CHILD);
+		expect(child?.agentName).toBe('coder');
+		expect(swarmState.activeAgent.get(LANE_CHILD)).toBe('coder');
+		expect(child?.owningProjectKey).toBeDefined();
+		expect(child?.owningProjectKey).toBe(hydrationProjectKey(lane));
+		expect(child?.owningProjectKey).not.toBe(hydrationProjectKey(directory));
+	});
+
+	test('an active lane coder vetoes the reclaim', async () => {
+		laneCoder(10 * MIN);
+		await expectVetoed(`coder session ${LANE_CHILD} was active 10 min ago`);
+	});
+
+	test('a lane coder with a tool call in flight vetoes the reclaim, even when it looks idle', async () => {
+		laneCoder(3 * 60 * MIN);
+		swarmState.activeToolCalls.set('lane-bash', {
+			tool: 'bash',
+			sessionID: LANE_CHILD,
+			callID: 'lane-bash',
+			startTime: nowMs - 45 * MIN,
+		});
+		await expectVetoed(
+			`coder session ${LANE_CHILD} has a tool call in flight (started 45 min ago)`,
+		);
+	});
+
+	test('an idle lane coder with nothing in flight is reclaimed', async () => {
+		laneCoder(CODER_LIVENESS_QUIET_MS);
+		// The reclaim releases the claim and audits it; the WAL then takes the
+		// normal lane recovery, which here finds an unmerged lane with nothing
+		// to land and asks for /swarm recover. That is a different refusal from
+		// the veto's CODER_DISPATCH_IN_PROGRESS.
+		let message = '';
+		try {
+			await recoverCoderSettlement(directory, '1.1');
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		expect(message).not.toContain('CODER_DISPATCH_IN_PROGRESS');
+		expect(claimHeld()).toBe(false);
+		const events = fs
+			.readFileSync(path.join(directory, '.swarm', 'events.jsonl'), 'utf8')
+			.split('\n')
+			.filter((line) => line.includes('"stale-ttl"'));
+		expect(events).toHaveLength(1);
+	});
+});

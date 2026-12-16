@@ -24,12 +24,12 @@ import {
 	withTaskEvidenceTransaction,
 } from '../gate-evidence.js';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
+import type { InFlightToolCallEntry } from '../hooks/agent-activity.js';
 import { removeWorktreeProvisioningOwner } from '../hooks/delegation-gate/worktree-provisioning-owner.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { tryAcquireLock } from '../parallel/file-locks.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity.js';
 import { advisoryWarn } from '../services/warning-buffer.js';
-import { hydrationProjectKey } from '../session/hydration-ownership.js';
 import { type AgentSessionState, swarmState } from '../state.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
@@ -90,11 +90,13 @@ const MAX_LIVE_DISPATCHES = 512;
  *    guardrails are disabled, automatic reclaim is OFF entirely.
  * 2. Liveness guard (findLiveCoderActivity): even past the TTL, the claim is
  *    kept (CODER_DISPATCH_IN_PROGRESS, the pre-#4199 behaviour) while any
- *    coder session of this project in this process has a tool call in
- *    flight, or showed activity within {@link CODER_LIVENESS_QUIET_MS}. The
- *    WAL names the dispatching (parent) session, not the coder child, so the
- *    guard looks at every coder session; over-vetoing only falls back to
- *    --force.
+ *    coder session in this process has a tool call in flight that started
+ *    less than one TTL ago, or showed activity within
+ *    {@link CODER_LIVENESS_QUIET_MS}. The WAL names the dispatching (parent)
+ *    session, not the coder child, so the guard looks at every coder
+ *    session, of any project: a worktree-lane coder is keyed to its lane
+ *    path, not to the project (#4200 round 5). Over-vetoing only falls back
+ *    to --force.
  *
  * Only an operator --force releases a vetoed or TTL-disabled claim. A
  * foreign live pid is never auto-released.
@@ -110,7 +112,7 @@ export const CODER_DISPATCH_STALE_TTL_FLOOR_MS = 2 * 60 * 60_000;
 export const CODER_DISPATCH_STALE_TTL_MARGIN_MS = 30 * 60_000;
 /**
  * Quiet period the liveness guard requires before a stale claim is
- * reclaimed: no coder session of the project may have shown activity (a
+ * reclaimed: no coder session in this process may have shown activity (a
  * tool call start or an agent event) within it. Equal to the TTL margin:
  * 30 minutes is far longer than a coder's think time between two tool
  * calls, and a coder inside one long tool call is caught by the in-flight
@@ -262,68 +264,94 @@ export interface LiveCoderActivity {
 	sinceMs: number;
 }
 
+const isCoderName = (name: unknown): boolean =>
+	typeof name === 'string' && stripKnownSwarmPrefix(name) === 'coder';
+
 function isCoderSession(
 	sessionId: string,
 	session: AgentSessionState | undefined,
 ): boolean {
-	for (const name of [
-		swarmState.activeAgent.get(sessionId),
-		session?.agentName,
-	]) {
-		if (typeof name === 'string' && stripKnownSwarmPrefix(name) === 'coder')
-			return true;
-	}
+	if (
+		isCoderName(swarmState.activeAgent.get(sessionId)) ||
+		isCoderName(session?.agentName)
+	)
+		return true;
 	// A coder session re-owned by an agent-less turn keeps its invocation
 	// history, so it still counts as a coder session.
 	return (session?.lastInvocationIdByAgent?.coder ?? 0) > 0;
 }
 
+/** Newest finite stamp; a non-finite one (NaN, Infinity) is ignored. */
+function newestFiniteStamp(...stamps: Array<number | undefined>): number {
+	let newest = 0;
+	for (const stamp of stamps) {
+		if (typeof stamp === 'number' && Number.isFinite(stamp) && stamp > newest)
+			newest = stamp;
+	}
+	return newest;
+}
+
 /**
  * Liveness guard for the stale in-process reclaim (#4200 review R1). Returns
- * the first coder session of this project, in this process, that has a tool
- * call in flight (agent-activity's `activeToolCalls`: set at
- * tool.execute.before, cleared at .after), or whose last activity
- * (`lastToolCallTime`, refreshed on every coder tool call by guardrails
- * tool-before, or `lastAgentEventTime`, refreshed on chat.message) is within
- * CODER_LIVENESS_QUIET_MS; `null` when there is none. A session whose
- * `owningProjectKey` names another project is skipped; one with no key (a
- * session tool-before created without a directory) counts. An in-flight
- * call whose session is no longer known at all (swept) counts too. Any
- * failure reads as live: the guard only ever errs towards keeping a claim.
+ * the first coder session in this process that has a tool call in flight
+ * (agent-activity's `activeToolCalls`: set at tool.execute.before, cleared
+ * at .after) which started less than `inFlightWindowMs` ago, or whose last
+ * activity (`lastToolCallTime`, refreshed on every coder tool call by
+ * guardrails tool-before, or `lastAgentEventTime`, refreshed on
+ * chat.message) is within CODER_LIVENESS_QUIET_MS; `null` when there is
+ * none.
+ *
+ * - Every project counts (#4200 round 5): a worktree-lane coder session is
+ *   keyed to its lane path, so a project filter would drop it.
+ * - An in-flight call counts as a coder's when the agent the hook recorded
+ *   at tool.execute.before (`agentRole`) or the session's current agent is
+ *   a coder, so a session swept and re-bootstrapped under another agent
+ *   mid-call still counts; an in-flight call whose session is no longer
+ *   known at all counts too.
+ * - `inFlightWindowMs` is the claim's own stale TTL: toolAfter is the only
+ *   thing that clears an entry, and a killed or aborted coder may never fire
+ *   it, so an unbounded in-flight veto would wedge the claim again (#4199).
+ *   A single tool call that has run for a whole TTL is presumed dead; if it
+ *   does finish later, its completion reports
+ *   CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe to ignore.
+ * - A non-finite stamp (NaN) is ignored rather than read as now, so it can
+ *   neither wedge the claim nor hide a fresh finite stamp.
+ *
+ * The guard is read-only: it never removes an entry. Any failure reads as
+ * live: the guard only ever errs towards keeping a claim.
  */
-function findLiveCoderActivity(directory: string): LiveCoderActivity | null {
+function findLiveCoderActivity(
+	inFlightWindowMs: number,
+): LiveCoderActivity | null {
 	try {
 		const nowMs = _internals.now();
-		let projectKey: string | undefined;
-		try {
-			projectKey = hydrationProjectKey(directory);
-		} catch {
-			projectKey = undefined;
-		}
-		const inProject = (session: AgentSessionState | undefined): boolean =>
-			session?.owningProjectKey === undefined ||
-			projectKey === undefined ||
-			session.owningProjectKey === projectKey;
 		for (const call of swarmState.activeToolCalls.values()) {
+			const startedMs = call.startTime;
+			if (
+				!Number.isFinite(startedMs) ||
+				!(nowMs - startedMs < inFlightWindowMs)
+			)
+				continue;
 			const session = swarmState.agentSessions.get(call.sessionID);
 			const unknownSession =
 				session === undefined && !swarmState.activeAgent.has(call.sessionID);
 			if (
 				unknownSession ||
-				(inProject(session) && isCoderSession(call.sessionID, session))
+				isCoderName((call as InFlightToolCallEntry).agentRole) ||
+				isCoderSession(call.sessionID, session)
 			) {
 				return {
 					sessionId: call.sessionID,
 					reason: 'tool-call-in-flight',
-					sinceMs: nowMs - call.startTime,
+					sinceMs: nowMs - startedMs,
 				};
 			}
 		}
 		for (const [sessionId, session] of swarmState.agentSessions) {
-			if (!inProject(session) || !isCoderSession(sessionId, session)) continue;
-			const lastActivity = Math.max(
-				session.lastToolCallTime ?? 0,
-				session.lastAgentEventTime ?? 0,
+			if (!isCoderSession(sessionId, session)) continue;
+			const lastActivity = newestFiniteStamp(
+				session.lastToolCallTime,
+				session.lastAgentEventTime,
 			);
 			if (nowMs - lastActivity < CODER_LIVENESS_QUIET_MS) {
 				return {
@@ -1559,7 +1587,9 @@ export async function recoverCoderSettlement(
 		// #4200 review R1: the TTL is an age heuristic, not a bound on a live
 		// coder, so a live coder session in this process vetoes the reclaim.
 		const liveCoder =
-			staleAgeMs !== null ? _internals.findLiveCoderActivity(directory) : null;
+			staleAgeMs !== null && ttlMs !== null
+				? _internals.findLiveCoderActivity(ttlMs)
+				: null;
 		if (liveCoder !== null) {
 			throw new Error(
 				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: ${describeLiveCoderActivity(liveCoder)}. Wait for that coder to finish, or run /swarm recover ${taskId} --force only if no coder is genuinely running; do not remove the WAL by hand.`,
@@ -2057,9 +2087,10 @@ export async function listCoderSettlementWalStates(
 				claimed && staleClaimAgeMs(wal.recordedAt, ttlMs) !== null;
 			// Same liveness guard as recoverCoderSettlement: a vetoed claim is
 			// still owned in process (so --force applies to it), not stale.
-			const liveCoder = pastTtl
-				? _internals.findLiveCoderActivity(directory)
-				: null;
+			const liveCoder =
+				pastTtl && ttlMs !== null
+					? _internals.findLiveCoderActivity(ttlMs)
+					: null;
 			const staleClaim = pastTtl && liveCoder === null;
 			states.push({
 				taskId,

@@ -9,11 +9,23 @@ import * as nodePath from 'node:path';
 import type { PluginConfig } from '../config/schema';
 import { atomicWriteFile } from '../evidence/task-file';
 import { sanitizeFailureEvidenceDisplay } from '../failures/invocation-failure';
-import type { ToolAggregate } from '../state';
+import type { ToolAggregate, ToolCallEntry } from '../state';
 import { swarmState } from '../state';
 import { warn } from '../utils';
 import { recordRealtimeLearningToolCall } from './realtime-learning-nudge';
 import { readSwarmFileAsync } from './utils';
+
+/**
+ * An `activeToolCalls` entry as this hook writes it. `agentRole` is the
+ * session's agent at tool.execute.before (its activeAgent entry, else its
+ * agentName), so the stale-claim liveness guard (coder-settlement.ts
+ * findLiveCoderActivity, #4200) still sees a coder call in flight after the
+ * session is swept and re-bootstrapped under another agent. It lives on the
+ * entry, so it is bounded by and removed with it.
+ */
+export interface InFlightToolCallEntry extends ToolCallEntry {
+	agentRole?: string;
+}
 
 /**
  * Bounds on ToolAggregate.failureReasons (issue #2349 follow-up): the error
@@ -112,12 +124,17 @@ export function createAgentActivityHooks(
 		 * Records the start of a tool call
 		 */
 		toolBefore: async (input) => {
-			swarmState.activeToolCalls.set(input.callID, {
+			const agentRole =
+				swarmState.activeAgent.get(input.sessionID) ??
+				swarmState.agentSessions.get(input.sessionID)?.agentName;
+			const entry: InFlightToolCallEntry = {
 				tool: input.tool,
 				sessionID: input.sessionID,
 				callID: input.callID,
 				startTime: Date.now(),
-			});
+				...(typeof agentRole === 'string' ? { agentRole } : {}),
+			};
+			swarmState.activeToolCalls.set(input.callID, entry);
 		},
 
 		/**
