@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 
 /*
  * Security invariant for the self-hosted runner routing (issue #3404).
@@ -31,7 +31,7 @@ function readWorkflow(name: string): string {
 }
 
 function parseWorkflow(name: string): any {
-	return yaml.load(readWorkflow(name)) as any;
+	return load(readWorkflow(name)) as any;
 }
 
 /** Every event name a workflow declares, normalizing scalar/array/null forms. */
@@ -160,7 +160,7 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			if (!file.endsWith('.yml') && !file.endsWith('.yaml')) continue;
 			let workflow: any;
 			try {
-				workflow = yaml.load(readWorkflow(file)) as any;
+				workflow = load(readWorkflow(file)) as any;
 			} catch {
 				continue; // unparseable workflows are covered by their own guards
 			}
@@ -184,7 +184,7 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			if (!file.endsWith('.yml') && !file.endsWith('.yaml')) continue;
 			let workflow: any;
 			try {
-				workflow = yaml.load(readWorkflow(file)) as any;
+				workflow = load(readWorkflow(file)) as any;
 			} catch {
 				continue;
 			}
@@ -317,7 +317,7 @@ describe('self-hosted runner routing — security invariant (issue #3404)', () =
 			if (!file.endsWith('.yml') && !file.endsWith('.yaml')) continue;
 			let workflow: any;
 			try {
-				workflow = yaml.load(readWorkflow(file)) as any;
+				workflow = load(readWorkflow(file)) as any;
 			} catch {
 				continue;
 			}
