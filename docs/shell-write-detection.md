@@ -99,7 +99,7 @@ A `cd`, `cd /d` or `pushd` in an earlier segment of the same command is not trac
 - `cd ../x && mklink /J l sub`, `pushd ..\x & mklink /J l sub`;
 - `start "" cmd /c "cd .. & rd /s /q build"`.
 
-The link rule also ignores a working directory moved by a prefix or wrapper (`start /d ..\x mklink /J l sub`). So does the write check of a bare `start /d`: an architect's `start /d ..\x echo a > o.md` resolves `o.md` against the session working directory and is allowed, as before this release.
+The link rule also ignores a working directory moved by a prefix or wrapper (`start /d ..\x mklink /J l sub`). The write check does not read the body of a bare or `@`-led `start /d DIR`, as before this release: an architect's `start /d .. cp a.md ../o.md` is allowed, and `start /d ..\x echo a > o.md` resolves `o.md` against the session working directory. Behind an `if` or `for` head the same text keeps the whole command unpeeled and is refused on the parse failure.
 
 ### Spellings not read
 
