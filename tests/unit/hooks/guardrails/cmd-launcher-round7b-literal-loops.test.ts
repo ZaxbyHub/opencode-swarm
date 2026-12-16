@@ -120,11 +120,7 @@ const ROWS: [string, string, RegExp?][] = [
 	// a top-level `$X` subcommand next to a resolved loop: main BBAA|B
 	['for c in build; do npm run $c; done; npm run $X', 'BBAA|B', UNRESOLVABLE],
 	// a command substitution anywhere: main AAAA|A, r6 BBAA|B
-	[
-		'for c in build; do npm run $c; done; echo `date`',
-		'BBAA|B',
-		UNRESOLVABLE,
-	],
+	['for c in build; do npm run $c; done; echo `date`', 'BBAA|B', UNRESOLVABLE],
 	// the raw text must resolve the name too: NFKC folds a fullwidth `ｃ`
 	// (not a bash name; bash refuses the loop) to `c`. Explain refuses the
 	// fullwidth text on its own; the gates refuse on the runner check.
