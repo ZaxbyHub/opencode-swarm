@@ -10,11 +10,23 @@
  *
  * One temp workspace (with a `src/` directory) is shared by a test file; each
  * gate call uses fresh session and call identifiers and resets swarm state.
+ *
+ * Every coder cell also starts from an empty durable store: after the call the
+ * workspace's `.swarm/` is removed. Without that, the shared workspace hosts
+ * one more scope binding per coder cell. `installActiveScopeBinding` writes
+ * each one as a legacy `binding-*.json` file. Once the first imported row is
+ * retired, the scope store archives and re-writes every such file on each
+ * read, so `.swarm/scopes` grows quadratically. Past 10,000 entries (about 80
+ * coder cells) the gate answers SCOPE_BINDING_STORE_UNREADABLE instead of a
+ * verdict. The workspace path itself is kept, because several files compare
+ * a coder message against the coder message of a bare command.
  */
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import type { GuardrailsConfig } from '../../src/config/schema';
+import { closeProjectDb } from '../../src/db/project-db';
 import { createGuardrailsHooks } from '../../src/hooks/guardrails';
+import { flushScopeBindingMaintenance } from '../../src/scope/scope-persistence';
 import { handleGuardrailExplain } from '../../src/services/guardrail-explain-service';
 import { resetSwarmState, startAgentSession } from '../../src/state';
 import { installActiveScopeBinding } from './active-scope-binding';
@@ -51,6 +63,21 @@ function gateConfig(): GuardrailsConfig {
 	};
 }
 
+/**
+ * A scope-store refusal (`SCOPE_BINDING_…:`) is a fixture failure, not a
+ * verdict: two cells failing the same way would otherwise pass a parity
+ * assertion. Throws for one; returns every other message unchanged.
+ */
+export function requireGateVerdict(
+	role: 'architect' | 'coder',
+	message: GateMessage,
+): GateMessage {
+	if (message !== null && /^SCOPE_BINDING_[A-Z_]+:/.test(message)) {
+		throw new Error(`fixture: the ${role} cell got no verdict: ${message}`);
+	}
+	return message;
+}
+
 export interface DestructiveGateMatrix {
 	workspace: string;
 	gate(command: string, role: 'architect' | 'coder'): Promise<GateMessage>;
@@ -66,7 +93,27 @@ export function createDestructiveGateMatrix(
 	mkdirSync(path.join(workspace, 'src'), { recursive: true });
 	let counter = 0;
 
+	/** Drop the durable store a coder cell wrote (see the file header). */
+	async function resetDurableStore(): Promise<void> {
+		await flushScopeBindingMaintenance(workspace);
+		closeProjectDb(workspace);
+		const swarmDir = path.join(workspace, '.swarm');
+		removeTreeWithRetry(swarmDir);
+		if (existsSync(swarmDir)) {
+			throw new Error(`fixture: ${swarmDir} survived the coder-cell reset`);
+		}
+	}
+
 	async function gate(
+		command: string,
+		role: 'architect' | 'coder',
+	): Promise<GateMessage> {
+		const message = await gateOnce(command, role);
+		if (role === 'coder') await resetDurableStore();
+		return requireGateVerdict(role, message);
+	}
+
+	async function gateOnce(
 		command: string,
 		role: 'architect' | 'coder',
 	): Promise<GateMessage> {
