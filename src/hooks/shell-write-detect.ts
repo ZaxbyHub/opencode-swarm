@@ -3324,7 +3324,9 @@ function walkKeywordTimeOptions(words: readonly string[]): LauncherWalkOutcome {
 		: { kind: 'benign' };
 }
 
-function walkGnuTimeOptions(words: readonly string[]): LauncherWalkOutcome {
+export function walkGnuTimeOptions(
+	words: readonly string[],
+): LauncherWalkOutcome {
 	let i = 0;
 	let timeOutputFile: string | undefined;
 	while (i < words.length) {

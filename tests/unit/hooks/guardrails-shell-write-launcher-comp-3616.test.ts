@@ -198,10 +198,11 @@ describe('#3616 login-tail long options and compound payloads (review r16)', () 
 			const r = await gate(`sh -c "sudo -i sh -c 'cd src && rm -rf x'"`);
 			expect(r.verdict).toBe('BLOCKED');
 			expect(r.message).toMatch(/Recursive delete target|dynamic path target/);
-			// Sharper oracle (review r17 nit): the relocation target IS the
-			// escaping sentinel path, proving the push (not some other arm)
-			// produced the deny.
-			expect(r.message).toContain('__swarm_unresolved_chdir');
+			// Sharper oracle (review r17 nit): the deny came from the relocation
+			// push — the message is the unresolved-chdir refusal, and the
+			// internal sentinel path is never quoted (F-8 leak prevention).
+			expect(r.message).toContain('not statically resolvable');
+			expect(r.message).not.toMatch(/__swarm_unresolved_chdir/);
 		},
 		T,
 	);
@@ -320,7 +321,10 @@ describe('#3616 login-tail shared-grammar completion (reviews r17-r18)', () => {
 				`sh -c "sudo -i FOO=bar --user root sh -c 'cd src && rm -rf x'"`,
 			);
 			expect(r.verdict).toBe('BLOCKED');
-			expect(r.message).toContain('__swarm_unresolved_chdir');
+			// The relocation push produced the deny; the sentinel path itself
+			// is never quoted in the message (F-8 leak prevention).
+			expect(r.message).toContain('not statically resolvable');
+			expect(r.message).not.toMatch(/__swarm_unresolved_chdir/);
 		},
 		T,
 	);
@@ -380,7 +384,10 @@ describe('#3616 login-tail post-`--` and nested-time spellings (final-critic r5)
 		async () => {
 			const r = await gate('sudo -i -- rm -rf dist');
 			expect(r.verdict).toBe('BLOCKED');
-			expect(r.message).toContain('__swarm_unresolved_chdir');
+			// The relocation push produced the deny; the internal sentinel path
+			// is never quoted in the message (F-8 leak prevention).
+			expect(r.message).toContain('not statically resolvable');
+			expect(r.message).not.toMatch(/__swarm_unresolved_chdir/);
 		},
 		T,
 	);
