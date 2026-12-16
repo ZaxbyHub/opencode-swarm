@@ -27,12 +27,21 @@ import type { PluginConfig } from '../../../src/config';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import {
+	beginCoderSettlement,
 	listCoderSettlementWalStates,
+	recordCoderMergeProvenance,
 	recoverStaleCoderSettlements,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import type { CoderSettlementWal } from '../../../src/workflow/workflow-wal-schema';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import {
+	createStaleWorktreeFixture,
+	git as fixtureGit,
+	readWal as readFixtureWal,
+	STALE_WORKTREE_TASK_ID,
+} from '../../helpers/stale-worktree-2236';
 
 const config = {
 	max_iterations: 5,
@@ -344,5 +353,146 @@ describe('stale in-process ownership reclaim (#4199)', () => {
 		).rejects.toThrow('CODER_DISPATCH_IN_PROGRESS');
 		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
 		expect(releaseEvents(directory)).toHaveLength(0);
+	});
+});
+
+describe('stale reclaim exits after the up-front release (#4200 NF5)', () => {
+	const roots: string[] = [];
+	let directory = '';
+	let cleanup = (): void => {};
+
+	beforeEach(() => {
+		resetSwarmState();
+		settlementInternals.liveDispatches.clear();
+		settlementInternals.resolveDispatchStaleTtlMs = () => TTL_MS;
+	});
+
+	afterEach(() => {
+		settlementInternals.now = realNow;
+		settlementInternals.resolveDispatchStaleTtlMs = realResolveTtl;
+		resetSwarmState();
+		settlementInternals.liveDispatches.clear();
+		for (const root of roots.splice(0)) {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+		cleanup();
+		cleanup = () => {};
+	});
+
+	test('a recovery that throws CODER_SETTLEMENT_RECOVERY_UNCERTAIN after the release: claim gone, one stale-ttl event, WAL still DISPATCHED, a different transition is refused IN_PROGRESS', async () => {
+		({ dir: directory, cleanup } = createSafeTestDir('coder-stale-uncertain-'));
+		git(directory, ['init']);
+		git(directory, ['config', 'user.email', 'tests@example.com']);
+		git(directory, ['config', 'user.name', 'Tests']);
+		writeFile(directory, 'src/feature.ts', 'export const feature = 1;\n');
+		git(directory, ['add', '.']);
+		git(directory, ['commit', '-m', 'seed']);
+		fs.appendFileSync(
+			path.join(directory, '.git', 'info', 'exclude'),
+			'\n.swarm/\n',
+		);
+		await writeApprovedPlan(directory, [
+			{ id: '1.1', files: ['src/feature.ts'] },
+		]);
+		ensureAgentSession('parent', 'architect', directory).currentTaskId = '1.1';
+		await createDelegationGateHook(config, directory).toolBefore(
+			{ tool: 'Task', sessionID: 'parent', callID: 'nf5-uncertain' },
+			{ args: { ...CODER_ARGS } },
+		);
+		const wal = readWalJson(directory, '1.1') as unknown as CoderSettlementWal;
+		const key = settlementInternals.dispatchKey(
+			directory,
+			'1.1',
+			wal.transitionId,
+		);
+		expect(settlementInternals.liveDispatches.has(key)).toBe(true);
+		ageClaim(directory, '1.1', TTL_MS);
+		// Without .git the workspace cannot be attributed: recovery fails closed
+		// AFTER the up-front release.
+		fs.rmSync(path.join(directory, '.git'), { recursive: true, force: true });
+
+		await expect(
+			settlementInternals.recoverCoderSettlement(directory, '1.1'),
+		).rejects.toThrow('CODER_SETTLEMENT_RECOVERY_UNCERTAIN');
+
+		expect(settlementInternals.liveDispatches.has(key)).toBe(false);
+		const released = releaseEvents(directory);
+		expect(released).toHaveLength(1);
+		expect(released[0]).toMatchObject({
+			mode: 'stale-ttl',
+			ageMs: TTL_MS,
+			ttlMs: TTL_MS,
+			transitionId: wal.transitionId,
+		});
+		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
+		// The WAL itself still fences the task: no other transition may start.
+		await expect(
+			beginCoderSettlement({
+				directory,
+				taskId: '1.1',
+				transitionId: 'coder:nf5-other',
+				actor: wal.actor,
+				expectedGeneration: wal.expectedGeneration,
+				context: wal.context,
+			}),
+		).rejects.toThrow('CODER_SETTLEMENT_IN_PROGRESS');
+		expect(readWalJson(directory, '1.1').transitionId).toBe(wal.transitionId);
+	});
+
+	test('the self-heal exit (lane worktree, branch and source all gone) releases the stale claim and audits it once', async () => {
+		const fixture = await createStaleWorktreeFixture('nf5-heal');
+		roots.push(fixture.root);
+		fs.writeFileSync(
+			path.join(fixture.worktree, 'src', 'nested', 'feature.ts'),
+			'export const feature = 2;\n',
+		);
+		fixtureGit(fixture.worktree, ['add', '.']);
+		fixtureGit(fixture.worktree, ['commit', '-m', 'feat: isolated mutation']);
+		await recordCoderMergeProvenance({
+			directory: fixture.repo,
+			taskId: STALE_WORKTREE_TASK_ID,
+			transitionId: fixture.transitionId,
+			provenance: {
+				operationId: fixture.transitionId,
+				sourceHead: fixtureGit(fixture.worktree, ['rev-parse', 'HEAD']),
+				targetHeadBefore: fixtureGit(fixture.repo, ['rev-parse', 'HEAD']),
+				branchName: fixture.branch,
+				strategy: 'merge',
+			},
+			observedFiles: ['src/nested/feature.ts'],
+		});
+		const key = settlementInternals.dispatchKey(
+			fixture.repo,
+			STALE_WORKTREE_TASK_ID,
+			fixture.transitionId,
+		);
+		settlementInternals.liveDispatches.add(key);
+		fs.rmSync(fixture.worktree, { recursive: true, force: true });
+		fixtureGit(fixture.repo, ['worktree', 'prune']);
+		fixtureGit(fixture.repo, ['branch', '-D', fixture.branch]);
+		fixtureGit(fixture.repo, ['reflog', 'expire', '--expire=now', '--all']);
+		fixtureGit(fixture.repo, ['prune', '--expire=now']);
+		const recordedAt = Date.parse(String(readFixtureWal(fixture).recordedAt));
+		settlementInternals.now = () => recordedAt + TTL_MS + 1;
+
+		expect(
+			await settlementInternals.recoverCoderSettlement(
+				fixture.repo,
+				STALE_WORKTREE_TASK_ID,
+			),
+		).toBeNull();
+
+		expect(readFixtureWal(fixture)).toMatchObject({ state: 'ABORTED' });
+		expect(String(readFixtureWal(fixture).abortReason)).toContain(
+			'CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE',
+		);
+		expect(settlementInternals.liveDispatches.has(key)).toBe(false);
+		const released = releaseEvents(fixture.repo);
+		expect(released).toHaveLength(1);
+		expect(released[0]).toMatchObject({
+			mode: 'stale-ttl',
+			ttlMs: TTL_MS,
+			ageMs: TTL_MS + 1,
+		});
 	});
 });
