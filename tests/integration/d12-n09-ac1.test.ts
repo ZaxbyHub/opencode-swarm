@@ -25,12 +25,21 @@
  *      resolution, and the parser's full runtime dependency closure cannot
  *      name it.
  *
- * The specs carry the assertions, so the frozen helper pins their bytes; the
- * digest check below is what makes that pin effective.
+ * The specs carry the assertions, so the frozen module pins their bytes; this
+ * *digest assertion below* makes that pin effective.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { classifyParserInputs } from '../helpers/js-yaml-input-resolver.ts';
 import {
 	classifyConsumer,
 	EXPECTED_CONSUMERS,
@@ -121,6 +130,41 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		}
 	});
 
+	test('combined default and named imports are inventoried as unsupported default bindings', () => {
+		const combined = "import yaml, { load } from 'js-yaml';";
+		expect(isParserConsumer(combined)).toBe(true);
+		expect(
+			PARSER_REFERENCE_FORMS.some((form) => form.pattern.test(combined)),
+		).toBe(true);
+		// Route combined default syntax to the existing unsupported-default rejection.
+		expect(parserBinding(combined)).toEqual({
+			form: 'esm-default',
+			alias: 'yaml',
+		});
+	});
+
+	test('unknown enumerated directory cannot fall back into the workflow corpus', () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-corpus-regression-'));
+		try {
+			writeFileSync(
+				join(tempRoot, 'consumer.ts'),
+				[
+					"import { load } from 'js-yaml';",
+					"import { readdirSync } from 'node:fs';",
+					"import { join } from 'node:path';",
+					'const files = readdirSync(unknownDirectory);',
+					"for (const filePath of files) load(join('.github/workflows', filePath));",
+					'',
+				].join('\n'),
+			);
+			expect(
+				classifyParserInputs(tempRoot, 'consumer.ts', 'load').classes,
+			).toEqual(['F5']);
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	});
+
 	test('the parser reference forms are all accounted for', () => {
 		const formIds = PARSER_REFERENCE_FORMS.map((form) => form.id);
 		expect(new Set(formIds).size).toBe(formIds.length);
@@ -134,6 +178,99 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 			'subpath-import',
 		] as const) {
 			expect(formIds).toContain(id);
+		}
+	});
+
+	test('same-named nested installations do not hide later dependency branches', async () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-closure-regression-'));
+		const modules = join(tempRoot, 'node_modules');
+		const writePackage = (
+			packageDir: string,
+			name: string,
+			dependencies: Record<string, string> = {},
+		) => {
+			mkdirSync(packageDir, { recursive: true });
+			writeFileSync(
+				join(packageDir, 'package.json'),
+				JSON.stringify({ name, version: '1.0.0', dependencies }),
+			);
+		};
+		try {
+			mkdirSync(modules, { recursive: true });
+			writeFileSync(
+				join(tempRoot, 'package.json'),
+				JSON.stringify({ dependencies: { 'js-yaml': '^4.1.0' } }),
+			);
+			writeFileSync(
+				join(tempRoot, 'bun.lock'),
+				'"typescript": ["typescript@5.9.3"],',
+			);
+			writePackage(join(modules, 'js-yaml'), 'js-yaml', {
+				'branch-a': '1.0.0',
+				'branch-b': '1.0.0',
+			});
+			writePackage(join(modules, 'branch-a'), 'branch-a', {
+				'repeated-package': '1.0.0',
+				'branch-a-only': '1.0.0',
+			});
+			writePackage(join(modules, 'branch-b'), 'branch-b', {
+				'z-branch': '1.0.0',
+				'repeated-package': '2.0.0',
+			});
+			writePackage(join(modules, 'z-branch'), 'z-branch', {
+				'repeated-package': '2.0.0',
+			});
+			writePackage(
+				join(modules, 'branch-a', 'node_modules', 'repeated-package'),
+				'repeated-package',
+			);
+			writePackage(
+				join(modules, 'branch-b', 'node_modules', 'repeated-package'),
+				'repeated-package',
+				{ typescript: '5.9.3' },
+			);
+			writePackage(join(modules, 'typescript'), 'typescript');
+			writePackage(join(modules, 'branch-a-only'), 'branch-a-only');
+
+			const helperPath = resolve(
+				process.cwd(),
+				'tests/helpers/js-yaml-qualification.ts',
+			);
+			const source = readFileSync(helperPath, 'utf8');
+			const isolatedSource = source.replace(
+				/resolve\(import\.meta\.dir, '\.\.\/\.\.'\)/,
+				JSON.stringify(tempRoot),
+			);
+			expect(isolatedSource).not.toBe(source);
+			const resolverPath = join(tempRoot, 'js-yaml-input-resolver.ts');
+			writeFileSync(
+				resolverPath,
+				readFileSync(
+					resolve(process.cwd(), 'tests/helpers/js-yaml-input-resolver.ts'),
+					'utf8',
+				),
+			);
+			writeFileSync(join(tempRoot, 'js-yaml-qualification.ts'), isolatedSource);
+			const typescriptPath = resolve(
+				process.cwd(),
+				'node_modules/typescript/lib/typescript.js',
+			).replace(/\\/g, '/');
+			const resolverSource = readFileSync(resolverPath, 'utf8').replace(
+				"from 'typescript';",
+				`from '${typescriptPath}'`,
+			);
+			writeFileSync(resolverPath, resolverSource);
+			const isolatedUrl = pathToFileURL(
+				join(tempRoot, 'js-yaml-qualification.ts'),
+			).href;
+			const { readTypescriptIndependence: readIsolated } = await import(
+				isolatedUrl
+			);
+			const closure = readIsolated().parserDependencyClosure;
+			expect(closure).toContain('branch-a-only');
+			expect(closure).toContain('typescript');
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true });
 		}
 	});
 

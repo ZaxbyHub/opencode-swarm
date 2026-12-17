@@ -80,7 +80,7 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'4f161dfe66de98b576b9c022ec13e6f11bd032b85a09f60a7fb768db5ea1b782',
+		'7fd65183c95c081a510b1e69210a457d65f02c801905d6296465cd425241b215',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
 };
@@ -93,7 +93,8 @@ export const PARSER_REFERENCE_FORMS = [
 	},
 	{
 		id: 'esm-named',
-		pattern: /^\s*import\s*\{[^}]*\}\s*from\s*['"]js-yaml['"]/m,
+		pattern:
+			/^\s*import\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]*\}\s*from\s*['"]js-yaml['"]/m,
 	},
 	{
 		id: 'esm-namespace',
@@ -136,127 +137,152 @@ const WORKFLOWS_DIR = ['.github', 'workflows'] as const;
 export const EXPECTED_CONSUMERS: ReadonlyArray<ConsumerClassification> = [
 	{
 		path: 'tests/integration/d12-n09-ac2.test.ts',
-		alias: 'load',		fixtures: [],
+		alias: 'load',
+		fixtures: [],
 		classes: ['F2', 'F4'],
 	},
 	{
 		path: 'tests/security/ci-workflow-security.test.ts',
-		alias: 'load',		fixtures: ['ci.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/ci/pr-standards-placeholders.test.ts',
-		alias: 'parse',		fixtures: ['pr-standards.yml'],
+		alias: 'parse',
+		fixtures: ['pr-standards.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/check-workflow-timeouts-issue-3259.test.ts',
-		alias: 'parse',		fixtures: ['ci.yml', 'release-and-publish.yml'],
+		alias: 'parse',
+		fixtures: ['ci.yml', 'release-and-publish.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/autofs-mac-pool-env.test.ts',
-		alias: 'load',		fixtures: ['ci.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-merge-group-fast-paths-wiring.test.ts',
-		alias: 'load',		fixtures: ['ci.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-merge-group-fast-paths.test.ts',
-		alias: 'load',		fixtures: ['ci.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-self-hosted-keep-node-modules.test.ts',
-		alias: 'load',		fixtures: ['ci.yml', 'host-contract-check.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml', 'host-contract-check.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-self-hosted-routing.test.ts',
-		alias: 'load',		fixtures: [],
+		alias: 'load',
+		fixtures: [],
 		classes: ['F4'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-unit-job-ceiling.test.ts',
-		alias: 'parse',		fixtures: ['ci.yml'],
+		alias: 'parse',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-unit-matrix-router.test.ts',
-		alias: 'load',		fixtures: [],
+		alias: 'load',
+		fixtures: [],
 		classes: ['F4'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/ci-unit-router.test.ts',
-		alias: 'load',		fixtures: ['ci.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/flake-incident-report-failures.test.ts',
-		alias: 'load',		fixtures: ['flake-detection.yml'],
+		alias: 'load',
+		fixtures: ['flake-detection.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/host-contract-check-workflow-2902.test.ts',
-		alias: 'load',		fixtures: ['host-contract-check.yml'],
+		alias: 'load',
+		fixtures: ['host-contract-check.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/merge-group-stale-runner-classifier-pins.test.ts',
-		alias: 'load',		fixtures: ['ci.yml'],
+		alias: 'load',
+		fixtures: ['ci.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/quarantine-aging-workflow-2905.test.ts',
-		alias: 'load',		fixtures: ['quarantine-aging.yml'],
+		alias: 'load',
+		fixtures: ['quarantine-aging.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/ci/release-fragments-gh-auth-shape-2898.test.ts',
-		alias: 'parse',		fixtures: [],
+		alias: 'parse',
+		fixtures: [],
 		classes: ['F4'],
 	},
 	{
 		path: 'tests/unit/scripts/dependency-bump-workflow-contract.test.ts',
-		alias: 'parse',		fixtures: ['dependency-bump.yml'],
+		alias: 'parse',
+		fixtures: ['dependency-bump.yml'],
 		classes: ['F1', 'F3'],
 	},
 	{
 		path: 'tests/unit/scripts/fragment-gate-cleanup-transport-3299.test.ts',
-		alias: 'parse',		fixtures: ['release-and-publish.yml'],
+		alias: 'parse',
+		fixtures: ['release-and-publish.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/fragment-gate-workflow-contract.test.ts',
-		alias: 'parse',		fixtures: ['pr-standards.yml', 'release-and-publish.yml'],
+		alias: 'parse',
+		fixtures: ['pr-standards.yml', 'release-and-publish.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/pr-standards-dispatch-guard-3307.test.ts',
-		alias: 'parse',		fixtures: ['pr-standards.yml'],
+		alias: 'parse',
+		fixtures: ['pr-standards.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/release-cleanup-checkout-contract.test.ts',
-		alias: 'parse',		fixtures: ['release-and-publish.yml'],
+		alias: 'parse',
+		fixtures: ['release-and-publish.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/release-fragment-cleanup-workflow.test.ts',
-		alias: 'parse',		fixtures: ['pr-standards.yml'],
+		alias: 'parse',
+		fixtures: ['pr-standards.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/release-health-summary-alarm.test.ts',
-		alias: 'parse',		fixtures: ['release-and-publish.yml'],
+		alias: 'parse',
+		fixtures: ['release-and-publish.yml'],
 		classes: ['F1'],
 	},
 	{
 		path: 'tests/unit/scripts/workflow-hardening.test.ts',
-		alias: 'parse',		fixtures: ['pr-standards.yml'],
+		alias: 'parse',
+		fixtures: ['pr-standards.yml'],
 		classes: ['F1'],
 	},
 ];
@@ -316,9 +342,10 @@ export function parserBinding(text: string): {
 			text,
 		);
 	if (named) return { form: 'esm-named', alias: named[1] ?? 'load' };
-	const def = /^\s*import\s+([A-Za-z_$][\w$]*)\s+from\s*['"]js-yaml['"]/m.exec(
-		text,
-	);
+	const def =
+		/^\s*import\s+([A-Za-z_$][\w$]*)(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?\s+from\s*['"]js-yaml['"]/m.exec(
+			text,
+		);
 	if (def) return { form: 'esm-default', alias: def[1] };
 	const ns =
 		/^\s*import\s*\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]js-yaml['"]/m.exec(
@@ -477,6 +504,7 @@ export function readTypescriptIndependence(): TypescriptIndependence {
 	const lock = readFileSync(join(repoRoot, 'bun.lock'), 'utf8');
 	const locked = /"typescript"\s*:\s*\["typescript@([^"\]]+)"/.exec(lock)?.[1];
 	const closure = new Set<string>();
+	const visitedInstallations = new Set<string>();
 	let parserManifestPresent = false;
 	const unresolvedDependencies: string[] = [];
 	const parserManifest = join(
@@ -503,28 +531,30 @@ export function readTypescriptIndependence(): TypescriptIndependence {
 				name: string;
 				from: string;
 			};
-			if (closure.has(name)) continue;
-			closure.add(name);
-			// Resolve the dependency from its parent's nested install location
-			// first, then the hoisted root. A dependency resolvable from neither
-			// location leaves the closure partial, which is a hard failure.
-			const dependencyManifest = [join(from, 'node_modules', name), join(repoRoot, 'node_modules', name)]
-				.map((dir) => join(dir, 'package.json'))
-				.find((manifestPath) => existsSync(manifestPath));
-			if (!dependencyManifest) {
+			// Resolve each requested dependency from its parent's nested install
+			// location first, then the hoisted root. The same package name can
+			// identify distinct installations with different runtime closures.
+			const dependencyDir = [
+				join(from, 'node_modules', name),
+				join(repoRoot, 'node_modules', name),
+			].find((dir) => existsSync(join(dir, 'package.json')));
+			if (!dependencyDir) {
 				unresolvedDependencies.push(name);
 				continue;
 			}
+			const dependencyManifest = join(dependencyDir, 'package.json');
+			closure.add(name);
+			const installationId = resolve(dependencyDir);
+			if (visitedInstallations.has(installationId)) continue;
+			visitedInstallations.add(installationId);
 			const meta = JSON.parse(readFileSync(dependencyManifest, 'utf8')) as {
 				dependencies?: Record<string, string>;
 			};
 			for (const dependency of Object.keys(meta.dependencies ?? {})) {
-				if (!closure.has(dependency)) {
-					queue.push({
-						name: dependency,
-						from: join(dependencyManifest, '..'),
-					});
-				}
+				queue.push({
+					name: dependency,
+					from: dependencyDir,
+				});
 			}
 		}
 	}

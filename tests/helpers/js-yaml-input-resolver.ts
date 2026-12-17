@@ -370,13 +370,7 @@ class Resolver {
 				// composition: a corpus part whose directory is unknown stays
 				// unknown so classification can fail closed on it.
 				const corpusValue = parts.find((part) => part.kind === 'corpus');
-				const knownValues = parts
-					.filter((part) => part !== corpusValue)
-					.map((part) => part.value)
-					.filter((value): value is string => typeof value === 'string');
-				return [
-					corpus(corpusValue.value ?? (knownValues.join('/') || undefined)),
-				];
+				return [corpus(corpusValue.value)];
 			}
 			const value = parts
 				.map((part) => part.value)
