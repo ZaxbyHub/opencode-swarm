@@ -179,6 +179,13 @@ describe('swarm-pr-feedback mechanical gates', () => {
 			'--json state,headRefOid,baseRefOid,mergeCommit,mergedAt,closedAt,url',
 		);
 		expect(section).toContain(
+			'**MERGED:** Require a non-null `mergedAt` and `mergeCommit.oid`.',
+		);
+		expect(section).toContain('Retry the metadata read once.');
+		expect(read(CANONICAL).replace(/\s+/g, ' ')).toContain(
+			'Apply the lifecycle decision before dispatching any further gates.',
+		);
+		expect(section).toContain(
 			'stop the round before dispatching any further gates',
 		);
 		expect(section).toContain('report it as closed without a merge');
