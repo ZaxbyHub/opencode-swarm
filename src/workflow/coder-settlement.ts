@@ -98,8 +98,10 @@ const MAX_LIVE_DISPATCHES = 512;
  *    less than the longest stale-claim TTL registered in this process ago,
  *    or showed activity within the liveness quiet
  *    period (computeCoderLivenessQuietMs: the longest coder
- *    `idle_timeout_minutes`, at least 30 minutes). The WAL names the
- *    dispatching (parent) session, not the coder child, so the guard looks
+ *    `idle_timeout_minutes`, at least 30 minutes; at most 2 h in practice,
+ *    as the idle-session sweep drops a session 2 h after its last activity).
+ *    The WAL names the dispatching (parent) session, not the coder child,
+ *    so the guard looks
  *    at every coder session, of any project: a worktree-lane coder is keyed
  *    to its lane path, not to the project (#4200 round 5). A lane is its own
  *    plugin instance with its own guardrails, so the quiet period is the

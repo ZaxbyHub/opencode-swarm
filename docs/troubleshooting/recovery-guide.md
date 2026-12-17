@@ -324,7 +324,9 @@ guard, so the session cannot progress on its own.
   call in flight younger than that TTL, or
   activity within the liveness quiet period, the longest coder
   `idle_timeout_minutes` of every project and worktree lane loaded in the
-  process and at least 30 minutes; off when that limit is `0`, guardrails
+  process and at least 30 minutes, though a coder quiet for 2 hours no
+  longer keeps it because the process drops a session 2 hours after its
+  last activity; off when that limit is `0`, guardrails
   are disabled or `hooks.agent_activity` is off in any of them — see
   `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
   self-heal both cases via `update_task_status`.

@@ -280,6 +280,13 @@ describe('liveness recency arm measures from the last successful tool completion
 			);
 			expect(walState()).toBe('DISPATCHED');
 
+			// +130: the coder has been quiet for the whole 60-minute quiet
+			// period, so the claim is reclaimable. The listing neither sweeps
+			// nor recovers, so the session is still there.
+			nowMs = recordedMs + 130 * MIN;
+			expect((await listed())?.staleInProcessClaim).toBe(true);
+			expect(swarmState.agentSessions.has('coder-1')).toBe(true);
+
 			// 2 h after the completion the session itself is swept, as before.
 			await otherSessionCallAt(recordedMs + 191 * MIN);
 			expect(swarmState.agentSessions.has('coder-1')).toBe(false);
