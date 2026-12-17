@@ -221,18 +221,25 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 		'BBAA|B',
 		UNRESOLVABLE,
 	],
-	// a read loop: its copies decide. main AAAA|A, round 9 as head
+	// a read loop: its copies decide. main AAAA|A, round 9 as head. Since
+	// round 11 a loop word holding `run` or a human-only word is not resolved
+	// where bash could split it, so the gates may refuse the unresolved word
+	// before the copy, and `$c status` is refused (round 10 AAAA|A)
 	[
 		`for c in run; do bunx opencode-swarm $c ${A}; done`,
 		'BBBB|B',
-		/"acknowledge-spec-drift" is a human-only/,
+		/unresolvable shell variable|"acknowledge-spec-drift" is a human-only/,
 	],
 	[
 		'for x in import; do bunx opencode-swarm run memory $x; done',
 		'BBBB|B',
-		/"memory import" is a human-only/,
+		/unresolvable shell variable|"memory import" is a human-only/,
 	],
-	['for c in run; do bunx opencode-swarm $c status; done', 'AAAA|A'],
+	[
+		'for c in run; do bunx opencode-swarm $c status; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
 	['for x in stats; do bunx opencode-swarm run context-map $x; done', 'AAAA|A'],
 	// a `$` inside the subcommand word, in the command word, or before `run`
 	// in an option: main AAAA|A, round 9 AAAA|A (Git Bash with x=drift and

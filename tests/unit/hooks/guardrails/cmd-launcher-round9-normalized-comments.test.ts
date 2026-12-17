@@ -100,7 +100,8 @@ const ROWS: [string, string, RegExp?][] = [
 	// CRLF line ends: main AAAA|A, r7 BBAA|B, r8 as head
 	['for c in build test; do npm run $c\r\ndone', 'AAAA|A'],
 	['for c in build test; do npm run $c # x\r\ndone', 'AAAA|A'],
-	[`${LOOP}${RUN}\r\ndone`, 'BBBB|B', HUMAN_ONLY],
+	// since round 11 the gates may refuse the unresolved word first
+	[`${LOOP}${RUN}\r\ndone`, 'BBBB|B', REFUSED],
 
 	// still allowed: main AAAA|A, r7 BBAA|B, r8 AAAA|A
 	['for c in build test; do npm run $c; done # all', 'AAAA|A'],

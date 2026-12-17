@@ -4728,6 +4728,65 @@ const DC_FOR_LOOP_BODY_REBINDING_WORD =
  * leaves `_` unresolved: bash sets `$_` to `x` (PR #4160 round 10).
  */
 const DC_FOR_LOOP_NAME = /^(?=[A-Za-z0-9_]*[a-z])[A-Za-z_][A-Za-z0-9_]*$/;
+/**
+ * Builtins that assign the variable an argument word names
+ * ({@link dcComputedNameAssignment}).
+ */
+const DC_NAME_ASSIGNING_BUILTINS = new Set([
+	'read',
+	'export',
+	'readonly',
+	'mapfile',
+	'readarray',
+	'getopts',
+	'let',
+	'unset',
+	'declare',
+	'typeset',
+	'local',
+]);
+/** Builtins that assign the variable their option names (`printf -v NAME`). */
+const DC_NAME_OPTION_BUILTINS = new Map([
+	['printf', /^-[A-Za-z]*v(.*)$/],
+	['wait', /^-[A-Za-z]*p(.*)$/],
+	['compgen', /^-[A-Za-z]*V(.*)$/],
+]);
+
+/**
+ * Whether a statement of `source` (read with its quotes removed) assigns a
+ * variable whose name is built from an expansion: `printf -v ${n}S x`,
+ * `export ${n}S=x`, `read ${n}S`, or any word holding a `$` before its `=`
+ * after a command word that is itself an expansion (`$p -v ${n}S x`). Such a
+ * statement can set `IFS` or a loop variable without spelling either name,
+ * so the loops of the command are not read (PR #4160 round 11). This is
+ * defense in depth: the gate already refuses to resolve a loop word that
+ * splitting could turn into a word the human-only check reads.
+ */
+function dcComputedNameAssignment(source: string): boolean {
+	for (const statement of source.replace(/['"]/g, '').split(/[;&|\n()]/)) {
+		const words = statement.split(/[ \t]+/).filter((word) => word.length > 0);
+		let k = 0;
+		while (
+			k < words.length &&
+			/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[k] as string)
+		) {
+			k += 1;
+		}
+		while (words[k] === 'command' || words[k] === 'builtin') k += 1;
+		const head = words[k] ?? '';
+		const option = DC_NAME_OPTION_BUILTINS.get(head);
+		const named = DC_NAME_ASSIGNING_BUILTINS.has(head) || head.includes('$');
+		if (!named && option === undefined) continue;
+		for (let j = k + 1; j < words.length; j += 1) {
+			const word = words[j] as string;
+			if (/^\d*[<>]/.test(word)) break;
+			if (named && (word.split('=')[0] as string).includes('$')) return true;
+			const fused = option?.exec(word);
+			if (fused && (fused[1] || words[j + 1] || '').includes('$')) return true;
+		}
+	}
+	return false;
+}
 
 /**
  * `source` with what bash does not run as command text blanked, character
@@ -4849,6 +4908,7 @@ function dcLiteralForLoopExpansion(
 	if (!/(?:^|[\s;&|(])for\s/.test(source)) return none;
 	if (DC_FOR_LOOP_UNREAD_TEXT.test(source)) return none;
 	if (DC_FOR_LOOP_REBINDING_WORD.test(source)) return none;
+	if (dcComputedNameAssignment(source)) return none;
 	if (/[{}]/.test(source.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '')))
 		return none;
 	const readable = dcForLoopReadableText(source, blankUnrun);

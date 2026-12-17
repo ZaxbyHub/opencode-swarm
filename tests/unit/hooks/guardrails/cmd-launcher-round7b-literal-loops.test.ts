@@ -45,6 +45,13 @@ afterEach(() => resetObservedHostShell());
 
 const UNRESOLVABLE = /unresolvable shell variable/;
 const HUMAN_ONLY = /"acknowledge-spec-drift" is a human-only swarm command/;
+/**
+ * The gates refuse on the human-only copy, or (since round 11) first on the
+ * unresolved word: a loop word holding a human-only command is not resolved
+ * where bash could split it.
+ */
+const REFUSED =
+	/unresolvable shell variable|"acknowledge-spec-drift" is a human-only swarm command/;
 const UNEXPANDED = /unexpanded variable "\$d"/;
 
 /** `AAAA|A`: architect, coder, explain, explain --scope src | cmd.exe shell. */
@@ -106,18 +113,18 @@ const ROWS: [string, string, RegExp?][] = [
 	[
 		'for c in run; do bunx opencode-swarm $c acknowledge-spec-drift; done',
 		'BBBB|B',
-		HUMAN_ONLY,
+		REFUSED,
 	],
 	// main AAAA|A, r6 BBAA|B (unresolvable)
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done',
 		'BBBB|B',
-		HUMAN_ONLY,
+		REFUSED,
 	],
 	[
 		'for c in build acknowledge-spec-drift; do bunx opencode-swarm run ${c}; done',
 		'BBBB|B',
-		HUMAN_ONLY,
+		REFUSED,
 	],
 
 	// a list that is not plain literal words: main AAAA|A, r6 BBAA|B
