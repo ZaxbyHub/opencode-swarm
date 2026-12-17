@@ -16,6 +16,7 @@ import {
 	type Plan,
 	PlanSchema,
 	type RuntimePlan,
+	resolveActivePhaseId,
 	type Task,
 	type TaskStatus,
 } from '../config/plan-schema';
@@ -540,6 +541,206 @@ export function validateTargetWorkspace(
 }
 
 /**
+ * #4190: find dependency cycles that this revision CREATES through an
+ * INHERITED depends edge (a task whose `depends` was omitted in the call and
+ * resolved from the prior plan). Edge `u -> v` means "u depends on v".
+ *
+ * A cycle is reported only if it contains at least one NEW edge (absent from
+ * `priorEdges`, the prior plan's edge set) AND at least one inherited edge.
+ * Cycles made entirely of pre-existing edges are accepted, as base would
+ * accept re-saving them explicitly, and explicit-only new cycles are not
+ * checked. Inherited edges are always prior edges (keyed by task id, so a
+ * moved task's inherited edge is not new); a new edge is always explicit.
+ *
+ * Algorithm: for every new edge `a -> b`, run a BFS from `b` to `a` over the
+ * product graph (node, sawInherited). Reaching (a, true) means a closed walk
+ * through the new edge that uses an inherited edge. This is O(new * (V+E)).
+ * It is exact except for a conservative figure-eight case: a closed walk that
+ * joins an explicit-only new cycle and a separate old inherited cycle sharing
+ * a node is also reported, since both lie in one strongly connected component
+ * of the resolved graph. `argPhases` and `resolvedPhases` are index-aligned.
+ */
+function findInheritedDependsCycles(
+	argPhases: SavePlanArgs['phases'],
+	resolvedPhases: Plan['phases'],
+	priorEdges: ReadonlySet<string>,
+): string[][] {
+	// adjacency: node -> [(dep, inherited)] in deterministic insertion order.
+	const adjacency = new Map<string, Array<[string, boolean]>>();
+	const newEdges: Array<[string, string]> = [];
+	let anyInherited = false;
+	argPhases.forEach((phase, pi) => {
+		phase.tasks.forEach((task, ti) => {
+			const inherited = task.depends === undefined;
+			const edges = adjacency.get(task.id) ?? [];
+			for (const dep of resolvedPhases[pi].tasks[ti].depends) {
+				if (inherited) anyInherited = true;
+				edges.push([dep, inherited]);
+				if (!priorEdges.has(`${task.id}->${dep}`)) {
+					newEdges.push([task.id, dep]);
+				}
+			}
+			adjacency.set(task.id, edges);
+		});
+	});
+	// A cycle needs a new edge and an inherited edge; skip every BFS otherwise
+	// (a dense first save has all edges new and none inherited).
+	if (!anyInherited || newEdges.length === 0) return [];
+	const cycles: string[][] = [];
+	const seen = new Set<string>();
+	for (const [from, to] of newEdges) {
+		// BFS over (node, sawInherited) from `to`; goal is (from, true).
+		const startKey = `${to}|0`;
+		const parent = new Map<string, string | null>([[startKey, null]]);
+		const queue: Array<[string, boolean]> = [[to, false]];
+		let goal: string | null = null;
+		for (let head = 0; head < queue.length && goal === null; head++) {
+			const [node, flag] = queue[head];
+			if (node === from && flag) {
+				goal = `${node}|1`;
+				break;
+			}
+			for (const [next, edgeInherited] of adjacency.get(node) ?? []) {
+				const nextFlag = flag || edgeInherited;
+				const key = `${next}|${nextFlag ? 1 : 0}`;
+				if (!parent.has(key)) {
+					parent.set(key, `${node}|${flag ? 1 : 0}`);
+					queue.push([next, nextFlag]);
+				}
+			}
+		}
+		if (goal === null) continue;
+		const cycle: string[] = [];
+		for (
+			let cur: string | null | undefined = goal;
+			cur !== null && cur !== undefined;
+			cur = parent.get(cur)
+		) {
+			cycle.push(cur.slice(0, cur.lastIndexOf('|')));
+		}
+		// cycle is from <- ... <- to; reverse to read to -> ... -> from
+		cycle.reverse();
+		const key = [...cycle].sort().join('|');
+		if (!seen.has(key)) {
+			seen.add(key);
+			cycles.push(cycle);
+		}
+	}
+	return cycles;
+}
+
+/**
+ * #4190: cursor rank of each phase, indexed like `plan.phases`. Mirrors the
+ * canonical active-phase resolver (`resolveActivePhaseId`) used by the
+ * delegation gate: the active phase (a non-terminal `current_phase`, else the
+ * first non-terminal phase) runs first; when it finishes the cursor falls back
+ * to the first non-terminal phase in array order, so every other phase ranks by
+ * array position after it.
+ */
+function phaseExecutionRanks(plan: Plan): number[] {
+	const activeId = resolveActivePhaseId(plan);
+	return plan.phases.map((phase, pi) => (phase.id === activeId ? 0 : pi + 1));
+}
+
+/** #4190: where a task sits, for the forward-phase guard. */
+type PhaseSlot = { phaseId: number; pos: number; rank: number };
+
+/**
+ * #4190: whether `to` runs later than `from`. Two schedulers read the plan:
+ * the delegation gate follows the cursor order (`phaseExecutionRanks`) and
+ * epic wave selection follows array order (`epicCurrentPhase`), so a target
+ * that is later in EITHER order can stall the dependent.
+ */
+function runsLater(from: PhaseSlot, to: PhaseSlot): boolean {
+	return to.rank > from.rank || to.pos > from.pos;
+}
+
+/**
+ * #4190: find INHERITED depends edges `a -> b` (a's `depends` omitted in the
+ * call) that point at an uncompleted task in a phase that runs later than a's
+ * phase (`runsLater`). Such a dependency would not become eligible while a's
+ * phase is active. A target that is completed or closed is treated as
+ * satisfied, as the delegation gate does, and a dependent that is completed or
+ * closed is never scheduled again; both are skipped. An edge the prior plan
+ * already stored as later-running is accepted unchanged only when neither
+ * task changed phase and, for each order in which it runs later now, it
+ * already ran later in that order before; `priorSlot` holds only tasks that were not yet completed
+ * or closed in the prior plan (empty under an identity change, where nothing
+ * is inherited), so a reset that reopens a finished end gets no exemption.
+ * O(E). `argPhases` and `resolvedPhases` are index-aligned; `resolvedRanks` is
+ * indexed like `resolvedPhases`.
+ */
+function findInheritedForwardPhaseDepends(
+	argPhases: SavePlanArgs['phases'],
+	resolvedPhases: Plan['phases'],
+	resolvedRanks: readonly number[],
+	priorSlot: ReadonlyMap<string, PhaseSlot>,
+): Array<{ from: string; to: string; fromPhase: number; toPhase: number }> {
+	const resolvedPos = new Map<string, number>();
+	const resolvedStatus = new Map<string, string>();
+	resolvedPhases.forEach((phase, pi) => {
+		for (const t of phase.tasks) {
+			resolvedPos.set(t.id, pi);
+			resolvedStatus.set(t.id, t.status);
+		}
+	});
+	const slotAt = (pos: number): PhaseSlot => ({
+		phaseId: resolvedPhases[pos].id,
+		pos,
+		rank: resolvedRanks[pos],
+	});
+	const found: Array<{
+		from: string;
+		to: string;
+		fromPhase: number;
+		toPhase: number;
+	}> = [];
+	argPhases.forEach((phase, pi) => {
+		phase.tasks.forEach((task, ti) => {
+			if (task.depends !== undefined) return;
+			const resolvedTask = resolvedPhases[pi].tasks[ti];
+			if (
+				resolvedTask.status === 'completed' ||
+				resolvedTask.status === 'closed'
+			) {
+				return; // a finished dependent is never scheduled again
+			}
+			const fromSlot = slotAt(pi);
+			for (const dep of resolvedTask.depends) {
+				const depPos = resolvedPos.get(dep);
+				if (depPos === undefined) continue;
+				const toSlot = slotAt(depPos);
+				if (!runsLater(fromSlot, toSlot)) continue;
+				const depStatus = resolvedStatus.get(dep);
+				if (depStatus === 'completed' || depStatus === 'closed') continue;
+				const priorFrom = priorSlot.get(task.id);
+				const priorTo = priorSlot.get(dep);
+				if (
+					priorFrom !== undefined &&
+					priorTo !== undefined &&
+					priorFrom.phaseId === fromSlot.phaseId &&
+					priorTo.phaseId === toSlot.phaseId &&
+					// Per order: a reset can move the cursor under an edge that
+					// was forward only in array order, making it newly forward in
+					// cursor order; that must not inherit the exemption.
+					(toSlot.rank <= fromSlot.rank || priorTo.rank > priorFrom.rank) &&
+					(toSlot.pos <= fromSlot.pos || priorTo.pos > priorFrom.pos)
+				) {
+					continue; // already stored as forward, neither task moved
+				}
+				found.push({
+					from: task.id,
+					to: dep,
+					fromPhase: fromSlot.phaseId,
+					toPhase: toSlot.phaseId,
+				});
+			}
+		});
+	});
+	return found;
+}
+
+/**
  * Execute the save_plan tool.
  * Validates for placeholder content, builds a Plan object, and saves to disk.
  * @param args - The save plan arguments
@@ -961,6 +1162,17 @@ export async function executeSavePlan(
 	// Step 2.5: Read current plan for status preservation (merge mode).
 	// Status merge: ensures all task statuses are preserved across plan revisions.
 	// When args.reset_statuses is true the map is intentionally left empty.
+	// True when the stored plan's raw swarm/title differ from the incoming
+	// identity (an identity replacement). The Step 2.6 gate below rejects it
+	// unless confirm_identity_change is set; when confirmed, the save starts
+	// fresh: omitted size/depends/acceptance/fr_refs/blocked_reason/evidence_path
+	// are NOT inherited from the unrelated old plan (files_touched, status
+	// without reset_statuses, and declarations still carry by id, as on base).
+	const identityReplaced =
+		existingPlan !== null &&
+		!(
+			existingPlan.swarm === args.swarm_id && existingPlan.title === args.title
+		);
 	{
 		const existing = existingPlan;
 		if (existing) {
@@ -968,9 +1180,7 @@ export async function executeSavePlan(
 			// unless explicitly confirmed (FR-001). Prevents accidental overwrite
 			// when an architect passes the wrong title or swarm_id.
 			if (args.confirm_identity_change !== true) {
-				const sameRawIdentity =
-					existing.swarm === args.swarm_id && existing.title === args.title;
-				if (!sameRawIdentity) {
+				if (identityReplaced) {
 					const existingId = derivePlanId(existing);
 					const incomingId = derivePlanId({
 						swarm: args.swarm_id,
@@ -1240,13 +1450,11 @@ export async function executeSavePlan(
 		}
 	}
 
-	// #3422: ordinary-revision declaration lookup. The builder's
-	// `existingPhase`/`existingTask` lookups below only exist on the
-	// reconcile-ledger-projection path, so without this map every ordinary
-	// revision would silently DROP an external_git declaration (an omitted
-	// declaration field means "preserve the prior one", never "clear"). Scoped
-	// to evidence declarations only — making `existingPhase` unconditional
-	// would change type/required_agents/size/depends/acceptance preservation.
+	// #3422: plan-wide declaration lookup, keyed on task id only. The builder's
+	// phase-keyed `existingTask` lookup below misses a task that moved to a
+	// different phase, so without this map such a move would silently DROP an
+	// external_git declaration (an omitted declaration field means "preserve
+	// the prior one", never "clear"). Scoped to evidence declarations only.
 	const priorDeclarationById = new Map<
 		string,
 		{
@@ -1266,6 +1474,20 @@ export async function executeSavePlan(
 		}
 	}
 
+	// Plan-wide prior-task lookup keyed on task id only (last wins, like
+	// existingFilesMap) so a task that moved to another phase still inherits
+	// size/depends/acceptance/fr_refs. Not used for evidence_path or
+	// blocked_reason, which stay keyed on the same-phase prior task. Empty when
+	// the save replaces the plan identity (confirm_identity_change): a new plan
+	// does not inherit from an unrelated one.
+	const priorTaskById = new Map<string, Task>();
+	if (!identityReplaced) {
+		for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ??
+			[]) {
+			priorTaskById.set(priorTask.id, priorTask);
+		}
+	}
+
 	// Step 4: Build the Plan object from args
 	const plan: Plan = {
 		schema_version: '1.0.0',
@@ -1279,34 +1501,52 @@ export async function executeSavePlan(
 		// single-writer normalization (`normalizeCurrentPhaseInPlace` in
 		// savePlan) then advances it off any completed phase. New plans still
 		// start at the first phase. The reconcile-ledger-projection recovery
-		// mode keeps copying the existing cursor verbatim.
+		// mode keeps copying the existing cursor verbatim. #4190:
+		// `reset_statuses: true` returns every task to pending, so execution
+		// restarts at the first phase; keeping a later cursor would rank the
+		// earlier phases after it and stall dependents on them.
 		current_phase: reconcileLedgerProjection
 			? existingPlan?.current_phase
-			: (existingPlan?.current_phase ?? args.phases[0]?.id),
+			: args.reset_statuses
+				? args.phases[0]?.id
+				: (existingPlan?.current_phase ?? args.phases[0]?.id),
 		specMtime,
 		specHash,
 		...(resolvedProfile !== undefined
 			? { execution_profile: resolvedProfile }
 			: {}),
 		phases: args.phases.map((phase): Phase => {
-			const existingPhase = reconcileLedgerProjection
-				? existingPlan?.phases.find((candidate) => candidate.id === phase.id)
-				: undefined;
+			// #4190: the existing-phase lookup is UNCONDITIONAL so an omitted
+			// task size/depends/acceptance/fr_refs inherits the prior value on an
+			// ordinary revision (the schema promises it; it was dead code when
+			// gated on reconcileLedgerProjection). existingPlan is null for a
+			// brand-new plan, so new plans still default. Phase `type` and
+			// `required_agents` are NOT task fields and stay reconcile-only:
+			// they feed QA/reviewer gates, no save_plan arg can clear them, and
+			// carrying them across a reused phase id or reset_statuses would
+			// fail unsafe. blocked_reason/evidence_path inherit conditionally
+			// (see below).
+			const existingPhase = existingPlan?.phases.find(
+				(candidate) => candidate.id === phase.id,
+			);
 			return {
 				id: phase.id,
 				name: phase.name,
 				status: 'pending',
-				type: existingPhase?.type,
-				required_agents: existingPhase?.required_agents
-					? [...existingPhase.required_agents]
-					: undefined,
+				type: reconcileLedgerProjection ? existingPhase?.type : undefined,
+				required_agents:
+					reconcileLedgerProjection && existingPhase?.required_agents
+						? [...existingPhase.required_agents]
+						: undefined,
 				tasks: phase.tasks.map((task): Task => {
-					const existingTask = existingPhase?.tasks.find(
-						(candidate) => candidate.id === task.id,
-					);
+					const existingTask = identityReplaced
+						? undefined
+						: existingPhase?.tasks.find(
+								(candidate) => candidate.id === task.id,
+							);
 					// #3422 declaration semantics: an omitted field preserves the
-					// prior declaration (the reconcile-path existingTask or the
-					// ordinary-revision lookup above); an explicit 'coder_mutation'
+					// prior declaration (the same-phase existingTask or the
+					// prior-plan declaration lookup); an explicit 'coder_mutation'
 					// clears it. A cleared/non-external declaration carries no
 					// anchors, so stale anchors can never reactivate one.
 					const resolvedEvidenceClass =
@@ -1319,18 +1559,42 @@ export async function executeSavePlan(
 								existingTask?.evidence_anchors ??
 								priorDeclarationById.get(task.id)?.evidence_anchors)
 							: undefined;
+					const resolvedStatus = existingStatusMap.get(task.id) ?? 'pending';
+					// #4190: size/depends/acceptance/fr_refs inherit from the
+					// same-phase prior task, falling back to the plan-wide prior
+					// task so a moved task keeps them.
+					const inheritedFrom = existingTask ?? priorTaskById.get(task.id);
+					// Explicit depends is kept verbatim. Inherited depends drops ids no
+					// longer in the incoming plan so they never dangle; reconcile mode
+					// re-saves unchanged state, so it keeps inherited depends verbatim.
+					const inheritedDepends = inheritedFrom?.depends ?? [];
+					const resolvedDepends =
+						task.depends ??
+						(reconcileLedgerProjection
+							? inheritedDepends
+							: inheritedDepends.filter((id) => incomingTaskIds.has(id)));
 					return {
 						id: task.id,
 						phase: phase.id,
-						status: existingStatusMap.get(task.id) ?? 'pending',
-						size: task.size ?? existingTask?.size ?? 'small',
+						status: resolvedStatus,
+						size: task.size ?? inheritedFrom?.size ?? 'small',
 						description: task.description,
-						depends: task.depends ?? existingTask?.depends ?? [],
-						acceptance: task.acceptance ?? existingTask?.acceptance,
+						depends: resolvedDepends,
+						acceptance: task.acceptance ?? inheritedFrom?.acceptance,
 						files_touched: resolvedFilesByTask.get(task.id) ?? [],
-						evidence_path: existingTask?.evidence_path,
-						blocked_reason: existingTask?.blocked_reason,
-						fr_refs: task.fr_refs ?? existingTask?.fr_refs,
+						// Reconcile mode copies verbatim (it refuses reset_statuses and
+						// re-saves unchanged state). Ordinary revisions keep
+						// evidence_path unless statuses are reset, and blocked_reason
+						// only while the task is still blocked.
+						evidence_path:
+							reconcileLedgerProjection || !args.reset_statuses
+								? existingTask?.evidence_path
+								: undefined,
+						blocked_reason:
+							reconcileLedgerProjection || resolvedStatus === 'blocked'
+								? existingTask?.blocked_reason
+								: undefined,
+						fr_refs: task.fr_refs ?? inheritedFrom?.fr_refs,
 						evidence_class: resolvedEvidenceClass,
 						evidence_anchors: resolvedEvidenceAnchors,
 					};
@@ -1338,6 +1602,91 @@ export async function executeSavePlan(
 			};
 		}),
 	};
+
+	// #4190: a revision whose NEW depends edge closes a cycle through an
+	// inherited depends edge is rejected before any plan or ledger write. Cycles
+	// made only of edges already in the prior plan, and explicit-only cycles
+	// (except the figure-eight case described on findInheritedDependsCycles),
+	// keep their prior behaviour (accepted). No reconcile exemption is needed:
+	// a successful reconcile equals the stored projection, so it has no new
+	// edge; a reconcile request carrying a new edge is rejected either here or
+	// by the later projection-mismatch check.
+	const priorEdges = new Set<string>();
+	if (!identityReplaced) {
+		for (const priorTask of existingPlan?.phases.flatMap((p) => p.tasks) ??
+			[]) {
+			for (const dep of priorTask.depends) {
+				priorEdges.add(`${priorTask.id}->${dep}`);
+			}
+		}
+	}
+	const cycles = findInheritedDependsCycles(
+		args.phases,
+		plan.phases,
+		priorEdges,
+	);
+	if (cycles.length > 0) {
+		return {
+			success: false,
+			message:
+				'Plan rejected: inherited depends would create a dependency cycle',
+			errors: cycles.map(
+				(cycle) =>
+					`Dependency cycle created by an inherited depends: ${[...cycle, cycle[0]].join(' -> ')}`,
+			),
+			recovery_guidance:
+				'Pass depends explicitly on the tasks in each cycle (use [] to clear an old edge) ' +
+				'so the prior dependency is not inherited, then retry save_plan.',
+		};
+	}
+
+	// #4190: an inherited depends edge that would point at an uncompleted task
+	// in a phase that runs later than the dependent's (in cursor order or in
+	// array order; see `runsLater`) would not become eligible while the
+	// dependent's phase is active; reject it before any plan or ledger write.
+	// Edges the prior plan already stored as forward are accepted unchanged when
+	// neither task changed phase and, for each order in which the edge runs
+	// later now, it already ran later in that order before (see
+	// findInheritedForwardPhaseDepends). Under an identity change nothing is inherited,
+	// and a successful reconcile cannot move phases, so no special case is
+	// needed.
+	const priorSlot = new Map<string, PhaseSlot>();
+	if (!identityReplaced && existingPlan) {
+		const priorRanks = phaseExecutionRanks(existingPlan);
+		existingPlan.phases.forEach((priorPhase, pi) => {
+			for (const priorTask of priorPhase.tasks) {
+				// A finished end made a prior forward edge harmless; if a reset
+				// reopens it, the edge must not be exempt.
+				if (priorTask.status === 'completed' || priorTask.status === 'closed') {
+					continue;
+				}
+				priorSlot.set(priorTask.id, {
+					phaseId: priorPhase.id,
+					pos: pi,
+					rank: priorRanks[pi],
+				});
+			}
+		});
+	}
+	const forwardDepends = findInheritedForwardPhaseDepends(
+		args.phases,
+		plan.phases,
+		phaseExecutionRanks(plan),
+		priorSlot,
+	);
+	if (forwardDepends.length > 0) {
+		return {
+			success: false,
+			message:
+				'Plan rejected: an inherited depends would point at an uncompleted task in a phase that runs later',
+			errors: forwardDepends.map(
+				(edge) =>
+					`Inherited depends ${edge.from} -> ${edge.to} points at an uncompleted task in a phase that runs later (phase ${edge.fromPhase} -> phase ${edge.toPhase})`,
+			),
+			recovery_guidance:
+				'Pass depends explicitly on the dependent task (use [] to clear the old edge) or keep both tasks in compatible phases, then retry save_plan.',
+		};
+	}
 
 	// Count total tasks
 	const tasksCount = plan.phases.reduce(
@@ -1853,12 +2202,14 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Task IDs this task depends on, e.g. ["1.1", "1.2"]',
+										'Task IDs this task depends on, e.g. ["1.1", "1.2"]. Omit on revision to keep the prior dependencies (ids no longer in the plan are dropped); pass [] to clear them explicitly. A revision whose new depends edge closes a cycle through an inherited depends, or whose inherited depends would point at an uncompleted task in a phase that runs later, is rejected; pass depends explicitly to reverse an edge or clear a moved dependency.',
 									),
 								acceptance: z
 									.string()
 									.optional()
-									.describe('Acceptance criteria for this task'),
+									.describe(
+										'Acceptance criteria for this task. Omit on revision to keep the prior criteria; pass "" to clear them explicitly. The requirement-coverage check counts only values passed in this call, so re-pass them for FR-mapped tasks when a spec is active.',
+									),
 								files_touched: z
 									.array(z.string())
 									.max(10_000)
@@ -1870,7 +2221,7 @@ export const save_plan: ToolDefinition = createSwarmTool({
 									.array(z.string())
 									.optional()
 									.describe(
-										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]',
+										'Spec FR-###/SC-### IDs this task maps to, e.g. ["FR-001", "SC-002"]. Omit on revision to keep the prior mapping; pass [] to clear it explicitly. The requirement-coverage check counts only values passed in this call, so re-pass them for FR-mapped tasks when a spec is active.',
 									),
 								evidence_class: z
 									.enum(['coder_mutation', 'external_git'])
@@ -1903,7 +2254,8 @@ export const save_plan: ToolDefinition = createSwarmTool({
 			.boolean()
 			.optional()
 			.describe(
-				'When true, reset ALL task statuses to pending regardless of prior completion state. ' +
+				'When true, reset ALL task statuses to pending regardless of prior completion state, ' +
+					'and restart the phase cursor at the first phase. ' +
 					'Use only when deliberately re-planning a phase from scratch. ' +
 					'Default false (preserves existing task statuses across plan revisions).',
 			),
