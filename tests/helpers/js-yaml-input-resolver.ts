@@ -414,17 +414,13 @@ class Resolver {
 			}
 		}
 		if (name === 'readdirSync') {
-			const path = call.arguments[0]
+			const paths = call.arguments[0]
 				? this.resolve(call.arguments[0], env, depth + 1)
 				: [];
-			return [
-				corpus(
-					path
-						.map((item) => item.value)
-						.filter(Boolean)
-						.join('/') || undefined,
-				),
-			];
+			if (paths.length === 0) return [unknown()];
+			return paths.map((item) =>
+				item.kind === 'unknown' || !item.value ? unknown() : corpus(item.value),
+			);
 		}
 		if (name === 'join' || name === 'resolve') {
 			const args = call.arguments.map((argument) =>
@@ -464,10 +460,60 @@ class Resolver {
 		if (name === 'filter' || name === 'sort' || name === 'map') {
 			// Descend into the receiver so a chain over readdirSync resolves the
 			// enumerated directory through the readdirSync branch — keeping the
-			// corpus identity instead of discarding it.
-			return call.expression && ts.isPropertyAccessExpression(call.expression)
-				? this.resolve(call.expression.expression, env, depth + 1)
-				: [unknown()];
+			// corpus identity instead of discarding it. Mapping preserves corpus
+			// identity only when the callback returns its element unchanged.
+			if (!call.expression || !ts.isPropertyAccessExpression(call.expression)) {
+				return [unknown()];
+			}
+			const receiver = this.resolve(call.expression.expression, env, depth + 1);
+			if (name !== 'map') return receiver;
+			const callback = call.arguments[0];
+			if (
+				!callback ||
+				(!ts.isFunctionExpression(callback) && !ts.isArrowFunction(callback))
+			) {
+				return [unknown()];
+			}
+			const body = ts.isBlock(callback.body)
+				? callback.body.statements.length === 1 &&
+					ts.isReturnStatement(callback.body.statements[0])
+					? callback.body.statements[0].expression
+					: undefined
+				: callback.body;
+			const elementParameter = callback.parameters[0];
+			const elementName =
+				elementParameter && ts.isIdentifier(elementParameter.name)
+					? elementParameter.name.text
+					: null;
+			const returnsElement =
+				elementName !== null &&
+				body !== undefined &&
+				ts.isIdentifier(unwrap(body)) &&
+				unwrap(body).text === elementName;
+			let prefixesElement = false;
+			if (elementName !== null && body && ts.isTemplateExpression(body)) {
+				let prefix = body.head.text;
+				for (const span of body.templateSpans.slice(0, -1)) {
+					const parts = this.resolve(span.expression, env, depth + 1);
+					if (
+						parts.length !== 1 ||
+						parts[0].kind === 'unknown' ||
+						!parts[0].value
+					) {
+						prefix = '';
+						break;
+					}
+					prefix += parts[0].value + span.literal.text;
+				}
+				const finalSpan = body.templateSpans.at(-1);
+				prefixesElement =
+					Boolean(finalSpan) &&
+					ts.isIdentifier(unwrap(finalSpan.expression)) &&
+					unwrap(finalSpan.expression).text === elementName &&
+					finalSpan.literal.text === '' &&
+					isWorkflowCorpusDir(prefix);
+			}
+			return returnsElement || prefixesElement ? receiver : [unknown()];
 		}
 		if (name === 'String') {
 			return call.arguments[0]

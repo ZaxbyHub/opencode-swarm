@@ -247,6 +247,55 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		).toEqual(['F5']);
 	});
 
+	test('R12 rejects a corpus path with an unknown conditional alternative', () => {
+		// Before R12, the unresolved branch was filtered out and the corpus stayed F4.
+		expect(
+			classifyConsumerSource(
+				[
+					"import { load } from 'js-yaml';",
+					"import { readdirSync } from 'node:fs';",
+					"import { join } from 'node:path';",
+					"const files = readdirSync(flag ? '.github/workflows' : unknownDirectory);",
+					"for (const filePath of files) load(join('.github/workflows', filePath));",
+				].join('\n'),
+			),
+		).toEqual(['F5']);
+	});
+
+	test('R13 rejects a corpus map with an opaque replacement callback', () => {
+		// Before R13, map's callback was ignored and the original corpus stayed F4.
+		expect(
+			classifyConsumerSource(
+				[
+					"import { load } from 'js-yaml';",
+					"import { readdirSync } from 'node:fs';",
+					"import { join } from 'node:path';",
+					"const files = readdirSync('.github/workflows').map(() => externalPath());",
+					"for (const filePath of files) load(join('.github/workflows', filePath));",
+				].join('\n'),
+			),
+		).toEqual(['F5']);
+	});
+
+	test('R14 rejects a named import combined with a require reference', () => {
+		const mixed = [
+			"import { load } from 'js-yaml';",
+			'const yaml = require(' + "'js-yaml'" + ');',
+		].join('\n');
+		// Before R14, parserBindings reported only the accepted import declaration.
+		const bindings = parserBindings(mixed);
+		expect(isParserConsumer(mixed)).toBe(true);
+		expect(bindings).toEqual([
+			{ form: 'esm-named', alias: 'load' },
+			{ form: 'other', alias: null },
+		]);
+		expect(
+			bindings.every(
+				(binding) => binding.form === 'esm-named' && binding.alias === 'load',
+			),
+		).toBe(false);
+	});
+
 	test('a separate default parser import rejects a mixed consumer (R11)', () => {
 		const mixed = [
 			"import { load } from 'js-yaml';",

@@ -81,7 +81,7 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'02b174a5fdb067a35a2bec010db1669f31c3334ecfa890fb75aec755e7ec0e30',
+		'8e093cba9c9054f183a55b9c226cb697251e17faa5ca284fa9507c7580c710f3',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
 };
@@ -354,8 +354,12 @@ export function parserBindings(text: string): Array<{
 		if (
 			!ts.isImportDeclaration(statement) ||
 			!ts.isStringLiteral(statement.moduleSpecifier) ||
-			statement.moduleSpecifier.text !== 'js-yaml'
+			!statement.moduleSpecifier.text.startsWith('js-yaml')
 		) {
+			continue;
+		}
+		if (statement.moduleSpecifier.text !== 'js-yaml') {
+			bindings.push({ form: 'other', alias: null });
 			continue;
 		}
 		const clause = statement.importClause;
@@ -386,6 +390,46 @@ export function parserBindings(text: string): Array<{
 			bindings.push({ form: 'other', alias: null });
 		}
 	}
+	const createRequireAliases = new Set<string>();
+	const collectCreateRequireAliases = (node: ts.Node): void => {
+		if (
+			ts.isVariableDeclaration(node) &&
+			ts.isIdentifier(node.name) &&
+			node.initializer &&
+			ts.isCallExpression(node.initializer) &&
+			ts.isIdentifier(node.initializer.expression) &&
+			node.initializer.expression.text === 'createRequire'
+		) {
+			createRequireAliases.add(node.name.text);
+		}
+		ts.forEachChild(node, collectCreateRequireAliases);
+	};
+	collectCreateRequireAliases(source);
+	const visit = (node: ts.Node): void => {
+		if (ts.isCallExpression(node) && node.arguments[0]) {
+			const moduleName = ts.isStringLiteral(node.arguments[0])
+				? node.arguments[0].text
+				: null;
+			const isRequireCall =
+				ts.isIdentifier(node.expression) && node.expression.text === 'require';
+			const isDynamicImport =
+				node.expression.kind === ts.SyntaxKind.ImportKeyword;
+			const isCreateRequireCall =
+				(ts.isCallExpression(node.expression) &&
+					ts.isIdentifier(node.expression.expression) &&
+					node.expression.expression.text === 'createRequire') ||
+				(ts.isIdentifier(node.expression) &&
+					createRequireAliases.has(node.expression.text));
+			if (
+				moduleName?.startsWith('js-yaml') &&
+				(isRequireCall || isDynamicImport || isCreateRequireCall)
+			) {
+				bindings.push({ form: 'other', alias: null });
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(source);
 	return bindings;
 }
 
