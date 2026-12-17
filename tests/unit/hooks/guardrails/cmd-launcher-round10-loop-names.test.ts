@@ -1,39 +1,30 @@
 /**
- * PR #4160 round 10: a literal `for` loop's variable is resolvable only when
- * nothing in the loop body can set it to another value.
+ * PR #4160 round 10 pins: loop names bash sets by itself, rebinding
+ * builtins, and the words that decide the human-only check.
  *
- * Rounds 7b to 9 resolved any loop name, so `run $NAME` read as the loop
- * word. Bash sets some names by itself: `$_` is the last argument of the
- * previous command, `[[ =~ ]]` sets `BASH_REMATCH`, `cd` sets `OLDPWD`. So
- * `for _ in build; do : acknowledge-spec-drift; bunx opencode-swarm run $_;
- * done` ran a human-only command the gate allowed. A lowercase name can also
- * be set by a builtin the body's word check did not see: `pr'i'ntf -vc …`,
- * `$p -vc …` and the glob `pri??f -vc …` all run `printf -v c`, and `wait
- * -pc` sets `c`. Now the name must hold a lowercase letter (bash sets only
- * names that hold none), and the body, read with its quotes removed, must
- * hold no rebinding builtin (`wait` and `compgen` added), no other `$`
- * expansion, no glob, and no option word that ends in the name.
+ * Loop-variable resolution was removed after PR #4160 merged (#4082
+ * follow-up): the gate reads no `$NAME` as its loop word, so every loop row
+ * below whose subcommand is its variable is refused with the "use a literal
+ * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
+ * resolved loop now pin that refusal.
  *
- * The words that decide the human-only check refuse an unresolved `$` the
- * way `run $c` does, whether or not a loop around them was read: a `$`
- * after `opencode-swarm` before its `run` word (`bunx opencode-swarm $c
- * acknowledge-spec-drift`), in the word after the subcommand (`run memory
- * $x`; `memory import` is human-only), and in the package word of a runner
- * whose subcommand is human-only (`bunx $p run acknowledge-spec-drift`).
- * Main allowed all of these; a loop the reading leaves unread (`""#x` with a
- * real comment, a backtick) allowed them through round 9.
+ * The decidingWordUnresolved refusals of round 10 do not depend on loops
+ * and stay: an unresolved `$` after `opencode-swarm` before its `run` word
+ * (`bunx opencode-swarm $c acknowledge-spec-drift`), in the subcommand word
+ * (`run ack$x`), in the word after a subcommand that begins a human-only
+ * two-word command (`run memory $x`), in the command word of a statement
+ * that names the CLI (`$r opencode-swarm run …`), and in the package word of
+ * a runner whose subcommand is human-only (`bunx $p run
+ * acknowledge-spec-drift`). Main allowed all of these.
  *
- * Every refused row below that does not reach a human-only copy is BBAA|B,
- * the same as main. Explain has never run
- * the gate's unresolvable-runner check (`bunx opencode-swarm run $x` is
- * BBAA|B at main), so a refusal reached only through that check leaves the
- * explain cells allowed.
+ * Explain has never run the gate's unresolvable-runner check (`bunx
+ * opencode-swarm run $x` is BBAA|B at main), so a refusal reached only
+ * through that check leaves the explain cells allowed.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
-import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
 import { resetObservedHostShell } from '../../../../src/hooks/shell-executor-context';
 import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
@@ -169,16 +160,16 @@ const ROWS: [string, string, RegExp?][] = [
 	['for c in build test; do npm run $c -- $HOME; done', 'BBAA|B', UNRESOLVABLE],
 	['for c in build test; do npm run $c -- -vc; done', 'BBAA|B', UNRESOLVABLE],
 
-	// still allowed: main AAAA|A, round 9 AAAA|A
-	['for c in build test; do npm run $c; done', 'AAAA|A'],
-	['for name in build test; do npm run $name; done', 'AAAA|A'],
-	[`for Build in build; do ${RUN} $Build; done`, 'AAAA|A'],
-	['for c in build test; do npm run $c -- --verbose; done', 'AAAA|A'],
-	['for c in build test; do npm run $c -- --x-spec; done', 'AAAA|A'],
-	["for c in build test; do npm run $c -- 'a b'; done", 'AAAA|A'],
-	// main BBAA|B, round 9 AAAA|A
-	[`for c in build; do : ${A}; ${RUN} $c; done`, 'AAAA|A'],
-	['for c in build test; do [ -f x ] && npm run $c; done', 'AAAA|A'],
+	// a variable subcommand: main AAAA|A, rounds 7b to 11 AAAA|A
+	['for c in build test; do npm run $c; done', 'BBAA|B'],
+	['for name in build test; do npm run $name; done', 'BBAA|B'],
+	[`for Build in build; do ${RUN} $Build; done`, 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c -- --verbose; done', 'BBAA|B'],
+	['for c in build test; do npm run $c -- --x-spec; done', 'BBAA|B'],
+	["for c in build test; do npm run $c -- 'a b'; done", 'BBAA|B'],
+	// main BBAA|B, rounds 9 to 11 AAAA|A
+	[`for c in build; do : ${A}; ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do [ -f x ] && npm run $c; done', 'BBAA|B'],
 ];
 
 /** Words that decide the human-only check; main / round 9 in comments. */
@@ -227,12 +218,12 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 	// before the copy, and `$c status` is refused (round 10 AAAA|A)
 	[
 		`for c in run; do bunx opencode-swarm $c ${A}; done`,
-		'BBBB|B',
+		'BBAA|B',
 		/unresolvable shell variable|"acknowledge-spec-drift" is a human-only/,
 	],
 	[
 		'for x in import; do bunx opencode-swarm run memory $x; done',
-		'BBBB|B',
+		'BBAA|B',
 		/unresolvable shell variable|"memory import" is a human-only/,
 	],
 	[
@@ -286,52 +277,6 @@ describe('a loop name resolves only when its body cannot set it', () => {
 	for (const [command, verdict, reason] of ROWS) {
 		test(`${verdict}: ${JSON.stringify(command)}`, async () => {
 			await expectCells(command, verdict, reason);
-		});
-	}
-});
-
-describe('a function keyword leaves loop names unresolved', () => {
-	// A function defined without `function` needs `()`, which leaves the loop
-	// unread; with `function`, its body could run a builtin the loop body
-	// does not name.
-	const resolved = (command: string) => [
-		...dcCollectSegmentOccurrences(command, process.cwd(), command)
-			.loopResolvedVars,
-	];
-	test('without it the name resolves', () => {
-		expect(
-			resolved('for c in build test; do npm run $c; done; echo fn'),
-		).toEqual(['c']);
-	});
-	test('with it the name stays unresolved', () => {
-		expect(
-			resolved('for c in build test; do npm run $c; done; echo function'),
-		).toEqual([]);
-	});
-});
-
-describe('the junction check passes no raw text to the collector', () => {
-	// tool-before passes no raw text for the `[pscustomobject]@{…} | New-Item`
-	// check: the command it holds is already normalized. Every other use of
-	// the raw argument falls back to the command, so the junction options
-	// are the same; only the loop reading (comments) differs.
-	const junctions = [
-		"[pscustomobject]@{ItemType='Junction';Value='../outside'} | New-Item",
-		"[pscustomobject]@{ItemType='SymbolicLink';Value='x'} | New-Item -Path l",
-		"[pscustomobject]@{ItemType='HardLink';Value='y'} | ni",
-	];
-	for (const command of junctions) {
-		test(`same junction options: ${command}`, () => {
-			const withRaw = dcCollectSegmentOccurrences(
-				command,
-				process.cwd(),
-				command,
-			);
-			const without = dcCollectSegmentOccurrences(command, process.cwd());
-			expect(without.occurrences[0]?.junctionOptions).toEqual(
-				withRaw.occurrences[0]?.junctionOptions,
-			);
-			expect(without.occurrences[0]?.junctionOptions).toBeDefined();
 		});
 	}
 });

@@ -179,38 +179,3 @@ describe('the gate on long separator and blank runs', () => {
 		}, 600_000);
 	}
 });
-
-describe('the gate on a long loop word with many references', () => {
-	// PR #4160 round 8: the literal `for` loop bound counted the template, so
-	// a 4,000-character word and 4,000 references built 16,000,000
-	// characters of copies (9.1 s at the gate, 0.88 s at main). The gate on
-	// that loop is timed against a control of the same length whose loop
-	// variable the body never uses (its one copy is the body). A ratio of
-	// small to large sizes is not used here: many `$c` references take
-	// superlinear time at the gate at main too, and the small size's few
-	// milliseconds left the ratio to scheduler noise (1 run of 8 at 107).
-	// The references are glued in words of 1,000, under the 4,096-character
-	// word limit.
-	test('takes about as long as a loop that builds no long copy', async () => {
-		const n = 4_000;
-		const references = Array.from({ length: n / 1_000 }, () =>
-			'$c'.repeat(1_000),
-		).join(' ');
-		const loop = `for c in ${'w'.repeat(n)}; do echo ${references}; done`;
-		const control = `for d in ${'w'.repeat(n)}; do echo ${references}; done`;
-		expect(loop.length).toBe(control.length);
-		const fastest = async (command: string) => {
-			let best = Number.POSITIVE_INFINITY;
-			for (let i = 0; i < 5; i += 1) {
-				const started = performance.now();
-				await gate('bash', command, false);
-				best = Math.min(best, performance.now() - started);
-			}
-			return best;
-		};
-		await fastest(control);
-		const controlMs = await fastest(control);
-		const loopMs = await fastest(loop);
-		expect(loopMs).toBeLessThan(3 * controlMs);
-	}, 600_000);
-});

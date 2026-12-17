@@ -59,11 +59,16 @@ describe('a builtin handed a quote-split loop name leaves it unresolved', () => 
 		});
 	}
 
-	test('control: the same body without a rebinding builtin stays resolved', async () => {
+	// Round 10 allowed this control (the name resolved). No loop name is
+	// resolved since loop resolution was removed, so it is refused too.
+	test('the same body without a rebinding builtin is refused too', async () => {
 		const command = `for nm in build; do echo ${Q}; ${RUN} $nm; done`;
 		const row = await matrix.run(command);
 		const shell = await gateOnCmdHost(matrix.workspace, command);
-		expect([row.architect, row.coder, shell]).toEqual([null, null, null]);
+		for (const message of [row.architect, row.coder, shell]) {
+			expect(message).not.toBeNull();
+			expect(message).toMatch(REFUSED);
+		}
 	});
 });
 
@@ -185,11 +190,15 @@ describe('a braced expansion other than the loop name leaves it unresolved', () 
  * and by counting a digit as a lowercase letter.
  */
 describe('which names resolve', () => {
-	test('a leading underscore with a lowercase letter resolves', async () => {
+	// Round 10 allowed this row (`_c` resolved); no loop name resolves now.
+	test('a leading underscore with a lowercase letter is refused', async () => {
 		const command = 'for _c in build; do npm run $_c; done';
 		const row = await matrix.run(command);
 		const shell = await gateOnCmdHost(matrix.workspace, command);
-		expect([row.architect, row.coder, shell]).toEqual([null, null, null]);
+		for (const message of [row.architect, row.coder, shell]) {
+			expect(message).not.toBeNull();
+			expect(message).toMatch(REFUSED);
+		}
 	});
 	for (const name of ['PS1', 'BASH_ARGV0', 'A1']) {
 		test(`${name} (digit, no lowercase letter) stays unresolved`, async () => {

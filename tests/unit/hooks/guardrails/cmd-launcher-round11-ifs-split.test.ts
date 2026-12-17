@@ -1,25 +1,22 @@
 /**
- * PR #4160 round 11: a resolved `for` loop word stays safe under any `IFS`.
+ * PR #4160 round 11 pins: a loop word bash splits at `IFS`.
  *
- * Rounds 7b to 10 read `$c` in `for c in WORDS; do … $c …; done` as each
- * loop word. Bash splits an unquoted `$c` at the characters of `IFS`, so
- * after `n=IF; printf -v ${n}S x` (or an `IFS` an earlier shell call left)
- * `for c in acknowledge-spec-driftxz; do bunx opencode-swarm run $c; done`
- * runs `run acknowledge-spec-drift z`, and `memoryximport` runs `memory
- * import`. Main allowed these rows too: its runner check never read a
- * statement that starts with `do`.
+ * Bash splits an unquoted `$c` at the characters of `IFS`, so after `n=IF;
+ * printf -v ${n}S x` (or an `IFS` an earlier shell call left) `for c in
+ * acknowledge-spec-driftxz; do bunx opencode-swarm run $c; done` runs `run
+ * acknowledge-spec-drift z`. Main allowed these rows: its runner check never
+ * read a statement that starts with `do`.
  *
- * The pieces bash runs are substrings of the loop word (the words hold no
- * glob character). So the gate resolves a name in a statement only when each
- * of its references there is inside double quotes, or comes after a literal
- * `run` word with no loop word holding a human-only command, either word of
- * a two-word one, `run`, a runner, `opencode-swarm` or `cli/` (derived from
- * HUMAN_ONLY_SWARM_COMMANDS). Otherwise `$c` stays unresolved and the gate
- * refuses it as it refuses `run $x`; an unquoted reference before `run` whose
- * loop word names the CLI is refused outright, since its pieces could be the
- * whole runner head. A statement assigning a computed name (`printf -v
- * ${n}S`, `export ${n}S=`, `read ${n}S`) leaves the command's loops unread,
- * as a literal `IFS=` does.
+ * Loop-variable resolution was removed after PR #4160 merged (#4082
+ * follow-up): the gate reads no `$NAME` as its loop word, so every row whose
+ * subcommand is a loop variable is refused as unresolvable, quoted or not.
+ * Rows that pinned an allow of a resolved loop now pin that refusal.
+ *
+ * The rows whose pieces build the runner head itself (`for c in
+ * bunxyopencode-swarmyrun; do $c acknowledge-spec-drift; done`) are refused
+ * by a rule that reads no loop: a `$` command word, or a `$` package word
+ * after a runner, in a command that names `opencode-swarm` or `cli/index`
+ * anywhere, inside a longer word included.
  *
  * Refused rows that reach no human-only copy are BBAA|B: explain has never
  * run the gate's unresolvable-runner check.
@@ -29,7 +26,6 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { HUMAN_ONLY_SWARM_COMMANDS } from '../../../../src/commands/tool-policy';
-import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
 import { resetObservedHostShell } from '../../../../src/hooks/shell-executor-context';
 import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
@@ -178,22 +174,36 @@ const ROWS: [string, string, RegExp?][] = [
 		'BBAA|B',
 		UNRESOLVABLE,
 	],
-	// still allowed: bash does not split or glob inside double quotes
-	[`for c in ${A}xz; do ${RUN} "$c"; done`, 'AAAA|A'],
-	[`for c in ${A}xz; do ${RUN} "\${c}"; done`, 'AAAA|A'],
-	['for c in build; do bunx opencode-swarm run "$c"; done', 'AAAA|A'],
-	// still allowed: no piece of these words is a word the check reads
-	['for c in build test; do npm run $c; done', 'AAAA|A'],
+	// a loop variable in the subcommand is never resolved, quoted or not
+	// (round 11 allowed these four: AAAA|A)
+	[`for c in ${A}xz; do ${RUN} "$c"; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in ${A}xz; do ${RUN} "\${c}"; done`, 'BBAA|B', UNRESOLVABLE],
+	[
+		'for c in build; do bunx opencode-swarm run "$c"; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	['for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	[
+		'for c in acknowledgment status; do bunx opencode-swarm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'for c in rest; do bunx opencode-swarm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'for c in build; do echo; bunx opencode-swarm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	// still allowed: the variable decides no word the check reads
 	[
 		'for c in build lint typecheck; do bunx opencode-swarm run status --x $c; done',
 		'AAAA|A',
 	],
-	[
-		'for c in acknowledgment status; do bunx opencode-swarm run $c; done',
-		'AAAA|A',
-	],
-	['for c in rest; do bunx opencode-swarm run $c; done', 'AAAA|A'],
-	['for c in build; do echo; bunx opencode-swarm run $c; done', 'AAAA|A'],
 	['for c in build test; do echo $c; done', 'AAAA|A'],
 	['for c in nodes; do echo $c; done', 'AAAA|A'],
 	// a command word from a loop whose words name no runner or CLI
@@ -220,32 +230,6 @@ describe('the words a loop word may not hold come from the human-only set', () =
 		test(`refused: ${command}`, async () => {
 			const row = await matrix.run(command);
 			expect(row.architect ?? '').toMatch(UNRESOLVABLE);
-		});
-	}
-});
-
-describe('a computed name assignment leaves the loops unread', () => {
-	const resolved = (command: string) => [
-		...dcCollectSegmentOccurrences(command, process.cwd(), command)
-			.loopResolvedVars,
-	];
-	const LOOP = 'for c in build test; do npm run $c; done';
-	test('a plain value expansion does not', () => {
-		expect(resolved(`export PATH=$PATH:/x; ${LOOP}`)).toEqual(['c']);
-		expect(resolved(`printf %s $HOME; ${LOOP}`)).toEqual(['c']);
-	});
-	for (const statement of [
-		'n=IF; printf -v ${n}S x',
-		'n=IF; printf -v${n}S x',
-		'n=IF; export ${n}S=x',
-		'n=IF; read ${n}S < f',
-		'n=IF; mapfile ${n}S < f',
-		'n=IF; unset ${n}S',
-		'n=IF; wait -p ${n}S',
-		'p=printf; $p -v ${n}S x',
-	]) {
-		test(`unread after: ${statement}`, () => {
-			expect(resolved(`${statement}; ${LOOP}`)).toEqual([]);
 		});
 	}
 });

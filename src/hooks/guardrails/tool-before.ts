@@ -389,114 +389,8 @@ const SWARM_RUNNER_HEAD = new RegExp(
 	String.raw`${SWARM_PATH_PREFIX}(?:${SWARM_RUNNERS})\b`,
 	'i',
 );
-
-let swarmLoopWordDeciding: readonly string[] | null = null;
-/**
- * The text a loop word may not contain when a `$NAME` of its loop is
- * unquoted (PR #4160 round 11). Bash splits an unquoted expansion at any
- * `IFS` character and an earlier command can set `IFS` with nothing in this
- * command naming it, so the words bash runs are any substrings of the loop
- * word. A loop word holding none of these yields no word the human-only
- * check reads: no human-only command or either word of a two-word one
- * (derived from HUMAN_ONLY_SWARM_COMMANDS), no `run`, no runner, no
- * `opencode-swarm` and no `cli/` path.
- */
-function swarmLoopWordDecidingText(): readonly string[] {
-	if (swarmLoopWordDeciding === null) {
-		const words = new Set<string>([
-			'opencode-swarm',
-			'run',
-			'cli/',
-			'cli\\',
-			...SWARM_RUNNER_NAMES,
-		]);
-		for (const entry of HUMAN_ONLY_SWARM_COMMANDS) {
-			const lower = entry.toLowerCase();
-			words.add(lower);
-			for (const word of lower.split(' ')) words.add(word);
-		}
-		swarmLoopWordDeciding = [...words];
-	}
-	return swarmLoopWordDeciding;
-}
-
-/**
- * The words of every `for NAME in WORDS` head of `texts`, quotes removed,
- * by loop name. A name with no head here is never resolved by the gate.
- */
-function swarmLoopWords(texts: readonly string[]): Map<string, string[]> {
-	const words = new Map<string, string[]>();
-	for (const text of texts) {
-		for (const m of text.matchAll(
-			/(?:^|[\s;&|(`])for\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\b([^;\n]*)/g,
-		)) {
-			const name = m[1] as string;
-			const list = words.get(name) ?? [];
-			for (const word of (m[2] as string).replace(/['"]/g, '').split(/\s+/)) {
-				if (word.length > 0) list.push(word);
-			}
-			words.set(name, list);
-		}
-	}
-	return words;
-}
-
-const SWARM_LOOP_REFERENCE =
-	/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/y;
-/**
- * Each `$NAME` / `${NAME}` of `names` in the first statement of
- * `statement` (up to an unquoted `;`, `&` or `|`, the part the swarm CLI
- * checks read): whether it is inside double quotes (bash neither splits nor
- * globs it there) and whether a literal `run` word comes before it. Inside
- * single quotes a `$` is plain text. One pass.
- */
-function swarmLoopReferences(
-	statement: string,
-	names: ReadonlyMap<string, unknown>,
-): { name: string; quoted: boolean; afterRun: boolean }[] {
-	const references: { name: string; quoted: boolean; afterRun: boolean }[] = [];
-	let quote = '';
-	let word = '';
-	let afterRun = false;
-	for (let i = 0; i < statement.length; i += 1) {
-		const c = statement[i] as string;
-		if (quote === "'") {
-			if (c === "'") quote = '';
-			else word += c;
-			continue;
-		}
-		if (c === '"') {
-			quote = quote === '"' ? '' : '"';
-			continue;
-		}
-		if (quote === '' && c === "'") {
-			quote = "'";
-			continue;
-		}
-		if (c === '$') {
-			SWARM_LOOP_REFERENCE.lastIndex = i;
-			const m = SWARM_LOOP_REFERENCE.exec(statement);
-			if (m) {
-				const name = (m[1] ?? m[2]) as string;
-				if (names.has(name)) {
-					references.push({ name, quoted: quote === '"', afterRun });
-				}
-				word += m[0];
-				i += m[0].length - 1;
-				continue;
-			}
-		}
-		if (quote === '' && /[;&|]/.test(c)) break;
-		if (quote === '' && /[\s<>()]/.test(c)) {
-			if (word === 'run') afterRun = true;
-			if (c === '(' || c === ')') afterRun = false;
-			word = '';
-			continue;
-		}
-		word += c;
-	}
-	return references;
-}
+/** The swarm CLI named anywhere in a text, inside a longer word included. */
+const SWARM_CLI_NAMED = /opencode-swarm|cli[/\\]+index\.[mc]?(?:js|ts)/i;
 
 /**
  * Repository control state that the bare-rmdir exemption never covers: the
@@ -994,22 +888,16 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// from earlier segments so `CMD='knowledge hive-quarantine' && bunx ... run
 		// $CMD` cannot dodge the swarm-CLI-bypass probe below.
 		const swarmShellVars = new Map<string, string>();
-		// The words of each `for` loop of the command, read for the loop
-		// variable checks of the swarm CLI probe below (PR #4160 round 11).
-		const loopWords = swarmLoopWords([command, rawCommand]);
-		const loopWordTaint = new Map<string, boolean>();
-		const loopWordTainted = (name: string): boolean => {
-			let tainted = loopWordTaint.get(name);
-			if (tainted === undefined) {
-				const deciding = swarmLoopWordDecidingText();
-				tainted = (loopWords.get(name) ?? []).some((word) => {
-					const lower = word.toLowerCase();
-					return deciding.some((text) => lower.includes(text));
-				});
-				loopWordTaint.set(name, tainted);
-			}
-			return tainted;
-		};
+		// Whether the command names the swarm CLI anywhere, inside a longer
+		// word included. Bash splits an unquoted expansion at the characters
+		// of `IFS`, which an earlier shell call can leave set with nothing here
+		// naming it, so a `$` command word can run any substring of a word the
+		// command holds: `for c in bunxyopencode-swarmyrun; do $c
+		// acknowledge-spec-drift; done` runs `bunx opencode-swarm run
+		// acknowledge-spec-drift` when `IFS` is `y`. A command that never
+		// spells the CLI cannot reach it that way.
+		const commandNamesSwarmCli =
+			SWARM_CLI_NAMED.test(command) || SWARM_CLI_NAMED.test(rawCommand);
 
 		// #4065: the segments below are built from the normalized command,
 		// which strips backtick pairs; a POSIX `...` substitution link target
@@ -1444,8 +1332,9 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				// require a literal subcommand name.
 				const RUNNER_SHAPE = SWARM_RUNNER_SHAPE;
 				// The other words that decide the human-only check (PR #4160
-				// round 10). Each fails closed the way `run $c` does, whether or
-				// not a loop around it was read:
+				// round 10). Each fails closed the way `run $c` does. A loop
+				// variable is never resolved here: it is a `$` like any other
+				// (`for c in build; do npm run $c; done` is refused):
 				// - a `$` after `opencode-swarm` before its `run` word
 				//   (`bunx opencode-swarm $c acknowledge-spec-drift`);
 				// - a `$` anywhere in the subcommand word (`run ack$x`);
@@ -1503,6 +1392,22 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 						return true;
 					}
 					const runner = statement.match(RUNNER_HEAD);
+					// In a command that names the swarm CLI anywhere, a `$` in the
+					// command word, or in the first word after a runner that is
+					// not an option (its package word), can expand to the CLI
+					// itself (see commandNamesSwarmCli above).
+					if (commandNamesSwarmCli) {
+						if (commandWord.includes('$')) return true;
+						if (runner) {
+							for (const word of statement
+								.slice(runner[0].length)
+								.matchAll(/\S+/g)) {
+								if (word[0].startsWith('-')) continue;
+								if (word[0].includes('$')) return true;
+								break;
+							}
+						}
+					}
 					const dollar = runner
 						? statement.indexOf('$', runner[0].length)
 						: commandWord.includes('$')
@@ -1519,71 +1424,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					}
 					return false;
 				};
-				// A word that is exactly a literal `for` loop variable (`for c in
-				// build test; do npm run $c; done`) is resolved: the collector
-				// checks one body copy per list word, so these checks read it as a
-				// literal here (PR #4160 round 7b; any word since round 10). The
-				// word starts after a blank and ends at a blank or an operator (the
-				// cmd.exe statement reading keeps `npm run $c; done` whole). Any
-				// other `$` stays unresolvable. Only a `$NAME` written as a word
-				// counts: the rewrite runs before the harvested assignments are
-				// applied, so `x=$c; bunx opencode-swarm run $x` stays unresolvable
-				// (its copies keep `run $x`).
-				//
-				// Bash splits an unquoted `$NAME` at the characters of `IFS`, which
-				// an earlier command can set with nothing here naming it, and globs
-				// each piece. The loop words hold no glob character (the collector
-				// reads only plain literal words), so the pieces are substrings of
-				// a loop word. A name therefore resolves in this statement only when
-				// each of its references here is inside double quotes, or comes
-				// after a literal `run` word with no loop word holding text the
-				// human-only check reads (swarmLoopWordDecidingText). An unquoted
-				// reference before `run` (the command, wrapper or package word)
-				// stays unresolved, and is refused outright when a loop word names
-				// the swarm CLI: its pieces could be the whole runner head
-				// (PR #4160 round 11).
-				const loopVars = collected.loopResolvedVars;
-				const loopReferences =
-					loopWords.size === 0 ? [] : swarmLoopReferences(probe, loopWords);
-				const unresolvedHere = new Set<string>();
-				for (const reference of loopReferences) {
-					if (reference.quoted) continue;
-					if (
-						!reference.afterRun &&
-						(loopWords.get(reference.name) ?? []).some((word) =>
-							/opencode-swarm|cli[/\\]/i.test(word),
-						)
-					) {
-						throwDestructiveBlock(
-							'human-only swarm command',
-							'BLOCKED: "opencode-swarm run" invoked with an unresolvable shell variable or command substitution in the subcommand position. ' +
-								'Re-run with the literal subcommand name so the human-only policy can be evaluated.',
-						);
-					}
-					if (!reference.afterRun || loopWordTainted(reference.name)) {
-						unresolvedHere.add(reference.name);
-					}
-				}
-				const resolvesHere = (name: string): boolean =>
-					loopVars.has(name) &&
-					loopWords.has(name) &&
-					!unresolvedHere.has(name);
-				const resolveLoopWord = (input: string): string =>
-					loopVars.size === 0
-						? input
-						: input.replace(
-								/(^|\s)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=[\s;&|<>]|$)/g,
-								(full: string, lead: string, braced?: string, bare?: string) =>
-									resolvesHere((braced ?? bare) as string)
-										? `${lead}loop-word`
-										: full,
-							);
-				for (const variant of loopVars.size === 0
-					? [resolveVars(probe), dequote(resolveVars(probe))]
-					: [
-							resolveVars(resolveLoopWord(probe)),
-							dequote(resolveVars(resolveLoopWord(dequote(probe)))),
-						]) {
+				for (const variant of [
+					resolveVars(probe),
+					dequote(resolveVars(probe)),
+				]) {
 					if (RUNNER_SHAPE.test(variant) || decidingWordUnresolved(variant)) {
 						throwDestructiveBlock(
 							'human-only swarm command',
@@ -2050,14 +1894,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					/^\s*\[pscustomobject\]@\{/i.test(command) &&
 					/\|\s*(?:New-Item|ni)\b/i.test(command)
 				) {
-					// No raw text is passed: `command` is already normalized, and
-					// only text known to be the raw command may have its loop
-					// comments read (PR #4160 round 10). Every other use of the
-					// raw argument falls back to `command`, so the junction
-					// options are the same.
 					const options = dcCollectSegmentOccurrences(
 						command,
 						effectiveDirectory,
+						command,
 					).occurrences[0]?.junctionOptions;
 					if (
 						options?.pipedItemType &&

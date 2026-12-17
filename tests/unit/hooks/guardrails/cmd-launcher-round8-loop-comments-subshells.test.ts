@@ -1,36 +1,26 @@
 /**
- * PR #4160 round 8: the literal `for` loop reading (round 7b) reads a
- * comment and one outer subshell pair, and its expansion bound counts the
- * copies after substitution.
+ * PR #4160 round 8 pins: comments and one outer subshell pair around a bash
+ * `for` loop.
  *
- * - A comment is an unquoted `#` that starts a word, up to the line end. It
- *   is read as blanks, so `for c in build test; do npm run $c; done # all`
- *   is allowed again (main allowed it; round 7b refused it). A `#` inside
- *   quotes or a word (`"#123"`, `a#b`) is a plain character. The name and
- *   rebinding checks still read the comment text: a `$c` in a comment after
- *   `done` leaves `c` unresolved.
- * - One `( … )` pair whose `(` starts a statement and whose `)` ends one,
- *   wrapping each loop whole or not at all, is read as blanks:
- *   `(cd web && for c in build test; do npm run $c; done)` is allowed again.
- *   Any other parenthesis (`((`, `$(`, `do (…)`, `f() (…)`, a second pair, a
- *   quoted one) leaves the loop unread.
- * - The bound on the copies' characters counts each copy after
- *   substitution, before any copy is built: counting the template let a
- *   3,000-character word and 3,000 references build a 9,000,005-character
- *   segment.
+ * Loop-variable resolution was removed after PR #4160 merged (#4082
+ * follow-up): the gate reads no `$NAME` as its loop word, so a `for` loop
+ * whose subcommand is its variable is refused with the "use a literal
+ * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
+ * resolved loop now pin that refusal. Explain has never run the gate's
+ * unresolvable-runner check, so such a row is BBAA|B; rows that were BBBB|B
+ * only because a resolved copy reached a human-only command are BBAA|B now
+ * (the gates still refuse).
  *
- * Round 9 reads comments and the subshell pair only in the raw command
- * bash runs, unchanged by normalization (cmd-launcher-round9-normalized-
- * comments.test.ts).
+ * Round 8 had read a comment and one outer `( … )` pair as blanks when
+ * resolving a loop. The rows stay as pins: the comment and subshell forms
+ * of a variable subcommand are refused, the human-only and destructive
+ * bodies are refused, and the subshell keeps its `cd` context.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
-import {
-	DC_FOR_LOOP_EXPANSION_MAX_CHARS,
-	dcCollectSegmentOccurrences,
-} from '../../../../src/hooks/guardrails/destructive-command';
+import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
 import { resetObservedHostShell } from '../../../../src/hooks/shell-executor-context';
 import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
@@ -45,11 +35,7 @@ afterEach(() => resetObservedHostShell());
 
 const UNRESOLVABLE = /unresolvable shell variable/;
 const HUMAN_ONLY = /"acknowledge-spec-drift" is a human-only swarm command/;
-/**
- * The gates refuse on the human-only copy, or (since round 11) first on the
- * unresolved word: a loop word holding a human-only command is not resolved
- * where bash could split it.
- */
+/** The gates refuse on the unresolved `$` word or on a literal human-only command. */
 const REFUSED =
 	/unresolvable shell variable|"acknowledge-spec-drift" is a human-only swarm command/;
 const UNEXPANDED = /unexpanded variable "\$d"/;
@@ -82,19 +68,39 @@ async function expectCells(
 
 /** [command, cells, reason of every refusing gate]; main / r6 / 7b in comments. */
 const ROWS: [string, string, RegExp?][] = [
-	// allowed again: main AAAA|A, r6 BBAA|B, 7b BBAA|B
-	['for c in build test; do npm run $c; done # all', 'AAAA|A'],
-	['(cd web && for c in build test; do npm run $c; done)', 'AAAA|A'],
-	['(for c in build test; do npm run $c; done)', 'AAAA|A'],
-	['npm ci && (for c in build test; do npm run $c; done) # ci', 'AAAA|A'],
-	['for c in build test # targets\ndo npm run $c; done', 'AAAA|A'],
-	['(for c in build test; do npm run $c; done) | cat', 'AAAA|A'],
+	// a variable subcommand: main AAAA|A, r6 BBAA|B, 7b BBAA|B, 8 to 11 AAAA|A
+	['for c in build test; do npm run $c; done # all', 'BBAA|B', UNRESOLVABLE],
+	[
+		'(cd web && for c in build test; do npm run $c; done)',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	['(for c in build test; do npm run $c; done)', 'BBAA|B', UNRESOLVABLE],
+	[
+		'npm ci && (for c in build test; do npm run $c; done) # ci',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'for c in build test # targets\ndo npm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	['(for c in build test; do npm run $c; done) | cat', 'BBAA|B', UNRESOLVABLE],
 	// a quote in a comment is comment text
-	['for c in build test; do npm run $c; done # "', 'AAAA|A'],
+	['for c in build test; do npm run $c; done # "', 'BBAA|B', UNRESOLVABLE],
 	// a `#` in quotes or inside a word is not a comment
-	['for c in build test; do npm run $c -- "#123"; done', 'AAAA|A'],
-	["for c in build test; do npm run $c -- 'x #y'; done", 'AAAA|A'],
-	['for c in build test; do npm run $c a#b; done', 'AAAA|A'],
+	[
+		'for c in build test; do npm run $c -- "#123"; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		"for c in build test; do npm run $c -- 'x #y'; done",
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	['for c in build test; do npm run $c a#b; done', 'BBAA|B', UNRESOLVABLE],
 
 	// the name in a comment after `done`: main AAAA|A, r6 BBAA|B
 	['for c in build test; do npm run $c; done # run $c', 'BBAA|B', UNRESOLVABLE],
@@ -102,22 +108,22 @@ const ROWS: [string, string, RegExp?][] = [
 	// human-only through a comment or a subshell: main AAAA|A, r6 BBAA|B
 	[
 		'(for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done)',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 	[
 		'(cd web && for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done)',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done # x',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c "#1"; done',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 	// main AAAA|A, r6 BBBB|B
@@ -130,7 +136,7 @@ const ROWS: [string, string, RegExp?][] = [
 	[
 		'for c in build; do npm run $c; done #\nbunx opencode-swarm run acknowledge-spec-drift',
 		'BBBB|B',
-		HUMAN_ONLY,
+		REFUSED,
 	],
 
 	// destructive commands in a subshell keep the `cd` context
@@ -187,13 +193,17 @@ const exact = (lit: number) =>
 const big = (n: string) =>
 	`for ${n} in ${WORD}; do npm run ${Array(88).fill(`$${n}`).join(' ')}; done`;
 const TE8_ROWS: [string, string, RegExp?][] = [
-	[`#(x)\n${L}`, 'AAAA|A'],
-	[`echo a\n#(x)\n${L}`, 'AAAA|A'],
-	[`${L};#(x)`, 'AAAA|A'],
-	[`${L} &#(x)`, 'AAAA|A'],
-	[`${L} |#(x)\ncat`, 'AAAA|A'],
+	[`#(x)\n${L}`, 'BBAA|B', UNRESOLVABLE],
+	[`echo a\n#(x)\n${L}`, 'BBAA|B', UNRESOLVABLE],
+	[`${L};#(x)`, 'BBAA|B', UNRESOLVABLE],
+	[`${L} &#(x)`, 'BBAA|B', UNRESOLVABLE],
+	[`${L} |#(x)\ncat`, 'BBAA|B', UNRESOLVABLE],
 	[`${L}; echo a=#"b`, 'BBBB|B'],
-	['for c in build test; do npm run $c -- "x #y"; done', 'AAAA|A'],
+	[
+		'for c in build test; do npm run $c -- "x #y"; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
 	[`(#x\n${L})`, 'BBAA|B', UNRESOLVABLE],
 	[`if true; then (${L}); fi`, 'BBAA|B'],
 	[`(${L}) > out.log`, 'BBBB|B'],
@@ -205,11 +215,11 @@ const TE8_ROWS: [string, string, RegExp?][] = [
 	[`${L}; echo a=#"(b)"`, 'BBAA|B', UNRESOLVABLE],
 	[`${L}; echo a=#'(b)'`, 'BBAA|B', UNRESOLVABLE],
 	[`${L}; (echo x`, 'BBBB|B'],
-	[`${L}; x=1 #(y`, 'AAAA|A'],
+	[`${L}; x=1 #(y`, 'BBAA|B', UNRESOLVABLE],
 	[`${L} # eval`, 'BBAA|B', UNRESOLVABLE],
 	['for c in build test; do npm run $c # read\ndone', 'BBAA|B', UNRESOLVABLE],
 	[`${L} # {x}`, 'BBAA|B', UNRESOLVABLE],
-	[exact(14), 'AAAA|A'],
+	[exact(14), 'BBAA|B', UNRESOLVABLE],
 	[exact(15), 'BBAA|B', UNRESOLVABLE],
 	[`${big('c')}; ${big('d')}`, 'BBAA|B', UNRESOLVABLE],
 ];
@@ -228,32 +238,6 @@ describe('a literal for loop reads comments and one outer subshell', () => {
 			await expectCells(command, verdict, reason);
 		});
 	}
-});
-
-describe('the character bound counts the copies after substitution', () => {
-	// one 100-character word and r references: the copy is
-	// `npm run W W … W`; main AAAA|A and r6 BBAA|B for each row
-	const WORD = 'w'.repeat(100);
-	const loop = (r: number) =>
-		`for c in ${WORD}; do npm run ${Array(r).fill('$c').join(' ')}; done`;
-	const copy = (r: number) => `npm run ${Array(r).fill(WORD).join(' ')}`.length;
-	test(`a copy of ${DC_FOR_LOOP_EXPANSION_MAX_CHARS} characters is read, a longer one is not`, async () => {
-		const r = Math.floor((DC_FOR_LOOP_EXPANSION_MAX_CHARS - copy(0)) / 101);
-		expect(copy(r)).toBeLessThanOrEqual(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
-		expect(copy(r + 1)).toBeGreaterThan(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
-		// the template is far shorter than the bound: only the substituted
-		// length refuses this one
-		expect(loop(r + 1).length).toBeLessThan(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
-		await expectCells(loop(r), 'AAAA|A');
-		await expectCells(loop(r + 1), 'BBAA|B', UNRESOLVABLE);
-	});
-	test('a 3,000-character word and 3,000 references are not expanded', async () => {
-		const command = `for c in ${'w'.repeat(3_000)}; do npm run ${Array(3_000).fill('$c').join(' ')}; done`;
-		const { occurrences } = dcCollectSegmentOccurrences(command, process.cwd());
-		const longest = Math.max(...occurrences.map((o) => o.segment.length));
-		expect(longest).toBeLessThanOrEqual(command.length);
-		await expectCells(command, 'BBAA|B', UNRESOLVABLE);
-	}, 120_000);
 });
 
 describe('the loop reading stays linear for a long word with many references', () => {

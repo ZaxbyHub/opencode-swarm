@@ -1,36 +1,26 @@
 /**
- * PR #4160 round 7b: a bash `for NAME in WORDS; do BODY; done` loop over
- * plain literal words is read once per word.
+ * PR #4160 round 7b pins: bash `for NAME in WORDS; do BODY; done` loops.
  *
- * Round 7 read a loop body as its own segment, so the runner check refused
- * `for cmd in build test lint; do npm run $cmd; done` (main allowed it). The
- * collector now checks one body copy per list word with `$NAME` / `${NAME}`
- * replaced, and the runner check reads a subcommand word that is exactly such
- * a variable as resolved. Each copy goes through every rule, so a list word
- * that names a human-only swarm command is refused.
+ * Loop-variable resolution was removed after PR #4160 merged (#4082
+ * follow-up): the gate reads no `$NAME` as its loop word, so a `for` loop
+ * whose subcommand is its variable is refused with the "use a literal
+ * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
+ * resolved loop now pin that refusal. Explain has never run the gate's
+ * unresolvable-runner check, so such a row is BBAA|B; rows that were BBBB|B
+ * only because a resolved copy reached a human-only command are BBAA|B now
+ * (the gates still refuse).
  *
- * A variable stays unresolved (today's refusal) when its list holds anything
- * but plain words (`$X`, a glob, a brace, a quote, `~`, a substitution), when
- * the name is used outside its loop body or assigned (`c=…`, `read c`), when
- * the loop body holds a word that can assign it indirectly (`read`,
- * `printf -v`, `export`, …), when the command holds `eval`, `source`,
- * `declare`, `IFS`, an escape, substitution, group or heredoc, or a
- * parenthesis other than one outer subshell pair, when the body holds
- * another loop or a `case`, and past the expansion bound. Comments and that
- * subshell pair are read since round 8 (cmd-launcher-round8-loop-comments-
- * subshells.test.ts). Only a `$NAME` written in the subcommand position counts:
- * `x=$c; bunx opencode-swarm run $x` stays unresolved. `while` and `select`
- * loops take their values from input and are never read this way.
+ * Round 7b had read a loop over plain literal words once per word; its
+ * refusal rows (a list that is not plain words, a name used outside its
+ * body, a rebinding builtin, `IFS`, a nested loop, `while`/`select`, the
+ * body's own destructive verbs) stay as they were. The loop body is still
+ * read as its own segment, so a literal human-only command in it is refused.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
-import {
-	DC_FOR_LOOP_EXPANSION_MAX_CHARS,
-	DC_FOR_LOOP_EXPANSION_MAX_COPIES,
-	dcCollectSegmentOccurrences,
-} from '../../../../src/hooks/guardrails/destructive-command';
+import { dcCollectSegmentOccurrences } from '../../../../src/hooks/guardrails/destructive-command';
 import { resetObservedHostShell } from '../../../../src/hooks/shell-executor-context';
 import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
@@ -45,11 +35,7 @@ afterEach(() => resetObservedHostShell());
 
 const UNRESOLVABLE = /unresolvable shell variable/;
 const HUMAN_ONLY = /"acknowledge-spec-drift" is a human-only swarm command/;
-/**
- * The gates refuse on the human-only copy, or (since round 11) first on the
- * unresolved word: a loop word holding a human-only command is not resolved
- * where bash could split it.
- */
+/** The gates refuse on the unresolved `$` word or on a literal human-only command. */
 const REFUSED =
 	/unresolvable shell variable|"acknowledge-spec-drift" is a human-only swarm command/;
 const UNEXPANDED = /unexpanded variable "\$d"/;
@@ -81,17 +67,33 @@ async function expectCells(
 
 /** [command, cells, reason of every refusing gate]; main / r6 in comments. */
 const ROWS: [string, string, RegExp?][] = [
-	// allowed: main AAAA|A, r6 BBAA|B
-	['for c in build test; do npm run $c; done', 'AAAA|A'],
-	['for cmd in build test lint; do npm run $cmd; done', 'AAAA|A'],
-	['for cmd in build test lint; do npm run "$cmd"; done', 'AAAA|A'],
-	['npm ci && for c in build test; do npm run $c; done', 'AAAA|A'],
-	['cd web && for c in build test; do npm run $c; done', 'AAAA|A'],
+	// a variable subcommand: main AAAA|A, r6 BBAA|B, 7b to 11 AAAA|A
+	['for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	['for cmd in build test lint; do npm run $cmd; done', 'BBAA|B', UNRESOLVABLE],
+	[
+		'for cmd in build test lint; do npm run "$cmd"; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'npm ci && for c in build test; do npm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		'cd web && for c in build test; do npm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
 	// a rebinding word before the loop: `for` assigns the variable again
-	['export CI=true && for c in lint test; do npm run $c; done', 'AAAA|A'],
-	['for s in a b; do bun run $s; done', 'AAAA|A'],
+	[
+		'export CI=true && for c in lint test; do npm run $c; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	['for s in a b; do bun run $s; done', 'BBAA|B', UNRESOLVABLE],
 	// main BBAA|B (the newline split left `npm run $c` alone), r6 BBAA|B
-	['for c in build test\ndo\n  npm run $c\ndone', 'AAAA|A'],
+	['for c in build test\ndo\n  npm run $c\ndone', 'BBAA|B', UNRESOLVABLE],
 	// main AAAA|A, rounds 7b to 9 AAAA|A: a body that expands a variable
 	// other than its own leaves the name unresolved since round 10
 	// (`$p -vc x` runs a builtin the reading cannot name)
@@ -112,18 +114,18 @@ const ROWS: [string, string, RegExp?][] = [
 	// the expansion reaches the human-only check: main AAAA|A, r6 AAAA|A
 	[
 		'for c in run; do bunx opencode-swarm $c acknowledge-spec-drift; done',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 	// main AAAA|A, r6 BBAA|B (unresolvable)
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 	[
 		'for c in build acknowledge-spec-drift; do bunx opencode-swarm run ${c}; done',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 
@@ -235,56 +237,6 @@ describe('a literal for loop is read once per list word', () => {
 			await expectCells(command, verdict, reason);
 		});
 	}
-});
-
-describe('the expansion bound', () => {
-	// main AAAA|A and r6 BBAA|B for every row of this block
-	const words = (n: number) =>
-		Array.from({ length: n }, (_, i) => `w${i}`).join(' ');
-	test(`${DC_FOR_LOOP_EXPANSION_MAX_COPIES} copies are read, one more is not`, async () => {
-		const at = DC_FOR_LOOP_EXPANSION_MAX_COPIES;
-		await expectCells(`for c in ${words(at)}; do npm run $c; done`, 'AAAA|A');
-		await expectCells(
-			`for c in ${words(at + 1)}; do npm run $c; done`,
-			'BBAA|B',
-			UNRESOLVABLE,
-		);
-	});
-	test('the bound counts body statements and every loop of the command', async () => {
-		const half = DC_FOR_LOOP_EXPANSION_MAX_COPIES / 2;
-		await expectCells(
-			`for c in ${words(half)}; do npm run $c; echo $c; done`,
-			'AAAA|A',
-		);
-		await expectCells(
-			`for c in ${words(half + 1)}; do npm run $c; echo $c; done`,
-			'BBAA|B',
-			UNRESOLVABLE,
-		);
-		await expectCells(
-			`for c in ${words(half)}; do echo $c; done; for d in ${words(half + 1)}; do npm run $d; done`,
-			'BBAA|B',
-			UNRESOLVABLE,
-		);
-	});
-	test(`the copies add at most ${DC_FOR_LOOP_EXPANSION_MAX_CHARS} characters`, async () => {
-		// the copies `npm run build a a …` and `npm run test a a …`, after
-		// substitution (short arguments: a word over 4096 characters is
-		// refused before any parsing)
-		const body = (k: number) => `npm run $c${' a'.repeat(k)}`;
-		const copies = (k: number) =>
-			`npm run build${' a'.repeat(k)}`.length +
-			`npm run test${' a'.repeat(k)}`.length;
-		const k = Math.floor((DC_FOR_LOOP_EXPANSION_MAX_CHARS - copies(0)) / 4);
-		expect(copies(k)).toBeLessThanOrEqual(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
-		expect(copies(k + 1)).toBeGreaterThan(DC_FOR_LOOP_EXPANSION_MAX_CHARS);
-		await expectCells(`for c in build test; do ${body(k)}; done`, 'AAAA|A');
-		await expectCells(
-			`for c in build test; do ${body(k + 1)}; done`,
-			'BBAA|B',
-			UNRESOLVABLE,
-		);
-	});
 });
 
 describe('the loop reading takes time linear in the command length', () => {

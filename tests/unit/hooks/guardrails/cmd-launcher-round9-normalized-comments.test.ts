@@ -1,30 +1,24 @@
 /**
- * PR #4160 round 9: the literal `for` loop reading blanks a comment or a
- * subshell pair only in the raw command bash runs.
+ * PR #4160 round 9 pins: loops behind text normalization changes.
  *
- * Round 8 read comments in the normalized text, and normalization makes a
- * `#` that starts a word where bash sees none: `""#x` and `''#x` (empty
- * quote pairs are collapsed), `＃` and `﹟` (NFKC), `；#x` (NFKC makes the
- * `;`), `｀#x` (NFKC makes a backtick, then the backtick is stripped), and a
- * no-break space before `#` (NFKC makes a space). The reading blanked the
- * rest of the line, so the copy `bunx opencode-swarm run acknowledge-spec-drift`
- * was never built while `c` still counted as resolved: the gate allowed a
- * human-only command bash runs. Now:
+ * Loop-variable resolution was removed after PR #4160 merged (#4082
+ * follow-up): the gate reads no `$NAME` as its loop word, so a `for` loop
+ * whose subcommand is its variable is refused with the "use a literal
+ * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
+ * resolved loop now pin that refusal. Explain has never run the gate's
+ * unresolvable-runner check, so such a row is BBAA|B; rows that were BBBB|B
+ * only because a resolved copy reached a human-only command are BBAA|B now
+ * (the gates still refuse).
  *
- * - comments and the subshell pair are read only when the caller passed the
- *   raw command and normalization left it unchanged; otherwise a `#` that
- *   starts a word or any parenthesis leaves the loop unread, as in round 7;
- * - the raw reading's copies are always checked, as written and normalized,
- *   so a difference between the two readings can only add refusals.
+ * Round 9 had found that normalization makes a `#` that starts a word where
+ * bash sees none (`""#x`, `''#x`, `＃`, `﹟`, `；#x`, `｀#x`, a no-break space
+ * before `#`), which hid the human-only statement after it. These rows, the
+ * te9 hidden-statement rows and the te9 finding stay as refusal pins.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
-import {
-	dcCollectSegmentOccurrences,
-	dcNormalizeCommand,
-} from '../../../../src/hooks/guardrails/destructive-command';
 import { resetObservedHostShell } from '../../../../src/hooks/shell-executor-context';
 import { gateOnCmdHost } from '../../../helpers/cmd-host-gate';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
@@ -71,20 +65,20 @@ const LOOP = 'for c in acknowledge-spec-drift; do ';
 const ROWS: [string, string, RegExp?][] = [
 	// a line bash runs behind a `#` only normalization makes:
 	// main BBAA|B, r7 BBAA|B, r8 AAAA|A
-	[`${LOOP}echo; ""#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo; ''#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo; ＃ x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo ＃; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo; ；#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo; ﹟ x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo; ｀#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo\u00a0#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
-	[`${LOOP}echo; ""#x; ${RUN}\r\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ""#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ''#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ＃ x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo ＃; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ；#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ﹟ x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ｀#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo\u00a0#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ""#x; ${RUN}\r\ndone`, 'BBAA|B', REFUSED],
 	// the subcommand through the variable: main AAAA|A, r7 AAAA|A, r8 AAAA|A; since round
 	// 10 the gates refuse the unresolved `$c` there before the copy
 	[
 		'for c in run; do echo; ""#x; bunx opencode-swarm $c acknowledge-spec-drift\ndone',
-		'BBBB|B',
+		'BBAA|B',
 		REFUSED,
 	],
 
@@ -95,18 +89,22 @@ const ROWS: [string, string, RegExp?][] = [
 	[`(for c in acknowledge-spec-drift; do ${RUN}; done）`, 'BBBB|B', REFUSED],
 	['（cd web && for c in build test; do npm run $c; done）', 'BBBB|B', REFUSED],
 	// `⑴` is `(1)` after NFKC: main AAAA|A, r7 BBAA|B, r8 BBBB|B
-	[`⑴; for c in acknowledge-spec-drift; do ${RUN}; done`, 'BBBB|B', REFUSED],
+	[`⑴; for c in acknowledge-spec-drift; do ${RUN}; done`, 'BBAA|B', REFUSED],
 
 	// CRLF line ends: main AAAA|A, r7 BBAA|B, r8 as head
-	['for c in build test; do npm run $c\r\ndone', 'AAAA|A'],
-	['for c in build test; do npm run $c # x\r\ndone', 'AAAA|A'],
+	['for c in build test; do npm run $c\r\ndone', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c # x\r\ndone', 'BBAA|B', UNRESOLVABLE],
 	// since round 11 the gates may refuse the unresolved word first
-	[`${LOOP}${RUN}\r\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}${RUN}\r\ndone`, 'BBAA|B', REFUSED],
 
-	// still allowed: main AAAA|A, r7 BBAA|B, r8 AAAA|A
-	['for c in build test; do npm run $c; done # all', 'AAAA|A'],
-	['(cd web && for c in build test; do npm run $c; done)', 'AAAA|A'],
-	['for c in build test; do npm run $c; done', 'AAAA|A'],
+	// a variable subcommand: main AAAA|A, r7 BBAA|B, r8 to 11 AAAA|A
+	['for c in build test; do npm run $c; done # all', 'BBAA|B', UNRESOLVABLE],
+	[
+		'(cd web && for c in build test; do npm run $c; done)',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	['for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
 
 	// a comment in a command normalization changes stays unread (round 7's
 	// refusal): main AAAA|A, r7 BBAA|B, r8 AAAA|A
@@ -124,30 +122,33 @@ describe('comments and subshells are read only in the raw command', () => {
 	}
 });
 
-describe('the collector reads comments only in text it knows bash runs', () => {
-	const command = 'for c in build test; do npm run $c; done # all';
-	test('with the raw command, the comment is read and `c` resolves', () => {
-		const collected = dcCollectSegmentOccurrences(
-			dcNormalizeCommand(command),
-			process.cwd(),
-			command,
-		);
-		expect([...collected.loopResolvedVars]).toEqual(['c']);
-	});
-	test('without it, the comment leaves the loop unread', () => {
-		const collected = dcCollectSegmentOccurrences(command, process.cwd());
-		expect([...collected.loopResolvedVars]).toEqual([]);
-	});
-	test("the raw reading's copies are checked when the normalized reading is unread", () => {
-		const raw = `${LOOP}echo; ""#x; ${RUN}\ndone`;
-		const collected = dcCollectSegmentOccurrences(
-			dcNormalizeCommand(raw),
-			process.cwd(),
-			raw,
-		);
-		expect([...collected.loopResolvedVars]).toEqual([]);
-		expect(collected.occurrences.map((o) => o.segment)).toContain(
-			'bunx opencode-swarm run acknowledge-spec-drift',
-		);
-	});
+/**
+ * te9 pins: a hidden statement behind `""#x` that spells a word with an
+ * empty quote pair, and the te9 finding (a loop the reading left unread).
+ * Refused on the architect gate, the coder gate and the cmd.exe `shell` gate.
+ */
+const HIDDEN_ROWS: string[] = [
+	'for c in run; do echo; ""#x; bunx opencode-swarm $c acknowledge-spec""-drift\ndone',
+	'for c in run; do echo; ""#x; bunx opencode-swarm $c ""acknowledge-spec-drift\ndone',
+	'for c in run; do echo; ""#x; "bunx" opencode-swarm $c acknowledge-spec-drift\ndone',
+	'for c in run; do echo; ""#x; bunx opencode-swarm ""$c acknowledge-spec-drift\ndone',
+	'for c in run; do echo; ""#x; bunx opencode-swarm $c "acknowledge-spec-drift"\ndone',
+	'for c in acknowledge-spec-drift; do echo; ""#x; bunx opencode-swarm ru""n $c\ndone',
+	'for c in acknowledge-spec-drift; do echo; ""#x; bun""x opencode-swarm run $c\ndone',
+	'for c in run; do echo; ""#x; bunx opencode-swarm $c acknowledge-spec-drift #\ndone',
+	'for c in run; do echo; ""#x; (bunx opencode-swarm $c acknowledge-spec-drift)\ndone',
+	'for c in run; do bunx opencode-swarm $c acknowledge-spec-drift; echo `x`; done',
+];
+
+describe('a hidden statement is refused on every gate', () => {
+	for (const command of HIDDEN_ROWS) {
+		test(JSON.stringify(command), async () => {
+			const row = await matrix.run(command);
+			const shell = await gateOnCmdHost(matrix.workspace, command);
+			for (const message of [row.architect, row.coder, shell]) {
+				expect(message).not.toBeNull();
+				expect(message).toMatch(REFUSED);
+			}
+		});
+	}
 });

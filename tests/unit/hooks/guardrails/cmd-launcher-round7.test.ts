@@ -197,12 +197,13 @@ describe('a bash compound body is checked like a top-level command', () => {
 		});
 	}
 	// A runner whose subcommand is a variable is refused at the top level
-	// (`npm run $cmd`, since #2200); a loop body whose variable has no
-	// literal list gets the same answer. A `for` loop over plain literal words
-	// is read once per word (cmd-launcher-round7b-literal-loops.test.ts).
+	// (`npm run $cmd`, since #2200); a loop body gets the same answer, a
+	// `for` loop over literal words included (its variable is never read as
+	// a loop word).
 	test('the gate refuses `npm run $cmd` in a loop body as at the top level', async () => {
 		for (const command of [
 			'npm run $cmd',
+			'for cmd in build test lint; do npm run $cmd; done',
 			'while read cmd; do npm run $cmd; done < list.txt',
 		]) {
 			const row = await matrix.run(command);
