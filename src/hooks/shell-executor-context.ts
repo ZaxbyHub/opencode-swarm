@@ -139,6 +139,29 @@ export function resetObservedHostShell(): void {
 }
 
 /**
+ * True when a host-reported shell is cmd.exe (`cmd`, `cmd.exe`, alone or at
+ * the end of a path; separator-independent like {@link
+ * hostShellGrammarFamily}). The destructive guard then treats every
+ * top-level segment of a `shell`-tool command as a cmd.exe statement
+ * (PR #4160 round 2, Stage B). Undefined (no host report) is false.
+ */
+export function hostShellIsCmd(hostShell: string | undefined): boolean {
+	if (typeof hostShell !== 'string') return false;
+	return hostShellLeafName(hostShell) === 'cmd';
+}
+
+/**
+ * The lower-case leaf name of a host-reported shell, without `.exe`. A
+ * report may carry surrounding quotes (`"C:\Program Files\…\pwsh.exe"`),
+ * which are not part of the name (Stage B round 4, R-2).
+ */
+function hostShellLeafName(hostShell: string): string {
+	const unquoted = hostShell.trim().replace(/^(["'])(.*)\1$/s, '$2');
+	const leaf = unquoted.split(/[\\/]/).filter(Boolean).pop() ?? unquoted;
+	return leaf.replace(/\.exe$/i, '').toLowerCase();
+}
+
+/**
  * Classify a host-reported shell path into the grammar family the write
  * detectors should apply for the `shell` tool: a PowerShell-family binary
  * (powershell/pwsh) or cmd.exe keeps a Windows grammar eligible; ANY other
@@ -149,8 +172,7 @@ export function resetObservedHostShell(): void {
  * never used here (mirrors `basenameAnySep` in shell-write-detect.ts).
  */
 export function hostShellGrammarFamily(hostShell: string): 'windows' | 'posix' {
-	const leaf = hostShell.split(/[\\/]/).filter(Boolean).pop() ?? hostShell;
-	const name = leaf.replace(/\.exe$/i, '').toLowerCase();
+	const name = hostShellLeafName(hostShell);
 	return name === 'powershell' || name === 'pwsh' || name === 'cmd'
 		? 'windows'
 		: 'posix';

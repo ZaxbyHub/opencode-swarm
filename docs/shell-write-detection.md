@@ -54,7 +54,90 @@ The guardrails block destructive shell commands before they run. Blocked targets
 - Fork bombs and disk-wiping or disk-formatting commands (`mkfs`, `dd` data wipes, `diskpart`, `format`, `cipher`, `sdelete`).
 - Forced pushes, `git reset --hard`, `git clean -f`, recursive `rm`, `rsync --delete`, and the PowerShell and cmd.exe recursive-delete forms.
 
-The destructive-command guard also examines executable `$(...)` and backtick substitution bodies recursively (but not single-quoted literal text), including nested process substitutions and wrapper payloads. It unwraps cmd.exe statement prefixes such as `@`, `if`, `for ... do`, `start`, and parenthesized blocks for destructive-command checks. The write-detection parser separately removes supported statement heads while retaining redirect tokens, so a redirect such as `>../outside echo y` remains a write.
+### Substitutions, statement prefixes and wrapper hops
+
+The destructive-command guard examines executable `$(...)` and backtick substitution bodies recursively, including nested process substitutions and wrapper payloads. Single-quoted literal text is not examined. The scanners follow bash:
+- A backtick body ends at the first unescaped backtick. Quotes and parentheses inside it do not nest. The body is de-escaped one level (`` \` ``, `\$` and `\\`) before it is read again, as bash does, so a nested `` \`rm …\` `` is read as a command.
+- A `$(...)` body tracks single quotes, double quotes (inside which `(` and `)` do not count, but a nested `$(` opens a new body), `#` comments and here-documents.
+- The segment split treats a quote inside a bash `#` comment as a plain character, so an apostrophe in a comment cannot hide the next line. The comment text is still split on `;`, `&`, `|` and newlines, because cmd.exe has no `#` comment.
+- A `'` inside a double-quoted string is a literal character.
+- An escaped backtick inside `$(...)` is a literal character, so a quoted here-document commit message holding `` \`code\` `` is not refused.
+
+The guard reads through cmd.exe statement prefixes, bash prefixes and wrapper hops in any order, up to the bound below:
+- cmd.exe prefixes: a run of `@`, leading redirects, `if …`, `for … do`, `start …` and parenthesized blocks. A redirect target is one word, and a quoted span glued to it is part of it: `>a"b c" rd …` writes to `ab c` and runs the `rd`.
+- `start` switches: any number, before or after the quoted title, in any case, spelled `/`, `//` or `-`, separated or glued (`start/b/wait …`). `/d`, `/affinity`, `/node` and `/machine` take an argument; a quoted directory glued to `/d` (`/d"..\x y"`) is part of the switch.
+- Bash prefixes: `then`, `do`, `else`, `elif`, `while`, `until`, `{`, `!`, `case WORD in`, a `pattern)` clause, `name() {`, `function name {` and `NAME=value` assignments. An assignment value keeps the blanks inside quotes, `$( … )`, `${ … }` and backticks, so `X=$(echo a) mklink …` reaches the `mklink`.
+- Wrapper hops: `cmd /c`, `bash -c` and the other unwrapped launchers. The write rules read a cmd.exe hop only when it is spelled with blanks: `cmd`, `cmd.exe` or an absolute path to it, then switches (`/x`, `//x`, `/x:on`, `/x:off`) each followed by a blank, then `/c`, `//c`, `/k` or `//k` and a blank. They do not read `cmd/c`, `cmd/d/c`, `%COMSPEC% /c`, `$COMSPEC`, a quoted `"…\cmd.exe" /c` or any spelling in the next bullet.
+- The destructive rules recognise a cmd.exe launcher by its binary, and read its arguments the way cmd.exe does. Each rule below was checked on cmd.exe or from Git Bash, with a real directory removal or with an `echo` payload:
+  - The binary: `cmd` or `cmd.exe` alone or at the end of a path, quoted or not (a double-quoted path may hold an apostrophe, `"C:\Users\O'Brien\cmd.exe"`); `%COMSPEC%`; `$COMSPEC`, `${COMSPEC}` and `${COMSPEC:-…}`, `${COMSPEC:=…}`, `${COMSPEC:?…}` with or without the colon (each expands to COMSPEC when it is set), quoted or not. An unquoted path may end in one stray `"`, which is what the unwrap leaves of `cmd /s /c ""C:\…\cmd.exe" /c …"`. `${COMSPEC:+…}` expands to its word, not to COMSPEC, and is not a binary. In bash text only a blank (or that stray `"`) ends the binary: `cmd=…` is an assignment, `cmd/…` and `./cmd/…` are paths and `cmd,x` is one word (Git Bash runs none of `cmd=/c`, `cmd/c`, `cmd,/c` or `cmd.exe/c` as cmd.exe). In text cmd.exe runs, a bare `cmd` or `cmd.exe` may be followed by a glued `/`, `,`, `;` or `=` (each ran its payload), and an unquoted path with a `/` names no cmd.exe: cmd.exe runs `.` for `./cmd/x` and `x` for `x/cmd`.
+  - The command: cmd.exe runs the text after the first `/c`, `/k` or `/r` (any case; `/r` is read as `/c`) that follows the binary in the same cmd.exe statement, wherever it is. It may follow any other switch (`/foo`, `/-`, `/`, `/dx`, `/e:o-n`, `/t:`, `//foo`), a word that is no switch (`cmd foo /c …`), or be glued to a word (`foo/c`, `/x/c`, `cmd /d/c`). Blanks, `,`, `;` and `=` before the command are skipped (`cmd /c,rd …`, `cmd /c =rd …`), and the command may be glued to the switch (`cmd /c"rd …"`, `cmd //cmklink …`). The search is one forward scan, linear in the length of the command.
+  - With no `/c`, `/k` or `/r` cmd.exe runs nothing from its arguments; it opens an interactive shell (`cmd /dc rd …`, `cmd foo rd …`). The guard refuses such a launcher with one reason ("cmd.exe launcher has no `/c`, `/k` or `/r` the guard can read") when its arguments hold a delete or link word (`rd`, `rmdir`, `del`, `erase`, `rm`, `mklink`, `robocopy`), or hold a launcher, `if` or `for` word (`if`, `for`, `cmd`, `start`, `%COMSPEC%`, `$COMSPEC`, `powershell`, `pwsh`, `bash`, `sh`) and any character other than letters, digits, blanks, `-`, `.`, `_` and `=`. Arguments made only of those characters can build no switch, so `cmd help if` and `cmd --shell=bash` are allowed; a `/`, a quote, an escape or an expansion can (`cmd x"/"c …` and `cmd $'\x2f\x2f'c …` both ran their payload from Git Bash). This is a deliberate over-block, not a reading of every switch: bash quoting or escapes inside the switch or the verb (`cmd //"c" "r"d …`, `cmd //\c r\d …`), a quoted or escaped operator before the switch (`cmd x\| //c rd …`, `cmd x ^& /c rd …`) and input piped or redirected into cmd (`echo rd … | cmd`, `cmd < file`) are not read.
+  - Text that cmd.exe runs is split into statements at cmd.exe's own operators, `&`, `&&`, `|`, `||` and line ends, and never at `;`. So `echo hi & cmd;/c rd …` keeps its launcher whole. When it holds a delete, link or launcher word it is also read once more with each run of `,`, `;` and lone `=` as one blank, so `cmd /c rd;/s;/q ..\x` is read as `rd /s /q ..\x`. Only cmd.exe's built-ins read these characters as blanks; an external program receives them unsplit. bash text still splits at `;`: in the `bash` tool, `echo hi && cmd /d;/c rd …` runs `cmd /d` and then a program named `/c`.
+  - Git's start script: bare `start`, quoted or not, and any path that resolves to `/usr/bin/start` or `/bin/start` count as `start`. A path is resolved before it is matched: an empty or `.` component is dropped and `..` drops the component before it, so `/usr//bin/start`, `/usr/./bin/start` and `/usr/lib/../bin/start` are `start`, as are `usr\bin\start` under any prefix (`"C:\Program Files\Git\usr\bin\start"`). Any other path to a program named `start` is another program (`./scripts/start`, `./bin/start`, `bin/start`, `usrx/bin/start`, `/usr/bin/start.exe`).
+  - Behind a cmd launcher or `start`, a word that bash passes as exactly `//x` (quoted or not) is read as `/x`, because Git Bash rewrites it before cmd.exe starts. So `"$COMSPEC" //c rd //s //q ..\x` is read as `rd /s /q ..\x`.
+- A quoted command word behind a prefix (`@"rm" -rf …`) is read without its quotes.
+- A launcher payload that is one quoted span is read as the command line it holds, so `{ cmd //c 'rd /s /q ..\x'; }` and `@cmd //c 'rd /s /q ..\x'` reach the rd.
+- A substitution that holds a `;` (`X=$(echo a; echo b) rm …`) is also read with the substitution replaced by one word, because the segment split does not know substitutions.
+
+The `if` condition is split into tokens by these cmd.exe rules. The forms read are `[/i] [not] exist|errorlevel|defined|cmdextversion X`, `[/i] [not] a==b` and `[/i] [not] a OP b` for `EQU`, `NEQ`, `LSS`, `LEQ`, `GTR` and `GEQ`, with keywords in any case.
+- A space, `,`, `;` or `=` separates tokens, and a double-quoted span is part of the token it touches.
+- Outside double quotes, a caret escapes the next character, which stays in its token even when it is a separator. So `if a^ b^ c^ d==a^ b^ c^ d rd …` compares `a b c d`, and `if exist x^ y rd …` tests the file `x y`. The first runs the rd, and the second runs it only when a file named `x y` exists. A caret-escaped blank in a leading redirect target is part of the target too: `>a^ b rd …` writes the file `a b`. Each was checked on cmd.exe.
+- A caret before a letter, a digit or `/` is removed before a keyword, switch or verb is read (`ex^ist`, `^/i`, `d^o`, `i^f`, `c^md`, `co^py`).
+- The destructive rules read the command twice: once with `^ ` decoded to a blank and once with the escaped blank kept in its token. The command is blocked if either reading blocks.
+
+An `if` whose condition is not one of these forms, or a `for` head that does not match the `for` grammar, is never peeled to the rest of the line. Each of the first eight condition tokens is checked as a place the body could start; for `for`, the text after each of the first eight `do` words is checked. When text remains past the eighth place and cmd.exe runs the head, the destructive rules refuse the command with one reason ("runs past the 8 places its command could start") instead of reading further. Write analysis keeps the original command for such a head, so the parse check still judges it.
+
+cmd.exe runs the head in these cases:
+
+- The head is behind a cmd launcher: `cmd /c`, `cmd //c`, or any launcher the destructive rules read above (`cmd/c`, `%COMSPEC% /c`, a quoted `cmd.exe` path, `cmd /d/c`, `cmd /r`, `cmd,/c`, `cmd /foo /c`, `"$COMSPEC" //c`). The launcher can itself sit behind other wrappers, such as `env`, `sudo`, `bash -c` or `powershell -Command`. Everything the launcher runs is treated as cmd.exe text, including a later `bash -c` payload, so `cmd /c bash -c "if [ -n x -a -f y -a -d z ]; then echo ok; fi"` is refused.
+- The head follows `start`, bare or as Git's start script (a path that resolves to `/usr/bin/start` or `/bin/start`). Git Bash's `start` is a script that runs `"$COMSPEC" //c start "$@"`, and cmd.exe's `start` runs a built-in such as `if` as `cmd /K`. For example, `start //b //wait if a==a echo HIT` prints `HIT` from Git Bash.
+- The command was given to the `shell` tool, and the host reported cmd.exe as its shell. Then every top-level segment is cmd.exe text. The report alone decides: before the host has reported a shell, no top-level segment is cmd.exe text, on Windows too. The first `shell` call can run before that report, so an unread `if`/`for` head typed straight into it is not refused then. `/swarm guardrail explain` evaluates as the `shell` tool, so it uses the cmd.exe reading whenever the host has reported cmd.exe.
+
+The `bash` tool runs a top-level segment on bash. There, a cmd-style `if … body` without `then` is a syntax error, and `IF` or `FOR` is a command that is not found, so the head does not run. Such a segment is not refused this way. A bash `if` whose condition has nine or more cmd.exe tokens, such as `if [ -n "$x" -a -f "$y" -a -d "$z" ]; then …`, keeps its verdict.
+
+Every segment is peeled, unwrapped and split again until no new form appears. Each form is checked by every destructive rule, and the command is blocked if any form blocks. A prefix or a `cmd /c` hop keeps the caller's working directory, so the destructive rules resolve a peeled body's targets against the same directory as the bare command. `start /d DIR` moves it, so a recursive delete behind `start /d` is refused as uncertain. A chain of more than 32 peel or unwrap steps, or more than 256 forms from one segment, is refused with one reason ("too deeply to analyse").
+
+### Write analysis of prefixed commands
+
+The write-detection parser separately removes supported statement heads and nothing else. A redirect ahead of the body stays in front of it, so `if exist x >../outside echo y` is analysed as `>../outside echo y`. The then-branch and every else-branch are analysed together, so `if exist x cp a ../o else echo b` is analysed as `cp a ../o; echo b`, and the destructive rules check each branch of an `else` chain. When every `if` and `for` head is read exactly, the peeled body is analysed like the bare body, and its Windows executor (for example `powershell -c`) is judged from the peeled text.
+
+The whole command is analysed unpeeled, and is refused on the parse failure, when a head cannot be carried by the peeled text:
+- an `if` or `for` head that is not read exactly;
+- a `for /f` loop, whose set can run a command (`for /f %i in ('cp a ../o') do …`);
+- `start /d DIR`, which moves the directory the write resolves against;
+- a redirect inside the `if` condition (`if exist x>../o echo a`, which cmd.exe applies to the whole statement).
+
+The destructive rules also check the command a `for /f` set runs.
+
+A prefixed command whose command-position verbs include a cmd.exe write verb the detector does not model is analysed unpeeled instead, and is refused on the parse failure. Those verbs are `attrib`, `call`, `copy`, `del`, `deltree`, `erase`, `expand`, `makecab`, `md`, `mkdir`, `mklink`, `move`, `rd`, `rename`, `ren`, `replace`, `rmdir`, `robocopy`, `sort` and `xcopy`.
+
+Bare cmd.exe write verbs, the `start`- and `@`-led forms, an upper-case `IF …` (bash reads it as a command named `IF`), and `cmd /c robocopy …` parse cleanly. A declared-scope write in these forms, for example `IF CMDEXTVERSION 2 copy a ..\o`, is not refused.
+
+### Working directory changes in another segment
+
+A `cd`, `cd /d` or `pushd` in an earlier segment of the same command is not tracked. The later segment's targets are resolved against the session working directory. These forms are allowed:
+- `cd .. && rm -rf build`, `cd /d .. & rd /s /q build`, `@cd .. & rd /s /q build`;
+- `cd ../x && mklink /J l sub`, `pushd ..\x & mklink /J l sub`;
+- `start "" cmd /c "cd .. & rd /s /q build"`.
+
+The link rule also ignores a working directory moved by a prefix or wrapper (`start /d ..\x mklink /J l sub`). The write check does not read the body of a bare or `@`-led `start /d DIR`, as before this release: an architect's `start /d .. cp a.md ../o.md` is allowed, and `start /d ..\x echo a > o.md` resolves `o.md` against the session working directory. Behind an `if` or `for` head the same text keeps the whole command unpeeled and is refused on the parse failure.
+
+### Spellings not read
+
+The following spellings are not read:
+- For the write rules only: a launcher spelling other than the spaced form in the wrapper-hop list, such as `cmd/c copy a ..\o`, `%COMSPEC% /c copy …`, `"C:\Windows\System32\cmd.exe" /c copy …`, `cmd /d/c copy …`, `cmd /r copy …`, `cmd /c"copy …"`, `cmd,/c copy …`, `cmd /foo /c copy …`, `"$COMSPEC" //c copy …` and `/usr/bin/start //b copy …`. The destructive rules read these.
+- A brace-expanded verb: `m{k,}link …`.
+- A `trap '…' EXIT` body, for any verb.
+- A launcher named by a bash variable other than `COMSPEC`, or by a glob (`cm? /c …`).
+- Input piped to `cmd`.
+- The abbreviated target-directory options `ln --target-d=`, `ln --target-dir=` and `cp -s --target-d=`. A scoped coder is still refused by the write scope check.
+- The working directory changes listed above.
+
+These spellings are not read because cmd.exe runs nothing for them (each was checked on cmd.exe):
+- `if/i a==a …`: cmd.exe looks for a program named `if`.
+- A glued numeric `start` switch such as `/affinity3`: "Invalid switch".
+- A quoted built-in command word such as `"rd"`, `"del"`, `"mklink"`, `"copy"` or `"md"`: cmd.exe looks for a program by that name. A quoted external program name does run, so `"rm"`, `"rmdir"` (Git's `rmdir.exe` on `PATH`) and `"robocopy"` are read without their quotes.
+- An `if` whose condition or body start lies inside an unterminated quote: "The syntax of the command is incorrect".
 
 For link creation, the guard checks cmd.exe `mklink` positional targets using switch-validity-aware token parsing; every `ln -s` operand and target-directory value; and `cp -s`, `cp -rs`, or `cp --symbolic-link` operands. PowerShell `New-Item` honors a literal `$PSDefaultParameterValues['New-Item:ItemType']` and supported piped property hashtables; abbreviated link item types are recognized, while unknown types and drive-relative targets fail closed. Timed commands using GNU `time -o FILE` or its `--output[=]` spelling — including the `-a -o FILE` form — are inspected from the execution tail; bash's keyword `time -p` is the only keyword form. Literal in-working-directory targets remain allowed.
 
