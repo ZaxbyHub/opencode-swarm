@@ -4,6 +4,10 @@
  * text lets a comment (or a dead copy) that mentions the three calls in the
  * right order hide a real reorder, so comments are stripped and each call
  * must appear exactly once in the handler.
+ *
+ * The stripper is not string-aware: a future string in this block holding
+ * `/*` or ` // ` would be cut. That can only make the test fail falsely,
+ * never pass falsely, because every anchor must still appear exactly once.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';

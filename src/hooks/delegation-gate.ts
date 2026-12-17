@@ -9114,7 +9114,7 @@ export function createDelegationGateHook(
 							if (terminalAbort) {
 								pushAdvisory(
 									session,
-									`CODER_SETTLEMENT_ABORTED: task ${coderSettleTaskId} dispatch ${input.callID} was settled as ABORTED — its launch baseline was dirty or had no git history, so the coder's changes cannot be attributed. Reconcile the workspace (commit, stash, or discard the coder's output), then repair the task with update_task_status and re-dispatch from a clean tree.`,
+									`CODER_SETTLEMENT_ABORTED: task ${coderSettleTaskId} dispatch ${input.callID} was settled as ABORTED (for example its launch baseline was dirty or had no git history, or recovery self-healed a missing lane worktree), so the coder's changes cannot be attributed. Reconcile the workspace (commit, stash, or discard the coder's output), then repair the task with update_task_status and re-dispatch from a clean tree.`,
 								);
 							} else {
 								// #4200 round 6: a completion that arrives after a stale-ttl

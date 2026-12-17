@@ -204,7 +204,7 @@ task: any tool call that names the task (a dispatch retry,
 
 If a reclaimed coder was in fact still running (for example, silent for
 more than 30 minutes with tool-call tracking unable to see it), its late
-completion reports `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, exactly as after
+completion records nothing (see the outcomes above), exactly as after
 `--force`. Raise the coder `max_duration_minutes`, or set it to `0`, if your
 coders legitimately run longer than the TTL.
 
