@@ -3231,13 +3231,16 @@ export function dcSplitSegments(cmd: string): string[] {
 			}
 			// Single & (background / command separator) — but NOT part of `&&`
 			// (handled above) and NOT a POSIX fd-duplication redirect
-			// (`2>&1`, `>&`, `&>`). Splitting an fd-redirect would corrupt the
-			// command and make the guard reject legitimate commands, while a
-			// destructive command after a lone `&` must NOT evade the
-			// `^`-anchored matchers (issue #1778 H3).
+			// (`2>&1`, `>&`, `&>`, `0<&3`, `<&-`). Splitting an fd-redirect
+			// would corrupt the command and make the guard reject legitimate
+			// commands, while a destructive command after a lone `&` must NOT
+			// evade the `^`-anchored matchers (issue #1778 H3). Splitting
+			// `bunx opencode-swarm run 0<&- acknowledge-spec-drift` at the `&`
+			// also hid the subcommand from the human-only check (#4082
+			// follow-up).
 			if (ch === '&' && next !== '&') {
 				const prev = cmd[i - 1];
-				const isFdRedirect = prev === '>' || next === '>';
+				const isFdRedirect = prev === '>' || prev === '<' || next === '>';
 				if (!isFdRedirect) {
 					segments.push(current.trim());
 					current = '';

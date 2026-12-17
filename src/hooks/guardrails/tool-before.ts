@@ -198,6 +198,7 @@ import {
 	isWriteTool,
 	redactShellCommand,
 } from './helpers';
+import { stripBashRedirects } from './shell-redirect-strip';
 
 let hasWarnedSandboxUnavailable = false;
 
@@ -391,6 +392,43 @@ const SWARM_RUNNER_HEAD = new RegExp(
 );
 /** The swarm CLI named anywhere in a text, inside a longer word included. */
 const SWARM_CLI_NAMED = /opencode-swarm|cli[/\\]+index\.[mc]?(?:js|ts)/i;
+let swarmHumanOnlyNameText: readonly string[] | null = null;
+/**
+ * Text a command must hold for an IFS split of one of its words to name a
+ * human-only command: each human-only command and the first word of each
+ * two-word one, lowercase (derived from HUMAN_ONLY_SWARM_COMMANDS).
+ */
+function swarmHumanOnlyNames(): readonly string[] {
+	if (swarmHumanOnlyNameText === null) {
+		const names = new Set<string>();
+		for (const entry of HUMAN_ONLY_SWARM_COMMANDS) {
+			names.add((entry.toLowerCase().split(' ')[0] as string).trim());
+		}
+		swarmHumanOnlyNameText = [...names];
+	}
+	return swarmHumanOnlyNameText;
+}
+
+/**
+ * Whether `texts` name the swarm CLI, a `run` word and a human-only command,
+ * each anywhere, inside a longer word included. Bash splits an unquoted
+ * expansion at the characters of `IFS`, which an earlier shell call can leave
+ * set with nothing in the command naming it, so a `$` command word can run
+ * any substrings of a word the command holds: `for c in
+ * bunxyopencode-swarmyrun; do $c acknowledge-spec-drift; done` runs `bunx
+ * opencode-swarm run acknowledge-spec-drift` when `IFS` is `y`. A command
+ * that lacks any of the three cannot reach a human-only command that way.
+ */
+function swarmHumanOnlyReachable(texts: readonly string[]): boolean {
+	return texts.some((text) => {
+		if (!SWARM_CLI_NAMED.test(text)) return false;
+		const lower = text.toLowerCase();
+		return (
+			lower.includes('run') &&
+			swarmHumanOnlyNames().some((name) => lower.includes(name))
+		);
+	});
+}
 
 /**
  * Repository control state that the bare-rmdir exemption never covers: the
@@ -888,16 +926,9 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// from earlier segments so `CMD='knowledge hive-quarantine' && bunx ... run
 		// $CMD` cannot dodge the swarm-CLI-bypass probe below.
 		const swarmShellVars = new Map<string, string>();
-		// Whether the command names the swarm CLI anywhere, inside a longer
-		// word included. Bash splits an unquoted expansion at the characters
-		// of `IFS`, which an earlier shell call can leave set with nothing here
-		// naming it, so a `$` command word can run any substring of a word the
-		// command holds: `for c in bunxyopencode-swarmyrun; do $c
-		// acknowledge-spec-drift; done` runs `bunx opencode-swarm run
-		// acknowledge-spec-drift` when `IFS` is `y`. A command that never
-		// spells the CLI cannot reach it that way.
-		const commandNamesSwarmCli =
-			SWARM_CLI_NAMED.test(command) || SWARM_CLI_NAMED.test(rawCommand);
+		// Whether a `$` command word could expand to a human-only swarm
+		// command here (swarmHumanOnlyReachable).
+		const humanOnlyReachable = swarmHumanOnlyReachable([command, rawCommand]);
 
 		// #4065: the segments below are built from the normalized command,
 		// which strips backtick pairs; a POSIX `...` substitution link target
@@ -1279,36 +1310,48 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				// Includes both 'human-only' (refusal) and 'restricted' (blocked) commands.
 				const HUMAN_ONLY_SWARM_SUBCOMMANDS = HUMAN_ONLY_SWARM_COMMANDS;
 
-				let probe = seg
-					.replace(
-						/^(?:[A-Za-z_][A-Za-z0-9_]*(?:="[^"]*"|='[^']*'|=\S+)\s+)+/,
-						'',
-					)
-					.replace(/^eval(?:\s+--)?\s+["']?/, '')
-					.replace(/["']\s*$/, '')
-					.replace(/^\$\(\s*/, '')
-					.replace(/^\(\s*/, '');
-				// `.replace(/\s*\)$/, '')` in one pass: the regex retried its
-				// blank run from every start, quadratic on a long run (`cmd `
-				// and 80,000 blanks took 9 s on the shell tool; PR #4160 round 7).
-				if (probe.endsWith(')')) probe = probe.slice(0, -1).trimEnd();
-				probe = probe.replace(/^`/, '').replace(/`$/, '').trim();
-
-				for (let i = 0; i < 4; i++) {
-					const before = probe;
-					probe = probe
-						.replace(
-							/^env\s+(?:-i\b|--ignore-environment\b|-u\s+\S+|-[a-zA-Z]+\s+)*\s*/,
-							'',
-						)
-						.replace(/^command\s+(?:-[pvV]\s+)*/, '')
+				// The probe as written, and with its bash redirections removed
+				// (#4082 follow-up): `bunx opencode-swarm run 2>&1
+				// acknowledge-spec-drift` runs the human-only command, but the
+				// patterns below stop at the `&` and read `2` as the subcommand.
+				// Every check reads both, so the stripped probe can only add a
+				// refusal.
+				const peelProbe = (text: string): string => {
+					let peeled = text
 						.replace(
 							/^(?:[A-Za-z_][A-Za-z0-9_]*(?:="[^"]*"|='[^']*'|=\S+)\s+)+/,
 							'',
 						)
-						.trim();
-					if (probe === before) break;
-				}
+						.replace(/^eval(?:\s+--)?\s+["']?/, '')
+						.replace(/["']\s*$/, '')
+						.replace(/^\$\(\s*/, '')
+						.replace(/^\(\s*/, '');
+					// `.replace(/\s*\)$/, '')` in one pass: the regex retried its
+					// blank run from every start, quadratic on a long run (`cmd `
+					// and 80,000 blanks took 9 s on the shell tool; PR #4160 round 7).
+					if (peeled.endsWith(')')) peeled = peeled.slice(0, -1).trimEnd();
+					peeled = peeled.replace(/^`/, '').replace(/`$/, '').trim();
+
+					for (let i = 0; i < 4; i++) {
+						const before = peeled;
+						peeled = peeled
+							.replace(
+								/^env\s+(?:-i\b|--ignore-environment\b|-u\s+\S+|-[a-zA-Z]+\s+)*\s*/,
+								'',
+							)
+							.replace(/^command\s+(?:-[pvV]\s+)*/, '')
+							.replace(
+								/^(?:[A-Za-z_][A-Za-z0-9_]*(?:="[^"]*"|='[^']*'|=\S+)\s+)+/,
+								'',
+							)
+							.trim();
+						if (peeled === before) break;
+					}
+					return peeled;
+				};
+				const probes = [
+					...new Set([peelProbe(seg), peelProbe(stripBashRedirects(seg))]),
+				];
 
 				// Probe variants (issue #2033 + PR #2200 review): a dequoted copy
 				// defeats quoting the subcommand; a $VAR-resolved copy (assignments
@@ -1392,11 +1435,11 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 						return true;
 					}
 					const runner = statement.match(RUNNER_HEAD);
-					// In a command that names the swarm CLI anywhere, a `$` in the
-					// command word, or in the first word after a runner that is
-					// not an option (its package word), can expand to the CLI
-					// itself (see commandNamesSwarmCli above).
-					if (commandNamesSwarmCli) {
+					// In a command that holds the swarm CLI, `run` and a human-only
+					// command name anywhere, a `$` in the command word, or in the
+					// first word after a runner that is not an option (its package
+					// word), can expand to the CLI itself (swarmHumanOnlyReachable).
+					if (humanOnlyReachable) {
 						if (commandWord.includes('$')) return true;
 						if (runner) {
 							for (const word of statement
@@ -1424,10 +1467,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					}
 					return false;
 				};
-				for (const variant of [
-					resolveVars(probe),
-					dequote(resolveVars(probe)),
-				]) {
+				for (const variant of probes.flatMap((p) => [
+					resolveVars(p),
+					dequote(resolveVars(p)),
+				])) {
 					if (RUNNER_SHAPE.test(variant) || decidingWordUnresolved(variant)) {
 						throwDestructiveBlock(
 							'human-only swarm command',
@@ -1436,12 +1479,12 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 						);
 					}
 				}
-				const probeVariants = [
-					probe,
-					dequote(probe),
-					resolveVars(probe),
-					dequote(resolveVars(probe)),
-				];
+				const probeVariants = probes.flatMap((p) => [
+					p,
+					dequote(p),
+					resolveVars(p),
+					dequote(resolveVars(p)),
+				]);
 				const matchCaptures = (re: RegExp): string[] => {
 					const captures: string[] = [];
 					for (const variant of probeVariants) {
