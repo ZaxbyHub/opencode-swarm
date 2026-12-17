@@ -1277,8 +1277,7 @@ export async function recoverCoderSettlement(
 			liveDispatches.has(key) &&
 			typeof wal.recordedAt === 'string' &&
 			!Number.isNaN(Date.parse(wal.recordedAt)) &&
-			Date.now() - Date.parse(wal.recordedAt) >=
-				_internals.dispatchStaleTtlMs;
+			Date.now() - Date.parse(wal.recordedAt) >= _internals.dispatchStaleTtlMs;
 		if (
 			(liveDispatches.has(key) && !inProcessStale) ||
 			(wal.processId !== process.pid && isProcessAlive(wal.processId))
@@ -1522,11 +1521,7 @@ export async function recoverCoderSettlement(
 				// transition is terminal now — release the in-process claim (as
 				// the forced recover path already does) instead of leaking it
 				// against MAX_LIVE_DISPATCHES.
-				releaseCoderDispatchOwnership(
-					directory,
-					taskId,
-					wal.transitionId,
-				);
+				releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
 				return recovered;
 			}
 
@@ -1608,11 +1603,7 @@ export async function recoverCoderSettlement(
 		// ownership release never fired. The transition is terminal now —
 		// release the in-process claim (same as the forced recover path)
 		// instead of leaking it against MAX_LIVE_DISPATCHES.
-		releaseCoderDispatchOwnership(
-			directory,
-			taskId,
-			wal.transitionId,
-		);
+		releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
 		if (wal.worktree) {
 			if (
 				(await cleanupRecoveredWorktree(directory, wal.worktree)) ===

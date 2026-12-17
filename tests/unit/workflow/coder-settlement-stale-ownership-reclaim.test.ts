@@ -171,11 +171,7 @@ describe('stale in-process ownership reclaim (2026-12-15 field incident)', () =>
 		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
 		expect(
 			settlementInternals.liveDispatches.has(
-				settlementInternals.dispatchKey(
-					directory,
-					'1.1',
-					'coder:fresh-keep',
-				),
+				settlementInternals.dispatchKey(directory, '1.1', 'coder:fresh-keep'),
 			),
 		).toBe(true);
 	});
@@ -189,11 +185,7 @@ describe('stale in-process ownership reclaim (2026-12-15 field incident)', () =>
 		expect(readWalJson(directory, '1.1').state).toBe('COMMITTED');
 		expect(
 			settlementInternals.liveDispatches.has(
-				settlementInternals.dispatchKey(
-					directory,
-					'1.1',
-					'coder:retry-path',
-				),
+				settlementInternals.dispatchKey(directory, '1.1', 'coder:retry-path'),
 			),
 		).toBe(false);
 		const { states } = await listCoderSettlementWalStates(directory);

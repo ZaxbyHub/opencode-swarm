@@ -565,10 +565,7 @@ export async function recordPendingCompletion(
 					// forever: the row-driven reconcile neither reaps
 					// attempt-exhausted entries nor expires entries whose row
 					// lookup is uncertain (2026-12-15 field incident).
-					await reapStaleEntriesLocked(
-						directory,
-						input.now ?? Date.now(),
-					);
+					await reapStaleEntriesLocked(directory, input.now ?? Date.now());
 					// Corrupt files must not hold capacity slots forever.
 					await reapCorruptEntriesLocked(directory);
 					count = listEntryFileNames(directory).length;

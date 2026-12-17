@@ -102,14 +102,10 @@ function captureRefusedCount(directory: string): number {
 		.readFileSync(file, 'utf8')
 		.split('\n')
 		.filter(Boolean)
-		.map(
-			(line) =>
-				JSON.parse(line) as { type?: string; action?: string },
-		)
+		.map((line) => JSON.parse(line) as { type?: string; action?: string })
 		.filter(
 			(e) => e.type === 'pending_completion' && e.action === 'capture-refused',
-		)
-		.length;
+		).length;
 }
 
 describe('pending-completions capacity-time stale reaping (2026-12-15 field incident)', () => {
