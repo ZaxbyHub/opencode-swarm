@@ -247,6 +247,7 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 		UNRESOLVABLE,
 	],
 	[`$r opencode-swarm run ${A}`, 'BBAA|B', UNRESOLVABLE],
+	[`$r opencode-swarm $c ${A}`, 'BBAA|B', UNRESOLVABLE],
 	[
 		`for r in bunx; do echo; ""#x; $r opencode-swarm run ${A} #\ndone`,
 		'BBAA|B',
