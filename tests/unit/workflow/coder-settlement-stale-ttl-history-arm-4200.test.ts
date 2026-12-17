@@ -136,10 +136,11 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
 	});
 
-	test('an empty recorded agent is still a recorded agent: the session is not consulted', () => {
+	function emptyRoleCall(coderHistory: boolean): void {
 		const s = ensureAgentSession('h', 'coder', 'D:/p');
 		s.lastToolCallTime = NOW - 3 * 60 * MIN;
 		s.lastAgentEventTime = NOW - 3 * 60 * MIN;
+		if (coderHistory) s.lastInvocationIdByAgent = { coder: 1 };
 		swarmState.activeAgent.set('h', 'coder');
 		const entry: InFlightToolCallEntry = {
 			tool: 'bash',
@@ -149,7 +150,20 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 			agentRole: '',
 		};
 		swarmState.activeToolCalls.set(entry.callID, entry);
+	}
+
+	test('an empty recorded agent on a session with no coder history: the current agent is not consulted', () => {
+		emptyRoleCall(false);
 		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+	});
+
+	test('an empty recorded agent on a session with coder history vetoes', () => {
+		emptyRoleCall(true);
+		expect(settlementInternals.findLiveCoderActivity(TTL)).toEqual({
+			sessionId: 'h',
+			reason: 'tool-call-in-flight',
+			sinceMs: 5 * MIN,
+		});
 	});
 
 	// --- N1: a recorded non-coder agent on a session with coder history ---

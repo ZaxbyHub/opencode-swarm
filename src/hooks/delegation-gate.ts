@@ -5298,6 +5298,14 @@ export function createDelegationGateHook(
 				const { getTaskWorkflowSnapshot, readTaskEvidence } = await import(
 					'../gate-evidence'
 				);
+				// This reclaim runs before this Task call is registered as in
+				// flight: index.ts runs this toolBefore before agent-activity's
+				// toolBefore records the call (#4200 round 8), so the triggering
+				// call cannot veto its own reclaim through the in-flight history
+				// arm. A session with coder history still vetoes through the
+				// recency arm while it was active within the quiet period (every
+				// turn's chat.message refreshes its stamps), and through any other
+				// call of it still in flight, until the stale TTL or --force.
 				const recoveredCoder = await recoverCoderSettlement(
 					directory,
 					requestedTaskId,

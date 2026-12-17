@@ -286,35 +286,24 @@ function hasCoderHistory(session: AgentSessionState | undefined): boolean {
 	return (session?.lastInvocationIdByAgent?.coder ?? 0) > 0;
 }
 
+/**
+ * The session's current agent is a coder, or the session ran a coder at
+ * least once. A coder session re-owned by an agent-less turn keeps its
+ * invocation history, so it still counts (#4200 round 6). The history never
+ * expires, so this says nothing about whether the session is active: the
+ * recency arm of findLiveCoderActivity applies the quiet-period bound, and
+ * an in-flight call is bounded by the claim's TTL (#4200 round 8: the bound
+ * lives only there).
+ */
 function isCoderSession(
 	sessionId: string,
 	session: AgentSessionState | undefined,
-	nowMs: number,
 ): boolean {
-	if (
+	return (
 		isCoderName(swarmState.activeAgent.get(sessionId)) ||
-		isCoderName(session?.agentName)
-	)
-		return true;
-	// A coder session re-owned by an agent-less turn keeps its invocation
-	// history, so it still counts as a coder session, but only while it is
-	// active (#4200 round 6): the history never expires, and any session the
-	// delegation tracker ever switched to coder carries it. A session that
-	// was once a coder therefore still counts while it stays active; that
-	// residual over-veto falls back to --force. (An in-flight call is judged
-	// by hasCoderHistory instead, without this bound: its own window is the
-	// TTL. #4200 round 7: an in-flight call whose session has history never
-	// reaches this function, so the bound below only matters to the recency
-	// arm, which applies the same bound again.) In production the
-	// agent-activity hook records agentRole on every in-flight entry
-	// (index.ts runs it before the guardrails hook), so the in-flight
-	// fallback for an entry with no recorded agent is not hit there.
-	if (!hasCoderHistory(session)) return false;
-	const lastActivity = newestFiniteStamp(
-		session?.lastToolCallTime,
-		session?.lastAgentEventTime,
+		isCoderName(session?.agentName) ||
+		hasCoderHistory(session)
 	);
-	return nowMs - lastActivity < CODER_LIVENESS_QUIET_MS;
 }
 
 /**
@@ -338,7 +327,19 @@ function isCoderSession(
  *   trusted over the session's state (#4200 round 6): a recorded
  *   non-coder on a session with no coder history does not count. Only an
  *   entry with no recorded agent falls back to the session: a coder session
- *   now, or no session known at all.
+ *   now, or no session known at all. In production every entry records an
+ *   agent, so that fallback is not reached there: the tool.execute.before
+ *   handler in index.ts seeds activeAgent for an unmapped session before any
+ *   hook runs, and agent-activity records that agent (not because of hook
+ *   order; agent-activity runs last).
+ * - The dispatch that triggers the delegation gate's reclaim is not in flight
+ *   yet: index.ts runs the delegation gate's toolBefore before
+ *   agent-activity's toolBefore registers the call (#4200 round 8), so the
+ *   triggering call cannot veto its own reclaim through the in-flight arm.
+ *   A dispatching session with coder history still vetoes through the
+ *   recency arm while it was active within the quiet period (every turn's
+ *   chat.message refreshes its stamps), and through any other call of it
+ *   still in flight, until the TTL or --force.
  * - `inFlightWindowMs` is the claim's own stale TTL: toolAfter is the only
  *   thing that clears an entry, and a killed or aborted coder may never fire
  *   it, so an unbounded in-flight veto would wedge the claim again (#4199).
@@ -375,7 +376,7 @@ function findLiveCoderActivity(
 				isCoderName(agentRole) ||
 				hasCoderHistory(session) ||
 				(agentRole === undefined &&
-					(unknownSession || isCoderSession(call.sessionID, session, nowMs)))
+					(unknownSession || isCoderSession(call.sessionID, session)))
 			) {
 				return {
 					sessionId: call.sessionID,
@@ -385,7 +386,7 @@ function findLiveCoderActivity(
 			}
 		}
 		for (const [sessionId, session] of swarmState.agentSessions) {
-			if (!isCoderSession(sessionId, session, nowMs)) continue;
+			if (!isCoderSession(sessionId, session)) continue;
 			const lastActivity = newestFiniteStamp(
 				session.lastToolCallTime,
 				session.lastAgentEventTime,

@@ -128,6 +128,9 @@ describe('ALREADY_SETTLED needs an exact refusal code (#4200 round 6)', () => {
 			// to that call site. It fails closed: if the call site is renamed or
 			// moved, the getter returns false, nothing throws, and
 			// expect(error).toBe(message) fails instead of passing vacuously.
+			// Expected throw site: the coder-settle `hasActiveTurboMode` read in
+			// delegation-gate.ts toolAfter (:8877 at #4200 round 8, verified from
+			// the thrown stack; the Stage B route-evidence read is not reached).
 			Object.defineProperty(session, 'turboMode', {
 				configurable: true,
 				get() {
