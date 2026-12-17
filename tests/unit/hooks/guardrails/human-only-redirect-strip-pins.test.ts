@@ -57,11 +57,7 @@ const REFUSED_ROWS: [string, string, RegExp][] = [
 	[`${RUN} 1>&2 ${A}`, 'BBAA|B', HUMAN_ONLY],
 	// tab-separated words and redirections (main refused these as "unsafe
 	// text"; the reason is now the human-only command itself)
-	[
-		`bunx\topencode-swarm\trun\t2>&1\t${A}`,
-		'BBBB|B',
-		HUMAN_ONLY,
-	],
+	[`bunx\topencode-swarm\trun\t2>&1\t${A}`, 'BBBB|B', HUMAN_ONLY],
 	[`${RUN}\t>/dev/null\t${A}`, 'BBBB|B', HUMAN_ONLY],
 	// the redirected call is the body of a compound command
 	[`if true; then ${RUN} 2>&1 ${A}; fi`, 'BBAA|B', HUMAN_ONLY],
