@@ -93,6 +93,11 @@ describe('stripBashRedirects', () => {
 		// inside it is text
 		["a $'it\\'s>' b", ['a', "$'it\\'s>'", 'b']],
 		["a $'x' 2>&1 b", ['a', "$'x'", 'b']],
+		// `$$` is the process id: the quote after it is a plain single quote,
+		// so `'x\'` closes there and the redirect after it is stripped; after
+		// an odd `$` run the span is ANSI-C and runs to the text's end
+		["a $$'x\\' 2>&1 b", ['a', "$$'x\\'", 'b']],
+		["a $$$'x\\' 2>&1 b", ['a', "$$$'x\\'", '2>&1', 'b']],
 		// process substitutions and command separators stay
 		['a >(cat) b', ['a', '>(cat)', 'b']],
 		['a <(ls) b', ['a', '<(ls)', 'b']],
@@ -176,6 +181,29 @@ const REFUSED_ROWS: [string, string, RegExp][] = [
 	[`${RUN} {fd}>/dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
 	[`${RUN} {fd}<&- ${A}`, 'BBAA|B', HUMAN_ONLY],
 	[`${RUN} > >(cat) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	// a process substitution whose body holds `;`, `|`, `&&`, a line end or
+	// another substitution: the segment split cut inside it before the strip
+	// ran (main AAAA|A; 0f040658d AAAA|B)
+	[`${RUN} < <(true;true) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} > >(true;true) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} 2> >(true;true) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} > >(cat | cat) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} > >(cat\ncat) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} > >(true && true) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} < <(cat <(true;true)) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`for c in x; do ${RUN} < <(true;true) ${A}; done`, 'BBAA|B', HUMAN_ONLY],
+	[`sh -c "${RUN} < <(true;true) ${A}"`, 'BBAA|B', HUMAN_ONLY],
+	[`bash -c '${RUN} > >(true;true) ${A}'`, 'BBAA|B', HUMAN_ONLY],
+	// main AABB|B (the cmd.exe host cell refuses first, on the unread
+	// `if` head, so the reason is not pinned)
+	[
+		`if true; then ${RUN} > >(true;true) ${A}; fi`,
+		'BBBB|B',
+		/human-only swarm command|8 places/,
+	],
+	// a human-only call inside the body (main BBBB|B)
+	[`${RUN} status > >(true; ${RUN} ${A})`, 'BBBB|B', HUMAN_ONLY],
+	[`${RUN} status > >(true | ${RUN} ${A})`, 'BBBB|B', HUMAN_ONLY],
 	// the substitution body is read as its own command (main BBBB|B)
 	[`${RUN} status > >(${RUN} ${A})`, 'BBBB|B', HUMAN_ONLY],
 	// a leading redirection: main BBBB|B
@@ -197,6 +225,8 @@ const CONTROL_ROWS: [string, string][] = [
 	[`${RUN} "2>&1" status`, 'AAAA|A'],
 	[`${RUN} status {fd}>&2`, 'AAAA|A'],
 	[`${RUN} status > >(cat)`, 'AAAA|A'],
+	[`${RUN} status < <(true;true)`, 'AAAA|A'],
+	[`${RUN} status $$'it' 2>&1`, 'AAAA|A'],
 	// the coder and explain cells refuse the write outside the `src/` scope
 	['npm run build 2>&1 | tee log', 'ABBB|A'],
 	['echo hi > out.txt', 'ABBB|A'],

@@ -41,9 +41,16 @@ function dcAnsiCQuoteEnd(s: string, i: number): number {
 	return Math.min(k + 1, s.length);
 }
 
-/** Whether an ANSI-C quoted span (`$'…'`) opens at `i`. */
+/**
+ * Whether an ANSI-C quoted span (`$'…'`) opens at `i`: a `$` before a `'`
+ * that does not end a run of an even number of `$` (`$$` is the shell's
+ * process id, so in `$$'x'` the quote is a plain single quote).
+ */
 function dcAnsiCQuoteAt(s: string, i: number): boolean {
-	return s[i] === '$' && s[i + 1] === "'";
+	if (s[i] !== '$' || s[i + 1] !== "'") return false;
+	let run = 1;
+	while (i - run >= 0 && s[i - run] === '$') run += 1;
+	return run % 2 === 1;
 }
 
 /**
