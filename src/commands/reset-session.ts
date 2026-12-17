@@ -704,14 +704,14 @@ export async function handleResetSessionCommand(
 		}
 		// reset-session always recovers with force, so mirror /swarm recover
 		// --force's heads-up when any in-process ownership key had to be
-		// released: a genuinely still-running dispatch's late completion will
-		// fail settlement with CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT.
+		// released: a genuinely still-running dispatch's late completion
+		// records nothing, and its post-recovery edits are not attributed.
 		const forcedRecovered = settlementResults.filter(
 			(outcome) => outcome.outcome === 'recovered' && outcome.forced,
 		).length;
 		if (forcedRecovered > 0) {
 			results.push(
-				`⚠️ Released in-process ownership for ${forcedRecovered} dispatch(es) before recovery — if any was genuinely still running, its completion will report CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT (safe to ignore; the settlement is already recovered).`,
+				`⚠️ Released in-process ownership for ${forcedRecovered} dispatch(es) before recovery — if any was genuinely still running, its late completion records nothing: it reports CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, CODER_SETTLEMENT_WAL_REPLACED or CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN, or silently replays the recovered settlement. The settlement stays as recovered, but changes the coder made after the recovery are not attributed to the task, and a worktree lane's checkout may already be removed: review the working tree.`,
 			);
 		}
 		// PR review PRR-012: a worktree-carrying settlement whose recovery

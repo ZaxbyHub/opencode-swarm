@@ -10,6 +10,11 @@ import {
 	captureWorkspaceSnapshotAsync,
 	changedFilesSinceSnapshotAsync,
 } from '../background/workspace-snapshot.js';
+import {
+	type GuardrailsConfig,
+	resolveGuardrailsConfig,
+	stripKnownSwarmPrefix,
+} from '../config/schema.js';
 import { appendCoreEventSync } from '../events/core-events.js';
 import {
 	ensureTaskGateRequirementsReceiptForSettledTransition,
@@ -19,11 +24,18 @@ import {
 	withTaskEvidenceTransaction,
 } from '../gate-evidence.js';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
+import type { InFlightToolCallEntry } from '../hooks/agent-activity.js';
 import { removeWorktreeProvisioningOwner } from '../hooks/delegation-gate/worktree-provisioning-owner.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { tryAcquireLock } from '../parallel/file-locks.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity.js';
 import { advisoryWarn } from '../services/warning-buffer.js';
+import {
+	type AgentSessionState,
+	getActiveWindow,
+	STALE_SESSION_TTL_MS,
+	swarmState,
+} from '../state.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
@@ -63,6 +75,662 @@ if (!globalRegistry[LIVE_DISPATCHES_SYMBOL]) {
 const liveDispatches = globalRegistry[LIVE_DISPATCHES_SYMBOL];
 const runtimeId = randomUUID();
 const MAX_LIVE_DISPATCHES = 512;
+/**
+ * Stale in-process ownership reclaim (#4199, 2026-12-15 field incident: a
+ * background coder completion lost to a capacity-refused pending-completion
+ * capture left its DISPATCHED WAL and in-process ownership key forever,
+ * wedging every later dispatch with CODER_DISPATCH_IN_PROGRESS).
+ *
+ * Two checks gate the reclaim without --force:
+ *
+ * 1. Age heuristic: the WAL's `recordedAt` (written once, at dispatch) is
+ *    older than the TTL from {@link computeCoderDispatchStaleTtlMs}: the
+ *    guardrails coder `max_duration_minutes` plus a 30-minute margin, with a
+ *    2 h floor. It does NOT bound a live coder. The duration limit runs per
+ *    invocation window, and a window restarts on every agent-bearing
+ *    chat.message, lazily when none exists, and on snapshot rehydration; an
+ *    agent-less turn re-owns a session to the architect, which has no limit;
+ *    and the limit is checked only at the coder's next tool call, so one long
+ *    native bash/MCP call overruns it. When the limit is 0 (unlimited) or
+ *    guardrails are disabled, automatic reclaim is OFF entirely.
+ * 2. Liveness guard (findLiveCoderActivity): even past the TTL, the claim is
+ *    kept (CODER_DISPATCH_IN_PROGRESS, the pre-#4199 behaviour) while any
+ *    coder session in this process has a tool call in flight that started
+ *    less than the longest stale-claim TTL registered in this process ago,
+ *    or showed activity within the liveness quiet
+ *    period (computeCoderLivenessQuietMs: the longest coder
+ *    `idle_timeout_minutes`, at least 30 minutes). A coder that resumes
+ *    after more than 2 h of complete silence is no longer recognised as a
+ *    coder until its next agent message (the idle-session sweep dropped its
+ *    session, and on a host that does not name the agent on each tool call
+ *    its next call is seeded as the architect's), so it does not keep the
+ *    claim. The WAL names the dispatching (parent) session, not the coder
+ *    child, so the guard looks at every coder session, of any project: a worktree-lane coder is keyed
+ *    to its lane path, not to the project (#4200 round 5). A lane is its own
+ *    plugin instance with its own guardrails, so the quiet period is the
+ *    longest one registered by any project or lane in this process, so is
+ *    the TTL (#4200 round 12), and any registration that turned reclaim off
+ *    turns it off for every claim (resolveStaleClaimPolicy, #4200 round 11).
+ *    A registration's settings keep counting until OpenCode restarts, even
+ *    after that project or lane is closed (at the MAX_STALE_TTL_ROOTS cap
+ *    the evicted entry's settings fold into the newcomer), and each
+ *    worktree-lane dispatch registers its own lane path. A lane whose plugin init never registered has no hooks, so
+ *    its coder is invisible to both the guard and the policy. The main
+ *    over-veto is a
+ *    sibling: with parallelization, another task's lane coder of the same
+ *    project keeps this claim until coders are quiet process-wide for the
+ *    quiet period. Over-vetoing only falls back to
+ *    --force, which is correct when the named session belongs to another
+ *    task.
+ *
+ * Only an operator --force releases a vetoed or TTL-disabled claim. A
+ * foreign live pid is never auto-released. Automatic reclaim is OFF when
+ * the claim's root has no registration, or when any project or lane in this
+ * process registered it off: a coder duration limit of 0, guardrails or
+ * agent_activity off, a coder idle timeout the guard cannot read, or one
+ * longer than the idle-session sweep's 2 h TTL (STALE_SESSION_TTL_MS, #4200
+ * round 15), which the guard could not honour.
+ *
+ * The TTL comes from the SAME parsed guardrails object the duration limit is
+ * enforced with: plugin init registers it per project root
+ * ({@link registerCoderDispatchStaleTtl}); recovery never re-reads the config
+ * file, so a config edit made mid-session cannot shorten the TTL below what
+ * the running guardrails hooks actually enforce (#4200 review NF2).
+ */
+export const CODER_DISPATCH_STALE_TTL_FLOOR_MS = 2 * 60 * 60_000;
+/** Overrun margin added to the coder duration limit (see above). */
+export const CODER_DISPATCH_STALE_TTL_MARGIN_MS = 30 * 60_000;
+/**
+ * Floor of the liveness quiet period (see computeCoderLivenessQuietMs), and
+ * the period when no root is registered. That fallback never decides a
+ * production reclaim: an unregistered claim root has no TTL, so it is never
+ * reclaimed automatically; only a test that injects a TTL through the seam
+ * reaches it.
+ */
+export const CODER_LIVENESS_QUIET_MS = CODER_DISPATCH_STALE_TTL_MARGIN_MS;
+/**
+ * How long a session's `lastToolCompletionTime` counts as activity for the
+ * liveness guard (#4200 round 14). agent-activity stamps it just before it
+ * clears a call's in-flight entry; guardrails stamps the window's
+ * `lastSuccessTimeMs` later in the same tool.execute.after, after other
+ * awaited hooks. The bridge covers that gap and is otherwise short, so a
+ * completion guardrails counts as a failure keeps a claim no longer than
+ * guardrails keeps the coder.
+ */
+export const CODER_COMPLETION_BRIDGE_MS = 5 * 60_000;
+
+/**
+ * Every coder variant the config can produce: the canonical `coder` plus
+ * each `guardrails.profiles` key whose canonical role is `coder` (a
+ * multi-swarm `mega_coder` profile resolves through its own key first in
+ * resolveGuardrailsConfig).
+ */
+function coderProfileNames(guardrails: GuardrailsConfig): Set<string> {
+	const names = new Set<string>(['coder']);
+	for (const name of Object.keys(guardrails.profiles ?? {})) {
+		if (stripKnownSwarmPrefix(name) === 'coder') names.add(name);
+	}
+	return names;
+}
+
+/**
+ * Quiet period the liveness guard requires before a stale claim is
+ * reclaimed: no coder session in this process may have shown activity
+ * (see findLiveCoderActivity) within it (#4200 round 10). It is
+ * max(CODER_LIVENESS_QUIET_MS, the longest coder `idle_timeout_minutes`) of
+ * one guardrails config; the reclaim uses the longest of every project and
+ * lane registered in this process (resolveStaleClaimPolicy, #4200 round 11).
+ * A coder that guardrails still treats as live (quiet for less than its idle
+ * timeout, for example in a provider backoff or a long generation) is
+ * therefore not reclaimed by this guard. A quiet period longer than the
+ * idle-session sweep's TTL (STALE_SESSION_TTL_MS, 2 h) could not be honoured,
+ * since the sweep then drops the session the guard reads, so
+ * registerCoderDispatchStaleTtl registers such a config as disabled (#4200
+ * round 15). A coder inside one long tool call is
+ * caught by the in-flight check instead, but only while that call is younger
+ * than the longest stale-claim TTL registered in this process: a single tool
+ * call older than that, which guardrails cannot trip until that call
+ * returns, is presumed dead and does not keep the claim.
+ *
+ * Returns `null` (automatic reclaim off) when any coder idle timeout is not
+ * a positive finite number. The schema requires 5 to 240 minutes and has no
+ * "disabled" value, so only a hand-built config object can carry one; the
+ * fail-closed reading is that the coder is never presumed idle.
+ */
+function computeCoderLivenessQuietMs(
+	guardrails: GuardrailsConfig,
+): number | null {
+	let longestMinutes = 0;
+	for (const name of coderProfileNames(guardrails)) {
+		const minutes = resolveGuardrailsConfig(
+			guardrails,
+			name,
+		).idle_timeout_minutes;
+		if (!(Number.isFinite(minutes) && minutes > 0)) return null;
+		longestMinutes = Math.max(longestMinutes, minutes);
+	}
+	return Math.max(CODER_LIVENESS_QUIET_MS, longestMinutes * 60_000);
+}
+
+/**
+ * Pure TTL derivation for the stale in-process ownership reclaim. Returns
+ * `null` (automatic reclaim disabled) when guardrails are disabled or any
+ * coder profile has an unlimited (0) duration; otherwise
+ * max(FLOOR, longest coder duration + MARGIN).
+ *
+ * The WAL records the dispatching session, not the agent name, so the
+ * duration is the most permissive one across every coder variant the config
+ * can produce (coderProfileNames).
+ */
+export function computeCoderDispatchStaleTtlMs(
+	guardrails: GuardrailsConfig,
+): number | null {
+	if (guardrails.enabled === false) return null;
+	let longestMinutes = 0;
+	for (const name of coderProfileNames(guardrails)) {
+		const minutes = resolveGuardrailsConfig(
+			guardrails,
+			name,
+		).max_duration_minutes;
+		if (!(minutes > 0)) return null;
+		longestMinutes = Math.max(longestMinutes, minutes);
+	}
+	return Math.max(
+		CODER_DISPATCH_STALE_TTL_FLOOR_MS,
+		longestMinutes * 60_000 + CODER_DISPATCH_STALE_TTL_MARGIN_MS,
+	);
+}
+
+const STALE_TTL_BY_ROOT_SYMBOL = Symbol.for(
+	'opencode-swarm.workflow.coder-settlement.stale-ttl-by-root',
+);
+/**
+ * What plugin init registered for a root: the stale-claim TTL (`null`:
+ * automatic reclaim off) and the liveness quiet period, both from the same
+ * guardrails object.
+ */
+interface StaleClaimPolicy {
+	ttlMs: number | null;
+	quietMs: number;
+}
+const ttlRegistry = globalThis as typeof globalThis & {
+	[STALE_TTL_BY_ROOT_SYMBOL]?: Map<string, StaleClaimPolicy>;
+};
+if (!ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL]) {
+	ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL] = new Map<string, StaleClaimPolicy>();
+}
+/**
+ * Stale-claim policy per canonical project root, as registered by plugin
+ * init. On globalThis (like `liveDispatches`) so a claim made by one loaded
+ * copy of the plugin is judged by the policy that copy registered.
+ */
+const staleTtlByRoot = ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL];
+/**
+ * Bound on registered roots. An evicted root falls back to "disabled", and
+ * its entry is folded into the registering root's (see
+ * registerCoderDispatchStaleTtl) so the process-wide rule still fails closed.
+ */
+const MAX_STALE_TTL_ROOTS = 256;
+/**
+ * Reserved registry key a failed registration writes (#4200 round 12). A
+ * canonical root key never starts with NUL, so it cannot collide with a
+ * root. Its value has an unexpected shape on purpose: readStaleClaimPolicy
+ * reads it as malformed, so every claim in the process resolves to disabled
+ * until OpenCode restarts. It is written without eviction, so the map can
+ * hold MAX_STALE_TTL_ROOTS + 1 entries; if it is later evicted, the eviction
+ * fold carries the disabled state into the newer entry.
+ */
+const STALE_TTL_REGISTRATION_FAILED_KEY = '\u0000registration-failed';
+const STALE_TTL_REGISTRATION_FAILED = 'registration-failed';
+
+/**
+ * A registry entry, or `null` when it is missing or has an unexpected shape
+ * (the map is shared by every loaded copy of the plugin): read as disabled.
+ */
+function readStaleClaimPolicy(value: unknown): StaleClaimPolicy | null {
+	if (typeof value !== 'object' || value === null) return null;
+	const { ttlMs, quietMs } = value as Partial<StaleClaimPolicy>;
+	if (!(typeof quietMs === 'number' && Number.isFinite(quietMs))) return null;
+	if (ttlMs !== null && !(typeof ttlMs === 'number' && Number.isFinite(ttlMs)))
+		return null;
+	return { ttlMs, quietMs };
+}
+
+/**
+ * Register the stale-claim TTL for a project root from the guardrails config
+ * plugin init parsed — the object `createGuardrailsHooks` enforces the coder
+ * duration limit with. Called once per plugin init (src/index.ts).
+ *
+ * A second registration for the same root (a re-initialised plugin in the
+ * same process, whose older hooks may still be enforcing the older config)
+ * merges conservatively: disabled if either is disabled, else the longer
+ * TTL, and always the longer quiet period.
+ * A re-registration also makes the root the newest entry; so does taking a
+ * coder dispatch claim under it (refreshStaleClaimRoot).
+ * Never throws: a failure records the process-wide
+ * STALE_TTL_REGISTRATION_FAILED_KEY marker, which resolves every claim to
+ * "disabled" (the merge-base --force-only behaviour) until OpenCode
+ * restarts (#4200 round 12).
+ *
+ * At MAX_STALE_TTL_ROOTS the oldest root that holds no live in-process claim
+ * is evicted (staleTtlEvictionVictim; it then resolves to disabled), and its
+ * entry is folded into the new root's: a disabled or malformed evicted entry
+ * makes the new entry disabled, otherwise the new entry keeps the longer
+ * TTL, and it always keeps the longer quiet period. Every root counts in
+ * resolveStaleClaimPolicy, so without the fold an eviction could drop the
+ * one disabled registration, the longest TTL or the longest quiet period
+ * and loosen the reclaim for the roots that remain (#4200 rounds 11-12).
+ *
+ * `toolCallsTracked: false` (the agent-activity hook is off, so
+ * `swarmState.activeToolCalls` stays empty) registers "disabled": the
+ * liveness guard could not see a coder inside one long tool call. So does a
+ * coder idle timeout the guard cannot honour: one that is not a positive
+ * finite number, or a quiet period longer than STALE_SESSION_TTL_MS (an
+ * `idle_timeout_minutes` above 120), after which the idle-session sweep has
+ * dropped the coder's session (#4200 round 15).
+ */
+export function registerCoderDispatchStaleTtl(
+	directory: string,
+	guardrails: GuardrailsConfig,
+	options: { toolCallsTracked?: boolean } = {},
+): number | null {
+	try {
+		const key = canonicalRootKeyFresh(directory);
+		const quietMs = computeCoderLivenessQuietMs(guardrails);
+		// #4200 round 15: a quiet period longer than the idle-session sweep's
+		// TTL cannot be honoured (the sweep drops the session the guard reads
+		// after STALE_SESSION_TTL_MS without activity), so it turns automatic
+		// reclaim off, like an idle timeout the guard cannot read. The sweep
+		// evicts only once `now - activity > STALE_SESSION_TTL_MS`, so a quiet
+		// period of exactly that length is still honoured.
+		const ttlMs =
+			options.toolCallsTracked === false ||
+			quietMs === null ||
+			quietMs > STALE_SESSION_TTL_MS
+				? null
+				: computeCoderDispatchStaleTtlMs(guardrails);
+		let merged = ttlMs;
+		let mergedQuietMs = quietMs ?? CODER_LIVENESS_QUIET_MS;
+		if (staleTtlByRoot.has(key)) {
+			const previous = readStaleClaimPolicy(staleTtlByRoot.get(key));
+			merged =
+				previous === null || previous.ttlMs === null || ttlMs === null
+					? null
+					: Math.max(previous.ttlMs, ttlMs);
+			if (previous !== null)
+				mergedQuietMs = Math.max(previous.quietMs, mergedQuietMs);
+			staleTtlByRoot.delete(key);
+		} else if (staleTtlByRoot.size >= MAX_STALE_TTL_ROOTS) {
+			const victim = staleTtlEvictionVictim();
+			if (victim !== undefined) {
+				const evicted = readStaleClaimPolicy(staleTtlByRoot.get(victim));
+				if (evicted === null || evicted.ttlMs === null) merged = null;
+				else if (merged !== null) merged = Math.max(evicted.ttlMs, merged);
+				if (evicted !== null)
+					mergedQuietMs = Math.max(evicted.quietMs, mergedQuietMs);
+				staleTtlByRoot.delete(victim);
+			}
+		}
+		staleTtlByRoot.set(key, { ttlMs: merged, quietMs: mergedQuietMs });
+		return merged;
+	} catch (error) {
+		// #4200 round 12: a registration that cannot complete leaves a process-
+		// wide marker of unexpected shape, so resolveStaleClaimPolicy reads
+		// every claim as disabled: this plugin instance's coders run under a
+		// guardrails config the policy never saw.
+		try {
+			staleTtlByRoot.set(
+				STALE_TTL_REGISTRATION_FAILED_KEY,
+				STALE_TTL_REGISTRATION_FAILED as unknown as StaleClaimPolicy,
+			);
+		} catch {
+			// The map itself is unusable; nothing more can be recorded.
+		}
+		logger.warn(
+			`[coder-settlement] stale-claim TTL not registered for ${
+				typeof directory === 'string'
+					? JSON.stringify(directory)
+					: `an invalid (${typeof directory}) directory`
+			}; automatic reclaim disabled for every claim in this process: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		);
+		return null;
+	}
+}
+
+/**
+ * The root key a coder-dispatch claim key (dispatchKey) was made under: the
+ * canonical root key before the first NUL.
+ */
+function claimRootKey(claimKey: string): string {
+	const end = claimKey.indexOf('\u0000');
+	return end === -1 ? claimKey : claimKey.slice(0, end);
+}
+
+/**
+ * The registry entry to evict at MAX_STALE_TTL_ROOTS (#4200 round 12): the
+ * oldest root that holds no live in-process claim, so a project whose
+ * dispatches are claimed keeps its registration however many worktree lanes
+ * register after it (each lane dispatch registers its own lane path). Only
+ * when every registered root holds a claim is the oldest one evicted; its
+ * claims then resolve to disabled, which only ever keeps a claim.
+ */
+function staleTtlEvictionVictim(): string | undefined {
+	const claimed = new Set<string>();
+	for (const claimKey of liveDispatches) claimed.add(claimRootKey(claimKey));
+	let oldest: string | undefined;
+	for (const key of staleTtlByRoot.keys()) {
+		if (oldest === undefined) oldest = key;
+		if (!claimed.has(key)) return key;
+	}
+	return oldest;
+}
+
+/**
+ * Make an already-registered root the newest registry entry (same value),
+ * when a coder dispatch claim is taken under it (#4200 round 12), so the
+ * root a project is actively dispatching from is the last one evicted. Never
+ * creates an entry and never throws: the claim path must not fail on it.
+ */
+function refreshStaleClaimRoot(rootKey: string): void {
+	try {
+		if (!staleTtlByRoot.has(rootKey)) return;
+		const value = staleTtlByRoot.get(rootKey) as StaleClaimPolicy;
+		staleTtlByRoot.delete(rootKey);
+		staleTtlByRoot.set(rootKey, value);
+	} catch {
+		// Recency only orders eviction; a failure here never loosens reclaim.
+	}
+}
+
+/**
+ * The stale-claim policy that decides a reclaim of a claim made under
+ * `directory`, over EVERY root registered in this process (#4200 round 11).
+ * The liveness guard (findLiveCoderActivity) looks at every coder session in
+ * the process, and a worktree lane is its own plugin instance with its own
+ * guardrails registered under its lane path, so the policy must cover every
+ * registration too:
+ *
+ * - `quietMs`: the longest quiet period of any registered root (the claim's
+ *   included), at least CODER_LIVENESS_QUIET_MS. A lane coder is reclaimed
+ *   only once it has been quiet for its own lane's idle timeout.
+ * - `ttlMs`: `null` (automatic reclaim off) if the claim's root has no
+ *   valid registration, or if ANY registered root is disabled (for example a
+ *   lane with `hooks.agent_activity` off, whose coders' tool calls the
+ *   in-flight check cannot see) or has an entry of unexpected shape (another
+ *   loaded copy, or a failed registration's marker); otherwise the longest
+ *   TTL of every registered root (#4200 round 12). It is both the age a WAL
+ *   must reach and the in-flight window findLiveCoderActivity applies, so a
+ *   lane coder whose own guardrails allow a longer duration keeps the claim
+ *   for that lane's TTL.
+ *
+ * No disk read and no diagnostics, so it is safe on per-tool-call paths. A
+ * root with no registration (a process that never initialised the plugin
+ * for it — the CLI, a test — or any key failure) is disabled: such a process
+ * cannot know which duration limit the dispatching process enforces, and an
+ * in-process claim only exists where the plugin's delegation gate ran, i.e.
+ * after init registered the root. Any failure reads as disabled.
+ */
+function resolveStaleClaimPolicy(directory: string): StaleClaimPolicy {
+	try {
+		const own = readStaleClaimPolicy(
+			staleTtlByRoot.get(canonicalRootKeyFresh(directory)),
+		);
+		let disabled = own === null || own.ttlMs === null;
+		let ttlMs = 0;
+		let quietMs = CODER_LIVENESS_QUIET_MS;
+		for (const value of staleTtlByRoot.values()) {
+			const policy = readStaleClaimPolicy(value);
+			if (policy === null) {
+				disabled = true;
+				continue;
+			}
+			if (policy.ttlMs === null) disabled = true;
+			else ttlMs = Math.max(ttlMs, policy.ttlMs);
+			quietMs = Math.max(quietMs, policy.quietMs);
+		}
+		return { ttlMs: disabled ? null : ttlMs, quietMs };
+	} catch {
+		return { ttlMs: null, quietMs: CODER_LIVENESS_QUIET_MS };
+	}
+}
+
+/**
+ * The stale-claim TTL that decides a reclaim of a claim made under this
+ * project root: resolveStaleClaimPolicy's `ttlMs` (`null`: automatic reclaim
+ * off). Recovery and the listing both read it through
+ * `_internals.resolveDispatchStaleTtlMs`.
+ */
+function resolveCoderDispatchStaleTtlMs(directory: string): number | null {
+	return resolveStaleClaimPolicy(directory).ttlMs;
+}
+
+/**
+ * The liveness quiet period for a reclaim of a claim made under this project
+ * root: resolveStaleClaimPolicy's `quietMs`, the longest of every registered
+ * root (CODER_LIVENESS_QUIET_MS when none is registered; such a claim root
+ * has no TTL, so production never automatically reclaims it).
+ */
+function resolveCoderLivenessQuietMs(directory: string): number {
+	return resolveStaleClaimPolicy(directory).quietMs;
+}
+
+/**
+ * Age of an in-process claim's WAL when it is past the stale TTL, else
+ * `null`. A missing/unparseable `recordedAt`, or a disabled TTL, is never
+ * stale. A future-dated `recordedAt` (clock skew) has a negative age and is
+ * never stale either: reclaim only ever errs towards keeping the claim.
+ */
+function staleClaimAgeMs(
+	recordedAt: string | undefined,
+	ttlMs: number | null,
+): number | null {
+	if (ttlMs === null || typeof recordedAt !== 'string') return null;
+	const recorded = Date.parse(recordedAt);
+	if (Number.isNaN(recorded)) return null;
+	const ageMs = _internals.now() - recorded;
+	return ageMs >= ttlMs ? ageMs : null;
+}
+
+/** Why the liveness guard kept a stale claim (see findLiveCoderActivity). */
+export interface LiveCoderActivity {
+	sessionId: string;
+	reason: 'tool-call-in-flight' | 'recent-activity';
+	/** Milliseconds since the in-flight call started or the last activity. */
+	sinceMs: number;
+}
+
+const isCoderName = (name: unknown): boolean =>
+	typeof name === 'string' && stripKnownSwarmPrefix(name) === 'coder';
+
+/** Newest finite stamp; a non-finite one (NaN, Infinity) is ignored. */
+function newestFiniteStamp(...stamps: Array<number | undefined>): number {
+	let newest = 0;
+	for (const stamp of stamps) {
+		if (typeof stamp === 'number' && Number.isFinite(stamp) && stamp > newest)
+			newest = stamp;
+	}
+	return newest;
+}
+
+/** The session ran a coder at least once (its invocation history). */
+function hasCoderHistory(session: AgentSessionState | undefined): boolean {
+	return (session?.lastInvocationIdByAgent?.coder ?? 0) > 0;
+}
+
+/**
+ * The session's current agent is a coder, or the session ran a coder at
+ * least once. A coder session re-owned by an agent-less turn keeps its
+ * invocation history, so it still counts (#4200 round 6). The history never
+ * expires, so this says nothing about whether the session is active: the
+ * recency arm of findLiveCoderActivity applies the quiet-period bound, and
+ * an in-flight call is bounded by the claim's TTL (#4200 round 8: the bound
+ * lives only there).
+ */
+function isCoderSession(
+	sessionId: string,
+	session: AgentSessionState | undefined,
+): boolean {
+	return (
+		isCoderName(swarmState.activeAgent.get(sessionId)) ||
+		isCoderName(session?.agentName) ||
+		hasCoderHistory(session)
+	);
+}
+
+/**
+ * Liveness guard for the stale in-process reclaim (#4200 review R1). Returns
+ * the first coder session in this process that has a tool call in flight
+ * (agent-activity's `activeToolCalls`: set at tool.execute.before, cleared
+ * at .after) which started less than `inFlightWindowMs` ago, or whose last
+ * activity is within `quietMs` (the longest quiet period registered
+ * by any root in this process, see resolveStaleClaimPolicy and
+ * computeCoderLivenessQuietMs); `null` when there is none. Activity is
+ * the newest of four stamps:
+ * - `lastToolCallTime`, set by every ensureAgentSession call: guardrails
+ *   tool-before at the START of each tool call, and every chat.message
+ *   (delegation-tracker, with or without an agent);
+ * - `lastAgentEventTime`, set by an agent-less chat.message
+ *   (delegation-tracker updateAgentEventTime), a v2 seeding event, a Task
+ *   handoff, and when ensureAgentSession changes the session's agent;
+ * - the active guardrails invocation window's `lastSuccessTimeMs` (#4200
+ *   round 13), the clock guardrails' own idle timeout reads: set when the
+ *   window begins and on every tool completion guardrails toolAfter does
+ *   not classify as a failure (a `success` or `neutral` outcome). Without
+ *   it, a coder whose long call has just returned is invisible to both arms
+ *   until its next call, while guardrails still treats it as live;
+ * - `lastToolCompletionTime` (#4200 round 14), set by agent-activity's
+ *   toolAfter for any outcome just before it clears the in-flight entry, but
+ *   counted only for CODER_COMPLETION_BRIDGE_MS: it bridges the gap until
+ *   guardrails' later after-hook stamps the window.
+ * Snapshot rehydration resets the first three to the rehydration instant
+ * (the fourth is not persisted). The guard reads only sessions still in
+ * memory: the idle-session sweep (state.ts sweepStaleSessions) drops a
+ * session 2 h after its newest activity. A quiet period longer than that
+ * turns reclaim off (registerCoderDispatchStaleTtl), so the drop never cuts
+ * a quiet period short. A coder that resumes after the drop is seeded as the
+ * architect on a host that does not name the agent on each tool call, and is
+ * not seen as a coder until its next agent message.
+ *
+ * - Every project counts (#4200 round 5): a worktree-lane coder session is
+ *   keyed to its lane path, so a project filter would drop it.
+ * - An in-flight call counts as a coder's when the agent the hook recorded
+ *   at tool.execute.before (`agentRole`) is a coder, so a session swept and
+ *   re-bootstrapped under another agent mid-call still counts, or when its
+ *   session ever ran a coder (invocation history, #4200 round 7): an
+ *   agent-less chat.message re-owns a coder child to the architect, and
+ *   its later calls then record 'architect'. Otherwise a recorded agent is
+ *   trusted over the session's state (#4200 round 6): a recorded
+ *   non-coder on a session with no coder history does not count. Only an
+ *   entry with no recorded agent falls back to the session: a coder session
+ *   now, or no session known at all. In production every entry records an
+ *   agent, so that fallback is not reached there: the tool.execute.before
+ *   handler in index.ts seeds activeAgent for an unmapped session before any
+ *   hook runs, and agent-activity records that agent (not because of hook
+ *   order; agent-activity runs last).
+ * - The dispatch that triggers the delegation gate's reclaim is not in flight
+ *   yet: index.ts runs the delegation gate's toolBefore before
+ *   agent-activity's toolBefore registers the call (#4200 round 8), so the
+ *   triggering call cannot veto its own reclaim through the in-flight arm.
+ *   A dispatching session with coder history still vetoes through the
+ *   recency arm while it was active within the quiet period (each turn's
+ *   chat.message refreshes one of its stamps), and through any other call of it
+ *   still in flight, until the TTL or --force.
+ * - `inFlightWindowMs` is the claim's stale TTL, the longest one registered
+ *   in this process (resolveStaleClaimPolicy): toolAfter is the only
+ *   thing that clears an entry, and a killed or aborted coder may never fire
+ *   it, so an unbounded in-flight veto would wedge the claim again (#4199).
+ *   A single tool call that has run for a whole TTL is presumed dead. If
+ *   that coder does complete later, its settlement is already recovered and
+ *   its WAL is not changed: the completion records nothing (a replay, or
+ *   CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, CODER_SETTLEMENT_WAL_REPLACED or
+ *   CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN), edits it made after the
+ *   reclaim are not attributed to the task, and a lane's checkout may
+ *   already be removed.
+ * - A non-finite stamp (NaN) is ignored rather than read as now, so it can
+ *   neither wedge the claim nor hide a fresh finite stamp.
+ *
+ * The guard is read-only: it never removes an entry. Any failure reads as
+ * live: the guard only ever errs towards keeping a claim.
+ */
+function findLiveCoderActivity(
+	inFlightWindowMs: number,
+	quietMs: number,
+): LiveCoderActivity | null {
+	try {
+		const nowMs = _internals.now();
+		for (const call of swarmState.activeToolCalls.values()) {
+			const startedMs = call.startTime;
+			if (
+				!Number.isFinite(startedMs) ||
+				!(nowMs - startedMs < inFlightWindowMs)
+			)
+				continue;
+			const session = swarmState.agentSessions.get(call.sessionID);
+			const unknownSession =
+				session === undefined && !swarmState.activeAgent.has(call.sessionID);
+			const agentRole = (call as InFlightToolCallEntry).agentRole;
+			if (
+				isCoderName(agentRole) ||
+				hasCoderHistory(session) ||
+				(agentRole === undefined &&
+					(unknownSession || isCoderSession(call.sessionID, session)))
+			) {
+				return {
+					sessionId: call.sessionID,
+					reason: 'tool-call-in-flight',
+					sinceMs: nowMs - startedMs,
+				};
+			}
+		}
+		for (const [sessionId, session] of swarmState.agentSessions) {
+			if (!isCoderSession(sessionId, session)) continue;
+			// #4200 round 13: lastToolCallTime is stamped when a call STARTS;
+			// guardrails measures idle from the active invocation window's last
+			// successful completion, so a coder whose long call just returned
+			// is live to guardrails and must be live here too.
+			// #4200 round 14: the completion stamp counts only for the bridge
+			// until guardrails stamps the window, so a failed completion does
+			// not keep a claim any longer than guardrails keeps the coder.
+			const completion = session.lastToolCompletionTime;
+			const lastActivity = newestFiniteStamp(
+				session.lastToolCallTime,
+				session.lastAgentEventTime,
+				getActiveWindow(sessionId)?.lastSuccessTimeMs,
+				typeof completion === 'number' &&
+					nowMs - completion < CODER_COMPLETION_BRIDGE_MS
+					? completion
+					: undefined,
+			);
+			if (nowMs - lastActivity < quietMs) {
+				return {
+					sessionId,
+					reason: 'recent-activity',
+					sinceMs: nowMs - lastActivity,
+				};
+			}
+		}
+		return null;
+	} catch {
+		return { sessionId: 'unknown', reason: 'recent-activity', sinceMs: 0 };
+	}
+}
+
+/** Operator-facing description of a liveness veto. */
+export function describeLiveCoderActivity(
+	activity: LiveCoderActivity,
+	quietMs: number,
+): string {
+	const minutes = Math.max(0, Math.round(activity.sinceMs / 60_000));
+	const quiet = Math.round(quietMs / 60_000);
+	// #4200 round 6: the guard looks at every coder session in the process,
+	// so the named one may be a sibling task's lane coder.
+	const who = `coder session ${activity.sessionId} (not necessarily this task's coder)`;
+	return activity.reason === 'tool-call-in-flight'
+		? `${who} has a tool call in flight (started ${minutes} min ago); the veto lifts when that call ends and no coder session is then active for ${quiet} minutes, or once the call is older than the stale-claim TTL`
+		: `${who} was active ${minutes} min ago (the veto lifts once no coder session in this process has been active for ${quiet} minutes)`;
+}
 
 function dispatchKey(
 	directory: string,
@@ -530,6 +1198,7 @@ export async function beginCoderSettlement(options: {
 			throw new Error('CODER_SETTLEMENT_CAPACITY_EXCEEDED');
 		}
 		liveDispatches.add(key);
+		refreshStaleClaimRoot(claimRootKey(key));
 	}
 }
 
@@ -800,6 +1469,51 @@ export async function abortCoderSettlementIfDoomed(options: {
 	return outcome === 'aborted' || outcome === 'already-aborted'
 		? outcome
 		: 'not-doomed';
+}
+
+/** How a failed coder settle was superseded; see below. */
+export interface SupersededCoderCompletion {
+	/** The WAL now belongs to another transition (the task was dispatched again). */
+	replaced: boolean;
+	/** Operator-facing clause, for example "its settlement WAL is already COMMITTED (accepted false)". */
+	detail: string;
+}
+
+/**
+ * Why a failed coder settle has nothing fenced (#4200 round 6): this
+ * transition's WAL is already COMMITTED (typically settled by a stale-ttl
+ * reclaim or /swarm recover before the coder completed), or the WAL now
+ * belongs to another transition. Returns `null` when the WAL is missing,
+ * unreadable, ABORTED, or still in flight for this transition, so a genuine
+ * durability failure keeps its advisory.
+ */
+export async function describeSupersededCoderCompletion(options: {
+	directory: string;
+	taskId: string;
+	transitionId: string;
+}): Promise<SupersededCoderCompletion | null> {
+	let wal: CoderSettlementWal | null;
+	try {
+		wal = await readWal(
+			walPath(options.directory, options.taskId),
+			options.taskId,
+		);
+	} catch {
+		return null;
+	}
+	if (wal === null || wal.state === 'ABORTED') return null;
+	if (wal.transitionId !== options.transitionId) {
+		return {
+			replaced: true,
+			detail: `its settlement WAL now belongs to transition ${wal.transitionId} (state ${wal.state})`,
+		};
+	}
+	return wal.state === 'COMMITTED'
+		? {
+				replaced: false,
+				detail: `its settlement WAL is already COMMITTED (accepted ${wal.accepted === true})`,
+			}
+		: null;
 }
 
 export async function recordCoderMergeProvenance(options: {
@@ -1255,12 +1969,72 @@ export async function recoverCoderSettlement(
 			return null;
 		}
 		const key = dispatchKey(directory, taskId, wal.transitionId);
+		// #4199 (2026-12-15 field incident): when a background coder completion
+		// is lost (capacity-refused pending-completion capture), nothing ever
+		// settles the WAL — this guard wedged the task forever until a human
+		// ran --force. An in-process claim older than the stale TTL (coder
+		// duration limit + margin, see CODER_DISPATCH_STALE_TTL_FLOOR_MS; off
+		// when that limit is unbounded) with no live coder session (the
+		// liveness guard) is reclaimed: released here, audited, and the WAL
+		// falls through to the normal recovery below. Every caller (any tool
+		// call naming the task through the delegation gate, close-terminal,
+		// /swarm recover) shares this one reclaim point. A foreign live pid is
+		// never released.
+		const claimedInProcess = liveDispatches.has(key);
+		const ttlMs = claimedInProcess
+			? _internals.resolveDispatchStaleTtlMs(directory)
+			: null;
+		const staleAgeMs = claimedInProcess
+			? staleClaimAgeMs(wal.recordedAt, ttlMs)
+			: null;
+		// #4200 review R1: the TTL is an age heuristic, not a bound on a live
+		// coder, so a live coder session in this process vetoes the reclaim.
+		const quietMs =
+			staleAgeMs !== null && ttlMs !== null
+				? _internals.resolveLivenessQuietMs(directory)
+				: CODER_LIVENESS_QUIET_MS;
+		const liveCoder =
+			staleAgeMs !== null && ttlMs !== null
+				? _internals.findLiveCoderActivity(ttlMs, quietMs)
+				: null;
+		if (liveCoder !== null) {
+			throw new Error(
+				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: ${describeLiveCoderActivity(liveCoder, quietMs)}. Wait for that, or run /swarm recover ${taskId} --force if this task's coder is not running (for example, the named session belongs to another task); do not remove the WAL by hand.`,
+			);
+		}
 		if (
-			liveDispatches.has(key) ||
+			(claimedInProcess && staleAgeMs === null) ||
 			(wal.processId !== process.pid && isProcessAlive(wal.processId))
 		) {
 			throw new Error(
 				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Wait for that dispatch to settle or run /swarm recover ${taskId} (or /swarm reset-session) to unwedge it; do not remove the WAL by hand.`,
+			);
+		}
+		if (claimedInProcess) {
+			// Release before recovery so every exit below (settled, self-healed,
+			// uncertain throw) leaves no leaked key, and a retry after a failed
+			// recovery is not re-audited as a second reclaim. A late completion
+			// of the reclaimed dispatch records nothing: settleCoderDispatch
+			// replays a matching COMMITTED WAL, or refuses with
+			// CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT / _WAL_REPLACED, and a lane
+			// completion fails attribution once the lane is removed. Edits made
+			// after the reclaim are not attributed to the task.
+			releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
+			await appendSettlementEvent(
+				directory,
+				'recovered',
+				{
+					taskId,
+					transitionId: wal.transitionId,
+					actor: 'swarm-recovery',
+				},
+				{
+					forced: true,
+					stage: 'ownership-release',
+					mode: 'stale-ttl',
+					ageMs: staleAgeMs,
+					ttlMs,
+				},
 			);
 		}
 		if (wal.state === 'DISPATCHED') {
@@ -1630,8 +2404,42 @@ export interface CoderSettlementWalState {
 	 * scanned, rather than attributing on task-state cardinality alone.
 	 */
 	declaredFiles?: string[] | null;
-	/** The in-process ownership registry still holds this dispatch (toolAfter never drained it). */
+	/**
+	 * The in-process ownership registry still holds this dispatch (toolAfter
+	 * never drained it) AND the claim is not reclaimable — i.e. a coder may
+	 * still be running here: its WAL is younger than the stale TTL, or past it
+	 * while the liveness guard vetoes the reclaim (`staleReclaimVeto` then
+	 * says why), or stale reclaim is disabled (`inProcessClaimTtlMs` is
+	 * `null`) so only --force releases it. A claim past the TTL with no active coder session is reported
+	 * by `staleInProcessClaim` instead: every recovery caller reclaims it
+	 * without --force, so it must not block anything that waits for live
+	 * coders.
+	 */
 	ownedInProcess: boolean;
+	/**
+	 * The in-process registry holds this dispatch, its WAL is older than the
+	 * stale TTL (#4199) and no coder session in this process is active (the
+	 * liveness guard, #4200 review R1): recoverCoderSettlement reclaims it
+	 * without --force. Absent/false otherwise.
+	 */
+	staleInProcessClaim?: boolean;
+	/**
+	 * Stale-claim TTL resolved for this project, present only when the
+	 * in-process registry holds this dispatch: milliseconds (the longest TTL
+	 * registered by any project or lane in this process), or `null` when
+	 * stale reclaim is disabled (coder duration unlimited, a coder idle timeout
+	 * above 120 minutes, guardrails off or agent_activity off in any project
+	 * or lane loaded in this process, a
+	 * failed registration, or no TTL registered by plugin init for this root)
+	 * and only --force releases the claim.
+	 */
+	inProcessClaimTtlMs?: number | null;
+	/**
+	 * Present when the claim's WAL is past the stale TTL but the liveness
+	 * guard keeps it (#4200 review R1): why, for operator output. Such a
+	 * claim is reported as `ownedInProcess`, so only --force releases it.
+	 */
+	staleReclaimVeto?: string;
 	/** A different, still-alive host process owns the dispatch. Never force-releasable from here. */
 	ownedByLiveForeignPid: boolean;
 	/**
@@ -1648,8 +2456,12 @@ export interface CoderSettlementWalState {
  * recovery surfaces (/swarm diagnose, /swarm recover, /swarm reset-session).
  * Ownership predicates mirror recoverCoderSettlement's refusal guard exactly:
  * `ownedInProcess` means this process's liveDispatches registry holds the
- * dispatch (its completion may still be pending or was lost); a foreign live
- * pid can never be released from this process by construction.
+ * dispatch and the claim is younger than the stale TTL, or past it while the
+ * liveness guard sees an active coder session (its completion may still be
+ * pending), or stale reclaim is disabled (TTL `null`); `staleInProcessClaim` means the registry holds it, the WAL is past
+ * the TTL and no coder session is active, so recovery reclaims it without
+ * --force (#4199).
+ * A foreign live pid can never be released from this process by construction.
  *
  * `truncated` is true when the directory held more matching files than
  * MAX_SETTLEMENT_WAL_SCAN — consumers MUST surface that so a wedge sorted
@@ -1670,11 +2482,32 @@ export async function listCoderSettlementWalStates(
 		SETTLEMENT_WAL_FILE_PATTERN.test(entry),
 	);
 	const states: CoderSettlementWalState[] = [];
+	// Resolved at most once per listing, and only when a claim needs it.
+	let ttlResolved = false;
+	let ttlMs: number | null = null;
+	let quietMs = CODER_LIVENESS_QUIET_MS;
 	for (const entry of matching.sort().slice(0, MAX_SETTLEMENT_WAL_SCAN)) {
 		const taskId = entry.slice(0, -'.json'.length);
 		try {
 			const wal = await readWal(walPath(directory, taskId), taskId);
 			if (wal === null) continue;
+			const claimed = liveDispatches.has(
+				dispatchKey(directory, taskId, wal.transitionId),
+			);
+			if (claimed && !ttlResolved) {
+				ttlMs = _internals.resolveDispatchStaleTtlMs(directory);
+				quietMs = _internals.resolveLivenessQuietMs(directory);
+				ttlResolved = true;
+			}
+			const pastTtl =
+				claimed && staleClaimAgeMs(wal.recordedAt, ttlMs) !== null;
+			// Same liveness guard as recoverCoderSettlement: a vetoed claim is
+			// still owned in process (so --force applies to it), not stale.
+			const liveCoder =
+				pastTtl && ttlMs !== null
+					? _internals.findLiveCoderActivity(ttlMs, quietMs)
+					: null;
+			const staleClaim = pastTtl && liveCoder === null;
 			states.push({
 				taskId,
 				state: wal.state,
@@ -1684,9 +2517,15 @@ export async function listCoderSettlementWalStates(
 				accepted: wal.accepted === true ? true : undefined,
 				declaredFiles: wal.context?.declaredFiles ?? null,
 				expectedGeneration: wal.expectedGeneration,
-				ownedInProcess: liveDispatches.has(
-					dispatchKey(directory, taskId, wal.transitionId),
-				),
+				ownedInProcess: claimed && !staleClaim,
+				...(claimed
+					? { staleInProcessClaim: staleClaim, inProcessClaimTtlMs: ttlMs }
+					: {}),
+				...(liveCoder !== null
+					? {
+							staleReclaimVeto: describeLiveCoderActivity(liveCoder, quietMs),
+						}
+					: {}),
 				ownedByLiveForeignPid:
 					wal.processId !== process.pid && isProcessAlive(wal.processId),
 			});
@@ -1702,8 +2541,25 @@ export async function listCoderSettlementWalStates(
 	return { states, truncated: matching.length > MAX_SETTLEMENT_WAL_SCAN };
 }
 
+/**
+ * How an in-process ownership claim was released before recovery:
+ * `operator-force` — /swarm recover --force or /swarm reset-session asserted
+ * no coder is running; `stale-ttl` — the claim's WAL was past the stale TTL
+ * and recoverCoderSettlement reclaimed it without --force when that recovery
+ * ran (#4199; there is no timer).
+ */
+export type CoderDispatchReleaseMode = 'operator-force' | 'stale-ttl';
+
 export type StaleSettlementRecoveryOutcome =
-	| { taskId: string; outcome: 'recovered'; accepted: boolean; forced: boolean }
+	| {
+			taskId: string;
+			outcome: 'recovered';
+			accepted: boolean;
+			/** An in-process ownership release was necessary (see releaseMode). */
+			forced: boolean;
+			/** Present exactly when `forced` is true. */
+			releaseMode?: CoderDispatchReleaseMode;
+	  }
 	| {
 			taskId: string;
 			outcome: 'already_terminal';
@@ -1713,6 +2569,13 @@ export type StaleSettlementRecoveryOutcome =
 			taskId: string;
 			outcome: 'owned_in_process';
 			transitionId: string;
+			/**
+			 * Stale-claim TTL in ms after which recovery reclaims this claim
+			 * without --force, or `null` when automatic reclaim is disabled.
+			 */
+			staleTtlMs: number | null;
+			/** The claim is past the TTL but a live coder vetoes the reclaim. */
+			staleReclaimVeto?: string;
 	  }
 	| {
 			taskId: string;
@@ -1731,8 +2594,13 @@ export type StaleSettlementRecoveryOutcome =
  * `force` releases THIS process's ownership registry keys before recovery.
  * That is safe only as an explicit operator assertion (human-only /swarm
  * recover --force, /swarm reset-session): if the dispatch was genuinely still
- * in flight, its late completion will fail settlement with
- * CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT against the already-recovered WAL.
+ * in flight, its late completion records nothing against the
+ * already-recovered WAL (see findLiveCoderActivity for the outcomes).
+ * Without `force`, a claim whose WAL is past the stale TTL (#4199: coder
+ * duration limit + margin, never when that limit is unbounded) is reclaimed
+ * by recoverCoderSettlement itself, which audits it as `mode: "stale-ttl"`,
+ * unless the liveness guard sees a coder session still active in this
+ * process (then it stays `owned_in_process`, with `staleReclaimVeto`).
  * A foreign live pid is NEVER forced — its dispatch lives in another process.
  */
 export async function recoverStaleCoderSettlements(
@@ -1770,12 +2638,18 @@ export async function recoverStaleCoderSettlements(
 			}
 			continue;
 		}
-		// Non-terminal (DISPATCHED/PREPARED).
+		// Non-terminal (DISPATCHED/PREPARED). A stale in-process claim
+		// (#4199) is not `ownedInProcess`: recoverCoderSettlement below
+		// reclaims and audits it as `stale-ttl`, so it needs no --force here.
 		if (entry.ownedInProcess && options?.force !== true) {
 			results.push({
 				taskId: entry.taskId,
 				outcome: 'owned_in_process',
 				transitionId: entry.transitionId ?? '',
+				staleTtlMs: entry.inProcessClaimTtlMs ?? null,
+				...(entry.staleReclaimVeto !== undefined
+					? { staleReclaimVeto: entry.staleReclaimVeto }
+					: {}),
 			});
 			continue;
 		}
@@ -1787,12 +2661,18 @@ export async function recoverStaleCoderSettlements(
 			});
 			continue;
 		}
-		const forced = entry.ownedInProcess && options?.force === true;
+		const operatorForced = entry.ownedInProcess && options?.force === true;
+		const releaseMode: CoderDispatchReleaseMode | undefined = operatorForced
+			? 'operator-force'
+			: entry.staleInProcessClaim === true
+				? 'stale-ttl'
+				: undefined;
+		const forced = releaseMode !== undefined;
 		// `force` is established at this ownership-release layer only —
-		// recoverCoderSettlement below is the normal recovery path; `forced`
-		// in the result reports that a release was necessary, not that the
-		// caller passed --force.
-		if (forced && entry.transitionId) {
+		// recoverCoderSettlement below is the normal recovery path (and the
+		// single stale-ttl reclaim point); `forced` in the result reports that
+		// a release was necessary, `releaseMode` which kind.
+		if (operatorForced && entry.transitionId) {
 			releaseCoderDispatchOwnership(
 				directory,
 				entry.taskId,
@@ -1806,7 +2686,11 @@ export async function recoverStaleCoderSettlements(
 					transitionId: entry.transitionId,
 					actor: 'swarm-recovery',
 				},
-				{ forced: true, stage: 'ownership-release' },
+				{
+					forced: true,
+					stage: 'ownership-release',
+					mode: 'operator-force',
+				},
 			);
 		}
 		try {
@@ -1856,6 +2740,7 @@ export async function recoverStaleCoderSettlements(
 				},
 				{
 					forced,
+					...(releaseMode ? { releaseMode } : {}),
 					accepted: recovered.accepted,
 					// Issue #2665: the recovered receipt names its predecessor —
 					// the wedged dispatch's transition, its pre-recovery state,
@@ -1873,6 +2758,7 @@ export async function recoverStaleCoderSettlements(
 				outcome: 'recovered',
 				accepted: recovered.accepted,
 				forced,
+				...(releaseMode ? { releaseMode } : {}),
 			});
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
@@ -1903,6 +2789,23 @@ export async function recoverStaleCoderSettlements(
 
 export const _internals = {
 	liveDispatches,
+	// Test seam: ownership key shape (canonical root key, not the raw
+	// directory string) so assertions stay independent of path resolution.
+	dispatchKey,
+	// Test seams for the #4199 stale in-process reclaim: the clock every TTL
+	// comparison reads, and the per-project TTL resolver (config-derived;
+	// tests inject a fixed TTL or null instead of reading real config).
+	now: (): number => Date.now(),
+	resolveDispatchStaleTtlMs: resolveCoderDispatchStaleTtlMs,
+	// The liveness quiet period for a claim (#4200 round 10: from the coder
+	// idle timeout; round 11: the longest of every registered root), and its
+	// pure derivation from the guardrails config. Both resolvers read
+	// resolveStaleClaimPolicy, so recovery and the listing agree.
+	resolveLivenessQuietMs: resolveCoderLivenessQuietMs,
+	computeCoderLivenessQuietMs,
+	// Liveness guard (#4200 review R1); a seam so mutants and tests reach it.
+	findLiveCoderActivity,
+	staleTtlByRoot,
 	withSettlementArtifactLifecycle,
 	validateSettlementLane,
 	// Test seam: owner cleanup is a mutation boundary whose failure must leave

@@ -87,6 +87,84 @@ describe('classifySettlementWalState (issue #2665)', () => {
 		expect(status.explanation).toContain('in flight, in this process');
 	});
 
+	test('#4199: a fresh in-process claim names when the stale reclaim applies', () => {
+		const withTtl = classifySettlementWalState(
+			walEntry({
+				ownedInProcess: true,
+				staleInProcessClaim: false,
+				inProcessClaimTtlMs: 120 * 60_000,
+			}),
+			null,
+		);
+		expect(withTtl.category).toBe('ambiguous');
+		expect(withTtl.explanation).toContain(
+			'the next recovery of this task reclaims it without --force once the WAL is older than 120 minutes',
+		);
+		const disabled = classifySettlementWalState(
+			walEntry({
+				ownedInProcess: true,
+				staleInProcessClaim: false,
+				inProcessClaimTtlMs: null,
+			}),
+			null,
+		);
+		expect(disabled.category).toBe('ambiguous');
+		expect(disabled.explanation).toContain('stale reclaim is disabled');
+	});
+
+	test('#4199: a stale in-process claim classifies as stale (recover reclaims it without --force)', () => {
+		const status = classifySettlementWalState(
+			walEntry({
+				ownedInProcess: false,
+				staleInProcessClaim: true,
+				inProcessClaimTtlMs: 120 * 60_000,
+				transitionId: 'coder:stale-claim',
+			}),
+			null,
+		);
+		expect(status.category).toBe('stale');
+		expect(status.repairAllowed).toBe(true);
+		expect(status.explanation).toContain(
+			'in-process ownership claim is older than the stale-claim TTL',
+		);
+		expect(status.explanation).not.toContain('owning process is gone');
+		expect(status.suggestedNextCommand).toBe('/swarm recover 1.1');
+	});
+
+	test('#4200 NF4: a WAL owned by this live process with its claim already released is not described as a dead owner', () => {
+		const released = classifySettlementWalState(
+			walEntry({ processId: process.pid, ownedInProcess: false }),
+			null,
+		);
+		expect(released.category).toBe('stale');
+		expect(released.explanation).toContain(
+			'owner is this process but whose in-process claim was already released',
+		);
+		expect(released.explanation).not.toContain('owning process is gone');
+		const dead = classifySettlementWalState(
+			walEntry({ processId: process.pid + 1, ownedInProcess: false }),
+			null,
+		);
+		expect(dead.explanation).toContain('owning process is gone');
+		expect(dead.explanation).not.toContain('already released');
+	});
+
+	test('#4200 review R1: no stale branch claims CODER_DISPATCH_IN_PROGRESS; each names the recovery a tool call runs first', () => {
+		const branches = [
+			walEntry({ ownedInProcess: false, staleInProcessClaim: true }),
+			walEntry({ processId: process.pid, ownedInProcess: false }),
+			walEntry({ processId: process.pid + 1, ownedInProcess: false }),
+		];
+		for (const entry of branches) {
+			const status = classifySettlementWalState(entry, null);
+			expect(status.category).toBe('stale');
+			expect(status.explanation).not.toContain('CODER_DISPATCH_IN_PROGRESS');
+			expect(status.explanation).toContain(
+				'— any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first; that call fails only if the recovery cannot finish',
+			);
+		}
+	});
+
 	test('dead owner classifies as stale with repair allowed and identity retained', () => {
 		const status = classifySettlementWalState(
 			walEntry({

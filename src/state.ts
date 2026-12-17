@@ -417,6 +417,16 @@ export interface AgentSessionState {
 	lastToolCallTime: number;
 	/** Timestamp of most recent agent identity event (chat.message) */
 	lastAgentEventTime: number;
+	/**
+	 * Timestamp of this session's most recent tool completion of any outcome,
+	 * stamped by agent-activity's tool.execute.after just before it clears the
+	 * call's in-flight entry (#4200 round 14). It bridges the gap until
+	 * guardrails' later after-hook stamps the window's `lastSuccessTimeMs`, and
+	 * counts as activity for the idle-session sweep. Not persisted in the
+	 * snapshot: rehydration resets every session stamp to the rehydration
+	 * instant anyway.
+	 */
+	lastToolCompletionTime?: number;
 	/** Whether active delegation is in progress for this session */
 	delegationActive: boolean;
 	/** Reason the most recent non-architect agent was activated */
@@ -1314,8 +1324,25 @@ export function resetSwarmStatePreservingSingletons(): void {
  * considered stale and eligible for eviction (2 hours). Extracted to a single
  * constant so startAgentSession (eager eviction) and the opportunistic idle
  * sweep share one source of truth instead of duplicating the literal.
+ * Exported for the coder-settlement stale-claim policy (#4200 round 15): a
+ * liveness quiet period longer than this cannot be honoured, because the
+ * sweep drops the session the guard reads, so such a config turns automatic
+ * reclaim off.
  */
-const STALE_SESSION_TTL_MS = 7_200_000;
+export const STALE_SESSION_TTL_MS = 7_200_000;
+
+/**
+ * How long a tool call still in flight keeps its session from the idle sweep
+ * (#4200 round 14): 510 minutes, the longest stale-claim TTL any config can
+ * produce (the schema's largest coder max_duration_minutes, 480, plus the
+ * 30-minute margin of computeCoderDispatchStaleTtlMs). The coder-settlement
+ * liveness guard treats a call in flight for that long as dead, so the
+ * session it belongs to is kept at least as long as the guard counts the
+ * call. The bound matters: agent-activity's in-flight entries are cleared only
+ * by tool.execute.after, so a killed call's entry is never removed, and an
+ * unbounded exemption would keep its session forever (AGENTS.md invariant 8).
+ */
+export const STALE_SESSION_IN_FLIGHT_MAX_MS = (480 + 30) * 60_000;
 
 /** Match the Stage-B scope builder's hard file-count ceiling. */
 export const MAX_REVIEWER_SCOPE_GENERATION_FILES = 256;
@@ -2421,8 +2448,41 @@ const IDLE_SWEEP_COOLDOWN_MS = 60_000;
 let _lastIdleSweepAtMs = 0;
 
 /**
- * Evict every agent session whose last tool activity is older than
- * staleDurationMs, and drop the delegation chain and activeAgent entry keyed
+ * The newest activity stamp of a session for the idle sweep (#4200 round
+ * 14): `lastToolCallTime` (stamped when a tool call STARTS, and on every
+ * chat.message), `lastToolCompletionTime` (agent-activity, any outcome), and
+ * every invocation window's `lastSuccessTimeMs` (guardrails, on each
+ * completion it does not classify as a failure). Measuring from the start
+ * stamp alone dropped a coder 2 h after a long call started even when it had
+ * completed minutes before, taking guardrails' idle clock with it, so the
+ * coder-settlement liveness guard reclaimed a coder guardrails still treats
+ * as live. `lastAgentEventTime` is not needed: every writer of it runs
+ * ensureAgentSession, which sets `lastToolCallTime` to the same instant,
+ * first. A non-finite stamp is ignored; a non-finite `lastToolCallTime`
+ * with no other stamp keeps the pre-existing never-stale result.
+ */
+function newestSessionActivityMs(session: AgentSessionState): number {
+	let newest = session.lastToolCallTime;
+	const consider = (stamp: unknown): void => {
+		if (
+			typeof stamp === 'number' &&
+			Number.isFinite(stamp) &&
+			!(stamp <= newest)
+		)
+			newest = stamp;
+	};
+	consider(session.lastToolCompletionTime);
+	if (session.windows) {
+		for (const window of Object.values(session.windows))
+			consider(window?.lastSuccessTimeMs);
+	}
+	return newest;
+}
+
+/**
+ * Evict every agent session whose newest activity (newestSessionActivityMs)
+ * is older than staleDurationMs, unless it has a tool call in flight that
+ * started less than STALE_SESSION_IN_FLIGHT_MAX_MS ago, and drop the delegation chain and activeAgent entry keyed
  * by that same sessionID (both maps are keyed by sessionID — see
  * delegation-tracker.ts, which does `delegationChains.set(input.sessionID,
  * ...)` and `activeAgent.set(input.sessionID, ...)`). This is the single
@@ -2443,8 +2503,24 @@ export function sweepStaleSessions(
 	// Preserve the original strict-greater-than comparison so the existing
 	// eager-eviction behavior and tests are byte-for-byte unchanged.
 	const staleIds: string[] = [];
+	// #4200 round 14: one pass over the in-flight calls, so the sweep stays
+	// O(sessions + calls).
+	const newestInFlightStart = new Map<string, number>();
+	for (const call of swarmState.activeToolCalls.values()) {
+		const started = call.startTime;
+		if (typeof started !== 'number' || !Number.isFinite(started)) continue;
+		const known = newestInFlightStart.get(call.sessionID);
+		if (known === undefined || started > known)
+			newestInFlightStart.set(call.sessionID, started);
+	}
 	for (const [id, session] of swarmState.agentSessions) {
-		if (now - session.lastToolCallTime > staleDurationMs) {
+		const inFlightStart = newestInFlightStart.get(id);
+		if (
+			inFlightStart !== undefined &&
+			now - inFlightStart < STALE_SESSION_IN_FLIGHT_MAX_MS
+		)
+			continue;
+		if (now - newestSessionActivityMs(session) > staleDurationMs) {
 			if (
 				directory &&
 				isSnapshotSessionOwnedLocally(id) &&
@@ -2508,7 +2584,11 @@ export function sweepStaleSessions(
 		// Do not "fix" the edge by skipping sessions with pending
 		// pendingToolExecutions: those entries are shell-only and carry no
 		// timestamp, so an interrupted turn would make its session permanently
-		// unevictable — a worse leak than the one this pass closes.
+		// unevictable — a worse leak than the one this pass closes. The
+		// in-flight exemption above (#4200 round 14) differs: activeToolCalls
+		// entries carry their start time, and the exemption lapses
+		// STALE_SESSION_IN_FLIGHT_MAX_MS after it, so a killed call's entry
+		// (never cleared) delays its session's eviction by a bounded time only.
 		swarmState.activeAgent.delete(id);
 		// #3320 review round: the primary-owner record is session-keyed like the
 		// maps above — sweep it in the same pass so owner entries cannot outlive

@@ -56,6 +56,7 @@ function buildFullSessionState(): AgentSessionState {
 		agentName: 'architect',
 		lastToolCallTime: 1700_000_000_000,
 		lastAgentEventTime: 1700_000_000_001,
+		lastToolCompletionTime: 1700_000_000_002,
 		delegationActive: true,
 		lastDelegationReason:
 			'phase_task' as AgentSessionState['lastDelegationReason'],
