@@ -317,10 +317,11 @@ guard, so the session cannot progress on its own.
 
 - `/swarm recover [task_id]` — settles stale records whose owning process is
   gone, and reclaims an ownership key still held by the current process once
-  its record is older than the stale-claim TTL (issue #4199: the coder
-  `max_duration_minutes` plus 30 minutes, at least 2 hours, from the config
-  loaded at plugin startup; kept while a coder session in this process has
-  a tool call in flight that started less than one claim TTL ago, or
+  its record is older than the stale-claim TTL (issue #4199: the longest
+  coder `max_duration_minutes` of every project and worktree lane loaded in
+  the process plus 30 minutes, at least 2 hours, from the config loaded at
+  plugin startup; kept while a coder session in this process has a tool
+  call in flight younger than that TTL, or
   activity within the liveness quiet period, the longest coder
   `idle_timeout_minutes` of every project and worktree lane loaded in the
   process and at least 30 minutes; off when that limit is `0`, guardrails

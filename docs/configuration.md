@@ -1459,18 +1459,23 @@ roles without one.
 
 The coder duration also bounds coder-settlement recovery (issue #4199): an
 in-process coder dispatch claim is reclaimed without `--force`, by the next
-recovery of that task, once its settlement record is older than the longest
-coder-role `max_duration_minutes` plus 30 minutes (at least 2 hours), and no
-coder session in that process has a tool call in flight that started less
-than one claim TTL ago, or activity within the liveness quiet period: the
+recovery of that task, once its settlement record is older than the stale-claim TTL: the longest
+coder-role `max_duration_minutes` of every project and worktree lane loaded
+in that process plus 30 minutes (at least 2 hours). No coder session in that
+process may have a tool call in flight younger than that TTL, or activity
+within the liveness quiet period: the
 longest coder-role `idle_timeout_minutes` (60 by default) of every project
 and worktree lane loaded in that process, at least 30 minutes, so a coder
 that guardrails still treats as live is not reclaimed, except a single tool
-call older than one TTL, which guardrails cannot trip until that call
+call older than that TTL, which guardrails cannot trip until that call
 returns. Setting any coder-role `max_duration_minutes` to `0`,
 `guardrails.enabled` to `false`, or `hooks.agent_activity` to `false` turns
 that reclaim off, and it does so for every claim in the process when any
-project or worktree lane loaded there sets it. `idle_timeout_minutes` has no disabled value (the schema
+project or worktree lane loaded there sets it. Each worktree-lane dispatch
+registers its own lane's settings, and every registration persists until
+OpenCode restarts, even after that project or lane is closed. A lane whose
+plugin init never registered has no hooks, so its coder is invisible to both
+the guard and the reclaim policy. `idle_timeout_minutes` has no disabled value (the schema
 requires 5 to 240); a coder idle timeout that is not a positive finite
 number, which only a programmatically built config can carry, also turns
 the reclaim off rather than presuming the coder idle. Like the duration limit itself, the value is

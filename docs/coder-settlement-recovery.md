@@ -99,9 +99,10 @@ operator ran `/swarm recover <task-id> --force`.
 The claim is now reclaimed without `--force` when two checks pass:
 
 - **Age heuristic:** the WAL's `recordedAt` (written once, at dispatch) is
-  older than the stale-claim TTL.
+  older than the stale-claim TTL: the longest TTL registered by any project
+  or worktree lane loaded in this process (see below).
 - **Liveness guard:** no coder session in this OpenCode process has a tool
-  call in flight that started less than one TTL ago, or any activity (a tool
+  call in flight younger than that TTL, or any activity (a tool
   call or an agent message) within the liveness quiet period: the longest
   coder `idle_timeout_minutes` (60 minutes by default) of every project and
   worktree lane loaded in this process, at least 30 minutes. A worktree
@@ -110,7 +111,7 @@ The claim is now reclaimed without `--force` when two checks pass:
   project sets a shorter one. A coder that guardrails still treats as live
   (quiet for less than its idle timeout, for example during a provider
   backoff or a long generation) is therefore not reclaimed, except a single
-  tool call older than one TTL, which guardrails cannot trip until that
+  tool call older than that TTL, which guardrails cannot trip until that
   call returns (see below). `idle_timeout_minutes` has no
   disabled value (the schema requires 5 to 240); a coder idle timeout that
   is not a positive finite number, which only a programmatically built
@@ -152,10 +153,13 @@ task: any tool call that names the task (a dispatch retry,
   message can hand a coder's session back to the architect, and its later
   calls are then recorded as the architect's. A call recorded as another
   agent's, on a session that never ran a coder, does not count.
-- A tool call in flight keeps the claim for at most one TTL. Only the call's
-  completion clears it, and a killed or aborted coder may never complete, so
-  an unbounded in-flight check would bring the wedge back. The trade-off: a
-  single tool call that runs longer than the whole TTL is treated as dead.
+- A tool call in flight keeps the claim for at most the stale-claim TTL, the
+  longest one registered in this process, so a lane coder whose own
+  `max_duration_minutes` is longer keeps the claim for that lane's TTL. Only
+  the call's completion clears it, and a killed or aborted coder may never
+  complete, so an unbounded in-flight check would bring the wedge back. The
+  trade-off: a single tool call that runs longer than that TTL is treated as
+  dead.
   See the next point for what happens if it finishes after all.
 - A completion that arrives after its claim was reclaimed (or released with
   `--force`) records nothing. The settlement is already recovered and its
@@ -183,7 +187,7 @@ task: any tool call that names the task (a dispatch retry,
   this task's claim, because the guard cannot tell whose coder a session is.
   The claim is then reclaimed only once every coder session in the process
   has been quiet for the quiet period (and no coder tool call younger than
-  one TTL is in flight). That window grows with `idle_timeout_minutes`, up
+  the stale-claim TTL is in flight). That window grows with `idle_timeout_minutes`, up
   to 240 minutes. A coder of an unrelated project, or a restored snapshot
   (which counts every restored session as just active), does the same. When
   the session the message names belongs to another task, `/swarm recover
@@ -192,7 +196,7 @@ task: any tool call that names the task (a dispatch retry,
   agent is a coder, or when it ran a coder before (its invocation history),
   but the history counts only while the session has been active within
   the quiet period. For a tool call in flight, the history counts however quiet
-  the session is, because one TTL already bounds the call. A session that
+  the session is, because the stale-claim TTL already bounds the call. A session that
   once ran a coder therefore keeps a claim while any of its tool calls is in
   flight, and `--force` is the release when that session is not this task's
   coder.
@@ -201,11 +205,21 @@ task: any tool call that names the task (a dispatch retry,
   enforced with. Editing the config file mid-session changes neither until
   OpenCode restarts. A re-initialised plugin in the same process keeps the
   longer TTL and the longer quiet period (or no reclaim at all, if either
-  registration turned it off). The process keeps at most 256 project and
-  lane registrations; when one more registers, the oldest is dropped (its
-  own claims then have no automatic reclaim), and its quiet period and any
-  "off" setting carry over to the newcomer's registration, so dropping it
-  never loosens the reclaim for the others.
+  registration turned it off).
+- Each project and each worktree-lane dispatch registers its own TTL and
+  quiet period at plugin startup (a lane is its own plugin instance), and a
+  registration persists until OpenCode restarts, even after that project or
+  lane is closed. A lane whose plugin init never registered has no hooks, so
+  its coder is invisible to both the guard and the reclaim policy. A
+  registration that fails turns automatic reclaim off for every claim until
+  OpenCode restarts.
+- The process keeps at most 256 project and lane registrations. When one
+  more registers, the oldest registration whose project holds no live claim
+  is dropped (a project also becomes the newest registration whenever it
+  claims a coder dispatch); a dropped project's own claims then have no
+  automatic reclaim. Its TTL, its quiet period and any "off" setting carry
+  over to the newcomer's registration, so dropping it never loosens the
+  reclaim for the others.
 - If any config file, project or user-level, exists but cannot be loaded
   (unreadable, not a regular file, over 100 KB, invalid JSON, or not a JSON
   object), the loader resets the whole `guardrails` block to the defaults

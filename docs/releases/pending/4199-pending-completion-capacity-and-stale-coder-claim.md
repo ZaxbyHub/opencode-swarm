@@ -24,24 +24,30 @@ Fixes #4199. Two linked wedges are closed.
   `--force` by the next recovery of that task, once two checks pass:
   - its settlement WAL is older than the stale-claim TTL, an age heuristic:
     the larger of 2 hours and the longest coder `guardrails`
-    `max_duration_minutes` plus 30 minutes (2 hours with the default
-    45-minute coder limit);
+    `max_duration_minutes` of every project and worktree lane loaded in that
+    process plus 30 minutes (2 hours with the default 45-minute coder
+    limit);
   - no coder session in that OpenCode process, including a worktree-lane
-    coder, has a tool call in flight that started less than one TTL ago, or
+    coder, has a tool call in flight younger than that TTL, or
     any activity within the liveness quiet period: the longest coder
     `guardrails` `idle_timeout_minutes` (60 minutes by default) of every
     project and worktree lane loaded in that process (a lane runs under its
     own config), at least 30 minutes. A coder that guardrails still treats
     as live is therefore not reclaimed, except a single tool call older than
-    one TTL, which guardrails cannot trip until that call returns. This
+    that TTL, which guardrails cannot trip until that call returns. This
     liveness guard matters because
     the duration limit restarts with each invocation window and is checked
     only at the next tool call, so it does not bound a live coder. A claim
     the guard keeps still fails with `CODER_DISPATCH_IN_PROGRESS`, and the
     message names the active coder session, which may be another task's.
-- A tool call in flight keeps the claim for at most one TTL, because a
-  killed coder's call may never complete. A single tool call that runs
-  longer than the whole TTL is therefore treated as dead.
+- A tool call in flight keeps the claim for at most the longest stale-claim
+  TTL registered in that process, because a killed coder's call may never
+  complete. A single tool call that runs longer than that TTL is therefore
+  treated as dead.
+- Each worktree-lane dispatch registers its own lane's guardrails, and every
+  registration persists until OpenCode restarts, even after that project or
+  lane is closed. A lane whose plugin init never registered has no hooks, so
+  its coder is invisible to both the guard and the reclaim policy.
 - A completion that arrives after the reclaim (or after `--force`) records
   nothing; the settlement stays as recovered. It silently replays, or fails
   with `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`,
@@ -61,7 +67,9 @@ Fixes #4199. Two linked wedges are closed.
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);
   - `guardrails.enabled` is `false`;
   - `hooks.agent_activity` is `false` (the guard cannot see tool calls in
-    flight).
+    flight);
+  - a plugin instance in the process failed to register its settings (until
+    OpenCode restarts).
 - The TTL comes from the guardrails config the plugin loaded at startup, the
   same one the duration limit is enforced with, so a mid-session config edit
   changes neither until OpenCode restarts.
