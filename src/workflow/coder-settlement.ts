@@ -281,6 +281,11 @@ function newestFiniteStamp(...stamps: Array<number | undefined>): number {
 	return newest;
 }
 
+/** The session ran a coder at least once (its invocation history). */
+function hasCoderHistory(session: AgentSessionState | undefined): boolean {
+	return (session?.lastInvocationIdByAgent?.coder ?? 0) > 0;
+}
+
 function isCoderSession(
 	sessionId: string,
 	session: AgentSessionState | undefined,
@@ -296,8 +301,12 @@ function isCoderSession(
 	// active (#4200 round 6): the history never expires, and any session the
 	// delegation tracker ever switched to coder carries it. A session that
 	// was once a coder therefore still counts while it stays active; that
-	// residual over-veto falls back to --force.
-	if ((session?.lastInvocationIdByAgent?.coder ?? 0) <= 0) return false;
+	// residual over-veto falls back to --force. (An in-flight call is judged
+	// by hasCoderHistory instead, without this bound: its own window is the
+	// TTL.) In production the agent-activity hook records agentRole on every
+	// in-flight entry (index.ts runs it before the guardrails hook), so the
+	// unrecorded-entry fallback that reaches this bound is not hit there.
+	if (!hasCoderHistory(session)) return false;
 	const lastActivity = newestFiniteStamp(
 		session?.lastToolCallTime,
 		session?.lastAgentEventTime,
@@ -319,10 +328,14 @@ function isCoderSession(
  *   keyed to its lane path, so a project filter would drop it.
  * - An in-flight call counts as a coder's when the agent the hook recorded
  *   at tool.execute.before (`agentRole`) is a coder, so a session swept and
- *   re-bootstrapped under another agent mid-call still counts. A recorded
- *   agent is trusted over the session's state (#4200 round 6); only an entry
- *   with no recorded agent falls back to the session: a coder session now,
- *   or no session known at all.
+ *   re-bootstrapped under another agent mid-call still counts, or when its
+ *   session ever ran a coder (invocation history, #4200 round 7): an
+ *   agent-less chat.message re-owns a coder child to the architect, and
+ *   its later calls then record 'architect'. Otherwise a recorded agent is
+ *   trusted over the session's state (#4200 round 6): a recorded
+ *   non-coder on a session with no coder history does not count. Only an
+ *   entry with no recorded agent falls back to the session: a coder session
+ *   now, or no session known at all.
  * - `inFlightWindowMs` is the claim's own stale TTL: toolAfter is the only
  *   thing that clears an entry, and a killed or aborted coder may never fire
  *   it, so an unbounded in-flight veto would wedge the claim again (#4199).
@@ -356,9 +369,10 @@ function findLiveCoderActivity(
 				session === undefined && !swarmState.activeAgent.has(call.sessionID);
 			const agentRole = (call as InFlightToolCallEntry).agentRole;
 			if (
-				agentRole !== undefined
-					? isCoderName(agentRole)
-					: unknownSession || isCoderSession(call.sessionID, session, nowMs)
+				isCoderName(agentRole) ||
+				hasCoderHistory(session) ||
+				(agentRole === undefined &&
+					(unknownSession || isCoderSession(call.sessionID, session, nowMs)))
 			) {
 				return {
 					sessionId: call.sessionID,
@@ -1137,6 +1151,14 @@ export async function abortCoderSettlementIfDoomed(options: {
 		: 'not-doomed';
 }
 
+/** How a failed coder settle was superseded; see below. */
+export interface SupersededCoderCompletion {
+	/** The WAL now belongs to another transition (the task was dispatched again). */
+	replaced: boolean;
+	/** Operator-facing clause, for example "its settlement WAL is already COMMITTED (accepted false)". */
+	detail: string;
+}
+
 /**
  * Why a failed coder settle has nothing fenced (#4200 round 6): this
  * transition's WAL is already COMMITTED (typically settled by a stale-ttl
@@ -1149,7 +1171,7 @@ export async function describeSupersededCoderCompletion(options: {
 	directory: string;
 	taskId: string;
 	transitionId: string;
-}): Promise<string | null> {
+}): Promise<SupersededCoderCompletion | null> {
 	let wal: CoderSettlementWal | null;
 	try {
 		wal = await readWal(
@@ -1161,10 +1183,16 @@ export async function describeSupersededCoderCompletion(options: {
 	}
 	if (wal === null || wal.state === 'ABORTED') return null;
 	if (wal.transitionId !== options.transitionId) {
-		return `its settlement WAL now belongs to transition ${wal.transitionId} (state ${wal.state})`;
+		return {
+			replaced: true,
+			detail: `its settlement WAL now belongs to transition ${wal.transitionId} (state ${wal.state})`,
+		};
 	}
 	return wal.state === 'COMMITTED'
-		? `its settlement WAL is already COMMITTED (accepted ${wal.accepted === true})`
+		? {
+				replaced: false,
+				detail: `its settlement WAL is already COMMITTED (accepted ${wal.accepted === true})`,
+			}
 		: null;
 }
 

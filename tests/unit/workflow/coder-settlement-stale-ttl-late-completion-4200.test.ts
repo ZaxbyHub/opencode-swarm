@@ -256,13 +256,15 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 			transitionId: 'coder:again',
 			state: 'DISPATCHED',
 		});
+		// #4200 round 7 (L2): after a re-dispatch on the shared root, later edits
+		// can land in the new dispatch's baseline diff.
 		expect(
 			advisories.filter((message) =>
-				message.startsWith(
-					'CODER_SETTLEMENT_ALREADY_SETTLED: task 1.1 dispatch late failed to settle (CODER_SETTLEMENT_WAL_REPLACED), but its settlement WAL now belongs to transition coder:again (state DISPATCHED)',
-				),
+				message.startsWith('CODER_SETTLEMENT_ALREADY_SETTLED:'),
 			),
-		).toHaveLength(1);
+		).toEqual([
+			"CODER_SETTLEMENT_ALREADY_SETTLED: task 1.1 dispatch late failed to settle (CODER_SETTLEMENT_WAL_REPLACED), but its settlement WAL now belongs to transition coder:again (state DISPATCHED), so nothing is fenced for this dispatch. If it was reclaimed as stale or recovered before it completed, changes the coder made after that may be attributed to the task's new dispatch, or to nothing, and a worktree lane's checkout may already be removed: review the working tree before continuing.",
+		]);
 		expect(
 			advisories.some((message) =>
 				message.includes('CODER_SETTLEMENT_DURABILITY_FAILURE'),
@@ -347,13 +349,16 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 			describeSupersededCoderCompletion({ directory, taskId, transitionId });
 		expect(await ask('9.9', 'coder:late')).toBeNull();
 		expect(await ask('1.1', 'coder:late')).toBeNull();
-		expect(await ask('1.1', 'coder:other')).toBe(
-			'its settlement WAL now belongs to transition coder:late (state DISPATCHED)',
-		);
+		expect(await ask('1.1', 'coder:other')).toEqual({
+			replaced: true,
+			detail:
+				'its settlement WAL now belongs to transition coder:late (state DISPATCHED)',
+		});
 		await recoverCoderSettlement(directory, '1.1');
-		expect(await ask('1.1', 'coder:late')).toBe(
-			'its settlement WAL is already COMMITTED (accepted false)',
-		);
+		expect(await ask('1.1', 'coder:late')).toEqual({
+			replaced: false,
+			detail: 'its settlement WAL is already COMMITTED (accepted false)',
+		});
 		fs.writeFileSync(walFile(directory), '{not json');
 		expect(await ask('1.1', 'coder:late')).toBeNull();
 	});
@@ -418,12 +423,23 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 		expect(claimHeld()).toBe(true);
 	});
 
-	test('a session that only ran a coder before, quiet for 30 minutes, no longer vetoes', async () => {
+	test('a session that only ran a coder before, quiet for 30 minutes, no longer vetoes by its activity', async () => {
 		const s = session('history', 'architect', 30 * MIN);
 		s.lastInvocationIdByAgent = { coder: 1 };
-		inFlight('history', 5 * MIN);
 		expect(await recoveryError()).toBe('');
 		expect(claimHeld()).toBe(false);
+	});
+
+	// #4200 round 7 (N1), flipped from round 6: an in-flight call of a session
+	// with coder history vetoes however quiet the session is; the TTL bounds it.
+	test('an in-flight call of a session that only ran a coder before vetoes however quiet the session is', async () => {
+		const s = session('history', 'architect', 3 * 60 * MIN);
+		s.lastInvocationIdByAgent = { coder: 1 };
+		inFlight('history', 5 * MIN);
+		expect(await recoveryError()).toContain(
+			'coder session history (not necessarily',
+		);
+		expect(claimHeld()).toBe(true);
 	});
 
 	test('a session that is a coder now vetoes in flight however long it has been quiet', async () => {

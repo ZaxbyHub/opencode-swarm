@@ -43,7 +43,8 @@ Fixes #4199. Two linked wedges are closed.
   (a worktree lane's checkout is already removed). The architect then gets a
   new `CODER_SETTLEMENT_ALREADY_SETTLED` advisory instead of the misleading
   `CODER_SETTLEMENT_DURABILITY_FAILURE` "remains fenced" one. Changes made
-  after the reclaim are not attributed to the task.
+  after the reclaim are not attributed to the task, or, if the task was
+  dispatched again, may be attributed to that new dispatch.
 - Automatic reclaim is **off** in these cases, and only `--force` releases
   the claim:
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);

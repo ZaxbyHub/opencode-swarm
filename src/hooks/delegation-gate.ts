@@ -9118,7 +9118,8 @@ export function createDelegationGateHook(
 								// evidence landed if this call itself failed mid-commit.
 								const errMessage =
 									err instanceof Error ? err.message : String(err);
-								let superseded: string | null = null;
+								let superseded: { replaced: boolean; detail: string } | null =
+									null;
 								if (
 									coderSettleTaskId &&
 									!coderSettlementCommitted &&
@@ -9144,7 +9145,7 @@ export function createDelegationGateHook(
 								pushAdvisory(
 									session,
 									superseded !== null
-										? `CODER_SETTLEMENT_ALREADY_SETTLED: task ${coderSettleTaskId} dispatch ${input.callID} failed to settle (${errMessage}), but ${superseded}, so nothing is fenced for this dispatch. If it was reclaimed as stale or recovered before it completed, changes the coder made after that are not attributed to the task and a worktree lane's checkout may already be removed: review the working tree before continuing.`
+										? `CODER_SETTLEMENT_ALREADY_SETTLED: task ${coderSettleTaskId} dispatch ${input.callID} failed to settle (${errMessage}), but ${superseded.detail}, so nothing is fenced for this dispatch. If it was reclaimed as stale or recovered before it completed, changes the coder made after that ${superseded.replaced ? "may be attributed to the task's new dispatch, or to nothing," : 'are not attributed to the task'} and a worktree lane's checkout may already be removed: review the working tree before continuing.`
 										: `CODER_SETTLEMENT_DURABILITY_FAILURE: task output remains fenced until accepted-mutation evidence for call ${input.callID} is recovered.`,
 								);
 							}
