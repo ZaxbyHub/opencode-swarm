@@ -280,7 +280,7 @@ test('checkpoint omits a NEW-SURFACE frozen copy so its base leg sees the missin
 			'## Acceptance checks',
 			'| AC | class | check | argv | expect | pre-fix | post-fix | notes |',
 			'| AC1 | DISCRIMINATING | C1 | bash "driver one.sh" | base-gap | RED | - | - |',
-			'| AC2 | NEW-SURFACE | C2 | bash driver-two.sh | No such file | ERROR | - | - |',
+			'| AC2 | NEW-SURFACE | C2 | bash driver-two.sh | base-gap | ERROR | - | - |',
 			'| AC3 | PRESERVING | C3 | bash preserving.sh | retained | GREEN | - | - |',
 			'',
 		].join('\n'),
