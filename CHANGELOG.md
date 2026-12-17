@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.207.16](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.15...v7.207.16) (2026-12-17)
+
+
+### Bug Fixes
+
+* **agent-activity:** guard context.md flush against concurrent edits (lost update) ([acb6198](https://github.com/ZaxbyHub/opencode-swarm/commit/acb6198b5dffb2d81042c98ebe438e6f3af63604))
+* **agent-activity:** skip non-regular context.md; pin guard ordering, ENOENT strictness and skip warnings ([#4209](https://github.com/ZaxbyHub/opencode-swarm/issues/4209)) ([b8eb734](https://github.com/ZaxbyHub/opencode-swarm/commit/b8eb734f33c09093df722e4be1bb0058173928cc))
+
 ## [7.207.15](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.14...v7.207.15) (2026-12-17)
 
 
