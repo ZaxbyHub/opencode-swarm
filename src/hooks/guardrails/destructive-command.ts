@@ -4709,12 +4709,22 @@ const DC_FOR_LOOP_REBINDING_WORD =
 	/(?<![\w.-])(?:eval|source|declare|typeset|local|alias|trap|enable|IFS)(?![\w-])|(?:^|[\s;&|])\.(?=[\s;&|]|$)/;
 /**
  * A word that can set a variable without naming it as `NAME=` (`read`,
- * `printf -v`, `export "$v=…"`, …). `for` assigns its variable again at
- * every iteration, so only a loop body holding one leaves the variable
- * unresolved; `export CI=true && for …` keeps it.
+ * `printf -v`, `wait -p`, `compgen -V`, `export "$v=…"`, …). `for` assigns
+ * its variable again at every iteration, so only a loop body holding one
+ * leaves the variable unresolved; `export CI=true && for …` keeps it. The
+ * body is read with its quotes removed, so `pr'i'ntf` is `printf`.
  */
 const DC_FOR_LOOP_BODY_REBINDING_WORD =
-	/(?<![\w.-])(?:export|readonly|let|read|mapfile|readarray|printf|getopts|unset)(?![\w-])/;
+	/(?<![\w.-])(?:export|readonly|let|read|mapfile|readarray|printf|getopts|unset|wait|compgen)(?![\w-])/;
+/**
+ * A loop variable name bash never assigns by itself: one with a lowercase
+ * letter. Every variable bash or its builtins set without being named
+ * (`_`, `BASH_REMATCH`, `PWD`, `OLDPWD`, `REPLY`, `OPTARG`, `OPTIND`,
+ * `MAPFILE`, `RANDOM`, `SECONDS`, `LINENO`, `PIPESTATUS`, `DIRSTACK`,
+ * `COPROC`, `COMP_*`, …) has none, so `for _ in build; do : x; run $_; done`
+ * leaves `_` unresolved: bash sets `$_` to `x` (PR #4160 round 10).
+ */
+const DC_FOR_LOOP_NAME = /^(?=[A-Za-z0-9_]*[a-z])[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
  * `source` with what bash does not run as command text blanked, character
@@ -4801,11 +4811,15 @@ function dcForLoopReadableText(
  * is resolvable, and the body statements they run. A variable is resolvable
  * when its list is plain literal words (no `$`, glob, brace, quote or
  * substitution), so the body runs once per word with `$NAME` / `${NAME}`
- * equal to it — and nothing else can change that: every use of the name in
- * the command is the loop head or a `$NAME` / `${NAME}` (outside single
- * quotes) inside that loop's body, the body holds no builtin that can
- * assign it indirectly ({@link DC_FOR_LOOP_BODY_REBINDING_WORD}), and the
- * command holds no escape, substitution, group, heredoc or
+ * equal to it. Nothing the reading can see changes it: the name is one bash
+ * never assigns by itself ({@link DC_FOR_LOOP_NAME}); every use of the name
+ * in the command is the loop head or a `$NAME` / `${NAME}` (outside single
+ * quotes) inside that loop's body; the body, read with its quotes removed,
+ * holds no builtin that can assign it without naming it as a word
+ * ({@link DC_FOR_LOOP_BODY_REBINDING_WORD}), no other `$` expansion, no
+ * glob, and no option word that ends in the name (`-vNAME`), so no builtin
+ * reached by another spelling can be handed the name; and the command holds
+ * no escape, substitution, group, heredoc or
  * {@link DC_FOR_LOOP_REBINDING_WORD}. Comments and one outer subshell pair
  * are read as blanks ({@link dcForLoopReadableText}); the name and
  * rebinding checks still read the text they blank, so a `$NAME` in a
@@ -4899,6 +4913,10 @@ function dcLiteralForLoopExpansion(
 		if (!nameToken?.word || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(nameToken.text))
 			continue;
 		const name = nameToken.text;
+		if (!DC_FOR_LOOP_NAME.test(name)) {
+			unresolvable.add(name);
+			continue;
+		}
 		let m = k + 2;
 		if (tokens[m]?.word !== true || tokens[m]?.text !== 'in') {
 			unresolvable.add(name);
@@ -4952,10 +4970,27 @@ function dcLiteralForLoopExpansion(
 			continue;
 		}
 		const bodyStart = (tokens[bodyFirst] as { start: number }).start;
+		// The body with its quotes removed: what each word is to bash.
+		const bodyWords = source
+			.slice(bodyStart, beforeDone.start)
+			.replace(/['"]/g, '');
+		const ownReference = new RegExp(
+			`\\$\\{${name}\\}|\\$${name}(?![A-Za-z0-9_])`,
+			'g',
+		);
 		if (
-			DC_FOR_LOOP_BODY_REBINDING_WORD.test(
-				source.slice(bodyStart, beforeDone.start),
-			)
+			DC_FOR_LOOP_BODY_REBINDING_WORD.test(bodyWords) ||
+			bodyWords.replace(ownReference, '').includes('$') ||
+			bodyWords
+				.split(/[\s;&|<>]+/)
+				.some(
+					(word) =>
+						/[*?]/.test(word) ||
+						(word.includes('[') && word !== '[' && word !== '[['),
+				) ||
+			new RegExp(
+				`(?:^|[\\s;&|<>])[-+][A-Za-z0-9_]*${name}(?=[\\s;&|<>]|$)`,
+			).test(bodyWords)
 		) {
 			unresolvable.add(name);
 			continue;

@@ -1239,7 +1239,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					.replace(/^eval(?:\s+--)?\s+["']?/, '')
 					.replace(/["']\s*$/, '')
 					.replace(/^\$\(\s*/, '')
-					.replace(/^\(\s*/, '');
+					.replace(/^[(\s]+/, '');
 				// `.replace(/\s*\)$/, '')` in one pass: the regex retried its
 				// blank run from every start, quadratic on a long run (`cmd `
 				// and 80,000 blanks took 9 s on the shell tool; PR #4160 round 7).
@@ -1284,22 +1284,67 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				// require a literal subcommand name.
 				const RUNNER_SHAPE =
 					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node|opencode-swarm)\b[^|;&]*?\brun\s+\$/i;
-				// A subcommand word that is exactly a literal `for` loop variable
-				// (`for c in build test; do npm run $c; done`) is resolved: the
-				// collector checks one body copy per list word, so the runner
-				// check reads it as a literal here (PR #4160 round 7b). The word ends
-				// at a blank or an operator (the cmd.exe statement reading keeps
-				// `npm run $c; done` whole). Any other `$` in that position stays
-				// unresolvable. Only a `$NAME` written in that position counts: the
-				// rewrite runs before the harvested assignments are applied, so
-				// `x=$c; bunx opencode-swarm run $x` stays unresolvable (its copies
-				// keep `run $x`).
+				// The other words that decide the human-only check (PR #4160
+				// round 10): a `$` after `opencode-swarm` before its `run` word
+				// (`bunx opencode-swarm $c acknowledge-spec-drift`), in the word
+				// after the subcommand (`run memory $x`, a two-word command), or
+				// in the package word of a runner whose subcommand is human-only
+				// (`bunx $p run acknowledge-spec-drift`). Each fails closed the way
+				// `run $c` does, whether or not a loop around it was read.
+				const SWARM_HEAD =
+					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node)\b[^|;&]*?\bopencode-swarm\b|opencode-swarm\b|[^|;&]*?\bcli[/\\]+index\.[mc]?(?:js|ts)\b)/i;
+				const RUNNER_HEAD =
+					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node)\b/i;
+				const isHumanOnly = (captured: string): boolean => {
+					const normalized = captured.trim().split(/\s+/).join(' ');
+					return (
+						HUMAN_ONLY_SWARM_SUBCOMMANDS.has(normalized) ||
+						HUMAN_ONLY_SWARM_SUBCOMMANDS.has(normalized.split(' ')[0] as string)
+					);
+				};
+				// Each scan below is linear: one head match, then index searches
+				// and one global match over the statement.
+				const decidingWordUnresolved = (variant: string): boolean => {
+					const end = variant.search(/[|;&]/);
+					const statement = end < 0 ? variant : variant.slice(0, end);
+					const head = statement.match(SWARM_HEAD);
+					if (head) {
+						const tail = statement.slice(head[0].length);
+						const run = /\brun\s+[A-Za-z0-9_-]+(\s+["']*\$)?/.exec(tail);
+						const dollar = tail.indexOf('$');
+						if (dollar >= 0 && (run === null || dollar < run.index))
+							return true;
+						if (run?.[1] !== undefined) return true;
+					}
+					const runner = statement.match(RUNNER_HEAD);
+					const dollar = runner ? statement.indexOf('$', runner[0].length) : -1;
+					if (dollar >= 0) {
+						for (const match of statement
+							.slice(dollar)
+							.matchAll(
+								/\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/g,
+							)) {
+							if (isHumanOnly(match[1] as string)) return true;
+						}
+					}
+					return false;
+				};
+				// A word that is exactly a literal `for` loop variable (`for c in
+				// build test; do npm run $c; done`) is resolved: the collector
+				// checks one body copy per list word, so these checks read it as a
+				// literal here (PR #4160 round 7b; any word since round 10). The
+				// word starts after a blank and ends at a blank or an operator (the
+				// cmd.exe statement reading keeps `npm run $c; done` whole). Any
+				// other `$` stays unresolvable. Only a `$NAME` written as a word
+				// counts: the rewrite runs before the harvested assignments are
+				// applied, so `x=$c; bunx opencode-swarm run $x` stays unresolvable
+				// (its copies keep `run $x`).
 				const loopVars = collected.loopResolvedVars;
 				const resolveLoopWord = (input: string): string =>
 					loopVars.size === 0
 						? input
 						: input.replace(
-								/(\brun\s+)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=[\s;&|<>]|$)/g,
+								/(^|\s)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(?=[\s;&|<>]|$)/g,
 								(full: string, lead: string, braced?: string, bare?: string) =>
 									loopVars.has((braced ?? bare) as string)
 										? `${lead}loop-word`
@@ -1311,7 +1356,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 							resolveVars(resolveLoopWord(probe)),
 							dequote(resolveVars(resolveLoopWord(dequote(probe)))),
 						]) {
-					if (RUNNER_SHAPE.test(variant)) {
+					if (RUNNER_SHAPE.test(variant) || decidingWordUnresolved(variant)) {
 						throwDestructiveBlock(
 							'human-only swarm command',
 							'BLOCKED: "opencode-swarm run" invoked with an unresolvable shell variable or command substitution in the subcommand position. ' +
@@ -1777,10 +1822,14 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					/^\s*\[pscustomobject\]@\{/i.test(command) &&
 					/\|\s*(?:New-Item|ni)\b/i.test(command)
 				) {
+					// No raw text is passed: `command` is already normalized, and
+					// only text known to be the raw command may have its loop
+					// comments read (PR #4160 round 10). Every other use of the
+					// raw argument falls back to `command`, so the junction
+					// options are the same.
 					const options = dcCollectSegmentOccurrences(
 						command,
 						effectiveDirectory,
-						command,
 					).occurrences[0]?.junctionOptions;
 					if (
 						options?.pipedItemType &&

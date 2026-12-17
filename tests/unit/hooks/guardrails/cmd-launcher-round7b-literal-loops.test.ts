@@ -85,8 +85,14 @@ const ROWS: [string, string, RegExp?][] = [
 	['for s in a b; do bun run $s; done', 'AAAA|A'],
 	// main BBAA|B (the newline split left `npm run $c` alone), r6 BBAA|B
 	['for c in build test\ndo\n  npm run $c\ndone', 'AAAA|A'],
-	// the inner variable resolves; `$a` is not the subcommand: main AAAA|A
-	['for a in x; do for c in build; do npm run $c $a; done; done', 'AAAA|A'],
+	// main AAAA|A, rounds 7b to 9 AAAA|A: a body that expands a variable
+	// other than its own leaves the name unresolved since round 10
+	// (`$p -vc x` runs a builtin the reading cannot name)
+	[
+		'for a in x; do for c in build; do npm run $c $a; done; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
 	// main AAAA|A, r6 AAAA|A
 	['for cmd in start stop; do echo $cmd; done', 'AAAA|A'],
 

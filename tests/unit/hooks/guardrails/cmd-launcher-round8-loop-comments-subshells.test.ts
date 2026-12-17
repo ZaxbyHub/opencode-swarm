@@ -168,6 +168,53 @@ const ROWS: [string, string, RegExp?][] = [
 	['for c in build test; do npm run $c; done; arr=(a b)', 'BBBB|B'],
 ];
 
+/**
+ * Round-8 Stage B test-engineer pins: comment and subshell edges the round-8
+ * mutants survived, and the expansion bound at its exact edge.
+ */
+const L = 'for c in build test; do npm run $c; done';
+const WORD = 'w'.repeat(100);
+/** A body of exactly 16,384 characters after substitution at `exact(14)`. */
+const exact = (lit: number) =>
+	`for c in ${WORD}; do npm run ${Array(162).fill('$c').join(' ')}${lit ? ` ${'a'.repeat(lit)}` : ''}; done`;
+const big = (n: string) =>
+	`for ${n} in ${WORD}; do npm run ${Array(88).fill(`$${n}`).join(' ')}; done`;
+const TE8_ROWS: [string, string, RegExp?][] = [
+	[`#(x)\n${L}`, 'AAAA|A'],
+	[`echo a\n#(x)\n${L}`, 'AAAA|A'],
+	[`${L};#(x)`, 'AAAA|A'],
+	[`${L} &#(x)`, 'AAAA|A'],
+	[`${L} |#(x)\ncat`, 'AAAA|A'],
+	[`${L}; echo a=#"b`, 'BBBB|B'],
+	['for c in build test; do npm run $c -- "x #y"; done', 'AAAA|A'],
+	[`(#x\n${L})`, 'BBAA|B', UNRESOLVABLE],
+	[`if true; then (${L}); fi`, 'BBAA|B'],
+	[`(${L}) > out.log`, 'BBBB|B'],
+	[`(${L}) echo x`, 'BBBB|B'],
+	[`(echo x); (${L})`, 'BBAA|B', UNRESOLVABLE],
+	[`(${L}); (echo x)`, 'BBAA|B', UNRESOLVABLE],
+	[`x; (${L}`, 'BBBB|B'],
+	[`${L}; x=#(y)`, 'BBBB|B'],
+	[`${L}; echo a=#"(b)"`, 'BBAA|B', UNRESOLVABLE],
+	[`${L}; echo a=#'(b)'`, 'BBAA|B', UNRESOLVABLE],
+	[`${L}; (echo x`, 'BBBB|B'],
+	[`${L}; x=1 #(y`, 'AAAA|A'],
+	[`${L} # eval`, 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c # read\ndone', 'BBAA|B', UNRESOLVABLE],
+	[`${L} # {x}`, 'BBAA|B', UNRESOLVABLE],
+	[exact(14), 'AAAA|A'],
+	[exact(15), 'BBAA|B', UNRESOLVABLE],
+	[`${big('c')}; ${big('d')}`, 'BBAA|B', UNRESOLVABLE],
+];
+
+describe('round-8 test-engineer pins', () => {
+	for (const [command, verdict, reason] of TE8_ROWS) {
+		test(`${verdict}: ${JSON.stringify(command.slice(0, 90))}`, async () => {
+			await expectCells(command, verdict, reason);
+		});
+	}
+});
+
 describe('a literal for loop reads comments and one outer subshell', () => {
 	for (const [command, verdict, reason] of ROWS) {
 		test(`${verdict}: ${JSON.stringify(command)}`, async () => {
