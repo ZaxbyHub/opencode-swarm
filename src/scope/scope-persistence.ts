@@ -131,7 +131,10 @@ const DENY_LEDGER_ENTITY_KEY = 'deny-ledger';
  * Soft cap for TERMINAL entries: FIFO pruning skips entries already marked
  * rowLive without rechecking the row, so overshoot persists until the 24 h
  * deny-ledger TTL prunes them; any other backlog shrinks by up to 256 entries
- * per ledger write. Admission-pending entries are never evicted.
+ * per ledger write. Admission-pending entries are never evicted. The terminal
+ * sink never sets rowLive on the generation whose row it deletes in the same
+ * transaction, so a dead-row entry follows normal TTL/FIFO eviction — a stale
+ * marker can only come from an older plugin version's sink (version skew).
  */
 const MAX_DENY_LEDGER_TERMINAL_ENTRIES = 2048;
 const MAX_DENY_LEDGER_ROW_READS_PER_PRUNE = 256;
@@ -148,7 +151,9 @@ interface ScopeDenyLedgerEntry {
 	/**
 	 * Set by FIFO pruning when the denied scope-binding row is still live.
 	 * Later FIFO walks skip flagged entries without a row read; any writer that
-	 * rewrites the entry starts it unflagged. TTL pruning removes it normally.
+	 * rewrites the entry starts it unflagged, and the terminal sink's own
+	 * write never flags the generation whose row that transaction deletes
+	 * (the flag would outlive the row). TTL pruning removes it normally.
 	 * Optional so builds without this field ignore it.
 	 */
 	rowLive?: true;
@@ -297,6 +302,14 @@ function pruneDenyLedgerEntries(
 	directory: string,
 	entries: Record<string, ScopeDenyLedgerEntry>,
 	now: number,
+	/**
+	 * Generation whose row is being deleted by the caller's transaction.
+	 * Its entry is kept but never marked rowLive: the mark is meant to
+	 * protect an entry whose row still exists, and this row dies in the
+	 * same transaction — a marker set here would outlive the row and hold
+	 * the entry FIFO-protected until its 24 h TTL.
+	 */
+	retiringGenerationId?: string,
 ): Record<string, ScopeDenyLedgerEntry> {
 	const kept: Record<string, ScopeDenyLedgerEntry> = {};
 	let terminalCount = 0;
@@ -325,6 +338,13 @@ function pruneDenyLedgerEntries(
 			const entry = kept[generationId];
 			if (!entry || entry.kind !== 'terminal' || entry.rowLive === true)
 				continue;
+			// The row of this entry dies in the caller's transaction: keep
+			// the entry (it is the denial being recorded) but never mark it
+			// and never spend a row read on it — an unmarked entry whose row
+			// is still live (a failed delete that committed) is marked by the
+			// next prune before any eviction, and one whose row is gone is
+			// evictable under the normal dead-row semantics.
+			if (generationId === retiringGenerationId) continue;
 			rowReads += 1;
 			if (terminalDenyRowIsLive(directory, generationId)) {
 				kept[generationId] = { ...entry, rowLive: true };
@@ -345,6 +365,12 @@ function pruneDenyLedgerEntries(
 function writeDenyLedgerWithinTransaction(
 	directory: string,
 	mutate: (entries: Record<string, ScopeDenyLedgerEntry>) => void,
+	/**
+	 * A generation whose scope-binding row the caller's transaction is
+	 * deleting: the prune must keep its entry but never mark it rowLive
+	 * (the marker would outlive the row — see the terminal sink).
+	 */
+	retiringGenerationId?: string,
 ): ScopePersistenceFailure | null {
 	const { read, row } = readDenyLedgerWithRow(directory);
 	if (read.status === 'unreadable')
@@ -352,7 +378,12 @@ function writeDenyLedgerWithinTransaction(
 	const entries: Record<string, ScopeDenyLedgerEntry> =
 		read.status === 'valid' ? { ...read.ledger.entries } : {};
 	mutate(entries);
-	const pruned = pruneDenyLedgerEntries(directory, entries, Date.now());
+	const pruned = pruneDenyLedgerEntries(
+		directory,
+		entries,
+		Date.now(),
+		retiringGenerationId,
+	);
 	const payload = JSON.stringify({
 		version: 1,
 		entries: pruned,
@@ -502,6 +533,7 @@ function retireScopeBindingGenerationWithinTransaction(
 				rowExpiresAt: binding.expiresAt,
 			};
 		},
+		binding.generationId,
 	);
 	if (ledgerFailure) return ledgerFailure;
 	const deleted = deleteCoordinationStateWithinTransaction(
@@ -514,6 +546,16 @@ function retireScopeBindingGenerationWithinTransaction(
 		return persistenceFailure(
 			'Terminal retirement delete did not match the exact coordination row.',
 		) as ScopePersistenceFailure;
+	// The prune inside the ledger write above runs while this row still
+	// exists, so under FIFO pressure it would mark this entry rowLive —
+	// a marker that outlives the row it was meant to protect (the entry
+	// would stay FIFO-protected until its 24 h TTL even though its row is
+	// gone). The write was told this generation's row dies in this same
+	// transaction, so the prune keeps the entry but never marks it: an
+	// unmarked entry whose row is still live (a failed delete that commits)
+	// is marked by the next prune before any eviction, and an unmarked
+	// entry whose row is gone is evictable under the normal dead-row
+	// TTL/FIFO semantics.
 	return null;
 }
 
@@ -629,7 +671,31 @@ class ScopeCoordinationAbort extends Error {
 
 export type DurableScopeBindingResolution =
 	| { status: 'found'; binding: ScopeBinding }
-	| { status: 'expired'; candidates: ScopeBinding[]; totalCandidates: number }
+	| {
+			status: 'expired';
+			candidates: ScopeBinding[];
+			totalCandidates: number;
+			/**
+			 * Age-cap facts computed over the FULL expired set before the
+			 * candidates slice (F-014): the diagnostic must classify by the
+			 * complete set, not by the first 8 shown. count is how many of
+			 * totalCandidates are past MAX_SCOPE_BINDING_AGE_MS;
+			 * maxLeaseExpiresAt is the largest expiresAt among those (NaN when
+			 * none). Optional so callers that construct an expired resolution
+			 * without it keep type-compat; the formatter falls back to the
+			 * shown slice.
+			 */
+			ageCaps?: { count: number; maxLeaseExpiresAt: number };
+			/**
+			 * Active-lease facts over the FULL expired set before the slice
+			 * (F-012/R1): count is how many of totalCandidates still carry a
+			 * future expiresAt (the admission-pending / deny-overlay
+			 * signature), maxLeaseExpiresAt the largest such lease (NaN when
+			 * none). The formatter's active-lease and idle branches classify
+			 * from these, never from the shown slice alone.
+			 */
+			activeLeases?: { count: number; maxLeaseExpiresAt: number };
+	  }
 	| { status: 'ambiguous'; candidates: ScopeBinding[]; totalCandidates: number }
 	| { status: 'overloaded' }
 	| { status: 'store_unreadable' }
@@ -2191,11 +2257,37 @@ export function resolveScopeBindingFromDisk(input: {
 	if (candidates.length > 0 && !input.includeExpired) {
 		return { status: 'not_declared' };
 	}
+	// F-014/F-012 (R1): classify age-cap AND active-lease facts over the
+	// FULL expired set, before the slice — a candidate past index 8 must
+	// still count in either classification.
+	const overAgeExpired = expired.filter((candidate) =>
+		isScopeBindingPastAgeCeiling(candidate),
+	);
+	const ageCaps = {
+		count: overAgeExpired.length,
+		maxLeaseExpiresAt:
+			overAgeExpired.length > 0
+				? Math.max(...overAgeExpired.map((candidate) => candidate.expiresAt))
+				: Number.NaN,
+	};
+	const nowMs = Date.now();
+	const activeExpired = expired.filter(
+		(candidate) => candidate.expiresAt > nowMs,
+	);
+	const activeLeases = {
+		count: activeExpired.length,
+		maxLeaseExpiresAt:
+			activeExpired.length > 0
+				? Math.max(...activeExpired.map((candidate) => candidate.expiresAt))
+				: Number.NaN,
+	};
 	return input.includeExpired && expired.length > 0
 		? {
 				status: 'expired',
 				candidates: expired.slice(0, 8),
 				totalCandidates: expired.length,
+				ageCaps,
+				activeLeases,
 			}
 		: (() => {
 				// Preserve the synchronous same-process claim path only when the
@@ -3584,6 +3676,26 @@ function resolveAuthorizedScopeBindingForPlan(input: {
 	return resolution.status === 'found' ? resolution.binding : null;
 }
 
+/** Age-cap facts for a single-candidate expired resolution (F-014). */
+function singleCandidateAgeCaps(binding: ScopeBinding): {
+	count: number;
+	maxLeaseExpiresAt: number;
+} {
+	return isScopeBindingPastAgeCeiling(binding)
+		? { count: 1, maxLeaseExpiresAt: binding.expiresAt }
+		: { count: 0, maxLeaseExpiresAt: Number.NaN };
+}
+
+/** Active-lease facts for a single-candidate expired resolution (F-012/R1). */
+function singleCandidateActiveLeases(binding: ScopeBinding): {
+	count: number;
+	maxLeaseExpiresAt: number;
+} {
+	return binding.expiresAt > Date.now()
+		? { count: 1, maxLeaseExpiresAt: binding.expiresAt }
+		: { count: 0, maxLeaseExpiresAt: Number.NaN };
+}
+
 function resolveAuthorizedScopeBindingForPlanDetailed(input: {
 	directory: string;
 	plan: Plan;
@@ -3618,6 +3730,8 @@ function resolveAuthorizedScopeBindingForPlanDetailed(input: {
 				status: 'expired',
 				candidates: [durable.binding],
 				totalCandidates: 1,
+				ageCaps: singleCandidateAgeCaps(durable.binding),
+				activeLeases: singleCandidateActiveLeases(durable.binding),
 			};
 		const admission = registerScopeBinding(durable.binding);
 		if (admission.ok) return durable;
@@ -3629,6 +3743,8 @@ function resolveAuthorizedScopeBindingForPlanDetailed(input: {
 			status: 'expired',
 			candidates: [durable.binding],
 			totalCandidates: 1,
+			ageCaps: singleCandidateAgeCaps(durable.binding),
+			activeLeases: singleCandidateActiveLeases(durable.binding),
 		};
 	}
 	// Issue #2271 bug 5: a single binding that merely expired while the owning
@@ -3688,6 +3804,10 @@ export function resolveAuthorizedScopeBindingForSessionDetailed(input: {
 	const matches: ScopeBinding[] = [];
 	const expired: ScopeBinding[] = [];
 	let expiredTotal = 0;
+	let ageCapCount = 0;
+	let ageCapMaxLease = Number.NaN;
+	let activeLeaseCount = 0;
+	let activeLeaseMax = Number.NaN;
 	for (const task of plan.phases.flatMap((phase) => phase.tasks)) {
 		const resolution = resolveAuthorizedScopeBindingForPlanDetailed({
 			directory: input.directory,
@@ -3702,6 +3822,20 @@ export function resolveAuthorizedScopeBindingForSessionDetailed(input: {
 		if (resolution.status === 'expired') {
 			expired.push(...resolution.candidates);
 			expiredTotal += resolution.totalCandidates;
+			// F-014/F-012 (R1): carry each task's full-set cause facts into the
+			// aggregate (per-task candidates are already sliced).
+			ageCapCount += resolution.ageCaps?.count ?? 0;
+			const taskAgeLease = resolution.ageCaps?.maxLeaseExpiresAt;
+			if (taskAgeLease !== undefined && Number.isFinite(taskAgeLease))
+				ageCapMaxLease = Number.isFinite(ageCapMaxLease)
+					? Math.max(ageCapMaxLease, taskAgeLease)
+					: taskAgeLease;
+			activeLeaseCount += resolution.activeLeases?.count ?? 0;
+			const taskActiveLease = resolution.activeLeases?.maxLeaseExpiresAt;
+			if (taskActiveLease !== undefined && Number.isFinite(taskActiveLease))
+				activeLeaseMax = Number.isFinite(activeLeaseMax)
+					? Math.max(activeLeaseMax, taskActiveLease)
+					: taskActiveLease;
 		}
 		if (matches.length > 1)
 			return {
@@ -3716,6 +3850,11 @@ export function resolveAuthorizedScopeBindingForSessionDetailed(input: {
 				status: 'expired',
 				candidates: expired.slice(0, 8),
 				totalCandidates: expiredTotal,
+				ageCaps: { count: ageCapCount, maxLeaseExpiresAt: ageCapMaxLease },
+				activeLeases: {
+					count: activeLeaseCount,
+					maxLeaseExpiresAt: activeLeaseMax,
+				},
 			}
 		: { status: 'not_declared' };
 }

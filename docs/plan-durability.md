@@ -703,7 +703,7 @@ generation) admits completion without any coder settlement.
 
 On a `save_plan` revision, omitting both fields **preserves** the task's prior
 declaration (an ordinary-revision lookup keyed by task id, independent of the
-reconcile-only `existingPhase` path); an explicit `evidence_class:
+same-phase `existingPhase` match); an explicit `evidence_class:
 'coder_mutation'` **clears** it (and `evidence_anchors` must then be
 absent/empty). A declaration CHANGE (or removing a declared task) revokes the
 task's nonterminal external proof (`external_evidence_revoked` transition)

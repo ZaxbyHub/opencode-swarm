@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.13",
+  "tagCommit": "121561037037c03611d63c179cc0ee73b6fe8212",
+  "targetCommitish": "121561037037c03611d63c179cc0ee73b6fe8212",
+  "releaseBodySha256": "f91ededb4469b45dbaf01691d4dc7437324a91e735384b0609491eccf11ea23e",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/issue-tracer-portable-checkpoint-replay.md",
+      "sha256": "1a6208942d78f37e5428bf918b04f2e75c553b03d2e68505a0846a6abc17bd82"
+    }
+  ]
+}

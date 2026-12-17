@@ -405,7 +405,7 @@ Written when CI rounds occur after publication: one entry per round with the fai
 
 ## `repro/` layout
 
-The git-excluded trace directory stores `checkpoint.manifest` and each executable check's `<check-id>.base.log` and `<check-id>.head.log`. The manifest is seeded by `trace-init.sh` with a v1 header declaring `rows=0`. A successful checkpoint publishes a v2 header and appends the new rows. A frozen `(path, check-id)` pair is superseded only by an `AMEND` row. Distinct check ids may share a path when they capture identical current bytes. Validation checks the header's recorded row count and `seq` continuity. Phase 4 verifies generated replay evidence for v2 manifests. See `references/acceptance-checks.md`.
+The git-excluded trace directory stores `checkpoint.manifest` and each executable check's `<check-id>.base.log` and `<check-id>.head.log`. The manifest is seeded by `trace-init.sh` with a v1 header declaring `rows=0`. A successful checkpoint publishes a v2 or v3 header and appends the new rows. A frozen `(path, check-id)` pair is superseded only by an `AMEND` row. Distinct check ids may share a path when they capture identical current bytes. Validation checks the header's recorded row count and `seq` continuity. Phase 4 verifies generated replay evidence for v2 and v3 manifests. See `references/acceptance-checks.md`.
 
 ## OBE subset
 

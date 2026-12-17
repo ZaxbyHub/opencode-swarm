@@ -203,7 +203,10 @@ describe('3567 feedback: multi-statement payload isolation (P-B)', () => {
 		// cwd, so this leg FAILS if the isolation channel is removed.
 		const got = await gate("bash -c 'cd ..; rm -rf dist'");
 		expect(got.verdict).toBe('DENIED');
-		expect(got.message).toMatch(/__swarm_unresolved_chdir__/);
+		// The relocation push produced the deny; the internal sentinel path
+		// is never quoted in the message (F-8 leak prevention).
+		expect(got.message).toContain('not statically resolvable');
+		expect(got.message).not.toMatch(/__swarm_unresolved_chdir/);
 	}, 120_000);
 
 	test('control: a single-statement payload keeps exact judgment', async () => {

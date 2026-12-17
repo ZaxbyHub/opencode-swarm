@@ -91,6 +91,7 @@ import {
 	resolveWriteTargets as resolveFileWriteTargets,
 } from '../write-target-resolver';
 import { appendGuardrailDecision, redactPath } from './audit-log';
+import { dcCmdWriteAnalysisCommand } from './cmd-delete-grammar';
 import {
 	DC_SH_C_WITHDRAW_LAYERS_LABEL,
 	DC_UNWRAP_PARANOID_BOUND,
@@ -787,13 +788,14 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// each top-level segment (#3491 W3 review: the whole-command chain
 		// stops at the FIRST non-wrapper segment), then each procsub body
 		// (#3569 4.5 review Critical 2).
-		const collected = dcCollectSegmentOccurrences(command, cwd);
+		const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand);
 		if (collected.depthFailure !== null) {
 			throwDestructiveBlock(
 				'wrapper unwrap depth',
-				collected.depthFailure.shCWithdrawal
-					? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
-					: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`,
+				collected.depthFailure.reason ??
+					(collected.depthFailure.shCWithdrawal
+						? `BLOCKED: shell chain nests ${DC_SH_C_WITHDRAW_LAYERS_LABEL} or more sh -c layers whose quote structure cannot be re-parsed faithfully — denying for safety (deny-on-uncertainty; #3570)`
+						: `BLOCKED: shell wrapper nesting exceeds the inspection bound (${DC_UNWRAP_PARANOID_BOUND}) — rejecting for safety`),
 			);
 		}
 		const segmentOccurrences = collected.occurrences;
@@ -847,7 +849,11 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			}
 
 			// Junction/symlink CREATION with out-of-cwd target
-			const junctionBlock = dcCheckJunctionCreation(seg, cwd);
+			const junctionBlock = dcCheckJunctionCreation(
+				seg,
+				cwd,
+				occurrence.junctionOptions,
+			);
 			if (junctionBlock)
 				throwDestructiveBlock('junction/symlink creation', junctionBlock);
 
@@ -1532,7 +1538,9 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			// bash-parser neither throws on them nor misreads them as live
 			// commands; every other shape is returned unchanged (fail-closed
 			// exactly as before). The executor keeps the ORIGINAL command.
-			const analysisCommand = neutralizeQuotedHeredocBodies(command);
+			const writeAnalysisCommand = dcCmdWriteAnalysisCommand(command);
+			const analysisCommand =
+				neutralizeQuotedHeredocBodies(writeAnalysisCommand);
 			// Fail-closed parse gate runs on the ANALYSIS command so a genuinely
 			// malformed command (e.g. an unclosed quote) is still rejected for safety.
 			// The one narrowing: a command positively classified as a read-only
@@ -1686,7 +1694,43 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				);
 			}
 
-			if (!analysis.hasWrites || analysis.writes.length === 0) return;
+			if (!analysis.hasWrites || analysis.writes.length === 0) {
+				if (
+					/^\s*\[pscustomobject\]@\{/i.test(command) &&
+					/\|\s*(?:New-Item|ni)\b/i.test(command)
+				) {
+					const options = dcCollectSegmentOccurrences(
+						command,
+						effectiveDirectory,
+						command,
+					).occurrences[0]?.junctionOptions;
+					if (
+						options?.pipedItemType &&
+						['symboliclink', 'junction', 'hardlink'].some((type) =>
+							type.startsWith(options.pipedItemType!.toLowerCase()),
+						)
+					) {
+						const target = options.pipedItemTarget;
+						if (
+							!target ||
+							/[$`%!] |^~|^[({@]/.test(target) ||
+							/\$./s.test(target)
+						) {
+							throw new Error(
+								'BLOCKED: bash/shell write to a dynamic path target that cannot be statically resolved (PowerShell pipeline property input) — rejecting for safety',
+							);
+						}
+						const resolved = path.resolve(effectiveDirectory, target);
+						const relative = path.relative(effectiveDirectory, resolved);
+						if (relative.startsWith('..') || path.isAbsolute(relative)) {
+							throw new Error(
+								'BLOCKED: bash/shell write to a dynamic path target that cannot be statically resolved (PowerShell pipeline property input) — rejecting for safety',
+							);
+						}
+					}
+				}
+				return;
+			}
 
 			const declaredScope = resolveDeclaredScope(sessionID, !enforce);
 

@@ -1797,13 +1797,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/scope/scope-persistence.ts'],
 		writerCitations: [
-		'src/scope/scope-persistence.ts:1794 writeScopeToDisk (v1 projection) / :1870 writeScopeBindingToDisk (v2) / :2786 claimScopeBindingForChildDurably / :3059 replaceExistingScopeDeclaration / :2334 tombstoneScopeBinding / :2432 refreshScopeBindingLease / :2664 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2459 refreshScopeBindingLeaseAgainst) / :961 transitionScopeBindingState / :1084 importScopeBindingStateRows',
+		'src/scope/scope-persistence.ts:1860 writeScopeToDisk (v1 projection) / :1936 writeScopeBindingToDisk (v2) / :2878 claimScopeBindingForChildDurably / :3151 replaceExistingScopeDeclaration / :2426 tombstoneScopeBinding / :2524 refreshScopeBindingLease / :2756 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2551 refreshScopeBindingLeaseAgainst) / :1027 transitionScopeBindingState / :1150 importScopeBindingStateRows',
 	],
 	readerCitations: [
-		'src/scope/scope-persistence.ts:4161 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
-		'src/scope/scope-persistence.ts:1415 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
+		'src/scope/scope-persistence.ts:4300 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
+		'src/scope/scope-persistence.ts:1481 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
 		],
-		schemaVersion: 'v1 projection + v2 exact-generation bindings (v1 never authorizes: :1978)',
+		schemaVersion:
+			'v1 projection + v2 exact-generation bindings (v1 never authorizes: src/scope/scope-persistence.ts:2093-2094 readScopeBindingFromDisk)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -1811,11 +1812,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2036,
 		},
 		writeLimits: {
-			bound: 'MAX_FILES_PER_SCOPE 10k (:110); MAX_SCOPE_BYTES 2 MiB (:112); MAX_BINDING_FILES_TO_SCAN 10k (:113); tombstones ≤256 / 7-day TTL (:114-115, scope-binding.ts:14-16); pending ≤256; v2 deny ledger (coordination_state row scope-binding-deny/deny-ledger): terminal entries capped at MAX_DENY_LEDGER_TERMINAL_ENTRIES (2048) — exceeded by entries marked rowLive (that observation is persisted and never rechecked, so such an entry can outlast its row until the TTL), plus a backlog that shrinks by up to MAX_DENY_LEDGER_ROW_READS_PER_PRUNE (256) entries per ledger write — and pruned at DENY_LEDGER_TERMINAL_TTL_MS (24 h), admission-pending entries are never evicted',
+			bound: 'MAX_FILES_PER_SCOPE 10k (:110); MAX_SCOPE_BYTES 2 MiB (:112); MAX_BINDING_FILES_TO_SCAN 10k (:113); tombstones ≤256 / 7-day TTL (:114-115, scope-binding.ts:14-16); pending ≤256; v2 deny ledger (coordination_state row scope-binding-deny/deny-ledger): terminal entries capped at MAX_DENY_LEDGER_TERMINAL_ENTRIES (2048) — exceeded by entries marked rowLive (the observation is persisted and skipped without recheck, but the terminal sink never marks the generation whose row it deletes in the same transaction, so a dead-row entry follows normal TTL/FIFO eviction; a stale marker can come only from an older plugin version or from an out-of-band row deletion (for example a manual delete of the scope-binding row)), plus a backlog that shrinks by up to MAX_DENY_LEDGER_ROW_READS_PER_PRUNE (256) entries per ledger write — and pruned at DENY_LEDGER_TERMINAL_TTL_MS (24 h), admission-pending entries are never evicted',
 			scope: 'global',
 			citation: 'src/scope/scope-persistence.ts:110-115',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤10k files scanned, ≤2 MiB per scope read', sync: true, citation: 'src/scope/scope-persistence.ts:113,3171-3174,3961' },
+		readBound: { pattern: 'directory-scan', bound: '≤10k files scanned, ≤2 MiB per scope read', sync: true, citation: 'src/scope/scope-persistence.ts:113,3446-3448' },
 		lockModel: 'proper-lockfile per binding with generation-lock sidecars (:546,:786-787); bounded sync retry (:1797-1799)',
 		crashBehavior: 'atomic writes; v1 write silent-no-op, v2 returns typed failures with rollback (:948-959)',
 		closePolicy: 'cleaned-only — clearAllScopes rmSync, NOT archived ("scope files are ephemeral state", src/commands/close/clean-stage.ts:358-362)',
@@ -1833,11 +1834,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/gate-evidence.ts', 'src/council/council-evidence-writer.ts'],
 		writerCitations: [
-			'src/gate-evidence.ts:2064 transitionTaskWorkflowEvidence / :2413 recordGateEvidence / :2526 recordAgentDispatch — locked read-modify-write, atomic write',
+			'src/gate-evidence.ts:2127 transitionTaskWorkflowEvidence / :2476 recordGateEvidence / :2589 recordAgentDispatch — locked read-modify-write, atomic write',
 			'src/council/council-evidence-writer.ts:96 writeCouncilEvidence — gates.council section under withTaskEvidenceLock',
 		],
 		readerCitations: [
-			'src/gate-evidence.ts:2570 readTaskEvidence — FULL-FILE fail-open, async; :2646 readTaskEvidenceRaw — strict, sync',
+			'src/gate-evidence.ts:2633 readTaskEvidence — FULL-FILE fail-open, async; :2709 readTaskEvidenceRaw — strict, sync',
 			'src/council/council-evidence-writer.ts:207 hasCouncilEvidenceAttempt',
 		],
 		schemaVersion: 'workflow WAL states; unrecognized states degrade to null (documented :1199-1204)',
@@ -1851,7 +1852,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'retryHistory ≤3 (schema :347); per-task file; evidence/ archived+cleaned at close',
 			scope: 'per-key',
 			keyspaceBound:
-			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:1842 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
+			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:1905 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
 			citation: 'src/gate-evidence.ts:347; src/commands/close/constants.ts:253-269 ACTIVE_STATE_DIRS_TO_CLEAN',
 		},
 		readBound: { pattern: 'full-file', bound: 'single per-task JSON', sync: true, citation: 'src/gate-evidence.ts:1235-1263' },
