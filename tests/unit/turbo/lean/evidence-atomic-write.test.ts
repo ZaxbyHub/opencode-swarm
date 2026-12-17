@@ -7,7 +7,6 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	type LaneEvidence,
@@ -20,6 +19,7 @@ import {
 	parseTargetBasename,
 } from '../../../../src/utils/atomic-write';
 import { safeRmRecursive } from '../../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const PHASE = 1;
 
@@ -51,9 +51,7 @@ describe('Lean evidence atomic write', () => {
 	let tmpDir: string;
 
 	beforeEach(() => {
-		tmpDir = fs.realpathSync(
-			fs.mkdtempSync(path.join(os.tmpdir(), 'lean-evidence-atomic-')),
-		);
+		tmpDir = canonicalMkdtemp('lean-evidence-atomic-');
 	});
 
 	afterEach(() => {

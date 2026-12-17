@@ -9,8 +9,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Plan } from '../../../src/config/plan-schema';
 import {
@@ -24,6 +23,7 @@ import {
 	getSwarmArtifactCacheStats,
 	resetSwarmArtifactCache,
 } from '../../../src/utils/swarm-artifact-cache';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const realStat = cacheInternals.stat;
 const realReadPlanJsonUtf8 = managerInternals.readPlanJsonUtf8;
@@ -91,7 +91,7 @@ describe('loadPlan plan.json parsed cache', () => {
 
 	beforeEach(async () => {
 		resetSwarmArtifactCache();
-		tempDir = await mkdtemp(path.join(tmpdir(), 'opencode-swarm-test-'));
+		tempDir = canonicalMkdtemp('opencode-swarm-test-');
 		await mkdir(path.join(tempDir, '.opencode'));
 	});
 
