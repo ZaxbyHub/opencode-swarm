@@ -4702,11 +4702,14 @@ const DC_FOR_LOOP_UNREAD_TEXT = /[\\`]|<<|\$[[(]|[<>]\(/;
 /**
  * A word that can change a loop variable's value anywhere in the command:
  * code it runs or defines (`eval`, `source`, `.`, `alias`, `trap`,
- * `enable`), an attribute that survives the loop's assignment (`declare -l`,
- * `typeset`, `local`), or the splitting of an expansion (`IFS`).
+ * `enable`, `function`), an attribute that survives the loop's assignment
+ * (`declare -l`, `typeset`, `local`), or the splitting of an expansion
+ * (`IFS`). A function defined without `function` needs `()`, which leaves
+ * the loop unread, so a body that calls a function never reaches a builtin
+ * the reading cannot see (PR #4160 round 10).
  */
 const DC_FOR_LOOP_REBINDING_WORD =
-	/(?<![\w.-])(?:eval|source|declare|typeset|local|alias|trap|enable|IFS)(?![\w-])|(?:^|[\s;&|])\.(?=[\s;&|]|$)/;
+	/(?<![\w.-])(?:eval|source|declare|typeset|local|alias|trap|enable|function|IFS)(?![\w-])|(?:^|[\s;&|])\.(?=[\s;&|]|$)/;
 /**
  * A word that can set a variable without naming it as `NAME=` (`read`,
  * `printf -v`, `wait -p`, `compgen -V`, `export "$v=…"`, …). `for` assigns

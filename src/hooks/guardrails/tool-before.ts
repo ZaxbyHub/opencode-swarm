@@ -1285,16 +1285,26 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				const RUNNER_SHAPE =
 					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node|opencode-swarm)\b[^|;&]*?\brun\s+\$/i;
 				// The other words that decide the human-only check (PR #4160
-				// round 10): a `$` after `opencode-swarm` before its `run` word
-				// (`bunx opencode-swarm $c acknowledge-spec-drift`), in the word
-				// after the subcommand (`run memory $x`, a two-word command), or
-				// in the package word of a runner whose subcommand is human-only
-				// (`bunx $p run acknowledge-spec-drift`). Each fails closed the way
-				// `run $c` does, whether or not a loop around it was read.
+				// round 10). Each fails closed the way `run $c` does, whether or
+				// not a loop around it was read:
+				// - a `$` after `opencode-swarm` before its `run` word
+				//   (`bunx opencode-swarm $c acknowledge-spec-drift`);
+				// - a `$` anywhere in the subcommand word (`run ack$x`);
+				// - a `$` in the word after a subcommand that begins a human-only
+				//   two-word command (`run memory $x`; `memory import`);
+				// - a `$` in the command word of a statement that names
+				//   `opencode-swarm` or `cli/index` (`$r opencode-swarm run …`);
+				// - a `$` in the package or command word of a runner whose
+				//   subcommand is human-only (`bunx $p run acknowledge-spec-drift`).
 				const SWARM_HEAD =
 					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node)\b[^|;&]*?\bopencode-swarm\b|opencode-swarm\b|[^|;&]*?\bcli[/\\]+index\.[mc]?(?:js|ts)\b)/i;
 				const RUNNER_HEAD =
 					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:bunx|npx|pnpx|npm|pnpm|yarn|bun|node|deno|tsx|ts-node)\b/i;
+				const TWO_WORD_FIRSTS = new Set(
+					[...HUMAN_ONLY_SWARM_SUBCOMMANDS]
+						.filter((name) => name.includes(' '))
+						.map((name) => name.split(' ')[0] as string),
+				);
 				const isHumanOnly = (captured: string): boolean => {
 					const normalized = captured.trim().split(/\s+/).join(' ');
 					return (
@@ -1310,14 +1320,37 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 					const head = statement.match(SWARM_HEAD);
 					if (head) {
 						const tail = statement.slice(head[0].length);
-						const run = /\brun\s+[A-Za-z0-9_-]+(\s+["']*\$)?/.exec(tail);
+						const run = /\brun\s+([^\s"']*)["']*(?:\s+["']*([^\s"']*))?/.exec(
+							tail,
+						);
 						const dollar = tail.indexOf('$');
 						if (dollar >= 0 && (run === null || dollar < run.index))
 							return true;
-						if (run?.[1] !== undefined) return true;
+						const subcommand = run?.[1] ?? '';
+						const second = run?.[2] ?? '';
+						if (subcommand.includes('$')) return true;
+						if (
+							second.includes('$') &&
+							TWO_WORD_FIRSTS.has(subcommand.toLowerCase())
+						) {
+							return true;
+						}
+					}
+					const commandWord = /^\s*(\S*)/.exec(statement)?.[1] ?? '';
+					if (
+						commandWord.includes('$') &&
+						/(?:^|[\s/\\])(?:opencode-swarm|cli[/\\]+index\.[mc]?(?:js|ts))\b/i.test(
+							statement,
+						)
+					) {
+						return true;
 					}
 					const runner = statement.match(RUNNER_HEAD);
-					const dollar = runner ? statement.indexOf('$', runner[0].length) : -1;
+					const dollar = runner
+						? statement.indexOf('$', runner[0].length)
+						: commandWord.includes('$')
+							? statement.indexOf('$')
+							: -1;
 					if (dollar >= 0) {
 						for (const match of statement
 							.slice(dollar)

@@ -234,6 +234,29 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 	],
 	['for c in run; do bunx opencode-swarm $c status; done', 'AAAA|A'],
 	['for x in stats; do bunx opencode-swarm run context-map $x; done', 'AAAA|A'],
+	// a `$` inside the subcommand word, in the command word, or before `run`
+	// in an option: main AAAA|A, round 9 AAAA|A (Git Bash with x=drift and
+	// r=bunx runs the human-only command for the first, fourth, fifth and
+	// sixth rows)
+	['bunx opencode-swarm run acknowledge-spec-$x', 'BBAA|B', UNRESOLVABLE],
+	['bunx opencode-swarm run ack$x', 'BBAA|B', UNRESOLVABLE],
+	['bunx opencode-swarm run memory im$x', 'BBAA|B', UNRESOLVABLE],
+	[
+		'for x in drift; do echo; ""#x; bunx opencode-swarm run acknowledge-spec-$x #\ndone',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[`$r opencode-swarm run ${A}`, 'BBAA|B', UNRESOLVABLE],
+	[
+		`for r in bunx; do echo; ""#x; $r opencode-swarm run ${A} #\ndone`,
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	// a `$` before `run` may hold `run <subcommand>` itself: refused, though
+	// here it is an option value (main AAAA|A)
+	['bunx opencode-swarm --cwd $D run status', 'BBAA|B', UNRESOLVABLE],
+	// `evidence` begins no human-only two-word command: allowed as on main
+	['bunx opencode-swarm run evidence $id', 'AAAA|A'],
 	// still allowed: main, round 9 and head
 	['bunx opencode-swarm run status', 'AAAA|A'],
 	['bunx opencode-swarm run status --dir $HOME', 'AAAA|A'],
@@ -257,6 +280,26 @@ describe('a loop name resolves only when its body cannot set it', () => {
 			await expectCells(command, verdict, reason);
 		});
 	}
+});
+
+describe('a function keyword leaves loop names unresolved', () => {
+	// A function defined without `function` needs `()`, which leaves the loop
+	// unread; with `function`, its body could run a builtin the loop body
+	// does not name.
+	const resolved = (command: string) => [
+		...dcCollectSegmentOccurrences(command, process.cwd(), command)
+			.loopResolvedVars,
+	];
+	test('without it the name resolves', () => {
+		expect(
+			resolved('for c in build test; do npm run $c; done; echo fn'),
+		).toEqual(['c']);
+	});
+	test('with it the name stays unresolved', () => {
+		expect(
+			resolved('for c in build test; do npm run $c; done; echo function'),
+		).toEqual([]);
+	});
 });
 
 describe('the junction check passes no raw text to the collector', () => {

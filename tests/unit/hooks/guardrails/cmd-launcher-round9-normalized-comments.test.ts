@@ -80,11 +80,12 @@ const ROWS: [string, string, RegExp?][] = [
 	[`${LOOP}echo; ｀#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
 	[`${LOOP}echo\u00a0#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
 	[`${LOOP}echo; ""#x; ${RUN}\r\ndone`, 'BBBB|B', REFUSED],
-	// the subcommand through the variable: main AAAA|A, r7 AAAA|A, r8 AAAA|A
+	// the subcommand through the variable: main AAAA|A, r7 AAAA|A, r8 AAAA|A; since round
+	// 10 the gates refuse the unresolved `$c` there before the copy
 	[
 		'for c in run; do echo; ""#x; bunx opencode-swarm $c acknowledge-spec-drift\ndone',
 		'BBBB|B',
-		HUMAN_ONLY,
+		REFUSED,
 	],
 
 	// parentheses only normalization makes; the first four are BBBB|B at
