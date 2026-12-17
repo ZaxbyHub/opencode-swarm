@@ -341,6 +341,14 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 				transitionId: 'coder:late',
 			}),
 		).toBeNull();
+		// Also when the ABORTED WAL belongs to another transition.
+		expect(
+			await describeSupersededCoderCompletion({
+				directory,
+				taskId: '1.1',
+				transitionId: 'coder:other',
+			}),
+		).toBeNull();
 	});
 
 	// --- F6: a recorded agent wins over the session ---
