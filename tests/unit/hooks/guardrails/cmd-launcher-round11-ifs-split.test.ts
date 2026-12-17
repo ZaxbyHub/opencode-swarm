@@ -15,8 +15,9 @@
  * The rows whose pieces build the runner head itself (`for c in
  * bunxyopencode-swarmyrun; do $c acknowledge-spec-drift; done`) are refused
  * by a rule that reads no loop: a `$` command word, or a `$` package word
- * after a runner, in a command that names `opencode-swarm` or `cli/index`
- * anywhere, inside a longer word included.
+ * after a runner, in a command that holds `opencode-swarm` or `cli/index`,
+ * `run` and the name of a human-only command anywhere, inside longer words
+ * included (swarmHumanOnlyReachable in tool-before.ts).
  *
  * Refused rows that reach no human-only copy are BBAA|B: explain has never
  * run the gate's unresolvable-runner check.
@@ -230,6 +231,38 @@ describe('the words a loop word may not hold come from the human-only set', () =
 		test(`refused: ${command}`, async () => {
 			const row = await matrix.run(command);
 			expect(row.architect ?? '').toMatch(UNRESOLVABLE);
+		});
+	}
+});
+
+/**
+ * The variable command-word rule reads no loop, so it needs the command to
+ * hold the CLI, `run` and a human-only command name before it refuses
+ * (#4082 follow-up). 4263dfb6a refused any command that named the CLI.
+ */
+const COMMAND_WORD_ROWS: [string, string, RegExp?][] = [
+	// no `run` and no human-only name: 4263dfb6a BBAA|B, main AAAA|A
+	['cd opencode-swarm && $EDITOR notes.md', 'AAAA|A'],
+	// with IFS=y this runs `bunx opencode-swarm run status`, not human-only
+	['for c in bunxyopencode-swarmyrun; do $c status; done', 'AAAA|A'],
+	// an over-block: the words sit inside `opencode-swarm-runner` and
+	// `review-notes.md` (main AAAA|A)
+	[
+		'cd opencode-swarm-runner && $EDITOR review-notes.md',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+	[
+		`for c in bunxyopencode-swarmyrun; do $c ${A}; done`,
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
+];
+
+describe('a variable command word is refused only where it can reach a human-only call', () => {
+	for (const [command, verdict, reason] of COMMAND_WORD_ROWS) {
+		test(`${verdict}: ${JSON.stringify(command)}`, async () => {
+			await expectCells(command, verdict, reason);
 		});
 	}
 });
