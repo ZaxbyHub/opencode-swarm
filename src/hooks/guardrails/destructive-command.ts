@@ -4387,8 +4387,12 @@ const DC_HEREDOC_OPENER_WINDOW = 512;
  * line, and a here-document body is skipped up to its delimiter line.
  * Counting `(` or `'` inside a double quote (the previous scanner) missed
  * the closer bash uses and dropped the body: `echo "$(echo "("; rm -rf
- * ../x)"` was allowed (PR #4160, C-1). Iterative (an explicit context
- * stack), so a deep nest cannot exhaust the call stack.
+ * ../x)"` was allowed (PR #4160, C-1). A single-quoted span is skipped to
+ * its closing quote before any backslash in it is read, so `'x\'` cannot
+ * swallow the closer (PR #4160 re-gate FB-07), and an apostrophe inside a
+ * double-quoted span is literal, never a quote opener (closeout FC-2).
+ * Iterative (an explicit context stack), so a deep nest cannot exhaust the
+ * call stack.
  */
 function dcDollarParenBodyEnd(s: string, from: number): number {
 	const stack: Array<{ dq: boolean; depth: number }> = [
@@ -4555,9 +4559,13 @@ function dcSubstitutionBodies(command: string): string[] {
 			quote = quote === '"' ? '' : '"';
 			continue;
 		}
-		// A single quote inside a double-quoted string is a literal character;
-		// opening a quote there hid `echo "it's $(rm -rf ../x)"` (PR #4160, C-1).
 		if (ch === "'" && quote === '') {
+			// A single quote opens a quoted span only from the UNQUOTED state.
+			// Inside double quotes an apostrophe is literal (bash), so entering
+			// single-quote mode here would hide the live `$(...)`/backtick
+			// bodies after common spellings like "it's $(rm -rf x)" — the
+			// substitution runs but the scanner skips to the next apostrophe
+			// (PR #4160 closeout FC-2; also C-1).
 			quote = "'";
 			continue;
 		}
@@ -6296,15 +6304,15 @@ export function dcCheckJunctionCreation(
 					headW === '--suffix' ||
 					headW === '--target-directory' ||
 					(headW.length >= 3 &&
-						eq === -1 &&
 						'--suffix'.startsWith(headW) &&
 						!'--symbolic'.startsWith(headW)) ||
-					(headW.length >= 3 &&
-						eq === -1 &&
-						'--target-directory'.startsWith(headW));
+					(headW.length >= 3 && '--target-directory'.startsWith(headW));
 				if (takesValue) {
 					const value = eq >= 0 ? w.slice(eq + 1) : lnWords[++i];
-					if (headW.startsWith('--target-directory')) targetDirectory = value;
+					// `takesValue` accepts exact and abbreviated spellings; retain
+					// the value for every one of them, not only the canonical
+					// option name (PR #4160 re-gate R1 / FB-24).
+					if ('--target-directory'.startsWith(headW)) targetDirectory = value;
 				}
 				continue;
 			}
@@ -7280,8 +7288,11 @@ function dcMsysWordValue(word: string): string {
  * (dcMsysDelivered), or undefined past DC_MSYS_MAX_MKLINK launchers (#4072).
  * A launcher is a bash word, anywhere in the command, that is `cmd` or
  * `cmd.exe` alone or at the end of a path after MSYS quote stripping
- * (`exec cmd`, `(cmd ...)`, bare `cmd.exe`, past a bash prefix such as a
- * variable assignment (`FOO=1 cmd`), or behind a quoted path (`"C:/.../cmd.exe"`)).
+ * (`exec cmd`, `(cmd ...)`, bare `cmd.exe`, or behind a quoted path
+ * (`"C:/.../cmd.exe"`)). A launcher past a variable assignment
+ * (`FOO=1 cmd`) is NOT read — the demonstrated launcher positions above are
+ * the supported set, and the assignment-prefixed spelling is disclosed as
+ * not read in docs/shell-write-detection.md and tracked on #4082.
  * Text inside an argument
  * MSYS quotes is not a launcher, so `git commit -m 'fix cmd: mklink ...'`
  * is not read. After a launcher, further launchers, bash redirects

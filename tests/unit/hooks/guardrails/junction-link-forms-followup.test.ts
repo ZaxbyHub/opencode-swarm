@@ -99,6 +99,15 @@ const LINK_FORM_BLOCKS: ReadonlyArray<string> = [
 	'mklink /H lnk C:/Windows',
 	// ln: only the first operand was checked, so the outside target slipped by.
 	'ln -s ./ok ../outside-4072-x dir/',
+	// GNU long-option abbreviations are accepted by the option walk; their
+	// target-directory value must be retained for containment too (PR #4160
+	// re-gate R1 / FB-24).
+	'ln -s x --target-dir ../outside-4072-x',
+	'ln -s x --target-dir=../outside-4072-x',
+	// Exact launcher-position examples disputed in FB-22: the wrapper walk must
+	// reach the cmd body in each position.
+	'exec cmd //c mklink /J lnk ../outside-4072-x',
+	'(cmd //c mklink /J lnk ../outside-4072-x)',
 	// cp -s / -rs: no arm handles a copy-as-link.
 	'cp -s /etc lnk',
 	// Drive-relative targets resolve against the per-drive current directory,
@@ -139,6 +148,9 @@ describe('#4072 link forms that keep their base behavior', () => {
 	const STAY_BLOCKED: ReadonlyArray<string> = [
 		'mklink /J lnk ../outside-4072-x',
 		'mklink lnk ../outside-4072-x /J',
+		// Pure handle-duplication redirection does not hide the link verb from
+		// the destructive arm (Copilot S-03 / FB-30 disproved).
+		'2>&1 mklink /J lnk ../outside-4072-x',
 	];
 
 	for (const command of STAY_BLOCKED) {
@@ -163,10 +175,24 @@ describe('#4072 link forms that keep their base behavior', () => {
 		expect(message ?? '').toMatch(/^(?:BLOCKED|WRITE BLOCKED):/);
 	});
 
+	test('an unquoted piped ItemType with an outside target is still blocked', async () => {
+		const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+		const message = await gateVerdict(
+			hooks,
+			"[pscustomobject]@{ItemType=Junction;Value='../outside-4072-x'} | New-Item",
+			'c4072-unquoted-piped-type',
+		);
+		// The link-type extractor intentionally requires a quoted ItemType; the
+		// outside target must still be caught by another gate (SP-04 / FB-31).
+		expect(message).not.toBeNull();
+		expect(message ?? '').toMatch(/^(?:BLOCKED|WRITE BLOCKED):/);
+	});
+
 	/** AC3 allow rows: every target is a literal path inside the working dir. */
 	const ALLOWED: ReadonlyArray<string> = [
 		'mklink /J lnk sub-4072',
 		'ln -s ./ok lnk',
+		'ln -s x --target-dir sub-4072',
 		'New-Item -ItemType Junction -Path l -Target sub-4072',
 	];
 
@@ -213,6 +239,40 @@ describe('#4072 New-Item and mklink forms at the direct junction seam', () => {
 		expect(
 			dcCheckJunctionCreation(dcNormalizeCommand(command), CWD) ?? '',
 		).toMatch(LINK_REASON);
+	});
+
+	// FB-29: the piped New-Item target reaches the same containment helper as
+	// every other link target, so cmd-style expansions fail closed before the
+	// later write-layer dynamic-path regex is consulted.
+	for (const target of ['%VAR%', '!VAR!']) {
+		test(`the direct seam blocks a piped New-Item dynamic target: ${target}`, () => {
+			const command = `[pscustomobject]@{ItemType='Junction';Value='${target}'} | New-Item`;
+			expect(
+				dcCheckJunctionCreation(dcNormalizeCommand(command), CWD) ?? '',
+			).toMatch(LINK_REASON);
+		});
+	}
+
+	// FB-31 / UIB-06: root-relative `/mklink` text is not an invocation; the
+	// early return keeps the later positional-cap branch unreachable for it.
+	test('the direct seam does not treat root-relative /mklink as an invocation', () => {
+		expect(
+			dcCheckJunctionCreation(
+				dcNormalizeCommand('/mklink /J lnk ../outside-4072-x'),
+				CWD,
+			) ?? '',
+		).not.toMatch(LINK_REASON);
+	});
+
+	// FB-22: variable-assignment-prefixed cmd launchers are a documented
+	// not-read boundary tracked on #4082; do not claim the link rule fires.
+	test('the direct seam does not read a variable-assignment cmd launcher', () => {
+		expect(
+			dcCheckJunctionCreation(
+				dcNormalizeCommand('FOO=1 cmd //c mklink /J lnk ../outside-4072-x'),
+				CWD,
+			) ?? '',
+		).not.toMatch(LINK_REASON);
 	});
 
 	/**
