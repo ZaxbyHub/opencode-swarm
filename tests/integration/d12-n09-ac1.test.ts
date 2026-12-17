@@ -109,13 +109,14 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		for (const entry of EXPECTED_CONSUMERS) {
 			const text = readFileSync(join(process.cwd(), entry.path), 'utf8');
 			const binding = parserBinding(text);
-			expect({ path: entry.path, form: binding.form }).toEqual({
+			expect({
+				path: entry.path,
+				form: binding.form,
+				alias: binding.alias,
+			}).toEqual({
 				path: entry.path,
 				form: 'esm-named',
-			});
-			expect({ path: entry.path, alias: binding.alias !== null }).toEqual({
-				path: entry.path,
-				alias: true,
+				alias: entry.alias,
 			});
 		}
 	});
@@ -160,6 +161,11 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		expect({
 			closure: independence.parserDependencyClosure.includes('typescript'),
 		}).toEqual({ closure: false });
+		// Fail closed: an unresolvable transitive branch means the closure was
+		// only partially traversed and must not pass.
+		expect({ unresolved: independence.unresolvedDependencies }).toEqual({
+			unresolved: [],
+		});
 	});
 
 	test('the published acceptance specs still match their frozen digests', () => {

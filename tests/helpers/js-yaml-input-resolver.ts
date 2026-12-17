@@ -79,6 +79,17 @@ function isWorkflowPath(value: string | undefined): boolean {
 	);
 }
 
+/**
+ * True when the enumerated directory IS the workflow corpus (`.github/workflows`).
+ * A corpus input whose directory is unknown or points elsewhere fails closed
+ * as F5 instead of silently counting as the workflow corpus.
+ */
+function isWorkflowCorpusDir(value: string | undefined): boolean {
+	if (!value) return false;
+	const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
+	return /(?:^|\/)\.github\/workflows$/.test(normalized);
+}
+
 function calleeName(expression: ts.Expression): string | null {
 	if (ts.isIdentifier(expression)) return expression.text;
 	if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
@@ -354,7 +365,19 @@ class Resolver {
 					this.resolve(argument, env, depth + 1),
 				),
 			);
-			if (parts.some((part) => part.kind === 'corpus')) return [corpus()];
+			if (parts.some((part) => part.kind === 'corpus')) {
+				// Preserve the enumerated directory's identity through path
+				// composition: a corpus part whose directory is unknown stays
+				// unknown so classification can fail closed on it.
+				const corpusValue = parts.find((part) => part.kind === 'corpus');
+				const knownValues = parts
+					.filter((part) => part !== corpusValue)
+					.map((part) => part.value)
+					.filter((value): value is string => typeof value === 'string');
+				return [
+					corpus(corpusValue.value ?? (knownValues.join('/') || undefined)),
+				];
+			}
 			const value = parts
 				.map((part) => part.value)
 				.filter((part): part is string => Boolean(part))
@@ -380,13 +403,9 @@ class Resolver {
 				: [unknown()];
 		}
 		if (name === 'filter' || name === 'sort' || name === 'map') {
-			if (
-				call.expression &&
-				ts.isPropertyAccessExpression(call.expression) &&
-				/readdirSync\s*\(/.test(call.expression.expression.getText(this.source))
-			) {
-				return [corpus()];
-			}
+			// Descend into the receiver so a chain over readdirSync resolves the
+			// enumerated directory through the readdirSync branch — keeping the
+			// corpus identity instead of discarding it.
 			return call.expression && ts.isPropertyAccessExpression(call.expression)
 				? this.resolve(call.expression.expression, env, depth + 1)
 				: [unknown()];
@@ -632,7 +651,12 @@ export function classifyParserInputs(
 		}
 		if (input.kind === 'inline') classes.add('F2');
 		if (input.guarded) classes.add('F3');
-		if (input.kind === 'corpus') classes.add('F4');
+		if (input.kind === 'corpus') {
+			// Fail closed: only an enumerated directory that IS the workflow
+			// corpus counts as F4; an unknown or foreign directory is F5.
+			if (isWorkflowCorpusDir(input.value)) classes.add('F4');
+			else classes.add('F5');
+		}
 		if (input.kind === 'unknown') classes.add('F5');
 	}
 	if (inputs.length === 0) classes.add('F5');
