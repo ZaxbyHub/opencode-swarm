@@ -236,33 +236,43 @@ const MAX_FLUSH_CONFLICT_RETRIES = 2;
  * Dependency-injection seam for the lost-update guard's stat stamps — the
  * same pattern as swarm-artifact-cache's `_internals`. Tests hook successive
  * stat calls to inject a concurrent write inside the guarded window, or
- * return synthetic stamps (agent-activity-lost-update-regression.test.ts);
- * production always uses the real `node:fs/promises`.stat. Restore in
- * afterEach via the saved original reference.
+ * return synthetic stamps (agent-activity-lost-update-regression.test.ts and
+ * agent-activity-lost-update-guard-states.test.ts); production always uses
+ * the real `node:fs/promises`.stat. Restore in afterEach via the saved
+ * original reference.
  */
 export const _internals = {
 	stat: fsPromises.stat,
 };
 
-/** Returned by {@link statStampOrNull} when the stat failed for any reason other than ENOENT. */
+/** Returned by {@link statStampOrNull} when the guard cannot vouch for context.md: a non-ENOENT stat error or a non-regular file. */
 const STAT_FAILED = Symbol('context-md-stat-failed');
 
 /**
  * Stamps context.md for the lost-update guard. Three outcomes:
  * - a stamp: context.md exists as a regular file;
- * - `null`: ENOENT, the file is absent, so the flush proceeds and creates it
- *   (first-file creation); also returned when `path` is not a regular file;
+ * - `null`: the stat failed with code ENOENT exactly, so the file is absent
+ *   and the flush proceeds and creates it (first-file creation);
  * - `STAT_FAILED`: any other stat error (EACCES, EIO, EMFILE, a code-less
- *   error). The guard cannot tell whether the file is unchanged, so the flush
- *   is skipped and pendingEvents is left for the next trigger. Mapping these
- *   to `null` would let `null === null` read as "unchanged" (#4209 review K6).
+ *   error), or an entry that is not a regular file (a directory would fail
+ *   the rename on every trigger; a FIFO or socket would be silently
+ *   replaced). The guard cannot vouch for the file, so the flush is skipped
+ *   with a debug-mode warning (`warn()` emits only under
+ *   OPENCODE_SWARM_DEBUG=1) and pendingEvents is left for the next trigger.
+ *   Mapping these to `null` would let `null === null` read as "unchanged"
+ *   (#4209 review K6, F2).
  */
 async function statStampOrNull(
 	path: string,
 ): Promise<ContextStatStamp | null | typeof STAT_FAILED> {
 	try {
 		const s = await _internals.stat(path);
-		if (!s.isFile()) return null;
+		if (!s.isFile()) {
+			warn(
+				'[agent-activity] flush skipped: context.md is not a regular file, so the lost-update guard cannot vouch for it (issue #4209)',
+			);
+			return STAT_FAILED;
+		}
 		return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size };
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
@@ -343,8 +353,9 @@ async function doFlush(directory: string): Promise<void> {
 			// readSwarmFileAsync maps every non-ENOENT read error (EIO, EMFILE,
 			// exhausted EBUSY/EPERM/EACCES retries, a path-validation throw)
 			// to null. Writing `'' + section` would erase the body, so skip
-			// and leave pendingEvents for the next trigger. Checked AFTER the
-			// stamp compare so a delete between stat and read retries instead.
+			// (debug-mode warning) and leave pendingEvents for the next
+			// trigger. Checked AFTER the stamp compare so a delete between
+			// stat and read retries instead.
 			if (stampBefore !== null && content === null) {
 				warn(
 					'[agent-activity] flush skipped: context.md exists but could not be read; rewriting it would erase its body (issue #4209)',

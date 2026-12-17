@@ -29,9 +29,9 @@
  * injected write here changes the file's length, so a coarse-timestamp
  * filesystem still sees a new stamp.
  *
- * The second describe block pins each stamp field, the stamp-before-read
- * ordering, and the guard's three states: absent (ENOENT, create), unreadable
- * (skip) and stat failure (skip).
+ * Stamp fields, stamp-before-read ordering and the guard's states (absent,
+ * unreadable, stat failure, non-regular file) and their debug-mode warnings
+ * are pinned in agent-activity-lost-update-guard-states.test.ts.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
@@ -40,13 +40,10 @@ import {
 	_flushForTesting,
 	_internals as agentActivityInternals,
 } from '../../../src/hooks/agent-activity';
-import { _internals as utilsInternals } from '../../../src/hooks/utils';
 import { resetSwarmState, swarmState } from '../../../src/state';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const realStat = agentActivityInternals.stat;
-const realReadCached = utilsInternals.readCachedTextFile;
-type StatResult = Awaited<ReturnType<typeof realStat>>;
 
 describe('agent-activity — lost-update guard on concurrent context.md edits (#4209)', () => {
 	let tempDir: string;
@@ -55,7 +52,6 @@ describe('agent-activity — lost-update guard on concurrent context.md edits (#
 	beforeEach(async () => {
 		resetSwarmState();
 		agentActivityInternals.stat = realStat;
-		utilsInternals.readCachedTextFile = realReadCached;
 		tempDir = canonicalMkdtemp('agent-activity-lost-');
 		await mkdir(join(tempDir, '.swarm'), { recursive: true });
 		contextPath = join(tempDir, '.swarm', 'context.md');
@@ -71,7 +67,6 @@ describe('agent-activity — lost-update guard on concurrent context.md edits (#
 
 	afterEach(async () => {
 		agentActivityInternals.stat = realStat;
-		utilsInternals.readCachedTextFile = realReadCached;
 		await rm(tempDir, {
 			recursive: true,
 			force: true,
@@ -167,116 +162,6 @@ describe('agent-activity — lost-update guard on concurrent context.md edits (#
 
 		const content = await Bun.file(contextPath).text();
 		expect(content).toContain('stable body');
-		expect(content).toContain('## Agent Activity');
-		expect(content).toContain('test-tool');
-		expect(swarmState.pendingEvents).toBe(0);
-	});
-	// --- Guard states (#4209 review K8, K10, K6, NEW-A) ---------------------
-
-	const BASE = { mtimeMs: 1000, ctimeMs: 1000, size: 10 };
-	test.each([
-		['mtimeMs', { ...BASE, mtimeMs: 2000 }],
-		['ctimeMs', { ...BASE, ctimeMs: 2000 }],
-		['size', { ...BASE, size: 11 }],
-	] as const)('a change in %s alone is a conflict: one retry, then the write lands', async (_field, changed) => {
-		// Synthetic Stats-like stamps: only stat call #2 (attempt 1's
-		// re-stamp) differs from the base, and only in one field. Dropping
-		// that field from the compare makes attempt 1 write (2 stat calls).
-		await writeFile(contextPath, '# Context\n\nfield body\n', 'utf-8');
-		let statCalls = 0;
-		agentActivityInternals.stat = (async () => {
-			statCalls++;
-			const s = statCalls === 2 ? changed : BASE;
-			return { isFile: () => true, ...s } as unknown as StatResult;
-		}) as typeof realStat;
-
-		await _flushForTesting(tempDir);
-
-		expect(statCalls).toBe(4);
-		const content = await Bun.file(contextPath).text();
-		expect(content).toContain('field body');
-		expect(content).toContain('test-tool');
-		expect(swarmState.pendingEvents).toBe(0);
-	});
-
-	test('the first stamp is taken BEFORE the read: an edit during the read is kept', async () => {
-		// The read returns the OLD content, then a host edit of a different
-		// length lands before the read resolves. Stamping after the read
-		// would see two identical stamps and write the old body back.
-		await writeFile(contextPath, '# Context\n\nold body\n', 'utf-8');
-		const hostEdit =
-			'# Context\n\nold body\n\nHOST-EDIT-DURING-READ anchor block\n';
-		let reads = 0;
-		utilsInternals.readCachedTextFile = async (filePath, directRead) => {
-			reads++;
-			const value = await realReadCached(filePath, directRead);
-			if (reads === 1) await writeFile(contextPath, hostEdit, 'utf-8');
-			return value;
-		};
-
-		await _flushForTesting(tempDir);
-
-		expect(reads).toBe(2);
-		const content = await Bun.file(contextPath).text();
-		expect(content).toContain('HOST-EDIT-DURING-READ anchor block');
-		expect(content).toContain('test-tool');
-		expect(swarmState.pendingEvents).toBe(0);
-	});
-
-	test('an existing file whose read fails (EIO) is not rewritten', async () => {
-		// readSwarmFileAsync maps a non-ENOENT read error to null. Before the
-		// fix, doFlush wrote '' + section and erased the body.
-		const body = '# Context\n\n## Status\n\nbody that must survive\n';
-		await writeFile(contextPath, body, 'utf-8');
-		utilsInternals.readCachedTextFile = async () => {
-			throw Object.assign(new Error('injected EIO'), { code: 'EIO' });
-		};
-
-		await _flushForTesting(tempDir);
-
-		expect(await Bun.file(contextPath).text()).toBe(body);
-		expect(swarmState.pendingEvents).toBe(1);
-	});
-
-	test.each([
-		1, 2,
-	])('a non-ENOENT stat error (EACCES) on stat call #%d skips the flush', async (failingCall) => {
-		// The read itself succeeds here, so a guard that maps the stat error
-		// to null ("unchanged") would append the section and zero
-		// pendingEvents; the exact-body assertion catches that.
-		const body = '# Context\n\n## Status\n\nbody that must survive\n';
-		await writeFile(contextPath, body, 'utf-8');
-		let statCalls = 0;
-		agentActivityInternals.stat = (async (p: string) => {
-			statCalls++;
-			if (statCalls === failingCall) {
-				throw Object.assign(new Error('injected EACCES'), { code: 'EACCES' });
-			}
-			return realStat(p);
-		}) as typeof realStat;
-
-		await _flushForTesting(tempDir);
-
-		expect(statCalls).toBe(failingCall);
-		expect(await Bun.file(contextPath).text()).toBe(body);
-		expect(swarmState.pendingEvents).toBe(1);
-	});
-
-	test('a missing context.md (stat ENOENT) is still created with the section', async () => {
-		await _flushForTesting(tempDir);
-
-		const content = await Bun.file(contextPath).text();
-		expect(content).toContain('## Agent Activity');
-		expect(content).toContain('test-tool');
-		expect(swarmState.pendingEvents).toBe(0);
-	});
-
-	test('an empty context.md still flushes (only null content means unreadable)', async () => {
-		await writeFile(contextPath, '', 'utf-8');
-
-		await _flushForTesting(tempDir);
-
-		const content = await Bun.file(contextPath).text();
 		expect(content).toContain('## Agent Activity');
 		expect(content).toContain('test-tool');
 		expect(swarmState.pendingEvents).toBe(0);
