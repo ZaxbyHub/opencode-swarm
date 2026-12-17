@@ -129,10 +129,13 @@ task: any tool call that names the task (a dispatch retry,
   - `guardrails.enabled` is `false`;
   - `hooks.agent_activity` is `false`, because the liveness guard then
     cannot see a tool call in flight.
-- A tool call counts as a coder's when the session was a coder at the call's
-  start (the agent-activity hook records the agent then) or is one now, so a
+- A tool call in flight counts as a coder's when the session was a coder at
+  the call's start (the agent-activity hook records the agent then), so a
   session that is swept and restarted under another agent mid-call still
-  counts. A call whose session is gone entirely counts too.
+  counts. It also counts when its session ever ran a coder: an agent-less
+  message can hand a coder's session back to the architect, and its later
+  calls are then recorded as the architect's. A call recorded as another
+  agent's, on a session that never ran a coder, does not count.
 - A tool call in flight keeps the claim for at most one TTL. Only the call's
   completion clears it, and a killed or aborted coder may never complete, so
   an unbounded in-flight check would bring the wedge back. The trade-off: a
@@ -164,11 +167,14 @@ task: any tool call that names the task (a dispatch retry,
   (which counts every restored session as just active), does the same. When
   the session the message names belongs to another task, `/swarm recover
   <task-id> --force` is the correct release.
-- A session counts as a coder session when its current agent is a coder, or
-  when it ran a coder before (its invocation history), but the history
-  counts only while the session has been active in the last 30 minutes. A
-  tool call in flight counts as a coder's by the agent recorded at its
-  start; only a call with no recorded agent falls back to the session.
+- For recent activity, a session counts as a coder session when its current
+  agent is a coder, or when it ran a coder before (its invocation history),
+  but the history counts only while the session has been active in the last
+  30 minutes. For a tool call in flight, the history counts however quiet
+  the session is, because one TTL already bounds the call. A session that
+  once ran a coder therefore keeps a claim while any of its tool calls is in
+  flight, and `--force` is the release when that session is not this task's
+  coder.
 - The TTL is computed once, at plugin startup, from the same parsed
   guardrails config the duration limit is enforced with. Editing the config
   file mid-session changes neither until OpenCode restarts.
