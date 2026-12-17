@@ -35,7 +35,13 @@ Fixes #4199. Two linked wedges are closed.
     project and worktree lane loaded in that process (a lane runs under its
     own config), at least 30 minutes. A coder that guardrails still treats
     as live is therefore not reclaimed, except a single tool call older than
-    that TTL, which guardrails cannot trip until that call returns. This
+    that TTL, which guardrails cannot trip until that call returns, and a
+    coder quiet for 2 hours, whose session the process has dropped by then.
+    Activity is a tool call starting, a tool call completing with an outcome
+    guardrails does not count as a failure, or an agent message. The process
+    now keeps a session 2 hours after its newest activity, including a
+    completion, rather than after its last call started, and keeps a session
+    with a call in flight for up to 510 minutes. This
     liveness guard matters because
     the duration limit restarts with each invocation window and is checked
     only at the next tool call, so it does not bound a live coder. A claim
@@ -132,7 +138,8 @@ released. Every later dispatch of that task then failed with
   runs, and its completion records nothing, exactly as after `--force`.
 - With parallelization, a sibling task's lane coder keeps this task's claim
   until every coder session in the process has been quiet for the quiet
-  period (up to 240 minutes with the largest `idle_timeout_minutes`).
+  period (the largest `idle_timeout_minutes`, but no more than 2 hours
+  after a session's last activity, when the process drops that session).
   When the session the message names belongs to another task, `/swarm
   recover <task-id> --force` is the correct release.
 - The 30-minute margin is a heuristic. The duration limit is checked only at

@@ -140,6 +140,16 @@ export const CODER_DISPATCH_STALE_TTL_MARGIN_MS = 30 * 60_000;
  * reaches it.
  */
 export const CODER_LIVENESS_QUIET_MS = CODER_DISPATCH_STALE_TTL_MARGIN_MS;
+/**
+ * How long a session's `lastToolCompletionTime` counts as activity for the
+ * liveness guard (#4200 round 14). agent-activity stamps it just before it
+ * clears a call's in-flight entry; guardrails stamps the window's
+ * `lastSuccessTimeMs` later in the same tool.execute.after, after other
+ * awaited hooks. The bridge covers that gap and is otherwise short, so a
+ * completion guardrails counts as a failure keeps a claim no longer than
+ * guardrails keeps the coder.
+ */
+export const CODER_COMPLETION_BRIDGE_MS = 5 * 60_000;
 
 /**
  * Every coder variant the config can produce: the canonical `coder` plus
@@ -157,14 +167,15 @@ function coderProfileNames(guardrails: GuardrailsConfig): Set<string> {
 
 /**
  * Quiet period the liveness guard requires before a stale claim is
- * reclaimed: no coder session in this process may have shown activity (a
- * tool call start or an agent event) within it (#4200 round 10). It is
+ * reclaimed: no coder session in this process may have shown activity
+ * (see findLiveCoderActivity) within it (#4200 round 10). It is
  * max(CODER_LIVENESS_QUIET_MS, the longest coder `idle_timeout_minutes`) of
  * one guardrails config; the reclaim uses the longest of every project and
  * lane registered in this process (resolveStaleClaimPolicy, #4200 round 11).
  * A coder that guardrails still treats as live (quiet for less than its idle
  * timeout, for example in a provider backoff or a long generation) is
- * therefore not reclaimed by this guard. A coder inside one long tool call is
+ * therefore not reclaimed by this guard, up to 2 h after its last activity:
+ * the idle-session sweep then drops the session the guard reads. A coder inside one long tool call is
  * caught by the in-flight check instead, but only while that call is younger
  * than the longest stale-claim TTL registered in this process: a single tool
  * call older than that, which guardrails cannot trip until that call
@@ -553,20 +564,28 @@ function isCoderSession(
  * activity is within `quietMs` (the longest quiet period registered
  * by any root in this process, see resolveStaleClaimPolicy and
  * computeCoderLivenessQuietMs); `null` when there is none. Activity is
- * the newest of three stamps:
+ * the newest of four stamps:
  * - `lastToolCallTime`, set by every ensureAgentSession call: guardrails
- *   tool-before at the START of each tool call, and a named-agent
- *   chat.message (delegation-tracker);
+ *   tool-before at the START of each tool call, and every chat.message
+ *   (delegation-tracker, with or without an agent);
  * - `lastAgentEventTime`, set by an agent-less chat.message
- *   (delegation-tracker updateAgentEventTime) and when ensureAgentSession
- *   changes the session's agent, not by every chat.message;
+ *   (delegation-tracker updateAgentEventTime), a v2 seeding event, a Task
+ *   handoff, and when ensureAgentSession changes the session's agent;
  * - the active guardrails invocation window's `lastSuccessTimeMs` (#4200
  *   round 13), the clock guardrails' own idle timeout reads: set when the
- *   window begins and on every successful tool completion (guardrails
- *   toolAfter). Without it, a coder whose long call has just returned is
- *   invisible to both arms until its next call, while guardrails still
- *   treats it as live.
- * Snapshot rehydration resets all three to the rehydration instant.
+ *   window begins and on every tool completion guardrails toolAfter does
+ *   not classify as a failure (a `success` or `neutral` outcome). Without
+ *   it, a coder whose long call has just returned is invisible to both arms
+ *   until its next call, while guardrails still treats it as live;
+ * - `lastToolCompletionTime` (#4200 round 14), set by agent-activity's
+ *   toolAfter for any outcome just before it clears the in-flight entry, but
+ *   counted only for CODER_COMPLETION_BRIDGE_MS: it bridges the gap until
+ *   guardrails' later after-hook stamps the window.
+ * Snapshot rehydration resets the first three to the rehydration instant
+ * (the fourth is not persisted). The guard reads only sessions still in
+ * memory: the idle-session sweep (state.ts sweepStaleSessions) drops a
+ * session 2 h after its newest activity, so a coder quiet for 2 h is not
+ * protected even when its idle timeout is longer (up to 240 minutes).
  *
  * - Every project counts (#4200 round 5): a worktree-lane coder session is
  *   keyed to its lane path, so a project filter would drop it.
@@ -645,10 +664,18 @@ function findLiveCoderActivity(
 			// guardrails measures idle from the active invocation window's last
 			// successful completion, so a coder whose long call just returned
 			// is live to guardrails and must be live here too.
+			// #4200 round 14: the completion stamp counts only for the bridge
+			// until guardrails stamps the window, so a failed completion does
+			// not keep a claim any longer than guardrails keeps the coder.
+			const completion = session.lastToolCompletionTime;
 			const lastActivity = newestFiniteStamp(
 				session.lastToolCallTime,
 				session.lastAgentEventTime,
 				getActiveWindow(sessionId)?.lastSuccessTimeMs,
+				typeof completion === 'number' &&
+					nowMs - completion < CODER_COMPLETION_BRIDGE_MS
+					? completion
+					: undefined,
 			);
 			if (nowMs - lastActivity < quietMs) {
 				return {

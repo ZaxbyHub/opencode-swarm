@@ -469,20 +469,6 @@
 			"identifier": "Version",
 			"kind": "out-of-range",
 			"note": "Pre-existing debt, not approved drift: \"Version\" exists in src/services/diagnose-service.ts but not inside diagnose-service.ts:939 (version-check-cache.readerCitations[0])."
-		},
-		{
-			"rowId": "workflow-wal-dirs",
-			"file": "src/workflow/task-repair.ts",
-			"identifier": "readWal",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"readWal\" exists in src/workflow/task-repair.ts but not inside task-repair.ts:155 (workflow-wal-dirs.readerCitations[0])."
-		},
-		{
-			"rowId": "workflow-wal-dirs",
-			"file": "src/workflow/task-repair.ts",
-			"identifier": "writeWal",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"writeWal\" exists in src/workflow/task-repair.ts but not inside src/workflow/task-repair.ts:168 (workflow-wal-dirs.writerCitations[1])."
 		}
 	]
 }

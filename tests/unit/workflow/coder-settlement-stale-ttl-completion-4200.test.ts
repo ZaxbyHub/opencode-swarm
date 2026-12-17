@@ -127,11 +127,15 @@ describe('liveness recency arm measures from the last successful tool completion
 	/**
 	 * A coder session runs one tool call through the real guardrails and
 	 * agent-activity hooks: it starts at `startMs` and completes at `endMs`.
+	 * The after-hooks run in production order (src/index.ts
+	 * tool.execute.after): agent-activity clears the in-flight entry first,
+	 * guardrails stamps the window later; `inGap` runs between the two.
 	 */
 	async function coderCall(
 		startMs: number,
 		endMs: number,
 		output: { title: string; output: string; metadata: unknown },
+		inGap?: () => Promise<void>,
 	): Promise<void> {
 		const guardrails = createGuardrailsHooks(
 			directory,
@@ -149,12 +153,15 @@ describe('liveness recency arm measures from the last successful tool completion
 			await activity.toolBefore(input, { args: {} });
 		});
 		expect(swarmState.activeToolCalls.has('call-1')).toBe(true);
-		await atClock(endMs, async () => {
-			await guardrails.toolAfter(input, output);
-			await activity.toolAfter(input, output);
-		});
+		await atClock(endMs, () => activity.toolAfter(input, output));
 		expect(swarmState.activeToolCalls.has('call-1')).toBe(false);
+		if (inGap) await inGap();
+		await atClock(endMs, () => guardrails.toolAfter(input, output));
 	}
+
+	/** Another session's tool call at `ms`: ensureAgentSession runs the idle sweep. */
+	const otherSessionCallAt = (ms: number): Promise<unknown> =>
+		atClock(ms, () => ensureAgentSession('other', 'architect', directory));
 
 	beforeEach(async () => {
 		resetSwarmState();
@@ -246,6 +253,97 @@ describe('liveness recency arm measures from the last successful tool completion
 			expect(getActiveWindow('coder-1')?.lastSuccessTimeMs).toBe(recordedMs);
 			nowMs = recordedMs + 129 * MIN;
 			expect((await listed())?.staleInProcessClaim).toBe(true);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'the idle-session sweep keeps a coder whose call completed within 2 h, though the call started more than 2 h ago (#4200 round 14)',
+		async () => {
+			await claim();
+			await coderCall(recordedMs, recordedMs + 70 * MIN, {
+				title: 'Result',
+				output: 'success',
+				metadata: {},
+			});
+			// Another session's call at +121 runs the sweep: the coder's call
+			// STARTED 121 min ago but completed 51 min ago.
+			await otherSessionCallAt(recordedMs + 121 * MIN);
+			expect(swarmState.agentSessions.has('coder-1')).toBe(true);
+			expect(swarmState.agentSessions.has('other')).toBe(true);
+
+			nowMs = recordedMs + 129 * MIN;
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				"coder session coder-1 (not necessarily this task's coder) was active 59 min ago",
+			);
+			expect(walState()).toBe('DISPATCHED');
+
+			// 2 h after the completion the session itself is swept, as before.
+			await otherSessionCallAt(recordedMs + 191 * MIN);
+			expect(swarmState.agentSessions.has('coder-1')).toBe(false);
+			nowMs = recordedMs + 191 * MIN;
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'a recovery between agent-activity and guardrails tool.execute.after still sees the coder that just completed (#4200 round 14)',
+		async () => {
+			await claim();
+			// Started 61 min before it completes, so without a completion
+			// stamp the gap shows only stamps older than the 60 min quiet period.
+			await coderCall(
+				recordedMs + 64 * MIN,
+				recordedMs + 125 * MIN,
+				{ title: 'Result', output: 'success', metadata: {} },
+				async () => {
+					nowMs = recordedMs + 125 * MIN;
+					await expect(
+						recoverCoderSettlement(directory, '1.1'),
+					).rejects.toThrow(
+						"coder session coder-1 (not necessarily this task's coder) was active 0 min ago",
+					);
+					expect(walState()).toBe('DISPATCHED');
+				},
+			);
+			expect(getActiveWindow('coder-1')?.lastSuccessTimeMs).toBe(
+				recordedMs + 125 * MIN,
+			);
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'with idle_timeout_minutes 240 the guard keeps a quiet coder only until the 2 h idle-session sweep drops it (documented cap)',
+		async () => {
+			settlementInternals.staleTtlByRoot.clear();
+			registerCoderDispatchStaleTtl(
+				directory,
+				GuardrailsConfigSchema.parse({
+					profiles: { coder: { idle_timeout_minutes: 240 } },
+				}),
+				{ toolCallsTracked: true },
+			);
+			await claim();
+			await coderCall(recordedMs, recordedMs + 10 * MIN, {
+				title: 'Result',
+				output: 'success',
+				metadata: {},
+			});
+			// 115 min after the completion, inside the 240 min quiet period.
+			nowMs = recordedMs + 125 * MIN;
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				"coder session coder-1 (not necessarily this task's coder) was active 115 min ago",
+			);
+			// 121 min after the completion the sweep drops the session, and
+			// with it the guard's only record of that coder.
+			await otherSessionCallAt(recordedMs + 131 * MIN);
+			expect(swarmState.agentSessions.has('coder-1')).toBe(false);
+			nowMs = recordedMs + 150 * MIN;
 			await recoverCoderSettlement(directory, '1.1');
 			expect(walState()).toBe('COMMITTED');
 		},

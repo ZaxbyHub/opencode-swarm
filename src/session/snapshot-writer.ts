@@ -248,6 +248,8 @@ export const SESSION_TRANSIENT_FIELDS: Readonly<
 > = {
 	lastDelegationReason:
 		'Per-turn delegation telemetry; rebuilt by the next delegation event and meaningless after a restart.',
+	lastToolCompletionTime:
+		'Bridges agent-activity and guardrails tool.execute.after for the coder-settlement liveness guard (#4200); rehydration resets every session stamp to the rehydration instant, so a restored value would be overwritten anyway.',
 	nonTransientCircuit:
 		'In-memory-only circuit by design (see state.ts): a restarted host must never inherit a stale stop.',
 	pendingToolExecutions:

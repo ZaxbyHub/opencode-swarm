@@ -103,8 +103,9 @@ The claim is now reclaimed without `--force` when two checks pass:
   or worktree lane loaded in this process (see below).
 - **Liveness guard:** no coder session in this OpenCode process has a tool
   call in flight younger than that TTL, or any activity (a tool call
-  starting, a tool call completing successfully, or an agent message)
-  within the liveness quiet period: the longest
+  starting, a tool call completing with an outcome guardrails does not
+  count as a failure, or an agent message) within the liveness quiet
+  period: the longest
   coder `idle_timeout_minutes` (60 minutes by default) of every project and
   worktree lane loaded in this process, at least 30 minutes. A worktree
   lane is its own plugin instance and its coders run under the lane's
@@ -113,7 +114,10 @@ The claim is now reclaimed without `--force` when two checks pass:
   (quiet for less than its idle timeout, for example during a provider
   backoff or a long generation) is therefore not reclaimed, except a single
   tool call older than that TTL, which guardrails cannot trip until that
-  call returns (see below). `idle_timeout_minutes` has no
+  call returns (see below), and except a coder quiet for 2 hours: the
+  process drops a session after 2 hours without activity of any kind (a
+  call in flight keeps it for up to 510 minutes), and the guard then no
+  longer sees that coder, even with an idle timeout of up to 240 minutes. `idle_timeout_minutes` has no
   disabled value (the schema requires 5 to 240); a coder idle timeout that
   is not a positive finite number, which only a programmatically built
   config can carry, turns automatic reclaim off. The WAL names the
@@ -188,8 +192,9 @@ task: any tool call that names the task (a dispatch retry,
   this task's claim, because the guard cannot tell whose coder a session is.
   The claim is then reclaimed only once every coder session in the process
   has been quiet for the quiet period (and no coder tool call younger than
-  the stale-claim TTL is in flight). That window grows with `idle_timeout_minutes`, up
-  to 240 minutes. A coder of an unrelated project, or a restored snapshot
+  the stale-claim TTL is in flight). That window grows with
+  `idle_timeout_minutes`, but it never runs past 2 hours after a session's
+  last activity, when the process drops that session. A coder of an unrelated project, or a restored snapshot
   (which counts every restored session as just active), does the same. When
   the session the message names belongs to another task, `/swarm recover
   <task-id> --force` is the correct release.

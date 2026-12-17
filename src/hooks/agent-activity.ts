@@ -147,6 +147,13 @@ export function createAgentActivityHooks(
 			// If no entry found, return gracefully (orphaned after without before)
 			if (!entry) return;
 
+			// #4200 round 14: record the completion on the session before the
+			// in-flight entry goes, so the coder-settlement liveness guard is
+			// never left with neither (guardrails stamps its window later in
+			// tool.execute.after, after this hook).
+			const session = swarmState.agentSessions.get(entry.sessionID);
+			if (session) session.lastToolCompletionTime = Date.now();
+
 			// Delete the entry from activeToolCalls
 			swarmState.activeToolCalls.delete(input.callID);
 
