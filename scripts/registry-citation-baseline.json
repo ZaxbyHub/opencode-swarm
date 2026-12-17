@@ -17,13 +17,6 @@
 		},
 		{
 			"rowId": "close-session-outputs",
-			"file": "src/hooks/agent-activity.ts",
-			"identifier": "doFlush",
-			"kind": "out-of-range",
-			"note": "Pre-existing debt, not approved drift: \"doFlush\" exists in src/hooks/agent-activity.ts but not inside agent-activity.ts:147 (close-session-outputs.writerCitations[3])."
-		},
-		{
-			"rowId": "close-session-outputs",
 			"file": "src/services/session-reflection.ts",
 			"identifier": "writeSessionReflection",
 			"kind": "out-of-range",

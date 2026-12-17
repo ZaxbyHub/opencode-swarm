@@ -195,14 +195,16 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		session('child', 'coder', 3 * 60 * MIN);
 		inFlight('child', 5 * MIN);
 		await expectVetoed(
-			'coder session child has a tool call in flight (started 5 min ago)',
+			"coder session child (not necessarily this task's coder) has a tool call in flight (started 5 min ago)",
 		);
 	});
 
 	test('one millisecond inside the window still vetoes; at exactly one TTL the call is presumed dead and the claim is reclaimed', async () => {
 		session('child', 'coder', 3 * 60 * MIN);
 		inFlight('child', TTL_MS - 1);
-		await expectVetoed('coder session child has a tool call in flight');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) has a tool call in flight",
+		);
 		inFlight('child', TTL_MS);
 		await expectReclaimed();
 	});
@@ -215,7 +217,9 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 
 	test('an in-flight call of an unknown session vetoes only inside the window', async () => {
 		inFlight('swept', 50 * MIN);
-		await expectVetoed('coder session swept has a tool call in flight');
+		await expectVetoed(
+			"coder session swept (not necessarily this task's coder) has a tool call in flight",
+		);
 		inFlight('swept', TTL_MS + MIN);
 		await expectReclaimed();
 	});
@@ -229,7 +233,7 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		expect(entry?.ownedInProcess).toBe(true);
 		expect(entry?.staleInProcessClaim).toBe(false);
 		expect(entry?.staleReclaimVeto).toBe(
-			'coder session child has a tool call in flight (started 60 min ago)',
+			"coder session child (not necessarily this task's coder) has a tool call in flight (started 60 min ago); the veto lifts when that call ends and no coder session is then active for 30 minutes, or once the call is older than the stale-claim TTL",
 		);
 		await expectVetoed('(started 60 min ago)');
 	});
@@ -259,7 +263,7 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		swarmState.activeAgent.set('child', 'architect');
 		inFlight('child', 150 * MIN, 'coder');
 		await expectVetoed(
-			'coder session child has a tool call in flight (started 150 min ago)',
+			"coder session child (not necessarily this task's coder) has a tool call in flight (started 150 min ago)",
 		);
 	});
 
@@ -317,7 +321,9 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		const rebooted = session('child', 'architect', 3 * 60 * MIN);
 		swarmState.activeAgent.set('child', 'architect');
 		expect(rebooted.lastInvocationIdByAgent.coder ?? 0).toBe(0);
-		await expectVetoed('coder session child has a tool call in flight');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) has a tool call in flight",
+		);
 		// The architect's own in-flight call never vetoes.
 		swarmState.activeToolCalls.delete('real-call');
 		await expectReclaimed();
@@ -329,14 +335,18 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		const s = session('child', 'coder', 0);
 		s.lastToolCallTime = Number.NaN;
 		s.lastAgentEventTime = nowMs - MIN;
-		await expectVetoed('coder session child was active 1 min ago');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) was active 1 min ago",
+		);
 	});
 
 	test('a NaN agent-event stamp does not hide a fresh tool-call stamp', async () => {
 		const s = session('child', 'coder', 0);
 		s.lastToolCallTime = nowMs - 2 * MIN;
 		s.lastAgentEventTime = Number.NaN;
-		await expectVetoed('coder session child was active 2 min ago');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) was active 2 min ago",
+		);
 	});
 
 	test('a NaN stamp beside an old one is not read as activity now: the claim is reclaimed', async () => {

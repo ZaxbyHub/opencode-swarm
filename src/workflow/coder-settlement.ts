@@ -95,8 +95,12 @@ const MAX_LIVE_DISPATCHES = 512;
  *    {@link CODER_LIVENESS_QUIET_MS}. The WAL names the dispatching (parent)
  *    session, not the coder child, so the guard looks at every coder
  *    session, of any project: a worktree-lane coder is keyed to its lane
- *    path, not to the project (#4200 round 5). Over-vetoing only falls back
- *    to --force.
+ *    path, not to the project (#4200 round 5). The main over-veto is a
+ *    sibling: with parallelization, another task's lane coder of the same
+ *    project keeps this claim until coders are quiet process-wide for
+ *    {@link CODER_LIVENESS_QUIET_MS}. Over-vetoing only falls back to
+ *    --force, which is correct when the named session belongs to another
+ *    task.
  *
  * Only an operator --force releases a vetoed or TTL-disabled claim. A
  * foreign live pid is never auto-released.
@@ -267,20 +271,6 @@ export interface LiveCoderActivity {
 const isCoderName = (name: unknown): boolean =>
 	typeof name === 'string' && stripKnownSwarmPrefix(name) === 'coder';
 
-function isCoderSession(
-	sessionId: string,
-	session: AgentSessionState | undefined,
-): boolean {
-	if (
-		isCoderName(swarmState.activeAgent.get(sessionId)) ||
-		isCoderName(session?.agentName)
-	)
-		return true;
-	// A coder session re-owned by an agent-less turn keeps its invocation
-	// history, so it still counts as a coder session.
-	return (session?.lastInvocationIdByAgent?.coder ?? 0) > 0;
-}
-
 /** Newest finite stamp; a non-finite one (NaN, Infinity) is ignored. */
 function newestFiniteStamp(...stamps: Array<number | undefined>): number {
 	let newest = 0;
@@ -289,6 +279,30 @@ function newestFiniteStamp(...stamps: Array<number | undefined>): number {
 			newest = stamp;
 	}
 	return newest;
+}
+
+function isCoderSession(
+	sessionId: string,
+	session: AgentSessionState | undefined,
+	nowMs: number,
+): boolean {
+	if (
+		isCoderName(swarmState.activeAgent.get(sessionId)) ||
+		isCoderName(session?.agentName)
+	)
+		return true;
+	// A coder session re-owned by an agent-less turn keeps its invocation
+	// history, so it still counts as a coder session, but only while it is
+	// active (#4200 round 6): the history never expires, and any session the
+	// delegation tracker ever switched to coder carries it. A session that
+	// was once a coder therefore still counts while it stays active; that
+	// residual over-veto falls back to --force.
+	if ((session?.lastInvocationIdByAgent?.coder ?? 0) <= 0) return false;
+	const lastActivity = newestFiniteStamp(
+		session?.lastToolCallTime,
+		session?.lastAgentEventTime,
+	);
+	return nowMs - lastActivity < CODER_LIVENESS_QUIET_MS;
 }
 
 /**
@@ -304,16 +318,21 @@ function newestFiniteStamp(...stamps: Array<number | undefined>): number {
  * - Every project counts (#4200 round 5): a worktree-lane coder session is
  *   keyed to its lane path, so a project filter would drop it.
  * - An in-flight call counts as a coder's when the agent the hook recorded
- *   at tool.execute.before (`agentRole`) or the session's current agent is
- *   a coder, so a session swept and re-bootstrapped under another agent
- *   mid-call still counts; an in-flight call whose session is no longer
- *   known at all counts too.
+ *   at tool.execute.before (`agentRole`) is a coder, so a session swept and
+ *   re-bootstrapped under another agent mid-call still counts. A recorded
+ *   agent is trusted over the session's state (#4200 round 6); only an entry
+ *   with no recorded agent falls back to the session: a coder session now,
+ *   or no session known at all.
  * - `inFlightWindowMs` is the claim's own stale TTL: toolAfter is the only
  *   thing that clears an entry, and a killed or aborted coder may never fire
  *   it, so an unbounded in-flight veto would wedge the claim again (#4199).
- *   A single tool call that has run for a whole TTL is presumed dead; if it
- *   does finish later, its completion reports
- *   CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe to ignore.
+ *   A single tool call that has run for a whole TTL is presumed dead. If
+ *   that coder does complete later, its settlement is already recovered and
+ *   its WAL is not changed: the completion records nothing (a replay, or
+ *   CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, CODER_SETTLEMENT_WAL_REPLACED or
+ *   CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN), edits it made after the
+ *   reclaim are not attributed to the task, and a lane's checkout may
+ *   already be removed.
  * - A non-finite stamp (NaN) is ignored rather than read as now, so it can
  *   neither wedge the claim nor hide a fresh finite stamp.
  *
@@ -335,10 +354,11 @@ function findLiveCoderActivity(
 			const session = swarmState.agentSessions.get(call.sessionID);
 			const unknownSession =
 				session === undefined && !swarmState.activeAgent.has(call.sessionID);
+			const agentRole = (call as InFlightToolCallEntry).agentRole;
 			if (
-				unknownSession ||
-				isCoderName((call as InFlightToolCallEntry).agentRole) ||
-				isCoderSession(call.sessionID, session)
+				agentRole !== undefined
+					? isCoderName(agentRole)
+					: unknownSession || isCoderSession(call.sessionID, session, nowMs)
 			) {
 				return {
 					sessionId: call.sessionID,
@@ -348,7 +368,7 @@ function findLiveCoderActivity(
 			}
 		}
 		for (const [sessionId, session] of swarmState.agentSessions) {
-			if (!isCoderSession(sessionId, session)) continue;
+			if (!isCoderSession(sessionId, session, nowMs)) continue;
 			const lastActivity = newestFiniteStamp(
 				session.lastToolCallTime,
 				session.lastAgentEventTime,
@@ -370,9 +390,13 @@ function findLiveCoderActivity(
 /** Operator-facing description of a liveness veto. */
 export function describeLiveCoderActivity(activity: LiveCoderActivity): string {
 	const minutes = Math.max(0, Math.round(activity.sinceMs / 60_000));
+	const quiet = Math.round(CODER_LIVENESS_QUIET_MS / 60_000);
+	// #4200 round 6: the guard looks at every coder session in the process,
+	// so the named one may be a sibling task's lane coder.
+	const who = `coder session ${activity.sessionId} (not necessarily this task's coder)`;
 	return activity.reason === 'tool-call-in-flight'
-		? `coder session ${activity.sessionId} has a tool call in flight (started ${minutes} min ago)`
-		: `coder session ${activity.sessionId} was active ${minutes} min ago (the reclaim waits for ${Math.round(CODER_LIVENESS_QUIET_MS / 60_000)} quiet minutes)`;
+		? `${who} has a tool call in flight (started ${minutes} min ago); the veto lifts when that call ends and no coder session is then active for ${quiet} minutes, or once the call is older than the stale-claim TTL`
+		: `${who} was active ${minutes} min ago (the veto lifts once no coder session in this process has been active for ${quiet} minutes)`;
 }
 
 function dispatchKey(
@@ -1113,6 +1137,37 @@ export async function abortCoderSettlementIfDoomed(options: {
 		: 'not-doomed';
 }
 
+/**
+ * Why a failed coder settle has nothing fenced (#4200 round 6): this
+ * transition's WAL is already COMMITTED (typically settled by a stale-ttl
+ * reclaim or /swarm recover before the coder completed), or the WAL now
+ * belongs to another transition. Returns `null` when the WAL is missing,
+ * unreadable, ABORTED, or still in flight for this transition, so a genuine
+ * durability failure keeps its advisory.
+ */
+export async function describeSupersededCoderCompletion(options: {
+	directory: string;
+	taskId: string;
+	transitionId: string;
+}): Promise<string | null> {
+	let wal: CoderSettlementWal | null;
+	try {
+		wal = await readWal(
+			walPath(options.directory, options.taskId),
+			options.taskId,
+		);
+	} catch {
+		return null;
+	}
+	if (wal === null || wal.state === 'ABORTED') return null;
+	if (wal.transitionId !== options.transitionId) {
+		return `its settlement WAL now belongs to transition ${wal.transitionId} (state ${wal.state})`;
+	}
+	return wal.state === 'COMMITTED'
+		? `its settlement WAL is already COMMITTED (accepted ${wal.accepted === true})`
+		: null;
+}
+
 export async function recordCoderMergeProvenance(options: {
 	directory: string;
 	taskId: string;
@@ -1592,7 +1647,7 @@ export async function recoverCoderSettlement(
 				: null;
 		if (liveCoder !== null) {
 			throw new Error(
-				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: ${describeLiveCoderActivity(liveCoder)}. Wait for that coder to finish, or run /swarm recover ${taskId} --force only if no coder is genuinely running; do not remove the WAL by hand.`,
+				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: ${describeLiveCoderActivity(liveCoder)}. Wait for that, or run /swarm recover ${taskId} --force if this task's coder is not running (for example, the named session belongs to another task); do not remove the WAL by hand.`,
 			);
 		}
 		if (
@@ -1607,8 +1662,11 @@ export async function recoverCoderSettlement(
 			// Release before recovery so every exit below (settled, self-healed,
 			// uncertain throw) leaves no leaked key, and a retry after a failed
 			// recovery is not re-audited as a second reclaim. A late completion
-			// of the reclaimed dispatch is refused by settleCoderDispatch with
-			// CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT once the WAL is terminal.
+			// of the reclaimed dispatch records nothing: settleCoderDispatch
+			// replays a matching COMMITTED WAL, or refuses with
+			// CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT / _WAL_REPLACED, and a lane
+			// completion fails attribution once the lane is removed. Edits made
+			// after the reclaim are not attributed to the task.
 			releaseCoderDispatchOwnership(directory, taskId, wal.transitionId);
 			await appendSettlementEvent(
 				directory,
@@ -2176,8 +2234,8 @@ export type StaleSettlementRecoveryOutcome =
  * `force` releases THIS process's ownership registry keys before recovery.
  * That is safe only as an explicit operator assertion (human-only /swarm
  * recover --force, /swarm reset-session): if the dispatch was genuinely still
- * in flight, its late completion will fail settlement with
- * CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT against the already-recovered WAL.
+ * in flight, its late completion records nothing against the
+ * already-recovered WAL (see findLiveCoderActivity for the outcomes).
  * Without `force`, a claim whose WAL is past the stale TTL (#4199: coder
  * duration limit + margin, never when that limit is unbounded) is reclaimed
  * by recoverCoderSettlement itself, which audits it as `mode: "stale-ttl"`,

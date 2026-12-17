@@ -320,14 +320,16 @@ guard, so the session cannot progress on its own.
   its record is older than the stale-claim TTL (issue #4199: the coder
   `max_duration_minutes` plus 30 minutes, at least 2 hours, from the config
   loaded at plugin startup; kept while a coder session in this process has
-  a tool call in flight or activity in the last 30 minutes; off when that
+  a tool call in flight that started less than one claim TTL ago, or
+  activity in the last 30 minutes; off when that
   limit is `0`, guardrails are disabled or `hooks.agent_activity` is off — see
   `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
   self-heal both cases via `update_task_status`.
 - `/swarm recover <task_id> --force` — additionally releases younger ownership
   keys still held by the current process. Only use when no coder dispatch is
-  genuinely still running: a still-running dispatch's late completion will
-  report `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, which is safe to ignore.
+  genuinely still running: a still-running dispatch's late completion
+  records nothing (see `docs/coder-settlement-recovery.md`), and changes it
+  made after the recovery are not attributed to the task.
 - `/swarm reset-session` — recovers all stale coder settlements as part of
   clearing session state.
 - Settlements owned by another live OpenCode process (a different pid on the

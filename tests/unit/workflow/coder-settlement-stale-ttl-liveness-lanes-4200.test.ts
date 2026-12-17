@@ -201,7 +201,9 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 
 	test('an active lane coder vetoes the reclaim', async () => {
 		laneCoder(10 * MIN);
-		await expectVetoed(`coder session ${LANE_CHILD} was active 10 min ago`);
+		await expectVetoed(
+			`coder session ${LANE_CHILD} (not necessarily this task's coder) was active 10 min ago`,
+		);
 	});
 
 	test('a lane coder with a tool call in flight vetoes the reclaim, even when it looks idle', async () => {
@@ -213,28 +215,44 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 			startTime: nowMs - 45 * MIN,
 		});
 		await expectVetoed(
-			`coder session ${LANE_CHILD} has a tool call in flight (started 45 min ago)`,
+			`coder session ${LANE_CHILD} (not necessarily this task's coder) has a tool call in flight (started 45 min ago)`,
 		);
 	});
 
-	test('an idle lane coder with nothing in flight is reclaimed', async () => {
+	test('an idle lane coder with nothing in flight is reclaimed, and a second recovery settles the empty lane', async () => {
 		laneCoder(CODER_LIVENESS_QUIET_MS);
-		// The reclaim releases the claim and audits it; the WAL then takes the
-		// normal lane recovery, which here finds an unmerged lane with nothing
-		// to land and asks for /swarm recover. That is a different refusal from
-		// the veto's CODER_DISPATCH_IN_PROGRESS.
+		// Pass 1: the reclaim releases the claim and audits it. The WAL then
+		// takes the normal lane recovery: the lane has no commits, so the
+		// merge-back fails, the merge provenance is persisted, and recovery
+		// asks to be run again (MERGE_RECOVERY_REQUIRED). That is a different
+		// refusal from the veto's CODER_DISPATCH_IN_PROGRESS.
 		let message = '';
 		try {
 			await recoverCoderSettlement(directory, '1.1');
 		} catch (error) {
 			message = error instanceof Error ? error.message : String(error);
 		}
-		expect(message).not.toContain('CODER_DISPATCH_IN_PROGRESS');
+		expect(message).toContain('CODER_SETTLEMENT_MERGE_RECOVERY_REQUIRED');
 		expect(claimHeld()).toBe(false);
+		expect(walJson(directory).state).toBe('DISPATCHED');
 		const events = fs
 			.readFileSync(path.join(directory, '.swarm', 'events.jsonl'), 'utf8')
 			.split('\n')
 			.filter((line) => line.includes('"stale-ttl"'));
 		expect(events).toHaveLength(1);
+		// Pass 2: the persisted provenance reconciles by ancestry (the empty
+		// lane branch is already an ancestor of the target), and the WAL is
+		// committed as a no-mutation settlement; no second reclaim is audited.
+		await recoverCoderSettlement(directory, '1.1');
+		expect(walJson(directory)).toMatchObject({
+			state: 'COMMITTED',
+			accepted: false,
+		});
+		expect(
+			fs
+				.readFileSync(path.join(directory, '.swarm', 'events.jsonl'), 'utf8')
+				.split('\n')
+				.filter((line) => line.includes('"stale-ttl"')),
+		).toHaveLength(1);
 	});
 });

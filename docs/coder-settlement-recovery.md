@@ -107,7 +107,7 @@ The claim is now reclaimed without `--force` when two checks pass:
   session keeps the claim, whatever project it is registered under: a
   worktree-lane coder is registered under its lane path. A kept claim fails
   with `CODER_DISPATCH_IN_PROGRESS` as before, and the message names the
-  coder session that kept it.
+  coder session that kept it, which is not necessarily this task's coder.
 
 Nothing runs on a timer. The reclaim happens at the next recovery of that
 task: any tool call that names the task (a dispatch retry,
@@ -137,14 +137,37 @@ task: any tool call that names the task (a dispatch retry,
   completion clears it, and a killed or aborted coder may never complete, so
   an unbounded in-flight check would bring the wedge back. The trade-off: a
   single tool call that runs longer than the whole TTL is treated as dead.
-  If it does finish after the reclaim, its completion reports
-  `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, which is safe to ignore.
+  See the next point for what happens if it finishes after all.
+- A completion that arrives after its claim was reclaimed (or released with
+  `--force`) records nothing. The settlement is already recovered and its
+  WAL is not changed. Depending on the path, the completion:
+  - silently replays the recovered settlement (shared root, same outcome);
+  - fails with `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT` (shared root,
+    different outcome) or `CODER_SETTLEMENT_WAL_REPLACED` (the task was
+    dispatched again);
+  - fails with `CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN` (a worktree lane,
+    whose checkout recovery already merged and removed).
+
+  A failed late completion gets the `CODER_SETTLEMENT_ALREADY_SETTLED`
+  advisory instead of `CODER_SETTLEMENT_DURABILITY_FAILURE`, because nothing
+  is fenced. Changes the coder made after the recovery are not attributed to
+  the task: review the working tree before continuing.
 - An activity timestamp that is not a finite number is ignored, so it can
   neither keep a claim forever nor hide a valid recent timestamp.
-- The guard can keep a claim longer than needed. For example, a restored
-  snapshot counts every restored session as just active, and a coder of an
-  unrelated project in the same process keeps the claim. That only delays
-  the reclaim, and `--force` still releases the claim.
+- The guard can keep a claim longer than needed. The main case is
+  parallelization: a sibling task's lane coder in the same project keeps
+  this task's claim, because the guard cannot tell whose coder a session is.
+  The claim is then reclaimed only once every coder session in the process
+  has been quiet for 30 minutes (and no coder tool call younger than one TTL
+  is in flight). A coder of an unrelated project, or a restored snapshot
+  (which counts every restored session as just active), does the same. When
+  the session the message names belongs to another task, `/swarm recover
+  <task-id> --force` is the correct release.
+- A session counts as a coder session when its current agent is a coder, or
+  when it ran a coder before (its invocation history), but the history
+  counts only while the session has been active in the last 30 minutes. A
+  tool call in flight counts as a coder's by the agent recorded at its
+  start; only a call with no recorded agent falls back to the session.
 - The TTL is computed once, at plugin startup, from the same parsed
   guardrails config the duration limit is enforced with. Editing the config
   file mid-session changes neither until OpenCode restarts.

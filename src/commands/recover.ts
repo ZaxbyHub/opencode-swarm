@@ -124,9 +124,9 @@ function renderOutcome(outcome: StaleSettlementRecoveryOutcome): string {
 				outcome.staleTtlMs === null
 					? 'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off, hooks.agent_activity is off, or the plugin registered no stale-claim TTL here), so only --force releases it.'
 					: outcome.staleReclaimVeto !== undefined
-						? `Its WAL is past the stale-claim TTL (${formatTtl(outcome.staleTtlMs)}), but the reclaim is vetoed: ${sanitizeDiagnosticText(outcome.staleReclaimVeto)}. It stays claimed until no coder session in this process has a tool call in flight or activity in the last 30 minutes.`
-						: `Without --force, the next recovery of this task reclaims it once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h) and no coder session in this process has a tool call in flight or activity in the last 30 minutes. Recovery runs on any tool call that names the task (a dispatch retry, update_task_status, declare_scope), on /swarm close and on /swarm recover; nothing reclaims it on a timer.`
-			} If no coder is genuinely running, re-run with --force to release it now.`;
+						? `Its WAL is past the stale-claim TTL (${formatTtl(outcome.staleTtlMs)}), but the reclaim is vetoed: ${sanitizeDiagnosticText(outcome.staleReclaimVeto)}. It stays claimed until no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes.`
+						: `Without --force, the next recovery of this task reclaims it once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (coder max_duration_minutes + 30m, at least 2h) and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes. Recovery runs on any tool call that names the task (a dispatch retry, update_task_status, declare_scope), on /swarm close and on /swarm recover; nothing reclaims it on a timer.`
+			} If this task's coder is not genuinely running, re-run with --force to release it now.`;
 		case 'owned_by_live_foreign_pid':
 			return `ℹ️ Task ${outcome.taskId}: owned by live process pid ${outcome.processId} (another OpenCode instance). Close that instance or run /swarm recover there; this command never interrupts another live process's dispatch.`;
 		case 'unreadable_wal':
@@ -195,9 +195,9 @@ function renderStageARepairOutcome(outcome: StageARepairOutcome): string {
  * a coder session in this process is still active (the liveness guard,
  * #4200 review R1); --force additionally releases ownership
  * keys still held by THIS process (an operator assertion that no dispatch is
- * genuinely in flight — a still-running dispatch's late completion will then
- * fail settlement with CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, which is safe
- * to ignore).
+ * genuinely in flight — a still-running dispatch's late completion then
+ * records nothing, and changes it made after the recovery are not
+ * attributed to the task).
  *
  * Human-only by policy: agents already self-heal dead-owner settlements via
  * update_task_status, and --force must stay an operator decision.
@@ -405,7 +405,7 @@ export async function handleRecoverCommand(
 						: 'Stale in-process ownership (older than the stale-claim TTL) was reclaimed before recovery';
 			report.push(
 				'',
-				`⚠️ ${what}. If any of these dispatches was genuinely still running, its completion will report CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT — that error is expected and safe to ignore; the settlement is already durably recovered.`,
+				`⚠️ ${what}. If any of these dispatches was genuinely still running, its late completion records nothing: it reports CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT, CODER_SETTLEMENT_WAL_REPLACED or CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN, or silently replays the recovered settlement. The settlement stays as recovered, but changes the coder made after the recovery are not attributed to the task, and a worktree lane's checkout may already be removed: review the working tree.`,
 			);
 		}
 	}

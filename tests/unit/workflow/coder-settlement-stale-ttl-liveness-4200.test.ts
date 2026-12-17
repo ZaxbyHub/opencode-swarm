@@ -199,25 +199,31 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		session('child', 'mega_coder', 3 * 60 * MIN);
 		inFlight('child', 90 * MIN);
 		await expectVetoed(
-			'coder session child has a tool call in flight (started 90 min ago)',
+			"coder session child (not necessarily this task's coder) has a tool call in flight (started 90 min ago)",
 		);
 	});
 
 	test('recent coder activity vetoes the reclaim', async () => {
 		session('child', 'coder', 10 * MIN);
-		await expectVetoed('coder session child was active 10 min ago');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) was active 10 min ago",
+		);
 	});
 
 	test('a coder re-owned by an agent-less turn still counts through its coder invocation history', async () => {
 		const s = session('child', 'architect', 5 * MIN);
 		s.lastInvocationIdByAgent.coder = 1;
 		swarmState.activeAgent.set('child', 'architect');
-		await expectVetoed('coder session child was active 5 min ago');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) was active 5 min ago",
+		);
 	});
 
 	test('an in-flight call of a session that is no longer known at all vetoes too', async () => {
 		inFlight('swept', 50 * MIN);
-		await expectVetoed('coder session swept has a tool call in flight');
+		await expectVetoed(
+			"coder session swept (not necessarily this task's coder) has a tool call in flight",
+		);
 	});
 
 	test('a coder session with no project key vetoes', async () => {
@@ -225,7 +231,9 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		expect(swarmState.agentSessions.get('child')?.owningProjectKey).toBe(
 			undefined,
 		);
-		await expectVetoed('coder session child was active 10 min ago');
+		await expectVetoed(
+			"coder session child (not necessarily this task's coder) was active 10 min ago",
+		);
 	});
 
 	test('a non-coder session in flight and active does not veto: the claim is reclaimed', async () => {
@@ -246,7 +254,7 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 			swarmState.agentSessions.get('elsewhere')?.owningProjectKey,
 		).toBeDefined();
 		await expectVetoed(
-			'coder session elsewhere has a tool call in flight (started 1 min ago)',
+			"coder session elsewhere (not necessarily this task's coder) has a tool call in flight (started 1 min ago)",
 		);
 	});
 
@@ -276,7 +284,7 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		expect(entry?.ownedInProcess).toBe(true);
 		expect(entry?.staleInProcessClaim).toBe(false);
 		expect(entry?.staleReclaimVeto).toBe(
-			'coder session child was active 10 min ago (the reclaim waits for 30 quiet minutes)',
+			"coder session child (not necessarily this task's coder) was active 10 min ago (the veto lifts once no coder session in this process has been active for 30 minutes)",
 		);
 		const diagnosis = classifySettlementWalState(
 			entry as NonNullable<typeof entry>,
@@ -284,17 +292,17 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 		);
 		expect(diagnosis.category).toBe('ambiguous');
 		expect(diagnosis.explanation).toContain(
-			'the WAL is past the 120-minute stale-claim TTL, but the reclaim is vetoed: coder session child was active 10 min ago',
+			"the WAL is past the 120-minute stale-claim TTL, but the reclaim is vetoed: coder session child (not necessarily this task's coder) was active 10 min ago",
 		);
 		expect(diagnosis.explanation).not.toContain('presumed dead');
 
 		const safe = await handleRecoverCommand(directory, []);
 		expect(safe).toContain('still registered as in flight');
 		expect(safe).toContain(
-			'Its WAL is past the stale-claim TTL (2h), but the reclaim is vetoed: coder session child was active 10 min ago',
+			"Its WAL is past the stale-claim TTL (2h), but the reclaim is vetoed: coder session child (not necessarily this task's coder) was active 10 min ago",
 		);
 		expect(safe).toContain(
-			'It stays claimed until no coder session in this process has a tool call in flight or activity in the last 30 minutes.',
+			'It stays claimed until no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes.',
 		);
 		expect(claimHeld()).toBe(true);
 

@@ -32,12 +32,18 @@ Fixes #4199. Two linked wedges are closed.
     the duration limit restarts with each invocation window and is checked
     only at the next tool call, so it does not bound a live coder. A claim
     the guard keeps still fails with `CODER_DISPATCH_IN_PROGRESS`, and the
-    message names the active coder.
+    message names the active coder session, which may be another task's.
 - A tool call in flight keeps the claim for at most one TTL, because a
   killed coder's call may never complete. A single tool call that runs
-  longer than the whole TTL is therefore treated as dead; if it finishes
-  later, its completion reports `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`,
-  which is safe to ignore.
+  longer than the whole TTL is therefore treated as dead.
+- A completion that arrives after the reclaim (or after `--force`) records
+  nothing; the settlement stays as recovered. It silently replays, or fails
+  with `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`,
+  `CODER_SETTLEMENT_WAL_REPLACED` or `CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN`
+  (a worktree lane's checkout is already removed). The architect then gets a
+  new `CODER_SETTLEMENT_ALREADY_SETTLED` advisory instead of the misleading
+  `CODER_SETTLEMENT_DURABILITY_FAILURE` "remains fenced" one. Changes made
+  after the reclaim are not attributed to the task.
 - Automatic reclaim is **off** in these cases, and only `--force` releases
   the claim:
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);
@@ -89,11 +95,14 @@ None.
 
 ## Caveats
 
-- If your coders legitimately run longer than the TTL, raise the coder
-  `max_duration_minutes`, or set it to `0` to turn automatic reclaim off.
-  Otherwise, a coder that is still running when its claim is reclaimed will
-  report `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT` when it finishes, exactly as
-  after `--force`.
+- If your coders legitimately run a single tool call longer than the TTL,
+  raise the coder `max_duration_minutes`, or set it to `0` to turn automatic
+  reclaim off. Otherwise, such a coder's claim can be reclaimed while it
+  runs, and its completion records nothing, exactly as after `--force`.
+- With parallelization, a sibling task's lane coder keeps this task's claim
+  until every coder session in the process has been quiet for 30 minutes.
+  When the session the message names belongs to another task, `/swarm
+  recover <task-id> --force` is the correct release.
 - The 30-minute margin is a heuristic. The duration limit is checked only at
   the coder's next tool call, so a coder in the middle of one long call can
   overrun it.

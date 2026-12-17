@@ -172,7 +172,7 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 		session('child', 'architect', 5 * MIN);
 		swarmState.activeAgent.set('child', 'coder');
 		expect(await vetoMessage()).toContain(
-			'coder session child was active 5 min ago',
+			"coder session child (not necessarily this task's coder) was active 5 min ago",
 		);
 	});
 
@@ -180,7 +180,7 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 		session('child', 'coder', 5 * MIN);
 		swarmState.activeAgent.set('child', 'architect');
 		expect(await vetoMessage()).toContain(
-			'coder session child was active 5 min ago',
+			"coder session child (not necessarily this task's coder) was active 5 min ago",
 		);
 	});
 
@@ -210,7 +210,7 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 		swarmState.activeAgent.set('ghost', 'coder');
 		inFlight('ghost', 7 * MIN);
 		expect(await vetoMessage()).toContain(
-			'coder session ghost has a tool call in flight (started 7 min ago)',
+			"coder session ghost (not necessarily this task's coder) has a tool call in flight (started 7 min ago)",
 		);
 	});
 
@@ -258,7 +258,7 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 			'Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: coder session child',
 		);
 		expect(message).toContain(
-			'run /swarm recover 1.1 --force only if no coder is genuinely running; do not remove the WAL by hand.',
+			"run /swarm recover 1.1 --force if this task's coder is not running (for example, the named session belongs to another task); do not remove the WAL by hand.",
 		);
 	});
 
@@ -271,7 +271,7 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 		};
 		try {
 			expect(await vetoMessage()).toContain(
-				'coder session unknown was active 0 min ago',
+				"coder session unknown (not necessarily this task's coder) was active 0 min ago",
 			);
 		} finally {
 			delete (calls as { values?: unknown }).values;
@@ -318,7 +318,7 @@ describe('describeLiveCoderActivity rounding and clamping (#4200 round 4)', () =
 				sinceMs: 90_000,
 			}),
 		).toBe(
-			'coder session s was active 2 min ago (the reclaim waits for 30 quiet minutes)',
+			"coder session s (not necessarily this task's coder) was active 2 min ago (the veto lifts once no coder session in this process has been active for 30 minutes)",
 		);
 		expect(
 			describeLiveCoderActivity({
@@ -326,7 +326,9 @@ describe('describeLiveCoderActivity rounding and clamping (#4200 round 4)', () =
 				reason: 'tool-call-in-flight',
 				sinceMs: 90_000,
 			}),
-		).toBe('coder session s has a tool call in flight (started 2 min ago)');
+		).toBe(
+			"coder session s (not necessarily this task's coder) has a tool call in flight (started 2 min ago); the veto lifts when that call ends and no coder session is then active for 30 minutes, or once the call is older than the stale-claim TTL",
+		);
 	});
 
 	test('a negative age (clock skew) clamps to 0 min (kills C2: clamp dropped)', () => {
@@ -391,7 +393,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 			null,
 		);
 		expect(status.explanation).toContain(
-			'and no coder session in this process has a tool call in flight or activity in the last 30 minutes',
+			'and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes',
 		);
 	});
 
@@ -399,7 +401,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 		const details =
 			(COMMAND_REGISTRY.recover as { details?: string }).details ?? '';
 		expect(details).toContain(
-			'disabled when that limit is 0, guardrails are off or agent_activity is off; kept while a coder session in this process has a tool call in flight or activity in the last 30 minutes;',
+			"disabled when that limit is 0, guardrails are off or agent_activity is off; kept while a coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes (any coder session, not only this task's);",
 		);
 	});
 });
