@@ -9,14 +9,14 @@
  *  - the top-level guard: a target that is itself a link is never swept
  *    (the sweep would otherwise read through it into the link's target).
  *
- * `_internals` is restored in afterEach; fixtures live under os.tmpdir() and
+ * `_internals` is restored in afterEach; fixtures are canonical temp dirs and
  * are removed with the real helper.
  */
 import { afterEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { _internals, safeRmRecursive } from '../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const realRmSync = _internals.rmSync;
 const realReaddir = _internals.readdirWithTypes;
@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 function makeTmp(prefix: string): string {
-	const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+	const dir = canonicalMkdtemp(prefix);
 	created.push(dir);
 	return dir;
 }
