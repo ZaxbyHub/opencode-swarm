@@ -67,6 +67,15 @@ describe('liveness quiet period (pure derivation, #4200 round 10)', () => {
 		expect(
 			quiet({ profiles: { mega_coder: { idle_timeout_minutes: 150 } } }),
 		).toBe(150 * MIN);
+		// The longest variant wins wherever it sits in the profile order.
+		expect(
+			quiet({
+				profiles: {
+					coder: { idle_timeout_minutes: 120 },
+					mega_coder: { idle_timeout_minutes: 60 },
+				},
+			}),
+		).toBe(120 * MIN);
 		expect(
 			quiet({ profiles: { reviewer: { idle_timeout_minutes: 200 } } }),
 		).toBe(60 * MIN);
