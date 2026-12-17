@@ -170,6 +170,14 @@ const ROWS: [string, string, RegExp?][] = [
 	// over-refusal: `preview` holds `review` (main and round 10 AAAA|A)
 	['for c in build preview; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
 
+	// a quoted loop variable before `run` is not rewritten in the reading
+	// that keeps quotes, so the gates refuse it as unresolved (round 10
+	// BBAA|B too; bash runs `bunx opencode-swarm run status`)
+	[
+		'for c in bunx; do "$c" opencode-swarm run status; done',
+		'BBAA|B',
+		UNRESOLVABLE,
+	],
 	// still allowed: bash does not split or glob inside double quotes
 	[`for c in ${A}xz; do ${RUN} "$c"; done`, 'AAAA|A'],
 	[`for c in ${A}xz; do ${RUN} "\${c}"; done`, 'AAAA|A'],
