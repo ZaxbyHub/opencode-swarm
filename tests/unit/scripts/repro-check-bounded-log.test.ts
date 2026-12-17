@@ -25,6 +25,11 @@ const TRACE_REL = '.agents/issue-traces/issue-1';
 const LOG_HEAD_CAP = 2097152;
 /** The published artifact keeps this many trailing bytes of the output. */
 const LOG_TAIL_CAP = 1048576;
+/** ...and this many leading bytes. */
+const LOG_KEEP = 1048576;
+/** The bytes the fixture check emits per chunk, and how many chunks it emits. */
+const CHUNK_BYTES = 65536;
+const CHUNK_COUNT = 80;
 
 const roots: string[] = [];
 afterEach(() => {
@@ -75,14 +80,14 @@ interface Fixture {
 }
 
 /**
- * A check that emits `mib` megabytes in chunks, records the size of the
+ * A check that emits a fixed stream in chunks, records the size of the
  * in-progress log after every chunk, touches a sentinel proving it ran, and
  * finishes with a status line plus a non-zero exit status.
  */
 function repo(
 	observationFile: string,
 	sentinelFile: string,
-	mib: number,
+	chunks: number,
 	exitCode: number,
 ): Fixture {
 	const worktree = canonicalMkdtemp('repro-bounded-');
@@ -91,14 +96,14 @@ function repo(
 	git(worktree, 'config', 'user.email', 'trace@example.invalid');
 	git(worktree, 'config', 'user.name', 'Trace');
 	const chunkFile = path.join(worktree, 'chunk.bin');
-	fs.writeFileSync(chunkFile, 'x'.repeat(65536));
+	fs.writeFileSync(chunkFile, 'x'.repeat(CHUNK_BYTES));
 	const script = [
 		'#!/usr/bin/env bash',
 		`obs=${JSON.stringify(observationFile)}`,
 		`dir=${JSON.stringify(path.join(worktree, TRACE_REL, 'repro'))}`,
 		`chunk=${JSON.stringify(chunkFile)}`,
 		`sentinel=${JSON.stringify(sentinelFile)}`,
-		`for i in $(seq 1 ${Math.max(1, Math.round(mib * 16))}); do`,
+		`for i in $(seq 1 ${chunks}); do`,
 		'\tcat "$chunk"',
 		'\techo',
 		'\tfor f in "$dir"/C1.*.log.run.tmp.*; do',
@@ -124,44 +129,62 @@ function repo(
 	};
 }
 
-function checkpoint(worktree: string, base: string, expectation: string) {
-	const result = run(worktree, [
-		'checkpoint',
-		'--slug',
-		'issue-1',
-		'--id',
-		'C1',
-		'--argv',
-		'bash check.sh',
-		'--expect',
-		expectation,
-		'--base',
-		base,
-		'check.sh',
-	]);
+function checkpoint(
+	worktree: string,
+	base: string,
+	expectation: string,
+	env: Record<string, string> = {},
+) {
+	const result = run(
+		worktree,
+		[
+			'checkpoint',
+			'--slug',
+			'issue-1',
+			'--id',
+			'C1',
+			'--argv',
+			'bash check.sh',
+			'--expect',
+			expectation,
+			'--base',
+			base,
+			'check.sh',
+		],
+		env,
+	);
 	expect(result.code, result.err).toBe(0);
 	return result;
 }
 
-function runCheck(worktree: string, base: string, expectation: string) {
-	return run(worktree, [
-		'run',
-		'--base',
-		base,
-		'--class',
-		'DISCRIMINATING',
-		'--id',
-		'C1',
-		'--slug',
-		'issue-1',
-		'--deps',
-		'none',
-		'--expect',
-		expectation,
-		'--',
-		'bash',
-		'check.sh',
-	]);
+function runCheck(
+	worktree: string,
+	base: string,
+	expectation: string,
+	env: Record<string, string> = {},
+) {
+	return run(
+		worktree,
+		[
+			'run',
+			'--base',
+			base,
+			'--class',
+			'DISCRIMINATING',
+			'--id',
+			'C1',
+			'--slug',
+			'issue-1',
+			'--deps',
+			'none',
+			'--expect',
+			expectation,
+			'--',
+			'bash',
+			'check.sh',
+		],
+		env,
+	);
 }
 
 function observedSizes(observationFile: string): number[] {
@@ -173,15 +196,61 @@ function observedSizes(observationFile: string): number[] {
 		.map((line) => Number(line.trim()));
 }
 
+/**
+ * The exact bytes the fixture check emits. The published artifact is compared
+ * against an artifact derived from THIS stream, not against the published
+ * bytes themselves.
+ */
+function expectedStream(chunks: number, exitCode: number): Buffer {
+	const chunk = Buffer.from(`${'x'.repeat(CHUNK_BYTES)}\n`);
+	const parts: Buffer[] = [];
+	for (let i = 0; i < chunks; i++) parts.push(chunk);
+	parts.push(Buffer.from(`CHILD-EXIT=${exitCode}\n`));
+	return Buffer.concat(parts);
+}
+
+/** The legacy artifact: first LOG_KEEP bytes, the marker, the last window. */
+function expectedArtifact(stream: Buffer): Buffer {
+	const omitted = stream.length - LOG_KEEP * 2;
+	const marker = Buffer.from(`\n[... truncated ${omitted} bytes ...]\n`);
+	return Buffer.concat([
+		stream.subarray(0, LOG_KEEP),
+		marker,
+		stream.subarray(stream.length - LOG_TAIL_CAP),
+	]);
+}
+
+/** Every relay artifact the run may leave behind, checked for absence. */
+function relayResidue(worktree: string, tmpRoot: string): string[] {
+	const residue: string[] = [];
+	const reproDir = path.join(worktree, TRACE_REL, 'repro');
+	if (fs.existsSync(reproDir))
+		for (const name of fs.readdirSync(reproDir))
+			if (/\.run\.(tmp|spool|count|chunk)\./.test(name))
+				residue.push(path.join(reproDir, name));
+	if (fs.existsSync(tmpRoot))
+		for (const name of fs.readdirSync(tmpRoot))
+			if (name.startsWith('issue-tracer-relay.'))
+				residue.push(path.join(tmpRoot, name));
+	return residue;
+}
+
 test('the check log is bounded while the child runs and keeps the child tail and status', () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const observationFile = path.join(obsDir, 'observed.txt');
 	const sentinelFile = path.join(obsDir, 'ran.sentinel');
-	const { worktree, base } = repo(observationFile, sentinelFile, 5, 7);
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
+	const { worktree, base } = repo(
+		observationFile,
+		sentinelFile,
+		CHUNK_COUNT,
+		7,
+	);
 
-	checkpoint(worktree, base, 'CHILD-EXIT=7');
-	const result = runCheck(worktree, base, 'CHILD-EXIT=7');
+	checkpoint(worktree, base, 'CHILD-EXIT=7', { TMPDIR: tmpRoot });
+	const result = runCheck(worktree, base, 'CHILD-EXIT=7', { TMPDIR: tmpRoot });
 
 	// The child's own exit status survives the bound: 7, not a signal.
 	expect(result.out, result.err).toContain('exit=7');
@@ -211,6 +280,8 @@ test('the check log is bounded while the child runs and keeps the child tail and
 	expect(log).toContain('[... truncated ');
 	expect(log).toContain('CHILD-EXIT=7');
 	expect(fs.statSync(logPath).size).toBeLessThanOrEqual(LOG_HEAD_CAP + 4096);
+	// No relay artifact survives the run.
+	expect(relayResidue(worktree, tmpRoot)).toEqual([]);
 }, 300_000);
 
 test('a check whose output fits the cap is written through unchanged', () => {
@@ -218,10 +289,12 @@ test('a check whose output fits the cap is written through unchanged', () => {
 	roots.push(obsDir);
 	const observationFile = path.join(obsDir, 'observed.txt');
 	const sentinelFile = path.join(obsDir, 'ran.sentinel');
-	const { worktree, base } = repo(observationFile, sentinelFile, 0.5, 3);
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
+	const { worktree, base } = repo(observationFile, sentinelFile, 4, 3);
 
-	checkpoint(worktree, base, 'CHILD-EXIT=3');
-	const result = runCheck(worktree, base, 'CHILD-EXIT=3');
+	checkpoint(worktree, base, 'CHILD-EXIT=3', { TMPDIR: tmpRoot });
+	const result = runCheck(worktree, base, 'CHILD-EXIT=3', { TMPDIR: tmpRoot });
 
 	expect(result.out, result.err).toContain('exit=3');
 	expect(result.out, result.err).toContain('result=RED');
@@ -231,35 +304,37 @@ test('a check whose output fits the cap is written through unchanged', () => {
 	const log = fs.readFileSync(logPath, 'utf8');
 	expect(log).toContain('CHILD-EXIT=3');
 	expect(log).not.toContain('[... truncated ');
-	// A pass-through run must not print relay diagnostics.
-	expect(result.err).not.toContain('relay');
+	// A pass-through run must not print any diagnostic at all.
+	expect(result.err).toBe('');
+	expect(relayResidue(worktree, tmpRoot)).toEqual([]);
 }, 300_000);
 
-test('the published artifact matches the legacy head+marker+tail shape byte for byte', () => {
+test('the published artifact equals the legacy head+marker+tail artifact byte for byte', () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const observationFile = path.join(obsDir, 'observed.txt');
 	const sentinelFile = path.join(obsDir, 'ran.sentinel');
-	const { worktree, base } = repo(observationFile, sentinelFile, 5, 7);
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
+	const { worktree, base } = repo(
+		observationFile,
+		sentinelFile,
+		CHUNK_COUNT,
+		7,
+	);
 
-	checkpoint(worktree, base, 'CHILD-EXIT=7');
-	const result = runCheck(worktree, base, 'CHILD-EXIT=7');
+	checkpoint(worktree, base, 'CHILD-EXIT=7', { TMPDIR: tmpRoot });
+	const result = runCheck(worktree, base, 'CHILD-EXIT=7', { TMPDIR: tmpRoot });
 	expect(result.out, result.err).toContain('exit=7');
 
 	const logPath = path.join(worktree, TRACE_REL, 'repro', 'C1.head.log');
 	const published = fs.readFileSync(logPath);
-
-	// The legacy algorithm: the first 1 MiB, the truncation marker, the last
-	// 1 MiB. The marker reports the bytes between them.
-	const head = published.subarray(0, 1048576);
-	const tail = published.subarray(published.length - LOG_TAIL_CAP);
-	expect(head.length).toBe(1048576);
-	expect(tail.length).toBe(LOG_TAIL_CAP);
-	expect(
-		published.subarray(1048576, published.length - LOG_TAIL_CAP).toString(),
-	).toMatch(/\n\[\.\.\. truncated \d+ bytes \.\.\.\]\n/);
-	// The tail really is the END of the child's output.
-	expect(tail.toString().endsWith('CHILD-EXIT=7\n')).toBe(true);
+	// The expected artifact is built from the KNOWN child stream, so this
+	// compares the complete published buffer, including the exact omitted
+	// byte count - not a slice of the published bytes.
+	const expected = expectedArtifact(expectedStream(CHUNK_COUNT, 7));
+	expect(published.length).toBe(expected.length);
+	expect(published.equals(expected)).toBe(true);
 }, 300_000);
 
 test('the check cannot write the log itself and bypass the bound', () => {
@@ -272,19 +347,16 @@ test('the check cannot write the log itself and bypass the bound', () => {
 	git(worktree, 'init', '-q', '-b', 'main');
 	git(worktree, 'config', 'user.email', 'trace@example.invalid');
 	git(worktree, 'config', 'user.name', 'Trace');
-	// The check tries to write the reserved log descriptor directly. If the
-	// descriptor were inherited, this would append to the log behind the
-	// relay's back and the published artifact would carry the bytes.
+	// The check writes to every reserved descriptor. A descriptor that is
+	// still open accepts the write and the bytes land in the log, behind the
+	// relay's back - which is exactly what the published log would show.
 	const probe = path.join(worktree, 'check.sh');
 	fs.writeFileSync(
 		probe,
 		[
 			'#!/usr/bin/env bash',
 			'for fd in 9 10 11 12 13 14 15 16 17 18 19; do',
-			'\tif eval "test -w $fd" 2>/dev/null; then',
-			'\t\techo "LEAKED-FD=$fd" >&2',
-			'\t\techo "LEAKED-FD=$fd" >> "$1" 2>/dev/null || true',
-			'\tfi',
+			'\techo "LEAKED-FD=$fd" >&"$fd" 2>/dev/null || true',
 			'done',
 			'echo "CHILD-EXIT=0"',
 			'exit 0',
@@ -315,7 +387,6 @@ test('the check cannot write the log itself and bypass the bound', () => {
 
 	const result = runCheck(worktree, base, 'CHILD-EXIT=0');
 	expect(result.out, result.err).toContain('exit=0');
-	expect(result.err).not.toContain('LEAKED-FD');
 	const logPath = path.join(worktree, TRACE_REL, 'repro', 'C1.head.log');
 	expect(fs.readFileSync(logPath, 'utf8')).not.toContain('LEAKED-FD');
 }, 300_000);
@@ -325,49 +396,37 @@ test('the run fails closed when the relay FIFO cannot be created', () => {
 	roots.push(obsDir);
 	const observationFile = path.join(obsDir, 'observed.txt');
 	const sentinelFile = path.join(obsDir, 'ran.sentinel');
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
 	const { worktree, base } = repo(observationFile, sentinelFile, 1, 0);
 
-	checkpoint(worktree, base, 'CHILD-EXIT=0');
+	checkpoint(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
 
 	// mkfifo unavailable: the run must refuse rather than write an unbounded
 	// log, and the check must not have run at all.
-	const withoutMkfifo = run(
-		worktree,
-		[
-			'run',
-			'--base',
-			base,
-			'--class',
-			'DISCRIMINATING',
-			'--id',
-			'C1',
-			'--slug',
-			'issue-1',
-			'--deps',
-			'none',
-			'--expect',
-			'CHILD-EXIT=0',
-			'--',
-			'bash',
-			'check.sh',
-		],
-		{ REPRO_CHECK_MKFIFO: 'repro-check-no-such-mkfifo' },
-	);
+	const withoutMkfifo = runCheck(worktree, base, 'CHILD-EXIT=0', {
+		TMPDIR: tmpRoot,
+		REPRO_CHECK_MKFIFO: 'repro-check-no-such-mkfifo',
+	});
 	expect(withoutMkfifo.code, withoutMkfifo.err).toBe(2);
 	expect(withoutMkfifo.err).toContain('refusing to write an unbounded log');
 	expect(fs.existsSync(sentinelFile)).toBe(false);
+	expect(relayResidue(worktree, tmpRoot)).toEqual([]);
 
 	// The control run - with a working mkfifo - does run the check.
-	const control = runCheck(worktree, base, 'CHILD-EXIT=0');
+	const control = runCheck(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
 	expect(control.code).not.toBe(2);
 	expect(fs.existsSync(sentinelFile)).toBe(true);
+	expect(relayResidue(worktree, tmpRoot)).toEqual([]);
 }, 300_000);
 
-test('a check that leaves a descendant holding the output open still finishes', () => {
+test('a check that leaves a descendant holding the output open is not published as complete', () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const observationFile = path.join(obsDir, 'observed.txt');
 	const sentinelFile = path.join(obsDir, 'ran.sentinel');
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
 	const worktree = canonicalMkdtemp('repro-bounded-desc-');
 	roots.push(worktree);
 	git(worktree, 'init', '-q', '-b', 'main');
@@ -393,44 +452,35 @@ test('a check that leaves a descendant holding the output open still finishes', 
 	git(worktree, 'commit', '-q', '-m', 'base');
 	const base = git(worktree, 'rev-parse', 'HEAD');
 
-	const checkpointResult = run(worktree, [
-		'checkpoint',
-		'--slug',
-		'issue-1',
-		'--id',
-		'C1',
-		'--argv',
-		'bash check.sh',
-		'--expect',
-		'CHILD-EXIT=0',
-		'--base',
-		base,
-		'check.sh',
-	]);
+	const checkpointResult = run(
+		worktree,
+		[
+			'checkpoint',
+			'--slug',
+			'issue-1',
+			'--id',
+			'C1',
+			'--argv',
+			'bash check.sh',
+			'--expect',
+			'CHILD-EXIT=0',
+			'--base',
+			base,
+			'check.sh',
+		],
+		{ TMPDIR: tmpRoot },
+	);
 	expect(checkpointResult.code, checkpointResult.err).toBe(0);
 
 	const started = Date.now();
-	const result = run(worktree, [
-		'run',
-		'--base',
-		base,
-		'--class',
-		'DISCRIMINATING',
-		'--id',
-		'C1',
-		'--slug',
-		'issue-1',
-		'--deps',
-		'none',
-		'--expect',
-		'CHILD-EXIT=0',
-		'--',
-		'bash',
-		'check.sh',
-	]);
+	const result = runCheck(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
 	const elapsed = Date.now() - started;
 	// The run must finish well inside the descendant's lifetime.
 	expect(elapsed).toBeLessThan(60_000);
-	expect(result.code).not.toBe(2);
-	expect(result.out, result.err).toContain('exit=0');
+	// The capture was cut short, so it must NOT be published as a complete
+	// log: the run fails closed instead.
+	expect(result.code, result.err).toBe(2);
+	expect(result.err).toContain('refusing to publish an incomplete log');
+	// No relay process or artifact survives.
+	expect(relayResidue(worktree, tmpRoot)).toEqual([]);
 }, 300_000);
