@@ -16,6 +16,8 @@ interface TextCacheEntry extends ArtifactStamp {
 
 interface ParsedCacheEntry<T> extends ArtifactStamp {
 	value: T;
+	/** Text parsed into `value`, read under this entry's stamp. Stored only by
+	 *  the async reader, whose `currentText` hit check is its sole consumer. */
 	sourceText?: string;
 }
 
@@ -266,16 +268,27 @@ export function readCachedParsedFileSync<T>(
 	const value = parse(content);
 	const afterReadStamp = getStampSync(resolvedPath);
 	if (canStoreRead(stamp, afterReadStamp)) {
-		setBounded(
-			parsedCache,
-			cacheKey,
-			{ ...afterReadStamp, value, sourceText: content },
-			'parsed',
-		);
+		setBounded(parsedCache, cacheKey, { ...afterReadStamp, value }, 'parsed');
 	}
 	return cloneCachedValue(value);
 }
 
+/**
+ * Async parsed-artifact read with a stat-stamp cache.
+ *
+ * Ordering contract (stamp-before-read): the stamp is taken BEFORE the file
+ * is read, the text is read through `readText`, and the result is stored
+ * only when a second stamp taken after the read still equals the first. The
+ * stored `sourceText` is therefore the text read under that stamp.
+ *
+ * `currentText` is OPTIONAL validation input: text the caller decoded itself
+ * BEFORE this call. It is never parsed or stored — it was read before the
+ * stamp, so a write landing between the caller's read and the stamp would
+ * otherwise cache the old parse under the new stamp, and a later call
+ * without `currentText` would serve it. It only narrows the hit path: a
+ * stamp match whose cached `sourceText` differs from `currentText` (a
+ * same-size rewrite inside one timestamp tick) is treated as a miss.
+ */
 export async function readCachedParsedFile<T>(
 	filePath: string,
 	namespace: string,
@@ -295,20 +308,18 @@ export async function readCachedParsedFile<T>(
 	}
 
 	const cached = parsedCache.get(cacheKey) as ParsedCacheEntry<T> | undefined;
-	if (cached && sameStamp(cached, stamp)) {
-		if (currentText === undefined) {
-			stats.parsedCacheHitCount++;
-			return cloneCachedValue(cached.value);
-		}
-		if (currentText === cached.sourceText) {
-			stats.parsedCacheHitCount++;
-			return cloneCachedValue(cached.value);
-		}
+	if (
+		cached &&
+		sameStamp(cached, stamp) &&
+		(currentText === undefined || currentText === cached.sourceText)
+	) {
+		stats.parsedCacheHitCount++;
+		return cloneCachedValue(cached.value);
 	}
 
 	stats.parsedCacheMissCount++;
 	stats.parsedReadCount++;
-	const content = currentText ?? (await readText());
+	const content = await readText();
 	if (content === null) return null;
 	stats.parseCount++;
 	const value = parse(content);

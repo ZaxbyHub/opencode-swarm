@@ -121,21 +121,18 @@ async function manifestHash(
 
 /**
  * Cache of input-dir → resolved-manifest-root plus a bounded directory
- * listing trace. Live listings prove the topology observed during the upward
- * walk is unchanged without another metadata fanout on warm lookups.
+ * listing trace. A warm lookup re-reads each traced directory's live listing
+ * (one readdir per directory, no stat) and compares it with the recorded
+ * entries; directory metadata is not used as a freshness proof.
  *
  * Cleared by `clearDispatchCache` along with the main cache.
  */
 const MAX_MANIFEST_SEARCH_DEPTH = 32;
 
+/** The listing a cold walk observed for one directory on the upward path. */
 type DirectoryFingerprint = {
 	directory: string;
 	entries: ReadonlySet<string>;
-	dev: number;
-	ino: number;
-	size: number;
-	mtimeMs: number;
-	ctimeMs: number;
 };
 
 type ManifestRootCacheValue = {
@@ -191,19 +188,12 @@ async function directoryFingerprint(
 	try {
 		const stat = await fs.promises.stat(dir);
 		if (!stat.isDirectory()) return null;
-		return {
-			directory: dir,
-			entries: new Set(entries),
-			dev: stat.dev,
-			ino: stat.ino,
-			size: stat.size,
-			mtimeMs: stat.mtimeMs,
-			ctimeMs: stat.ctimeMs,
-		};
+		return { directory: dir, entries: new Set(entries) };
 	} catch {
 		return null;
 	}
 }
+
 function directoryEntriesMatch(
 	expected: ReadonlySet<string>,
 	actual: ReadonlySet<string>,
@@ -215,10 +205,11 @@ function directoryEntriesMatch(
 }
 
 /**
- * Capture a directory listing and stable metadata proof for a root-cache walk.
- * A matching pair of listings brackets the single metadata read: an entry added
- * or removed while enumerating leaves the walk non-cacheable, while the saved
- * fingerprint invalidates a later cache hit after either snapshot completes.
+ * Capture a directory listing for a root-cache walk. A matching pair of
+ * listings brackets a single stat that confirms the path is still a
+ * directory: an entry added or removed while enumerating leaves the walk
+ * non-cacheable, and the saved listing invalidates a later cache hit (see
+ * isManifestRootCacheEntryValid) once either snapshot completes.
  *
  * Keep this to one asynchronous stat per directory. Cold callers can cross
  * thirty or more directories, where three metadata reads per level can exceed

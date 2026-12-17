@@ -198,6 +198,13 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 		await handle.sync();
 		await handle.close();
 		handle = undefined;
+		// Deliberately the SYNC bounded-retry rename inside this async writer:
+		// it is the one canonical retry implementation (EPERM/EBUSY/EACCES/
+		// EEXIST, 6 attempts) and atomic-write.ts exports no async variant. The
+		// cost is accepted: under Windows target-lock contention it blocks the
+		// event loop for at most RENAME_RETRY_DELAYS_MS (~385 ms total), and
+		// the runner's own transient retry may wrap that. Uncontended, it is a
+		// single renameSync with no sleep.
 		renameSyncWithRetry(tempPath, filePath);
 		invalidateCachedArtifact(filePath);
 	} catch (error) {

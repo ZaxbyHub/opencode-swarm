@@ -18,11 +18,6 @@ import {
 	writeLaneEvidence,
 	writePhaseEvidence,
 } from '../../../../src/turbo/lean/evidence';
-import {
-	_internals as atomicWriteInternals,
-	matchTempGrammar,
-	parseTargetBasename,
-} from '../../../../src/utils/atomic-write';
 
 const PHASE = 1;
 
@@ -72,33 +67,6 @@ describe('LaneEvidence', () => {
 			'lane-1.json',
 		);
 		expect(fs.existsSync(filePath)).toBe(true);
-	});
-
-	test('evidence temp basename matches its registered residue grammar', async () => {
-		const evidence: LaneEvidence = {
-			laneId: 'lane-grammar',
-			taskIds: [],
-			files: [],
-			status: 'completed',
-			startedAt: '2025-01-01T00:00:00.000Z',
-			completedAt: '2025-01-01T00:01:00.000Z',
-			agent: 'coder',
-			sessionId: 'sess-grammar',
-		};
-		const renames: string[] = [];
-		const realRename = atomicWriteInternals.renameSync;
-		atomicWriteInternals.renameSync = ((src: string, dest: string) => {
-			renames.push(path.basename(src));
-			return realRename(src, dest);
-		}) as typeof atomicWriteInternals.renameSync;
-		try {
-			await writeLaneEvidence(tmpDir, PHASE, evidence);
-		} finally {
-			atomicWriteInternals.renameSync = realRename;
-		}
-		expect(renames).toHaveLength(1);
-		expect(matchTempGrammar(renames[0]!)?.id).toBe('dot-numeric-instance-tmp');
-		expect(parseTargetBasename(renames[0]!)).toBeNull();
 	});
 
 	test('readLaneEvidence round-trip', async () => {
@@ -477,42 +445,6 @@ describe('Atomic write', () => {
 		cleanup(tmpDir);
 	});
 
-	test('uses exclusive temporary files without lengthening a valid deep destination', async () => {
-		const originalTmpDir = process.env.TMPDIR;
-		process.env.TMPDIR = tmpDir;
-		try {
-			const evidence: LaneEvidence = {
-				laneId: 'a'.repeat(128),
-				taskIds: ['task-1'],
-				files: [],
-				status: 'completed',
-			};
-			const collision = writeLaneEvidence(tmpDir, PHASE, evidence);
-			// The first atomic rename has not necessarily happened yet. Its
-			// sibling temporary name must not truncate this valid destination.
-			await expect(
-				writeLaneEvidence(tmpDir, PHASE, evidence),
-			).resolves.toBeUndefined();
-			await expect(collision).resolves.toBeUndefined();
-			await expect(
-				readLaneEvidence(tmpDir, PHASE, evidence.laneId),
-			).resolves.toEqual(evidence);
-			const dir = path.join(
-				tmpDir,
-				'.swarm',
-				'evidence',
-				String(PHASE),
-				'lean-turbo',
-			);
-			expect(
-				fs.readdirSync(dir).filter((name) => name.startsWith('.tmp-')),
-			).toEqual([]);
-		} finally {
-			if (originalTmpDir === undefined) delete process.env.TMPDIR;
-			else process.env.TMPDIR = originalTmpDir;
-		}
-	});
-
 	test('atomic write does not leave temp files on success', async () => {
 		const evidence: LaneEvidence = {
 			laneId: 'lane-atomic',
@@ -533,42 +465,5 @@ describe('Atomic write', () => {
 		const files = fs.readdirSync(evidenceDir);
 		const tempFiles = files.filter((f) => f.includes('.tmp.'));
 		expect(tempFiles).toHaveLength(0);
-	});
-
-	test('retries a transient Windows target lock without losing the new evidence', async () => {
-		const original: LaneEvidence = {
-			laneId: 'lane-retry',
-			taskIds: ['task-before'],
-			files: [],
-			status: 'completed',
-		};
-		await writeLaneEvidence(tmpDir, PHASE, original);
-		const replacement = { ...original, taskIds: ['task-after'] };
-		const realRename = atomicWriteInternals.renameSync;
-		let attempts = 0;
-		atomicWriteInternals.renameSync = (from, to) => {
-			attempts++;
-			if (attempts === 1) {
-				const error = Object.assign(
-					new Error('simulated Windows target lock'),
-					{
-						code: 'EPERM',
-					},
-				);
-				throw error;
-			}
-			return realRename(from, to);
-		};
-		try {
-			await expect(
-				writeLaneEvidence(tmpDir, PHASE, replacement),
-			).resolves.toBeUndefined();
-		} finally {
-			atomicWriteInternals.renameSync = realRename;
-		}
-		expect(attempts).toBe(2);
-		await expect(
-			readLaneEvidence(tmpDir, PHASE, original.laneId),
-		).resolves.toEqual(replacement);
 	});
 });

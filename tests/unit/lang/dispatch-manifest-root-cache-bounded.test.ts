@@ -410,6 +410,14 @@ describe('language dispatch manifest-root cache capacity (#2489)', () => {
 		const frozen = new Map();
 		try {
 			expect((await pickBackend(sourceDir))?.id).toBe('typescript');
+			// Freeze each directory's stamp as observed BEFORE the write, so any
+			// stat-based freshness check sees genuinely unchanged metadata.
+			for (
+				let dir = sourceDir;
+				dir.startsWith(tempDir);
+				dir = path.dirname(dir)
+			)
+				frozen.set(dir, await realStat(dir));
 			const statSpy = spyOn(fs.promises, 'stat').mockImplementation((async (
 				file: fs.PathLike,
 				options?: Parameters<typeof fs.promises.stat>[1],

@@ -155,12 +155,15 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 		}
 	});
 
-	// Windows cannot express this swap: the receipts dir contains the HELD,
-	// OPEN lock file, and a Windows directory with an open child handle cannot
-	// be removed (the holder releases only after the delete returns), so the
-	// junction can never be planted while the emission waits. Rounds 1 and 3
-	// cover the same in-critical-section re-validation on Windows via a
-	// same-tick swap that does not delete a locked file.
+	// POSIX only: this leg REPLACES the receipts dir, which holds the held,
+	// open lock file, and Windows cannot remove a directory with an open
+	// child handle (the holder releases only after the delete returns). The
+	// Windows-executed coverage of the same in-critical-section
+	// re-validation is the next test (round 2b), which plants the junction
+	// at the destination LEAF instead of replacing the locked directory.
+	// Rounds 1 and 3 do NOT reach that re-validation: round 1 plants before
+	// the pre-lock check, and round 3's swapper is caught by the writer's
+	// same-tick validator.
 	test.skipIf(process.platform === 'win32')(
 		'FB-001 round 2: a junction planted DURING the lock wait is rejected by the in-critical-section re-validation',
 		async () => {
@@ -216,6 +219,67 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			}
 		},
 	);
+
+	test('FB-001 round 2b: a leaf junction planted after the pre-lock check is rejected inside the critical section (all platforms)', async () => {
+		const dir = makeDir('receipt-junc-leaf-');
+		const outside = canonicalMkdtemp('receipt-junc-out6-');
+		try {
+			fs.writeFileSync(
+				path.join(dir, '.swarm', 'evidence', '1.1.json'),
+				JSON.stringify({
+					taskId: '1.1',
+					gates: { g: { sessionId: 's', timestamp: STATIC_TIME, agent: 'a' } },
+				}),
+			);
+			const receipt = await buildVerificationReceipt(dir, 'task', '1.1');
+			const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
+			fs.mkdirSync(receiptsPath, { recursive: true });
+			const jsonLeaf = path.join(
+				receiptsPath,
+				`receipt-task-1.1-${receipt.receipt_hash.slice(0, 12)}.json`,
+			);
+			// Hold the unit lock; `held` resolves once the holder owns it, so
+			// no fixed sleep is needed to order the steps below.
+			const { withEvidenceLock } = await import('../../../src/evidence/lock');
+			let release!: () => void;
+			let markHeld!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const held = new Promise<void>((resolve) => {
+				markHeld = resolve;
+			});
+			const holder = withEvidenceLock(
+				fs.realpathSync(dir),
+				path.posix.join('evidence', 'receipts', 'unit-task-1.1.lock'),
+				'architect',
+				'holder',
+				async () => {
+					markHeld();
+					await gate;
+					return 1;
+				},
+			);
+			await held;
+			// writeReceiptArtifact runs its PRE-lock validation synchronously
+			// before its first await, so the destination is clean here...
+			const writing = writeReceiptArtifact(dir, receipt);
+			// ...and the junction lands while it waits on the held lock. Only
+			// the in-critical-section re-validation can see it now.
+			junction(outside, jsonLeaf);
+			release();
+			await holder;
+			await expect(writing).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
+			expect(fs.readdirSync(outside)).toEqual([]);
+			// Discriminator: the in-lock re-validation rejects BEFORE any write.
+			// Without it, the Markdown sibling (written first) would land and
+			// only the later per-write JSON validator would throw.
+			expect(fs.existsSync(jsonLeaf.replace(/\.json$/, '.md'))).toBe(false);
+		} finally {
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
+		}
+	});
 
 	test('FB-001 round 3: a setImmediate swapper cannot land emission bytes outside (same-tick validator)', async () => {
 		const dir = makeDir('receipt-swap-emit-');

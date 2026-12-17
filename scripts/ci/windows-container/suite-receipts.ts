@@ -52,6 +52,18 @@ export function verifyReceipts(expected: readonly string[], receipts: readonly R
 	if (pending.size > 0) throw new Error(`missing ${pending.size} test receipts: ${[...pending].slice(0, 5).join(', ')}`);
 }
 
+/** The suite runner must itself execute on native Windows x64. */
+export function assertNativeWindowsHost(platform: string, arch: string): void {
+	if (platform !== 'win32' || arch !== 'x64') throw new Error('Expected native Windows x64');
+}
+
+/** A batch is green only when the validator ran on a win32 runtime AND passed. */
+export function assertNativeWindowsResult(runtimePlatform: string, status: string): void {
+	if (runtimePlatform !== 'win32' || status !== 'passed') {
+		throw new Error(`Native Windows validation not green: ${runtimePlatform} ${status}`);
+	}
+}
+
 /** Parse the terminal summary of the pinned Bun test CLI, not its status code alone. */
 export function parseBunCounts(output: string) {
 	const text = stripVTControlCharacters(output).replaceAll('\r\n', '\n').trimEnd();

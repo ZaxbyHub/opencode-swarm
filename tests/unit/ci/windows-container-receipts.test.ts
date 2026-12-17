@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
 import {
+	assertNativeWindowsHost,
+	assertNativeWindowsResult,
 	parseBunCounts,
 	parseBunRowCounts,
 	partitionFiles,
@@ -38,6 +40,34 @@ test('a green Windows CI batch must contain one successful native receipt per ex
 	expect(() => verifyReceipts(files, [a, { ...b, file: 'c.test.ts' }])).toThrow(
 		'unexpected',
 	);
+	// Each success condition is required on its own: a single failing arm
+	// with every other field green must still reject the receipt.
+	expect(() => verifyReceipts(files, [a, { ...b, exitCode: 1 }])).toThrow(
+		'native result',
+	);
+	expect(() => verifyReceipts(files, [a, { ...b, status: 'failed' }])).toThrow(
+		'native result',
+	);
+	expect(() => verifyReceipts(files, [a, { ...b, startedAt: null }])).toThrow(
+		'native result',
+	);
+});
+
+test('Windows CI accepts only a native win32 x64 host and a green win32 runtime result', () => {
+	expect(() => assertNativeWindowsHost('win32', 'x64')).not.toThrow();
+	expect(() => assertNativeWindowsHost('linux', 'x64')).toThrow(
+		'Expected native Windows x64',
+	);
+	expect(() => assertNativeWindowsHost('win32', 'arm64')).toThrow(
+		'Expected native Windows x64',
+	);
+	expect(() => assertNativeWindowsResult('win32', 'passed')).not.toThrow();
+	expect(() => assertNativeWindowsResult('linux', 'passed')).toThrow(
+		'Native Windows validation not green: linux passed',
+	);
+	expect(() => assertNativeWindowsResult('win32', 'failed')).toThrow(
+		'Native Windows validation not green: win32 failed',
+	);
 });
 
 test('Bun receipts require reconciled terminal test-case counts', () => {
@@ -57,6 +87,12 @@ test('Bun receipts require reconciled terminal test-case counts', () => {
 	expect(() => parseBunCounts(summary.replace('0 fail', '1 fail'))).toThrow(
 		'non-green',
 	);
+	// Counts that reconcile (1 pass + 1 fail = 2) isolate the failed-count arm.
+	expect(() =>
+		parseBunCounts(
+			' 1 pass\n 1 fail\n 2 expect() calls\nRan 2 tests across 1 file. [9ms]\n',
+		),
+	).toThrow('non-green');
 });
 
 test('Windows Bun capture retains terminal counts after a verbose prefix', () => {
@@ -132,4 +168,31 @@ test('Windows container smoke commands and cold gate match their source contract
 	);
 	expect(pins[0]).toBeDefined();
 	expect(pins).toEqual([pins[0], pins[0], pins[0]]);
+});
+
+test('Windows container workflow pins its cold-base gate and PR-only cancellation', () => {
+	type Workflow = {
+		concurrency?: Record<string, string>;
+		jobs: Record<string, { steps: Array<{ if?: string; run?: string }> }>;
+	};
+	const workflow = load(
+		readFileSync(
+			new URL(
+				'../../../.github/workflows/windows-container-ci.yml',
+				import.meta.url,
+			),
+			'utf8',
+		),
+	) as Workflow;
+	expect(workflow.concurrency).toEqual({
+		group: '${{ github.workflow }}-${{ github.head_ref || github.ref_name }}',
+		'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
+	});
+	const cold = workflow.jobs['windows-container'].steps.filter((step) =>
+		step.run?.includes('require-cold-base.ps1'),
+	);
+	expect(cold).toHaveLength(1);
+	expect(cold[0]?.if).toBe(
+		"(github.event_name == 'pull_request' && github.run_attempt == 1) || inputs.cold_cache == true",
+	);
 });

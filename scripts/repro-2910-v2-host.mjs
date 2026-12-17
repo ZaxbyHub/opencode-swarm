@@ -560,7 +560,10 @@ function printEvidenceLines(label, lines, cap) {
  *     AUTH-ERROR exit (exitCode 1) with FULL evidence PASSES — every
  *     evidence condition is auth-free by design (CI has no model auth).
  *   - in the explicit loopback mode, `loopback` supplies the observed
- *     prompt request count, stdout, and native exit; all three are asserted.
+ *     prompt request count, stdout, and native exit; all three are asserted
+ *     IN ADDITION to every evidence condition above (the loopback checks
+ *     never replace the plugin-load evidence), and the timeout reason reads
+ *     `loopback model host timed out`.
  *
  * @returns {{ pass: boolean, reasons: string[] }}
  */
@@ -575,25 +578,11 @@ export function classifyHostRun({
 	if (priorFailures.length > 0) {
 		return { pass: false, reasons: [...priorFailures] };
 	}
-	if (loopback) {
-		const reasons = [];
-		if (timedOut) {
-			reasons.push('loopback model host timed out');
-		}
-		if (!(loopback.promptRequests > 0)) {
-			reasons.push('loopback model did not receive the test prompt');
-		}
-		if (!loopback.response.includes('loopback-probe-accepted')) {
-			reasons.push('loopback model reply missing from CLI stdout');
-		}
-		if (loopback.exitCode !== 0) {
-			reasons.push(`loopback model host exited nonzero: ${loopback.exitCode}`);
-		}
-		return { pass: reasons.length === 0, reasons };
-	}
 	const reasons = [];
 	if (timedOut) {
-		reasons.push('host run timed out');
+		reasons.push(
+			loopback ? 'loopback model host timed out' : 'host run timed out',
+		);
 	}
 	const lines = String(output ?? '').split(/\r?\n/);
 	if (
@@ -619,6 +608,19 @@ export function classifyHostRun({
 	}
 	if (!swarmDirExists) {
 		reasons.push('.swarm/ not materialized under the project dir');
+	}
+	// Loopback mode ADDS its checks on top of the load evidence above; it
+	// never replaces them (a reply alone does not prove the plugin loaded).
+	if (loopback) {
+		if (!(loopback.promptRequests > 0)) {
+			reasons.push('loopback model did not receive the test prompt');
+		}
+		if (!String(loopback.response ?? '').includes('loopback-probe-accepted')) {
+			reasons.push('loopback model reply missing from CLI stdout');
+		}
+		if (loopback.exitCode !== 0) {
+			reasons.push(`loopback model host exited nonzero: ${loopback.exitCode}`);
+		}
 	}
 	return { pass: reasons.length === 0, reasons };
 }
@@ -771,7 +773,8 @@ async function main() {
 		// SINGLE SOURCE decision: classifyHostRun applies the script's rules
 		// (timeout ALWAYS fails, prior install/binary failures fail, each
 		// missing auth-free evidence condition fails; exitCode alone never
-		// fails — an auth-error exit with full evidence passes).
+		// fails in the default mode — an auth-error exit with full evidence
+		// passes; loopback mode adds its prompt/reply/exit-0 checks on top).
 		const verdict = classifyHostRun({
 			timedOut: runTimedOut,
 			exitCode: runExitCode,

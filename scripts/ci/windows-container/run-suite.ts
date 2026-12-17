@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { buildSurfaceItems, type ValidationSurface, validateRepository } from '../repository-validation';
 import {
+	assertNativeWindowsHost,
+	assertNativeWindowsResult,
 	parseBunRowCounts,
 	partitionFiles,
 	verifyReceipts,
@@ -50,9 +52,7 @@ async function execute(
 		console.error((row.stderr ?? '').slice(-8_192));
 	}
 	verifyReceipts(expected, result.results.map((row) => ({ ...row, file: relative(row.file) })));
-	if (result.runtime.platform !== 'win32' || result.status !== 'passed') {
-		throw new Error(`Native Windows validation not green: ${result.runtime.platform} ${result.status}`);
-	}
+	assertNativeWindowsResult(result.runtime.platform, result.status);
 	for (const row of result.results) {
 		for (const stream of [row.stdout ?? '', row.stderr ?? '']) {
 			for (const line of stream.split(/\r?\n/)) {
@@ -78,7 +78,7 @@ async function execute(
 }
 
 async function main(): Promise<void> {
-	if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Expected native Windows x64');
+	assertNativeWindowsHost(process.platform, process.arch);
 	const [lane, index, ...extras] = process.argv.slice(2);
 	if (extras.length || (lane !== 'unit' && index !== undefined)) throw new Error('unexpected lane arguments');
 	const expectedSha = process.env.SWARM_CI_SHA;

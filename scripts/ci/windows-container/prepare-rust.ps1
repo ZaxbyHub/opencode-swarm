@@ -34,9 +34,24 @@ Copy-Inputs (Join-Path $sdk 'um/x64') (Join-Path $Context 'tools/sdk-um')
 Copy-Inputs (Join-Path $sdk 'ucrt/x64') (Join-Path $Context 'tools/sdk-ucrt')
 Copy-Inputs (Join-Path $Source 'runners/swarm-sandbox-runner') (Join-Path $Context 'source')
 Copy-Item -LiteralPath (Join-Path $Source 'scripts/ci/windows-container/Dockerfile.rust') -Destination (Join-Path $Context 'Dockerfile')
-foreach ($path in @('tools/rust/bin/rustc.exe','tools/msvc-bin/link.exe','tools/sdk-um/kernel32.lib','tools/sdk-ucrt/ucrt.lib','source/Cargo.lock')) {
-    $digest = Get-FileHash -LiteralPath (Join-Path $Context $path) -Algorithm SHA256
-    Write-Host "$path sha256=$($digest.Hash.ToLowerInvariant())"
+# Toolchain inputs come from the runner image and rustup, so they are
+# externally mutable: compare each staged sentinel to its pinned SHA256 and
+# fail on drift, like prepare-bun.ps1's Get-PinnedFile. Bump a pin only
+# together with the matching version constant above. Cargo.lock is checked-in
+# source (already pinned by the commit and by `cargo build --locked`), so its
+# digest is printed, not pinned.
+$pinned = [ordered]@{
+    'tools/rust/bin/rustc.exe' = 'f541bdcfb8aa8d620aaefd9d61ef2766261e8aac163f63e210935093d72f92d2'
+    'tools/msvc-bin/link.exe' = '49a5df25c3182a22684375b1d62a025016deffccea247894fe5ca2c85610c6a6'
+    'tools/sdk-um/kernel32.lib' = '842f5ce7ad8cf5aab7491b791e7968d2be510ae93f4019d3311797289399d221'
+    'tools/sdk-ucrt/ucrt.lib' = '7ef4eac926bf597d2f243f16cdfed7e0db22cb3ca34a1d7e088a84c994a03d66'
 }
+foreach ($path in $pinned.Keys) {
+    $actual = (Get-FileHash -LiteralPath (Join-Path $Context $path) -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -cne $pinned[$path]) { throw "Unexpected SHA256 for $path (observed $actual)" }
+    Write-Host "$path sha256=$actual"
+}
+$lockDigest = (Get-FileHash -LiteralPath (Join-Path $Context 'source/Cargo.lock') -Algorithm SHA256).Hash.ToLowerInvariant()
+Write-Host "source/Cargo.lock sha256=$lockDigest"
 Write-Host "MSVC=$msvcVersion SDK=$sdkVersion Rust=$rust"
 exit 0

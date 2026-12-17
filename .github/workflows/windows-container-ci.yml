@@ -14,6 +14,12 @@ on:
         default: false
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  # Nine 90-minute Windows jobs per run: cancel a superseded PR run when new
+  # commits arrive (drift-check.yml pattern); never cancel push:main or
+  # merge_group runs mid-check.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   windows-container:
     name: Windows container (${{ matrix.lane }})

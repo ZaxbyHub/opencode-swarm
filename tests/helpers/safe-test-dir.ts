@@ -10,9 +10,7 @@ export const _internals: {
 	realpathSyncNative: (path: fs.PathLike) => string;
 	realpathSync: typeof fs.realpathSync;
 	rmSync: typeof fs.rmSync;
-	readdirWithTypes: (
-		dir: string,
-	) => Array<{ name: string; isSymbolicLink: boolean; isDirectory: boolean }>;
+	readdirWithTypes: (dir: string) => fs.Dirent[];
 	collectGarbageBestEffort: () => void;
 	wait: (ms: number) => void;
 } = {
@@ -20,11 +18,7 @@ export const _internals: {
 	realpathSync: fs.realpathSync,
 	rmSync: fs.rmSync,
 	readdirWithTypes: (dir: string) =>
-		fs.readdirSync(dir, { withFileTypes: true }) as unknown as Array<{
-			name: string;
-			isSymbolicLink: boolean;
-			isDirectory: boolean;
-		}>,
+		fs.readdirSync(dir, { withFileTypes: true }),
 	collectGarbageBestEffort,
 	wait: (ms: number) => {
 		Atomics.wait(RETRY_WAIT, 0, 0, ms);
@@ -145,21 +139,21 @@ export function createSafeTestDir(prefix = 'swarm-safe-test-'): {
 }
 
 /**
- * Recursively remove a test path only after proving it is under os.tmpdir().
- */
-/**
- * Unlink every symlink/junction found under `root` WITHOUT following it.
- * Directory junctions on Windows and symlinks everywhere report as
- * symbolic links via lstat; rmSync(path) on the link itself removes the
- * reparse point only. Best-effort per entry: unreadable entries are left
- * for the caller's normal removal path.
+ * Unlink every symlink/junction found under `root` WITHOUT following it, and
+ * descend into every real subdirectory to find nested ones. Directory
+ * junctions on Windows and symlinks everywhere report as symbolic links in
+ * both the Dirent type and lstat; removing the link entry itself (unlink, or
+ * rmdir for a Windows junction) deletes only the reparse point, never its
+ * target. Regular files are left for the caller's recursive removal.
+ * Best-effort per entry: unreadable entries are left for that removal too.
+ *
+ * `Dirent.isSymbolicLink` / `isDirectory` are METHODS: reading them as
+ * properties is always truthy, which once unlinked every top-level file and
+ * never descended (PR #4180 review B-4; pinned by
+ * tests/unit/helpers/safe-test-dir-reparse-sweep.test.ts).
  */
 function unlinkReparsePoints(root: string): void {
-	let entries: Array<{
-		name: string;
-		isSymbolicLink: boolean;
-		isDirectory: boolean;
-	}>;
+	let entries: fs.Dirent[];
 	try {
 		entries = _internals.readdirWithTypes(root);
 	} catch {
@@ -167,7 +161,7 @@ function unlinkReparsePoints(root: string): void {
 	}
 	for (const entry of entries) {
 		const entryPath = path.join(root, entry.name);
-		if (entry.isSymbolicLink) {
+		if (entry.isSymbolicLink()) {
 			// Remove the LINK itself (never the target): unlink covers file
 			// symlinks and POSIX directory symlinks; rmdir covers Windows
 			// directory junctions, where unlink is EPERM.
@@ -182,12 +176,26 @@ function unlinkReparsePoints(root: string): void {
 			}
 			continue;
 		}
-		if (entry.isDirectory) {
+		if (entry.isDirectory() && isRealDirectory(entryPath)) {
 			unlinkReparsePoints(entryPath);
 		}
 	}
 }
 
+/** lstat re-check before descending: never traverse an entry that is a link,
+ *  even if a platform's Dirent type reported it as a plain directory. */
+function isRealDirectory(entryPath: string): boolean {
+	try {
+		const stat = fs.lstatSync(entryPath);
+		return stat.isDirectory() && !stat.isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Recursively remove a test path only after proving it is under os.tmpdir().
+ */
 export function safeRmRecursive(targetPath: string): void {
 	if (typeof targetPath !== 'string' || targetPath.trim() === '') {
 		throw new Error('safeRmRecursive: targetPath must be a non-empty string');
@@ -257,7 +265,9 @@ export function safeRmRecursive(targetPath: string): void {
 	// Containment tests plant junctions inside their temp roots on purpose;
 	// unlink every reparse point first so the recursive rm never crosses one.
 	try {
-		unlinkReparsePoints(lexicalTarget);
+		// A target that is itself a link is removed as a link by rmSync below;
+		// only sweep a real directory.
+		if (isRealDirectory(lexicalTarget)) unlinkReparsePoints(lexicalTarget);
 	} catch {
 		// best-effort: the rm retry loop below still runs
 	}
