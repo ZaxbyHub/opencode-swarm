@@ -15,7 +15,7 @@
  * accepted.
  */
 import { readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import ts from 'typescript';
 
 export type FixtureClass = 'F1' | 'F2' | 'F3' | 'F4' | 'F5';
@@ -346,6 +346,22 @@ class Resolver {
 		if (name === 'readFileSync') {
 			return this.resolveFileArgument(call, env, depth);
 		}
+		if (name === 'resolve' && call.arguments[0]) {
+			const firstArgument = unwrap(call.arguments[0]);
+			if (
+				ts.isPropertyAccessExpression(firstArgument) &&
+				ts.isMetaProperty(firstArgument.expression)
+			) {
+				const absolutePath = resolve(
+					dirname(this.source.fileName),
+					...call.arguments.slice(1).map((argument) => {
+						const part = this.resolve(argument, env, depth + 1);
+						return part.find((item) => item.value)?.value ?? '';
+					}),
+				);
+				return [inline(absolutePath)];
+			}
+		}
 		if (name === 'readdirSync') {
 			const path = call.arguments[0]
 				? this.resolve(call.arguments[0], env, depth + 1)
@@ -360,11 +376,23 @@ class Resolver {
 			];
 		}
 		if (name === 'join' || name === 'resolve') {
-			const parts = union(
-				call.arguments.map((argument) =>
-					this.resolve(argument, env, depth + 1),
-				),
+			const args = call.arguments.map((argument) =>
+				this.resolve(argument, env, depth + 1),
 			);
+			const parts = union(args);
+			if (
+				args.some((argument) =>
+					argument.some((part) => part.kind === 'unknown'),
+				) &&
+				call.arguments.some(
+					(argument) =>
+						ts.isIdentifier(argument) &&
+						!this.index.variables.has(argument.text),
+				) &&
+				!parts.some((part) => part.kind === 'corpus')
+			) {
+				return [unknown()];
+			}
 			if (parts.some((part) => part.kind === 'corpus')) {
 				// Preserve the enumerated directory's identity through path
 				// composition: a corpus part whose directory is unknown stays

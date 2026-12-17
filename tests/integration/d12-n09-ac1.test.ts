@@ -143,6 +143,17 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		});
 	});
 
+	test('combined default and namespace imports stay in the parser inventory', () => {
+		const combined = "import yaml, * as ns from 'js-yaml';";
+		// Before R8, the inventory filter recognized none of the separate import
+		// forms even though parserBinding already rejected this default binding.
+		expect(isParserConsumer(combined)).toBe(true);
+		expect(parserBinding(combined)).toEqual({
+			form: 'esm-default',
+			alias: 'yaml',
+		});
+	});
+
 	test('unknown enumerated directory cannot fall back into the workflow corpus', () => {
 		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-corpus-regression-'));
 		try {
@@ -154,6 +165,26 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 					"import { join } from 'node:path';",
 					'const files = readdirSync(unknownDirectory);',
 					"for (const filePath of files) load(join('.github/workflows', filePath));",
+					'',
+				].join('\n'),
+			);
+			expect(
+				classifyParserInputs(tempRoot, 'consumer.ts', 'load').classes,
+			).toEqual(['F5']);
+		} finally {
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	});
+
+	test('unknown join component cannot hide inside a known workflow corpus', () => {
+		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-join-regression-'));
+		try {
+			writeFileSync(
+				join(tempRoot, 'consumer.ts'),
+				[
+					"import { load } from 'js-yaml';",
+					"import { join } from 'node:path';",
+					"load(join('.github/workflows', 'ci.yml', unknownDirectory));",
 					'',
 				].join('\n'),
 			);

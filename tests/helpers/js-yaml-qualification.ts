@@ -80,7 +80,7 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'7fd65183c95c081a510b1e69210a457d65f02c801905d6296465cd425241b215',
+		'c8bb6ebb0d2a104d2a141f2b36c4fccd84a83e76bd0a101078f2b9aac1989442',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
 };
@@ -89,7 +89,8 @@ export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 export const PARSER_REFERENCE_FORMS = [
 	{
 		id: 'esm-default',
-		pattern: /^\s*import\s+[A-Za-z_$][\w$]*\s+from\s*['"]js-yaml['"]/m,
+		pattern:
+			/^\s*import\s+[A-Za-z_$][\w$]*\s*(?:,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?\s+from\s*['"]js-yaml['"]/m,
 	},
 	{
 		id: 'esm-named',
