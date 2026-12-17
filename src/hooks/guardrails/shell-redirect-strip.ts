@@ -11,12 +11,19 @@
  *
  * The check reads this text as one more variant beside the text as written,
  * so a redirection read wrongly here can only add a refusal.
+ *
+ * A process substitution that is a redirection's target (`> >(cat)`) is
+ * removed with it. Its body is a command of its own, which the gate reads
+ * separately as a substitution body (dcCollectSegmentOccurrences), so
+ * removing it here hides nothing from the check.
  */
 
 /** A blank between a redirection operator and its target word. */
 const BLANK = /[ \t]/;
 /** A character that ends an unquoted bash word. */
 const WORD_END = /[\s;&|<>()]/;
+/** A named handle before a redirection operator (`{fd}` of `{fd}>file`). */
+const NAMED_HANDLE = /\{[A-Za-z_][A-Za-z0-9_]*\}(?=[<>])/y;
 /** A character after which the next character starts a word. */
 const WORD_BREAK = /[\s;&|()]/;
 
@@ -27,18 +34,63 @@ function dcDoubleQuoteEnd(s: string, i: number): number {
 	return Math.min(k + 1, s.length);
 }
 
+/** Index after an ANSI-C quoted span (`$'…'`) whose `$` is at `i`. */
+function dcAnsiCQuoteEnd(s: string, i: number): number {
+	let k = i + 2;
+	while (k < s.length && s[k] !== "'") k += s[k] === '\\' ? 2 : 1;
+	return Math.min(k + 1, s.length);
+}
+
+/** Whether an ANSI-C quoted span (`$'…'`) opens at `i`. */
+function dcAnsiCQuoteAt(s: string, i: number): boolean {
+	return s[i] === '$' && s[i + 1] === "'";
+}
+
+/**
+ * Index after the process substitution (`<(…)` or `>(…)`) that opens at
+ * `i`: its parentheses balanced, quotes and escapes inside skipped. The
+ * text's end when it never closes.
+ */
+function dcProcessSubstitutionEnd(s: string, i: number): number {
+	let depth = 1;
+	let k = i + 2;
+	while (k < s.length) {
+		const c = s[k] as string;
+		if (c === '\\') k += 2;
+		else if (dcAnsiCQuoteAt(s, k)) k = dcAnsiCQuoteEnd(s, k);
+		else if (c === "'") k = dcSingleQuoteEnd(s, k);
+		else if (c === '"') k = dcDoubleQuoteEnd(s, k);
+		else {
+			if (c === '(') depth += 1;
+			else if (c === ')') {
+				depth -= 1;
+				if (depth === 0) return k + 1;
+			}
+			k += 1;
+		}
+	}
+	return s.length;
+}
+
 /** Index after a single-quoted span that opens at `i`. */
 function dcSingleQuoteEnd(s: string, i: number): number {
 	const close = s.indexOf("'", i + 1);
 	return close < 0 ? s.length : close + 1;
 }
 
-/** Index after the bash word that starts at `i` (`i` itself when none). */
+/**
+ * Index after the bash word that starts at `i` (`i` itself when none). A
+ * word that opens with a process substitution ends where it closes.
+ */
 function dcWordEnd(s: string, i: number): number {
+	if ((s[i] === '<' || s[i] === '>') && s[i + 1] === '(') {
+		return dcProcessSubstitutionEnd(s, i);
+	}
 	let j = i;
 	while (j < s.length) {
 		const c = s[j] as string;
 		if (c === '\\') j += 2;
+		else if (dcAnsiCQuoteAt(s, j)) j = dcAnsiCQuoteEnd(s, j);
 		else if (c === "'") j = dcSingleQuoteEnd(s, j);
 		else if (c === '"') j = dcDoubleQuoteEnd(s, j);
 		else if (WORD_END.test(c)) break;
@@ -51,8 +103,9 @@ function dcWordEnd(s: string, i: number): number {
  * Index after the redirection operator that starts at `i`, or -1. A handle
  * number before the operator counts only at the start of a word (`2>&1`;
  * the `2` of `a2>f` is part of the word `a2`). The operators are `>`, `>>`,
- * `>|`, `>&`, `<`, `<>`, `<&`, `<<`, `<<-`, `<<<`, `&>` and `&>>`. A `>(` or
- * `<(` is a process substitution, not a redirection.
+ * `>|`, `>&`, `<`, `<>`, `<&`, `<<`, `<<-`, `<<<`, `&>` and `&>>`. A named
+ * handle (`{fd}>file`, `{fd}<&-`) counts like a number. A `>(` or `<(` is a
+ * process substitution, not a redirection.
  */
 function dcRedirectOperatorEnd(
 	s: string,
@@ -60,7 +113,16 @@ function dcRedirectOperatorEnd(
 	atWordStart: boolean,
 ): number {
 	let k = i;
-	if (atWordStart) while (k < s.length && /[0-9]/.test(s[k] as string)) k += 1;
+	if (atWordStart) {
+		if (s[k] === '{') {
+			NAMED_HANDLE.lastIndex = k;
+			const named = NAMED_HANDLE.exec(s);
+			if (named === null) return -1;
+			k += named[0].length;
+		} else {
+			while (k < s.length && /[0-9]/.test(s[k] as string)) k += 1;
+		}
+	}
 	const c = s[k];
 	if (c === '&' && k === i && s[k + 1] === '>') {
 		k += 2;
@@ -90,9 +152,10 @@ function dcRedirectOperatorEnd(
 /**
  * `text` with every unquoted bash redirection, and the word it reads (a
  * file, a handle such as the `1` of `2>&1`, a here-string word or a
- * here-document delimiter), replaced by one blank. Quoted spans and escaped
- * characters are copied as they are. One left-to-right pass: linear in the
- * length of `text`.
+ * here-document delimiter, or a process substitution), replaced by one
+ * blank. Quoted spans (`'…'`, `"…"`, `$'…'`) and escaped characters are
+ * copied as they are. One left-to-right pass: linear in the length of
+ * `text`.
  */
 export function stripBashRedirects(text: string): string {
 	let out = '';
@@ -100,9 +163,11 @@ export function stripBashRedirects(text: string): string {
 	let atWordStart = true;
 	while (i < text.length) {
 		const c = text[i] as string;
-		if (c === '\\' || c === "'" || c === '"') {
-			const end =
-				c === '\\'
+		const ansiC = dcAnsiCQuoteAt(text, i);
+		if (ansiC || c === '\\' || c === "'" || c === '"') {
+			const end = ansiC
+				? dcAnsiCQuoteEnd(text, i)
+				: c === '\\'
 					? Math.min(i + 2, text.length)
 					: c === "'"
 						? dcSingleQuoteEnd(text, i)

@@ -80,6 +80,19 @@ describe('stripBashRedirects', () => {
 		['a "2>&1" b', ['a', '"2>&1"', 'b']],
 		["a '>x' b", ['a', "'>x'", 'b']],
 		['a \\>x b', ['a', '\\>x', 'b']],
+		// a named handle counts like a number; `a{x}` is a word
+		['a {fd}>f b', ['a', 'b']],
+		['a {fd}<&- b', ['a', 'b']],
+		['{x}>&2 a b', ['a', 'b']],
+		['a {fd} b', ['a', '{fd}', 'b']],
+		['a{x}>f b', ['a{x}', 'b']],
+		// a process substitution that a redirection reads goes with it
+		['a > >(cat) b', ['a', 'b']],
+		["a > >(echo ')'; (x)) b", ['a', 'b']],
+		// ANSI-C quoting: an escaped quote does not end the span, so the `>`
+		// inside it is text
+		["a $'it\\'s>' b", ['a', "$'it\\'s>'", 'b']],
+		["a $'x' 2>&1 b", ['a', "$'x'", 'b']],
 		// process substitutions and command separators stay
 		['a >(cat) b', ['a', '>(cat)', 'b']],
 		['a <(ls) b', ['a', '<(ls)', 'b']],
@@ -159,6 +172,12 @@ const REFUSED_ROWS: [string, string, RegExp][] = [
 	[`opencode-swarm run 2>&1 ${A}`, 'BBAA|B', HUMAN_ONLY],
 	// a variable subcommand behind a redirection
 	[`${RUN} 2>&1 $x`, 'BBAA|B', UNRESOLVABLE],
+	// a named handle and a process-substitution target (main AAAA|A)
+	[`${RUN} {fd}>/dev/null ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} {fd}<&- ${A}`, 'BBAA|B', HUMAN_ONLY],
+	[`${RUN} > >(cat) ${A}`, 'BBAA|B', HUMAN_ONLY],
+	// the substitution body is read as its own command (main BBBB|B)
+	[`${RUN} status > >(${RUN} ${A})`, 'BBBB|B', HUMAN_ONLY],
 	// a leading redirection: main BBBB|B
 	[`2>&1 ${RUN} ${A}`, 'BBBB|B', HUMAN_ONLY],
 	[`>/dev/null ${RUN} ${A}`, 'BBBB|B', HUMAN_ONLY],
@@ -176,6 +195,8 @@ describe('a redirection does not hide a human-only subcommand', () => {
 const CONTROL_ROWS: [string, string][] = [
 	[`${RUN} status 2>&1`, 'AAAA|A'],
 	[`${RUN} "2>&1" status`, 'AAAA|A'],
+	[`${RUN} status {fd}>&2`, 'AAAA|A'],
+	[`${RUN} status > >(cat)`, 'AAAA|A'],
 	// the coder and explain cells refuse the write outside the `src/` scope
 	['npm run build 2>&1 | tee log', 'ABBB|A'],
 	['echo hi > out.txt', 'ABBB|A'],
