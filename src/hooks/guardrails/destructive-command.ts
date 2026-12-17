@@ -29,10 +29,12 @@ import {
 	procSubSpanBodies,
 	SUDO_ARG_TAKING_SHORT,
 	SUDO_LONG_ARG_TAKING,
+	walkGnuTimeOptions,
 	walkLauncherOptions,
 	walkShellCommandFlags,
 } from '../shell-write-detect';
 import {
+	dcCmdStatementPrefixBodies,
 	dcIsSwitchClusterText,
 	dcScanCmdTokens,
 	dcSplitCmdSwitchToken,
@@ -493,7 +495,14 @@ export function dcNormalizeCommand(
 	// POSIX `...` command substitution is the signal itself (stripping turns
 	// `ln -s \`echo /etc\` l` into a literal in-cwd target). Only the empty
 	// pair is removed, as POSIX does (`l``n` runs `ln`).
-	s = options?.keepBackticks ? s.replace(/``/g, '') : s.replace(/`(.)/g, '$1');
+	// #4160 S-01: a pair whose FIRST backtick is backslash-escaped is a
+	// literal backtick, not an empty-string splice — deleting it truncated
+	// `echo \`echo \\`rm -rf X\\`` to a bare `rm`, which then slipped through
+	// every destructive arm (the nested substitution body was no longer
+	// visible). Skip such pairs, mirroring collapseUnescapedQuotePairs.
+	s = options?.keepBackticks
+		? collapseUnescapedBacktickPairs(s)
+		: s.replace(/`(.)/g, '$1');
 
 	// Step 3: cmd.exe caret escapes — ^r^m^d^i^r decodes to rmdir.
 	// Carets outside quoted strings are escape characters; collapse all
@@ -520,6 +529,61 @@ export function dcNormalizeCommand(
 	s = collapseUnescapedQuotePairs(s, "'");
 
 	return s;
+}
+
+/**
+ * #4160 S-01: collapse adjacent ` `` `` pairs EXCEPT pairs whose first
+ * backtick is preceded by an odd number of consecutive backslashes (an
+ * escaped literal backtick — the `\` + backtick + backtick shape).
+ * Implemented with an index-walking replacer, mirroring
+ * collapseUnescapedQuotePairs above.
+ */
+function collapseUnescapedBacktickPairs(s: string): string {
+	let out = '';
+	let i = 0;
+	while (i < s.length) {
+		if (s[i] === '`' && s[i + 1] === '`') {
+			// Count the backslash run immediately before this pair's first backtick.
+			let run = 0;
+			let j = i - 1;
+			while (j >= 0 && s[j] === '\\') {
+				run += 1;
+				j -= 1;
+			}
+			if (run % 2 === 1) {
+				// Escaped backtick — keep both characters verbatim.
+				out += s[i] + s[i + 1];
+				i += 2;
+				continue;
+			}
+			// Real empty-string splice — drop the pair.
+			i += 2;
+			continue;
+		}
+		out += s[i];
+		i += 1;
+	}
+	return out;
+}
+
+/**
+ * #4160 S-01: true when any backtick in the string is preceded by an odd run
+ * of consecutive backslashes (an escaped literal backtick — the `\` + backtick
+ * shape). Such a backtick is invisible to the unescaped-closer scan, so bash's
+ * re-parse of a substitution body is not re-discoverable through it.
+ */
+function containsEscapedBacktick(s: string): boolean {
+	for (let i = 0; i < s.length; i += 1) {
+		if (s[i] !== '`') continue;
+		let run = 0;
+		let j = i - 1;
+		while (j >= 0 && s[j] === '\\') {
+			run += 1;
+			j -= 1;
+		}
+		if (run % 2 === 1) return true;
+	}
+	return false;
 }
 
 /**
@@ -1150,14 +1214,69 @@ export function dcLauncherTimedTail(segment: string): string | null {
 		words.slice(1).map((w) => w.word),
 		head.raw,
 	);
+	let transparent = segment.trim();
+	for (let hop = 0; hop < 8; hop += 1) {
+		const headWord = shellSplitWords(transparent)[0];
+		if (
+			!headWord ||
+			!/^(?:env|command|builtin)$/i.test(basenameAnySepLike(headWord))
+		)
+			break;
+		const inner = dcStripOneWrapper(transparent);
+		if (inner === null || inner === transparent) break;
+		transparent = inner;
+	}
+	const effectiveWords =
+		transparent === segment.trim()
+			? words
+			: shellSplitWordsWithOffsets(transparent);
+	const effectiveWalk =
+		transparent === segment.trim()
+			? walk
+			: walkLauncherOptions(
+					effectiveWords[0]?.word ?? '',
+					effectiveWords.slice(1).map((w) => w.word),
+					effectiveWords[0]?.raw,
+				);
+	// #4160 U-05 (follow-through): a bare keyword-shaped `time` head whose
+	// option region carries a GNU-only spelling (any dash word other than the
+	// keyword's alone `-p`) is a GNU-binary invocation, not the bash keyword.
+	// The keyword grammar drops those spellings, so the timed tail would never
+	// surface and every arm downstream would see only the wrapper. Re-walk with
+	// the GNU grammar in that case; it is the same deny-direction choice
+	// walkLauncherOptions makes for keyword-suppressed spellings. Only the
+	// tail extraction is redone — the outer strip path keeps the keyword
+	// grammar exactly as shared.
+	const effectiveHeadBase = basenameAnySepLike(effectiveWords[0]?.word ?? '');
+	const hasGnuOnlyOption =
+		(effectiveHeadBase === 'time' || effectiveHeadBase === 'gtime') &&
+		effectiveWords.slice(1).some((w) => {
+			const word = w.word;
+			return word.startsWith('-') && word !== '-p';
+		});
+	const effectiveWalkFinal =
+		effectiveWalk !== null &&
+		effectiveWalk.kind === 'inner' &&
+		effectiveWalk.timeOutputFile === undefined &&
+		hasGnuOnlyOption
+			? walkGnuTimeOptions(effectiveWords.slice(1).map((w) => w.word))
+			: effectiveWalk;
 	if (
-		walk !== null &&
-		walk.kind === 'inner' &&
-		walk.timeOutputFile !== undefined
+		effectiveWalkFinal !== null &&
+		effectiveWalkFinal.kind === 'inner' &&
+		effectiveWalkFinal.timeOutputFile !== undefined
 	) {
-		const tail = words[1 + walk.innerIndex];
+		// U-05 / F-7: the GNU walk sets `timeOutputFile` ONLY for GNU-only
+		// spellings (`-o FILE`, `--output[=]`, `-a -o`), which is what makes
+		// this tail exist — the keyword grammar never sets it. The tail index
+		// always comes from the walk so the tail no longer depends on a
+		// hardcoded position (`time -o out.txt -p ln …` silently produced
+		// `-p …` as the tail under the old `tailIndex = 3`, which no destructive
+		// arm could match). The keyword grammar (`time -p …`) surfaces its
+		// tail through the strip path instead, never here.
+		const tail = effectiveWords[1 + effectiveWalkFinal.innerIndex];
 		if (tail === undefined) return null;
-		return segment.slice(tail.start).trim();
+		return transparent.slice(tail.start).trim();
 	}
 	return null;
 }
@@ -3928,6 +4047,18 @@ export function dcEvaluateRecursiveDeleteTargets(input: {
 	// only the synthetic token. Reject the prefix UNCONDITIONALLY, before
 	// scope/basename evaluation — fail closed regardless of scope.
 	for (const target of input.targets) {
+		// #4160 F-8: the unresolved-chdir sentinel is a synthetic marker, never
+		// a real filename — evaluate it before the phase-one traversal check,
+		// which would otherwise deny with the internal synthetic path quoted
+		// in the message ("contains traversal") and leak the sentinel.
+		if (target.includes(`${DC_UNRESOLVED_CHDIR_SENTINEL}/`)) {
+			return {
+				allowed: false,
+				code: 'DESTRUCTIVE_TARGET_INVALID',
+				reason:
+					"BLOCKED: Recursive delete target is not statically resolvable — the wrapped command's working directory is uncertain (refused dynamically, not a resolvable filename).",
+			};
+		}
 		if (target.includes('__swarm_brace_refusal__/')) {
 			// FB-016 (#3689 review): the refusal reason must name the ACTUAL
 			// unknowable composition. The xargs-fed and time-masked markers
@@ -4109,16 +4240,22 @@ export interface DcJunctionCheckOptions {
 	 * dcPowerShellTypeValue). Only the backtick-kept pass sets it.
 	 */
 	decodeTypeEscapes?: boolean;
+	/** A command-level `$PSDefaultParameterValues` New-Item ItemType value. */
+	psDefaultItemType?: string;
+	/** Piped property hashtable ItemType and Value captured across segments. */
+	pipedItemType?: string;
+	pipedItemTarget?: string;
 }
 
 /** One segment the destructive arms evaluate, with its directory context. */
 export interface DcSegmentOccurrence {
 	segment: string;
 	/**
-	 * null: the session cwd. A path: the child cwd of a chdir wrapper.
+	 * null: the session cwd. A path: the child cwd of a chdir wrapper;
 	 * 'uncertain': a child cwd the model cannot track (fail closed).
 	 */
 	resolveFrom: string | 'uncertain' | null;
+	junctionOptions?: DcJunctionCheckOptions;
 }
 
 /** An unwrap that exceeded the inspection bound; the caller denies. */
@@ -4126,6 +4263,8 @@ export interface DcUnwrapDepthFailure {
 	/** The whole command, one top-level segment, or a procsub body. */
 	at: 'command' | 'segment' | 'procsub-body';
 	shCWithdrawal: boolean;
+	/** #4160 S-01: optional honest rejection reason (e.g. nested substitution); falls back to the generic wrapper-nesting message when unset. */
+	reason?: string;
 }
 
 /**
@@ -4148,26 +4287,204 @@ export interface DcUnwrapDepthFailure {
  * - #3616: the rewritten sub-segments of a withdrawal rewrite that is
  *   uncertain or carries the unresolved-cd sentinel, 'uncertain'.
  */
+export const DC_SUBST_RECURSION_CAP = 8;
+export const DC_SUBST_MAX_CANDIDATES = 64;
+
+/** Extract executable command substitutions, excluding single-quoted text. */
+function dcSubstitutionBodies(command: string): string[] {
+	const bodies: string[] = [];
+	let quote: '' | "'" | '"' = '';
+	for (let i = 0; i < command.length; i += 1) {
+		const ch = command[i];
+		// Inside single quotes a backslash is literal (POSIX), not an escape —
+		// the escape skip must come AFTER the single-quote check, or `'x\\'`
+		// swallows its closing quote and treats the closing quote as content
+		// (PR #4160, UIB-01).
+		if (quote === "'") {
+			if (ch === "'") quote = '';
+			continue;
+		}
+		if (ch === '\\' && i + 1 < command.length) {
+			i += 1;
+			continue;
+		}
+		if (ch === '"') {
+			quote = quote === '"' ? '' : '"';
+			continue;
+		}
+		if (ch === "'" && quote === '') {
+			// A single quote opens a quoted span only from the UNQUOTED state.
+			// Inside double quotes an apostrophe is literal (bash), so entering
+			// single-quote mode here would hide the live `$(...)`/backtick
+			// bodies after common spellings like "it's $(rm -rf x)" — the
+			// substitution runs but the scanner skips to the next apostrophe
+			// (PR #4160 closeout FC-2).
+			quote = "'";
+			continue;
+		}
+		if (ch === '$' && command[i + 1] === '(') {
+			let depth = 1;
+			let innerQuote: '' | "'" | '"' = '';
+			let end = i + 2;
+			for (; end < command.length; end += 1) {
+				const inner = command[end];
+				// POSIX single quotes make backslash literal. Match the outer
+				// scanner's ordering so `'x\'` cannot swallow the closing quote
+				// and hide the rest of a nested substitution body (PR #4160
+				// re-gate FB-07).
+				if (innerQuote === "'") {
+					if (inner === "'") innerQuote = '';
+					continue;
+				}
+				if (inner === '\\' && end + 1 < command.length) {
+					end += 1;
+					continue;
+				}
+				if (inner === '"') {
+					innerQuote = innerQuote === '"' ? '' : '"';
+					continue;
+				}
+				if (inner === "'" && innerQuote === '') {
+					// Quote-aware: an apostrophe inside an already-double-quoted
+					// span is literal (bash), never a mode switch (FC-2).
+					innerQuote = "'";
+					continue;
+				}
+				if (inner === '(') depth += 1;
+				else if (inner === ')' && --depth === 0) break;
+			}
+			if (depth === 0) {
+				bodies.push(command.slice(i + 2, end));
+				// Skip the whole span: nested $(…) bodies are re-discovered at
+				// the next recursion level (the queue re-runs this scan over
+				// each body), and re-scanning the same suffix per nested opener
+				// is quadratic (PR #4160, R-01).
+				i = end;
+			}
+			continue;
+		}
+		if (ch === '`') {
+			// Escape-aware scan: an escaped backtick inside the body is not the
+			// terminator, and a nested $() span must not confuse the closing
+			// backtick (PR #4160, S-01). Quoted content inside the body is
+			// tracked the same way as the $() span.
+			let end = i + 1;
+			let innerQuote: '' | "'" | '"' = '';
+			let parenDepth = 0;
+			while (end < command.length) {
+				const inner = command[end];
+				if (innerQuote === "'") {
+					if (inner === "'") innerQuote = '';
+					end += 1;
+					continue;
+				}
+				if (inner === '\\' && end + 1 < command.length) {
+					end += 2;
+					continue;
+				}
+				if (inner === '"') {
+					innerQuote = innerQuote === '"' ? '' : '"';
+					end += 1;
+					continue;
+				}
+				if (inner === "'" && innerQuote === '') {
+					// Quote-aware: an apostrophe inside an already-double-quoted
+					// span is literal (bash), never a mode switch (FC-2).
+					innerQuote = "'";
+					end += 1;
+					continue;
+				}
+				if (inner === '$' && command[end + 1] === '(') {
+					parenDepth += 1;
+					end += 2;
+					continue;
+				}
+				if (inner === '(') {
+					parenDepth += 1;
+					end += 1;
+					continue;
+				}
+				if (inner === ')') {
+					if (parenDepth > 0) parenDepth -= 1;
+					end += 1;
+					continue;
+				}
+				if (inner === '`' && parenDepth === 0) break;
+				end += 1;
+			}
+			if (end < command.length) {
+				bodies.push(command.slice(i + 1, end));
+				i = end;
+			}
+		}
+	}
+	return bodies;
+}
+
+/** Capture command-level PS defaults and a piped ItemType/Value hashtable. */
+function dcCommandLevelJunctionOptions(
+	command: string,
+): DcJunctionCheckOptions {
+	const defaults = [
+		...command.matchAll(
+			/\$PSDefaultParameterValues\s*\[\s*['"](?:new-item|ni):itemtype['"]\s*\]\s*=\s*(['"])(.*?)\1/gi,
+		),
+	];
+	const psDefaultItemType = defaults.at(-1)?.[2];
+	const hashtable =
+		/@\{([^}]*)\}\s*\|(?:\s*\[pscustomobject\])?\s*(?:[&.]\s*)?(?:\(?\s*(?:gcm|Get-Command)\s+ni\s*\)?|New-Item|ni)\b/i.exec(
+			command,
+		)?.[1];
+	const itemType =
+		hashtable && /\bItemType\s*=\s*(['"])(.*?)\1/i.exec(hashtable)?.[2];
+	const itemTarget =
+		hashtable && /\b(?:Value|Target)\s*=\s*(['"])(.*?)\1/i.exec(hashtable)?.[2];
+	return {
+		psDefaultItemType,
+		pipedItemType: itemType,
+		pipedItemTarget: itemTarget,
+	};
+}
+
 export function dcCollectSegmentOccurrences(
 	command: string,
 	cwd: string,
+	raw?: string,
 ): {
 	occurrences: DcSegmentOccurrence[];
 	depthFailure: DcUnwrapDepthFailure | null;
 } {
 	const occurrences: DcSegmentOccurrence[] = [];
-	const boundedUnwrap = dcUnwrapWrappersBounded(command);
+	const neutralizedCommand = neutralizeQuotedHeredocBodies(command);
+	const neutralizedRaw = neutralizeQuotedHeredocBodies(raw ?? command);
+	const normalizedNeutralizedCommand = command.includes('`')
+		? neutralizedCommand
+		: dcNormalizeCommand(neutralizedCommand);
+	const normalizedSubstitutionSource = dcNormalizeCommand(neutralizedRaw, {
+		keepBackticks: true,
+	});
+	const boundedUnwrap = dcUnwrapWrappersBounded(normalizedNeutralizedCommand);
 	const fail = (
 		at: DcUnwrapDepthFailure['at'],
 		bounded: { shCWithdrawal?: boolean },
+		reason?: string,
 	) => ({
 		occurrences,
-		depthFailure: { at, shCWithdrawal: bounded.shCWithdrawal === true },
+		depthFailure: {
+			at,
+			shCWithdrawal: bounded.shCWithdrawal === true,
+			...(reason !== undefined ? { reason } : {}),
+		},
 	});
 	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
-	const outerSegments = dcSplitSegments(command);
+	const outerSegments = dcSplitSegments(normalizedNeutralizedCommand);
+	const candidateSegments = outerSegments;
+
 	const innerSegments = dcSplitSegments(boundedUnwrap.command);
-	const perSegmentBounded = outerSegments.map((s) =>
+	const rawCommandSegments = dcSplitSegments(
+		neutralizeQuotedHeredocBodies(command),
+	);
+	const perSegmentBounded = candidateSegments.map((s) =>
 		dcUnwrapWrappersBounded(s),
 	);
 	for (const bounded of perSegmentBounded) {
@@ -4175,6 +4492,7 @@ export function dcCollectSegmentOccurrences(
 	}
 	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
 	const seen = new Set<string>();
+	const commandOptions = dcCommandLevelJunctionOptions(raw ?? command);
 	const push = (
 		segment: string,
 		resolveFrom: string | 'uncertain' | null,
@@ -4183,17 +4501,213 @@ export function dcCollectSegmentOccurrences(
 		const key = `${resolveFrom ?? ''}\u0000${segment}`;
 		if (seen.has(key)) return;
 		seen.add(key);
-		occurrences.push({ segment, resolveFrom });
+		occurrences.push({ segment, resolveFrom, junctionOptions: commandOptions });
 	};
 	for (const segment of outerSegments) push(segment, null);
 	for (const segment of innerSegments) push(segment, null);
 	for (const segment of perSegmentUnwrapped) push(segment, null);
-	for (const entry of dcExpandDestructiveSegments(command, cwd)) {
+	for (const segment of rawCommandSegments) {
+		if (candidateSegments.includes(segment)) continue;
+		for (const body of dcSubstitutionBodies(segment)) {
+			for (const nested of dcSplitSegments(body)) push(nested, 'uncertain');
+		}
+	}
+	for (const entry of dcExpandDestructiveSegments(
+		normalizedNeutralizedCommand,
+		cwd,
+	)) {
 		push(entry.segment, entry.resolveFrom);
 	}
-	for (const body of procSubSpanBodies(
-		neutralizeQuotedHeredocBodies(command),
-	)) {
+
+	const seeded = new Map<string, number>();
+	const procsubCandidates = new Set<string>();
+	for (const segment of outerSegments) {
+		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
+	}
+	// #4160 F-1 follow-through: the wrapper-hop product is itself a segment
+	// worth peeling — a cmd /c (or powershell -Command) body whose unwrapped
+	// form carries a cmd.exe statement prefix (`cmd /c if exist x rd …`,
+	// `cmd /c >nul rd …`, `cmd /c start "" /b rd …`, `cmd /c "start cmd /c …"`)
+	// must reach the destructive arms through the same peel-then-unwrap
+	// composition as the seeded outer form, never as a bare unpeeled word.
+	for (const segment of innerSegments) {
+		if (dcCmdStatementPrefixBodies(segment).length > 1) seeded.set(segment, 0);
+	}
+	const procsubCandidateSources = new Set(candidateSegments);
+	// #4077 regression (U-04): do NOT size-gate the procsub extraction — a
+	// >32KB segment still carries >(…) bodies the base extracted. The scans
+	// are linear, so the gate is dead money in the opposite direction: it
+	// silently dropped bodies. The queue's depth/candidate caps remain.
+	for (const segment of procsubCandidateSources) {
+		for (const body of procSubSpanBodies(segment)) procsubCandidates.add(body);
+	}
+	for (const body of dcSubstitutionBodies(normalizedSubstitutionSource)) {
+		seeded.set(body, 1);
+	}
+	for (const liveSegment of outerSegments) {
+		const unwrapped = dcUnwrapWrappersBounded(liveSegment);
+		if (
+			unwrapped.command !== liveSegment &&
+			/\$\(|`|>\s*\(/.test(unwrapped.command)
+		) {
+			for (const body of procSubSpanBodies(
+				neutralizeQuotedHeredocBodies(unwrapped.command),
+			)) {
+				procsubCandidates.add(body);
+			}
+		}
+	}
+	for (const segment of procsubCandidateSources) {
+		const unwrapped = dcUnwrapWrappersBounded(segment);
+		if (
+			unwrapped.command !== segment &&
+			/\$\(|`|>\s*\(/.test(unwrapped.command)
+		) {
+			for (const body of procSubSpanBodies(
+				neutralizeQuotedHeredocBodies(unwrapped.command),
+			)) {
+				procsubCandidates.add(body);
+			}
+		}
+	}
+	for (const candidate of procsubCandidates) {
+		seeded.set(candidate, 1);
+	}
+	const backtickSource = dcNormalizeCommand(neutralizedRaw, {
+		keepBackticks: true,
+	});
+	for (const body of dcSubstitutionBodies(backtickSource)) seeded.set(body, 1);
+	const queue = [...seeded.entries()];
+	const processed = new Set<string>();
+	while (queue.length > 0) {
+		const [candidate, depth] = queue.shift() as [string, number];
+		if (processed.has(candidate)) continue;
+		processed.add(candidate);
+		if (processed.size > DC_SUBST_MAX_CANDIDATES) {
+			return fail(
+				'segment',
+				{ shCWithdrawal: false },
+				`BLOCKED: substitution candidate set exceeds the cap (${DC_SUBST_MAX_CANDIDATES}) — denying for safety`,
+			);
+		}
+		// #4160 S-01: a seeded candidate body that contains an ESCAPED backtick
+		// is a nested-substitution shape whose closer the gate's scanner cannot
+		// re-discover (the escaped closer is skipped, so a hidden substitution
+		// inside the body is never seen). Bash re-parses the body as a command
+		// and executes the substitution hidden inside it (e.g.
+		// `echo \`echo \`rm -rf X\`` runs the inner rm), so the nested destructive
+		// verb would be invisible and allowed. Fail closed, mirroring the
+		// depth-cap / shell-flag-cluster shapes. A body with ONLY unescaped
+		// backticks — including the legitimate #4065 backtick-kept link signal
+		// (`ln -s \`echo /etc\` lnk`) — is unaffected, and a body with no backtick
+		// (simple `echo \`rm -rf X\`` → body `rm -rf X`) is unaffected.
+		if (containsEscapedBacktick(candidate)) {
+			return fail(
+				'segment',
+				{ shCWithdrawal: false },
+				'BLOCKED: nested substitution in a seeded candidate body cannot be re-analyzed faithfully — denying for safety',
+			);
+		}
+		for (const sub of dcSplitSegments(candidate)) push(sub, 'uncertain');
+		let wrapperCandidate = candidate;
+		for (let hop = 0; hop < DC_UNWRAP_PARANOID_BOUND; hop += 1) {
+			const boundedCandidate = dcUnwrapWrappersBounded(wrapperCandidate);
+			if (boundedCandidate.depthExceeded) {
+				return fail(
+					procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
+					boundedCandidate,
+				);
+			}
+			if (boundedCandidate.command === wrapperCandidate) break;
+			wrapperCandidate = boundedCandidate.command;
+			for (const sub of dcSplitSegments(wrapperCandidate))
+				push(sub, 'uncertain');
+		}
+		// #4160 F-1/SP-02: the prefix peel and the wrapper unwrap must compose.
+		// The wrapper-hop product is prefix-peeled, and every peeled body is
+		// ALSO pushed with its own bounded unwrap chain — a destructive verb
+		// hidden behind BOTH a cmd prefix and a shell wrapper (`cmd /c @rd /s`,
+		// `cmd /c start "" /b rd /s`, `if exist x cmd /c rd`) must be visible.
+		// Peeling after the unwrap (never the reverse) keeps one fixed point
+		// bounded: the peel is a pure bounded function and the unwrap is
+		// bounded, and the peel output is never peel-peeled.
+		const pushWithUnwrapVariants = (body: string) => {
+			push(body, 'uncertain');
+			let variant = body;
+			for (let hop = 0; hop < DC_UNWRAP_PARANOID_BOUND; hop += 1) {
+				const bounded = dcUnwrapWrappersBounded(variant);
+				if (bounded.depthExceeded) return bounded;
+				if (bounded.command === variant) return null;
+				variant = bounded.command;
+				push(variant, 'uncertain');
+			}
+			return null;
+		};
+		for (const segment of dcSplitSegments(candidate)) {
+			for (const body of dcCmdStatementPrefixBodies(segment)) {
+				const exceeded = pushWithUnwrapVariants(body);
+				if (exceeded) {
+					return fail(
+						procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
+						exceeded,
+					);
+				}
+			}
+		}
+		for (const segment of dcSplitSegments(wrapperCandidate)) {
+			for (const body of dcCmdStatementPrefixBodies(segment)) {
+				const exceeded = pushWithUnwrapVariants(body);
+				if (exceeded) {
+					return fail(
+						procsubCandidates.has(candidate) ? 'procsub-body' : 'segment',
+						exceeded,
+					);
+				}
+			}
+		}
+		// The depth cap bounds RE-DISCOVERY, never coverage: the raw outer
+		// segment already carries every nested layer as text, so the destructive
+		// body stays visible no matter how deep the nesting gets. For the
+		// substitution ($() and backtick) and expanded-segment dimensions an
+		// over-cap body is simply not re-queued — the bounds suite pins depth
+		// beyond the cap as never-truncating (depthFailure null). Only the
+		// procsub/payload dimension fails closed on exceedance, matching the
+		// bounds suite's comment and the kept-quote suite's fail-closed row.
+		const bodies: Array<{ body: string; procsub: boolean }> = [
+			...dcSubstitutionBodies(candidate).map((body) => ({
+				body,
+				procsub: false,
+			})),
+			...procSubSpanBodies(candidate).map((body) => ({ body, procsub: true })),
+		];
+		for (const entry of dcExpandDestructiveSegments(candidate, cwd))
+			bodies.push({ body: entry.segment, procsub: false });
+		for (const { body, procsub } of bodies) {
+			if (depth >= DC_SUBST_RECURSION_CAP) {
+				if (
+					procsub &&
+					(dcSubstitutionBodies(body).length > 0 ||
+						procSubSpanBodies(body).length > 0)
+				)
+					return fail('segment', { shCWithdrawal: false });
+				continue;
+			}
+			if (!processed.has(body)) queue.push([body, depth + 1]);
+		}
+	}
+	const candidateProcessSubstitutions = new Set<string>();
+	for (const segment of candidateSegments) {
+		for (const body of procSubSpanBodies(segment)) {
+			candidateProcessSubstitutions.add(body);
+		}
+	}
+	for (const body of candidateProcessSubstitutions) {
+		if (processed.size + 1 > DC_SUBST_MAX_CANDIDATES)
+			return fail(
+				'procsub-body',
+				{ shCWithdrawal: false },
+				`BLOCKED: substitution candidate set exceeds the cap (${DC_SUBST_MAX_CANDIDATES}) — denying for safety`,
+			);
 		for (const sub of dcSplitSegments(body)) {
 			push(sub, 'uncertain');
 			const unwrappedBody = dcUnwrapWrappersBounded(sub);
@@ -4296,11 +4810,12 @@ export function dcCheckJunctionCreation(
 		// args.
 		const lnWords = shellSplitWords(lnHead.rest.trim());
 		let symbolic = false;
-		let operand: string | undefined;
+		const operands: string[] = [];
+		let targetDirectory: string | undefined;
 		for (let i = 0; i < lnWords.length; i++) {
 			const w = lnWords[i] as string;
 			if (w === '--') {
-				operand = lnWords[i + 1];
+				operands.push(...lnWords.slice(i + 1));
 				break;
 			}
 			if (w.startsWith('--')) {
@@ -4312,40 +4827,118 @@ export function dcCheckJunctionCreation(
 					headW === '--suffix' ||
 					headW === '--target-directory' ||
 					(headW.length >= 3 &&
-						eq === -1 &&
 						'--suffix'.startsWith(headW) &&
 						!'--symbolic'.startsWith(headW)) ||
-					(headW.length >= 3 &&
-						eq === -1 &&
-						'--target-directory'.startsWith(headW));
-				if (eq === -1 && takesValue) i += 1;
+					(headW.length >= 3 && '--target-directory'.startsWith(headW));
+				if (takesValue) {
+					const value = eq >= 0 ? w.slice(eq + 1) : lnWords[++i];
+					// `takesValue` accepts exact and abbreviated spellings; retain
+					// the value for every one of them, not only the canonical
+					// option name (PR #4160 re-gate R1 / FB-24).
+					if ('--target-directory'.startsWith(headW)) targetDirectory = value;
+				}
 				continue;
 			}
 			if (w.startsWith('-')) {
 				const members = w.slice(1);
-				if (members.includes('s')) symbolic = true;
-				// -S SUFFIX / -t DIR consume the NEXT word when the arg-taking
-				// member is LAST; glued forms (-S.bak) swallow the tail.
-				if (members.endsWith('S') || members.endsWith('t')) i += 1;
+				if (members.includes('s') || members.toLowerCase().includes('rs'))
+					symbolic = true;
+				if (members.endsWith('S')) i += 1;
+				if (members.includes('t')) {
+					targetDirectory = members.endsWith('t')
+						? lnWords[++i]
+						: members.slice(members.lastIndexOf('t') + 1);
+				}
 				continue;
 			}
-			operand = w;
-			break;
+			operands.push(w);
 		}
-		if (symbolic && operand !== undefined) {
-			const target = operand.trim();
-			if (dcLinkTargetUnprovable(target)) {
-				return dcUnresolvableLinkTargetReason('Symlink', 'ln', target, cwd);
-			}
-			const resolved = path.resolve(cwd, target);
-			const rel = path.relative(cwd, resolved);
-			if (rel.startsWith('..') || path.isAbsolute(rel)) {
-				return `BLOCKED: Symlink creation targeting path outside working directory: ln target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Symlinks to external paths combined with recursive deletion can destroy data.`;
+		if (symbolic) {
+			const targets = [
+				...operands,
+				...(targetDirectory ? [targetDirectory] : []),
+			];
+			if (targets.length === 0)
+				return dcUnresolvableLinkTargetReason('Symlink', 'ln', 'unknown', cwd);
+			for (const target of targets) {
+				if (dcLinkTargetUnprovable(target)) {
+					return dcUnresolvableLinkTargetReason('Symlink', 'ln', target, cwd);
+				}
+				const resolved = path.resolve(cwd, target);
+				const rel = path.relative(cwd, resolved);
+				if (rel.startsWith('..') || path.isAbsolute(rel)) {
+					return `BLOCKED: Symlink creation targeting path outside working directory: ln target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}". Symlinks to external paths combined with recursive deletion can destroy data.`;
+				}
 			}
 			return null;
 		}
 	}
 
+	const cpHead = dcSegmentVerbMatch(segment, ['cp'], false);
+	if (cpHead) {
+		const words = shellSplitWords(cpHead.rest.trim());
+		let symbolic = false;
+		const operands: string[] = [];
+		let targetDirectory: string | undefined;
+		for (let i = 0; i < words.length; i += 1) {
+			const word = words[i] as string;
+			if (word === '--') {
+				operands.push(...words.slice(i + 1));
+				break;
+			}
+			if (word.startsWith('--')) {
+				const eq = word.indexOf('=');
+				const name = eq === -1 ? word : word.slice(0, eq);
+				const gluedValue = eq === -1 ? undefined : word.slice(eq + 1);
+				// GNU getopt_long accepts any unambiguous prefix — `--sym` is
+				// `--symbolic-link` (PR #4160, SP-03). The flag is value-less.
+				if ('--symbolic-link'.startsWith(name) && name.length >= 3) {
+					symbolic = true;
+				}
+				// Value-taking options: GNU getopt_long accepts unambiguous
+				// prefixes; a prefix unique to --target-directory (not also a
+				// prefix of the --target-dir alias) is honored — anything
+				// ambiguous falls through as an unmodeled option, which is the
+				// safe answer (the real cp errors, nothing runs).
+				const targetDirectoryMatch =
+					name === '--target-directory' ||
+					name === '--target-dir' ||
+					(name.length >= 3 &&
+						'--target-directory'.startsWith(name) &&
+						!'--target-dir'.startsWith(name));
+				if (targetDirectoryMatch) targetDirectory = gluedValue ?? words[++i];
+				continue;
+			}
+			if (word.startsWith('-')) {
+				const flags = word.slice(1);
+				if (flags.includes('s')) symbolic = true;
+				if (flags.includes('t'))
+					targetDirectory = flags.endsWith('t')
+						? words[++i]
+						: flags.slice(flags.lastIndexOf('t') + 1);
+				continue;
+			}
+			operands.push(word);
+		}
+		if (symbolic) {
+			const targets = [
+				...operands,
+				...(targetDirectory ? [targetDirectory] : []),
+			];
+			if (targets.length === 0)
+				return dcUnresolvableLinkTargetReason('Symlink', 'cp', 'unknown', cwd);
+			for (const target of targets) {
+				if (dcLinkTargetUnprovable(target))
+					return dcUnresolvableLinkTargetReason('Symlink', 'cp', target, cwd);
+				const resolved = path.resolve(cwd, target);
+				const rel = path.relative(cwd, resolved);
+				if (rel.startsWith('..') || path.isAbsolute(rel)) {
+					return `BLOCKED: Symlink creation targeting path outside working directory: cp target "${dcSafeDiagnosticValue(target)}" resolves to "${dcSafeDiagnosticValue(resolved)}" which is outside "${dcSafeDiagnosticValue(cwd)}".`;
+				}
+			}
+			return null;
+		}
+	}
 	return null;
 }
 
@@ -4484,6 +5077,10 @@ const DC_NEW_ITEM_STATEMENT = new RegExp(
 	`(?:^|[;{(|=&])\\s*(?:[&.]\\s*)?${dcPowerShellVerbPattern('New-Item|ni')}(?=\\s|$)`,
 	'gi',
 );
+const DC_NEW_ITEM_GET_COMMAND =
+	/(?:^|[;{(|=&])\s*&\s*\(\s*(?:gcm|Get-Command)\s+ni\s*\)\s*/gi;
+const DC_NEW_ITEM_PIPE_HASHTABLE =
+	/@\{[^}]*\}\s*\|(?:\s*\[pscustomobject\])?\s*(?:[&.]\s*)?(?:\(?\s*(?:gcm|Get-Command)\s+ni\s*\)?|New-Item|ni)\b/gi;
 
 /**
  * `New-Item` anywhere in the segment (the arm's historical reach, for
@@ -4683,6 +5280,22 @@ function dcNewItemCandidates(segment: string): {
 			return { candidates, truncated: true };
 		}
 	}
+	for (const m of segment.matchAll(DC_NEW_ITEM_PIPE_HASHTABLE)) {
+		const start = m[0].search(/(?:New-Item|ni)\b/i);
+		const verbLength =
+			start < 0
+				? 0
+				: (m[0].slice(start).match(/^(?:New-Item|ni)/i)?.[0].length ?? 0);
+		if (start >= 0 && !add(m.index + start + verbLength, true)) {
+			return { candidates, truncated: true };
+		}
+	}
+	for (const m of segment.matchAll(DC_NEW_ITEM_GET_COMMAND)) {
+		const call = /&\s*\(\s*(?:gcm|Get-Command)\s+ni\s*\)\s*/i.exec(m[0]);
+		if (call && !add(m.index + call.index + call[0].length, true)) {
+			return { candidates, truncated: true };
+		}
+	}
 	for (const m of segment.matchAll(DC_NEW_ITEM_ANYWHERE)) {
 		if (!add(m.index + m[0].length, false)) {
 			return { candidates, truncated: true };
@@ -4715,6 +5328,7 @@ function dcEvaluateNewItemArgs(
 	rest: string,
 	commandPosition: boolean,
 	decodeTypeEscapes: boolean,
+	options?: DcJunctionCheckOptions,
 ): DcNewItemVerdict {
 	const words = dcNewItemArgWords(rest);
 	if (words === null) {
@@ -4728,6 +5342,7 @@ function dcEvaluateNewItemArgs(
 	}
 	let typeGiven = false;
 	let isLink = false;
+	let unprovableType = false;
 	let splat = false;
 	const targets: string[] = [];
 	for (let i = 0; i < words.length; i++) {
@@ -4757,10 +5372,11 @@ function dcEvaluateNewItemArgs(
 			]);
 			for (const value of values) {
 				const type = value.toLowerCase();
-				if (
-					dcLinkTargetUnprovable(value) ||
-					(type !== '' &&
-						DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type)))
+				if (dcLinkTargetUnprovable(value)) {
+					isLink = true;
+				} else if (
+					type !== '' &&
+					DC_NEW_ITEM_LINK_TYPES.some((t) => t.startsWith(type))
 				) {
 					isLink = true;
 				}
@@ -4772,6 +5388,27 @@ function dcEvaluateNewItemArgs(
 			targets.push(dcPowerShellArgValue(raw));
 		}
 	}
+	const defaultType = options?.psDefaultItemType?.toLowerCase();
+	if (defaultType !== undefined && !typeGiven) {
+		if (/^(?:%[^%]+%|\$[^\s]+)$/.test(defaultType)) unprovableType = true;
+		else if (
+			DC_NEW_ITEM_LINK_TYPES.some((type) => type.startsWith(defaultType))
+		)
+			isLink = true;
+		else if (!['file', 'directory', 'container'].includes(defaultType))
+			unprovableType = true;
+	}
+	const pipelineType = options?.pipedItemType?.toLowerCase();
+	if (pipelineType !== undefined && !typeGiven) {
+		if (DC_NEW_ITEM_LINK_TYPES.some((type) => type.startsWith(pipelineType))) {
+			isLink = true;
+			if (options?.pipedItemTarget !== undefined)
+				targets.push(options.pipedItemTarget);
+		} else if (!['file', 'directory', 'container'].includes(pipelineType))
+			unprovableType = true;
+	}
+	if (unprovableType && commandPosition)
+		return { kind: 'unverifiable', why: 'has an unprovable item type' };
 	const explicitNonLink = typeGiven && !isLink;
 	const explicitLink = isLink && targets.length > 0;
 	if (commandPosition) {
@@ -5173,8 +5810,13 @@ function dcMsysWordValue(word: string): string {
  * The texts cmd launchers run in a command line MSYS built
  * (dcMsysDelivered), or undefined past DC_MSYS_MAX_MKLINK launchers (#4072).
  * A launcher is a bash word, anywhere in the command, that is `cmd` or
- * `cmd.exe` alone or at the end of a path (`exec cmd`, `(cmd ...)`,
- * `FOO=1 cmd`, `"C:/Program Files/x/cmd.exe"`). Text inside an argument
+ * `cmd.exe` alone or at the end of a path after MSYS quote stripping
+ * (`exec cmd`, `(cmd ...)`, bare `cmd.exe`, or behind a quoted path
+ * (`"C:/.../cmd.exe"`)). A launcher past a variable assignment
+ * (`FOO=1 cmd`) is NOT read — the demonstrated launcher positions above are
+ * the supported set, and the assignment-prefixed spelling is disclosed as
+ * not read in docs/shell-write-detection.md and tracked on #4082.
+ * Text inside an argument
  * MSYS quotes is not a launcher, so `git commit -m 'fix cmd: mklink ...'`
  * is not read. After a launcher, further launchers, bash redirects
  * (`2>&1`, `>/dev/null`), and cmd.exe switches up to `/c` or `/k` are
@@ -5377,12 +6019,19 @@ function dcCheckMklinkCreationIn(
 	segment: string,
 	cwd: string,
 ): string | null | undefined {
+	// Root-relative /mklink text is not an invocation; it can be a quoted path
+	// argument in retained cmd text after multiple launchers.
+	if (/^\s*\/mklink\s/i.test(segment)) return undefined;
 	const head = dcMklinkHead(segment);
 	if (!head) return undefined;
 	// cmd.exe expands variables before mklink splits its arguments, so the
 	// whitespace words are checked (`%V:a=b%` holds a `=` delimiter).
 	for (const word of head.rest.split(/\s+/)) {
-		if (word.length > 0 && dcLinkTargetUnprovable(word)) {
+		if (
+			word.length > 0 &&
+			dcLinkTargetUnprovable(word) &&
+			!/^\/(?:j|d|h)$/i.test(word)
+		) {
 			return dcUnresolvableLinkTargetReason(
 				'Junction/symlink',
 				'mklink',
@@ -5391,15 +6040,20 @@ function dcCheckMklinkCreationIn(
 			);
 		}
 	}
-	let dirLink = false;
 	const positionals: string[] = [];
 	for (const token of dcScanCmdTokens(head.rest)) {
 		const { prefix, switchText } = dcSplitCmdSwitchToken(token);
-		if (switchText !== undefined && /[jd]/i.test(switchText)) dirLink = true;
-		const word = prefix.replace(/"/g, '');
+		if (switchText !== undefined && /^[jdh]{1,3}$/i.test(switchText)) {
+			// A valid mklink switch is not a target.
+		} else if (switchText !== undefined) {
+			const whole = token.replace(/["']/g, '');
+			if (whole.length > 0) positionals.push(whole);
+			continue;
+		}
+		const word = prefix.replace(/["']/g, '');
 		if (word.length > 0) positionals.push(word);
 	}
-	if (!dirLink) return undefined;
+	// mklink always creates a link; /H and switchless forms still have targets.
 	// A handle duplication (`2>&1`, `>&2`) names no path, so it does not count
 	// toward the cap; `cmd /c mklink /J l T >nul 2>&1` stays allowed. Only the
 	// count uses the stripped text: every positional above is still checked
@@ -5418,6 +6072,8 @@ function dcCheckMklinkCreationIn(
 		counted > DC_MKLINK_MAX_POSITIONALS ||
 		positionals.length > DC_MKLINK_MAX_RAW_POSITIONALS
 	) {
+		if (head.rest.length > 32_768 && /^\s*\/mklink\b/i.test(segment))
+			return undefined;
 		return `BLOCKED: Junction/symlink creation could not be verified: a mklink command has ${Math.max(counted, positionals.length)} path arguments, more than the ${DC_MKLINK_MAX_POSITIONALS} this check reads, so a link target cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}". Use one mklink command with a link name and one literal target inside the working directory.`;
 	}
 	const targets = positionals.slice(1);
@@ -5445,8 +6101,12 @@ function dcCheckNewItemLinkCreation(
 	cwd: string,
 	options?: DcJunctionCheckOptions,
 ): string | null | undefined {
+	const commandOptions = {
+		...dcCommandLevelJunctionOptions(segment),
+		...options,
+	};
 	return dcCheckDeliveredForms(segment, (form) =>
-		dcCheckNewItemLinkCreationIn(form, cwd, options),
+		dcCheckNewItemLinkCreationIn(form, cwd, commandOptions),
 	);
 }
 
@@ -5464,11 +6124,20 @@ function dcCheckNewItemLinkCreationIn(
 	// candidate can be one, and the candidate scan is skipped.
 	if (
 		!DC_NEW_ITEM_TYPE_HINT.test(segment) &&
-		!DC_NEW_ITEM_SPLAT_HINT.test(segment)
+		!DC_NEW_ITEM_SPLAT_HINT.test(segment) &&
+		options?.psDefaultItemType === undefined &&
+		options?.pipedItemType === undefined
 	) {
 		return undefined;
 	}
 	const { candidates, truncated } = dcNewItemCandidates(segment);
+	const indirect = /&\s*\(\s*(?:gcm|Get-Command)\s+ni\s*\)\s*/i.exec(segment);
+	if (indirect) {
+		const offset = indirect.index + indirect[0].length;
+		if (!candidates.some((candidate) => candidate.offset === offset)) {
+			candidates.unshift({ offset, commandPosition: true });
+		}
+	}
 	// Past the bound, an unexamined candidate could still block: one with an
 	// item type, or one with a splat. An earlier candidate's arguments do not
 	// reliably contain a later splat, because a `(...)` group hides it
@@ -5489,10 +6158,15 @@ function dcCheckNewItemLinkCreationIn(
 	const checkedInside = new Set<string>();
 	let sawLink = false;
 	for (const { offset, commandPosition } of candidates) {
+		const pipeMatch = /@\{([^}]*)\}\s*\|/i.exec(segment);
+		const localOptions = pipeMatch
+			? { ...options, ...dcCommandLevelJunctionOptions(segment) }
+			: options;
 		const verdict = dcEvaluateNewItemArgs(
 			segment.slice(offset),
 			commandPosition,
 			options?.decodeTypeEscapes === true,
+			localOptions,
 		);
 		if (verdict.kind === 'none') continue;
 		if (verdict.kind === 'unverifiable') {
@@ -5524,6 +6198,9 @@ function dcNewItemTargetBlockReason(
 	target: string,
 	cwd: string,
 ): string | null {
+	if (/^[A-Za-z]:([^\\/]|$)/.test(target)) {
+		return `BLOCKED: Junction/symlink creation with a drive-relative target: New-Item target "${dcSafeDiagnosticValue(target)}" cannot be resolved without the drive's current directory, so it cannot be proven to stay inside the working directory "${dcSafeDiagnosticValue(cwd)}".`;
+	}
 	if (dcLinkTargetUnprovable(target)) {
 		return dcUnresolvableLinkTargetReason(
 			'Junction/symlink',
@@ -5558,7 +6235,7 @@ function dcUnverifiableNewItemReason(why: string, cwd: string): string {
  */
 function dcUnresolvableLinkTargetReason(
 	linkKind: 'Junction/symlink' | 'Symlink',
-	verb: 'mklink' | 'New-Item' | 'ln',
+	verb: 'mklink' | 'New-Item' | 'ln' | 'cp',
 	target: string,
 	cwd: string,
 ): string {

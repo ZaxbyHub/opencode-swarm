@@ -156,6 +156,7 @@ describe('background Stage B TESTED SKIPPED verdict is retryable, not a failure 
 		);
 
 		expect(outcome.skipped).toBe(true);
+		expect(outcome.skipKind).toBe('tests_not_run');
 		expect(outcome.consumed).toBe(true);
 		expect(outcome.ok).toBe(false);
 		expect(outcome.reason ?? '').not.toMatch(/rejected task/);

@@ -292,6 +292,13 @@ describe('dcCheckJunctionCreation - literal targets keep existing behavior (#406
 			UNRESOLVABLE_REASON,
 		);
 	});
+
+	// #4081 no-switch link forms now enter containment instead of being ignored.
+	test('mklink without a switch blocks an outside backslash target', () => {
+		expect(dcCheckJunctionCreation('mklink lnk ..\\outside-4065', CWD)).toMatch(
+			OUTSIDE_REASON,
+		);
+	});
 });
 
 describe('variable-target link creation through the gate and explain (#4065)', () => {
