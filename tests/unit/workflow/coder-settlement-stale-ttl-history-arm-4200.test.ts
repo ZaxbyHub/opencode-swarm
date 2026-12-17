@@ -78,12 +78,17 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 
 	test('one ms inside the bound vetoes, exactly at it does not (sweep path)', () => {
 		historySession('h', QUIET - 1, QUIET - 1);
-		const live = settlementInternals.findLiveCoderActivity(TTL);
+		const live = settlementInternals.findLiveCoderActivity(
+			TTL,
+			CODER_LIVENESS_QUIET_MS,
+		);
 		expect(live?.reason).toBe('recent-activity');
 		expect(live?.sinceMs).toBe(QUIET - 1);
 		resetSwarmState();
 		historySession('h', QUIET, QUIET);
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 	});
 
 	test('an in-flight call of a history session vetoes inside, at and far past the quiet bound (N1)', () => {
@@ -91,49 +96,60 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 			resetSwarmState();
 			historySession('h', quietMs, quietMs);
 			inFlight('h', 5 * MIN);
-			expect(settlementInternals.findLiveCoderActivity(TTL)?.reason).toBe(
-				'tool-call-in-flight',
-			);
+			expect(
+				settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+					?.reason,
+			).toBe('tool-call-in-flight');
 		}
 		// The call's own window still bounds it.
 		resetSwarmState();
 		historySession('h', 3 * 60 * MIN, 3 * 60 * MIN);
 		inFlight('h', TTL);
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 	});
 
 	test('the newer of two different stamps decides, whichever field holds it', () => {
 		// tool call long ago, chat event fresh
 		historySession('h', 3 * 60 * MIN, 5 * MIN);
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.sinceMs).toBe(
-			5 * MIN,
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.sinceMs,
+		).toBe(5 * MIN);
 		resetSwarmState();
 		// tool call fresh, chat event long ago
 		historySession('h', 5 * MIN, 3 * 60 * MIN);
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.sinceMs).toBe(
-			5 * MIN,
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.sinceMs,
+		).toBe(5 * MIN);
 	});
 
 	test('a single fresh stamp is enough when the other is unset', () => {
 		historySession('h', 5 * MIN, undefined);
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.sinceMs).toBe(
-			5 * MIN,
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.sinceMs,
+		).toBe(5 * MIN);
 		resetSwarmState();
 		historySession('h', undefined, 5 * MIN);
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.sinceMs).toBe(
-			5 * MIN,
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.sinceMs,
+		).toBe(5 * MIN);
 	});
 
 	test('a session with no history never counts on activity alone', () => {
 		const s = historySession('h', MIN, MIN);
 		s.lastInvocationIdByAgent = { coder: 0 };
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 		s.lastInvocationIdByAgent = {};
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 	});
 
 	function emptyRoleCall(coderHistory: boolean): void {
@@ -154,12 +170,16 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 
 	test('an empty recorded agent on a session with no coder history: the current agent is not consulted', () => {
 		emptyRoleCall(false);
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 	});
 
 	test('an empty recorded agent on a session with coder history vetoes', () => {
 		emptyRoleCall(true);
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toEqual({
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toEqual({
 			sessionId: 'h',
 			reason: 'tool-call-in-flight',
 			sinceMs: 5 * MIN,
@@ -178,7 +198,9 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 			agentRole: 'architect',
 		};
 		swarmState.activeToolCalls.set(entry.callID, entry);
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toEqual({
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toEqual({
 			sessionId: 'child',
 			reason: 'tool-call-in-flight',
 			sinceMs: 5 * MIN,
@@ -198,6 +220,8 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 			agentRole: 'architect',
 		};
 		swarmState.activeToolCalls.set(entry.callID, entry);
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 	});
 });

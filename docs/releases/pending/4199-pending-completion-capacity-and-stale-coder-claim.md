@@ -126,5 +126,6 @@ released. Every later dispatch of that task then failed with
   entry would refuse every newer completion instead.
 - For up to 24 hours after a wave that fills every pending-completion slot,
   new captures are still refused with `capacity`, because age is the only
-  reap valve. The coder claim wedge that a refused capture can cause is
-  healed by the stale-TTL reclaim above.
+  capacity-pressure reap valve (the row-driven reconcile can still drain
+  entries). When automatic reclaim is enabled, the coder claim wedge that a
+  refused capture can cause is healed by the stale-TTL reclaim above.

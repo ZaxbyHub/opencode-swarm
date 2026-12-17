@@ -283,11 +283,21 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 	test('a coder of another project vetoes and a non-coder does not (kills B2, B6; the project filter is gone)', () => {
 		const elsewhere = canonicalMkdtemp('liveness-pins-other-');
 		try {
-			expect(settlementInternals.findLiveCoderActivity(TTL_MS)).toBeNull();
+			expect(
+				settlementInternals.findLiveCoderActivity(
+					TTL_MS,
+					CODER_LIVENESS_QUIET_MS,
+				),
+			).toBeNull();
 			const s = ensureAgentSession('elsewhere', 'coder', elsewhere);
 			s.lastToolCallTime = nowMs;
 			s.lastAgentEventTime = nowMs;
-			expect(settlementInternals.findLiveCoderActivity(TTL_MS)).toMatchObject({
+			expect(
+				settlementInternals.findLiveCoderActivity(
+					TTL_MS,
+					CODER_LIVENESS_QUIET_MS,
+				),
+			).toMatchObject({
 				sessionId: 'elsewhere',
 				reason: 'recent-activity',
 			});

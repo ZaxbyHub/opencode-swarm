@@ -23,6 +23,7 @@ import {
 	swarmState,
 } from '../../../src/state';
 import {
+	CODER_LIVENESS_QUIET_MS,
 	recoverCoderSettlement,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
@@ -171,11 +172,17 @@ describe('in-flight self-veto residual: coder history, no quiet bound, TTL-bound
 	test('guard edges: one ms past the TTL is not live, one ms inside is', () => {
 		historySession('child', 'architect');
 		call('child', TTL_MS + 1, 'architect');
-		expect(settlementInternals.findLiveCoderActivity(TTL_MS)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(
+				TTL_MS,
+				CODER_LIVENESS_QUIET_MS,
+			),
+		).toBeNull();
 		call('child', TTL_MS - 1, 'architect');
-		expect(settlementInternals.findLiveCoderActivity(TTL_MS)?.reason).toBe(
-			'tool-call-in-flight',
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL_MS, CODER_LIVENESS_QUIET_MS)
+				?.reason,
+		).toBe('tool-call-in-flight');
 	});
 
 	test('self-veto: the dispatching session, once it carries coder history, vetoes the reclaim with its own in-flight call', async () => {

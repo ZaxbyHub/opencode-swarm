@@ -442,7 +442,7 @@ function isCoderSession(
  */
 function findLiveCoderActivity(
 	inFlightWindowMs: number,
-	quietMs: number = CODER_LIVENESS_QUIET_MS,
+	quietMs: number,
 ): LiveCoderActivity | null {
 	try {
 		const nowMs = _internals.now();

@@ -247,7 +247,12 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 				callID: 'call-child',
 				startTime,
 			});
-			expect(settlementInternals.findLiveCoderActivity(TTL_MS)).toBeNull();
+			expect(
+				settlementInternals.findLiveCoderActivity(
+					TTL_MS,
+					CODER_LIVENESS_QUIET_MS,
+				),
+			).toBeNull();
 		}
 		await expectReclaimed();
 	});
@@ -272,7 +277,12 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		session('child', 'architect', 0);
 		swarmState.activeAgent.set('child', 'architect');
 		inFlight('child', 150 * MIN);
-		expect(settlementInternals.findLiveCoderActivity(4 * 60 * MIN)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(
+				4 * 60 * MIN,
+				CODER_LIVENESS_QUIET_MS,
+			),
+		).toBeNull();
 		inFlight('child', 150 * MIN, 'architect');
 		await expectReclaimed();
 	});

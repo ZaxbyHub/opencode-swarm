@@ -188,4 +188,49 @@ describe('liveness quiet period follows the coder idle timeout (#4200 round 10, 
 		},
 		TIMEOUT_MS,
 	);
+
+	test(
+		'idle timeout 5 (below the floor): the 30-minute floor governs, one ms inside vetoes, at 30 it is reclaimed',
+		async () => {
+			await dispatch({ profiles: { coder: { idle_timeout_minutes: 5 } } });
+			quietCoder(30 * MIN - 1);
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				'has been active for 30 minutes',
+			);
+			quietCoder(30 * MIN);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'idle timeout 29 (just below the floor): 29 does not shorten the 30-minute veto; at 30 it is reclaimed',
+		async () => {
+			await dispatch({ profiles: { coder: { idle_timeout_minutes: 29 } } });
+			quietCoder(30 * MIN - 1);
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				'has been active for 30 minutes',
+			);
+			quietCoder(30 * MIN);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'idle timeout 31 vetoes one ms inside 31 minutes; at 31 it is reclaimed',
+		async () => {
+			await dispatch({ profiles: { coder: { idle_timeout_minutes: 31 } } });
+			quietCoder(31 * MIN - 1);
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				'has been active for 31 minutes',
+			);
+			quietCoder(31 * MIN);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
 });

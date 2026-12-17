@@ -68,9 +68,14 @@ describe('round-5 survivor pins: liveness guard', () => {
 	test('an Infinity activity stamp is ignored, not read as activity now', () => {
 		const s = idleSession('child', 'coder');
 		s.lastToolCallTime = Number.POSITIVE_INFINITY;
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 		s.lastAgentEventTime = NOW - MIN;
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.sinceMs).toBe(MIN);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.sinceMs,
+		).toBe(MIN);
 	});
 
 	// kills S6 (stale-entry `continue` -> `break`)
@@ -79,7 +84,10 @@ describe('round-5 survivor pins: liveness guard', () => {
 		call('child', 3 * TTL, undefined, 'a-old');
 		call('child', Number.NaN, undefined, 'b-nan');
 		call('child', 5 * MIN, undefined, 'c-fresh');
-		const live = settlementInternals.findLiveCoderActivity(TTL);
+		const live = settlementInternals.findLiveCoderActivity(
+			TTL,
+			CODER_LIVENESS_QUIET_MS,
+		);
 		expect(live?.reason).toBe('tool-call-in-flight');
 		expect(live?.sinceMs).toBe(5 * MIN);
 	});
@@ -90,14 +98,16 @@ describe('round-5 survivor pins: liveness guard', () => {
 			resetSwarmState();
 			idleSession('child', 'architect');
 			call('child', 5 * MIN, prefixed);
-			expect(settlementInternals.findLiveCoderActivity(TTL)?.sessionId).toBe(
-				'child',
-			);
+			expect(
+				settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+					?.sessionId,
+			).toBe('child');
 			resetSwarmState();
 			idleSession('child', prefixed, MIN);
-			expect(settlementInternals.findLiveCoderActivity(TTL)?.sessionId).toBe(
-				'child',
-			);
+			expect(
+				settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+					?.sessionId,
+			).toBe('child');
 		}
 		for (const lookalike of [
 			'coder-fast',
@@ -109,10 +119,14 @@ describe('round-5 survivor pins: liveness guard', () => {
 			resetSwarmState();
 			idleSession('child', 'architect');
 			call('child', 5 * MIN, lookalike);
-			expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+			expect(
+				settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+			).toBeNull();
 			resetSwarmState();
 			idleSession('child', lookalike, MIN);
-			expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+			expect(
+				settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+			).toBeNull();
 		}
 	});
 
@@ -120,17 +134,21 @@ describe('round-5 survivor pins: liveness guard', () => {
 	test('one ms inside each window vetoes', () => {
 		idleSession('child', 'coder');
 		call('child', TTL - 1);
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.reason).toBe(
-			'tool-call-in-flight',
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.reason,
+		).toBe('tool-call-in-flight');
 		resetSwarmState();
 		const s = idleSession('child', 'coder');
 		s.lastToolCallTime = NOW - (CODER_LIVENESS_QUIET_MS - 1);
-		expect(settlementInternals.findLiveCoderActivity(TTL)?.reason).toBe(
-			'recent-activity',
-		);
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS)
+				?.reason,
+		).toBe('recent-activity');
 		s.lastToolCallTime = NOW - CODER_LIVENESS_QUIET_MS;
-		expect(settlementInternals.findLiveCoderActivity(TTL)).toBeNull();
+		expect(
+			settlementInternals.findLiveCoderActivity(TTL, CODER_LIVENESS_QUIET_MS),
+		).toBeNull();
 	});
 });
 
