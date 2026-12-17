@@ -365,6 +365,29 @@ describe('liveness quiet period registry (#4200 round 10)', () => {
 		expect(quiet(down)).toBe(120 * MIN);
 	});
 
+	test('an entry of unexpected shape (another loaded copy) reads as disabled, and a later registration stays disabled', () => {
+		const map = settlementInternals.staleTtlByRoot as Map<string, unknown>;
+		for (const foreign of [
+			7_200_000,
+			{ ttlMs: 7_200_000, quietMs: Number.NaN },
+			{ ttlMs: Number.NaN, quietMs: 60 * MIN },
+		]) {
+			map.clear();
+			const dir = fixtureRoot('swarm4200-r10-shape-');
+			registerCoderDispatchStaleTtl(dir, GuardrailsConfigSchema.parse({}));
+			expect(map.size).toBe(1);
+			const [key] = [...map.keys()];
+			map.set(key as string, foreign);
+			expect(resolve(dir)).toBeNull();
+			expect(quiet(dir)).toBe(30 * MIN);
+			expect(
+				registerCoderDispatchStaleTtl(dir, GuardrailsConfigSchema.parse({})),
+			).toBeNull();
+			expect(resolve(dir)).toBeNull();
+			expect(quiet(dir)).toBe(60 * MIN);
+		}
+	});
+
 	test('a disabled registration still keeps the longer quiet period for a later one', () => {
 		const dir = fixtureRoot('swarm4200-r10-off-');
 		registerCoderDispatchStaleTtl(dir, quietOf(200), {

@@ -106,7 +106,10 @@ The claim is now reclaimed without `--force` when two checks pass:
   coder `idle_timeout_minutes` (60 minutes by default), at least 30
   minutes. A coder that guardrails still treats as live (quiet for less
   than its idle timeout, for example during a provider backoff or a long
-  generation) is therefore never reclaimed. The WAL names the
+  generation) is therefore never reclaimed. `idle_timeout_minutes` has no
+  disabled value (the schema requires 5 to 240); a coder idle timeout that
+  is not a positive finite number, which only a programmatically built
+  config can carry, turns automatic reclaim off. The WAL names the
   dispatching session, not the coder's own session, so any live coder
   session keeps the claim, whatever project it is registered under: a
   worktree-lane coder is registered under its lane path. A kept claim fails

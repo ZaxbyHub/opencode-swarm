@@ -99,9 +99,10 @@ released. Every later dispatch of that task then failed with
 ## Migration
 
 - An automatic stale-ttl release writes `forced: true` together with
-  `mode: stale-ttl` in its `recovered` audit event. External consumers of
-  `.swarm/events.jsonl` should read `mode` to tell it from an operator
-  `--force`.
+  `mode: stale-ttl` in its `coder_settlement` event (action `recovered`,
+  stage `ownership-release`) in `.swarm/events.jsonl`. External consumers
+  of that log should read `mode` (`stale-ttl` or `operator-force`) to tell
+  an automatic release from an operator `--force`.
 - The `owned_in_process` outcome of stale settlement recovery
   (`StaleSettlementRecoveryOutcome`) has a new required `staleTtlMs` field.
   This is a TypeScript-level change for external code that constructs it.
