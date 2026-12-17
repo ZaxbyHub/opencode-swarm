@@ -275,6 +275,42 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 		).toBe(false);
 	});
 
+	test('a COMMITTED WAL with a failure other than a pre-write refusal keeps the durability advisory', async () => {
+		// This call's own commit can fail after the WAL says COMMITTED (here: the
+		// evidence was never settled, so commitPrepared refuses). A COMMITTED
+		// WAL alone must not turn that into "nothing is fenced".
+		const wal = walJson(directory);
+		fs.writeFileSync(
+			walFile(directory),
+			JSON.stringify({
+				...wal,
+				state: 'COMMITTED',
+				accepted: true,
+				testEngineerExempt: false,
+				settlementFailed: false,
+			}),
+		);
+		fs.writeFileSync(
+			path.join(directory, 'src', 'feature.ts'),
+			'export const feature = 2;\n',
+		);
+		const { error, advisories } = await lateCompletion();
+		expect(error).toBe('CODER_SETTLEMENT_NOT_PREPARED');
+		expect(walJson(directory).state).toBe('COMMITTED');
+		expect(
+			advisories.some((message) =>
+				message.startsWith(
+					'CODER_SETTLEMENT_DURABILITY_FAILURE: task output remains fenced',
+				),
+			),
+		).toBe(true);
+		expect(
+			advisories.some((message) =>
+				message.includes('CODER_SETTLEMENT_ALREADY_SETTLED'),
+			),
+		).toBe(false);
+	});
+
 	test('describeSupersededCoderCompletion answers only for a settled or replaced WAL', async () => {
 		const ask = (taskId: string, transitionId: string) =>
 			describeSupersededCoderCompletion({ directory, taskId, transitionId });
