@@ -170,7 +170,7 @@ test('Windows container smoke commands and cold gate match their source contract
 	expect(pins).toEqual([pins[0], pins[0], pins[0]]);
 });
 
-test('Windows container workflow pins its cold-base gate and PR-only cancellation', () => {
+test('Windows container workflow pins its cold-base gate and PR-number-keyed cancellation', () => {
 	type Workflow = {
 		concurrency?: Record<string, string>;
 		jobs: Record<string, { steps: Array<{ if?: string; run?: string }> }>;
@@ -185,9 +185,14 @@ test('Windows container workflow pins its cold-base gate and PR-only cancellatio
 		),
 	) as Workflow;
 	expect(workflow.concurrency).toEqual({
-		group: '${{ github.workflow }}-${{ github.head_ref || github.ref_name }}',
+		group:
+			"${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}",
 		'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
 	});
+	// The PR group must never be derivable from a branch name: a fork branch
+	// named `main` would otherwise collide with (and cancel) push:main runs.
+	expect(workflow.concurrency?.group).not.toContain('head_ref');
+	expect(workflow.concurrency?.group).not.toContain('ref_name');
 	const cold = workflow.jobs['windows-container'].steps.filter((step) =>
 		step.run?.includes('require-cold-base.ps1'),
 	);

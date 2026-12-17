@@ -66,6 +66,12 @@ describe('safeRmRecursive reparse-point sweep', () => {
 		const outside = makeTmp('reparse-sweep-target-');
 		const targetFile = path.join(outside, 'keep.txt');
 		fs.writeFileSync(targetFile, 'target');
+		// A link INSIDE the link's target: if the sweep ever followed the
+		// nested link, it would reach and unlink this one.
+		const deep = makeTmp('reparse-sweep-deep-');
+		fs.writeFileSync(path.join(deep, 'deep.txt'), 'deep');
+		const targetLink = path.join(outside, 'inner-link');
+		fs.symlinkSync(deep, targetLink, LINK_TYPE);
 
 		const topFile = path.join(root, 'top.txt');
 		const nestedDir = path.join(root, 'a', 'b');
@@ -85,8 +91,13 @@ describe('safeRmRecursive reparse-point sweep', () => {
 		// Regular files at every depth survive the sweep (the rm owns them).
 		expect(fs.readFileSync(topFile, 'utf8')).toBe('top');
 		expect(fs.readFileSync(nestedFile, 'utf8')).toBe('nested');
-		// The link's target was never followed or emptied.
+		// The link's target was never followed or emptied: its file and the
+		// link it holds both survive.
 		expect(fs.readFileSync(targetFile, 'utf8')).toBe('target');
+		expect(isLink(targetLink)).toBe(true);
+		expect(fs.readFileSync(path.join(targetLink, 'deep.txt'), 'utf8')).toBe(
+			'deep',
+		);
 		// The recursive rm still ran on the target root after the sweep.
 		expect(rmCalls).toEqual([root]);
 	});
