@@ -19,6 +19,10 @@
  *   3,000-character word and 3,000 references build a 9,000,005-character
  *   segment.
  *
+ * Round 9 reads comments and the subshell pair only in the raw command
+ * bash runs, unchanged by normalization (cmd-launcher-round9-normalized-
+ * comments.test.ts).
+ *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
  */

@@ -4726,9 +4726,16 @@ const DC_FOR_LOOP_BODY_REBINDING_WORD =
  * follow: a parenthesis in quotes, after a `<` / `>`, or beside a `#`, a
  * second pair, or a pair that does not wrap whole statements (`((`, `$(`,
  * `<(`, `arr=(…)`, `do (…)`, `f() (…)`, case patterns). PR #4160 round 8.
+ *
+ * With `blankUnrun` false nothing is blanked: a `#` that starts a word and
+ * any parenthesis leave the text unread. The collector passes false unless
+ * the text is the raw command bash runs (PR #4160 round 9: normalization
+ * made `""#x`, `＃` and `；#x` into a `#` that starts a word, so a line bash
+ * runs was blanked).
  */
 function dcForLoopReadableText(
 	source: string,
+	blankUnrun: boolean,
 ): { text: string; open: number; close: number } | null {
 	const out = source.split('');
 	const startsWord = (c: string | undefined) =>
@@ -4754,6 +4761,7 @@ function dcForLoopReadableText(
 		if (c === '#') {
 			const prev = source[i - 1];
 			if (startsWord(prev)) {
+				if (!blankUnrun) return null;
 				const lineEnd = source.indexOf('\n', i);
 				const end = lineEnd < 0 ? source.length : lineEnd;
 				for (let j = i; j < end; j += 1) out[j] = ' ';
@@ -4766,7 +4774,7 @@ function dcForLoopReadableText(
 			continue;
 		}
 		if (c === '(') {
-			if (open >= 0) return null;
+			if (open >= 0 || !blankUnrun) return null;
 			open = i;
 		} else if (c === ')') {
 			if (open < 0 || close >= 0) return null;
@@ -4813,7 +4821,10 @@ function dcForLoopReadableText(
  * {@link DC_FOR_LOOP_EXPANSION_MAX_CHARS}; past them a loop is not expanded
  * and its variable is not resolvable. PR #4160 round 7b.
  */
-function dcLiteralForLoopExpansion(source: string): {
+function dcLiteralForLoopExpansion(
+	source: string,
+	blankUnrun: boolean,
+): {
 	segments: { name: string; segment: string }[];
 	vars: Set<string>;
 } {
@@ -4823,7 +4834,7 @@ function dcLiteralForLoopExpansion(source: string): {
 	if (DC_FOR_LOOP_REBINDING_WORD.test(source)) return none;
 	if (/[{}]/.test(source.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}/g, '')))
 		return none;
-	const readable = dcForLoopReadableText(source);
+	const readable = dcForLoopReadableText(source, blankUnrun);
 	if (readable === null) return none;
 	const { text, open, close } = readable;
 
@@ -5814,19 +5825,38 @@ export function dcCollectSegmentOccurrences(
 	// runs BODY once per word: each copy with `$NAME` replaced is checked like
 	// any segment, and NAME is resolvable for the gate's runner check. Both
 	// readings (normalized and raw) must resolve it (PR #4160 round 7b).
-	const loopExpansion = dcLiteralForLoopExpansion(normalizedNeutralizedCommand);
-	if (loopExpansion.vars.size > 0) {
-		const rawVars =
-			neutralizedRaw === normalizedNeutralizedCommand
-				? loopExpansion.vars
-				: dcLiteralForLoopExpansion(neutralizedRaw).vars;
-		for (const name of loopExpansion.vars) {
-			if (rawVars.has(name)) loopResolvedVars.add(name);
-		}
-		for (const { name, segment } of loopExpansion.segments) {
-			if (!loopResolvedVars.has(name)) continue;
-			const failure = pushClosed(segment, null, 'segment');
-			if (failure) return failure;
+	// Comments and a subshell pair are read as blanks only when the text read
+	// is the raw command bash runs: the caller passed it, and normalization
+	// left it unchanged. Otherwise a `#` that starts a word or a parenthesis
+	// leaves the loop unread (PR #4160 round 9: normalization turns `""#x`,
+	// `＃` and `；#x` into a comment bash never sees).
+	const readsRawText =
+		raw !== undefined && neutralizedRaw === normalizedNeutralizedCommand;
+	const loopExpansion = dcLiteralForLoopExpansion(
+		normalizedNeutralizedCommand,
+		readsRawText,
+	);
+	const rawExpansion =
+		neutralizedRaw === normalizedNeutralizedCommand
+			? loopExpansion
+			: dcLiteralForLoopExpansion(neutralizedRaw, readsRawText);
+	for (const name of loopExpansion.vars) {
+		if (rawExpansion.vars.has(name)) loopResolvedVars.add(name);
+	}
+	for (const { name, segment } of loopExpansion.segments) {
+		if (!loopResolvedVars.has(name)) continue;
+		const failure = pushClosed(segment, null, 'segment');
+		if (failure) return failure;
+	}
+	// The raw reading's copies are the statements bash runs: each is checked
+	// as written and normalized, whether or not the normalized reading agrees,
+	// so a difference between the two readings can only add refusals.
+	if (rawExpansion !== loopExpansion) {
+		for (const { segment } of rawExpansion.segments) {
+			for (const copy of new Set([segment, dcNormalizeCommand(segment)])) {
+				const failure = pushClosed(copy, null, 'segment');
+				if (failure) return failure;
+			}
 		}
 	}
 	// A launcher split at a `;` cmd.exe reads as a blank (`cmd;/c rd …`) is
