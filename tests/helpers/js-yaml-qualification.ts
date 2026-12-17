@@ -81,7 +81,7 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'8e093cba9c9054f183a55b9c226cb697251e17faa5ca284fa9507c7580c710f3',
+		'bb448618c175d1b2d71682da1b0a2c7c28e01834f09106619a3fdb72263e2f76',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
 };
@@ -91,25 +91,29 @@ export const PARSER_REFERENCE_FORMS = [
 	{
 		id: 'esm-default',
 		pattern:
-			/^\s*import\s+[A-Za-z_$][\w$]*\s*(?:,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?\s+from\s*['"]js-yaml['"]/m,
+			/^\s*import\s+[A-Za-z_$][\w$]*\s*(?:,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?\s+from\s*(['"`])js-yaml\1/m,
 	},
 	{
 		id: 'esm-named',
 		pattern:
-			/^\s*import\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]*\}\s*from\s*['"]js-yaml['"]/m,
+			/^\s*import\s*(?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]*\}\s*from\s*(['"`])js-yaml\1/m,
 	},
 	{
 		id: 'esm-namespace',
 		pattern:
-			/^\s*import\s*\*\s+as\s+[A-Za-z_$][\w$]*\s+from\s*['"]js-yaml['"]/m,
+			/^\s*import\s*\*\s+as\s+[A-Za-z_$][\w$]*\s+from\s*(['"`])js-yaml\1/m,
 	},
-	{ id: 'cjs-require', pattern: /require\(\s*['"]js-yaml['"]\s*\)/ },
-	{ id: 'dynamic-import', pattern: /import\(\s*['"]js-yaml['"]\s*\)/ },
+	{ id: 'cjs-require', pattern: /require\(\s*['"`]js-yaml['"`]\s*\)/ },
+	{ id: 'dynamic-import', pattern: /import\(\s*['"`]js-yaml['"`]\s*\)/ },
 	{
 		id: 'create-require',
-		pattern: /createRequire\([\s\S]{0,200}?['"]js-yaml['"]/,
+		pattern: /createRequire\([\s\S]{0,200}?['"`]js-yaml['"`]/,
 	},
-	{ id: 'subpath-import', pattern: /['"]js-yaml\/[^'"]+['"]/ },
+	{ id: 'subpath-import', pattern: /['"`]js-yaml\/[^'"`]+['"`]/ },
+	{
+		id: 'unsupported-template-reference',
+		pattern: /(?:require|import)\s*\(\s*`[^`]*js-yaml[^`]*`\s*\)/,
+	},
 ] as const;
 
 const WORKFLOW_BASENAME = /([A-Za-z0-9_-]+\.ya?ml)/g;
@@ -335,6 +339,13 @@ export function isParserConsumer(text: string): boolean {
  * The local alias a consumer binds the parser to, together with the import
  * form. A named import of `load` is the only form js-yaml 5 supports.
  */
+function moduleSpecifierText(node: ts.Expression): string | null {
+	if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+		return node.text;
+	}
+	return null;
+}
+
 export function parserBindings(text: string): Array<{
 	form: 'esm-named' | 'esm-default' | 'esm-namespace' | 'other';
 	alias: string | null;
@@ -351,14 +362,14 @@ export function parserBindings(text: string): Array<{
 		alias: string | null;
 	}> = [];
 	for (const statement of source.statements) {
-		if (
-			!ts.isImportDeclaration(statement) ||
-			!ts.isStringLiteral(statement.moduleSpecifier) ||
-			!statement.moduleSpecifier.text.startsWith('js-yaml')
-		) {
+		if (!ts.isImportDeclaration(statement)) continue;
+		const moduleName = moduleSpecifierText(statement.moduleSpecifier);
+		if (moduleName === null) {
+			bindings.push({ form: 'other', alias: null });
 			continue;
 		}
-		if (statement.moduleSpecifier.text !== 'js-yaml') {
+		if (!moduleName.startsWith('js-yaml')) continue;
+		if (moduleName !== 'js-yaml') {
 			bindings.push({ form: 'other', alias: null });
 			continue;
 		}
@@ -407,9 +418,7 @@ export function parserBindings(text: string): Array<{
 	collectCreateRequireAliases(source);
 	const visit = (node: ts.Node): void => {
 		if (ts.isCallExpression(node) && node.arguments[0]) {
-			const moduleName = ts.isStringLiteral(node.arguments[0])
-				? node.arguments[0].text
-				: null;
+			const moduleName = moduleSpecifierText(node.arguments[0]);
 			const isRequireCall =
 				ts.isIdentifier(node.expression) && node.expression.text === 'require';
 			const isDynamicImport =
@@ -420,9 +429,14 @@ export function parserBindings(text: string): Array<{
 					node.expression.expression.text === 'createRequire') ||
 				(ts.isIdentifier(node.expression) &&
 					createRequireAliases.has(node.expression.text));
+			const isParserCall =
+				isRequireCall || isDynamicImport || isCreateRequireCall;
 			if (
-				moduleName?.startsWith('js-yaml') &&
-				(isRequireCall || isDynamicImport || isCreateRequireCall)
+				isParserCall &&
+				(moduleName?.startsWith('js-yaml') ??
+					(node.arguments[0].getText(source).includes('js-yaml') ||
+						(!ts.isStringLiteral(node.arguments[0]) &&
+							!ts.isNoSubstitutionTemplateLiteral(node.arguments[0]))))
 			) {
 				bindings.push({ form: 'other', alias: null });
 			}

@@ -247,6 +247,30 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		).toEqual(['F5']);
 	});
 
+	test('R15 rejects a known path component outside the corpus directory', () => {
+		// Before R15, the corpus identity erased `elsewhere` and produced F4.
+		expect(
+			classifyConsumerSource(
+				"import { load } from 'js-yaml';\nimport { readdirSync, readFileSync } from 'node:fs';\nimport { join } from 'node:path';\nfor (const filePath of readdirSync('.github/workflows')) load(readFileSync(join('elsewhere', filePath), 'utf8'));",
+			),
+		).toEqual(['F5']);
+	});
+
+	test('R16 rejects a named import combined with a template-literal require', () => {
+		// Before R16, discovery and binding validation missed the template literal.
+		// The require reference is assembled from pieces so this spec file's own
+		// source is not discovered as a parser consumer by the repository census.
+		const mixed = [
+			"import { load } from 'js-yaml';",
+			'const yaml = require(' + '`js-yaml`' + ');',
+		].join('\n');
+		expect(isParserConsumer(mixed)).toBe(true);
+		expect(parserBindings(mixed)).toEqual([
+			{ form: 'esm-named', alias: 'load' },
+			{ form: 'other', alias: null },
+		]);
+	});
+
 	test('R12 rejects a corpus path with an unknown conditional alternative', () => {
 		// Before R12, the unresolved branch was filtered out and the corpus stayed F4.
 		expect(
@@ -331,6 +355,7 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 			'dynamic-import',
 			'create-require',
 			'subpath-import',
+			'unsupported-template-reference',
 		] as const) {
 			expect(formIds).toContain(id);
 		}

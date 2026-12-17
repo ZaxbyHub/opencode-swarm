@@ -15,7 +15,7 @@
  * accepted.
  */
 import { readFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 
 export type FixtureClass = 'F1' | 'F2' | 'F3' | 'F4' | 'F5';
@@ -429,8 +429,60 @@ class Resolver {
 			const parts = union(args);
 			if (parts.some((part) => part.kind === 'unknown')) return [unknown()];
 			if (parts.some((part) => part.kind === 'corpus')) {
-				// Preserve corpus identity only when all composed components are known.
-				const corpusValue = parts.find((part) => part.kind === 'corpus');
+				const corpusArguments = args.flatMap((argument, index) =>
+					argument.some((part) => part.kind === 'corpus')
+						? [{ argument, index }]
+						: [],
+				);
+				if (corpusArguments.length !== 1) return [unknown()];
+				const { argument: corpusArgument, index: corpusIndex } =
+					corpusArguments[0];
+				if (corpusIndex !== args.length - 1) return [unknown()];
+				// The final argument may union the corpus directory with the
+				// enumerated filenames. Require at least one corpus part that is a
+				// workflow corpus dir, and no part that is neither corpus nor inline.
+				const corpusParts = corpusArgument.filter(
+					(part) => part.kind === 'corpus',
+				);
+				if (
+					corpusParts.length === 0 ||
+					corpusParts.some((part) => !isWorkflowCorpusDir(part.value)) ||
+					corpusArgument.some(
+						(part) => part.kind !== 'corpus' && part.kind !== 'inline',
+					)
+				) {
+					return [unknown()];
+				}
+				const corpusValue = corpusParts[0];
+				const prefix = args.slice(0, corpusIndex);
+				if (
+					prefix.length === 0 ||
+					prefix.some(
+						(argument) =>
+							argument.length !== 1 ||
+							(argument[0].kind !== 'inline' && argument[0].kind !== 'file') ||
+							!argument[0].value,
+					)
+				) {
+					return [unknown()];
+				}
+				const prefixParts = prefix.map((argument) => argument[0].value ?? '');
+				const composedDirectory =
+					name === 'join'
+						? resolve(join(...prefixParts))
+						: resolve(...prefixParts);
+				// The composed prefix must be an ancestor of (or equal to) the
+				// resolved corpus directory. A foreign prefix such as 'elsewhere'
+				// puts the resolved corpus outside the composed directory, which
+				// means the parser input escapes the corpus and fails closed.
+				const resolvedCorpus = resolve(corpusValue.value);
+				const fromComposedToCorpus = relative(
+					composedDirectory,
+					resolvedCorpus,
+				);
+				if (fromComposedToCorpus.startsWith('..')) {
+					return [unknown()];
+				}
 				return [corpus(corpusValue.value)];
 			}
 			const value = parts
