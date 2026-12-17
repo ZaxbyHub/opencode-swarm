@@ -32,7 +32,11 @@ import { GuardrailsConfigSchema } from '../../../src/config/schema';
 import { closeAllProjectDbs } from '../../../src/db/project-db';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import OpenCodeSwarm from '../../../src/index';
-import { ensureAgentSession, resetSwarmState } from '../../../src/state';
+import {
+	ensureAgentSession,
+	resetSwarmState,
+	STALE_SESSION_TTL_MS,
+} from '../../../src/state';
 import { resetTelemetryForTesting } from '../../../src/telemetry';
 import {
 	registerCoderDispatchStaleTtl,
@@ -252,7 +256,7 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 				null,
 			);
 			expect(s.explanation).toContain(
-				'(stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, in this project or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL for this project)',
+				'(stale reclaim is disabled: coder max_duration_minutes is 0, a coder idle_timeout_minutes is above 120, guardrails are off or hooks.agent_activity is off, in this project or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL for this project)',
 			);
 			expect(s.explanation).not.toContain('reclaims it without --force');
 		}
@@ -336,7 +340,7 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 			settlementInternals.resolveDispatchStaleTtlMs = () => null;
 			const out = await handleRecoverCommand(directory, []);
 			expect(out).toContain(
-				'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, here or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL here), so only --force releases it.',
+				'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, a coder idle_timeout_minutes is above 120, guardrails are off or hooks.agent_activity is off, here or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL here), so only --force releases it.',
 			);
 			expect(out).not.toContain('reclaims it once its WAL is older than');
 		});
@@ -394,6 +398,31 @@ describe('liveness quiet period registry (#4200 round 10)', () => {
 			expect(resolve(dir)).toBeNull();
 			expect(quiet(dir)).toBe(60 * MIN);
 		}
+	});
+
+	test('a quiet period above the 2 h idle-session sweep TTL turns reclaim off for every claim; exactly 120 minutes does not (#4200 round 15)', () => {
+		expect(STALE_SESSION_TTL_MS).toBe(120 * MIN);
+		const at120 = fixtureRoot('swarm4200-r15-120-');
+		expect(registerCoderDispatchStaleTtl(at120, quietOf(120))).toBe(120 * MIN);
+		expect(resolve(at120)).toBe(120 * MIN);
+		expect(quiet(at120)).toBe(120 * MIN);
+		const at121 = fixtureRoot('swarm4200-r15-121-');
+		expect(registerCoderDispatchStaleTtl(at121, quietOf(121))).toBeNull();
+		expect(resolve(at121)).toBeNull();
+		expect(quiet(at121)).toBe(121 * MIN);
+		// The any-disabled rule: the 120-minute root is now off too.
+		expect(resolve(at120)).toBeNull();
+		// A coder-role profile variant counts like the canonical coder.
+		settlementInternals.staleTtlByRoot.clear();
+		const mega = fixtureRoot('swarm4200-r15-mega-');
+		expect(
+			registerCoderDispatchStaleTtl(
+				mega,
+				GuardrailsConfigSchema.parse({
+					profiles: { mega_coder: { idle_timeout_minutes: 150 } },
+				}),
+			),
+		).toBeNull();
 	});
 
 	test('a disabled registration still keeps the longer quiet period for a later one', () => {

@@ -407,7 +407,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 		const details =
 			(COMMAND_REGISTRY.recover as { details?: string }).details ?? '';
 		expect(details).toContain(
-			"disabled when that limit is 0, guardrails are off or agent_activity is off, in this project or in any other project or worktree lane loaded in this process; kept while a coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes; any coder session, not only this task's);",
+			"disabled when that limit is 0, a coder idle_timeout_minutes is above 120 (the process drops a session after 2 hours without activity, so a longer quiet period cannot be honoured), guardrails are off or agent_activity is off, in this project or in any other project or worktree lane loaded in this process; kept while a coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes; any coder session, not only this task's);",
 		);
 	});
 });

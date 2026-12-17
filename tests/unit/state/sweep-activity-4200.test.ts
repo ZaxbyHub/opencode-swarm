@@ -22,6 +22,7 @@ import {
 	getActiveWindow,
 	resetSwarmState,
 	STALE_SESSION_IN_FLIGHT_MAX_MS,
+	STALE_SESSION_TTL_MS,
 	swarmState,
 	sweepStaleSessions,
 } from '../../../src/state';
@@ -116,6 +117,25 @@ describe('idle-session sweep measures from the newest activity (#4200 round 14)'
 		coderSession('killed', NOW - STALE_SESSION_IN_FLIGHT_MAX_MS);
 		inFlight('killed', 'call-killed', NOW - STALE_SESSION_IN_FLIGHT_MAX_MS);
 		expect(sweepStaleSessions(TTL_MS, NOW)).toEqual(['killed']);
+	});
+
+	it('measures the in-flight exemption from the NEWEST call in flight, not a killed older one (#4200 round 15)', () => {
+		// Every stamp is older than 2 h; each session has a killed entry 600
+		// min old (past the bound) and a fresh one 10 min old, recorded in
+		// both orders, so neither the oldest nor the first entry may decide.
+		coderSession('killed-first', NOW - 600 * MIN);
+		inFlight('killed-first', 'kf-old', NOW - 600 * MIN);
+		inFlight('killed-first', 'kf-new', NOW - 10 * MIN);
+		coderSession('fresh-first', NOW - 600 * MIN);
+		inFlight('fresh-first', 'ff-new', NOW - 10 * MIN);
+		inFlight('fresh-first', 'ff-old', NOW - 600 * MIN);
+		expect(sweepStaleSessions(TTL_MS, NOW)).toEqual([]);
+		expect(swarmState.agentSessions.has('killed-first')).toBe(true);
+		expect(swarmState.agentSessions.has('fresh-first')).toBe(true);
+	});
+
+	it('the local TTL mirror matches the exported sweep TTL', () => {
+		expect(STALE_SESSION_TTL_MS).toBe(TTL_MS);
 	});
 
 	it('bounds the in-flight exemption by the longest stale-claim TTL any config can produce', () => {

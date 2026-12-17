@@ -1324,8 +1324,12 @@ export function resetSwarmStatePreservingSingletons(): void {
  * considered stale and eligible for eviction (2 hours). Extracted to a single
  * constant so startAgentSession (eager eviction) and the opportunistic idle
  * sweep share one source of truth instead of duplicating the literal.
+ * Exported for the coder-settlement stale-claim policy (#4200 round 15): a
+ * liveness quiet period longer than this cannot be honoured, because the
+ * sweep drops the session the guard reads, so such a config turns automatic
+ * reclaim off.
  */
-const STALE_SESSION_TTL_MS = 7_200_000;
+export const STALE_SESSION_TTL_MS = 7_200_000;
 
 /**
  * How long a tool call still in flight keeps its session from the idle sweep

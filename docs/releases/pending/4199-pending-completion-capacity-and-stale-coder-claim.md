@@ -35,9 +35,12 @@ Fixes #4199. Two linked wedges are closed.
     project and worktree lane loaded in that process (a lane runs under its
     own config), at least 30 minutes. A coder that guardrails still treats
     as live is therefore not reclaimed, except a single tool call older than
-    that TTL, which guardrails cannot trip until that call returns, and a
-    coder quiet for 2 hours, whose session the process has dropped by then.
-    Activity is a tool call starting, a tool call completing with an outcome
+    that TTL, which guardrails cannot trip until that call returns. A
+    coder that resumes after more than 2 hours of complete silence is no
+    longer recognised as a coder until its next agent message, so it does
+    not keep the claim (the process has dropped its session, and unless
+    the host names the agent on each tool call, its next tool call is
+    recorded as the architect's). Activity is a tool call starting, a tool call completing with an outcome
     guardrails does not count as a failure, or an agent message. The process
     now keeps a session 2 hours after its newest activity, including a
     completion, rather than after its last call started, and keeps a session
@@ -78,6 +81,9 @@ Fixes #4199. Two linked wedges are closed.
   - `guardrails.enabled` is `false`;
   - `hooks.agent_activity` is `false` (the guard cannot see tool calls in
     flight);
+  - any coder profile sets `idle_timeout_minutes` above 120 (the process
+    drops a session after 2 hours without activity, so the guard could not
+    honour a longer quiet period);
   - a plugin instance in the process failed to register its settings (until
     OpenCode restarts).
 - The TTL comes from the guardrails config the plugin loaded at startup, the
@@ -138,8 +144,8 @@ released. Every later dispatch of that task then failed with
   runs, and its completion records nothing, exactly as after `--force`.
 - With parallelization, a sibling task's lane coder keeps this task's claim
   until every coder session in the process has been quiet for the quiet
-  period (the largest `idle_timeout_minutes`, but no more than 2 hours
-  after a session's last activity, when the process drops that session).
+  period (the largest `idle_timeout_minutes`, at most 120 minutes while
+  reclaim is on).
   When the session the message names belongs to another task, `/swarm
   recover <task-id> --force` is the correct release.
 - The 30-minute margin is a heuristic. The duration limit is checked only at

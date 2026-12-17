@@ -1468,9 +1468,13 @@ longest coder-role `idle_timeout_minutes` (60 by default) of every project
 and worktree lane loaded in that process, at least 30 minutes, so a coder
 that guardrails still treats as live is not reclaimed, except a single tool
 call older than that TTL, which guardrails cannot trip until that call
-returns, and a coder quiet for 2 hours, whose session the process has
-dropped (so an `idle_timeout_minutes` above 120 protects a quiet coder for
-2 hours only). Setting any coder-role `max_duration_minutes` to `0`,
+returns. A coder that resumes after more than 2 hours of complete silence
+is no longer recognised as a coder until its next agent message, so it does
+not keep the claim (the process has dropped its session, and unless the
+host names the agent on each tool call, its next tool call is recorded as
+the architect's). Setting any coder-role `max_duration_minutes` to `0` or
+`idle_timeout_minutes` above 120 (the process drops a session after 2 hours
+without activity, so a longer quiet period cannot be honoured),
 `guardrails.enabled` to `false`, or `hooks.agent_activity` to `false` turns
 that reclaim off, and it does so for every claim in the process when any
 project or worktree lane loaded there sets it. Each worktree-lane dispatch

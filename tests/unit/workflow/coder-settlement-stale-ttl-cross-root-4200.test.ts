@@ -317,7 +317,9 @@ describe('cross-root policy: re-init and eviction keep the longest quiet period 
 		const base = fixture('swarm4200-r11-evict-quiet-');
 		const lane = path.join(base, 'lane');
 		const claim = path.join(base, 'claim');
-		register(lane, idle(240));
+		// 120 minutes: the longest quiet period that keeps reclaim on (#4200
+		// round 15: a longer one turns it off).
+		register(lane, idle(120));
 		register(claim, idle(15));
 		for (let i = 0; i < 254; i++) register(path.join(base, `f-${i}`), idle(15));
 		expect(settlementInternals.staleTtlByRoot.size).toBe(256);
@@ -325,8 +327,8 @@ describe('cross-root policy: re-init and eviction keep the longest quiet period 
 		expect(settlementInternals.staleTtlByRoot.size).toBe(256);
 		// The lane itself is evicted (unregistered: disabled) ...
 		expect(ttlOf(lane)).toBeNull();
-		// ... but its 240-minute quiet period still guards every other claim.
-		expect(quietOf(claim)).toBe(240 * MIN);
+		// ... but its 120-minute quiet period still guards every other claim.
+		expect(quietOf(claim)).toBe(120 * MIN);
 		expect(ttlOf(claim)).toBe(2 * 60 * MIN);
 	});
 

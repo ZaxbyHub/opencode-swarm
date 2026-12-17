@@ -33,6 +33,7 @@ import { advisoryWarn } from '../services/warning-buffer.js';
 import {
 	type AgentSessionState,
 	getActiveWindow,
+	STALE_SESSION_TTL_MS,
 	swarmState,
 } from '../state.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
@@ -98,11 +99,13 @@ const MAX_LIVE_DISPATCHES = 512;
  *    less than the longest stale-claim TTL registered in this process ago,
  *    or showed activity within the liveness quiet
  *    period (computeCoderLivenessQuietMs: the longest coder
- *    `idle_timeout_minutes`, at least 30 minutes; at most 2 h in practice,
- *    as the idle-session sweep drops a session 2 h after its last activity).
- *    The WAL names the dispatching (parent) session, not the coder child,
- *    so the guard looks
- *    at every coder session, of any project: a worktree-lane coder is keyed
+ *    `idle_timeout_minutes`, at least 30 minutes). A coder that resumes
+ *    after more than 2 h of complete silence is no longer recognised as a
+ *    coder until its next agent message (the idle-session sweep dropped its
+ *    session, and on a host that does not name the agent on each tool call
+ *    its next call is seeded as the architect's), so it does not keep the
+ *    claim. The WAL names the dispatching (parent) session, not the coder
+ *    child, so the guard looks at every coder session, of any project: a worktree-lane coder is keyed
  *    to its lane path, not to the project (#4200 round 5). A lane is its own
  *    plugin instance with its own guardrails, so the quiet period is the
  *    longest one registered by any project or lane in this process, so is
@@ -123,7 +126,10 @@ const MAX_LIVE_DISPATCHES = 512;
  * Only an operator --force releases a vetoed or TTL-disabled claim. A
  * foreign live pid is never auto-released. Automatic reclaim is OFF when
  * the claim's root has no registration, or when any project or lane in this
- * process registered it off.
+ * process registered it off: a coder duration limit of 0, guardrails or
+ * agent_activity off, a coder idle timeout the guard cannot read, or one
+ * longer than the idle-session sweep's 2 h TTL (STALE_SESSION_TTL_MS, #4200
+ * round 15), which the guard could not honour.
  *
  * The TTL comes from the SAME parsed guardrails object the duration limit is
  * enforced with: plugin init registers it per project root
@@ -176,8 +182,11 @@ function coderProfileNames(guardrails: GuardrailsConfig): Set<string> {
  * lane registered in this process (resolveStaleClaimPolicy, #4200 round 11).
  * A coder that guardrails still treats as live (quiet for less than its idle
  * timeout, for example in a provider backoff or a long generation) is
- * therefore not reclaimed by this guard, up to 2 h after its last activity:
- * the idle-session sweep then drops the session the guard reads. A coder inside one long tool call is
+ * therefore not reclaimed by this guard. A quiet period longer than the
+ * idle-session sweep's TTL (STALE_SESSION_TTL_MS, 2 h) could not be honoured,
+ * since the sweep then drops the session the guard reads, so
+ * registerCoderDispatchStaleTtl registers such a config as disabled (#4200
+ * round 15). A coder inside one long tool call is
  * caught by the in-flight check instead, but only while that call is younger
  * than the longest stale-claim TTL registered in this process: a single tool
  * call older than that, which guardrails cannot trip until that call
@@ -314,7 +323,11 @@ function readStaleClaimPolicy(value: unknown): StaleClaimPolicy | null {
  *
  * `toolCallsTracked: false` (the agent-activity hook is off, so
  * `swarmState.activeToolCalls` stays empty) registers "disabled": the
- * liveness guard could not see a coder inside one long tool call.
+ * liveness guard could not see a coder inside one long tool call. So does a
+ * coder idle timeout the guard cannot honour: one that is not a positive
+ * finite number, or a quiet period longer than STALE_SESSION_TTL_MS (an
+ * `idle_timeout_minutes` above 120), after which the idle-session sweep has
+ * dropped the coder's session (#4200 round 15).
  */
 export function registerCoderDispatchStaleTtl(
 	directory: string,
@@ -324,8 +337,16 @@ export function registerCoderDispatchStaleTtl(
 	try {
 		const key = canonicalRootKeyFresh(directory);
 		const quietMs = computeCoderLivenessQuietMs(guardrails);
+		// #4200 round 15: a quiet period longer than the idle-session sweep's
+		// TTL cannot be honoured (the sweep drops the session the guard reads
+		// after STALE_SESSION_TTL_MS without activity), so it turns automatic
+		// reclaim off, like an idle timeout the guard cannot read. The sweep
+		// evicts only once `now - activity > STALE_SESSION_TTL_MS`, so a quiet
+		// period of exactly that length is still honoured.
 		const ttlMs =
-			options.toolCallsTracked === false || quietMs === null
+			options.toolCallsTracked === false ||
+			quietMs === null ||
+			quietMs > STALE_SESSION_TTL_MS
 				? null
 				: computeCoderDispatchStaleTtlMs(guardrails);
 		let merged = ttlMs;
@@ -586,8 +607,11 @@ function isCoderSession(
  * Snapshot rehydration resets the first three to the rehydration instant
  * (the fourth is not persisted). The guard reads only sessions still in
  * memory: the idle-session sweep (state.ts sweepStaleSessions) drops a
- * session 2 h after its newest activity, so a coder quiet for 2 h is not
- * protected even when its idle timeout is longer (up to 240 minutes).
+ * session 2 h after its newest activity. A quiet period longer than that
+ * turns reclaim off (registerCoderDispatchStaleTtl), so the drop never cuts
+ * a quiet period short. A coder that resumes after the drop is seeded as the
+ * architect on a host that does not name the agent on each tool call, and is
+ * not seen as a coder until its next agent message.
  *
  * - Every project counts (#4200 round 5): a worktree-lane coder session is
  *   keyed to its lane path, so a project filter would drop it.
@@ -2403,8 +2427,9 @@ export interface CoderSettlementWalState {
 	 * Stale-claim TTL resolved for this project, present only when the
 	 * in-process registry holds this dispatch: milliseconds (the longest TTL
 	 * registered by any project or lane in this process), or `null` when
-	 * stale reclaim is disabled (coder duration unlimited, guardrails off or
-	 * agent_activity off in any project or lane loaded in this process, a
+	 * stale reclaim is disabled (coder duration unlimited, a coder idle timeout
+	 * above 120 minutes, guardrails off or agent_activity off in any project
+	 * or lane loaded in this process, a
 	 * failed registration, or no TTL registered by plugin init for this root)
 	 * and only --force releases the claim.
 	 */

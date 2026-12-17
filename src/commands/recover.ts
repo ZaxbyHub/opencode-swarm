@@ -122,7 +122,7 @@ function renderOutcome(outcome: StaleSettlementRecoveryOutcome): string {
 				outcome.transitionId,
 			)} is still registered as in flight in this process. ${
 				outcome.staleTtlMs === null
-					? 'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, here or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL here), so only --force releases it.'
+					? 'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, a coder idle_timeout_minutes is above 120, guardrails are off or hooks.agent_activity is off, here or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL here), so only --force releases it.'
 					: outcome.staleReclaimVeto !== undefined
 						? `Its WAL is past the stale-claim TTL (${formatTtl(outcome.staleTtlMs)}), but the reclaim is vetoed: ${sanitizeDiagnosticText(outcome.staleReclaimVeto)}. It stays claimed until no coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes).`
 						: `Without --force, the next recovery of this task reclaims it once its WAL is older than ${formatTtl(outcome.staleTtlMs)} (the longest coder max_duration_minutes + 30m of any project or worktree lane loaded in this process, at least 2h) and no coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes). Recovery runs on any tool call that names the task (a dispatch retry, update_task_status, declare_scope), on /swarm close and on /swarm recover; nothing reclaims it on a timer.`
@@ -191,7 +191,8 @@ function renderStageARepairOutcome(outcome: StageARepairOutcome): string {
  * in-process claims older than the stale-claim TTL (#4199: the longest coder
  * max_duration_minutes + 30 min of any project or worktree lane registered
  * in this process, at least 2 h, from the guardrails config each plugin init
- * registered; disabled for every claim when that limit is 0, guardrails are
+ * registered; disabled for every claim when that limit is 0, a coder idle
+ * timeout is above 120 minutes (the idle-session sweep's TTL), guardrails are
  * off or agent_activity is off in ANY registered project or lane, when a
  * registration in this process failed, or when no TTL is registered for the
  * claim's project, e.g. after eviction at the 256-registration cap) unless

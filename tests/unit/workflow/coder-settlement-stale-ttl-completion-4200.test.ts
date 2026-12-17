@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { handleRecoverCommand } from '../../../src/commands/recover';
 import type { PluginConfig } from '../../../src/config';
 import { GuardrailsConfigSchema } from '../../../src/config/schema';
 import { createAgentActivityHooks } from '../../../src/hooks/agent-activity';
@@ -32,6 +33,7 @@ import {
 	swarmState,
 } from '../../../src/state';
 import {
+	CODER_COMPLETION_BRIDGE_MS,
 	listCoderSettlementWalStates,
 	recoverCoderSettlement,
 	registerCoderDispatchStaleTtl,
@@ -325,34 +327,79 @@ describe('liveness recency arm measures from the last successful tool completion
 	);
 
 	test(
-		'with idle_timeout_minutes 240 the guard keeps a quiet coder only until the 2 h idle-session sweep drops it (documented cap)',
+		'a completion guardrails counts as a failure keeps the claim for the 5-minute bridge only (#4200 round 15)',
+		async () => {
+			expect(CODER_COMPLETION_BRIDGE_MS).toBe(5 * MIN);
+			await claim();
+			// Started 61 min before it completes, and a failure outcome does not
+			// stamp the window: only the completion stamp is recent.
+			await coderCall(recordedMs + 64 * MIN, recordedMs + 125 * MIN, {
+				title: 'Result',
+				output: null as unknown as string,
+				metadata: {},
+			});
+			expect(getActiveWindow('coder-1')?.lastSuccessTimeMs).toBe(
+				recordedMs + 64 * MIN,
+			);
+			// 4 min after the completion: inside the bridge, vetoed.
+			nowMs = recordedMs + 129 * MIN;
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				"coder session coder-1 (not necessarily this task's coder) was active 4 min ago",
+			);
+			expect(walState()).toBe('DISPATCHED');
+			// 6 min after the completion: past the bridge, reclaimed.
+			nowMs = recordedMs + 131 * MIN;
+			expect((await listed())?.staleInProcessClaim).toBe(true);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'with idle_timeout_minutes 240 automatic reclaim is off: the 2 h idle-session sweep would cut the quiet period short, so only --force releases the claim (#4200 round 15)',
 		async () => {
 			settlementInternals.staleTtlByRoot.clear();
-			registerCoderDispatchStaleTtl(
-				directory,
-				GuardrailsConfigSchema.parse({
-					profiles: { coder: { idle_timeout_minutes: 240 } },
-				}),
-				{ toolCallsTracked: true },
-			);
+			expect(
+				registerCoderDispatchStaleTtl(
+					directory,
+					GuardrailsConfigSchema.parse({
+						profiles: { coder: { idle_timeout_minutes: 240 } },
+					}),
+					{ toolCallsTracked: true },
+				),
+			).toBeNull();
 			await claim();
+			expect(settlementInternals.resolveDispatchStaleTtlMs(directory)).toBe(
+				null,
+			);
 			await coderCall(recordedMs, recordedMs + 10 * MIN, {
 				title: 'Result',
 				output: 'success',
 				metadata: {},
 			});
-			// 115 min after the completion, inside the 240 min quiet period.
-			nowMs = recordedMs + 125 * MIN;
-			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
-				"coder session coder-1 (not necessarily this task's coder) was active 115 min ago",
-			);
-			// 121 min after the completion the sweep drops the session, and
-			// with it the guard's only record of that coder.
+			// The sweep drops the coder's session 2 h after its completion...
 			await otherSessionCallAt(recordedMs + 131 * MIN);
 			expect(swarmState.agentSessions.has('coder-1')).toBe(false);
-			nowMs = recordedMs + 150 * MIN;
-			await recoverCoderSettlement(directory, '1.1');
-			expect(walState()).toBe('COMMITTED');
+			// ...and the claim is still never reclaimed automatically, at any age.
+			for (const ageMinutes of [150, 600]) {
+				nowMs = recordedMs + ageMinutes * MIN;
+				const entry = await listed();
+				expect(entry?.staleInProcessClaim).toBe(false);
+				expect(entry?.inProcessClaimTtlMs).toBeNull();
+				await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+					'CODER_DISPATCH_IN_PROGRESS',
+				);
+				expect(walState()).toBe('DISPATCHED');
+			}
+			const safe = await handleRecoverCommand(directory, []);
+			expect(safe).toContain(
+				'Stale reclaim is disabled for this project in this process',
+			);
+			expect(walState()).toBe('DISPATCHED');
+			const forced = await handleRecoverCommand(directory, ['--force']);
+			expect(forced).toContain('in-process ownership released by --force');
+			expect(walState()).not.toBe('DISPATCHED');
 		},
 		TIMEOUT_MS,
 	);
