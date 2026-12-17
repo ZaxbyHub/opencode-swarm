@@ -18,6 +18,7 @@ import * as path from 'node:path';
 
 import '../../../src/lang/backends';
 import { clearDispatchCache, pickBackend } from '../../../src/lang/dispatch';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 describe('dispatch manifest-root trace validation pins', () => {
@@ -30,7 +31,7 @@ describe('dispatch manifest-root trace validation pins', () => {
 
 	afterEach(() => {
 		clearDispatchCache();
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 	});
 
 	function projectUnderParentManifest(): { proj: string; src: string } {
