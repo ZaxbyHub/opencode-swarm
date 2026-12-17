@@ -399,7 +399,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 			null,
 		);
 		expect(status.explanation).toContain(
-			'and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes, at least 30 minutes)',
+			'and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes)',
 		);
 	});
 
@@ -407,7 +407,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 		const details =
 			(COMMAND_REGISTRY.recover as { details?: string }).details ?? '';
 		expect(details).toContain(
-			"disabled when that limit is 0, guardrails are off or agent_activity is off; kept while a coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes, at least 30 minutes; any coder session, not only this task's);",
+			"disabled when that limit is 0, guardrails are off or agent_activity is off, in this project or in any other project or worktree lane loaded in this process; kept while a coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes; any coder session, not only this task's);",
 		);
 	});
 });

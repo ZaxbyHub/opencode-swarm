@@ -93,10 +93,14 @@ const MAX_LIVE_DISPATCHES = 512;
  *    coder session in this process has a tool call in flight that started
  *    less than one TTL ago, or showed activity within the liveness quiet
  *    period (computeCoderLivenessQuietMs: the longest coder
- *    `idle_timeout_minutes`, at least 30 minutes). The WAL names the dispatching (parent)
- *    session, not the coder child, so the guard looks at every coder
- *    session, of any project: a worktree-lane coder is keyed to its lane
- *    path, not to the project (#4200 round 5). The main over-veto is a
+ *    `idle_timeout_minutes`, at least 30 minutes). The WAL names the
+ *    dispatching (parent) session, not the coder child, so the guard looks
+ *    at every coder session, of any project: a worktree-lane coder is keyed
+ *    to its lane path, not to the project (#4200 round 5). A lane is its own
+ *    plugin instance with its own guardrails, so the quiet period is the
+ *    longest one registered by any project or lane in this process, and any
+ *    registration that turned reclaim off turns it off for every claim
+ *    (resolveStaleClaimPolicy, #4200 round 11). The main over-veto is a
  *    sibling: with parallelization, another task's lane coder of the same
  *    project keeps this claim until coders are quiet process-wide for the
  *    quiet period. Over-vetoing only falls back to
@@ -104,7 +108,9 @@ const MAX_LIVE_DISPATCHES = 512;
  *    task.
  *
  * Only an operator --force releases a vetoed or TTL-disabled claim. A
- * foreign live pid is never auto-released.
+ * foreign live pid is never auto-released. Automatic reclaim is OFF when
+ * the claim's root has no registration, or when any project or lane in this
+ * process registered it off.
  *
  * The TTL comes from the SAME parsed guardrails object the duration limit is
  * enforced with: plugin init registers it per project root
@@ -117,9 +123,10 @@ export const CODER_DISPATCH_STALE_TTL_FLOOR_MS = 2 * 60 * 60_000;
 export const CODER_DISPATCH_STALE_TTL_MARGIN_MS = 30 * 60_000;
 /**
  * Floor of the liveness quiet period (see computeCoderLivenessQuietMs), and
- * the period for a root with no registration. That fallback never decides a
- * production reclaim: an unregistered root has no TTL, so it is never
- * reclaimed; only a test that injects a TTL through the seam reaches it.
+ * the period when no root is registered. That fallback never decides a
+ * production reclaim: an unregistered claim root has no TTL, so it is never
+ * reclaimed automatically; only a test that injects a TTL through the seam
+ * reaches it.
  */
 export const CODER_LIVENESS_QUIET_MS = CODER_DISPATCH_STALE_TTL_MARGIN_MS;
 
@@ -141,11 +148,16 @@ function coderProfileNames(guardrails: GuardrailsConfig): Set<string> {
  * Quiet period the liveness guard requires before a stale claim is
  * reclaimed: no coder session in this process may have shown activity (a
  * tool call start or an agent event) within it (#4200 round 10). It is
- * max(CODER_LIVENESS_QUIET_MS, the longest coder `idle_timeout_minutes`), so
- * a coder that guardrails still treats as live (quiet for less than its idle
- * timeout, for example in a provider backoff or a long generation) is never
- * reclaimed by this guard. A coder inside one long tool call is caught by
- * the in-flight check instead.
+ * max(CODER_LIVENESS_QUIET_MS, the longest coder `idle_timeout_minutes`) of
+ * one guardrails config; the reclaim uses the longest of every project and
+ * lane registered in this process (resolveStaleClaimPolicy, #4200 round 11).
+ * A coder that guardrails still treats as live (quiet for less than its idle
+ * timeout, for example in a provider backoff or a long generation) is
+ * therefore not reclaimed by this guard. A coder inside one long tool call is
+ * caught by the in-flight check instead, but only while that call is younger
+ * than one TTL: a single tool call older than one TTL, which guardrails
+ * cannot trip until that call returns, is presumed dead and does not keep
+ * the claim.
  *
  * Returns `null` (automatic reclaim off) when any coder idle timeout is not
  * a positive finite number. The schema requires 5 to 240 minutes and has no
@@ -220,7 +232,11 @@ if (!ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL]) {
  * copy of the plugin is judged by the policy that copy registered.
  */
 const staleTtlByRoot = ttlRegistry[STALE_TTL_BY_ROOT_SYMBOL];
-/** Bound on registered roots; an evicted root falls back to "disabled". */
+/**
+ * Bound on registered roots. An evicted root falls back to "disabled", and
+ * its entry is folded into the registering root's (see
+ * registerCoderDispatchStaleTtl) so the process-wide rule still fails closed.
+ */
 const MAX_STALE_TTL_ROOTS = 256;
 
 /**
@@ -247,6 +263,14 @@ function readStaleClaimPolicy(value: unknown): StaleClaimPolicy | null {
  * TTL, and always the longer quiet period.
  * Never throws: a failure leaves the root unregistered, which resolves to
  * "disabled" (the merge-base --force-only behaviour).
+ *
+ * At MAX_STALE_TTL_ROOTS the oldest root is evicted (it then resolves to
+ * disabled), and its entry is folded into the new root's: a disabled or
+ * malformed evicted entry makes the new entry disabled, and the new entry
+ * keeps the longer quiet period. Every root counts in
+ * resolveStaleClaimPolicy, so without the fold an eviction could drop the
+ * one disabled registration or the longest quiet period and loosen the
+ * reclaim for the roots that remain (#4200 round 11).
  *
  * `toolCallsTracked: false` (the agent-activity hook is off, so
  * `swarmState.activeToolCalls` stays empty) registers "disabled": the
@@ -277,7 +301,13 @@ export function registerCoderDispatchStaleTtl(
 			staleTtlByRoot.delete(key);
 		} else if (staleTtlByRoot.size >= MAX_STALE_TTL_ROOTS) {
 			const oldest = staleTtlByRoot.keys().next().value;
-			if (oldest !== undefined) staleTtlByRoot.delete(oldest);
+			if (oldest !== undefined) {
+				const evicted = readStaleClaimPolicy(staleTtlByRoot.get(oldest));
+				if (evicted === null || evicted.ttlMs === null) merged = null;
+				if (evicted !== null)
+					mergedQuietMs = Math.max(evicted.quietMs, mergedQuietMs);
+				staleTtlByRoot.delete(oldest);
+			}
 		}
 		staleTtlByRoot.set(key, { ttlMs: merged, quietMs: mergedQuietMs });
 		return merged;
@@ -292,39 +322,69 @@ export function registerCoderDispatchStaleTtl(
 }
 
 /**
- * The stale-claim TTL plugin init registered for this project root. No disk
- * read and no diagnostics, so it is safe on per-tool-call paths. A root with
- * no registration (a process that never initialised the plugin for it — the
- * CLI, a test — or any key failure) resolves to `null`: automatic reclaim
- * off. Such a process cannot know which duration limit the dispatching
- * process enforces, and an in-process claim only exists where the plugin's
- * delegation gate ran, i.e. after init registered the root.
+ * The stale-claim policy that decides a reclaim of a claim made under
+ * `directory`, over EVERY root registered in this process (#4200 round 11).
+ * The liveness guard (findLiveCoderActivity) looks at every coder session in
+ * the process, and a worktree lane is its own plugin instance with its own
+ * guardrails registered under its lane path, so the policy must cover every
+ * registration too:
+ *
+ * - `quietMs`: the longest quiet period of any registered root (the claim's
+ *   included), at least CODER_LIVENESS_QUIET_MS. A lane coder is reclaimed
+ *   only once it has been quiet for its own lane's idle timeout.
+ * - `ttlMs`: `null` (automatic reclaim off) if the claim's root has no
+ *   registration, or if ANY registered root is disabled (for example a lane
+ *   with `hooks.agent_activity` off, whose coders' tool calls the in-flight
+ *   check cannot see) or has an entry of unexpected shape; otherwise the
+ *   claim root's own TTL.
+ *
+ * No disk read and no diagnostics, so it is safe on per-tool-call paths. A
+ * root with no registration (a process that never initialised the plugin
+ * for it — the CLI, a test — or any key failure) is disabled: such a process
+ * cannot know which duration limit the dispatching process enforces, and an
+ * in-process claim only exists where the plugin's delegation gate ran, i.e.
+ * after init registered the root. Any failure reads as disabled.
  */
-function resolveCoderDispatchStaleTtlMs(directory: string): number | null {
+function resolveStaleClaimPolicy(directory: string): StaleClaimPolicy {
 	try {
-		return (
-			readStaleClaimPolicy(staleTtlByRoot.get(canonicalRootKeyFresh(directory)))
-				?.ttlMs ?? null
+		const own = readStaleClaimPolicy(
+			staleTtlByRoot.get(canonicalRootKeyFresh(directory)),
 		);
+		let ttlMs = own?.ttlMs ?? null;
+		let quietMs = CODER_LIVENESS_QUIET_MS;
+		for (const value of staleTtlByRoot.values()) {
+			const policy = readStaleClaimPolicy(value);
+			if (policy === null) {
+				ttlMs = null;
+				continue;
+			}
+			if (policy.ttlMs === null) ttlMs = null;
+			quietMs = Math.max(quietMs, policy.quietMs);
+		}
+		return { ttlMs, quietMs };
 	} catch {
-		return null;
+		return { ttlMs: null, quietMs: CODER_LIVENESS_QUIET_MS };
 	}
 }
 
 /**
- * The liveness quiet period plugin init registered for this project root;
- * CODER_LIVENESS_QUIET_MS for a root with no registration (which has no TTL,
- * so production never reclaims it; see CODER_LIVENESS_QUIET_MS).
+ * The stale-claim TTL that decides a reclaim of a claim made under this
+ * project root: resolveStaleClaimPolicy's `ttlMs` (`null`: automatic reclaim
+ * off). Recovery and the listing both read it through
+ * `_internals.resolveDispatchStaleTtlMs`.
+ */
+function resolveCoderDispatchStaleTtlMs(directory: string): number | null {
+	return resolveStaleClaimPolicy(directory).ttlMs;
+}
+
+/**
+ * The liveness quiet period for a reclaim of a claim made under this project
+ * root: resolveStaleClaimPolicy's `quietMs`, the longest of every registered
+ * root (CODER_LIVENESS_QUIET_MS when none is registered; such a claim root
+ * has no TTL, so production never reclaims it).
  */
 function resolveCoderLivenessQuietMs(directory: string): number {
-	try {
-		return (
-			readStaleClaimPolicy(staleTtlByRoot.get(canonicalRootKeyFresh(directory)))
-				?.quietMs ?? CODER_LIVENESS_QUIET_MS
-		);
-	} catch {
-		return CODER_LIVENESS_QUIET_MS;
-	}
+	return resolveStaleClaimPolicy(directory).quietMs;
 }
 
 /**
@@ -397,8 +457,9 @@ function isCoderSession(
  * at .after) which started less than `inFlightWindowMs` ago, or whose last
  * activity (`lastToolCallTime`, refreshed on every coder tool call by
  * guardrails tool-before, or `lastAgentEventTime`, refreshed on
- * chat.message) is within `quietMs` (the root's registered quiet period,
- * see computeCoderLivenessQuietMs); `null` when there is none.
+ * chat.message) is within `quietMs` (the longest quiet period registered
+ * by any root in this process, see resolveStaleClaimPolicy and
+ * computeCoderLivenessQuietMs); `null` when there is none.
  *
  * - Every project counts (#4200 round 5): a worktree-lane coder session is
  *   keyed to its lane path, so a project filter would drop it.
@@ -2565,8 +2626,10 @@ export const _internals = {
 	// tests inject a fixed TTL or null instead of reading real config).
 	now: (): number => Date.now(),
 	resolveDispatchStaleTtlMs: resolveCoderDispatchStaleTtlMs,
-	// The root's registered liveness quiet period (#4200 round 10), and its
-	// pure derivation from the guardrails config.
+	// The liveness quiet period for a claim (#4200 round 10: from the coder
+	// idle timeout; round 11: the longest of every registered root), and its
+	// pure derivation from the guardrails config. Both resolvers read
+	// resolveStaleClaimPolicy, so recovery and the listing agree.
 	resolveLivenessQuietMs: resolveCoderLivenessQuietMs,
 	computeCoderLivenessQuietMs,
 	// Liveness guard (#4200 review R1); a seam so mutants and tests reach it.
