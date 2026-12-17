@@ -267,6 +267,8 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		useTtl(4 * 60 * MIN);
 		session('child', 'architect', 0);
 		swarmState.activeAgent.set('child', 'architect');
+		inFlight('child', 150 * MIN);
+		expect(settlementInternals.findLiveCoderActivity(4 * 60 * MIN)).toBeNull();
 		inFlight('child', 150 * MIN, 'architect');
 		await expectReclaimed();
 	});
