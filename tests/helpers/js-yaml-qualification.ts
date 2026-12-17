@@ -33,6 +33,96 @@ export const repoRoot = resolve(import.meta.dir, '../..');
 /** Directories that hold repository source and may contain parser consumers. */
 export const SCAN_ROOTS = ['src', 'tests', 'scripts', 'docs'] as const;
 
+/** The bounded module-reference scan misses comments and prose-only mentions. */
+export function hasParserModuleReference(text: string): boolean {
+	const source = ts.createSourceFile(
+		'consumer.ts',
+		text,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TS,
+	);
+	const moduleNameOf = (
+		expression: ts.Expression | undefined,
+		seen = new Set<string>(),
+	): string | null => {
+		if (!expression) return null;
+		if (
+			ts.isStringLiteral(expression) ||
+			ts.isNoSubstitutionTemplateLiteral(expression)
+		) {
+			return expression.text;
+		}
+		if (!ts.isIdentifier(expression) || seen.has(expression.text)) return null;
+		seen.add(expression.text);
+		for (const statement of source.statements) {
+			if (!ts.isVariableStatement(statement)) continue;
+			for (const declaration of statement.declarationList.declarations) {
+				if (
+					ts.isIdentifier(declaration.name) &&
+					declaration.name.text === expression.text &&
+					declaration.initializer
+				) {
+					return moduleNameOf(declaration.initializer, seen);
+				}
+			}
+		}
+		return null;
+	};
+	let found = false;
+	const visit = (node: ts.Node): void => {
+		if (found) return;
+		if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+			if (
+				node.moduleSpecifier &&
+				typeof node.moduleSpecifier === 'object' &&
+				typeof moduleSpecifierText(node.moduleSpecifier) === 'string' &&
+				moduleSpecifierText(node.moduleSpecifier)?.startsWith('js-yaml')
+			) {
+				found = true;
+				return;
+			}
+		}
+		if (ts.isCallExpression(node)) {
+			const expression = node.expression;
+			const createRequireAliases = new Set<string>();
+			for (const statement of source.statements) {
+				if (!ts.isVariableStatement(statement)) continue;
+				for (const declaration of statement.declarationList.declarations) {
+					if (
+						ts.isIdentifier(declaration.name) &&
+						declaration.initializer &&
+						ts.isCallExpression(declaration.initializer) &&
+						ts.isIdentifier(declaration.initializer.expression) &&
+						declaration.initializer.expression.text === 'createRequire'
+					) {
+						createRequireAliases.add(declaration.name.text);
+					}
+				}
+			}
+			const directRequire =
+				ts.isIdentifier(expression) && expression.text === 'require';
+			const dynamicImport = expression.kind === ts.SyntaxKind.ImportKeyword;
+			const createRequire =
+				(ts.isCallExpression(expression) &&
+					ts.isIdentifier(expression.expression) &&
+					expression.expression.text === 'createRequire') ||
+				(ts.isIdentifier(expression) &&
+					createRequireAliases.has(expression.text));
+			if (directRequire || dynamicImport || createRequire) {
+				const argument = node.arguments[0];
+				if (argument && moduleNameOf(argument)?.startsWith('js-yaml')) {
+					found = true;
+					return;
+				}
+			}
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(source);
+	return found;
+}
+
 /** Bounded parallelism for the repository-wide consumer scan. */
 export const SCAN_CONCURRENCY = 64;
 
@@ -81,9 +171,13 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'bb448618c175d1b2d71682da1b0a2c7c28e01834f09106619a3fdb72263e2f76',
+		'96d9318ab8c63db7f979b6096cde8a4c8dee2ee2f547ba3a8f671178297da822',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
+	'tests/helpers/js-yaml-ac1-closure.test.ts':
+		'6a8775067583d72ffa87150c87f459c99be516e073b79dd6dd8cabad73f44774',
+	'tests/helpers/js-yaml-ac1-consumer-regressions.ts':
+		'7932cac81de7abc7f1fcf54cc4e020ea886f893c04f71c995ccdde1397271762',
 };
 
 /** Every parser reference form a consumer can use. */
@@ -307,10 +401,10 @@ function walk(dir: string, out: string[] = []): string[] {
 }
 
 /** Every repository file whose text mentions the parser. */
-export async function scanParserMentions(): Promise<string[]> {
+export async function scanParserMentions(root = repoRoot): Promise<string[]> {
 	const files: string[] = [];
 	for (const scanRoot of SCAN_ROOTS) {
-		const dir = join(repoRoot, scanRoot);
+		const dir = join(root, scanRoot);
 		if (!existsSync(dir)) continue;
 		walk(dir, files);
 	}
@@ -321,8 +415,9 @@ export async function scanParserMentions(): Promise<string[]> {
 			const file = files[cursor];
 			cursor += 1;
 			const text = await readFile(file, 'utf8');
-			if (!text.includes('js-yaml')) continue;
-			hits.push(relative(repoRoot, file).split(sep).join('/'));
+			if (hasParserModuleReference(text)) {
+				hits.push(relative(root, file).split(sep).join('/'));
+			}
 		}
 	};
 	const workers = Math.min(SCAN_CONCURRENCY, files.length);
@@ -332,7 +427,7 @@ export async function scanParserMentions(): Promise<string[]> {
 
 /** True when the source references the parser as a module. */
 export function isParserConsumer(text: string): boolean {
-	return PARSER_REFERENCE_FORMS.some((form) => form.pattern.test(text));
+	return hasParserModuleReference(text);
 }
 
 /**
@@ -362,6 +457,15 @@ export function parserBindings(text: string): Array<{
 		alias: string | null;
 	}> = [];
 	for (const statement of source.statements) {
+		if (ts.isExportDeclaration(statement)) {
+			const moduleName = statement.moduleSpecifier
+				? moduleSpecifierText(statement.moduleSpecifier)
+				: null;
+			if (moduleName?.startsWith('js-yaml')) {
+				bindings.push({ form: 'other', alias: null });
+			}
+			continue;
+		}
 		if (!ts.isImportDeclaration(statement)) continue;
 		const moduleName = moduleSpecifierText(statement.moduleSpecifier);
 		if (moduleName === null) {

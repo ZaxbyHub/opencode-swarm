@@ -32,6 +32,8 @@ export interface ResolvedInput {
 	value?: string;
 	fixtures: string[];
 	guarded: boolean;
+	/** Mapping may compose enumerated basenames under the workflow-relative path. */
+	corpusRelativePath?: boolean;
 }
 
 const MAX_DEPTH = 12;
@@ -88,6 +90,23 @@ function isWorkflowCorpusDir(value: string | undefined): boolean {
 	if (!value) return false;
 	const normalized = value.replace(/\\/g, '/').replace(/\/+$/, '');
 	return /(?:^|\/)\.github\/workflows$/.test(normalized);
+}
+
+function isBareBasename(value: string | undefined): boolean {
+	return Boolean(value && !/[\\/]/.test(value) && /\.ya?ml$/i.test(value));
+}
+
+function isWorkflowRelativePath(value: string | undefined): boolean {
+	return Boolean(
+		value &&
+			/(?:^|[\\/])\.github[\\/]workflows[\\/][^\\/]+\.ya?ml$/i.test(value),
+	);
+}
+
+function containsWorkflowRelativePath(value: string | undefined): boolean {
+	return Boolean(
+		value && /(?:^|[\\/])\.github[\\/]workflows(?:[\\/]|$)/i.test(value),
+	);
 }
 
 function calleeName(expression: ts.Expression): string | null {
@@ -147,6 +166,7 @@ function isTestEachCall(call: ts.CallExpression): boolean {
 
 interface SourceIndex {
 	variables: Map<string, ts.VariableDeclaration>;
+	reassignedVariables: Set<string>;
 	functions: Map<string, ts.FunctionDeclaration>;
 	forOf: Array<{ names: string[]; expression: ts.Expression }>;
 	testEach: ts.CallExpression[];
@@ -157,6 +177,7 @@ interface SourceIndex {
 function indexSource(source: ts.SourceFile): SourceIndex {
 	const index: SourceIndex = {
 		variables: new Map(),
+		reassignedVariables: new Set(),
 		functions: new Map(),
 		forOf: [],
 		testEach: [],
@@ -166,6 +187,13 @@ function indexSource(source: ts.SourceFile): SourceIndex {
 	const visit = (node: ts.Node): void => {
 		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
 			index.variables.set(node.name.text, node);
+		}
+		if (
+			ts.isBinaryExpression(node) &&
+			node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			ts.isIdentifier(node.left)
+		) {
+			index.reassignedVariables.add(node.left.text);
 		}
 		if (ts.isFunctionDeclaration(node) && node.name) {
 			index.functions.set(node.name.text, node);
@@ -307,7 +335,11 @@ class Resolver {
 		const bound = env.get(name);
 		if (bound) return bound;
 		const variable = this.index.variables.get(name);
-		if (variable?.initializer) {
+		if (
+			variable?.initializer &&
+			!this.index.reassignedVariables.has(name) &&
+			(variable.parent.flags & ts.NodeFlags.Const) !== 0
+		) {
 			if (this.resolvingVariables.has(name)) return [unknown()];
 			this.resolvingVariables.add(name);
 			const resolved = this.resolve(variable.initializer, env, depth + 1);
@@ -483,6 +515,26 @@ class Resolver {
 				if (fromComposedToCorpus.startsWith('..')) {
 					return [unknown()];
 				}
+				const finalArgument = args.at(-1) ?? [];
+				const basenameParts = corpusArgument.filter(
+					(part) => part.kind === 'corpus',
+				);
+				const finalIsBareEnumeration = basenameParts.some(
+					(part) => !part.corpusRelativePath,
+				);
+				const finalHasRelativeCorpusPath = basenameParts.some(
+					(part) => part.corpusRelativePath,
+				);
+				const composedDirectoryIsCorpus =
+					resolve(composedDirectory) === resolvedCorpus;
+				if (
+					(finalIsBareEnumeration && !composedDirectoryIsCorpus) ||
+					(finalHasRelativeCorpusPath &&
+						fromComposedToCorpus.startsWith('..')) ||
+					(!finalIsBareEnumeration && !finalHasRelativeCorpusPath)
+				) {
+					return [unknown()];
+				}
 				return [corpus(corpusValue.value)];
 			}
 			const value = parts
@@ -543,6 +595,33 @@ class Resolver {
 				ts.isIdentifier(unwrap(body)) &&
 				unwrap(body).text === elementName;
 			let prefixesElement = false;
+			if (
+				elementName !== null &&
+				body &&
+				ts.isCallExpression(body) &&
+				ts.isPropertyAccessExpression(body.expression) &&
+				body.expression.name.text === 'join' &&
+				body.arguments.length === 2
+			) {
+				const baseName = body.expression.expression;
+				const baseVariable = ts.isIdentifier(baseName)
+					? this.index.variables.get(baseName.text)
+					: undefined;
+				const baseValue =
+					baseVariable &&
+					!this.index.reassignedVariables.has(baseName.getText(this.source)) &&
+					(baseVariable.parent.flags & ts.NodeFlags.Const) !== 0 &&
+					baseVariable.initializer
+						? this.resolve(baseVariable.initializer, env, depth + 1)
+						: [];
+				const child = unwrap(body.arguments[0]);
+				prefixesElement =
+					baseValue.some(
+						(part) => part.kind === 'inline' && isWorkflowCorpusDir(part.value),
+					) &&
+					ts.isIdentifier(child) &&
+					child.text === elementName;
+			}
 			if (elementName !== null && body && ts.isTemplateExpression(body)) {
 				let prefix = body.head.text;
 				for (const span of body.templateSpans.slice(0, -1)) {
@@ -565,7 +644,14 @@ class Resolver {
 					finalSpan.literal.text === '' &&
 					isWorkflowCorpusDir(prefix);
 			}
-			return returnsElement || prefixesElement ? receiver : [unknown()];
+			if (prefixesElement) {
+				return receiver.map((input) =>
+					input.kind === 'corpus'
+						? { ...input, corpusRelativePath: true }
+						: input,
+				);
+			}
+			return returnsElement ? receiver : [unknown()];
 		}
 		if (name === 'String') {
 			return call.arguments[0]
