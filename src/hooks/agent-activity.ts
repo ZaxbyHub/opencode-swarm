@@ -223,20 +223,20 @@ interface ContextStatStamp {
 
 /**
  * Bounds the lost-update retries in {@link doFlush}: when context.md changed
- * between a flush's read and its compare-before-write (a concurrent host
- * tool edit — the 2026-12-16 field incident class, issue #4209), the flush
- * re-reads and re-applies its section. Past this bound it skips the flush
- * entirely (fail-open): the activity table is reconstructible in-memory
- * state the next trigger re-flushes, while concurrently written body
- * content is not reconstructible and must never be sacrificed.
+ * between a flush's first stamp and its re-stamp after the read (a concurrent
+ * host tool edit — the 2026-12-16 field incident class, issue #4209), the
+ * flush re-reads and re-applies its section. Past this bound it skips the
+ * flush entirely (fail-open): the activity table is reconstructible in-memory
+ * state the next trigger re-flushes, while concurrently written body content
+ * is not reconstructible and must never be sacrificed.
  */
 const MAX_FLUSH_CONFLICT_RETRIES = 2;
 
 /**
  * Dependency-injection seam for the lost-update guard's stat stamps — the
  * same pattern as swarm-artifact-cache's `_internals`. Tests hook successive
- * stat calls to inject a concurrent write between the flush's read and its
- * compare-before-write (agent-activity-lost-update-regression.test.ts);
+ * stat calls to inject a concurrent write inside the guarded window, or
+ * return synthetic stamps (agent-activity-lost-update-regression.test.ts);
  * production always uses the real `node:fs/promises`.stat. Restore in
  * afterEach via the saved original reference.
  */
@@ -244,13 +244,33 @@ export const _internals = {
 	stat: fsPromises.stat,
 };
 
-async function statStampOrNull(path: string): Promise<ContextStatStamp | null> {
+/** Returned by {@link statStampOrNull} when the stat failed for any reason other than ENOENT. */
+const STAT_FAILED = Symbol('context-md-stat-failed');
+
+/**
+ * Stamps context.md for the lost-update guard. Three outcomes:
+ * - a stamp: context.md exists as a regular file;
+ * - `null`: ENOENT, the file is absent, so the flush proceeds and creates it
+ *   (first-file creation); also returned when `path` is not a regular file;
+ * - `STAT_FAILED`: any other stat error (EACCES, EIO, EMFILE, a code-less
+ *   error). The guard cannot tell whether the file is unchanged, so the flush
+ *   is skipped and pendingEvents is left for the next trigger. Mapping these
+ *   to `null` would let `null === null` read as "unchanged" (#4209 review K6).
+ */
+async function statStampOrNull(
+	path: string,
+): Promise<ContextStatStamp | null | typeof STAT_FAILED> {
 	try {
 		const s = await _internals.stat(path);
 		if (!s.isFile()) return null;
 		return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size };
-	} catch {
-		return null;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+		warn(
+			'[agent-activity] flush skipped: context.md stat failed, so the lost-update guard cannot verify the file (issue #4209):',
+			error,
+		);
+		return STAT_FAILED;
 	}
 }
 
@@ -273,12 +293,13 @@ async function doFlush(directory: string): Promise<void> {
 		const path = nodePath.join(directory, '.swarm', 'context.md');
 		for (let attempt = 0; ; attempt++) {
 			// Stamp BEFORE the read — the artifact cache's stamp validation
-			// makes the read itself fresh, but the whole read→write span is
-			// otherwise unguarded against a concurrent external write (host
-			// edit tool).
+			// makes the read itself fresh, but the read→write span is otherwise
+			// unguarded against a concurrent external write (host edit tool).
 			const stampBefore = await statStampOrNull(path);
+			if (stampBefore === STAT_FAILED) return;
 
-			// Read existing context.md
+			// Read existing context.md. `null` means absent OR unreadable;
+			// the stamps below tell the two apart.
 			const content = await readSwarmFileAsync(directory, 'context.md');
 			const existing = content ?? '';
 
@@ -293,12 +314,21 @@ async function doFlush(directory: string): Promise<void> {
 			);
 
 			// Lost-update guard (issue #4209): if anything wrote context.md
-			// between our read and now, writing `updated` would clobber their
-			// content with our seconds-old body. Re-read and re-apply the
+			// between the first stamp and now, writing `updated` would clobber
+			// their content with our older body. Re-read and re-apply the
 			// section instead (bounded); on persistent conflict skip the flush
 			// entirely — the activity table is reconstructible in-memory state
 			// the next trigger re-flushes, the concurrently-written body is not.
+			//
+			// This NARROWS the race; it does not close it. A write that lands
+			// after this last stamp — during atomicWriteFile's setImmediate
+			// yield, its temp write, fsync or rename — is still overwritten.
+			// The mtimeMs/ctimeMs/size stamp also misses a same-size rewrite
+			// within one filesystem timestamp tick (the same accepted limit
+			// as swarm-artifact-cache). A follow-up issue tracks the residual
+			// window.
 			const stampAfterRead = await statStampOrNull(path);
+			if (stampAfterRead === STAT_FAILED) return;
 			if (!sameContextStatStamp(stampBefore, stampAfterRead)) {
 				if (attempt >= MAX_FLUSH_CONFLICT_RETRIES) {
 					warn(
@@ -307,6 +337,19 @@ async function doFlush(directory: string): Promise<void> {
 					return;
 				}
 				continue;
+			}
+
+			// The file existed and did not change, yet the read returned null:
+			// readSwarmFileAsync maps every non-ENOENT read error (EIO, EMFILE,
+			// exhausted EBUSY/EPERM/EACCES retries, a path-validation throw)
+			// to null. Writing `'' + section` would erase the body, so skip
+			// and leave pendingEvents for the next trigger. Checked AFTER the
+			// stamp compare so a delete between stat and read retries instead.
+			if (stampBefore !== null && content === null) {
+				warn(
+					'[agent-activity] flush skipped: context.md exists but could not be read; rewriting it would erase its body (issue #4209)',
+				);
+				return;
 			}
 
 			// Capture pending count before write (new events may arrive during I/O)
