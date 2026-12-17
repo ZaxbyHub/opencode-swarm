@@ -13,6 +13,7 @@ import type { Plan } from '../../../src/config/plan-schema.js';
 import { computeParallelVerdict } from '../../../src/plan/parallel-verdict.js';
 import type { CoChangeEntry } from '../../../src/tools/co-change-analyzer.js';
 import { executeDeclareScope } from '../../../src/tools/declare-scope.js';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 let tempDir: string;
@@ -56,7 +57,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-	fs.rmSync(tempDir, { recursive: true, force: true });
+	safeRmRecursive(tempDir);
 });
 
 function writePlan(): void {
