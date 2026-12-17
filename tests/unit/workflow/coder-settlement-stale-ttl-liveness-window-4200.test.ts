@@ -355,4 +355,22 @@ describe('stale-ttl liveness veto: in-flight window, recorded agent, non-finite 
 		s.lastAgentEventTime = nowMs - 3 * 60 * MIN;
 		await expectReclaimed();
 	});
+
+	// --- a young claim is not a "vetoed stale reclaim" ---
+
+	test('a young claim with an active coder is refused as plain in-progress, not worded as a vetoed stale reclaim', async () => {
+		nowMs = recordedAtMs + 5 * MIN;
+		session('child', 'coder', MIN);
+		let message = '';
+		try {
+			await recoverCoderSettlement(directory, '1.1');
+		} catch (error) {
+			message = error instanceof Error ? error.message : String(error);
+		}
+		expect(message).toContain('CODER_DISPATCH_IN_PROGRESS');
+		expect(message).not.toContain('stale-claim TTL');
+		expect(message).not.toContain('vetoed');
+		expect(message).not.toContain('coder session child');
+		expect(claimHeld()).toBe(true);
+	});
 });
