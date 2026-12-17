@@ -1,0 +1,254 @@
+/**
+ * PR #4200 round 13: the liveness guard's recency arm measures a coder's
+ * activity from the same moment guardrails measures its idle time.
+ *
+ * Guardrails' idle timeout reads the active invocation window's
+ * `lastSuccessTimeMs`, stamped by guardrails toolAfter when a tool call
+ * completes successfully. The session's `lastToolCallTime` is stamped when a
+ * call STARTS, and agent-activity's toolAfter only clears the in-flight
+ * entry. Without the window stamp, a coder whose 70-minute call has just
+ * returned is invisible to both arms while guardrails still treats it as
+ * live, and its claim is reclaimed under it.
+ *
+ * The coder's tool call runs through the real guardrails and agent-activity
+ * hooks, each step under a frozen clock (sequential freeze/restore cycles);
+ * the settlement clock is injected; a real delegation-gate dispatch makes the
+ * claim and its root is registered as plugin init does.
+ */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { PluginConfig } from '../../../src/config';
+import { GuardrailsConfigSchema } from '../../../src/config/schema';
+import { createAgentActivityHooks } from '../../../src/hooks/agent-activity';
+import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
+import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
+import { flushScopeBindingMaintenance } from '../../../src/scope/scope-persistence';
+import {
+	ensureAgentSession,
+	getActiveWindow,
+	resetSwarmState,
+	swarmState,
+} from '../../../src/state';
+import {
+	listCoderSettlementWalStates,
+	recoverCoderSettlement,
+	registerCoderDispatchStaleTtl,
+	_internals as settlementInternals,
+} from '../../../src/workflow/coder-settlement';
+import { writeApprovedPlan } from '../../helpers/approved-plan';
+import {
+	createSafeTestDir,
+	safeRmRecursive,
+} from '../../helpers/safe-test-dir';
+import { freezeClock } from '../../helpers/test-clock';
+
+const MIN = 60_000;
+const TIMEOUT_MS = 60_000;
+const realNow = settlementInternals.now;
+const config = {
+	max_iterations: 5,
+	qa_retry_limit: 3,
+	inject_phase_reminders: true,
+	hooks: { delegation_gate: true },
+	worktree: { policy: 'disabled' },
+} as PluginConfig;
+
+function git(directory: string, args: string[]): void {
+	const result = spawnSync('git', ['-C', directory, ...args], {
+		cwd: directory,
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		encoding: 'utf8',
+		timeout: 10_000,
+		windowsHide: true,
+	});
+	if (result.status !== 0)
+		throw new Error(`git ${args.join(' ')}: ${result.stderr || result.stdout}`);
+}
+
+async function atClock<T>(ms: number, fn: () => Promise<T> | T): Promise<T> {
+	const restore = freezeClock({ fixedNow: ms });
+	try {
+		return await fn();
+	} finally {
+		restore();
+	}
+}
+
+describe('liveness recency arm measures from the last successful tool completion (#4200 round 13)', () => {
+	let directory = '';
+	let cleanup = (): void => {};
+	let recordedMs = 0;
+	let nowMs = 0;
+
+	const walState = (): unknown =>
+		(
+			JSON.parse(
+				fs.readFileSync(
+					path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
+					'utf8',
+				),
+			) as { state: unknown }
+		).state;
+	const listed = async () =>
+		(await listCoderSettlementWalStates(directory)).states.find(
+			(s) => s.taskId === '1.1',
+		);
+
+	/** Takes the claim through a real delegation-gate dispatch. */
+	async function claim(): Promise<void> {
+		ensureAgentSession('parent', 'architect', directory).currentTaskId = '1.1';
+		await createDelegationGateHook(config, directory).toolBefore(
+			{ tool: 'Task', sessionID: 'parent', callID: 'round-13' },
+			{
+				args: {
+					subagent_type: 'coder',
+					task_id: '1.1',
+					prompt:
+						'TASK: 1.1\nFILE: src/feature.ts\nACCEPTANCE: feature is implemented and verified',
+				},
+			},
+		);
+		recordedMs = Date.parse(
+			JSON.parse(
+				fs.readFileSync(
+					path.join(directory, '.swarm', 'coder-settlements', '1.1.json'),
+					'utf8',
+				),
+			).recordedAt as string,
+		);
+		nowMs = recordedMs;
+		settlementInternals.now = () => nowMs;
+	}
+
+	/**
+	 * A coder session runs one tool call through the real guardrails and
+	 * agent-activity hooks: it starts at `startMs` and completes at `endMs`.
+	 */
+	async function coderCall(
+		startMs: number,
+		endMs: number,
+		output: { title: string; output: string; metadata: unknown },
+	): Promise<void> {
+		const guardrails = createGuardrailsHooks(
+			directory,
+			undefined,
+			GuardrailsConfigSchema.parse({}),
+		);
+		const activity = createAgentActivityHooks(config, directory);
+		const input = { tool: 'read', sessionID: 'coder-1', callID: 'call-1' };
+		await atClock(startMs, async () => {
+			ensureAgentSession('coder-1', 'coder', directory);
+			swarmState.activeAgent.set('coder-1', 'coder');
+			await guardrails.toolBefore(input, {
+				args: { filePath: path.join(directory, 'src', 'feature.ts') },
+			});
+			await activity.toolBefore(input, { args: {} });
+		});
+		expect(swarmState.activeToolCalls.has('call-1')).toBe(true);
+		await atClock(endMs, async () => {
+			await guardrails.toolAfter(input, output);
+			await activity.toolAfter(input, output);
+		});
+		expect(swarmState.activeToolCalls.has('call-1')).toBe(false);
+	}
+
+	beforeEach(async () => {
+		resetSwarmState();
+		settlementInternals.liveDispatches.clear();
+		settlementInternals.staleTtlByRoot.clear();
+		({ dir: directory, cleanup } = createSafeTestDir('completion-4200-'));
+		git(directory, ['init']);
+		git(directory, ['config', 'user.email', 'tests@example.com']);
+		git(directory, ['config', 'user.name', 'Tests']);
+		fs.mkdirSync(path.join(directory, 'src'), { recursive: true });
+		fs.writeFileSync(
+			path.join(directory, 'src', 'feature.ts'),
+			'export const feature = 1;\n',
+		);
+		git(directory, ['add', '.']);
+		git(directory, ['commit', '-m', 'seed']);
+		fs.appendFileSync(
+			path.join(directory, '.git', 'info', 'exclude'),
+			'\n.swarm/\n',
+		);
+		await writeApprovedPlan(directory, [
+			{ id: '1.1', files: ['src/feature.ts'] },
+		]);
+		registerCoderDispatchStaleTtl(directory, GuardrailsConfigSchema.parse({}), {
+			toolCallsTracked: true,
+		});
+	}, TIMEOUT_MS);
+
+	afterEach(async () => {
+		settlementInternals.now = realNow;
+		resetSwarmState();
+		settlementInternals.liveDispatches.clear();
+		settlementInternals.staleTtlByRoot.clear();
+		await flushScopeBindingMaintenance(directory);
+		cleanup();
+		safeRmRecursive(directory);
+	});
+
+	test(
+		'a 70-minute call that completes successfully keeps the claim for the 60-minute quiet period after it returns',
+		async () => {
+			await claim();
+			expect(settlementInternals.resolveDispatchStaleTtlMs(directory)).toBe(
+				120 * MIN,
+			);
+			await coderCall(recordedMs, recordedMs + 70 * MIN, {
+				title: 'Result',
+				output: 'success',
+				metadata: {},
+			});
+			// Guardrails' own idle clock is the completion, not the start.
+			expect(getActiveWindow('coder-1')?.lastSuccessTimeMs).toBe(
+				recordedMs + 70 * MIN,
+			);
+			expect(swarmState.agentSessions.get('coder-1')?.lastToolCallTime).toBe(
+				recordedMs,
+			);
+
+			// Past the 2 h TTL, 59 min after the completion: vetoed.
+			nowMs = recordedMs + 129 * MIN;
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				"coder session coder-1 (not necessarily this task's coder) was active 59 min ago",
+			);
+			expect(walState()).toBe('DISPATCHED');
+			const entry = await listed();
+			expect(entry?.staleInProcessClaim).toBe(false);
+			expect(entry?.staleReclaimVeto).toContain(
+				"coder session coder-1 (not necessarily this task's coder) was active 59 min ago",
+			);
+
+			// 60 min after the completion: reclaimed.
+			nowMs = recordedMs + 130 * MIN;
+			expect((await listed())?.staleInProcessClaim).toBe(true);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'a call that completes with a failure does not refresh activity, as it does not refresh guardrails idle time',
+		async () => {
+			await claim();
+			await coderCall(recordedMs, recordedMs + 70 * MIN, {
+				title: 'Result',
+				output: null as unknown as string,
+				metadata: {},
+			});
+			expect(getActiveWindow('coder-1')?.lastSuccessTimeMs).toBe(recordedMs);
+			nowMs = recordedMs + 129 * MIN;
+			expect((await listed())?.staleInProcessClaim).toBe(true);
+			await recoverCoderSettlement(directory, '1.1');
+			expect(walState()).toBe('COMMITTED');
+		},
+		TIMEOUT_MS,
+	);
+});

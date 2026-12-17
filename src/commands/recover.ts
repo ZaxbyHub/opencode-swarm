@@ -188,10 +188,13 @@ function renderStageARepairOutcome(outcome: StageARepairOutcome): string {
  * / CODER_DISPATCH_IN_PROGRESS and internal sinks (update_task_status, /swarm
  * close) are paused too. Safe mode recovers settlements whose owning process
  * is gone, and reclaims (when this run reaches them — there is no timer)
- * in-process claims older than the stale-claim TTL (#4199: coder
- * max_duration_minutes + 30 min, at least 2 h, from the guardrails config
- * plugin init registered; disabled when that limit is 0, guardrails are off,
- * agent_activity is off, or no TTL was registered for the project) unless
+ * in-process claims older than the stale-claim TTL (#4199: the longest coder
+ * max_duration_minutes + 30 min of any project or worktree lane registered
+ * in this process, at least 2 h, from the guardrails config each plugin init
+ * registered; disabled for every claim when that limit is 0, guardrails are
+ * off or agent_activity is off in ANY registered project or lane, when a
+ * registration in this process failed, or when no TTL is registered for the
+ * claim's project, e.g. after eviction at the 256-registration cap) unless
  * a coder session in this process is still active (the liveness guard,
  * #4200 review R1); --force additionally releases ownership
  * keys still held by THIS process (an operator assertion that no dispatch is

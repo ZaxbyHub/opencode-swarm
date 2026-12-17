@@ -328,8 +328,10 @@ guard, so the session cannot progress on its own.
   are disabled or `hooks.agent_activity` is off in any of them — see
   `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
   self-heal both cases via `update_task_status`.
-- `/swarm recover <task_id> --force` — additionally releases younger ownership
-  keys still held by the current process. Only use when no coder dispatch is
+- `/swarm recover <task_id> --force` — additionally releases every other
+  ownership key still held by the current process: one younger than the
+  stale-claim TTL, one past it whose reclaim the liveness guard vetoed, and
+  one whose automatic reclaim is disabled. Only use when no coder dispatch is
   genuinely still running: a still-running dispatch's late completion
   records nothing (see `docs/coder-settlement-recovery.md`), and changes it
   made after the recovery are not attributed to the task.

@@ -102,8 +102,9 @@ The claim is now reclaimed without `--force` when two checks pass:
   older than the stale-claim TTL: the longest TTL registered by any project
   or worktree lane loaded in this process (see below).
 - **Liveness guard:** no coder session in this OpenCode process has a tool
-  call in flight younger than that TTL, or any activity (a tool
-  call or an agent message) within the liveness quiet period: the longest
+  call in flight younger than that TTL, or any activity (a tool call
+  starting, a tool call completing successfully, or an agent message)
+  within the liveness quiet period: the longest
   coder `idle_timeout_minutes` (60 minutes by default) of every project and
   worktree lane loaded in this process, at least 30 minutes. A worktree
   lane is its own plugin instance and its coders run under the lane's
@@ -219,7 +220,8 @@ task: any tool call that names the task (a dispatch retry,
   claims a coder dispatch); a dropped project's own claims then have no
   automatic reclaim. Its TTL, its quiet period and any "off" setting carry
   over to the newcomer's registration, so dropping it never loosens the
-  reclaim for the others.
+  reclaim for the others. If every registration holds a claim, the oldest
+  is dropped anyway and its claims fall back to `--force`.
 - If any config file, project or user-level, exists but cannot be loaded
   (unreadable, not a regular file, over 100 KB, invalid JSON, or not a JSON
   object), the loader resets the whole `guardrails` block to the defaults

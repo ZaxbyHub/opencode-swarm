@@ -14,8 +14,9 @@ Fixes #4199. Two linked wedges are closed.
     audited as `stale-reaped` with `reason: "max-age"`, the child and parent
     session ids, `receivedAt` and `attempts`.
 - Below capacity, nothing is reaped by age. Entries whose apply attempts are
-  exhausted are kept, because they may still be the only replay copy of a live
-  completion.
+  exhausted are never reaped for being exhausted, because they may still be
+  the only replay copy of a live completion; at capacity, one parked more
+  than 24 hours away is reaped like any other.
 
 **A lost coder completion no longer blocks its task until someone runs
 `/swarm recover --force`.**
@@ -48,7 +49,8 @@ Fixes #4199. Two linked wedges are closed.
   settings keep counting until OpenCode restarts, even after that project or
   lane is closed; at the 256-registration cap the oldest registration whose
   project holds no live claim is dropped and its settings carry over to a
-  newer one. A lane whose plugin init never registered has no hooks, so
+  newer one (if every registration holds a claim, the oldest is dropped and
+  its claims fall back to `--force`). A lane whose plugin init never registered has no hooks, so
   its coder is invisible to both the guard and the reclaim policy.
 - A completion that arrives after the reclaim (or after `--force`) records
   nothing; the settlement stays as recovered. It silently replays, or fails

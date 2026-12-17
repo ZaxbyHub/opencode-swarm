@@ -114,18 +114,24 @@ describe('stale-claim TTL registry: recency, module copies, failure log (#4200 t
 		console.warn = (...args: unknown[]) => {
 			lines.push(args.map(String).join(' '));
 		};
+		const dir = fixtureRoot('swarm4200-r13-failed-');
 		try {
 			expect(
 				registerCoderDispatchStaleTtl(undefined as never, parsed(240)),
 			).toBeNull();
+			// A string directory whose guardrails cannot be read: the log names it.
+			expect(registerCoderDispatchStaleTtl(dir, null as never)).toBeNull();
 		} finally {
 			console.warn = realWarn;
 			if (savedDebug === undefined) delete process.env.OPENCODE_SWARM_DEBUG;
 			else process.env.OPENCODE_SWARM_DEBUG = savedDebug;
 		}
-		expect(lines).toHaveLength(1);
+		expect(lines).toHaveLength(2);
 		expect(lines[0]).toContain(
-			'[coder-settlement] stale-claim TTL not registered; automatic reclaim disabled for every claim in this process:',
+			'[coder-settlement] stale-claim TTL not registered for an invalid (undefined) directory; automatic reclaim disabled for every claim in this process:',
+		);
+		expect(lines[1]).toContain(
+			`[coder-settlement] stale-claim TTL not registered for ${JSON.stringify(dir)}; automatic reclaim disabled for every claim in this process:`,
 		);
 		expect([...settlementInternals.staleTtlByRoot.keys()]).toEqual([
 			'\u0000registration-failed',

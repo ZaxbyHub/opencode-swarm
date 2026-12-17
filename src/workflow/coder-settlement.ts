@@ -30,7 +30,11 @@ import { validateSwarmPath } from '../hooks/utils.js';
 import { tryAcquireLock } from '../parallel/file-locks.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity.js';
 import { advisoryWarn } from '../services/warning-buffer.js';
-import { type AgentSessionState, swarmState } from '../state.js';
+import {
+	type AgentSessionState,
+	getActiveWindow,
+	swarmState,
+} from '../state.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
@@ -349,7 +353,11 @@ export function registerCoderDispatchStaleTtl(
 			// The map itself is unusable; nothing more can be recorded.
 		}
 		logger.warn(
-			`[coder-settlement] stale-claim TTL not registered; automatic reclaim disabled for every claim in this process: ${
+			`[coder-settlement] stale-claim TTL not registered for ${
+				typeof directory === 'string'
+					? JSON.stringify(directory)
+					: `an invalid (${typeof directory}) directory`
+			}; automatic reclaim disabled for every claim in this process: ${
 				error instanceof Error ? error.message : String(error)
 			}`,
 		);
@@ -542,11 +550,23 @@ function isCoderSession(
  * the first coder session in this process that has a tool call in flight
  * (agent-activity's `activeToolCalls`: set at tool.execute.before, cleared
  * at .after) which started less than `inFlightWindowMs` ago, or whose last
- * activity (`lastToolCallTime`, refreshed on every coder tool call by
- * guardrails tool-before, or `lastAgentEventTime`, refreshed on
- * chat.message) is within `quietMs` (the longest quiet period registered
+ * activity is within `quietMs` (the longest quiet period registered
  * by any root in this process, see resolveStaleClaimPolicy and
- * computeCoderLivenessQuietMs); `null` when there is none.
+ * computeCoderLivenessQuietMs); `null` when there is none. Activity is
+ * the newest of three stamps:
+ * - `lastToolCallTime`, set by every ensureAgentSession call: guardrails
+ *   tool-before at the START of each tool call, and a named-agent
+ *   chat.message (delegation-tracker);
+ * - `lastAgentEventTime`, set by an agent-less chat.message
+ *   (delegation-tracker updateAgentEventTime) and when ensureAgentSession
+ *   changes the session's agent, not by every chat.message;
+ * - the active guardrails invocation window's `lastSuccessTimeMs` (#4200
+ *   round 13), the clock guardrails' own idle timeout reads: set when the
+ *   window begins and on every successful tool completion (guardrails
+ *   toolAfter). Without it, a coder whose long call has just returned is
+ *   invisible to both arms until its next call, while guardrails still
+ *   treats it as live.
+ * Snapshot rehydration resets all three to the rehydration instant.
  *
  * - Every project counts (#4200 round 5): a worktree-lane coder session is
  *   keyed to its lane path, so a project filter would drop it.
@@ -569,8 +589,8 @@ function isCoderSession(
  *   agent-activity's toolBefore registers the call (#4200 round 8), so the
  *   triggering call cannot veto its own reclaim through the in-flight arm.
  *   A dispatching session with coder history still vetoes through the
- *   recency arm while it was active within the quiet period (every turn's
- *   chat.message refreshes its stamps), and through any other call of it
+ *   recency arm while it was active within the quiet period (each turn's
+ *   chat.message refreshes one of its stamps), and through any other call of it
  *   still in flight, until the TTL or --force.
  * - `inFlightWindowMs` is the claim's stale TTL, the longest one registered
  *   in this process (resolveStaleClaimPolicy): toolAfter is the only
@@ -621,9 +641,14 @@ function findLiveCoderActivity(
 		}
 		for (const [sessionId, session] of swarmState.agentSessions) {
 			if (!isCoderSession(sessionId, session)) continue;
+			// #4200 round 13: lastToolCallTime is stamped when a call STARTS;
+			// guardrails measures idle from the active invocation window's last
+			// successful completion, so a coder whose long call just returned
+			// is live to guardrails and must be live here too.
 			const lastActivity = newestFiniteStamp(
 				session.lastToolCallTime,
 				session.lastAgentEventTime,
+				getActiveWindow(sessionId)?.lastSuccessTimeMs,
 			);
 			if (nowMs - lastActivity < quietMs) {
 				return {

@@ -1475,7 +1475,9 @@ project or worktree lane loaded there sets it. Each worktree-lane dispatch
 registers its own lane's settings, and its settings keep counting until
 OpenCode restarts, even after that project or lane is closed; at the
 256-registration cap the oldest registration whose project holds no live
-claim is dropped and its settings carry over to a newer one. A lane whose
+claim is dropped and its settings carry over to a newer one (if every
+registration holds a claim, the oldest is dropped and its claims fall back
+to `--force`). A lane whose
 plugin init never registered has no hooks, so its coder is invisible to both
 the guard and the reclaim policy. `idle_timeout_minutes` has no disabled value (the schema
 requires 5 to 240); a coder idle timeout that is not a positive finite
