@@ -21,6 +21,10 @@ import {
 	_internals as isolationInternals,
 	resetStandardWorktreeIsolationState,
 } from '../../../src/hooks/delegation-gate/worktree-isolation';
+import {
+	deleteStoredInputArgs,
+	setStoredInputArgs,
+} from '../../../src/hooks/guardrails/stored-input-args';
 import { hydrationProjectKey } from '../../../src/session/hydration-ownership';
 import {
 	ensureAgentSession,
@@ -79,6 +83,8 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 	let cleanup = (): void => {};
 	/** The injected settlement clock: the claim is just past the TTL. */
 	let nowMs = 0;
+	let hook: ReturnType<typeof createDelegationGateHook>;
+	let laneArgs: Record<string, unknown> = {};
 
 	const claimHeld = (): boolean =>
 		settlementInternals.liveDispatches.has(
@@ -165,10 +171,12 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 					'TASK: 1.1\nFILE: src/feature.ts\nACCEPTANCE: feature is implemented and verified',
 			} as Record<string, unknown>,
 		};
-		await createDelegationGateHook(config, directory).toolBefore(
+		hook = createDelegationGateHook(config, directory);
+		await hook.toolBefore(
 			{ tool: 'Task', sessionID: 'parent', callID: 'lane-call' },
 			output,
 		);
+		laneArgs = output.args;
 		// The dispatch really went into the lane.
 		expect(output.args.task_id).toBe(LANE_CHILD);
 		nowMs = Date.parse(String(walJson(directory).recordedAt)) + TTL_MS + MIN;
@@ -180,6 +188,7 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 	});
 
 	afterEach(() => {
+		deleteStoredInputArgs('lane-call');
 		settlementInternals.now = realNow;
 		settlementInternals.resolveDispatchStaleTtlMs = realResolveTtl;
 		isolationInternals.provisionWorktree = realProvision;
@@ -254,5 +263,38 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 				.split('\n')
 				.filter((line) => line.includes('"stale-ttl"')),
 		).toHaveLength(1);
+		// The lane coder was still running after all and now completes.
+		setStoredInputArgs('lane-call', { ...laneArgs });
+		let late = '';
+		try {
+			await hook.toolAfter(
+				{ tool: 'Task', sessionID: 'parent', callID: 'lane-call' },
+				{ state: 'completed', output: 'implemented feature' },
+			);
+		} catch (error) {
+			late = error instanceof Error ? error.message : String(error);
+		}
+		const advisories =
+			ensureAgentSession('parent', 'architect', directory)
+				.pendingAdvisoryMessages ?? [];
+		// Recovery already merged and removed the lane, so the completion
+		// cannot attribute its changes; it records nothing and says so.
+		expect(late).toStartWith('CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN:');
+		expect(walJson(directory)).toMatchObject({
+			state: 'COMMITTED',
+			accepted: false,
+		});
+		expect(
+			advisories.filter((message) =>
+				message.startsWith(
+					'CODER_SETTLEMENT_ALREADY_SETTLED: task 1.1 dispatch lane-call failed to settle (CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN:',
+				),
+			),
+		).toHaveLength(1);
+		expect(
+			advisories.some((message) =>
+				message.includes('CODER_SETTLEMENT_DURABILITY_FAILURE'),
+			),
+		).toBe(false);
 	});
 });

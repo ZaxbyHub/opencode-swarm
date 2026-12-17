@@ -240,6 +240,37 @@ describe('stale-ttl reclaim: late completion and veto identity (#4200 round 6)',
 		).toBe(false);
 	});
 
+	test('a late completion after the task was dispatched again is refused as WAL_REPLACED and says nothing is fenced', async () => {
+		await recoverCoderSettlement(directory, '1.1');
+		await hook.toolBefore(
+			{ tool: 'Task', sessionID: 'parent', callID: 'again' },
+			{ args: { ...CODER_ARGS } },
+		);
+		expect(walJson(directory)).toMatchObject({
+			transitionId: 'coder:again',
+			state: 'DISPATCHED',
+		});
+		const { error, advisories } = await lateCompletion();
+		expect(error).toBe('CODER_SETTLEMENT_WAL_REPLACED');
+		expect(walJson(directory)).toMatchObject({
+			transitionId: 'coder:again',
+			state: 'DISPATCHED',
+		});
+		expect(
+			advisories.filter((message) =>
+				message.startsWith(
+					'CODER_SETTLEMENT_ALREADY_SETTLED: task 1.1 dispatch late failed to settle (CODER_SETTLEMENT_WAL_REPLACED), but its settlement WAL now belongs to transition coder:again (state DISPATCHED)',
+				),
+			),
+		).toHaveLength(1);
+		expect(
+			advisories.some((message) =>
+				message.includes('CODER_SETTLEMENT_DURABILITY_FAILURE'),
+			),
+		).toBe(false);
+		deleteStoredInputArgs('again');
+	});
+
 	test('a settle that fails while the WAL is still in flight for the call keeps the durability advisory', async () => {
 		// PREPARED with the opposite outcome: the settle refuses with the same
 		// code, but the WAL is not settled, so the output really is fenced.

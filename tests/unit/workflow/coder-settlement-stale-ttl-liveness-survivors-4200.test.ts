@@ -4,10 +4,10 @@
  * agentRole recording. No WAL, no git, no real clock: the settlement clock
  * is injected.
  *
- * Round 6 made a recorded agentRole win over the session (F6). That is why
- * the hook must record NO role for a session it does not know (H4): a
- * defaulted role would decide the guard's answer instead of the
- * unknown-session fallback.
+ * Round 6 made a recorded agentRole win over the session (F6). The H4 pin
+ * protects the hook's output (no role is recorded for a session it does not
+ * know), not the guard's outcome: an unknown session vetoes either way,
+ * through the unknown-session fallback or a recorded coder role.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import type { PluginConfig } from '../../../src/config';
