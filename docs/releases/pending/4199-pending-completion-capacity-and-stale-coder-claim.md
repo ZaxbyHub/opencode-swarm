@@ -40,9 +40,12 @@ Fixes #4199. Two linked wedges are closed.
   nothing; the settlement stays as recovered. It silently replays, or fails
   with `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`,
   `CODER_SETTLEMENT_WAL_REPLACED` or `CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN`
-  (a worktree lane's checkout is already removed). The architect then gets a
-  new `CODER_SETTLEMENT_ALREADY_SETTLED` advisory instead of the misleading
-  `CODER_SETTLEMENT_DURABILITY_FAILURE` "remains fenced" one. Changes made
+  (a worktree lane's checkout is already removed). A failed late completion
+  gets a new `CODER_SETTLEMENT_ALREADY_SETTLED` advisory instead of the
+  misleading `CODER_SETTLEMENT_DURABILITY_FAILURE` "remains fenced" one; a
+  replay gets none. If the recovery aborted the settlement (a dirty or
+  non-git launch baseline), the completion gets `CODER_SETTLEMENT_ABORTED`,
+  as any completion of an aborted settlement does. Changes made
   after the reclaim are not attributed to the task, or, if the task was
   dispatched again, may be attributed to that new dispatch.
 - Automatic reclaim is **off** in these cases, and only `--force` releases

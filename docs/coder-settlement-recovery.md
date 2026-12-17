@@ -153,9 +153,13 @@ task: any tool call that names the task (a dispatch retry,
 
   A failed late completion gets the `CODER_SETTLEMENT_ALREADY_SETTLED`
   advisory instead of `CODER_SETTLEMENT_DURABILITY_FAILURE`, because nothing
-  is fenced. Changes the coder made after the recovery are not attributed to
-  the task; if the task was dispatched again, they may instead be attributed
-  to that new dispatch. Review the working tree before continuing.
+  is fenced; a replay gets no advisory. If the recovery aborted the
+  settlement instead (a launch baseline that was dirty or had no git
+  history), the completion gets `CODER_SETTLEMENT_ABORTED`, as any
+  completion of an aborted settlement does. Changes the coder made after the
+  recovery are not attributed to the task; if the task was dispatched again,
+  they may instead be attributed to that new dispatch. Review the working
+  tree before continuing.
 - An activity timestamp that is not a finite number is ignored, so it can
   neither keep a claim forever nor hide a valid recent timestamp.
 - The guard can keep a claim longer than needed. The main case is
