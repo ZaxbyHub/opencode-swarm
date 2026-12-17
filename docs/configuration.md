@@ -1462,11 +1462,15 @@ in-process coder dispatch claim is reclaimed without `--force`, by the next
 recovery of that task, once its settlement record is older than the longest
 coder-role `max_duration_minutes` plus 30 minutes (at least 2 hours), and no
 coder session in that process has a tool call in flight that started less
-than one claim TTL ago, or activity in the last 30 minutes. Setting any coder-role `max_duration_minutes` to `0`,
+than one claim TTL ago, or activity within the liveness quiet period: the
+longest coder-role `idle_timeout_minutes` (60 by default), at least 30
+minutes, so a coder that guardrails still treats as live is never reclaimed.
+Setting any coder-role `max_duration_minutes` to `0`,
 `guardrails.enabled` to `false`, or `hooks.agent_activity` to `false` turns
 that reclaim off. Like the duration limit itself, the value is
-taken from the config loaded at plugin startup; editing the file mid-session
-changes neither until OpenCode restarts. See
+taken from the config loaded at plugin startup (both the TTL and the quiet
+period); editing the file mid-session changes neither until OpenCode
+restarts. See
 `docs/coder-settlement-recovery.md`.
 
 The built-in per-role limits:

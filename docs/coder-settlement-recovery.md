@@ -102,7 +102,11 @@ The claim is now reclaimed without `--force` when two checks pass:
   older than the stale-claim TTL.
 - **Liveness guard:** no coder session in this OpenCode process has a tool
   call in flight that started less than one TTL ago, or any activity (a tool
-  call or an agent message) in the last 30 minutes. The WAL names the
+  call or an agent message) within the liveness quiet period: the longest
+  coder `idle_timeout_minutes` (60 minutes by default), at least 30
+  minutes. A coder that guardrails still treats as live (quiet for less
+  than its idle timeout, for example during a provider backoff or a long
+  generation) is therefore never reclaimed. The WAL names the
   dispatching session, not the coder's own session, so any live coder
   session keeps the claim, whatever project it is registered under: a
   worktree-lane coder is registered under its lane path. A kept claim fails
@@ -166,22 +170,26 @@ task: any tool call that names the task (a dispatch retry,
   parallelization: a sibling task's lane coder in the same project keeps
   this task's claim, because the guard cannot tell whose coder a session is.
   The claim is then reclaimed only once every coder session in the process
-  has been quiet for 30 minutes (and no coder tool call younger than one TTL
-  is in flight). A coder of an unrelated project, or a restored snapshot
+  has been quiet for the quiet period (and no coder tool call younger than
+  one TTL is in flight). That window grows with `idle_timeout_minutes`, up
+  to 240 minutes. A coder of an unrelated project, or a restored snapshot
   (which counts every restored session as just active), does the same. When
   the session the message names belongs to another task, `/swarm recover
   <task-id> --force` is the correct release.
 - For recent activity, a session counts as a coder session when its current
   agent is a coder, or when it ran a coder before (its invocation history),
-  but the history counts only while the session has been active in the last
-  30 minutes. For a tool call in flight, the history counts however quiet
+  but the history counts only while the session has been active within
+  the quiet period. For a tool call in flight, the history counts however quiet
   the session is, because one TTL already bounds the call. A session that
   once ran a coder therefore keeps a claim while any of its tool calls is in
   flight, and `--force` is the release when that session is not this task's
   coder.
-- The TTL is computed once, at plugin startup, from the same parsed
-  guardrails config the duration limit is enforced with. Editing the config
-  file mid-session changes neither until OpenCode restarts.
+- The TTL and the quiet period are computed once, at plugin startup, from
+  the same parsed guardrails config the duration and idle limits are
+  enforced with. Editing the config file mid-session changes neither until
+  OpenCode restarts. A re-initialised plugin in the same process keeps the
+  longer TTL and the longer quiet period (or no reclaim at all, if either
+  registration turned it off).
 - If any config file, project or user-level, exists but cannot be loaded
   (unreadable, not a regular file, over 100 KB, invalid JSON, or not a JSON
   object), the loader resets the whole `guardrails` block to the defaults
@@ -203,7 +211,8 @@ task: any tool call that names the task (a dispatch retry,
 - A claim owned by another live process is never reclaimed.
 
 If a reclaimed coder was in fact still running (for example, silent for
-more than 30 minutes with tool-call tracking unable to see it), its late
+longer than the quiet period with tool-call tracking unable to see it), its
+late
 completion records nothing (see the outcomes above), exactly as after
 `--force`. Raise the coder `max_duration_minutes`, or set it to `0`, if your
 coders legitimately run longer than the TTL.

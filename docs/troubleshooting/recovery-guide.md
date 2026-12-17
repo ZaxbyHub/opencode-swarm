@@ -321,7 +321,8 @@ guard, so the session cannot progress on its own.
   `max_duration_minutes` plus 30 minutes, at least 2 hours, from the config
   loaded at plugin startup; kept while a coder session in this process has
   a tool call in flight that started less than one claim TTL ago, or
-  activity in the last 30 minutes; off when that
+  activity within the liveness quiet period, the longest coder
+  `idle_timeout_minutes` and at least 30 minutes; off when that
   limit is `0`, guardrails are disabled or `hooks.agent_activity` is off — see
   `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
   self-heal both cases via `update_task_status`.

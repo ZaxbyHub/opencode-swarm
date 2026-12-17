@@ -118,7 +118,7 @@ export function classifySettlementWalState(
 					? 'stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off, hooks.agent_activity is off, or the plugin registered no stale-claim TTL for this project'
 					: entry.staleReclaimVeto !== undefined
 						? `the WAL is past the ${Math.round(entry.inProcessClaimTtlMs / 60_000)}-minute stale-claim TTL, but the reclaim is vetoed: ${entry.staleReclaimVeto}`
-						: `the next recovery of this task reclaims it without --force once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes`
+						: `the next recovery of this task reclaims it without --force once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes, at least 30 minutes)`
 			})`,
 			suggestedNextCommand: `wait for the dispatch to settle, or re-run /swarm recover ${entry.taskId} --force only if this task's coder is not genuinely running`,
 		};

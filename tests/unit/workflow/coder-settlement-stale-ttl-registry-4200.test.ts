@@ -334,3 +334,43 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 		});
 	});
 });
+
+describe('liveness quiet period registry (#4200 round 10)', () => {
+	const quietOf = (minutes: number) =>
+		GuardrailsConfigSchema.parse({
+			profiles: { coder: { idle_timeout_minutes: minutes } },
+		});
+	const quiet = settlementInternals.resolveLivenessQuietMs;
+	beforeEach(() => settlementInternals.staleTtlByRoot.clear());
+	afterEach(() => {
+		settlementInternals.staleTtlByRoot.clear();
+		for (const dir of fixtureRoots.splice(0)) safeRmRecursive(dir);
+	});
+
+	test('a registered root resolves its own quiet period; an unregistered root the 30-minute floor', () => {
+		const dir = fixtureRoot('swarm4200-r10-quiet-');
+		expect(quiet(dir)).toBe(30 * MIN);
+		registerCoderDispatchStaleTtl(dir, GuardrailsConfigSchema.parse({}));
+		expect(quiet(dir)).toBe(60 * MIN);
+	});
+
+	test('a re-init keeps the longer quiet period, in either order', () => {
+		const up = fixtureRoot('swarm4200-r10-up-');
+		registerCoderDispatchStaleTtl(up, quietOf(60));
+		registerCoderDispatchStaleTtl(up, quietOf(120));
+		expect(quiet(up)).toBe(120 * MIN);
+		const down = fixtureRoot('swarm4200-r10-down-');
+		registerCoderDispatchStaleTtl(down, quietOf(120));
+		registerCoderDispatchStaleTtl(down, quietOf(60));
+		expect(quiet(down)).toBe(120 * MIN);
+	});
+
+	test('a disabled registration still keeps the longer quiet period for a later one', () => {
+		const dir = fixtureRoot('swarm4200-r10-off-');
+		registerCoderDispatchStaleTtl(dir, quietOf(200), {
+			toolCallsTracked: false,
+		});
+		expect(registerCoderDispatchStaleTtl(dir, quietOf(60))).toBeNull();
+		expect(quiet(dir)).toBe(200 * MIN);
+	});
+});

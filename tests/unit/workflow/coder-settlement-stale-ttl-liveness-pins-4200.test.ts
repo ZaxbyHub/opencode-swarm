@@ -312,20 +312,18 @@ describe('stale-ttl liveness veto: survivor pins (#4200 round 4)', () => {
 describe('describeLiveCoderActivity rounding and clamping (#4200 round 4)', () => {
 	test('minutes round to nearest, so 90 s reads 2 min (kills C1: floor)', () => {
 		expect(
-			describeLiveCoderActivity({
-				sessionId: 's',
-				reason: 'recent-activity',
-				sinceMs: 90_000,
-			}),
+			describeLiveCoderActivity(
+				{ sessionId: 's', reason: 'recent-activity', sinceMs: 90_000 },
+				CODER_LIVENESS_QUIET_MS,
+			),
 		).toBe(
 			"coder session s (not necessarily this task's coder) was active 2 min ago (the veto lifts once no coder session in this process has been active for 30 minutes)",
 		);
 		expect(
-			describeLiveCoderActivity({
-				sessionId: 's',
-				reason: 'tool-call-in-flight',
-				sinceMs: 90_000,
-			}),
+			describeLiveCoderActivity(
+				{ sessionId: 's', reason: 'tool-call-in-flight', sinceMs: 90_000 },
+				CODER_LIVENESS_QUIET_MS,
+			),
 		).toBe(
 			"coder session s (not necessarily this task's coder) has a tool call in flight (started 2 min ago); the veto lifts when that call ends and no coder session is then active for 30 minutes, or once the call is older than the stale-claim TTL",
 		);
@@ -333,18 +331,16 @@ describe('describeLiveCoderActivity rounding and clamping (#4200 round 4)', () =
 
 	test('a negative age (clock skew) clamps to 0 min (kills C2: clamp dropped)', () => {
 		expect(
-			describeLiveCoderActivity({
-				sessionId: 's',
-				reason: 'recent-activity',
-				sinceMs: -5 * MIN,
-			}),
+			describeLiveCoderActivity(
+				{ sessionId: 's', reason: 'recent-activity', sinceMs: -5 * MIN },
+				CODER_LIVENESS_QUIET_MS,
+			),
 		).toContain('was active 0 min ago');
 		expect(
-			describeLiveCoderActivity({
-				sessionId: 's',
-				reason: 'tool-call-in-flight',
-				sinceMs: -5 * MIN,
-			}),
+			describeLiveCoderActivity(
+				{ sessionId: 's', reason: 'tool-call-in-flight', sinceMs: -5 * MIN },
+				CODER_LIVENESS_QUIET_MS,
+			),
 		).toContain('started 0 min ago');
 	});
 });
@@ -393,7 +389,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 			null,
 		);
 		expect(status.explanation).toContain(
-			'and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes',
+			'and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes, at least 30 minutes)',
 		);
 	});
 
@@ -401,7 +397,7 @@ describe('toolCallsTracked merge and wording surfaces (#4200 round 4)', () => {
 		const details =
 			(COMMAND_REGISTRY.recover as { details?: string }).details ?? '';
 		expect(details).toContain(
-			"disabled when that limit is 0, guardrails are off or agent_activity is off; kept while a coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity in the last 30 minutes (any coder session, not only this task's);",
+			"disabled when that limit is 0, guardrails are off or agent_activity is off; kept while a coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes, at least 30 minutes; any coder session, not only this task's);",
 		);
 	});
 });

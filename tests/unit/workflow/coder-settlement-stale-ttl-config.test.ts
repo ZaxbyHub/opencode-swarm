@@ -39,6 +39,59 @@ function guardrails(raw: Record<string, unknown>) {
 	return GuardrailsConfigSchema.parse(raw);
 }
 
+describe('liveness quiet period (pure derivation, #4200 round 10)', () => {
+	const quiet = (raw: Record<string, unknown>) =>
+		settlementInternals.computeCoderLivenessQuietMs(guardrails(raw));
+
+	test('schema defaults: the coder idle timeout (60 min)', () => {
+		expect(guardrails({}).idle_timeout_minutes).toBe(60);
+		expect(quiet({})).toBe(60 * MIN);
+	});
+
+	test('a coder idle timeout of 120 gives 120; of 10 gives the 30-minute floor', () => {
+		expect(quiet({ profiles: { coder: { idle_timeout_minutes: 120 } } })).toBe(
+			120 * MIN,
+		);
+		expect(quiet({ profiles: { coder: { idle_timeout_minutes: 10 } } })).toBe(
+			30 * MIN,
+		);
+	});
+
+	test('the coder profile wins over the base; the longest coder variant counts; other roles do not', () => {
+		expect(
+			quiet({
+				idle_timeout_minutes: 90,
+				profiles: { coder: { idle_timeout_minutes: 10 } },
+			}),
+		).toBe(30 * MIN);
+		expect(
+			quiet({ profiles: { mega_coder: { idle_timeout_minutes: 150 } } }),
+		).toBe(150 * MIN);
+		expect(
+			quiet({ profiles: { reviewer: { idle_timeout_minutes: 200 } } }),
+		).toBe(60 * MIN);
+	});
+
+	test('a non-positive or non-finite idle timeout (hand-built config only) turns automatic reclaim off', () => {
+		const handBuilt = { ...guardrails({}), idle_timeout_minutes: Number.NaN };
+		expect(
+			settlementInternals.computeCoderLivenessQuietMs(handBuilt),
+		).toBeNull();
+		const directory = createSafeTestDir('quiet-invalid-4200-');
+		try {
+			expect(
+				registerCoderDispatchStaleTtl(directory.dir, handBuilt),
+			).toBeNull();
+			expect(
+				settlementInternals.resolveDispatchStaleTtlMs(directory.dir),
+			).toBeNull();
+		} finally {
+			settlementInternals.staleTtlByRoot.clear();
+			directory.cleanup();
+		}
+	});
+});
+
 describe('computeCoderDispatchStaleTtlMs (pure derivation)', () => {
 	test('constants: 2 h floor, 30 min margin', () => {
 		expect(CODER_DISPATCH_STALE_TTL_FLOOR_MS).toBe(2 * HOUR);

@@ -28,7 +28,10 @@ Fixes #4199. Two linked wedges are closed.
     45-minute coder limit);
   - no coder session in that OpenCode process, including a worktree-lane
     coder, has a tool call in flight that started less than one TTL ago, or
-    any activity in the last 30 minutes. This liveness guard matters because
+    any activity within the liveness quiet period: the longest coder
+    `guardrails` `idle_timeout_minutes` (60 minutes by default), at least 30
+    minutes, so a coder that guardrails still treats as live is never
+    reclaimed. This liveness guard matters because
     the duration limit restarts with each invocation window and is checked
     only at the next tool call, so it does not bound a live coder. A claim
     the guard keeps still fails with `CODER_DISPATCH_IN_PROGRESS`, and the
@@ -95,7 +98,13 @@ released. Every later dispatch of that task then failed with
 
 ## Migration
 
-None.
+- An automatic stale-ttl release writes `forced: true` together with
+  `mode: stale-ttl` in its `recovered` audit event. External consumers of
+  `.swarm/events.jsonl` should read `mode` to tell it from an operator
+  `--force`.
+- The `owned_in_process` outcome of stale settlement recovery
+  (`StaleSettlementRecoveryOutcome`) has a new required `staleTtlMs` field.
+  This is a TypeScript-level change for external code that constructs it.
 
 ## Caveats
 
@@ -104,7 +113,8 @@ None.
   reclaim off. Otherwise, such a coder's claim can be reclaimed while it
   runs, and its completion records nothing, exactly as after `--force`.
 - With parallelization, a sibling task's lane coder keeps this task's claim
-  until every coder session in the process has been quiet for 30 minutes.
+  until every coder session in the process has been quiet for the quiet
+  period (up to 240 minutes with the largest `idle_timeout_minutes`).
   When the session the message names belongs to another task, `/swarm
   recover <task-id> --force` is the correct release.
 - The 30-minute margin is a heuristic. The duration limit is checked only at
@@ -113,3 +123,7 @@ None.
 - At capacity, an entry older than 24 hours is reaped even if its delegation
   row is still technically live. This is a deliberate trade-off: keeping the
   entry would refuse every newer completion instead.
+- For up to 24 hours after a wave that fills every pending-completion slot,
+  new captures are still refused with `capacity`, because age is the only
+  reap valve. The coder claim wedge that a refused capture can cause is
+  healed by the stale-TTL reclaim above.
