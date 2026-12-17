@@ -3,6 +3,17 @@
 set -eu
 export LC_ALL=C
 
+# Bounds for a check log. These are FIXED, not configurable: the artifact the
+# relay produces is byte-identical to the artifact the historical post-execution
+# bound produced, and a configurable cap could not keep that identity.
+#
+# LOG_HEAD_CAP is the largest the log file may grow while the child runs (the
+# historical 2 MiB ceiling). LOG_TAIL_CAP is the trailing window the artifact
+# keeps, and LOG_KEEP is the leading window - both are the historical 1 MiB.
+LOG_HEAD_CAP=2097152
+LOG_TAIL_CAP=1048576
+LOG_KEEP=1048576
+
 to_shell_path() {
   case "$(uname -s 2>/dev/null || true)" in
     MINGW* | MSYS* | CYGWIN*) if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; return; fi ;;
@@ -26,8 +37,35 @@ root_real="$(cd "$root" && pwd -P)"
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 . "$script_dir/github-api.sh"
 trace_root_real=""
+# Artifacts of the bounded-log relay. One owner cleans them up: the relay
+# directory (FIFO included), the relay process, and the temporary files.
+REPRO_RELAY_DIR=""
+REPRO_RELAY_PID=""
+REPRO_RELAY_ARTIFACTS=""
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
+
+# Remove every artifact the bounded-log relay can leave behind. Called from
+# the EXIT trap, so a relay that is still running is stopped and its files
+# are removed on every exit path - success, failure, timeout, or signal.
+cleanup_relay_artifacts() {
+  if [ -n "${REPRO_RELAY_PID:-}" ]; then
+    kill -TERM "$REPRO_RELAY_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "$REPRO_RELAY_PID" 2>/dev/null || true
+    wait "$REPRO_RELAY_PID" 2>/dev/null || true
+    REPRO_RELAY_PID=""
+  fi
+  if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
+    # shellcheck disable=SC2086
+    rm -f $REPRO_RELAY_ARTIFACTS 2>/dev/null || true
+    REPRO_RELAY_ARTIFACTS=""
+  fi
+  if [ -n "${REPRO_RELAY_DIR:-}" ]; then
+    rm -rf "$REPRO_RELAY_DIR" 2>/dev/null || true
+    REPRO_RELAY_DIR=""
+  fi
+}
 valid_slug() { case "$1" in ''|*[!a-z0-9-]*) return 1;; *) return 0;; esac; }
 valid_id() {
   local suffix
@@ -396,35 +434,140 @@ close_exclusive_target() {
   exclusive_fd=""
 }
 
-bound_log() {
-  local log="$1" total kept=1048576 omitted temp
-  total="$(wc -c < "$log" | tr -d ' ')"
-  [ "$total" -le 2097152 ] && return
-  temp="$log.truncate.tmp"
-  open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
-  { head -c "$kept" "$log"; printf '\n[... truncated %s bytes ...]\n' "$((total - (kept * 2)))"; tail -c "$kept" "$log"; } >&"$exclusive_fd"
-  close_exclusive_target
-  mv "$temp" "$log"
+# Bounded relay for a check log.
+#
+# The child's output is carried by a FIFO and read here, so the log can be
+# bounded WHILE the child runs instead of only after it finished. The first
+# LOG_HEAD_CAP bytes go into the log through the descriptor the caller opened
+# (the child never inherits it); the trailing LOG_TAIL_CAP bytes are spooled
+# beside it so the published artifact can end with the child's tail. The
+# relay reads to EOF without ever exiting early, so the child never sees a
+# broken pipe (SIGPIPE) and its exit status is never affected by the bound.
+#
+# dd reads one block at a time and reports EOF with an empty block, so the
+# loop ends only after the child closed its output. dd's exit status IS
+# consulted: a read error must never be reported as a clean end of file.
+bounded_relay() {
+  local spool="$1" count_file="$2" chunk="$3"
+  local size room written=0 total=0 kept=0
+  # The spool exists from the start, so measuring it never fails.
+  : > "$spool"
+  while :; do
+    rm -f "$chunk"
+    if ! dd bs=65536 count=1 of="$chunk" 2>/dev/null; then
+      echo "repro-check: the bounded log relay could not read the check output" >&2
+      exit 3
+    fi
+    size="$(wc -c < "$chunk" | tr -d ' ')"
+    if [ "${size:-0}" -eq 0 ]; then break; fi
+    total=$((total + size))
+    # The count is kept current after every block, so it survives a relay
+    # that has to be stopped before it reaches the end of the output.
+    printf '%s\n' "$total" > "$count_file"
+    # Rolling tail: the spool keeps the last LOG_TAIL_CAP bytes of the output.
+    cat "$chunk" >> "$spool"
+    kept="$(wc -c < "$spool" | tr -d ' ')"
+    if [ "$kept" -gt "$LOG_TAIL_CAP" ]; then
+      tail -c "$LOG_TAIL_CAP" "$spool" > "$spool.trim" && mv "$spool.trim" "$spool"
+    fi
+    # Leading window: the log grows to LOG_HEAD_CAP and no further.
+    if [ "$written" -lt "$LOG_HEAD_CAP" ]; then
+      room=$((LOG_HEAD_CAP - written))
+      if [ "$size" -le "$room" ]; then
+        cat "$chunk" >&"$exclusive_fd"
+        written=$((written + size))
+      else
+        head -c "$room" "$chunk" >&"$exclusive_fd"
+        written=$((LOG_HEAD_CAP))
+      fi
+    fi
+  done
+  printf '%s\n' "$total" > "$count_file"
+  rm -f "$chunk" "$spool.trim"
+}
+
+# Publish the bounded log.
+#
+# The artifact is byte-identical to the historical one: an output of at most
+# 2 MiB is published unchanged, and a larger one becomes the first LOG_KEEP
+# bytes, the truncation marker, and the last LOG_TAIL_CAP bytes.
+publish_bounded_log() {
+  local log="$1" temp="$2" spool="$3" count_file="$4"
+  local total truncated
+  total="$(tr -d ' \t\r\n' < "$count_file" 2>/dev/null)"
+  [ -n "$total" ] || total=0
+  if [ "$total" -le "$LOG_HEAD_CAP" ]; then
+    mv "$temp" "$log"
+    return 0
+  fi
+  truncated="$log.truncate.tmp"
+  refuse_nonregular_target "$truncated"
+  {
+    head -c "$LOG_KEEP" "$temp"
+    printf '\n[... truncated %s bytes ...]\n' "$((total - (LOG_KEEP * 2)))"
+    tail -c "$LOG_TAIL_CAP" "$spool"
+  } > "$truncated"
+  mv "$truncated" "$log"
 }
 
 run_one() {
   local cwd="$1" log="$2" seconds="$3"; shift 3
   local status=0 pid started timed=0 waited=0 temp parent
+  local spool count_file chunk fifo relay_dir relay_pid=0 relay_done=0 relay_wait=0
   parent="$(dirname "$log")"
   trace_path_safe "$parent" dir || { echo "repro-check: log parent is missing or unsafe" >&2; exit 2; }
   refuse_nonregular_target "$log"
   temp="$log.run.tmp.$$.$RANDOM"
+  spool="$log.run.spool.$$.$RANDOM"
+  count_file="$log.run.count.$$.$RANDOM"
+  chunk="$log.run.chunk.$$.$RANDOM"
+  relay_dir="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-relay.XXXXXX")"
+  fifo="$relay_dir/relay.fifo"
+  REPRO_RELAY_DIR="$relay_dir"
+  REPRO_RELAY_PID=""
+  REPRO_RELAY_ARTIFACTS="$REPRO_RELAY_ARTIFACTS $temp $spool $count_file $chunk"
+  # The log is opened and validated BEFORE the child runs, so an unsafe log
+  # path fails closed without executing the check. The relay writes through
+  # this descriptor; the child never inherits it.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
+  # The child's output is carried by a FIFO so the relay can bound it while
+  # the child runs. Without one the log would be written unbounded, so fail
+  # closed instead of producing an unbounded artifact.
+  mkfifo_cmd="${REPRO_CHECK_MKFIFO:-mkfifo}"
+  if [ -z "$mkfifo_cmd" ] || ! command -v "$mkfifo_cmd" >/dev/null 2>&1 || ! "$mkfifo_cmd" "$fifo" 2>/dev/null; then
+    echo "repro-check: could not create the bounded relay FIFO; refusing to write an unbounded log" >&2
+    exit 2
+  fi
+  # The relay opens the FIFO for reading first; the parent then opens it for
+  # writing, which completes the rendezvous. The relay is checked for
+  # liveness before the parent blocks on that open, so a relay that died
+  # cannot hang the run.
+  ( bounded_relay "$spool" "$count_file" "$chunk" < "$fifo" ) &
+  relay_pid=$!
+  REPRO_RELAY_PID="$relay_pid"
+  relay_wait=0
+  while [ "$relay_wait" -lt 50 ]; do
+    kill -0 "$relay_pid" 2>/dev/null && break
+    relay_wait=$((relay_wait + 1))
+    sleep 0.1
+  done
+  if ! kill -0 "$relay_pid" 2>/dev/null; then
+    echo "repro-check: the bounded log relay did not start" >&2
+    exit 2
+  fi
+  # The child's output goes to the FIFO. The reserved log descriptor is
+  # closed inside the child so the check can never write the log itself and
+  # bypass the bound.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
-    ( cd "$cwd" && timeout --foreground -k 5 "${seconds}s" "$@" ) >&"$exclusive_fd" 2>&1 || status=$?
+    ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 || status=$?
   else
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && exec setsid "$@" ) >&"$exclusive_fd" 2>&1 &
+      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && exec setsid "$@" ) > "$fifo" 2>&1 &
     else
       set -m
-      ( cd "$cwd" && "$@" ) >&"$exclusive_fd" 2>&1 &
+      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && "$@" ) > "$fifo" 2>&1 &
       set +m
     fi
     pid=$!
@@ -443,11 +586,32 @@ run_one() {
     wait "$pid" 2>/dev/null || status=$?
     [ "$timed" -eq 0 ] || status=124
   fi
+  # The child is gone, so the FIFO has no writer left - unless a descendant
+  # that inherited the write end is still alive. The relay is therefore given
+  # a bounded grace period and then stopped: waiting for an EOF that a
+  # surviving writer will never send could hang the whole run.
+  relay_wait=0
+  while kill -0 "$relay_pid" 2>/dev/null; do
+    relay_wait=$((relay_wait + 1))
+    if [ "$relay_wait" -ge 50 ]; then
+      kill -TERM "$relay_pid" 2>/dev/null || true
+      sleep 0.5
+      kill -KILL "$relay_pid" 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$relay_pid" 2>/dev/null || relay_done=$?
+  REPRO_RELAY_PID=""
   close_exclusive_target
+  if [ "$relay_done" -eq 3 ]; then
+    echo "repro-check: the bounded log relay failed; refusing to publish an incomplete log" >&2
+    exit 2
+  fi
   trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
   refuse_nonregular_target "$log"
-  mv "$temp" "$log"
-  bound_log "$log"
+  publish_bounded_log "$log" "$temp" "$spool" "$count_file"
+  rm -f "$spool" "$count_file" "$chunk"
   printf '%s\n' "$status"
 }
 
@@ -582,7 +746,7 @@ do_run() {
   set_trace_root
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
-  cleanup() { git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
+  cleanup() { git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; cleanup_relay_artifacts; }
   trap cleanup EXIT HUP INT TERM
   git worktree add --detach "$worktree" "$base" >/dev/null 2>&1 || { echo "repro-check: could not create disposable worktree" >&2; exit 2; }
   worktree_real="$(cd "$worktree" 2>/dev/null && pwd -P)" || { echo "repro-check: disposable worktree cannot be resolved" >&2; exit 2; }
