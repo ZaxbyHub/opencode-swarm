@@ -102,9 +102,10 @@ const MAX_LIVE_DISPATCHES = 512;
  *    longest one registered by any project or lane in this process, so is
  *    the TTL (#4200 round 12), and any registration that turned reclaim off
  *    turns it off for every claim (resolveStaleClaimPolicy, #4200 round 11).
- *    Registrations persist until OpenCode restarts, even after that project
- *    or lane is closed, and each worktree-lane dispatch registers its own
- *    lane path. A lane whose plugin init never registered has no hooks, so
+ *    A registration's settings keep counting until OpenCode restarts, even
+ *    after that project or lane is closed (at the MAX_STALE_TTL_ROOTS cap
+ *    the evicted entry's settings fold into the newcomer), and each
+ *    worktree-lane dispatch registers its own lane path. A lane whose plugin init never registered has no hooks, so
  *    its coder is invisible to both the guard and the policy. The main
  *    over-veto is a
  *    sibling: with parallelization, another task's lane coder of the same

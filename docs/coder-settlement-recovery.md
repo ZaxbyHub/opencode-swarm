@@ -207,9 +207,9 @@ task: any tool call that names the task (a dispatch retry,
   longer TTL and the longer quiet period (or no reclaim at all, if either
   registration turned it off).
 - Each project and each worktree-lane dispatch registers its own TTL and
-  quiet period at plugin startup (a lane is its own plugin instance), and a
-  registration persists until OpenCode restarts, even after that project or
-  lane is closed. A lane whose plugin init never registered has no hooks, so
+  quiet period at plugin startup (a lane is its own plugin instance), and its
+  settings keep counting until OpenCode restarts, even after that project or
+  lane is closed (see the 256-registration cap below). A lane whose plugin init never registered has no hooks, so
   its coder is invisible to both the guard and the reclaim policy. A
   registration that fails turns automatic reclaim off for every claim until
   OpenCode restarts.

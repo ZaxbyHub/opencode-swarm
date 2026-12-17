@@ -44,9 +44,11 @@ Fixes #4199. Two linked wedges are closed.
   TTL registered in that process, because a killed coder's call may never
   complete. A single tool call that runs longer than that TTL is therefore
   treated as dead.
-- Each worktree-lane dispatch registers its own lane's guardrails, and every
-  registration persists until OpenCode restarts, even after that project or
-  lane is closed. A lane whose plugin init never registered has no hooks, so
+- Each worktree-lane dispatch registers its own lane's guardrails, and its
+  settings keep counting until OpenCode restarts, even after that project or
+  lane is closed; at the 256-registration cap the oldest registration whose
+  project holds no live claim is dropped and its settings carry over to a
+  newer one. A lane whose plugin init never registered has no hooks, so
   its coder is invisible to both the guard and the reclaim policy.
 - A completion that arrives after the reclaim (or after `--force`) records
   nothing; the settlement stays as recovered. It silently replays, or fails

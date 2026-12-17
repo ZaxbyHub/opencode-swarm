@@ -305,4 +305,40 @@ describe('stale-claim TTL, eviction order and failed registration across roots (
 		},
 		TIMEOUT_MS,
 	);
+
+	test(
+		'when every registered root holds a live claim, the oldest one is still evicted so the registry stays bounded',
+		async () => {
+			const roots: string[] = [];
+			for (let i = 0; i < 256; i++) {
+				const root = path.join(base, `claimed-${i}`);
+				roots.push(root);
+				register(root);
+				settlementInternals.liveDispatches.add(
+					settlementInternals.dispatchKey(root, 't', 'x'),
+				);
+			}
+			register(path.join(base, 'newcomer'));
+			expect(settlementInternals.staleTtlByRoot.size).toBe(256);
+			expect(ttlOf(roots[0])).toBeNull();
+			expect(ttlOf(roots[1])).toBe(2 * 60 * MIN);
+			expect(ttlOf(path.join(base, 'newcomer'))).toBe(2 * 60 * MIN);
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'taking a claim under an unregistered root creates no registry entry, so the claim stays disabled',
+		async () => {
+			await claim();
+			expect(settlementInternals.staleTtlByRoot.size).toBe(0);
+			expect(ttlOf(directory)).toBeNull();
+			at(10 * 60 * MIN);
+			await expect(recoverCoderSettlement(directory, '1.1')).rejects.toThrow(
+				NOT_STALE,
+			);
+			expect(walState()).toBe('DISPATCHED');
+		},
+		TIMEOUT_MS,
+	);
 });
