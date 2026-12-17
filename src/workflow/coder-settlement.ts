@@ -303,9 +303,12 @@ function isCoderSession(
 	// was once a coder therefore still counts while it stays active; that
 	// residual over-veto falls back to --force. (An in-flight call is judged
 	// by hasCoderHistory instead, without this bound: its own window is the
-	// TTL.) In production the agent-activity hook records agentRole on every
-	// in-flight entry (index.ts runs it before the guardrails hook), so the
-	// unrecorded-entry fallback that reaches this bound is not hit there.
+	// TTL. #4200 round 7: an in-flight call whose session has history never
+	// reaches this function, so the bound below only matters to the recency
+	// arm, which applies the same bound again.) In production the
+	// agent-activity hook records agentRole on every in-flight entry
+	// (index.ts runs it before the guardrails hook), so the in-flight
+	// fallback for an entry with no recorded agent is not hit there.
 	if (!hasCoderHistory(session)) return false;
 	const lastActivity = newestFiniteStamp(
 		session?.lastToolCallTime,
