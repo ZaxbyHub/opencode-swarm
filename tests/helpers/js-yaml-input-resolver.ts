@@ -240,6 +240,13 @@ class Resolver {
 			return [inline(node.getText(this.source))];
 		}
 		if (ts.isPropertyAccessExpression(node)) {
+			if (
+				ts.isMetaProperty(node.expression) &&
+				node.expression.name.text === 'meta' &&
+				node.name.text === 'dir'
+			) {
+				return [inline(dirname(this.source.fileName))];
+			}
 			if (node.name.text === 'source') return [inline('')];
 			if (
 				node.expression.kind === ts.SyntaxKind.ThisKeyword &&
@@ -338,6 +345,17 @@ class Resolver {
 		depth: number,
 	): ResolvedInput[] {
 		const name = calleeName(call.expression);
+		if (
+			name === 'cwd' &&
+			ts.isPropertyAccessExpression(call.expression) &&
+			ts.isIdentifier(call.expression.expression) &&
+			call.expression.expression.text === 'process'
+		) {
+			return [inline('.')];
+		}
+		if (name === 'mkdtempSync' || name === 'canonicalMkdtemp') {
+			return [inline('.')];
+		}
 		if (name === this.alias) {
 			return call.arguments[0]
 				? this.resolve(call.arguments[0], env, depth + 1)
@@ -346,18 +364,51 @@ class Resolver {
 		if (name === 'readFileSync') {
 			return this.resolveFileArgument(call, env, depth);
 		}
+		if (
+			name === 'resolve' &&
+			ts.isPropertyAccessExpression(call.expression) &&
+			ts.isIdentifier(call.expression.expression) &&
+			call.expression.expression.text === 'path'
+		) {
+			const resolvedArguments = call.arguments.map((argument) =>
+				this.resolve(argument, env, depth + 1),
+			);
+			if (
+				resolvedArguments.some((parts) =>
+					parts.some((part) => part.kind === 'unknown'),
+				)
+			) {
+				return [unknown()];
+			}
+			return [
+				inline(
+					resolve(
+						...resolvedArguments.map(
+							(parts) => parts.find((part) => part.value)?.value ?? '',
+						),
+					),
+				),
+			];
+		}
 		if (name === 'resolve' && call.arguments[0]) {
 			const firstArgument = unwrap(call.arguments[0]);
 			if (
 				ts.isPropertyAccessExpression(firstArgument) &&
-				ts.isMetaProperty(firstArgument.expression)
+				ts.isMetaProperty(firstArgument.expression) &&
+				firstArgument.expression.name.text === 'meta' &&
+				firstArgument.name.text === 'dir'
 			) {
+				const parts = call.arguments
+					.slice(1)
+					.map((argument) => this.resolve(argument, env, depth + 1));
+				if (
+					parts.some((part) => part.some((item) => item.kind === 'unknown'))
+				) {
+					return [unknown()];
+				}
 				const absolutePath = resolve(
 					dirname(this.source.fileName),
-					...call.arguments.slice(1).map((argument) => {
-						const part = this.resolve(argument, env, depth + 1);
-						return part.find((item) => item.value)?.value ?? '';
-					}),
+					...parts.map((part) => part.find((item) => item.value)?.value ?? ''),
 				);
 				return [inline(absolutePath)];
 			}
@@ -380,23 +431,9 @@ class Resolver {
 				this.resolve(argument, env, depth + 1),
 			);
 			const parts = union(args);
-			if (
-				args.some((argument) =>
-					argument.some((part) => part.kind === 'unknown'),
-				) &&
-				call.arguments.some(
-					(argument) =>
-						ts.isIdentifier(argument) &&
-						!this.index.variables.has(argument.text),
-				) &&
-				!parts.some((part) => part.kind === 'corpus')
-			) {
-				return [unknown()];
-			}
+			if (parts.some((part) => part.kind === 'unknown')) return [unknown()];
 			if (parts.some((part) => part.kind === 'corpus')) {
-				// Preserve the enumerated directory's identity through path
-				// composition: a corpus part whose directory is unknown stays
-				// unknown so classification can fail closed on it.
+				// Preserve corpus identity only when all composed components are known.
 				const corpusValue = parts.find((part) => part.kind === 'corpus');
 				return [corpus(corpusValue.value)];
 			}
@@ -634,11 +671,10 @@ export function resolveParserInputs(
 			const env = fn
 				? resolver.environmentFor(fn)
 				: new Map<string, ResolvedInput[]>();
-			inputs.push(
-				...(node.arguments[0]
-					? resolver.resolve(node.arguments[0], env)
-					: [unknown()]),
-			);
+			const resolved = node.arguments[0]
+				? resolver.resolve(node.arguments[0], env)
+				: [unknown()];
+			inputs.push(...resolved);
 		}
 		ts.forEachChild(node, visit);
 	};

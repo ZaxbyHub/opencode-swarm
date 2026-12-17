@@ -46,12 +46,23 @@ import {
 	isParserConsumer,
 	PARSER_REFERENCE_FORMS,
 	parserBinding,
+	parserBindings,
 	publishedSpecDigestReport,
 	readTypescriptIndependence,
 	scanParserMentions,
 	TYPESCRIPT_BASELINE,
 	workflowCorpus,
 } from '../helpers/js-yaml-qualification.ts';
+
+function classifyConsumerSource(source: string): string[] {
+	const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-resolver-regression-'));
+	try {
+		writeFileSync(join(tempRoot, 'consumer.ts'), source);
+		return classifyParserInputs(tempRoot, 'consumer.ts', 'load').classes;
+	} finally {
+		rmSync(tempRoot, { recursive: true, force: true });
+	}
+}
 
 describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 	test('every parser consumer in the repository is on the bounded list', async () => {
@@ -114,18 +125,13 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		}
 	});
 
-	test('every consumer binds the named `load` export, never the default', () => {
+	test('every parser import in every consumer binds only the named `load` export', () => {
 		for (const entry of EXPECTED_CONSUMERS) {
 			const text = readFileSync(join(process.cwd(), entry.path), 'utf8');
-			const binding = parserBinding(text);
-			expect({
+			const bindings = parserBindings(text);
+			expect({ path: entry.path, bindings }).toEqual({
 				path: entry.path,
-				form: binding.form,
-				alias: binding.alias,
-			}).toEqual({
-				path: entry.path,
-				form: 'esm-named',
-				alias: entry.alias,
+				bindings: [{ form: 'esm-named', alias: entry.alias }],
 			});
 		}
 	});
@@ -176,24 +182,93 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 		}
 	});
 
-	test('unknown join component cannot hide inside a known workflow corpus', () => {
-		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-join-regression-'));
-		try {
-			writeFileSync(
-				join(tempRoot, 'consumer.ts'),
+	test('unknown import.meta directory component is classified as F5 (R9)', () => {
+		// Before R9, import.meta resolution replaced the unknown component with
+		// an empty string and misclassified the remaining workflow corpus as F4.
+		expect(
+			classifyConsumerSource(
+				[
+					"import { load } from 'js-yaml';",
+					"import { readdirSync } from 'node:fs';",
+					"import { join, resolve } from 'node:path';",
+					"const workflowFiles = readdirSync(resolve(import.meta.dir, unknownDirectory, '.github/workflows'));",
+					"for (const filePath of workflowFiles) load(join('.github/workflows', filePath));",
+					'',
+				].join('\n'),
+			),
+		).toEqual(['F5']);
+	});
+
+	test('unknown property component in a path is classified as F5 (R10)', () => {
+		// Before R10, the unknown property was discarded while the known
+		// workflow path remained classifiable as F1.
+		expect(
+			classifyConsumerSource(
 				[
 					"import { load } from 'js-yaml';",
 					"import { join } from 'node:path';",
-					"load(join('.github/workflows', 'ci.yml', unknownDirectory));",
+					"load(join('.github/workflows', configuration.workflowDirectory));",
 					'',
 				].join('\n'),
-			);
-			expect(
-				classifyParserInputs(tempRoot, 'consumer.ts', 'load').classes,
-			).toEqual(['F5']);
-		} finally {
-			rmSync(tempRoot, { recursive: true, force: true });
-		}
+			),
+		).toEqual(['F5']);
+	});
+
+	test('declared opaque path component is classified as F5 (R10)', () => {
+		// Before R10, the declared identifier bypassed the bare-unknown check,
+		// leaving the known workflow directory classified as F1.
+		expect(
+			classifyConsumerSource(
+				[
+					"import { load } from 'js-yaml';",
+					"import { join } from 'node:path';",
+					'const unknownDirectory = findDirectory();',
+					"load(join('.github/workflows', unknownDirectory));",
+					'',
+				].join('\n'),
+			),
+		).toEqual(['F5']);
+	});
+
+	test('unknown component beside corpus input is classified as F5 (R10)', () => {
+		// Before R10, corpus composition dropped the unknown component and
+		// classified this parser input as F4.
+		expect(
+			classifyConsumerSource(
+				[
+					"import { load } from 'js-yaml';",
+					"import { readdirSync } from 'node:fs';",
+					"import { resolve } from 'node:path';",
+					"const workflowFiles = readdirSync(resolve(import.meta.dir, '.github/workflows'));",
+					"for (const filePath of workflowFiles) load(resolve('.github/workflows', filePath, unknownDirectory));",
+					'',
+				].join('\n'),
+			),
+		).toEqual(['F5']);
+	});
+
+	test('a separate default parser import rejects a mixed consumer (R11)', () => {
+		const mixed = [
+			"import { load } from 'js-yaml';",
+			"import yaml from 'js-yaml';",
+			'',
+		].join('\n');
+		// Before R11, parserBinding returned after the acceptable named import,
+		// masking the unsupported default import later in the same file.
+		const bindings = parserBindings(mixed);
+		expect(bindings).toEqual([
+			{ form: 'esm-named', alias: 'load' },
+			{ form: 'esm-default', alias: 'yaml' },
+		]);
+		expect(
+			bindings.every(
+				(binding) => binding.form === 'esm-named' && binding.alias === 'load',
+			),
+		).toBe(false);
+		expect(parserBinding(mixed)).toEqual({
+			form: 'esm-default',
+			alias: 'yaml',
+		});
 	});
 
 	test('the parser reference forms are all accounted for', () => {
@@ -267,6 +342,10 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 				process.cwd(),
 				'tests/helpers/js-yaml-qualification.ts',
 			);
+			const resolverHelperPath = resolve(
+				process.cwd(),
+				'tests/helpers/js-yaml-input-resolver.ts',
+			);
 			const source = readFileSync(helperPath, 'utf8');
 			const isolatedSource = source.replace(
 				/resolve\(import\.meta\.dir, '\.\.\/\.\.'\)/,
@@ -274,23 +353,24 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 			);
 			expect(isolatedSource).not.toBe(source);
 			const resolverPath = join(tempRoot, 'js-yaml-input-resolver.ts');
-			writeFileSync(
-				resolverPath,
-				readFileSync(
-					resolve(process.cwd(), 'tests/helpers/js-yaml-input-resolver.ts'),
-					'utf8',
-				),
-			);
-			writeFileSync(join(tempRoot, 'js-yaml-qualification.ts'), isolatedSource);
 			const typescriptPath = resolve(
 				process.cwd(),
 				'node_modules/typescript/lib/typescript.js',
 			).replace(/\\/g, '/');
-			const resolverSource = readFileSync(resolverPath, 'utf8').replace(
-				"from 'typescript';",
-				`from '${typescriptPath}'`,
+			writeFileSync(
+				resolverPath,
+				readFileSync(resolverHelperPath, 'utf8').replace(
+					"from 'typescript';",
+					`from '${typescriptPath}'`,
+				),
 			);
-			writeFileSync(resolverPath, resolverSource);
+			writeFileSync(
+				join(tempRoot, 'js-yaml-qualification.ts'),
+				isolatedSource.replace(
+					"from 'typescript';",
+					`from '${typescriptPath}'`,
+				),
+			);
 			const isolatedUrl = pathToFileURL(
 				join(tempRoot, 'js-yaml-qualification.ts'),
 			).href;

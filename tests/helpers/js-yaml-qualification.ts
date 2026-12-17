@@ -24,6 +24,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join, relative, resolve, sep } from 'node:path';
+import ts from 'typescript';
 import type { FixtureClass } from './js-yaml-input-resolver.ts';
 import { classifyParserInputs } from './js-yaml-input-resolver.ts';
 
@@ -80,7 +81,7 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'c8bb6ebb0d2a104d2a141f2b36c4fccd84a83e76bd0a101078f2b9aac1989442',
+		'02b174a5fdb067a35a2bec010db1669f31c3334ecfa890fb75aec755e7ec0e30',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
 };
@@ -334,26 +335,70 @@ export function isParserConsumer(text: string): boolean {
  * The local alias a consumer binds the parser to, together with the import
  * form. A named import of `load` is the only form js-yaml 5 supports.
  */
+export function parserBindings(text: string): Array<{
+	form: 'esm-named' | 'esm-default' | 'esm-namespace' | 'other';
+	alias: string | null;
+}> {
+	const source = ts.createSourceFile(
+		'consumer.ts',
+		text,
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TS,
+	);
+	const bindings: Array<{
+		form: 'esm-named' | 'esm-default' | 'esm-namespace' | 'other';
+		alias: string | null;
+	}> = [];
+	for (const statement of source.statements) {
+		if (
+			!ts.isImportDeclaration(statement) ||
+			!ts.isStringLiteral(statement.moduleSpecifier) ||
+			statement.moduleSpecifier.text !== 'js-yaml'
+		) {
+			continue;
+		}
+		const clause = statement.importClause;
+		if (clause?.name) {
+			bindings.push({ form: 'esm-default', alias: clause.name.text });
+		} else if (
+			clause?.namedBindings &&
+			ts.isNamespaceImport(clause.namedBindings)
+		) {
+			bindings.push({
+				form: 'esm-namespace',
+				alias: clause.namedBindings.name.text,
+			});
+		} else if (
+			clause?.namedBindings &&
+			ts.isNamedImports(clause.namedBindings) &&
+			clause.namedBindings.elements.length === 1 &&
+			(
+				clause.namedBindings.elements[0].propertyName ??
+				clause.namedBindings.elements[0].name
+			).text === 'load'
+		) {
+			bindings.push({
+				form: 'esm-named',
+				alias: clause.namedBindings.elements[0].name.text,
+			});
+		} else {
+			bindings.push({ form: 'other', alias: null });
+		}
+	}
+	return bindings;
+}
+
+/** The first parser binding, retained for existing callers. */
 export function parserBinding(text: string): {
 	form: 'esm-named' | 'esm-default' | 'esm-namespace' | 'other';
 	alias: string | null;
 } {
-	const named =
-		/^\s*import\s*\{\s*load\s*(?:as\s+([A-Za-z_$][\w$]*))?\s*\}\s*from\s*['"]js-yaml['"]/m.exec(
-			text,
-		);
-	if (named) return { form: 'esm-named', alias: named[1] ?? 'load' };
-	const def =
-		/^\s*import\s+([A-Za-z_$][\w$]*)(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*))?\s+from\s*['"]js-yaml['"]/m.exec(
-			text,
-		);
-	if (def) return { form: 'esm-default', alias: def[1] };
-	const ns =
-		/^\s*import\s*\*\s+as\s+([A-Za-z_$][\w$]*)\s+from\s*['"]js-yaml['"]/m.exec(
-			text,
-		);
-	if (ns) return { form: 'esm-namespace', alias: ns[1] };
-	return { form: 'other', alias: null };
+	const bindings = parserBindings(text);
+	return (
+		bindings.find((binding) => binding.form !== 'esm-named') ??
+		bindings[0] ?? { form: 'other', alias: null }
+	);
 }
 
 /** True when the consumer binds the parser through a default import. */
