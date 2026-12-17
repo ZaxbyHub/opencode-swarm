@@ -260,7 +260,7 @@ test('receipt validation rejects missing and mismatched proof', () => {
 	expect(mismatch.output).toContain('C1 passed');
 }, 30_000);
 
-test('checkpoint emits a runner that copies all frozen inputs and replays each base leg', () => {
+test('checkpoint omits a NEW-SURFACE frozen copy so its base leg sees the missing driver', () => {
 	const { checkpoint, git, read, run, write } = fixture();
 	write('feature.txt', 'head\n');
 	git('commit', '-qam', 'head');
@@ -280,7 +280,7 @@ test('checkpoint emits a runner that copies all frozen inputs and replays each b
 			'## Acceptance checks',
 			'| AC | class | check | argv | expect | pre-fix | post-fix | notes |',
 			'| AC1 | DISCRIMINATING | C1 | bash "driver one.sh" | base-gap | RED | - | - |',
-			'| AC2 | NEW-SURFACE | C2 | bash driver-two.sh | base-gap | ERROR | - | - |',
+			'| AC2 | NEW-SURFACE | C2 | bash driver-two.sh | No such file | ERROR | - | - |',
 			'| AC3 | PRESERVING | C3 | bash preserving.sh | retained | GREEN | - | - |',
 			'',
 		].join('\n'),
@@ -298,7 +298,7 @@ test('checkpoint emits a runner that copies all frozen inputs and replays each b
 	const replay = run(`${trace}/repro/replay-base.sh`);
 	expect(replay.code, replay.output).toBe(0);
 	expect(read(`${trace}/repro/C1.base.log`)).toContain('base-gap-one');
-	expect(read(`${trace}/repro/C2.base.log`)).toContain('base-gap-two');
+	expect(read(`${trace}/repro/C2.base.log`)).toMatch(/No such file|cannot find|not found/i);
 	expect(read(`${trace}/repro/C3.base.log`)).toContain('retained');
 
 	const runner = `${trace}/repro/replay-base.sh`;

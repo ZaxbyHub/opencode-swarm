@@ -40,6 +40,14 @@ has_bad_control() {
 # line-oriented parser below independent of the file's record separator while
 # preserving embedded control bytes for the explicit validation paths.
 normalize_terminal_cr() { sed 's/\r$//' "$1"; }
+section_token_count() {
+  normalize_terminal_cr "$1" | awk -v heading="$2" -v token="$3" '
+    $0 == heading { in_section = 1; next }
+    in_section && /^## / { exit }
+    in_section && $0 ~ ("(^|[^A-Za-z0-9_])" token "([^A-Za-z0-9_]|$)") { count++ }
+    END { print count + 0 }
+  '
+}
 
 # Validate the caller-selected trace directory before opening state.md.  The
 # lexical prefix check rejects absolute escapes and dot components before any
@@ -849,8 +857,8 @@ phase1() {
   [ "${acceptance_count:-0}" -gt 0 ] && rule_ok acceptance-criteria || rule_bad acceptance-criteria "missing AC checkbox"
   value="$(state_value classification)"
   case "$value" in VALID|AMBIGUOUS|ALREADY_FIXED|NOT_A_BUG|FEATURE) ;; *) rule_bad classification "invalid state value"; return;; esac
-  classification_count="$(normalize_terminal_cr "$file" | grep -A100 '^## Classification$' | grep -c "$value" || true)"
-  if normalize_terminal_cr "$file" | grep -A100 '^## Classification$' | grep -Eq 'VALID|AMBIGUOUS|ALREADY_FIXED|NOT_A_BUG|FEATURE' && [ "${classification_count:-0}" -gt 0 ]; then rule_ok classification
+  classification_count="$(section_token_count "$file" '## Classification' "$value")"
+  if [ "${classification_count:-0}" -gt 0 ]; then rule_ok classification
   else rule_bad classification "artifact does not match state"; fi
   # Cluster preflight (#3605 AC3): the claim/open-PR sweep must be recorded as
   # a trace artifact BEFORE Phase-0 setup work, with per-candidate claim and
@@ -1298,7 +1306,7 @@ phase46() {
   artifact_dispatch_pair "$trace/08b-implementation-review.md" implementation-review "$file" final-critic
   gate_types_binding_check
   while IFS= read -r ac; do
-    evidence_count="$(normalize_terminal_cr "$file" | grep -A100 '^## Acceptance criteria evidence$' | grep -c "$ac" || true)"
+    evidence_count="$(section_token_count "$file" '## Acceptance criteria evidence' "$ac")"
     [ "${evidence_count:-0}" -gt 0 ] && rule_ok "final-$ac" || rule_bad "final-$ac" "missing evidence"
   done < <(acceptance_ids)
   final_ledger_discharged "$file" final-carry-discharged CARRY '^CARRY([^A-Z]|$)' '## CARRY discharge' no

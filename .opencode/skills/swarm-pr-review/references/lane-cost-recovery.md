@@ -34,6 +34,10 @@ Field semantics (measured 2026-11-08 over an 11-lane review):
 - The `actionable_findings` column is the review's own count for that lane
   (findings that survived reviewer validation) — append it per lane when
   exporting.
+- When a lane has requests but any token cell is blank, its cost is `unknown`
+  and the row is excluded from pooled totals; output reports
+  `cost rows excluded: <n>`. A malformed row refusal names both the data-row
+  number and input-file line (`at input line <n>`).
 
 ## Export + render
 

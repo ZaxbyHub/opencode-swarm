@@ -11,9 +11,17 @@ const gates = [
 ];
 const sha = /^[0-9a-f]{40}$/;
 
-function replaceLine(content, key, before, after, file) {
+function replaceLine(content, key, before, after, file, heading) {
 	const lines = content.split(/\r?\n/);
-	const matching = lines.map((line, index) => line.startsWith(key) ? index : -1).filter((index) => index >= 0);
+	let start = 0;
+	let end = lines.length;
+	if (heading) {
+		start = lines.indexOf(heading);
+		if (start < 0) throw new Error(`${file}: missing ${heading}`);
+		end = lines.findIndex((line, index) => index > start && line.startsWith('## '));
+		if (end < 0) end = lines.length;
+	}
+	const matching = lines.map((line, index) => index >= start && index < end && line.startsWith(key) ? index : -1).filter((index) => index >= 0);
 	if (matching.length !== 1 || ![key + before, key + after].includes(lines[matching[0]])) {
 		throw new Error(`${file}: inconsistent ${key.trim()}`);
 	}
@@ -63,8 +71,9 @@ try {
 			throw new Error(`state.md: ${gate} was not reviewed on this tree`);
 		}
 		from = oldHead;
-		const content = replaceLine(read(file), 'reviewed-commit: ', oldHead, head, file);
-		edits.set(file, replaceLine(content, 'tree-id: ', tree, tree, file));
+		const heading = '## Reviewed SHA / diff hash';
+		const content = replaceLine(read(file), 'reviewed-commit: ', oldHead, head, file, heading);
+		edits.set(file, replaceLine(content, 'tree-id: ', tree, tree, file, heading));
 		additions.push(`| ${gate} | APPROVE | ${head} | ${tree} | ${file} rebind(${reason}) |`);
 	}
 	const body = '10-pr-body.md';

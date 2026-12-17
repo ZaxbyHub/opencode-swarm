@@ -57,15 +57,15 @@ fi
 # Refuse any bad data row, keyed on the row's EXISTENCE (line number), never
 # on the value of $1 (an empty id would otherwise bypass the guard). Bad =
 # wrong arity (fewer OR more than 9 fields), a blank line, an empty id, or a
-# non-numeric requests/tool-uses/yield cell (a missing or "N/A" yield must
-# refuse, not coerce to zero actionable findings).
-bad_row="$(tail -n +2 "$input" | awk -F '\t' '
-  NF != 9 || $1 == "" || $2 == "" || $3 == "" || $4 == "" || $9 == "" \
+# non-numeric elapsed/tool-uses/requests/findings cell.
+bad_row="$(awk -F '\t' '
+  NR > 1 && (NF != 9 || $1 == "" || $2 == "" || $3 == "" || $4 == "" || $9 == "" \
     || $2 !~ /^[0-9]+([.][0-9]+)?$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ || $9 !~ /^[0-9]+$/ \
     || ($5 != "" && $5 !~ /^[0-9]+$/) || ($6 != "" && $6 !~ /^[0-9]+$/) || ($7 != "" && $7 !~ /^[0-9]+$/) \
-    || ($8 != "" && $8 !~ /^[0-9]+$/) { print NR }' | head -1 || true)"
+    || ($8 != "" && $8 !~ /^[0-9]+$/)) { print NR; exit }' "$input")"
 if [ -n "$bad_row" ]; then
-  echo "LEDGER-REFUSED: unpaired (data row $bad_row violates the 9-column contract: 9 tab-separated fields, non-empty id/elapsed/tool-uses/requests/findings, numeric cells)" >&2
+  data_row=$((bad_row - 1))
+  echo "LEDGER-REFUSED: unpaired (data row $data_row violates the 9-column contract at input line $bad_row: 9 tab-separated fields, non-empty id/elapsed/tool-uses/requests/findings, numeric cells)" >&2
   exit 1
 fi
 
@@ -79,9 +79,15 @@ echo "lane-cost-yield-ledger (cost and yield are paired per row by design; deriv
 tail -n +2 "$input" | awk -F '\t' '
 {
   id = $1; elapsed = $2; tools = $3; requests = $4 + 0
+  unknown = requests > 0 && ($5 == "" || $6 == "" || $7 == "" || $8 == "")
   tin = ($5 == "" ? 0 : $5 + 0); tcr = ($6 == "" ? 0 : $6 + 0)
   tcc = ($7 == "" ? 0 : $7 + 0); findings = $9 + 0
   total_ctx = tin + tcr + tcc
+  if (unknown) {
+    excluded_rows += 1
+    printf "%s  cost: unknown (%d requests, %d tool uses, %.0f min)  |  yield: %d actionable\n", id, requests, tools, elapsed, findings
+    next
+  }
   pooled_ctx += total_ctx
   pooled_requests += requests
   pooled_findings += findings
@@ -100,6 +106,7 @@ END {
   } else {
     print "per-finding cost: n/a (zero actionable findings)"
   }
+  if (excluded_rows > 0) printf "cost rows excluded: %d\n", excluded_rows
 }'
 
 echo "COST-YIELD-LEDGER: ok lanes=$lanes"

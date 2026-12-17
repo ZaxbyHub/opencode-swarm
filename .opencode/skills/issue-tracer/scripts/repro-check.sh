@@ -583,7 +583,17 @@ do_run() {
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
   cleanup() { git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
-  trap cleanup EXIT HUP INT TERM
+  trap cleanup EXIT
+  interrupt() {
+    trap - EXIT HUP INT TERM
+    local signal="$1"
+    cleanup
+    printf 'repro-check.sh: INTERRUPTED (%s); output is incomplete\n' "$signal" >&2
+    exit 130
+  }
+  trap 'interrupt HUP' HUP
+  trap 'interrupt INT' INT
+  trap 'interrupt TERM' TERM
   git worktree add --detach "$worktree" "$base" >/dev/null 2>&1 || { echo "repro-check: could not create disposable worktree" >&2; exit 2; }
   worktree_real="$(cd "$worktree" 2>/dev/null && pwd -P)" || { echo "repro-check: disposable worktree cannot be resolved" >&2; exit 2; }
   for arg in ${copies[@]+"${copies[@]}"}; do copy_path "$arg"; done

@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 
 const maxBytes = 2 * 1024 * 1024;
 
@@ -28,6 +29,13 @@ function readTable() {
 }
 
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+const runGit = (args, cwd) => spawnSync('git', args, {
+	cwd,
+	encoding: 'utf8',
+	stdio: ['ignore', 'pipe', 'pipe'],
+	timeout: 5000,
+	maxBuffer: 64 * 1024,
+});
 const [manifest, trace, slug, mode, original] = process.argv.slice(2);
 const manifestHash = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 const staged = new Map();
@@ -36,6 +44,11 @@ try {
 		throw new Error('invalid checkpoint generation arguments');
 	}
 	if (!regular(manifest)) throw new Error('checkpoint manifest missing');
+	const repo = runGit(['rev-parse', '--show-toplevel'], resolve(trace));
+	if (repo.error || repo.status === null || repo.status !== 0) {
+		throw new Error(`could not resolve repository root: ${repo.stderr || repo.error?.message || 'git failed'}`);
+	}
+	const repoRoot = resolve(repo.stdout.trim());
 	const classes = new Map();
 	const table = readTable().split(/\r?\n/).filter(Boolean);
 	for (const line of table) {
@@ -67,6 +80,28 @@ try {
 		const key = JSON.stringify([file, id]);
 		if (kind !== (pairs.has(key) ? 'AMEND' : 'CHECKPOINT')) throw new Error('invalid checkpoint history');
 		pairs.set(key, fields);
+	}
+	const declarations = new Set();
+	const declarationFile = join(trace, 'repro', 'checkpoint.copies');
+	if (regular(declarationFile)) {
+		const declarationStat = lstatSync(declarationFile);
+		if (!declarationStat.isFile() || declarationStat.size > maxBytes) {
+			throw new Error('checkpoint.copies is not a regular file under 2 MiB');
+		}
+		for (const [index, line] of readFileSync(declarationFile, 'utf8').split(/\r?\n/).entries()) {
+			if (!line) continue;
+			const fields = line.split('\t');
+			if (fields.length !== 2 || !/^C[0-9]+$/.test(fields[0]) || !fields[1] || /[\r\n]/.test(fields[1])) {
+				throw new Error(`invalid checkpoint.copies line ${index + 1}`);
+			}
+			if (fields[1].startsWith('-') || fields[1].includes('\\') || fields[1].split('/').includes('..')) {
+				throw new Error(`unsafe checkpoint.copies path on line ${index + 1}`);
+			}
+			const key = JSON.stringify([fields[1], fields[0]]);
+			if (!pairs.has(key)) throw new Error(`checkpoint.copies names a pair outside the manifest: ${fields[0]} ${fields[1]}`);
+			if (declarations.has(key)) throw new Error(`duplicate checkpoint.copies pair: ${fields[0]} ${fields[1]}`);
+			declarations.add(key);
+		}
 	}
 	const checks = new Map();
 	for (const [, , file, blob, , id, argv, expect, base] of pairs.values()) {
@@ -122,11 +157,32 @@ try {
 		const classification = criterion?.classification ?? (table.length ? null : expect === '-' ? 'PRESERVING' : 'DISCRIMINATING');
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
-		for (const [file, blob] of files) flags.push('--frozen-copy', file, blob);
+		if (classification !== 'NEW-SURFACE') {
+			const baseCommit = runGit(['cat-file', '-e', `${base}^{commit}`], repoRoot);
+			if (baseCommit.error || baseCommit.status === null || baseCommit.status !== 0 || baseCommit.stderr) {
+				throw new Error(`base ${base} does not resolve to a commit: ${baseCommit.stderr || baseCommit.error?.message || 'git failed'}`);
+			}
+			for (const [file, blob] of files) {
+				const exists = runGit(['cat-file', '-e', `${base}:${file}`], repoRoot);
+				const absent = exists.status === 128 && /^fatal: path '.+' (?:does not exist in|exists on disk, but not in) '.+'\r?\n?$/.test(exists.stderr);
+				if (exists.error || exists.status === null ||
+					(exists.status !== 0 && !absent) ||
+					(exists.status === 0 && exists.stderr) ||
+					(absent && exists.stdout)) {
+					throw new Error(`could not check ${file} at base ${base}: ${exists.stderr || exists.error?.message || 'git failed'}`);
+				}
+				if (absent || declarations.has(JSON.stringify([file, id]))) {
+					flags.push('--frozen-copy', file, blob);
+				} else {
+					driver.push(`# NOTE: ${file} exists at base ${base}; base bytes kept`);
+				}
+			}
+		}
 		driver.push(runScript + ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));
 		inventory.push(`- ${id} — ${argv}`);
 		for (const [file, blob] of files) inventory.push(`  - ${file} (${blob})`);
 	}
+
 	const generated = new Map([[join(trace, 'repro', 'replay-base.sh'), driver.join('\n') + '\n']]);
 	const plan = join(trace, '05-fix-plan.md');
 	if (regular(plan)) {

@@ -2,7 +2,7 @@
 
 This skill is distributed as ONE canonical source with thin per-agent adapters. This reference documents where each of the five supported agents discovers the skill, how user-level installs can shadow the project copy, and how to reconcile a stale copy against the canonical version stamp.
 
-The canonical `SKILL.md` frontmatter is the source of truth for the skill content version. The canonical skill and both project adapter shims carry `metadata.version: 3.1.1`. The ledger protocol documented in `phase-0-setup.md` remains `3.1.0`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
+The canonical `SKILL.md` frontmatter is the source of truth for the skill content version. The canonical skill and both project adapter shims carry `metadata.version: 3.1.2`. The ledger protocol documented in `phase-0-setup.md` remains `3.1.0`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
 
 ## Discovery per agent (project-level)
 
