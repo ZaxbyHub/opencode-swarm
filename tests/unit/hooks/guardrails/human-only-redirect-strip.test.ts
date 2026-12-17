@@ -195,10 +195,13 @@ const REFUSED_ROWS: [string, string, RegExp][] = [
 	[`sh -c "${RUN} < <(true;true) ${A}"`, 'BBAA|B', HUMAN_ONLY],
 	[`bash -c '${RUN} > >(true;true) ${A}'`, 'BBAA|B', HUMAN_ONLY],
 	// main AABB|B (the cmd.exe host cell refuses first, on the unread
-	// `if` head, so the reason is not pinned)
+	// `if` head, so the reason is not pinned). Both live gates refuse on
+	// every platform; explain reads the `if` head as cmd.exe text only on
+	// a win32 host (refused there), so its cells are AA elsewhere, the
+	// same split as the other compound rows above.
 	[
 		`if true; then ${RUN} > >(true;true) ${A}; fi`,
-		'BBBB|B',
+		process.platform === 'win32' ? 'BBBB|B' : 'BBAA|B',
 		/human-only swarm command|8 places/,
 	],
 	// a human-only call inside the body (main BBBB|B)
