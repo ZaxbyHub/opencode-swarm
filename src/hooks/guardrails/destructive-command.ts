@@ -3147,8 +3147,29 @@ export function dcExpandDestructiveSegments(
  *   ; && || | newlines
  * Respects double-quoted strings (does not split inside quotes).
  * Returns array of trimmed non-empty segments.
+ *
+ * The result is the union of two splits: the comment-aware split first,
+ * exactly as it comes (duplicates kept: dcPreprocessWrappers joins the list
+ * and the write walk tracks every `cd` in it), then each segment of the
+ * comment-blind split that the first one lacks. Every segment the
+ * comment-blind split finds is therefore always present, so the comment
+ * handling can only add segments (PR #4160 round 4). Without a `#` both
+ * splits are the same and only one runs.
  */
 export function dcSplitSegments(cmd: string): string[] {
+	const segments = dcSplitSegmentsPass(cmd, true);
+	if (!cmd.includes('#')) return segments;
+	const seen = new Set(segments);
+	for (const segment of dcSplitSegmentsPass(cmd, false)) {
+		if (!seen.has(segment)) {
+			seen.add(segment);
+			segments.push(segment);
+		}
+	}
+	return segments;
+}
+
+function dcSplitSegmentsPass(cmd: string, commentAware: boolean): string[] {
 	const segments: string[] = [];
 	let current = '';
 	let inDoubleQuote = false;
@@ -3157,8 +3178,13 @@ export function dcSplitSegments(cmd: string): string[] {
 	// the line, and the quotes in it are literal. Toggling on them let an
 	// apostrophe in a comment swallow the next line, so `echo x # it's` then
 	// a newline and `rm -rf ../x` hid the rm (PR #4160 round 2, addendum B3).
-	// The comment text is still split like any other text — cmd.exe has no
-	// `#` comment — so this only ever adds segments.
+	// The comment text is still split at `;`, `|` and `&` — cmd.exe has no
+	// `#` comment. Reading a comment changes the quote state of everything
+	// after it, so this pass alone can lose a segment the comment-blind pass
+	// finds (`echo $(echo a)#"` then a newline: bash reads no comment after
+	// the `)`); dcSplitSegments returns the union of both passes for that
+	// reason. A `#` after an escaped character is mid-word, not a comment
+	// (`echo a\ #"` starts a quoted string in bash).
 	let inComment = false;
 	// Index of the last character a backslash escaped: an escaped `<` or
 	// `>` is a literal argument, not a redirection operator, so the `&` or
@@ -3178,10 +3204,11 @@ export function dcSplitSegments(cmd: string): string[] {
 		if (inComment) {
 			if (ch === '\n' || ch === '\r') inComment = false;
 		} else if (
+			commentAware &&
 			ch === '#' &&
 			!inDoubleQuote &&
 			!inSingleQuote &&
-			(i === 0 || /[\s;&|()]/.test(cmd[i - 1] ?? ''))
+			(i === 0 || (i - 1 !== escapedAt && /[\s;&|()]/.test(cmd[i - 1] ?? '')))
 		) {
 			inComment = true;
 		}
