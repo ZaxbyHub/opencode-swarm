@@ -266,7 +266,8 @@ export interface DcCmdPrefixBody {
 }
 
 /**
- * Extract bounded cmd.exe statement bodies hidden behind common prefixes.
+ * Extract bounded cmd.exe statement bodies hidden behind common prefixes,
+ * each with whether a `start /d` moved its working directory.
  * Candidates are never verdicts; callers still pass every result through the
  * normal verb-anchored guard arms. Redirect prefixes are retained as candidates
  * and an additional post-redirect body is exposed for destructive matching.
@@ -276,11 +277,6 @@ export interface DcCmdPrefixBody {
  * unwrap of every body) until nothing new appears, under a bound that fails
  * closed (dcPrefixUnwrapClosure in destructive-command.ts, PR #4160 F-1).
  */
-export function dcCmdStatementPrefixBodies(segment: string): string[] {
-	return dcCmdStatementPrefixPeel(segment).map((entry) => entry.body);
-}
-
-/** {@link dcCmdStatementPrefixBodies} with the per-body `start /d` flag. */
 export function dcCmdStatementPrefixPeel(segment: string): DcCmdPrefixBody[] {
 	return dcCmdStatementPrefixAnalysis(segment).bodies;
 }

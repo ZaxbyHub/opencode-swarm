@@ -3160,6 +3160,16 @@ export function dcSplitSegments(cmd: string): string[] {
 	// The comment text is still split like any other text — cmd.exe has no
 	// `#` comment — so this only ever adds segments.
 	let inComment = false;
+	// Index of the last character a backslash escaped: an escaped `<` or
+	// `>` is a literal argument, not a redirection operator, so the `&` or
+	// `|` after it still ends the command (`echo \<& rm -rf ../x` runs
+	// `echo '<'` in the background and then the rm; #4082 follow-up).
+	let escapedAt = -1;
+	/** Whether the character before `i` is an unescaped `<` or `>`. */
+	const afterRedirectChar = (i: number, chars: string): boolean => {
+		const prev = cmd[i - 1];
+		return i - 1 !== escapedAt && prev !== undefined && chars.includes(prev);
+	};
 
 	for (let i = 0; i < cmd.length; i++) {
 		const ch = cmd[i];
@@ -3193,6 +3203,7 @@ export function dcSplitSegments(cmd: string): string[] {
 		if (!inSingleQuote && ch === '\\' && next !== undefined) {
 			current += ch + next;
 			i += 1;
+			escapedAt = i;
 			continue;
 		}
 		if (ch === '"' && !inSingleQuote) {
@@ -3212,7 +3223,7 @@ export function dcSplitSegments(cmd: string): string[] {
 			// `src/f`) and admitted the out-of-workspace write at the session
 			// cwd (final-critic round). No manual i bump: the loop's own i++
 			// must stay the only advance or the following space is swallowed.
-			if (ch === '|' && cmd[i - 1] === '>') {
+			if (ch === '|' && afterRedirectChar(i, '>')) {
 				current += ch;
 				continue;
 			}
@@ -3239,8 +3250,7 @@ export function dcSplitSegments(cmd: string): string[] {
 			// also hid the subcommand from the human-only check (#4082
 			// follow-up).
 			if (ch === '&' && next !== '&') {
-				const prev = cmd[i - 1];
-				const isFdRedirect = prev === '>' || prev === '<' || next === '>';
+				const isFdRedirect = afterRedirectChar(i, '<>') || next === '>';
 				if (!isFdRedirect) {
 					segments.push(current.trim());
 					current = '';
@@ -4634,7 +4644,7 @@ function dcCommandLevelJunctionOptions(
  */
 export const DC_PREFIX_CLOSURE_MAX_STEPS = 32;
 /** Bound on distinct products the closure derives from one root segment. */
-export const DC_PREFIX_CLOSURE_MAX_ITEMS = 256;
+const DC_PREFIX_CLOSURE_MAX_ITEMS = 256;
 /** The refusal the gate and explain both give when a closure bound is hit. */
 export const DC_PREFIX_CLOSURE_REASON =
 	'BLOCKED: command nests statement prefixes and shell wrappers (`@`, `if`, `for`, `start`, redirects, `cmd /c`, bash groups) too deeply to analyse — rejecting for safety';
@@ -4816,21 +4826,41 @@ function dcQuotedWordNamesCmd(word: string): boolean {
 /**
  * Where the cmd.exe statement that starts at `from` ends: the first `&`,
  * `|`, CR or LF outside double quotes (cmd.exe hands the launcher only the
- * text before its own operator), or the text's end. A `&` after `>` or `<`
- * is a handle redirect (`2>&1`), not an operator.
+ * text before its own operator), or the text's end. A `&` after a `>` or
+ * `<` no caret escaped is a handle redirect (`2>&1`), not an operator.
  */
 function dcCmdStatementEnd(text: string, from: number): number {
 	let inQuote = false;
+	// The index of the last character a caret escaped: `^>` is a literal
+	// `>`, so the `&` after it is an operator (`echo ^>& rd …` runs the rd;
+	// #4082 follow-up). A caret here does not itself hide an operator from
+	// this scan, as before.
+	let escapedAt = -1;
 	for (let i = from; i < text.length; i += 1) {
 		const ch = text[i];
 		if (ch === '"') {
 			inQuote = !inQuote;
 		} else if (!inQuote) {
+			if (ch === '^' && i !== escapedAt) escapedAt = i + 1;
 			if (ch === '\n' || ch === '\r' || ch === '|') return i;
-			if (ch === '&' && text[i - 1] !== '>' && text[i - 1] !== '<') return i;
+			if (ch === '&' && !dcAfterCmdRedirectChar(text, i, escapedAt)) return i;
 		}
 	}
 	return text.length;
+}
+
+/**
+ * Whether the character before `i` is a `<` or `>` that no caret escaped,
+ * so a `&` at `i` is part of a handle redirect (`2>&1`) rather than an
+ * operator. `escapedAt` is the index of the last caret-escaped character.
+ */
+function dcAfterCmdRedirectChar(
+	text: string,
+	i: number,
+	escapedAt: number,
+): boolean {
+	const prev = text[i - 1];
+	return i - 1 !== escapedAt && (prev === '>' || prev === '<');
 }
 
 /**
@@ -4986,7 +5016,8 @@ function dcMsysSwitchWords(segment: string): string | null {
  * {@link dcSplitSegments} (bash), `;` is no operator (cmd.exe reads it as a
  * blank, so `echo a & cmd;/c rd …` holds the launcher `cmd;/c rd …`), a
  * single quote is literal and `^` escapes the next character. A `&` after
- * `>` or `<` is a handle redirect (`2>&1`). The closure reads cmd-executed
+ * an unescaped `>` or `<` is a handle redirect (`2>&1`); after `^>` it is
+ * an operator. The closure reads cmd-executed
  * text both ways, so this only adds statements (PR #4160 round 6).
  */
 function dcSplitCmdSegments(text: string): string[] {
@@ -4998,6 +5029,9 @@ function dcSplitCmdSegments(text: string): string[] {
 		if (piece.length > 0) out.push(piece);
 		from = next;
 	};
+	// The index of the last caret-escaped character: `^>&` is a literal `>`
+	// then an operator (#4082 follow-up).
+	let escapedAt = -1;
 	for (let i = 0; i < text.length; i += 1) {
 		const ch = text[i];
 		if (ch === '"') {
@@ -5006,10 +5040,11 @@ function dcSplitCmdSegments(text: string): string[] {
 			// quoted text holds no operator
 		} else if (ch === '^') {
 			i += 1;
+			escapedAt = i;
 		} else if (ch === '\n' || ch === '\r') {
 			cut(i, i + 1);
 		} else if (ch === '|' || ch === '&') {
-			if (ch === '&' && (text[i - 1] === '>' || text[i - 1] === '<')) continue;
+			if (ch === '&' && dcAfterCmdRedirectChar(text, i, escapedAt)) continue;
 			const doubled = text[i + 1] === ch;
 			cut(i, i + (doubled ? 2 : 1));
 			if (doubled) i += 1;

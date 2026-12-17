@@ -8,13 +8,14 @@
  * payload's working directory.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import {
-	dcCmdStatementPrefixBodies,
-	dcCmdStatementPrefixPeel,
-} from '../../../../src/hooks/guardrails/cmd-delete-grammar';
+import { dcCmdStatementPrefixPeel } from '../../../../src/hooks/guardrails/cmd-delete-grammar';
 import { createDestructiveGateMatrix } from '../../../helpers/destructive-gate-matrix';
 
 const matrix = createDestructiveGateMatrix('cmd-start-switch-');
+
+/** The bodies a cmd.exe statement prefix peel exposes. */
+const prefixBodies = (segment: string): string[] =>
+	dcCmdStatementPrefixPeel(segment).map((entry) => entry.body);
 
 afterAll(() => {
 	matrix.dispose();
@@ -83,18 +84,16 @@ describe('every start switch reaches the cmd /c payload at the gate', () => {
 
 describe('the start peel grammar (direct)', () => {
 	test('skips argument switches with their argument', () => {
-		expect(
-			dcCmdStatementPrefixBodies('start /affinity 3 /node 0 rd /s x'),
-		).toContain('rd /s x');
-		expect(dcCmdStatementPrefixBodies('start /machine srv rd /s x')).toContain(
+		expect(prefixBodies('start /affinity 3 /node 0 rd /s x')).toContain(
 			'rd /s x',
 		);
+		expect(prefixBodies('start /machine srv rd /s x')).toContain('rd /s x');
 	});
 
 	test('accepts the title after switches and switches after the title', () => {
-		expect(
-			dcCmdStatementPrefixBodies('start /min "t" /realtime rd /s x'),
-		).toContain('rd /s x');
+		expect(prefixBodies('start /min "t" /realtime rd /s x')).toContain(
+			'rd /s x',
+		);
 	});
 
 	test('marks a body reached through start /d as moved', () => {
@@ -107,7 +106,7 @@ describe('the start peel grammar (direct)', () => {
 	});
 
 	test('a whole @ run is one peel step', () => {
-		const bodies = dcCmdStatementPrefixBodies(`${'@'.repeat(30)}rd /s x`);
+		const bodies = prefixBodies(`${'@'.repeat(30)}rd /s x`);
 		expect(bodies).toContain('rd /s x');
 	});
 });
