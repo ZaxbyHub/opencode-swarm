@@ -302,7 +302,7 @@ describe('stale-ttl reclaim liveness guard (#4200 review R1)', () => {
 			"Its WAL is past the stale-claim TTL (2h), but the reclaim is vetoed: coder session child (not necessarily this task's coder) was active 10 min ago",
 		);
 		expect(safe).toContain(
-			'It stays claimed until no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes).',
+			'It stays claimed until no coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes).',
 		);
 		expect(claimHeld()).toBe(true);
 

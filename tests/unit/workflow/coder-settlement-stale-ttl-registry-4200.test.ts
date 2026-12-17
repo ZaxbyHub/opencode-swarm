@@ -106,7 +106,7 @@ describe('stale-claim TTL registry: recency, module copies, failure log (#4200 t
 		expect(settlementInternals.staleTtlByRoot.size).toBe(1);
 	});
 
-	test('a registration failure is reported through the logger, never thrown, and leaves the root unregistered', () => {
+	test('a registration failure is reported through the logger, never thrown, and records only the process-wide failure marker (#4200 round 12)', () => {
 		const savedDebug = process.env.OPENCODE_SWARM_DEBUG;
 		const realWarn = console.warn;
 		const lines: string[] = [];
@@ -125,9 +125,11 @@ describe('stale-claim TTL registry: recency, module copies, failure log (#4200 t
 		}
 		expect(lines).toHaveLength(1);
 		expect(lines[0]).toContain(
-			'[coder-settlement] stale-claim TTL not registered; automatic reclaim disabled for this root:',
+			'[coder-settlement] stale-claim TTL not registered; automatic reclaim disabled for every claim in this process:',
 		);
-		expect(settlementInternals.staleTtlByRoot.size).toBe(0);
+		expect([...settlementInternals.staleTtlByRoot.keys()]).toEqual([
+			'\u0000registration-failed',
+		]);
 	});
 });
 
@@ -244,7 +246,7 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 				null,
 			);
 			expect(s.explanation).toContain(
-				'(stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, in this project or in any other project or worktree lane loaded in this process, or the plugin registered no stale-claim TTL for this project)',
+				'(stale reclaim is disabled: coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, in this project or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL for this project)',
 			);
 			expect(s.explanation).not.toContain('reclaims it without --force');
 		}
@@ -328,7 +330,7 @@ describe('full sentences for a disabled reclaim and a released claim (#4200 te2)
 			settlementInternals.resolveDispatchStaleTtlMs = () => null;
 			const out = await handleRecoverCommand(directory, []);
 			expect(out).toContain(
-				'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, here or in any other project or worktree lane loaded in this process, or the plugin registered no stale-claim TTL here), so only --force releases it.',
+				'Stale reclaim is disabled for this project in this process (coder max_duration_minutes is 0, guardrails are off or hooks.agent_activity is off, here or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL here), so only --force releases it.',
 			);
 			expect(out).not.toContain('reclaims it once its WAL is older than');
 		});

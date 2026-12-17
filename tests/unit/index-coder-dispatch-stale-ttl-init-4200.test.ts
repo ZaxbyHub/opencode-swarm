@@ -301,11 +301,16 @@ describe('registration semantics (#4200 NF2)', () => {
 		expect(resolve(roots[256] as string)).toBe(270 * MIN);
 	});
 
-	test('registration never throws: a bad directory leaves nothing registered', () => {
+	test('registration never throws: a bad directory records only the failure marker, which disables every claim (#4200 round 12)', () => {
 		expect(registerCoderDispatchStaleTtl(undefined as never, parsed(240))).toBe(
 			null,
 		);
-		expect(settlementInternals.staleTtlByRoot.size).toBe(0);
+		expect([...settlementInternals.staleTtlByRoot.keys()]).toEqual([
+			'\u0000registration-failed',
+		]);
+		const dir = fixtureRoot('swarm4200-ttl-after-failure-');
+		expect(registerCoderDispatchStaleTtl(dir, parsed(240))).toBe(270 * MIN);
+		expect(resolve(dir)).toBeNull();
 	});
 });
 

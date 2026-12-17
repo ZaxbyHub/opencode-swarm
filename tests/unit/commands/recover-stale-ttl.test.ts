@@ -140,7 +140,7 @@ describe('/swarm recover stale-ttl surface (#4199)', () => {
 		const out = await handleRecoverCommand(directory, []);
 		expect(out).toContain('still registered as in flight');
 		expect(out).toContain(
-			'the next recovery of this task reclaims it once its WAL is older than 2h (coder max_duration_minutes + 30m, at least 2h) and no coder session in this process has a tool call in flight that started less than one claim TTL ago, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes). Recovery runs on any tool call that names the task (a dispatch retry, update_task_status, declare_scope), on /swarm close and on /swarm recover',
+			'the next recovery of this task reclaims it once its WAL is older than 2h (the longest coder max_duration_minutes + 30m of any project or worktree lane loaded in this process, at least 2h) and no coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes). Recovery runs on any tool call that names the task (a dispatch retry, update_task_status, declare_scope), on /swarm close and on /swarm recover',
 		);
 		expect(out).toContain('nothing reclaims it on a timer');
 		expect(out).toContain('re-run with --force to release it now');

@@ -346,7 +346,7 @@ describe('stale in-process claim: guards, listing contract, failed recovery, rec
 		settlementInternals.resolveDispatchStaleTtlMs = () => 5_430_000; // 90.5 min
 		const rounded = await handleRecoverCommand(directory, []);
 		expect(rounded).toContain(
-			'older than 91m (coder max_duration_minutes + 30m, at least 2h)',
+			'older than 91m (the longest coder max_duration_minutes + 30m of any project or worktree lane loaded in this process, at least 2h)',
 		);
 		settlementInternals.resolveDispatchStaleTtlMs = () => 150 * 60_000;
 		expect(await handleRecoverCommand(directory, [])).toContain(
