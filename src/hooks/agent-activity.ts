@@ -335,7 +335,7 @@ async function doFlush(directory: string): Promise<void> {
 			// yield, its temp write, fsync or rename — is still overwritten.
 			// The mtimeMs/ctimeMs/size stamp also misses a same-size rewrite
 			// within one filesystem timestamp tick (the same accepted limit
-			// as swarm-artifact-cache). A follow-up issue tracks the residual
+			// as swarm-artifact-cache). Issue #4212 tracks the residual
 			// window.
 			const stampAfterRead = await statStampOrNull(path);
 			if (stampAfterRead === STAT_FAILED) return;
