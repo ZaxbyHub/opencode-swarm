@@ -15,10 +15,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   # Nine 90-minute Windows jobs per run: cancel a superseded PR run when new
-  # commits arrive (drift-check.yml pattern); never cancel push:main or
-  # merge_group runs mid-check.
+  # commits arrive; never cancel push:main or merge_group runs mid-check.
+  # PR runs are keyed on the PR number, not the head branch name, so a fork
+  # PR whose branch is named `main` cannot share (and cancel) the push:main
+  # group, which is keyed on the full ref.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   windows-container:
