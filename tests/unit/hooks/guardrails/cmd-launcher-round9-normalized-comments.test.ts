@@ -87,7 +87,8 @@ const ROWS: [string, string, RegExp?][] = [
 		HUMAN_ONLY,
 	],
 
-	// parentheses only normalization makes: BBBB|B at main, r7 and r8
+	// parentheses only normalization makes; the first four are BBBB|B at
+	// main, r7 and r8
 	[`""(for c in acknowledge-spec-drift; do ${RUN}; done)`, 'BBBB|B', REFUSED],
 	[`（for c in acknowledge-spec-drift; do ${RUN}; done）`, 'BBBB|B', REFUSED],
 	[`(for c in acknowledge-spec-drift; do ${RUN}; done）`, 'BBBB|B', REFUSED],
