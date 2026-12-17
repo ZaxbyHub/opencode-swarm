@@ -43,8 +43,8 @@ Fixes #4199. Two linked wedges are closed.
   (a worktree lane's checkout is already removed). A failed late completion
   gets a new `CODER_SETTLEMENT_ALREADY_SETTLED` advisory instead of the
   misleading `CODER_SETTLEMENT_DURABILITY_FAILURE` "remains fenced" one; a
-  replay gets none. If the recovery aborted the settlement (a dirty or
-  non-git launch baseline), the completion gets `CODER_SETTLEMENT_ABORTED`,
+  replay gets none. If the recovery aborted the settlement (for example a dirty or
+  non-git launch baseline, or a self-healed missing lane worktree), the completion gets `CODER_SETTLEMENT_ABORTED`,
   as any completion of an aborted settlement does. Changes made
   after the reclaim are not attributed to the task, or, if the task was
   dispatched again, may be attributed to that new dispatch.
