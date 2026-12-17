@@ -1434,7 +1434,7 @@ sections below.
 | `max_consecutive_errors` | number | `5` | 2–20 | Consecutive tool errors at which the error limit trips. |
 | `max_transient_retries` | number | `5` | 0–20 | Declared retry allowance for transient failures. The schema carries no further description. |
 | `warning_threshold` | number | `0.75` | 0.1–0.9 | Fraction of a limit (tool calls, duration, repetitions, errors) at which a soft warning is raised before the hard limit. |
-| `idle_timeout_minutes` | number | `60` | 5–240 | Minutes without a successful tool call at which the idle limit trips. For coder roles it also sets the coder-settlement liveness quiet period (the longest coder value, at least 30 minutes; issue #4199). |
+| `idle_timeout_minutes` | number | `60` | 5–240 | Minutes without a successful tool call at which the idle limit trips. For coder roles it also sets the coder-settlement liveness quiet period (the longest coder value of every project and worktree lane loaded in the process, at least 30 minutes; issue #4199). |
 | `no_op_warning_threshold` | number | `15` | 1–100 | Threshold at which the first stage of the no-op (non-writing) warning ladder latches. |
 | `max_coder_revisions` | integer | `5` | 1–20 | Coder revision count at which a `CODER REVISION LIMIT` advisory is pushed telling the architect to escalate or change approach (`src/hooks/guardrails/index.ts:1513`). |
 | `runaway_output_max_turns` | integer | `5` | 1–20 | Consecutive long-output turns without a tool call at which the runaway-output hard STOP guidance is injected (`src/hooks/guardrails/messages-transform.ts:517`). |
@@ -1463,11 +1463,14 @@ recovery of that task, once its settlement record is older than the longest
 coder-role `max_duration_minutes` plus 30 minutes (at least 2 hours), and no
 coder session in that process has a tool call in flight that started less
 than one claim TTL ago, or activity within the liveness quiet period: the
-longest coder-role `idle_timeout_minutes` (60 by default), at least 30
-minutes, so a coder that guardrails still treats as live is never reclaimed.
-Setting any coder-role `max_duration_minutes` to `0`,
+longest coder-role `idle_timeout_minutes` (60 by default) of every project
+and worktree lane loaded in that process, at least 30 minutes, so a coder
+that guardrails still treats as live is not reclaimed, except a single tool
+call older than one TTL, which guardrails cannot trip until that call
+returns. Setting any coder-role `max_duration_minutes` to `0`,
 `guardrails.enabled` to `false`, or `hooks.agent_activity` to `false` turns
-that reclaim off. `idle_timeout_minutes` has no disabled value (the schema
+that reclaim off, and it does so for every claim in the process when any
+project or worktree lane loaded there sets it. `idle_timeout_minutes` has no disabled value (the schema
 requires 5 to 240); a coder idle timeout that is not a positive finite
 number, which only a programmatically built config can carry, also turns
 the reclaim off rather than presuming the coder idle. Like the duration limit itself, the value is

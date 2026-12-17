@@ -29,9 +29,12 @@ Fixes #4199. Two linked wedges are closed.
   - no coder session in that OpenCode process, including a worktree-lane
     coder, has a tool call in flight that started less than one TTL ago, or
     any activity within the liveness quiet period: the longest coder
-    `guardrails` `idle_timeout_minutes` (60 minutes by default), at least 30
-    minutes, so a coder that guardrails still treats as live is never
-    reclaimed. This liveness guard matters because
+    `guardrails` `idle_timeout_minutes` (60 minutes by default) of every
+    project and worktree lane loaded in that process (a lane runs under its
+    own config), at least 30 minutes. A coder that guardrails still treats
+    as live is therefore not reclaimed, except a single tool call older than
+    one TTL, which guardrails cannot trip until that call returns. This
+    liveness guard matters because
     the duration limit restarts with each invocation window and is checked
     only at the next tool call, so it does not bound a live coder. A claim
     the guard keeps still fails with `CODER_DISPATCH_IN_PROGRESS`, and the
@@ -52,7 +55,9 @@ Fixes #4199. Two linked wedges are closed.
   after the reclaim are not attributed to the task, or, if the task was
   dispatched again, may be attributed to that new dispatch.
 - Automatic reclaim is **off** in these cases, and only `--force` releases
-  the claim:
+  the claim. Each case counts when the config of ANY project or worktree
+  lane loaded in the same OpenCode process sets it, not only the claim's
+  own project:
   - any coder profile sets `max_duration_minutes` to `0` (unlimited);
   - `guardrails.enabled` is `false`;
   - `hooks.agent_activity` is `false` (the guard cannot see tool calls in

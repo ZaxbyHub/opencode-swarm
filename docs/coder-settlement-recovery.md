@@ -103,10 +103,15 @@ The claim is now reclaimed without `--force` when two checks pass:
 - **Liveness guard:** no coder session in this OpenCode process has a tool
   call in flight that started less than one TTL ago, or any activity (a tool
   call or an agent message) within the liveness quiet period: the longest
-  coder `idle_timeout_minutes` (60 minutes by default), at least 30
-  minutes. A coder that guardrails still treats as live (quiet for less
-  than its idle timeout, for example during a provider backoff or a long
-  generation) is therefore never reclaimed. `idle_timeout_minutes` has no
+  coder `idle_timeout_minutes` (60 minutes by default) of every project and
+  worktree lane loaded in this process, at least 30 minutes. A worktree
+  lane is its own plugin instance and its coders run under the lane's
+  config, so a lane's longer idle timeout counts even when the claim's
+  project sets a shorter one. A coder that guardrails still treats as live
+  (quiet for less than its idle timeout, for example during a provider
+  backoff or a long generation) is therefore not reclaimed, except a single
+  tool call older than one TTL, which guardrails cannot trip until that
+  call returns (see below). `idle_timeout_minutes` has no
   disabled value (the schema requires 5 to 240); a coder idle timeout that
   is not a positive finite number, which only a programmatically built
   config can carry, turns automatic reclaim off. The WAL names the
@@ -131,7 +136,11 @@ task: any tool call that names the task (a dispatch retry,
   whenever none exists. The limit is also checked only at the coder's next
   tool call, so one long shell or MCP call overruns it. The liveness guard
   covers these cases.
-- Automatic reclaim is **off**, and only `--force` releases the claim, when:
+- Automatic reclaim is **off**, and only `--force` releases the claim, when
+  any of the following holds for ANY project or worktree lane loaded in this
+  process, not only the claim's own project (the guard watches every coder
+  session in the process, so one registration that turned reclaim off turns
+  it off for every claim), or when the claim's project has no registration:
   - any coder profile's `max_duration_minutes` is `0` (unlimited);
   - `guardrails.enabled` is `false`;
   - `hooks.agent_activity` is `false`, because the liveness guard then
@@ -192,7 +201,11 @@ task: any tool call that names the task (a dispatch retry,
   enforced with. Editing the config file mid-session changes neither until
   OpenCode restarts. A re-initialised plugin in the same process keeps the
   longer TTL and the longer quiet period (or no reclaim at all, if either
-  registration turned it off).
+  registration turned it off). The process keeps at most 256 project and
+  lane registrations; when one more registers, the oldest is dropped (its
+  own claims then have no automatic reclaim), and its quiet period and any
+  "off" setting carry over to the newcomer's registration, so dropping it
+  never loosens the reclaim for the others.
 - If any config file, project or user-level, exists but cannot be loaded
   (unreadable, not a regular file, over 100 KB, invalid JSON, or not a JSON
   object), the loader resets the whole `guardrails` block to the defaults
