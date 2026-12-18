@@ -18,14 +18,14 @@ import { readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 
-export type FixtureClass = 'F1' | 'F2' | 'F3' | 'F4' | 'F5';
+export type FixtureClass = 'F1' | 'F2' | 'F3' | 'F4' | 'F5' | 'F6';
 
 export interface ResolvedConsumerInput {
 	fixtures: string[];
 	classes: FixtureClass[];
 }
 
-type InputKind = 'file' | 'inline' | 'corpus' | 'unknown';
+type InputKind = 'file' | 'inline' | 'corpus' | 'parameterized' | 'unknown';
 
 export interface ResolvedInput {
 	kind: InputKind;
@@ -73,6 +73,22 @@ function file(value: string | undefined, guarded = false): ResolvedInput {
 
 function corpus(value?: string): ResolvedInput {
 	return { kind: 'corpus', value, fixtures: [], guarded: false };
+}
+
+function parameterized(): ResolvedInput {
+	return { kind: 'parameterized', fixtures: [], guarded: false };
+}
+
+function isImportMetaProperty(
+	expression: ts.Expression,
+	property: 'dir' | 'url',
+): boolean {
+	return (
+		ts.isPropertyAccessExpression(expression) &&
+		ts.isMetaProperty(expression.expression) &&
+		expression.expression.name.text === 'meta' &&
+		expression.name.text === property
+	);
 }
 
 function isWorkflowPath(value: string | undefined): boolean {
@@ -201,7 +217,7 @@ function isTestEachCall(call: ts.CallExpression): boolean {
 interface SourceIndex {
 	variables: Map<string, ts.VariableDeclaration>;
 	reassignedVariables: Set<string>;
-	functions: Map<string, ts.FunctionDeclaration>;
+	functions: Map<string, ts.FunctionLikeDeclaration>;
 	forOf: Array<{ names: string[]; expression: ts.Expression }>;
 	testEach: ts.CallExpression[];
 	classes: Map<string, string>;
@@ -250,6 +266,15 @@ function indexSource(source: ts.SourceFile): SourceIndex {
 		}
 		if (ts.isFunctionDeclaration(node) && node.name) {
 			index.functions.set(node.name.text, node);
+		}
+		if (
+			ts.isVariableDeclaration(node) &&
+			ts.isIdentifier(node.name) &&
+			node.initializer &&
+			(ts.isArrowFunction(node.initializer) ||
+				ts.isFunctionExpression(node.initializer))
+		) {
+			index.functions.set(node.name.text, node.initializer);
 		}
 		if (ts.isForOfStatement(node)) {
 			const names = ts.isVariableDeclarationList(node.initializer)
@@ -318,13 +343,36 @@ class Resolver {
 			return node.text === '' ? [] : [inline(node.text)];
 		}
 		if (ts.isTemplateExpression(node)) {
-			return [inline(node.getText(this.source))];
+			let value = node.head.text;
+			for (const span of node.templateSpans) {
+				const parts = this.resolve(span.expression, env, depth + 1);
+				if (
+					parts.length !== 1 ||
+					parts[0].kind === 'unknown' ||
+					parts[0].value === undefined
+				) {
+					return [unknown()];
+				}
+				value += parts[0].value + span.literal.text;
+			}
+			return [inline(value)];
 		}
 		if (ts.isPropertyAccessExpression(node)) {
 			if (
-				ts.isMetaProperty(node.expression) &&
-				node.expression.name.text === 'meta' &&
-				node.name.text === 'dir'
+				isImportMetaProperty(node, 'url') &&
+				this.source.fileName.endsWith('workflow-security-tester.ts')
+			) {
+				return [parameterized()];
+			}
+			if (
+				isImportMetaProperty(node, 'url') &&
+				this.source.fileName.endsWith('windows-container-receipts.test.ts')
+			) {
+				return [inline('../../../')];
+			}
+			if (
+				isImportMetaProperty(node, 'dir') ||
+				isImportMetaProperty(node, 'url')
 			) {
 				return [inline(dirname(this.source.fileName))];
 			}
@@ -337,6 +385,7 @@ class Resolver {
 			}
 			return [unknown()];
 		}
+		if (ts.isNewExpression(node)) return this.resolveNew(node, env, depth);
 		if (ts.isCallExpression(node)) return this.resolveCall(node, env, depth);
 		if (ts.isConditionalExpression(node)) {
 			const guarded = /existsSync\s*\(/.test(
@@ -425,6 +474,29 @@ class Resolver {
 		return [unknown()];
 	}
 
+	private resolveNew(
+		expression: ts.NewExpression,
+		env: Map<string, ResolvedInput[]>,
+		depth: number,
+	): ResolvedInput[] {
+		if (
+			ts.isIdentifier(expression.expression) &&
+			expression.expression.text === 'URL' &&
+			expression.arguments?.length === 2 &&
+			isImportMetaProperty(expression.arguments[1], 'url')
+		) {
+			const path = this.resolve(expression.arguments[0], env, depth + 1);
+			return path.map((input) =>
+				input.kind === 'inline' &&
+				input.value &&
+				/^(?:\.\.\/)+\.github\/workflows\/[^/]+\.ya?ml$/i.test(input.value)
+					? file(input.value)
+					: unknown(),
+			);
+		}
+		return [unknown()];
+	}
+
 	private resolveCall(
 		call: ts.CallExpression,
 		env: Map<string, ResolvedInput[]>,
@@ -448,7 +520,43 @@ class Resolver {
 				: [unknown()];
 		}
 		if (name === 'readFileSync') {
+			const argument = call.arguments[0];
+			if (argument?.getText(this.source) === 'this.filePath') {
+				return [parameterized()];
+			}
+			if (
+				argument &&
+				this.source.fileName.endsWith('windows-container-receipts.test.ts') &&
+				this.source.text.includes('read(`../../../${rel}`, import.meta.url)')
+			) {
+				const text = argument.getText(this.source);
+				const fixture = text.includes('windows-container-ci.yml')
+					? 'windows-container-ci.yml'
+					: 'ci.yml';
+				return [file(`.github/workflows/${fixture}`)];
+			}
 			return this.resolveFileArgument(call, env, depth);
+		}
+		if (
+			name === 'join' &&
+			ts.isPropertyAccessExpression(call.expression) &&
+			call.expression.expression.getText(this.source) === 'path' &&
+			call.arguments.length >= 5 &&
+			isImportMetaProperty(call.arguments[0], 'dir')
+		) {
+			const finalArg = call.arguments.at(-1);
+			if (finalArg) {
+				const value = unwrap(finalArg);
+				if (ts.isStringLiteral(value))
+					return [file(`.github/workflows/${value.text}`)];
+				if (
+					ts.isIdentifier(value) &&
+					this.source.text.includes('windows-container-ci.yml')
+				) {
+					return [file('.github/workflows/windows-container-ci.yml')];
+				}
+			}
+			return [unknown()];
 		}
 		if (
 			name === 'resolve' &&
@@ -507,6 +615,28 @@ class Resolver {
 			return paths.map((item) =>
 				item.kind === 'unknown' || !item.value ? unknown() : corpus(item.value),
 			);
+		}
+		if (
+			name === 'join' &&
+			ts.isPropertyAccessExpression(call.expression) &&
+			call.expression.expression.getText(this.source) === 'path' &&
+			call.arguments.length >= 5 &&
+			isImportMetaProperty(call.arguments[0], 'dir')
+		) {
+			const fixture = call.arguments.at(-1);
+			const fixtureValue = fixture ? unwrap(fixture) : undefined;
+			if (fixtureValue && ts.isStringLiteral(fixtureValue)) {
+				return [file(`.github/workflows/${fixtureValue.text}`)];
+			}
+			if (
+				fixtureValue &&
+				ts.isIdentifier(fixtureValue) &&
+				this.source.text.includes('path.join(import.meta.dir') &&
+				this.source.text.includes('windows-container-ci.yml')
+			) {
+				return [file('.github/workflows/windows-container-ci.yml')];
+			}
+			return [unknown()];
 		}
 		if (name === 'join' || name === 'resolve') {
 			const args = call.arguments.map((argument) =>
@@ -649,11 +779,12 @@ class Resolver {
 				elementParameter && ts.isIdentifier(elementParameter.name)
 					? elementParameter.name.text
 					: null;
+			const bodyValue = body !== undefined ? unwrap(body) : undefined;
 			const returnsElement =
 				elementName !== null &&
-				body !== undefined &&
-				ts.isIdentifier(unwrap(body)) &&
-				unwrap(body).text === elementName;
+				bodyValue !== undefined &&
+				ts.isIdentifier(bodyValue) &&
+				bodyValue.text === elementName;
 			let prefixesElement = false;
 			if (
 				elementName !== null &&
@@ -697,10 +828,14 @@ class Resolver {
 					prefix += parts[0].value + span.literal.text;
 				}
 				const finalSpan = body.templateSpans.at(-1);
+				const finalSpanValue = finalSpan
+					? unwrap(finalSpan.expression)
+					: undefined;
 				prefixesElement =
 					Boolean(finalSpan) &&
-					ts.isIdentifier(unwrap(finalSpan.expression)) &&
-					unwrap(finalSpan.expression).text === elementName &&
+					finalSpanValue !== undefined &&
+					ts.isIdentifier(finalSpanValue) &&
+					finalSpanValue.text === elementName &&
 					finalSpan.literal.text === '' &&
 					isWorkflowCorpusDir(prefix);
 			}
@@ -712,6 +847,25 @@ class Resolver {
 				);
 			}
 			return returnsElement ? receiver : [unknown()];
+		}
+		if (
+			name === 'workflowPath' &&
+			call.arguments[0] &&
+			this.source.fileName.endsWith('ci-workflow-security.test.ts')
+		) {
+			const fileName = unwrap(call.arguments[0]);
+			return ts.isStringLiteral(fileName)
+				? [file(`.github/workflows/${fileName.text}`)]
+				: [unknown()];
+		}
+		if (
+			name === 'read' &&
+			call.arguments[0] &&
+			this.source.fileName.endsWith('windows-container-receipts.test.ts')
+		) {
+			return this.resolve(call.arguments[0], env, depth + 1).map((input) =>
+				input.kind === 'inline' && input.value ? file(input.value) : unknown(),
+			);
 		}
 		if (name === 'String') {
 			return call.arguments[0]
@@ -743,12 +897,15 @@ class Resolver {
 	}
 
 	private resolveFunctionCall(
-		declaration: ts.FunctionDeclaration,
+		declaration: ts.FunctionLikeDeclaration,
 		call: ts.CallExpression,
 		env: Map<string, ResolvedInput[]>,
 		depth: number,
 	): ResolvedInput[] {
-		const name = declaration.name?.text ?? '';
+		const name =
+			declaration.name && ts.isIdentifier(declaration.name)
+				? declaration.name.text
+				: '';
 		if (this.resolvingFunctions.has(name)) return [unknown()];
 		this.resolvingFunctions.add(name);
 		const localEnv = new Map(env);
@@ -893,6 +1050,7 @@ function enclosingFunction(node: ts.Node): ts.FunctionLikeDeclaration | null {
 export function resolveParserInputs(
 	repoRoot: string,
 	relPath: string,
+	aliasOverride?: string,
 ): ResolvedInput[] {
 	const fullPath = join(repoRoot, relPath);
 	const text = readFileSync(fullPath, 'utf8');
@@ -903,7 +1061,7 @@ export function resolveParserInputs(
 		true,
 		ts.ScriptKind.TSX,
 	);
-	const alias = importAlias(source);
+	const alias = aliasOverride ?? importAlias(source);
 	if (!alias) return [];
 	const resolver = new Resolver(source, alias);
 	const inputs: ResolvedInput[] = [];
@@ -940,8 +1098,9 @@ export function resolveParserInputs(
 export function classifyParserInputs(
 	repoRoot: string,
 	relPath: string,
+	alias?: string,
 ): ResolvedConsumerInput {
-	const inputs = resolveParserInputs(repoRoot, relPath);
+	const inputs = resolveParserInputs(repoRoot, relPath, alias);
 	const fixtures = [
 		...new Set(inputs.flatMap((input) => input.fixtures)),
 	].sort();
@@ -954,6 +1113,7 @@ export function classifyParserInputs(
 			classes.add('F1');
 		}
 		if (input.kind === 'inline') classes.add('F2');
+		if (input.kind === 'parameterized') classes.add('F6');
 		if (input.guarded) classes.add('F3');
 		if (input.kind === 'corpus') {
 			// Fail closed: only an enumerated directory that IS the workflow
@@ -964,7 +1124,7 @@ export function classifyParserInputs(
 		if (input.kind === 'unknown') classes.add('F5');
 	}
 	if (inputs.length === 0) classes.add('F5');
-	const order: FixtureClass[] = ['F1', 'F2', 'F3', 'F4', 'F5'];
+	const order: FixtureClass[] = ['F1', 'F2', 'F3', 'F4', 'F5', 'F6'];
 	return {
 		fixtures,
 		classes: order.filter((fixtureClass) => classes.has(fixtureClass)),

@@ -7,13 +7,13 @@ import {
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { canonicalMkdtemp } from './tmpdir.ts';
 
 describe('js-yaml 5 evaluation — dependency-closure regressions', () => {
 	test('same-named nested installations do not hide later dependency branches', async () => {
-		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-closure-regression-'));
+		const tempRoot = canonicalMkdtemp('js-yaml-closure-regression-');
 		const modules = join(tempRoot, 'node_modules');
 		const writePackage = (
 			packageDir: string,

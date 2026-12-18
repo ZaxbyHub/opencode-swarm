@@ -1,12 +1,5 @@
 import { expect } from 'bun:test';
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { classifyParserInputs } from './js-yaml-input-resolver.ts';
 import {
@@ -15,11 +8,10 @@ import {
 	parserBindings,
 	scanParserMentions,
 } from './js-yaml-qualification.ts';
+import { canonicalMkdtemp } from './tmpdir.ts';
 
 function classifySource(source: string): string[] {
-	const root = mkdtempSync(
-		join(tmpdir(), 'js-yaml-classification-regression-'),
-	);
+	const root = canonicalMkdtemp('js-yaml-classification-regression-');
 	try {
 		writeFileSync(join(root, 'consumer.ts'), source);
 		return classifyParserInputs(root, 'consumer.ts', 'load').classes;
@@ -107,7 +99,7 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 	const variableImport =
 		"const moduleName = 'js-yaml'; const yaml = await import(moduleName); yaml.load(x);";
 	const reExport = "export { load } from 'js-yaml';";
-	const root = mkdtempSync(join(tmpdir(), 'js-yaml-discovery-regression-'));
+	const root = canonicalMkdtemp('js-yaml-discovery-regression-');
 	try {
 		mkdirSync(join(root, 'tests', 'helpers'), { recursive: true });
 		writeFileSync(

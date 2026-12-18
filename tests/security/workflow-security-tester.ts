@@ -13,7 +13,7 @@
  */
 
 import * as fs from 'node:fs';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 
 // ANSI color codes for terminal output
 const colors = {
@@ -35,7 +35,7 @@ export class WorkflowSecurityTester {
 	load() {
 		try {
 			const content = fs.readFileSync(this.filePath, 'utf8');
-			this.workflow = yaml.load(content) as any;
+			this.workflow = load(content) as any;
 			return true;
 		} catch (error) {
 			console.error(

@@ -451,13 +451,13 @@ export const TYPESCRIPT_BASELINE = {
  */
 export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/integration/d12-n09-ac1.test.ts':
-		'96d9318ab8c63db7f979b6096cde8a4c8dee2ee2f547ba3a8f671178297da822',
+		'ce7a9b45c56271c69a129fa163a08047ebc55c04bce644d45915642f6eac8991',
 	'tests/integration/d12-n09-ac2.test.ts':
 		'a12d0658f84c91d443b8593dee9dbec487100d1f34b20a37c2798544894ffd9c',
 	'tests/helpers/js-yaml-ac1-closure.test.ts':
-		'6a8775067583d72ffa87150c87f459c99be516e073b79dd6dd8cabad73f44774',
+		'018dbad20980b64be377d18021eaa8dec48c35ef0feae99bb1cf9bffcb7a8ea0',
 	'tests/helpers/js-yaml-ac1-consumer-regressions.ts':
-		'cdb24b3817f8a38a5b0c22d9ee021ca4cf3a4629a722ab0825cc08ef1ac7362b',
+		'dba7d89c0a1e31ef0855b0b7ffe4c62b8561d4bc7729a72df0fa31b9c4b739a5',
 };
 
 /** Every parser reference form a consumer can use. */
@@ -489,8 +489,6 @@ export const PARSER_REFERENCE_FORMS = [
 		pattern: /(?:require|import)\s*\(\s*`[^`]*js-yaml[^`]*`\s*\)/,
 	},
 ] as const;
-
-const WORKFLOW_BASENAME = /([A-Za-z0-9_-]+\.ya?ml)/g;
 
 /** The workflow corpus directory, relative to the repository root. */
 const WORKFLOWS_DIR = ['.github', 'workflows'] as const;
@@ -524,7 +522,19 @@ export const EXPECTED_CONSUMERS: ReadonlyArray<ConsumerClassification> = [
 	{
 		path: 'tests/security/ci-workflow-security.test.ts',
 		alias: 'load',
-		fixtures: ['ci.yml'],
+		fixtures: ['windows-container-ci.yml'],
+		classes: ['F1'],
+	},
+	{
+		path: 'tests/security/workflow-security-tester.ts',
+		alias: 'load',
+		fixtures: [],
+		classes: ['F6'],
+	},
+	{
+		path: 'tests/unit/ci/windows-container-receipts.test.ts',
+		alias: 'load',
+		fixtures: ['ci.yml', 'windows-container-ci.yml'],
 		classes: ['F1'],
 	},
 	{
@@ -843,11 +853,6 @@ export function parserBinding(text: string): {
 	);
 }
 
-/** True when the consumer binds the parser through a default import. */
-export function usesDefaultImport(text: string): boolean {
-	return parserBinding(text).form === 'esm-default';
-}
-
 /**
  * Derive a consumer's fixture classification from the arguments it actually
  * hands to the parser.
@@ -856,7 +861,9 @@ export function usesDefaultImport(text: string): boolean {
  * properties, so incidental matching text elsewhere in the file cannot keep a
  * stale classification green.
  */
-export function classifyConsumer(relPath: string): ConsumerClassification {
+export function classifyConsumer(
+	relPath: string,
+): Omit<ConsumerClassification, 'alias'> {
 	return { path: relPath, ...classifyParserInputs(repoRoot, relPath) };
 }
 
@@ -898,6 +905,7 @@ export const WORKFLOW_ANCHORS: Record<string, string[]> = {
 	],
 	'stale.yml': ['stale'],
 	'swarm-implement.yml': ['implement'],
+	'windows-container-ci.yml': ['windows-container'],
 };
 
 /**

@@ -29,15 +29,9 @@
  * *digest assertion below* makes that pin effective.
  */
 import { describe, expect, test } from 'bun:test';
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { runAc1ConsumerRegressions } from '../helpers/js-yaml-ac1-consumer-regressions.ts';
 import {
 	classifyConsumer,
 	EXPECTED_CONSUMERS,
@@ -46,17 +40,17 @@ import {
 	parserBinding,
 	parserBindings,
 	publishedSpecDigestReport,
-	scanParserMentions,
 	readTypescriptIndependence,
+	scanParserMentions,
 	TYPESCRIPT_BASELINE,
 	workflowCorpus,
 } from '../helpers/js-yaml-qualification.ts';
-import { runAc1ConsumerRegressions } from '../helpers/js-yaml-ac1-consumer-regressions.ts';
 import '../helpers/js-yaml-ac1-closure.test.ts';
 import { classifyParserInputs } from '../helpers/js-yaml-input-resolver.ts';
+import { canonicalMkdtemp } from '../helpers/tmpdir.ts';
 
 function classifyConsumerSource(source: string): string[] {
-	const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-resolver-regression-'));
+	const tempRoot = canonicalMkdtemp('js-yaml-resolver-regression-');
 	try {
 		writeFileSync(join(tempRoot, 'consumer.ts'), source);
 		return classifyParserInputs(tempRoot, 'consumer.ts', 'load').classes;
@@ -166,7 +160,7 @@ describe('js-yaml 5 evaluation — AC1 bounded consumer inventory', () => {
 	});
 
 	test('unknown enumerated directory cannot fall back into the workflow corpus', () => {
-		const tempRoot = mkdtempSync(join(tmpdir(), 'js-yaml-corpus-regression-'));
+		const tempRoot = canonicalMkdtemp('js-yaml-corpus-regression-');
 		try {
 			writeFileSync(
 				join(tempRoot, 'consumer.ts'),
