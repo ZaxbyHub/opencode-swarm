@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.18",
+  "tagCommit": "5df5fe414c238a737382715cc1646c906799134d",
+  "targetCommitish": "5df5fe414c238a737382715cc1646c906799134d",
+  "releaseBodySha256": "eb6f9dab371c356c6ad250038e4e66a07a982fe905717461a59f5068d67b62d2",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/3767-receipt-request-rejection-codes.md",
+      "sha256": "60d40653b6a26ca41a2ed6bd86472ae845ae1f908280f827b005ba59953621c4"
+    }
+  ]
+}
