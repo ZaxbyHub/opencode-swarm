@@ -124,9 +124,16 @@ cleanup_relay_artifacts() {
     done
     rm -rf -- "$REPRO_RELAY_DIR" 2>/dev/null || true
   fi
-  # The directory is NOT forgotten here: a relay that is being stopped can
-  # write its count file once more, and the exit trap's cleanup runs again
-  # after this one - it must still know where to look.
+  # The directory stays OWNED until its removal is confirmed: an unresolved
+  # removal must still be known to the exit trap, which retries it, rather
+  # than being forgotten here. (It is also not forgotten below, because a
+  # relay that is being stopped can write its count file once more and the
+  # exit trap's cleanup runs again after this one.)
+  if [ -n "${REPRO_RELAY_DIR:-}" ] && [ -d "$REPRO_RELAY_DIR" ]; then
+    echo "repro-check: the relay scratch directory could not be removed: $REPRO_RELAY_DIR" >&2
+  else
+    REPRO_RELAY_DIR=""
+  fi
 }
 valid_slug() { case "$1" in ''|*[!a-z0-9-]*) return 1;; *) return 0;; esac; }
 valid_id() {

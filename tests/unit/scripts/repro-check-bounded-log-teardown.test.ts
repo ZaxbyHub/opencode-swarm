@@ -30,6 +30,18 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
  * started must not survive it, and the repository must not change.
  */
 const roots: string[] = [];
+
+/**
+ * Register the descendant the check left behind, the moment its PID is
+ * readable. It is registered BEFORE any assertion, so an early failure still
+ * reaches the cleanup with the process on record.
+ */
+function registerDescendantFrom(pidFile: string): number {
+	if (!fs.existsSync(pidFile)) return Number.NaN;
+	const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+	if (Number.isFinite(pid)) registerDescendant(pid);
+	return pid;
+}
 afterEach(() => {
 	// The descendants are stopped BEFORE the paths are removed, and every
 	// fixture is removed whether or not the assertions passed: a temporary
@@ -78,13 +90,10 @@ test('a check that leaves a descendant holding the output open is not published 
 	expect(result.err).toContain('refusing to publish an incomplete log');
 	// The descendant the check left behind is terminated and reaped here, so
 	// the test leaves no process of its own running.
+	// The descendant is registered BEFORE any assertion below, so an early
+	// failure still reaches the cleanup with the process on record.
+	const descendantPid = registerDescendantFrom(descendantPidFile);
 	expect(fs.existsSync(descendantPidFile)).toBe(true);
-	const descendantPid = Number(
-		fs.readFileSync(descendantPidFile, 'utf8').trim(),
-	);
-	// Registered before the liveness assertion, so an early failure still
-	// reaches the cleanup with the descendant on record.
-	if (Number.isFinite(descendantPid)) registerDescendant(descendantPid);
 	expect(Number.isFinite(descendantPid)).toBe(true);
 	// The descendant the check left behind belongs to the RUN: the runner
 	// stops the check's whole process group, so the descendant must be dead
@@ -134,24 +143,18 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		},
 	);
 
+	await Bun.sleep(12_000);
+	// The descendant the check left behind inherits the check's output, so it
+	// holds the relay's FIFO open. It is registered the moment its PID is
+	// readable - BEFORE any assertion, so an early failure still reaches the
+	// cleanup - and it is deliberately NOT terminated by the test: it is still
+	// ALIVE when the signal arrives, so the run's own teardown is what has to
+	// stop it.
+	const descendantPid = registerDescendantFrom(descendantPidFile);
 	// The reader's PID is captured BEFORE the signal, so its death can be
 	// asserted rather than inferred from a file that cleanup may remove.
-	await Bun.sleep(12_000);
 	const readerPid = readReaderPid(tmpRoot);
 	expect(readerPid, 'the relay must have started its reader').not.toBeNull();
-
-	// The descendant the check left behind inherits the check's output, so it
-	// holds the relay's FIFO open. The test owns that process: it is
-	// registered the moment its PID is readable - BEFORE any assertion, so an
-	// early failure still reaches the cleanup - and terminated here, before
-	// the run's cleanup runs.
-	const descendantPid = fs.existsSync(descendantPidFile)
-		? Number(fs.readFileSync(descendantPidFile, 'utf8').trim())
-		: Number.NaN;
-	if (Number.isFinite(descendantPid)) {
-		registerDescendant(descendantPid);
-		terminate(descendantPid);
-	}
 
 	try {
 		proc.kill('SIGTERM');
@@ -169,6 +172,12 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 	// The reader is dead.
 	if (readerPid !== null)
 		expect(isAlive(readerPid), 'the relay reader must be dead').toBe(false);
+	// The descendant was ALIVE when the signal arrived and the RUN stopped it:
+	// the test never terminated it.
+	expect(
+		isAlive(descendantPid),
+		"the run's teardown must stop the check's tree",
+	).toBe(false);
 	// The interrupted leg published no log.
 	expect(
 		fs.existsSync(path.join(worktree, TRACE_REL, 'repro', 'C1.base.log')),
@@ -299,16 +308,14 @@ test('the watchdog fallback route stops the check tree as well', () => {
 		TMPDIR: tmpRoot,
 		REPRO_CHECK_FORCE_FALLBACK: '1',
 	});
+	// The descendant is registered before any assertion below.
+	const descendantPid = registerDescendantFrom(descendantPidFile);
 	expect(result.code, result.err).toBe(2);
 	expect(result.err).toContain('refusing to publish an incomplete log');
 
 	// The descendant is stopped by the runner on this route too.
 	expect(fs.existsSync(descendantPidFile)).toBe(true);
-	const descendantPid = Number(
-		fs.readFileSync(descendantPidFile, 'utf8').trim(),
-	);
 	expect(Number.isFinite(descendantPid)).toBe(true);
-	registerDescendant(descendantPid);
 	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
 		false,
 	);
@@ -378,11 +385,7 @@ test('a timeout with more than 2 MiB captured publishes no captured bytes', () =
 
 	// The descendant this check left behind is registered before any
 	// assertion, so the suite can stop it even if the runner did not.
-	if (fs.existsSync(descendantPidFile)) {
-		registerDescendant(
-			Number(fs.readFileSync(descendantPidFile, 'utf8').trim()),
-		);
-	}
+	registerDescendantFrom(descendantPidFile);
 	expect(result.code).toBe(6);
 	expect(result.out).toContain('TIMEOUT');
 	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
