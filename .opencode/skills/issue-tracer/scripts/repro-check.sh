@@ -41,7 +41,7 @@ trace_root_real=""
 # directory (FIFO included), the relay process, and the temporary files.
 REPRO_RELAY_DIR=""
 REPRO_RELAY_PID=""
-REPRO_RELAY_ARTIFACTS=""
+REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
@@ -96,8 +96,8 @@ cleanup_relay_artifacts() {
   # unquoted expansion would split it on spaces and expand any glob character
   # in it, which could remove paths the run does not own.
   if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
-    rm -f -- "$REPRO_RELAY_ARTIFACTS" 2>/dev/null || true
-    REPRO_RELAY_ARTIFACTS=""
+    rm -f -- "${REPRO_RELAY_ARTIFACTS[@]}" 2>/dev/null || true
+    REPRO_RELAY_ARTIFACTS=()
   fi
   # The files are removed one by one and the directory afterwards: a
   # recursive removal of a directory that still holds an open FIFO can fail
@@ -598,6 +598,9 @@ publish_bounded_log() {
   # contract as every other artifact, so a pre-existing target there is
   # refused rather than clobbered and a symlink is never followed.
   open_exclusive_target "$truncated" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
+  # The truncation temp is owned from the moment it exists: a failure after
+  # this point must not leave it behind.
+  REPRO_RELAY_ARTIFACTS+=("$truncated")
   {
     head -c "$LOG_KEEP" "$temp"
     printf '\n[... truncated %s bytes ...]\n' "$((total - (LOG_KEEP * 2)))"
@@ -642,7 +645,7 @@ run_one() {
   # already existed and could not be opened is not this run's file and must
   # survive untouched.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
-  REPRO_RELAY_ARTIFACTS="$temp"
+  REPRO_RELAY_ARTIFACTS=("$temp")
   # The child's output is carried by a FIFO so the relay can bound it while
   # the child runs. Without one the log would be written unbounded, so fail
   # closed instead of producing an unbounded artifact.
@@ -769,14 +772,22 @@ run_one() {
       # file. The captured bytes are an unknown prefix, so NOT ONE of them is
       # published: the log states that the capture was incomplete, and the
       # run keeps its TIMEOUT status.
+      # The paths are revalidated before the marker is written and again
+      # before the publish: a substituted temp or leaf must not be written
+      # through, and the parent must still be the one this run checked.
+      refuse_nonregular_target "$temp"
+      refuse_nonregular_target "$log"
+      trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
       printf '%s\n' '[... capture incomplete: the check was interrupted before its output ended ...]' > "$temp"
+      refuse_nonregular_target "$log"
+      trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
       mv "$temp" "$log"
       # This leg's relay state is finished with, and it is removed before
       # the next leg starts.
       rm -f -- "$spool" "$count_file" 2>/dev/null || true
       rm -rf -- "$relay_dir" 2>/dev/null || true
       REPRO_RELAY_DIR=""
-      REPRO_RELAY_ARTIFACTS=""
+      REPRO_RELAY_ARTIFACTS=()
       RUN_ONE_STATUS=124
       return 0
     fi
@@ -790,7 +801,7 @@ run_one() {
   # so a successful run leaves nothing behind either.
   rm -rf "$relay_dir" 2>/dev/null || true
   REPRO_RELAY_DIR=""
-  REPRO_RELAY_ARTIFACTS=""
+  REPRO_RELAY_ARTIFACTS=()
   RUN_ONE_STATUS="$status"
 }
 

@@ -28,11 +28,12 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
  */
 const roots: string[] = [];
 afterEach(() => {
-	// Every fixture is removed, whether or not the assertions passed, and any
-	// descendant the runner did not stop is stopped here.
+	// The descendants are stopped BEFORE the paths are removed, and every
+	// fixture is removed whether or not the assertions passed: a temporary
+	// repository that survives a failed test is scratch left behind.
+	cleanupFixtures();
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true });
-	cleanupFixtures();
 });
 
 test('a check that leaves a descendant holding the output open is not published as complete', () => {
@@ -128,13 +129,19 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		: Number.NaN;
 	if (Number.isFinite(descendantPid)) terminate(descendantPid);
 
-	proc.kill('SIGTERM');
-	const exited = await Promise.race([
-		proc.exited,
-		Bun.sleep(30_000).then(() => null),
-	]);
-	// A caught signal ENDS the run: it must not continue into another leg.
-	expect(exited, 'the run must stop after the signal').not.toBeNull();
+	try {
+		proc.kill('SIGTERM');
+		const exited = await Promise.race([
+			proc.exited,
+			Bun.sleep(30_000).then(() => null),
+		]);
+		// A caught signal ENDS the run: it must not continue into another leg.
+		expect(exited, 'the run must stop after the signal').not.toBeNull();
+	} finally {
+		// The spawned run is stopped even when the race expired: a test must
+		// not leave a process of its own running.
+		proc.kill('SIGTERM');
+	}
 	// The reader is dead.
 	if (readerPid !== null)
 		expect(isAlive(readerPid), 'the relay reader must be dead').toBe(false);
@@ -347,6 +354,13 @@ test('a timeout with more than 2 MiB captured publishes no captured bytes', () =
 
 	expect(result.code).toBe(6);
 	expect(result.out).toContain('TIMEOUT');
+	// The descendant this check left behind is registered, so the suite can
+	// stop it even if the runner did not.
+	if (fs.existsSync(descendantPidFile)) {
+		registerDescendant(
+			Number(fs.readFileSync(descendantPidFile, 'utf8').trim()),
+		);
+	}
 	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
 	const log = fs.readFileSync(baseLog, 'utf8');
 	// The marker is there, and NOT ONE byte of the captured output is.

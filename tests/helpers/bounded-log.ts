@@ -35,16 +35,30 @@ export const TRACE_REL = '.agents/issue-traces/issue-1';
 const fixtureRoots: string[] = [];
 const fixtureDescendants: number[] = [];
 
-/** Remove every fixture this module created and stop every descendant it saw. */
+/**
+ * Remove every fixture this module created and stop every descendant it saw.
+ *
+ * The paths are only forgotten once they are actually gone: a path that
+ * could not be removed stays on record, so a cleanup failure is visible
+ * instead of silently forgotten.
+ */
 export function cleanupFixtures(): void {
 	for (const pid of fixtureDescendants.splice(0)) terminate(pid);
-	for (const root of fixtureRoots.splice(0)) {
+	const remaining: string[] = [];
+	for (const root of fixtureRoots) {
 		try {
 			fs.rmSync(root, { recursive: true, force: true });
 		} catch {
-			/* already gone */
+			remaining.push(root);
 		}
 	}
+	fixtureRoots.length = 0;
+	fixtureRoots.push(...remaining);
+}
+
+/** The fixtures that could not be removed, for the suite to report. */
+export function leftoverFixtures(): string[] {
+	return [...fixtureRoots];
 }
 
 /** Register a descendant process the suite owns, so it is always stopped. */
