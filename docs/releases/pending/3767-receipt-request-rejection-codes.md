@@ -41,8 +41,14 @@ the detail-string heuristics through an exhaustive
 `RECEIPT_CONFLICT` bucket (recovery: re-file via `knowledge_receipt`);
 `receipt_policy_rejected` maps to the new `RECEIPT_POLICY_REJECTED` gate code
 with recovery pointing at `repair_knowledge_receipt_ledger` (the repair
-re-evaluation flow clears the pending-re-evaluation block). The
-`knowledge_receipt` and `repair_knowledge_receipt_ledger` tool descriptions
+re-evaluation flow clears the pending-re-evaluation block). Only the
+`RECEIPT_POLICY_REJECTED` route is reachable from the gate today: the gate
+reads the ledger through `queryLiveMemberships`, which can raise
+`receipt_policy_rejected` but not `receipt_conflict`, and the architect
+override path reports its own errors without the classifier. The
+`receipt_conflict` route is defensive. It exists because the record must
+cover every code in the union, and it is pinned through the classifier seam.
+The `knowledge_receipt` and `repair_knowledge_receipt_ledger` tool descriptions
 document the permanence. `src/hooks/knowledge-receipt-validator.ts` adds both
 codes to `ReceiptRejectReason` so the validator's commit-result cast surfaces
 them as the agent-visible `reason`.

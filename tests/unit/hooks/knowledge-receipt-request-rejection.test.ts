@@ -14,14 +14,14 @@ import * as path from 'node:path';
 import {
 	commitDisplayedMembership,
 	commitPhaseClosed,
-	type ReceiptLedgerResult,
 	queryLiveMemberships,
+	type ReceiptLedgerResult,
 	recordPhaseCloseIntent,
 	repairKnowledgeReceiptLedger,
 	validateAndCommitTerminalBatch,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
-import { evaluatePhaseCriticalDirectives } from '../../../src/hooks/phase-complete-directive-gate.js';
 import { validateReceipt } from '../../../src/hooks/knowledge-receipt-validator.js';
+import { evaluatePhaseCriticalDirectives } from '../../../src/hooks/phase-complete-directive-gate.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
 
 const cleanups: Array<() => void> = [];

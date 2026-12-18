@@ -216,8 +216,8 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 		token: 'instance',
 		quarantineEligible: true,
 		parsesTarget: true,
-		producers: ['src/hooks/knowledge-receipt-ledger-storage.ts:591'],
-		note: 'pre/post-rename file-identity verification (existingFileIdentity checks, knowledge-receipt-ledger-storage.ts:544-591) is writer-specific and load-bearing',
+		producers: ['src/hooks/knowledge-receipt-ledger-storage.ts:614'],
+		note: 'pre/post-rename file-identity verification (existingFileIdentity checks, knowledge-receipt-ledger-storage.ts:567-614) is writer-specific and load-bearing',
 	},
 	{
 		id: 'dot-numeric-instance-tmp',

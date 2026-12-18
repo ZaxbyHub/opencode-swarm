@@ -65,7 +65,10 @@ const EMPTY_TRACE_CONFLICT_CODES: ReadonlySet<string> = new Set(
  * exhaustive with `ReceiptRequestRejectionCode` — adding a third code to the
  * ledger union without listing it here is a compile error, so the permanent
  * routing can never silently miss one. `receipt_conflict` joins the #2965
- * RECEIPT_CONFLICT bucket (recovery: re-file with the recorded identity);
+ * RECEIPT_CONFLICT bucket (recovery: re-file with the recorded identity).
+ * That arm is defensive today: the gate reads through queryLiveMemberships,
+ * which can raise receipt_policy_rejected but never receipt_conflict, and the
+ * override path does not route its errors through this classifier.
  * `receipt_policy_rejected` names a failed precondition or policy state whose
  * remedy runs through the repair tool (the repair re-evaluation flow clears
  * the pending-re-evaluation block). Both arms run before every detail-string
