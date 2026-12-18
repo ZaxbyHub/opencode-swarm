@@ -27,6 +27,31 @@ export const SCRIPT = path.resolve(
 );
 export const TRACE_REL = '.agents/issue-traces/issue-1';
 
+/**
+ * The fixtures this module creates, so a suite can remove them even when an
+ * assertion failed: a temporary repository that is never registered would
+ * stay on disk.
+ */
+const fixtureRoots: string[] = [];
+const fixtureDescendants: number[] = [];
+
+/** Remove every fixture this module created and stop every descendant it saw. */
+export function cleanupFixtures(): void {
+	for (const pid of fixtureDescendants.splice(0)) terminate(pid);
+	for (const root of fixtureRoots.splice(0)) {
+		try {
+			fs.rmSync(root, { recursive: true, force: true });
+		} catch {
+			/* already gone */
+		}
+	}
+}
+
+/** Register a descendant process the suite owns, so it is always stopped. */
+export function registerDescendant(pid: number): void {
+	if (Number.isFinite(pid) && pid > 0) fixtureDescendants.push(pid);
+}
+
 export function git(cwd: string, ...args: string[]): string {
 	const proc = Bun.spawnSync({
 		cmd: ['git', ...args],
@@ -82,6 +107,7 @@ export function repo(
 	exitCode: number,
 ): Fixture {
 	const worktree = canonicalMkdtemp('repro-bounded-');
+	fixtureRoots.push(worktree);
 	git(worktree, 'init', '-q', '-b', 'main');
 	git(worktree, 'config', 'user.email', 'trace@example.invalid');
 	git(worktree, 'config', 'user.name', 'Trace');
@@ -128,6 +154,7 @@ export function repoWithDescendant(
 	sleepSeconds: number,
 ): { worktree: string; base: string } {
 	const worktree = canonicalMkdtemp('repro-bounded-desc-');
+	fixtureRoots.push(worktree);
 	git(worktree, 'init', '-q', '-b', 'main');
 	git(worktree, 'config', 'user.email', 'trace@example.invalid');
 	git(worktree, 'config', 'user.name', 'Trace');

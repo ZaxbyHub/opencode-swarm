@@ -718,7 +718,9 @@ run_one() {
       sleep 1
     done
     wait "$pid" 2>/dev/null || status=$?
-    REPRO_CHECK_PID=""
+    # The check's group stays on record until the common teardown below: a
+    # descendant that inherited the output is still part of the tree the
+    # runner owns, on this branch as much as on the timeout branch.
     [ "$timed" -eq 0 ] || status=124
   fi
   # The child is gone, so the FIFO has no writer left - unless a descendant
@@ -764,12 +766,17 @@ run_one() {
   if [ "$relay_done" -ne 0 ]; then
     if [ "$status" -eq 124 ]; then
       # The check timed out and the capture never reached a clean end of
-      # file. The captured bytes are an unknown prefix, so they are NOT
-      # published as the log; the log says so instead, and the run keeps its
-      # TIMEOUT status.
+      # file. The captured bytes are an unknown prefix, so NOT ONE of them is
+      # published: the log states that the capture was incomplete, and the
+      # run keeps its TIMEOUT status.
       printf '%s\n' '[... capture incomplete: the check was interrupted before its output ended ...]' > "$temp"
-      publish_bounded_log "$log" "$temp" "$spool" "$count_file"
-      rm -f -- "$temp" 2>/dev/null || true
+      mv "$temp" "$log"
+      # This leg's relay state is finished with, and it is removed before
+      # the next leg starts.
+      rm -f -- "$spool" "$count_file" 2>/dev/null || true
+      rm -rf -- "$relay_dir" 2>/dev/null || true
+      REPRO_RELAY_DIR=""
+      REPRO_RELAY_ARTIFACTS=""
       RUN_ONE_STATUS=124
       return 0
     fi

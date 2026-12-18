@@ -4,7 +4,10 @@ import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
 import {
 	checkpoint,
+	cleanupFixtures,
+	git,
 	isAlive,
+	registerDescendant,
 	relayResidue,
 	repoWithDescendant,
 	run,
@@ -25,8 +28,11 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
  */
 const roots: string[] = [];
 afterEach(() => {
+	// Every fixture is removed, whether or not the assertions passed, and any
+	// descendant the runner did not stop is stopped here.
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true });
+	cleanupFixtures();
 });
 
 test('a check that leaves a descendant holding the output open is not published as complete', () => {
@@ -59,6 +65,7 @@ test('a check that leaves a descendant holding the output open is not published 
 		fs.readFileSync(descendantPidFile, 'utf8').trim(),
 	);
 	expect(Number.isFinite(descendantPid)).toBe(true);
+	registerDescendant(descendantPid);
 	// The descendant the check left behind belongs to the RUN: the runner
 	// stops the check's whole process group, so the descendant must be dead
 	// when the run returns - without the test terminating it.
@@ -218,11 +225,13 @@ test('a check that times out with an inherited writer publishes an incomplete lo
 		const descendantPid = Number(
 			fs.readFileSync(descendantPidFile, 'utf8').trim(),
 		);
-		if (Number.isFinite(descendantPid))
+		if (Number.isFinite(descendantPid)) {
+			registerDescendant(descendantPid);
 			expect(
 				isAlive(descendantPid),
 				'the runner must stop the check tree',
 			).toBe(false);
+		}
 	}
 }, 300_000);
 
@@ -238,3 +247,112 @@ function readReaderPid(tmpRoot: string): number | null {
 	}
 	return null;
 }
+
+test('the watchdog fallback route stops the check tree as well', () => {
+	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
+	roots.push(obsDir);
+	const descendantPidFile = path.join(obsDir, 'descendant.pid');
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
+	// The POSIX watchdog fallback (no GNU timeout) must stop the check's
+	// whole tree as well: a normally exiting check can leave a descendant
+	// that inherited the output.
+	const { worktree, base } = repoWithDescendant(descendantPidFile, 0);
+
+	checkpoint(worktree, base, 'CHILD-EXIT=0', {
+		TMPDIR: tmpRoot,
+		REPRO_CHECK_FORCE_FALLBACK: '1',
+	});
+
+	const result = runCheck(worktree, base, 'CHILD-EXIT=0', {
+		TMPDIR: tmpRoot,
+		REPRO_CHECK_FORCE_FALLBACK: '1',
+	});
+	expect(result.code, result.err).toBe(2);
+	expect(result.err).toContain('refusing to publish an incomplete log');
+
+	// The descendant is stopped by the runner on this route too.
+	expect(fs.existsSync(descendantPidFile)).toBe(true);
+	const descendantPid = Number(
+		fs.readFileSync(descendantPidFile, 'utf8').trim(),
+	);
+	expect(Number.isFinite(descendantPid)).toBe(true);
+	registerDescendant(descendantPid);
+	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
+		false,
+	);
+}, 300_000);
+
+test('a timeout with more than 2 MiB captured publishes no captured bytes', () => {
+	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
+	roots.push(obsDir);
+	const descendantPidFile = path.join(obsDir, 'descendant.pid');
+	const tmpRoot = path.join(obsDir, 'tmp');
+	fs.mkdirSync(tmpRoot, { recursive: true });
+	// The check writes more than the log's ceiling and then runs past the
+	// timeout, so the capture is both large and incomplete. It is committed
+	// before the checkpoint, because the frozen check path must be a file of
+	// the repository.
+	const worktree = canonicalMkdtemp('repro-bounded-noise-');
+	roots.push(worktree);
+	git(worktree, 'init', '-q', '-b', 'main');
+	git(worktree, 'config', 'user.email', 'trace@example.invalid');
+	git(worktree, 'config', 'user.name', 'Trace');
+	fs.writeFileSync(
+		path.join(worktree, 'check.sh'),
+		[
+			'#!/usr/bin/env bash',
+			`( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
+			'for i in $(seq 1 40); do',
+			'\thead -c 65536 /dev/zero | tr "\\0" "y"',
+			'done',
+			'echo "CHILD-EXIT=0"',
+			'sleep 60',
+			'exit 0',
+			'',
+		].join('\n'),
+	);
+	fs.chmodSync(path.join(worktree, 'check.sh'), 0o755);
+	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'buggy\n');
+	git(worktree, 'add', '-A');
+	git(worktree, 'commit', '-q', '-m', 'base');
+	const base = git(worktree, 'rev-parse', 'HEAD');
+
+	checkpoint(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
+
+	const result = run(
+		worktree,
+		[
+			'run',
+			'--base',
+			base,
+			'--class',
+			'DISCRIMINATING',
+			'--id',
+			'C1',
+			'--slug',
+			'issue-1',
+			'--deps',
+			'none',
+			'--timeout',
+			'5',
+			'--expect',
+			'CHILD-EXIT=0',
+			'--',
+			'bash',
+			'check.sh',
+		],
+		{ TMPDIR: tmpRoot },
+	);
+
+	expect(result.code).toBe(6);
+	expect(result.out).toContain('TIMEOUT');
+	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
+	const log = fs.readFileSync(baseLog, 'utf8');
+	// The marker is there, and NOT ONE byte of the captured output is.
+	expect(log).toContain('capture incomplete');
+	expect(log).not.toContain('yyyyyyyyyyyy');
+	expect(log.length).toBeLessThan(1024);
+	// The relay's own state is gone before the next leg starts.
+	expect(relayResidue(worktree, tmpRoot)).toEqual([]);
+}, 300_000);

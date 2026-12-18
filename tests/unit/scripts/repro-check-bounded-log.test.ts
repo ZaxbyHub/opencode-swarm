@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	checkpoint,
+	cleanupFixtures,
 	expectedArtifact,
 	expectedStream,
 	git,
@@ -36,8 +37,11 @@ const CHUNK_COUNT = 80;
 
 const roots: string[] = [];
 afterEach(() => {
+	// Every fixture is removed, whether or not the assertions passed: a
+	// temporary repository that survives a failed test is scratch left behind.
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true });
+	cleanupFixtures();
 });
 
 test('the check log is bounded while the child runs and keeps the child tail and status', () => {
