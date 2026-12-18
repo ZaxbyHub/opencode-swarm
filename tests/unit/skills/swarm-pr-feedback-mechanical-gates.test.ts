@@ -160,6 +160,51 @@ describe('swarm-pr-feedback mechanical gates', () => {
 		expect(intake).not.toContain('Gate on state==MERGED + mergedAt');
 	});
 
+	test('#4192 reads and applies lifecycle state at the round boundary', () => {
+		const intake = read(
+			'.opencode/skills/swarm-pr-feedback/references/intake-surfaces.md',
+		);
+		const heading = '## Round-boundary re-fetch';
+		const start = intake.indexOf(heading);
+		expect(start).toBeGreaterThanOrEqual(0);
+		const end = intake.indexOf('\n## ', start + heading.length);
+		expect(end).toBeGreaterThan(start);
+		const section = intake.slice(start, end).replace(/\s+/g, ' ');
+
+		expect(section).toContain('immediately before the closeout gate');
+		expect(section).toContain(
+			'The final critic repeats this full fetch independently',
+		);
+		expect(section).toContain(
+			'--json state,headRefOid,baseRefOid,mergeCommit,mergedAt,closedAt,url',
+		);
+		expect(section).toContain(
+			'**MERGED:** Require a non-null `mergedAt` and `mergeCommit.oid`.',
+		);
+		expect(section).toContain('Retry the metadata read once.');
+		expect(read(CANONICAL).replace(/\s+/g, ' ')).toContain(
+			'Apply the lifecycle decision before dispatching any further gates.',
+		);
+		expect(section).toContain(
+			'stop the round before dispatching any further gates',
+		);
+		expect(section).toContain('report it as closed without a merge');
+		expect(section).toContain(
+			'lifecycle decision even after reconciling a successful push',
+		);
+		expect(section).toContain(
+			'If either moved, report the revision change and start fresh intake',
+		);
+		expect(section).toContain('Base-sync/rebind');
+		expect(section).toContain(
+			'`invalidate_pr_feedback_publication` before calling',
+		);
+		expect(section).toContain('If the base moved, record a stale-branch item');
+		expect(section).toContain(
+			'the round BLOCKED and dispatch no further gates',
+		);
+	});
+
 	// pr3698 retro amendments (recorded re-fetch, named probes, restart
 	// inventory): deleting any of the three new obligations must fail the
 	// suite. Needles are matched on whitespace-normalized text.
@@ -172,7 +217,7 @@ describe('swarm-pr-feedback mechanical gates', () => {
 		);
 		expect(text).toContain('The fetch is a RECORDED obligation');
 		expect(text).toContain(
-			'append a fetch receipt (surfaces, comment ids, timestamp)',
+			'append a fetch receipt (surfaces, comment ids, timestamp, and live PR lifecycle)',
 		);
 		// Stage B named-probe mandate: a green suite alone is test theater.
 		expect(text).toContain('must NAME its discriminating probe');

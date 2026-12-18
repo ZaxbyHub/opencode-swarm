@@ -172,6 +172,9 @@ describe('issue #2268 — stale settlement recovery helpers', () => {
 				taskId: '1.1',
 				outcome: 'owned_in_process',
 				transitionId: 'coder:in-process',
+				// #4199: the stale-claim TTL resolved for this project (pinned in
+				// coder-settlement-stale-ttl-config.test.ts).
+				staleTtlMs: settlementInternals.resolveDispatchStaleTtlMs(directory),
 			},
 		]);
 		expect(readWalJson(directory, '1.1').state).toBe('DISPATCHED');
@@ -185,7 +188,13 @@ describe('issue #2268 — stale settlement recovery helpers', () => {
 			force: true,
 		});
 		expect(results).toEqual([
-			{ taskId: '1.1', outcome: 'recovered', accepted: false, forced: true },
+			{
+				taskId: '1.1',
+				outcome: 'recovered',
+				accepted: false,
+				forced: true,
+				releaseMode: 'operator-force',
+			},
 		]);
 		expect(readWalJson(directory, '1.1').state).toBe('COMMITTED');
 		expect(

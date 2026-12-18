@@ -48,21 +48,21 @@ describe('issue #2677 required-check contract evidence', () => {
 		).workflowRunsByWorkflow;
 
 		expect(evidence.captureSha).toBe(
-			'c12cd853dd61858d17bb4e85ca21739b0169710e',
+			'160dc2b770a61560b6e65bbb4cfce6c2e87b75bf',
 		);
 		expect(
 			captured['.github/workflows/drift-check.yml'].contentsEndpoint,
-		).toContain('?ref=c12cd853dd61858d17bb4e85ca21739b0169710e');
+		).toContain('?ref=160dc2b770a61560b6e65bbb4cfce6c2e87b75bf');
 		expect(captured['.github/workflows/drift-check.yml'].blobSha).toBe(
 			'b6a49b60856deca97d2aa6464fe0f148739eb307',
 		);
 		expect(local['.github/workflows/drift-check.yml']).toHaveLength(64);
 		expect(runs.map((run) => run.id)).toEqual(
-			expect.arrayContaining([44078540845, 44078540792]),
+			expect.arrayContaining([50059857717, 50059857377]),
 		);
-		expect(runsByWorkflow['.github/workflows/drift-check.yml']).toEqual([
-			44078540845,
-		]);
+		// drift-check.yml declares merge_group but carries no required context,
+		// so the collector records no run receipts for it (by design).
+		expect(runsByWorkflow['.github/workflows/drift-check.yml']).toEqual([]);
 	});
 
 	test('collector verifies each pinned capture blob against the local Git object', () => {

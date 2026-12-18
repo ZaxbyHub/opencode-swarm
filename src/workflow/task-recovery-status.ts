@@ -59,7 +59,10 @@ function identitySuffix(status: {
  * - `unreadable` → corrupt (facts corrupt; recovery refuses, never rewrites)
  * - owned in this process / by a live foreign pid → ambiguous (external
  *   effect stays uncertain; never force a foreign owner)
- * - `DISPATCHED`/`PREPARED` with a dead owner → stale (deterministic repair)
+ * - `DISPATCHED`/`PREPARED` with a dead owner, or with an in-process claim
+ *   past the stale-claim TTL (#4199 — /swarm recover reclaims it without
+ *   --force, exactly as recover itself classifies it) → stale
+ *   (deterministic repair)
  * - terminal → healthy
  *
  * When the WAL records an `expectedGeneration` that disagrees with the
@@ -110,9 +113,14 @@ export function classifySettlementWalState(
 			category: 'ambiguous',
 			repairAllowed: false,
 			uncertainExternalEffect: true,
-			explanation:
-				'in flight, in this process — the dispatch may still complete on its own; releasing it is an operator assertion, not a status claim',
-			suggestedNextCommand: `wait for the dispatch to settle, or re-run /swarm recover ${entry.taskId} --force only if no coder is genuinely running`,
+			explanation: `in flight, in this process — the dispatch may still complete on its own; releasing it is an operator assertion, not a status claim (${
+				typeof entry.inProcessClaimTtlMs !== 'number'
+					? 'stale reclaim is disabled: coder max_duration_minutes is 0, a coder idle_timeout_minutes is above 120, guardrails are off or hooks.agent_activity is off, in this project or in any other project or worktree lane loaded in this process, a plugin registration in this process failed, or the plugin registered no stale-claim TTL for this project'
+					: entry.staleReclaimVeto !== undefined
+						? `the WAL is past the ${Math.round(entry.inProcessClaimTtlMs / 60_000)}-minute stale-claim TTL, but the reclaim is vetoed: ${entry.staleReclaimVeto}`
+						: `the next recovery of this task reclaims it without --force once the WAL is older than ${Math.round(entry.inProcessClaimTtlMs / 60_000)} minutes and no coder session in this process has a tool call in flight younger than the longest stale-claim TTL registered in this process, or activity within the liveness quiet period (the longest coder idle_timeout_minutes of any project or worktree lane loaded in this process, at least 30 minutes)`
+			})`,
+			suggestedNextCommand: `wait for the dispatch to settle, or re-run /swarm recover ${entry.taskId} --force only if this task's coder is not genuinely running`,
 		};
 	}
 
@@ -127,11 +135,17 @@ export function classifySettlementWalState(
 			category: 'stale',
 			repairAllowed: true,
 			uncertainExternalEffect: false,
-			explanation: `${entry.state.toLowerCase()} settlement whose owning process is gone${
+			explanation: `${entry.state.toLowerCase()} settlement whose ${
+				entry.staleInProcessClaim === true
+					? 'in-process ownership claim is older than the stale-claim TTL (the longest coder duration limit registered in this process plus a margin) and no coder session in this process is active, so the dispatch is presumed dead and recovery reclaims it without --force'
+					: entry.processId === process.pid
+						? 'owner is this process but whose in-process claim was already released (by --force, a stale-ttl reclaim, or a completion that did not settle it), so it is no longer tracked as in flight and recovery has not finished'
+						: 'owning process is gone'
+			}${
 				generationConflict
 					? ` — the WAL's generation fence (${entry.expectedGeneration}) no longer matches the workflow generation (${workflow?.generation}), so the stale receipt cannot be consumed by a normal settle and recovery is the only deterministic path`
 					: ''
-			} — blocks dispatches with CODER_DISPATCH_IN_PROGRESS`,
+			} — any tool call that names this task (a dispatch retry, update_task_status) runs this recovery first; that call fails only if the recovery cannot finish`,
 			suggestedNextCommand: `/swarm recover ${entry.taskId}`,
 		};
 	}

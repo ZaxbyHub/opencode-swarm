@@ -182,11 +182,11 @@ describe('W2 gate: dynamic DIR operands never serialize (v4 constraint 4)', () =
 		expect(got.message).toMatch(WITHDRAWAL);
 	});
 
-	test("destructive arm: cd src; env -C '$D' rm -rf dist denies on the sentinel", async () => {
+	test("destructive arm: cd src; env -C '$D' rm -rf dist denies on the honest unresolvable reason", async () => {
 		const got = await gate(`cd src; env -C '$D' sh -c 'rm -rf dist'`, true);
 		expect(got.verdict).toBe('DENIED');
 		expect(got.message).toMatch(
-			/Recursive delete target "\.\.\/__swarm_unresolved_chdir__\/dist"/,
+			/Recursive delete target is not statically resolvable/,
 		);
 	});
 });
@@ -246,10 +246,10 @@ describe('W2 gate: destructive segments evaluate at the evolving child cwd (grou
 	test('an unrepresentable inner directory mutation withdraws to deny', async () => {
 		const got = await gate(`env -C .. sh -c 'cd $D; rm -rf dist'`, true);
 		expect(got.verdict).toBe('DENIED');
-		// The unpinnable context lands the target on the escaping sentinel.
 		expect(got.message).toMatch(
-			/Recursive delete target "\.\.\/__swarm_unresolved_chdir__\/dist"/,
+			/Recursive delete target is not statically resolvable/,
 		);
+		expect(got.message).not.toMatch(/__swarm_unresolved_chdir__/);
 	});
 
 	// Review round 1 (F-2): the child-cwd context is keyed per OCCURRENCE.

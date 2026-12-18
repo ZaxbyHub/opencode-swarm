@@ -316,12 +316,29 @@ guard, so the session cannot progress on its own.
 **Recovery:**
 
 - `/swarm recover [task_id]` — settles stale records whose owning process is
-  gone. Human-only; the swarm's agents already self-heal this case via
-  `update_task_status`.
-- `/swarm recover <task_id> --force` — additionally releases ownership keys
-  still held by the current process. Only use when no coder dispatch is
-  genuinely still running: a still-running dispatch's late completion will
-  report `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, which is safe to ignore.
+  gone, and reclaims an ownership key still held by the current process once
+  its record is older than the stale-claim TTL (issue #4199: the longest
+  coder `max_duration_minutes` of every project and worktree lane loaded in
+  the process plus 30 minutes, at least 2 hours, from the config loaded at
+  plugin startup; kept while a coder session in this process has a tool
+  call in flight younger than that TTL, or
+  activity within the liveness quiet period, the longest coder
+  `idle_timeout_minutes` of every project and worktree lane loaded in the
+  process and at least 30 minutes; a coder that resumes after more than 2
+  hours of complete silence is no longer recognised as a coder until its
+  next agent message, so it does not keep the claim; off when that limit is
+  `0`, a coder `idle_timeout_minutes` is above 120 (the process drops a
+  session after 2 hours without activity), guardrails are disabled or
+  `hooks.agent_activity` is off in any of them — see
+  `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
+  self-heal both cases via `update_task_status`.
+- `/swarm recover <task_id> --force` — additionally releases every other
+  ownership key still held by the current process: one younger than the
+  stale-claim TTL, one past it whose reclaim the liveness guard vetoed, and
+  one whose automatic reclaim is disabled. Only use when no coder dispatch is
+  genuinely still running: a still-running dispatch's late completion
+  records nothing (see `docs/coder-settlement-recovery.md`), and changes it
+  made after the recovery are not attributed to the task.
 - `/swarm reset-session` — recovers all stale coder settlements as part of
   clearing session state.
 - Settlements owned by another live OpenCode process (a different pid on the

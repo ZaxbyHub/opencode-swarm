@@ -5298,6 +5298,14 @@ export function createDelegationGateHook(
 				const { getTaskWorkflowSnapshot, readTaskEvidence } = await import(
 					'../gate-evidence'
 				);
+				// This reclaim runs before this Task call is registered as in
+				// flight: index.ts runs this toolBefore before agent-activity's
+				// toolBefore records the call (#4200 round 8), so the triggering
+				// call cannot veto its own reclaim through the in-flight history
+				// arm. A session with coder history still vetoes through the
+				// recency arm while it was active within the quiet period (every
+				// turn's chat.message refreshes its stamps), and through any other
+				// call of it still in flight, until the stale TTL or --force.
 				const recoveredCoder = await recoverCoderSettlement(
 					directory,
 					requestedTaskId,
@@ -9106,12 +9114,47 @@ export function createDelegationGateHook(
 							if (terminalAbort) {
 								pushAdvisory(
 									session,
-									`CODER_SETTLEMENT_ABORTED: task ${coderSettleTaskId} dispatch ${input.callID} was settled as ABORTED — its launch baseline was dirty or had no git history, so the coder's changes cannot be attributed. Reconcile the workspace (commit, stash, or discard the coder's output), then repair the task with update_task_status and re-dispatch from a clean tree.`,
+									`CODER_SETTLEMENT_ABORTED: task ${coderSettleTaskId} dispatch ${input.callID} was settled as ABORTED (for example its launch baseline was dirty or had no git history, or recovery self-healed a missing lane worktree), so the coder's changes cannot be attributed. Reconcile the workspace (commit, stash, or discard the coder's output), then repair the task with update_task_status and re-dispatch from a clean tree.`,
 								);
 							} else {
+								// #4200 round 6: a completion that arrives after a stale-ttl
+								// reclaim or /swarm recover settled its WAL is refused
+								// before this call writes anything (one of these codes),
+								// and nothing is fenced; say so. Any other failure, or a
+								// WAL still in flight for this call, keeps the durability
+								// advisory: a COMMITTED WAL alone does not prove the
+								// evidence landed if this call itself failed mid-commit.
+								const errMessage =
+									err instanceof Error ? err.message : String(err);
+								let superseded: { replaced: boolean; detail: string } | null =
+									null;
+								if (
+									coderSettleTaskId &&
+									!coderSettlementCommitted &&
+									/^CODER_SETTLEMENT_(?:IDEMPOTENCY_CONFLICT|WAL_REPLACED|ATTRIBUTION_UNCERTAIN)\b/.test(
+										errMessage,
+									)
+								) {
+									try {
+										// Dynamic: a static import would shift the line
+										// citations into this file.
+										const { describeSupersededCoderCompletion } = await import(
+											'../workflow/coder-settlement.js'
+										);
+										superseded = await describeSupersededCoderCompletion({
+											directory,
+											taskId: coderSettleTaskId,
+											transitionId: `coder:${input.callID}`,
+										});
+									} catch {
+										superseded = null;
+									}
+								}
 								pushAdvisory(
 									session,
-									`CODER_SETTLEMENT_DURABILITY_FAILURE: task output remains fenced until accepted-mutation evidence for call ${input.callID} is recovered.`,
+									superseded !== null
+										? `CODER_SETTLEMENT_ALREADY_SETTLED: task ${coderSettleTaskId} dispatch ${input.callID} failed to settle (${errMessage}), but ${superseded.detail}, so nothing is fenced for this dispatch. If it was reclaimed as stale or recovered before it completed, changes the coder made after that ${superseded.replaced ? "may be attributed to the task's new dispatch, or to nothing," : 'are not attributed to the task'} and a worktree lane's checkout may already be removed: review the working tree before continuing.`
+										: `CODER_SETTLEMENT_DURABILITY_FAILURE: task output remains fenced until accepted-mutation evidence for call ${input.callID} is recovered.`,
 								);
 							}
 							throw err;
