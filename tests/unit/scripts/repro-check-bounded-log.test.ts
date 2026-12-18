@@ -41,6 +41,8 @@ afterEach(() => {
 	// fixture is removed whether or not the assertions passed: a temporary
 	// repository that survives a failed test is scratch left behind.
 	cleanupFixtures();
+	// A root that cannot be removed fails the test: a fixture that survives
+	// is scratch left behind, and that must not pass silently.
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true });
 });

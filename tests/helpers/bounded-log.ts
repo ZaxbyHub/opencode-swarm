@@ -48,12 +48,38 @@ export function cleanupFixtures(): void {
 	for (const root of fixtureRoots) {
 		try {
 			fs.rmSync(root, { recursive: true, force: true });
+			// The path is forgotten only once it is gone.
+			if (!fs.existsSync(root)) continue;
+			remaining.push(root);
 		} catch {
 			remaining.push(root);
 		}
 	}
 	fixtureRoots.length = 0;
 	fixtureRoots.push(...remaining);
+}
+
+/**
+ * Terminate a process and WAIT for it to be gone, escalating if it does not
+ * stop. A test that leaves a process behind is a defect, so the wait is
+ * bounded and the escalation is explicit.
+ */
+export async function terminateAndWait(pid: number): Promise<void> {
+	if (!Number.isFinite(pid) || pid <= 0) return;
+	if (!isAlive(pid)) return;
+	try {
+		process.kill(pid, 'SIGTERM');
+	} catch {
+		return;
+	}
+	for (let i = 0; i < 50 && isAlive(pid); i++) await Bun.sleep(100);
+	if (!isAlive(pid)) return;
+	try {
+		process.kill(pid, 'SIGKILL');
+	} catch {
+		/* already gone */
+	}
+	for (let i = 0; i < 50 && isAlive(pid); i++) await Bun.sleep(100);
 }
 
 /** The fixtures that could not be removed, for the suite to report. */

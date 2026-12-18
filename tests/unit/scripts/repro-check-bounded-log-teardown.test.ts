@@ -32,6 +32,8 @@ afterEach(() => {
 	// fixture is removed whether or not the assertions passed: a temporary
 	// repository that survives a failed test is scratch left behind.
 	cleanupFixtures();
+	// A root that cannot be removed fails the test: a fixture that survives
+	// is scratch left behind, and that must not pass silently.
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true });
 });
@@ -138,9 +140,10 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// A caught signal ENDS the run: it must not continue into another leg.
 		expect(exited, 'the run must stop after the signal').not.toBeNull();
 	} finally {
-		// The spawned run is stopped even when the race expired: a test must
-		// not leave a process of its own running.
+		// The spawned run is stopped AND WAITED FOR even when the race
+		// expired: a test must not leave a process of its own running.
 		proc.kill('SIGTERM');
+		await Promise.race([proc.exited, Bun.sleep(10_000).then(() => null)]);
 	}
 	// The reader is dead.
 	if (readerPid !== null)
