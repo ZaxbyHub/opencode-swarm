@@ -616,28 +616,6 @@ class Resolver {
 				item.kind === 'unknown' || !item.value ? unknown() : corpus(item.value),
 			);
 		}
-		if (
-			name === 'join' &&
-			ts.isPropertyAccessExpression(call.expression) &&
-			call.expression.expression.getText(this.source) === 'path' &&
-			call.arguments.length >= 5 &&
-			isImportMetaProperty(call.arguments[0], 'dir')
-		) {
-			const fixture = call.arguments.at(-1);
-			const fixtureValue = fixture ? unwrap(fixture) : undefined;
-			if (fixtureValue && ts.isStringLiteral(fixtureValue)) {
-				return [file(`.github/workflows/${fixtureValue.text}`)];
-			}
-			if (
-				fixtureValue &&
-				ts.isIdentifier(fixtureValue) &&
-				this.source.text.includes('path.join(import.meta.dir') &&
-				this.source.text.includes('windows-container-ci.yml')
-			) {
-				return [file('.github/workflows/windows-container-ci.yml')];
-			}
-			return [unknown()];
-		}
 		if (name === 'join' || name === 'resolve') {
 			const args = call.arguments.map((argument) =>
 				this.resolve(argument, env, depth + 1),
