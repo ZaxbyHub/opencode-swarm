@@ -59,16 +59,13 @@ function receivedValueFor(source, target) {
 	const trimmed = target.trim();
 	if (!/^[\w$]+$/.test(trimmed)) return null;
 	const esc = trimmed.replace(/\$/g, '\\$');
-	// Only a single immutable const binding whose initializer is one complete quoted
-	// literal can be trusted. Count EVERY declaration of the target first, regardless of
-	// initializer, so a nonliteral shadow (let observed = getValue()) is not missed; any
-	// declaration other than the single const, or more than one, fails closed. Then
-	// resolve that const's initializer: backtick templates are excluded (interpolation),
-	// and the trailing \s*; requires the literal to be the whole initializer. Either
-	// resolution failure means fail closed.
-	const declRe = new RegExp(`\\b(const|let|var)\\s+${esc}\\s*=`, 'g');
-	const decls = [...source.matchAll(declRe)];
-	if (decls.length !== 1 || decls[0][1] !== 'const') return null;
+	// Count EVERY binding or assignment to the target — a declaration, a comma-separated
+	// declarator, or a reassignment — excluding comparisons. Any count other than one, or
+	// a single binding that is not a const with one complete quoted-literal initializer,
+	// fails closed. Backtick templates are excluded (interpolation).
+	const bindRe = new RegExp(`\\b${esc}\\s*=(?!=)`, 'g');
+	const binds = [...source.matchAll(bindRe)];
+	if (binds.length !== 1) return null;
 	const re = new RegExp(
 		`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22])((?:\\\\.|(?!\\1).)*)\\1\\s*;`,
 		'g',
