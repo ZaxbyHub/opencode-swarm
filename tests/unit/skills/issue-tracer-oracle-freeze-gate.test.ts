@@ -117,6 +117,20 @@ test('GT: reassigned premise', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose premise target is a concatenated const
+ * initializer. The probe cannot treat a literal prefix as the whole value, so the
+ * gate must fail closed.
+ */
+const CONCAT_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: concatenated premise', () => {
+	const observed = 'bro' + 'ken';
+	expect(observed).toBe('fixed');
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -244,4 +258,10 @@ test('AC6: the freeze gate fails closed on a non-portable expect pattern', () =>
 	const result = runGenerator('[[:space:]]fixed', TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('interpretations differ');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a concatenated premise initializer', () => {
+	const result = runGenerator('target', CONCAT_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
 }, 90_000);

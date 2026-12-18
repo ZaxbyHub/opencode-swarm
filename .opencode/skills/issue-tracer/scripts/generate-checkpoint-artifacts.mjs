@@ -1,5 +1,7 @@
 import { lstatSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const maxBytes = 2 * 1024 * 1024;
@@ -57,11 +59,15 @@ function receivedValueFor(source, target) {
 	const trimmed = target.trim();
 	if (!/^[\w$]+$/.test(trimmed)) return null;
 	const esc = trimmed.replace(/\$/g, '\\$');
-	// Only an immutable const binding can be trusted: a let/var binding may be
-	// reassigned or shadowed before the assertion, so the first literal would not be
-	// the value at the premise. Zero matches means unbound; more than one means
-	// shadowed. Either way fail closed.
-	const re = new RegExp(`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22\\x60])((?:\\\\.|(?!\\1).)*)\\1`, 'g');
+	// Only an immutable const binding whose initializer is a single complete literal can
+	// be trusted: a let/var binding may be reassigned or shadowed, and a concatenated
+	// initializer ('bro' + 'ken') is not the literal the probe would emit. The trailing
+	// \s*; requires the quoted literal to be the whole initializer. Zero matches means
+	// unbound; more than one means shadowed. Either way fail closed.
+	const re = new RegExp(
+		`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22\\x60])((?:\\\\.|(?!\\1).)*)\\1\\s*;`,
+		'g',
+	);
 	const matches = [...source.matchAll(re)];
 	if (matches.length !== 1) return null;
 	return matches[0][2];
@@ -115,10 +121,20 @@ function premiseOnlyProbe(source) {
 }
 
 function expectSatisfiedBy(expectPattern, log) {
+	// Match with the replay's own matcher (grep -E) so the freeze gate and the replay
+	// cannot disagree about a pattern's semantics. Fail closed if grep is unavailable.
+	const file = join(tmpdir(), `freeze-gate-probe-${process.pid}-${Date.now()}.log`);
+	writeFileSync(file, log, 'utf8');
 	try {
-		return new RegExp(expectPattern, 'm').test(log);
-	} catch {
-		return false;
+		const r = spawnSync('grep', ['-Eq', '--', expectPattern, file], { timeout: 10000 });
+		if (r.error) throw new Error(`grep unavailable for the freeze gate: ${r.error.message}`);
+		return r.status === 0;
+	} finally {
+		try {
+			unlinkSync(file);
+		} catch {
+			/* best effort */
+		}
 	}
 }
 
