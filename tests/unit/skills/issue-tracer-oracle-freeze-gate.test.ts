@@ -164,6 +164,24 @@ test('GT: shadowed premise', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose premise target is shadowed by an inner let with
+ * a nonliteral initializer. The declaration counter must see the shadow even though its
+ * initializer is not a quoted literal, so the gate must fail closed.
+ */
+const NONLIT_SHADOW_TEST = `import { expect, test } from 'bun:test';
+
+const observed = 'other';
+function check() {
+	let observed = getValue();
+	expect(observed).toBe('fixed');
+}
+
+test('GT: nonliteral shadow', () => {
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -307,6 +325,12 @@ test('AC6: the freeze gate fails closed on an interpolated template initializer'
 
 test('AC6: the freeze gate fails closed on a shadowed premise binding', () => {
 	const result = runGenerator('target', SHADOW_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a nonliteral shadow declaration', () => {
+	const result = runGenerator('target', NONLIT_SHADOW_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('cannot represent');
 }, 90_000);

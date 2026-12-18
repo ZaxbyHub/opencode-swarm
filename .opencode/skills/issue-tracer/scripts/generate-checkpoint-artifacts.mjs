@@ -60,20 +60,22 @@ function receivedValueFor(source, target) {
 	if (!/^[\w$]+$/.test(trimmed)) return null;
 	const esc = trimmed.replace(/\$/g, '\\$');
 	// Only a single immutable const binding whose initializer is one complete quoted
-	// literal can be trusted. Backtick templates are excluded because they admit
-	// interpolation (the source text is not the runtime value); let/var are excluded
-	// because they can be reassigned or shadow. Counting every declaration of the
-	// target also rejects shadowing (an inner let over an outer const). The trailing
-	// \s*; requires the literal to be the whole initializer. Zero matches means unbound;
-	// more than one means shadowed or ambiguous. Either way fail closed.
+	// literal can be trusted. Count EVERY declaration of the target first, regardless of
+	// initializer, so a nonliteral shadow (let observed = getValue()) is not missed; any
+	// declaration other than the single const, or more than one, fails closed. Then
+	// resolve that const's initializer: backtick templates are excluded (interpolation),
+	// and the trailing \s*; requires the literal to be the whole initializer. Either
+	// resolution failure means fail closed.
+	const declRe = new RegExp(`\\b(const|let|var)\\s+${esc}\\s*=`, 'g');
+	const decls = [...source.matchAll(declRe)];
+	if (decls.length !== 1 || decls[0][1] !== 'const') return null;
 	const re = new RegExp(
-		`\\b(const|let|var)\\s+${esc}\\s*=\\s*([\\x27\\x22])((?:\\\\.|(?!\\2).)*)\\2\\s*;`,
+		`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22])((?:\\\\.|(?!\\1).)*)\\1\\s*;`,
 		'g',
 	);
 	const matches = [...source.matchAll(re)];
 	if (matches.length !== 1) return null;
-	if (matches[0][1] !== 'const') return null;
-	return matches[0][3];
+	return matches[0][2];
 }
 
 function expectPatternIsPortable(pattern) {
