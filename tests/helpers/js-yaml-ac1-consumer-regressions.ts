@@ -29,6 +29,17 @@ function classifySource(source: string): string[] {
 }
 
 export async function runAc1ConsumerRegressions(): Promise<void> {
+	const failures: string[] = [];
+	const recordFailure = (finding: string, assertion: () => void): void => {
+		try {
+			assertion();
+		} catch (error) {
+			failures.push(
+				`${finding}: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	};
+
 	const cwdBasename = [
 		"import { load } from 'js-yaml';",
 		"import { readdirSync, readFileSync } from 'node:fs';",
@@ -36,6 +47,28 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 		"for (const name of readdirSync('.github/workflows')) load(readFileSync(join('.', name), 'utf8'));",
 	].join('\n');
 	expect(classifySource(cwdBasename)).toEqual(['F5']);
+
+	const directBasenameRead = [
+		"import { load } from 'js-yaml';",
+		"import { readdirSync, readFileSync } from 'node:fs';",
+		"for (const name of readdirSync('.github/workflows')) load(readFileSync(name, 'utf8'));",
+	].join('\n');
+	// Before R21, readFileSync(name) retained the enumerated corpus identity
+	// without proving the basename was read from the workflow directory.
+	recordFailure('R21 direct basename read', () =>
+		expect(classifySource(directBasenameRead)).toEqual(['F5']),
+	);
+
+	const reassignedParameter = [
+		"import { load } from 'js-yaml';",
+		"import { readFileSync } from 'node:fs';",
+		"function parse(file) { file = 'elsewhere.yml'; load(readFileSync(file, 'utf8')); }",
+		"parse('.github/workflows/ci.yml');",
+	].join('\n');
+	// Before R23, call-site values returned before the reassignment guard.
+	recordFailure('R23 reassigned parameter', () =>
+		expect(classifySource(reassignedParameter)).toEqual(['F5']),
+	);
 
 	const reassignedDirectory = [
 		"import { load } from 'js-yaml';",
@@ -57,11 +90,33 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 			variableImport,
 		);
 		writeFileSync(join(root, 'tests', 'helpers', 're-export.ts'), reExport);
+		const localAlias = [
+			'async function f() {',
+			"  const moduleName = 'js-yaml';",
+			'  return import(moduleName);',
+			'}',
+		].join('\n');
+		writeFileSync(
+			join(root, 'tests', 'helpers', 'function-local-import.ts'),
+			localAlias,
+		);
+		// Before R22, top-level-only alias resolution dropped this dynamic import.
+		recordFailure('R22 function-local dynamic import', () => {
+			expect(hasParserModuleReference(localAlias)).toBe(true);
+			expect(isParserConsumer(localAlias)).toBe(true);
+			expect(parserBindings(localAlias)).toContainEqual({
+				form: 'other',
+				alias: null,
+			});
+		});
 		const discovered = await scanParserMentions(root);
-		expect(discovered.sort()).toEqual([
-			'tests/helpers/re-export.ts',
-			'tests/helpers/variable-import.ts',
-		]);
+		recordFailure('R22 inventory discovers function-local dynamic import', () =>
+			expect(discovered.sort()).toEqual([
+				'tests/helpers/function-local-import.ts',
+				'tests/helpers/re-export.ts',
+				'tests/helpers/variable-import.ts',
+			]),
+		);
 		for (const path of discovered) {
 			const source = readFileSync(join(root, path), 'utf8');
 			expect(hasParserModuleReference(source)).toBe(true);
@@ -78,6 +133,7 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 		expect(await scanParserMentions(root)).not.toContain(
 			'tests/helpers/prose.ts',
 		);
+		if (failures.length > 0) throw new Error(failures.join('\n'));
 	} finally {
 		rmSync(root, { recursive: true, force: true });
 	}

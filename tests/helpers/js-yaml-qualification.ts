@@ -55,15 +55,51 @@ export function hasParserModuleReference(text: string): boolean {
 		}
 		if (!ts.isIdentifier(expression) || seen.has(expression.text)) return null;
 		seen.add(expression.text);
-		for (const statement of source.statements) {
-			if (!ts.isVariableStatement(statement)) continue;
-			for (const declaration of statement.declarationList.declarations) {
-				if (
-					ts.isIdentifier(declaration.name) &&
-					declaration.name.text === expression.text &&
-					declaration.initializer
-				) {
-					return moduleNameOf(declaration.initializer, seen);
+		let scope: ts.Node | undefined = expression.parent;
+		while (scope && !ts.isSourceFile(scope)) {
+			if (ts.isBlock(scope)) {
+				for (const statement of scope.statements) {
+					if (!ts.isVariableStatement(statement)) continue;
+					for (const declaration of statement.declarationList.declarations) {
+						if (
+							ts.isIdentifier(declaration.name) &&
+							declaration.name.text === expression.text
+						) {
+							return declaration.initializer
+								? moduleNameOf(declaration.initializer, seen)
+								: null;
+						}
+					}
+				}
+			}
+			if (
+				(ts.isFunctionDeclaration(scope) ||
+					ts.isFunctionExpression(scope) ||
+					ts.isArrowFunction(scope) ||
+					ts.isMethodDeclaration(scope) ||
+					ts.isConstructorDeclaration(scope)) &&
+				scope.parameters.some(
+					(parameter) =>
+						ts.isIdentifier(parameter.name) &&
+						parameter.name.text === expression.text,
+				)
+			) {
+				return null;
+			}
+			scope = scope.parent;
+		}
+		if (ts.isSourceFile(scope)) {
+			for (const statement of scope.statements) {
+				if (!ts.isVariableStatement(statement)) continue;
+				for (const declaration of statement.declarationList.declarations) {
+					if (
+						ts.isIdentifier(declaration.name) &&
+						declaration.name.text === expression.text
+					) {
+						return declaration.initializer
+							? moduleNameOf(declaration.initializer, seen)
+							: null;
+					}
 				}
 			}
 		}
@@ -177,7 +213,7 @@ export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/helpers/js-yaml-ac1-closure.test.ts':
 		'6a8775067583d72ffa87150c87f459c99be516e073b79dd6dd8cabad73f44774',
 	'tests/helpers/js-yaml-ac1-consumer-regressions.ts':
-		'7932cac81de7abc7f1fcf54cc4e020ea886f893c04f71c995ccdde1397271762',
+		'32e7b1de1a4fa059091a2cdcc22dceaa6b791ab0ad7ebc9118be18536fba28b0',
 };
 
 /** Every parser reference form a consumer can use. */

@@ -332,6 +332,7 @@ class Resolver {
 		env: Map<string, ResolvedInput[]>,
 		depth: number,
 	): ResolvedInput[] {
+		if (this.index.reassignedVariables.has(name)) return [unknown()];
 		const bound = env.get(name);
 		if (bound) return bound;
 		const variable = this.index.variables.get(name);
@@ -535,7 +536,13 @@ class Resolver {
 				) {
 					return [unknown()];
 				}
-				return [corpus(corpusValue.value)];
+				return [
+					{
+						...corpus(corpusValue.value),
+						corpusRelativePath:
+							composedDirectoryIsCorpus || finalHasRelativeCorpusPath,
+					},
+				];
 			}
 			const value = parts
 				.map((part) => part.value)
@@ -671,7 +678,9 @@ class Resolver {
 		if (!call.arguments[0]) return [unknown()];
 		const path = this.resolve(call.arguments[0], env, depth + 1);
 		return path.map((input) => {
-			if (input.kind === 'corpus') return corpus(input.value);
+			if (input.kind === 'corpus') {
+				return input.corpusRelativePath ? corpus(input.value) : unknown();
+			}
 			if (input.kind === 'file') return input;
 			if (input.kind === 'inline' && isWorkflowPath(input.value)) {
 				return file(input.value, input.guarded);
