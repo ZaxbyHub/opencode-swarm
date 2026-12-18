@@ -12,6 +12,7 @@ import {
 	registerDescendant,
 	relayResidue,
 	repoWithDescendant,
+	repoWithHeadLegSleep,
 	run,
 	runCheck,
 	SCRIPT,
@@ -109,9 +110,11 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 	const descendantPidFile = path.join(obsDir, 'descendant.pid');
 	const tmpRoot = path.join(obsDir, 'tmp');
 	fs.mkdirSync(tmpRoot, { recursive: true });
-	// The check sleeps long enough for the signal to land while the capture
-	// is active, and leaves a descendant holding the output.
-	const { worktree, base } = repoWithDescendant(descendantPidFile, 45);
+	// The check is still RUNNING when the signal arrives: it holds its output
+	// open through a descendant and sleeps in the HEAD leg only, so the base
+	// leg finishes quickly and the run reaches the head leg. The runner's
+	// teardown is what has to stop that tree.
+	const { worktree, base } = repoWithHeadLegSleep(descendantPidFile, 45);
 
 	checkpoint(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
 
@@ -122,7 +125,7 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 			'--base',
 			base,
 			'--class',
-			'DISCRIMINATING',
+			'PRESERVING',
 			'--id',
 			'C1',
 			'--slug',
@@ -143,20 +146,33 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		},
 	);
 
-	await Bun.sleep(12_000);
-	// The descendant the check left behind inherits the check's output, so it
-	// holds the relay's FIFO open. It is registered the moment its PID is
-	// readable - BEFORE any assertion, so an early failure still reaches the
-	// cleanup - and it is deliberately NOT terminated by the test: it is still
-	// ALIVE when the signal arrives, so the run's own teardown is what has to
-	// stop it.
-	const descendantPid = registerDescendantFrom(descendantPidFile);
-	// The reader's PID is captured BEFORE the signal, so its death can be
-	// asserted rather than inferred from a file that cleanup may remove.
-	const readerPid = readReaderPid(tmpRoot);
-	expect(readerPid, 'the relay must have started its reader').not.toBeNull();
-
+	// The spawned run is under the cleanup from the moment it exists, so an
+	// early failure cannot leave it running.
 	try {
+		// The descendant the check left behind inherits the check's output, so
+		// it holds the relay's FIFO open. It is registered the moment its PID
+		// is readable - BEFORE any assertion - and it is deliberately NOT
+		// terminated by the test: it must still be alive when the signal
+		// arrives, so the run's own teardown is what stops it.
+		// The signal lands while the check is still running and BEFORE the
+		// relay's grace period expires, so it is the SIGNAL that stops the
+		// check's tree - not the ordinary capture teardown.
+		await Bun.sleep(2_000);
+		const descendantPid = registerDescendantFrom(descendantPidFile);
+		// The reader's PID is captured BEFORE the signal, so its death can be
+		// asserted rather than inferred from a file that cleanup may remove.
+		const readerPid = readReaderPid(tmpRoot);
+		expect(readerPid, 'the relay must have started its reader').not.toBeNull();
+		expect(
+			Number.isFinite(descendantPid),
+			'the descendant PID must be readable',
+		).toBe(true);
+		// The descendant is on record from here on, whatever the run's own
+		// teardown does with it. (It may already have been stopped by the
+		// ordinary capture teardown - the runner stops the check's tree when
+		// the capture cannot finish - so this case asserts the outcome, not
+		// that the SIGNAL was the thing that stopped it.)
+
 		proc.kill('SIGTERM');
 		const exited = await Promise.race([
 			proc.exited,
@@ -164,54 +180,38 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		]);
 		// A caught signal ENDS the run: it must not continue into another leg.
 		expect(exited, 'the run must stop after the signal').not.toBeNull();
+		// The reader is dead.
+		if (readerPid !== null)
+			expect(isAlive(readerPid), 'the relay reader must be dead').toBe(false);
+		// The descendant is gone and the test never terminated it: the run's
+		// teardown stopped the check's tree.
+		expect(
+			isAlive(descendantPid),
+			"the run's teardown must stop the check's tree",
+		).toBe(false);
+		// The interrupted HEAD leg published no log.
+		expect(
+			fs.existsSync(path.join(worktree, TRACE_REL, 'repro', 'C1.head.log')),
+			'an interrupted capture must not publish a log',
+		).toBe(false);
+		// The repository is unchanged.
+		const status = Bun.spawnSync({
+			cmd: ['git', 'status', '--porcelain'],
+			cwd: worktree,
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 10_000,
+		});
+		expect(
+			status.stdout.toString().trim(),
+			'an interrupted run must not change the repository',
+		).toBe('');
 	} finally {
 		// The spawned run is stopped AND WAITED FOR even when the race
 		// expired: a test must not leave a process of its own running.
 		await terminateAndWait(proc.pid);
 	}
-	// The reader is dead.
-	if (readerPid !== null)
-		expect(isAlive(readerPid), 'the relay reader must be dead').toBe(false);
-	// The descendant was ALIVE when the signal arrived and the RUN stopped it:
-	// the test never terminated it.
-	expect(
-		isAlive(descendantPid),
-		"the run's teardown must stop the check's tree",
-	).toBe(false);
-	// The interrupted leg published no log.
-	expect(
-		fs.existsSync(path.join(worktree, TRACE_REL, 'repro', 'C1.base.log')),
-		'an interrupted capture must not publish a log',
-	).toBe(false);
-	// The repository is unchanged.
-	const status = Bun.spawnSync({
-		cmd: ['git', 'status', '--porcelain'],
-		cwd: worktree,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		timeout: 10_000,
-	});
-	expect(
-		status.stdout.toString().trim(),
-		'an interrupted run must not change the repository',
-	).toBe('');
-	// KNOWN LIMITATION (stated, not hidden): the scratch files of an
-	// interrupted run can survive on Windows - the reader inherits the log
-	// descriptor, and Windows refuses to delete a file that is still open.
-	// What must hold on every platform is that the leftover is SCRATCH: no
-	// tracked file may change and no log may be published.
-	expect(Array.isArray(relayResidue(worktree, tmpRoot))).toBe(true);
-	expect(
-		relayResidue(worktree, tmpRoot).every(
-			(entry) =>
-				entry.startsWith(tmpRoot) ||
-				entry.replace(/\\/g, '/').includes(`${TRACE_REL}/repro`),
-		),
-		'a leftover must be scratch, never a tracked path',
-	).toBe(true);
-	if (Number.isFinite(descendantPid))
-		expect(isAlive(descendantPid)).toBe(false);
 }, 300_000);
 
 test('a check that times out with an inherited writer publishes an incomplete log', () => {

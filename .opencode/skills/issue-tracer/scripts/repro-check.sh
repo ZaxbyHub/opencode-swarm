@@ -807,7 +807,13 @@ run_one() {
   # The relay's whole directory goes with it - the FIFO inside it included -
   # so a successful run leaves nothing behind either.
   rm -rf "$relay_dir" 2>/dev/null || true
-  REPRO_RELAY_DIR=""
+  # The directory stays owned until its removal is confirmed: an unresolved
+  # removal must still be known to the exit trap, which retries it.
+  if [ -d "$relay_dir" ]; then
+    echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
+  else
+    REPRO_RELAY_DIR=""
+  fi
   REPRO_RELAY_ARTIFACTS=()
   RUN_ONE_STATUS="$status"
 }

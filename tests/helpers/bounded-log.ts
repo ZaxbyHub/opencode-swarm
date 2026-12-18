@@ -198,6 +198,10 @@ export function repo(
 	fs.writeFileSync(path.join(worktree, 'check.sh'), script);
 	fs.chmodSync(path.join(worktree, 'check.sh'), 0o755);
 	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'buggy\n');
+	// The fixture ignores the trace directory, exactly as the real
+	// repository does, so the trace's own artifacts never show up as
+	// untracked changes.
+	fs.writeFileSync(path.join(worktree, '.gitignore'), '.agents/\n');
 	git(worktree, 'add', '-A');
 	git(worktree, 'commit', '-q', '-m', 'base');
 	return {
@@ -235,6 +239,10 @@ export function repoWithDescendant(
 	);
 	fs.chmodSync(probe, 0o755);
 	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'buggy\n');
+	// The fixture ignores the trace directory, exactly as the real
+	// repository does, so the trace's own artifacts never show up as
+	// untracked changes.
+	fs.writeFileSync(path.join(worktree, '.gitignore'), '.agents/\n');
 	git(worktree, 'add', '-A');
 	git(worktree, 'commit', '-q', '-m', 'base');
 	return { worktree, base: git(worktree, 'rev-parse', 'HEAD') };
@@ -392,3 +400,47 @@ export function terminate(pid: number): void {
 
 // `expect` is imported here so the helpers above can assert inside them.
 import { expect } from 'bun:test';
+
+/**
+ * A check that sleeps only in the HEAD leg.
+ *
+ * The acceptance runner runs the base leg in a disposable worktree and the
+ * head leg in the repository itself, so the check can tell them apart by its
+ * working directory. The base leg then finishes quickly - the run reaches the
+ * head leg - while the head leg is still running when a signal arrives.
+ */
+export function repoWithHeadLegSleep(
+	descendantPidFile: string,
+	sleepSeconds: number,
+): { worktree: string; base: string } {
+	const worktree = canonicalMkdtemp('repro-bounded-head-');
+	fixtureRoots.push(worktree);
+	git(worktree, 'init', '-q', '-b', 'main');
+	git(worktree, 'config', 'user.email', 'trace@example.invalid');
+	git(worktree, 'config', 'user.name', 'Trace');
+	const probe = path.join(worktree, 'check.sh');
+	fs.writeFileSync(
+		probe,
+		[
+			'#!/usr/bin/env bash',
+			`( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
+			'echo "CHILD-EXIT=0"',
+			'case "$PWD" in',
+			'*/gitworktree/main)',
+			`\tsleep ${sleepSeconds}`,
+			'\t;;',
+			'esac',
+			'exit 0',
+			'',
+		].join('\n'),
+	);
+	fs.chmodSync(probe, 0o755);
+	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'buggy\n');
+	// The fixture ignores the trace directory, exactly as the real
+	// repository does, so the trace's own artifacts never show up as
+	// untracked changes.
+	fs.writeFileSync(path.join(worktree, '.gitignore'), '.agents/\n');
+	git(worktree, 'add', '-A');
+	git(worktree, 'commit', '-q', '-m', 'base');
+	return { worktree, base: git(worktree, 'rev-parse', 'HEAD') };
+}
