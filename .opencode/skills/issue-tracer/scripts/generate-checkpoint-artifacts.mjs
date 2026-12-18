@@ -57,17 +57,28 @@ function premiseOnlyProbe(source) {
 	const lines = [];
 	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
 	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
-	// Capture every expect(...).<matcher>(<string literal>) assertion in source
-	// order. The target assertion is the last one; every earlier assertion is a
-	// potential premise whose failure alone must not satisfy the frozen expect.
-	const assertionPattern = /expect\([\s\S]*?\)\s*\.\w+\(\s*(['"`])((?:\\.|(?!\1).)*)\1\s*\)/g;
-	const assertions = [...source.matchAll(assertionPattern)].map((m) => m[2]);
+	// Capture every expect(...).<matcher>(<arg>) assertion in source order with its
+	// raw argument. The target assertion is the last one; every earlier assertion is
+	// a potential premise whose failure alone must not satisfy the frozen expect.
+	const assertionPattern = /expect\([\s\S]*?\)\s*\.\s*(\w+)\s*\(([\s\S]*?)\)/g;
+	const assertions = [...source.matchAll(assertionPattern)].map((m) => ({ arg: m[2].trim() }));
 	const premises = assertions.slice(0, -1);
-	for (const expected of premises) {
-		lines.push('error:');
-		lines.push(`Expected:\t${expected}`);
+	for (const { arg } of premises) {
+		// Bun renders a failed assertion as "error:" then "Expected: <value>" then
+		// "Received: <value>". String literals carry their quotes; simple literals are
+		// bare. Anything else cannot be represented reliably, so fail closed.
+		const str = arg.match(/^(['"`])((?:\\.|(?!\1).)*)\1$/);
+		if (str) {
+			lines.push('error:');
+			lines.push(`Expected: "${str[2]}"`);
+		} else if (/^(true|false|null|-?\d+(?:\.\d+)?)$/.test(arg)) {
+			lines.push('error:');
+			lines.push(`Expected: ${arg}`);
+		} else {
+			return { probe: lines.join('\n'), ambiguous: true };
+		}
 	}
-	return lines.join('\n');
+	return { probe: lines.join('\n'), ambiguous: false };
 }
 
 function expectSatisfiedBy(expectPattern, log) {
@@ -92,7 +103,12 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 			}
 			throw error;
 		}
-		const probe = premiseOnlyProbe(source);
+		const { probe, ambiguous } = premiseOnlyProbe(source);
+		if (ambiguous) {
+			throw new Error(
+				`DISCRIMINATING check ${id}: test file ${file} contains an assertion the premise probe cannot represent; anchor the frozen --expect on the target assertion's own diagnostic`,
+			);
+		}
 		if (probe && expectSatisfiedBy(expectPattern, probe)) {
 			throw new Error(
 				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,

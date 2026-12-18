@@ -60,6 +60,34 @@ test('GT: multi premise and matcher', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose TARGET is a non-string literal
+ * (.toBe(true)). The string premise above it must still be probed: an oracle
+ * matching the premise's real quoted diagnostic is rejected.
+ */
+const NONSTRING_TARGET_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: nonstring target', () => {
+	const observed = 'broken';
+	expect(observed).toBe('fixed');
+	expect(observed).toBe(true);
+});
+`;
+
+/**
+ * A synthetic DISCRIMINATING test whose premise argument is a bare variable,
+ * which the probe cannot represent. The gate must fail closed rather than
+ * silently admitting.
+ */
+const AMBIGUOUS_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: ambiguous premise', () => {
+	const observed = 'broken';
+	expect(observed).toBe(someValue);
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -145,4 +173,16 @@ test('AC6: the freeze gate rejects an oracle satisfied by a later premise with a
 test('AC6: the freeze gate admits a target-specific oracle with multiple premises', () => {
 	const result = runGenerator('gamma', MULTI_PREMISE_TEST);
 	expect(result.exitCode, result.stderr).toBe(0);
+}, 90_000);
+
+test('AC6: the freeze gate keeps a string premise when the target is non-string', () => {
+	const result = runGenerator('Expected: "fixed"', NONSTRING_TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on an unrepresentable premise', () => {
+	const result = runGenerator('target', AMBIGUOUS_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
 }, 90_000);
