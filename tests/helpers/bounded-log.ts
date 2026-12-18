@@ -406,6 +406,24 @@ export function pidAliveBash(pid: number): boolean {
 	return result.exitCode === 0;
 }
 
+/**
+ * Poll until the process stops answering the Git-Bash aliveness probe, or the
+ * bounded deadline passes. Returns true once it is gone. The bounded poll
+ * allows a process that is mid-exit to finish; a process still alive at the
+ * deadline is reported as not gone, so a caller can fail on it.
+ */
+export async function pidGoneBash(
+	pid: number,
+	timeoutMs = 10_000,
+): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (!pidAliveBash(pid)) return true;
+		await Bun.sleep(100);
+	}
+	return false;
+}
+
 /** Terminate a process this test owns, then wait for it to be gone. */
 export function terminate(pid: number): void {
 	if (!Number.isFinite(pid) || pid <= 0) return;

@@ -10,6 +10,7 @@ import {
 	leftoverDescendants,
 	leftoverFixtures,
 	pidAliveBash,
+	pidGoneBash,
 	registerDescendant,
 	relayResidue,
 	repoWithDescendant,
@@ -253,44 +254,25 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// A caught signal ENDS the run: it must not continue into another leg.
 		expect(exited, 'the run must stop after the signal').not.toBeNull();
 		// The descendant is gone and the test never terminated it: the run's
-		// teardown stopped the check's tree. Bounded wait: after the teardown
-		// signals it the process may still be mid-exit, so poll rather than
-		// sample once.
-		let descendantDead = false;
-		const descendantDeadline = Date.now() + 10_000;
-		while (Date.now() < descendantDeadline) {
-			if (!pidAliveBash(descendantPid)) {
-				descendantDead = true;
-				break;
-			}
-			await Bun.sleep(100);
-		}
+		// teardown stopped the check's tree. Bounded poll: after the teardown
+		// signals it the process may still be mid-exit.
 		expect(
-			descendantDead,
+			await pidGoneBash(descendantPid),
 			"the run's teardown must stop the check's tree",
 		).toBe(true);
 		// The reader is stopped by the same cleanup path (helper.pid TERM+KILL).
 		// This is a real assertion, not a warning: the run's teardown must stop the
 		// relay reader too, so a reader that is STILL running after the signal fails
-		// the test. The bounded poll allows for a process mid-exit; a live reader at
-		// the deadline is a teardown defect. (A killed MSYS process stops answering
-		// kill -0, so a surviving answer means it is genuinely still running.)
+		// the test. (A killed MSYS process stops answering kill -0, so a surviving
+		// answer means it is genuinely still running.)
 		expect(
 			readerPid,
 			'the relay reader must have been observed',
 		).not.toBeNull();
-		let readerDead = false;
-		const readerDeadline = Date.now() + 10_000;
-		while (Date.now() < readerDeadline) {
-			if (!pidAliveBash(readerPid as number)) {
-				readerDead = true;
-				break;
-			}
-			await Bun.sleep(100);
-		}
-		expect(readerDead, "the run's teardown must stop the relay reader").toBe(
-			true,
-		);
+		expect(
+			await pidGoneBash(readerPid as number),
+			"the run's teardown must stop the relay reader",
+		).toBe(true);
 		// The interrupted HEAD leg published no log.
 		expect(
 			fs.existsSync(path.join(worktree, TRACE_REL, 'repro', 'C1.head.log')),
