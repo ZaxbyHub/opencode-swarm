@@ -382,3 +382,12 @@ test('AC6: the freeze gate fails closed on a parameter shadow', () => {
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('cannot represent');
 }, 90_000);
+
+test('AC6: the freeze gate rejects a matcher-text oracle', () => {
+	// The real Bun premise diagnostic is "error: expect(received).toBe(expected)",
+	// so an oracle anchored on the matcher text must be rejected too. The probe now
+	// emits that full matcher line, not a bare "error:".
+	const result = runGenerator('toBe', TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);

@@ -94,27 +94,30 @@ function premiseOnlyProbe(source) {
 	const assertions = [...source.matchAll(assertionPattern)].map((m) => ({
 		target: m[1],
 		negated: m[2] !== undefined,
+		matcher: m[3],
 		arg: m[4].trim(),
 	}));
 	const premises = assertions.slice(0, -1);
-	for (const { target, negated, arg } of premises) {
+	for (const { target, negated, matcher, arg } of premises) {
 		// A negated assertion (.not) inverts the diagnostic, which this probe cannot
 		// model, so fail closed rather than silently treating it as safe.
 		if (negated) return { probe: lines.join('\n'), ambiguous: true };
-		// Bun renders a failed assertion as "error:" then "Expected: <value>" then
-		// "Received: <value>". Emit both so a Received-based oracle — including an
-		// equivalent regex spelling such as Receiv[e]d:.* — is accounted for. The
-		// Received value is the premise target's bound literal; if it cannot be
-		// resolved, or the expected argument is not a representable literal, fail closed.
+		// Bun renders a failed assertion as "error: expect(received).<matcher>(expected)"
+		// then "Expected: <value>" then "Received: <value>". Emit all three so a
+		// matcher-based oracle (e.g. --expect 'toBe'), a Received-based oracle — including
+		// an equivalent regex spelling such as Receiv[e]d:.* — and an Expected-based oracle
+		// are all accounted for. The Received value is the premise target's bound literal;
+		// if it cannot be resolved, or the expected argument is not a representable literal,
+		// fail closed.
 		const received = receivedValueFor(source, target);
 		if (received === null) return { probe: lines.join('\n'), ambiguous: true };
 		const str = arg.match(/^(['"`])((?:\\.|(?!\1).)*)\1$/);
 		if (str) {
-			lines.push('error:');
+			lines.push(`error: expect(received).${matcher}(expected)`);
 			lines.push(`Expected: "${str[2]}"`);
 			lines.push(`Received: "${received}"`);
 		} else if (/^(true|false|null|-?\d+(?:\.\d+)?)$/.test(arg)) {
-			lines.push('error:');
+			lines.push(`error: expect(received).${matcher}(expected)`);
 			lines.push(`Expected: ${arg}`);
 			lines.push(`Received: "${received}"`);
 		} else {
