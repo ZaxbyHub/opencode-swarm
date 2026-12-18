@@ -53,34 +53,50 @@ function findRepoRoot(start) {
 	return null;
 }
 
+function receivedValueFor(source, target) {
+	const trimmed = target.trim();
+	if (!/^[\w$]+$/.test(trimmed)) return null;
+	const esc = trimmed.replace(/\$/g, '\\$');
+	const m = source.match(
+		new RegExp(`(?:const|let|var)\\s+${esc}\\s*=\\s*([\\x27\\x22\\x60])((?:\\\\.|(?!\\1).)*)\\1`),
+	);
+	return m ? m[2] : null;
+}
+
 function premiseOnlyProbe(source) {
 	const lines = [];
 	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
 	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
-	// Capture every expect(...)[.not].<matcher>(<arg>) assertion in source order with
-	// its raw argument and negation flag. The target assertion is the last one; every
-	// earlier assertion is a potential premise whose failure alone must not satisfy the
-	// frozen expect.
-	const assertionPattern = /expect\([\s\S]*?\)\s*\.\s*(not\s*\.\s*)?(\w+)\s*\(([\s\S]*?)\)/g;
+	// Capture every expect(<target>)[.not].<matcher>(<arg>) assertion in source order.
+	// The target assertion is the last one; every earlier assertion is a potential
+	// premise whose failure alone must not satisfy the frozen expect.
+	const assertionPattern = /expect\(([\s\S]*?)\)\s*\.\s*(not\s*\.\s*)?(\w+)\s*\(([\s\S]*?)\)/g;
 	const assertions = [...source.matchAll(assertionPattern)].map((m) => ({
-		negated: m[1] !== undefined,
-		arg: m[3].trim(),
+		target: m[1],
+		negated: m[2] !== undefined,
+		arg: m[4].trim(),
 	}));
 	const premises = assertions.slice(0, -1);
-	for (const { negated, arg } of premises) {
+	for (const { target, negated, arg } of premises) {
 		// A negated assertion (.not) inverts the diagnostic, which this probe cannot
 		// model, so fail closed rather than silently treating it as safe.
 		if (negated) return { probe: lines.join('\n'), ambiguous: true };
 		// Bun renders a failed assertion as "error:" then "Expected: <value>" then
-		// "Received: <value>". String literals carry their quotes; simple literals are
-		// bare. Anything else cannot be represented reliably, so fail closed.
+		// "Received: <value>". Emit both so a Received-based oracle — including an
+		// equivalent regex spelling such as Receiv[e]d:.* — is accounted for. The
+		// Received value is the premise target's bound literal; if it cannot be
+		// resolved, or the expected argument is not a representable literal, fail closed.
+		const received = receivedValueFor(source, target);
+		if (received === null) return { probe: lines.join('\n'), ambiguous: true };
 		const str = arg.match(/^(['"`])((?:\\.|(?!\1).)*)\1$/);
 		if (str) {
 			lines.push('error:');
 			lines.push(`Expected: "${str[2]}"`);
+			lines.push(`Received: "${received}"`);
 		} else if (/^(true|false|null|-?\d+(?:\.\d+)?)$/.test(arg)) {
 			lines.push('error:');
 			lines.push(`Expected: ${arg}`);
+			lines.push(`Received: "${received}"`);
 		} else {
 			return { probe: lines.join('\n'), ambiguous: true };
 		}
@@ -98,11 +114,6 @@ function expectSatisfiedBy(expectPattern, log) {
 
 function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot) {
 	if (!repoRoot || expectPattern === '-' || !expectPattern) return;
-	if (/Received/.test(expectPattern)) {
-		throw new Error(
-			`DISCRIMINATING check ${id}: frozen --expect references a Received diagnostic the synthetic premise probe cannot model; anchor it on the target assertion's Expected diagnostic`,
-		);
-	}
 	for (const [file] of files) {
 		let source;
 		try {

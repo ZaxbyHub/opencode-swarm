@@ -207,8 +207,14 @@ test('AC6: the freeze gate fails closed on a negated premise assertion', () => {
 	expect(result.stderr).toContain('cannot represent');
 }, 90_000);
 
-test('AC6: the freeze gate fails closed on a Received-based oracle', () => {
+test('AC6: the freeze gate rejects a Received-based oracle', () => {
 	const result = runGenerator('Received:.*broken', TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
-	expect(result.stderr).toContain('Received diagnostic');
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+test('AC6: the freeze gate rejects an equivalent-spelling Received oracle', () => {
+	const result = runGenerator('Receiv[e]d:.*broken', TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
 }, 90_000);
