@@ -83,6 +83,18 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 		);
 	}
 
+	const destructuringReassignedParameter = [
+		"import { load } from 'js-yaml';",
+		"import { readFileSync } from 'node:fs';",
+		"function parse(file) { [file] = ['elsewhere.yml']; load(readFileSync(file, 'utf8')); }",
+		"parse('.github/workflows/ci.yml');",
+	].join('\n');
+	// Before R26, destructuring assignment left the original call-site path in
+	// the resolver environment and misclassified the read as F1.
+	recordFailure('R26 destructuring reassigned parser input', () =>
+		expect(classifySource(destructuringReassignedParameter)).toEqual(['F5']),
+	);
+
 	const reassignedDirectory = [
 		"import { load } from 'js-yaml';",
 		"import { readdirSync, readFileSync } from 'node:fs';",
@@ -117,17 +129,44 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 			'async function f(moduleName) { return import(moduleName); }',
 			"f('js-yaml');",
 		].join('\n');
+		const mutableModuleName = [
+			"let moduleName = 'other-package';",
+			"moduleName = 'js-yaml';",
+			'await import(moduleName);',
+		].join('\n');
 		const unrelatedParameter = [
 			'async function f(moduleName) { return import(moduleName); }',
 			"f('other-package');",
+		].join('\n');
+		const stableOtherPackage = [
+			"const moduleName = 'other-package';",
+			'import(moduleName);',
 		].join('\n');
 		recordFailure(
 			'R22 leaves a resolved non-parser import out of inventory',
 			() => expect(hasParserModuleReference(unrelatedParameter)).toBe(false),
 		);
+		// Before R25, the mutable binding's initial value hid the parser load.
+		expect(hasParserModuleReference(stableOtherPackage)).toBe(false);
+		recordFailure('R25 mutable module-name dynamic import', () => {
+			expect(hasParserModuleReference(mutableModuleName)).toBe(true);
+			expect(isParserConsumer(mutableModuleName)).toBe(true);
+			expect(parserBindings(mutableModuleName)).toContainEqual({
+				form: 'other',
+				alias: null,
+			});
+		});
 		writeFileSync(
 			join(root, 'tests', 'helpers', 'unresolved-parameter-import.ts'),
 			unresolvedParameter,
+		);
+		writeFileSync(
+			join(root, 'tests', 'helpers', 'mutable-module-import.ts'),
+			mutableModuleName,
+		);
+		writeFileSync(
+			join(root, 'tests', 'helpers', 'stable-other-import.ts'),
+			stableOtherPackage,
 		);
 		// Before R22, top-level-only alias resolution dropped this dynamic import.
 		recordFailure('R22 function-local dynamic import', () => {
@@ -149,9 +188,11 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 			});
 		});
 		const discovered = await scanParserMentions(root);
+		expect(discovered).not.toContain('tests/helpers/stable-other-import.ts');
 		recordFailure('R22 inventory discovers dynamic imports', () =>
 			expect(discovered.sort()).toEqual([
 				'tests/helpers/function-local-import.ts',
+				'tests/helpers/mutable-module-import.ts',
 				'tests/helpers/re-export.ts',
 				'tests/helpers/unresolved-parameter-import.ts',
 				'tests/helpers/variable-import.ts',

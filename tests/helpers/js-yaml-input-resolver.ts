@@ -142,6 +142,40 @@ function bindingNames(name: ts.BindingName): string[] {
 	);
 }
 
+function assignmentTargetNames(expression: ts.Expression): string[] {
+	if (ts.isIdentifier(expression)) return [expression.text];
+	if (ts.isArrayLiteralExpression(expression)) {
+		return expression.elements.flatMap((element) =>
+			ts.isOmittedExpression(element)
+				? []
+				: assignmentTargetNames(
+						ts.isSpreadElement(element) ? element.expression : element,
+					),
+		);
+	}
+	if (ts.isObjectLiteralExpression(expression)) {
+		return expression.properties.flatMap((property) => {
+			if (ts.isPropertyAssignment(property)) {
+				return assignmentTargetNames(property.initializer);
+			}
+			if (ts.isShorthandPropertyAssignment(property)) {
+				return [property.name.text];
+			}
+			if (ts.isSpreadAssignment(property)) {
+				return assignmentTargetNames(property.expression);
+			}
+			return [];
+		});
+	}
+	if (
+		ts.isBinaryExpression(expression) &&
+		expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+	) {
+		return assignmentTargetNames(expression.left);
+	}
+	return [];
+}
+
 function testEachSource(call: ts.CallExpression): ts.Expression | undefined {
 	const expression = call.expression;
 	if (
@@ -208,10 +242,11 @@ function indexSource(source: ts.SourceFile): SourceIndex {
 		}
 		if (
 			ts.isBinaryExpression(node) &&
-			assignmentOperators.has(node.operatorToken.kind) &&
-			ts.isIdentifier(node.left)
+			assignmentOperators.has(node.operatorToken.kind)
 		) {
-			index.reassignedVariables.add(node.left.text);
+			for (const name of assignmentTargetNames(node.left)) {
+				index.reassignedVariables.add(name);
+			}
 		}
 		if (ts.isFunctionDeclaration(node) && node.name) {
 			index.functions.set(node.name.text, node);

@@ -42,6 +42,122 @@ export function hasParserModuleReference(text: string): boolean {
 		true,
 		ts.ScriptKind.TS,
 	);
+	const reassignedBindings = new Set<ts.VariableDeclaration>();
+	const assignmentOperators = new Set<ts.SyntaxKind>([
+		ts.SyntaxKind.EqualsToken,
+		ts.SyntaxKind.PlusEqualsToken,
+		ts.SyntaxKind.MinusEqualsToken,
+		ts.SyntaxKind.AsteriskEqualsToken,
+		ts.SyntaxKind.AsteriskAsteriskEqualsToken,
+		ts.SyntaxKind.SlashEqualsToken,
+		ts.SyntaxKind.PercentEqualsToken,
+		ts.SyntaxKind.LessThanLessThanEqualsToken,
+		ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
+		ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+		ts.SyntaxKind.AmpersandEqualsToken,
+		ts.SyntaxKind.BarEqualsToken,
+		ts.SyntaxKind.CaretEqualsToken,
+		ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+		ts.SyntaxKind.BarBarEqualsToken,
+		ts.SyntaxKind.QuestionQuestionEqualsToken,
+	]);
+	const variableDeclarationAt = (
+		name: string,
+		location: ts.Node,
+	): ts.VariableDeclaration | undefined => {
+		let scope: ts.Node | undefined = location.parent;
+		while (scope && !ts.isSourceFile(scope)) {
+			if (ts.isBlock(scope)) {
+				for (const statement of scope.statements) {
+					if (!ts.isVariableStatement(statement)) continue;
+					const declaration = statement.declarationList.declarations.find(
+						(candidate) =>
+							ts.isIdentifier(candidate.name) && candidate.name.text === name,
+					);
+					if (declaration) return declaration;
+				}
+			}
+			if (
+				(ts.isFunctionDeclaration(scope) ||
+					ts.isFunctionExpression(scope) ||
+					ts.isArrowFunction(scope) ||
+					ts.isMethodDeclaration(scope) ||
+					ts.isConstructorDeclaration(scope)) &&
+				scope.parameters.some(
+					(parameter) =>
+						ts.isIdentifier(parameter.name) && parameter.name.text === name,
+				)
+			) {
+				return undefined;
+			}
+			scope = scope.parent;
+		}
+		if (ts.isSourceFile(scope)) {
+			for (const statement of scope.statements) {
+				if (!ts.isVariableStatement(statement)) continue;
+				const declaration = statement.declarationList.declarations.find(
+					(candidate) =>
+						ts.isIdentifier(candidate.name) && candidate.name.text === name,
+				);
+				if (declaration) return declaration;
+			}
+		}
+		return undefined;
+	};
+	const assignmentNames = (expression: ts.Expression): string[] => {
+		if (ts.isIdentifier(expression)) return [expression.text];
+		if (ts.isArrayLiteralExpression(expression)) {
+			return expression.elements.flatMap((element) =>
+				ts.isOmittedExpression(element)
+					? []
+					: assignmentNames(
+							ts.isSpreadElement(element) ? element.expression : element,
+						),
+			);
+		}
+		if (ts.isObjectLiteralExpression(expression)) {
+			return expression.properties.flatMap((property) => {
+				if (ts.isPropertyAssignment(property)) {
+					return assignmentNames(property.initializer);
+				}
+				if (ts.isShorthandPropertyAssignment(property)) {
+					return [property.name.text];
+				}
+				if (ts.isSpreadAssignment(property)) {
+					return assignmentNames(property.expression);
+				}
+				return [];
+			});
+		}
+		return [];
+	};
+	const indexReassignments = (node: ts.Node): void => {
+		if (
+			ts.isBinaryExpression(node) &&
+			assignmentOperators.has(node.operatorToken.kind)
+		) {
+			for (const name of assignmentNames(node.left)) {
+				const declaration = variableDeclarationAt(name, node);
+				if (declaration) reassignedBindings.add(declaration);
+			}
+		}
+		if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
+			if (
+				node.operator === ts.SyntaxKind.PlusPlusToken ||
+				node.operator === ts.SyntaxKind.MinusMinusToken
+			) {
+				for (const name of assignmentNames(node.operand)) {
+					const declaration = variableDeclarationAt(name, node);
+					if (declaration) reassignedBindings.add(declaration);
+				}
+			}
+		}
+		ts.forEachChild(node, indexReassignments);
+	};
+	indexReassignments(source);
+	const isStableBinding = (declaration: ts.VariableDeclaration): boolean =>
+		(declaration.parent.flags & ts.NodeFlags.Const) !== 0 &&
+		!reassignedBindings.has(declaration);
 	const moduleNameOf = (
 		expression: ts.Expression | undefined,
 		seen = new Set<string>(),
@@ -65,7 +181,7 @@ export function hasParserModuleReference(text: string): boolean {
 							ts.isIdentifier(declaration.name) &&
 							declaration.name.text === expression.text
 						) {
-							return declaration.initializer
+							return declaration.initializer && isStableBinding(declaration)
 								? moduleNameOf(declaration.initializer, seen)
 								: null;
 						}
@@ -96,7 +212,7 @@ export function hasParserModuleReference(text: string): boolean {
 						ts.isIdentifier(declaration.name) &&
 						declaration.name.text === expression.text
 					) {
-						return declaration.initializer
+						return declaration.initializer && isStableBinding(declaration)
 							? moduleNameOf(declaration.initializer, seen)
 							: null;
 					}
@@ -341,7 +457,7 @@ export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/helpers/js-yaml-ac1-closure.test.ts':
 		'6a8775067583d72ffa87150c87f459c99be516e073b79dd6dd8cabad73f44774',
 	'tests/helpers/js-yaml-ac1-consumer-regressions.ts':
-		'4c96131d55a072b7cb54fb0c4b5e92e083bc20662a6d869d415877ca65f9cc69',
+		'cdb24b3817f8a38a5b0c22d9ee021ca4cf3a4629a722ab0825cc08ef1ac7362b',
 };
 
 /** Every parser reference form a consumer can use. */
