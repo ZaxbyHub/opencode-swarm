@@ -10,6 +10,7 @@ import {
 	LOG_HEAD_CAP,
 	LOG_KEEP,
 	LOG_TAIL_CAP,
+	leftoverFixtures,
 	observedSizes,
 	relayResidue,
 	repo,
@@ -41,10 +42,18 @@ afterEach(() => {
 	// fixture is removed whether or not the assertions passed: a temporary
 	// repository that survives a failed test is scratch left behind.
 	cleanupFixtures();
-	// A root that cannot be removed fails the test: a fixture that survives
-	// is scratch left behind, and that must not pass silently.
-	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+	// A root is forgotten only once its removal succeeded, and a leftover is
+	// asserted rather than silently accepted.
+	const remaining: string[] = [];
+	for (const root of roots.splice(0)) {
+		try {
+			fs.rmSync(root, { recursive: true, force: true });
+		} catch {
+			remaining.push(root);
+		}
+	}
+	expect(leftoverFixtures(), 'no fixture may survive the cleanup').toEqual([]);
+	expect(remaining, 'no fixture root may survive the cleanup').toEqual([]);
 });
 
 test('the check log is bounded while the child runs and keeps the child tail and status', () => {

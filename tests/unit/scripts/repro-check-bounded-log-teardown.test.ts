@@ -7,6 +7,7 @@ import {
 	cleanupFixtures,
 	git,
 	isAlive,
+	leftoverFixtures,
 	registerDescendant,
 	relayResidue,
 	repoWithDescendant,
@@ -15,6 +16,7 @@ import {
 	SCRIPT,
 	TRACE_REL,
 	terminate,
+	terminateAndWait,
 } from '../../helpers/bounded-log';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -32,10 +34,18 @@ afterEach(() => {
 	// fixture is removed whether or not the assertions passed: a temporary
 	// repository that survives a failed test is scratch left behind.
 	cleanupFixtures();
-	// A root that cannot be removed fails the test: a fixture that survives
-	// is scratch left behind, and that must not pass silently.
-	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+	// A root is forgotten only once its removal succeeded, and a leftover is
+	// asserted rather than silently accepted.
+	const remaining: string[] = [];
+	for (const root of roots.splice(0)) {
+		try {
+			fs.rmSync(root, { recursive: true, force: true });
+		} catch {
+			remaining.push(root);
+		}
+	}
+	expect(leftoverFixtures(), 'no fixture may survive the cleanup').toEqual([]);
+	expect(remaining, 'no fixture root may survive the cleanup').toEqual([]);
 });
 
 test('a check that leaves a descendant holding the output open is not published as complete', () => {
@@ -142,8 +152,7 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 	} finally {
 		// The spawned run is stopped AND WAITED FOR even when the race
 		// expired: a test must not leave a process of its own running.
-		proc.kill('SIGTERM');
-		await Promise.race([proc.exited, Bun.sleep(10_000).then(() => null)]);
+		await terminateAndWait(proc.pid);
 	}
 	// The reader is dead.
 	if (readerPid !== null)

@@ -80,6 +80,9 @@ export async function terminateAndWait(pid: number): Promise<void> {
 		/* already gone */
 	}
 	for (let i = 0; i < 50 && isAlive(pid); i++) await Bun.sleep(100);
+	// The helper does not report success while the process it was asked to
+	// stop is still running: a test that leaves a process behind must fail.
+	if (isAlive(pid)) throw new Error(`process ${pid} survived termination`);
 }
 
 /** The fixtures that could not be removed, for the suite to report. */
