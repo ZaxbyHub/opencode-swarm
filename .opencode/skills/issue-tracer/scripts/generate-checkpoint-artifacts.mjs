@@ -59,13 +59,15 @@ function receivedValueFor(source, target) {
 	const trimmed = target.trim();
 	if (!/^[\w$]+$/.test(trimmed)) return null;
 	const esc = trimmed.replace(/\$/g, '\\$');
-	// Count EVERY binding or assignment to the target — a declaration, a comma-separated
-	// declarator, or a reassignment — excluding comparisons. Any count other than one, or
-	// a single binding that is not a const with one complete quoted-literal initializer,
-	// fails closed. Backtick templates are excluded (interpolation).
-	const bindRe = new RegExp(`\\b${esc}\\s*=(?!=)`, 'g');
-	const binds = [...source.matchAll(bindRe)];
-	if (binds.length !== 1) return null;
+	// Count every reference to the target that is NOT an assertion on it. Exactly one
+	// such reference (the single binding) is trusted; anything more — a shadow, a function
+	// parameter, a reassignment, a comment — fails closed. This is deliberately broader
+	// than matching declaration syntax, so every binding form is covered.
+	const totalRefs = [...source.matchAll(new RegExp(`\\b${esc}\\b`, 'g'))].length;
+	const assertionRefs = [...source.matchAll(new RegExp(`expect\\(\\s*${esc}\\s*\\)`, 'g'))].length;
+	if (totalRefs - assertionRefs !== 1) return null;
+	// Resolve the single binding: a const with one complete quoted-literal initializer.
+	// Backtick templates are excluded (interpolation).
 	const re = new RegExp(
 		`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22])((?:\\\\.|(?!\\1).)*)\\1\\s*;`,
 		'g',

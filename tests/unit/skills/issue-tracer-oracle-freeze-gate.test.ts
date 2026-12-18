@@ -200,6 +200,24 @@ test('GT: comma shadow', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose premise target is shadowed by a function
+ * parameter. The reference counter must see the parameter shadow even though it has no
+ * `=`, so the gate must fail closed.
+ */
+const PARAM_SHADOW_TEST = `import { expect, test } from 'bun:test';
+
+const observed = 'other';
+function check(observed) {
+	expect(observed).toBe('fixed');
+}
+
+test('GT: parameter shadow', () => {
+	check('broken');
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -355,6 +373,12 @@ test('AC6: the freeze gate fails closed on a nonliteral shadow declaration', () 
 
 test('AC6: the freeze gate fails closed on a comma-separated shadow declaration', () => {
 	const result = runGenerator('target', COMMA_SHADOW_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a parameter shadow', () => {
+	const result = runGenerator('target', PARAM_SHADOW_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('cannot represent');
 }, 90_000);
