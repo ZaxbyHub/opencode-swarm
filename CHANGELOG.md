@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.207.18](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.17...v7.207.18) (2026-12-18)
+
+
+### Bug Fixes
+
+* **knowledge:** address [#4206](https://github.com/ZaxbyHub/opencode-swarm/issues/4206) review (pins, import order, defensive conflict route) ([6d06d21](https://github.com/ZaxbyHub/opencode-swarm/commit/6d06d214d08fb22803edcc29c561bf83465f2820))
+* **knowledge:** give deterministic receipt-ledger rejections typed permanent codes ([c408d8b](https://github.com/ZaxbyHub/opencode-swarm/commit/c408d8b689c2230bebab18e219d522c3c7195642))
+
 ## [7.207.17](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.16...v7.207.17) (2026-12-18)
 
 
