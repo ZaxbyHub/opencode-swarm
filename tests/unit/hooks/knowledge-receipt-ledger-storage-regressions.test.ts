@@ -87,7 +87,8 @@ describe('knowledge receipt storage final-critic regressions', () => {
 		const ambiguous = await commitPhaseClosed(directory, 'Shared phase');
 		expect(ambiguous.ok).toBe(false);
 		if (!ambiguous.ok) {
-			expect(ambiguous.code).toBe('store_unavailable');
+			// #3767: an ambiguous scope is a deterministic policy rejection.
+			expect(ambiguous.code).toBe('receipt_policy_rejected');
 			expect(ambiguous.detail).toContain('ambiguous');
 		}
 	});

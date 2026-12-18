@@ -105,7 +105,7 @@ export async function executeRepairKnowledgeReceiptLedger(
 
 export const repair_knowledge_receipt_ledger: ToolDefinition = createSwarmTool({
 	description:
-		'Architect-only repair and validation for the authoritative knowledge receipt ledger. Default operation repairs: rebuilds the derived projection when authority is readable, or quarantines a bounded corrupt authority, salvages only the validated prefix, and blocks the exact phase/session until a fresh re-evaluation is committed. operation backfill_phase_id durably stamps the stable numeric phase_id on live memberships that lack one across the WHOLE ledger (phase/session_id are not used to scope the backfill; labels never rewritten).',
+		'Architect-only repair and validation for the authoritative knowledge receipt ledger. Default operation repairs: rebuilds the derived projection when authority is readable, or quarantines a bounded corrupt authority, salvages only the validated prefix, and blocks the exact phase/session until a fresh re-evaluation is committed. operation backfill_phase_id durably stamps the stable numeric phase_id on live memberships that lack one across the WHOLE ledger (phase/session_id are not used to scope the backfill; labels never rewritten). A failed repair precondition (generic reason, oversized authority, quarantine at capacity) reports code receipt_policy_rejected: it is a deterministic rejection, not a transient store failure, so an identical retry fails. Fix the input; a full quarantine needs an operator to archive the quarantine file.',
 	args: {
 		phase: z.string().min(1),
 		session_id: z.string().min(1),
