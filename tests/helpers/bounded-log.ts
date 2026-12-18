@@ -43,7 +43,15 @@ const fixtureDescendants: number[] = [];
  * instead of silently forgotten.
  */
 export function cleanupFixtures(): void {
-	for (const pid of fixtureDescendants.splice(0)) terminate(pid);
+	// A descendant is forgotten only once it is confirmed gone; one that
+	// survives stays registered, so the suite can fail on it.
+	const survivors: number[] = [];
+	for (const pid of fixtureDescendants) {
+		terminate(pid);
+		if (isAlive(pid)) survivors.push(pid);
+	}
+	fixtureDescendants.length = 0;
+	fixtureDescendants.push(...survivors);
 	const remaining: string[] = [];
 	for (const root of fixtureRoots) {
 		try {
@@ -59,6 +67,11 @@ export function cleanupFixtures(): void {
 	fixtureRoots.push(...remaining);
 }
 
+/** The descendants that survived the cleanup, for the suite to report. */
+export function leftoverDescendants(): number[] {
+	return [...fixtureDescendants];
+}
+
 /**
  * Terminate a process and WAIT for it to be gone, escalating if it does not
  * stop. A test that leaves a process behind is a defect, so the wait is
@@ -69,15 +82,22 @@ export async function terminateAndWait(pid: number): Promise<void> {
 	if (!isAlive(pid)) return;
 	try {
 		process.kill(pid, 'SIGTERM');
-	} catch {
+	} catch (error) {
+		// The process could not be signalled: whether it is gone is UNKNOWN,
+		// and an unknown state is not a success.
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		if (code !== 'ESRCH')
+			throw new Error(`could not signal process ${pid}: ${code ?? 'unknown'}`);
 		return;
 	}
 	for (let i = 0; i < 50 && isAlive(pid); i++) await Bun.sleep(100);
 	if (!isAlive(pid)) return;
 	try {
 		process.kill(pid, 'SIGKILL');
-	} catch {
-		/* already gone */
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		if (code !== 'ESRCH')
+			throw new Error(`could not kill process ${pid}: ${code ?? 'unknown'}`);
 	}
 	for (let i = 0; i < 50 && isAlive(pid); i++) await Bun.sleep(100);
 	// The helper does not report success while the process it was asked to
@@ -332,13 +352,22 @@ export function relayResidue(worktree: string, tmpRoot: string): string[] {
 	return residue;
 }
 
-/** True while the process still exists. */
+/**
+ * True while the process may still exist.
+ *
+ * Only "no such process" means the process is gone. Any other error (a
+ * permission problem, for instance) leaves its state UNCONFIRMED, and an
+ * unconfirmed process counts as alive so that the termination keeps
+ * escalating instead of quietly reporting success.
+ */
 export function isAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
 		return true;
-	} catch {
-		return false;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		if (code === 'ESRCH') return false;
+		return true;
 	}
 }
 
@@ -358,6 +387,7 @@ export function terminate(pid: number): void {
 			/* already gone */
 		}
 	}
+	for (let i = 0; i < 50 && isAlive(pid); i++) Bun.sleepSync(100);
 }
 
 // `expect` is imported here so the helpers above can assert inside them.

@@ -7,6 +7,7 @@ import {
 	cleanupFixtures,
 	git,
 	isAlive,
+	leftoverDescendants,
 	leftoverFixtures,
 	registerDescendant,
 	relayResidue,
@@ -46,6 +47,10 @@ afterEach(() => {
 	}
 	expect(leftoverFixtures(), 'no fixture may survive the cleanup').toEqual([]);
 	expect(remaining, 'no fixture root may survive the cleanup').toEqual([]);
+	expect(
+		leftoverDescendants(),
+		'no descendant the suite spawned may survive the cleanup',
+	).toEqual([]);
 });
 
 test('a check that leaves a descendant holding the output open is not published as complete', () => {

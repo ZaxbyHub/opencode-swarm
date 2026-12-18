@@ -10,6 +10,7 @@ import {
 	LOG_HEAD_CAP,
 	LOG_KEEP,
 	LOG_TAIL_CAP,
+	leftoverDescendants,
 	leftoverFixtures,
 	observedSizes,
 	relayResidue,
@@ -54,6 +55,10 @@ afterEach(() => {
 	}
 	expect(leftoverFixtures(), 'no fixture may survive the cleanup').toEqual([]);
 	expect(remaining, 'no fixture root may survive the cleanup').toEqual([]);
+	expect(
+		leftoverDescendants(),
+		'no descendant the suite spawned may survive the cleanup',
+	).toEqual([]);
 });
 
 test('the check log is bounded while the child runs and keeps the child tail and status', () => {
