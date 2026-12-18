@@ -1,0 +1,294 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { bashCommand } from './bash';
+import { canonicalMkdtemp } from './tmpdir';
+
+/**
+ * Shared fixtures for the bounded acceptance-check log regression tests.
+ *
+ * The check's output reaches the log through a bounded relay: the log holds at
+ * most the head window while the child runs, the trailing window is spooled
+ * beside it, and the published artifact has the same bytes the historical
+ * post-execution bound produced.
+ */
+
+/** The log may hold at most this many bytes while the child runs. */
+export const LOG_HEAD_CAP = 2097152;
+/** The published artifact keeps this many trailing bytes of the output. */
+export const LOG_TAIL_CAP = 1048576;
+/** ...and this many leading bytes. */
+export const LOG_KEEP = 1048576;
+/** The bytes the fixture check emits per chunk, and how many chunks it emits. */
+export const CHUNK_BYTES = 65536;
+
+export const SCRIPT = path.resolve(
+	process.cwd(),
+	'.opencode/skills/issue-tracer/scripts/repro-check.sh',
+);
+export const TRACE_REL = '.agents/issue-traces/issue-1';
+
+export function git(cwd: string, ...args: string[]): string {
+	const proc = Bun.spawnSync({
+		cmd: ['git', ...args],
+		cwd,
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		timeout: 10_000,
+	});
+	if (proc.exitCode !== 0) throw new Error(proc.stderr.toString());
+	return proc.stdout.toString().trim();
+}
+
+export function run(
+	cwd: string,
+	args: string[],
+	env: Record<string, string> = {},
+	timeoutMs = 240_000,
+) {
+	const proc = Bun.spawnSync({
+		cmd: bashCommand(SCRIPT, ...args),
+		cwd,
+		env: { ...process.env, REPRO_CHECK_FORCE_FALLBACK: '0', ...env },
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		timeout: timeoutMs,
+	});
+	return {
+		code: proc.exitCode,
+		out: proc.stdout.toString(),
+		err: proc.stderr.toString(),
+	};
+}
+
+export interface Fixture {
+	worktree: string;
+	base: string;
+	observationFile: string;
+	sentinelFile: string;
+	descendantPidFile?: string;
+}
+
+/**
+ * A check that emits a fixed stream in chunks, records the size of the
+ * in-progress log after every chunk, touches a sentinel proving it ran, and
+ * finishes with a status line plus a non-zero exit status.
+ */
+export function repo(
+	observationFile: string,
+	sentinelFile: string,
+	chunks: number,
+	exitCode: number,
+): Fixture {
+	const worktree = canonicalMkdtemp('repro-bounded-');
+	git(worktree, 'init', '-q', '-b', 'main');
+	git(worktree, 'config', 'user.email', 'trace@example.invalid');
+	git(worktree, 'config', 'user.name', 'Trace');
+	const chunkFile = path.join(worktree, 'chunk.bin');
+	fs.writeFileSync(chunkFile, 'x'.repeat(CHUNK_BYTES));
+	const script = [
+		'#!/usr/bin/env bash',
+		`obs=${JSON.stringify(observationFile)}`,
+		`dir=${JSON.stringify(path.join(worktree, TRACE_REL, 'repro'))}`,
+		`chunk=${JSON.stringify(chunkFile)}`,
+		`sentinel=${JSON.stringify(sentinelFile)}`,
+		`for i in $(seq 1 ${chunks}); do`,
+		'\tcat "$chunk"',
+		'\techo',
+		'\tfor f in "$dir"/C1.*.log.run.tmp.*; do',
+		'\t\t[ -f "$f" ] || continue',
+		'\t\twc -c < "$f" >> "$obs"',
+		'\tdone',
+		'done',
+		'\t: > "$sentinel"',
+		`echo "CHILD-EXIT=${exitCode}"`,
+		`exit ${exitCode}`,
+		'',
+	].join('\n');
+	fs.writeFileSync(path.join(worktree, 'check.sh'), script);
+	fs.chmodSync(path.join(worktree, 'check.sh'), 0o755);
+	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'buggy\n');
+	git(worktree, 'add', '-A');
+	git(worktree, 'commit', '-q', '-m', 'base');
+	return {
+		worktree,
+		base: git(worktree, 'rev-parse', 'HEAD'),
+		observationFile,
+		sentinelFile,
+	};
+}
+
+/**
+ * A check that leaves a background descendant holding its output, records the
+ * descendant's PID so the test can terminate and reap it, and then sleeps.
+ */
+export function repoWithDescendant(
+	descendantPidFile: string,
+	sleepSeconds: number,
+): { worktree: string; base: string } {
+	const worktree = canonicalMkdtemp('repro-bounded-desc-');
+	git(worktree, 'init', '-q', '-b', 'main');
+	git(worktree, 'config', 'user.email', 'trace@example.invalid');
+	git(worktree, 'config', 'user.name', 'Trace');
+	const probe = path.join(worktree, 'check.sh');
+	fs.writeFileSync(
+		probe,
+		[
+			'#!/usr/bin/env bash',
+			`( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
+			'echo "CHILD-EXIT=0"',
+			`sleep ${sleepSeconds}`,
+			'exit 0',
+			'',
+		].join('\n'),
+	);
+	fs.chmodSync(probe, 0o755);
+	fs.writeFileSync(path.join(worktree, 'subject.txt'), 'buggy\n');
+	git(worktree, 'add', '-A');
+	git(worktree, 'commit', '-q', '-m', 'base');
+	return { worktree, base: git(worktree, 'rev-parse', 'HEAD') };
+}
+
+export function checkpoint(
+	worktree: string,
+	base: string,
+	expectation: string,
+	env: Record<string, string> = {},
+) {
+	const result = run(
+		worktree,
+		[
+			'checkpoint',
+			'--slug',
+			'issue-1',
+			'--id',
+			'C1',
+			'--argv',
+			'bash check.sh',
+			'--expect',
+			expectation,
+			'--base',
+			base,
+			'check.sh',
+		],
+		env,
+	);
+	expect(result.code, result.err).toBe(0);
+	return result;
+}
+
+export function runCheck(
+	worktree: string,
+	base: string,
+	expectation: string,
+	env: Record<string, string> = {},
+) {
+	return run(
+		worktree,
+		[
+			'run',
+			'--base',
+			base,
+			'--class',
+			'DISCRIMINATING',
+			'--id',
+			'C1',
+			'--slug',
+			'issue-1',
+			'--deps',
+			'none',
+			'--expect',
+			expectation,
+			'--',
+			'bash',
+			'check.sh',
+		],
+		env,
+	);
+}
+
+export function observedSizes(observationFile: string): number[] {
+	if (!fs.existsSync(observationFile)) return [];
+	return fs
+		.readFileSync(observationFile, 'utf8')
+		.split('\n')
+		.filter((line) => line.trim().length > 0)
+		.map((line) => Number(line.trim()));
+}
+
+/**
+ * The exact bytes the fixture check emits. The published artifact is compared
+ * against an artifact derived from THIS stream, not against the published
+ * bytes themselves.
+ */
+export function expectedStream(chunks: number, exitCode: number): Buffer {
+	const chunk = Buffer.from(`${'x'.repeat(CHUNK_BYTES)}\n`);
+	const parts: Buffer[] = [];
+	for (let i = 0; i < chunks; i++) parts.push(chunk);
+	parts.push(Buffer.from(`CHILD-EXIT=${exitCode}\n`));
+	return Buffer.concat(parts);
+}
+
+/** The legacy artifact: first LOG_KEEP bytes, the marker, the last window. */
+export function expectedArtifact(stream: Buffer): Buffer {
+	const omitted = stream.length - LOG_KEEP * 2;
+	const marker = Buffer.from(`\n[... truncated ${omitted} bytes ...]\n`);
+	return Buffer.concat([
+		stream.subarray(0, LOG_KEEP),
+		marker,
+		stream.subarray(stream.length - LOG_TAIL_CAP),
+	]);
+}
+
+/**
+ * The relay's own files that survived. An empty directory can outlive its
+ * contents on Windows while a handle to it is still open, so only files are
+ * reported.
+ */
+export function relayResidue(worktree: string, tmpRoot: string): string[] {
+	const residue: string[] = [];
+	const reproDir = path.join(worktree, TRACE_REL, 'repro');
+	if (fs.existsSync(reproDir))
+		for (const name of fs.readdirSync(reproDir))
+			if (/\.run\.(tmp|spool|count|chunk)\./.test(name))
+				residue.push(path.join(reproDir, name));
+	if (fs.existsSync(tmpRoot))
+		for (const name of fs.readdirSync(tmpRoot))
+			if (name.startsWith('issue-tracer-relay.')) {
+				const dir = path.join(tmpRoot, name);
+				residue.push(...fs.readdirSync(dir).map((entry) => `${dir}/${entry}`));
+			}
+	return residue;
+}
+
+/** True while the process still exists. */
+export function isAlive(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Terminate a process this test owns, then wait for it to be gone. */
+export function terminate(pid: number): void {
+	if (!Number.isFinite(pid) || pid <= 0) return;
+	try {
+		process.kill(pid, 'SIGTERM');
+	} catch {
+		return;
+	}
+	for (let i = 0; i < 50 && isAlive(pid); i++) Bun.sleepSync(100);
+	if (isAlive(pid)) {
+		try {
+			process.kill(pid, 'SIGKILL');
+		} catch {
+			/* already gone */
+		}
+	}
+}
+
+// `expect` is imported here so the helpers above can assert inside them.
+import { expect } from 'bun:test';

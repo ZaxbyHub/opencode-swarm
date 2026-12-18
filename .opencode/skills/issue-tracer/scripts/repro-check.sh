@@ -92,9 +92,11 @@ cleanup_relay_artifacts() {
   # The log descriptor is closed before anything is removed, so a reader that
   # still holds it cannot keep the file alive.
   close_exclusive_target 2>/dev/null || true
+  # The temporary log is ONE path and is removed as one literal operand: an
+  # unquoted expansion would split it on spaces and expand any glob character
+  # in it, which could remove paths the run does not own.
   if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
-    # shellcheck disable=SC2086
-    rm -f $REPRO_RELAY_ARTIFACTS 2>/dev/null || true
+    rm -f -- "$REPRO_RELAY_ARTIFACTS" 2>/dev/null || true
     REPRO_RELAY_ARTIFACTS=""
   fi
   # The files are removed one by one and the directory afterwards: a
@@ -104,19 +106,24 @@ cleanup_relay_artifacts() {
   # The removal runs twice: the relay may write its count file once more
   # while it is being stopped, and a single pass could remove the files
   # before that write and leave them behind.
-  while [ "$attempt" -lt 12 ]; do
-    for relay_file in "$REPRO_RELAY_DIR"/chunk "$REPRO_RELAY_DIR"/count \
-      "$REPRO_RELAY_DIR"/spool "$REPRO_RELAY_DIR"/spool.trim \
-      "$REPRO_RELAY_DIR"/helper.pid "$REPRO_RELAY_DIR"/relay.fifo \
-      "$REPRO_RELAY_DIR"/relay.fifo.lnk; do
-      rm -f "$relay_file" 2>/dev/null || true
+  # The relay's own directory is removed ONLY when it is the one this run
+  # created: an empty or reset state must never turn the cleanup into a
+  # removal of paths at the root of the filesystem.
+  if [ -n "${REPRO_RELAY_DIR:-}" ]; then
+    while [ "$attempt" -lt 12 ]; do
+      for relay_file in "$REPRO_RELAY_DIR"/chunk "$REPRO_RELAY_DIR"/count \
+        "$REPRO_RELAY_DIR"/spool "$REPRO_RELAY_DIR"/spool.trim \
+        "$REPRO_RELAY_DIR"/helper.pid "$REPRO_RELAY_DIR"/relay.fifo \
+        "$REPRO_RELAY_DIR"/relay.fifo.lnk; do
+        rm -f -- "$relay_file" 2>/dev/null || true
+      done
+      rmdir "$REPRO_RELAY_DIR" 2>/dev/null || true
+      [ -d "$REPRO_RELAY_DIR" ] || break
+      attempt=$((attempt + 1))
+      sleep 0.2
     done
-    rmdir "$REPRO_RELAY_DIR" 2>/dev/null || true
-    [ -d "$REPRO_RELAY_DIR" ] || break
-    attempt=$((attempt + 1))
-    sleep 0.2
-  done
-  rm -rf "$REPRO_RELAY_DIR" 2>/dev/null || true
+    rm -rf -- "$REPRO_RELAY_DIR" 2>/dev/null || true
+  fi
   # The directory is NOT forgotten here: a relay that is being stopped can
   # write its count file once more, and the exit trap's cleanup runs again
   # after this one - it must still know where to look.
@@ -663,7 +670,14 @@ run_one() {
     # interrupts a wait, but bash defers a trap until the FOREGROUND command
     # finishes - so a foreground check would postpone the cleanup (and the
     # stopping of the relay's reader) until the check ended on its own.
-    ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+    # The check runs in its own process group, so the teardown can stop the
+    # whole tree - the check and anything it started - rather than only the
+    # process that wraps it.
+    if command -v setsid >/dev/null 2>&1; then
+      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+    else
+      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+    fi
     child_pid=$!
     REPRO_CHECK_PID="$child_pid"
     wait "$child_pid" || status=$?
@@ -727,7 +741,18 @@ run_one() {
   # Only a clean end of file is a complete capture. A relay that failed or
   # had to be stopped captured an unknown prefix of the output, and publishing
   # that as a complete log would present partial evidence as if it were whole.
-  if [ "$relay_done" -ne 0 ] && [ "$status" -ne 124 ]; then
+  if [ "$relay_done" -ne 0 ]; then
+    if [ "$status" -eq 124 ]; then
+      # The check timed out and the capture never reached a clean end of
+      # file. The captured bytes are an unknown prefix, so they are NOT
+      # published as the log; the log says so instead, and the run keeps its
+      # TIMEOUT status.
+      printf '%s\n' '[... capture incomplete: the check was interrupted before its output ended ...]' > "$temp"
+      publish_bounded_log "$log" "$temp" "$spool" "$count_file"
+      rm -f -- "$temp" 2>/dev/null || true
+      RUN_ONE_STATUS=124
+      return 0
+    fi
     echo "repro-check: the bounded log relay did not finish; refusing to publish an incomplete log" >&2
     exit 2
   fi
@@ -873,8 +898,12 @@ do_run() {
   set_trace_root
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
-  cleanup() { git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; cleanup_relay_artifacts; }
-  trap cleanup EXIT HUP INT TERM
+  cleanup() { cleanup_relay_artifacts; git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
+  # A caught signal ENDS the run: the handler returns, and a handler that
+  # returns would let the run continue into another leg or start another
+  # reader after the teardown.
+  trap cleanup EXIT
+  trap 'cleanup; exit 143' HUP INT TERM
   git worktree add --detach "$worktree" "$base" >/dev/null 2>&1 || { echo "repro-check: could not create disposable worktree" >&2; exit 2; }
   worktree_real="$(cd "$worktree" 2>/dev/null && pwd -P)" || { echo "repro-check: disposable worktree cannot be resolved" >&2; exit 2; }
   for arg in ${copies[@]+"${copies[@]}"}; do copy_path "$arg"; done
