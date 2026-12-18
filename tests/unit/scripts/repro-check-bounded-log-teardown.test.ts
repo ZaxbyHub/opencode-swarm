@@ -82,8 +82,10 @@ test('a check that leaves a descendant holding the output open is not published 
 	const descendantPid = Number(
 		fs.readFileSync(descendantPidFile, 'utf8').trim(),
 	);
+	// Registered before the liveness assertion, so an early failure still
+	// reaches the cleanup with the descendant on record.
+	if (Number.isFinite(descendantPid)) registerDescendant(descendantPid);
 	expect(Number.isFinite(descendantPid)).toBe(true);
-	registerDescendant(descendantPid);
 	// The descendant the check left behind belongs to the RUN: the runner
 	// stops the check's whole process group, so the descendant must be dead
 	// when the run returns - without the test terminating it.
@@ -140,11 +142,16 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 
 	// The descendant the check left behind inherits the check's output, so it
 	// holds the relay's FIFO open. The test owns that process: it is
-	// terminated here, before the run's cleanup runs.
+	// registered the moment its PID is readable - BEFORE any assertion, so an
+	// early failure still reaches the cleanup - and terminated here, before
+	// the run's cleanup runs.
 	const descendantPid = fs.existsSync(descendantPidFile)
 		? Number(fs.readFileSync(descendantPidFile, 'utf8').trim())
 		: Number.NaN;
-	if (Number.isFinite(descendantPid)) terminate(descendantPid);
+	if (Number.isFinite(descendantPid)) {
+		registerDescendant(descendantPid);
+		terminate(descendantPid);
+	}
 
 	try {
 		proc.kill('SIGTERM');
@@ -369,15 +376,15 @@ test('a timeout with more than 2 MiB captured publishes no captured bytes', () =
 		{ TMPDIR: tmpRoot },
 	);
 
-	expect(result.code).toBe(6);
-	expect(result.out).toContain('TIMEOUT');
-	// The descendant this check left behind is registered, so the suite can
-	// stop it even if the runner did not.
+	// The descendant this check left behind is registered before any
+	// assertion, so the suite can stop it even if the runner did not.
 	if (fs.existsSync(descendantPidFile)) {
 		registerDescendant(
 			Number(fs.readFileSync(descendantPidFile, 'utf8').trim()),
 		);
 	}
+	expect(result.code).toBe(6);
+	expect(result.out).toContain('TIMEOUT');
 	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
 	const log = fs.readFileSync(baseLog, 'utf8');
 	// The marker is there, and NOT ONE byte of the captured output is.
