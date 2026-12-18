@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import {
 	axisLabelOperands,
 	evalMatrixRouter,
@@ -49,7 +49,7 @@ function unit(): WorkflowJob {
 		'utf8',
 	).replace(/\r\n/g, '\n');
 	return (
-		(yaml.load(text) as { jobs?: Record<string, WorkflowJob> }).jobs?.unit ?? {}
+		(load(text) as { jobs?: Record<string, WorkflowJob> }).jobs?.unit ?? {}
 	);
 }
 

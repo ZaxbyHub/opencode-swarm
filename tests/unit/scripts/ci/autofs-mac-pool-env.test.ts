@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 
 type Job = {
 	'runs-on'?: string;
@@ -9,7 +9,7 @@ type Job = {
 };
 
 test('the self-hosted Mac unit job requires the auto_home acceptance mount', () => {
-	const workflow = yaml.load(
+	const workflow = load(
 		readFileSync(
 			join(import.meta.dir, '../../../../.github/workflows/ci.yml'),
 			'utf8',

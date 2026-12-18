@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import {
 	axisLabelOperands,
 	evalMatrixRouter,
@@ -90,7 +90,7 @@ function loadWorkflow(file: string): { jobs?: Record<string, WorkflowJob> } {
 		/\r\n/g,
 		'\n',
 	);
-	return yaml.load(text) as { jobs?: Record<string, WorkflowJob> };
+	return load(text) as { jobs?: Record<string, WorkflowJob> };
 }
 
 /** Every event a workflow declares, normalizing scalar/array/object forms. */

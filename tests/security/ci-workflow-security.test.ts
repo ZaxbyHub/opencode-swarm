@@ -17,7 +17,7 @@
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import { WorkflowSecurityTester } from './workflow-security-tester';
 
 const workflowPath = (name: string) =>
@@ -48,7 +48,7 @@ describe('Windows container CI workflow security', () => {
 	}
 
 	const text = fs.readFileSync(file, 'utf8');
-	const workflow = yaml.load(text) as any;
+	const workflow = load(text) as any;
 	const steps = Object.values(workflow.jobs).flatMap(
 		(job: any) => job.steps ?? [],
 	);
