@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const maxBytes = 2 * 1024 * 1024;
 
@@ -28,6 +28,70 @@ function readTable() {
 }
 
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+
+// --- Frozen --expect premise-rejection gate (issue #4208 AC6) ---
+// A DISCRIMINATING check's frozen --expect must match the target assertion's
+// own diagnostic and must never be satisfiable by a premise failure of the
+// same test. At freeze time, build a premise-only-failure probe from the
+// frozen test source (the runner's `(fail) <title>` line plus the first
+// assertion's Expected payload) and reject the check when the expect matches
+// it, before any artifact is published.
+function findRepoRoot(start) {
+	let dir = resolve(start);
+	for (let depth = 0; depth < 24; depth += 1) {
+		try {
+			lstatSync(join(dir, '.git'));
+			return dir;
+		} catch (error) {
+			if (error.code !== 'ENOENT') throw error;
+		}
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	return null;
+}
+
+function premiseOnlyProbe(source) {
+	const lines = [];
+	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
+	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
+	const premisePattern = /expect\([\s\S]*?\)\s*\.toBe\(\s*(['"`])((?:\\.|(?!\1).)*)\1\s*\)/;
+	const premise = source.match(premisePattern);
+	if (premise) {
+		lines.push('error:');
+		lines.push(`Expected:\t${premise[2]}`);
+	}
+	return lines.join('\n');
+}
+
+function expectSatisfiedBy(expectPattern, log) {
+	try {
+		return new RegExp(expectPattern, 'm').test(log);
+	} catch {
+		return false;
+	}
+}
+
+function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot) {
+	if (!repoRoot || expectPattern === '-' || !expectPattern) return;
+	for (const [file] of files) {
+		let source;
+		try {
+			source = readFileSync(join(repoRoot, file), 'utf8');
+		} catch (error) {
+			if (error.code === 'ENOENT') continue;
+			throw error;
+		}
+		const probe = premiseOnlyProbe(source);
+		if (probe && expectSatisfiedBy(expectPattern, probe)) {
+			throw new Error(
+				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
+			);
+		}
+	}
+}
+
 const [manifest, trace, slug, mode, original] = process.argv.slice(2);
 const manifestHash = (bytes) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 const staged = new Map();
@@ -114,6 +178,7 @@ try {
 	}
 	driver.push(runScript + ' verify-generated --slug ' + quote(slug) + ' --trace-dir "$trace_dir"');
 	const inventory = ['## Test inventory', '', '<!-- GENERATED from checkpoint.manifest -->', ''];
+	const repoRoot = findRepoRoot(trace);
 	for (const [id, { files, argv, expect, base }] of checks) {
 		const criterion = classes.get(id);
 		if (criterion && (criterion.argv !== argv || criterion.expect !== expect)) {
@@ -121,6 +186,9 @@ try {
 		}
 		const classification = criterion?.classification ?? (table.length ? null : expect === '-' ? 'PRESERVING' : 'DISCRIMINATING');
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
+		if (classification === 'DISCRIMINATING') {
+			assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot);
+		}
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
 		for (const [file, blob] of files) flags.push('--frozen-copy', file, blob);
 		driver.push(runScript + ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));

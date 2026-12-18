@@ -1,0 +1,118 @@
+import { expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
+
+/**
+ * Freeze-time rejection gate for the frozen `--expect` authoring rule
+ * (issue #4208 AC6). RED at base, GREEN after the fix.
+ *
+ * AC6: when a check author freezes a DISCRIMINATING check whose target
+ * assertion is preceded by a premise assertion in the same test, THE SYSTEM
+ * SHALL reject the check when a premise failure alone satisfies the frozen
+ * `--expect`. The enforcement lives in the freeze path
+ * (.opencode/skills/issue-tracer/scripts/generate-checkpoint-artifacts.mjs),
+ * which repro-check.sh already invokes at checkpoint time. This spec drives
+ * that real generator end-to-end against a synthetic DISCRIMINATING check and
+ * proves the rejection invariant in both directions:
+ *
+ *   - a title-only oracle (the `(fail) <test title>` form) is REJECTED,
+ *   - a non-title oracle anchored on the premise's own Expected payload is
+ *     REJECTED,
+ *   - a target-specific oracle is ADMITTED (the target-failure control: the
+ *     premise-only probe never carries the target payload, so only the target
+ *     diagnostic survives).
+ */
+const GENERATOR = path.resolve(
+	import.meta.dir,
+	'../../../.opencode/skills/issue-tracer/scripts/generate-checkpoint-artifacts.mjs',
+);
+const SLUG = 'freeze-gate-probe';
+
+/**
+ * A synthetic DISCRIMINATING test: the premise assertion fails first, the
+ * target assertion sits below it. The gate's premise-only probe carries the
+ * title line and the premise's Expected payload, never the target's.
+ */
+const TARGET_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: freeze gate premise and target', () => {
+	const observed = 'broken';
+	expect(observed).toBe('fixed');
+	expect(observed).toBe('fixed-and-verified');
+});
+`;
+
+const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
+const BLOB = 'a'.repeat(40);
+const BASE = 'b'.repeat(40);
+
+interface RunResult {
+	exitCode: number;
+	stdout: string;
+	stderr: string;
+}
+
+/** Build a fresh throwaway repo and run the real generator for one expect. */
+function runGenerator(expectPattern: string): RunResult {
+	const root = canonicalMkdtemp('oracle-freeze-gate-');
+	try {
+		fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+		fs.mkdirSync(path.join(root, path.dirname(TEST_REL)), { recursive: true });
+		fs.writeFileSync(path.join(root, TEST_REL), TARGET_TEST);
+		const traceDir = path.join(root, '.agents', 'issue-traces', SLUG);
+		fs.mkdirSync(path.join(traceDir, 'repro'), { recursive: true });
+
+		const argv = `bun --smol test ./${TEST_REL} --timeout 120000`;
+		const candidate = path.join(root, 'candidate.manifest');
+		fs.writeFileSync(
+			candidate,
+			`# issue-tracer checkpoint manifest v2 rows=1\n` +
+				`1\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC1\t${argv}\t${expectPattern}\t${BASE}\t-\n`,
+		);
+
+		// Empty stdin: the generator infers DISCRIMINATING for a non-'-' expect,
+		// exactly the classification the gate guards.
+		const result = Bun.spawnSync({
+			cmd: [
+				process.execPath,
+				GENERATOR,
+				candidate,
+				traceDir,
+				SLUG,
+				'--publish',
+				'',
+			],
+			cwd: root,
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 60_000,
+		});
+		return {
+			exitCode: result.exitCode,
+			stdout: result.stdout.toString(),
+			stderr: result.stderr.toString(),
+		};
+	} finally {
+		safeRmRecursive(root);
+	}
+}
+
+test('AC6: the freeze gate rejects a title-only oracle', () => {
+	const result = runGenerator('\\(fail\\) GT');
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+test('AC6: the freeze gate rejects a non-title oracle on the premise diagnostic', () => {
+	const result = runGenerator('Expected:.*fixed');
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+test('AC6: the freeze gate admits a target-specific oracle', () => {
+	const result = runGenerator('fixed-and-verified');
+	expect(result.exitCode, result.stderr).toBe(0);
+}, 90_000);
