@@ -515,9 +515,9 @@ close_exclusive_target() {
 # relay reads to EOF without ever exiting early, so the child never sees a
 # broken pipe (SIGPIPE) and its exit status is never affected by the bound.
 #
-# dd reads one block at a time and reports EOF with an empty block, so the
-# loop ends only after the child closed its output. dd's exit status IS
-# consulted: a read error must never be reported as a clean end of file.
+# dd reads in bounded multi-block reads and reports EOF with a short or empty
+# read, so the loop ends only after the child closed its output. dd's exit
+# status IS consulted: a read error must never be reported as a clean EOF.
 bounded_relay() {
   local spool="$1" count_file="$2" chunk="$3" helper_pid_file="$4"
   local size room written=0 total=0 kept=0 helper=0 dd_status=0
@@ -549,7 +549,15 @@ bounded_relay() {
     # terminated.
     dd_status=0
     rm -f "$helper_pid_file"
-    sh -c 'printf "%s\n" "$$" > "$1"; exec dd bs=65536 count=1 of="$2" 2>/dev/null' \
+    # The reader pulls up to 16 blocks (1 MiB) per call. Every iteration also
+    # spawns the count/append/trim helpers, so on hosts where process spawn is
+    # expensive (Windows) a single-block read turns a multi-MiB log into
+    # hundreds of spawns. A 1 MiB read keeps the iteration count proportional
+    # to the log size divided by 1 MiB; the head/tail bounds are enforced per
+    # byte below, so the published artifact is identical. dd still reports EOF
+    # with a short or empty read, so the loop ends only after the child closed
+    # its output, and a read error stays a non-zero exit rather than an EOF.
+    sh -c 'printf "%s\n" "$$" > "$1"; exec dd bs=65536 count=16 of="$2" 2>/dev/null' \
       _ "$helper_pid_file" "$chunk" || dd_status=$?
     # The PID file exists only while a reader is running: the reader records
     # its own PID when it starts and the file is removed as soon as it ends.
