@@ -105,6 +105,134 @@ export function hasParserModuleReference(text: string): boolean {
 		}
 		return null;
 	};
+	const potentiallyParserModule = (
+		expression: ts.Expression,
+		seen = new Set<string>(),
+	): boolean => {
+		const moduleName = moduleNameOf(expression);
+		if (moduleName !== null) return moduleName.startsWith('js-yaml');
+		if (!ts.isIdentifier(expression) || seen.has(expression.text)) return false;
+		seen.add(expression.text);
+
+		let parameterIndex = -1;
+		let owner: ts.FunctionLikeDeclaration | undefined;
+		let declaration: ts.VariableDeclaration | undefined;
+		let scope: ts.Node | undefined = expression.parent;
+		while (scope && !ts.isSourceFile(scope)) {
+			if (
+				ts.isFunctionDeclaration(scope) ||
+				ts.isFunctionExpression(scope) ||
+				ts.isArrowFunction(scope) ||
+				ts.isMethodDeclaration(scope) ||
+				ts.isConstructorDeclaration(scope)
+			) {
+				parameterIndex = scope.parameters.findIndex(
+					(parameter) =>
+						ts.isIdentifier(parameter.name) &&
+						parameter.name.text === expression.text,
+				);
+				if (parameterIndex >= 0) owner = scope;
+			}
+			if (ts.isBlock(scope)) {
+				for (const statement of scope.statements) {
+					if (!ts.isVariableStatement(statement)) continue;
+					declaration = statement.declarationList.declarations.find(
+						(candidate) =>
+							ts.isIdentifier(candidate.name) &&
+							candidate.name.text === expression.text,
+					);
+					if (declaration) break;
+				}
+			}
+			if (parameterIndex >= 0 || declaration) break;
+			scope = scope.parent;
+		}
+		if (!declaration) {
+			for (const statement of source.statements) {
+				if (!ts.isVariableStatement(statement)) continue;
+				declaration = statement.declarationList.declarations.find(
+					(candidate) =>
+						ts.isIdentifier(candidate.name) &&
+						candidate.name.text === expression.text,
+				);
+				if (declaration) break;
+			}
+		}
+
+		if (
+			declaration?.initializer &&
+			ts.isIdentifier(declaration.initializer) &&
+			declaration.initializer.text === expression.text
+		) {
+			return true;
+		}
+
+		if (parameterIndex >= 0 && owner) {
+			const functionName = ts.isFunctionDeclaration(owner)
+				? owner.name?.text
+				: ts.isMethodDeclaration(owner)
+					? owner.name.getText(source)
+					: ts.isFunctionExpression(owner) || ts.isArrowFunction(owner)
+						? owner.name && ts.isIdentifier(owner.name)
+							? owner.name.text
+							: ts.isVariableDeclaration(owner.parent) &&
+									ts.isIdentifier(owner.parent.name)
+								? owner.parent.name.text
+								: undefined
+						: undefined;
+			const parameters = owner.parameters;
+			if (functionName) {
+				const callSiteNames: Array<string | null> = [];
+				const findCalls = (node: ts.Node): void => {
+					if (
+						ts.isCallExpression(node) &&
+						((ts.isIdentifier(node.expression) &&
+							node.expression.text === functionName) ||
+							(ts.isPropertyAccessExpression(node.expression) &&
+								node.expression.name.text === functionName))
+					) {
+						callSiteNames.push(moduleNameOf(node.arguments[parameterIndex]));
+					}
+					ts.forEachChild(node, findCalls);
+				};
+				findCalls(source);
+				if (callSiteNames.some((name) => name?.startsWith('js-yaml'))) {
+					return true;
+				}
+				if (
+					callSiteNames.length > 0 &&
+					callSiteNames.every((name) => name !== null)
+				) {
+					return false;
+				}
+			}
+			if (parameterIndex === 0 && parameters.length === 1) {
+				return true;
+			}
+		}
+
+		if (declaration?.initializer) {
+			if (potentiallyParserModule(declaration.initializer, seen)) return true;
+			let hasNonModuleConstructor = false;
+			const inspectInitializer = (node: ts.Node): void => {
+				if (
+					ts.isCallExpression(node) &&
+					((ts.isIdentifier(node.expression) &&
+						['pathToFileURL', 'join', 'resolve'].includes(
+							node.expression.text,
+						)) ||
+						(ts.isPropertyAccessExpression(node.expression) &&
+							['join', 'resolve'].includes(node.expression.name.text)))
+				) {
+					hasNonModuleConstructor = true;
+				}
+				ts.forEachChild(node, inspectInitializer);
+			};
+			inspectInitializer(declaration.initializer);
+			if (hasNonModuleConstructor) return false;
+		}
+		return true;
+	};
 	let found = false;
 	const visit = (node: ts.Node): void => {
 		if (found) return;
@@ -147,7 +275,7 @@ export function hasParserModuleReference(text: string): boolean {
 					createRequireAliases.has(expression.text));
 			if (directRequire || dynamicImport || createRequire) {
 				const argument = node.arguments[0];
-				if (argument && moduleNameOf(argument)?.startsWith('js-yaml')) {
+				if (argument && potentiallyParserModule(argument)) {
 					found = true;
 					return;
 				}
@@ -213,7 +341,7 @@ export const PUBLISHED_SPEC_DIGESTS: Record<string, string> = {
 	'tests/helpers/js-yaml-ac1-closure.test.ts':
 		'6a8775067583d72ffa87150c87f459c99be516e073b79dd6dd8cabad73f44774',
 	'tests/helpers/js-yaml-ac1-consumer-regressions.ts':
-		'32e7b1de1a4fa059091a2cdcc22dceaa6b791ab0ad7ebc9118be18536fba28b0',
+		'4c96131d55a072b7cb54fb0c4b5e92e083bc20662a6d869d415877ca65f9cc69',
 };
 
 /** Every parser reference form a consumer can use. */

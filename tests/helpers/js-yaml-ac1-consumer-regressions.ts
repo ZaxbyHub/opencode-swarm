@@ -70,6 +70,19 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 		expect(classifySource(reassignedParameter)).toEqual(['F5']),
 	);
 
+	for (const operator of ['+=', '||=', '&&=', '??=']) {
+		const compoundReassignedParameter = [
+			"import { load } from 'js-yaml';",
+			"import { readFileSync } from 'node:fs';",
+			`function parse(file) { file ${operator} '.bak'; load(readFileSync(file, 'utf8')); }`,
+			"parse('.github/workflows/ci.yml');",
+		].join('\n');
+		// Before R24, compound parameter assignment retained the original F1 path.
+		recordFailure(`R24 compound reassigned parameter ${operator}`, () =>
+			expect(classifySource(compoundReassignedParameter)).toEqual(['F5']),
+		);
+	}
+
 	const reassignedDirectory = [
 		"import { load } from 'js-yaml';",
 		"import { readdirSync, readFileSync } from 'node:fs';",
@@ -100,6 +113,22 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 			join(root, 'tests', 'helpers', 'function-local-import.ts'),
 			localAlias,
 		);
+		const unresolvedParameter = [
+			'async function f(moduleName) { return import(moduleName); }',
+			"f('js-yaml');",
+		].join('\n');
+		const unrelatedParameter = [
+			'async function f(moduleName) { return import(moduleName); }',
+			"f('other-package');",
+		].join('\n');
+		recordFailure(
+			'R22 leaves a resolved non-parser import out of inventory',
+			() => expect(hasParserModuleReference(unrelatedParameter)).toBe(false),
+		);
+		writeFileSync(
+			join(root, 'tests', 'helpers', 'unresolved-parameter-import.ts'),
+			unresolvedParameter,
+		);
 		// Before R22, top-level-only alias resolution dropped this dynamic import.
 		recordFailure('R22 function-local dynamic import', () => {
 			expect(hasParserModuleReference(localAlias)).toBe(true);
@@ -109,11 +138,22 @@ export async function runAc1ConsumerRegressions(): Promise<void> {
 				alias: null,
 			});
 		});
+		// Before R22, unresolved dynamic-load identifiers were omitted from the
+		// bounded inventory instead of rejected as unsupported bindings.
+		recordFailure('R22 unresolved parameter dynamic import', () => {
+			expect(hasParserModuleReference(unresolvedParameter)).toBe(true);
+			expect(isParserConsumer(unresolvedParameter)).toBe(true);
+			expect(parserBindings(unresolvedParameter)).toContainEqual({
+				form: 'other',
+				alias: null,
+			});
+		});
 		const discovered = await scanParserMentions(root);
-		recordFailure('R22 inventory discovers function-local dynamic import', () =>
+		recordFailure('R22 inventory discovers dynamic imports', () =>
 			expect(discovered.sort()).toEqual([
 				'tests/helpers/function-local-import.ts',
 				'tests/helpers/re-export.ts',
+				'tests/helpers/unresolved-parameter-import.ts',
 				'tests/helpers/variable-import.ts',
 			]),
 		);

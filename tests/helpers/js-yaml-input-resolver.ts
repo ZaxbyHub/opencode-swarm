@@ -184,13 +184,31 @@ function indexSource(source: ts.SourceFile): SourceIndex {
 		classes: new Map(),
 		newExpressions: [],
 	};
+	const assignmentOperators = new Set<ts.SyntaxKind>([
+		ts.SyntaxKind.EqualsToken,
+		ts.SyntaxKind.PlusEqualsToken,
+		ts.SyntaxKind.MinusEqualsToken,
+		ts.SyntaxKind.AsteriskEqualsToken,
+		ts.SyntaxKind.AsteriskAsteriskEqualsToken,
+		ts.SyntaxKind.SlashEqualsToken,
+		ts.SyntaxKind.PercentEqualsToken,
+		ts.SyntaxKind.LessThanLessThanEqualsToken,
+		ts.SyntaxKind.GreaterThanGreaterThanEqualsToken,
+		ts.SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken,
+		ts.SyntaxKind.AmpersandEqualsToken,
+		ts.SyntaxKind.BarEqualsToken,
+		ts.SyntaxKind.CaretEqualsToken,
+		ts.SyntaxKind.AmpersandAmpersandEqualsToken,
+		ts.SyntaxKind.BarBarEqualsToken,
+		ts.SyntaxKind.QuestionQuestionEqualsToken,
+	]);
 	const visit = (node: ts.Node): void => {
 		if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
 			index.variables.set(node.name.text, node);
 		}
 		if (
 			ts.isBinaryExpression(node) &&
-			node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+			assignmentOperators.has(node.operatorToken.kind) &&
 			ts.isIdentifier(node.left)
 		) {
 			index.reassignedVariables.add(node.left.text);
