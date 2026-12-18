@@ -21,12 +21,15 @@ sites:
   membership and conflicting receipt correlation metadata
   (`commitDisplayedMembership`, `validateAndCommitTerminalBatch`).
 - `receipt_policy_rejected` (the operation is disallowed as filed — an
-  identical retry fails forever): invalid displayed membership, out-of-range
+  identical retry fails until the input or the recorded state changes): invalid displayed membership, out-of-range
   `phase_id`, invalid terminal payload, membership on a closed lifecycle,
   repair-tool preconditions (generic reason, capture over
   `MAX_REPAIR_CAPTURE_BYTES`, quarantine at capacity, repair requested on
   readable authority), the pending re-evaluation block
-  (`repairUncertaintyUnavailable` and its `queryLiveMemberships` caller), and
+  (`repairUncertaintyUnavailable` and its `queryLiveMemberships` caller;
+  it clears once a `knowledge_recall` with `repair_re_evaluation` proof is
+  committed, and a full quarantine clears only when an operator archives it),
+  and
   the phase-closure guards (phase required, no exact lifecycle scope,
   ambiguous scope without exact session identity).
 
@@ -71,7 +74,7 @@ The misfiled category violated the plugin's failure-channel separation
 (AGENTS.md invariant 9): agents reading `store_unavailable` legitimately treat
 a failure as a transient store condition and retry, but these rejections are
 deterministic — the recorded authority disagrees with the filing, or the
-request failed a policy precondition — and the identical retry fails forever.
+request failed a policy precondition — and the identical retry keeps failing.
 The J15 fix (#2965) proved the pattern on the sentinel site; this delivers
 the remaining census inventory the tracker gated on re-anchoring and
 verification (each site was re-anchored against current main and confirmed

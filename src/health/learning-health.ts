@@ -134,7 +134,7 @@ const HEALTH_SOURCES_TABLE: Record<HealthSourceId, HealthSourceRegistration> = {
 		alarms: ['model_limit_fallback'],
 	},
 	knowledge_receipts: {
-		producer: 'src/hooks/knowledge-receipt-ledger.ts:2223',
+		producer: 'src/hooks/knowledge-receipt-ledger.ts:2524',
 		readers: [
 			'src/services/status-service.ts',
 			'src/services/diagnose-service.ts',

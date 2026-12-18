@@ -70,8 +70,8 @@ const EMPTY_TRACE_CONFLICT_CODES: ReadonlySet<string> = new Set(
  * which can raise receipt_policy_rejected but never receipt_conflict, and the
  * override path does not route its errors through this classifier.
  * `receipt_policy_rejected` names a failed precondition or policy state whose
- * remedy runs through the repair tool (the repair re-evaluation flow clears
- * the pending-re-evaluation block). Both arms run before every detail-string
+ * remedy runs through the repair tool, which returns the knowledge_recall
+ * repair_re_evaluation step that clears the pending-re-evaluation block. Both arms run before every detail-string
  * heuristic, so a transient-sounding rejection detail can never reach
  * RECEIPT_TRANSIENT, and they accept both the ledger shape (`code`) and the
  * validator's rejection shape (`reason`).
