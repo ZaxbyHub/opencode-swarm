@@ -39,7 +39,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 trace_root_real=""
 # Artifacts of the bounded-log relay. One owner cleans them up: the relay
 # directory (FIFO included), the relay process, and the temporary files.
-REPRO_RELAY_DIR=""
+REPRO_RELAY_DIRS=()
 REPRO_RELAY_PID=""
 REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
@@ -58,9 +58,13 @@ usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-s
 # unreliable.
 cleanup_relay_artifacts() {
   local helper_pid="" attempt=0
-  if [ -n "${REPRO_RELAY_DIR:-}" ] && [ -s "$REPRO_RELAY_DIR/helper.pid" ]; then
-    helper_pid="$(tr -d ' \t\r\n' < "$REPRO_RELAY_DIR/helper.pid" 2>/dev/null)"
-  fi
+  local unresolved=()
+  for REPRO_RELAY_DIR in ${REPRO_RELAY_DIRS[@]+"${REPRO_RELAY_DIRS[@]}"}; do
+    if [ -s "$REPRO_RELAY_DIR/helper.pid" ]; then
+      helper_pid="$(tr -d ' \t\r\n' < "$REPRO_RELAY_DIR/helper.pid" 2>/dev/null)"
+      break
+    fi
+  done
   # The check is stopped FIRST: while it lives it holds the FIFO's write end,
   # so the relay's files cannot be removed and it would keep writing into a
   # stream nobody reads.
@@ -106,10 +110,13 @@ cleanup_relay_artifacts() {
   # The removal runs twice: the relay may write its count file once more
   # while it is being stopped, and a single pass could remove the files
   # before that write and leave them behind.
-  # The relay's own directory is removed ONLY when it is the one this run
-  # created: an empty or reset state must never turn the cleanup into a
-  # removal of paths at the root of the filesystem.
-  if [ -n "${REPRO_RELAY_DIR:-}" ]; then
+  # Every directory THIS RUN created is removed, and a directory is forgotten
+  # only once it is confirmed absent: an empty or reset state must never turn
+  # the cleanup into a removal of paths at the root of the filesystem, and a
+  # directory that could not be removed must stay known to the exit trap,
+  # which retries it. The ownership is a LIST, so a second leg cannot
+  # overwrite the reference to a directory that is still unresolved.
+  for REPRO_RELAY_DIR in ${REPRO_RELAY_DIRS[@]+"${REPRO_RELAY_DIRS[@]}"}; do
     while [ "$attempt" -lt 12 ]; do
       for relay_file in "$REPRO_RELAY_DIR"/chunk "$REPRO_RELAY_DIR"/count \
         "$REPRO_RELAY_DIR"/spool "$REPRO_RELAY_DIR"/spool.trim \
@@ -123,17 +130,12 @@ cleanup_relay_artifacts() {
       sleep 0.2
     done
     rm -rf -- "$REPRO_RELAY_DIR" 2>/dev/null || true
-  fi
-  # The directory stays OWNED until its removal is confirmed: an unresolved
-  # removal must still be known to the exit trap, which retries it, rather
-  # than being forgotten here. (It is also not forgotten below, because a
-  # relay that is being stopped can write its count file once more and the
-  # exit trap's cleanup runs again after this one.)
-  if [ -n "${REPRO_RELAY_DIR:-}" ] && [ -d "$REPRO_RELAY_DIR" ]; then
-    echo "repro-check: the relay scratch directory could not be removed: $REPRO_RELAY_DIR" >&2
-  else
-    REPRO_RELAY_DIR=""
-  fi
+    if [ -d "$REPRO_RELAY_DIR" ]; then
+      echo "repro-check: the relay scratch directory could not be removed: $REPRO_RELAY_DIR" >&2
+      unresolved+=("$REPRO_RELAY_DIR")
+    fi
+  done
+  REPRO_RELAY_DIRS=(${unresolved[@]+"${unresolved[@]}"})
 }
 valid_slug() { case "$1" in ''|*[!a-z0-9-]*) return 1;; *) return 0;; esac; }
 valid_id() {
@@ -640,7 +642,7 @@ run_one() {
   chunk="$relay_dir/chunk"
   helper_pid_file="$relay_dir/helper.pid"
   fifo="$relay_dir/relay.fifo"
-  REPRO_RELAY_DIR="$relay_dir"
+  REPRO_RELAY_DIRS+=("$relay_dir")
   REPRO_RELAY_PID=""
   REPRO_RELAY_DIR_ARTIFACTS="$relay_dir"
   # The log is opened and validated BEFORE the child runs, so an unsafe log
@@ -793,7 +795,12 @@ run_one() {
       # the next leg starts.
       rm -f -- "$spool" "$count_file" 2>/dev/null || true
       rm -rf -- "$relay_dir" 2>/dev/null || true
-      REPRO_RELAY_DIR=""
+      # The directory stays OWNED until its removal is confirmed: an
+      # unresolved removal must still be known to the exit trap, which
+      # retries it. The ownership list is not cleared here.
+      if [ -d "$relay_dir" ]; then
+        echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
+      fi
       REPRO_RELAY_ARTIFACTS=()
       RUN_ONE_STATUS=124
       return 0
@@ -811,8 +818,6 @@ run_one() {
   # removal must still be known to the exit trap, which retries it.
   if [ -d "$relay_dir" ]; then
     echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
-  else
-    REPRO_RELAY_DIR=""
   fi
   REPRO_RELAY_ARTIFACTS=()
   RUN_ONE_STATUS="$status"

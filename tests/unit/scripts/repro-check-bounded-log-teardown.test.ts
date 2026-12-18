@@ -82,6 +82,10 @@ test('a check that leaves a descendant holding the output open is not published 
 
 	const started = Date.now();
 	const result = runCheck(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
+	// The descendant the check left behind is registered IMMEDIATELY - the
+	// FIRST statement after the run, before any assertion - so an early
+	// failure still reaches the cleanup with the process on record.
+	const descendantPid = registerDescendantFrom(descendantPidFile);
 	const elapsed = Date.now() - started;
 	// The run must finish well inside the descendant's lifetime.
 	expect(elapsed).toBeLessThan(60_000);
@@ -89,11 +93,6 @@ test('a check that leaves a descendant holding the output open is not published 
 	// log: the run fails closed instead.
 	expect(result.code, result.err).toBe(2);
 	expect(result.err).toContain('refusing to publish an incomplete log');
-	// The descendant the check left behind is terminated and reaped here, so
-	// the test leaves no process of its own running.
-	// The descendant is registered BEFORE any assertion below, so an early
-	// failure still reaches the cleanup with the process on record.
-	const descendantPid = registerDescendantFrom(descendantPidFile);
 	expect(fs.existsSync(descendantPidFile)).toBe(true);
 	expect(Number.isFinite(descendantPid)).toBe(true);
 	// The descendant the check left behind belongs to the RUN: the runner
