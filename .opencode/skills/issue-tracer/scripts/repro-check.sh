@@ -42,29 +42,84 @@ trace_root_real=""
 REPRO_RELAY_DIR=""
 REPRO_RELAY_PID=""
 REPRO_RELAY_ARTIFACTS=""
+REPRO_CHECK_PID=""
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
 
 # Remove every artifact the bounded-log relay can leave behind. Called from
-# the EXIT trap, so a relay that is still running is stopped and its files
-# are removed on every exit path - success, failure, timeout, or signal.
+# the EXIT trap, so a relay that is still running is stopped and its files are
+# removed on every exit path - success, failure, timeout, or signal.
+#
+# The relay shell is not the only process to stop: the reader it launched
+# (a separate shell that execs dd) blocks on the FIFO and holds the FIFO,
+# the chunk file and the inherited log descriptor. Its PID is recorded while
+# it runs, so it is stopped too - otherwise a reader could survive the run
+# with the log descriptor still open, which makes the removal of the log
+# unreliable.
 cleanup_relay_artifacts() {
+  local helper_pid="" attempt=0
+  if [ -n "${REPRO_RELAY_DIR:-}" ] && [ -s "$REPRO_RELAY_DIR/helper.pid" ]; then
+    helper_pid="$(tr -d ' \t\r\n' < "$REPRO_RELAY_DIR/helper.pid" 2>/dev/null)"
+  fi
+  # The check is stopped FIRST: while it lives it holds the FIFO's write end,
+  # so the relay's files cannot be removed and it would keep writing into a
+  # stream nobody reads.
+  if [ -n "${REPRO_CHECK_PID:-}" ]; then
+    kill -TERM -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -TERM "$REPRO_CHECK_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
+    REPRO_CHECK_PID=""
+  fi
+  # The reader is stopped next: while it lives it holds the FIFO's read end
+  # open, so the files it has open cannot be removed and a child still writing
+  # would block instead of seeing the end of the stream. (Bash defers a trap
+  # until the foreground command finishes, so the relay cannot be relied on to
+  # stop its own reader - the parent does it.)
+  if [ -n "$helper_pid" ]; then
+    kill -TERM "$helper_pid" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "$helper_pid" 2>/dev/null || true
+  fi
   if [ -n "${REPRO_RELAY_PID:-}" ]; then
     kill -TERM "$REPRO_RELAY_PID" 2>/dev/null || true
     sleep 0.2
     kill -KILL "$REPRO_RELAY_PID" 2>/dev/null || true
+    # The relay is WAITED for: until it is gone it may still write its count
+    # file, and the removal below would race with it.
     wait "$REPRO_RELAY_PID" 2>/dev/null || true
     REPRO_RELAY_PID=""
   fi
+  # The log descriptor is closed before anything is removed, so a reader that
+  # still holds it cannot keep the file alive.
+  close_exclusive_target 2>/dev/null || true
   if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
     # shellcheck disable=SC2086
     rm -f $REPRO_RELAY_ARTIFACTS 2>/dev/null || true
     REPRO_RELAY_ARTIFACTS=""
   fi
-  if [ -n "${REPRO_RELAY_DIR:-}" ]; then
-    rm -rf "$REPRO_RELAY_DIR" 2>/dev/null || true
-    REPRO_RELAY_DIR=""
-  fi
+  # The files are removed one by one and the directory afterwards: a
+  # recursive removal of a directory that still holds an open FIFO can fail
+  # as a whole, while the individual files are removable.
+  #
+  # The removal runs twice: the relay may write its count file once more
+  # while it is being stopped, and a single pass could remove the files
+  # before that write and leave them behind.
+  while [ "$attempt" -lt 12 ]; do
+    for relay_file in "$REPRO_RELAY_DIR"/chunk "$REPRO_RELAY_DIR"/count \
+      "$REPRO_RELAY_DIR"/spool "$REPRO_RELAY_DIR"/spool.trim \
+      "$REPRO_RELAY_DIR"/helper.pid "$REPRO_RELAY_DIR"/relay.fifo \
+      "$REPRO_RELAY_DIR"/relay.fifo.lnk; do
+      rm -f "$relay_file" 2>/dev/null || true
+    done
+    rmdir "$REPRO_RELAY_DIR" 2>/dev/null || true
+    [ -d "$REPRO_RELAY_DIR" ] || break
+    attempt=$((attempt + 1))
+    sleep 0.2
+  done
+  rm -rf "$REPRO_RELAY_DIR" 2>/dev/null || true
+  # The directory is NOT forgotten here: a relay that is being stopped can
+  # write its count file once more, and the exit trap's cleanup runs again
+  # after this one - it must still know where to look.
 }
 valid_slug() { case "$1" in ''|*[!a-z0-9-]*) return 1;; *) return 0;; esac; }
 valid_id() {
@@ -450,6 +505,17 @@ close_exclusive_target() {
 bounded_relay() {
   local spool="$1" count_file="$2" chunk="$3" helper_pid_file="$4"
   local size room written=0 total=0 kept=0 helper=0 dd_status=0
+  # When the relay is stopped, its reader must go with it. The reader is a
+  # separate process blocked on the FIFO: while it lives it holds the FIFO's
+  # read end open, so a child still writing would block forever instead of
+  # seeing the end of the stream - and the relay's directory could not be
+  # removed while the reader holds the files open. The relay is blocked
+  # waiting for the reader it started, so the recorded PID is exactly the
+  # reader to stop.
+  # When the relay stops it takes its reader with it. The relay's own files
+  # are the parent's to remove: the parent needs the spool and the count
+  # after the relay is gone.
+  trap 'if [ -s "$helper_pid_file" ]; then kill -TERM "$(tr -d " \t\r\n" < "$helper_pid_file")" 2>/dev/null || true; fi' EXIT HUP INT TERM
   # The spool exists from the start, so measuring it never fails.
   refuse_nonregular_target "$spool"
   : > "$spool"
@@ -466,8 +532,14 @@ bounded_relay() {
     # stop a reader that is blocked on the FIFO when the relay is
     # terminated.
     dd_status=0
+    rm -f "$helper_pid_file"
     sh -c 'printf "%s\n" "$$" > "$1"; exec dd bs=65536 count=1 of="$2" 2>/dev/null' \
       _ "$helper_pid_file" "$chunk" || dd_status=$?
+    # The PID file exists only while a reader is running: the reader records
+    # its own PID when it starts and the file is removed as soon as it ends.
+    # A stale PID would make the parent stop a process that is already gone
+    # while the live reader survives.
+    rm -f "$helper_pid_file"
     if [ "$dd_status" -ne 0 ]; then
       echo "repro-check: the bounded log relay could not read the check output" >&2
       exit 3
@@ -539,7 +611,7 @@ RUN_ONE_STATUS=0
 
 run_one() {
   local cwd="$1" log="$2" seconds="$3"; shift 3
-  local status=0 pid started timed=0 waited=0 temp parent
+  local status=0 pid child_pid=0 started timed=0 waited=0 temp parent
   local spool count_file chunk helper_pid_file relay_dir relay_pid=0 relay_done=0 relay_wait=0
   parent="$(dirname "$log")"
   trace_path_safe "$parent" dir || { echo "repro-check: log parent is missing or unsafe" >&2; exit 2; }
@@ -587,7 +659,15 @@ run_one() {
   # closed inside the child so the check can never write the log itself and
   # bypass the bound.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
-    ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 || status=$?
+    # The check runs as a background job and is waited for: a trapped signal
+    # interrupts a wait, but bash defers a trap until the FOREGROUND command
+    # finishes - so a foreground check would postpone the cleanup (and the
+    # stopping of the relay's reader) until the check ended on its own.
+    ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+    child_pid=$!
+    REPRO_CHECK_PID="$child_pid"
+    wait "$child_pid" || status=$?
+    REPRO_CHECK_PID=""
   else
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
@@ -599,6 +679,7 @@ run_one() {
       set +m
     fi
     pid=$!
+    REPRO_CHECK_PID="$pid"
     started=$SECONDS
     while kill -0 "$pid" 2>/dev/null; do
       if [ "$((SECONDS - started))" -ge "$seconds" ]; then
@@ -612,6 +693,7 @@ run_one() {
       sleep 1
     done
     wait "$pid" 2>/dev/null || status=$?
+    REPRO_CHECK_PID=""
     [ "$timed" -eq 0 ] || status=124
   fi
   # The child is gone, so the FIFO has no writer left - unless a descendant
