@@ -33,8 +33,9 @@ const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 // A DISCRIMINATING check's frozen --expect must match the target assertion's
 // own diagnostic and must never be satisfiable by a premise failure of the
 // same test. At freeze time, build a premise-only-failure probe from the
-// frozen test source (the runner's `(fail) <title>` line plus the first
-// assertion's Expected payload) and reject the check when the expect matches
+// frozen test source (the runner's `(fail) <title>` line plus every
+// pre-target assertion's Expected payload — the target is the last assertion)
+// and reject the check when the expect matches
 // it, before any artifact is published.
 function findRepoRoot(start) {
 	let dir = resolve(start);
@@ -56,11 +57,15 @@ function premiseOnlyProbe(source) {
 	const lines = [];
 	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
 	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
-	const premisePattern = /expect\([\s\S]*?\)\s*\.toBe\(\s*(['"`])((?:\\.|(?!\1).)*)\1\s*\)/;
-	const premise = source.match(premisePattern);
-	if (premise) {
+	// Capture every expect(...).<matcher>(<string literal>) assertion in source
+	// order. The target assertion is the last one; every earlier assertion is a
+	// potential premise whose failure alone must not satisfy the frozen expect.
+	const assertionPattern = /expect\([\s\S]*?\)\s*\.\w+\(\s*(['"`])((?:\\.|(?!\1).)*)\1\s*\)/g;
+	const assertions = [...source.matchAll(assertionPattern)].map((m) => m[2]);
+	const premises = assertions.slice(0, -1);
+	for (const expected of premises) {
 		lines.push('error:');
-		lines.push(`Expected:\t${premise[2]}`);
+		lines.push(`Expected:\t${expected}`);
 	}
 	return lines.join('\n');
 }
@@ -80,7 +85,11 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		try {
 			source = readFileSync(join(repoRoot, file), 'utf8');
 		} catch (error) {
-			if (error.code === 'ENOENT') continue;
+			if (error.code === 'ENOENT') {
+				throw new Error(
+					`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
+				);
+			}
 			throw error;
 		}
 		const probe = premiseOnlyProbe(source);

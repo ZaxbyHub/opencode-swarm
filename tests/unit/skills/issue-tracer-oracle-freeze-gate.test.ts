@@ -44,6 +44,22 @@ test('GT: freeze gate premise and target', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test with TWO premises before the target: the
+ * second premise uses a different matcher (.toEqual). The gate's premise probe
+ * must carry both pre-target diagnostics, so an oracle satisfied by the second
+ * premise (or by a non-.toBe matcher) is still rejected.
+ */
+const MULTI_PREMISE_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: multi premise and matcher', () => {
+	const observed = 'broken';
+	expect(observed).toBe('alpha');
+	expect(observed).toEqual('beta');
+	expect(observed).toBe('gamma');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -55,12 +71,15 @@ interface RunResult {
 }
 
 /** Build a fresh throwaway repo and run the real generator for one expect. */
-function runGenerator(expectPattern: string): RunResult {
+function runGenerator(
+	expectPattern: string,
+	source: string = TARGET_TEST,
+): RunResult {
 	const root = canonicalMkdtemp('oracle-freeze-gate-');
 	try {
 		fs.mkdirSync(path.join(root, '.git'), { recursive: true });
 		fs.mkdirSync(path.join(root, path.dirname(TEST_REL)), { recursive: true });
-		fs.writeFileSync(path.join(root, TEST_REL), TARGET_TEST);
+		fs.writeFileSync(path.join(root, TEST_REL), source);
 		const traceDir = path.join(root, '.agents', 'issue-traces', SLUG);
 		fs.mkdirSync(path.join(traceDir, 'repro'), { recursive: true });
 
@@ -114,5 +133,16 @@ test('AC6: the freeze gate rejects a non-title oracle on the premise diagnostic'
 
 test('AC6: the freeze gate admits a target-specific oracle', () => {
 	const result = runGenerator('fixed-and-verified');
+	expect(result.exitCode, result.stderr).toBe(0);
+}, 90_000);
+
+test('AC6: the freeze gate rejects an oracle satisfied by a later premise with a different matcher', () => {
+	const result = runGenerator('Expected:.*beta', MULTI_PREMISE_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+test('AC6: the freeze gate admits a target-specific oracle with multiple premises', () => {
+	const result = runGenerator('gamma', MULTI_PREMISE_TEST);
 	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
