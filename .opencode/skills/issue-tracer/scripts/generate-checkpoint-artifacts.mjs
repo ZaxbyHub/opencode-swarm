@@ -57,10 +57,20 @@ function receivedValueFor(source, target) {
 	const trimmed = target.trim();
 	if (!/^[\w$]+$/.test(trimmed)) return null;
 	const esc = trimmed.replace(/\$/g, '\\$');
-	const m = source.match(
-		new RegExp(`(?:const|let|var)\\s+${esc}\\s*=\\s*([\\x27\\x22\\x60])((?:\\\\.|(?!\\1).)*)\\1`),
-	);
-	return m ? m[2] : null;
+	// Only an immutable const binding can be trusted: a let/var binding may be
+	// reassigned or shadowed before the assertion, so the first literal would not be
+	// the value at the premise. Zero matches means unbound; more than one means
+	// shadowed. Either way fail closed.
+	const re = new RegExp(`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22\\x60])((?:\\\\.|(?!\\1).)*)\\1`, 'g');
+	const matches = [...source.matchAll(re)];
+	if (matches.length !== 1) return null;
+	return matches[0][2];
+}
+
+function expectPatternIsPortable(pattern) {
+	// Constructs whose meaning differs between JavaScript RegExp and grep -E are
+	// rejected so the freeze gate and the replay matcher cannot disagree.
+	return !/\[\[:|\(\?=|\(\?!|\(\?<[=!]/.test(pattern);
 }
 
 function premiseOnlyProbe(source) {
@@ -114,6 +124,11 @@ function expectSatisfiedBy(expectPattern, log) {
 
 function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot) {
 	if (!repoRoot || expectPattern === '-' || !expectPattern) return;
+	if (!expectPatternIsPortable(expectPattern)) {
+		throw new Error(
+			`DISCRIMINATING check ${id}: frozen --expect uses a construct whose JavaScript and grep -E interpretations differ; anchor it on a portable pattern`,
+		);
+	}
 	for (const [file] of files) {
 		let source;
 		try {

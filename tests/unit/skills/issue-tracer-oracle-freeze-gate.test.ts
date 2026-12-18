@@ -102,6 +102,21 @@ test('GT: negated premise', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose premise target is a reassigned let binding.
+ * The probe cannot trust the first literal for a mutable binding, so the gate must
+ * fail closed rather than model the wrong Received value.
+ */
+const REASSIGN_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: reassigned premise', () => {
+	let observed = 'initial';
+	observed = 'broken';
+	expect(observed).toBe('fixed');
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -217,4 +232,16 @@ test('AC6: the freeze gate rejects an equivalent-spelling Received oracle', () =
 	const result = runGenerator('Receiv[e]d:.*broken', TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a reassigned premise binding', () => {
+	const result = runGenerator('target', REASSIGN_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a non-portable expect pattern', () => {
+	const result = runGenerator('[[:space:]]fixed', TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('interpretations differ');
 }, 90_000);
