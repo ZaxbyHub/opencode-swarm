@@ -386,6 +386,26 @@ export function isAlive(pid: number): boolean {
 	}
 }
 
+/**
+ * Aliveness probe that also works for Git Bash (MSYS) PIDs on Windows.
+ *
+ * `process.kill(pid, 0)` cannot see an MSYS PID on Windows - it reports ESRCH
+ * for a live Git Bash child - so the signal-teardown case uses this instead: a
+ * `kill -0` run inside Git Bash, which resolves MSYS PIDs correctly on Windows
+ * and real PIDs elsewhere. Returns true only when the process is alive.
+ */
+export function pidAliveBash(pid: number): boolean {
+	if (!Number.isFinite(pid) || pid <= 0) return false;
+	const result = Bun.spawnSync({
+		cmd: bashCommand('-c', 'kill -0 "$1"', 'kill0', String(pid)),
+		stdin: 'ignore',
+		stdout: 'ignore',
+		stderr: 'ignore',
+		timeout: 5_000,
+	});
+	return result.exitCode === 0;
+}
+
 /** Terminate a process this test owns, then wait for it to be gone. */
 export function terminate(pid: number): void {
 	if (!Number.isFinite(pid) || pid <= 0) return;

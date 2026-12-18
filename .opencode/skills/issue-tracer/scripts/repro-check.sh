@@ -43,6 +43,14 @@ REPRO_RELAY_DIRS=()
 REPRO_RELAY_PID=""
 REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
+# Teardown-test seam: when REPRO_RUN_PIDFILE is set, record this run's own
+# shell PID (in the shell's numbering) so a test can deliver a signal this
+# script traps. On Windows a harness kill does not reach the shell's trap, so
+# the test signals this recorded PID through Git Bash instead. Gated by the
+# environment; a normal run never writes it.
+if [ -n "${REPRO_RUN_PIDFILE:-}" ]; then
+  printf '%s\n' "$$" > "$REPRO_RUN_PIDFILE"
+fi
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
 

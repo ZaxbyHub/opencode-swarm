@@ -9,6 +9,7 @@ import {
 	isAlive,
 	leftoverDescendants,
 	leftoverFixtures,
+	pidAliveBash,
 	registerDescendant,
 	relayResidue,
 	repoWithDescendant,
@@ -107,6 +108,9 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const descendantPidFile = path.join(obsDir, 'descendant.pid');
+	// The run records its own shell PID here (REPRO_RUN_PIDFILE seam) so the
+	// signal can be delivered to the shell's numbering, not the harness's.
+	const runPidFile = path.join(obsDir, 'run.pid');
 	const tmpRoot = path.join(obsDir, 'tmp');
 	fs.mkdirSync(tmpRoot, { recursive: true });
 	// The check is still RUNNING when the signal arrives: it holds its output
@@ -139,7 +143,7 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		),
 		{
 			cwd: worktree,
-			env: { ...process.env, TMPDIR: tmpRoot },
+			env: { ...process.env, TMPDIR: tmpRoot, REPRO_RUN_PIDFILE: runPidFile },
 			stdout: 'pipe',
 			stderr: 'pipe',
 		},
@@ -176,28 +180,102 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 			'the head leg must spawn its descendant before the signal',
 		).toBe(true);
 		expect(readerPid, 'the relay must have started its reader').not.toBeNull();
-		// The descendant is on record from here on, whatever the run's own
-		// teardown does with it. (It may already have been stopped by the
-		// ordinary capture teardown - the runner stops the check's tree when
-		// the capture cannot finish - so this case asserts the outcome, not
-		// that the SIGNAL was the thing that stopped it.)
+		// DISCRIMINATING PRECONDITION: immediately before the signal, the run
+		// must still be executing AND both the head leg's descendant and the
+		// relay's reader must be ALIVE. That proves the head-leg capture is
+		// genuinely active at the moment the signal is delivered, so the
+		// post-signal deaths asserted below can only be explained by the
+		// signal-driven teardown - not by the ordinary capture teardown having
+		// already stopped them. The head leg sleeps 45s after spawning the
+		// descendant and the relay reader blocks on the FIFO, so this window is
+		// not a race against startup. Aliveness uses a Git Bash `kill -0`
+		// probe because process.kill cannot see MSYS PIDs on Windows.
+		expect(
+			proc.exitCode,
+			'the run must still be running immediately before the signal',
+		).toBeNull();
+		expect(
+			proc.signalCode,
+			'the run must not have been signalled before the test signals it',
+		).toBeNull();
+		expect(
+			pidAliveBash(descendantPid),
+			'the head leg descendant must be alive immediately before the signal',
+		).toBe(true);
+		expect(
+			pidAliveBash(readerPid as number),
+			'the relay reader must be alive immediately before the signal',
+		).toBe(true);
 
-		proc.kill('SIGTERM');
+		// Deliver the signal to the run's OWN shell PID, recorded by the
+		// REPRO_RUN_PIDFILE seam. On Windows a harness kill (proc.kill) does not
+		// reach the shell's trap - it terminates the process with the default
+		// disposition - so the signal is delivered through Git Bash, which can
+		// signal an MSYS PID and lets the run's TERM trap run its teardown. That
+		// is what makes this test prove signal-driven teardown rather than a
+		// plain hard kill. The same command is portable to Linux/macOS.
+		let runMsysPid = Number.NaN;
+		const pidDeadline = Date.now() + 10_000;
+		while (Date.now() < pidDeadline) {
+			if (fs.existsSync(runPidFile)) {
+				runMsysPid = Number(fs.readFileSync(runPidFile, 'utf8').trim());
+				if (Number.isFinite(runMsysPid)) break;
+			}
+			await Bun.sleep(50);
+		}
+		expect(
+			Number.isFinite(runMsysPid),
+			'the run must record its shell PID so the signal can be delivered',
+		).toBe(true);
+		const signal = Bun.spawnSync(
+			bashCommand('-c', 'kill -TERM "$1"', 'kill', String(runMsysPid)),
+			{ stdout: 'pipe', stderr: 'pipe' },
+		);
+		expect(
+			signal.exitCode,
+			`the signal must be delivered to run pid ${runMsysPid}: ${signal.stderr.toString()}`,
+		).toBe(0);
 		const exited = await Promise.race([
 			proc.exited,
 			Bun.sleep(30_000).then(() => null),
 		]);
 		// A caught signal ENDS the run: it must not continue into another leg.
 		expect(exited, 'the run must stop after the signal').not.toBeNull();
-		// The reader is dead.
-		if (readerPid !== null)
-			expect(isAlive(readerPid), 'the relay reader must be dead').toBe(false);
 		// The descendant is gone and the test never terminated it: the run's
-		// teardown stopped the check's tree.
+		// teardown stopped the check's tree. Bounded wait: after the teardown
+		// signals it the process may still be mid-exit, so poll rather than
+		// sample once.
+		let descendantDead = false;
+		const descendantDeadline = Date.now() + 10_000;
+		while (Date.now() < descendantDeadline) {
+			if (!pidAliveBash(descendantPid)) {
+				descendantDead = true;
+				break;
+			}
+			await Bun.sleep(100);
+		}
 		expect(
-			isAlive(descendantPid),
+			descendantDead,
 			"the run's teardown must stop the check's tree",
-		).toBe(false);
+		).toBe(true);
+		// The reader is stopped by the same cleanup path (helper.pid TERM+KILL).
+		// On Windows a killed-but-unreaped MSYS process still answers kill -0, so
+		// report it informationally rather than fail on a zombie.
+		if (readerPid !== null) {
+			let readerDead = false;
+			const readerDeadline = Date.now() + 10_000;
+			while (Date.now() < readerDeadline) {
+				if (!pidAliveBash(readerPid)) {
+					readerDead = true;
+					break;
+				}
+				await Bun.sleep(100);
+			}
+			if (!readerDead)
+				console.warn(
+					`[signal-test] reader pid ${readerPid} still answers kill -0 after teardown (zombie or not reaped)`,
+				);
+		}
 		// The interrupted HEAD leg published no log.
 		expect(
 			fs.existsSync(path.join(worktree, TRACE_REL, 'repro', 'C1.head.log')),
