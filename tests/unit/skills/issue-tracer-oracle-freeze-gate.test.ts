@@ -131,6 +131,39 @@ test('GT: concatenated premise', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose premise target is an interpolated template
+ * literal. The probe cannot treat source text as the runtime value, so the gate must
+ * fail closed.
+ */
+const INTERP_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: interpolated premise', () => {
+	const suffix = 'ken';
+	const observed = \`bro\${suffix}\`;
+	expect(observed).toBe('fixed');
+	expect(observed).toBe('target');
+});
+`;
+
+/**
+ * A synthetic DISCRIMINATING test whose premise target is shadowed by an inner let.
+ * The probe cannot resolve which binding the assertion uses, so the gate must fail
+ * closed.
+ */
+const SHADOW_TEST = `import { expect, test } from 'bun:test';
+
+const observed = 'other';
+function check() {
+	let observed = 'broken';
+	expect(observed).toBe('fixed');
+}
+
+test('GT: shadowed premise', () => {
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -262,6 +295,18 @@ test('AC6: the freeze gate fails closed on a non-portable expect pattern', () =>
 
 test('AC6: the freeze gate fails closed on a concatenated premise initializer', () => {
 	const result = runGenerator('target', CONCAT_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on an interpolated template initializer', () => {
+	const result = runGenerator('target', INTERP_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a shadowed premise binding', () => {
+	const result = runGenerator('target', SHADOW_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('cannot represent');
 }, 90_000);
