@@ -1,5 +1,25 @@
 # Changelog
 
+## [7.207.17](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.16...v7.207.17) (2026-12-18)
+
+
+### Bug Fixes
+
+* **coder-settlement:** longest TTL across roots, pin claimed roots at eviction, mark failed registrations ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([96c947a](https://github.com/ZaxbyHub/opencode-swarm/commit/96c947a1fd01294032a51c39d3523cad68b7c6a6))
+* **coder-settlement:** measure coder recency from guardrails' last successful completion ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([f6407d8](https://github.com/ZaxbyHub/opencode-swarm/commit/f6407d839d15c2ee1f89dfc0508210bd40aa73b6))
+* **coder-settlement:** require the quiet period at every liveness probe; pin the floor and ABORTED text ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([b73248b](https://github.com/ZaxbyHub/opencode-swarm/commit/b73248b83d427233f474fd321c371779ba8552ff))
+* **coder-settlement:** resolve the stale-claim policy over every registered root ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([f3f07ca](https://github.com/ZaxbyHub/opencode-swarm/commit/f3f07ca1cee8203647e3eb6b8707bfed0860cb1e))
+* **coder-settlement:** turn stale reclaim off when the quiet period outlasts the idle sweep ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([63c4af6](https://github.com/ZaxbyHub/opencode-swarm/commit/63c4af6a3e867558d1ca7ef5ed6463d589f7078d))
+* **guardrails:** drop loop-variable resolution from the human-only check ([4263dfb](https://github.com/ZaxbyHub/opencode-swarm/commit/4263dfb6a6f2a6a132677813fbcac13cb6e54622))
+* **guardrails:** end a command at & or | after an escaped &lt; or &gt; ([7c445d4](https://github.com/ZaxbyHub/opencode-swarm/commit/7c445d4f2d104b926eb85bd0a63044bb57bdc923))
+* **guardrails:** harden human-only and cmd.exe prefix guards after [#4160](https://github.com/ZaxbyHub/opencode-swarm/issues/4160) ([6013d6d](https://github.com/ZaxbyHub/opencode-swarm/commit/6013d6d0f186872025933d478180473034c6b718))
+* **guardrails:** never lose a comment-blind segment to the comment split ([7732e16](https://github.com/ZaxbyHub/opencode-swarm/commit/7732e165f1ccb5725250293425fe9ff6f50a1a77))
+* **guardrails:** read a process substitution whole before the human-only split ([cb46978](https://github.com/ZaxbyHub/opencode-swarm/commit/cb469788f73cde84b1c3c0e13dd05862d1269182))
+* **guardrails:** read the human-only check past bash redirections ([844d7d5](https://github.com/ZaxbyHub/opencode-swarm/commit/844d7d5e441cd00c07bc9c3c2a51ea3e78a751f4))
+* **guardrails:** strip named handles and process-substitution targets ([0f04065](https://github.com/ZaxbyHub/opencode-swarm/commit/0f040658de8a4c28f9bb08dfc75c11e90adbded5))
+* reclaim wedged coder settlements and reap stale pending-completions ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([78019e6](https://github.com/ZaxbyHub/opencode-swarm/commit/78019e687350c24148b0e75f80aa8c9fd3595513))
+* **state:** keep a session the idle sweep would drop while its coder is still live ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([b0c5324](https://github.com/ZaxbyHub/opencode-swarm/commit/b0c5324cb8e9a882359b1ddf01e59f9a59d6d7e3))
+
 ## [7.207.16](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.15...v7.207.16) (2026-12-17)
 
 
