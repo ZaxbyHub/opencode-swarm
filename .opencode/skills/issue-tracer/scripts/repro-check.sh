@@ -44,10 +44,18 @@ has_bad_control() {
   # Shell variables can carry newlines, but grep treats them as record
   # separators; reject those explicitly before scanning the remaining bytes.
   case "$1" in *$'\t'*|*$'\n'*|*$'\r'*) return 0;; esac
-  local matches
+  local matches grep_status
   # grep -c drains stdin. A terminal grep -q can make printf receive SIGPIPE
   # under inherited pipefail, turning a real control byte into a false miss.
-  matches="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -c '[[:cntrl:]]' || true)"
+  if matches="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -c '[[:cntrl:]]')"; then
+    grep_status=0
+  else
+    grep_status=$?
+  fi
+  if [ "$grep_status" -gt 1 ]; then
+    echo "repro-check: could not check manifest field for control bytes" >&2
+    exit 2
+  fi
   [ "${matches:-0}" -gt 0 ]
 }
 # POSIX pathnames may contain tabs/newlines, but trace paths are also rendered

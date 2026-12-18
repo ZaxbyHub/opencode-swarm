@@ -18,6 +18,10 @@
  *   - a failed ENUMERATION of the untracked files is not reported as clean
  *     either: the enumeration is run through a stand-in `git` that forwards
  *     every call except the enumeration ones, so only the enumeration fails
+ *   - a NUL byte does not hide a marker in an untracked file (RED at base,
+ *     where untracked files are read with grep -I and binary input is
+ *     skipped as non-matching; GREEN after the fix reads them as text), and
+ *     a NUL byte with no marker stays clean under both readings
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -211,7 +215,59 @@ describe('scan-deferred.sh untracked-file coverage (AC6)', () => {
 		expect(listed.exitCode, 'AC6-CONTRACT: the scan staged the file').not.toBe(
 			0,
 		);
-	}, 20_000);
+
+		// RED at base, GREEN with `grep -naEH`: the base script reads each
+		// untracked file with `grep -nIEH`, so a NUL byte makes grep treat the
+		// file as binary and report no match — a marker-bearing file is then
+		// reported clean. The exact hit assertion pins the as-text read
+		// (`file:line:text` at line 2, because line 1 is the NUL byte), so a
+		// script that merely refuses the NUL file (exit 2, no hit line) cannot
+		// satisfy this case.
+		const nulDir = repo();
+		fs.writeFileSync(
+			path.join(nulDir, 'nul-module.ts'),
+			Buffer.concat([
+				Buffer.from([0x00, 0x0a]),
+				Buffer.from(`${MARKER_LINE}\n`, 'utf8'),
+			]),
+		);
+		const nulResult = scan(nulDir);
+		expect(
+			nulResult.code,
+			'AC6-DEFECT: a NUL-containing untracked file hid its deferred-work marker',
+		).not.toBe(0);
+		expect(
+			nulResult.out,
+			'AC6-DEFECT: a NUL-containing untracked marker was reported clean',
+		).not.toContain('scan-deferred: clean');
+		expect(
+			nulResult.all,
+			'AC6-DEFECT: the markers-found block did not name the NUL-containing file',
+		).toContain('deferred-work markers found on added lines');
+		expect(
+			nulResult.all,
+			'AC6-DEFECT: the NUL-containing file was not read as text (missing file:line hit)',
+		).toContain(`nul-module.ts:2:${MARKER_LINE}`);
+
+		// Control: a NUL byte with no marker must stay clean under the base
+		// read (-I skips the file: no match) and under the fixed read (-a
+		// reads it and finds nothing), so the fix cannot pass by failing on
+		// every NUL-containing file.
+		const nulCtlDir = repo();
+		fs.writeFileSync(
+			path.join(nulCtlDir, 'nul-clean.ts'),
+			Buffer.from([0x00, 0x0a]),
+		);
+		const nulCtl = scan(nulCtlDir);
+		expect(
+			nulCtl.code,
+			'control: a NUL-containing clean file failed the gate',
+		).toBe(0);
+		expect(
+			nulCtl.out,
+			'control: a NUL-containing clean file failed the gate',
+		).toContain('scan-deferred: clean');
+	}, 30_000);
 
 	test('a staged marker is still reported', () => {
 		const dir = repo();

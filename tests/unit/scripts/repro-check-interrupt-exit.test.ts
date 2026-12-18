@@ -36,6 +36,9 @@ const WRAPPER =
 const KILLER = 'export PATH="/usr/bin:/bin:$PATH"; kill -"$1" "$(cat "$2")"';
 // AC4 names INT, TERM and HUP: every one of them must end the run.
 const SIGNALS = ['INT', 'TERM', 'HUP'];
+// The C4 grep-shim cases below do not depend on the signal, so they run once
+// (on the first signal) instead of three times inside this bounded test.
+let c4Ran = false;
 
 const roots: string[] = [];
 afterEach(() => {
@@ -206,6 +209,136 @@ describe('repro-check.sh run interrupt handling (AC4)', () => {
 					.filter((line) => line.includes('issue-tracer-repro.')),
 				'AC4-CONTRACT: the worktree was left behind',
 			).toHaveLength(0);
-		}, 20_000);
+			// --- C4 (CHECK_WRONG): `has_bad_control` must propagate a real
+			// grep failure (exit >= 2) instead of `|| true`-swallowing it
+			// and reading it as "no control bytes". RED at base, GREEN
+			// after the fix. The scenario is signal-independent, so it runs
+			// once rather than three times in this bounded test.
+			if (c4Ran) return;
+			c4Ran = true;
+
+			const shimDir = canonicalMkdtemp('p4156-c4-grep-shim-');
+			roots.push(shimDir);
+			const shimGrep = path.join(shimDir, 'grep');
+			// Executable grep shim: when its arguments carry the
+			// `[[:cntrl:]]` pattern it fails like a broken binary (stderr +
+			// exit 2); otherwise it execs the real grep found by walking
+			// PATH while skipping this shim itself.
+			fs.writeFileSync(
+				shimGrep,
+				[
+					'#!/usr/bin/env bash',
+					'case "$*" in',
+					"  *'[[:cntrl:]]'*) printf '%s\\n' 'shim: grep failed' >&2; exit 2 ;;",
+					'esac',
+					'self="$(cd "$(dirname "$0")" && pwd -P)/$(basename "$0")"',
+					'old_ifs="$IFS"',
+					'IFS=:',
+					'found=""',
+					'for d in $PATH; do',
+					'  [ -n "$d" ] || d=.',
+					'  [ -f "$d/grep" ] || continue',
+					'  cand="$(cd "$(dirname "$d/grep")" && pwd -P)/grep"',
+					'  [ "$cand" = "$self" ] && continue',
+					'  found="$cand"',
+					'  break',
+					'done',
+					'IFS="$old_ifs"',
+					"[ -n \"$found\" ] || { printf '%s\\n' 'shim: real grep not found' >&2; exit 127; }",
+					'exec "$found" "$@"',
+					'',
+				].join('\n'),
+			);
+			fs.chmodSync(shimGrep, 0o755);
+			/** Run `checkpoint` in the throwaway repo, optionally behind the shim. */
+			const checkpoint = (slug: string, expectField: string, shim: boolean) => {
+				const args = [
+					'checkpoint',
+					'--slug',
+					slug,
+					'--id',
+					'C1',
+					'--argv',
+					'bash -c true',
+					'--expect',
+					expectField,
+					'--base',
+					base,
+					'subject.txt',
+				];
+				const script = toShellPath(SCRIPT);
+				// PATH is exported only inside this child shell, so the
+				// parent's PATH is untouched even if an assertion throws.
+				let cmd: string[];
+				if (shim) {
+					cmd = [
+						bash,
+						'-c',
+						'export PATH="$1:$PATH"; shift; exec "$@"',
+						'p4156-c4-shim',
+						toShellPath(shimDir),
+						script,
+						...args,
+					];
+				} else {
+					cmd = [bash, script, ...args];
+				}
+				const p = Bun.spawnSync({
+					cmd,
+					cwd: repo,
+					env: { ...process.env, TMPDIR: toShellPath(scratch) },
+					stdin: 'ignore',
+					stdout: 'pipe',
+					stderr: 'pipe',
+					timeout: 20_000,
+				});
+				return {
+					code: p.exitCode,
+					out: p.stdout.toString(),
+					err: p.stderr.toString(),
+				};
+			};
+			// (1) A manifest field that really contains a control byte, with
+			// grep hard-failing underneath. ESC (0x1b) rather than a tab:
+			// has_bad_control's shell pre-check rejects tab/LF/CR before
+			// grep is ever consulted, so only a byte from the class the
+			// grep scan exists for can reach the failing binary.
+			const control = checkpoint('issue-1', String.fromCharCode(0x1b), true);
+			expect(control.code, 'AC4-DEFECT: the swallowed grep failure exited 0').toBe(2);
+			expect(
+				control.err,
+				'C4-DEFECT: the swallowed grep failure read as "no control bytes"',
+			).toContain('could not check manifest field for control bytes');
+			expect(
+				fs.existsSync(
+					path.join(repo, '.agents/issue-traces/issue-1/repro/checkpoint.manifest'),
+				),
+				'C4-DEFECT: a manifest row was written after grep failed',
+			).toBe(false);
+			expect(
+				control.out,
+				'C4-DEFECT: the run reported success after grep failed',
+			).not.toContain('checkpoint: CHECKPOINT');
+			// (2) Control: the same clean-field invocation run WITHOUT the
+			// shim (real grep on PATH) is accepted with exit 0 and the same
+			// output at the unfixed and the fixed script. It kills a wrong
+			// implementation that exits 2 whenever grep -c returns its
+			// normal exit 1 for a zero match.
+			const cleanPlain = checkpoint('issue-c4a', '-', false);
+			expect(cleanPlain.code, 'C4-CONTRACT: a clean field no longer checkpoints').toBe(0);
+			expect(cleanPlain.out, 'C4-CONTRACT: a clean run lost its success line').toContain(
+				'checkpoint: CHECKPOINT subject.txt',
+			);
+			expect(
+				cleanPlain.err,
+				'C4-CONTRACT: a clean run reported an uncheckable field',
+			).not.toContain('could not check manifest field for control bytes');
+			expect(
+				fs.existsSync(
+					path.join(repo, '.agents/issue-traces/issue-c4a/repro/checkpoint.manifest'),
+				),
+				'C4-CONTRACT: a clean run wrote no manifest row',
+			).toBe(true);
+		}, 45_000);
 	}
 });

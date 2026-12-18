@@ -152,7 +152,9 @@ while IFS= read -r -d '' file; do
     echo "scan-deferred: untracked entry is not a regular file: $file" >&2
     exit 2
   fi
-  if file_hits="$(grep -nIEH "$marker_pattern" -- "$file" 2>/dev/null)"; then
+  # Read untracked files as text so NUL bytes cannot make grep ignore markers.
+  # Use -a rather than -I, which treats binary-containing input as non-matching.
+  if file_hits="$(grep -naEH "$marker_pattern" -- "$file" 2>/dev/null)"; then
     hits="${hits}${hits:+$'\n'}${file_hits}"
   else
     grep_status=$?
