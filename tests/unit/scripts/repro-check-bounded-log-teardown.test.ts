@@ -144,8 +144,13 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		{
 			cwd: worktree,
 			env: { ...process.env, TMPDIR: tmpRoot, REPRO_RUN_PIDFILE: runPidFile },
+			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
+			// A safety bound, not the normal exit path: the run is signalled well
+			// before this fires. It only guarantees a hung run cannot outlive the
+			// test's own containment.
+			timeout: 120_000,
 		},
 	);
 
@@ -229,7 +234,13 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		).toBe(true);
 		const signal = Bun.spawnSync(
 			bashCommand('-c', 'kill -TERM "$1"', 'kill', String(runMsysPid)),
-			{ stdout: 'pipe', stderr: 'pipe' },
+			{
+				cwd: worktree,
+				stdin: 'ignore',
+				stdout: 'pipe',
+				stderr: 'pipe',
+				timeout: 10_000,
+			},
 		);
 		expect(
 			signal.exitCode,
@@ -259,23 +270,27 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 			"the run's teardown must stop the check's tree",
 		).toBe(true);
 		// The reader is stopped by the same cleanup path (helper.pid TERM+KILL).
-		// On Windows a killed-but-unreaped MSYS process still answers kill -0, so
-		// report it informationally rather than fail on a zombie.
-		if (readerPid !== null) {
-			let readerDead = false;
-			const readerDeadline = Date.now() + 10_000;
-			while (Date.now() < readerDeadline) {
-				if (!pidAliveBash(readerPid)) {
-					readerDead = true;
-					break;
-				}
-				await Bun.sleep(100);
+		// This is a real assertion, not a warning: the run's teardown must stop the
+		// relay reader too, so a reader that is STILL running after the signal fails
+		// the test. The bounded poll allows for a process mid-exit; a live reader at
+		// the deadline is a teardown defect. (A killed MSYS process stops answering
+		// kill -0, so a surviving answer means it is genuinely still running.)
+		expect(
+			readerPid,
+			'the relay reader must have been observed',
+		).not.toBeNull();
+		let readerDead = false;
+		const readerDeadline = Date.now() + 10_000;
+		while (Date.now() < readerDeadline) {
+			if (!pidAliveBash(readerPid as number)) {
+				readerDead = true;
+				break;
 			}
-			if (!readerDead)
-				console.warn(
-					`[signal-test] reader pid ${readerPid} still answers kill -0 after teardown (zombie or not reaped)`,
-				);
+			await Bun.sleep(100);
 		}
+		expect(readerDead, "the run's teardown must stop the relay reader").toBe(
+			true,
+		);
 		// The interrupted HEAD leg published no log.
 		expect(
 			fs.existsSync(path.join(worktree, TRACE_REL, 'repro', 'C1.head.log')),
