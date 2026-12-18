@@ -153,19 +153,29 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// is readable - BEFORE any assertion - and it is deliberately NOT
 		// terminated by the test: it must still be alive when the signal
 		// arrives, so the run's own teardown is what stops it.
-		// The signal lands while the check is still running and BEFORE the
-		// relay's grace period expires, so it is the SIGNAL that stops the
-		// check's tree - not the ordinary capture teardown.
-		await Bun.sleep(2_000);
-		const descendantPid = registerDescendantFrom(descendantPidFile);
-		// The reader's PID is captured BEFORE the signal, so its death can be
-		// asserted rather than inferred from a file that cleanup may remove.
-		const readerPid = readReaderPid(tmpRoot);
-		expect(readerPid, 'the relay must have started its reader').not.toBeNull();
+		//
+		// The head leg does not start instantly: the base leg runs first, then
+		// the head leg's relay rendezvouses on the FIFO and its check spawns the
+		// descendant. A fixed sleep races that startup. Instead the test POLLS
+		// for the precondition - the descendant exists (the head leg's
+		// `[ -d .git ]` branch ran) AND the relay's reader is up - so the signal
+		// is guaranteed to land while the head leg is genuinely running, well
+		// inside the head leg's 45s sleep.
+		const deadline = Date.now() + 45_000;
+		let descendantPid = Number.NaN;
+		let readerPid: number | null = null;
+		while (Date.now() < deadline) {
+			if (!Number.isFinite(descendantPid) && fs.existsSync(descendantPidFile))
+				descendantPid = registerDescendantFrom(descendantPidFile);
+			readerPid = readReaderPid(tmpRoot);
+			if (Number.isFinite(descendantPid) && readerPid !== null) break;
+			await Bun.sleep(100);
+		}
 		expect(
 			Number.isFinite(descendantPid),
-			'the descendant PID must be readable',
+			'the head leg must spawn its descendant before the signal',
 		).toBe(true);
+		expect(readerPid, 'the relay must have started its reader').not.toBeNull();
 		// The descendant is on record from here on, whatever the run's own
 		// teardown does with it. (It may already have been stopped by the
 		// ordinary capture teardown - the runner stops the check's tree when
@@ -250,6 +260,10 @@ test('a check that times out with an inherited writer publishes an incomplete lo
 		],
 		{ TMPDIR: tmpRoot },
 	);
+	// The descendant this check left behind is registered IMMEDIATELY - the
+	// FIRST statement after the run, before any assertion - so the suite can
+	// stop it even if the runner did not.
+	registerDescendantFrom(descendantPidFile);
 
 	// A timeout is reported as a timeout, and the capture is not published as
 	// a complete log.

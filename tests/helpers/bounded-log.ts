@@ -54,14 +54,21 @@ export function cleanupFixtures(): void {
 	fixtureDescendants.push(...survivors);
 	const remaining: string[] = [];
 	for (const root of fixtureRoots) {
-		try {
-			fs.rmSync(root, { recursive: true, force: true });
-			// The path is forgotten only once it is gone.
-			if (!fs.existsSync(root)) continue;
-			remaining.push(root);
-		} catch {
-			remaining.push(root);
+		// A just-killed run can still hold the fixture for a moment on Windows
+		// (a process handle that has not been reaped yet), so removal is
+		// retried with a bounded backoff before the path is declared a
+		// leftover. The path is forgotten only once it is actually gone.
+		let removed = false;
+		for (let attempt = 0; attempt < 20 && !removed; attempt++) {
+			try {
+				fs.rmSync(root, { recursive: true, force: true });
+				removed = !fs.existsSync(root);
+			} catch {
+				removed = false;
+			}
+			if (!removed) Bun.sleepSync(100);
 		}
+		if (!removed) remaining.push(root);
 	}
 	fixtureRoots.length = 0;
 	fixtureRoots.push(...remaining);
@@ -405,9 +412,11 @@ import { expect } from 'bun:test';
  * A check that sleeps only in the HEAD leg.
  *
  * The acceptance runner runs the base leg in a disposable worktree and the
- * head leg in the repository itself, so the check can tell them apart by its
- * working directory. The base leg then finishes quickly - the run reaches the
- * head leg - while the head leg is still running when a signal arrives.
+ * head leg in the repository itself. A linked worktree has `.git` as a FILE,
+ * the repository itself has it as a DIRECTORY, so the check uses that
+ * structural difference to tell the legs apart on every platform. The base
+ * leg then finishes quickly - the run reaches the head leg - while the head
+ * leg is still running when a signal arrives.
  */
 export function repoWithHeadLegSleep(
 	descendantPidFile: string,
@@ -423,13 +432,18 @@ export function repoWithHeadLegSleep(
 		probe,
 		[
 			'#!/usr/bin/env bash',
-			`( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
 			'echo "CHILD-EXIT=0"',
-			'case "$PWD" in',
-			'*/gitworktree/main)',
+			'# The descendant (and the long sleep) belong to the HEAD leg only.',
+			'# The base leg runs in a disposable worktree created by `git worktree`,',
+			'# where .git is a FILE; the head leg runs in this repository, where',
+			'# .git is a DIRECTORY. That is the structural difference between the',
+			'# two legs, so the check can tell them apart on every platform without',
+			'# comparing paths. The base leg finishes quickly and the run reaches',
+			'# the head leg, which is still running when the signal arrives.',
+			'if [ -d .git ]; then',
+			`\t( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
 			`\tsleep ${sleepSeconds}`,
-			'\t;;',
-			'esac',
+			'fi',
 			'exit 0',
 			'',
 		].join('\n'),
