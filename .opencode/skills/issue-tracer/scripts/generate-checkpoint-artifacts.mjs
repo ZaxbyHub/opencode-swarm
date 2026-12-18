@@ -83,7 +83,7 @@ function expectPatternIsPortable(pattern) {
 	return !/\[\[:|\(\?=|\(\?!|\(\?<[=!]/.test(pattern);
 }
 
-function premiseOnlyProbe(source) {
+function premiseOnlyProbe(source, testFile) {
 	const lines = [];
 	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
 	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
@@ -96,30 +96,38 @@ function premiseOnlyProbe(source) {
 		negated: m[2] !== undefined,
 		matcher: m[3],
 		arg: m[4].trim(),
+		index: m.index,
 	}));
 	const premises = assertions.slice(0, -1);
-	for (const { target, negated, matcher, arg } of premises) {
+	for (const { target, negated, matcher, arg, index } of premises) {
 		// A negated assertion (.not) inverts the diagnostic, which this probe cannot
 		// model, so fail closed rather than silently treating it as safe.
 		if (negated) return { probe: lines.join('\n'), ambiguous: true };
 		// Bun renders a failed assertion as "error: expect(received).<matcher>(expected)"
-		// then "Expected: <value>" then "Received: <value>". Emit all three so a
-		// matcher-based oracle (e.g. --expect 'toBe'), a Received-based oracle — including
-		// an equivalent regex spelling such as Receiv[e]d:.* — and an Expected-based oracle
-		// are all accounted for. The Received value is the premise target's bound literal;
-		// if it cannot be resolved, or the expected argument is not a representable literal,
-		// fail closed.
+		// then "Expected: <value>" then "Received: <value>" then a stack-location line
+		// "at <anonymous> (<file>:<line>:<col>)". Emit all four so a matcher-based oracle
+		// (e.g. --expect 'toBe'), a Received-based oracle — including an equivalent regex
+		// spelling such as Receiv[e]d:.* — an Expected-based oracle, and a stack-location
+		// oracle (e.g. 'at <anonymous>' or the file:line:col) are all accounted for. The
+		// Received value is the premise target's bound literal; if it cannot be resolved,
+		// or the expected argument is not a representable literal, fail closed.
 		const received = receivedValueFor(source, target);
 		if (received === null) return { probe: lines.join('\n'), ambiguous: true };
+		const before = source.slice(0, index);
+		const line = before.split('\n').length;
+		const col = index - before.lastIndexOf('\n');
+		const stack = `at <anonymous> (${testFile}:${line}:${col})`;
 		const str = arg.match(/^(['"`])((?:\\.|(?!\1).)*)\1$/);
 		if (str) {
 			lines.push(`error: expect(received).${matcher}(expected)`);
 			lines.push(`Expected: "${str[2]}"`);
 			lines.push(`Received: "${received}"`);
+			lines.push(stack);
 		} else if (/^(true|false|null|-?\d+(?:\.\d+)?)$/.test(arg)) {
 			lines.push(`error: expect(received).${matcher}(expected)`);
 			lines.push(`Expected: ${arg}`);
 			lines.push(`Received: "${received}"`);
+			lines.push(stack);
 		} else {
 			return { probe: lines.join('\n'), ambiguous: true };
 		}
@@ -164,7 +172,7 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 			}
 			throw error;
 		}
-		const { probe, ambiguous } = premiseOnlyProbe(source);
+		const { probe, ambiguous } = premiseOnlyProbe(source, file);
 		if (ambiguous) {
 			throw new Error(
 				`DISCRIMINATING check ${id}: test file ${file} contains an assertion the premise probe cannot represent; anchor the frozen --expect on the target assertion's own diagnostic`,

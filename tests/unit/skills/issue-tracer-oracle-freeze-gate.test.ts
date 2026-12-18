@@ -391,3 +391,12 @@ test('AC6: the freeze gate rejects a matcher-text oracle', () => {
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('satisfied by a premise failure');
 }, 90_000);
+
+test('AC6: the freeze gate rejects a stack-location oracle', () => {
+	// The real Bun premise diagnostic also carries a stack-location line
+	// "at <anonymous> (<file>:<line>:<col>)"; an oracle matching it must be rejected.
+	// The probe now emits that stack line for each premise.
+	const result = runGenerator('at <anonymous>', TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
