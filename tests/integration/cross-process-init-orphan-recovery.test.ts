@@ -59,7 +59,9 @@ async function runGit(
 		env: {
 			...process.env,
 			LC_ALL: 'C',
-			GIT_CONFIG_GLOBAL: os.devNull,
+			// A missing ordinary file isolates Git on both platforms; Git for
+			// Windows rejects Node's device-path form of NUL as a config file.
+			GIT_CONFIG_GLOBAL: path.join(cwd, '__no_global_gitconfig__'),
 			GIT_CONFIG_NOSYSTEM: '1',
 		},
 	});

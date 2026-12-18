@@ -24,7 +24,10 @@
  * /[opencode-swarm] running v/ banner, an agent.updated/command.updated
  * event line, .swarm/ materialization); exitCode alone NEVER fails — an
  * AUTH-ERROR exit (1) with full evidence passes, because every evidence
- * condition is auth-free by design (CI has no model auth).
+ * condition is auth-free by design (CI has no model auth). The optional
+ * `loopback` input (OPENCODE_SWARM_LOOPBACK_HOST_SMOKE=1) ADDS prompt,
+ * reply and native-exit-0 checks on top of that evidence; it never
+ * replaces it.
  */
 
 import { describe, expect, test } from 'bun:test';
@@ -102,6 +105,95 @@ describe('repro-2910-v2-host classifyHostRun decision rules', () => {
 		const verdict = classifyHostRun({ ...FULL_INPUT });
 		expect(verdict.pass).toBe(true);
 		expect(verdict.reasons).toEqual([]);
+	});
+
+	test('loopback fixture with a prompt reply and native exit 0 PASSES', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: {
+				promptRequests: 2,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(verdict.pass).toBe(true);
+		expect(verdict.reasons).toEqual([]);
+	});
+
+	test('loopback fixture without the requested prompt FAILS even with a reply', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: {
+				promptRequests: 0,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toContain(
+			'loopback model did not receive the test prompt',
+		);
+	});
+
+	test('loopback fixture without its distinctive reply FAILS', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: { promptRequests: 1, response: '', exitCode: 0 },
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toContain(
+			'loopback model reply missing from CLI stdout',
+		);
+	});
+
+	test('loopback fixture with a timeout FAILS even with a zero exit', () => {
+		const result = classifyHostRun({
+			timedOut: true,
+			exitCode: 0,
+			output: '',
+			swarmDirExists: true,
+			loopback: {
+				promptRequests: 1,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(result.pass).toBe(false);
+		expect(result.reasons).toContain('loopback model host timed out');
+	});
+
+	test('loopback reply without plugin-load evidence FAILS (loopback adds, never replaces)', () => {
+		const verdict = classifyHostRun({
+			timedOut: false,
+			exitCode: 0,
+			output: '',
+			swarmDirExists: false,
+			loopback: {
+				promptRequests: 1,
+				response: 'loopback-probe-accepted',
+				exitCode: 0,
+			},
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toEqual([
+			'no `loading plugin` line naming local-v2-smoke.js in the host output',
+			'no /[opencode-swarm] running v/ banner in the host output',
+			'no agent.updated or command.updated event line in the host output',
+			'.swarm/ not materialized under the project dir',
+		]);
+	});
+
+	test('loopback fixture with a nonzero native exit FAILS', () => {
+		const verdict = classifyHostRun({
+			...FULL_INPUT,
+			loopback: {
+				promptRequests: 1,
+				response: 'loopback-probe-accepted',
+				exitCode: 1,
+			},
+		});
+		expect(verdict.pass).toBe(false);
+		expect(verdict.reasons).toContain('loopback model host exited nonzero: 1');
 	});
 
 	test('main() is entry-guarded: importing the script is inert under both node and bun', () => {

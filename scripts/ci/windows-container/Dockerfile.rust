@@ -1,0 +1,11 @@
+# escape=`
+FROM mcr.microsoft.com/windows/servercore@sha256:0b20e2a69f6596cccca3921b52c6d7c3590fe462885b33c9b2e65f5205357764
+COPY tools/ C:/swarm-tools/
+ENV PATH="C:\swarm-tools\rust\bin;C:\swarm-tools\msvc-bin;C:\Windows\System32;C:\Windows;C:\Windows\System32\WindowsPowerShell\v1.0"
+ENV LIB="C:\swarm-tools\msvc-lib;C:\swarm-tools\sdk-um;C:\swarm-tools\sdk-ucrt"
+ENV CARGO_HOME="C:\Users\ContainerUser\.cargo" CARGO_TERM_COLOR=never RUSTFLAGS="-C target-feature=+crt-static -C linker=C:/swarm-tools/msvc-bin/link.exe"
+WORKDIR C:/runner
+COPY source/ ./
+RUN powershell.exe -NoLogo -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; & icacls.exe C:\runner /grant '*S-1-5-93-2-2:(OI)(CI)M' /T /Q; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"
+USER ContainerUser
+RUN rustc --version --verbose && cargo build --locked --release

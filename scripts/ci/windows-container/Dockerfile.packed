@@ -1,0 +1,4 @@
+# escape=`
+FROM swarm-ci-packed-builder:local AS rust-build
+FROM swarm-ci-win:local
+COPY --from=rust-build C:/runner/target/release/swarm-sandbox-runner.exe C:/swarm/binaries/win32-x64/swarm-sandbox-runner.exe

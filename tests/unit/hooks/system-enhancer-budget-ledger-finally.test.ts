@@ -77,14 +77,6 @@ mock.module('../../../src/hooks/extractors.js', () => ({
 	},
 }));
 
-function createRelativeTempDir(): string {
-	const baseDir = 'tmp';
-	if (!fs.existsSync(baseDir)) {
-		fs.mkdirSync(baseDir, { recursive: true });
-	}
-	return fs.mkdtempSync(path.join(baseDir, 'system-enhancer-ledger-finally-'));
-}
-
 // Loaded lazily via `require` (after the `mock.module` registration above
 // has already run at module-evaluation time) so the mocked extractors
 // module is guaranteed to be in place. Mirrors the pattern used in
@@ -119,7 +111,8 @@ describe('system-enhancer budget ledger — unconditional write on mid-turn thro
 	const sessionID = 'fr004-ledger-finally-session';
 
 	beforeEach(() => {
-		tempDir = createRelativeTempDir();
+		if (!cwdSandbox) throw new Error('Missing cwd sandbox');
+		tempDir = fs.mkdtempSync(path.join(cwdSandbox.cwd, 'worktree-'));
 		const swarmDir = path.join(tempDir, '.swarm');
 		fs.mkdirSync(swarmDir, { recursive: true });
 		fs.writeFileSync(path.join(swarmDir, 'plan.json'), PLAN_JSON);

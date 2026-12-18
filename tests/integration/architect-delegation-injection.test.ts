@@ -17,6 +17,7 @@ import * as path from 'node:path';
 import { injectDelegateDirectivesBefore } from '../../src/hooks/delegate-directive-injection.js';
 import { DELEGATE_DIRECTIVE_BLOCK_TAG } from '../../src/hooks/knowledge-injector.js';
 import type { KnowledgeConfig } from '../../src/hooks/knowledge-types.js';
+import { safeRmRecursive } from '../helpers/safe-test-dir.js';
 import { canonicalMkdtemp } from '../helpers/tmpdir';
 
 const CONFIG: KnowledgeConfig = {
@@ -131,7 +132,7 @@ describe('injectDelegateDirectivesBefore (architect → coder)', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(dir, { recursive: true, force: true });
+		safeRmRecursive(dir);
 	});
 
 	it('prepends the delegate directive block to the coder prompt', async () => {

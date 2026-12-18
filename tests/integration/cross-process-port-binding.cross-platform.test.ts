@@ -92,6 +92,10 @@ function waitForChildReady(
 		}, timeoutMs);
 
 		let stdoutData = '';
+		let stderrData = '';
+		child.stderr?.on('data', (chunk: Buffer) => {
+			stderrData = (stderrData + chunk.toString()).slice(-512);
+		});
 		child.stdout?.on('data', (chunk: Buffer) => {
 			stdoutData += chunk.toString();
 			const match = stdoutData.match(/ready:(\d+)/);
@@ -101,10 +105,14 @@ function waitForChildReady(
 			}
 		});
 
-		child.on('exit', (code) => {
+		child.on('close', (code) => {
 			clearTimeout(timeout);
 			if (!stdoutData.match(/ready:\d+/)) {
-				reject(new Error(`Child exited before emitting ready: code=${code}`));
+				reject(
+					new Error(
+						`Child exited before emitting ready: code=${code}; ${stderrData.trim()}`,
+					),
+				);
 			}
 		});
 	});
@@ -214,23 +222,24 @@ describe('SC-131: Profile works on each OS', () => {
 	});
 
 	test('high ports (>1024) are bindable on all platforms', async () => {
-		// Ports above 1024 don't require elevated privileges on any platform
+		// Use explicit high ports below the default Windows dynamic range
+		// (49152–65535), where HNS can reserve ports on hosted container VMs.
 		const { child: child0, resultFile: resultFile0 } = spawnPortBinder(
-			49152,
+			18080,
 			tmpDir,
 		);
 		spawnedChildren.push(child0);
 		const boundPort0 = await waitForChildReady(child0, resultFile0);
 
 		const { child: child1, resultFile: resultFile1 } = spawnPortBinder(
-			49153,
+			18081,
 			tmpDir,
 		);
 		spawnedChildren.push(child1);
 		const boundPort1 = await waitForChildReady(child1, resultFile1);
 
-		expect(boundPort0).toBe(49152);
-		expect(boundPort1).toBe(49153);
+		expect(boundPort0).toBe(18080);
+		expect(boundPort1).toBe(18081);
 		expect(child0.exitCode).toBeNull();
 		expect(child1.exitCode).toBeNull();
 	});
