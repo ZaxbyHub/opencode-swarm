@@ -632,12 +632,17 @@ run_one() {
   fifo="$relay_dir/relay.fifo"
   REPRO_RELAY_DIR="$relay_dir"
   REPRO_RELAY_PID=""
-  REPRO_RELAY_ARTIFACTS="$temp"
   REPRO_RELAY_DIR_ARTIFACTS="$relay_dir"
   # The log is opened and validated BEFORE the child runs, so an unsafe log
   # path fails closed without executing the check. The relay writes through
   # this descriptor; the child never inherits it.
+  #
+  # Ownership of the temporary log is established by the CREATION: the path
+  # is registered for removal only once this run has created it. A path that
+  # already existed and could not be opened is not this run's file and must
+  # survive untouched.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
+  REPRO_RELAY_ARTIFACTS="$temp"
   # The child's output is carried by a FIFO so the relay can bound it while
   # the child runs. Without one the log would be written unbounded, so fail
   # closed instead of producing an unbounded artifact.
@@ -676,12 +681,18 @@ run_one() {
     if command -v setsid >/dev/null 2>&1; then
       ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
     else
+      # Without setsid, job control gives the check its own process group,
+      # so the teardown can still stop the whole tree.
+      set -m
       ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+      set +m
     fi
     child_pid=$!
     REPRO_CHECK_PID="$child_pid"
     wait "$child_pid" || status=$?
-    REPRO_CHECK_PID=""
+    # The check's group stays on record until the capture is over: a
+    # descendant that inherited the output is still part of the tree the
+    # runner owns, and the teardown stops it.
   else
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
@@ -738,6 +749,15 @@ run_one() {
   wait "$relay_pid" 2>/dev/null || relay_done=$?
   REPRO_RELAY_PID=""
   close_exclusive_target
+  # The check's process group is stopped here: the check itself has finished,
+  # but a descendant that inherited the output may still be running and still
+  # holds the FIFO's write end. The runner owns that tree.
+  if [ -n "${REPRO_CHECK_PID:-}" ]; then
+    kill -TERM -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -TERM "$REPRO_CHECK_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
+    REPRO_CHECK_PID=""
+  fi
   # Only a clean end of file is a complete capture. A relay that failed or
   # had to be stopped captured an unknown prefix of the output, and publishing
   # that as a complete log would present partial evidence as if it were whole.
