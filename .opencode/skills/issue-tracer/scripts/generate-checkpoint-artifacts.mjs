@@ -57,13 +57,20 @@ function premiseOnlyProbe(source) {
 	const lines = [];
 	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
 	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
-	// Capture every expect(...).<matcher>(<arg>) assertion in source order with its
-	// raw argument. The target assertion is the last one; every earlier assertion is
-	// a potential premise whose failure alone must not satisfy the frozen expect.
-	const assertionPattern = /expect\([\s\S]*?\)\s*\.\s*(\w+)\s*\(([\s\S]*?)\)/g;
-	const assertions = [...source.matchAll(assertionPattern)].map((m) => ({ arg: m[2].trim() }));
+	// Capture every expect(...)[.not].<matcher>(<arg>) assertion in source order with
+	// its raw argument and negation flag. The target assertion is the last one; every
+	// earlier assertion is a potential premise whose failure alone must not satisfy the
+	// frozen expect.
+	const assertionPattern = /expect\([\s\S]*?\)\s*\.\s*(not\s*\.\s*)?(\w+)\s*\(([\s\S]*?)\)/g;
+	const assertions = [...source.matchAll(assertionPattern)].map((m) => ({
+		negated: m[1] !== undefined,
+		arg: m[3].trim(),
+	}));
 	const premises = assertions.slice(0, -1);
-	for (const { arg } of premises) {
+	for (const { negated, arg } of premises) {
+		// A negated assertion (.not) inverts the diagnostic, which this probe cannot
+		// model, so fail closed rather than silently treating it as safe.
+		if (negated) return { probe: lines.join('\n'), ambiguous: true };
 		// Bun renders a failed assertion as "error:" then "Expected: <value>" then
 		// "Received: <value>". String literals carry their quotes; simple literals are
 		// bare. Anything else cannot be represented reliably, so fail closed.
@@ -91,6 +98,11 @@ function expectSatisfiedBy(expectPattern, log) {
 
 function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot) {
 	if (!repoRoot || expectPattern === '-' || !expectPattern) return;
+	if (/Received/.test(expectPattern)) {
+		throw new Error(
+			`DISCRIMINATING check ${id}: frozen --expect references a Received diagnostic the synthetic premise probe cannot model; anchor it on the target assertion's Expected diagnostic`,
+		);
+	}
 	for (const [file] of files) {
 		let source;
 		try {

@@ -88,6 +88,20 @@ test('GT: ambiguous premise', () => {
 });
 `;
 
+/**
+ * A synthetic DISCRIMINATING test whose premise is a negated assertion
+ * (.not.toBe). The probe cannot model a negated diagnostic, so the gate must
+ * fail closed rather than silently admitting.
+ */
+const NEGATED_PREMISE_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: negated premise', () => {
+	const observed = 'broken';
+	expect(observed).not.toBe('other');
+	expect(observed).toBe('target');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -185,4 +199,16 @@ test('AC6: the freeze gate fails closed on an unrepresentable premise', () => {
 	const result = runGenerator('target', AMBIGUOUS_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a negated premise assertion', () => {
+	const result = runGenerator('target', NEGATED_PREMISE_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('cannot represent');
+}, 90_000);
+
+test('AC6: the freeze gate fails closed on a Received-based oracle', () => {
+	const result = runGenerator('Received:.*broken', TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('Received diagnostic');
 }, 90_000);
