@@ -47,6 +47,12 @@ recovery view refresh).
 - If `update_task_status(completed)` reconciles and the same call is then
   refused later (for example by scope or the plan check), the durable
   `tests_run` stays. It is accurate and idempotent, and later calls reuse it.
+- With `review_routing.enforce_receipts: false` (the rollback setting), the
+  `reviewer_run` reconciliation never runs. In that mode a background Stage-B
+  completion on a task with an incomplete review route receipt can still stop
+  at `reviewer_run`: the background path checks route completeness without
+  checking that setting, while the foreground delegation gate skips the check
+  when enforcement is off. This behaviour is unchanged by this release.
 
 ## Why
 
@@ -165,3 +171,10 @@ Each of these behaves as it did before this release.
 - A clean empty lane claimed by a same-task re-dispatch on the default `merge`
   landing does not settle through the claim: each claim fails with "No
   parsable incoming paths", releases the claim and keeps the lane.
+- A failed merge-back with recorded provenance publishes a worktree recovery
+  authority for the lane. When coder settlement recovery later settles that
+  lane and removes it (for example a clean empty lane on the default `merge`
+  landing), nothing retires the authority: it stays `preserved`, and
+  `/swarm epic start` keeps refusing with "preserved/claimed worktree recovery
+  lane(s)". Only a successful merge through a recovery claim finalizes an
+  authority.
