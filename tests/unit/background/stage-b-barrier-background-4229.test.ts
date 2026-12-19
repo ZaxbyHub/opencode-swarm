@@ -12,8 +12,11 @@
  *    the test engineer settles. Only the durable fallback can advance the live
  *    view; at base it stays at pre_check_passed.
  */
+
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { _test_exports } from '../../../src/background/stage-b-gates';
+import { taskEvidencePath } from '../../../src/evidence/task-file';
 import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,
@@ -121,6 +124,27 @@ describe('#4229 background barrier: generation-bound durable fallback', () => {
 		expect(liveState4229()).toBe('pre_check_passed');
 
 		applyTestEngineer(directory, 'bg4229-unbound-te', -1);
+
+		expect(liveState4229()).toBe('pre_check_passed');
+	});
+
+	// The schema marker is enforced when the evidence is parsed
+	// (TaskWorkflowMetadataSchema), so an unmarked record is unreadable and the
+	// durable fallback sees no workflow at all.
+	test('a same-generation durable tests_run without the schema marker is not proof', async () => {
+		const directory = fixture!.directory;
+		await ensureSessionDrained(HEAD, directory);
+		await seedDurableGeneration2TestsRun(directory);
+		const path = taskEvidencePath(directory, TASK);
+		const raw = JSON.parse(readFileSync(path, 'utf-8'));
+		delete raw.workflow.schema;
+		writeFileSync(path, JSON.stringify(raw));
+		expect(
+			getTaskWorkflowSnapshot(await readTaskEvidence(directory, TASK))
+				.authoritative,
+		).toBe(false);
+
+		applyTestEngineer(directory, 'bg4229-unmarked-te', 2);
 
 		expect(liveState4229()).toBe('pre_check_passed');
 	});

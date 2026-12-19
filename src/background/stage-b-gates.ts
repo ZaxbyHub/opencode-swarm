@@ -2073,12 +2073,10 @@ function applyStageBStateCompletion(
 				routeComplete,
 				agent,
 				testEngineerExempt,
-				// Only authoritative (schema-marked) durable workflow metadata
-				// counts, matching every other durable workflow reader.
-				durableWorkflow: (() => {
-					const snapshot = getTaskWorkflowSnapshot(durableEvidence);
-					return snapshot.authoritative ? snapshot : null;
-				})(),
+				// Only schema-marked workflow metadata reaches here: parseTaskEvidence
+				// rejects a workflow without TASK_WORKFLOW_SCHEMA_MARKER, so an
+				// unmarked record reads as null (no durable fallback).
+				durableWorkflow: durableEvidence?.workflow ?? null,
 				// -1 and undefined are the unbound generation (a direct caller
 				// with no launch generation): the durable fallback fails closed.
 				expectedGeneration:
