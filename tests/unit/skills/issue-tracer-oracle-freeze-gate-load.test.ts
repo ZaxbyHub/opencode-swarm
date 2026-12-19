@@ -8,7 +8,7 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
  * Non-frozen sibling of issue-tracer-oracle-freeze-gate.test.ts. These witnesses
- * pin two freeze-gate branches that the frozen C6 spec does not reach, so they
+ * pin three freeze-gate branches that the frozen C6 spec does not reach, so they
  * live here and C6 needs no further AMEND:
  *
  * - FC-12: the load-failure fail-closed branch. When the base worktree cannot
