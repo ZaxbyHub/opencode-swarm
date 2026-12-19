@@ -2558,10 +2558,10 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/workflow/coder-settlement.ts', 'src/workflow/task-repair.ts'],
 		writerCitations: [
-			'src/workflow/coder-settlement.ts:777 writeWal — per-task lock (withSettlementLock), atomic, state machine DISPATCHED→PREPARED→COMMITTED/ABORTED; MAX_LIVE_DISPATCHES 512 in-process (:77)',
+			'src/workflow/coder-settlement.ts:778 writeWal — per-task lock (withSettlementLock), atomic, state machine DISPATCHED→PREPARED→COMMITTED/ABORTED; MAX_LIVE_DISPATCHES 512 in-process (:78)',
 			'src/workflow/task-repair.ts:161 writeWal — plan-lock-scoped recovery, verified audit append (:165-209)',
 		],
-		readerCitations: ['coder-settlement.ts:747 readWal / task-repair.ts:154 readWal — single-file per task'],
+		readerCitations: ['coder-settlement.ts:748 readWal / task-repair.ts:154 readWal — single-file per task'],
 		schemaVersion: 'WAL state machines',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
