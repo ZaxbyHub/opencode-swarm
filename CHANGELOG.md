@@ -1,5 +1,21 @@
 # Changelog
 
+## [7.207.19](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.18...v7.207.19) (2026-12-19)
+
+
+### Bug Fixes
+
+* **4186:** bounded fail-closed redesign of census/resolver (review R8 R17/R18/R19/R20) ([cada88c](https://github.com/ZaxbyHub/opencode-swarm/commit/cada88c4b4173963d06ee99c431934f122cfc938))
+* **4186:** close default-plus-namespace scan and unknown-join corpus gaps (review R4 R8/R9) ([d8f4c56](https://github.com/ZaxbyHub/opencode-swarm/commit/d8f4c5609ff432ea7f3634518904844023422dda))
+* **4186:** close fail-open closure, scan, and corpus-identity gaps (review R3 R6/R7/R2) ([67d353b](https://github.com/ZaxbyHub/opencode-swarm/commit/67d353bffc58dace0f3b2f58386ef83cd377627c))
+* **4186:** fail closed on conditional corpus paths, opaque maps, and non-declaration parser refs (review R6 R12/R13/R14) ([2b6047f](https://github.com/ZaxbyHub/opencode-swarm/commit/2b6047f91a049f7649fefe7c0fe1ce1136d1744d))
+* **4186:** fail closed on direct-basename reads, function-local aliases, reassigned parameters (review R9 R21/R22/R23) ([f001c25](https://github.com/ZaxbyHub/opencode-swarm/commit/f001c25e112a08a5cfe87f5c53d2a9c7c3d75ed9))
+* **4186:** fail closed on escaping corpus composition and template-literal parser refs (review R7 R15/R16) ([5bdada9](https://github.com/ZaxbyHub/opencode-swarm/commit/5bdada9ba8f7be644b52f5ad054694faedc69562))
+* **4186:** fail closed on mutable module-name initializers and destructuring reassignment (review R11 R25/R26) ([899cfb8](https://github.com/ZaxbyHub/opencode-swarm/commit/899cfb84ef976c34d8a04eaa38d4b15613741ae0))
+* **4186:** fail closed on unknown path components and per-file import census (review R5 R9/R10/R11) ([48a6287](https://github.com/ZaxbyHub/opencode-swarm/commit/48a6287620bb3d19892f54a1e9d5de77d2613288))
+* **4186:** fail closed on unresolved parameter-alias dynamic loads and compound reassignment (review R10 R22/R24) ([27a2a2f](https://github.com/ZaxbyHub/opencode-swarm/commit/27a2a2fb3129263bbb643f7a347f25a9e97fee13))
+* **4186:** rebase onto main, route js-yaml bump through dep-bump channel ([550d08c](https://github.com/ZaxbyHub/opencode-swarm/commit/550d08c23e9cdd04682be14fc7c70583df46c2d9))
+
 ## [7.207.18](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.17...v7.207.18) (2026-12-18)
 
 
