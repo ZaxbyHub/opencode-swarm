@@ -120,8 +120,19 @@ schema changes.
   failed with `EMPTY_LANE_UNMERGED_WORK`, the claim is released, and the lane
   is kept. Before, cherry-pick, rebase, and `merge` with a commit landing
   reported the claimed lane merged, and its worktree was force-removed with
-  any changes or commits the recovery child had left there. This loss also
-  happened before #4217.
+  any tracked or staged changes, or commits, the recovery child had left
+  there. This loss also happened before #4217. Untracked files are still not
+  checked (see Known limits).
+- **A historical settlement no longer reports a false orphan commit.** For a
+  settlement that an earlier release self-healed to ABORTED, when the lane
+  added no commits (its recorded source is already on the target) but a
+  worktree at its lane path, or on its lane branch, now holds work (for
+  example a later dispatch of the same task), recovery reports
+  `HISTORICAL_SETTLEMENT_LANE_PATH_IN_USE` instead of
+  `RECOVERABLE_ORPHAN_COMMIT`. The report says there is nothing to apply,
+  keeps the backup ref, and leaves the WAL, the lane path and the lane branch
+  untouched. A later recovery pass releases the backup ref once that worktree
+  is clean. The report is advisory and blocks nothing.
 - **A clean empty lane on the default `merge` landing settles through
   recovery.** On the default landing (changes applied unstaged, no
   `commitLanding`), the first merge-back of a clean empty lane still fails with
@@ -130,8 +141,7 @@ schema changes.
 
 ### Known limits (#4217)
 
-Each of these behaves as it did before this release. The first three are
-lanes with commits, which are not checked for work outside the lane branch.
+Each of these behaves as it did before this release.
 
 - When the lane has commits and its auto-commit failed, only the committed
   work is merged. Changes left staged or unstaged in the lane worktree are not
@@ -144,6 +154,14 @@ lanes with commits, which are not checked for work outside the lane branch.
   lane worktree, and commits it adds to the lane branch, are not merged. The
   successful cleanup force-removes the worktree and can delete the lane
   branch.
+- When a resumed merge-back finds that the recorded source of a lane with
+  commits already landed, it reconciles as landed even if the lane branch has
+  moved on since the source was recorded. Commits added to the lane branch
+  after that point are not merged, and the successful cleanup can remove them
+  with the lane.
+- The empty-lane check reads `git status --untracked-files=no`, so untracked
+  files are never checked. Untracked files that a recovery child leaves in a
+  claimed empty lane are removed with the lane by the successful cleanup.
 - A clean empty lane claimed by a same-task re-dispatch on the default `merge`
   landing does not settle through the claim: each claim fails with "No
   parsable incoming paths", releases the claim and keeps the lane.

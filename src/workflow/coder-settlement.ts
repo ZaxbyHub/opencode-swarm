@@ -1732,8 +1732,9 @@ function shouldEmitHistoricalOrphanAdvisory(key: string): boolean {
  * uncertainty or an occupied backup ref while preserving) still throw: work
  * that cannot be proven safe is never silently dropped.
  *
- * Returns 'orphan' when the retained source is reported (callers must leave
- * the terminal WAL untouched), 'none' otherwise.
+ * Returns 'orphan' when the retained source is reported, or when the source
+ * is already on the target but its lane path is in use by later work (#4217
+ * follow-up; callers must leave the terminal WAL untouched), 'none' otherwise.
  */
 async function preserveHistoricalSelfHealedSource(
 	directory: string,
@@ -1752,14 +1753,31 @@ async function preserveHistoricalSelfHealedSource(
 	const source = wal.mergeProvenance.sourceHead;
 	const backup = await preserveSettlementSource(directory, source);
 	// #4217 follow-up: the self-healed lane directory is gone, so its path key
-	// is absent; if a directory has since reappeared there, the stricter
-	// path-keyed answer keeps the backup ref and reports the orphan.
+	// is absent unless a directory has since reappeared there.
 	const landed = await reconcileLandedMerge(directory, wal.mergeProvenance, {
 		laneWorktreePath: wal.worktree?.worktreePath,
 	});
 	if (landed.landed && landed.method !== 'worktree-match') {
 		await releaseSettlementSource(directory, source);
 		return 'none';
+	}
+	if (!landed.landed && landed.error?.startsWith(EMPTY_LANE_UNMERGED_WORK)) {
+		// The empty-lane gate runs only after the source proved reachable from
+		// HEAD, so the source is already on the target and there is nothing to
+		// apply. The lane path (or a worktree on the lane branch) is in use by
+		// later work, so keep the backup ref, leave the WAL and that directory
+		// untouched, and say exactly that. A later pass releases the ref once the
+		// path is free.
+		if (
+			shouldEmitHistoricalOrphanAdvisory(
+				`${canonicalRootKeyFresh(directory)}\0${wal.taskId}\0${source}\0lane-in-use`,
+			)
+		) {
+			const message = `HISTORICAL_SETTLEMENT_LANE_PATH_IN_USE: historical aborted task ${wal.taskId} source ${source} is already on the target, so there is nothing to apply. Its backup ref ${backup} is kept, and its lane path "${wal.worktree?.worktreePath ?? '(unknown)'}" and lane branch "${wal.mergeProvenance.branchName}" are left untouched, because a worktree there could not be confirmed free of uncommitted work (it may belong to a later dispatch of this task). Once it is free, a later recovery pass releases the backup ref. The settlement remains ABORTED. This report is advisory: task status, dispatch and close are not blocked by it.`;
+			logger.criticalWarn(message);
+			advisoryWarn(message);
+		}
+		return 'orphan';
 	}
 	if (
 		shouldEmitHistoricalOrphanAdvisory(

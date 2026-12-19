@@ -15,6 +15,7 @@ import {
 	type MergeOperationProvenance,
 	mergeLaneBranch,
 	reconcileLandedMerge,
+	recoverMergeBackFromImmutableCoordinates,
 } from '../../../src/worktree/merge';
 import {
 	cleanupLaneFixtures4217,
@@ -282,5 +283,55 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 			`could not determine whether moved lane branch "${f.branchName}" (${tip}) is on the target`,
 		);
 		expect(error).toContain(PROBE_ERROR_HINT);
+	});
+});
+
+describe('#4217 empty-lane guard of the immutable recovery primitive', () => {
+	test('a failed current-HEAD read fails closed before any landing or lane probe', async () => {
+		const f = emptyLane('guard-head-error');
+		const base = git(f.root, 'rev-parse', 'HEAD');
+		// The two overlap snapshots read HEAD first; the guard's read is the
+		// third `rev-parse --verify HEAD^0`.
+		let headReads = 0;
+		let callsAfterFailure = 0;
+		_internals.bunSpawn = ((cmd: string[], opts: never) => {
+			const args = cmd.slice(1);
+			if (headReads >= 3) callsAfterFailure += 1;
+			if (argvIs(args, ['rev-parse', '--verify', 'HEAD^0'])) {
+				headReads += 1;
+				if (headReads === 3) {
+					return {
+						exited: Promise.resolve(128),
+						stdout: new Response('').body,
+						stderr: new Response('fatal: forced failure').body,
+					};
+				}
+			}
+			return realBunSpawn(cmd as never, opts);
+		}) as typeof _internals.bunSpawn;
+
+		const result = await recoverMergeBackFromImmutableCoordinates(
+			f.root,
+			{
+				sourceBaseOid: base,
+				sourceHeadOid: base,
+				targetHeadOid: base,
+				strategy: 'cherry-pick',
+			},
+			{
+				emptyLaneGuard: {
+					branchName: f.branchName,
+					laneWorktreePath: f.worktreePath,
+				},
+			},
+		);
+
+		expect(headReads).toBe(3);
+		expect(result).toEqual({
+			error:
+				'Unable to verify current primary HEAD before the empty-lane check for overlap preflight',
+		});
+		// No lane probe, cherry-pick or other git call after the failed read.
+		expect(callsAfterFailure).toBe(0);
 	});
 });
