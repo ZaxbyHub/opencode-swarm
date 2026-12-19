@@ -93,14 +93,39 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 				`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
 			);
 		}
-		// Run the frozen test once so the gate checks the REAL premise-failure output,
-		// not a hand-built subset. Bun stops at the first assertion failure, so when the
-		// premise fails the captured output is the premise failure (the target never runs).
-		// A passing run has no failure for the expect to satisfy, so only a failing run
-		// can make a premise-satisfiable oracle vacuously true. This covers every
-		// deterministic component of Bun's diagnostic — banner, file header, code frame,
-		// matcher-specific labels, Expected/Received, stack location and summary lines —
-		// and every target shape, because nothing is modelled by hand.
+		const source = readFileSync(testPath, 'utf8');
+		const lines = source.split('\n');
+		const expectIdxs = [];
+		for (let i = 0; i < lines.length; i += 1) {
+			if (lines[i].includes('expect(')) expectIdxs.push(i);
+		}
+		// R14: static structural check. Every premise is an assertion before the last
+		// (the target). Synthesize each premise's failure structure and reject when the
+		// frozen --expect is satisfied by it, so a currently-passing check is still gated
+		// and an earlier failing premise cannot mask a later premise-satisfiable one.
+		if (expectIdxs.length > 1) {
+			const targetIdx = expectIdxs[expectIdxs.length - 1];
+			for (const idx of expectIdxs) {
+				if (idx === targetIdx) continue;
+				const matcherMatch = lines[idx].match(/\.(\w+)\s*\(/);
+				const matcher = matcherMatch ? matcherMatch[1] : 'toBe';
+				const synthetic = `error: expect(received).${matcher}(expected)\n\nExpected: <premise>\nReceived: <premise>\n    at <anonymous> (${file}:1:1)\n`;
+				if (expectSatisfiedBy(expectPattern, synthetic)) {
+					throw new Error(
+						`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
+					);
+				}
+			}
+		}
+		// Run-based check: run the frozen test once so the gate checks the REAL
+		// premise-failure output, not a hand-built subset. Bun stops at the first
+		// assertion failure, so when the premise fails the captured output is the premise
+		// failure (the target never runs). A passing run has no failure for the expect to
+		// satisfy, so only a failing run can make a premise-satisfiable oracle vacuously
+		// true. This covers every deterministic component of Bun's diagnostic — banner,
+		// file header, code frame, matcher-specific labels, Expected/Received, stack
+		// location and summary lines — and every target shape, because nothing is modelled
+		// by hand.
 		const run = spawnSync('bun', ['test', testPath], {
 			cwd: repoRoot,
 			timeout: 60000,
@@ -115,22 +140,18 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		}
 		const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
 		if (run.status !== 0 && expectSatisfiedBy(expectPattern, output)) {
-			// The expect matches the failure output. Determine whether the failure
-			// is a premise (an assertion before the target) or the target itself.
-			// Re-run the test with the last assertion removed: if it still fails
-			// with the same expect, the failure was a premise, not the target.
-			const source = readFileSync(testPath, 'utf8');
-			const lines = source.split('\n');
-			let lastExpectIdx = -1;
-			for (let i = lines.length - 1; i >= 0; i -= 1) {
-				if (lines[i].includes('expect(')) { lastExpectIdx = i; break; }
-			}
+			// The expect matches the failure output. Determine whether the failure is a
+			// premise (an assertion before the target) or the target itself by re-running
+			// with the last assertion removed. Run the modified probe in an isolated copy
+			// so the frozen input is never rewritten in place (R26).
+			const lastExpectIdx = expectIdxs[expectIdxs.length - 1];
 			let premiseSatisfied = false;
 			if (lastExpectIdx >= 0) {
 				const modified = [...lines.slice(0, lastExpectIdx), ...lines.slice(lastExpectIdx + 1)].join('\n');
-				writeFileSync(testPath, modified);
+				const probePath = testPath.replace(/\.ts$/, '.freeze-probe.test.ts');
+				writeFileSync(probePath, modified);
 				try {
-					const run2 = spawnSync('bun', ['test', testPath], {
+					const run2 = spawnSync('bun', ['test', probePath], {
 						cwd: repoRoot,
 						timeout: 60000,
 						encoding: 'utf8',
@@ -140,7 +161,11 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 					const output2 = `${run2.stdout ?? ''}${run2.stderr ?? ''}`;
 					premiseSatisfied = run2.status !== 0 && expectSatisfiedBy(expectPattern, output2);
 				} finally {
-					writeFileSync(testPath, source);
+					try {
+						unlinkSync(probePath);
+					} catch {
+						/* best effort */
+					}
 				}
 			}
 			if (premiseSatisfied) {
