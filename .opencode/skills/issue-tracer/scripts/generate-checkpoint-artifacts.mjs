@@ -235,6 +235,24 @@ try {
 		}
 		check.files.set(file, blob);
 	}
+	// FC-6: the freeze gate is a freeze-time gate. Re-running it for a check the
+	// published manifest already froze identically is redundant, and wrong once the
+	// fix lands (a now-green DISCRIMINATING probe trips the fail-closed throw).
+	// Gate only checks this --publish adds or changes.
+	const frozenChecks = new Map();
+	const publishedManifest = join(trace, 'repro', 'checkpoint.manifest');
+	try {
+		for (const line of readFileSync(publishedManifest, 'utf8').split(/\r?\n/)) {
+			if (!line.trim() || line.startsWith('#')) continue;
+			const fields = line.split('\t');
+			if (fields.length !== 10) continue;
+			const [, , file, blob, , id, , expect, base] = fields;
+			if (!frozenChecks.has(id)) frozenChecks.set(id, { files: new Map(), expect, base });
+			frozenChecks.get(id).files.set(file, blob);
+		}
+	} catch {
+		// Published manifest absent or unreadable: gate every check (freeze-time behavior).
+	}
 	const portable = format === 3;
 	const runScript = portable ? 'bash -- "$script"' : 'bash "$script"';
 	const driver = [
@@ -281,7 +299,10 @@ try {
 		const classification = criterion?.classification ?? (table.length ? null : expect === '-' ? 'PRESERVING' : 'DISCRIMINATING');
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
 		if (classification === 'DISCRIMINATING' && mode !== '--verify') {
-			assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base);
+			const frozen = frozenChecks.get(id);
+			const unchanged = frozen !== undefined && frozen.expect === expect && frozen.base === base &&
+				frozen.files.size === files.size && [...files].every(([file, blob]) => frozen.files.get(file) === blob);
+			if (!unchanged) assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base);
 		}
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
 		if (classification !== 'NEW-SURFACE') {

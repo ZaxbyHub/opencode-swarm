@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
@@ -156,6 +157,8 @@ function runGenerator(
 	source: string = TARGET_TEST,
 	writeTestFile: boolean = true,
 	mode: string = '--publish',
+	publishedFromPrimary: boolean = false,
+	extraRows: string[] = [],
 ): RunResult {
 	const root = canonicalMkdtemp('oracle-freeze-gate-');
 	try {
@@ -167,16 +170,43 @@ function runGenerator(
 
 		const argv = `bun --smol test ./${TEST_REL} --timeout 120000`;
 		const candidate = path.join(root, 'candidate.manifest');
+		const primaryRow = `1\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC1\t${argv}\t${expectPattern}\t${BASE}\t-`;
+		const allRows = [primaryRow, ...extraRows];
 		fs.writeFileSync(
 			candidate,
-			`# issue-tracer checkpoint manifest v2 rows=1\n` +
-				`1\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC1\t${argv}\t${expectPattern}\t${BASE}\t-\n`,
+			`# issue-tracer checkpoint manifest v2 rows=${allRows.length}\n` +
+				allRows.join('\n') +
+				'\n',
 		);
+
+		// FC-6: freeze the primary row as the already-published manifest so the
+		// generator sees C1 as unchanged and must skip the freeze gate for it.
+		let publishedHash = '';
+		if (publishedFromPrimary) {
+			const published =
+				`# issue-tracer checkpoint manifest v2 rows=1\n` + primaryRow + '\n';
+			fs.writeFileSync(
+				path.join(traceDir, 'repro', 'checkpoint.manifest'),
+				published,
+			);
+			publishedHash = createHash('sha1')
+				.update(`blob ${Buffer.byteLength(published)}\0`)
+				.update(published)
+				.digest('hex');
+		}
 
 		// Empty stdin: the generator infers DISCRIMINATING for a non-'-' expect,
 		// exactly the classification the gate guards.
 		const result = Bun.spawnSync({
-			cmd: [process.execPath, GENERATOR, candidate, traceDir, SLUG, mode, ''],
+			cmd: [
+				process.execPath,
+				GENERATOR,
+				candidate,
+				traceDir,
+				SLUG,
+				mode,
+				publishedHash,
+			],
 			cwd: root,
 			stdin: 'ignore',
 			stdout: 'pipe',
@@ -321,4 +351,24 @@ test('AC6: the freeze gate fails closed when the frozen test file is missing', (
 	const result = runGenerator('fixed-and-verified', TARGET_TEST, false);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('is missing');
+}, 90_000);
+
+test('AC6: --publish skips the freeze gate for an unchanged DISCRIMINATING row (FC-6)', () => {
+	// A green (passing) test simulates the post-fix state of a DISCRIMINATING check:
+	// its probe now exits 0, so re-gating it would trip the fail-closed throw. The
+	// published manifest freezes C1 unchanged; the candidate appends a new PRESERVING
+	// row (C2). The gate must skip C1 (already frozen) and admit C2, exiting 0.
+	const greenSource = `import { expect, test } from 'bun:test';\n\ntest('GT: green post-fix', () => {\n\texpect(1).toBe(1);\n});\n`;
+	const extraRows = [
+		`2\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC2\tbun --smol test ./${TEST_REL} --timeout 120000\t-\t${BASE}\t-`,
+	];
+	const result = runGenerator(
+		'fixed-and-verified',
+		greenSource,
+		true,
+		'--publish',
+		true,
+		extraRows,
+	);
+	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
