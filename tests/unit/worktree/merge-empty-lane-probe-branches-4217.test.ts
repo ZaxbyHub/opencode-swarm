@@ -73,13 +73,26 @@ function provenance(
 	};
 }
 
-async function emptyCherryPick(f: LaneFixture): Promise<string> {
+/**
+ * The lane path as git records it. A temp root under an 8.3 short name
+ * (Windows CI: `RUNNER~1`) differs from git's long path; tests that stub
+ * `_internals.realpath` must start from the long form, as production
+ * `realpath` would.
+ */
+function longPath(p: string): string {
+	return fs.realpathSync.native(p);
+}
+
+async function emptyCherryPick(
+	f: LaneFixture,
+	laneWorktreePath = f.worktreePath,
+): Promise<string> {
 	const result = await mergeLaneBranch(
 		f.root,
 		f.branchName,
 		'cherry-pick',
 		undefined,
-		{ laneWorktreePath: f.worktreePath },
+		{ laneWorktreePath },
 	);
 	return 'error' in result ? result.error : `merged=${'merged' in result}`;
 }
@@ -96,12 +109,13 @@ describe('#4217 empty-lane probe: lane worktree identity', () => {
 			});
 		};
 
-		const message = await emptyCherryPick(f);
+		const lanePath = longPath(f.worktreePath);
+		const message = await emptyCherryPick(f, lanePath);
 
 		// Matched by the lexical key against git's record for the same path.
 		expect(message).toContain(CODE);
 		expect(message).toContain(
-			`lane worktree "${f.worktreePath}" is not on lane branch "${f.branchName}" (detached HEAD)`,
+			`lane worktree "${lanePath}" is not on lane branch "${f.branchName}" (detached HEAD)`,
 		);
 		expect(message).not.toContain('is not a registered worktree');
 		expect(message).not.toContain('could not resolve');
@@ -138,11 +152,12 @@ describe('#4217 empty-lane probe: lane worktree identity', () => {
 		// The caller spells the lane path in a different letter case than git,
 		// and the resolver does not canonicalise case (identity), so only the
 		// platform fold can make the two agree.
+		const lanePath = longPath(f.worktreePath);
 		const caseVariant = path.join(
-			path.dirname(f.worktreePath),
-			path.basename(f.worktreePath).toUpperCase(),
+			path.dirname(lanePath),
+			path.basename(lanePath).toUpperCase(),
 		);
-		expect(caseVariant).not.toBe(f.worktreePath);
+		expect(caseVariant).not.toBe(lanePath);
 		_internals.realpath = async (candidate: string) => candidate;
 		const mergeWithVariant = async (): Promise<string> => {
 			const result = await mergeLaneBranch(

@@ -210,7 +210,11 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 		expect(statusCalls.map((c) => c.args)).toEqual([
 			['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
 		]);
-		expect(path.resolve(statusCalls[0].cwd)).toBe(path.resolve(f.worktreePath));
+		// git records the lane under its long path; compare real paths so a temp
+		// root under an 8.3 short name (Windows CI: RUNNER~1) still matches.
+		expect(fs.realpathSync.native(statusCalls[0].cwd)).toBe(
+			fs.realpathSync.native(f.worktreePath),
+		);
 	});
 
 	test('a branch checked out in no registered worktree has no work to lose and stays merged', async () => {
