@@ -94,11 +94,9 @@ describe('mergeLaneBranch', () => {
 		let callCount = 0;
 		_internals.bunSpawn = (_args: string[]) => {
 			callCount++;
-			// Call 1: git merge-base HEAD <branchName>
+			// Calls: 1 merge-base, 2 rev-list --count (#4217), 3 cherry-pick
 			if (callCount === 1) return mockProc(0, 'abc1234\n', '');
-			// Call 2: git rev-list --count <range> (#4217 empty-range guard)
 			if (callCount === 2) return mockProc(0, '1\n', '');
-			// Call 3: git cherry-pick <range>
 			return mockProc(0, '', '');
 		};
 
@@ -189,14 +187,9 @@ describe('mergeLaneBranch', () => {
 		_internals.bunSpawn = (args: string[]) => {
 			callCount++;
 			spawnCalls.push(args);
-			if (callCount === 1) {
-				// Call 1: git merge-base HEAD <branchName>
-				return mockProc(0, 'abc1234\n', '');
-			}
-			if (callCount === 2) {
-				// Call 2: git rev-list --count <range> (#4217 empty-range guard)
-				return mockProc(0, '1\n', '');
-			}
+			// Call 1: git merge-base; call 2: git rev-list --count (#4217 guard)
+			if (callCount === 1) return mockProc(0, 'abc1234\n', '');
+			if (callCount === 2) return mockProc(0, '1\n', '');
 			if (callCount === 3) {
 				// Call 3: git cherry-pick <range> — conflict
 				return mockProc(
