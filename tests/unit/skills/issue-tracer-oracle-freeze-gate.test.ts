@@ -209,6 +209,24 @@ test('AC6: the freeze gate admits a target-specific oracle with multiple premise
 	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
 
+// R14 masked-premise evidence: the first premise ('alpha') fails and masks the second
+// ('beta'). An oracle anchored on the masked second premise's own value must still be
+// rejected, so the gate unmasks rather than stopping at the first reached failure.
+test('AC6: the freeze gate rejects a diagnostic unique to a masked second premise', () => {
+	const result = runGenerator('beta', MULTI_PREMISE_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+// R29 path-identity evidence: the probe runs in a temporary file, but the gate normalizes
+// the diagnostic back to the frozen path, so a filename-anchored oracle is matched against
+// the frozen file's identity and rejected, not bypassed by the probe's temporary name.
+test('AC6: the freeze gate matches a filename-anchored oracle against the frozen path', () => {
+	const result = runGenerator('gt-freeze-gate', TARGET_TEST);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
 test('AC6: the freeze gate keeps a string premise when the target is non-string', () => {
 	const result = runGenerator('Expected: "fixed"', NONSTRING_TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);

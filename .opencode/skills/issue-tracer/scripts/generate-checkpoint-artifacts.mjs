@@ -115,72 +115,67 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		for (let i = 0; i < lines.length; i += 1) {
 			if (lines[i].includes('expect(')) expectIdxs.push(i);
 		}
-		// Run the probe in an exclusively-created, collision-safe copy so the frozen
-		// input is never rewritten and a pre-existing or concurrent file is never
-		// clobbered. Only the file this invocation created is removed.
-		const probePath = join(
-			dirname(testPath),
-			basename(testPath).replace(/\.ts$/, '') + '.freeze-probe-' + randomUUID() + '.test.ts',
-		);
-		writeFileSync(probePath, source, { flag: 'wx' });
-		let run;
-		try {
-			run = spawnSync('bun', ['test', probePath], {
-				cwd: repoRoot,
-				timeout: 60000,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'pipe'],
-				maxBuffer: 4 * 1024 * 1024,
-			});
-		} finally {
-			try {
-				unlinkSync(probePath);
-			} catch {
-				/* best effort */
-			}
-		}
-		if (run.error) {
-			throw new Error(
-				`DISCRIMINATING check ${id}: cannot run the frozen test ${file} to establish the premise-rejection invariant: ${run.error.message}`,
+		// Run one probe in an exclusively-created, collision-safe copy so the frozen input
+		// is never rewritten and a pre-existing or concurrent file is never clobbered; only
+		// the file this invocation created is removed. The captured diagnostic is normalized
+		// back to the frozen path so a filename-anchored oracle is matched against the frozen
+		// file's identity, not the probe's temporary name.
+		const runProbe = (src) => {
+			const probePath = join(
+				dirname(testPath),
+				basename(testPath).replace(/\.ts$/, '') + '.freeze-probe-' + randomUUID() + '.test.ts',
 			);
-		}
-		const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
-		if (run.status !== 0 && expectSatisfiedBy(expectPattern, output)) {
-			// The expect matches the failure output. Determine whether the failure is a
-			// premise (an assertion before the target) or the target itself by re-running
-			// with the last assertion removed, again in an exclusively-created copy.
-			const lastExpectIdx = expectIdxs[expectIdxs.length - 1];
-			let premiseSatisfied = false;
-			if (lastExpectIdx >= 0) {
-				const modified = [...lines.slice(0, lastExpectIdx), ...lines.slice(lastExpectIdx + 1)].join('\n');
-				const probePath2 = join(
-					dirname(testPath),
-					basename(testPath).replace(/\.ts$/, '') + '.freeze-probe2-' + randomUUID() + '.test.ts',
-				);
-				writeFileSync(probePath2, modified, { flag: 'wx' });
+			writeFileSync(probePath, src, { flag: 'wx' });
+			try {
+				const r = spawnSync('bun', ['test', probePath], {
+					cwd: repoRoot,
+					timeout: 60000,
+					encoding: 'utf8',
+					stdio: ['ignore', 'pipe', 'pipe'],
+					maxBuffer: 4 * 1024 * 1024,
+				});
+				const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.replaceAll(probePath, testPath);
+				return { run: r, output };
+			} finally {
 				try {
-					const run2 = spawnSync('bun', ['test', probePath2], {
-						cwd: repoRoot,
-						timeout: 60000,
-						encoding: 'utf8',
-						stdio: ['ignore', 'pipe', 'pipe'],
-						maxBuffer: 4 * 1024 * 1024,
-					});
-					const output2 = `${run2.stdout ?? ''}${run2.stderr ?? ''}`;
-					premiseSatisfied = run2.status !== 0 && expectSatisfiedBy(expectPattern, output2);
-				} finally {
-					try {
-						unlinkSync(probePath2);
-					} catch {
-						/* best effort */
-					}
+					unlinkSync(probePath);
+				} catch {
+					/* best effort */
 				}
 			}
-			if (premiseSatisfied) {
-				throw new Error(
-					`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
-				);
+		};
+		const full = runProbe(source);
+		if (full.run.error) {
+			throw new Error(
+				`DISCRIMINATING check ${id}: cannot run the frozen test ${file} to establish the premise-rejection invariant: ${full.run.error.message}`,
+			);
+		}
+		if (full.run.status === 0) {
+			// The probe passed, so no premise failure is observable and the invariant cannot
+			// be established. Fail closed rather than admit an unverified oracle.
+			throw new Error(
+				`DISCRIMINATING check ${id}: cannot establish the premise-rejection invariant; the frozen test produced no failure to compare`,
+			);
+		}
+		// The probe failed. Enforce the invariant for EVERY premise, not just the first
+		// reached failure: remove the target (last assertion) and the first k premises in
+		// turn, re-run, and reject if any resulting failure satisfies the expect. This
+		// unmasks a later premise hidden by an earlier failure.
+		const targetIdx = expectIdxs[expectIdxs.length - 1];
+		let premiseSatisfied = false;
+		for (let k = -1; k < expectIdxs.length - 1; k += 1) {
+			const removeSet = new Set(k >= 0 ? [...expectIdxs.slice(0, k + 1), targetIdx] : [targetIdx]);
+			const modified = lines.filter((_, idx) => !removeSet.has(idx)).join('\n');
+			const probe = runProbe(modified);
+			if (probe.run.status !== 0 && expectSatisfiedBy(expectPattern, probe.output)) {
+				premiseSatisfied = true;
+				break;
 			}
+		}
+		if (premiseSatisfied) {
+			throw new Error(
+				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
+			);
 		}
 	}
 }
