@@ -191,8 +191,15 @@ export function createLaneFixture4217(
 	return { root, worktreePath, branchName, dispatch };
 }
 
-/** Run the real merge-back once; capture the provenance it publishes. */
-export async function mergeBack4217(fixture: LaneFixture): Promise<{
+/**
+ * Run the real merge-back once; capture the provenance it publishes.
+ * `commitLanding: false` takes the default #2508 squash-unstaged landing of a
+ * 'merge' dispatch.
+ */
+export async function mergeBack4217(
+	fixture: LaneFixture,
+	{ commitLanding = true }: { commitLanding?: boolean } = {},
+): Promise<{
 	result: Awaited<ReturnType<typeof finishStandardWorktreeDispatch>>;
 	provenance: MergeOperationProvenance | undefined;
 }> {
@@ -204,7 +211,7 @@ export async function mergeBack4217(fixture: LaneFixture): Promise<{
 		fixture.dispatch.callID,
 		{
 			operationId: `op-${fixture.dispatch.callID}`,
-			commitLanding: true,
+			commitLanding,
 			onBeforeMerge: async (record) => {
 				provenance = record;
 			},

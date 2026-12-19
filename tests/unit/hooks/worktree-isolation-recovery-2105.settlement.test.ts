@@ -359,11 +359,18 @@ describe('issue #2105 worktree isolation recovery settlement', () => {
 		// mapping as the reconciliation path in merge.ts. (The fixture's
 		// recovery COORDINATES are strategy 'merge'; only the mocked result
 		// says 'cherry-pick' — the option is what the claim path passes, not
-		// evidence about cherry-pick recovery behavior.)
+		// evidence about cherry-pick recovery behavior.) #4217 follow-up: the
+		// claimed lane identity is threaded for the empty-lane guard.
 		expect(exactRecovery).toHaveBeenCalledWith(
 			harness.directory,
 			dispatch.recoveryClaim?.coordinates,
-			{ landUnstaged: true },
+			{
+				landUnstaged: true,
+				emptyLaneGuard: {
+					branchName: dispatch.handle.branchName,
+					laneWorktreePath: dispatch.handle.worktreePath,
+				},
+			},
 		);
 		expect(renew).toHaveBeenCalledTimes(2);
 		expect(finalize).toHaveBeenCalledTimes(1);

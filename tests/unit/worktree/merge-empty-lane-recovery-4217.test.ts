@@ -232,6 +232,10 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 				expect(message).toContain(UNMERGED_WORK_CODE);
 				expect(message).toContain(fx.lane.worktreePath);
 				expect(message).toContain('uncommitted tracked or staged changes');
+				// A plain "retry" would refuse again: the next step is the lane hint.
+				expect(message).toContain('Discard those changes, or commit them');
+				expect(message).toContain('First resolve the lane as described above');
+				expect(message).not.toContain('Run /swarm recover');
 			},
 			RECOVERY_TEST_TIMEOUT_MS,
 		);
@@ -324,6 +328,33 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 				},
 				observedFiles: [],
 			});
+			releaseCoderDispatchOwnership(fx.lane.root, TASK_ID, fx.transitionId);
+
+			const recovered = await recoverCoderSettlement(fx.lane.root, TASK_ID);
+
+			expect(recovered).not.toBeNull();
+			expect(readWal(fx).state).toBe('COMMITTED');
+			expect(fs.existsSync(fx.lane.worktreePath)).toBe(false);
+			expect(git(fx.lane.root, 'rev-parse', 'HEAD')).toBe(fx.base);
+		},
+		RECOVERY_TEST_TIMEOUT_MS,
+	);
+
+	test(
+		'default merge landing: a CLEAN empty lane fails its first merge-back and settles through recovery',
+		async () => {
+			// Pins the release-note sentence: on the default (squash-unstaged)
+			// landing the first merge-back has nothing to apply and fails; the
+			// recorded provenance then reconciles as landed by ancestry.
+			const fx = await beginEmptyLaneSettlement('merge', 'f1-squash-clean');
+
+			const first = await firstMergeBack(fx);
+
+			expect(first.merged).toBe(false);
+			expect((first.result as { message?: string }).message).toContain(
+				'No parsable incoming paths',
+			);
+			expect(readWal(fx).state).toBe('DISPATCHED');
 			releaseCoderDispatchOwnership(fx.lane.root, TASK_ID, fx.transitionId);
 
 			const recovered = await recoverCoderSettlement(fx.lane.root, TASK_ID);

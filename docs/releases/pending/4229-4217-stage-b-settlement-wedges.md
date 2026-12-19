@@ -75,13 +75,28 @@ schema changes.
   merge-back fails with an explicit `EMPTY_LANE_UNMERGED_WORK` error that names
   the lane worktree and what it holds, and the lane is preserved. Examples are
   work left staged by a rejected auto-commit, commits on a detached lane HEAD,
-  or a lane directory that git does not list as a worktree. To continue,
-  discard those changes, or commit them and merge the lane branch into the
-  target yourself, then retry. Before, an empty cherry-pick lane failed with
-  "empty commit set passed", and an empty `rebase` lane, or an empty `merge`
-  lane landed as a merge commit, reported success and its worktree was
-  force-removed together with that work. A failed range count falls through
-  to the existing path, so real errors still surface.
+  or a lane directory that git does not list as a worktree. Before, an empty
+  cherry-pick lane failed with "empty commit set passed", and an empty `rebase`
+  lane, or an empty `merge` lane landed as a merge commit, reported success and
+  its worktree was force-removed together with that work. A failed range count
+  falls through to the existing path, so real errors still surface.
+- **Every `EMPTY_LANE_UNMERGED_WORK` error says how to continue.** Staged or
+  unstaged changes: discard them, or commit them and merge the lane branch into
+  the target yourself, then retry. A detached lane HEAD or another branch
+  checked out: check out the lane branch in the lane worktree after moving any
+  commits made there onto it, or land those commits yourself and discard them
+  in the lane, then retry. A lane directory that git does not list: inspect it,
+  delete it if it holds nothing you need, then retry. A lane branch that moved
+  to a commit not on the target: merge the lane branch into the target, or
+  reset it to the recorded source, then retry. A git error during the check:
+  fix it, then retry. When settlement recovery hits this error, its
+  `CODER_SETTLEMENT_RECOVERY_UNCERTAIN` message tells you to resolve the lane
+  first, because `/swarm recover` and every retry refuse again until then.
+- **A lane path that cannot be resolved is compared by its spelling.** When
+  the lane worktree path exists but its real path cannot be read (for example
+  a permission error), it is compared with git's worktree list in normalised
+  form, case-folded on Windows. A path that then matches no worktree is refused
+  as an unlisted directory.
 - **Landed-merge reconciliation accepts ancestry.** For cherry-pick lanes,
   reconciliation now treats the lane head as landed when it resolves and is an
   ancestor of (or equal to) the target head. Any other answer, including a
@@ -97,10 +112,38 @@ schema changes.
   merge-back failed with its work staged was later recovered as landed, and its
   worktree was force-removed together with that work. For the `merge` strategy
   this loss also happened before #4217.
+- **A claimed recovery lane gets the same check.** When a same-task
+  re-dispatch claims a preserved lane whose recorded source is already on the
+  target (the lane added no commits), the claimed lane is landed only when it
+  passes the same check, and the lane branch still points at the recorded
+  source or at a commit already on the target. Otherwise the claim settles as
+  failed with `EMPTY_LANE_UNMERGED_WORK`, the claim is released, and the lane
+  is kept. Before, cherry-pick, rebase, and `merge` with a commit landing
+  reported the claimed lane merged, and its worktree was force-removed with
+  any changes or commits the recovery child had left there. This loss also
+  happened before #4217.
+- **A clean empty lane on the default `merge` landing settles through
+  recovery.** On the default landing (changes applied unstaged, no
+  `commitLanding`), the first merge-back of a clean empty lane still fails with
+  "No parsable incoming paths", as before. Coder settlement recovery then
+  reconciles it as landed by ancestry and removes the lane.
 
 ### Known limits (#4217)
 
+Each of these behaves as it did before this release. The first three are
+lanes with commits, which are not checked for work outside the lane branch.
+
 - When the lane has commits and its auto-commit failed, only the committed
   work is merged. Changes left staged or unstaged in the lane worktree are not
-  merged, and the successful cleanup force-removes them with the worktree. This
-  behaviour is unchanged by this release.
+  merged, and the successful cleanup force-removes them with the worktree.
+- When the lane has commits and its worktree is on a detached HEAD, commits
+  made on that detached HEAD are not on the lane branch. They are not merged,
+  and the successful cleanup force-removes the worktree.
+- When a same-task re-dispatch claims a preserved lane that has commits, only
+  the recorded commits are landed. Changes the recovery child leaves in the
+  lane worktree, and commits it adds to the lane branch, are not merged. The
+  successful cleanup force-removes the worktree and can delete the lane
+  branch.
+- A clean empty lane claimed by a same-task re-dispatch on the default `merge`
+  landing does not settle through the claim: each claim fails with "No
+  parsable incoming paths", releases the claim and keeps the lane.

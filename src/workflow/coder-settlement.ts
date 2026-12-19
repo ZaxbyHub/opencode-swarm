@@ -41,6 +41,7 @@ import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
 import type { MergeOperationProvenance } from '../worktree/merge.js';
 import {
+	EMPTY_LANE_UNMERGED_WORK,
 	reconcileLandedMerge,
 	SOURCE_WORKTREE_GONE_STAGE,
 } from '../worktree/merge.js';
@@ -1750,7 +1751,12 @@ async function preserveHistoricalSelfHealedSource(
 		return 'none';
 	const source = wal.mergeProvenance.sourceHead;
 	const backup = await preserveSettlementSource(directory, source);
-	const landed = await reconcileLandedMerge(directory, wal.mergeProvenance);
+	// #4217 follow-up: the self-healed lane directory is gone, so its path key
+	// is absent; if a directory has since reappeared there, the stricter
+	// path-keyed answer keeps the backup ref and reports the orphan.
+	const landed = await reconcileLandedMerge(directory, wal.mergeProvenance, {
+		laneWorktreePath: wal.worktree?.worktreePath,
+	});
 	if (landed.landed && landed.method !== 'worktree-match') {
 		await releaseSettlementSource(directory, source);
 		return 'none';
@@ -2144,8 +2150,13 @@ export async function recoverCoderSettlement(
 						wal.mergeProvenance.sourceHead,
 					);
 					if (landed.error) {
+						// #4217 follow-up: an empty-lane refusal repeats on every
+						// retry until the lane is resolved, so name that step first.
+						const next = landed.error.startsWith(EMPTY_LANE_UNMERGED_WORK)
+							? ` First resolve the lane as described above; /swarm recover ${taskId} and every retry refuse again until then`
+							: `. Run /swarm recover ${taskId} (or /swarm reset-session), then retry`;
 						throw new Error(
-							`CODER_SETTLEMENT_RECOVERY_UNCERTAIN: transition ${wal.transitionId} for task ${taskId} could not reconcile the landed merge (${filePath}, state ${wal.state}): ${landed.error}. Run /swarm recover ${taskId} (or /swarm reset-session), then retry; do not remove the WAL by hand.`,
+							`CODER_SETTLEMENT_RECOVERY_UNCERTAIN: transition ${wal.transitionId} for task ${taskId} could not reconcile the landed merge (${filePath}, state ${wal.state}): ${landed.error}${next}; do not remove the WAL by hand.`,
 						);
 					}
 				}
