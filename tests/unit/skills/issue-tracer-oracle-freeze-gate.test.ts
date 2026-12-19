@@ -372,3 +372,22 @@ test('AC6: --publish skips the freeze gate for an unchanged DISCRIMINATING row (
 	);
 	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
+
+test('AC6: --publish gates a changed DISCRIMINATING row while a published manifest is present (FC-6)', () => {
+	// The published manifest freezes C1. The candidate AMENDs C1 to a different
+	// blob, so the check is changed and the gate must run, not skip. A title-only
+	// oracle is premise-satisfiable, so the gate must reject it.
+	const amendRows = [
+		`2\tAMEND\t${TEST_REL}\t${'c'.repeat(40)}\t100644\tC1\tbun --smol test ./${TEST_REL} --timeout 120000\t\\(fail\\) GT\t${BASE}\tCHECK_WRONG`,
+	];
+	const result = runGenerator(
+		'\\(fail\\) GT',
+		TARGET_TEST,
+		true,
+		'--publish',
+		true,
+		amendRows,
+	);
+	expect(result.exitCode, result.stderr).toBe(1);
+	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);

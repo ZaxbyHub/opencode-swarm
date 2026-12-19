@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -86,6 +86,28 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 			`DISCRIMINATING check ${id}: frozen --expect uses a construct whose JavaScript and grep -E interpretations differ; anchor it on a portable pattern`,
 		);
 	}
+	// FC-6: establish the premise-rejection invariant against BASE product code. After
+	// the fix lands, a working-tree probe is GREEN and the fail-closed throw would block
+	// any sanctioned post-fix AMEND or new DISCRIMINATING checkpoint. Run the probe in a
+	// detached base worktree so the product code it imports is the pre-fix code. Fall
+	// back to the working tree only when the base object is unavailable (throwaway repo).
+	let probeRoot = repoRoot;
+	let baseWorktree = null;
+	if (baseCommit && /^[0-9a-f]{40}$/.test(baseCommit)) {
+		const wt = join(tmpdir(), `freeze-gate-base-${process.pid}-${Date.now()}-${randomUUID()}`);
+		const add = spawnSync('git', ['worktree', 'add', '--detach', wt, baseCommit], {
+			cwd: repoRoot,
+			timeout: 120000,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			maxBuffer: 4 * 1024 * 1024,
+		});
+		if (!add.error && add.status === 0) {
+			baseWorktree = wt;
+			probeRoot = wt;
+		}
+	}
+	try {
 	for (const [file] of files) {
 		const testPath = join(repoRoot, file);
 		if (!regular(testPath)) {
@@ -122,20 +144,22 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		// file's identity, not the probe's temporary name.
 		const runProbe = (src) => {
 			const probePath = join(
-				dirname(testPath),
-				basename(testPath).replace(/\.ts$/, '') + '.freeze-probe-' + randomUUID() + '.test.ts',
+				probeRoot,
+				dirname(file),
+				basename(file).replace(/\.ts$/, '') + '.freeze-probe-' + randomUUID() + '.test.ts',
 			);
+			mkdirSync(dirname(probePath), { recursive: true });
 			writeFileSync(probePath, src, { flag: 'wx' });
 			try {
 				const r = spawnSync('bun', ['test', probePath], {
-					cwd: repoRoot,
+					cwd: probeRoot,
 					timeout: 60000,
 					encoding: 'utf8',
 					stdio: ['ignore', 'pipe', 'pipe'],
 					maxBuffer: 4 * 1024 * 1024,
 				});
-				const relProbe = relative(repoRoot, probePath);
-				const relTest = relative(repoRoot, testPath);
+				const relProbe = relative(probeRoot, probePath);
+				const relTest = relative(probeRoot, join(probeRoot, file));
 				const output = `${r.stdout ?? ''}${r.stderr ?? ''}`
 					.replaceAll(probePath, testPath)
 					.replaceAll(relProbe, relTest)
@@ -182,6 +206,15 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 			throw new Error(
 				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
 			);
+		}
+	}
+	} finally {
+		if (baseWorktree) {
+			spawnSync('git', ['worktree', 'remove', '--force', baseWorktree], {
+				cwd: repoRoot,
+				timeout: 60000,
+				stdio: ['ignore', 'pipe', 'pipe'],
+			});
 		}
 	}
 }
@@ -248,7 +281,10 @@ try {
 			if (fields.length !== 10) continue;
 			const [, , file, blob, , id, , expect, base] = fields;
 			if (!frozenChecks.has(id)) frozenChecks.set(id, { files: new Map(), expect, base });
-			frozenChecks.get(id).files.set(file, blob);
+			const frozenRow = frozenChecks.get(id);
+			frozenRow.files.set(file, blob);
+			frozenRow.expect = expect;
+			frozenRow.base = base;
 		}
 	} catch {
 		// Published manifest absent or unreadable: gate every check (freeze-time behavior).
