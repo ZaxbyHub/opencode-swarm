@@ -109,6 +109,8 @@ describe('#4217 historical self-healed settlement whose lane path is reused', ()
 		expect(inUse[0]).toContain('nothing to apply');
 		expect(inUse[0]).toContain(f.lane);
 		expect(inUse[0]).toContain('The settlement remains ABORTED');
+		// The underlying refusal is carried so the operator sees which check fired.
+		expect(inUse[0]).toContain('EMPTY_LANE_UNMERGED_WORK');
 		expect(backupRefs(f)).toBe(`refs/swarm/coder-settlements/${base} ${base}`);
 		expect(fs.readFileSync(walPath(f), 'utf8')).toBe(abortedWal);
 		expect(fs.readFileSync(path.join(f.lane, 'source.txt'), 'utf8')).toBe(

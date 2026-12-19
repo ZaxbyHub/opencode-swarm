@@ -1773,7 +1773,7 @@ async function preserveHistoricalSelfHealedSource(
 				`${canonicalRootKeyFresh(directory)}\0${wal.taskId}\0${source}\0lane-in-use`,
 			)
 		) {
-			const message = `HISTORICAL_SETTLEMENT_LANE_PATH_IN_USE: historical aborted task ${wal.taskId} source ${source} is already on the target, so there is nothing to apply. Its backup ref ${backup} is kept, and its lane path "${wal.worktree?.worktreePath ?? '(unknown)'}" and lane branch "${wal.mergeProvenance.branchName}" are left untouched, because a worktree there could not be confirmed free of uncommitted work (it may belong to a later dispatch of this task). Once it is free, a later recovery pass releases the backup ref. The settlement remains ABORTED. This report is advisory: task status, dispatch and close are not blocked by it.`;
+			const message = `HISTORICAL_SETTLEMENT_LANE_PATH_IN_USE: historical aborted task ${wal.taskId} source ${source} is already on the target, so there is nothing to apply. Its backup ref ${backup} is kept, and its lane path "${wal.worktree?.worktreePath ?? '(unknown)'}" and lane branch "${wal.mergeProvenance.branchName}" are left untouched, because the empty-lane check refused to treat that lane as settled (it may belong to a later dispatch of this task): ${landed.error} Once that is resolved, a later recovery pass releases the backup ref. The settlement remains ABORTED. This report is advisory: task status, dispatch and close are not blocked by it.`;
 			logger.criticalWarn(message);
 			advisoryWarn(message);
 		}
