@@ -40,6 +40,8 @@ recovery view refresh).
 
 ### Known limits (#4229)
 
+The `enforce_receipts` rollback gap and Stage-B evidence trust are tracked in #4240.
+
 - Reconciliation needs a recorded `pre_check` gate on the task; a residue
   without one is left to the existing refusal.
 - A rotated parent session (a #4086 continuation head) reads no route receipt
@@ -146,6 +148,8 @@ schema changes.
   reconciles it as landed by ancestry and removes the lane.
 
 ### Known limits (#4217)
+
+The lane-loss cases and the stale recovery authority below are tracked in #4239.
 
 Each of these behaves as it did before this release.
 

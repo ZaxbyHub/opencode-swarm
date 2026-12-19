@@ -6,7 +6,7 @@
 
 ### Known limits
 
-See "Known limits (#4217)" and "Known limits (#4229)" in `4229-4217-stage-b-settlement-wedges.md`. The remaining lane-loss cases and the stale recovery authority are tracked in a follow-up issue, as are Stage-B evidence trust and the `enforce_receipts` rollback.
+See "Known limits (#4217)" and "Known limits (#4229)" in `4229-4217-stage-b-settlement-wedges.md`. The remaining lane-loss cases and the stale recovery authority are tracked in #4239; Stage-B evidence trust and the `enforce_receipts` rollback are tracked in #4240.
 
 ### Migration
 
