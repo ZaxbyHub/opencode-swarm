@@ -10,10 +10,12 @@
  * The lane branch has zero commits, so without the worktree check the guard
  * returned `{ merged: true }` and callers force-removed the worktree, losing
  * the staged work. At base the empty-range cherry-pick exited 128 and the lane
- * was preserved; the fix restores that fail-closed outcome for a dirty lane
- * while a clean zero-commit lane still settles as merged.
+ * was preserved; the fix restores that fail-closed outcome for a dirty lane,
+ * now with an explicit EMPTY_LANE_UNMERGED_WORK error naming the lane worktree
+ * (never the misleading "empty commit set passed"), while a clean zero-commit
+ * lane still settles as merged.
  *
- * Real temp git repos (hermetic fixture git, see the helper). The fall-through
+ * Real temp git repos (hermetic fixture git, see the helper). The fail-closed
  * tests override single git invocations through `_internals.bunSpawn`.
  */
 
@@ -29,29 +31,22 @@ import {
 	cleanupLaneFixtures4217,
 	createLaneFixture4217,
 	git,
-	type LaneFixture,
-	toGitConfigPath,
+	installRejectingPreCommitHook,
+	isStrippedGitEnvName,
 } from './_merge-empty-lane-4217-helpers';
 
 const realBunSpawn = _internals.bunSpawn;
 const LANE_EDIT = 'LANE WORK (uncommitted)\n';
+const UNMERGED_WORK_CODE = 'EMPTY_LANE_UNMERGED_WORK';
+
+function errorText(result: object): string {
+	return 'error' in result ? String(result.error) : '';
+}
 
 afterEach(() => {
 	_internals.bunSpawn = realBunSpawn;
 	cleanupLaneFixtures4217();
 });
-
-/** Repo-local (shared by the lane worktree) pre-commit hook that rejects. */
-function installRejectingPreCommitHook(f: LaneFixture): void {
-	const hooksDir = path.join(f.root, '.git', 'swarm-rejecting-hooks');
-	fs.mkdirSync(hooksDir);
-	const hook = path.join(hooksDir, 'pre-commit');
-	// LF + sh shebang: Git for Windows runs hooks through its bundled sh.
-	fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n');
-	// POSIX git silently skips a non-executable hook.
-	fs.chmodSync(hook, 0o755);
-	git(f.root, 'config', 'core.hooksPath', toGitConfigPath(hooksDir));
-}
 
 /** Fail one git invocation (matched on argv) and pass the rest through. */
 function failGitWhen(match: (args: string[]) => boolean): string[][] {
@@ -90,6 +85,12 @@ describe('#4217 follow-up: empty cherry-pick lane with work left staged by a fai
 		// The hook really blocked the commit: the lane branch is still empty.
 		expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(mainBefore);
 		expect('merged' in result && result.merged).toBe(false);
+		expect(result).toMatchObject({ failed: true, stage: 'merge' });
+		const message = 'message' in result ? result.message : '';
+		expect(message).toContain(UNMERGED_WORK_CODE);
+		expect(message).toContain(f.worktreePath);
+		expect(message).toContain('uncommitted tracked or staged changes');
+		expect(message).not.toContain('empty commit set passed');
 		expect(
 			fs.readFileSync(path.join(f.worktreePath, 'result.txt'), 'utf8'),
 		).toBe(LANE_EDIT);
@@ -125,7 +126,7 @@ describe('#4217 follow-up: empty cherry-pick lane with work left staged by a fai
 });
 
 describe('#4217 follow-up: the empty-range guard fails closed on the worktree check', () => {
-	test('staged work in the lane worktree falls through to the cherry-pick', async () => {
+	test('staged work in the lane worktree fails with the explicit error, without a cherry-pick', async () => {
 		const f = createLaneFixture4217('cherry-pick', {
 			laneCommit: false,
 			label: 'staged',
@@ -136,11 +137,14 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 
 		const result = await mergeLaneBranch(f.root, f.branchName, 'cherry-pick');
 
-		expect(calls.some((a) => a[0] === 'cherry-pick')).toBe(true);
-		expect('error' in result).toBe(true);
+		expect(calls.some((a) => a[0] === 'cherry-pick')).toBe(false);
+		expect(errorText(result)).toContain(UNMERGED_WORK_CODE);
+		expect(errorText(result)).toContain(
+			'uncommitted tracked or staged changes',
+		);
 	});
 
-	test('an unstaged tracked edit also falls through', async () => {
+	test('an unstaged tracked edit also fails closed', async () => {
 		const f = createLaneFixture4217('cherry-pick', {
 			laneCommit: false,
 			label: 'unstaged',
@@ -149,7 +153,9 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 
 		const result = await mergeLaneBranch(f.root, f.branchName, 'cherry-pick');
 
-		expect('error' in result).toBe(true);
+		expect(errorText(result)).toContain(
+			'uncommitted tracked or staged changes',
+		);
 	});
 
 	test('an untracked-only lane is still a merged no-op (untracked files are out of scope)', async () => {
@@ -168,7 +174,7 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 		['worktree list', (a: string[]) => a.includes('worktree')],
 		['lane status', (a: string[]) => a.includes('status')],
 	] as const) {
-		test(`a failed ${name} on a clean lane falls through instead of claiming merged`, async () => {
+		test(`a failed ${name} on a clean lane fails closed instead of claiming merged`, async () => {
 			const f = createLaneFixture4217('cherry-pick', {
 				laneCommit: false,
 				label: `fail-${name.replace(' ', '-')}`,
@@ -178,8 +184,10 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 			const result = await mergeLaneBranch(f.root, f.branchName, 'cherry-pick');
 
 			expect(calls.some(match)).toBe(true);
-			expect(calls.some((a) => a[0] === 'cherry-pick')).toBe(true);
+			expect(calls.some((a) => a[0] === 'cherry-pick')).toBe(false);
 			expect('merged' in result && result.merged).toBe(false);
+			expect(errorText(result)).toContain(UNMERGED_WORK_CODE);
+			expect(errorText(result)).toContain('fatal: forced failure');
 		});
 	}
 
@@ -232,5 +240,51 @@ describe('#4217 fixture hermeticity', () => {
 		expect(git(f.worktreePath, 'config', 'commit.gpgsign')).toBe('false');
 		const hooksDir = git(f.worktreePath, 'config', 'core.hooksPath');
 		expect(fs.readdirSync(hooksDir)).toEqual([]);
+	});
+
+	test('inherited git redirection and env-injected config are stripped (case-insensitive)', () => {
+		for (const name of [
+			'GIT_DIR',
+			'git_work_tree',
+			'Git_Index_File',
+			'GIT_COMMON_DIR',
+			'GIT_OBJECT_DIRECTORY',
+			'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+			'GIT_NAMESPACE',
+			'GIT_CEILING_DIRECTORIES',
+			'GIT_CONFIG_PARAMETERS',
+			'GIT_CONFIG_COUNT',
+			'GIT_CONFIG_KEY_0',
+			'git_config_value_12',
+		]) {
+			expect(isStrippedGitEnvName(name)).toBe(true);
+		}
+		for (const name of ['GIT_AUTHOR_NAME', 'GIT_CONFIG_KEY_X', 'PATH']) {
+			expect(isStrippedGitEnvName(name)).toBe(false);
+		}
+
+		const injected: Record<string, string> = {
+			GIT_CONFIG_COUNT: '1',
+			GIT_CONFIG_KEY_0: 'commit.gpgsign',
+			GIT_CONFIG_VALUE_0: 'true',
+			GIT_CONFIG_PARAMETERS: "'user.name'='Injected'",
+		};
+		const saved = Object.fromEntries(
+			Object.keys(injected).map((key) => [key, process.env[key]]),
+		);
+		Object.assign(process.env, injected);
+		try {
+			const f = createLaneFixture4217('cherry-pick', {
+				laneCommit: false,
+				label: 'hermetic-env',
+			});
+			expect(git(f.worktreePath, 'config', 'commit.gpgsign')).toBe('false');
+			expect(git(f.worktreePath, 'config', 'user.name')).toBe('Swarm Test');
+		} finally {
+			for (const [key, value] of Object.entries(saved)) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		}
 	});
 });

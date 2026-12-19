@@ -3,7 +3,9 @@
  * cherry-pick lanes). Mirrors createDispatchFixture of
  * tests/unit/worktree/merge-settlement-reconciliation.test.ts: a primary repo
  * on `main` with one base commit and a lane worktree on its own branch under
- * `.swarm/worktrees/session/<strategy>`, registered in awaitingMergeByCallID.
+ * `.swarm/worktrees/session/<strategy>` (or the production base
+ * `.swarm-worktrees/session/<strategy>` with `trustedBase`), registered in
+ * awaitingMergeByCallID.
  * `laneCommit: false` leaves the lane with zero commits beyond its base.
  *
  * Hermetic: the fixture git runs without the developer's global or system
@@ -34,18 +36,36 @@ const QUEUED_AT = 1_767_225_600_000;
 
 const tempRoots: string[] = [];
 
-/** Inherited variables that would redirect git away from the fixture repo. */
+/**
+ * Inherited variables that would redirect git away from the fixture repo or
+ * inject config the fixture did not write.
+ */
 const STRIPPED_GIT_ENV = new Set([
 	'GIT_DIR',
 	'GIT_WORK_TREE',
 	'GIT_INDEX_FILE',
+	'GIT_COMMON_DIR',
+	'GIT_OBJECT_DIRECTORY',
+	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+	'GIT_NAMESPACE',
+	'GIT_CEILING_DIRECTORIES',
+	'GIT_CONFIG_PARAMETERS',
+	'GIT_CONFIG_COUNT',
 ]);
+/** `git -c`-style env config pairs: GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n>. */
+const STRIPPED_GIT_CONFIG_PAIR = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
+
+/** Exported for the hermeticity pin; `name` is compared upper-cased. */
+export function isStrippedGitEnvName(name: string): boolean {
+	// Windows env names are case-insensitive: compare upper-cased.
+	const upper = name.toUpperCase();
+	return STRIPPED_GIT_ENV.has(upper) || STRIPPED_GIT_CONFIG_PAIR.test(upper);
+}
 
 function hermeticGitEnv(root: string): NodeJS.ProcessEnv {
 	const env: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(process.env)) {
-		// Windows env names are case-insensitive: compare upper-cased.
-		if (!STRIPPED_GIT_ENV.has(key.toUpperCase())) env[key] = value;
+		if (!isStrippedGitEnvName(key)) env[key] = value;
 	}
 	// Never created: git treats a missing global config file as empty.
 	env.GIT_CONFIG_GLOBAL = path.join(root, '.git', 'absent-global.gitconfig');
@@ -82,6 +102,21 @@ export function toGitConfigPath(p: string): string {
 	return p.split(path.sep).join('/');
 }
 
+/**
+ * Repo-local (shared by the lane worktree) pre-commit hook that rejects every
+ * commit, so `autoCommitDirty` leaves the lane work STAGED.
+ */
+export function installRejectingPreCommitHook(f: LaneFixture): void {
+	const hooksDir = path.join(f.root, '.git', 'swarm-rejecting-hooks');
+	fs.mkdirSync(hooksDir);
+	const hook = path.join(hooksDir, 'pre-commit');
+	// LF + sh shebang: Git for Windows runs hooks through its bundled sh.
+	fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n');
+	// POSIX git silently skips a non-executable hook.
+	fs.chmodSync(hook, 0o755);
+	git(f.root, 'config', 'core.hooksPath', toGitConfigPath(hooksDir));
+}
+
 export interface LaneFixture {
 	root: string;
 	worktreePath: string;
@@ -91,7 +126,17 @@ export interface LaneFixture {
 
 export function createLaneFixture4217(
 	strategy: MergeStrategy,
-	options: { laneCommit: boolean; label: string },
+	options: {
+		laneCommit: boolean;
+		label: string;
+		/**
+		 * Place the lane where `provisionWorktree` does
+		 * (`<root>/.swarm-worktrees/<session>/<id>`). Only lanes inside that
+		 * trusted base get the `removeWorktree` `--force` fallback, so a test
+		 * that must observe a real force-removal (data loss) needs it.
+		 */
+		trustedBase?: boolean;
+	},
 ): LaneFixture {
 	const root = canonicalMkdtemp(`swarm-4217-${options.label}-${strategy}-`);
 	tempRoots.push(root);
@@ -107,13 +152,9 @@ export function createLaneFixture4217(
 	git(root, 'add', 'result.txt');
 	git(root, 'commit', '-m', 'base');
 
-	const worktreePath = path.join(
-		root,
-		'.swarm',
-		'worktrees',
-		'session',
-		strategy,
-	);
+	const worktreePath = options.trustedBase
+		? path.join(root, '.swarm-worktrees', 'session', strategy)
+		: path.join(root, '.swarm', 'worktrees', 'session', strategy);
 	fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
 	const branchName = `swarm/lane/session/${strategy}`;
 	git(root, 'worktree', 'add', '-b', branchName, worktreePath);

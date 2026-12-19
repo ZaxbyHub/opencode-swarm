@@ -220,6 +220,7 @@ describe('#4229 reconcileStageBRouteResidue guards', () => {
 		const directory = fixture!.directory;
 		await seedResidue(directory);
 		let rotated = '';
+		const warn = spyOn(logger, 'warn');
 		const result = await reconcileAcrossMutation(directory, () => {
 			patchEvidence(directory, (raw) => {
 				raw.workflow.generation = raw.workflow.generation + 1;
@@ -230,6 +231,14 @@ describe('#4229 reconcileStageBRouteResidue guards', () => {
 		expect(result).toBe(false);
 		expect(await durableState4229(directory)).toBe('reviewer_run');
 		expect(fs.readFileSync(evidenceFile(directory), 'utf8')).toBe(rotated);
+		// Only the expectedGeneration guard produces this refusal reason.
+		expect(
+			warn.mock.calls.some((call) =>
+				String(call[0]).includes(
+					`Stage-B route reconciliation skipped for ${TASK}: TASK_WORKFLOW_GENERATION_MISMATCH: expected 1, current 2`,
+				),
+			),
+		).toBe(true);
 	});
 
 	test('the under-lock re-read refuses a receipt replaced after the unlocked check', async () => {

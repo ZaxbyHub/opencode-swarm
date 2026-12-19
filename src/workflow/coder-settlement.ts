@@ -2075,9 +2075,13 @@ export async function recoverCoderSettlement(
 				const settlementFailed =
 					wal.settlementFailed === true || unattributedEmptyScopeMutation;
 				if (wal.mergeProvenance && sourceState !== 'absent') {
+					// #4217 follow-up (F1): the lane path lets reconciliation refuse
+					// an empty lane whose worktree still holds work the branch lacks,
+					// so this landed arm never force-removes it.
 					const landed = await reconcileLandedMerge(
 						directory,
 						wal.mergeProvenance,
+						{ laneWorktreePath: worktree.worktreePath },
 					);
 					if (landed.landed) {
 						// #2508: a worktree-match reconciliation means the recorded

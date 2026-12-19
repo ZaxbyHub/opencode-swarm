@@ -41,15 +41,19 @@ export interface Fixture4229 {
 /** Durable plan + coder accepted mutation (gen 1) + Stage A passed. */
 export async function setupFixture4229(prefix: string): Promise<Fixture4229> {
 	const isolatedEnv = createIsolatedTestEnv();
-	resetSwarmState();
-	const directory = canonicalMkdtemp(prefix);
+	let directory = '';
 	const cleanup = (): void => {
 		resetSwarmState();
 		closeAllProjectDbs();
-		removeTreeWithRetry(directory);
-		isolatedEnv.cleanup();
+		try {
+			if (directory) removeTreeWithRetry(directory);
+		} finally {
+			isolatedEnv.cleanup();
+		}
 	};
 	try {
+		resetSwarmState();
+		directory = canonicalMkdtemp(prefix);
 		fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
 		fs.mkdirSync(path.join(directory, '.opencode'), { recursive: true });
 		fs.writeFileSync(

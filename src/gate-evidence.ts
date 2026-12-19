@@ -8,8 +8,8 @@
  *
  * Evidence files survive session restarts (unlike in-memory state).
  * The plugin hooks and tools are the intended writers. This is not enforced
- * against agents: file-authority currently also permits the reviewer,
- * test_engineer and critic roles to write under .swarm/evidence/.
+ * against agents: file-authority does not reserve .swarm/evidence/ for them,
+ * so any agent role not blocked from .swarm/ can also write there.
  *
  * Workflow events (TaskWorkflowTransitionEvent) include
  * `stage_b_route_reconciled` (issue #4229): the completion path's lock-scoped

@@ -65,14 +65,42 @@ schema changes.
 
 ## Lane merge-back (#4217)
 
-- **An empty lane merges back as a no-op.** When a coder lane's branch has no
-  commits beyond its merge base, cherry-pick merge-back now reports success
-  without running `git cherry-pick`. Before, the cherry-pick of an empty range
-  failed ("empty commit set passed") and the lane settlement was marked failed.
-  A failed range count falls through to the existing path, so real errors still
-  surface.
+- **An empty lane merges back as a no-op only when it holds nothing else.**
+  When a coder lane's branch has no commits beyond its merge base, merge-back
+  reports success, for every merge strategy, only when the lane worktree is on
+  the lane branch and it, and every other worktree with the lane branch
+  checked out, holds no tracked or staged changes. Untracked files are not
+  considered. A lane worktree that is gone from disk counts as empty. For
+  cherry-pick, success no longer runs `git cherry-pick`. Otherwise the
+  merge-back fails with an explicit `EMPTY_LANE_UNMERGED_WORK` error that names
+  the lane worktree and what it holds, and the lane is preserved. Examples are
+  work left staged by a rejected auto-commit, commits on a detached lane HEAD,
+  or a lane directory that git does not list as a worktree. To continue,
+  discard those changes, or commit them and merge the lane branch into the
+  target yourself, then retry. Before, an empty cherry-pick lane failed with
+  "empty commit set passed", and an empty `rebase` lane, or an empty `merge`
+  lane landed as a merge commit, reported success and its worktree was
+  force-removed together with that work. A failed range count falls through
+  to the existing path, so real errors still surface.
 - **Landed-merge reconciliation accepts ancestry.** For cherry-pick lanes,
   reconciliation now treats the lane head as landed when it resolves and is an
   ancestor of (or equal to) the target head. Any other answer, including a
   pruned or unresolvable lane head, falls through to the existing commit-trailer
   search, so a landing the trailer search proves is never reported as failed.
+- **Recovery no longer discards an empty lane's unmerged work.** For every
+  merge strategy, when the recorded lane added no commits, an ancestry answer
+  counts as landed only when the lane branch still points at the recorded
+  source, or has moved to a commit that is already on the target, and the
+  lane worktree passes the same check as above. Otherwise
+  settlement recovery and the resumed merge-back fail with the
+  `EMPTY_LANE_UNMERGED_WORK` error and keep the lane. Before, a lane whose first
+  merge-back failed with its work staged was later recovered as landed, and its
+  worktree was force-removed together with that work. For the `merge` strategy
+  this loss also happened before #4217.
+
+### Known limits (#4217)
+
+- When the lane has commits and its auto-commit failed, only the committed
+  work is merged. Changes left staged or unstaged in the lane worktree are not
+  merged, and the successful cleanup force-removes them with the worktree. This
+  behaviour is unchanged by this release.
