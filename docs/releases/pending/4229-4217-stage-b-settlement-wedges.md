@@ -149,7 +149,7 @@ schema changes.
 
 ### Known limits (#4217)
 
-The lane-loss cases and the stale recovery authority below are tracked in #4239.
+The lane-loss cases and the stale recovery authority below are tracked in #4239. The failing claim of a clean empty lane on the default `merge` landing is not, because coder settlement recovery settles that lane.
 
 Each of these behaves as it did before this release.
 

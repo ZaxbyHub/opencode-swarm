@@ -1588,8 +1588,8 @@ async function emptyLaneLandingRefusal(
 			],
 			primaryDir,
 		);
-		if (empty.exitCode === 1) return null;
-		if (empty.exitCode !== 0) {
+		if (empty.exitCode === 1 && empty.spawnFailure === undefined) return null;
+		if (empty.spawnFailure !== undefined || empty.exitCode !== 0) {
 			return emptyLaneRefusal(
 				`could not determine whether lane branch "${provenance.branchName}" contributed commits (${
 					empty.stderr.trim() || `git exited ${empty.exitCode}`

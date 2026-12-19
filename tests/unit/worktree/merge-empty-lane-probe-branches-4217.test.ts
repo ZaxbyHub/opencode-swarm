@@ -216,6 +216,33 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 		expect(error).toContain(PROBE_ERROR_HINT);
 	});
 
+	test('target moved on: a "did the lane contribute commits" check that cannot start is refused, not read as "contributed"', async () => {
+		const f = emptyLane('ancestor-spawn');
+		const base = git(f.root, 'rev-parse', 'HEAD');
+		fs.writeFileSync(path.join(f.root, 'other.txt'), 'main moved\n');
+		git(f.root, 'add', 'other.txt');
+		git(f.root, 'commit', '-m', 'main moved');
+		const moved = git(f.root, 'rev-parse', 'HEAD');
+		_internals.bunSpawn = ((cmd: string[], opts: never) => {
+			if (!argvIs(cmd.slice(1), ['merge-base', '--is-ancestor', base, moved]))
+				return realBunSpawn(cmd as never, opts);
+			throw new Error('spawn EACCES');
+		}) as typeof _internals.bunSpawn;
+
+		const landed = await reconcileLandedMerge(
+			f.root,
+			provenance(f, base, moved),
+			{ laneWorktreePath: f.worktreePath },
+		);
+
+		expect(landed.landed).toBe(false);
+		const error = landed.landed ? '' : (landed.error ?? '');
+		expect(error).toContain(CODE);
+		expect(error).toContain('could not determine whether lane branch');
+		expect(error).toContain('could not start');
+		expect(error).toContain(PROBE_ERROR_HINT);
+	});
+
 	test('a deleted lane branch (worktree removed) is landed', async () => {
 		const f = emptyLane('tip-absent');
 		const base = git(f.root, 'rev-parse', 'HEAD');
