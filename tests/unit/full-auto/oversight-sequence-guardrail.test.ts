@@ -115,6 +115,8 @@ const CLASSIFIED: Record<string, string> = {
 		'cache: hydrationAuthorityEpoch (ownership epoch)',
 	'src/session/snapshot-coordination-init.ts':
 		'ordering: nextAttemptId orders in-process readiness entries; durable authority derives from the persisted generation (+1) and the hydration scope token (#2667/#2668)',
+	'src/tools/update-task-status.ts':
+		'timestamp: lastStageBReconcileMs is wall-clock Date.now ms made strictly monotonic within the process (same-ms ties bump by 1); it is the ms suffix of the persisted stage-b-route-reconcile:<taskId>:<generation>:<ms> transitionId (#4229), whose uniqueness across restarts comes from the wall clock plus the task and workflow generation, never from the counter; a repeat reconcile for the same generation is refused by the reducer (state no longer reviewer_run) and the generation CAS',
 	'src/utils/bun-compat.ts':
 		'ordering: tempCounter (transient scratch temp-dir names, not durable records)',
 	'src/utils/git-executable.ts': 'cache: cacheGeneration (resolution epoch)',

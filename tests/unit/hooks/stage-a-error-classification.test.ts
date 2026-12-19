@@ -49,6 +49,11 @@ const REDUCER_ALLOWLIST = new Set([
 	// (a sibling transition legitimately bumped the generation), not only
 	// after a reset — escalating it would false-positive on normal races.
 	'TASK_WORKFLOW_GENERATION_MISMATCH',
+	// Issue #4229: the stage_b_route_reconciled reducer fence. Its only
+	// producer (update-task-status.ts reconcileStageBRouteResidue) catches
+	// every throw and logs it; the completion guard then reports the existing
+	// refusal text. A Stage-B reconciliation refusal, not Stage A attribution.
+	'TASK_WORKFLOW_STAGE_B_RECONCILE_REFUSED',
 ]);
 
 function getCoderMutationCodes(): Set<string> {

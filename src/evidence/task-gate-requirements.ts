@@ -486,6 +486,12 @@ function deriveReceiptRole(
 				normalizedRole: event.gate,
 				testEngineerExempt: null,
 			};
+		case 'stage_b_route_reconciled':
+			// Issue #4229: a workflow-only transition (reviewer_run -> tests_run)
+			// with no gate role and no route binding. It changes neither the
+			// required gate set nor the generation, so it appends no
+			// requirements receipt. Explicit so the choice is visible.
+			return null;
 		default:
 			return null;
 	}
