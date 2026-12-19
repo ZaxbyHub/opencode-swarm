@@ -5,8 +5,8 @@
  *  - route incomplete always refuses, whatever else holds;
  *  - the live projection (both completions) admits;
  *  - the exempt reviewer admits; an exempt test_engineer alone does not;
- *  - durable tests_run admits only in the expected generation, or when no
- *    generation is bound (`expectedGeneration: undefined`);
+ *  - durable tests_run admits only in the expected generation; an unbound
+ *    generation (`expectedGeneration: undefined`) refuses (fail closed);
  *  - a durable state short of tests_run, or no durable workflow, does not.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -119,13 +119,13 @@ describe('#4229 isStageBBarrierSatisfied', () => {
 			expected: false,
 		},
 		{
-			name: 'durable tests_run with no bound generation admits',
+			name: 'durable tests_run with no bound generation refuses (fail closed)',
 			completions: [],
 			overrides: {
 				durableWorkflow: { state: 'tests_run', generation: 7 },
 				expectedGeneration: undefined,
 			},
-			expected: true,
+			expected: false,
 		},
 		{
 			name: 'durable tests_run refuses when the route is incomplete',

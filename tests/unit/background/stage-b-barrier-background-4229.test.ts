@@ -114,7 +114,7 @@ describe('#4229 background barrier: generation-bound durable fallback', () => {
 		expect(liveState4229()).toBe('tests_run');
 	});
 
-	test('a direct caller with no launch generation (-1) skips only the generation bind', async () => {
+	test('a direct caller with no launch generation (-1) gets no durable fallback', async () => {
 		const directory = fixture!.directory;
 		await ensureSessionDrained(HEAD, directory);
 		await seedDurableGeneration2TestsRun(directory);
@@ -122,7 +122,7 @@ describe('#4229 background barrier: generation-bound durable fallback', () => {
 
 		applyTestEngineer(directory, 'bg4229-unbound-te', -1);
 
-		expect(liveState4229()).toBe('tests_run');
+		expect(liveState4229()).toBe('pre_check_passed');
 	});
 });
 

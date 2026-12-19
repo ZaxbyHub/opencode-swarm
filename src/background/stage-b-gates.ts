@@ -2073,9 +2073,14 @@ function applyStageBStateCompletion(
 				routeComplete,
 				agent,
 				testEngineerExempt,
-				durableWorkflow: durableEvidence?.workflow ?? null,
-				// -1 and undefined are the unbound generation (direct callers
-				// without a launch generation): skip only the generation bind.
+				// Only authoritative (schema-marked) durable workflow metadata
+				// counts, matching every other durable workflow reader.
+				durableWorkflow: (() => {
+					const snapshot = getTaskWorkflowSnapshot(durableEvidence);
+					return snapshot.authoritative ? snapshot : null;
+				})(),
+				// -1 and undefined are the unbound generation (a direct caller
+				// with no launch generation): the durable fallback fails closed.
 				expectedGeneration:
 					typeof generation === 'number' && generation >= 0
 						? generation

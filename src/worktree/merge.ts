@@ -1832,9 +1832,11 @@ export async function recoverMergeBackFromImmutableCoordinates(
 /**
  * Detect whether a previously-started merge-back already landed on the target.
  *
- * Merge and rebase settlement uses ancestry. Cherry-pick settlement uses the
- * exact provenance trailer emitted by Git's `cherry-pick -x`; patch identity or
- * subject matching is intentionally insufficient.
+ * Merge and rebase settlement uses ancestry. Cherry-pick settlement first
+ * accepts a verified source head that is already an ancestor of HEAD (#4217:
+ * the lane added no commits, or its head is otherwise reachable), then falls
+ * back to the exact provenance trailer emitted by Git's `cherry-pick -x`; patch
+ * identity or subject matching is intentionally insufficient.
  */
 export async function reconcileLandedMerge(
 	primaryDir: string,

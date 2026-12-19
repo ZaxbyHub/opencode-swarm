@@ -17,9 +17,10 @@ import { type AgentSessionState, hasBothStageBCompletions } from '../state.js';
  *    generation (and clears the gates) on accepted_mutation / repair_idle, so
  *    this fallback rescues a live view whose projection was lost on restart,
  *    rehydration or a recovery view refresh, without resurrecting an earlier
- *    cycle's completion. A generation mismatch fails closed;
- *    `expectedGeneration === undefined` means the caller has no launch
- *    generation and skips only the generation bind.
+ *    cycle's completion. A generation mismatch fails closed,
+ *    and so does `expectedGeneration === undefined`: a caller with no launch
+ *    generation gets no durable fallback at all (only the live projection and
+ *    the exempt-reviewer proofs).
  *
  * Pure: no I/O. Callers read the durable workflow themselves.
  */
@@ -36,9 +37,9 @@ export interface StageBBarrierInput {
 export function isStageBBarrierSatisfied(input: StageBBarrierInput): boolean {
 	if (!input.routeComplete) return false;
 	const durableComplete =
+		input.expectedGeneration !== undefined &&
 		input.durableWorkflow?.state === 'tests_run' &&
-		(input.expectedGeneration === undefined ||
-			input.durableWorkflow.generation === input.expectedGeneration);
+		input.durableWorkflow.generation === input.expectedGeneration;
 	return (
 		hasBothStageBCompletions(input.session, input.taskId) ||
 		(input.testEngineerExempt && input.agent === 'reviewer') ||
