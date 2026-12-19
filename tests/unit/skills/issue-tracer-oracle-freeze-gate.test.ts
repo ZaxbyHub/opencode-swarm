@@ -259,19 +259,23 @@ test('AC6: the freeze gate rejects a matcher-label oracle for toContain', () => 
 	expect(result.stderr).toContain('satisfied by a premise failure');
 }, 90_000);
 
-// FC-2: realistic member / call / .not targets must be freezable.
-test('AC6: the freeze gate admits a member-expression target', () => {
-	const result = runGenerator('fixed-and-verified', MEMBER_TARGET_TEST);
+// FC-2: realistic member / call / .not targets must be freezable. Each expect
+// pattern is the target assertion's REAL diagnostic (probed from Bun's output),
+// so the gate must admit it: the premise passes, the target fails, and the
+// diagnostic belongs to the target, not a premise. A premise-satisfiable oracle
+// on the same shape is rejected by the premise-failure controls above.
+test('AC6: the freeze gate admits a member-expression target diagnostic', () => {
+	const result = runGenerator('Expected: 3', MEMBER_TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
 
-test('AC6: the freeze gate admits a call-expression target', () => {
-	const result = runGenerator('fixed-and-verified', CALL_TARGET_TEST);
+test('AC6: the freeze gate admits a call-expression target diagnostic', () => {
+	const result = runGenerator('Expected: "fixed"', CALL_TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
 
-test('AC6: the freeze gate admits a negated target', () => {
-	const result = runGenerator('fixed-and-verified', NOT_TARGET_TEST);
+test('AC6: the freeze gate admits a negated target diagnostic', () => {
+	const result = runGenerator('Expected: not "broken"', NOT_TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(0);
 }, 90_000);
 

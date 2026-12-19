@@ -115,9 +115,39 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		}
 		const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
 		if (run.status !== 0 && expectSatisfiedBy(expectPattern, output)) {
-			throw new Error(
-				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
-			);
+			// The expect matches the failure output. Determine whether the failure
+			// is a premise (an assertion before the target) or the target itself.
+			// Re-run the test with the last assertion removed: if it still fails
+			// with the same expect, the failure was a premise, not the target.
+			const source = readFileSync(testPath, 'utf8');
+			const lines = source.split('\n');
+			let lastExpectIdx = -1;
+			for (let i = lines.length - 1; i >= 0; i -= 1) {
+				if (lines[i].includes('expect(')) { lastExpectIdx = i; break; }
+			}
+			let premiseSatisfied = false;
+			if (lastExpectIdx >= 0) {
+				const modified = [...lines.slice(0, lastExpectIdx), ...lines.slice(lastExpectIdx + 1)].join('\n');
+				writeFileSync(testPath, modified);
+				try {
+					const run2 = spawnSync('bun', ['test', testPath], {
+						cwd: repoRoot,
+						timeout: 60000,
+						encoding: 'utf8',
+						stdio: ['ignore', 'pipe', 'pipe'],
+						maxBuffer: 4 * 1024 * 1024,
+					});
+					const output2 = `${run2.stdout ?? ''}${run2.stderr ?? ''}`;
+					premiseSatisfied = run2.status !== 0 && expectSatisfiedBy(expectPattern, output2);
+				} finally {
+					writeFileSync(testPath, source);
+				}
+			}
+			if (premiseSatisfied) {
+				throw new Error(
+					`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
+				);
+			}
 		}
 	}
 }
