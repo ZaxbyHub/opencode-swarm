@@ -127,6 +127,19 @@ test('GT: not target', () => {
 });
 `;
 
+/**
+ * FC-7: a DISCRIMINATING test whose probe is GREEN (the assertion passes). At
+ * freeze time the gate's fail-closed throw would fire on it, so --verify must
+ * skip the gate entirely. Used by the FC-7 regression test below.
+ */
+const GREEN_TEST = `import { expect, test } from 'bun:test';
+
+test('GT: green target', () => {
+	const observed = 'fixed';
+	expect(observed).toBe('fixed');
+});
+`;
+
 const TEST_REL = 'tests/unit/skills/gt-freeze-gate.test.ts';
 const BLOB = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -142,6 +155,7 @@ function runGenerator(
 	expectPattern: string,
 	source: string = TARGET_TEST,
 	writeTestFile: boolean = true,
+	mode: string = '--publish',
 ): RunResult {
 	const root = canonicalMkdtemp('oracle-freeze-gate-');
 	try {
@@ -162,15 +176,7 @@ function runGenerator(
 		// Empty stdin: the generator infers DISCRIMINATING for a non-'-' expect,
 		// exactly the classification the gate guards.
 		const result = Bun.spawnSync({
-			cmd: [
-				process.execPath,
-				GENERATOR,
-				candidate,
-				traceDir,
-				SLUG,
-				'--publish',
-				'',
-			],
+			cmd: [process.execPath, GENERATOR, candidate, traceDir, SLUG, mode, ''],
 			cwd: root,
 			stdin: 'ignore',
 			stdout: 'pipe',
@@ -227,6 +233,18 @@ test('AC6: the freeze gate matches a header-anchored oracle against the frozen p
 	const result = runGenerator('gt-freeze-gate\\.test\\.ts:$', TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('satisfied by a premise failure');
+}, 90_000);
+
+// FC-7 regression: the FC-1 mode guard must keep the freeze gate out of --verify.
+// A DISCRIMINATING check whose probe is GREEN would trip the gate's fail-closed
+// throw at freeze time; --verify must skip the gate, so the gate error never
+// appears. If the `mode !== '--verify'` guard were removed, --verify would run
+// the gate, the green probe would produce no failure, and the gate would throw
+// "cannot establish the premise-rejection invariant" — failing this test.
+test('AC6: --verify skips the freeze gate on a green DISCRIMINATING check', () => {
+	const result = runGenerator('fixed', GREEN_TEST, true, '--verify');
+	expect(result.stderr).not.toContain('premise-rejection invariant');
+	expect(result.stderr).not.toContain('cannot run the frozen test');
 }, 90_000);
 
 test('AC6: the freeze gate keeps a string premise when the target is non-string', () => {
