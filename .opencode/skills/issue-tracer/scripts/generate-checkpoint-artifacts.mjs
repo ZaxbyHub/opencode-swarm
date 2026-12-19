@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSyn
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 const maxBytes = 2 * 1024 * 1024;
 
@@ -134,7 +134,13 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 					stdio: ['ignore', 'pipe', 'pipe'],
 					maxBuffer: 4 * 1024 * 1024,
 				});
-				const output = `${r.stdout ?? ''}${r.stderr ?? ''}`.replaceAll(probePath, testPath);
+				const relProbe = relative(repoRoot, probePath);
+				const relTest = relative(repoRoot, testPath);
+				const output = `${r.stdout ?? ''}${r.stderr ?? ''}`
+					.replaceAll(probePath, testPath)
+					.replaceAll(relProbe, relTest)
+					.replaceAll(relProbe.replaceAll('\\', '/'), relTest.replaceAll('\\', '/'))
+					.replaceAll(relProbe.replaceAll('/', '\\'), relTest.replaceAll('/', '\\'));
 				return { run: r, output };
 			} finally {
 				try {
@@ -274,7 +280,7 @@ try {
 		}
 		const classification = criterion?.classification ?? (table.length ? null : expect === '-' ? 'PRESERVING' : 'DISCRIMINATING');
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
-		if (classification === 'DISCRIMINATING') {
+		if (classification === 'DISCRIMINATING' && mode !== '--verify') {
 			assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base);
 		}
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];

@@ -219,10 +219,12 @@ test('AC6: the freeze gate rejects a diagnostic unique to a masked second premis
 }, 90_000);
 
 // R29 path-identity evidence: the probe runs in a temporary file, but the gate normalizes
-// the diagnostic back to the frozen path, so a filename-anchored oracle is matched against
-// the frozen file's identity and rejected, not bypassed by the probe's temporary name.
-test('AC6: the freeze gate matches a filename-anchored oracle against the frozen path', () => {
-	const result = runGenerator('gt-freeze-gate', TARGET_TEST);
+// the diagnostic back to the frozen path (absolute AND cwd-relative header forms), so a
+// header-anchored oracle is matched against the frozen file's identity and rejected, not
+// bypassed by the probe's temporary name. The oracle ends in .test.ts:$ so it matches the
+// frozen header but NOT the probe header (which carries .freeze-probe-<uuid> before .test.ts:).
+test('AC6: the freeze gate matches a header-anchored oracle against the frozen path', () => {
+	const result = runGenerator('gt-freeze-gate\\.test\\.ts:$', TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('satisfied by a premise failure');
 }, 90_000);
