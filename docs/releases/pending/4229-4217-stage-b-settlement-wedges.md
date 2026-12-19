@@ -38,6 +38,16 @@ recovery view refresh).
   reason, and per unbound slot set for incomplete routes, within one architect
   turn.
 
+### Known limits (#4229)
+
+- Reconciliation needs a recorded `pre_check` gate on the task; a residue
+  without one is left to the existing refusal.
+- A rotated parent session (a #4086 continuation head) reads no route receipt
+  under its own session id, so its tasks are not reconciled.
+- If `update_task_status(completed)` reconciles and the same call is then
+  refused later (for example by scope or the plan check), the durable
+  `tests_run` stays. It is accurate and idempotent, and later calls reuse it.
+
 ## Why
 
 Issue #4229: after a restart between the test-engineer and reviewer

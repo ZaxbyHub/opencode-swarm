@@ -7,7 +7,9 @@
  * update_task_status(completed) time.
  *
  * Evidence files survive session restarts (unlike in-memory state).
- * Agents never write these files directly — only the hook does.
+ * The plugin hooks and tools are the intended writers. This is not enforced
+ * against agents: file-authority currently also permits the reviewer,
+ * test_engineer and critic roles to write under .swarm/evidence/.
  *
  * Workflow events (TaskWorkflowTransitionEvent) include
  * `stage_b_route_reconciled` (issue #4229): the completion path's lock-scoped

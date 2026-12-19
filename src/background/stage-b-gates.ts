@@ -65,6 +65,7 @@ import {
 } from '../state.js';
 import { pushAdvisory } from '../utils/advisory-queue.js';
 import * as logger from '../utils/logger.js';
+import { sanitizeDenialText } from '../utils/sanitize-advisory-text.js';
 import { normalizeAttributionPath } from './attribution-path.js';
 import type {
 	BackgroundDelegationRecord,
@@ -1766,7 +1767,12 @@ function noteStageBSettlementRefusal(
 	detail: string,
 	unboundSlotIds: readonly string[] = [],
 ): void {
-	const sortedSlotIds = [...unboundSlotIds].sort();
+	// #4229 review F-002: detail (err.message, supersededReason, callId) and slot
+	// ids are error/host-sourced; strip control characters before BOTH the body
+	// and the dedupe key are built (same policy as the foreground twin).
+	detail = sanitizeDenialText(detail);
+	taskId = sanitizeDenialText(taskId);
+	const sortedSlotIds = unboundSlotIds.map(sanitizeDenialText).sort();
 	const dedupeKey =
 		reason === 'ROUTE_RECEIPT_INCOMPLETE'
 			? `[stageb-settlement-refused:ROUTE_RECEIPT_INCOMPLETE:${taskId}:${sortedSlotIds.join(':')}]`
@@ -2190,4 +2196,5 @@ function applyStageBStateCompletion(
 export const _test_exports = {
 	resolveBackgroundStageBRoute,
 	applyStageBStateCompletion,
+	strandedUnboundRouteSlots,
 };

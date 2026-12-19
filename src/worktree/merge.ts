@@ -1375,6 +1375,58 @@ async function restoreFailedSquashPaths(
 }
 
 /**
+ * #4217 follow-up: an empty commit range proves only that the lane BRANCH has
+ * nothing to replay, not that the lane holds no work. When the dirty-lane
+ * auto-commit fails (a rejecting pre-commit hook, broken gpgsign), the work is
+ * left STAGED in the lane worktree; reporting that lane as merged lets callers
+ * force-remove the worktree and lose it. Returns true only when no live
+ * worktree with `branchName` checked out holds tracked or staged changes.
+ *
+ * Fails closed: a failed `worktree list`, or a failed or non-empty `status` in
+ * any worktree that has the branch checked out, returns false so the caller
+ * falls through to the real cherry-pick (which fails on the empty range and
+ * preserves the lane). A branch checked out in no registered worktree (for
+ * example after the #2236 F0b worktree-gone prune) has no working tree whose
+ * state could be lost, so it counts as clean. A registered worktree whose
+ * directory is missing fails `status` with `cwd-missing` and so falls through.
+ */
+async function emptyLaneHasNoTrackedWork(
+	primaryDir: string,
+	branchName: string,
+): Promise<boolean> {
+	const list = await runGit(
+		['-c', 'core.quotepath=false', 'worktree', 'list', '--porcelain'],
+		primaryDir,
+	);
+	if (list.exitCode !== 0) return false;
+	const wanted = `branch ${
+		branchName.startsWith('refs/heads/')
+			? branchName
+			: `refs/heads/${branchName}`
+	}`;
+	const laneDirs: string[] = [];
+	let worktreePath: string | undefined;
+	for (const rawLine of `${list.stdout}\n`.split('\n')) {
+		const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+		if (line.startsWith('worktree ')) {
+			worktreePath = line.slice('worktree '.length);
+			continue;
+		}
+		if (line === wanted && worktreePath !== undefined) {
+			laneDirs.push(worktreePath);
+		}
+	}
+	for (const laneDir of laneDirs) {
+		const status = await runGit(
+			['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
+			laneDir,
+		);
+		if (status.exitCode !== 0 || status.stdout.trim() !== '') return false;
+	}
+	return true;
+}
+
+/**
  * Merges a lane branch back into the primary worktree using the specified
  * strategy.
  *
@@ -1544,11 +1596,17 @@ export async function mergeLaneBranch(
 				// replay, and `git cherry-pick <base>..<branch>` on an empty range exits
 				// 128 ("empty commit set passed"). Only a clean `0` count is "empty": a
 				// failed or non-numeric rev-list falls through so real failures surface.
+				// The lane worktree must also hold no tracked or staged work, or a
+				// failed dirty-lane auto-commit would be reported as merged.
 				const rangeCount = await runGit(
 					['rev-list', '--count', `${mergeBase}..${branchName}`, '--'],
 					primaryDir,
 				);
-				if (rangeCount.exitCode === 0 && rangeCount.stdout.trim() === '0') {
+				if (
+					rangeCount.exitCode === 0 &&
+					rangeCount.stdout.trim() === '0' &&
+					(await emptyLaneHasNoTrackedWork(primaryDir, branchName))
+				) {
 					// Same success shape a clean cherry-pick yields via
 					// finalizeMergeStrategyResult: nothing to replay, target untouched.
 					return { merged: true, strategy: 'cherry-pick' };

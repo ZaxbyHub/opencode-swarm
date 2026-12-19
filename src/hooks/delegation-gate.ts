@@ -230,6 +230,7 @@ export { resetStandardWorktreeIsolationState };
 
 import { matchesTier3 } from '../parallel/tier3-classifier.js';
 import { pushAdvisory } from '../utils/advisory-queue';
+import { sanitizeDenialText } from '../utils/sanitize-advisory-text';
 import { bindInjectedTraceToCorrelation } from './delegate-directive-injection';
 import { _internals as _wtiInternals } from './delegation-gate/worktree-isolation';
 import {
@@ -3970,18 +3971,6 @@ export const _internals = {
 		_wtiInternals.preserveBackgroundWorktreeOwnershipForCallId = v;
 	},
 };
-
-/**
- * PR #2782 review PRR-001: strip control characters before interpolating
- * host/config-sourced strings (subagent_type, model ids) into denial Error
- * text. Newlines would forge multi-line plugin-looking output and ESC
- * sequences drive the terminal; control runs collapse to a single space
- * (same policy as model-preflight's sanitizePreflightText).
- */
-function sanitizeDenialText(value: string): string {
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally matching control chars to strip them
-	return value.replace(/[\x00-\x1f\x7f]+/g, ' ');
-}
 
 /**
  * Why a foreground Stage B settlement was dropped (issue #2817). The drop

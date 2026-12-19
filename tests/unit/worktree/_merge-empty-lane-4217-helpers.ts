@@ -5,6 +5,12 @@
  * on `main` with one base commit and a lane worktree on its own branch under
  * `.swarm/worktrees/session/<strategy>`, registered in awaitingMergeByCallID.
  * `laneCommit: false` leaves the lane with zero commits beyond its base.
+ *
+ * Hermetic: the fixture git runs without the developer's global or system
+ * gitconfig and without inherited GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE.
+ * The production `runGit` under test still inherits the process env, so the
+ * repo-local `commit.gpgsign=false` and empty `core.hooksPath` set here are
+ * what keep a developer's signing or hooks out of the code under test.
  */
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -28,14 +34,52 @@ const QUEUED_AT = 1_767_225_600_000;
 
 const tempRoots: string[] = [];
 
-export function git(cwd: string, ...args: string[]): string {
+/** Inherited variables that would redirect git away from the fixture repo. */
+const STRIPPED_GIT_ENV = new Set([
+	'GIT_DIR',
+	'GIT_WORK_TREE',
+	'GIT_INDEX_FILE',
+]);
+
+function hermeticGitEnv(root: string): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		// Windows env names are case-insensitive: compare upper-cased.
+		if (!STRIPPED_GIT_ENV.has(key.toUpperCase())) env[key] = value;
+	}
+	// Never created: git treats a missing global config file as empty.
+	env.GIT_CONFIG_GLOBAL = path.join(root, '.git', 'absent-global.gitconfig');
+	env.GIT_CONFIG_NOSYSTEM = '1';
+	return env;
+}
+
+function gitIn(root: string, cwd: string, args: string[]): string {
 	return execFileSync('git', args, {
 		cwd,
+		env: hermeticGitEnv(root),
 		encoding: 'utf8',
 		timeout: GIT_TIMEOUT_MS,
 		maxBuffer: GIT_MAX_BUFFER,
 		stdio: ['ignore', 'pipe', 'pipe'],
 	}).trim();
+}
+
+/** Run git hermetically inside a fixture root created by this module. */
+export function git(cwd: string, ...args: string[]): string {
+	const resolved = path.resolve(cwd);
+	const root = tempRoots.find(
+		(candidate) =>
+			resolved === candidate || resolved.startsWith(candidate + path.sep),
+	);
+	if (root === undefined) {
+		throw new Error(`git() called outside a #4217 fixture root: ${cwd}`);
+	}
+	return gitIn(root, cwd, args);
+}
+
+/** Forward slashes: git config values are read back on every platform. */
+export function toGitConfigPath(p: string): string {
+	return p.split(path.sep).join('/');
 }
 
 export interface LaneFixture {
@@ -52,6 +96,11 @@ export function createLaneFixture4217(
 	const root = canonicalMkdtemp(`swarm-4217-${options.label}-${strategy}-`);
 	tempRoots.push(root);
 	git(root, 'init', '--initial-branch=main');
+	// Inside .git so the primary checkout never sees it as untracked.
+	const emptyHooks = path.join(root, '.git', 'swarm-empty-hooks');
+	fs.mkdirSync(emptyHooks);
+	git(root, 'config', 'commit.gpgsign', 'false');
+	git(root, 'config', 'core.hooksPath', toGitConfigPath(emptyHooks));
 	git(root, 'config', 'user.email', 'swarm-test@example.invalid');
 	git(root, 'config', 'user.name', 'Swarm Test');
 	fs.writeFileSync(path.join(root, 'result.txt'), 'base\n');
@@ -129,7 +178,7 @@ export function cleanupLaneFixtures4217(): void {
 	for (const root of tempRoots.splice(0)) {
 		try {
 			if (fs.existsSync(path.join(root, '.git'))) {
-				git(root, 'worktree', 'prune');
+				gitIn(root, root, ['worktree', 'prune']);
 			}
 		} catch {
 			// best-effort: the tree removal below is the cleanup of record
