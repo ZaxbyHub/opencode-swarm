@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readSync, renameSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -234,14 +234,23 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 	}
 	} finally {
 		if (baseWorktree) {
-			// FC-5: fail-safe cleanup — verify the remove, fall back to a recursive delete,
-			// and prune so a leaked worktree entry cannot accumulate.
+			// FC-5: fail-safe cleanup. On Windows the node_modules junction survives
+			// `git worktree remove --force` with exit 0 and leaves the directory on disk,
+			// so remove the link first (non-recursive) and then judge cleanup by existence,
+			// not by the git exit status. rmSync runs only after the link is gone.
+			const dstNm = join(baseWorktree, 'node_modules');
+			try {
+				const st = lstatSync(dstNm, { throwIfNoEntry: false });
+				if (st && st.isSymbolicLink()) rmdirSync(dstNm);
+			} catch {
+				/* best effort */
+			}
 			const rm = spawnSync('git', ['worktree', 'remove', '--force', baseWorktree], {
 				cwd: repoRoot,
 				timeout: 60000,
 				stdio: ['ignore', 'pipe', 'pipe'],
 			});
-			if (rm.error || rm.status !== 0) {
+			if (rm.error || rm.status !== 0 || existsSync(baseWorktree)) {
 				try {
 					rmSync(baseWorktree, { recursive: true, force: true });
 				} catch {
