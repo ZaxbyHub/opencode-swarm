@@ -34,11 +34,11 @@ const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 // --- Frozen --expect premise-rejection gate (issue #4208 AC6) ---
 // A DISCRIMINATING check's frozen --expect must match the target assertion's
 // own diagnostic and must never be satisfiable by a premise failure of the
-// same test. At freeze time, build a premise-only-failure probe from the
-// frozen test source (the runner's `(fail) <title>` line plus every
-// pre-target assertion's Expected payload — the target is the last assertion)
-// and reject the check when the expect matches
-// it, before any artifact is published.
+// same test. At freeze time, run the frozen test once and reject the check
+// when the expect matches the real failure output, before any artifact is
+// published. Bun stops at the first assertion failure, so a failing premise
+// yields the premise failure as the captured output; the gate matches the
+// expect against that real output rather than a hand-modelled subset.
 function findRepoRoot(start) {
 	let dir = resolve(start);
 	for (let depth = 0; depth < 24; depth += 1) {
@@ -55,84 +55,10 @@ function findRepoRoot(start) {
 	return null;
 }
 
-function receivedValueFor(source, target) {
-	const trimmed = target.trim();
-	if (!/^[\w$]+$/.test(trimmed)) return null;
-	const esc = trimmed.replace(/\$/g, '\\$');
-	// Count every reference to the target that is NOT an assertion on it. Exactly one
-	// such reference (the single binding) is trusted; anything more — a shadow, a function
-	// parameter, a reassignment, a comment — fails closed. This is deliberately broader
-	// than matching declaration syntax, so every binding form is covered.
-	const totalRefs = [...source.matchAll(new RegExp(`\\b${esc}\\b`, 'g'))].length;
-	const assertionRefs = [...source.matchAll(new RegExp(`expect\\(\\s*${esc}\\s*\\)`, 'g'))].length;
-	if (totalRefs - assertionRefs !== 1) return null;
-	// Resolve the single binding: a const with one complete quoted-literal initializer.
-	// Backtick templates are excluded (interpolation).
-	const re = new RegExp(
-		`\\bconst\\s+${esc}\\s*=\\s*([\\x27\\x22])((?:\\\\.|(?!\\1).)*)\\1\\s*;`,
-		'g',
-	);
-	const matches = [...source.matchAll(re)];
-	if (matches.length !== 1) return null;
-	return matches[0][2];
-}
-
 function expectPatternIsPortable(pattern) {
 	// Constructs whose meaning differs between JavaScript RegExp and grep -E are
 	// rejected so the freeze gate and the replay matcher cannot disagree.
 	return !/\[\[:|\(\?=|\(\?!|\(\?<[=!]/.test(pattern);
-}
-
-function premiseOnlyProbe(source, testFile) {
-	const lines = [];
-	const titlePattern = /\b(?:test|it)(?:\.\w+)?\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g;
-	for (const match of source.matchAll(titlePattern)) lines.push(`(fail) ${match[2]}`);
-	// Capture every expect(<target>)[.not].<matcher>(<arg>) assertion in source order.
-	// The target assertion is the last one; every earlier assertion is a potential
-	// premise whose failure alone must not satisfy the frozen expect.
-	const assertionPattern = /expect\(([\s\S]*?)\)\s*\.\s*(not\s*\.\s*)?(\w+)\s*\(([\s\S]*?)\)/g;
-	const assertions = [...source.matchAll(assertionPattern)].map((m) => ({
-		target: m[1],
-		negated: m[2] !== undefined,
-		matcher: m[3],
-		arg: m[4].trim(),
-		index: m.index,
-	}));
-	const premises = assertions.slice(0, -1);
-	for (const { target, negated, matcher, arg, index } of premises) {
-		// A negated assertion (.not) inverts the diagnostic, which this probe cannot
-		// model, so fail closed rather than silently treating it as safe.
-		if (negated) return { probe: lines.join('\n'), ambiguous: true };
-		// Bun renders a failed assertion as "error: expect(received).<matcher>(expected)"
-		// then "Expected: <value>" then "Received: <value>" then a stack-location line
-		// "at <anonymous> (<file>:<line>:<col>)". Emit all four so a matcher-based oracle
-		// (e.g. --expect 'toBe'), a Received-based oracle — including an equivalent regex
-		// spelling such as Receiv[e]d:.* — an Expected-based oracle, and a stack-location
-		// oracle (e.g. 'at <anonymous>' or the file:line:col) are all accounted for. The
-		// Received value is the premise target's bound literal; if it cannot be resolved,
-		// or the expected argument is not a representable literal, fail closed.
-		const received = receivedValueFor(source, target);
-		if (received === null) return { probe: lines.join('\n'), ambiguous: true };
-		const before = source.slice(0, index);
-		const line = before.split('\n').length;
-		const col = index - before.lastIndexOf('\n');
-		const stack = `at <anonymous> (${testFile}:${line}:${col})`;
-		const str = arg.match(/^(['"`])((?:\\.|(?!\1).)*)\1$/);
-		if (str) {
-			lines.push(`error: expect(received).${matcher}(expected)`);
-			lines.push(`Expected: "${str[2]}"`);
-			lines.push(`Received: "${received}"`);
-			lines.push(stack);
-		} else if (/^(true|false|null|-?\d+(?:\.\d+)?)$/.test(arg)) {
-			lines.push(`error: expect(received).${matcher}(expected)`);
-			lines.push(`Expected: ${arg}`);
-			lines.push(`Received: "${received}"`);
-			lines.push(stack);
-		} else {
-			return { probe: lines.join('\n'), ambiguous: true };
-		}
-	}
-	return { probe: lines.join('\n'), ambiguous: false };
 }
 
 function expectSatisfiedBy(expectPattern, log) {
@@ -161,24 +87,34 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		);
 	}
 	for (const [file] of files) {
-		let source;
-		try {
-			source = readFileSync(join(repoRoot, file), 'utf8');
-		} catch (error) {
-			if (error.code === 'ENOENT') {
-				throw new Error(
-					`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
-				);
-			}
-			throw error;
-		}
-		const { probe, ambiguous } = premiseOnlyProbe(source, file);
-		if (ambiguous) {
+		const testPath = join(repoRoot, file);
+		if (!regular(testPath)) {
 			throw new Error(
-				`DISCRIMINATING check ${id}: test file ${file} contains an assertion the premise probe cannot represent; anchor the frozen --expect on the target assertion's own diagnostic`,
+				`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
 			);
 		}
-		if (probe && expectSatisfiedBy(expectPattern, probe)) {
+		// Run the frozen test once so the gate checks the REAL premise-failure output,
+		// not a hand-built subset. Bun stops at the first assertion failure, so when the
+		// premise fails the captured output is the premise failure (the target never runs).
+		// A passing run has no failure for the expect to satisfy, so only a failing run
+		// can make a premise-satisfiable oracle vacuously true. This covers every
+		// deterministic component of Bun's diagnostic — banner, file header, code frame,
+		// matcher-specific labels, Expected/Received, stack location and summary lines —
+		// and every target shape, because nothing is modelled by hand.
+		const run = spawnSync('bun', ['test', testPath], {
+			cwd: repoRoot,
+			timeout: 60000,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			maxBuffer: 4 * 1024 * 1024,
+		});
+		if (run.error) {
+			throw new Error(
+				`DISCRIMINATING check ${id}: cannot run the frozen test ${file} to establish the premise-rejection invariant: ${run.error.message}`,
+			);
+		}
+		const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+		if (run.status !== 0 && expectSatisfiedBy(expectPattern, output)) {
 			throw new Error(
 				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
 			);
