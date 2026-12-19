@@ -1,0 +1,66 @@
+# Stage-B settlement and lane merge-back wedges (#4229, #4217)
+
+## What
+
+Stage-B settlement no longer wedges a task when the in-memory record of which
+Stage-B verdicts arrived is lost (plugin restart, session rehydration or a
+recovery view refresh).
+
+- **Background settlement uses the durable fallback.** The background
+  settlement loop and the foreground delegation gate now share one Stage-B
+  barrier predicate. When the route is complete and the durable task evidence
+  has already reached `tests_run` in the same workflow generation the
+  settlement was launched for, the live task view advances even though the
+  in-memory completion record was lost. Before, a test-engineer-first
+  settlement followed by a restart left the task parked at `reviewer_run`
+  with both verdicts recorded.
+- **The durable fallback is generation-bound in both paths.** A durable
+  `tests_run` from an earlier workflow generation no longer advances a newer
+  cycle's live view. For the foreground delegation gate this is a deliberate
+  tightening.
+- **`update_task_status(completed)` reconciles a wedged `reviewer_run`.** When
+  a task's durable workflow is at `reviewer_run`, every required gate is
+  recorded, and the calling session's review route receipt is complete, the
+  completion call first moves the task to `tests_run` under the evidence lock
+  and then completes it. The route is re-evaluated under the lock, so an
+  incomplete, missing or disabled route is never reconciled and the existing
+  refusal text is unchanged. Council-mode tasks, `external_git` tasks and
+  phases that do not require a reviewer are never reconciled.
+- **Refused or failed Stage-B advances are visible.** When the settlement loop
+  refuses an advance (route receipt blocked, route invalidated or superseded,
+  route evidence capacity exceeded) or an advance fails, the architect session
+  now gets an advisory naming the task, the agent, the reason code and the
+  next action. A verdict that is recorded while route slots are still unbound
+  gets a conditional advisory that names those slots and says to wait if a
+  dispatch for them is still running. Advisories are deduplicated per task and
+  reason, and per unbound slot set for incomplete routes, within one architect
+  turn.
+
+## Why
+
+Issue #4229: after a restart between the test-engineer and reviewer
+settlements, a task could sit at `reviewer_run` with both Stage-B verdicts
+recorded and a complete route. Neither the settlement loop nor
+`update_task_status(completed)` could move it, and the refusals were visible
+only in logs.
+
+## Compatibility
+
+No new persisted values. The reconciliation is recorded with the existing
+workflow outcome `stage_b_completed`, so evidence files written by this
+version are read unchanged by earlier versions. No configuration or tool
+schema changes.
+
+## Lane merge-back (#4217)
+
+- **An empty lane merges back as a no-op.** When a coder lane's branch has no
+  commits beyond its merge base, cherry-pick merge-back now reports success
+  without running `git cherry-pick`. Before, the cherry-pick of an empty range
+  failed ("empty commit set passed") and the lane settlement was marked failed.
+  A failed range count falls through to the existing path, so real errors still
+  surface.
+- **Landed-merge reconciliation accepts ancestry.** For cherry-pick lanes,
+  reconciliation now treats the lane head as landed when it resolves and is an
+  ancestor of (or equal to) the target head. Any other answer, including a
+  pruned or unresolvable lane head, falls through to the existing commit-trailer
+  search, so a landing the trailer search proves is never reported as failed.

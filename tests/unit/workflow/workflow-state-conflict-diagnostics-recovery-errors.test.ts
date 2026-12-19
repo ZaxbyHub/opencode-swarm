@@ -290,10 +290,16 @@ describe('workflow state-conflict error diagnostics — #2202 recovery errors', 
 		const head = initCleanRepo();
 		// Pre-set observedFiles: attribution had already succeeded before the
 		// crash, so recovery proceeds straight to merge reconciliation.
-		// The source commit is still present, but the recorded target is absent.
-		// Cherry-pick reconciliation reaches its real `git log <target>..HEAD`
-		// probe, which fails on that target OID and produces the recovery-uncertain
-		// error through the landed.error branch (not a synthetic stub).
+		// The source commit is still present but is NOT an ancestor of HEAD (a
+		// real lane commit that never landed; an ancestor source would now
+		// short-circuit to landed, #4217), and the recorded target is absent.
+		// Cherry-pick reconciliation falls through to its real
+		// `git log <target>..HEAD` probe, which fails on that target OID and
+		// produces the recovery-uncertain error through the landed.error branch
+		// (not a synthetic stub).
+		git(['commit', '--allow-empty', '-m', 'test: unlanded lane commit']);
+		const sourceHead = git(['rev-parse', 'HEAD']);
+		git(['reset', '--hard', head]);
 		const walPath = writeWal('coder-settlements', '4.7', {
 			version: 1,
 			state: 'DISPATCHED',
@@ -307,7 +313,7 @@ describe('workflow state-conflict error diagnostics — #2202 recovery errors', 
 			observedFiles: ['src/feature.ts'],
 			mergeProvenance: {
 				operationId: 'coder:4.7:2',
-				sourceHead: head,
+				sourceHead,
 				targetHeadBefore: '1234567890abcdef1234567890abcdef12345678',
 				branchName: 'swarm/lane-4.7',
 				strategy: 'cherry-pick',

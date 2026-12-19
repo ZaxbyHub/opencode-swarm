@@ -96,14 +96,16 @@ describe('mergeLaneBranch', () => {
 			callCount++;
 			// Call 1: git merge-base HEAD <branchName>
 			if (callCount === 1) return mockProc(0, 'abc1234\n', '');
-			// Call 2: git cherry-pick <range>
+			// Call 2: git rev-list --count <range> (#4217 empty-range guard)
+			if (callCount === 2) return mockProc(0, '1\n', '');
+			// Call 3: git cherry-pick <range>
 			return mockProc(0, '', '');
 		};
 
 		const result = await mergeLaneBranch(fakeDir, fakeBranch, 'cherry-pick');
 
 		expect(result).toEqual({ merged: true, strategy: 'cherry-pick' });
-		expect(callCount).toBe(2);
+		expect(callCount).toBe(3);
 	});
 
 	test('conflict detection: stderr contains CONFLICT → returns { conflict: true, files, message }', async () => {
@@ -192,14 +194,18 @@ describe('mergeLaneBranch', () => {
 				return mockProc(0, 'abc1234\n', '');
 			}
 			if (callCount === 2) {
-				// Call 2: git cherry-pick <range> — conflict
+				// Call 2: git rev-list --count <range> (#4217 empty-range guard)
+				return mockProc(0, '1\n', '');
+			}
+			if (callCount === 3) {
+				// Call 3: git cherry-pick <range> — conflict
 				return mockProc(
 					1,
 					'',
 					'CONFLICT (content): Merge conflict in src/file.ts',
 				);
 			}
-			// Call 3: git cherry-pick --abort
+			// Call 4: git cherry-pick --abort
 			return mockProc(0, '', '');
 		};
 

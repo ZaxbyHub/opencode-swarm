@@ -8,6 +8,12 @@
  *
  * Evidence files survive session restarts (unlike in-memory state).
  * Agents never write these files directly — only the hook does.
+ *
+ * Workflow events (TaskWorkflowTransitionEvent) include
+ * `stage_b_route_reconciled` (issue #4229): the completion path's lock-scoped
+ * reconciliation of a durable `reviewer_run` that already holds every
+ * required gate once the review route is complete. It admits only
+ * reviewer_run -> tests_run and persists as outcome `stage_b_completed`.
  * Real gates are append-only. The accepted-mutation boundary may retire only
  * the legacy receipt-less repair marker from issue #2525.
  *
@@ -583,6 +589,26 @@ export type TaskWorkflowTransitionEvent =
 			transitionId?: string;
 	  }
 	| {
+			/**
+			 * Issue #4229: the deferred completion of Stage B. A Stage-B verdict
+			 * reduced while the route was incomplete leaves durable `reviewer_run`
+			 * holding every required gate, and no later event re-reduces it once
+			 * the route completes. The completion path (update-task-status.ts
+			 * reconcileStageBRouteResidue) emits this event only after re-
+			 * evaluating the route under the evidence lock; the reducer admits
+			 * only reviewer_run -> tests_run with every required gate present and
+			 * a Stage-B gate in the required set. It never changes gates. The
+			 * event type is never persisted: getEventOutcome maps it to the
+			 * EXISTING outcome 'stage_b_completed', so TASK_WORKFLOW_OUTCOMES is
+			 * unchanged and pre-fix readers parse the result (rollback-safe).
+			 * Producers pass a unique transitionId
+			 * `stage-b-route-reconcile:<taskId>:<generation>:<ms>`.
+			 */
+			type: 'stage_b_route_reconciled';
+			expectedGeneration: number;
+			transitionId: string;
+	  }
+	| {
 			type: 'gate_recorded';
 			gate: string;
 			sessionId: string;
@@ -976,6 +1002,10 @@ function getEventOutcome(
 			return 'stage_b_completed';
 		case 'stage_b_failed':
 			return 'stage_b_failed';
+		case 'stage_b_route_reconciled':
+			// Issue #4229 (PC-1): the deferred completion of Stage B maps to the
+			// existing outcome so the closed persisted enum stays unchanged.
+			return 'stage_b_completed';
 		case 'gate_recorded':
 			return 'gate_recorded';
 		case 'task_completed':
@@ -1721,6 +1751,30 @@ export function reduceTaskWorkflowSnapshot(
 						? 'tests_run'
 						: 'reviewer_run',
 			};
+		case 'stage_b_route_reconciled': {
+			// Issue #4229: admit only the reviewer_run residue whose required gate
+			// set is complete and in the Stage-B regime. The caller re-evaluated
+			// the route under the evidence lock; this arm is the final fence (a
+			// concurrent settlement that already reached tests_run refuses here).
+			if (current.state !== 'reviewer_run') {
+				throw new Error(
+					`TASK_WORKFLOW_STAGE_B_RECONCILE_REFUSED: workflow state is ${current.state}, not reviewer_run`,
+				);
+			}
+			if (!hasAllRequiredGatesPassed(context.requiredGates, context.gates)) {
+				throw new Error(
+					'TASK_WORKFLOW_STAGE_B_RECONCILE_REFUSED: a required gate has no recorded evidence',
+				);
+			}
+			if (
+				!context.requiredGates.some((gate) => shouldTreatGateAsStageB(gate))
+			) {
+				throw new Error(
+					'TASK_WORKFLOW_STAGE_B_RECONCILE_REFUSED: the required gate set contains no Stage-B gate',
+				);
+			}
+			return { ...base, state: 'tests_run' };
+		}
 		case 'gate_recorded': {
 			// Advisory/non-Stage-B gates never advance the code QA lifecycle
 			// on their own — with one exception. When this event is the LAST

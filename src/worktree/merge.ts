@@ -1540,6 +1540,19 @@ export async function mergeLaneBranch(
 			);
 			if (mergeBaseResult.exitCode === 0 && mergeBaseResult.stdout.trim()) {
 				const mergeBase = mergeBaseResult.stdout.trim();
+				// #4217: a lane with no commits beyond the merge-base has nothing to
+				// replay, and `git cherry-pick <base>..<branch>` on an empty range exits
+				// 128 ("empty commit set passed"). Only a clean `0` count is "empty": a
+				// failed or non-numeric rev-list falls through so real failures surface.
+				const rangeCount = await runGit(
+					['rev-list', '--count', `${mergeBase}..${branchName}`, '--'],
+					primaryDir,
+				);
+				if (rangeCount.exitCode === 0 && rangeCount.stdout.trim() === '0') {
+					// Same success shape a clean cherry-pick yields via
+					// finalizeMergeStrategyResult: nothing to replay, target untouched.
+					return { merged: true, strategy: 'cherry-pick' };
+				}
 				result = await runGit(
 					['cherry-pick', `${mergeBase}..${branchName}`, '-x'],
 					primaryDir,
@@ -1872,6 +1885,25 @@ export async function reconcileLandedMerge(
 				ancestry.stdout.trim() ||
 				`git merge-base exited ${ancestry.exitCode}`,
 		};
+	}
+
+	// #4217: a lane whose head is already reachable from HEAD (empty lane, or the
+	// target moved on and the lane added nothing) leaves no `-x` trailer, so the
+	// trailer search below can never see it. Only a verified source head with
+	// `--is-ancestor` exit 0 short-circuits; every other outcome (unverifiable
+	// head, exit 1, 128, other, spawn error) falls through to the trailer search.
+	const sourceVerify = await runGit(
+		['rev-parse', '--verify', '--quiet', `${provenance.sourceHead}^{commit}`],
+		primaryDir,
+	);
+	if (sourceVerify.exitCode === 0) {
+		const ancestry = await runGit(
+			['merge-base', '--is-ancestor', provenance.sourceHead, 'HEAD'],
+			primaryDir,
+		);
+		if (ancestry.exitCode === 0) {
+			return { landed: true, method: 'ancestry' };
+		}
 	}
 
 	const exactTrailer = `(cherry picked from commit ${provenance.sourceHead})`;

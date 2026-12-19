@@ -25,6 +25,7 @@ import {
 	readDelegationsDetailedForDecisions,
 	readDurableIngestionOutcome,
 } from '../background/pending-delegations.js';
+import { isStageBBarrierSatisfied } from '../background/stage-b-barrier.js';
 import {
 	deleteStageBDispatchBindings,
 	readStageBDispatchBindings,
@@ -156,7 +157,6 @@ import {
 	getTaskState,
 	hasActiveLeanTurbo,
 	hasActiveTurboMode,
-	hasBothStageBCompletions,
 	isCouncilGateActive,
 	isStageBRouteRequired,
 	markStageBRouteRequired,
@@ -8760,16 +8760,23 @@ export function createDelegationGateHook(
 												settledRouteComplete = false;
 											}
 										}
-										const reviewerCompletesStageB =
-											targetAgent === 'reviewer' &&
-											isTestEngineerDurablyExempt(taskEvidence);
-										const durableStageBComplete =
-											taskEvidence?.workflow?.state === 'tests_run';
+										// Issue #4229: the shared Stage-B barrier predicate
+										// (src/background/stage-b-barrier.ts), identical to the
+										// background settlement loop. Its durable tests_run
+										// fallback is bound to this dispatch's launch generation,
+										// a deliberate tightening: an earlier generation's durable
+										// tests_run no longer advances a newer cycle's live view.
 										if (
-											settledRouteComplete &&
-											(hasBothStageBCompletions(session, taskId) ||
-												reviewerCompletesStageB ||
-												durableStageBComplete)
+											isStageBBarrierSatisfied({
+												session,
+												taskId,
+												routeComplete: settledRouteComplete,
+												agent: targetAgent as 'reviewer' | 'test_engineer',
+												testEngineerExempt:
+													isTestEngineerDurablyExempt(taskEvidence),
+												durableWorkflow: taskEvidence?.workflow ?? null,
+												expectedGeneration: launchGeneration,
+											})
 										) {
 											// Barrier reached: both reviewer and test_engineer have completed.
 											// Advance through reviewer_run → tests_run in a single compound
