@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -105,24 +105,37 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 		if (!add.error && add.status === 0) {
 			baseWorktree = wt;
 			probeRoot = wt;
+			// FC-1: link node_modules so the probe resolves dependencies the same way the
+			// replay does. Without it the probe fails on module resolution and the gate goes
+			// fail-open (a premise-satisfiable oracle is admitted). Best effort: the
+			// load-failure check below rejects if the link could not be created.
+			const srcNm = join(repoRoot, 'node_modules');
+			const dstNm = join(wt, 'node_modules');
+			if (existsSync(srcNm) && !existsSync(dstNm)) {
+				try {
+					symlinkSync(srcNm, dstNm, process.platform === 'win32' ? 'junction' : 'dir');
+				} catch {
+					/* best effort */
+				}
+			}
 		}
 	}
 	try {
-	for (const [file] of files) {
+	for (const [file, blob] of files) {
 		const testPath = join(repoRoot, file);
 		if (!regular(testPath)) {
 			throw new Error(
 				`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
 			);
 		}
-		// Probe source: the base revision's copy when it exists. A DISCRIMINATING check
-		// is RED at base, so the real premise-failure diagnostic — with the actual
-		// Expected/Received values — is observable there even when the working-tree copy
-		// currently passes. Fall back to the working-tree copy when the base revision is
-		// unavailable (e.g. a throwaway repository without that object).
+		// FC-2: probe source is the FROZEN blob, not the base revision's copy. The frozen
+		// blob is the test being frozen; the base revision's copy can differ, so a
+		// legitimate DISCRIMINATING check whose test file already exists at base would
+		// otherwise be probed against the wrong source and blocked. Fall back to the
+		// working-tree copy when the blob object is unavailable (throwaway repository).
 		let source = null;
-		if (baseCommit && /^[0-9a-f]{40}$/.test(baseCommit)) {
-			const g = spawnSync('git', ['show', `${baseCommit}:${file}`], {
+		if (blob && /^[0-9a-f]{40}$/.test(blob)) {
+			const g = spawnSync('git', ['cat-file', 'blob', blob], {
 				cwd: repoRoot,
 				timeout: 30000,
 				encoding: 'utf8',
@@ -180,6 +193,17 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 				`DISCRIMINATING check ${id}: cannot run the frozen test ${file} to establish the premise-rejection invariant: ${full.run.error.message}`,
 			);
 		}
+		// FC-1: a probe that failed to LOAD (module resolution) is not a premise failure;
+		// its output cannot match the expect, so without this the gate would admit the check.
+		if (full.run.status !== 0 && /Cannot find (package|module)|Cannot resolve module/.test(full.output)) {
+			const loadLine = full.output
+				.split('\n')
+				.find((l) => /Cannot find|Cannot resolve/.test(l))
+				?.trim();
+			throw new Error(
+				`DISCRIMINATING check ${id}: the frozen test ${file} failed to load in the base environment; cannot establish the premise-rejection invariant${loadLine ? `: ${loadLine}` : ''}`,
+			);
+		}
 		if (full.run.status === 0) {
 			// The probe passed, so no premise failure is observable and the invariant cannot
 			// be established. Fail closed rather than admit an unverified oracle.
@@ -210,9 +234,23 @@ function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, file
 	}
 	} finally {
 		if (baseWorktree) {
-			spawnSync('git', ['worktree', 'remove', '--force', baseWorktree], {
+			// FC-5: fail-safe cleanup — verify the remove, fall back to a recursive delete,
+			// and prune so a leaked worktree entry cannot accumulate.
+			const rm = spawnSync('git', ['worktree', 'remove', '--force', baseWorktree], {
 				cwd: repoRoot,
 				timeout: 60000,
+				stdio: ['ignore', 'pipe', 'pipe'],
+			});
+			if (rm.error || rm.status !== 0) {
+				try {
+					rmSync(baseWorktree, { recursive: true, force: true });
+				} catch {
+					/* best effort */
+				}
+			}
+			spawnSync('git', ['worktree', 'prune'], {
+				cwd: repoRoot,
+				timeout: 30000,
 				stdio: ['ignore', 'pipe', 'pipe'],
 			});
 		}

@@ -391,3 +391,101 @@ test('AC6: --publish gates a changed DISCRIMINATING row while a published manife
 	expect(result.exitCode, result.stderr).toBe(1);
 	expect(result.stderr).toContain('satisfied by a premise failure');
 }, 90_000);
+
+/**
+ * FC-1/FC-3: the base-worktree probe path with a REAL git repository, a real
+ * base commit, and a dependency-importing test. The throwaway fixtures above
+ * use an empty .git and a fake base, so they never reach the base-worktree
+ * path. This witness does: the gate must link node_modules into the base
+ * worktree (so the probe loads instead of failing on module resolution), probe
+ * the FROZEN blob (not the base revision's copy), and reject a
+ * premise-satisfiable title-only oracle.
+ */
+const DEP_SRC = `import { value } from 'fakedep';\nexport const get = () => value;\n`;
+const DEP_BASE_TEST = `import { expect, test } from 'bun:test';\n\ntest('GT: base green', () => {\n\texpect(1).toBe(1);\n});\n`;
+const DEP_HEAD_TEST = `import { expect, test } from 'bun:test';\nimport { get } from '../../../src/lib';\n\ntest('GT: dep premise and target', () => {\n\texpect(get()).toBe(2);\n\texpect(get()).toBe(1);\n});\n`;
+
+function gitRun(cwd: string, args: string[]): string {
+	const r = Bun.spawnSync({
+		cmd: ['git', ...args],
+		cwd,
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'pipe',
+		timeout: 60_000,
+	});
+	if (r.exitCode !== 0) {
+		throw new Error(
+			`git ${args.join(' ')} exited ${r.exitCode}: ${r.stderr.toString()}`,
+		);
+	}
+	return r.stdout.toString().trim();
+}
+
+test('AC6: the freeze gate exercises the base-worktree path with a dependency-importing test (FC-1/FC-3)', () => {
+	const root = canonicalMkdtemp('oracle-freeze-gate-base-');
+	try {
+		gitRun(root, ['init', '-q']);
+		gitRun(root, ['config', 'user.email', 'gate@test']);
+		gitRun(root, ['config', 'user.name', 'gate']);
+		fs.mkdirSync(path.join(root, 'node_modules', 'fakedep'), {
+			recursive: true,
+		});
+		fs.writeFileSync(
+			path.join(root, 'node_modules', 'fakedep', 'package.json'),
+			JSON.stringify({ name: 'fakedep', main: 'index.js' }),
+		);
+		fs.writeFileSync(
+			path.join(root, 'node_modules', 'fakedep', 'index.js'),
+			'module.exports = { value: 1 };\n',
+		);
+		fs.mkdirSync(path.join(root, 'src'), { recursive: true });
+		fs.writeFileSync(path.join(root, 'src', 'lib.ts'), DEP_SRC);
+		fs.mkdirSync(path.join(root, path.dirname(TEST_REL)), { recursive: true });
+		// Base revision: a GREEN test and the dependency-importing source.
+		fs.writeFileSync(path.join(root, TEST_REL), DEP_BASE_TEST);
+		gitRun(root, ['add', 'src/lib.ts', TEST_REL]);
+		gitRun(root, ['commit', '-q', '-m', 'base']);
+		const baseSha = gitRun(root, ['rev-parse', 'HEAD']);
+		// Head revision: the frozen blob is a RED-at-base test importing the source.
+		fs.writeFileSync(path.join(root, TEST_REL), DEP_HEAD_TEST);
+		gitRun(root, ['add', TEST_REL]);
+		gitRun(root, ['commit', '-q', '-m', 'head']);
+		const headBlob = gitRun(root, ['rev-parse', `HEAD:${TEST_REL}`]);
+
+		const traceDir = path.join(root, '.agents', 'issue-traces', SLUG);
+		fs.mkdirSync(path.join(traceDir, 'repro'), { recursive: true });
+		const argv = `bun --smol test ./${TEST_REL} --timeout 120000`;
+		const candidate = path.join(root, 'candidate.manifest');
+		const row = `1\tCHECKPOINT\t${TEST_REL}\t${headBlob}\t100644\tC1\t${argv}\t\\(fail\\) GT\t${baseSha}\t-`;
+		fs.writeFileSync(
+			candidate,
+			`# issue-tracer checkpoint manifest v2 rows=1\n` + row + '\n',
+		);
+
+		const result = Bun.spawnSync({
+			cmd: [
+				process.execPath,
+				GENERATOR,
+				candidate,
+				traceDir,
+				SLUG,
+				'--publish',
+				'',
+			],
+			cwd: root,
+			stdin: 'ignore',
+			stdout: 'pipe',
+			stderr: 'pipe',
+			timeout: 120_000,
+		});
+		// The base worktree links node_modules, the probe loads, and the title-only
+		// oracle is premise-satisfiable, so the gate must reject.
+		expect(result.exitCode, result.stderr.toString()).toBe(1);
+		expect(result.stderr.toString()).toContain(
+			'satisfied by a premise failure',
+		);
+	} finally {
+		safeRmRecursive(root);
+	}
+}, 120_000);
