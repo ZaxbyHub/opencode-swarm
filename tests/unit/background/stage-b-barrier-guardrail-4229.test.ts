@@ -8,33 +8,49 @@
  * fallback. The barrier helper owns that fallback, so a direct call of the
  * projection reader anywhere else is a new instance of the class.
  *
- * Static scan over src/: the call `hasBothStageBCompletions(` may appear only
- * in the allow-listed files, each with an exact expected count and a reason.
- * Adding a call anywhere else, or a second call in an allow-listed file,
- * turns this test red.
+ * Static scan over src/, two patterns, each allowed only in listed files with
+ * an exact expected count and a reason:
+ *  - any reference to the identifier `hasBothStageBCompletions` (a call, an
+ *    optional call `?.(`, an import, an aliased import `as x`, or passing it as
+ *    a value), so an alias cannot hide a new caller;
+ *  - a raw read of the projection, `stageBCompletion.get(` / `.has(` (with or
+ *    without `?.`), which would re-implement the reader inline.
+ * Adding a reference anywhere else, or an extra one in an allow-listed file,
+ * turns this test red. Writes and clears (`.set`, `.delete`, `new Map`) are
+ * not proof reads and are not scanned.
  */
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const SRC_ROOT = path.resolve(import.meta.dir, '..', '..', '..', 'src');
-const CALL_PATTERN = /\bhasBothStageBCompletions\s*\(/g;
+const REFERENCE_PATTERN = /\bhasBothStageBCompletions\b/g;
+const RAW_READ_PATTERN = /\bstageBCompletion\s*\??\.\s*(?:get|has)\s*\(/g;
 
 /** Relative (forward-slash) path -> exact expected count, with its reason. */
 const ALLOWED: Record<string, { count: number; reason: string }> = {
 	'background/stage-b-barrier.ts': {
-		count: 1,
+		count: 2,
 		reason:
-			'the shared barrier predicate itself: the projection is one proof among the exempt-reviewer and generation-bound durable proofs',
+			'import and call in the shared barrier predicate itself: the projection is one proof among the exempt-reviewer and generation-bound durable proofs',
 	},
 	'state.ts': {
 		count: 1,
 		reason: 'the definition of the projection reader',
 	},
 	'tools/update-task-status.ts': {
-		count: 1,
+		count: 2,
 		reason:
-			'PC-5 legacy direct-caller fallback (checkReviewerGate, stageBParallelEnabled): fail-open direction, a different defect class from the #4229 wedge, classified in Phase 4.2 and deliberately unchanged',
+			'import and call in the PC-5 legacy direct-caller fallback (checkReviewerGate, stageBParallelEnabled): fail-open direction, a different defect class from the #4229 wedge, classified in Phase 4.2 and deliberately unchanged',
+	},
+};
+
+/** Raw projection reads: only the writer and the reader inside state.ts. */
+const RAW_READ_ALLOWED: Record<string, { count: number; reason: string }> = {
+	'state.ts': {
+		count: 2,
+		reason:
+			'recordStageBCompletion (writer, reads the existing set) and hasBothStageBCompletions (the reader)',
 	},
 };
 
@@ -50,10 +66,10 @@ function listSourceFiles(dir: string): string[] {
 	return out;
 }
 
-function callCounts(): Map<string, number> {
+function callCounts(pattern: RegExp = REFERENCE_PATTERN): Map<string, number> {
 	const counts = new Map<string, number>();
 	for (const file of listSourceFiles(SRC_ROOT)) {
-		const matches = fs.readFileSync(file, 'utf8').match(CALL_PATTERN);
+		const matches = fs.readFileSync(file, 'utf8').match(pattern);
 		if (!matches) continue;
 		const relative = path.relative(SRC_ROOT, file).split(path.sep).join('/');
 		counts.set(relative, matches.length);
@@ -69,7 +85,22 @@ describe('#4229 guardrail: Stage-B advancement reads the projection only through
 		expect(listSourceFiles(SRC_ROOT).length).toBeGreaterThan(100);
 	});
 
-	test('hasBothStageBCompletions( appears only at the allow-listed sites, with exact counts', () => {
+	test('raw stageBCompletion.get/has reads appear only in state.ts, with exact counts', () => {
+		const counts = callCounts(RAW_READ_PATTERN);
+		const unexpected = [...counts.entries()]
+			.filter(([file]) => !(file in RAW_READ_ALLOWED))
+			.map(([file, count]) => `${file}: ${count}`);
+		expect(unexpected).toEqual([]);
+		for (const [file, { count, reason }] of Object.entries(RAW_READ_ALLOWED)) {
+			expect({ file, reason, count: counts.get(file) ?? 0 }).toEqual({
+				file,
+				reason,
+				count,
+			});
+		}
+	});
+
+	test('hasBothStageBCompletions is referenced only at the allow-listed sites, with exact counts', () => {
 		const counts = callCounts();
 		const unexpected = [...counts.entries()]
 			.filter(([file]) => !(file in ALLOWED))

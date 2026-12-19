@@ -11,6 +11,9 @@
  *    advanced it (projection lost, live state back at pre_check_passed), then
  *    the test engineer settles. Only the durable fallback can advance the live
  *    view; at base it stays at pre_check_passed.
+ *  - Fail closed: a direct caller with no launch generation (-1) gets no
+ *    durable fallback, and a same-generation durable tests_run without the
+ *    workflow schema marker is unreadable and is not proof.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';

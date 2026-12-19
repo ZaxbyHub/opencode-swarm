@@ -30,9 +30,11 @@ recovery view refresh).
   refuses an advance (route receipt blocked, route invalidated or superseded,
   route evidence capacity exceeded) or an advance fails, the architect session
   now gets an advisory naming the task, the agent, the reason code and the
-  next action. A verdict that is recorded while route slots are still unbound
-  gets a conditional advisory that names those slots and says to wait if a
-  dispatch for them is still running. Advisories are deduplicated per task and
+  next action. When a verdict is recorded with every required gate already
+  durable but route slots still unbound (a stranded route), the architect gets
+  a conditional advisory that names those slots and says to wait if a dispatch
+  for them is still running. An ordinary partial settlement, where a required
+  gate is still missing, raises no advisory. Advisories are deduplicated per task and
   reason, and per unbound slot set for incomplete routes, within one architect
   turn.
 
