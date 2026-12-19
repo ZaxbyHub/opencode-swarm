@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.17",
+  "tagCommit": "f99d8db24adebab250f22680b3b3158814f36a46",
+  "targetCommitish": "f99d8db24adebab250f22680b3b3158814f36a46",
+  "releaseBodySha256": "3f3bf723ce8bdd1165e649f3eaeec8e5877429f7b159fe38d5f3a501f5d6b339",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/4082-guard-hardening-followup.md",
+      "sha256": "4693c97599e58d5f91b90fa857c136e2c21018e173d625f79f11db3bdeaabf97"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4199-pending-completion-capacity-and-stale-coder-claim.md",
+      "sha256": "a8baa86d0534652cd54438a3624eafcccd46bbd828871a1eb7537c33c02bffb5"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/destructive-guard-wrapper-hardening.md",
+      "sha256": "7bdf2849c2149bd3d8dd1570ea4d6da1fd38475fe1ed925e3355705d4e2f7ca4"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/issue-2268-coder-settlement-recovery.md",
+      "sha256": "f08f6205499af4a63177e48b98be6e7787a1ec34f7e93851a0dac2e2030a4939"
+    }
+  ]
+}
