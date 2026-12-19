@@ -250,7 +250,9 @@ try {
 			assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot);
 		}
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
-		for (const [file, blob] of files) flags.push('--frozen-copy', file, blob);
+		if (classification !== 'NEW-SURFACE') {
+			for (const [file, blob] of files) flags.push('--frozen-copy', file, blob);
+		}
 		driver.push(runScript + ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));
 		inventory.push(`- ${id} — ${argv}`);
 		for (const [file, blob] of files) inventory.push(`  - ${file} (${blob})`);
