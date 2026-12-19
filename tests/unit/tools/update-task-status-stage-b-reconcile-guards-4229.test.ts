@@ -127,10 +127,15 @@ async function reconcileAcrossMutation(
 	const lockTaken = new Promise<void>((resolve) => {
 		locked = resolve;
 	});
-	const holder = withTaskEvidenceLock(directory, TASK, 'test-hold', async () => {
-		locked();
-		await held;
-	});
+	const holder = withTaskEvidenceLock(
+		directory,
+		TASK,
+		'test-hold',
+		async () => {
+			locked();
+			await held;
+		},
+	);
 	await lockTaken;
 	const pending = reconcileStageBRouteResidue(directory, TASK, HEAD);
 	await mutate();
@@ -191,9 +196,9 @@ describe('#4229 reconcileStageBRouteResidue guards', () => {
 				(gate: string) => gate !== 'test_engineer',
 			);
 		});
-		expect(
-			(await readTaskEvidence(directory, TASK))?.required_gates,
-		).toContain('reviewer');
+		expect((await readTaskEvidence(directory, TASK))?.required_gates).toContain(
+			'reviewer',
+		);
 
 		expect(await reconcileStageBRouteResidue(directory, TASK, HEAD)).toBe(true);
 
