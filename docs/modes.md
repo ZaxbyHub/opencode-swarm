@@ -311,7 +311,8 @@ While an epic is open, the active Epic wave (issued by `epic_next_wave`) replace
 ### Coder rounds and the retry budget (issues #4233, #4202, #4234)
 
 - A replayed coder completion is charged to the task's retry budget at most
-  once; the evidence keeps a durable record of every charge. See
+  once, except in the cases listed under Coder retry accounting; the evidence
+  keeps a durable record of every charge. See
   [Coder retry accounting](troubleshooting/recovery-guide.md#coder-retry-accounting-issues-4233-4202).
 - On OpenCode 2.4 and later, an omitted `hooks.background_subagents` enables
   background tracking, so a coder's asynchronous completion settles its round.

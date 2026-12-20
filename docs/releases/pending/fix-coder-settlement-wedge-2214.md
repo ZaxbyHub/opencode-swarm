@@ -2,7 +2,7 @@
 
 ### What changed
 
-- **Dirty-tree coder dispatches are rejected up front.** A coder `Task` dispatch from a workspace with uncommitted or untracked files now fails at dispatch time with `CODER_SETTLEMENT_CLEAN_BASELINE_REQUIRED` (naming the offending files) instead of running the coder and then failing mutation attribution at settlement time. Previously such dispatches permanently wedged `.swarm/coder-settlements/{taskId}.json` at `"state": "DISPATCHED"`, blocking reviewer/test_engineer dispatch with `CODER_DISPATCH_IN_PROGRESS`, `CODER_SETTLEMENT_RECOVERY_UNCERTAIN`, and `TASK_WORKFLOW_STAGE_A_REQUIRED` with no recovery path. The refusal tells the agent to stop and ask the user to commit or set aside the listed changes; exact-task settlement cannot attribute coder mutations from a dirty launch baseline.
+- **Dirty-tree coder dispatches are rejected up front.** A coder `Task` dispatch from a workspace with uncommitted or untracked files now fails at dispatch time with `CODER_SETTLEMENT_CLEAN_BASELINE_REQUIRED` (naming the offending files) instead of running the coder and then failing mutation attribution at settlement time. Previously such dispatches permanently wedged `.swarm/coder-settlements/{taskId}.json` at `"state": "DISPATCHED"`, blocking reviewer/test_engineer dispatch with `CODER_DISPATCH_IN_PROGRESS`, `CODER_SETTLEMENT_RECOVERY_UNCERTAIN`, and `TASK_WORKFLOW_STAGE_A_REQUIRED` with no recovery path. Commit or stash your changes before dispatching a coder — exact-task settlement cannot attribute coder mutations from a dirty launch baseline.
 - **Abandoned settlements are now recoverable.** The `ABORTED` settlement state gained a real writer (`abortCoderSettlement`): a settlement whose launch baseline was structurally unattributable (no git history, or dirty at dispatch — the pre-fix wedge class) aborts instead of wedging. Legacy stuck DISPATCHED WALs self-heal: the next task-referencing `Task` dispatch, `check_gate_status`-style gated tool call, or `update_task_status` call after upgrading aborts them (recovery runs in the delegation gate's toolBefore and in `update_task_status`), after which the task can be repaired and a re-dispatch from a clean tree proceeds normally. With `hooks.delegation_gate: false` the self-heal runs only through `update_task_status`. Manually editing settlement JSON is not needed and still fails the WAL integrity check (`CODER_SETTLEMENT_WAL_UNREADABLE`) by design.
 - **Non-git projects fail cleanly instead of wedging.** Coder dispatches in projects without git remain allowed, but their settlement now aborts at completion with a `CODER_SETTLEMENT_ABORTED` advisory instead of hanging the task at DISPATCHED forever.
 - **Denied dispatches roll back.** When a fail-closed gate (full-auto, knowledge-enforce, skill-propagation) rejects a coder `Task` after the delegation gate already opened a settlement, the settlement WAL is rolled back to ABORTED so the task is not wedged despite the tool never running.
@@ -11,7 +11,7 @@
 
 ### Migration
 
-No action required. Tasks previously stuck at DISPATCHED self-heal on first use after upgrading; re-dispatch coders from a clean workspace (changes committed or set aside).
+No action required. Tasks previously stuck at DISPATCHED self-heal on first use after upgrading; re-dispatch coders from a clean (committed or stashed) workspace.
 
 ### Known caveats
 
