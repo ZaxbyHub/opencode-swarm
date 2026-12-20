@@ -1,10 +1,9 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
-import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import { canonicalMkdtemp, canonicalTmpDir } from '../../helpers/tmpdir';
 
 /**
  * Non-frozen sibling of issue-tracer-oracle-freeze-gate.test.ts. These witnesses
@@ -277,7 +276,9 @@ test('AC6: the base-worktree probe does not leak its worktree (FC-11)', () => {
 		);
 
 		const beforeWorktrees = new Set(
-			fs.readdirSync(tmpdir()).filter((d) => d.startsWith('freeze-gate-base-')),
+			fs
+				.readdirSync(canonicalTmpDir())
+				.filter((d) => d.startsWith('freeze-gate-base-')),
 		);
 		const result = Bun.spawnSync({
 			cmd: [
@@ -297,7 +298,7 @@ test('AC6: the base-worktree probe does not leak its worktree (FC-11)', () => {
 		});
 		expect(result.exitCode, result.stderr.toString()).toBe(1);
 		const leaked = fs
-			.readdirSync(tmpdir())
+			.readdirSync(canonicalTmpDir())
 			.filter(
 				(d) => d.startsWith('freeze-gate-base-') && !beforeWorktrees.has(d),
 			);
