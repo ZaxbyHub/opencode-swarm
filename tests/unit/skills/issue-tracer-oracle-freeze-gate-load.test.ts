@@ -11,6 +11,10 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
  * pin three freeze-gate branches that the frozen C6 spec does not reach, so they
  * live here and C6 needs no further AMEND:
  *
+ * - FC-11: the base-worktree probe must not leak its worktree. On win32 the
+ *   node_modules junction survives `git worktree remove --force` with exit 0,
+ *   so the witness asserts no new freeze-gate-base-* directory remains under
+ *   the shared tmpdir.
  * - FC-12: the load-failure fail-closed branch. When the base worktree cannot
  *   resolve the frozen test's dependency, the gate must reject with
  *   "failed to load in the base environment" instead of admitting a
