@@ -648,9 +648,7 @@ describe('assertCleanWorkingTree', () => {
 		const result = await assertCleanWorkingTree(fakeDir);
 
 		expect(result).toMatchObject({ clean: false });
-		const error = (result as { error: string }).error;
-		expect(error).toContain('ask the user');
-		expect(error).not.toMatch(/\bstash\b/i);
+		expect(Object(result).error).toMatch(/^(?!.*\bstash\b).*ask the user/is);
 	});
 });
 

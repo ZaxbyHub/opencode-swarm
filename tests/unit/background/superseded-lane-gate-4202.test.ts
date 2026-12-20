@@ -327,7 +327,7 @@ describe('superseded worktree-lane coder, foreground path and collisions (#4202 
 					branch: LANE_BRANCH,
 					worktreePath: lane,
 					mergeStrategy: 'merge',
-					queuedAt: Date.now(),
+					queuedAt: 1_700_000_000_000,
 				});
 				await expect(precreateB()).rejects.toThrow(
 					'PREPROVISION_COLLISION_AWAITING_MERGE',

@@ -240,7 +240,7 @@ describe('recoverCoderSettlement untracked-async hint (#4234 R3-7)', () => {
 		).toBe(true);
 		// Ancient WAL: still not reclaimable while the reclaim is disabled.
 		spyOn(settlementInternals, 'now').mockReturnValue(
-			Date.now() + 365 * 24 * 3_600_000,
+			4_102_444_800_000, // fixed instant (2100-01-01), far past any WAL stamp
 		);
 		const message = await refusalMessage();
 		expect(message).toContain('CODER_DISPATCH_IN_PROGRESS');
