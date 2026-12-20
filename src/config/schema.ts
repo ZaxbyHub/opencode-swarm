@@ -332,9 +332,11 @@ export const HooksConfigSchema = z.object({
 	 * OpenCode 2.3.x native subagents are always asynchronous, and OpenCode 2.4 and
 	 * later return subagent results asynchronously too (issue #4234). A valid
 	 * configuration that omits this option enables tracking on those hosts.
-	 * Explicit false still refuses Swarm-role background dispatch on OpenCode 2.3.x;
-	 * on 2.4 and later the coder launches, and a running placeholder keeps its task
-	 * blocked with a refusal that names this option and `/swarm recover`. On OpenCode 1.x,
+	 * Explicit false still refuses Swarm-role background dispatch on OpenCode 2.3.x,
+	 * and a Swarm-role Task call that passes `background: true` on any host. On
+	 * 2.4 and later a coder dispatched without that argument launches, and a running
+	 * placeholder keeps its task blocked with a refusal that names this option and
+	 * `/swarm recover`. On OpenCode 1.x,
 	 * OpenCode 2.0-2.2, unrecognized host versions, or a configuration that failed
 	 * validation or whose project overlay was refused, omission keeps the default
 	 * false. A coder whose host still returns a running placeholder there keeps its
