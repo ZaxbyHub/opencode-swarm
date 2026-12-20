@@ -1,5 +1,12 @@
 # Changelog
 
+## [7.207.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.20...v7.207.21) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktree:** never report an empty lane merged while it holds unmerged work ([ecc1a6d](https://github.com/ZaxbyHub/opencode-swarm/commit/ecc1a6db6584a3d3459a500de71e5e9856a92df6))
+
 ## [7.207.20](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.19...v7.207.20) (2026-12-19)
 
 
