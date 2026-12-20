@@ -852,39 +852,43 @@ run_one() {
     kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
     REPRO_CHECK_PID=""
   fi
-  # Only a clean end of file is a complete capture. A relay that failed or
-  # had to be stopped captured an unknown prefix of the output, and publishing
-  # that as a complete log would present partial evidence as if it were whole.
-  if [ "$relay_done" -ne 0 ]; then
-    if [ "$status" -eq 124 ]; then
-      # The check timed out and the capture never reached a clean end of
-      # file. The captured bytes are an unknown prefix, so NOT ONE of them is
-      # published: the log states that the capture was incomplete, and the
-      # run keeps its TIMEOUT status.
-      # The paths are revalidated before the marker is written and again
-      # before the publish: a substituted temp or leaf must not be written
-      # through, and the parent must still be the one this run checked.
-      refuse_nonregular_target "$temp"
-      refuse_nonregular_target "$log"
-      trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
-      printf '%s\n' '[... capture incomplete: the check was interrupted before its output ended ...]' > "$temp"
-      refuse_nonregular_target "$log"
-      trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
-      mv "$temp" "$log"
-      # This leg's relay state is finished with, and it is removed before
-      # the next leg starts.
-      rm -f -- "$spool" "$count_file" 2>/dev/null || true
-      rm -rf -- "$relay_dir" 2>/dev/null || true
-      # The directory stays OWNED until its removal is confirmed: an
-      # unresolved removal must still be known to the exit trap, which
-      # retries it. The ownership list is not cleared here.
-      if [ -d "$relay_dir" ]; then
-        echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
-      fi
-      REPRO_RELAY_ARTIFACTS=()
-      RUN_ONE_STATUS=124
-      return 0
+  # A timed-out check is an interrupted capture EVEN WHEN the relay itself
+  # exited cleanly: on macOS the descendant that holds the FIFO write end can
+  # be stopped before the relay's grace period ends, so the relay reaches EOF
+  # and reports success while the capture was still cut short. The incomplete
+  # marker is therefore keyed on the TIMEOUT status, not on the relay's exit
+  # status. A non-timeout run whose relay failed or had to be stopped captured
+  # an unknown prefix and is never published as a complete log.
+  if [ "$status" -eq 124 ]; then
+    # The check timed out and the capture never reached a clean end of
+    # file. The captured bytes are an unknown prefix, so NOT ONE of them is
+    # published: the log states that the capture was incomplete, and the
+    # run keeps its TIMEOUT status.
+    # The paths are revalidated before the marker is written and again
+    # before the publish: a substituted temp or leaf must not be written
+    # through, and the parent must still be the one this run checked.
+    refuse_nonregular_target "$temp"
+    refuse_nonregular_target "$log"
+    trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
+    printf '%s\n' '[... capture incomplete: the check was interrupted before its output ended ...]' > "$temp"
+    refuse_nonregular_target "$log"
+    trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
+    mv "$temp" "$log"
+    # This leg's relay state is finished with, and it is removed before
+    # the next leg starts.
+    rm -f -- "$spool" "$count_file" 2>/dev/null || true
+    rm -rf -- "$relay_dir" 2>/dev/null || true
+    # The directory stays OWNED until its removal is confirmed: an
+    # unresolved removal must still be known to the exit trap, which
+    # retries it. The ownership list is not cleared here.
+    if [ -d "$relay_dir" ]; then
+      echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
     fi
+    REPRO_RELAY_ARTIFACTS=()
+    RUN_ONE_STATUS=124
+    return 0
+  fi
+  if [ "$relay_done" -ne 0 ]; then
     echo "repro-check: the bounded log relay did not finish; refusing to publish an incomplete log" >&2
     exit 2
   fi
