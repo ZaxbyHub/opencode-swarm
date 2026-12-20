@@ -41,6 +41,7 @@ import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
 import type { MergeOperationProvenance } from '../worktree/merge.js';
 import {
+	EMPTY_LANE_UNMERGED_WORK,
 	reconcileLandedMerge,
 	SOURCE_WORKTREE_GONE_STAGE,
 } from '../worktree/merge.js';
@@ -1731,8 +1732,9 @@ function shouldEmitHistoricalOrphanAdvisory(key: string): boolean {
  * uncertainty or an occupied backup ref while preserving) still throw: work
  * that cannot be proven safe is never silently dropped.
  *
- * Returns 'orphan' when the retained source is reported (callers must leave
- * the terminal WAL untouched), 'none' otherwise.
+ * Returns 'orphan' when the retained source is reported, or when the source
+ * is already on the target but its lane path is in use by later work (#4217
+ * follow-up; callers must leave the terminal WAL untouched), 'none' otherwise.
  */
 async function preserveHistoricalSelfHealedSource(
 	directory: string,
@@ -1750,10 +1752,32 @@ async function preserveHistoricalSelfHealedSource(
 		return 'none';
 	const source = wal.mergeProvenance.sourceHead;
 	const backup = await preserveSettlementSource(directory, source);
-	const landed = await reconcileLandedMerge(directory, wal.mergeProvenance);
+	// #4217 follow-up: the self-healed lane directory is gone, so its path key
+	// is absent unless a directory has since reappeared there.
+	const landed = await reconcileLandedMerge(directory, wal.mergeProvenance, {
+		laneWorktreePath: wal.worktree?.worktreePath,
+	});
 	if (landed.landed && landed.method !== 'worktree-match') {
 		await releaseSettlementSource(directory, source);
 		return 'none';
+	}
+	if (!landed.landed && landed.error?.startsWith(EMPTY_LANE_UNMERGED_WORK)) {
+		// The empty-lane gate runs only after the source proved reachable from
+		// HEAD, so the source is already on the target and there is nothing to
+		// apply. The lane path (or a worktree on the lane branch) is in use by
+		// later work, so keep the backup ref, leave the WAL and that directory
+		// untouched, and say exactly that. A later pass releases the ref once the
+		// path is free.
+		if (
+			shouldEmitHistoricalOrphanAdvisory(
+				`${canonicalRootKeyFresh(directory)}\0${wal.taskId}\0${source}\0lane-in-use`,
+			)
+		) {
+			const message = `HISTORICAL_SETTLEMENT_LANE_PATH_IN_USE: historical aborted task ${wal.taskId} source ${source} is already on the target, so there is nothing to apply. Its backup ref ${backup} is kept, and its lane path "${wal.worktree?.worktreePath ?? '(unknown)'}" and lane branch "${wal.mergeProvenance.branchName}" are left untouched, because the empty-lane check refused to treat that lane as settled (it may belong to a later dispatch of this task): ${landed.error} Once that is resolved, a later recovery pass releases the backup ref. The settlement remains ABORTED. This report is advisory: task status, dispatch and close are not blocked by it.`;
+			logger.criticalWarn(message);
+			advisoryWarn(message);
+		}
+		return 'orphan';
 	}
 	if (
 		shouldEmitHistoricalOrphanAdvisory(
@@ -2075,9 +2099,13 @@ export async function recoverCoderSettlement(
 				const settlementFailed =
 					wal.settlementFailed === true || unattributedEmptyScopeMutation;
 				if (wal.mergeProvenance && sourceState !== 'absent') {
+					// #4217 follow-up (F1): the lane path lets reconciliation refuse
+					// an empty lane whose worktree still holds work the branch lacks,
+					// so this landed arm never force-removes it.
 					const landed = await reconcileLandedMerge(
 						directory,
 						wal.mergeProvenance,
+						{ laneWorktreePath: worktree.worktreePath },
 					);
 					if (landed.landed) {
 						// #2508: a worktree-match reconciliation means the recorded
@@ -2140,8 +2168,13 @@ export async function recoverCoderSettlement(
 						wal.mergeProvenance.sourceHead,
 					);
 					if (landed.error) {
+						// #4217 follow-up: an empty-lane refusal repeats on every
+						// retry until the lane is resolved, so name that step first.
+						const next = landed.error.startsWith(EMPTY_LANE_UNMERGED_WORK)
+							? ` First resolve the lane as described above; /swarm recover ${taskId} and every retry refuse again until then`
+							: `. Run /swarm recover ${taskId} (or /swarm reset-session), then retry`;
 						throw new Error(
-							`CODER_SETTLEMENT_RECOVERY_UNCERTAIN: transition ${wal.transitionId} for task ${taskId} could not reconcile the landed merge (${filePath}, state ${wal.state}): ${landed.error}. Run /swarm recover ${taskId} (or /swarm reset-session), then retry; do not remove the WAL by hand.`,
+							`CODER_SETTLEMENT_RECOVERY_UNCERTAIN: transition ${wal.transitionId} for task ${taskId} could not reconcile the landed merge (${filePath}, state ${wal.state}): ${landed.error}${next}; do not remove the WAL by hand.`,
 						);
 					}
 				}
