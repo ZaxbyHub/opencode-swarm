@@ -381,8 +381,9 @@ guard, so the session cannot progress on its own.
   example `ECONNREFUSED`) no longer consumes the content retry budget, with the
   same 3-round bound as background coders. Text inside a `<task_result>` is
   never classified. A coder in an isolated worktree lane (parallel or epic
-  mode) keeps counting these rounds: a failed lane round's edits stay in its
-  worktree, so Swarm cannot confirm the round changed nothing. OpenCode v2
+  mode) keeps counting these rounds: a failed lane round's edits are preserved
+  in its lane and not merged back, so Swarm cannot confirm the round changed
+  nothing. OpenCode v2
   hosts keep counting these rounds for now.
 - A coder settlement clears the task's open coder round only when it settles
   that round.
