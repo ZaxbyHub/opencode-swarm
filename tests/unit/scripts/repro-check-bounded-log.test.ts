@@ -177,12 +177,14 @@ test('the check cannot write the log itself and bypass the bound', () => {
 	// The check writes to every reserved descriptor. A descriptor that is
 	// still open accepts the write and the bytes land in the log, behind the
 	// relay's back - which is exactly what the published log would show.
+	// The log descriptor is allocated at 20-29 (open_exclusive_target), so
+	// the probe covers both the 9-19 reserved range and the 20-29 log range.
 	const probe = path.join(worktree, 'check.sh');
 	fs.writeFileSync(
 		probe,
 		[
 			'#!/usr/bin/env bash',
-			'for fd in 9 10 11 12 13 14 15 16 17 18 19; do',
+			'for fd in 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do',
 			'\techo "LEAKED-FD=$fd" >&"$fd" 2>/dev/null || true',
 			'done',
 			'echo "CHILD-EXIT=0"',
