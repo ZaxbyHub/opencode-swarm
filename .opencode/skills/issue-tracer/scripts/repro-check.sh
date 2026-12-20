@@ -462,34 +462,37 @@ refuse_nonregular_target() {
 
 # Open a new regular file and retain a descriptor. `exec {var}>...` would be
 # convenient, but automatic brace descriptor allocation is Bash 4+ syntax and
-# breaks the system Bash 3.2 shipped with macOS. Probe a small reserved range
-# of descriptors instead; callers write through $exclusive_fd and close it
-# before publishing the path with rename/mv. The parent directory is checked
-# by the caller; portable shell code cannot hold an open directory descriptor
-# across all supported Bash/MSYS environments, so the final rename remains
-# the containment boundary.
+# breaks the system Bash 3.2 shipped with macOS. Probe a reserved range of
+# descriptors instead; callers write through $exclusive_fd and close it before
+# publishing the path with rename/mv. The range starts at 20, ABOVE the
+# 9-19 range the check is given: the check probes and writes 9-19, so a log
+# descriptor inside that range could be reached by the check and written
+# behind the relay's back. Keeping the log at 20+ puts it out of the check's
+# reach even if a close fails. The parent directory is checked by the caller;
+# portable shell code cannot hold an open directory descriptor across all
+# supported Bash/MSYS environments, so the final rename remains the
+# containment boundary.
 open_exclusive_target() {
   local path="$1" fd
   refuse_nonregular_target "$path"
   set -C
-  for fd in 9 10 11 12 13 14 15 16 17 18 19; do
+  for fd in 20 21 22 23 24 25 26 27 28 29; do
     # A successful duplication means the descriptor is already in use; leave
     # it untouched and try the next reserved descriptor.
     if true 2>/dev/null >&"$fd"; then
       continue
     fi
     case "$fd" in
-      9) exec 9>"$path" && exclusive_fd=9 && set +C && return 0 ;;
-      10) exec 10>"$path" && exclusive_fd=10 && set +C && return 0 ;;
-      11) exec 11>"$path" && exclusive_fd=11 && set +C && return 0 ;;
-      12) exec 12>"$path" && exclusive_fd=12 && set +C && return 0 ;;
-      13) exec 13>"$path" && exclusive_fd=13 && set +C && return 0 ;;
-      14) exec 14>"$path" && exclusive_fd=14 && set +C && return 0 ;;
-      15) exec 15>"$path" && exclusive_fd=15 && set +C && return 0 ;;
-      16) exec 16>"$path" && exclusive_fd=16 && set +C && return 0 ;;
-      17) exec 17>"$path" && exclusive_fd=17 && set +C && return 0 ;;
-      18) exec 18>"$path" && exclusive_fd=18 && set +C && return 0 ;;
-      19) exec 19>"$path" && exclusive_fd=19 && set +C && return 0 ;;
+      20) exec 20>"$path" && exclusive_fd=20 && set +C && return 0 ;;
+      21) exec 21>"$path" && exclusive_fd=21 && set +C && return 0 ;;
+      22) exec 22>"$path" && exclusive_fd=22 && set +C && return 0 ;;
+      23) exec 23>"$path" && exclusive_fd=23 && set +C && return 0 ;;
+      24) exec 24>"$path" && exclusive_fd=24 && set +C && return 0 ;;
+      25) exec 25>"$path" && exclusive_fd=25 && set +C && return 0 ;;
+      26) exec 26>"$path" && exclusive_fd=26 && set +C && return 0 ;;
+      27) exec 27>"$path" && exclusive_fd=27 && set +C && return 0 ;;
+      28) exec 28>"$path" && exclusive_fd=28 && set +C && return 0 ;;
+      29) exec 29>"$path" && exclusive_fd=29 && set +C && return 0 ;;
     esac
   done
   set +C
@@ -498,30 +501,32 @@ open_exclusive_target() {
 
 close_exclusive_target() {
   case "${exclusive_fd:-}" in
-    9) exec 9>&- ;;
-    10) exec 10>&- ;;
-    11) exec 11>&- ;;
-    12) exec 12>&- ;;
-    13) exec 13>&- ;;
-    14) exec 14>&- ;;
-    15) exec 15>&- ;;
-    16) exec 16>&- ;;
-    17) exec 17>&- ;;
-    18) exec 18>&- ;;
-    19) exec 19>&- ;;
+    20) exec 20>&- ;;
+    21) exec 21>&- ;;
+    22) exec 22>&- ;;
+    23) exec 23>&- ;;
+    24) exec 24>&- ;;
+    25) exec 25>&- ;;
+    26) exec 26>&- ;;
+    27) exec 27>&- ;;
+    28) exec 28>&- ;;
+    29) exec 29>&- ;;
   esac
   exclusive_fd=""
 }
 
-# Close EVERY reserved descriptor (9-19) in the current shell. The relay
-# reserves this range for its own log descriptor, but the parent can also
-# inherit other descriptors from it - e.g. a harness that already holds fd 10
-# open (observed on macOS under the Bun test runner). A forked child inherits
-# every open descriptor, so closing only $exclusive_fd would still let the
-# check write to any other inherited reserved fd, behind the relay's back.
-# Closing the whole range makes "no reserved fd is open in the check" hold on
-# every platform. Closing an already-closed descriptor is a no-op; the guard
-# keeps `set -e` and a closed fd from aborting the chain.
+# Close EVERY descriptor in the check's range (9-19) in the current shell. The
+# check probes and writes 9-19, so any descriptor inherited into that range
+# lets the check write behind the relay's back. The parent can inherit such
+# descriptors from its harness - e.g. a harness that already holds fd 10 open
+# (observed on macOS under the Bun test runner). A forked child inherits every
+# open descriptor, so closing only $exclusive_fd would still let the check
+# write to any other inherited fd in the range. Closing the whole range makes
+# "no reserved fd is open in the check" hold on every platform. The log
+# descriptor itself lives at 20+ (open_exclusive_target), outside this range,
+# and is neutralized by the caller before the fork. Closing an already-closed
+# descriptor is a no-op; the guard keeps `set -e` and a closed fd from
+# aborting the chain.
 close_reserved_fds() {
   local fd before after rc
   # Close the entire reserved range with a single exec, highest descriptor
