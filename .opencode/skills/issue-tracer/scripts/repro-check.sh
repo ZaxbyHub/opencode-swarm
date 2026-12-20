@@ -715,6 +715,9 @@ run_one() {
   # already existed and could not be opened is not this run's file and must
   # survive untouched.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
+  if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
+    printf 'FDTGT exclusive_fd=%s log=%s\n' "${exclusive_fd:-unset}" "$temp" >&2
+  fi
   REPRO_RELAY_ARTIFACTS=("$temp")
   # The child's output is carried by a FIFO so the relay can bound it while
   # the child runs. Without one the log would be written unbounded, so fail
@@ -752,6 +755,11 @@ run_one() {
   # needs the original descriptor.
   if [ -n "${exclusive_fd:-}" ]; then
     eval "exec $exclusive_fd>/dev/null" || true
+    # Verify the redirect took: if the descriptor is still open, close it
+    # outright so the child cannot inherit the log even if the redirect failed.
+    if true 2>/dev/null >&"$exclusive_fd"; then
+      eval "exec $exclusive_fd>&-" || true
+    fi
   fi
   # Close the reserved descriptors in the PARENT before the child is forked, so
   # the child never inherits them. The child-side call below remains a backstop.
