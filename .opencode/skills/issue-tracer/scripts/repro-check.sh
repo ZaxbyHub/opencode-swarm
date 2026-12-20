@@ -740,12 +740,21 @@ run_one() {
     echo "repro-check: the bounded log relay did not start" >&2
     exit 2
   fi
+  # Neutralize the log descriptor in the PARENT before the child is forked.
+  # Closing alone is not portable: macOS bash 3.2 was observed to leave the log
+  # descriptor (exclusive_fd) open through close_reserved_fds, and the child's
+  # per-descriptor /dev/null redirections below were observed NOT to override an
+  # inherited log descriptor, so the check could still write the log behind the
+  # relay's back. Redirecting the descriptor to /dev/null here guarantees the
+  # child inherits /dev/null at that descriptor instead of the log, even if the
+  # later close fails. The relay was forked above and holds its own copy of the
+  # descriptor, and publish_bounded_log re-opens the path, so nothing downstream
+  # needs the original descriptor.
+  if [ -n "${exclusive_fd:-}" ]; then
+    eval "exec $exclusive_fd>/dev/null" || true
+  fi
   # Close the reserved descriptors in the PARENT before the child is forked, so
-  # the child never inherits them. The relay was forked above and holds its own
-  # copy of the log descriptor, so the bounded write is undisturbed. On macOS
-  # the child-side close alone does not reliably release the log descriptor
-  # (fd 10 survives close_reserved_fds there), so the parent closes the whole
-  # range up front. The child-side call below remains as a backstop.
+  # the child never inherits them. The child-side call below remains a backstop.
   close_reserved_fds
   # The child's output goes to the FIFO. The reserved descriptor range is
   # redirected to /dev/null in the child's redirections so the check can never
