@@ -2676,7 +2676,7 @@ export async function attemptMergeBackFromDirty(
 			// consumers (/swarm status, architect prompts) can branch on the
 			// stable code instead of parsing prose.
 			code: 'SETTLEMENT_OVERLAP_BLOCKED',
-			recoveryHint: `ACTION: commit or stash your local changes to the overlapping paths (or run /swarm recover for the preserved lane), then re-dispatch the lane. Overlapping paths: ${finalOverlapSnapshot.snapshot.overlapPaths.join(', ')}`,
+			recoveryHint: `ACTION: stop and ask the user to commit or set aside their local changes to the overlapping paths (or run /swarm recover for the preserved lane), then re-dispatch the lane. Overlapping paths: ${finalOverlapSnapshot.snapshot.overlapPaths.join(', ')}`,
 			...(provenance ? { provenance } : {}),
 		};
 	}

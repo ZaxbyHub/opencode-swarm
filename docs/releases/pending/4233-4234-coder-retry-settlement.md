@@ -1,0 +1,24 @@
+# Coder rounds settle once and charge the retry budget once (issues #4234, #4233, #4202)
+
+## What changed
+
+- **OpenCode 2.4+ coders no longer wedge their task (#4234).** OpenCode 2.4 and later return subagent results asynchronously. When a valid configuration omits `hooks.background_subagents`, Swarm now enables background tracking on those hosts (as it already did on 2.3.x), so a coder's later completion settles its round and the reviewer can be dispatched. An explicit `false` still wins. The argument mapping stays legacy on 2.4+.
+- **Fail-safe for untracked background coders (#4234).** If a host returns a running placeholder for a coder while tracking is off, Swarm keeps the coder's settlement record owned, so the task stays blocked instead of silently losing the round. It pushes a `CODER_DISPATCH_UNTRACKED_ASYNC` advisory, and later `CODER_DISPATCH_IN_PROGRESS` refusals for that task name the fix: set `hooks.background_subagents: true` and restart OpenCode, then run `/swarm recover <task>`; if no coder is still running, `/swarm recover <task> --force` releases it at once.
+- **A replayed completion is charged once (#4233).** The task evidence now records every retry-budget charge durably (`workflow.retryProvenance`, newest 64 entries, kept across repair) and every settled transition id (`workflow.settledTransitionKeys`, newest 64). A replayed completion whose transition already settled is acknowledged without a second charge, even after a later event such as a verifier dispatch rewrote the workflow tail. A late accepted foreground completion whose settlement was already committed leaves the session untouched and reports `CODER_SETTLEMENT_ALREADY_SETTLED` instead of `CODER_SETTLEMENT_DURABILITY_FAILURE`.
+- **Provider/network transients on OpenCode 1.x foreground coders (#4233).** A foreground coder `Task` that ends in the host's own `<task state="error">` envelope whose `<task_error>` is a classified provider/network transient (for example `ECONNREFUSED`) no longer consumes the content retry budget, with the same 3-round bound as background coders. Text inside a `<task_result>` is never classified. #4233 stays partly open on OpenCode v2 hosts, which keep counting these rounds for now.
+- **Coder rounds are tracked per call (#4202).** A coder settlement clears the task's open coder round only when it settles that round, a background admission that relied on the open round is re-checked under the evidence lock, and a legacy-dialect background coder with tracking on records its round once its delegation row is durable.
+- A completion from a superseded coder round is refused: its result is never applied to the task's workflow or evidence and never charged to the retry budget. This holds while the task's evidence records the supersession. That covers the 32-entry ring per task, for rounds superseded after this release, and not across a corrupt-evidence force repair. Superseding does not undo work. After a superseded completion, review the working tree and recent commits, and follow any settlement advisory the plugin shows. That advisory can be a manual-recovery instruction (`/swarm recover`).
+- **No more stash advice.** `CODER_SETTLEMENT_CLEAN_BASELINE_REQUIRED`, `CODER_SETTLEMENT_ABORTED` and the related worktree, epic, close, rollback and checkpoint messages now tell the agent to stop and ask the user to commit or set aside the changes. They no longer advise a state-changing git command.
+
+## Migration
+
+No action required. Configurations that set `hooks.background_subagents` explicitly behave as before.
+
+## Known caveats
+
+- Tracking defaults on only when the configuration omits the flag. On OpenCode 1.x, OpenCode 2.0-2.2 and unrecognized host versions, and when the configuration failed validation or its project overlay was refused, omission keeps the default `false`; those hosts rely on the fail-safe above.
+- A replay after more than 64 later keyed settlements on the same task is no longer recognized. Evidence written before this release has no keys and keeps its one-time materialization replay.
+- A corrupt-evidence force repair resets retry provenance and settled keys, and a replay at the rebuilt generation may charge once, as before.
+- A force repair of evidence stamped for a different plan carries the prior campaign's provenance, keys and ring. Call and correlation ids are unique per host call, so they cannot match a new settlement.
+- If a background coder completion's reviewer-scope ready mark fails after its settlement, and a later workflow event (for example the `stage_a_passed` that `pre_check_batch` records) then rewrites the workflow tail, the re-drive is acknowledged as already settled and the scope generation stays `collecting`, not `ready`.
+- The frozen #4233 provenance check documents the settlement-failed charge outcome as `accepted_mutation`; the shipped outcome for that charge is `accepted_mutation_failed`, which the check does not exercise.

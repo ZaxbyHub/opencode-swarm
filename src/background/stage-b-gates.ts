@@ -7,11 +7,13 @@ import {
 import {
 	getTaskWorkflowSnapshot,
 	isTaskEvidenceReceiptRollbackFailure,
+	isTaskWorkflowRoundSupersededError,
 	isTestEngineerDurablyExempt,
 	readTaskEvidence,
 	readTaskEvidenceRaw,
 	recordGateEvidence,
 	type TaskEvidence,
+	transitionAlreadySettled,
 	transitionTaskWorkflowEvidence,
 } from '../gate-evidence.js';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
@@ -349,6 +351,9 @@ export interface StageBIngestionResult {
 	 * (re-dispatch the gate that returned it). Undefined is treated as
 	 * `tests_not_run` (legacy shape). Never persisted. */
 	skipKind?: 'tests_not_run' | 'capture_loss';
+	/** `superseded`: the coder completion answers a replaced coder dispatch
+	 * (issue #4202). */
+	code?: 'superseded';
 	reason?: string;
 }
 
@@ -928,26 +933,51 @@ export async function ingestBackgroundStageBCompletion(args: {
 			const expectedGeneration =
 				args.record.taskChangeContext?.workflowGeneration ?? 0;
 			const transitionId = `background-coder:${args.record.correlationId}`;
+			// Issue #4202 AC4: the coder dispatch this completion settles.
+			const settlesCoderDispatchId = `coder:${args.record.callID}`;
 			const existingEvidence = await readTaskEvidence(args.directory, taskId);
 			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
 			// A retry of a completion this record already settled is answered
 			// from the durable workflow before the late check: settling closes
 			// this record's open coder dispatch, so the late check below would
 			// otherwise refuse the retry and leave an applied settlement
-			// unconsumed. (This answer still reads the tail: an id-less event
-			// after the settlement hides it. An accepted retry is then refused
-			// by the generation pin; a no-mutation retry on an idle,
-			// coder_delegated or rework_required task passes the state rule
-			// and is charged a second time — pre-existing, unchanged here.)
+			// unconsumed. This first answer reads the tail; an id-less event
+			// after the settlement hides it, and the durable key check below
+			// answers that case (issue #4233 AC3).
 			const alreadyApplied =
 				existingWorkflow.authoritative &&
 				existingWorkflow.lastTransitionId === transitionId &&
 				existingWorkflow.lastOutcome ===
 					(accepted ? 'accepted_mutation' : 'dispatch_no_mutation') &&
 				existingWorkflow.generation === expectedGeneration + (accepted ? 1 : 0);
+			if (
+				!alreadyApplied &&
+				existingWorkflow.authoritative &&
+				transitionAlreadySettled(existingWorkflow, transitionId)
+			) {
+				// Issue #4233 AC3: this completion already settled; a later event
+				// rewrote the tail. Ack it without a transition, a session reset
+				// or a ready mark, so nothing is charged or applied twice.
+				return { ok: true, consumed: true };
+			}
+			if (
+				!alreadyApplied &&
+				existingWorkflow.authoritative &&
+				existingWorkflow.supersededCoderDispatchIds?.includes(
+					settlesCoderDispatchId,
+				)
+			) {
+				return {
+					ok: false,
+					consumed: false,
+					code: 'superseded',
+					reason: `background coder completion for task ${taskId} answers replaced coder dispatch ${settlesCoderDispatchId}`,
+				};
+			}
 			const parentSession = swarmState.agentSessions.get(
 				args.record.parentSessionId,
 			);
+			let requireOpenCoderDispatchId: string | undefined;
 			if (parentSession && !alreadyApplied) {
 				const state = getTaskState(parentSession, taskId);
 				// #4170: a completion whose call is the durable workflow's OPEN
@@ -965,34 +995,49 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// collapsed the state to rework_required in the meantime).
 				// The open dispatch is tracked explicitly
 				// (`openCoderDispatchId`: set by a coder dispatch_attempted,
-				// cleared by any settlement of the round, repair_idle and the
-				// terminal transitions, carried by everything else) rather
-				// than read off the tail: `lastTransitionId` is carried forward
-				// by id-less events, so a verifier dispatch after this call
-				// already settled would rebuild a dispatch_attempted tail still
-				// naming it and charge the round twice. A verifier dispatch or
-				// a Stage A pass recorded while the round is open leaves it
-				// open. A newer round's dispatch, or a settlement of this one,
-				// closes it — the refusal below stays. Only the native 2.3
-				// background path records the coder dispatch (via
-				// beginCoderSettlement); a legacy-dialect background coder
-				// opens no round and keeps the state-only rule.
+				// cleared by a settlement of this round (issue #4202 AC4),
+				// repair_idle and the terminal transitions, carried by
+				// everything else) rather than read off the tail:
+				// `lastTransitionId` is carried forward by id-less events, so a
+				// verifier dispatch after this call already settled would
+				// rebuild a dispatch_attempted tail still naming it and charge
+				// the round twice. A verifier dispatch or a Stage A pass
+				// recorded while the round is open leaves it open. A newer
+				// round's dispatch, or a settlement of this one, closes it —
+				// the refusal below stays. The native 2.3 background path
+				// records the coder dispatch via beginCoderSettlement; a
+				// legacy-dialect background coder with tracking on records it
+				// in toolAfter once its delegation row is durable (issue #4202).
+				// A legacy record that opened no round keeps the state-only
+				// rule.
 				const answersOpenDispatch =
 					existingWorkflow.authoritative &&
-					existingWorkflow.openCoderDispatchId ===
-						`coder:${args.record.callID}`;
-				if (
-					!answersOpenDispatch &&
-					state !== 'idle' &&
-					state !== 'coder_delegated' &&
-					state !== 'rework_required'
-				) {
+					existingWorkflow.openCoderDispatchId === settlesCoderDispatchId;
+				const stateAdmits =
+					state === 'idle' ||
+					state === 'coder_delegated' ||
+					state === 'rework_required';
+				if (!answersOpenDispatch && !stateAdmits) {
 					return {
 						ok: false,
 						consumed: false,
 						reason: `background coder completion is late for task ${taskId}: current state is ${state}`,
 					};
 				}
+				// Issue #4202 AC4: admission relied on the unlocked read of the
+				// open round, so the reducer re-checks it under the evidence lock.
+				if (!stateAdmits) {
+					requireOpenCoderDispatchId = settlesCoderDispatchId;
+				}
+			}
+			const settlementContext = {
+				settlesCoderDispatchId,
+				...(requireOpenCoderDispatchId !== undefined
+					? { requireOpenCoderDispatchId }
+					: {}),
+			};
+			if (!alreadyApplied) {
+				await _internals.beforeCoderSettlementTransition(taskId);
 			}
 			const updated = alreadyApplied
 				? existingEvidence!
@@ -1004,6 +1049,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 									type: 'accepted_mutation',
 									agentType: 'coder',
 									context: {
+										...settlementContext,
 										testEngineerExempt: isMarkdownOnlyTaskChange(
 											taskChangeContext?.declaredFiles,
 											attributedFiles,
@@ -1015,6 +1061,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 							: {
 									type: 'dispatch_no_mutation',
 									agentType: 'coder',
+									context: settlementContext,
 									expectedGeneration,
 									transitionId,
 								},
@@ -1087,6 +1134,14 @@ export async function ingestBackgroundStageBCompletion(args: {
 			return { ok: true, consumed: true };
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
+			if (isTaskWorkflowRoundSupersededError(err)) {
+				return {
+					ok: false,
+					consumed: false,
+					code: 'superseded',
+					reason: `background coder completion refused: ${message}`,
+				};
+			}
 			return {
 				ok: false,
 				consumed: false,
@@ -1742,6 +1797,14 @@ function resolveBackgroundStageBRoute(input: {
  */
 export const _internals = {
 	advanceTaskState,
+	/**
+	 * Issue #4202 AC4 (PC-22): runs between the unlocked admission read of a
+	 * background coder completion and its locked settlement transition. A
+	 * no-op in production; tests spy on it to land a concurrent coder
+	 * dispatch inside that window. Call as
+	 * `_internals.beforeCoderSettlementTransition(...)`, never destructured.
+	 */
+	beforeCoderSettlementTransition: async (_taskId: string): Promise<void> => {},
 };
 
 /**

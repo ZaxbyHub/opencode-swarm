@@ -605,7 +605,7 @@ describe('assertCleanWorkingTree', () => {
 
 		expect(result).toEqual({
 			clean: false,
-			error: expect.stringContaining('commit or stash'),
+			error: expect.stringContaining('commit them or set them aside'),
 		});
 	});
 
@@ -621,7 +621,7 @@ describe('assertCleanWorkingTree', () => {
 
 		expect(result).toEqual({
 			clean: false,
-			error: expect.stringContaining('commit or stash'),
+			error: expect.stringContaining('commit them or set them aside'),
 		});
 	});
 
@@ -637,7 +637,7 @@ describe('assertCleanWorkingTree', () => {
 		);
 	});
 
-	test('error message mentions "commit or stash"', async () => {
+	test('error message asks the user to commit or set the changes aside (#4234)', async () => {
 		let callCount = 0;
 		_internals.bunSpawn = () => {
 			callCount++;
@@ -648,7 +648,9 @@ describe('assertCleanWorkingTree', () => {
 		const result = await assertCleanWorkingTree(fakeDir);
 
 		expect(result).toMatchObject({ clean: false });
-		expect((result as { error: string }).error).toContain('commit or stash');
+		const error = (result as { error: string }).error;
+		expect(error).toContain('ask the user');
+		expect(error).not.toMatch(/\bstash\b/i);
 	});
 });
 

@@ -212,6 +212,31 @@ const TASK_WORKFLOW_OUTCOMES = [
 export type TaskWorkflowTransitionOutcome =
 	(typeof TASK_WORKFLOW_OUTCOMES)[number];
 
+/** One charge of the content retry budget (issue #4233 AC5). */
+export interface TaskRetryProvenanceEntry {
+	/** The charging transition's outcome (getEventOutcome). */
+	outcome: TaskWorkflowTransitionOutcome;
+	/** The charging event's transitionId; null when the event carried none. */
+	transitionId: string | null;
+	/** retryCount after this charge (1-based, capped at 3). */
+	count: number;
+}
+
+/** Newest retry provenance entries kept per task (issue #4233 AC5). */
+export const RETRY_PROVENANCE_LIMIT = 64;
+/** Newest settled transition keys kept per task (issue #4233 AC3). */
+export const SETTLED_TRANSITION_KEYS_LIMIT = 64;
+/** Newest superseded coder dispatch ids kept per task (issue #4202 AC1). */
+export const SUPERSEDED_CODER_DISPATCH_LIMIT = 32;
+/** Error code of the reducer's superseded-round refusal (issue #4202). */
+export const TASK_WORKFLOW_ROUND_SUPERSEDED = 'TASK_WORKFLOW_ROUND_SUPERSEDED';
+
+/** True when `error` is the reducer's superseded-round refusal. */
+export function isTaskWorkflowRoundSupersededError(error: unknown): boolean {
+	const message = error instanceof Error ? error.message : String(error);
+	return message.startsWith(`${TASK_WORKFLOW_ROUND_SUPERSEDED}:`);
+}
+
 export interface TaskWorkflowMetadata {
 	schema: typeof TASK_WORKFLOW_SCHEMA_MARKER;
 	generation: number;
@@ -234,11 +259,13 @@ export interface TaskWorkflowMetadata {
 	/**
 	 * The coder round that is dispatched and not yet settled (issue #4170):
 	 * the transition id of the last coder `dispatch_attempted` that carried
-	 * one. Cleared by any settlement of the round (`dispatch_no_mutation`,
-	 * `accepted_mutation`), by `repair_idle` and by the terminal transitions;
-	 * an id-less coder dispatch also clears it (a new round supersedes the old
-	 * one even when its id is unknown). Every other event, including a
-	 * non-coder `dispatch_attempted`, carries it unchanged.
+	 * one. Cleared by a settlement of THIS round (`dispatch_no_mutation`,
+	 * `accepted_mutation` whose resolved call equals it, issue #4202 AC4; a
+	 * settlement whose call cannot be resolved keeps the pre-#4202 clear), by
+	 * `repair_idle` and by the terminal transitions; an id-less coder dispatch
+	 * also clears it (a new round supersedes the old one even when its id is
+	 * unknown). Every other event, including a non-coder `dispatch_attempted`
+	 * and a settlement of a different call, carries it unchanged.
 	 *
 	 * Tracked explicitly because the tail cannot answer "which coder dispatch
 	 * is open": `lastTransitionId` is carried forward by id-less events, so a
@@ -248,6 +275,32 @@ export interface TaskWorkflowMetadata {
 	 * dispatch" (the pre-#4170 refusal); an older reader strips the key.
 	 */
 	openCoderDispatchId?: string;
+	/**
+	 * Durable per-charge audit of the content retry budget (issue #4233 AC5):
+	 * one entry per application of a charging arm (stage_a_failed,
+	 * stage_b_failed, a counted dispatch_no_mutation, accepted_mutation with
+	 * settlementFailed), in charge order. `count` is retryCount after the
+	 * charge (an attempt at the cap still records 3); an id-less charge records
+	 * `transitionId: null`. Unlike retryHistory it is not capped at 3 and is
+	 * retained by `repair_idle` and the terminal arms; bounded to the newest
+	 * {@link RETRY_PROVENANCE_LIMIT} entries. Absent until the first charge.
+	 */
+	retryProvenance?: TaskRetryProvenanceEntry[];
+	/**
+	 * `<transitionId>#<outcome>` for every transition with a non-empty id that
+	 * reached a settlement or charge arm (issue #4233 AC3), including uncharged
+	 * infra-exempt rounds. A replay whose exact key is present is a duplicate
+	 * no-op even after a later event rewrote the tail. Retained like
+	 * retryProvenance; bounded to the newest {@link SETTLED_TRANSITION_KEYS_LIMIT}.
+	 */
+	settledTransitionKeys?: string[];
+	/**
+	 * Coder dispatch ids that a newer coder dispatch replaced as the open
+	 * round (issue #4202 AC1); read by the reducer's settlement admission
+	 * check. Retained like retryProvenance; bounded to the newest
+	 * {@link SUPERSEDED_CODER_DISPATCH_LIMIT} ids.
+	 */
+	supersededCoderDispatchIds?: string[];
 	updatedAt: string;
 	/**
 	 * True when this task reached `complete` via a QA-exempt forced completion
@@ -767,6 +820,24 @@ const TaskWorkflowMetadataSchema = z.object({
 	lastOutcome: z.enum(TASK_WORKFLOW_OUTCOMES).default('none'),
 	lastTransitionId: z.string().min(1).nullable().optional().default(null),
 	openCoderDispatchId: z.string().min(1).optional(),
+	retryProvenance: z
+		.array(
+			z.object({
+				outcome: z.enum(TASK_WORKFLOW_OUTCOMES),
+				transitionId: z.string().min(1).nullable(),
+				count: z.number().int().min(0),
+			}),
+		)
+		.max(RETRY_PROVENANCE_LIMIT)
+		.optional(),
+	settledTransitionKeys: z
+		.array(z.string().min(1))
+		.max(SETTLED_TRANSITION_KEYS_LIMIT)
+		.optional(),
+	supersededCoderDispatchIds: z
+		.array(z.string().min(1))
+		.max(SUPERSEDED_CODER_DISPATCH_LIMIT)
+		.optional(),
 	updatedAt: z.string(),
 	forcedCompletion: z.boolean().optional(),
 	supervisedRecovery: z.boolean().optional(),
@@ -930,16 +1001,32 @@ export interface GateDerivationContext {
 	settlementTransitionId?: string;
 	/**
 	 * The dispatch ended in a CLASSIFIED provider/network transient (see
-	 * `isInfraTransientProviderError`), not a content verdict. SCOPE: set ONLY
-	 * by the background completion observer's failed-coder booking, from the
-	 * HOST-authored `<task_error>` text of an `error` terminal — never from
-	 * `<task_result>`/model content, and never by the foreground delegation
-	 * gate, settlement-failure, stage, or cancelled/stale paths (those count
-	 * exactly as before). The reducer honors it only on `dispatch_no_mutation`
-	 * and only for the first {@link INFRA_EXEMPT_ROUND_LIMIT} consecutive
-	 * rounds; the attempt is still recorded in the retry history.
+	 * `isInfraTransientProviderError`), not a content verdict. SCOPE: set by
+	 * the background completion observer's failed-coder booking and, on v1
+	 * hosts, by the foreground delegation gate's no-mutation settle (issue
+	 * #4233, through the coder-settlement WAL) — in both cases only from the
+	 * HOST-authored `<task_error>` text of an `error` terminal, never from
+	 * `<task_result>`/model content. Settlement-failure, stage, and
+	 * cancelled/stale paths count exactly as before. The reducer honors it
+	 * only on `dispatch_no_mutation` and only for the first
+	 * {@link INFRA_EXEMPT_ROUND_LIMIT} consecutive rounds; the attempt is still
+	 * recorded in the retry history.
 	 */
 	infraFailure?: boolean;
+	/**
+	 * The coder dispatch (`coder:<callID>`) a settlement belongs to, set by
+	 * producers whose own transitionId does not name it (background
+	 * `background-coder:*`, `background-coder-terminal:*`,
+	 * `background-coder-reconcile:*`; issue #4202). The reducer clears
+	 * `openCoderDispatchId` only when it equals this call.
+	 */
+	settlesCoderDispatchId?: string;
+	/**
+	 * Admission relied on this call being the open coder round (issue #4202
+	 * AC4): the reducer re-checks it against the locked snapshot and refuses
+	 * with TASK_WORKFLOW_ROUND_SUPERSEDED when the open round changed.
+	 */
+	requireOpenCoderDispatchId?: string;
 }
 
 const DEFAULT_WORKFLOW_STATE: TaskWorkflowState = 'idle';
@@ -1163,10 +1250,208 @@ function assertExpectedGeneration(
 	}
 }
 
+/** Events whose id-bearing application is keyed in settledTransitionKeys. */
+function isKeyedSettlementEvent(event: TaskWorkflowTransitionEvent): boolean {
+	return (
+		event.type === 'dispatch_no_mutation' ||
+		event.type === 'accepted_mutation' ||
+		event.type === 'stage_a_failed' ||
+		event.type === 'stage_b_failed'
+	);
+}
+
+function settledTransitionKey(
+	transitionId: string,
+	outcome: TaskWorkflowTransitionOutcome,
+): string {
+	return `${transitionId}#${outcome}`;
+}
+
+/**
+ * True when `transitionId` already reached a settlement or charge arm of
+ * this workflow (issue #4233 AC3), whatever outcome it recorded: a replay of
+ * the same completion is the same settlement, so the first recorded outcome
+ * wins. Callers (stage-b ingestion, coder-settlement commit, the legacy
+ * background dispatch record) use it to ack a replay without re-applying it.
+ */
+export function transitionAlreadySettled(
+	workflow:
+		| Pick<TaskWorkflowMetadata, 'settledTransitionKeys'>
+		| null
+		| undefined,
+	transitionId: string,
+): boolean {
+	if (transitionId.length === 0) return false;
+	return (
+		workflow?.settledTransitionKeys?.some((key) => {
+			// A key without `#<outcome>` is malformed (the reducer never
+			// writes one) and matches nothing.
+			const separator = key.lastIndexOf('#');
+			return separator >= 0 && key.slice(0, separator) === transitionId;
+		}) ?? false
+	);
+}
+
+function appendBounded<T>(
+	existing: readonly T[] | undefined,
+	value: T,
+	limit: number,
+): T[] {
+	return [...(existing ?? []), value].slice(-limit);
+}
+
+/** Durable audit fields carried by every transition (issue #4233/#4202). */
+function auditCarry(
+	current: TaskWorkflowMetadata,
+): Pick<
+	TaskWorkflowMetadata,
+	'retryProvenance' | 'settledTransitionKeys' | 'supersededCoderDispatchIds'
+> {
+	return {
+		...(current.retryProvenance?.length
+			? { retryProvenance: current.retryProvenance }
+			: {}),
+		...(current.settledTransitionKeys?.length
+			? { settledTransitionKeys: current.settledTransitionKeys }
+			: {}),
+		...(current.supersededCoderDispatchIds?.length
+			? { supersededCoderDispatchIds: current.supersededCoderDispatchIds }
+			: {}),
+	};
+}
+
+/** settledTransitionKeys after a settlement/charge arm applied `event`. */
+function keysAfterSettlement(
+	current: TaskWorkflowMetadata,
+	event: TaskWorkflowTransitionEvent,
+	outcome: TaskWorkflowTransitionOutcome,
+): Pick<TaskWorkflowMetadata, 'settledTransitionKeys'> {
+	if (typeof event.transitionId !== 'string' || event.transitionId === '') {
+		return current.settledTransitionKeys?.length
+			? { settledTransitionKeys: current.settledTransitionKeys }
+			: {};
+	}
+	const key = settledTransitionKey(event.transitionId, outcome);
+	if (current.settledTransitionKeys?.includes(key)) {
+		return { settledTransitionKeys: current.settledTransitionKeys };
+	}
+	return {
+		settledTransitionKeys: appendBounded(
+			current.settledTransitionKeys,
+			key,
+			SETTLED_TRANSITION_KEYS_LIMIT,
+		),
+	};
+}
+
+/** retryProvenance after a charging arm set retryCount to `count`. */
+function provenanceAfterCharge(
+	current: TaskWorkflowMetadata,
+	event: TaskWorkflowTransitionEvent,
+	outcome: TaskWorkflowTransitionOutcome,
+	count: number,
+): Pick<TaskWorkflowMetadata, 'retryProvenance'> {
+	return {
+		retryProvenance: appendBounded(
+			current.retryProvenance,
+			{
+				outcome,
+				transitionId:
+					typeof event.transitionId === 'string' && event.transitionId !== ''
+						? event.transitionId
+						: null,
+				count,
+			},
+			RETRY_PROVENANCE_LIMIT,
+		),
+	};
+}
+
+/**
+ * The coder dispatch a settlement belongs to (issue #4202 AC4): the
+ * producer's explicit `settlesCoderDispatchId`, else a `coder:`-prefixed
+ * transitionId (the foreground settlement carries its dispatch's own id),
+ * else null (an unmappable id such as `coder-preflight:<callID>`).
+ */
+function resolveSettledCoderDispatch(
+	event: Extract<
+		TaskWorkflowTransitionEvent,
+		{ type: 'dispatch_no_mutation' | 'accepted_mutation' }
+	>,
+): string | null {
+	const explicit = event.context?.settlesCoderDispatchId;
+	if (typeof explicit === 'string' && explicit.length > 0) return explicit;
+	if (
+		typeof event.transitionId === 'string' &&
+		event.transitionId.startsWith('coder:')
+	) {
+		return event.transitionId;
+	}
+	return null;
+}
+
+/**
+ * A completion from a superseded coder round is refused: its result is
+ * never applied to the task's workflow or evidence and never charged to the
+ * retry budget.
+ */
+function assertSettlementAdmitted(
+	current: TaskWorkflowSnapshot,
+	event: Extract<
+		TaskWorkflowTransitionEvent,
+		{ type: 'dispatch_no_mutation' | 'accepted_mutation' }
+	>,
+	resolvedCall: string | null,
+): void {
+	if (
+		resolvedCall !== null &&
+		current.supersededCoderDispatchIds?.includes(resolvedCall)
+	) {
+		throw new Error(
+			`${TASK_WORKFLOW_ROUND_SUPERSEDED}: coder dispatch ${resolvedCall} was replaced by a newer coder dispatch`,
+		);
+	}
+	const required = event.context?.requireOpenCoderDispatchId;
+	if (
+		typeof required === 'string' &&
+		current.openCoderDispatchId !== required
+	) {
+		throw new Error(
+			`${TASK_WORKFLOW_ROUND_SUPERSEDED}: coder dispatch ${required} is no longer the open coder round (open: ${current.openCoderDispatchId ?? 'none'})`,
+		);
+	}
+}
+
+/** The open coder round after a settlement of `resolvedCall` (issue #4202 AC4). */
+function openRoundAfterSettlement(
+	current: TaskWorkflowMetadata,
+	resolvedCall: string | null,
+): Pick<TaskWorkflowMetadata, 'openCoderDispatchId'> {
+	if (!current.openCoderDispatchId) return {};
+	// An unmappable settlement keeps the pre-#4202 clear.
+	if (resolvedCall === null) return {};
+	return current.openCoderDispatchId === resolvedCall
+		? {}
+		: { openCoderDispatchId: current.openCoderDispatchId };
+}
+
 function isDuplicateTransition(
 	snapshot: TaskWorkflowSnapshot,
 	event: TaskWorkflowTransitionEvent,
 ): boolean {
+	if (
+		snapshot.authoritative &&
+		isKeyedSettlementEvent(event) &&
+		typeof event.transitionId === 'string' &&
+		event.transitionId.length > 0 &&
+		snapshot.settledTransitionKeys?.includes(
+			settledTransitionKey(event.transitionId, getEventOutcome(event)),
+		)
+	) {
+		// Issue #4233 AC3: the durable key survives a later event rewriting the
+		// tail (an id-less verifier dispatch), so the replay is a no-op.
+		return true;
+	}
 	if (
 		event.type === 'dispatch_no_mutation' &&
 		event.context?.declaredFiles?.length === 0 &&
@@ -1480,6 +1765,10 @@ export function reduceTaskWorkflowSnapshot(
 		...(current.openCoderDispatchId
 			? { openCoderDispatchId: current.openCoderDispatchId }
 			: {}),
+		// Issues #4233/#4202: the durable audit fields ride every transition,
+		// including repair_idle and the terminal arms; only the settlement,
+		// charge and coder-dispatch arms below extend them.
+		...auditCarry(current),
 		updatedAt: context.nowIso,
 		// Preserved across transitions that re-enter the terminal record so a forced
 		// completion stays visible downstream. Cleared by repair_idle, which opens a new
@@ -1537,11 +1826,29 @@ export function reduceTaskWorkflowSnapshot(
 					: current.openCoderDispatchId
 						? { openCoderDispatchId: current.openCoderDispatchId }
 						: {};
+			// Issue #4202 AC1: a coder dispatch that replaces a different open
+			// round records the replaced id durably.
+			const replacedOpenRound =
+				event.agentType === 'coder' &&
+				current.openCoderDispatchId !== undefined &&
+				current.openCoderDispatchId !== event.transitionId &&
+				!current.supersededCoderDispatchIds?.includes(
+					current.openCoderDispatchId,
+				)
+					? {
+							supersededCoderDispatchIds: appendBounded(
+								current.supersededCoderDispatchIds,
+								current.openCoderDispatchId,
+								SUPERSEDED_CODER_DISPATCH_LIMIT,
+							),
+						}
+					: {};
 			// A new dispatch does not resolve prior infra-exempt rounds: carry the
 			// bounded streak so only a counted outcome or success resets it.
 			return {
 				...withoutSettlement,
 				...openCoderDispatch,
+				...replacedOpenRound,
 				...(current.infraExemptStreak
 					? { infraExemptStreak: current.infraExemptStreak }
 					: {}),
@@ -1551,9 +1858,12 @@ export function reduceTaskWorkflowSnapshot(
 			// Same attribution-window rule as dispatch_attempted (issue #3422): a
 			// dispatch that settled no-mutation still supersedes external proof
 			// pinned before it. It also settles the open coder round (issue
-			// #4170), whatever id the settlement itself carries (a background
-			// settlement is `background-coder:<correlationId>`, never the
-			// dispatch's `coder:<callID>`).
+			// #4170) when the round is this settlement's call (issue #4202 AC4:
+			// the explicit settlesCoderDispatchId of a background settlement, or
+			// the foreground `coder:<callID>` id; an unmappable id keeps the
+			// pre-#4202 clear).
+			const resolvedCall = resolveSettledCoderDispatch(event);
+			assertSettlementAdmitted(current, event, resolvedCall);
 			const {
 				noMutationSettlement: _clearedSettlement,
 				externalEvidence: _clearedExternalEvidence,
@@ -1561,8 +1871,9 @@ export function reduceTaskWorkflowSnapshot(
 				...withoutSettlement
 			} = base;
 			// An infra-classified dispatch (context.infraFailure — provider/network
-			// transient, set only by the completion observer from the host-authored
-			// terminal error text) is not a content verdict: the retry circuit
+			// transient, set by the completion observer and the v1 foreground
+			// settle, only from the host-authored terminal error text; issue
+			// #4233) is not a content verdict: the retry circuit
 			// guards content quality, so it is recorded in the history for
 			// visibility but does not consume the bounded content budget — for at
 			// most INFRA_EXEMPT_ROUND_LIMIT consecutive rounds. Beyond the bound
@@ -1577,11 +1888,17 @@ export function reduceTaskWorkflowSnapshot(
 				event.context?.infraFailure === true
 					? Math.min(priorStreak + 1, INFRA_EXEMPT_ROUND_LIMIT)
 					: 0;
+			const retryCount = exempt
+				? current.retryCount
+				: Math.min(current.retryCount + 1, 3);
 			return {
 				...withoutSettlement,
-				retryCount: exempt
-					? current.retryCount
-					: Math.min(current.retryCount + 1, 3),
+				...openRoundAfterSettlement(current, resolvedCall),
+				...keysAfterSettlement(current, event, outcome),
+				...(exempt
+					? {}
+					: provenanceAfterCharge(current, event, outcome, retryCount)),
+				retryCount,
 				...(streak > 0 ? { infraExemptStreak: streak } : {}),
 				retryHistory: [...current.retryHistory, outcome].slice(-3),
 				retryEpoch: current.retryEpoch || current.generation + 1,
@@ -1611,30 +1928,45 @@ export function reduceTaskWorkflowSnapshot(
 					`TASK_WORKFLOW_STAGE_A_REQUIRED: cannot reject ${event.gate} from ${current.state}`,
 				);
 			}
-			return {
-				...base,
-				state: 'rework_required',
-				retryCount: Math.min(current.retryCount + 1, 3),
-				retryHistory: [...current.retryHistory, outcome].slice(-3),
-				retryEpoch: current.retryEpoch || current.generation + 1,
-			};
+			{
+				const retryCount = Math.min(current.retryCount + 1, 3);
+				return {
+					...base,
+					...keysAfterSettlement(current, event, outcome),
+					...provenanceAfterCharge(current, event, outcome, retryCount),
+					state: 'rework_required',
+					retryCount,
+					retryHistory: [...current.retryHistory, outcome].slice(-3),
+					retryEpoch: current.retryEpoch || current.generation + 1,
+				};
+			}
 		case 'accepted_mutation': {
 			// An accepted mutation rotates the generation (issue #3422): external
 			// proof pinned for the old generation no longer describes this task.
 			// Like dispatch_no_mutation it settles the open coder round (issue
-			// #4170), including the settlementFailed arm.
+			// #4170) when the round is this settlement's call (issue #4202 AC4),
+			// including the settlementFailed arm.
+			const resolvedCall = resolveSettledCoderDispatch(event);
+			assertSettlementAdmitted(current, event, resolvedCall);
 			const {
 				noMutationSettlement: _clearedSettlement,
 				externalEvidence: _clearedExternalEvidence,
 				openCoderDispatchId: _settledCoderDispatch,
-				...withoutSettlement
+				...settled
 			} = base;
+			const withoutSettlement = {
+				...settled,
+				...openRoundAfterSettlement(current, resolvedCall),
+				...keysAfterSettlement(current, event, outcome),
+			};
 			if (event.context?.settlementFailed === true) {
+				const retryCount = Math.min(current.retryCount + 1, 3);
 				return {
 					...withoutSettlement,
+					...provenanceAfterCharge(current, event, outcome, retryCount),
 					generation: current.generation + 1,
 					state: 'rework_required',
-					retryCount: Math.min(current.retryCount + 1, 3),
+					retryCount,
 					retryHistory: [...current.retryHistory, outcome].slice(-3),
 					retryEpoch: current.retryEpoch || current.generation + 1,
 					// New generation: any prior Stage A entry mode no longer applies.
@@ -1695,13 +2027,18 @@ export function reduceTaskWorkflowSnapshot(
 					`TASK_WORKFLOW_CODER_MUTATION_REQUIRED: cannot fail Stage A from ${current.state}`,
 				);
 			}
-			return {
-				...base,
-				state: 'rework_required',
-				retryCount: Math.min(current.retryCount + 1, 3),
-				retryHistory: [...current.retryHistory, outcome].slice(-3),
-				retryEpoch: current.retryEpoch || current.generation + 1,
-			};
+			{
+				const retryCount = Math.min(current.retryCount + 1, 3);
+				return {
+					...base,
+					...keysAfterSettlement(current, event, outcome),
+					...provenanceAfterCharge(current, event, outcome, retryCount),
+					state: 'rework_required',
+					retryCount,
+					retryHistory: [...current.retryHistory, outcome].slice(-3),
+					retryEpoch: current.retryEpoch || current.generation + 1,
+				};
+			}
 		case 'stage_b_completed':
 			if (
 				current.state !== 'pre_check_passed' &&
