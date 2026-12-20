@@ -82,13 +82,15 @@ test('a check that leaves a descendant holding the output open is not published 
 
 	checkpoint(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
 
-	const started = Date.now();
+	// performance.now(): monotonic elapsed timer. freezeClock does not freeze it
+	// (tests/helpers/test-clock.ts), so the poll deadlines below still advance.
+	const started = performance.now();
 	const result = runCheck(worktree, base, 'CHILD-EXIT=0', { TMPDIR: tmpRoot });
 	// The descendant the check left behind is registered IMMEDIATELY - the
 	// FIRST statement after the run, before any assertion - so an early
 	// failure still reaches the cleanup with the process on record.
 	const descendantPid = registerDescendantFrom(descendantPidFile);
-	const elapsed = Date.now() - started;
+	const elapsed = performance.now() - started;
 	// The run must finish well inside the descendant's lifetime.
 	expect(elapsed).toBeLessThan(60_000);
 	// The capture was cut short, so it must NOT be published as a complete
@@ -171,10 +173,10 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// `[ -d .git ]` branch ran) AND the relay's reader is up - so the signal
 		// is guaranteed to land while the head leg is genuinely running, well
 		// inside the head leg's 45s sleep.
-		const deadline = Date.now() + 45_000;
+		const deadline = performance.now() + 45_000;
 		let descendantPid = Number.NaN;
 		let readerPid: number | null = null;
-		while (Date.now() < deadline) {
+		while (performance.now() < deadline) {
 			if (!Number.isFinite(descendantPid) && fs.existsSync(descendantPidFile))
 				descendantPid = registerDescendantFrom(descendantPidFile);
 			readerPid = readReaderPid(tmpRoot);
@@ -221,8 +223,8 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// is what makes this test prove signal-driven teardown rather than a
 		// plain hard kill. The same command is portable to Linux/macOS.
 		let runMsysPid = Number.NaN;
-		const pidDeadline = Date.now() + 10_000;
-		while (Date.now() < pidDeadline) {
+		const pidDeadline = performance.now() + 10_000;
+		while (performance.now() < pidDeadline) {
 			if (fs.existsSync(runPidFile)) {
 				runMsysPid = Number(fs.readFileSync(runPidFile, 'utf8').trim());
 				if (Number.isFinite(runMsysPid)) break;
