@@ -41,7 +41,7 @@ These row-shape properties do not by themselves inspect frozen content. The exte
 
 So be precise about what is bought. The manifest-only rules close the ACCIDENTAL routes - a partial write, a botched hand edit, a truncating rewrite - and they close the one route that previously needed no editing at all: re-running the sanctioned freeze command to re-baseline a weakened check to green. A deliberate manifest edit or delete-and-refreeze fails when a reviewer verifies the pre-implementation external receipt. The plan critic and implementation reviewer still assess the semantic adequacy of the originally frozen checks; receipt verification does not make a weak check meaningful. Treat the manifest as a record to verify, never as a guarantee that its checks are adequate. A `v1` header with no `rows=` count is rejected outright for the same reason - accepting it for compatibility would itself be a one-line way to switch the count check off.
 
-Amending a frozen check (the check was wrong or the acceptance criterion changed) appends a new manifest entry rather than editing the old one, with a closed reason: `CHECK_WRONG` or `AC_CHANGED_BY_USER`. Both reasons require a fresh RED/GREEN replay before the amendment counts. Formatting changes to a frozen file are not a special exemption: use `CHECK_WRONG` or `AC_CHANGED_BY_USER` only when the check is genuinely being amended, then replay and review the result. The plan critic (before implementation) or the implementation reviewer (after) approves every amendment. Deleting or weakening a check to reach green, instead of amending it with a recorded reason, is a Full-Resolution Contract anti-tampering violation (clause 8).
+Amending a frozen check (the check was wrong or the acceptance criterion changed) appends a new manifest entry rather than editing the old one, with a closed reason: `CHECK_WRONG` or `AC_CHANGED_BY_USER`. Both reasons require a fresh RED/GREEN replay before the amendment counts. Formatting changes to a frozen file are not a special exemption: use `CHECK_WRONG` or `AC_CHANGED_BY_USER` only when the check is genuinely being amended, then replay and review the result. The plan critic (before implementation) or the implementation reviewer (after) approves every amendment. Record each amendment as a section `## Amendment A<n>` in `07a-execution-log.md` (what, reason, new blob id, RED/GREEN replay paths, owning commit; see `references/evidence-artifacts.md`). Each ruling on it is one line in that section: `ruling: <APPROVE|NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch: subagent_type=<type> invocation=<id>`. A ruling is never a plan round. The three-cycle bound is enforced under protocol `3.2.0` (rule `amendment-cycles`): after three `ruling:` lines without an APPROVE, the next line is `consult: <path>`, and after that consult the owner decides. The check-adequacy bar in `references/critic-gate.md` (**Check adequacy**) binds each ruling. Deleting or weakening a check to reach green, instead of amending it with a recorded reason, is a Full-Resolution Contract anti-tampering violation (clause 8).
 
 ## External checkpoint anchor
 
@@ -80,7 +80,7 @@ Multi-candidate patch trials (Phase 3, "may" for close calls) rank candidates by
 
 A tautology check is one that passes regardless of the underlying logic (e.g. asserting a call happened without asserting its result, or asserting a mocked stub's own return value). Scan for these during Phase 4.5: does the check fail if the fix line is reverted? Does it fail if a single boundary condition in the fix is mutated (flip a comparison operator, invert a boolean, off-by-one an index)? A check that survives its own revert/mutation probe unchanged is a tautology and must be rewritten before it can satisfy any class, DISCRIMINATING or NEW-SURFACE.
 
-Minimal recipe: `git stash` the fix hunk (or apply the inverse patch) in the throwaway worktree, re-run the check with `repro-check.sh run` against that reverted tree, and confirm it goes RED; restore the fix and confirm GREEN again. For NEW-SURFACE rows this probe is mandatory, not optional, because the base run can never independently demonstrate discrimination.
+Minimal recipe: `git stash` the fix hunk (or apply the inverse patch) in the throwaway worktree, re-run the check with `repro-check.sh run` against that reverted tree, and confirm it goes RED; restore the fix and confirm GREEN again. For NEW-SURFACE rows this probe is mandatory, not optional, because the base run can never independently demonstrate discrimination. Save the revert run's output as `repro/<check>.revert.log` and record `revert-probe: RED repro/<check>.revert.log` in that check's `08-test-results.md` block; under protocol `3.2.0`, rule `new-surface-revert-probe` fails a NEW-SURFACE block that lacks the line or whose log file does not exist.
 
 ## Self-referential pin bypass classes
 
@@ -133,6 +133,19 @@ Some issues (pure documentation fixes, non-executable product decisions already 
   nonzero-exit anywhere in the output — and (4) restoration is verified. A
   probe that accepts any failure line as a kill can be satisfied by an
   unrelated failure and overstates the evidence.
+- **Runtime oracles inside a check.** A check that runs the subject to learn
+  its behaviour follows four rules: (1) source reading may select the subject
+  to run, never prove its behaviour; (2) a boundary control passes at the
+  limit, so the check is shown to accept the case just inside the bound as well
+  as to reject the case outside it; (3) the failing run is matched by the
+  subject's own failure text, not by a nonzero exit or a generic marker; (4)
+  the check's plan text states its residual, meaning what the oracle does not
+  exclude. A finding that an oracle misses a case it states as residual is not
+  BLOCKING (`references/critic-gate.md`, **Check adequacy**).
+- **One owning commit per fixture.** A committed check fixture has exactly one
+  owning commit in a stack, and the plan names it. A fixture that two commits
+  edit, or that a later commit rewrites, loses its frozen blob id and costs a
+  checkpoint AMEND.
 - **Frozen-docstring wording.** Check authors must phrase frozen-file
   docstrings to stay true at both ends: "RED at base, GREEN after the fix",
   never "must FAIL at the current tree" — the file ships and the claim becomes

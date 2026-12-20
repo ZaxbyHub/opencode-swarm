@@ -24,10 +24,10 @@ breadth stays fast and cheap. It complements — never replaces — the gates in
 |---|---|---|---|
 | Explorer (mapping, candidate findings) | `Explore` when read-only suffices | Cheaper/faster tier acceptable; low–medium effort | Recall-bound, not reasoning-bound; the reviewer gate catches misses |
 | Implementer (scoped edits) | `general-purpose` | A cheaper tier than the gates when the harness routes models per subagent; otherwise the shared session model; medium–high effort | Edits need project conventions (CLAUDE.md context) |
-| Plan critic (Phase 3) | Host's pinned plan-critic agent type when provided (in ZCode, `swarm-plan-critic`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0`) or `BLOCKED` | Session (strongest) model; high effort | Independently challenges the plan before approval |
-| Reviewer (independent validation) | Host's pinned reviewer agent type when provided (in ZCode, `swarm-reviewer`), **fresh context**; fallback: disclosed fresh-context `general-purpose` or `BLOCKED` (issue-tracer `3.1.0` rejects `general`, `general-purpose`, `explore`, and `Explore`; use a disclosed substitute role type there) | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
-| Critic (final challenge) | Host's pinned critic agent type when provided (in ZCode, `swarm-critic`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0`) or `BLOCKED` | Session (strongest) model; high effort | Same — this is the last line of defense |
-| Counsel | Host's pinned counsel agent type when provided (in ZCode, `swarm-counsel`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0`) or `BLOCKED` | Session (strongest) model; high effort | Independent counsel role |
+| Plan critic (Phase 3) | Host's pinned plan-critic agent type when provided (in ZCode, `swarm-plan-critic`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0` and later) or `BLOCKED` | Session (strongest) model; high effort | Independently challenges the plan before approval |
+| Reviewer (independent validation) | Host's pinned reviewer agent type when provided (in ZCode, `swarm-reviewer`), **fresh context**; fallback: disclosed fresh-context `general-purpose` or `BLOCKED` (issue-tracer `3.1.0` and later reject `general`, `general-purpose`, `explore`, and `Explore`; use a disclosed substitute role type there) | Session (strongest) model; high effort | Precision-bound; false approvals are the expensive failure |
+| Critic (final challenge) | Host's pinned critic agent type when provided (in ZCode, `swarm-critic`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0` and later) or `BLOCKED` | Session (strongest) model; high effort | Same — this is the last line of defense |
+| Counsel | Host's pinned counsel agent type when provided (in ZCode, `swarm-counsel`), **fresh context**; fallback: disclosed fresh-context substitute role type (never `general`, `general-purpose`, `explore`, or `Explore` when the consumer is issue-tracer `3.1.0` and later) or `BLOCKED` | Session (strongest) model; high effort | Independent counsel role |
 
 Hard rule: economize on explorers, never on gate roles (plan critic, reviewer,
 critic, counsel). Where the harness routes models per subagent, a gate role
@@ -43,7 +43,7 @@ lightweight: read-only tools, skips CLAUDE.md) and by prompt scope. Use each
 host's dedicated role agent type; any substitute is disclosed: record the
 reason under `## Delegation failure`, and the dispatch record carries the type
 actually used. If no compliant role type is available, stop rather than
-silently weakening the gate. Issue-tracer protocol `3.1.0` is stricter: its
+silently weakening the gate. Issue-tracer protocol `3.1.0` and later is stricter: its
 validator never accepts `general`, `general-purpose`, `explore`, or `Explore`
 as a gate type, so a substitute there must be another dedicated role type.
 
@@ -55,7 +55,7 @@ strongest-model / high-effort tier, fall back to a **disclosed** fresh-context
 `general-purpose` reviewer at strongest model and high effort, or return
 `BLOCKED` if no compliant independent reviewer can be dispatched. Never silently
 substitute `general-purpose` when a compliant pinned reviewer type is available.
-Issue-tracer `3.1.0` gates reject `general-purpose` as a reviewer type; there,
+Issue-tracer `3.1.0` and later gates reject `general-purpose` as a reviewer type; there,
 the disclosed fallback is another fresh-context role type, or `BLOCKED`.
 A pinned reviewer is a read-only lane: it does not edit files or execute
 reviewed code, and it routes execution probes through the runner-mediated

@@ -26,6 +26,14 @@ Record one value in `classification:` and justify it in `01-issue-summary.md`'s 
 
 Ask the user at most six blocking questions total for the intake phase. Beyond that ceiling, or when a question is not truly blocking, record a stated assumption in `01-issue-summary.md`'s `## Ambiguities` section instead of asking, and proceed on that assumption - flagged as an assumption, not as verified fact, everywhere it is later used.
 
+## One trace per PR
+
+One trace ships as one PR. When intake of a cluster of issues shows that the work will ship as more than one PR, split the cluster: open one trace per PR, each with its own slug, acceptance criteria and ledger. When a trace's plan later needs a second PR, stop and re-run Phase 1 for the split before more plan rounds run.
+
+## Contract change
+
+When the live issue's acceptance criteria change after Phase 1 (an edit, an owner comment that adds or removes a criterion), re-run Phase 1 for the changed criteria.
+
 ## Related-problems sweep
 
 Search issues and PRs for siblings of this report: shared title terms, shared error strings, and commits or PRs touching the same paths. List candidates in `01-issue-summary.md`'s `## Related Issues` section. This sweep is not optional cleanup - its output seeds the Phase 4.2 defect-class definition, so a narrow reading here produces a narrow (and non-compliant) recurrence sweep later.

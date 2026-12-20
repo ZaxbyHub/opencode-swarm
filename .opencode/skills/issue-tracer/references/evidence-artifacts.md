@@ -8,7 +8,7 @@ Seeded by `trace-init.sh`, updated by the agent at phase boundaries, validated (
 
 ```markdown
 # Trace State: <slug>
-protocol: 3.1.0
+protocol: 3.2.0
 phase: <0|1|2|2.5|3|4|4.2|4.5|4.6|5|5.1|closed>
 tier: <S|M|L|unset>
 classification: <unset|VALID|AMBIGUOUS|ALREADY_FIXED|NOT_A_BUG|FEATURE>
@@ -28,7 +28,9 @@ next-action: <free text, one line>
 |---|---|---|---|---|
 ```
 
-Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited. For `06-critic-review.md`, `08b-implementation-review.md`, and `09-final-critic.md`, the `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator adds exactly one `dispatch: subagent_type=<type> invocation=<id>` line in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention). The dispatched agent never writes this line. A `3.1.0` gate requires exactly one valid record whose type is not deny-listed AND (the gate's mapped type OR any other type with a valid `## Delegation failure` disclosure). The mapped types come from the optional `gate-types: plan-critic=<type> implementation-review=<type> final-critic=<type>` line (format and rule `state-gate-types` in `references/phase-0-setup.md`) or, without it, the defaults (in ZCode, `swarm-plan-critic`, `swarm-reviewer`, `swarm-critic`); `general`, `general-purpose`, `explore`, and `Explore` are never gate types, disclosed or not. The `08b` and `09` invocation ids must differ (rule `dispatch-distinct`). Under `3.1.0`, the Reviewed section of `06-critic-review.md` also carries exactly one orchestrator-written `gate-types:` binding line, the `state.md` value verbatim or `absent`; phases 3, 4.5, and 4.6 and `release-review` compare it with `state.md` (rule `gate-types-binding`, **Tamper rule** in `references/phase-0-setup.md`). Protocol `3.0.0` emits `WARN dispatch-record: not enforced (protocol 3.0.0)` and enforces no dispatch record; self-pass is available only to `3.0.0` traces.
+Gate rows (`plan-critic`, `implementation-review`, `final-critic`, `merge-approval`) are appended, never edited. For `06-critic-review.md`, `08b-implementation-review.md`, and `09-final-critic.md`, the `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0` and later, the orchestrator adds exactly one `dispatch: subagent_type=<type> invocation=<id>` line in the Reviewed section (the validator requires exactly one valid record there; placing it immediately after `tree-id:` is the convention). The dispatched agent never writes this line. A gate under protocol `3.1.0` and later requires exactly one valid record whose type is not deny-listed AND (the gate's mapped type OR any other type with a valid `## Delegation failure` disclosure). The mapped types come from the optional `gate-types: plan-critic=<type> implementation-review=<type> final-critic=<type>` line (format and rule `state-gate-types` in `references/phase-0-setup.md`) or, without it, the defaults (in ZCode, `swarm-plan-critic`, `swarm-reviewer`, `swarm-critic`); `general`, `general-purpose`, `explore`, and `Explore` are never gate types, disclosed or not. The `08b` and `09` invocation ids must differ (rule `dispatch-distinct`). Under `3.1.0` and later, the Reviewed section of `06-critic-review.md` also carries exactly one orchestrator-written `gate-types:` binding line, the `state.md` value verbatim or `absent`; phases 3, 4.5, and 4.6 and `release-review` compare it with `state.md` (rule `gate-types-binding`, **Tamper rule** in `references/phase-0-setup.md`). Protocol `3.0.0` emits `WARN dispatch-record: not enforced (protocol 3.0.0)` and enforces no dispatch record; self-pass is available only to `3.0.0` traces.
+
+Four optional lines follow the `next-action:` line when they apply. `plan-approved-round: <N>` and `plan-approved-sha256: <64 lowercase hex>` are written by the orchestrator at owner approval of the plan: N is the round that approved, and the hash is the sha256 of `07-approved-plan.md` (rules `plan-frozen` and `plan-round-after-approval`, protocol `3.2.0`; see `references/critic-gate.md`, **After APPROVE**). On a `3.2.0` trace both stamps are required in phases 4, 4.5 and 4.6 once `07-approved-plan.md` exists. `rounds-carried: <n> from <slug>` records that n plan-critic rounds ran under an earlier slug for the same issue number, and `consults-carried: <comma list of round numbers> from <slug>` records the consult rounds that ran there; the round archive and the consult conditions then count from those values. A trace with `rounds-carried` starts a fresh findings ledger: finding IDs restart at PC-1 in the new trace.
 
 ### Rebind rows (post-approval head drift)
 
@@ -260,11 +262,13 @@ trace already under implementation must not silently regenerate its anchor.
 
 ## `06-critic-review.md`
 
-Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes the dispatch record from its own dispatch call and the `gate-types:` binding line from `state.md` in the Reviewed section (rules: see the gate-row paragraph above). The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
+Use `references/critic-gate.md` (Plan Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0` and later, the orchestrator writes the dispatch record from its own dispatch call and the `gate-types:` binding line from `state.md` in the Reviewed section (rules: see the gate-row paragraph above). The artifact also records a verdict, `## Round N` per revision cycle, and `## Check replay`. Under protocol `3.2.0`, the live `06-critic-review.md` holds the latest round's raw reply, and each earlier round's raw reply is kept as `06-critic-review-round<K>.md`, one `## Round K` heading per file (rule `plan-rounds-complete`; `scripts/record-round.sh` writes both, see `references/critic-gate.md`, **Progress check**). Optional `06b-critic-recheck.md` records a later recheck round in the same shape when the plan changes after initial approval.
 
 ## `06a-findings-ledger.md`
 
 The plan-critic findings ledger (`references/critic-gate.md`, Revision Rules). One table row per finding, in this column order: `| ID | round opened | class | verbatim claim | response | status |`. The ID cell is the bare `PC-<n>`; the class cell holds the class the critic assigned (never a consult's class), for example BLOCKING, BOOKKEEPING, TRACE_RECORD, or CARRY (a CARRY row may add its named Phase 4.2 or 4.5 discharge after the class word); status is OPEN, CLOSED, or REOPENED. Consult output goes under `## Consult (round N)`, the critic's copied `progress:` lines with their CONVERGING/STALLED result go under `## Progress`, and quoted owner answers are recorded here verbatim. `trace-check.sh phase 3` (rule `plan-progress-recorded`) requires each `## Round N` from round 2 on in `06-critic-review.md` to carry a `progress:` line that is copied verbatim under `## Progress` here (the ledger line must start with the copied text, after an optional list or blockquote marker, and may end only with a result word, CONVERGING or STALLED, after an optional separator or inside one pair of parentheses); a trace with rounds 2+ but no ledger predates the ledger and only gets a WARN. The same phase (rule `plan-owner-line`) requires every `## Round N`, round 1 included, to carry a non-empty `OWNER:` line; round headings may carry trailing whitespace (in this rule, `plan-progress-recorded` and `heading-round` alike); lines inside code fences do not count (a fence opens on ```` ``` ```` or `~~~` indented at most three spaces, a backtick opener whose info string holds a backtick is inline code, and a fence closes only on the same character, at least as long as its opener, with nothing after it but whitespace); an unclosed fence, or a `## Round N` heading inside a fence, fails the rule; nor do lines under a `## Round N <suffix>` heading that is not a round (such as `## Round 1 responses`) up to the next `## ` heading; an `OWNER:` line quoted in prose or under any other heading still counts (best effort). A trace with no ledger only gets a WARN; this includes a new trace whose plan was approved in round 1 with no findings, which cannot be told apart from a legacy trace. `trace-check.sh phase 4.6` reads every ledger row whose class cell starts with CARRY (case-insensitive, Markdown emphasis and backticks ignored), and fails closed when such a row has no parseable `PC-<n>` ID; it reads TRACE_RECORD rows the same way. Rows are told apart by shape: a row with six or more cells, or whose last cell (the status) starts with OPEN, CLOSED or REOPENED, is a ledger row and is read wherever it sits, indented or not, code fences included (the check that a CARRY ID named in `06-critic-review.md` has a ledger row does not count rows inside a code fence, and fails on an unclosed fence); inside a section whose heading (any level, case-insensitive) begins with the whole word `Consult` (so `## Consult (round 3)` but not `## Consulted IDs` or `## Consultation`), shorter rows without a status are the consult's advisory output and are not read. Every ledger row must therefore start with `|` and keep all six cells; a row without a leading `|`, or a short row with no status inside a Consult section, is not read. The section ends at the next heading outside a code fence.
+
+Under protocol `3.2.0` the ledger also carries these sections (exact heading prefixes; the rules are in `references/critic-gate.md`): `## Progress` (one `progress:` line per round from round 2 on, with the computed label), `## Consult (round K` (a heading that may continue, for example `## Consult (round 9, approach)`), `## Owner grants` (one `owner-grant: rounds=<a>-<b> option=<a|b|c|d> ask=<id> quote="<verbatim owner words>"` line per owner answer after which rounds run), and `## Design amendment (round M)` (the reason a plan-critic round M ran after owner approval). Rules `plan-progress-state`, `plan-consult-recorded`, `plan-consult-approach`, `plan-breaker-grant`, `plan-round-after-approval` and phase 5 `pr-owner-grants` read them.
 
 ## `07-approved-plan.md`
 
@@ -276,6 +280,24 @@ The plan-critic findings ledger (`references/critic-gate.md`, Revision Rules). O
 ## User Approval
 - [ ] User explicitly approved implementation on [date/time/session note]
 ```
+
+After owner approval this file changes only through a recorded design amendment with re-approval (rule `plan-frozen`, protocol `3.2.0`): the orchestrator rewrites it and restamps both `plan-approved-*` lines in `state.md`.
+
+## `07a-execution-log.md`
+
+Created at the first execution outcome after owner approval; the plan critic reads it in later rounds and the implementation reviewer receives it. Execution outcomes (tool fault, environment fault, clock wall, re-bind, reviewer finding) are one dated entry each. A check amendment is a section:
+
+```markdown
+## Amendment A<n>
+- what: <the check and the change>
+- reason: <CHECK_WRONG|AC_CHANGED_BY_USER>
+- new blob id: <40-hex>
+- replay: <RED and GREEN replay log paths>
+- owning commit: <sha>
+ruling: <APPROVE|NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch: subagent_type=<type> invocation=<id>
+```
+
+Each ruling is one `ruling:` line in the section, never a `## Round`. After three `ruling:` lines without an APPROVE the next line is `consult: <path>`; rule `amendment-cycles` (protocol `3.2.0`) checks it. See `references/acceptance-checks.md` and `references/critic-gate.md`, **After APPROVE**.
 
 ## `08-test-results.md`
 
@@ -289,13 +311,21 @@ The plan-critic findings ledger (`references/critic-gate.md`, Revision Rules). O
 
 ## Acceptance check results
 
-(One `### Check <id>` block per executable row in the Acceptance checks table, from `repro-check.sh run` output.)
+(One `### Check <id>` block per executable row in the Acceptance checks table, from `repro-check.sh run` output. A NEW-SURFACE block also carries exactly one line `revert-probe: RED repro/<check>.revert.log`, written as shown for C2, and that log file must exist; rule `new-surface-revert-probe`, protocol `3.2.0`.)
 
 ### Check C1 (DISCRIMINATING)
 - base: <sha> exit=<n> result=RED log=repro/C1.base.log
 - head: <reviewed-commit or tree-id> exit=<n> result=GREEN log=repro/C1.head.log
 - argv: <argv>
 - expect: <regex>
+- verdict: PASS
+
+### Check C2 (NEW-SURFACE)
+- base: <sha> exit=<n> result=ERROR log=repro/C2.base.log
+- head: <reviewed-commit or tree-id> exit=<n> result=GREEN log=repro/C2.head.log
+- argv: <argv>
+- expect: <regex>
+- revert-probe: RED repro/C2.revert.log
 - verdict: PASS
 
 ## Quality Checks
@@ -372,15 +402,15 @@ When a guardrail demonstration (or any evidence claim) is backed by a mutation b
 
 ## `08b-implementation-review.md`
 
-Use `references/critic-gate.md` (Implementation Review section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0`, the orchestrator writes the dispatch record in the Reviewed section from its own dispatch call (record rules: see the gate-row paragraph above). The artifact also records a verdict, `## Independently re-run`, `## Check integrity`, and the `## Deferred / Scoped-Out / Unwired` finding.
+Use `references/critic-gate.md` (Implementation Review section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>`; under protocol `3.1.0` and later, the orchestrator writes the dispatch record in the Reviewed section from its own dispatch call (record rules: see the gate-row paragraph above). The artifact also records a verdict, `## Independently re-run`, `## Check integrity`, and the `## Deferred / Scoped-Out / Unwired` finding.
 
 ## `09-final-critic.md`
 
-Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. Under protocol `3.1.0`, the orchestrator also writes the dispatch record in that section from its own dispatch call (record rules: see the gate-row paragraph above). The artifact also records a verdict, `## Acceptance criteria evidence`, `## CARRY discharge` (one line per CARRY ID of `06a-findings-ledger.md` with its discharging `path:line`; `trace-check.sh phase 4.6` rule `final-carry-discharged` requires it whenever the ledger has CARRY rows), `## TRACE_RECORD discharge` (one line per TRACE_RECORD ID with the `path:line` showing the record is now true; rule `final-trace-record-discharged` fails a missing line or one marked `open:`), and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
+Use `references/critic-gate.md` (Final Critic section). The `## Reviewed SHA / diff hash` section records `reviewed-commit: <40-hex>` and `tree-id: <40-hex>` confirmed equal to shipped HEAD, and `trace-check.sh` requires both to equal the `final-critic` row's `reviewed-commit`/`tree-id` cells in `## Gates`. Under protocol `3.1.0` and later, the orchestrator also writes the dispatch record in that section from its own dispatch call (record rules: see the gate-row paragraph above). The artifact also records a verdict, `## Acceptance criteria evidence`, `## CARRY discharge` (one line per CARRY ID of `06a-findings-ledger.md` with its discharging `path:line`; `trace-check.sh phase 4.6` rule `final-carry-discharged` requires it whenever the ledger has CARRY rows), `## TRACE_RECORD discharge` (one line per TRACE_RECORD ID with the `path:line` showing the record is now true; rule `final-trace-record-discharged` fails a missing line or one marked `open:`), and the `## Deferred / Scoped-Out / Unwired` finding. Optional `09b-final-critic-delta.md` records a later delta review in the same shape after a post-approval edit.
 
 ## `10-pr-body.md`
 
-Use `assets/pr-template.md`, including the `## Acceptance Criteria -> Evidence` map, the `## Waivers (or none)` section, and the `## Merge status` section with its `PR head: <40-hex>` line. `trace-check.sh phase 5` requires all three exact headings/lines plus a `state.md` `merge:` value of `AWAITING_USER_APPROVAL`, `APPROVED:<sha>`, or `MERGED`.
+Use `assets/pr-template.md`, including the `## Acceptance Criteria -> Evidence` map, the `## Waivers (or none)` section, the `## Owner grants` section (each `owner-grant:` quote from the findings ledger, verbatim; rule `pr-owner-grants`, protocol `3.2.0`), and the `## Merge status` section with its `PR head: <40-hex>` line. `trace-check.sh phase 5` requires all three exact headings/lines plus a `state.md` `merge:` value of `AWAITING_USER_APPROVAL`, `APPROVED:<sha>`, or `MERGED`.
 
 ## `10-ci-feedback.md`
 
@@ -405,7 +435,7 @@ Written when CI rounds occur after publication: one entry per round with the fai
 
 ## `repro/` layout
 
-The git-excluded trace directory stores `checkpoint.manifest` and each executable check's `<check-id>.base.log` and `<check-id>.head.log`. The manifest is seeded by `trace-init.sh` with a v1 header declaring `rows=0`. A successful checkpoint publishes a v2 or v3 header and appends the new rows. A frozen `(path, check-id)` pair is superseded only by an `AMEND` row. Distinct check ids may share a path when they capture identical current bytes. Validation checks the header's recorded row count and `seq` continuity. Phase 4 verifies generated replay evidence for v2 and v3 manifests. See `references/acceptance-checks.md`.
+The git-excluded trace directory stores `checkpoint.manifest` and each executable check's `<check-id>.base.log` and `<check-id>.head.log`. The manifest is seeded by `trace-init.sh` with a v1 header declaring `rows=0`. A successful checkpoint publishes a v2 or v3 header and appends the new rows. A frozen `(path, check-id)` pair is superseded only by an `AMEND` row. Distinct check ids may share a path when they capture identical current bytes. Validation checks the header's recorded row count and `seq` continuity. Phase 4 verifies generated replay evidence for v2 and v3 manifests. See `references/acceptance-checks.md`. A NEW-SURFACE row's revert probe output is saved as `repro/<check>.revert.log`, and the check's `08-test-results.md` block carries `revert-probe: RED repro/<check>.revert.log` (rule `new-surface-revert-probe`, protocol `3.2.0`). Superseded plan text is kept under `repro/plan-snapshots/`; `05-fix-plan.md` is a current-state document.
 
 ## OBE subset
 
