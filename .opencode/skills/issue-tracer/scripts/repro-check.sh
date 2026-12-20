@@ -537,6 +537,12 @@ close_reserved_fds() {
       rc=0
       eval "exec $fd>&-" || rc=$?
       true 2>/dev/null >&"$fd" && after=1
+      # bash 3.2 on macOS can report a successful close yet leave the
+      # descriptor open; redirect the survivor to /dev/null so the child can
+      # never write to it.
+      if [ "$after" -eq 1 ]; then
+        eval "exec $fd>/dev/null" || true
+      fi
       if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
         printf 'FDDBG fd=%s before=%s after=%s rc=%s\n' "$fd" "$before" "$after" "$rc" >&2
       fi
