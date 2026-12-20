@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.21",
+  "tagCommit": "8a2c3efa822684e90a23a1a843f75ceabc4b29b8",
+  "targetCommitish": "8a2c3efa822684e90a23a1a843f75ceabc4b29b8",
+  "releaseBodySha256": "eca3b58567b4e85c8906bdf6d2e433138b815c16e968ba2fa36ee5377ba8c34e",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4217-empty-lane-unmerged-work-guard.md",
+      "sha256": "4c5b0c14dadabf98caa8fda84e39b3a50e9145c27c2f6b233e5df70eecd1e146"
+    }
+  ]
+}
