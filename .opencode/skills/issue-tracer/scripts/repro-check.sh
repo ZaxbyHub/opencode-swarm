@@ -523,20 +523,23 @@ close_exclusive_target() {
 # every platform. Closing an already-closed descriptor is a no-op; the guard
 # keeps `set -e` and a closed fd from aborting the chain.
 close_reserved_fds() {
-  local fd before after
-  for fd in 9 10 11 12 13 14 15 16 17 18 19; do
-    # No command-level 2>/dev/null here: on some shells it clobbers the
-    # child's own fd 2, silently dropping the check's stderr from the log.
-    # The || true guard keeps set -e safe for already-closed descriptors.
-    if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
-      before=0
-      after=0
-      true 2>/dev/null >&"$fd" && before=1
-      eval "exec $fd>&-" || true
+  local fd before after rc
+  # Close the entire reserved range with a single exec, highest descriptor
+  # first: per-descriptor closes in a forward loop were observed to leave
+  # fd 10 and fd 11 open on macOS bash 3.2 while fd 9 closed cleanly.
+  exec 19>&- 18>&- 17>&- 16>&- 15>&- 14>&- 13>&- 12>&- 11>&- 10>&- 9>&- || true
+  # Verify each descriptor; retry any that survived, reporting state under debug.
+  for fd in 19 18 17 16 15 14 13 12 11 10 9; do
+    before=0
+    after=0
+    true 2>/dev/null >&"$fd" && before=1
+    if [ "$before" -eq 1 ]; then
+      rc=0
+      eval "exec $fd>&-" || rc=$?
       true 2>/dev/null >&"$fd" && after=1
-      printf 'FDDBG fd=%s before=%s after=%s\n' "$fd" "$before" "$after" >&2
-    else
-      eval "exec $fd>&-" || true
+      if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
+        printf 'FDDBG fd=%s before=%s after=%s rc=%s\n' "$fd" "$before" "$after" "$rc" >&2
+      fi
     fi
   done
 }
@@ -723,6 +726,13 @@ run_one() {
     echo "repro-check: the bounded log relay did not start" >&2
     exit 2
   fi
+  # Close the reserved descriptors in the PARENT before the child is forked, so
+  # the child never inherits them. The relay was forked above and holds its own
+  # copy of the log descriptor, so the bounded write is undisturbed. On macOS
+  # the child-side close alone does not reliably release the log descriptor
+  # (fd 10 survives close_reserved_fds there), so the parent closes the whole
+  # range up front. The child-side call below remains as a backstop.
+  close_reserved_fds
   # The child's output goes to the FIFO. The reserved log descriptor is
   # closed inside the child so the check can never write the log itself and
   # bypass the bound.
