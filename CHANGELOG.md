@@ -1,5 +1,20 @@
 # Changelog
 
+## [7.207.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.20...v7.207.21) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktree:** never report an empty lane merged while it holds unmerged work ([ecc1a6d](https://github.com/ZaxbyHub/opencode-swarm/commit/ecc1a6db6584a3d3459a500de71e5e9856a92df6))
+
+## [7.207.20](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.19...v7.207.20) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** pin release-please-action to v5.0.3 (ships dist rebuild) ([e1b94b9](https://github.com/ZaxbyHub/opencode-swarm/commit/e1b94b9894ad40b96e7b7be1ecb9469ef3667a9d))
+* **stage-b,worktree:** unwedge stage-b settlement and empty-lane merge-back ([5af49e5](https://github.com/ZaxbyHub/opencode-swarm/commit/5af49e568fa73babf8b2da12ca088127fbc2752d))
+
 ## [7.207.19](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.18...v7.207.19) (2026-12-19)
 
 

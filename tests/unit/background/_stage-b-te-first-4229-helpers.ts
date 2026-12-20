@@ -41,57 +41,64 @@ export interface Fixture4229 {
 /** Durable plan + coder accepted mutation (gen 1) + Stage A passed. */
 export async function setupFixture4229(prefix: string): Promise<Fixture4229> {
 	const isolatedEnv = createIsolatedTestEnv();
-	resetSwarmState();
-	const directory = canonicalMkdtemp(prefix);
-	fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
-	fs.mkdirSync(path.join(directory, '.opencode'), { recursive: true });
-	fs.writeFileSync(
-		path.join(directory, '.swarm', 'plan.json'),
-		JSON.stringify({
-			schema_version: '1.0.0',
-			title: 'stage-b te-first 4229',
-			swarm: 'test',
-			current_phase: 1,
-			phases: [
-				{
-					id: 1,
-					name: 'Implementation',
-					status: 'in_progress',
-					tasks: [
-						{
-							id: TASK,
-							phase: 1,
-							status: 'pending',
-							size: 'small',
-							description: 'Exercise the Stage-B barrier',
-							depends: [],
-							files_touched: ['src/1-1.ts'],
-						},
-					],
-				},
-			],
-		}),
-	);
-	await transitionTaskWorkflowEvidence(directory, TASK, {
-		type: 'accepted_mutation',
-		agentType: 'coder',
-		expectedGeneration: 0,
-		transitionId: 'fixture-coder-4229',
-	});
-	await transitionTaskWorkflowEvidence(directory, TASK, {
-		type: 'stage_a_passed',
-		expectedGeneration: 1,
-		transitionId: 'fixture-stage-a-4229',
-	});
-	return {
-		directory,
-		cleanup: () => {
-			resetSwarmState();
-			closeAllProjectDbs();
-			removeTreeWithRetry(directory);
+	let directory = '';
+	const cleanup = (): void => {
+		resetSwarmState();
+		closeAllProjectDbs();
+		try {
+			if (directory) removeTreeWithRetry(directory);
+		} finally {
 			isolatedEnv.cleanup();
-		},
+		}
 	};
+	try {
+		resetSwarmState();
+		directory = canonicalMkdtemp(prefix);
+		fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
+		fs.mkdirSync(path.join(directory, '.opencode'), { recursive: true });
+		fs.writeFileSync(
+			path.join(directory, '.swarm', 'plan.json'),
+			JSON.stringify({
+				schema_version: '1.0.0',
+				title: 'stage-b te-first 4229',
+				swarm: 'test',
+				current_phase: 1,
+				phases: [
+					{
+						id: 1,
+						name: 'Implementation',
+						status: 'in_progress',
+						tasks: [
+							{
+								id: TASK,
+								phase: 1,
+								status: 'pending',
+								size: 'small',
+								description: 'Exercise the Stage-B barrier',
+								depends: [],
+								files_touched: ['src/1-1.ts'],
+							},
+						],
+					},
+				],
+			}),
+		);
+		await transitionTaskWorkflowEvidence(directory, TASK, {
+			type: 'accepted_mutation',
+			agentType: 'coder',
+			expectedGeneration: 0,
+			transitionId: 'fixture-coder-4229',
+		});
+		await transitionTaskWorkflowEvidence(directory, TASK, {
+			type: 'stage_a_passed',
+			expectedGeneration: 1,
+			transitionId: 'fixture-stage-a-4229',
+		});
+	} catch (err) {
+		cleanup();
+		throw err;
+	}
+	return { directory, cleanup };
 }
 
 /** Persist the review-route receipt: 1 reviewer slot + `testEngineers` TE slots. */

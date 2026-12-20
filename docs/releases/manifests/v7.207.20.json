@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.20",
+  "tagCommit": "9cc74484203d15aba179513e98ea393a0335adda",
+  "targetCommitish": "9cc74484203d15aba179513e98ea393a0335adda",
+  "releaseBodySha256": "b4119de3e858e40669a054fdc1dd6a9e2692d25f8070c30f315d44af341c0434",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4229-4217-stage-b-settlement-wedges.md",
+      "sha256": "78c324cd91fff96ea604cd88ea1b4cf1a5f0c103cd9c44e671ac77ba96c4d900"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/dep-bump-release-please-action-5.0.3.md",
+      "sha256": "9fcd23b54600cf48abe01bfc2dcf052fb217c8139a60cb01dafca38d1e8681e4"
+    }
+  ]
+}
