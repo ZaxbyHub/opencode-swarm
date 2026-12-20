@@ -358,7 +358,7 @@ test('AC6: --publish skips the freeze gate for an unchanged DISCRIMINATING row (
 	// its probe now exits 0, so re-gating it would trip the fail-closed throw. The
 	// published manifest freezes C1 unchanged; the candidate appends a new PRESERVING
 	// row (C2). The gate must skip C1 (already frozen) and admit C2, exiting 0.
-	const greenSource = `import { expect, test } from 'bun:test';\n\ntest('GT: green post-fix', () => {\n\texpect(1).toBe(1);\n});\n`;
+	const greenSource = `import { expect, test } from 'bun:test';\n\ntest('GT: green post-fix', () => {\n\texpect(1).toBe(1); // vacuous-ok: fixture green placeholder (always-pass post-fix test source)\n});\n`;
 	const extraRows = [
 		`2\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC2\tbun --smol test ./${TEST_REL} --timeout 120000\t-\t${BASE}\t-`,
 	];
@@ -402,7 +402,7 @@ test('AC6: --publish gates a changed DISCRIMINATING row while a published manife
  * premise-satisfiable title-only oracle.
  */
 const DEP_SRC = `import { value } from 'fakedep';\nexport const get = () => value;\n`;
-const DEP_BASE_TEST = `import { expect, test } from 'bun:test';\n\ntest('GT: base green', () => {\n\texpect(1).toBe(1);\n});\n`;
+const DEP_BASE_TEST = `import { expect, test } from 'bun:test';\n\ntest('GT: base green', () => {\n\texpect(1).toBe(1); // vacuous-ok: fixture green placeholder (always-pass base test source)\n});\n`;
 const DEP_HEAD_TEST = `import { expect, test } from 'bun:test';\nimport { get } from '../../../src/lib';\n\ntest('GT: dep premise and target', () => {\n\texpect(get()).toBe(2);\n\texpect(get()).toBe(1);\n});\n`;
 
 function gitRun(cwd: string, args: string[]): string {

@@ -44,7 +44,7 @@ test('GT: freeze gate premise and target', () => {
 `;
 
 const DEP_SRC = `import { value } from 'fakedep';\nexport const get = () => value;\n`;
-const DEP_BASE_TEST = `import { expect, test } from 'bun:test';\n\ntest('GT: base green', () => {\n\texpect(1).toBe(1);\n});\n`;
+const DEP_BASE_TEST = `import { expect, test } from 'bun:test';\n\ntest('GT: base green', () => {\n\texpect(1).toBe(1); // vacuous-ok: fixture green placeholder (always-pass base test source)\n});\n`;
 const DEP_HEAD_TEST = `import { expect, test } from 'bun:test';\nimport { get } from '../../../src/lib';\n\ntest('GT: dep premise and target', () => {\n\texpect(get()).toBe(2);\n\texpect(get()).toBe(1);\n});\n`;
 
 function gitRun(cwd: string, args: string[]): string {
