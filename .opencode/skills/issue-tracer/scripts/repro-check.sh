@@ -733,9 +733,12 @@ run_one() {
   # (fd 10 survives close_reserved_fds there), so the parent closes the whole
   # range up front. The child-side call below remains as a backstop.
   close_reserved_fds
-  # The child's output goes to the FIFO. The reserved log descriptor is
-  # closed inside the child so the check can never write the log itself and
-  # bypass the bound.
+  # The child's output goes to the FIFO. The reserved descriptor range is
+  # redirected to /dev/null in the child's redirections so the check can never
+  # write the log itself and bypass the bound. This does not rely on close:
+  # macOS bash 3.2 was observed to leave fd 10 (the log) open through both the
+  # per-descriptor and single-exec closes, so close alone is not portable.
+  # close_reserved_fds inside the child stays as a backstop.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
     # The check runs as a background job and is waited for: a trapped signal
     # interrupts a wait, but bash defers a trap until the FOREGROUND command
@@ -745,12 +748,12 @@ run_one() {
     # whole tree - the check and anything it started - rather than only the
     # process that wraps it.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && close_reserved_fds && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
     else
       # Without setsid, job control gives the check its own process group,
       # so the teardown can still stop the whole tree.
       set -m
-      ( cd "$cwd" && close_reserved_fds && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
       set +m
     fi
     child_pid=$!
@@ -763,10 +766,10 @@ run_one() {
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && close_reserved_fds && exec setsid "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && exec setsid "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
     else
       set -m
-      ( cd "$cwd" && close_reserved_fds && "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
       set +m
     fi
     pid=$!
