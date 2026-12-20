@@ -548,6 +548,14 @@ close_reserved_fds() {
       fi
     fi
   done
+  # Diagnostic: dump where each reserved descriptor points AFTER the close, so
+  # a leaked log descriptor is visible by target, not just by open/closed.
+  if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
+    for fd in 9 10 11 12 13 14 15 16 17 18 19; do
+      tgt="$(ls -l "/dev/fd/$fd" 2>/dev/null | sed 's/.*-> //')"
+      printf 'FDTGT fd=%s %s\n' "$fd" "${tgt:-closed}" >&2
+    done
+  fi
 }
 
 # Bounded relay for a check log.

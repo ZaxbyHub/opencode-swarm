@@ -183,6 +183,10 @@ test('the check cannot write the log itself and bypass the bound', () => {
 		[
 			'#!/usr/bin/env bash',
 			'for fd in 9 10 11 12 13 14 15 16 17 18 19; do',
+			'\ttgt="$(ls -l "/dev/fd/$fd" 2>/dev/null | sed \'s/.*-> //\')"',
+			'\techo "FDSTATE fd=$fd ${tgt:-closed}"',
+			'done',
+			'for fd in 9 10 11 12 13 14 15 16 17 18 19; do',
 			'\techo "LEAKED-FD=$fd" >&"$fd" 2>/dev/null || true',
 			'done',
 			'echo "CHILD-EXIT=0"',
