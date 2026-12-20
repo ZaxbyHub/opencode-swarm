@@ -108,7 +108,7 @@ cleanup_relay_artifacts() {
   # unquoted expansion would split it on spaces and expand any glob character
   # in it, which could remove paths the run does not own.
   if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
-    rm -f -- "${REPRO_RELAY_ARTIFACTS[@]}" 2>/dev/null || true
+    rm -f -- ${REPRO_RELAY_ARTIFACTS[@]+"${REPRO_RELAY_ARTIFACTS[@]}"} 2>/dev/null || true
     REPRO_RELAY_ARTIFACTS=()
   fi
   # The files are removed one by one and the directory afterwards: a

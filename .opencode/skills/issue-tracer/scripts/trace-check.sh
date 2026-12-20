@@ -1325,7 +1325,7 @@ phase4_published_argv() {
     replay_head="$(git rev-parse HEAD)" || { rule_bad published-argv "unable to identify replay head"; return; }
     replay_args=(--published-replay "$replay" --expected-head "$replay_head" --checkpoint-manifest "$trace/repro/checkpoint.manifest")
   fi
-  urls_csv="$(printf '%s\n' "${numbers[@]}" | paste -sd, -)"
+  urls_csv="$(printf '%s\n' ${numbers[@]+"${numbers[@]}"} | paste -sd, -)"
   # Fail-closed pass-through of the optional renumbered-criteria map; the checker
   # validates the grammar and every referenced issue/source.
   ac_map="$(state_value published-ac-map)"
@@ -1348,7 +1348,7 @@ phase4_published_argv() {
       # immediately — a compound loop's own exit status would otherwise mask an
       # intermediate failure (the assignment after a failed fetch succeeds).
       local separator_printed=0
-      for n in "${numbers[@]}"; do
+      for n in ${numbers[@]+"${numbers[@]}"}; do
         if [ "$separator_printed" -eq 1 ]; then
           printf '%s\n' '<<<published-issue-body-separator>>>'
         fi
