@@ -568,6 +568,22 @@ close_reserved_fds() {
   fi
 }
 
+# Null the reserved descriptors to /dev/null in the current shell. Closing alone
+# is not enough on macOS bash 3.2: a descriptor that is merely closed can let the
+# check's `>&"$fd"` write fall back to the check's stdout (the relay FIFO), so
+# the bytes still land in the published log behind the relay's back. Redirecting
+# every descriptor from 3 to 29 to /dev/null guarantees the check's writes to
+# that range are silent and can never reach the log or the FIFO, whether the
+# descriptor was inherited open, inherited closed, or a stubborn character
+# device. The log descriptor lives at 20+ and is neutralized by the caller before
+# the fork; the relay holds its own copy, so nulling 20-29 here is safe.
+null_reserved_fds() {
+  local fd
+  for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do
+    eval "exec $fd>/dev/null" || true
+  done
+}
+
 # Bounded relay for a check log.
 #
 # The child's output is carried by a FIFO and read here, so the log can be
@@ -789,12 +805,12 @@ run_one() {
     # whole tree - the check and anything it started - rather than only the
     # process that wraps it.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
+      ( cd "$cwd" && close_reserved_fds && null_reserved_fds && close_exclusive_target && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
     else
       # Without setsid, job control gives the check its own process group,
       # so the teardown can still stop the whole tree.
       set -m
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
+      ( cd "$cwd" && close_reserved_fds && null_reserved_fds && close_exclusive_target && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
       set +m
     fi
     child_pid=$!
@@ -807,10 +823,10 @@ run_one() {
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && exec setsid "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
+      ( cd "$cwd" && close_reserved_fds && null_reserved_fds && close_exclusive_target && exec setsid "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
     else
       set -m
-      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && "$@" ) > "$fifo" 2>&1 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null &
+      ( cd "$cwd" && close_reserved_fds && null_reserved_fds && close_exclusive_target && "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
       set +m
     fi
     pid=$!
