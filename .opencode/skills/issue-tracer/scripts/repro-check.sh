@@ -525,7 +525,10 @@ close_exclusive_target() {
 close_reserved_fds() {
   local fd
   for fd in 9 10 11 12 13 14 15 16 17 18 19; do
-    eval "exec $fd>&-" 2>/dev/null || true
+    # No command-level 2>/dev/null here: on some shells it clobbers the
+    # child's own fd 2, silently dropping the check's stderr from the log.
+    # The || true guard keeps set -e safe for already-closed descriptors.
+    eval "exec $fd>&-" || true
   done
 }
 
