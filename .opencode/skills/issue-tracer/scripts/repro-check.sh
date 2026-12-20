@@ -523,12 +523,21 @@ close_exclusive_target() {
 # every platform. Closing an already-closed descriptor is a no-op; the guard
 # keeps `set -e` and a closed fd from aborting the chain.
 close_reserved_fds() {
-  local fd
+  local fd before after
   for fd in 9 10 11 12 13 14 15 16 17 18 19; do
     # No command-level 2>/dev/null here: on some shells it clobbers the
     # child's own fd 2, silently dropping the check's stderr from the log.
     # The || true guard keeps set -e safe for already-closed descriptors.
-    eval "exec $fd>&-" || true
+    if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
+      before=0
+      after=0
+      true 2>/dev/null >&"$fd" && before=1
+      eval "exec $fd>&-" || true
+      true 2>/dev/null >&"$fd" && after=1
+      printf 'FDDBG fd=%s before=%s after=%s\n' "$fd" "$before" "$after" >&2
+    else
+      eval "exec $fd>&-" || true
+    fi
   done
 }
 

@@ -196,10 +196,14 @@ test('the check cannot write the log itself and bypass the bound', () => {
 	git(worktree, 'commit', '-q', '-m', 'base');
 	const base = git(worktree, 'rev-parse', 'HEAD');
 
-	const checkpointResult = checkpoint(worktree, base, 'CHILD-EXIT=0');
+	const checkpointResult = checkpoint(worktree, base, 'CHILD-EXIT=0', {
+		REPRO_CHECK_FD_DEBUG: '1',
+	});
 	expect(checkpointResult.code, checkpointResult.err).toBe(0);
 
-	const result = runCheck(worktree, base, 'CHILD-EXIT=0');
+	const result = runCheck(worktree, base, 'CHILD-EXIT=0', {
+		REPRO_CHECK_FD_DEBUG: '1',
+	});
 	expect(result.out, result.err).toContain('exit=0');
 	const logPath = path.join(worktree, TRACE_REL, 'repro', 'C1.head.log');
 	expect(fs.readFileSync(logPath, 'utf8')).not.toContain('LEAKED-FD');
