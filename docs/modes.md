@@ -314,8 +314,8 @@ While an epic is open, the active Epic wave (issued by `epic_next_wave`) replace
   once, except in the cases listed under Coder retry accounting; the evidence
   keeps a durable record of every charge. See
   [Coder retry accounting](troubleshooting/recovery-guide.md#coder-retry-accounting-issues-4233-4202).
-- On OpenCode 2.4 and later, an omitted `hooks.background_subagents` enables
-  background tracking, so a coder's asynchronous completion settles its round.
+- On OpenCode 2.4 and later, a valid configuration that omits
+  `hooks.background_subagents` enables background tracking, so a coder's asynchronous completion settles its round.
 - A completion from a superseded coder round is refused: its result is never applied to the task's workflow or evidence and never charged to the retry budget. This holds while the task's evidence records the supersession. That covers the 32-entry ring per task, for rounds superseded after this release, and not across a corrupt-evidence force repair. Superseding does not undo work. After a superseded completion, review the working tree and recent commits, and follow any settlement advisory the plugin shows. That advisory can be a manual-recovery instruction (`/swarm recover`).
 
 ---

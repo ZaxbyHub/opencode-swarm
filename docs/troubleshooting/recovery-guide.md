@@ -380,7 +380,10 @@ guard, so the session cannot progress on its own.
   `<task state="error">` envelope with a classified provider/network transient (for
   example `ECONNREFUSED`) no longer consumes the content retry budget, with the
   same 3-round bound as background coders. Text inside a `<task_result>` is
-  never classified. OpenCode v2 hosts keep counting these rounds for now.
+  never classified. A coder in an isolated worktree lane (parallel or epic
+  mode) keeps counting these rounds: a failed lane round's edits stay in its
+  worktree, so Swarm cannot confirm the round changed nothing. OpenCode v2
+  hosts keep counting these rounds for now.
 - A coder settlement clears the task's open coder round only when it settles
   that round.
 - A completion from a superseded coder round is refused: its result is never applied to the task's workflow or evidence and never charged to the retry budget. This holds while the task's evidence records the supersession. That covers the 32-entry ring per task, for rounds superseded after this release, and not across a corrupt-evidence force repair. Superseding does not undo work. After a superseded completion, review the working tree and recent commits, and follow any settlement advisory the plugin shows. That advisory can be a manual-recovery instruction (`/swarm recover`).
