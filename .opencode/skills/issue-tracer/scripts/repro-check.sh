@@ -528,24 +528,19 @@ close_exclusive_target() {
 # descriptor is a no-op; the guard keeps `set -e` and a closed fd from
 # aborting the chain.
 close_reserved_fds() {
-  local fd before after rc
-  # Diagnostic: print exclusive_fd and fd 12 target to STDOUT so the child's
-  # view lands in the published log (child stdout -> FIFO -> relay -> log).
-  if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
-    printf 'FDX exclusive_fd=%s fd12=%s\n' "${exclusive_fd:-unset}" "$(ls -l /dev/fd/12 2>/dev/null | sed 's/.*-> //' || echo closed)"
-  fi
+  local fd before after
   # Close the entire reserved range with a single exec, highest descriptor
   # first: per-descriptor closes in a forward loop were observed to leave
   # fd 10 and fd 11 open on macOS bash 3.2 while fd 9 closed cleanly.
   exec 19>&- 18>&- 17>&- 16>&- 15>&- 14>&- 13>&- 12>&- 11>&- 10>&- 9>&- || true
-  # Verify each descriptor; retry any that survived, reporting state under debug.
+  # Verify each descriptor; redirect any survivor to /dev/null so the child
+  # can never write to it.
   for fd in 19 18 17 16 15 14 13 12 11 10 9; do
     before=0
     after=0
     true 2>/dev/null >&"$fd" && before=1
     if [ "$before" -eq 1 ]; then
-      rc=0
-      eval "exec $fd>&-" || rc=$?
+      eval "exec $fd>&-" || true
       true 2>/dev/null >&"$fd" && after=1
       # bash 3.2 on macOS can report a successful close yet leave the
       # descriptor open; redirect the survivor to /dev/null so the child can
@@ -553,19 +548,8 @@ close_reserved_fds() {
       if [ "$after" -eq 1 ]; then
         eval "exec $fd>/dev/null" || true
       fi
-      if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
-        printf 'FDDBG fd=%s before=%s after=%s rc=%s\n' "$fd" "$before" "$after" "$rc" >&2
-      fi
     fi
   done
-  # Diagnostic: dump where each reserved descriptor points AFTER the close, so
-  # a leaked log descriptor is visible by target, not just by open/closed.
-  if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
-    for fd in 9 10 11 12 13 14 15 16 17 18 19; do
-      tgt="$(ls -l "/dev/fd/$fd" 2>/dev/null | sed 's/.*-> //')"
-      printf 'FDTGT fd=%s %s\n' "$fd" "${tgt:-closed}" >&2
-    done
-  fi
 }
 
 # Null the reserved descriptors to /dev/null in the current shell. Closing alone
@@ -741,9 +725,6 @@ run_one() {
   # already existed and could not be opened is not this run's file and must
   # survive untouched.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
-  if [ -n "${REPRO_CHECK_FD_DEBUG:-}" ]; then
-    printf 'FDTGT exclusive_fd=%s log=%s\n' "${exclusive_fd:-unset}" "$temp" >&2
-  fi
   REPRO_RELAY_ARTIFACTS=("$temp")
   # The child's output is carried by a FIFO so the relay can bound it while
   # the child runs. Without one the log would be written unbounded, so fail

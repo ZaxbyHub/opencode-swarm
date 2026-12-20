@@ -183,10 +183,6 @@ test('the check cannot write the log itself and bypass the bound', () => {
 		[
 			'#!/usr/bin/env bash',
 			'for fd in 9 10 11 12 13 14 15 16 17 18 19; do',
-			'\ttgt="$(ls -l "/dev/fd/$fd" 2>/dev/null | sed \'s/.*-> //\')"',
-			'\techo "FDSTATE fd=$fd ${tgt:-closed}"',
-			'done',
-			'for fd in 9 10 11 12 13 14 15 16 17 18 19; do',
 			'\techo "LEAKED-FD=$fd" >&"$fd" 2>/dev/null || true',
 			'done',
 			'echo "CHILD-EXIT=0"',
@@ -200,14 +196,10 @@ test('the check cannot write the log itself and bypass the bound', () => {
 	git(worktree, 'commit', '-q', '-m', 'base');
 	const base = git(worktree, 'rev-parse', 'HEAD');
 
-	const checkpointResult = checkpoint(worktree, base, 'CHILD-EXIT=0', {
-		REPRO_CHECK_FD_DEBUG: '1',
-	});
+	const checkpointResult = checkpoint(worktree, base, 'CHILD-EXIT=0');
 	expect(checkpointResult.code, checkpointResult.err).toBe(0);
 
-	const result = runCheck(worktree, base, 'CHILD-EXIT=0', {
-		REPRO_CHECK_FD_DEBUG: '1',
-	});
+	const result = runCheck(worktree, base, 'CHILD-EXIT=0');
 	expect(result.out, result.err).toContain('exit=0');
 	const logPath = path.join(worktree, TRACE_REL, 'repro', 'C1.head.log');
 	expect(fs.readFileSync(logPath, 'utf8')).not.toContain('LEAKED-FD');
