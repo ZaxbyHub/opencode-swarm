@@ -513,6 +513,22 @@ close_exclusive_target() {
   exclusive_fd=""
 }
 
+# Close EVERY reserved descriptor (9-19) in the current shell. The relay
+# reserves this range for its own log descriptor, but the parent can also
+# inherit other descriptors from it - e.g. a harness that already holds fd 10
+# open (observed on macOS under the Bun test runner). A forked child inherits
+# every open descriptor, so closing only $exclusive_fd would still let the
+# check write to any other inherited reserved fd, behind the relay's back.
+# Closing the whole range makes "no reserved fd is open in the check" hold on
+# every platform. Closing an already-closed descriptor is a no-op; the guard
+# keeps `set -e` and a closed fd from aborting the chain.
+close_reserved_fds() {
+  local fd
+  for fd in 9 10 11 12 13 14 15 16 17 18 19; do
+    eval "exec $fd>&-" 2>/dev/null || true
+  done
+}
+
 # Bounded relay for a check log.
 #
 # The child's output is carried by a FIFO and read here, so the log can be
@@ -707,12 +723,12 @@ run_one() {
     # whole tree - the check and anything it started - rather than only the
     # process that wraps it.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
     else
       # Without setsid, job control gives the check its own process group,
       # so the teardown can still stop the whole tree.
       set -m
-      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 &
       set +m
     fi
     child_pid=$!
@@ -725,10 +741,10 @@ run_one() {
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && exec setsid "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && exec setsid "$@" ) > "$fifo" 2>&1 &
     else
       set -m
-      ( cd "$cwd" && eval "exec ${exclusive_fd}>&-" && "$@" ) > "$fifo" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && "$@" ) > "$fifo" 2>&1 &
       set +m
     fi
     pid=$!
