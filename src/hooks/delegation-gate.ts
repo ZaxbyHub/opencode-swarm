@@ -7654,32 +7654,22 @@ export function createDelegationGateHook(
 								) {
 									try {
 										const gateEvidenceModule = await import('../gate-evidence');
-										const current = gateEvidenceModule.getTaskWorkflowSnapshot(
-											await gateEvidenceModule.readTaskEvidence(
-												directory,
-												evidenceTaskId,
-											),
-										);
 										// PC-11: a completion that already settled opens no
-										// dead round.
-										if (
-											!gateEvidenceModule.transitionAlreadySettled(
-												current,
-												`background-coder:${subagentSessionId}`,
-											)
-										) {
-											await gateEvidenceModule.transitionTaskWorkflowEvidence(
-												directory,
-												evidenceTaskId,
-												{
-													type: 'dispatch_attempted',
-													agentType: 'coder',
-													expectedGeneration:
-														taskChangeContext.workflowGeneration,
-													transitionId: `coder:${input.callID}`,
+										// dead round, decided under the evidence lock.
+										await gateEvidenceModule.transitionTaskWorkflowEvidence(
+											directory,
+											evidenceTaskId,
+											{
+												type: 'dispatch_attempted',
+												agentType: 'coder',
+												expectedGeneration:
+													taskChangeContext.workflowGeneration,
+												transitionId: `coder:${input.callID}`,
+												context: {
+													skipIfTransitionSettled: `background-coder:${subagentSessionId}`,
 												},
-											);
-										}
+											},
+										);
 									} catch (err) {
 										const reason =
 											err instanceof Error ? err.message : String(err);

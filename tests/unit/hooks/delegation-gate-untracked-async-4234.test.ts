@@ -12,11 +12,12 @@
  *   `background-coder:<corr>` completion already settled.
  * - PC-37: the CODER_SETTLEMENT_ABORTED advisory no longer advises stash.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../../src/config';
+import * as gateEvidence from '../../../src/gate-evidence';
 import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,
@@ -327,6 +328,46 @@ describe('#4202 D.4 / PC-11: legacy background coder round in toolAfter', () => 
 		expect(after.supersededCoderDispatchIds).toBeUndefined();
 		const evidence = await readTaskEvidence(directory, '1.1');
 		expect(JSON.stringify(evidence)).not.toContain('"coder:coder-call"');
+		expect(
+			advisories().some((m) => m.includes('BACKGROUND CODER ROUND UNRECORDED')),
+		).toBe(false);
+	});
+
+	test('PC-11 race: a completion that settles after the hook decided still opens no dead round', async () => {
+		// The settlement lands inside the round-open call, before its evidence
+		// lock: an unlocked pre-read in the hook cannot see it.
+		const real = gateEvidence.transitionTaskWorkflowEvidence;
+		const spy = spyOn(
+			gateEvidence,
+			'transitionTaskWorkflowEvidence',
+		).mockImplementation(async (dir, taskId, event, options) => {
+			if (
+				event.type === 'dispatch_attempted' &&
+				event.transitionId === 'coder:coder-call'
+			) {
+				const current = await snapshot();
+				await real(dir, taskId, {
+					type: 'dispatch_no_mutation',
+					agentType: 'coder',
+					expectedGeneration: current.generation,
+					transitionId: 'background-coder:coder-session',
+					context: { settlesCoderDispatchId: 'coder:coder-call' },
+				});
+			}
+			return real(dir, taskId, event, options);
+		});
+		let after: Awaited<ReturnType<typeof snapshot>>;
+		try {
+			after = await launchBackgroundCoder(false);
+		} finally {
+			spy.mockRestore();
+		}
+		expect(after.settledTransitionKeys).toContain(
+			'background-coder:coder-session#dispatch_no_mutation',
+		);
+		expect(after.openCoderDispatchId).toBeUndefined();
+		expect(after.lastTransitionId).toBe('background-coder:coder-session');
+		expect(after.supersededCoderDispatchIds).toBeUndefined();
 		expect(
 			advisories().some((m) => m.includes('BACKGROUND CODER ROUND UNRECORDED')),
 		).toBe(false);

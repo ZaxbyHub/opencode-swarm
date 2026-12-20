@@ -1027,6 +1027,13 @@ export interface GateDerivationContext {
 	 * with TASK_WORKFLOW_ROUND_SUPERSEDED when the open round changed.
 	 */
 	requireOpenCoderDispatchId?: string;
+	/**
+	 * A dispatch_attempted is a no-op when this transitionId is already in
+	 * settledTransitionKeys, checked under the evidence lock (issue #4202
+	 * PC-11): a legacy background coder's completion that settled first opens
+	 * no dead round.
+	 */
+	skipIfTransitionSettled?: string;
 }
 
 const DEFAULT_WORKFLOW_STATE: TaskWorkflowState = 'idle';
@@ -1271,8 +1278,8 @@ function settledTransitionKey(
  * True when `transitionId` already reached a settlement or charge arm of
  * this workflow (issue #4233 AC3), whatever outcome it recorded: a replay of
  * the same completion is the same settlement, so the first recorded outcome
- * wins. Callers (stage-b ingestion, coder-settlement commit, the legacy
- * background dispatch record) use it to ack a replay without re-applying it.
+ * wins. Callers (stage-b ingestion, coder-settlement commit, the locked
+ * skipIfTransitionSettled check) use it to ack a replay without re-applying it.
  */
 export function transitionAlreadySettled(
 	workflow:
@@ -1289,6 +1296,19 @@ export function transitionAlreadySettled(
 			const separator = key.lastIndexOf('#');
 			return separator >= 0 && key.slice(0, separator) === transitionId;
 		}) ?? false
+	);
+}
+
+/** A dispatch_attempted whose skipIfTransitionSettled id already settled. */
+function isSettledDispatchSkip(
+	existing: TaskEvidence,
+	event: TaskWorkflowTransitionEvent,
+): boolean {
+	if (event.type !== 'dispatch_attempted') return false;
+	const key = event.context?.skipIfTransitionSettled;
+	return (
+		typeof key === 'string' &&
+		transitionAlreadySettled(getTaskWorkflowSnapshot(existing), key)
 	);
 }
 
@@ -2535,8 +2555,9 @@ export async function transitionTaskWorkflowEvidence(
 /**
  * Same as `transitionTaskWorkflowEvidence`, plus whether the reducer treated
  * the event as a duplicate no-op (the durable evidence already recorded this
- * exact transitionId + outcome). Duplicate detection needs the locked pre-
- * transition state, so it is only available from inside the transaction; a
+ * exact transitionId + outcome, or a skipIfTransitionSettled id). Duplicate
+ * detection needs the locked pre-transition state, so it is only available
+ * from inside the transaction; a
  * transaction implementation without `transitionWithStatus` reports
  * `duplicated: false` (unknown, not proven-fresh).
  */
@@ -2795,6 +2816,12 @@ export async function withTaskEvidenceTransaction<T>(
 		const transitionWithStatusImpl = async (
 			event: TaskWorkflowTransitionEvent,
 		): Promise<{ evidence: TaskEvidence; duplicated: boolean }> => {
+			// Issue #4202 PC-11: decided on the locked state, before the write
+			// fence and the generation check, and writes nothing — as when the
+			// caller skipped the transition call.
+			if (current && isSettledDispatchSkip(current, event)) {
+				return { evidence: current, duplicated: true };
+			}
 			const boundEvent = bindTrustedNoMutationSettlement(
 				directory,
 				taskId,
