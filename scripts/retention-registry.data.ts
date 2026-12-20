@@ -1849,7 +1849,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2036,
 		},
 		writeLimits: {
-			bound: 'retryHistory ≤3 (schema :347); per-task file; evidence/ archived+cleaned at close',
+			bound: 'retryHistory ≤3 (schema :817), retryProvenance ≤64 (:823), settledTransitionKeys ≤64 (:833), supersededCoderDispatchIds ≤32 (:837); per-task file; evidence/ archived+cleaned at close',
 			scope: 'per-key',
 			keyspaceBound:
 			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:2316 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
@@ -1863,7 +1863,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'unknown workflow states read as null (graceful degrade)',
 		healthSignal: 'n/a',
 		owner: 'this-gate',
-		disposition: { kind: 'not-a-defect', proof: 'Per-task bounded artifact (retryHistory ≤3) under evidence lock with atomic writes and close-scoped lifecycle.' },
+		disposition: { kind: 'not-a-defect', proof: 'Per-task bounded artifact (retryHistory ≤3; retryProvenance, settledTransitionKeys ≤64; supersededCoderDispatchIds ≤32) under evidence lock with atomic writes and close-scoped lifecycle.' },
 	},
 	{
 		id: 'evaluation-store',
