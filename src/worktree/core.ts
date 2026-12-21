@@ -2491,9 +2491,7 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		if (fs.existsSync(swarmRoot)) {
 			const swarmStat = fs.lstatSync(swarmRoot);
 			if (swarmStat.isSymbolicLink() || !swarmStat.isDirectory()) {
-				throw new Error(
-					'unrecognized worktree path must be preserved: .swarm',
-				);
+				throw new Error('unrecognized worktree path must be preserved: .swarm');
 			}
 			const swarmChildren = fs.readdirSync(swarmRoot);
 			if (!swarmChildren.includes('locks')) {
