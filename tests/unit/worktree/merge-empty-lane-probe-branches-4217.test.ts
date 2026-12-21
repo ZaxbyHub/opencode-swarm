@@ -306,16 +306,35 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 		expect(absenceProofs).toBeGreaterThan(0);
 	});
 
-	test('a lane ref to a non-commit object is refused without a lane worktree', async () => {
+	test('an existing lane ref that cannot peel to a commit is refused without a lane worktree', async () => {
 		const f = emptyLane('tip-non-commit');
 		const base = git(f.root, 'rev-parse', 'HEAD');
 		git(f.root, 'worktree', 'remove', f.worktreePath);
-
-		const objectInput = path.join(f.root, 'non-commit-ref-input.txt');
-		fs.writeFileSync(objectInput, 'blob payload\n');
-		const blobId = git(f.root, 'hash-object', '-w', objectInput);
-		const refPath = path.join(f.root, '.git', 'refs', 'heads', ...f.branchName.split('/'));
-		fs.writeFileSync(refPath, `${blobId}\n`);
+		const branchRef = `refs/heads/${f.branchName}`;
+		let commitPeelProbes = 0;
+		let existingRefProofs = 0;
+		_internals.bunSpawn = ((cmd: string[], opts: never) => {
+			const args = cmd.slice(1);
+			if (
+				argvIs(args, [
+					'rev-parse',
+					'--verify',
+					'--quiet',
+					`${branchRef}^{commit}`,
+				])
+			) {
+				commitPeelProbes += 1;
+				return {
+					exited: Promise.resolve(128),
+					stdout: new Response('').body,
+					stderr: new Response('fatal: Needed a single revision').body,
+				};
+			}
+			if (argvIs(args, ['show-ref', '--verify', '--quiet', branchRef])) {
+				existingRefProofs += 1;
+			}
+			return realBunSpawn(cmd as never, opts);
+		}) as typeof _internals.bunSpawn;
 
 		const landed = await reconcileLandedMerge(
 			f.root,
@@ -323,6 +342,8 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 			{ laneWorktreePath: f.worktreePath },
 		);
 
+		expect(commitPeelProbes).toBeGreaterThan(0);
+		expect(existingRefProofs).toBeGreaterThan(0);
 		expect(landed).toMatchObject({ landed: false });
 		expect(JSON.stringify(landed)).toContain('could not read lane branch');
 	});
