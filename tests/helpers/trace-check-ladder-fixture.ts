@@ -15,7 +15,7 @@ import type { TraceRepo } from './trace-check-repo';
  * the plan-critic APPROVE to the fixture HEAD, so the older phase-3 rules stay
  * green and a test sees only the rule it targets.
  */
-export const SCRIPTS_DIR = path.resolve(
+const SCRIPTS_DIR = path.resolve(
 	process.cwd(),
 	'.opencode/skills/issue-tracer/scripts',
 );

@@ -18,7 +18,7 @@ The default behavior is plan-first: sync with the default branch, validate the i
 
 ## Full-Resolution Contract
 
-This contract is MANDATORY and blocking in every implementation mode. Closure is FORBIDDEN unless every clause is satisfied with evidence; a waiver requires the interactive user or a checked-in owner contract, quoted verbatim in the PR body's `## Waivers` section. See `references/full-resolution-contract.md` for the mechanical gates, rationalization stop-signs, and the No-Gap Closure Checklist.
+This contract is MANDATORY and blocking in every implementation mode. Closure is FORBIDDEN unless every clause is satisfied with evidence; a waiver requires the interactive user or a checked-in owner contract, quoted verbatim in the PR body's `## Waivers (or none)` section. See `references/full-resolution-contract.md` for the mechanical gates, rationalization stop-signs, and the No-Gap Closure Checklist.
 
 1. **Complete fix.** The reported issue is fully resolved on every affected runtime path.
 2. **No deferred work.** The diff introduces no TODO/FIXME/stub/placeholder/"follow-up" language; every hit of the mechanical scan is eliminated or dispositioned.

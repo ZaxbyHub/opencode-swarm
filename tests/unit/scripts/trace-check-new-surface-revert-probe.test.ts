@@ -130,8 +130,8 @@ describe('new-surface-revert-probe', () => {
 		TEST_TIMEOUT_MS,
 	);
 
-	// Mutant killed: the exact-match comparison becomes a prefix match, so a
-	// probe naming another check's log passes.
+	// Mutant killed: the comparison ignores the check id, so a probe naming
+	// another check's log passes.
 	test(
 		'a probe line naming another check log does not count',
 		() => {
@@ -143,6 +143,23 @@ describe('new-surface-revert-probe', () => {
 				new RegExp(
 					`^FAIL ${RULE}: NEW-SURFACE check C1 needs exactly one line`,
 				),
+			);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	// Mutant killed: the exact-match comparison becomes a prefix match, so a
+	// probe line that only starts with the C1 line (a ".bak" log) passes while
+	// repro/C1.revert.log exists.
+	test(
+		'a probe line naming repro/C1.revert.log.bak does not count',
+		() => {
+			const r = phase4({
+				probe: 'revert-probe: RED repro/C1.revert.log.bak',
+				revertLog: true,
+			});
+			expect(ruleLine(r.out, RULE), r.out).toBe(
+				`FAIL ${RULE}: NEW-SURFACE check C1 needs exactly one line 'revert-probe: RED repro/C1.revert.log' in its 08-test-results.md block`,
 			);
 		},
 		TEST_TIMEOUT_MS,

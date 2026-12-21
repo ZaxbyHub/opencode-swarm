@@ -297,7 +297,7 @@ Created at the first execution outcome after owner approval; the plan critic rea
 ruling: <APPROVE|NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch: subagent_type=<type> invocation=<id>
 ```
 
-Each ruling is one `ruling:` line in the section, never a `## Round`. After three `ruling:` lines without an APPROVE the next line is `consult: <path>`; rule `amendment-cycles` (protocol `3.2.0`) checks it. See `references/acceptance-checks.md` and `references/critic-gate.md`, **After APPROVE**.
+Each ruling is one `ruling:` line in the section, never a `## Round`. After three `ruling:` lines without an APPROVE the next line is `consult: <path>`, and after that consult the owner decides. Rule `amendment-cycles` (protocol `3.2.0`) checks ruling shape, distinct amendment headings, the gate type, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced. See `references/acceptance-checks.md` and `references/critic-gate.md`, **After APPROVE**.
 
 ## `08-test-results.md`
 

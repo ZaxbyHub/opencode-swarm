@@ -22,8 +22,9 @@ import {
 
 // record-round.sh (W6): records one plan-critic round of a protocol 3.2.0
 // trace. It runs `trace-check.sh ladder --reply` first and refuses (exit 2,
-// nothing written) on a missing consult, a missing grant past round 12, or a
-// reply without one "## Round N" heading for the next round; otherwise it
+// nothing written) on a missing consult or approach answer, a missing grant
+// past round 12, an incomplete round history, or a reply without one
+// "## Round N" heading for the next round; otherwise it
 // archives the live file, writes the reply with exactly one trailing line
 // feed, and appends "- <progress> (<LABEL>)" at the end of "## Progress".
 let shared: TraceRepo | undefined;
@@ -257,6 +258,93 @@ describe('record-round.sh', () => {
 			expect(r.code, r.err).toBe(0);
 			expect(fs.existsSync(path.join(dir, '06-critic-review-round12.md'))).toBe(
 				true,
+			);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	// Mutant killed: the history-error refusal is removed (or runs after the
+	// ladder exit-status check), so a missing archive gets only the generic
+	// "ladder --reply exited 1" refusal and not the round-history message.
+	test(
+		'refuses when a round archive is missing, naming the round history, writing nothing',
+		() => {
+			const dir = writeLadderTrace(repo(), {
+				rounds: steadyRounds(3),
+				ledger: ledgerText(
+					Array.from({ length: 2 }, () => recorded(STEADY, 'CONVERGING')),
+				),
+				omitArchives: [2],
+			});
+			const before = snapshot(dir);
+			const r = record(replyFile(replyText(repo(), 4, { progress: STEADY })));
+			expect(r.code).toBe(2);
+			expect(r.err).toContain(
+				'record-round: refused, nothing was written: the round history is incomplete',
+			);
+			expect(r.err).toContain(
+				'missing round archive 06-critic-review-round<K>.md for K = 2 (live round 3)',
+			);
+			expect(snapshot(dir)).toEqual(before);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	// Mutant killed: the "approach round N-1 MISSING" refusal is removed, so
+	// a round follows a check-age STALLED round whose consult never answered
+	// the approach question. Fixture: trace-check-plan-check-age.test.ts with
+	// round 4 live; PC-4, the one open ID, is consulted, so only the approach
+	// lines are missing.
+	test(
+		'refuses the round after a check-age STALLED round whose consult has no approach: lines, and records it once they exist',
+		() => {
+			const c2 = progress({ closed: 'PC-1', open: 3, checks: 'C2' });
+			const c3 = progress({ closed: 'PC-2', open: 2, checks: 'C2' });
+			const c4 = progress({ closed: 'PC-3', open: 1, checks: 'C2' });
+			const entries = [
+				recorded(c2, 'CONVERGING'),
+				recorded(c3, 'CONVERGING'),
+				recorded(c4, 'STALLED'),
+			];
+			const consult = '## Consult (round 4)\n- PC-4: BLOCKING (subject.txt:1)';
+			const dir = writeLadderTrace(repo(), {
+				rounds: [
+					{
+						findings: [
+							'PC-1 | BLOCKING | a',
+							'PC-2 | BLOCKING | b',
+							'PC-3 | BLOCKING | c',
+							'PC-4 | BLOCKING | d',
+						],
+					},
+					{ progress: c2 },
+					{ progress: c3 },
+					{ progress: c4 },
+				],
+				ledger: ledgerText(entries, consult),
+			});
+			const before = snapshot(dir);
+			const reply = replyFile(
+				replyText(repo(), 5, {
+					verdict: 'APPROVE',
+					progress: progress({ closed: 'PC-4', open: 0 }),
+				}),
+			);
+			let r = record(reply);
+			expect(r.code).toBe(2);
+			expect(r.err).toContain(
+				'record-round: refused, nothing was written: round 4 is STALLED by check age (checks C2), and the ## Consult (round K section with the greatest K <= 4 in 06a-findings-ledger.md is missing or has no approach: <RIGHT|WRONG> - <reason> and residual: <text or none> lines',
+			);
+			expect(snapshot(dir)).toEqual(before);
+
+			fs.writeFileSync(
+				path.join(dir, '06a-findings-ledger.md'),
+				ledgerText(entries, `${consult}\napproach: WRONG - x\nresidual: none`),
+			);
+			r = record(reply);
+			expect(r.code, r.err).toBe(0);
+			expect(r.out).toContain(
+				'record-round: recorded round 5 (label CONVERGING)',
 			);
 		},
 		TEST_TIMEOUT_MS,

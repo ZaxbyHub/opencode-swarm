@@ -224,12 +224,19 @@ enforce_new_rule() {
   if [ "$protocol_320" -eq 1 ]; then rule_bad "$1" "$2"; else echo "WARN $1: $2"; fi
 }
 state_key_count() { state_lines | grep -c "^$1:" || true; }
-# sha256 of the file's raw bytes (no line-ending normalization).
+# sha256 of the file's raw bytes (no line-ending normalization). A tool that
+# rejects -b is retried without it, and shasum is tried when sha256sum fails.
 file_sha256() {
-  local out
-  if command -v sha256sum >/dev/null 2>&1; then out="$(sha256sum -b "$1")" || return 1
-  elif command -v shasum >/dev/null 2>&1; then out="$(shasum -a 256 -b "$1")" || return 1
-  else return 1; fi
+  local out="" f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    out="$(sha256sum -b "$f" 2>/dev/null)" || out="$(sha256sum "$f" 2>/dev/null)" || out=""
+  fi
+  if [ -z "$out" ] && command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256 -b "$f" 2>/dev/null)" || out="$(shasum -a 256 "$f" 2>/dev/null)" || out=""
+  fi
+  [ -n "$out" ] || return 1
+  # GNU coreutils prefixes the line with a backslash when the name holds one.
+  out="${out#\\}"
   out="${out%% *}"
   [[ $out =~ ^[0-9a-f]{64}$ ]] || return 1
   printf '%s\n' "$out"
@@ -1989,6 +1996,8 @@ plan_frozen() {
 # state.md plan-approved-round has "## Design amendment (round M)" in the
 # ledger. At 3.2.0 the rounds are those of this trace up to the live round
 # (archives included); below 3.2.0 they are the live file's round headings.
+# plan-approved-round must not be above the highest round present (it is not
+# checked to name an APPROVE round).
 plan_round_after_approval() {
   local approved count heads n m start=1 value rounds="" designs=" " missing="" note=""
   local ledger="$trace/06a-findings-ledger.md"
@@ -2000,10 +2009,14 @@ plan_round_after_approval() {
   fi
   trace_path_safe "$trace/06-critic-review.md" file || return 0
   heads="$(awk "$ROUND_HEADING_AWK" "$trace/06-critic-review.md")"
+  n="$(printf '%s\n' "$heads" | sort -n | tail -n 1)"
+  # More than nine digits is above any round and would overflow the test.
+  if [ "${#approved}" -gt 9 ] || [ "$approved" -gt "${n:-0}" ]; then
+    enforce_new_rule plan-round-after-approval "plan-approved-round $approved is above the highest plan-critic round ${n:-0}"; return 0
+  fi
   if [ "$protocol_320" -eq 1 ]; then
     value="$(state_value rounds-carried)"
     if [[ $value =~ ^([1-9][0-9]*)\ from\ [a-z0-9-]+$ ]]; then start=$((BASH_REMATCH[1] + 1)); fi
-    n="$(printf '%s\n' "$heads" | sort -n | tail -n 1)"
     if [ -n "$n" ]; then for ((m = start; m <= n; m++)); do rounds="$rounds $m"; done; fi
   else
     rounds="$(printf '%s\n' "$heads" | tr '\n' ' ')"
@@ -2028,7 +2041,9 @@ plan_round_after_approval() {
 # first APPROVE carries a "consult: <path>" line after the third ruling and
 # before the fourth. A ruling line has the shape "ruling: <APPROVE|
 # NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch:
-# subagent_type=<type> invocation=<id>".
+# subagent_type=<type> invocation=<id>", where <type> is never general,
+# general-purpose, explore or Explore (critic-gate.md "Gate agent types").
+# Each A<n> heading appears once: a repeated heading would restart the count.
 amendment_cycles() {
   local log="$trace/07a-execution-log.md" out
   if [ ! -e "$log" ] && [ ! -L "$log" ]; then new_rule_ok amendment-cycles; return 0; fi
@@ -2037,7 +2052,13 @@ amendment_cycles() {
     { sub(/\r$/, "", $0) }
     /^## / {
       sec = ""
-      if ($0 ~ /^## Amendment A[0-9]+([ \t]*\(.*\))?[ \t]*$/) { sec = $3; nr = 0; approved = 0; consulted = 0 }
+      if ($0 ~ /^## Amendment A[0-9]+([ \t]*\(.*\))?[ \t]*$/) {
+        # The A<n> token, whether or not a space precedes "(": "A1(x)" and
+        # "A1 (x)" are the same section.
+        t = substr($0, 14); match(t, /^A[0-9]+/); sec = "A" (substr(t, 2, RLENGTH - 1) + 0)
+        if (sec in seen) m = m " " sec "(duplicate ## Amendment heading);"
+        seen[sec] = 1; nr = 0; approved = 0; consulted = 0
+      }
       else if ($0 ~ /^## Amendment/) m = m " malformed ## Amendment heading: " $0 ";"
       next
     }
@@ -2045,6 +2066,7 @@ amendment_cycles() {
     { l = $0; gsub(/`/, "", l); sub(/^[ \t]*([-*+][ \t]+)?/, "", l); sub(/[ \t]+$/, "", l) }
     l ~ /^ruling:/ {
       if (l !~ /^ruling: (APPROVE|NEEDS_REVISION) gate=(plan-critic|implementation-review) dispatch: subagent_type=[A-Za-z0-9_.:-]+ invocation=[A-Za-z0-9_.:-]+$/) m = m " " sec "(malformed ruling: line);"
+      else if (l ~ / subagent_type=(general|general-purpose|explore|Explore) /) m = m " " sec "(malformed ruling: line);"
       if (approved) next
       if (l ~ /^ruling: APPROVE /) { approved = 1; next }
       nr++
@@ -2076,7 +2098,9 @@ pr_owner_grants() {
 
 # `trace-check.sh ladder --slug <slug> [--reply <path>]`: read-only report of
 # the plan-critic loop from ladder_compute. Exit 0 with the report, 1 when the
-# round history cannot be read, 2 on a usage or reply problem. Stable lines
+# round history cannot be read or is incomplete (a history-error line; every
+# other line that could be computed is still printed), 2 on a usage or reply
+# problem. Stable lines
 # (record-round.sh reads trace-dir, live-round, reply-round, reply-progress,
 # history-error, label, unconsulted and breaker; history-error carries the
 # plan-rounds-complete problems, such as a missing round archive):
@@ -2129,6 +2153,7 @@ ladder_report() {
     $1 == "GRANTCOV" { print "ladder: breaker round " $2 " grant " $3 }
     $1 == "LASTGRANT" { print "ladder: last-grant " (($2 == "none") ? "none" : $2 " rounds-since=" $3) }
   '
+  [ -z "$LADDER_RC_ERR" ] || return 1
   return 0
 }
 

@@ -190,6 +190,109 @@ describe('ladder report', () => {
 	);
 });
 
+describe('check-age, history and grant lines', () => {
+	// Mutants killed: CHECKAGE or APPROACH records are not printed; the
+	// APPROACH line ignores the consult's approach:/residual: flag.
+	// Fixture: trace-check-plan-check-age.test.ts (C2 blocks rounds 2-4).
+	test(
+		'prints check-age and approach MISSING, and the approach lines remove only the approach line',
+		() => {
+			const c2 = progress({ closed: 'PC-1', open: 3, checks: 'C2' });
+			const c3 = progress({ closed: 'PC-2', open: 2, checks: 'C2' });
+			const c4 = progress({ closed: 'PC-3', open: 1, checks: 'C2' });
+			const c5 = progress({ closed: 'PC-4', open: 0 });
+			const consult = '## Consult (round 4)\n- PC-4: BLOCKING (subject.txt:1)';
+			const write = (sections: string) =>
+				writeLadderTrace(repo(), {
+					rounds: [
+						{
+							findings: [
+								'PC-1 | BLOCKING | a',
+								'PC-2 | BLOCKING | b',
+								'PC-3 | BLOCKING | c',
+								'PC-4 | BLOCKING | d',
+							],
+						},
+						{ progress: c2 },
+						{ progress: c3 },
+						{ progress: c4 },
+						{ verdict: 'APPROVE', progress: c5 },
+					],
+					ledger: ledgerText(
+						[
+							recorded(c2, 'CONVERGING'),
+							recorded(c3, 'CONVERGING'),
+							recorded(c4, 'STALLED'),
+							recorded(c5, 'CONVERGING'),
+						],
+						sections,
+					),
+				});
+			const approachLine = 'ladder: approach round 4 MISSING (checks C2)';
+			write(consult);
+			let r = ladder();
+			expect(r.code, r.err).toBe(0);
+			const missing = reportLines(r.out);
+			expect(missing).toContain('ladder: check-age round 4 C2');
+			expect(missing).toContain(approachLine);
+
+			write(`${consult}\napproach: WRONG - x\nresidual: none`);
+			r = ladder();
+			expect(r.code, r.err).toBe(0);
+			expect(reportLines(r.out)).toEqual(
+				missing.filter((l) => l !== approachLine),
+			);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	// Mutants killed: the history-error line is not printed; ladder exits 0
+	// on an incomplete history; the other report lines are dropped once the
+	// history is incomplete.
+	test(
+		'a missing round archive prints history-error and the rest of the report, and exits 1',
+		() => {
+			writeLadderTrace(repo(), { rounds: steadyRounds(3), omitArchives: [2] });
+			const r = ladder();
+			expect(r.code, r.out).toBe(1);
+			const lines = reportLines(r.out);
+			expect(lines).toContain(
+				'ladder: history-error missing round archive 06-critic-review-round<K>.md for K = 2 (live round 3)',
+			);
+			expect(lines).toContain('ladder: label round 1 NOT_JUDGED');
+			expect(lines).toContain(
+				'ladder: error round 2: round data is missing or unreadable',
+			);
+		},
+		TEST_TIMEOUT_MS,
+	);
+
+	// Mutants killed: GRANTERR lines are not printed; the four-round limit or
+	// the overlap test is dropped; a malformed owner-grant line is ignored.
+	test(
+		'prints an error line for each malformed, too-long and overlapping owner grant',
+		() => {
+			writeLadderTrace(repo(), {
+				rounds: steadyRounds(2),
+				ledger: ledgerText(
+					[recorded(STEADY, 'CONVERGING')],
+					'## Owner grants\nowner-grant: rounds=13-14 option=d ask=ask-1 quote="two more"\nowner-grant: rounds=14-15 option=d ask=ask-2 quote="two more again"\nowner-grant: rounds=13-17 option=d ask=ask-3 quote="five"\nowner-grant: garbage',
+				),
+			});
+			const r = ladder();
+			expect(r.code, r.err).toBe(0);
+			expect(
+				reportLines(r.out).filter((l) => l.startsWith('ladder: error ')),
+			).toEqual([
+				'ladder: error malformed owner-grant line under ## Owner grants: owner-grant: garbage',
+				'ladder: error owner-grant rounds=13-17 covers more than four rounds',
+				'ladder: error owner-grant rounds=13-14 overlaps rounds=14-15',
+			]);
+		},
+		TEST_TIMEOUT_MS,
+	);
+});
+
 describe('parser and usage (PC-16)', () => {
 	// Mutant killed: the option parser accepts --reply for every command.
 	test(

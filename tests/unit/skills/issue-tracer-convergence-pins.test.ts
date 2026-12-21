@@ -112,7 +112,10 @@ describe('W2 APPROVE is final', () => {
 			'`ruling: <APPROVE|NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch: subagent_type=<type> invocation=<id>`',
 		);
 		expect(gate).toContain(
-			'After three `ruling:` lines without an APPROVE the next line must be `consult: <path>`; after that, the owner',
+			'After three `ruling:` lines without an APPROVE the next line must be `consult: <path>`; after that, the owner decides.',
+		);
+		expect(gate).toContain(
+			'Rule `amendment-cycles` (phases 3 and 4.5) checks ruling shape, distinct amendment headings, the gate type, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced.',
 		);
 		expect(gate).toContain(
 			'A design amendment (the selected fix or an AC changes) is the only cause of a new plan-critic round after approval.',
@@ -143,6 +146,13 @@ describe('W2 APPROVE is final', () => {
 		);
 		expect(checks).toContain(
 			'after three `ruling:` lines without an APPROVE, the next line is `consult: <path>`',
+		);
+		// The validator checks the shape, not the owner decision (D2).
+		const scope =
+			'checks ruling shape, distinct amendment headings, the gate type, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced.';
+		expect(checks).toContain(`rule \`amendment-cycles\` ${scope}`);
+		expect(evidence).toContain(
+			`Rule \`amendment-cycles\` (protocol \`3.2.0\`) ${scope}`,
 		);
 	});
 
@@ -277,6 +287,9 @@ describe('W5 and W6 runtime oracles, revert probe, round records', () => {
 			'The script refuses (exit 2, nothing written) when `trace-check.sh ladder --reply` reports an open ID with no consult after a STALLED previous round, no owner grant covering the round being recorded, a history error, a grammar error in the reply round (ask the critic again for the same round; nothing is written), any `ladder: error` line, or a missing round-6 consult',
 		);
 		expect(gate).toContain(
+			'or a previous round STALLED by check age whose consult has no `approach:` and `residual:` lines. Otherwise it copies the live `06-critic-review.md` to `06-critic-review-round<K>.md`',
+		);
+		expect(gate).toContain(
 			'`05-fix-plan.md` is a current-state document, rewritten in place; superseded text goes to `repro/plan-snapshots/`.',
 		);
 		expect(gate).toContain(
@@ -291,7 +304,13 @@ describe('W7 owner page', () => {
 			'Give the owner one page. It starts with the verbatim output of `trace-check.sh ladder --slug <slug>`',
 		);
 		expect(gate).toContain(
-			"and lists all five options: (a) redesign, (b) accept a quoted residual under the PR body's `## Waivers`, (c) cut scope, (d) continue, (e) answer the owner question asked.",
+			"and lists all five options: (a) redesign, (b) accept a quoted residual under the PR body's `## Waivers (or none)`, (c) cut scope, (d) continue, (e) answer the owner question asked.",
+		);
+	});
+
+	test('an (e) answer at the breaker grants no round', () => {
+		expect(gate).toContain(
+			'Option (e) grants no round. An (e) answer at the breaker therefore leaves every round above the breaker unauthorized: record no grant, run no further round, and ask the owner again for (a), (b), (c) or (d).',
 		);
 	});
 

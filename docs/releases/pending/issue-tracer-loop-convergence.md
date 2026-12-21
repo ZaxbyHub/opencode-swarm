@@ -7,7 +7,8 @@ enforced, and no cost picture for the owner. Protocol and skill version
 `3.2.0` close them. The text lives in `references/critic-gate.md`,
 `references/acceptance-checks.md`, `references/evidence-artifacts.md`,
 `references/phase-0-setup.md` and `references/phase-1-intake.md`; the checks
-live in `scripts/trace-check.sh` and the new `scripts/record-round.sh`.
+live in `.opencode/skills/issue-tracer/scripts/trace-check.sh` and the new
+`.opencode/skills/issue-tracer/scripts/record-round.sh`.
 
 ## What changed
 
@@ -24,8 +25,11 @@ live in `scripts/trace-check.sh` and the new `scripts/record-round.sh`.
   malformed stamp fails `plan-frozen`. Execution
   outcomes and check amendments go to a new `07a-execution-log.md`
   (`## Amendment A<n>`, one `ruling:` line per ruling, a `consult:` line after
-  three rulings without an APPROVE). Only a recorded design amendment opens
-  another plan round.
+  three rulings without an APPROVE, then the owner decides). Rule
+  `amendment-cycles` checks the ruling shape, distinct amendment headings, the
+  gate type, and the `consult:` line before a fourth ruling; the owner
+  decision and that every amendment ends in an APPROVE are human-enforced.
+  Only a recorded design amendment opens another plan round.
 - **The ladder is enforced.** Each round's raw reply is kept as
   `06-critic-review-round<K>.md` (the live file holds the latest). The
   `progress:` line gains `blocking_checks=<list>`; the label is computed from
@@ -38,15 +42,20 @@ live in `scripts/trace-check.sh` and the new `scripts/record-round.sh`.
 - **Owner page.** `trace-check.sh ladder --slug <slug> [--reply <path>]`
   prints the cost picture. The owner page starts with that output, lists all
   five options, and from the second breaker never recommends (d). An
-  option-(d) answer states a number of rounds.
+  option-(d) answer states a number of rounds. The breaker re-arms at the last
+  round covered by any recorded owner grant (options a-d). Option (e) grants
+  no round: an (e) answer at the breaker leaves the next round unauthorized
+  until the owner answers (a), (b), (c) or (d).
 - **Runtime oracles and NEW-SURFACE rows.** A runtime oracle inside a check
   follows the attributed-kill rule, has a boundary control, and states its
   residual. A NEW-SURFACE row's revert probe is saved as
   `repro/<check>.revert.log` and recorded as `revert-probe: RED ...`.
-- **Generated round records.** `scripts/record-round.sh --slug <slug> --reply
+- **Generated round records.** `bash
+  .opencode/skills/issue-tracer/scripts/record-round.sh --slug <slug> --reply
   <path>` archives the previous reply, writes the new live file, and appends
-  the progress line and computed label. It exits 2 when a consult or grant is
-  missing. `05-fix-plan.md` is a current-state document (superseded text goes
+  the progress line and computed label. It exits 2, writing nothing, when a
+  consult, an approach answer or a grant is missing or the round history is
+  incomplete. `05-fix-plan.md` is a current-state document (superseded text goes
   to `repro/plan-snapshots/`), and `trace-check.sh phase 3` warns when it
   passes 150000 bytes.
 - **Intake scope rules.** One trace per PR; re-run Phase 1 when the live
@@ -62,7 +71,8 @@ The new FAIL rules (`plan-rounds-complete`, `plan-progress-state`,
 `plan-consult-recorded`, `plan-breaker-grant`, `plan-consult-approach`,
 `plan-frozen`, `plan-round-after-approval`, `amendment-cycles`,
 `new-surface-revert-probe`, `pr-owner-grants`) apply only to traces that
-carry `protocol: 3.2.0`, which `trace-init.sh` now stamps. On `3.1.0` and
+carry `protocol: 3.2.0`, which
+`.opencode/skills/issue-tracer/scripts/trace-init.sh` now stamps. On `3.1.0` and
 `3.0.0` traces they print `WARN` or do not run, so no existing trace changes
 from pass to fail. Upgrading a trace to `3.2.0` after Phase 3 is unsupported
 (its earlier rounds have no archive files). A trace whose earlier rounds ran
@@ -97,3 +107,24 @@ The repository cannot change files outside it. After merge:
   edit; it stops drift by habit, not a deliberate restamp.
 - Enforcement is after the fact: `record-round.sh` refuses the next round on a
   missing consult or grant only when the orchestrator uses it.
+- A downgrade from `3.2.0` to `3.1.0` in `state.md` is not detected; the
+  plan-loop rules then only warn or do not run.
+- `plan-approved-round` is checked only to be a positive number no higher than
+  the highest plan-critic round, not to name an APPROVE round.
+- The `open=<n>` count is written by the critic and is not reconciled with the
+  open set computed from the finding lines.
+- `progress:`, finding, `consult:` and `owner-grant:` lines are read without
+  skipping fenced code blocks, so a line inside a fence counts.
+- The consult rules check that a section or line is present; the date and the
+  approach verdict are not judged.
+- `rounds-carried` and `consults-carried` are declared by the orchestrator, the
+  named earlier slug is not resolved, and a carried consult counts toward the
+  round-6 consult.
+- `record-round.sh` is not atomic. A kill between its steps can leave an
+  archive without the new live round, or the new live round without its
+  `## Progress` line; a rerun then refuses, and the missing step is finished
+  by hand.
+- `new-surface-revert-probe` checks the `revert-probe:` line and that the log
+  exists, not that the log shows a RED run.
+- Stray round archives above the live round, a very large `rounds-carried`
+  value, and NUL or byte-order-mark bytes in trace files are not validated.
