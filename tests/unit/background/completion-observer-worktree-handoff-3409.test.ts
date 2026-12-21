@@ -26,6 +26,7 @@ import {
 	releaseCoderDispatchOwnership,
 } from '../../../src/workflow/coder-settlement';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { registerSettledWriteFailureReplayTest } from './completion-observer-worktree-handoff-replay-case';
 
 const TASK_ID = '4.2';
 const CALL_ID = 'worktree-handoff-call';
@@ -452,51 +453,22 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 		expect(mergePasses).toBe(0);
 	});
 
-	test('a settled-write failure after handoff replays without merging twice', async () => {
-		await registerMixedOwnership();
-		const baselineHead = git(directory, ['rev-parse', 'HEAD']);
-		let settlementWrites = 0;
-		let mergePasses = 0;
-		worktreeInternals.attemptMergeBackFromDirty = async (...args) => {
-			mergePasses += 1;
-			return realAttemptMergeBackFromDirty(...args);
-		};
-		observerInternals.updateCoderSettlement = async (...args) => {
-			if (args[2].state === 'settled' && ++settlementWrites === 1) {
-				throw new Error('injected settled-state persistence failure');
-			}
-			return realUpdateCoderSettlement(...args);
-		};
-
-		await deliverCompletedTerminal();
-		const pending = findByCorrelationId(directory, CORRELATION_ID);
-		expect(pending?.coderSettlement).toMatchObject({
-			state: 'settling',
-			provenance: {
-				correlationId: CORRELATION_ID,
-				worktree: { branchName: BRANCH },
-			},
-		});
-		expect(pending?.legacyCoderSettlementTransfer).toMatchObject({
-			taskId: TASK_ID,
-			transitionId: TRANSITION_ID,
-		});
-		expect(readLegacyWal().state).toBe('ABORTED');
-		expect(fs.existsSync(worktreePath)).toBe(true);
-		expect(git(directory, ['rev-parse', 'HEAD'])).toBe(baselineHead);
-		expect(mergePasses).toBe(1);
-		const sourceBranch = git(directory, ['rev-parse', BRANCH]);
-
-		observerInternals.updateCoderSettlement = realUpdateCoderSettlement;
-		const recovered = await observer().reconcilePending(pending!);
-
-		expect(recovered).toBe(true);
-		expect(
-			findByCorrelationId(directory, CORRELATION_ID)?.coderSettlement?.state,
-		).toBe('settled');
-		expect(fs.existsSync(worktreePath)).toBe(false);
-		expect(git(directory, ['rev-parse', 'HEAD'])).toBe(baselineHead);
-		expect(git(directory, ['rev-parse', BRANCH])).toBe(sourceBranch);
-		expect(mergePasses).toBe(1);
-	});
+	registerSettledWriteFailureReplayTest(() => ({
+		registerMixedOwnership,
+		git,
+		directory: () => directory,
+		correlationId: CORRELATION_ID,
+		taskId: TASK_ID,
+		transitionId: TRANSITION_ID,
+		branch: BRANCH,
+		worktreePath: () => worktreePath,
+		observerInternals,
+		worktreeInternals,
+		realUpdateCoderSettlement,
+		realAttemptMergeBackFromDirty,
+		deliverCompletedTerminal,
+		readLegacyWal,
+		observer,
+		fileExists: fs.existsSync,
+	}));
 });

@@ -9,6 +9,7 @@
  * @module worktree
  */
 
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
@@ -105,6 +106,11 @@ export const _internals: {
 	) => Promise<void>;
 	/** Test seam for removeWorktree — allows tests to intercept worktree removal calls. */
 	removeWorktree: typeof removeWorktree;
+	/** Test seam for atomically moving a landed worktree into checked cleanup staging. */
+	renameLandedWorktreePath: (
+		sourcePath: string,
+		destinationPath: string,
+	) => void;
 	/**
 	 * Test seam for the git binary resolution (issue #2236 hardening, lane
 	 * C1b) — see `src/utils/git-executable.ts`. Allows tests to stub a
@@ -172,6 +178,8 @@ export const _internals: {
 		return removeLaneProfileFromDiskReal(_worktreePath, _laneIndex);
 	},
 	removeWorktree,
+	renameLandedWorktreePath: (sourcePath, destinationPath) =>
+		fs.renameSync(sourcePath, destinationPath),
 };
 
 // ---------------------------------------------------------------------------
@@ -1139,6 +1147,22 @@ interface LandedDisposableFile {
 	stat: fs.Stats;
 }
 
+interface LandedTreeFile {
+	relativePath: string;
+	absPath: string;
+	stat: fs.Stats;
+}
+
+interface LandedTreeDirectory {
+	relativePath: string;
+	absPath: string;
+}
+
+interface LandedTreeInventory {
+	files: LandedTreeFile[];
+	directories: LandedTreeDirectory[];
+}
+
 /**
  * Remove a lane after its merge has been verified. This path deliberately
  * does not share removeWorktree's force fallback or residual-directory cleanup:
@@ -1290,6 +1314,10 @@ async function requireLandedGitRawOutput(
 const LANDED_GIT_STDOUT_LIMIT_BYTES = 4 * 1024 * 1024;
 const LANDED_GIT_STDERR_LIMIT_BYTES = 64 * 1024;
 const LANDED_WORKTREE_PATH_LIMIT = 5000;
+// This repo has over 9,000 tracked paths. Keep the tracked-tree inventory
+// separately bounded while leaving the smaller untracked-file safety cap intact.
+// `git ls-files` output remains capped by LANDED_GIT_STDOUT_LIMIT_BYTES.
+const LANDED_TRACKED_TREE_PATH_LIMIT = 50_000;
 
 async function readLandedGitStreamBounded(
 	stream: ReadableStream<Uint8Array>,
@@ -1464,17 +1492,19 @@ function isCredentialLikeLandedPath(relativePath: string): boolean {
 	});
 }
 
-function parseLandedNulPaths(output: string): string[] {
+function parseLandedNulPaths(
+	output: string,
+	pathLimit = LANDED_WORKTREE_PATH_LIMIT,
+	kind = 'untracked',
+): string[] {
 	if (output.length === 0) return [];
 	if (!output.endsWith('\u0000')) {
-		throw new Error(
-			'Git returned a malformed NUL-delimited untracked path list',
-		);
+		throw new Error(`Git returned a malformed NUL-delimited ${kind} path list`);
 	}
 	const entries = output.slice(0, -1).split('\u0000');
-	if (entries.length > LANDED_WORKTREE_PATH_LIMIT) {
+	if (entries.length > pathLimit) {
 		throw new Error(
-			'untracked worktree inventory exceeds the landed cleanup limit',
+			`${kind} worktree inventory exceeds the landed cleanup limit`,
 		);
 	}
 	for (const entry of entries) {
@@ -1581,6 +1611,541 @@ async function inspectLandedWorktreeContents(
 	return [...paths].map((relativePath) =>
 		getLandedDisposableFile(worktreeRoot, relativePath),
 	);
+}
+
+/**
+ * Build an exact, non-following inventory of the clean tracked checkout. The
+ * only additional file allowed in a linked worktree is its root `.git` link.
+ * Unknown files, directories, symlinks, or special entries fail closed.
+ */
+function inspectLandedTreeForRemoval(
+	worktreeRoot: string,
+	trackedPaths: readonly string[],
+): LandedTreeInventory {
+	if (trackedPaths.length > LANDED_TRACKED_TREE_PATH_LIMIT) {
+		throw new Error(
+			'tracked worktree inventory exceeds the landed cleanup limit',
+		);
+	}
+	const expectedFiles = new Set<string>(['.git']);
+	const expectedDirectories = new Set<string>();
+	for (const trackedPath of trackedPaths) {
+		const normalized = normalizeLandedRelativePath(trackedPath);
+		if (normalized === '.git' || normalized.startsWith('.git/')) {
+			throw new Error('tracked worktree inventory contains Git metadata');
+		}
+		expectedFiles.add(normalized);
+		if (
+			expectedFiles.size + expectedDirectories.size >
+			LANDED_TRACKED_TREE_PATH_LIMIT
+		) {
+			throw new Error('tracked worktree tree exceeds the landed cleanup limit');
+		}
+		const segments = normalized.split('/');
+		for (let length = 1; length < segments.length; length++) {
+			expectedDirectories.add(segments.slice(0, length).join('/'));
+			if (
+				expectedFiles.size + expectedDirectories.size >
+				LANDED_TRACKED_TREE_PATH_LIMIT
+			) {
+				throw new Error(
+					'tracked worktree tree exceeds the landed cleanup limit',
+				);
+			}
+		}
+	}
+
+	const files = new Map<string, LandedTreeFile>();
+	const directories: LandedTreeDirectory[] = [];
+	let entryCount = 0;
+	const visit = (directoryPath: string, relativeDirectory: string): void => {
+		for (const name of fs.readdirSync(directoryPath)) {
+			const relativePath = relativeDirectory
+				? `${relativeDirectory}/${name}`
+				: name;
+			if (++entryCount > LANDED_TRACKED_TREE_PATH_LIMIT) {
+				throw new Error(
+					'worktree tree inventory exceeds the landed cleanup limit',
+				);
+			}
+			const absPath = path.join(directoryPath, name);
+			const stat = fs.lstatSync(absPath);
+			if (!stat.isSymbolicLink() && stat.isDirectory()) {
+				if (!expectedDirectories.has(relativePath)) {
+					throw new Error(
+						`unrecognized worktree directory must be preserved: ${relativePath}`,
+					);
+				}
+				directories.push({ relativePath, absPath });
+				visit(absPath, relativePath);
+				continue;
+			}
+			if (!expectedFiles.has(relativePath)) {
+				throw new Error(
+					`unrecognized worktree path must be preserved: ${relativePath}`,
+				);
+			}
+			if (!stat.isFile() && !stat.isSymbolicLink()) {
+				throw new Error(
+					`non-file worktree path must be preserved: ${relativePath}`,
+				);
+			}
+			if (relativePath === '.git' && !stat.isFile()) {
+				throw new Error('linked worktree .git entry is not a regular file');
+			}
+			files.set(relativePath, { relativePath, absPath, stat });
+		}
+	};
+	visit(worktreeRoot, '');
+	for (const relativePath of expectedFiles) {
+		if (!files.has(relativePath)) {
+			throw new Error(
+				`expected tracked worktree file is missing: ${relativePath}`,
+			);
+		}
+	}
+	return { files: [...files.values()], directories };
+}
+
+function assertLandedTrackedFilesUnchanged(
+	beforeMove: LandedTreeInventory,
+	afterMove: LandedTreeInventory,
+): void {
+	const before = new Map(
+		beforeMove.files
+			.filter((file) => file.relativePath !== '.git')
+			.map((file) => [file.relativePath, file] as const),
+	);
+	const after = new Map(
+		afterMove.files
+			.filter((file) => file.relativePath !== '.git')
+			.map((file) => [file.relativePath, file] as const),
+	);
+	if (before.size !== after.size) {
+		throw new Error(
+			'tracked worktree file inventory changed during staged cleanup',
+		);
+	}
+	for (const [relativePath, previous] of before) {
+		const current = after.get(relativePath);
+		if (!current || !sameLandedFileStat(previous.stat, current.stat)) {
+			throw new Error(
+				`tracked worktree file changed during staged cleanup: ${relativePath}`,
+			);
+		}
+	}
+}
+
+function landedPathExists(candidate: string): boolean {
+	try {
+		fs.lstatSync(candidate);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw error;
+	}
+}
+
+function createLandedCleanupSibling(parentPath: string, label: string): string {
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const candidate = path.join(parentPath, `.${label}-${randomUUID()}`);
+		if (!landedPathExists(candidate)) return candidate;
+	}
+	throw new Error('could not reserve a unique landed worktree cleanup path');
+}
+
+interface EscrowedLandedFile {
+	relativePath: string;
+	absPath: string;
+	escrowPath: string;
+	stat: fs.Stats;
+}
+
+interface CheckedLandedTreeRemoval {
+	directoryRemoved: boolean;
+	error?: string;
+}
+
+function restoreLandedFileEscrow(
+	worktreeRoot: string,
+	inventory: LandedTreeInventory,
+	escrowed: readonly EscrowedLandedFile[],
+	escrowDirectory: string,
+): string | undefined {
+	const errors: string[] = [];
+	try {
+		if (!landedPathExists(worktreeRoot)) fs.mkdirSync(worktreeRoot);
+		const rootStat = fs.lstatSync(worktreeRoot);
+		if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+			return `cannot restore files through changed worktree root ${worktreeRoot}; tracked files remain at ${escrowDirectory}`;
+		}
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
+
+	const directories = [...inventory.directories].sort(
+		(left, right) =>
+			left.relativePath.split('/').length -
+			right.relativePath.split('/').length,
+	);
+	for (const directory of directories) {
+		try {
+			if (landedPathExists(directory.absPath)) {
+				const stat = fs.lstatSync(directory.absPath);
+				if (stat.isSymbolicLink() || !stat.isDirectory()) {
+					errors.push(
+						`cannot restore tracked directory ${directory.relativePath}`,
+					);
+				}
+			} else {
+				fs.mkdirSync(directory.absPath);
+			}
+		} catch (error) {
+			errors.push(error instanceof Error ? error.message : String(error));
+		}
+	}
+
+	const ordered = [...escrowed].sort((left, right) => {
+		if (left.relativePath === '.git') return 1;
+		if (right.relativePath === '.git') return -1;
+		return left.relativePath.localeCompare(right.relativePath);
+	});
+	for (const file of ordered) {
+		try {
+			if (!landedPathExists(file.escrowPath)) continue;
+			let parentPath = worktreeRoot;
+			let safeParent = true;
+			for (const segment of file.relativePath.split('/').slice(0, -1)) {
+				parentPath = path.join(parentPath, segment);
+				const parentStat = fs.lstatSync(parentPath);
+				if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+					safeParent = false;
+					break;
+				}
+			}
+			if (!safeParent) {
+				errors.push(
+					`cannot restore through a changed parent for ${file.relativePath}`,
+				);
+				continue;
+			}
+			if (landedPathExists(file.absPath)) {
+				errors.push(
+					`preserved colliding path ${file.absPath}; original file remains in ${file.escrowPath}`,
+				);
+				continue;
+			}
+			_internals.renameLandedWorktreePath(file.escrowPath, file.absPath);
+		} catch (error) {
+			errors.push(error instanceof Error ? error.message : String(error));
+		}
+	}
+	try {
+		if (fs.readdirSync(escrowDirectory).length === 0) {
+			fs.rmdirSync(escrowDirectory);
+		} else {
+			errors.push(`tracked file escrow remains at ${escrowDirectory}`);
+		}
+	} catch (error) {
+		errors.push(error instanceof Error ? error.message : String(error));
+	}
+	return errors.length > 0
+		? `${errors.join('; ')}; tracked files remain at ${escrowDirectory}`
+		: undefined;
+}
+
+function removeLandedTreeByCheckedUnlinks(
+	worktreeRoot: string,
+	inventory: LandedTreeInventory,
+): CheckedLandedTreeRemoval {
+	const gitLink = inventory.files.find((file) => file.relativePath === '.git');
+	if (!gitLink) {
+		return {
+			directoryRemoved: false,
+			error: 'linked worktree .git file was not inventoried',
+		};
+	}
+	const parentPath = path.dirname(worktreeRoot);
+	let escrowDirectory: string;
+	try {
+		escrowDirectory = createLandedCleanupSibling(
+			parentPath,
+			'swarm-landed-files',
+		);
+		fs.mkdirSync(escrowDirectory);
+	} catch (error) {
+		return {
+			directoryRemoved: false,
+			error: `cannot create checked file escrow: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
+
+	const escrowed: EscrowedLandedFile[] = [];
+	let rootRemoved = false;
+	try {
+		const orderedFiles = [
+			...inventory.files.filter((file) => file.relativePath !== '.git'),
+			gitLink,
+		].sort((left, right) => {
+			if (left.relativePath === '.git') return 1;
+			if (right.relativePath === '.git') return -1;
+			return left.relativePath.localeCompare(right.relativePath);
+		});
+		for (const [index, file] of orderedFiles.entries()) {
+			const current = fs.lstatSync(file.absPath);
+			if (
+				!sameLandedFileStat(file.stat, current) ||
+				(!current.isFile() && !current.isSymbolicLink()) ||
+				(file.relativePath === '.git' && !current.isFile())
+			) {
+				throw new Error(
+					`tracked worktree path changed during checked cleanup: ${file.relativePath}`,
+				);
+			}
+			const escrowPath = path.join(escrowDirectory, `entry-${index}`);
+			_internals.renameLandedWorktreePath(file.absPath, escrowPath);
+			const escrowedFile: EscrowedLandedFile = {
+				relativePath: file.relativePath,
+				absPath: file.absPath,
+				escrowPath,
+				stat: file.stat,
+			};
+			escrowed.push(escrowedFile);
+			const escrowStat = fs.lstatSync(escrowPath);
+			if (!sameLandedFileStat(file.stat, escrowStat)) {
+				throw new Error(
+					`tracked worktree path changed while entering escrow: ${file.relativePath}`,
+				);
+			}
+			escrowedFile.stat = escrowStat;
+		}
+
+		const deepestDirectories = [...inventory.directories].sort(
+			(left, right) =>
+				right.relativePath.split('/').length -
+				left.relativePath.split('/').length,
+		);
+		for (const directory of deepestDirectories) {
+			const current = fs.lstatSync(directory.absPath);
+			if (current.isSymbolicLink() || !current.isDirectory()) {
+				throw new Error(
+					`tracked worktree directory changed during checked cleanup: ${directory.relativePath}`,
+				);
+			}
+			// Nonrecursive removal fails if a writer created anything after the
+			// inventory; never turn that race into a recursive deletion.
+			fs.rmdirSync(directory.absPath);
+		}
+		const rootStat = fs.lstatSync(worktreeRoot);
+		if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+			throw new Error('staged worktree root changed during checked cleanup');
+		}
+		fs.rmdirSync(worktreeRoot);
+		rootRemoved = true;
+
+		// Check every escrowed file before unlinking any. A changed file stays
+		// in escrow so a late writer's data is not discarded.
+		for (const file of escrowed) {
+			const current = fs.lstatSync(file.escrowPath);
+			if (!sameLandedFileStat(file.stat, current)) {
+				return {
+					directoryRemoved: true,
+					error: `tracked worktree file changed in cleanup escrow: ${file.relativePath}; preserved at ${file.escrowPath}`,
+				};
+			}
+		}
+		for (const file of escrowed) {
+			const current = fs.lstatSync(file.escrowPath);
+			if (!sameLandedFileStat(file.stat, current)) {
+				return {
+					directoryRemoved: true,
+					error: `tracked worktree file changed while leaving cleanup escrow: ${file.relativePath}; preserved at ${file.escrowPath}`,
+				};
+			}
+			fs.unlinkSync(file.escrowPath);
+		}
+		fs.rmdirSync(escrowDirectory);
+		return { directoryRemoved: true };
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		if (rootRemoved) {
+			return {
+				directoryRemoved: true,
+				error: `${reason}; checked file escrow is preserved at ${escrowDirectory}`,
+			};
+		}
+		const restoreError = restoreLandedFileEscrow(
+			worktreeRoot,
+			inventory,
+			escrowed,
+			escrowDirectory,
+		);
+		return {
+			directoryRemoved: false,
+			error: `${reason}${restoreError ? `; ${restoreError}` : '; tracked files and .git link were restored'}`,
+		};
+	}
+}
+
+async function restoreStagedLandedWorktree(
+	registeredStagePath: string,
+	cleanupPath: string,
+	requestedPath: string,
+	projectRootReal: string,
+): Promise<string | undefined> {
+	try {
+		if (landedPathExists(cleanupPath)) {
+			if (landedPathExists(registeredStagePath)) {
+				return `cleanup staging path ${cleanupPath} is preserved; registered path ${registeredStagePath} was recreated`;
+			}
+			_internals.renameLandedWorktreePath(cleanupPath, registeredStagePath);
+		}
+		if (!landedPathExists(registeredStagePath)) {
+			return `staged worktree is preserved at ${cleanupPath}`;
+		}
+		if (landedPathExists(requestedPath)) {
+			return `staged worktree is preserved at ${registeredStagePath}; original path was recreated at ${requestedPath}`;
+		}
+		const restored = await runLandedGit(
+			['worktree', 'move', registeredStagePath, requestedPath],
+			projectRootReal,
+		);
+		return restored.exitCode === 0
+			? undefined
+			: `staged worktree is preserved at ${registeredStagePath}; restore failed: ${restored.stderr.trim() || restored.stdout.trim() || `git exited ${restored.exitCode}`}`;
+	} catch (error) {
+		return `staged worktree is preserved; restore failed: ${error instanceof Error ? error.message : String(error)}`;
+	}
+}
+
+async function removeLandedWorktreeDirectorySafely(
+	worktreeRoot: string,
+	requestedPath: string,
+	projectRootReal: string,
+): Promise<string | undefined> {
+	const trackedOutput = await requireLandedGitRawOutput(
+		['ls-files', '-z'],
+		worktreeRoot,
+		'cannot inventory tracked paths before staged cleanup',
+	);
+	const trackedPaths = parseLandedNulPaths(
+		trackedOutput,
+		LANDED_TRACKED_TREE_PATH_LIMIT,
+		'tracked',
+	);
+	// Snapshot tracked files before moving the registration. A later clean-status
+	// check alone cannot detect a write that lands after it but before deletion.
+	const preMoveInventory = inspectLandedTreeForRemoval(
+		worktreeRoot,
+		trackedPaths,
+	);
+
+	const parentPath = path.dirname(worktreeRoot);
+	const registeredStagePath = createLandedCleanupSibling(
+		parentPath,
+		'swarm-landed-stage',
+	);
+	const cleanupPath = createLandedCleanupSibling(
+		parentPath,
+		'swarm-landed-cleanup',
+	);
+	const moved = await runLandedGit(
+		['worktree', 'move', worktreeRoot, registeredStagePath],
+		projectRootReal,
+	);
+	if (moved.exitCode !== 0) {
+		return (
+			'LANDED_WORKTREE_REMOVAL_REFUSED: cannot move worktree into unique cleanup staging: ' +
+			(moved.stderr.trim() ||
+				moved.stdout.trim() ||
+				`git exited ${moved.exitCode}`) +
+			`; inspect both ${worktreeRoot} and ${registeredStagePath} for the preserved lane`
+		);
+	}
+
+	let directoryRemoved = false;
+	try {
+		if (landedPathExists(requestedPath)) {
+			throw new Error(
+				`original worktree path was recreated during staging: ${requestedPath}`,
+			);
+		}
+		const stagedUntracked =
+			await inspectLandedWorktreeContents(registeredStagePath);
+		if (stagedUntracked.length > 0) {
+			throw new Error(
+				'untracked paths appeared while moving the worktree into staging',
+			);
+		}
+		const stagedInventory = inspectLandedTreeForRemoval(
+			registeredStagePath,
+			trackedPaths,
+		);
+		assertLandedTrackedFilesUnchanged(preMoveInventory, stagedInventory);
+
+		_internals.renameLandedWorktreePath(registeredStagePath, cleanupPath);
+		if (landedPathExists(registeredStagePath)) {
+			throw new Error(
+				`registered staging path was recreated: ${registeredStagePath}`,
+			);
+		}
+		if (landedPathExists(requestedPath)) {
+			throw new Error(
+				`original worktree path was recreated during staging: ${requestedPath}`,
+			);
+		}
+		// This second exact inventory closes the gap after the final Git status
+		// check. A late ignored file is unknown here and is left untouched.
+		const cleanupInventory = inspectLandedTreeForRemoval(
+			cleanupPath,
+			trackedPaths,
+		);
+		assertLandedTrackedFilesUnchanged(preMoveInventory, cleanupInventory);
+		const checkedRemoval = removeLandedTreeByCheckedUnlinks(
+			cleanupPath,
+			cleanupInventory,
+		);
+		if (checkedRemoval.error) {
+			if (checkedRemoval.directoryRemoved) {
+				directoryRemoved = true;
+				return `LANDED_WORKTREE_REMOVAL_REFUSED: ${checkedRemoval.error}`;
+			}
+			throw new Error(checkedRemoval.error);
+		}
+		directoryRemoved = checkedRemoval.directoryRemoved;
+		if (landedPathExists(registeredStagePath)) {
+			return `LANDED_WORKTREE_REMOVAL_REFUSED: registered staging path was recreated and preserved at ${registeredStagePath}`;
+		}
+
+		const unregistered = await runLandedGit(
+			['worktree', 'remove', registeredStagePath],
+			projectRootReal,
+		);
+		if (unregistered.exitCode !== 0) {
+			return (
+				'LANDED_WORKTREE_REMOVAL_REFUSED: staged directory was safely removed but Git could not unregister the missing path: ' +
+				(unregistered.stderr.trim() ||
+					unregistered.stdout.trim() ||
+					`git exited ${unregistered.exitCode}`)
+			);
+		}
+		if (landedPathExists(requestedPath)) {
+			return `LANDED_WORKTREE_REMOVAL_REFUSED: original worktree path was recreated and preserved at ${requestedPath}`;
+		}
+		return undefined;
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : String(error);
+		if (directoryRemoved) {
+			return `LANDED_WORKTREE_REMOVAL_REFUSED: ${reason}; the worktree directory was already removed`;
+		}
+		const restore = await restoreStagedLandedWorktree(
+			registeredStagePath,
+			cleanupPath,
+			requestedPath,
+			projectRootReal,
+		);
+		return `LANDED_WORKTREE_REMOVAL_REFUSED: ${reason}${restore ? `; ${restore}` : '; original registered worktree path was restored'}`;
+	}
 }
 
 async function verifyLandedTipForRemoval(
@@ -1950,19 +2515,12 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		};
 	}
 
-	const removed = await runLandedGit(
-		['worktree', 'remove', requestedPath],
+	const directoryRemovalError = await removeLandedWorktreeDirectorySafely(
+		worktreeRoot,
+		requestedPath,
 		projectRootReal,
 	);
-	if (removed.exitCode !== 0) {
-		return {
-			error:
-				'LANDED_WORKTREE_REMOVAL_REFUSED: non-force git worktree removal failed: ' +
-				(removed.stderr.trim() ||
-					removed.stdout.trim() ||
-					`git exited ${removed.exitCode}`),
-		};
-	}
+	if (directoryRemovalError) return { error: directoryRemovalError };
 	const recordsAfterRemoval = parseLandedWorktreeList(
 		await requireLandedGitOutput(
 			['worktree', 'list', '--porcelain'],
