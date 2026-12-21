@@ -52,6 +52,7 @@ import {
 	type ModelOverride,
 } from '../../utils/model-dispatch-fallback';
 import { isQuotaError } from '../../utils/provider-error-classification';
+import { removeLandedWorktree } from '../../worktree/core';
 import type { LaneEvidence, PhaseEvidence } from './evidence';
 import { writeLaneEvidence, writePhaseEvidence } from './evidence';
 import { publishLeanTurboLaneScopeBinding } from './lane-scope';
@@ -80,7 +81,6 @@ import {
 	removeLaneProfileFromDiskReal,
 	removeWorktree,
 } from './worktree';
-import { removeLandedWorktree } from '../../worktree/core';
 
 /**
  * Shape of the OpencodeClient session API used by the runner.
@@ -425,9 +425,8 @@ function removeLeanWorktree(
 const LANDED_CLEANUP_PENDING_PREFIX = 'LANDED_CLEANUP_PENDING:';
 
 function getLandedCleanupExpectedTip(reason: string): string | undefined {
-	const match = /^LANDED_CLEANUP_PENDING:([0-9a-f]{40}|[0-9a-f]{64})(?:\s|$)/.exec(
-		reason,
-	);
+	const match =
+		/^LANDED_CLEANUP_PENDING:([0-9a-f]{40}|[0-9a-f]{64})(?:\s|$)/.exec(reason);
 	return match?.[1];
 }
 
@@ -2219,7 +2218,6 @@ export class LeanTurboRunner {
 			} catch {
 				// Best-effort cleanup
 			}
-
 		}
 
 		return mergeBackFailures;

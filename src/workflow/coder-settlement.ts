@@ -44,11 +44,9 @@ import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
 import {
+	EMPTY_LANE_UNMERGED_WORK,
 	GIT_OBJECT_ID_PATTERN,
 	type MergeOperationProvenance,
-} from '../worktree/merge.js';
-import {
-	EMPTY_LANE_UNMERGED_WORK,
 	reconcileLandedMerge,
 	SOURCE_WORKTREE_GONE_STAGE,
 } from '../worktree/merge.js';
@@ -1763,8 +1761,7 @@ function retireCommittedSettlementAuthority(
 	const rootDigest = createHash('sha256')
 		.update(canonicalRootKeyFresh(directory))
 		.digest('hex');
-	const advisoryKey =
-		`${rootDigest}\0${wal.taskId}\0${wal.transitionId}\0${advisoryClass}`;
+	const advisoryKey = `${rootDigest}\0${wal.taskId}\0${wal.transitionId}\0${advisoryClass}`;
 	if (shouldEmitWorktreeAuthorityRetirementAdvisory(advisoryKey)) {
 		advisoryWarn(
 			`[coder-settlement] cleanup remains pending for task ${wal.taskId} transition ${wal.transitionId}: worktree recovery authority retirement was refused (${advisoryClass}). Inspect /swarm lanes and the WAL/authority evidence, then inspect the lane and Git refs before any manual action. See docs/coder-settlement-recovery.md.`,
@@ -1834,7 +1831,8 @@ async function cleanupRecoveredWorktree(
 					options?.committedSettlementWal?.state === 'COMMITTED'
 						? true
 						: undefined,
-				expectedTip: options?.committedSettlementWal?.mergeProvenance?.sourceHead,
+				expectedTip:
+					options?.committedSettlementWal?.mergeProvenance?.sourceHead,
 			},
 		);
 		if (
@@ -2023,11 +2021,7 @@ export async function completeCoderSettlementCleanup(
 		if (wal.cleanupComplete === true) {
 			if (
 				wal.state === 'COMMITTED' &&
-				!retireCommittedSettlementAuthority(
-					directory,
-					wal,
-					wal.worktree,
-				)
+				!retireCommittedSettlementAuthority(directory, wal, wal.worktree)
 			) {
 				await writeWal(filePath, { ...wal, cleanupComplete: false });
 			}
@@ -2200,11 +2194,7 @@ export async function recoverCoderSettlement(
 			if (wal.worktree) {
 				if (wal.cleanupComplete === true) {
 					if (
-						!retireCommittedSettlementAuthority(
-							directory,
-							wal,
-							wal.worktree,
-						)
+						!retireCommittedSettlementAuthority(directory, wal, wal.worktree)
 					) {
 						await writeWal(filePath, {
 							...wal,
@@ -2641,12 +2631,9 @@ export async function recoverCoderSettlement(
 				throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
 			}
 			if (
-				(
-					await cleanupRecoveredWorktree(directory, wal.worktree, {
-						committedSettlementWal: committedForCleanup,
-					})
-				) ===
-				'skipped-uncertain'
+				(await cleanupRecoveredWorktree(directory, wal.worktree, {
+					committedSettlementWal: committedForCleanup,
+				})) === 'skipped-uncertain'
 			) {
 				// #3888: ownership uncertain — WAL stays retryable.
 				return committed;

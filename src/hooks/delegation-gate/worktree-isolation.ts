@@ -34,7 +34,6 @@ import { resolveGitExecutable } from '../../utils/git-executable.js';
 import * as logger from '../../utils/logger.js';
 import { withTimeout } from '../../utils/timeout.js';
 import type { WorktreeHandle } from '../../worktree';
-import { removeLandedWorktree } from '../../worktree/core';
 import {
 	attemptMergeBackFromDirty,
 	cleanupOrphanedBranches,
@@ -49,15 +48,16 @@ import {
 	removeWorktree,
 	startupOrphanRecovery,
 } from '../../worktree';
+import { removeLandedWorktree } from '../../worktree/core';
 import type {
 	DirtyMergeOptions,
 	ImmutableMergeRecoveryCoordinates,
 	MergeOperationProvenance,
 } from '../../worktree/merge';
-import { verifyLaneWorktreeForLanding } from '../../worktree/merge';
 import {
 	SOURCE_WORKTREE_GONE_STAGE,
 	SOURCE_WORKTREE_UNCERTAIN_STAGE,
+	verifyLaneWorktreeForLanding,
 } from '../../worktree/merge';
 import {
 	assertSettlementArtifactsRemovable,
@@ -4079,8 +4079,10 @@ export async function finishStandardWorktreeDispatch(
 	// cleanupStandardWorktreeForCallId was never called (e.g., early throw).
 	if (
 		resolvedCallID &&
-		!(result.outcome === 'merged' &&
-			(result.skippedOwnershipUncertain || result.landedCleanupPending))
+		!(
+			result.outcome === 'merged' &&
+			(result.skippedOwnershipUncertain || result.landedCleanupPending)
+		)
 	) {
 		awaitingMergeByCallID.delete(resolvedCallID);
 	}

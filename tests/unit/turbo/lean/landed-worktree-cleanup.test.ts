@@ -1,18 +1,18 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs';
+import { realpathSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { realpathSync } from 'node:fs';
 import type { LeanTurboConfig } from '../../../../src/config/schema';
-import {
-	LeanTurboRunner,
-	type LaneResult,
-	type MergeBackFailureInfo,
-} from '../../../../src/turbo/lean/runner';
 import {
 	listRecoveryRecords,
 	writeRecoveryRecord,
 } from '../../../../src/turbo/lean/recovery';
+import {
+	type LaneResult,
+	LeanTurboRunner,
+	type MergeBackFailureInfo,
+} from '../../../../src/turbo/lean/runner';
 
 const SESSION_ID = 'lean-landed-cleanup-session';
 const LANE_ID = 'lane-1';
@@ -105,15 +105,15 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		LeanTurboRunner._internals.removeLaneProfileFromDisk = mock(
 			async () => {},
 		) as never;
-		LeanTurboRunner._internals.postMergeCleanup = mock(
-			async () => ({ cleaned: true }),
+		LeanTurboRunner._internals.postMergeCleanup = mock(async () => ({
+			cleaned: true,
+		})) as never;
+		LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(async () =>
+			successfulMergeResult(),
 		) as never;
-		LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(
-			async () => successfulMergeResult(),
-		) as never;
-		LeanTurboRunner._internals.removeWorktree = mock(
-			async () => ({ success: true }),
-		) as never;
+		LeanTurboRunner._internals.removeWorktree = mock(async () => ({
+			success: true,
+		})) as never;
 	});
 
 	afterEach(() => {
@@ -139,16 +139,12 @@ describe('Lean Turbo landed worktree cleanup', () => {
 				operationId: `lean:${SESSION_ID}:${LANE_ID}`,
 			},
 		);
-		expect(remove).toHaveBeenCalledWith(
-			worktreePath,
-			tempDir,
-			{
-				landed: true,
-				branchName: BRANCH_NAME,
-				expectedTip: SOURCE_TIP,
-				worktreeDir: undefined,
-			},
-		);
+		expect(remove).toHaveBeenCalledWith(worktreePath, tempDir, {
+			landed: true,
+			branchName: BRANCH_NAME,
+			expectedTip: SOURCE_TIP,
+			worktreeDir: undefined,
+		});
 		expect(LeanTurboRunner._internals.postMergeCleanup).not.toHaveBeenCalled();
 		expect(listRecoveryRecords(tempDir)).toEqual([]);
 	});
@@ -198,16 +194,12 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		await expect(callCleanup(runner, completedLane())).resolves.toEqual([]);
 
 		expect(merge).not.toHaveBeenCalled();
-		expect(remove).toHaveBeenCalledWith(
-			worktreePath,
-			tempDir,
-			{
-				landed: true,
-				branchName: BRANCH_NAME,
-				expectedTip: SOURCE_TIP,
-				worktreeDir: undefined,
-			},
-		);
+		expect(remove).toHaveBeenCalledWith(worktreePath, tempDir, {
+			landed: true,
+			branchName: BRANCH_NAME,
+			expectedTip: SOURCE_TIP,
+			worktreeDir: undefined,
+		});
 		expect(listRecoveryRecords(tempDir)).toEqual([]);
 	});
 });

@@ -187,7 +187,7 @@ export type WorktreeRecoverySettlementRetirementResult =
 				| 'identity_mismatch'
 				| 'ambiguous_authority'
 				| 'active_claim';
-		};
+	  };
 
 type BaseMutationFailureCode =
 	| 'not_found'

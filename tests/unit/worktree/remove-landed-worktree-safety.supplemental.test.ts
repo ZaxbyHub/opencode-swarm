@@ -38,7 +38,11 @@ function installGitStub(
 	projectRoot: string,
 	worktreePath: string,
 	options: { untracked?: string[]; ignored?: string[] } = {},
-): { calls: string[][]; getRegistered: () => boolean; getBranchExists: () => boolean } {
+): {
+	calls: string[][];
+	getRegistered: () => boolean;
+	getBranchExists: () => boolean;
+} {
 	let registered = true;
 	let branchExists = true;
 	const calls: string[][] = [];
@@ -46,7 +50,8 @@ function installGitStub(
 		operation()) as typeof _internals.withSettlementArtifactLifecycle;
 	_internals.assertSettlementArtifactsRemovable = (async () =>
 		undefined) as typeof _internals.assertSettlementArtifactsRemovable;
-	_internals.clearLiveLaneOwner = (() => undefined) as typeof _internals.clearLiveLaneOwner;
+	_internals.clearLiveLaneOwner = (() =>
+		undefined) as typeof _internals.clearLiveLaneOwner;
 	_internals.bunSpawn = ((argv: string[], spawnOptions: { cwd?: string }) => {
 		const args = argv.slice(1);
 		calls.push(args);
@@ -59,13 +64,19 @@ function installGitStub(
 			stdout = spawnOptions.cwd === projectRoot ? projectRoot : worktreePath;
 		} else if (args[0] === 'worktree' && args[1] === 'list') {
 			stdout =
-				'worktree ' + projectRoot +
-				'\nHEAD ' + 'b'.repeat(40) +
+				'worktree ' +
+				projectRoot +
+				'\nHEAD ' +
+				'b'.repeat(40) +
 				'\nbranch refs/heads/main\n\n' +
 				(registered
-					? 'worktree ' + worktreePath +
-						'\nHEAD ' + laneTip +
-						'\nbranch refs/heads/' + laneBranch + '\n\n'
+					? 'worktree ' +
+						worktreePath +
+						'\nHEAD ' +
+						laneTip +
+						'\nbranch refs/heads/' +
+						laneBranch +
+						'\n\n'
 					: '');
 		} else if (args[0] === 'symbolic-ref') {
 			stdout = laneBranch;
@@ -75,8 +86,12 @@ function installGitStub(
 		} else if (args[0] === 'status') {
 			stdout = '';
 		} else if (args[0] === 'ls-files') {
-			const entries = args.includes('--ignored') ? options.ignored ?? [] : options.untracked ?? [];
-			stdout = entries.filter((entry) => fs.existsSync(path.join(worktreePath, entry))).join('\u0000');
+			const entries = args.includes('--ignored')
+				? (options.ignored ?? [])
+				: (options.untracked ?? []);
+			stdout = entries
+				.filter((entry) => fs.existsSync(path.join(worktreePath, entry)))
+				.join('\u0000');
 			if (stdout) stdout += '\u0000';
 		} else if (args[0] === 'worktree' && args[1] === 'remove') {
 			registered = false;
@@ -108,7 +123,8 @@ function installGitStub(
 
 afterEach(() => {
 	Object.assign(_internals, ORIGINAL);
-	for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0))
+		fs.rmSync(root, { recursive: true, force: true });
 	cleanupLaneFixtures4217();
 });
 
@@ -134,12 +150,17 @@ describe('removeLandedWorktree supplemental safety', () => {
 	test('refuses ignored source and leaves the registered lane intact', async () => {
 		const projectRoot = path.join(tempRoot(), 'project');
 		fs.mkdirSync(projectRoot, { recursive: true });
-		const worktreePath = path.join(resolveWorktreeBaseDir(projectRoot), 'lane-0');
+		const worktreePath = path.join(
+			resolveWorktreeBaseDir(projectRoot),
+			'lane-0',
+		);
 		fs.mkdirSync(worktreePath, { recursive: true });
 		const sourcePath = path.join(worktreePath, 'src', 'debug.log');
 		fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
 		fs.writeFileSync(sourcePath, 'export const keepMe = true;\n');
-		const git = installGitStub(projectRoot, worktreePath, { ignored: ['src/debug.log'] });
+		const git = installGitStub(projectRoot, worktreePath, {
+			ignored: ['src/debug.log'],
+		});
 
 		const result = await removeLandedWorktree(worktreePath, projectRoot, {
 			branchName: laneBranch,
@@ -150,17 +171,24 @@ describe('removeLandedWorktree supplemental safety', () => {
 		expect(fs.existsSync(sourcePath)).toBe(true);
 		expect(git.getRegistered()).toBe(true);
 		expect(git.getBranchExists()).toBe(true);
-		expect(git.calls.some((args) => args[0] === 'worktree' && args[1] === 'remove')).toBe(false);
+		expect(
+			git.calls.some((args) => args[0] === 'worktree' && args[1] === 'remove'),
+		).toBe(false);
 	});
 
 	test('removes a recognized generated file, then non-force removes and compare-deletes the branch', async () => {
 		const projectRoot = path.join(tempRoot(), 'project');
 		fs.mkdirSync(projectRoot, { recursive: true });
-		const worktreePath = path.join(resolveWorktreeBaseDir(projectRoot), 'lane-0');
+		const worktreePath = path.join(
+			resolveWorktreeBaseDir(projectRoot),
+			'lane-0',
+		);
 		const generatedPath = path.join(worktreePath, '.turbo', 'cache.bin');
 		fs.mkdirSync(path.dirname(generatedPath), { recursive: true });
 		fs.writeFileSync(generatedPath, 'generated output\n');
-		const git = installGitStub(projectRoot, worktreePath, { untracked: ['.turbo/cache.bin'] });
+		const git = installGitStub(projectRoot, worktreePath, {
+			untracked: ['.turbo/cache.bin'],
+		});
 
 		const result = await removeLandedWorktree(worktreePath, projectRoot, {
 			branchName: laneBranch,
@@ -171,7 +199,16 @@ describe('removeLandedWorktree supplemental safety', () => {
 		expect(fs.existsSync(generatedPath)).toBe(false);
 		expect(git.getRegistered()).toBe(false);
 		expect(git.getBranchExists()).toBe(false);
-		expect(git.calls.some((args) => args[0] === 'worktree' && args[1] === 'remove' && !args.includes('--force'))).toBe(true);
-		expect(git.calls.some((args) => args[0] === 'update-ref' && args[1] === '-d')).toBe(true);
+		expect(
+			git.calls.some(
+				(args) =>
+					args[0] === 'worktree' &&
+					args[1] === 'remove' &&
+					!args.includes('--force'),
+			),
+		).toBe(true);
+		expect(
+			git.calls.some((args) => args[0] === 'update-ref' && args[1] === '-d'),
+		).toBe(true);
 	});
 });
