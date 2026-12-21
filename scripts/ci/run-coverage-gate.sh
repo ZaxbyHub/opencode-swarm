@@ -98,10 +98,12 @@ else
 fi
 
 if [ "$sharded" -eq 1 ]; then
-	# Same round-robin over the same sorted gated set as the unit job's
-	# "Collect and partition test files" step, so coverage shard N measures
-	# exactly the files of unit (ubuntu-latest, N) and a failing file maps
-	# back to one debuggable shard pair. This script intentionally applies
+	# Same round-robin rule over the same sorted gated set as the unit job's
+	# "Collect and partition test files" step. The shard counts differ (unit
+	# 10, coverage 6; decision record "Unit shard count — six to ten" in
+	# docs/ci/merge-queue-policy.md), so coverage shard N is not the file set
+	# of unit (ubuntu-latest, N); the shard manifest below names the files
+	# this shard measured. This script intentionally applies
 	# ONLY the base quarantined-tests.txt — it must never branch on the
 	# runner OS or consult a per-OS quarantine file — because coverage
 	# shards run ubuntu-only; an OS branch here would silently diverge the

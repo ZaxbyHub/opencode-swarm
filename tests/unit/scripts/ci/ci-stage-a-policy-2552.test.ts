@@ -34,16 +34,29 @@ describe('Stage-A policy and six-way CI agreement (issue #2552)', () => {
 	// assertions protect the committed decision record's internal consistency;
 	// they intentionally do not claim to re-prove the historical evidence.
 
-	test('unit keeps six-way matrix and runtime partition denominator', () => {
+	test('unit matrix and runtime denominator agree at ten, per the record that superseded Stage A', () => {
+		// Stage A retained six shards (2026-09). The dated record "Unit shard
+		// count — six to ten" (2026-12-21) superseded it after Windows cells
+		// were cancelled at the 50m ceiling with every test passing. The
+		// matrix, the partition denominator and the unit-passed completeness
+		// check must move together.
 		const unit = extractJob(workflow, 'unit');
+		const unitPassed = extractJob(workflow, 'unit-passed');
 
-		expect(unit).toContain('shard: [1, 2, 3, 4, 5, 6]');
-		expect(unit).toContain('num_shards=6');
+		expect(unit).toContain('shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]');
+		expect(unit).toContain('num_shards=10');
+		expect(unit).not.toMatch(/num_shards=(?!10\b)\d+/);
 		expect(unit).toContain(
 			'awk -v s="$SHARD" -v n="$num_shards" \'(NR - 1) % n == (s - 1)\'',
 		);
-		expect(unit).not.toContain('num_shards=10');
-		expect(unit).not.toContain('shard_count: 10');
+		expect(unitPassed).toContain('--shards 10 ');
+		expect(unitPassed).not.toMatch(/--shards (?!10\b)\d+/);
+		expect(policy).toContain('### Unit shard count — six to ten (2026-12-21)');
+		expect(policy).toContain(
+			'**Decision: raise the `unit` matrix from six shards to ten on every OS.**',
+		);
+		expect(policy).toContain('supersedes the Stage A decision');
+		expect(policy).toContain('the queue branch of that gate is **not met**');
 	});
 
 	test('coverage remains six-way with six-file loops and a fail-closed count', () => {

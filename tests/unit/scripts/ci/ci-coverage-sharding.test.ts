@@ -77,13 +77,16 @@ describe('ci.yml coverage sharding — CI-004 + issue #2341', () => {
 	const EVENT_GUARD =
 		"github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true'";
 
-	test('coverage-shard matrix mirrors the unit job shard list (partition parity)', () => {
-		// The coverage shard matrix must partition the gated test set with the
-		// same shard count as the unit job so coverage shard N measures exactly
-		// the files of unit (ubuntu-latest, N) and failures map to one
-		// debuggable shard pair (issue #2341's partition-parity requirement).
+	test('coverage-shard keeps six shards while unit uses ten (decision record "Unit shard count — six to ten")', () => {
+		// Issue #2341 first paired coverage shard N with unit (ubuntu-latest, N).
+		// The 2026-12-21 record raised the unit matrix to ten shards to clear
+		// Windows cells off the 50m ceiling and kept coverage at six (the
+		// self-hosted pool has its own ceiling record). The pairing is gone;
+		// each coverage shard writes its own manifest of the files it measured.
 		expect(coverageShardJob).toContain('shard: [1, 2, 3, 4, 5, 6]');
-		expect(unitJob).toContain('shard: [1, 2, 3, 4, 5, 6]');
+		expect(coverageShardJob).not.toContain('shard: [1, 2, 3, 4, 5, 6, 7');
+		expect(unitJob).toContain('shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]');
+		expect(unitJob).toContain('num_shards=10');
 	});
 
 	test('coverage shards start after quality instead of waiting for the unit matrix (CI-004)', () => {
@@ -96,10 +99,10 @@ describe('ci.yml coverage sharding — CI-004 + issue #2341', () => {
 	});
 
 	test('coverage shards run ubuntu-only with no OS matrix dimension', () => {
-		// Partition parity with unit (ubuntu-latest, N) only holds because the
-		// coverage script applies the base quarantine list alone; running
-		// coverage shards on macOS/Windows would apply different quarantine
-		// lists and silently diverge the partitions.
+		// The coverage script applies the base quarantine list alone, so it
+		// measures the Ubuntu gated set; running coverage shards on
+		// macOS/Windows would apply different quarantine lists and silently
+		// change the measured set.
 		//
 		// Since #3404 the label may be routed per event (`self-hosted` for
 		// merge_group, `ubuntu-latest` otherwise), so the assertion is on the
@@ -183,8 +186,8 @@ describe('ci.yml coverage sharding — CI-004 + issue #2341', () => {
 		// A dropped shard would silently shrink the measured set and lower the
 		// measured percentage's denominator — the issue's explicit
 		// non-negotiable. The expected-shard loop must appear twice (presence
-		// check + collection) and stay pinned to the same 6 shards as both
-		// matrices.
+		// check + collection) and stay pinned to the coverage-shard matrix's 6
+		// shards.
 		const loops = coverageAggJob.match(/for n in 1 2 3 4 5 6; do/g);
 		expect(loops).not.toBeNull();
 		expect(loops?.length).toBe(2);

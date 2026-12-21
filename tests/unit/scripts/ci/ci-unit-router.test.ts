@@ -24,7 +24,7 @@ import {
 const POOL = 'self-hosted';
 const MAC_POOL_LABELS = ['self-hosted', 'macOS', 'ARM64'];
 const OS_DOMAIN = ['ubuntu-latest', 'macos-latest', 'windows-latest'];
-const SHARDS = [1, 2, 3, 4, 5, 6];
+const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const EVENTS = [
 	'pull_request',
 	'pull_request_target',
@@ -138,7 +138,7 @@ describe('unit router — bounded to macOS shards 1-3 behind the pool switch', (
 				expect(o.value).toEqual(MAC_POOL_LABELS);
 			} else {
 				// Every other cell keeps its own GitHub-hosted matrix label —
-				// including macOS shards 4-6 with the switch on, and every
+				// including macOS shards 4-10 with the switch on, and every
 				// macOS shard with it unset.
 				expect(o.value).toBe(o.os);
 			}
@@ -162,7 +162,7 @@ describe('unit router — bounded to macOS shards 1-3 behind the pool switch', (
 		expect(violationsOf({ exclude: [{ os: 'macos-latest' }] })).toEqual([
 			'matrix keys are exclude,os,shard',
 		]);
-		expect(violationsOf({ shard: [...SHARDS, 7] })).toEqual([
+		expect(violationsOf({ shard: [...SHARDS, 11] })).toEqual([
 			'shard values changed',
 		]);
 		const unapprovedFallback = UNIT_OS_AXIS.replace(

@@ -639,7 +639,7 @@ jobs:
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun run check:retrieval-quality
 
-  # Two-tier CI: on pull_request, run ubuntu-only with 6 shards for fast feedback
+  # Two-tier CI: on pull_request, run ubuntu-only with 10 shards for fast feedback
   # UNLESS the diff touches a platform-sensitive path (issue #1737 FR-013,
   # detect-paths job above), in which case the full 3-OS matrix runs on
   # pull_request too. On merge_group (merge queue), the full 3-OS matrix
@@ -654,7 +654,10 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ (github.event_name == 'merge_group' || needs.detect-paths.outputs.touches-platform-paths == 'true') && fromJSON('["ubuntu-latest","macos-latest","windows-latest"]') || fromJSON('["ubuntu-latest"]') }}
-        shard: [1, 2, 3, 4, 5, 6]
+        # 10 shards since 2026-12-21 (decision record "Unit shard count —
+        # six to ten" in docs/ci/merge-queue-policy.md): Windows cells reached
+        # the 50m ceiling with every test passing. coverage-shard stays at 6.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     # Per-OS routing, bounded and off unless it is switched on. On merge_group,
     # macOS shards 1-3 run on the self-hosted Mac pool ONLY while the effective
     # value of vars.UNIT_MAC_POOL is 'on' (the comparison ignores case): the
@@ -668,7 +671,7 @@ jobs:
     # tests/unit/scripts/ci/ci-self-hosted-routing.test.ts and the router truth
     # table in ci-unit-matrix-router.test.ts). The Linux legs stay hosted
     # because the self-hosted Linux hosts ran these shards at 29-40+ min
-    # against the then 40-minute ceiling. macOS shards 4-6 stay hosted so the pool
+    # against the then 40-minute ceiling. macOS shards 4-10 stay hosted so the pool
     # is never the sole provider of the macOS matrix. The bound of three
     # shards is a conservative starting point for a canary, not a derived
     # limit: the merge-queue ruleset (17809658, read 2026-11-29) builds at
@@ -676,8 +679,8 @@ jobs:
     # measured 9-15 min per shard with four running at once, nine cells (three
     # entries x three shards) put three rounds on some slot, so at least 27
     # and at most 45 minutes elapse if the unit cells have the four slots to
-    # themselves; eighteen cells (all six shards) put five rounds on some slot
-    # (45-75 minutes). The pool also runs its other routed jobs, so real
+    # themselves; eighteen cells (all six shards of the six-shard matrix this
+    # estimate was made for) put five rounds on some slot (45-75 minutes). The pool also runs its other routed jobs, so real
     # elapsed time is longer: these are scheduling estimates, not measurements.
     # The macOS leg was first routed and then pulled back on 2026-10-22 for two
     # causes, since root-caused and closed: the pool Mac had no Node.js (several
@@ -694,8 +697,10 @@ jobs:
     # shards went 4→6 at that point (the gated inventory measured ~4,100
     # files, ~685 per shard, on 2026-10-18 and has grown since). Windows unit cells measured ~19-37 min on 2026-10-18 and
     # 30.8-36.7 min in merge-group run 46318850372, whose fifth cell (shard 5) was
-    # cancelled at the 40m ceiling. The release workflow's wait for a
-    # dispatched ci.yml moves with this number.
+    # cancelled at the 40m ceiling. On 2026-12-21 Windows cells took a P95 of
+    # 49.8 min at six shards and the matrix went 6→10 (decision record "Unit
+    # shard count — six to ten"); this ceiling did not change. The release
+    # workflow's wait for a dispatched ci.yml moves with this number.
     timeout-minutes: 50
     steps:
       # Self-hosted runners persist between jobs; point the temp root at the
@@ -890,7 +895,7 @@ jobs:
           unit_inventory_path=".swarm/repository-validation/unit-inventory.txt"
           check_manifest_target "$unit_inventory_path" || exit 1
           write_manifest_atomically "$tmpdir/gated-tests.txt" "$unit_inventory_path" || exit 1
-          num_shards=6
+          num_shards=10
           awk -v s="$SHARD" -v n="$num_shards" '(NR - 1) % n == (s - 1)' "$tmpdir/gated-tests.txt" > "$tmpdir/shard-tests.txt"
           if [ ! -s "$tmpdir/shard-tests.txt" ]; then
             echo "::error::No test files found for shard ${SHARD}"
@@ -1080,7 +1085,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           UNIT_RESULT: ${{ needs.unit.result }}
         run: |
-          # Merge groups always expand to 18 cells. On pull_request, infer the
+          # Merge groups always expand to 30 cells. On pull_request, infer the
           # actual matrix from the downloaded artifact directories so this gate
           # never assumes platform cells that were not scheduled.
           expected_os="ubuntu-latest"
@@ -1105,14 +1110,14 @@ jobs:
             echo "::error::Unit validation reports are missing after a non-successful unit job"
             exit 1
           fi
-          if ! bun scripts/ci/verify-repository-validation-reports.ts --directory unit-reports --root "$PWD" --surface unit --artifact-prefix repository-validation-unit- --expected-os "$expected_os" --shards 6 --inventory-file unit-inventory.txt; then
+          if ! bun scripts/ci/verify-repository-validation-reports.ts --directory unit-reports --root "$PWD" --surface unit --artifact-prefix repository-validation-unit- --expected-os "$expected_os" --shards 10 --inventory-file unit-inventory.txt; then
             echo "::error::Unit validation report completeness or schema verification failed"
             exit 1
           fi
           if [ "$expected_os" = "ubuntu-latest,macos-latest,windows-latest" ]; then
-            echo "Validated 18 unit validation report cells for the full-platform event."
+            echo "Validated 30 unit validation report cells for the full-platform event."
           else
-            echo "Validated 6 unit validation report cells for the ordinary Ubuntu PR matrix."
+            echo "Validated 10 unit validation report cells for the ordinary Ubuntu PR matrix."
           fi
 
   # Merge-queue-only coverage gate, sharded (issue #2341). The gate used to be
@@ -1121,10 +1126,11 @@ jobs:
   # (measured on the PR #2313 eviction at 2026-08-25T00:35Z: coverage started
   # 9 min after enqueue and succeeded at 47.8 min, leaving the group no margin
   # at any queue position > 1). The shard matrix below partitions the gated set
-  # with the SAME round-robin as the `unit` job ("Collect and partition test
-  # files" step), so coverage shard N measures exactly the files of
-  # unit (ubuntu-latest, N) and a failing file maps back to one debuggable
-  # shard pair. Each shard uploads its merged lcov; the dependent `coverage`
+  # with the same round-robin rule as the `unit` job ("Collect and partition
+  # test files" step) but over 6 shards, not the unit job's 10 (decision record
+  # "Unit shard count — six to ten"), so coverage shard N is no longer the
+  # file set of unit (ubuntu-latest, N); each coverage shard writes its own
+  # manifest of the files it measured. Each shard uploads its merged lcov; the dependent `coverage`
   # aggregator below merges all shard reports and enforces the threshold ONCE,
   # failing closed if any shard report is missing (a dropped shard would
   # otherwise silently shrink the measured set). On pull_request all steps are
