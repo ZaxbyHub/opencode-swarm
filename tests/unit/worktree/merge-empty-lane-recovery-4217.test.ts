@@ -297,6 +297,10 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 			await failFirstMergeBackWithStagedWork(fx);
 			git(fx.lane.worktreePath, 'reset', '--hard');
 			git(fx.lane.worktreePath, 'clean', '-fd');
+			// The hook only creates the initial refusal. Remove it before
+			// retrying an otherwise clean lane: Git runs hooks before it reports
+			// "nothing to commit" on Windows.
+			git(fx.lane.root, 'config', '--unset', 'core.hooksPath');
 
 			expect(
 				await recoverCoderSettlement(fx.lane.root, TASK_ID),
