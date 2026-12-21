@@ -146,7 +146,8 @@
 		},
 		{
 			"includes": [
-				"tests/unit/worktree/merge-lane-loss-resume-moved-tip.test.ts"
+				"tests/unit/worktree/merge-lane-loss-resume-moved-tip.test.ts",
+				"tests/unit/workflow/coder-settlement-recovery-authority-retire.test.ts"
 			],
 			"assist": {
 				"actions": {
