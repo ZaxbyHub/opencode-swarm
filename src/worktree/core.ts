@@ -1551,7 +1551,9 @@ async function verifyLandedTipForRemoval(
 	branchTip: string,
 	expectedTip: string | undefined,
 ): Promise<void> {
-	if (expectedTip === undefined || branchTip === expectedTip) return;
+	// A caller without a recorded landing tip cannot assert that this branch
+	// landed. In that case only target ancestry can justify deleting its ref.
+	if (expectedTip !== undefined && branchTip === expectedTip) return;
 	const targetTip = await requireLandedGitOutput(
 		['rev-parse', '--verify', 'HEAD^{commit}'],
 		projectRoot,
@@ -1725,7 +1727,7 @@ async function removeLandedWorktreeUnderLifecycleLock(
 	if (!branchTip || branchTip !== head.toLowerCase()) {
 		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch ref does not match the checked-out HEAD' };
 	}
-	if (expectedTip && expectedTip !== branchTip) {
+	if (!expectedTip || expectedTip !== branchTip) {
 		try {
 			await verifyLandedTipForRemoval(projectRootReal, branchRef, branchTip, expectedTip);
 		} catch (error) {

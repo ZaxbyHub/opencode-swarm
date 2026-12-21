@@ -3184,7 +3184,7 @@ export async function attemptMergeBackFromDirty(
 			branchName,
 			worktreePath,
 			provenance?.sourceHead,
-			false,
+			true,
 		);
 		if (!laneCheck.clean) {
 			return {

@@ -123,11 +123,22 @@ describe('Lean Turbo landed worktree cleanup', () => {
 
 	test('removes a landed lane only through the strict landed cleanup path', async () => {
 		const remove = LeanTurboRunner._internals.removeWorktree;
+		const mergeBack = LeanTurboRunner._internals.attemptMergeBackFromDirty;
 		const runner = makeRunner(tempDir);
 		const worktreePath = worktreePathFor(tempDir);
 
 		await expect(callCleanup(runner, completedLane())).resolves.toEqual([]);
 
+		expect(mergeBack).toHaveBeenCalledWith(
+			worktreePath,
+			BRANCH_NAME,
+			tempDir,
+			'merge',
+			{
+				commitLanding: true,
+				operationId: `lean:${SESSION_ID}:${LANE_ID}`,
+			},
+		);
 		expect(remove).toHaveBeenCalledWith(
 			worktreePath,
 			tempDir,

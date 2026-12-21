@@ -2000,7 +2000,10 @@ export class LeanTurboRunner {
 							// #2508: Lean merge-back owns a committed-merge cleanup
 							// with no branch retention, so it keeps the committed
 							// landing instead of the new squash-unstaged default.
-							{ commitLanding: true },
+							{
+								commitLanding: true,
+								operationId: `lean:${this._sessionID}:${lr.laneId}`,
+							},
 						);
 					if ('merged' in mergeResult && mergeResult.merged) {
 						// FR-205 SC-134: Remove lane profile at successful merge-back.

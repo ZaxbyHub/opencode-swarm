@@ -7,6 +7,11 @@ import {
 	removeLandedWorktree,
 	resolveWorktreeBaseDir,
 } from '../../../src/worktree/core';
+import {
+	cleanupLaneFixtures4217,
+	createLaneFixture4217,
+	git,
+} from './_merge-empty-lane-4217-helpers';
 
 const ORIGINAL = { ..._internals };
 const roots: string[] = [];
@@ -104,9 +109,28 @@ function installGitStub(
 afterEach(() => {
 	Object.assign(_internals, ORIGINAL);
 	for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+	cleanupLaneFixtures4217();
 });
 
 describe('removeLandedWorktree supplemental safety', () => {
+	test('without a landing tip, real Git preserves an unlanded lane commit', async () => {
+		const lane = createLaneFixture4217('merge', {
+			laneCommit: true,
+			label: 'no-landing-tip',
+			trustedBase: true,
+		});
+		const sourceHead = git(lane.worktreePath, 'rev-parse', 'HEAD');
+		expect(sourceHead).not.toBe(git(lane.root, 'rev-parse', 'HEAD'));
+
+		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
+			branchName: lane.branchName,
+		});
+
+		expect('error' in result).toBe(true);
+		expect(fs.existsSync(lane.worktreePath)).toBe(true);
+		expect(git(lane.root, 'rev-parse', lane.branchName)).toBe(sourceHead);
+	});
+
 	test('refuses ignored source and leaves the registered lane intact', async () => {
 		const projectRoot = path.join(tempRoot(), 'project');
 		fs.mkdirSync(projectRoot, { recursive: true });
