@@ -2487,6 +2487,43 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		disposableFiles = await inspectLandedWorktreeContents(worktreeRoot);
 		disposableParentDirectories =
 			getLandedDisposableParentDirectories(disposableFiles);
+		const swarmRoot = path.join(worktreeRoot, '.swarm');
+		if (fs.existsSync(swarmRoot)) {
+			const swarmStat = fs.lstatSync(swarmRoot);
+			if (swarmStat.isSymbolicLink() || !swarmStat.isDirectory()) {
+				throw new Error(
+					'unrecognized worktree path must be preserved: .swarm',
+				);
+			}
+			const swarmChildren = fs.readdirSync(swarmRoot);
+			if (!swarmChildren.includes('locks')) {
+				throw new Error(
+					'unrecognized worktree directory must be preserved: .swarm',
+				);
+			}
+			const unexpectedSwarmChild = swarmChildren.find(
+				(child) => child !== 'locks',
+			);
+			if (unexpectedSwarmChild) {
+				throw new Error(
+					`unrecognized worktree path must be preserved: .swarm/${unexpectedSwarmChild}`,
+				);
+			}
+			const locksRoot = path.join(swarmRoot, 'locks');
+			const locksStat = fs.lstatSync(locksRoot);
+			if (locksStat.isSymbolicLink() || !locksStat.isDirectory()) {
+				throw new Error(
+					'unrecognized worktree path must be preserved: .swarm/locks',
+				);
+			}
+			const lockChildren = fs.readdirSync(locksRoot);
+			if (lockChildren.length > 0) {
+				throw new Error(
+					`unrecognized worktree path must be preserved: .swarm/locks/${lockChildren[0]}`,
+				);
+			}
+			disposableParentDirectories.push('.swarm', '.swarm/locks');
+		}
 	} catch (error) {
 		return {
 			error:
