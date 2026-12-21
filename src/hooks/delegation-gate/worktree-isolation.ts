@@ -34,6 +34,7 @@ import { resolveGitExecutable } from '../../utils/git-executable.js';
 import * as logger from '../../utils/logger.js';
 import { withTimeout } from '../../utils/timeout.js';
 import type { WorktreeHandle } from '../../worktree';
+import { removeLandedWorktree } from '../../worktree/core';
 import {
 	attemptMergeBackFromDirty,
 	cleanupOrphanedBranches,
@@ -53,6 +54,7 @@ import type {
 	ImmutableMergeRecoveryCoordinates,
 	MergeOperationProvenance,
 } from '../../worktree/merge';
+import { verifyLaneWorktreeForLanding } from '../../worktree/merge';
 import {
 	SOURCE_WORKTREE_GONE_STAGE,
 	SOURCE_WORKTREE_UNCERTAIN_STAGE,
@@ -261,6 +263,8 @@ export interface StandardWorktreeMergedSettlement {
 	skippedReprovisioned?: boolean;
 	/** #3888: cleanup skipped — ownership inventory unreadable (retryable). */
 	skippedOwnershipUncertain?: boolean;
+	/** The merge landed, but strict worktree or branch cleanup needs a retry. */
+	landedCleanupPending?: boolean;
 }
 
 export interface StandardWorktreePartialSettlement {
@@ -598,6 +602,8 @@ interface CleanupStandardWorktreeResult {
 	 * NOT mark cleanup complete — own tracking entries are retained for retry.
 	 */
 	skippedOwnershipUncertain?: boolean;
+	/** Verified landing is retained while strict removal or ref deletion is retried. */
+	landedCleanupPending?: boolean;
 }
 
 /**
@@ -3010,7 +3016,13 @@ export async function cleanupStandardWorktreeForCallId(
 	 * branch is the recovery backup until the user commits (serves the
 	 * #1970 data-loss class one level down).
 	 */
-	options?: { retainBranch?: boolean },
+	options?: {
+		retainBranch?: boolean;
+		/** Set only after a verified merge or from a COMMITTED settlement WAL. */
+		landed?: true;
+		/** Source tip recorded by the verified merge or COMMITTED WAL. */
+		expectedTip?: string;
+	},
 ): Promise<CleanupStandardWorktreeResult> {
 	// Look in standardWorktreeByCallID first (active dispatch).
 	const dispatch = standardWorktreeByCallID.get(callID);
@@ -3177,7 +3189,7 @@ export async function cleanupStandardWorktreeForCallId(
 					error?: string;
 			  }
 			| undefined;
-		if (reason === 'denied' || reason === 'cancelled') {
+		if (!options?.landed && (reason === 'denied' || reason === 'cancelled')) {
 			try {
 				preserveResult = await _internals.preserveDirtyWorktreeForCallId(
 					callID,
@@ -3244,6 +3256,49 @@ export async function cleanupStandardWorktreeForCallId(
 			};
 		}
 
+		if (options?.landed) {
+			// A landed lane uses a separate strict boundary. The cleanup reason can
+			// be 'cancelled' on a COMMITTED WAL retry; it is never landing proof.
+			closeProjectDb(worktreePath);
+			let failure: string | undefined;
+			try {
+				const result = await _internals.removeLandedWorktree(
+					worktreePath,
+					directory,
+					{
+						branchName,
+						expectedTip: options.expectedTip,
+						worktreeDir: worktree_dir,
+						retainBranch: options.retainBranch,
+					},
+				);
+				if ('error' in result) failure = result.error;
+			} catch (error) {
+				failure = error instanceof Error ? error.message : String(error);
+			}
+			if (failure) {
+				const session = ensureAgentSession(parentSessionID);
+				pushAdvisory(
+					session,
+					`STANDARD_WORKTREE_LANDED_CLEANUP_PENDING: dispatch ${callID} landed, but strict cleanup refused (${failure}); worktree=${worktreePath}; branch=${branchName}. Retry the committed settlement.`,
+				);
+				return {
+					removedWorktree: false,
+					cleanedBranch: false,
+					preservedRecoveryLane: false,
+					landedCleanupPending: true,
+				};
+			}
+			standardWorktreeByCallID.delete(callID);
+			awaitingMergeByCallID.delete(callID);
+			return {
+				removedWorktree: true,
+				cleanedBranch: !options.retainBranch,
+				preservedRecoveryLane: false,
+			};
+		}
+
+		// Unlanded denied/cancelled cleanup retains its existing preservation path.
 		// Remove the worktree directory.
 		let removedWorktree = false;
 		try {
@@ -3293,13 +3348,10 @@ export async function cleanupStandardWorktreeForCallId(
 			);
 		}
 
-		// BRANCH DELETION: on every dispatch outcome unless #2508 branch
-		// retention is active (squash-unstaged landing — the branch is the
-		// recovery backup for unstaged bytes).
-		// The branch is deleted on success (merge-back completed cleanly), denied
-		// (orchestrator denied the dispatch), and cancelled (user/system cancelled).
-		// Branch deletion is safe in all non-retained cases — the user's work is
-		// preserved in the commit history via the lane branch reflog until GC.
+		// Unlanded denied/cancelled teardown retains the historical branch path.
+		// Landed cleanup above uses verified checkout removal and an atomic
+		// compare-and-delete of the proven lane ref instead. A reflog does not
+		// make unconditional branch deletion a safe preservation strategy.
 		let cleanedBranch = false;
 		if (options?.retainBranch) {
 			const retainedSession = ensureAgentSession(parentSessionID);
@@ -3585,6 +3637,19 @@ export async function finishStandardWorktreeDispatch(
 				branchName: dispatch.handle.branchName,
 				strategy: coordinates.strategy,
 			};
+			const laneSafety = await verifyLaneWorktreeForLanding(
+				directory,
+				dispatch.handle.worktreePath,
+				dispatch.handle.branchName,
+				coordinates.sourceHeadOid,
+			);
+			if (!laneSafety.safe) {
+				return {
+					failed: true as const,
+					stage: 'merge',
+					message: `Claimed recovery lane is not safe to land: ${laneSafety.message}`,
+				};
+			}
 			if (settlement.onBeforeMerge) {
 				await settlement.onBeforeMerge(provenance);
 			}
@@ -3723,8 +3788,13 @@ export async function finishStandardWorktreeDispatch(
 				dispatch.worktree_dir,
 				{
 					retainBranch: mergeResult.strategy === 'squash-unstaged',
+					landed: true,
+					expectedTip: mergeResult.provenance?.sourceHead,
 				},
 			);
+			if (cleanupResult.landedCleanupPending) {
+				mergedSettlement.landedCleanupPending = true;
+			}
 			if (cleanupResult.skippedOwnershipUncertain) {
 				mergedSettlement.skippedOwnershipUncertain = true;
 			}
@@ -3787,7 +3857,8 @@ export async function finishStandardWorktreeDispatch(
 			// Best-effort — non-fatal if removal fails (e.g. file already gone).
 			if (
 				!cleanupResult.skippedReprovisioned &&
-				!cleanupResult.skippedOwnershipUncertain
+				!cleanupResult.skippedOwnershipUncertain &&
+				!cleanupResult.landedCleanupPending
 			) {
 				try {
 					const { removeLaneProfileFromDiskReal } = await import(
@@ -4008,7 +4079,8 @@ export async function finishStandardWorktreeDispatch(
 	// cleanupStandardWorktreeForCallId was never called (e.g., early throw).
 	if (
 		resolvedCallID &&
-		!(result.outcome === 'merged' && result.skippedOwnershipUncertain)
+		!(result.outcome === 'merged' &&
+			(result.skippedOwnershipUncertain || result.landedCleanupPending))
 	) {
 		awaitingMergeByCallID.delete(resolvedCallID);
 	}
@@ -4083,6 +4155,7 @@ export const _internals = {
 	epicCommitLandingFor,
 	provisionWorktree,
 	removeWorktree,
+	removeLandedWorktree,
 	attemptMergeBackFromDirty,
 	recoverMergeBackFromImmutableCoordinates,
 	postMergeCleanup,

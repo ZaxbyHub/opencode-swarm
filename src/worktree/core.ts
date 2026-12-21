@@ -1120,6 +1120,745 @@ export async function removeWorktree(
 	}
 }
 
+export interface LandedWorktreeRemovalOptions {
+	branchName: string;
+	expectedTip?: string;
+	worktreeDir?: string;
+	retainBranch?: boolean;
+}
+
+interface LandedWorktreeRecord {
+	path: string;
+	head?: string;
+	branch?: string;
+}
+
+interface LandedDisposableFile {
+	relativePath: string;
+	absPath: string;
+	stat: fs.Stats;
+}
+
+/**
+ * Remove a lane after its merge has been verified. This path deliberately
+ * does not share removeWorktree's force fallback or residual-directory cleanup:
+ * every file Git could discard is inventoried first and the checkout is
+ * revalidated after selectively deleting recognized runtime/generated files.
+ */
+export async function removeLandedWorktree(
+	worktreePath: string,
+	projectRoot: string,
+	options: LandedWorktreeRemovalOptions,
+): Promise<RemoveSuccess | RemoveFailure> {
+	try {
+		return await _internals.withSettlementArtifactLifecycle(
+			projectRoot,
+			async () => {
+				await _internals.assertSettlementArtifactsRemovable(projectRoot, {
+					path: worktreePath,
+					branch: options.branchName,
+				});
+				return removeLandedWorktreeUnderLifecycleLock(
+					worktreePath,
+					projectRoot,
+					options,
+				);
+			},
+		);
+	} catch (error) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+				(error instanceof Error ? error.message : String(error)),
+		};
+	}
+}
+
+function normalizeLandedPathKey(candidate: string): string {
+	const resolved = path.resolve(candidate).replace(/\\/g, '/');
+	return _internals.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isLandedPathInsideBase(target: string, base: string): boolean {
+	const targetKey = normalizeLandedPathKey(target);
+	const baseKey = normalizeLandedPathKey(base);
+	const relative = path.posix.relative(baseKey, targetKey);
+	return relative.length > 0 && relative !== '..' && !relative.startsWith('../') && !path.posix.isAbsolute(relative);
+}
+
+function isTrustedLandedWorktreePath(
+	worktreePath: string,
+	projectRoot: string,
+	worktreeDir?: string,
+): boolean {
+	if (!path.isAbsolute(worktreePath)) return false;
+	const target = path.resolve(worktreePath);
+	let comparisonTarget = target;
+	try {
+		comparisonTarget = fs.realpathSync(target);
+	} catch {
+		// Retry after a successful earlier removal: the path itself is absent,
+		// so containment is established lexically against the configured base.
+	}
+	const bases = [
+		resolveWorktreeBaseDir(projectRoot),
+		...(worktreeDir ? [resolveWorktreeBaseDir(projectRoot, worktreeDir)] : []),
+	];
+	return bases.some((base) => {
+		let comparisonBase = base;
+		try {
+			comparisonBase = fs.realpathSync(base);
+		} catch {
+			// A base may not exist in an idempotent retry after removal.
+		}
+		return isLandedPathInsideBase(comparisonTarget, comparisonBase);
+	});
+}
+
+function parseLandedWorktreeList(output: string): LandedWorktreeRecord[] {
+	const records: LandedWorktreeRecord[] = [];
+	let current: LandedWorktreeRecord = { path: '' };
+	const finish = () => {
+		if (!current.path) {
+			current = { path: '' };
+			return;
+		}
+		if (current.branch && !current.head) {
+			throw new Error('registered worktree record is missing its HEAD');
+		}
+		records.push(current);
+		current = { path: '' };
+	};
+	for (const rawLine of output.split(/\r?\n/)) {
+		const line = rawLine.trimEnd();
+		if (!line) {
+			finish();
+		} else if (line.startsWith('worktree ')) {
+			if (current.path) finish();
+			current.path = line.slice('worktree '.length);
+		} else if (line.startsWith('HEAD ')) {
+			current.head = line.slice('HEAD '.length).toLowerCase();
+		} else if (line.startsWith('branch ')) {
+			current.branch = line.slice('branch '.length);
+		}
+	}
+	finish();
+	return records;
+}
+
+async function requireLandedGitOutput(
+	args: string[],
+	cwd: string,
+	label: string,
+): Promise<string> {
+	const result = await runLandedGit(args, cwd);
+	if (result.exitCode !== 0) {
+		throw new Error(
+			label + ': ' + (result.stderr.trim() || result.stdout.trim() || 'git exited ' + result.exitCode),
+		);
+	}
+	return result.stdout.trim();
+}
+
+async function requireLandedGitRawOutput(
+	args: string[],
+	cwd: string,
+	label: string,
+): Promise<string> {
+	const result = await runLandedGit(args, cwd);
+	if (result.exitCode !== 0) {
+		throw new Error(
+			label + ': ' + (result.stderr.trim() || result.stdout.trim() || 'git exited ' + result.exitCode),
+		);
+	}
+	return result.stdout;
+}
+
+const LANDED_GIT_STDOUT_LIMIT_BYTES = 4 * 1024 * 1024;
+const LANDED_GIT_STDERR_LIMIT_BYTES = 64 * 1024;
+const LANDED_WORKTREE_PATH_LIMIT = 5000;
+
+async function readLandedGitStreamBounded(
+	stream: ReadableStream<Uint8Array>,
+	limitBytes: number,
+): Promise<string> {
+	const reader = stream.getReader();
+	const chunks: Uint8Array[] = [];
+	let totalBytes = 0;
+	try {
+		while (true) {
+			const next = await reader.read();
+			if (next.done) break;
+			totalBytes += next.value.byteLength;
+			if (totalBytes > limitBytes) {
+				await reader.cancel();
+				throw new Error('git output exceeded the landed cleanup inspection limit');
+			}
+			chunks.push(next.value);
+		}
+	} finally {
+		reader.releaseLock();
+	}
+	const bytes = new Uint8Array(totalBytes);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+}
+
+async function runLandedGit(
+	args: string[],
+	cwd: string,
+): Promise<GitResult> {
+	let proc: ReturnType<typeof _internals.bunSpawn>;
+	try {
+		proc = _internals.bunSpawn([_internals.resolveGitExecutable(), ...args], {
+			cwd,
+			timeout: WORKTREE_TIMEOUT_MS,
+			stdin: 'ignore' as const,
+			stdout: 'pipe' as const,
+			stderr: 'pipe' as const,
+			env: { ...process.env, LC_ALL: 'C' },
+		});
+	} catch (error) {
+		throw new Error('git could not start for landed cleanup: ' + (error instanceof Error ? error.message : String(error)));
+	}
+	const stdoutTask = readLandedGitStreamBounded(
+		proc.stdout as ReadableStream<Uint8Array>,
+		LANDED_GIT_STDOUT_LIMIT_BYTES,
+	);
+	const stderrTask = readLandedGitStreamBounded(
+		proc.stderr as ReadableStream<Uint8Array>,
+		LANDED_GIT_STDERR_LIMIT_BYTES,
+	);
+	try {
+		const [stdout, stderr, exitCode] = await Promise.all([
+			stdoutTask,
+			stderrTask,
+			proc.exited,
+		]);
+		return { stdout, stderr, exitCode };
+	} catch (error) {
+		try {
+			proc.kill();
+		} catch {
+			// The process may have exited while its bounded streams were settling.
+		}
+		await Promise.allSettled([stdoutTask, stderrTask, proc.exited]);
+		throw error;
+	} finally {
+		try {
+			proc.kill();
+		} catch {
+			// best-effort; the process normally exited above
+		}
+	}
+}
+
+async function readLandedBranchTip(
+	projectRoot: string,
+	branchRef: string,
+): Promise<string | undefined> {
+	const result = await runLandedGit(
+		['rev-parse', '--verify', '--quiet', branchRef + '^{commit}'],
+		projectRoot,
+	);
+	if (result.exitCode === 1) return undefined;
+	if (result.exitCode !== 0) {
+		throw new Error(
+			'cannot inspect branch ref: ' + (result.stderr.trim() || result.stdout.trim() || 'git exited ' + result.exitCode),
+		);
+	}
+	const tip = result.stdout.trim().toLowerCase();
+	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip)) {
+		throw new Error('branch ref returned an invalid object id');
+	}
+	return tip;
+}
+
+function sameLandedPath(left: string, right: string): boolean {
+	return normalizeLandedPathKey(left) === normalizeLandedPathKey(right);
+}
+
+function getLandedWorktreeRecordPath(record: LandedWorktreeRecord): string {
+	if (!path.isAbsolute(record.path)) {
+		throw new Error('git returned a non-absolute registered worktree path');
+	}
+	let resolved = path.resolve(record.path);
+	try {
+		resolved = fs.realpathSync(resolved);
+	} catch {
+		// A prunable worktree can have no directory; lexical identity still lets
+		// us distinguish it from an absent, already-removed lane.
+	}
+	return resolved;
+}
+
+function getLandedWorktreeRecordsForPath(
+	records: LandedWorktreeRecord[],
+	worktreePath: string,
+): LandedWorktreeRecord[] {
+	return records.filter((record) =>
+		sameLandedPath(getLandedWorktreeRecordPath(record), worktreePath),
+	);
+}
+
+function getLandedBranchOwners(
+	records: LandedWorktreeRecord[],
+	branchRef: string,
+): LandedWorktreeRecord[] {
+	return records.filter((record) => record.branch === branchRef);
+}
+
+function normalizeLandedRelativePath(candidate: string): string {
+	if (!candidate || candidate.includes('\uFFFD')) {
+		throw new Error('Git returned an empty or undecodable untracked path');
+	}
+	if (/[\r\n]/.test(candidate)) {
+		throw new Error('Git returned an ambiguous untracked path');
+	}
+	const normalized = candidate.replace(/\\/g, '/');
+	if (
+		normalized.startsWith('/') ||
+		/^[A-Za-z]:/.test(normalized) ||
+		normalized.split('/').some((segment) => !segment || segment === '.' || segment === '..')
+	) {
+		throw new Error('Git returned an unsafe untracked path');
+	}
+	return normalized;
+}
+
+function isCredentialLikeLandedPath(relativePath: string): boolean {
+	return relativePath.split('/').some((segment) => {
+		const name = segment.toLowerCase();
+		return (
+			name === '.env' ||
+			name.startsWith('.env.') ||
+			/(?:credential|secret|token|private[-_.]?key|id_rsa|id_ed25519)/i.test(name) ||
+			/\.(?:pem|key|p12|pfx)$/i.test(name)
+		);
+	});
+}
+
+function parseLandedNulPaths(output: string): string[] {
+	if (output.length === 0) return [];
+	if (!output.endsWith('\u0000')) {
+		throw new Error('Git returned a malformed NUL-delimited untracked path list');
+	}
+	const entries = output.slice(0, -1).split('\u0000');
+	if (entries.length > LANDED_WORKTREE_PATH_LIMIT) {
+		throw new Error('untracked worktree inventory exceeds the landed cleanup limit');
+	}
+	for (const entry of entries) {
+		if (!entry || entry.endsWith('/')) {
+			throw new Error('Git returned an empty path or an ignored directory instead of a file inventory');
+		}
+	}
+	return entries;
+}
+
+function isLandedPathDisposable(relativePath: string): boolean {
+	if (isCredentialLikeLandedPath(relativePath)) return false;
+	if (relativePath === '.swarm' || relativePath.startsWith('.swarm/')) return true;
+	// Only these exact repository-root output directories are recognized as
+	// generated. A suffix match such as src/debug.log is user work and stays.
+	return [
+		'dist',
+		'build',
+		'.turbo',
+		'coverage',
+		'node_modules/.cache',
+	].some((root) => relativePath === root || relativePath.startsWith(root + '/'));
+}
+
+function getLandedDisposableFile(
+	worktreeRoot: string,
+	relativePath: string,
+): LandedDisposableFile {
+	const normalized = normalizeLandedRelativePath(relativePath);
+	if (!isLandedPathDisposable(normalized)) {
+		throw new Error('untracked source or credential must be preserved: ' + normalized);
+	}
+	const segments = normalized.split('/');
+	let parent = worktreeRoot;
+	for (const segment of segments.slice(0, -1)) {
+		parent = path.join(parent, segment);
+		const parentStat = fs.lstatSync(parent);
+		if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
+			throw new Error('untracked path traverses a non-directory or symlink: ' + normalized);
+		}
+	}
+	const absPath = path.join(worktreeRoot, ...segments);
+	const relativeFromRoot = path.relative(worktreeRoot, absPath);
+	if (relativeFromRoot.startsWith('..') || path.isAbsolute(relativeFromRoot)) {
+		throw new Error('untracked path escaped the worktree: ' + normalized);
+	}
+	const stat = fs.lstatSync(absPath);
+	if (stat.isSymbolicLink() || !stat.isFile()) {
+		throw new Error('untracked path is not a direct regular file: ' + normalized);
+	}
+	return { relativePath: normalized, absPath, stat };
+}
+
+function sameLandedFileStat(left: fs.Stats, right: fs.Stats): boolean {
+	return (
+		left.dev === right.dev &&
+		left.ino === right.ino &&
+		left.mode === right.mode &&
+		left.size === right.size &&
+		left.mtimeMs === right.mtimeMs
+	);
+}
+
+async function inspectLandedWorktreeContents(
+	worktreeRoot: string,
+): Promise<LandedDisposableFile[]> {
+	const tracked = await runLandedGit(
+		['status', '--porcelain=v1', '-z', '--untracked-files=no'],
+		worktreeRoot,
+	);
+	if (tracked.exitCode !== 0) {
+		throw new Error('cannot inspect tracked worktree changes: ' + (tracked.stderr.trim() || 'git exited ' + tracked.exitCode));
+	}
+	if (tracked.stdout.length > 0) {
+		throw new Error('tracked or staged worktree changes must be preserved');
+	}
+	const untracked = await requireLandedGitRawOutput(
+		['ls-files', '--others', '--exclude-standard', '-z'],
+		worktreeRoot,
+		'cannot inspect non-ignored untracked paths',
+	);
+	const ignored = await requireLandedGitRawOutput(
+		['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
+		worktreeRoot,
+		'cannot inspect ignored untracked paths',
+	);
+	const paths = new Set([
+		...parseLandedNulPaths(untracked),
+		...parseLandedNulPaths(ignored),
+	]);
+	if (paths.size > LANDED_WORKTREE_PATH_LIMIT) {
+		throw new Error('untracked worktree inventory exceeds the landed cleanup limit');
+	}
+	return [...paths].map((relativePath) => getLandedDisposableFile(worktreeRoot, relativePath));
+}
+
+async function verifyLandedTipForRemoval(
+	projectRoot: string,
+	branchRef: string,
+	branchTip: string,
+	expectedTip: string | undefined,
+): Promise<void> {
+	if (expectedTip === undefined || branchTip === expectedTip) return;
+	const targetTip = await requireLandedGitOutput(
+		['rev-parse', '--verify', 'HEAD^{commit}'],
+		projectRoot,
+		'cannot inspect the target commit for moved-tip verification',
+	);
+	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(targetTip)) {
+		throw new Error('target returned an invalid object id');
+	}
+	const ancestor = await runLandedGit(['merge-base', '--is-ancestor', branchTip, targetTip], projectRoot);
+	if (ancestor.exitCode !== 0) {
+		throw new Error(
+			ancestor.exitCode === 1
+				? 'branch tip moved after landing and is not contained in the target commit'
+				: 'cannot verify moved branch tip against the target commit',
+		);
+	}
+	if (!branchRef.startsWith('refs/heads/')) {
+		throw new Error('branch ref is not a local branch');
+	}
+}
+
+async function compareAndDeleteLandedBranch(
+	projectRoot: string,
+	branchRef: string,
+	branchTip: string,
+): Promise<void> {
+	const deleted = await runLandedGit(
+		['update-ref', '-d', branchRef, branchTip],
+		projectRoot,
+	);
+	if (deleted.exitCode !== 0) {
+		throw new Error(
+			'branch ref changed or could not be compare-deleted: ' +
+			(deleted.stderr.trim() || deleted.stdout.trim() || 'git exited ' + deleted.exitCode),
+		);
+	}
+	const remaining = await readLandedBranchTip(projectRoot, branchRef);
+	if (remaining) {
+		throw new Error('branch ref still exists after compare-delete');
+	}
+}
+
+async function removeLandedWorktreeUnderLifecycleLock(
+	worktreePath: string,
+	projectRoot: string,
+	options: LandedWorktreeRemovalOptions,
+): Promise<RemoveSuccess | RemoveFailure> {
+	const branchName = options.branchName;
+	const branchRef = 'refs/heads/' + branchName;
+	const expectedTip = options.expectedTip?.toLowerCase();
+	const retainBranch = options.retainBranch === true;
+	if (
+		!branchName ||
+		branchName.startsWith('refs/') ||
+		(options.expectedTip !== undefined && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(options.expectedTip))
+	) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch identity or expected tip is invalid' };
+	}
+	const checkRef = await runLandedGit(['check-ref-format', '--branch', branchName], projectRoot);
+	if (checkRef.exitCode !== 0) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch name is not a valid local branch' };
+	}
+	if (!isTrustedLandedWorktreePath(worktreePath, projectRoot, options.worktreeDir)) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: worktree path is outside the trusted swarm worktree base' };
+	}
+	const projectRootReal = fs.realpathSync(path.resolve(projectRoot));
+	const repoTop = await requireLandedGitOutput(
+		['rev-parse', '--show-toplevel'],
+		projectRootReal,
+		'cannot verify project repository root',
+	);
+	if (!sameLandedPath(fs.realpathSync(repoTop), projectRootReal)) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: projectRoot is not the repository root' };
+	}
+
+	const requestedPath = path.resolve(worktreePath);
+	let pathExists = false;
+	try {
+		const requestedStat = fs.lstatSync(requestedPath);
+		if (requestedStat.isSymbolicLink() || !requestedStat.isDirectory()) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: worktree path is not a direct directory' };
+		}
+		pathExists = true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+			return {
+				error:
+					'LANDED_WORKTREE_REMOVAL_REFUSED: cannot inspect worktree path: ' +
+					(error instanceof Error ? error.message : String(error)),
+			};
+		}
+	}
+	const records = parseLandedWorktreeList(
+		await requireLandedGitOutput(
+			['worktree', 'list', '--porcelain'],
+			projectRootReal,
+			'cannot inspect registered worktrees',
+		),
+	);
+	const pathRecords = getLandedWorktreeRecordsForPath(records, requestedPath);
+	const branchOwners = getLandedBranchOwners(records, branchRef);
+	if (!pathExists) {
+		if (pathRecords.length > 0) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: absent worktree still has a registered Git entry' };
+		}
+		if (branchOwners.length > 0) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch is claimed by another registered worktree' };
+		}
+		if (!expectedTip) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: missing worktree has no expected tip proof' };
+		}
+		const currentTip = await readLandedBranchTip(projectRootReal, branchRef);
+		if (retainBranch) {
+			if (currentTip !== expectedTip) {
+				return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: retained branch is absent or no longer matches the expected tip' };
+			}
+			_internals.clearLiveLaneOwner(projectRootReal, requestedPath);
+			return { success: true };
+		}
+		if (currentTip) {
+			try {
+				await verifyLandedTipForRemoval(projectRootReal, branchRef, currentTip, expectedTip);
+				await compareAndDeleteLandedBranch(projectRootReal, branchRef, currentTip);
+			} catch (error) {
+				return {
+					error:
+						'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+						(error instanceof Error ? error.message : String(error)),
+				};
+			}
+		}
+		_internals.clearLiveLaneOwner(projectRootReal, requestedPath);
+		return { success: true };
+	}
+	if (pathRecords.length !== 1) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: path is not exactly one registered worktree' };
+	}
+	const registeredPath = getLandedWorktreeRecordPath(pathRecords[0]);
+	const worktreeRoot = fs.realpathSync(requestedPath);
+	if (!sameLandedPath(registeredPath, worktreeRoot)) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: registered and physical worktree paths differ' };
+	}
+	if (branchOwners.length !== 1 || branchOwners[0] !== pathRecords[0]) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch is missing, duplicated, or claimed by another worktree' };
+	}
+	const worktreeTop = await requireLandedGitOutput(
+		['rev-parse', '--show-toplevel'],
+		worktreeRoot,
+		'cannot verify the actual worktree checkout',
+	);
+	if (!sameLandedPath(fs.realpathSync(worktreeTop), worktreeRoot)) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: Git checkout root differs from the requested worktree' };
+	}
+	const checkoutBranch = await requireLandedGitOutput(
+		['symbolic-ref', '--quiet', '--short', 'HEAD'],
+		worktreeRoot,
+		'worktree is detached or its checked-out branch cannot be verified',
+	);
+	if (checkoutBranch !== branchName || pathRecords[0].branch !== branchRef) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: registered branch differs from the requested lane branch' };
+	}
+	const head = await requireLandedGitOutput(
+		['rev-parse', '--verify', 'HEAD^{commit}'],
+		worktreeRoot,
+		'cannot verify lane HEAD',
+	);
+	if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(head) || pathRecords[0].head !== head.toLowerCase()) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: registered worktree HEAD does not match the checkout' };
+	}
+	const branchTip = await readLandedBranchTip(projectRootReal, branchRef);
+	if (!branchTip || branchTip !== head.toLowerCase()) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch ref does not match the checked-out HEAD' };
+	}
+	if (expectedTip && expectedTip !== branchTip) {
+		try {
+			await verifyLandedTipForRemoval(projectRootReal, branchRef, branchTip, expectedTip);
+		} catch (error) {
+			return {
+				error:
+					'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+					(error instanceof Error ? error.message : String(error)),
+			};
+		}
+	}
+
+	let disposableFiles: LandedDisposableFile[];
+	try {
+		disposableFiles = await inspectLandedWorktreeContents(worktreeRoot);
+	} catch (error) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+				(error instanceof Error ? error.message : String(error)),
+		};
+	}
+	for (const file of disposableFiles) {
+		try {
+			const current = fs.lstatSync(file.absPath);
+			if (!sameLandedFileStat(file.stat, current) || current.isSymbolicLink() || !current.isFile()) {
+				return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: disposable path changed during cleanup: ' + file.relativePath };
+			}
+			fs.unlinkSync(file.absPath);
+		} catch (error) {
+			return {
+				error:
+					'LANDED_WORKTREE_REMOVAL_REFUSED: cannot selectively remove ' +
+					file.relativePath +
+					': ' +
+					(error instanceof Error ? error.message : String(error)),
+			};
+		}
+	}
+
+	try {
+		const refreshedRecords = parseLandedWorktreeList(
+			await requireLandedGitOutput(
+				['worktree', 'list', '--porcelain'],
+				projectRootReal,
+				'cannot recheck registered worktrees after selective cleanup',
+			),
+		);
+		const refreshedPathRecords = getLandedWorktreeRecordsForPath(refreshedRecords, requestedPath);
+		const refreshedOwners = getLandedBranchOwners(refreshedRecords, branchRef);
+		if (
+			refreshedPathRecords.length !== 1 ||
+			refreshedPathRecords[0].branch !== branchRef ||
+			refreshedOwners.length !== 1 ||
+			refreshedOwners[0] !== refreshedPathRecords[0]
+		) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: worktree or branch ownership changed during cleanup' };
+		}
+		const refreshedHead = await requireLandedGitOutput(
+			['rev-parse', '--verify', 'HEAD^{commit}'],
+			worktreeRoot,
+			'cannot recheck lane HEAD after selective cleanup',
+		);
+		const refreshedBranch = await requireLandedGitOutput(
+			['symbolic-ref', '--quiet', '--short', 'HEAD'],
+			worktreeRoot,
+			'cannot recheck lane branch after selective cleanup',
+		);
+		const refreshedTip = await readLandedBranchTip(projectRootReal, branchRef);
+		if (
+			refreshedHead.toLowerCase() !== branchTip ||
+			refreshedPathRecords[0].head !== branchTip ||
+			refreshedBranch !== branchName ||
+			refreshedTip !== branchTip
+		) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: lane branch or HEAD changed during cleanup' };
+		}
+		const remainingFiles = await inspectLandedWorktreeContents(worktreeRoot);
+		if (remainingFiles.length > 0) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: untracked paths appeared during selective cleanup' };
+		}
+	} catch (error) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+				(error instanceof Error ? error.message : String(error)),
+		};
+	}
+
+	const removed = await runLandedGit(['worktree', 'remove', requestedPath], projectRootReal);
+	if (removed.exitCode !== 0) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: non-force git worktree removal failed: ' +
+				(removed.stderr.trim() || removed.stdout.trim() || 'git exited ' + removed.exitCode),
+		};
+	}
+	const recordsAfterRemoval = parseLandedWorktreeList(
+		await requireLandedGitOutput(
+			['worktree', 'list', '--porcelain'],
+			projectRootReal,
+			'cannot verify Git worktree removal',
+		),
+	);
+	if (
+		fs.existsSync(requestedPath) ||
+		getLandedWorktreeRecordsForPath(recordsAfterRemoval, requestedPath).length > 0
+	) {
+		return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: Git removal left a registered or residual worktree path' };
+	}
+	_internals.clearLiveLaneOwner(projectRootReal, requestedPath);
+	if (!retainBranch) {
+		const ownersAfterRemoval = getLandedBranchOwners(recordsAfterRemoval, branchRef);
+		if (ownersAfterRemoval.length > 0) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch became claimed after worktree removal' };
+		}
+		const tipAfterRemoval = await readLandedBranchTip(projectRootReal, branchRef);
+		if (!tipAfterRemoval) {
+			return { error: 'LANDED_WORKTREE_REMOVAL_REFUSED: branch ref disappeared before compare-delete' };
+		}
+		try {
+			await verifyLandedTipForRemoval(projectRootReal, branchRef, tipAfterRemoval, expectedTip);
+			await compareAndDeleteLandedBranch(projectRootReal, branchRef, tipAfterRemoval);
+		} catch (error) {
+			return {
+				error:
+					'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+					(error instanceof Error ? error.message : String(error)),
+			};
+		}
+	}
+	return { success: true };
+}
+
 const WINDOWS_LOCK_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
 
 function isWindowsLockErrno(error: unknown): boolean {
@@ -1469,32 +2208,45 @@ export async function cleanUntrackedFiles(
 ): Promise<CleanSuccess | CleanFailure> {
 	// --- Dry-run safety gate ---
 	const dryRun = await runGit(['clean', '-fdn'], worktreePath);
+	if (dryRun.spawnFailure !== undefined || dryRun.exitCode !== 0) {
+		const detail =
+			dryRun.stderr.trim() ||
+			dryRun.stdout.trim() ||
+			`git clean dry run exited ${dryRun.exitCode}`;
+		return {
+			cleaned: false,
+			error: `git clean dry run failed; refusing to clean: ${detail}`,
+		};
+	}
 
-	if (dryRun.exitCode === 0) {
-		const candidates = dryRun.stdout
-			.trim()
-			.split('\n')
-			.map((line) => {
-				// git clean -fdn output: "Would remove <path>"
-				const match = line.match(/^Would remove (.+)$/);
-				return match ? match[1].trim() : '';
-			})
-			.filter((p) => p.length > 0);
-
-		const unsafePaths = candidates.filter((p) => !isSafeToClean(p));
-
-		if (unsafePaths.length > 0) {
-			advisoryWarn(
-				`[swarm:cleanUntrackedFiles] Skipping clean — untracked source files detected: ${unsafePaths.join(', ')}`,
-			);
+	const dryRunLines = dryRun.stdout.split(/\r?\n/).filter((line) => line.length > 0);
+	const candidates: string[] = [];
+	for (const line of dryRunLines) {
+		// git clean -fdn output: "Would remove <path>". Any other non-empty
+		// output is ambiguous (including quoted or newline-containing paths),
+		// so do not let a partial parse authorize the destructive command.
+		const match = /^Would remove (.+)$/.exec(line);
+		if (!match) {
 			return {
 				cleaned: false,
-				error:
-					'untracked source files detected — skipping clean to prevent data loss',
+				error: 'git clean dry run returned malformed output; refusing to clean',
 			};
 		}
+		candidates.push(match[1]);
 	}
-	// If the dry-run fails we cannot verify; fail-open and proceed.
+
+	const unsafePaths = candidates.filter((p) => !isSafeToClean(p));
+
+	if (unsafePaths.length > 0) {
+		advisoryWarn(
+			`[swarm:cleanUntrackedFiles] Skipping clean — untracked source files detected: ${unsafePaths.join(', ')}`,
+		);
+		return {
+			cleaned: false,
+			error:
+				'untracked source files detected — skipping clean to prevent data loss',
+		};
+	}
 
 	const result = await runGit(['clean', '-fd'], worktreePath);
 

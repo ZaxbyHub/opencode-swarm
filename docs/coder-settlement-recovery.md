@@ -258,6 +258,27 @@ late completion records nothing (see the outcomes above), exactly as after
 `--force`. Raise the coder `max_duration_minutes`, or set it to `0`, if your
 coders legitimately run longer than the TTL.
 
+## Preserved worktree authority after committed settlement (issue #4239)
+
+After a COMMITTED worktree settlement removes its lane, recovery retires the
+matching preserved authority under the authority-store lock. If the store is
+legacy, unreadable, busy, mismatched, ambiguous, or actively claimed, cleanup
+remains pending and the WAL stays retryable. The advisory names the task and
+transition; inspect `/swarm lanes` and the settlement WAL and authority
+evidence, then inspect the lane and Git refs before any manual action.
+
+For a legacy or corrupt authority store, preserve the current store and WAL
+evidence and seek maintainer-led reconciliation. A verified v2 backup may be
+restored only while OpenCode is stopped and after comparing the entire current
+store to prove the restore cannot erase newer authority records. If that
+comparison cannot be completed, no whole-store restore is safe.
+
+For an identity mismatch or ambiguous authority, preserve every record and
+ask a maintainer to reconcile the durable identities. For an active claim,
+wait for its lease path to complete or explicitly release it through the
+existing claim lease workflow. Do not bypass recovery, delete records, or
+hand-edit the authority store.
+
 ## Operator-visible error codes
 
 These codes are new with this recovery surface. Each one refuses an operation

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import type {
@@ -26,6 +26,10 @@ import {
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
 import type { InFlightToolCallEntry } from '../hooks/agent-activity.js';
 import { removeWorktreeProvisioningOwner } from '../hooks/delegation-gate/worktree-provisioning-owner.js';
+import {
+	retireWorktreeRecoveryAuthorityForCommittedSettlement,
+	type WorktreeRecoverySettlementRetirementIdentity,
+} from '../hooks/delegation-gate/worktree-recovery-authority.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { tryAcquireLock } from '../parallel/file-locks.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity.js';
@@ -39,7 +43,10 @@ import {
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
-import type { MergeOperationProvenance } from '../worktree/merge.js';
+import {
+	GIT_OBJECT_ID_PATTERN,
+	type MergeOperationProvenance,
+} from '../worktree/merge.js';
 import {
 	EMPTY_LANE_UNMERGED_WORK,
 	reconcileLandedMerge,
@@ -1591,6 +1598,181 @@ function probeBranchExists(directory: string, branchName: string): boolean {
 	);
 }
 
+const WORKTREE_AUTHORITY_RETIREMENT_ADVISORY_COOLDOWN_MS = 10 * 60_000;
+const MAX_WORKTREE_AUTHORITY_RETIREMENT_ADVISORIES = 256;
+const worktreeAuthorityRetirementAdvisoryAt = new Map<string, number>();
+
+type WorktreeAuthorityRetirementAdvisoryClass =
+	| 'legacy store'
+	| 'uncertain store'
+	| 'store busy'
+	| 'identity mismatch'
+	| 'ambiguous authority'
+	| 'active claim';
+
+function shouldEmitWorktreeAuthorityRetirementAdvisory(key: string): boolean {
+	const now = Date.now();
+	const last = worktreeAuthorityRetirementAdvisoryAt.get(key);
+	if (
+		last !== undefined &&
+		now - last >= 0 &&
+		now - last < WORKTREE_AUTHORITY_RETIREMENT_ADVISORY_COOLDOWN_MS
+	) {
+		return false;
+	}
+	worktreeAuthorityRetirementAdvisoryAt.delete(key);
+	worktreeAuthorityRetirementAdvisoryAt.set(key, now);
+	while (
+		worktreeAuthorityRetirementAdvisoryAt.size >
+		MAX_WORKTREE_AUTHORITY_RETIREMENT_ADVISORIES
+	) {
+		const oldest = worktreeAuthorityRetirementAdvisoryAt.keys().next().value;
+		if (oldest === undefined) break;
+		worktreeAuthorityRetirementAdvisoryAt.delete(oldest);
+	}
+	return true;
+}
+
+function worktreeAuthorityRetirementAdvisoryClass(
+	code:
+		| 'unsupported_legacy'
+		| 'busy'
+		| 'identity_mismatch'
+		| 'ambiguous_authority'
+		| 'active_claim'
+		| 'uncertain_store',
+): WorktreeAuthorityRetirementAdvisoryClass {
+	switch (code) {
+		case 'unsupported_legacy':
+			return 'legacy store';
+		case 'busy':
+			return 'store busy';
+		case 'identity_mismatch':
+			return 'identity mismatch';
+		case 'ambiguous_authority':
+			return 'ambiguous authority';
+		case 'active_claim':
+			return 'active claim';
+		case 'uncertain_store':
+		default:
+			return 'uncertain store';
+	}
+}
+
+function matchesSettlementCleanupDescriptor(
+	left: BackgroundWorktreeDescriptor,
+	right: BackgroundWorktreeDescriptor,
+): boolean {
+	return (
+		left.callID === right.callID &&
+		left.parentSessionId === right.parentSessionId &&
+		left.taskId === right.taskId &&
+		left.worktreePath === right.worktreePath &&
+		left.branchName === right.branchName &&
+		left.mergeStrategy === right.mergeStrategy &&
+		left.reservationId === right.reservationId &&
+		left.generation === right.generation
+	);
+}
+
+function deriveCommittedSettlementAuthorityIdentity(
+	directory: string,
+	wal: CoderSettlementWal,
+	cleanupDescriptor: BackgroundWorktreeDescriptor,
+): WorktreeRecoverySettlementRetirementIdentity | undefined {
+	const descriptor = wal.worktree;
+	const provenance = wal.mergeProvenance;
+	if (
+		wal.state !== 'COMMITTED' ||
+		!descriptor ||
+		!provenance ||
+		wal.taskId !== descriptor.taskId ||
+		!matchesSettlementCleanupDescriptor(descriptor, cleanupDescriptor) ||
+		provenance.operationId !== wal.transitionId ||
+		provenance.branchName !== descriptor.branchName ||
+		provenance.strategy !== descriptor.mergeStrategy
+	) {
+		return undefined;
+	}
+
+	const mergeBase = spawnSync(
+		resolveGitExecutable(),
+		[
+			'-C',
+			directory,
+			'merge-base',
+			provenance.targetHeadBefore,
+			provenance.sourceHead,
+		],
+		{
+			cwd: directory,
+			stdio: ['ignore', 'pipe', 'ignore'],
+			encoding: 'utf8',
+			maxBuffer: 64 * 1024,
+			timeout: 5_000,
+			windowsHide: true,
+		},
+	);
+	const sourceBaseOid = String(mergeBase.stdout ?? '').trim();
+	if (
+		mergeBase.error ||
+		mergeBase.status !== 0 ||
+		!GIT_OBJECT_ID_PATTERN.test(sourceBaseOid)
+	) {
+		return undefined;
+	}
+
+	return {
+		reservationId:
+			descriptor.reservationId ??
+			`worktree:${descriptor.parentSessionId}:${wal.taskId}`,
+		generation: descriptor.generation ?? 1,
+		canonicalBranch: descriptor.branchName,
+		canonicalPath: descriptor.worktreePath,
+		laneBranch: descriptor.branchName,
+		lanePath: descriptor.worktreePath,
+		expectedPrimaryHead: provenance.targetHeadBefore,
+		sourceBaseOid,
+		sourceHeadOid: provenance.sourceHead,
+		strategy: provenance.strategy,
+	};
+}
+
+function retireCommittedSettlementAuthority(
+	directory: string,
+	wal: CoderSettlementWal,
+	cleanupDescriptor: BackgroundWorktreeDescriptor,
+): boolean {
+	const result = retireWorktreeRecoveryAuthorityForCommittedSettlement(
+		directory,
+		{
+			originalCallID: cleanupDescriptor.callID,
+			parentSessionId: cleanupDescriptor.parentSessionId,
+			taskId: wal.taskId,
+		},
+		() =>
+			deriveCommittedSettlementAuthorityIdentity(
+				directory,
+				wal,
+				cleanupDescriptor,
+			),
+	);
+	if (result.ok) return true;
+
+	const advisoryClass = worktreeAuthorityRetirementAdvisoryClass(result.code);
+	const rootDigest = createHash('sha256')
+		.update(canonicalRootKeyFresh(directory))
+		.digest('hex');
+	const advisoryKey =
+		`${rootDigest}\0${wal.taskId}\0${wal.transitionId}\0${advisoryClass}`;
+	if (shouldEmitWorktreeAuthorityRetirementAdvisory(advisoryKey)) {
+		advisoryWarn(
+			`[coder-settlement] cleanup remains pending for task ${wal.taskId} transition ${wal.transitionId}: worktree recovery authority retirement was refused (${advisoryClass}). Inspect /swarm lanes and the WAL/authority evidence, then inspect the lane and Git refs before any manual action. See docs/coder-settlement-recovery.md.`,
+		);
+	}
+	return false;
+}
+
 async function cleanupRecoveredWorktree(
 	directory: string,
 	descriptor: BackgroundWorktreeDescriptor,
@@ -1605,6 +1787,8 @@ async function cleanupRecoveredWorktree(
 	 */
 	options?: {
 		retainBranch?: boolean;
+		/** COMMITTED WAL whose authority should be retired after lane cleanup. */
+		committedSettlementWal?: CoderSettlementWal;
 		/**
 		 * #3888 r7: G1 runs fail-closed dirty-work preservation only for
 		 * denied/cancelled. The ABORTED-recovery retry passes 'cancelled' so a
@@ -1642,9 +1826,21 @@ async function cleanupRecoveredWorktree(
 			options?.cleanupReason ?? 'success',
 			directory,
 			descriptor.worktreeDir ?? undefined,
-			retainBranch ? { retainBranch: true } : undefined,
+			{
+				retainBranch,
+				// A COMMITTED WAL is durable landing proof even when a retry uses
+				// cleanupReason 'cancelled' to preserve late uncommitted work.
+				landed:
+					options?.committedSettlementWal?.state === 'COMMITTED'
+						? true
+						: undefined,
+				expectedTip: options?.committedSettlementWal?.mergeProvenance?.sourceHead,
+			},
 		);
-		if (cleanupResult.skippedOwnershipUncertain) {
+		if (
+			cleanupResult.skippedOwnershipUncertain ||
+			cleanupResult.landedCleanupPending
+		) {
 			// #3888: the ownership inventory was unreadable, so destruction was
 			// skipped and the tracking entry retained. Leave the WAL incomplete
 			// (retryable) and return before both the UNVERIFIED throw and the
@@ -1667,6 +1863,18 @@ async function cleanupRecoveredWorktree(
 		(branchExists() && !retainBranch)
 	) {
 		throw new Error('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
+	}
+	if (
+		options?.committedSettlementWal?.state === 'COMMITTED' &&
+		!retireCommittedSettlementAuthority(
+			directory,
+			options.committedSettlementWal,
+			descriptor,
+		)
+	) {
+		// The lane was already removed (or superseded) but authority retirement
+		// could not be proven. Keep the WAL retryable without touching a claim.
+		return 'skipped-uncertain';
 	}
 	const provisioningOwner =
 		descriptor.provisioningOwner ??
@@ -1811,9 +2019,23 @@ export async function completeCoderSettlementCleanup(
 		// is nothing for cleanup to do that could not disturb a later generation.
 		if ((await preserveHistoricalSelfHealedSource(directory, wal)) === 'orphan')
 			return;
-		if (!wal.worktree || wal.cleanupComplete === true) return;
+		if (!wal.worktree) return;
+		if (wal.cleanupComplete === true) {
+			if (
+				wal.state === 'COMMITTED' &&
+				!retireCommittedSettlementAuthority(
+					directory,
+					wal,
+					wal.worktree,
+				)
+			) {
+				await writeWal(filePath, { ...wal, cleanupComplete: false });
+			}
+			return;
+		}
 		if (
 			(await cleanupRecoveredWorktree(directory, wal.worktree, {
+				committedSettlementWal: wal,
 				// #3888 r8: an ABORTED settlement's retryable cleanup must use
 				// fail-closed dirty-work preservation (G1 runs preservation only
 				// for denied/cancelled); COMMITTED settlements keep the landed
@@ -1975,9 +2197,25 @@ export async function recoverCoderSettlement(
 			return null;
 		}
 		if (wal.state === 'COMMITTED') {
-			if (wal.worktree && wal.cleanupComplete !== true) {
+			if (wal.worktree) {
+				if (wal.cleanupComplete === true) {
+					if (
+						!retireCommittedSettlementAuthority(
+							directory,
+							wal,
+							wal.worktree,
+						)
+					) {
+						await writeWal(filePath, {
+							...wal,
+							cleanupComplete: false,
+						});
+					}
+					return null;
+				}
 				if (
 					(await cleanupRecoveredWorktree(directory, wal.worktree, {
+						committedSettlementWal: wal,
 						// #3903 FB-001: this is a RETRY of an incomplete WAL, not the
 						// original successful landing. 'success' would skip FR-001c
 						// dirty-work preservation and force-remove a failed/cancelled
@@ -2139,9 +2377,18 @@ export async function recoverCoderSettlement(
 						const committed = await commitPrepared(directory, wal, {
 							landedUnstaged,
 						});
+						const committedForCleanup = await readWal(filePath, taskId);
+						if (
+							committedForCleanup === null ||
+							committedForCleanup.state !== 'COMMITTED' ||
+							committedForCleanup.transitionId !== wal.transitionId
+						) {
+							throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+						}
 						if (
 							(await cleanupRecoveredWorktree(directory, worktree, {
 								retainBranch: landedUnstaged,
+								committedSettlementWal: committedForCleanup,
 							})) === 'skipped-uncertain'
 						) {
 							// #3888: ownership uncertain — return the committed
@@ -2281,11 +2528,20 @@ export async function recoverCoderSettlement(
 						`CODER_SETTLEMENT_MERGE_RECOVERY_REQUIRED: transition ${wal.transitionId} for task ${taskId} worktree merge-back did not reach merged (${filePath}, state ${wal.state}, outcome ${mergeResult.outcome}${mergeResult.outcome === 'failed' && mergeResult.message ? `: ${mergeResult.message}` : ''}). Run /swarm recover ${taskId} (or /swarm reset-session), then retry; do not remove the WAL by hand.`,
 					);
 				}
+				const committedForCleanup = await readWal(filePath, taskId);
+				if (
+					committedForCleanup === null ||
+					committedForCleanup.state !== 'COMMITTED' ||
+					committedForCleanup.transitionId !== wal.transitionId
+				) {
+					throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+				}
 				if (
 					(await cleanupRecoveredWorktree(directory, descriptor, {
 						// #2508: a squash-unstaged landing intentionally keeps the lane
 						// branch as the backup for the unstaged bytes.
 						retainBranch: mergeResult.strategy === 'squash-unstaged',
+						committedSettlementWal: committedForCleanup,
 					})) === 'skipped-uncertain'
 				) {
 					// #3888: ownership uncertain — WAL stays retryable.
@@ -2376,8 +2632,20 @@ export async function recoverCoderSettlement(
 		}
 		const committed = await commitPrepared(directory, wal);
 		if (wal.worktree) {
+			const committedForCleanup = await readWal(filePath, taskId);
 			if (
-				(await cleanupRecoveredWorktree(directory, wal.worktree)) ===
+				committedForCleanup === null ||
+				committedForCleanup.state !== 'COMMITTED' ||
+				committedForCleanup.transitionId !== wal.transitionId
+			) {
+				throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+			}
+			if (
+				(
+					await cleanupRecoveredWorktree(directory, wal.worktree, {
+						committedSettlementWal: committedForCleanup,
+					})
+				) ===
 				'skipped-uncertain'
 			) {
 				// #3888: ownership uncertain — WAL stays retryable.

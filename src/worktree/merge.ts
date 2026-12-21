@@ -1460,7 +1460,7 @@ async function worktreePathKey(candidate: string): Promise<string | null> {
  *   another branch is never clean; an existing but unregistered directory is
  *   never clean), and
  * - neither that worktree nor any other worktree with the lane branch checked
- *   out holds tracked or staged changes (untracked files are out of scope).
+ *   out holds tracked, staged, or non-ignored untracked changes when requested.
  *
  * A worktree whose directory is gone (`cwd-missing`, the #2236 F0b case) has no
  * working tree left to lose and counts as clean. Every probe error fails closed.
@@ -1469,7 +1469,12 @@ async function probeEmptyLaneWork(
 	primaryDir: string,
 	branchName: string,
 	laneWorktreePath?: string,
-): Promise<{ clean: true } | { clean: false; message: string }> {
+	expectedSourceHead?: string,
+	includeUntracked = true,
+): Promise<
+		| { clean: true; laneHead: string }
+		| { clean: false; message: string }
+> {
 	const laneRef = branchName.startsWith('refs/heads/')
 		? branchName
 		: `refs/heads/${branchName}`;
@@ -1490,6 +1495,15 @@ async function probeEmptyLaneWork(
 		};
 	}
 	const records = parseWorktreeList(list.stdout);
+	if (records.length === 0 || records.some((record) => !record.path)) {
+		return {
+			clean: false,
+			message: emptyLaneRefusal(
+				'worktree list output was empty or malformed',
+				EMPTY_LANE_PROBE_ERROR_HINT,
+			),
+		};
+	}
 	/** git's path for each worktree to inspect -> the path to report. */
 	const toInspect = new Map<string, string>();
 	for (const record of records) {
@@ -1497,7 +1511,21 @@ async function probeEmptyLaneWork(
 	}
 	if (laneWorktreePath !== undefined) {
 		const laneKey = await worktreePathKey(laneWorktreePath);
-		if (laneKey !== null) {
+		if (laneKey === null) {
+			const missingProof = await runGit(
+				['rev-parse', '--git-dir'],
+				laneWorktreePath,
+			);
+			if (missingProof.spawnFailure?.kind !== 'cwd-missing') {
+				return {
+					clean: false,
+					message: emptyLaneRefusal(
+						`could not prove lane worktree \"${laneWorktreePath}\" is missing`,
+						EMPTY_LANE_PROBE_ERROR_HINT,
+					),
+				};
+			}
+		} else {
 			let matched: WorktreeListRecord | undefined;
 			for (const record of records) {
 				const recordKey = await worktreePathKey(record.path);
@@ -1531,12 +1559,126 @@ async function probeEmptyLaneWork(
 			toInspect.set(matched.path, laneWorktreePath);
 		}
 	}
+	const laneHeadResult = await runGit(
+		['rev-parse', '--verify', `${laneRef}^{commit}`],
+		primaryDir,
+	);
+	let laneHead: string;
+	if (laneHeadResult.exitCode === 0 && laneHeadResult.spawnFailure === undefined) {
+		laneHead = laneHeadResult.stdout.trim();
+		if (!GIT_OBJECT_ID_PATTERN.test(laneHead)) {
+			return {
+				clean: false,
+				message: emptyLaneRefusal(
+					`lane branch \"${laneBranch}\" returned a malformed commit id`,
+					EMPTY_LANE_PROBE_ERROR_HINT,
+				),
+			};
+		}
+	} else if (
+		laneHeadResult.exitCode === 1 &&
+		laneHeadResult.spawnFailure === undefined &&
+		toInspect.size === 0 &&
+		expectedSourceHead !== undefined &&
+		GIT_OBJECT_ID_PATTERN.test(expectedSourceHead)
+	) {
+		const sourceLanded = await runGit(
+			['merge-base', '--is-ancestor', expectedSourceHead, 'HEAD'],
+			primaryDir,
+		);
+		if (sourceLanded.exitCode !== 0 || sourceLanded.spawnFailure !== undefined) {
+			return {
+				clean: false,
+				message: emptyLaneRefusal(
+					`lane branch \"${laneBranch}\" is absent and recorded source ${expectedSourceHead} is not proven on the target`,
+					EMPTY_LANE_PROBE_ERROR_HINT,
+				),
+			};
+		}
+		return { clean: true, laneHead: expectedSourceHead };
+	} else {
+		return {
+			clean: false,
+			message: emptyLaneRefusal(
+				`could not read lane branch \"${laneBranch}\" (${laneHeadResult.stderr.trim() || `git exited ${laneHeadResult.exitCode}`})`,
+				EMPTY_LANE_PROBE_ERROR_HINT,
+			),
+		};
+	}
+	if (
+		expectedSourceHead !== undefined &&
+		(!GIT_OBJECT_ID_PATTERN.test(expectedSourceHead) || laneHead !== expectedSourceHead)
+	) {
+		const movedTipLanded = await runGit(
+			['merge-base', '--is-ancestor', laneHead, 'HEAD'],
+			primaryDir,
+		);
+		if (movedTipLanded.exitCode !== 0 || movedTipLanded.spawnFailure !== undefined) {
+			return {
+				clean: false,
+				message: emptyLaneRefusal(
+					`lane branch \"${laneBranch}\" is at ${laneHead}, not recorded source ${expectedSourceHead}, and the observed tip is not proven on the target`,
+					EMPTY_LANE_PROBE_ERROR_HINT,
+				),
+			};
+		}
+	}
 	for (const [laneDir, shownPath] of toInspect) {
-		const status = await runGit(
-			['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
+		const gitDirProbe = await runGit(['rev-parse', '--git-dir'], laneDir);
+		if (gitDirProbe.spawnFailure?.kind === 'cwd-missing') continue;
+		if (gitDirProbe.exitCode !== 0 || gitDirProbe.spawnFailure !== undefined) {
+			return {
+				clean: false,
+				message: emptyLaneRefusal(
+					`could not inspect registered lane worktree \"${shownPath}\" (${gitDirProbe.stderr.trim() || `git exited ${gitDirProbe.exitCode}`})`,
+					EMPTY_LANE_PROBE_ERROR_HINT,
+				),
+			};
+		}
+		const symbolicHead = await runGit(
+			['symbolic-ref', '--quiet', 'HEAD'],
 			laneDir,
 		);
-		if (status.spawnFailure?.kind === 'cwd-missing') continue;
+		if (
+			symbolicHead.exitCode !== 0 ||
+			symbolicHead.spawnFailure !== undefined ||
+			symbolicHead.stdout.trim() !== laneRef
+		) {
+			return {
+				clean: false,
+				message: emptyLaneRefusal(
+					`lane worktree \"${shownPath}\" is detached or checked out on a different branch`,
+					EMPTY_LANE_PROBE_ERROR_HINT,
+				),
+			};
+		}
+		const worktreeHead = await runGit(
+			['rev-parse', '--verify', 'HEAD^{commit}'],
+			laneDir,
+		);
+		if (
+			worktreeHead.exitCode !== 0 ||
+			worktreeHead.spawnFailure !== undefined ||
+			worktreeHead.stdout.trim() !== laneHead
+		) {
+			return {
+				clean: false,
+				message: emptyLaneRefusal(
+					`lane worktree \"${shownPath}\" HEAD does not match lane branch \"${laneBranch}\"`,
+					EMPTY_LANE_PROBE_ERROR_HINT,
+				),
+			};
+		}
+		const status = await runGit(
+			[
+				'--no-optional-locks',
+				'status',
+				'--porcelain=v1',
+				'-z',
+				`--untracked-files=${includeUntracked ? 'all' : 'no'}`,
+			],
+			laneDir,
+		);
 		if (status.exitCode !== 0) {
 			return {
 				clean: false,
@@ -1548,7 +1690,7 @@ async function probeEmptyLaneWork(
 				),
 			};
 		}
-		if (status.stdout.trim() !== '') {
+		if (status.stdout.length > 0) {
 			return {
 				clean: false,
 				message: emptyLaneRefusal(
@@ -1558,7 +1700,49 @@ async function probeEmptyLaneWork(
 			};
 		}
 	}
-	return { clean: true };
+	return { clean: true, laneHead };
+}
+
+/**
+ * Verifies that a lane's physical checkout still reflects its registered
+ * branch and contains no tracked or non-ignored untracked work before a
+ * landing or successful reconciliation is accepted.
+ *
+ * A moved branch tip is accepted only when the observed tip is already on the
+ * current target, preserving the #4217 recovery case without discarding newer
+ * lane commits.
+ */
+export async function verifyLaneWorktreeForLanding(
+	primaryDir: string,
+	worktreePath: string,
+	branchName: string,
+	expectedSourceHead: string,
+): Promise<{ safe: true; laneHead: string } | { safe: false; message: string }> {
+	const probe = await probeEmptyLaneWork(
+		primaryDir,
+		branchName,
+		worktreePath,
+		expectedSourceHead,
+		true,
+	);
+	return probe.clean
+		? { safe: true, laneHead: probe.laneHead }
+		: { safe: false, message: probe.message };
+}
+
+async function verifyReconciledLaneWorktree(
+	primaryDir: string,
+	provenance: MergeOperationProvenance,
+	laneWorktreePath?: string,
+): Promise<string | null> {
+	const probe = await probeEmptyLaneWork(
+		primaryDir,
+		provenance.branchName,
+		laneWorktreePath,
+		provenance.sourceHead,
+		true,
+	);
+	return probe.clean ? null : probe.message;
 }
 
 /**
@@ -1588,8 +1772,10 @@ async function emptyLaneLandingRefusal(
 			],
 			primaryDir,
 		);
-		if (empty.exitCode === 1 && empty.spawnFailure === undefined) return null;
-		if (empty.spawnFailure !== undefined || empty.exitCode !== 0) {
+		if (
+			empty.spawnFailure !== undefined ||
+			(empty.exitCode !== 0 && empty.exitCode !== 1)
+		) {
 			return emptyLaneRefusal(
 				`could not determine whether lane branch "${provenance.branchName}" contributed commits (${
 					empty.stderr.trim() || `git exited ${empty.exitCode}`
@@ -1638,6 +1824,8 @@ async function emptyLaneLandingRefusal(
 		primaryDir,
 		provenance.branchName,
 		laneWorktreePath,
+		provenance.sourceHead,
+		true,
 	);
 	return probe.clean ? null : probe.message;
 }
@@ -2051,6 +2239,20 @@ export async function recoverMergeBackFromImmutableCoordinates(
 		}
 	}
 
+	if (options?.emptyLaneGuard) {
+		const laneSafety = await verifyLaneWorktreeForLanding(
+			primaryDir,
+			options.emptyLaneGuard.laneWorktreePath,
+			options.emptyLaneGuard.branchName,
+			coordinates.sourceHeadOid,
+		);
+		if (!laneSafety.safe) {
+			return {
+				error: `Claimed lane worktree is not safe to land: ${laneSafety.message}`,
+			};
+		}
+	}
+
 	if (coordinates.strategy === 'merge') {
 		if (options?.landUnstaged) {
 			return mergeLaneBranch(
@@ -2208,7 +2410,19 @@ export async function reconcileLandedMerge(
 			// operation unlanded — otherwise recovery re-enters the merge path
 			// and misreads the landing's own unstaged bytes as user work.
 			if (provenance.strategy === 'merge') {
-				return matchesSourceHeadWorkingTree(primaryDir, provenance.sourceHead);
+				const worktreeMatch = await matchesSourceHeadWorkingTree(
+					primaryDir,
+					provenance.sourceHead,
+				);
+				if (!worktreeMatch.landed) return worktreeMatch;
+				const refusal = await verifyReconciledLaneWorktree(
+					primaryDir,
+					provenance,
+					options.laneWorktreePath,
+				);
+				return refusal === null
+					? worktreeMatch
+					: { landed: false, error: refusal };
 			}
 			return { landed: false };
 		}
@@ -2274,9 +2488,15 @@ export async function reconcileLandedMerge(
 				`git log exited ${trailerSearch.exitCode}`,
 		};
 	}
-	return trailerSearch.stdout.trim()
+	if (!trailerSearch.stdout.trim()) return { landed: false };
+	const refusal = await verifyReconciledLaneWorktree(
+		primaryDir,
+		provenance,
+		options.laneWorktreePath,
+	);
+	return refusal === null
 		? { landed: true, method: 'cherry-pick-trailer' }
-		: { landed: false };
+		: { landed: false, error: refusal };
 }
 
 /**
@@ -2730,6 +2950,20 @@ export async function attemptMergeBackFromDirty(
 			};
 		}
 		if (reconciliation.landed) {
+			const laneCheck = await verifyLaneWorktreeForLanding(
+				primaryDir,
+				worktreePath,
+				branchName,
+				provenance.sourceHead,
+			);
+			if (!laneCheck.safe) {
+				return {
+					failed: true,
+					stage: 'reconciliation',
+					message: `Prior landing was found, but lane safety could not be verified: ${laneCheck.message}`,
+					provenance,
+				};
+			}
 			if (reconciliation.method !== 'worktree-match') {
 				await releaseVerifiedSettlementSource(
 					primaryDir,
@@ -2908,10 +3142,51 @@ export async function attemptMergeBackFromDirty(
 			autoCommitted = true;
 		} else if (commitResult.reason !== 'Nothing to commit') {
 			autoCommitFailed = true;
+			const missingProbe = await runGit(
+				['rev-parse', '--git-dir'],
+				worktreePath,
+			);
+			if (missingProbe.spawnFailure?.kind !== 'cwd-missing') {
+				return {
+					failed: true,
+					stage: 'cleanup',
+					message: `Auto-commit failed; cleanup was stopped to preserve lane work: ${commitResult.reason}`,
+				};
+			}
+			const unrecoverable = await handleSourceWorktreeGone(
+				await readLaneBranchHead(branchName, primaryDir),
+				worktreePath,
+				branchName,
+				primaryDir,
+				provenance,
+			);
+			if (unrecoverable) return unrecoverable;
+			sourceWorktreeMissing = true;
+			autoCommitFailed = false;
 			log(
 				`[worktree] attemptMergeBackFromDirty: auto-commit failed for worktree "${worktreePath}" branch "${branchName}": ${commitResult.reason}`,
 			);
 		}
+	}
+
+	let worktreeHeadBeforeCleanup: string | undefined;
+	if (!sourceWorktreeMissing) {
+		const laneCheck = await probeEmptyLaneWork(
+			primaryDir,
+			branchName,
+			worktreePath,
+			provenance?.sourceHead,
+			false,
+		);
+		if (!laneCheck.clean) {
+			return {
+				failed: true,
+				stage: 'cleanup',
+				message: laneCheck.message,
+				...(provenance ? { provenance } : {}),
+			};
+		}
+		worktreeHeadBeforeCleanup = laneCheck.laneHead;
 	}
 
 	// Step 2: Clean untracked files. Skipped for the same reason as step 1 —
@@ -2957,6 +3232,15 @@ export async function attemptMergeBackFromDirty(
 				...(provenance ? { provenance } : {}),
 			};
 		}
+	}
+
+	if (cleanFailed) {
+		return {
+			failed: true,
+			stage: 'cleanup',
+			message: 'Untracked-file cleanup did not pass its safety gate; lane worktree was preserved',
+			...(provenance ? { provenance } : {}),
+		};
 	}
 
 	const initialOverlapSnapshot = await _internals.captureMergeOverlapSnapshot(
@@ -3069,6 +3353,22 @@ export async function attemptMergeBackFromDirty(
 				...(provenance ? { provenance } : {}),
 			};
 		}
+	}
+
+	const laneBeforeLanding = await probeEmptyLaneWork(
+		primaryDir,
+		branchName,
+		worktreePath,
+		provenance?.sourceHead ?? worktreeHeadBeforeCleanup,
+		true,
+	);
+	if (!laneBeforeLanding.clean) {
+		return {
+			failed: true,
+			stage: 'merge',
+			message: laneBeforeLanding.message,
+			...(provenance ? { provenance } : {}),
+		};
 	}
 
 	// Step 3b: Attempt merge-back.

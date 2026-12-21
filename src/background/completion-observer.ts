@@ -2747,7 +2747,11 @@ async function finishPublishedCoderWorktree(
 			'success',
 			directory,
 			descriptor.worktreeDir ?? undefined,
-			{ retainBranch: true },
+			{
+				retainBranch: true,
+				landed: true,
+				expectedTip: settlement.sourceHeadAfterCommit,
+			},
 		);
 		// #3888: a CONFIRMED re-provision skip is success-equivalent — the
 		// surviving lane is owned by a live dispatch, not cleanup debt. An
@@ -2763,6 +2767,8 @@ async function finishPublishedCoderWorktree(
 				legacyTransferred: true,
 			};
 		}
+		if (cleanup.landedCleanupPending)
+			return failure('landed lane cleanup is pending; retryable');
 		if ((await settlementLaneState(descriptor.worktreePath)) !== 'absent')
 			return failure(
 				cleanup.skippedOwnershipUncertain
