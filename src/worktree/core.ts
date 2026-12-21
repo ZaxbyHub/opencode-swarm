@@ -22,6 +22,7 @@ import {
 import { clearLiveLaneOwner } from '../parallel/lane-owners';
 import { advisoryWarn } from '../services/warning-buffer';
 import { log } from '../utils';
+import { renameSyncWithRetry } from '../utils/atomic-write';
 import { bunSpawn, collectGarbageBestEffort } from '../utils/bun-compat';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import {
@@ -179,7 +180,7 @@ export const _internals: {
 	},
 	removeWorktree,
 	renameLandedWorktreePath: (sourcePath, destinationPath) =>
-		fs.renameSync(sourcePath, destinationPath),
+		renameSyncWithRetry(sourcePath, destinationPath),
 };
 
 // ---------------------------------------------------------------------------
