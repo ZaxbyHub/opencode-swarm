@@ -3262,17 +3262,29 @@ export async function cleanupStandardWorktreeForCallId(
 			closeProjectDb(worktreePath);
 			let failure: string | undefined;
 			try {
-				const result = await _internals.removeLandedWorktree(
-					worktreePath,
+				// Recheck at the landed-removal boundary. Ancestry can prove the
+				// lane commit landed while later untracked lane work remains. The
+				// optional tip still checks lane identity and worktree cleanliness.
+				const laneWorktree = await _internals.verifyLaneWorktreeForLanding(
 					directory,
-					{
-						branchName,
-						expectedTip: options.expectedTip,
-						worktreeDir: worktree_dir,
-						retainBranch: options.retainBranch,
-					},
+					worktreePath,
+					branchName,
+					options.expectedTip,
 				);
-				if ('error' in result) failure = result.error;
+				if (!laneWorktree.safe) failure = laneWorktree.message;
+				if (failure === undefined) {
+					const result = await _internals.removeLandedWorktree(
+						worktreePath,
+						directory,
+						{
+							branchName,
+							expectedTip: options.expectedTip,
+							worktreeDir: worktree_dir,
+							retainBranch: options.retainBranch,
+						},
+					);
+					if ('error' in result) failure = result.error;
+				}
 			} catch (error) {
 				failure = error instanceof Error ? error.message : String(error);
 			}
@@ -4158,6 +4170,7 @@ export const _internals = {
 	provisionWorktree,
 	removeWorktree,
 	removeLandedWorktree,
+	verifyLaneWorktreeForLanding,
 	attemptMergeBackFromDirty,
 	recoverMergeBackFromImmutableCoordinates,
 	postMergeCleanup,

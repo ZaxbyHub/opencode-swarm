@@ -1709,7 +1709,7 @@ async function probeEmptyLaneWork(
 			return {
 				clean: false,
 				message: emptyLaneRefusal(
-					`lane worktree "${shownPath}" (branch "${laneBranch}") holds uncommitted tracked or staged changes`,
+					`lane worktree "${shownPath}" (branch "${laneBranch}") holds tracked, staged, or non-ignored untracked changes`,
 					` Discard those changes, or commit them and merge lane branch "${laneBranch}" into the target yourself, then retry.`,
 				),
 			};
@@ -1731,7 +1731,7 @@ export async function verifyLaneWorktreeForLanding(
 	primaryDir: string,
 	worktreePath: string,
 	branchName: string,
-	expectedSourceHead: string,
+	expectedSourceHead?: string,
 ): Promise<
 	{ safe: true; laneHead: string } | { safe: false; message: string }
 > {
