@@ -71,6 +71,10 @@ const SPECIAL_CLASSIFIED: ReadonlyMap<string, string> = new Map([
 		'src/pr-review/persistence.ts',
 		'MACHINE_STATE: CAS state machinery (schemaVersion/revision/sessionID); reclassify if prose fields join the persisted state',
 	],
+	[
+		'src/worktree/core.ts',
+		'MACHINE_STATE: the landed lane manifest stores only schema, status, and exact project/worktree/branch/tip/dispatch identity for local recovery; reclassify if free text is added',
+	],
 	// F-004 discovery expansion: newly discovered writers with their own
 	// sanitization boundary (not redactSecrets).
 	[
