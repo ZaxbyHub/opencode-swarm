@@ -1883,7 +1883,7 @@ ladder_compute() {
   if [ -n "$LADDER_LIVE" ]; then files+=("$live"); rounds+=("$n"); fi
   if [ -n "$reply" ]; then files+=("$reply"); rounds+=("$LADDER_REPLY_ROUND"); last="$LADDER_REPLY_ROUND"; else last="$n"; fi
   LADDER_LAST="$last"
-  scan="$(LADDER_ROUNDS="${rounds[*]}" awk "$ROUND_SCAN_AWK" "${files[@]}")"
+  scan="$(LADDER_ROUNDS="${rounds[*]+"${rounds[*]}"}" awk "$ROUND_SCAN_AWK" ${files[@]+"${files[@]}"} </dev/null)"
   while IFS=$'\t' read -r tag k hc hv; do
     [ "$tag" = HEADERR ] || continue
     LADDER_RC_ERR="$LADDER_RC_ERR 06-critic-review-round$k.md must hold exactly one ## Round $k heading (found $hc heading(s), first ## Round $hv)"
