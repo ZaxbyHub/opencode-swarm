@@ -26,8 +26,9 @@ about 30.6 minutes; eight would project 37.8 minutes, outside the policy's
 
 ## Migration / breaking changes
 
-None for users. Contributors see ten `unit (<os>, N)` checks per OS instead of
-six. Required checks are unchanged: `unit (ubuntu-latest, 1)` through
+None for users. Contributors see ten `unit (<os>, N)` checks for each OS that
+runs instead of six (Ubuntu only on an ordinary pull request; all three OSes
+in a merge group or when platform paths change). Required checks are unchanged: `unit (ubuntu-latest, 1)` through
 `unit (ubuntu-latest, 4)` and the `unit-passed` aggregate.
 
 ## Caveats

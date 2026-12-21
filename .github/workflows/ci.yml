@@ -1286,9 +1286,11 @@ jobs:
   # (if-no-files-found: error); and (3) an explicit per-shard presence check
   # rejects a partially-uploaded set, because a missing shard would silently
   # shrink the measured set and lower the measured percentage. The shard count
-  # (1..6) here is pinned equal to the unit and coverage-shard matrices by
-  # tests/unit/scripts/ci/ci-coverage-sharding.test.ts; changing it is a
-  # three-place, test-enforced edit.
+  # (1..6) here is pinned equal to the coverage-shard matrix (not the unit
+  # matrix, which has 10 shards) by
+  # tests/unit/scripts/ci/ci-coverage-sharding.test.ts and
+  # ci-stage-a-policy-2552.test.ts; changing it is a test-enforced edit of
+  # the matrix, COVERAGE_SHARD_COUNT and both loops together.
   #
   # `if: always()` mirrors the unit-passed aggregate pattern so this job still
   # runs (and FAILS, fast) when a shard failed, instead of being skipped and

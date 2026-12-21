@@ -310,7 +310,12 @@ The grounds for superseding it anyway:
 4. The live ruleset builds at most three entries together
    (`max_entries_to_build: 3`, read 2026-12-21), not the five Stage A
    assumed. Ten shards make 3 x 10 = 30 Windows unit cells per build window,
-   the same count as Stage A's six-shard baseline of 6 x 5 = 30.
+   the same count as Stage A's six-shard baseline of 6 x 5 = 30. The
+   "Build concurrency" record below still reads "retain build concurrency
+   at 5"; the live ruleset is at 3, and this sizing assumes 3. If the ruleset
+   goes back to 5 entries, ten shards ask for 50 Windows unit cells per build
+   window, and queue time against the 180-minute status-check timeout must be
+   re-measured before that change lands.
 
 **Evidence.** The 20 most recent completed `merge_group` runs of `ci.yml`
 (jobs created 2026-12-19T17:10Z to 2026-12-21T09:00Z), less three runs where
@@ -747,7 +752,8 @@ underlying check.
 - Account concurrency is unknown, so the concurrency decision is intentionally
   conservative rather than a provider-capacity claim.
 - The retain-six Windows decision is landed for this evidence window; a future
-  Windows-ten experiment remains gated and unlanded.
+  Windows-ten experiment remains gated and unlanded. (Superseded 2026-12-21 by
+  "Unit shard count — six to ten (2026-12-21)": ten unit shards on every OS.)
 - The C9 contract requires three receipts per stage; all three Stage-D and
   all three Stage-A receipts are recorded as of 2026-09-07.
 
@@ -762,4 +768,6 @@ collect the required C9 receipt closure set.
 
 None. The documented timeout, concurrency, cancellation, and `ALLGREEN`
 semantics are retained. Recursive integration discovery adds coverage without
-changing those gates, and no Windows implementation is claimed here.
+changing those gates, and no Windows implementation is claimed here. The
+later record "Unit shard count — six to ten (2026-12-21)" changes the unit
+shard count; its own Rollback paragraph covers it.
