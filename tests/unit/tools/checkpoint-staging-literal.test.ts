@@ -403,6 +403,8 @@ describe('checkpoint staging literal + scoped (#3763)', () => {
 		expect(String(parsed.error)).toContain(
 			'not supported from a subdirectory project root yet',
 		);
+		expect(String(parsed.error)).toContain('set it aside');
+		expect(String(parsed.error)).not.toMatch(/git stash/i);
 		expect(fs.readFileSync(loc('parent-tracked.txt'), 'utf8')).toBe(
 			'DIRTY-PARENT-UNCOMMITTED',
 		);

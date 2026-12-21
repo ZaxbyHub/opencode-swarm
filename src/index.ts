@@ -1555,9 +1555,19 @@ async function initializeOpenCodeSwarm(
 		.subagentDialect;
 	const subagentDialect: 'native-2.3' | 'legacy' =
 		rawSubagentDialect === 'native-2.3' ? 'native-2.3' : 'legacy';
+	// Issue #4234 (A1): an OpenCode v2 host from 2.4 on returns subagent
+	// results asynchronously through the legacy dialect, so an omitted flag
+	// defaults tracking on there too. An explicit false always wins.
+	const v2AsyncSubagentResultHost =
+		(ctx as { v2AsyncSubagentResultHost?: unknown })
+			.v2AsyncSubagentResultHost === true;
 	const backgroundSubagentsEnabled =
 		config.hooks?.background_subagents === true ||
-		(subagentDialect === 'native-2.3' && backgroundSubagentsOmitted === true);
+		(backgroundSubagentsOmitted === true &&
+			(subagentDialect === 'native-2.3' || v2AsyncSubagentResultHost));
+	// Issue #4233 (ASK-5): the v2 adapter always sets a dialect; only the
+	// pure-v1 entry omits it. The foreground infra exemption is v1-only.
+	const hostIsV2 = rawSubagentDialect !== undefined;
 	if (rootDecision.kind === 'redirect') {
 		// Actionable, bounded parent-root hint (AC1), delivered WITHOUT a raw
 		// stderr leg: a plugin console.warn renders as a full-width overlay
@@ -2518,7 +2528,7 @@ async function initializeOpenCodeSwarm(
 		configWithResolvedAutoReview,
 		bootstrapRoot,
 		agents,
-		{ subagentDialect, backgroundSubagentsEnabled },
+		{ subagentDialect, backgroundSubagentsEnabled, hostIsV2 },
 	);
 	const advisoryInjector = (sessionId: string, message: string) => {
 		const session = swarmState.agentSessions.get(sessionId);

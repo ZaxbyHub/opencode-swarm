@@ -725,7 +725,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'MAX_PR_FEEDBACK_MONITOR_EVENTS 20 per queue (:20); MAX_QUEUE_BYTES 512 KiB per file (:21); in-memory cache MAX_TRACKED_SESSIONS 200 FIFO (:22); the retention sweep\'s pr-feedback-events family age-prunes every queue file at 30 d (src/retention/sweep.ts:91)',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY REAPER: the retention-sweep family pr-feedback-events (src/retention/sweep.ts:91) age-prunes every session queue file at 30 d — wired post-init (src/index.ts:1902) and pre-close (src/commands/close/orchestrator.ts:470-478) — so the session-file keyspace cannot outgrow the sweep horizon. The in-process MAX_TRACKED_SESSIONS=200 FIFO (src/background/pr-feedback-event-queue.ts:25) remains an in-memory bound only. This closes the #2038-class keyspace gap this row recorded under #2309.',
+				'FINITE BY REAPER: the retention-sweep family pr-feedback-events (src/retention/sweep.ts:91) age-prunes every session queue file at 30 d — wired post-init (src/index.ts:1912) and pre-close (src/commands/close/orchestrator.ts:470-478) — so the session-file keyspace cannot outgrow the sweep horizon. The in-process MAX_TRACKED_SESSIONS=200 FIFO (src/background/pr-feedback-event-queue.ts:25) remains an in-memory bound only. This closes the #2038-class keyspace gap this row recorded under #2309.',
 			citation: 'src/background/pr-feedback-event-queue.ts:19-22; src/retention/sweep.ts:91',
 		},
 		readBound: { pattern: 'indexed', bound: '≤512 KiB hard read bound', sync: false, citation: 'src/background/pr-feedback-event-queue.ts:441-471' },
@@ -739,7 +739,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'not-a-defect',
 			proof:
-				'The #2483 retention sweep\'s pr-feedback-events family age-prunes every session queue file at 30 d (src/retention/sweep.ts:91), wired post-init (src/index.ts:1902) and pre-close (src/commands/close/orchestrator.ts:470-478) — the keyspace gap behind the #2309/#2038 reclassification is closed; per-file caps 20 events / 512 KiB (src/background/pr-feedback-event-queue.ts:14-15) bound each key.',
+				'The #2483 retention sweep\'s pr-feedback-events family age-prunes every session queue file at 30 d (src/retention/sweep.ts:91), wired post-init (src/index.ts:1912) and pre-close (src/commands/close/orchestrator.ts:470-478) — the keyspace gap behind the #2309/#2038 reclassification is closed; per-file caps 20 events / 512 KiB (src/background/pr-feedback-event-queue.ts:14-15) bound each key.',
 		},
 	},
 	{
@@ -1834,14 +1834,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/gate-evidence.ts', 'src/council/council-evidence-writer.ts'],
 		writerCitations: [
-			'src/gate-evidence.ts:2183 transitionTaskWorkflowEvidence / :2532 recordGateEvidence / :2645 recordAgentDispatch — locked read-modify-write, atomic write',
+			'src/gate-evidence.ts:2574 transitionTaskWorkflowEvidence / :2930 recordGateEvidence / :3043 recordAgentDispatch — locked read-modify-write, atomic write',
 			'src/council/council-evidence-writer.ts:96 writeCouncilEvidence — gates.council section under withTaskEvidenceLock',
 		],
 		readerCitations: [
-			'src/gate-evidence.ts:2689 readTaskEvidence — FULL-FILE fail-open, async; :2765 readTaskEvidenceRaw — strict, sync',
+			'src/gate-evidence.ts:3087 readTaskEvidence — FULL-FILE fail-open, async; :3163 readTaskEvidenceRaw — strict, sync',
 			'src/council/council-evidence-writer.ts:207 hasCouncilEvidenceAttempt',
 		],
-		schemaVersion: 'workflow WAL states; unrecognized states degrade to null (documented src/gate-evidence.ts:2682-2685)',
+		schemaVersion: 'workflow WAL states; unrecognized states degrade to null (documented src/gate-evidence.ts:3080-3083)',
 		stateClass: 'authoritative',
 		privacyClass: 'mixed',
 		directFileExemption: {
@@ -1849,21 +1849,21 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2036,
 		},
 		writeLimits: {
-			bound: 'retryHistory ≤3 (schema src/gate-evidence.ts:766); per-task file; evidence/ archived+cleaned at close',
+			bound: 'retryHistory ≤3 (schema src/gate-evidence.ts:819), retryProvenance ≤64 (src/gate-evidence.ts:825), settledTransitionKeys ≤64 (src/gate-evidence.ts:835), supersededCoderDispatchIds ≤32 (src/gate-evidence.ts:839); per-task file; evidence/ archived+cleaned at close',
 			scope: 'per-key',
 			keyspaceBound:
-			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:1961 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
-			citation: 'src/gate-evidence.ts:766; src/commands/close/constants.ts:253-269 ACTIVE_STATE_DIRS_TO_CLEAN',
+			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:2346 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
+			citation: 'src/gate-evidence.ts:819; src/commands/close/constants.ts:253-269 ACTIVE_STATE_DIRS_TO_CLEAN',
 		},
-		readBound: { pattern: 'full-file', bound: 'single per-task JSON', sync: true, citation: 'src/gate-evidence.ts:2765-2772 readTaskEvidenceRaw (readFileSync at :2772)' },
+		readBound: { pattern: 'full-file', bound: 'single per-task JSON', sync: true, citation: 'src/gate-evidence.ts:3163-3170 readTaskEvidenceRaw (readFileSync at :3170)' },
 		lockModel: 'withTaskEvidenceLock (evidence/{taskId}.json key) — proper-lockfile, 60 s timeout, backoff+jitter',
-		crashBehavior: 'atomic write; WAL PREPARED fencing (assertTaskEvidenceWriteAllowed src/gate-evidence.ts:433)',
+		crashBehavior: 'atomic write; WAL PREPARED fencing (assertTaskEvidenceWriteAllowed src/gate-evidence.ts:486)',
 		closePolicy: 'cleaned — evidence/ dir lifecycle',
 		resetPolicy: 'not reset',
 		legacyCompatibility: 'unknown workflow states read as null (graceful degrade)',
 		healthSignal: 'n/a',
 		owner: 'this-gate',
-		disposition: { kind: 'not-a-defect', proof: 'Per-task bounded artifact (retryHistory ≤3) under evidence lock with atomic writes and close-scoped lifecycle.' },
+		disposition: { kind: 'not-a-defect', proof: 'Per-task bounded artifact (retryHistory ≤3; retryProvenance, settledTransitionKeys ≤64; supersededCoderDispatchIds ≤32) under evidence lock with atomic writes and close-scoped lifecycle.' },
 	},
 	{
 		id: 'evaluation-store',
@@ -2036,7 +2036,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writerModules: ['src/evidence/task-gate-repair.ts', 'src/evidence/task-gate-requirements.ts'],
 		writerCitations: [
 			'src/evidence/task-gate-requirements.ts:521 appendTaskGateRequirementsReceiptIfNeeded via atomicWriteFile (schemaVersion 1 records); :540 read-back before append',
-			'src/evidence/task-gate-repair.ts:498 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :968 atomicWriteFile; quarantine moves into task-gate-quarantine/ (:29-31)',
+			'src/evidence/task-gate-repair.ts:499 fileHandle.writeFile repaired evidence under withTaskEvidenceLock; :1006 atomicWriteFile; quarantine moves into task-gate-quarantine/ (:32-35)',
 		],
 		readerCitations: [
 			'src/evidence/task-gate-requirements.ts:245 readTaskGateRequirementsReceipts — bounded read (256 KiB cap enforced :149-175), async',
@@ -2050,11 +2050,11 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reviewedIssue: 2036,
 		},
 		writeLimits: {
-			bound: 'MAX_TASK_GATE_REQUIREMENTS_BYTES 256 KiB per task file (:13, hard-fails OVERSIZED); repaired evidence MAX_TASK_GATE_EVIDENCE_BYTES 256 KiB (:33); quarantine caps 32 files / 12 MiB / 128 entries / 768 KiB per record (:34-37)',
+			bound: 'MAX_TASK_GATE_REQUIREMENTS_BYTES 256 KiB per task file (:13, hard-fails OVERSIZED); repaired evidence MAX_TASK_GATE_EVIDENCE_BYTES 256 KiB (:36); quarantine caps 32 files / 12 MiB / 128 entries / 768 KiB per record (:37-40)',
 			scope: 'per-key',
 			keyspaceBound:
-				'Two sub-streams, each finite for a different reason. (1) Requirements files, one key per taskId at .swarm/evidence/task-gate-requirements/{taskId}.jsonl (src/evidence/task-gate-requirements.ts:44) — a true SUBPATH of .swarm/evidence/, so the close-time recursive removal of the whole evidence tree (ACTIVE_STATE_DIRS_TO_CLEAN contains "evidence", src/commands/close/constants.ts:253-269; fs.rm recursive at src/commands/close/clean-stage.ts:176-190) is a global deleter over this keyspace too. (2) Quarantine sidecars carry a genuine GLOBAL count cap independent of the close lifecycle: TASK_GATE_EVIDENCE_QUARANTINE_DIR is a single shared directory with NO {taskId} path component (src/evidence/task-gate-repair.ts:29-32), and the admission check opendirs it and sums count/bytes across ALL tasks before admitting a write (src/evidence/task-gate-repair.ts:448-480), so total quarantine files can never exceed 32 / 12 MiB however many taskIds appear. CAVEAT: cap (2) bounds by REFUSAL, not eviction — at the ceiling it throws TASK_GATE_EVIDENCE_QUARANTINE_FULL and admits nothing new rather than making room; and sub-stream (1) inherits the evidence-tree caveat (archive-first-gated, untouched by /swarm reset and /swarm reset-session).',
-			citation: 'src/evidence/task-gate-requirements.ts:13,149-175; src/evidence/task-gate-repair.ts:33-37',
+				'Two sub-streams, each finite for a different reason. (1) Requirements files, one key per taskId at .swarm/evidence/task-gate-requirements/{taskId}.jsonl (src/evidence/task-gate-requirements.ts:44) — a true SUBPATH of .swarm/evidence/, so the close-time recursive removal of the whole evidence tree (ACTIVE_STATE_DIRS_TO_CLEAN contains "evidence", src/commands/close/constants.ts:253-269; fs.rm recursive at src/commands/close/clean-stage.ts:176-190) is a global deleter over this keyspace too. (2) Quarantine sidecars carry a genuine GLOBAL count cap independent of the close lifecycle: TASK_GATE_EVIDENCE_QUARANTINE_DIR is a single shared directory with NO {taskId} path component (src/evidence/task-gate-repair.ts:32-35), and the admission check opendirs it and sums count/bytes across ALL tasks before admitting a write (src/evidence/task-gate-repair.ts:450-482), so total quarantine files can never exceed 32 / 12 MiB however many taskIds appear. CAVEAT: cap (2) bounds by REFUSAL, not eviction — at the ceiling it throws TASK_GATE_EVIDENCE_QUARANTINE_FULL and admits nothing new rather than making room; and sub-stream (1) inherits the evidence-tree caveat (archive-first-gated, untouched by /swarm reset and /swarm reset-session).',
+			citation: 'src/evidence/task-gate-requirements.ts:13,149-175; src/evidence/task-gate-repair.ts:36-40',
 		},
 		readBound: { pattern: 'line-bounded', bound: 'reads reject files over 256 KiB (typed error)', sync: false, citation: 'src/evidence/task-gate-requirements.ts:149-175' },
 		lockModel: 'withTaskEvidenceLock (same evidence/{taskId} key domain as the task-workflow-evidence row)',
@@ -2558,10 +2558,10 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/workflow/coder-settlement.ts', 'src/workflow/task-repair.ts'],
 		writerCitations: [
-			'src/workflow/coder-settlement.ts:778 writeWal — per-task lock (withSettlementLock), atomic, state machine DISPATCHED→PREPARED→COMMITTED/ABORTED; MAX_LIVE_DISPATCHES 512 in-process (:78)',
+			'src/workflow/coder-settlement.ts:794 writeWal — per-task lock (withSettlementLock), atomic, state machine DISPATCHED→PREPARED→COMMITTED/ABORTED; MAX_LIVE_DISPATCHES 512 in-process (:94)',
 			'src/workflow/task-repair.ts:161 writeWal — plan-lock-scoped recovery, verified audit append (:165-209)',
 		],
-		readerCitations: ['coder-settlement.ts:748 readWal / task-repair.ts:154 readWal — single-file per task'],
+		readerCitations: ['coder-settlement.ts:764 readWal / task-repair.ts:154 readWal — single-file per task'],
 		schemaVersion: 'WAL state machines',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
@@ -2569,8 +2569,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			reason: 'Crash-recovery WALs (coder-settlement/task-repair/task-terminals/spec-archive) must be readable before and independently of swarm.db during recovery — recovery is the one path that cannot depend on the DB being healthy; terminal states and the close-cleaned directories bound them.',
 			reviewedIssue: 2036,
 		},
-		writeLimits: { bound: 'per-task WAL files; all four dirs in ACTIVE_STATE_DIRS_TO_CLEAN', scope: 'session-scoped', citation: 'src/commands/close/constants.ts:253-269; coder-settlement.ts:66' },
-		readBound: { pattern: 'indexed', bound: 'single JSON per task', sync: true, citation: 'src/workflow/coder-settlement.ts:747' },
+		writeLimits: { bound: 'per-task WAL files; all four dirs in ACTIVE_STATE_DIRS_TO_CLEAN', scope: 'session-scoped', citation: 'src/commands/close/constants.ts:253-269; coder-settlement.ts:83' },
+		readBound: { pattern: 'indexed', bound: 'single JSON per task', sync: true, citation: 'src/workflow/coder-settlement.ts:764' },
 		lockModel: 'per-task evidence locks; task-repair under plan lock',
 		crashBehavior: 'atomic temp+rename; terminal states survive crash; recovery resumes from WAL',
 		closePolicy: 'cleaned — all four dirs archived+cleaned',
@@ -3651,7 +3651,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'one bounded env file per lane per worktree; removed at lane teardown (:240)',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY CONCURRENCY PLUS TEARDOWN — but NOT by the constant one would reach for: MAX_LANES=8 (src/tools/dispatch-lanes.ts:92) governs the unrelated dispatch_lanes fan-out tool and is not on this path (its only uses are src/tools/dispatch-lanes.ts:471,491,1045,1678). allocateStandardLaneIndex is monotonic per session with no clamp and no recycling (src/hooks/delegation-gate/worktree-isolation.ts:195), so the set of index VALUES ever issued grows with dispatch count — that is not the bound. The bound is that each {laneIndex}.env lives INSIDE its own worktree (src/worktree/core.ts:219-223, provisioned per session/task at :707-711): concurrently live worktrees sit under MAX_TRACKED_STANDARD_WORKTREE_CALLS=256 above a max_concurrent_tasks ceiling clamped to <=64 (src/hooks/delegation-gate/worktree-isolation.ts:166-173), each file is unlinked at lane teardown (src/worktree/core.ts:240-260), and re-dispatching the same taskId removes the prior worktree wholesale before recreating it (src/worktree/core.ts:877-906). Crash-orphaned worktrees are swept by a global reaper, runInitOrphanRecovery (src/hooks/init-orphan-recovery.ts:200-224, wired at src/index.ts:1859). CAVEAT (verified, do not soften): that sweep runs only at plugin init, is timeout-wrapped and non-fatal (src/hooks/init-orphan-recovery.ts:54; src/index.ts:1857-1863), and enumerates only the default .swarm-worktrees base (src/hooks/init-orphan-recovery.ts:206-209) — worktrees provisioned under a custom worktree_dir (src/worktree/core.ts:610-617) fall outside its scan root entirely and are reclaimed only by their own teardown path.',
+				'FINITE BY CONCURRENCY PLUS TEARDOWN — but NOT by the constant one would reach for: MAX_LANES=8 (src/tools/dispatch-lanes.ts:92) governs the unrelated dispatch_lanes fan-out tool and is not on this path (its only uses are src/tools/dispatch-lanes.ts:471,491,1045,1678). allocateStandardLaneIndex is monotonic per session with no clamp and no recycling (src/hooks/delegation-gate/worktree-isolation.ts:195), so the set of index VALUES ever issued grows with dispatch count — that is not the bound. The bound is that each {laneIndex}.env lives INSIDE its own worktree (src/worktree/core.ts:219-223, provisioned per session/task at :707-711): concurrently live worktrees sit under MAX_TRACKED_STANDARD_WORKTREE_CALLS=256 above a max_concurrent_tasks ceiling clamped to <=64 (src/hooks/delegation-gate/worktree-isolation.ts:166-173), each file is unlinked at lane teardown (src/worktree/core.ts:240-260), and re-dispatching the same taskId removes the prior worktree wholesale before recreating it (src/worktree/core.ts:877-906). Crash-orphaned worktrees are swept by a global reaper, runInitOrphanRecovery (src/hooks/init-orphan-recovery.ts:200-224, wired at src/index.ts:1869). CAVEAT (verified, do not soften): that sweep runs only at plugin init, is timeout-wrapped and non-fatal (src/hooks/init-orphan-recovery.ts:54; src/index.ts:1867-1873), and enumerates only the default .swarm-worktrees base (src/hooks/init-orphan-recovery.ts:206-209) — worktrees provisioned under a custom worktree_dir (src/worktree/core.ts:610-617) fall outside its scan root entirely and are reclaimed only by their own teardown path.',
 			citation: 'src/worktree/core.ts:180-236',
 		},
 		readBound: { pattern: 'write-only', bound: 'n/a', sync: false, citation: 'no plugin reader' },

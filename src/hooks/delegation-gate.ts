@@ -79,6 +79,7 @@ import {
 	compareTaskWorkflowStateRank,
 	isTaskEvidenceReceiptRollbackFailure,
 	readTaskEvidenceRaw,
+	type TaskRetryProvenanceEntry,
 } from '../gate-evidence';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
 import type { V2SubagentDialect } from '../host/v2/native-async-mode';
@@ -175,6 +176,7 @@ import type {
 	EnvelopeValidationResult,
 } from '../types/delegation.js';
 import * as logger from '../utils/logger';
+import { isInfraTransientProviderError } from '../utils/provider-error-classification.js';
 import { isStrictTaskId } from '../validation/task-id';
 import {
 	collectPlanTaskIdContextFromPhases,
@@ -197,10 +199,12 @@ import {
 	beginCoderSettlement,
 	completeCoderSettlementCleanup,
 	hasUnattributedEmptyScopeMutation,
+	markCoderSettlementUntrackedAsync,
 	recordCoderMergeProvenance,
 	recoverCoderSettlement,
 	releaseCoderDispatchOwnership,
 	settleCoderDispatch,
+	untrackedAsyncCoderHint,
 } from '../workflow/coder-settlement.js';
 import { recoverPreparedTaskRepair } from '../workflow/task-repair.js';
 import { recoverPreparedTaskTerminal } from '../workflow/task-terminal.js';
@@ -3058,8 +3062,14 @@ async function enforceCoderRetryEscalation(input: {
 	retryCount: number;
 	retryHistory: string[];
 	criticSatisfied: boolean;
+	/** PR #4247 review F-2: the durable charge ledger, named in refusals. */
+	retryProvenance?: TaskRetryProvenanceEntry[];
 }): Promise<void> {
 	if (input.retryCount < 3) return;
+	const lastCharge = input.retryProvenance?.at(-1);
+	const chargeNote = lastCharge
+		? ` Latest charge: ${lastCharge.outcome} (transition ${lastCharge.transitionId ?? 'none'}), retry count ${lastCharge.count}.`
+		: '';
 	let prior: Set<CoderRetryEscalationAction>;
 	try {
 		prior = readCoderRetryEscalations(
@@ -3086,7 +3096,7 @@ async function enforceCoderRetryEscalation(input: {
 			action: 'sounding_board_consultation',
 		});
 		throw new Error(
-			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} reached the bounded retry threshold. Dispatch critic_sounding_board for this exact task before another coder attempt.`,
+			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} reached the bounded retry threshold. Dispatch critic_sounding_board for this exact task before another coder attempt.${chargeNote}`,
 		);
 	}
 	if (prior.has('simplification')) {
@@ -3098,12 +3108,12 @@ async function enforceCoderRetryEscalation(input: {
 		});
 		throw new Error(
 			`TASK_RETRY_USER_ESCALATION_REQUIRED: task ${input.taskId} failed its critic-guided simplified retry. Stop and ask the user to change scope, authorize repair, or choose a different approach. ` +
-				`If the user authorizes repair, the architect calls update_task_status on this task with status "in_progress", force true, expected_state set to the task's current workflow state, expected_generation ${input.generation}, target_state "idle", a reason, and a transition_id — the audited repair reopens the task and clears the retry circuit (issue #3389). The task's plan status must already be in_progress; a task still pending in the plan takes one ordinary in_progress status update first.`,
+				`If the user authorizes repair, the architect calls update_task_status on this task with status "in_progress", force true, expected_state set to the task's current workflow state, expected_generation ${input.generation}, target_state "idle", a reason, and a transition_id — the audited repair reopens the task and clears the retry circuit (issue #3389). The task's plan status must already be in_progress; a task still pending in the plan takes one ordinary in_progress status update first.${chargeNote}`,
 		);
 	}
 	if (!input.criticSatisfied) {
 		throw new Error(
-			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} is waiting for an exact-generation critic_sounding_board APPROVED verdict.`,
+			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} is waiting for an exact-generation critic_sounding_board APPROVED verdict.${chargeNote}`,
 		);
 	}
 	await emitCoderRetryEscalation(input.directory, {
@@ -4195,6 +4205,50 @@ function boundedRedactedErrorDetail(error: unknown): string {
 }
 
 /**
+ * Issue #4233 (B2, v1 hosts only): the exact host-rendered v1 Task error
+ * envelope — `<task id state="error">`, an optional summary, exactly one
+ * `<task_error>` element and nothing else. Element bodies may not contain
+ * `<`, so text nested inside a `<task_result>` (model-authored) can never
+ * match. This is deliberately NOT `parseTaskEnvelope`'s unanchored
+ * first-match extraction.
+ */
+const FOREGROUND_HOST_TASK_ERROR_ENVELOPE_RE =
+	/^\s*<task\s+id="[^"<>]+"\s+state="error"\s*>\s*(?:<summary>[^<]*<\/summary>\s*)?<task_error>([^<]*)<\/task_error>\s*<\/task>\s*$/;
+
+/**
+ * Issue #4233 (B2): true only when a foreground coder Task ended in the host's
+ * own error envelope whose `<task_error>` text is a classified
+ * provider/network transient (`isInfraTransientProviderError`).
+ */
+export function isForegroundHostInfraTaskError(output: unknown): boolean {
+	if (output === null || typeof output !== 'object') return false;
+	const { state, output: text } = output as {
+		state?: unknown;
+		output?: unknown;
+	};
+	if (state !== 'error' || typeof text !== 'string') return false;
+	const match = FOREGROUND_HOST_TASK_ERROR_ENVELOPE_RE.exec(text);
+	const errorText = match?.[1]?.trim() ?? '';
+	return errorText.length > 0 && isInfraTransientProviderError(errorText);
+}
+
+/**
+ * #4200 / issue #4233 (R10-2): the one CODER_SETTLEMENT_ALREADY_SETTLED
+ * template, shared by the settle-failure catch (lead "failed to settle (...),
+ * but", empty middle) and the accepted ack-only replay.
+ */
+export function buildAlreadySettledAdvisory(args: {
+	taskId: string | null;
+	callID: string;
+	lead: string;
+	middle: string;
+	detail: string;
+	replaced: boolean;
+}): string {
+	return `CODER_SETTLEMENT_ALREADY_SETTLED: task ${args.taskId} dispatch ${args.callID} ${args.lead} ${args.detail}, so ${args.middle}nothing is fenced for this dispatch. If it was reclaimed as stale or recovered before it completed, changes the coder made after that ${args.replaced ? "may be attributed to the task's new dispatch, or to nothing," : 'are not attributed to the task'} and a worktree lane's checkout may already be removed: review the working tree before continuing.`;
+}
+
+/**
  * Creates the experimental.chat.messages.transform hook for delegation gating.
  * Inspects coder delegations and warns when tasks are oversized or batched.
  *
@@ -4212,6 +4266,12 @@ export function createDelegationGateHook(
 	options?: {
 		subagentDialect?: V2SubagentDialect;
 		backgroundSubagentsEnabled?: boolean;
+		/**
+		 * Issue #4233 (ASK-5): set by plugin init for an OpenCode v2 host. The
+		 * foreground infra retry exemption (B2) applies only when this is not
+		 * true, so direct callers keep the v1 behavior.
+		 */
+		hostIsV2?: boolean;
 	},
 ): {
 	messagesTransform: (
@@ -4266,6 +4326,7 @@ export function createDelegationGateHook(
 	const backgroundSubagentsEnabled =
 		options?.backgroundSubagentsEnabled ??
 		config.hooks?.background_subagents === true;
+	const foregroundInfraExemptionEnabled = options?.hostIsV2 !== true;
 	const backgroundPendingTimeoutMs =
 		(((config.hooks as Record<string, unknown> | undefined)
 			?.background_pending_timeout_minutes as number | undefined) ?? 30) *
@@ -5013,7 +5074,8 @@ export function createDelegationGateHook(
 			const sample = baselineDirtyFiles.slice(0, 5).join(', ');
 			throw new Error(
 				`CODER_SETTLEMENT_CLEAN_BASELINE_REQUIRED: ${String(baselineDirtyFiles.length)} uncommitted/untracked change(s) present at dispatch (${sample}${baselineDirtyFiles.length > 5 ? ', …' : ''}). ` +
-					'Commit or stash them before dispatching a coder — exact-task settlement cannot attribute coder mutations from a dirty launch baseline. ' +
+					"Stop and ask the user to commit these changes or set them aside before a coder is dispatched; do not run git commands that move, revert or remove the user's changes yourself. " +
+					'Exact-task settlement cannot attribute coder mutations from a dirty launch baseline. ' +
 					'(.swarm/ plugin runtime state is excluded from this check automatically.) ' +
 					`Task ${taskId} was not dispatched and no settlement state was created.`,
 			);
@@ -6331,6 +6393,7 @@ export function createDelegationGateHook(
 				retryCount: preflightWorkflow.retryCount,
 				retryHistory: preflightWorkflow.retryHistory,
 				criticSatisfied: preflightEvidence?.gates.critic_sounding_board != null,
+				retryProvenance: preflightWorkflow.retryProvenance,
 			});
 			if (preflightWorkflow.state === 'coder_delegated') {
 				const turboBypass =
@@ -6422,6 +6485,7 @@ export function createDelegationGateHook(
 					retryCount: coderWorkflow.retryCount,
 					retryHistory: coderWorkflow.retryHistory,
 					criticSatisfied: coderEvidence?.gates.critic_sounding_board != null,
+					retryProvenance: coderWorkflow.retryProvenance,
 				});
 			}
 		}
@@ -7574,6 +7638,48 @@ export function createDelegationGateHook(
 										);
 									}
 								}
+								// Issue #4202 AC2/AC7 (D.4): a legacy-dialect background
+								// coder opens its durable coder round here, only after its
+								// delegation row is durable (a launch refused earlier
+								// opens nothing). A native 2.3 or 2.4+ foreground-shaped
+								// coder already opened it through beginCoderSettlement.
+								if (
+									normalizedSubagentType === 'coder' &&
+									!nativeV2AsyncSubagents &&
+									evidenceTaskId !== null &&
+									taskChangeContext?.workflowGeneration !== undefined &&
+									!begunCoderSettlementsByCallID.has(input.callID)
+								) {
+									try {
+										const gateEvidenceModule = await import('../gate-evidence');
+										// PC-11: a completion that already settled opens no
+										// dead round, decided under the evidence lock.
+										await gateEvidenceModule.transitionTaskWorkflowEvidence(
+											directory,
+											evidenceTaskId,
+											{
+												type: 'dispatch_attempted',
+												agentType: 'coder',
+												expectedGeneration:
+													taskChangeContext.workflowGeneration,
+												transitionId: `coder:${input.callID}`,
+												context: {
+													skipIfTransitionSettled: `background-coder:${subagentSessionId}`,
+												},
+											},
+										);
+									} catch (err) {
+										const reason =
+											err instanceof Error ? err.message : String(err);
+										logger.warn(
+											`[delegation-gate] background coder round for task ${evidenceTaskId} was not recorded: ${reason}`,
+										);
+										pushAdvisory(
+											session,
+											`BACKGROUND CODER ROUND UNRECORDED: task ${evidenceTaskId} dispatch ${input.callID} is durably tracked, but its coder round could not be recorded (${reason}). Its completion falls back to the task-state admission rule. If the completion is later refused or the task stays held as CODER_DISPATCH_IN_PROGRESS, ask the user to run \`/swarm recover ${evidenceTaskId}\`.`,
+										);
+									}
+								}
 							}
 						} else {
 							// No usable correlation id (no jobId and no parseable dispatch
@@ -7623,6 +7729,38 @@ export function createDelegationGateHook(
 						input.callID,
 						provisioningOwner,
 					);
+				}
+				if (
+					!backgroundSubagentsEnabled &&
+					backgroundResultIsRunning &&
+					typeof subagentType === 'string' &&
+					stripKnownSwarmPrefix(subagentType) === 'coder'
+				) {
+					// Issue #4234 (C): the host returned a running placeholder while
+					// background tracking is off, so no completion will settle this
+					// coder's DISPATCHED WAL. Keep it owned (the task stays blocked)
+					// and record the launch shape so recovery refusals name the fix.
+					const begun = begunCoderSettlementsByCallID.get(input.callID);
+					if (begun?.taskId) {
+						try {
+							if (
+								await markCoderSettlementUntrackedAsync({
+									directory,
+									taskId: begun.taskId,
+									transitionId: begun.transitionId,
+								})
+							) {
+								pushAdvisory(
+									session,
+									`CODER_DISPATCH_UNTRACKED_ASYNC: task ${begun.taskId} dispatch ${input.callID} returned a running placeholder while background tracking is off, so no completion will settle it and the task stays blocked. ${untrackedAsyncCoderHint(begun.taskId)}`,
+								);
+							}
+						} catch (err) {
+							logger.warn(
+								`[delegation-gate] untracked background coder marker failed for ${begun.taskId}: ${err instanceof Error ? err.message : String(err)}`,
+							);
+						}
+					}
 				}
 				if (backgroundRecordDurable) {
 					clearCoderTaskChangeContext(input.callID);
@@ -7713,6 +7851,9 @@ export function createDelegationGateHook(
 
 				let standardWorktreeSettled = !standardDispatch;
 				let coderSettlementCommitted = false;
+				// Issue #4233 (R6-1): the settle acked an already-settled
+				// transition without writing; the accepted session block is skipped.
+				let coderSettlementAckOnly = false;
 				let coderSettlementEvidence:
 					| Awaited<ReturnType<typeof settleCoderDispatch>>['evidence']
 					| null = null;
@@ -7805,6 +7946,7 @@ export function createDelegationGateHook(
 									settlementFailed: unattributedEmptyScopeMutation,
 								});
 								coderSettlementEvidence = result.evidence;
+								coderSettlementAckOnly = result.ackOnly === true;
 								coderSettlementCommitted = true;
 							},
 						},
@@ -9034,11 +9176,44 @@ export function createDelegationGateHook(
 												(!standardDispatch && isTerminalFailure) ||
 												unattributedEmptyScopeMutation,
 											observedFiles: rawObservedFiles,
+											// Issue #4233 (B2, v1 hosts only): a host-authored
+											// infra <task_error> does not burn the content
+											// retry budget (no-mutation settlements only).
+											// PR #4247 review F-7: any raw observed file, even an
+											// out-of-scope one, is a real mutation and charges.
+											...(!accepted &&
+											!standardDispatch &&
+											foregroundInfraExemptionEnabled &&
+											rawObservedFiles?.length === 0 &&
+											isForegroundHostInfraTaskError(_output)
+												? { infraFailure: true }
+												: {}),
 										});
 										updated = settlement.evidence;
+										coderSettlementAckOnly = settlement.ackOnly === true;
 										coderSettlementCommitted = true;
 									}
-									if (accepted) {
+									if (accepted && coderSettlementAckOnly) {
+										// Issue #4233 (R6-1, R8-2, R9-2): the settlement was
+										// already committed; leave the session untouched and
+										// say so. Never throws: a throw here would push a
+										// false durability advisory for a settled call.
+										try {
+											pushAdvisory(
+												session,
+												buildAlreadySettledAdvisory({
+													taskId: evidenceTaskId,
+													callID: input.callID,
+													lead: 'completed after its settlement was already committed',
+													middle: 'no new evidence was written and ',
+													detail: '(its settlement WAL is already COMMITTED)',
+													replaced: false,
+												}),
+											);
+										} catch {
+											// Advisory delivery is best-effort here.
+										}
+									} else if (accepted) {
 										const workflow = getTaskWorkflowSnapshot(updated);
 										session.taskWorkflowStates.set(
 											evidenceTaskId,
@@ -9110,7 +9285,7 @@ export function createDelegationGateHook(
 							if (terminalAbort) {
 								pushAdvisory(
 									session,
-									`CODER_SETTLEMENT_ABORTED: task ${coderSettleTaskId} dispatch ${input.callID} was settled as ABORTED (for example its launch baseline was dirty or had no git history, or recovery self-healed a missing lane worktree), so the coder's changes cannot be attributed. Reconcile the workspace (commit, stash, or discard the coder's output), then repair the task with update_task_status and re-dispatch from a clean tree.`,
+									`CODER_SETTLEMENT_ABORTED: task ${coderSettleTaskId} dispatch ${input.callID} was settled as ABORTED (for example its launch baseline was dirty or had no git history, or recovery self-healed a missing lane worktree), so the coder's changes cannot be attributed. Stop and ask the user to commit or set aside the coder's output, then repair the task with update_task_status and re-dispatch from a clean tree.`,
 								);
 							} else {
 								// #4200 round 6: a completion that arrives after a stale-ttl
@@ -9149,7 +9324,14 @@ export function createDelegationGateHook(
 								pushAdvisory(
 									session,
 									superseded !== null
-										? `CODER_SETTLEMENT_ALREADY_SETTLED: task ${coderSettleTaskId} dispatch ${input.callID} failed to settle (${errMessage}), but ${superseded.detail}, so nothing is fenced for this dispatch. If it was reclaimed as stale or recovered before it completed, changes the coder made after that ${superseded.replaced ? "may be attributed to the task's new dispatch, or to nothing," : 'are not attributed to the task'} and a worktree lane's checkout may already be removed: review the working tree before continuing.`
+										? buildAlreadySettledAdvisory({
+												taskId: coderSettleTaskId,
+												callID: input.callID,
+												lead: `failed to settle (${errMessage}), but`,
+												middle: '',
+												detail: superseded.detail,
+												replaced: superseded.replaced,
+											})
 										: `CODER_SETTLEMENT_DURABILITY_FAILURE: task output remains fenced until accepted-mutation evidence for call ${input.callID} is recovered.`,
 								);
 							}

@@ -672,7 +672,7 @@ export async function startEpic(
 		if (dirty.length > 0) {
 			return refused('dirty-baseline', [
 				`${dirty.length} uncommitted change(s) outside .swarm/: ${dirty.slice(0, 10).join(', ')}${dirty.length > 10 ? ', …' : ''}`,
-				'Commit or stash them, then retry.',
+				'Commit them or ask the user to set them aside, then retry.',
 			]);
 		}
 		if (commitPolicy === 'epic-branch') {

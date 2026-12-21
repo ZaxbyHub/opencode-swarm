@@ -24,6 +24,20 @@ export function isKnownNativeAsyncSubagentVersion(value: unknown): boolean {
 }
 
 /**
+ * Issue #4234 (A1): OpenCode v2 hosts from 2.4 on return subagent results
+ * asynchronously through the legacy-dialect tool surface (the 2.4.3
+ * inventory), so background tracking must default ON there when the config
+ * omits `hooks.background_subagents`. True only for a parsed 2.x version with
+ * minor >= 4; false for v1, 2.0-2.3 (2.3 has its own native dialect),
+ * unparseable values and 3.x. The dialect itself stays `legacy` on 2.4+.
+ */
+export function isV2AsyncSubagentResultHost(value: unknown): boolean {
+	if (typeof value !== 'string') return false;
+	const version = /^2\.(\d+)\.(\d+)(?:[-+][\w.-]+)?$/.exec(value);
+	return version !== null && Number(version[1]) >= 4;
+}
+
+/**
  * Resolve ONE immutable dialect per plugin setup from the existing version
  * check. Unknown host versions deliberately retain the legacy foreground
  * semantics. Pure and total: no capacity path, no throw, no cleanup — a setup
