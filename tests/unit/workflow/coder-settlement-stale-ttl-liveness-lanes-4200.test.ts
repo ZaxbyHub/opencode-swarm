@@ -108,6 +108,7 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 		if (s === undefined) throw new Error('lane child session missing');
 		s.lastToolCallTime = nowMs - idleMs;
 		s.lastAgentEventTime = nowMs - idleMs;
+		s.lastToolCompletionTime = nowMs - idleMs;
 		return s;
 	}
 

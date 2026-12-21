@@ -174,21 +174,21 @@ async function landLane(
 		fs.writeFileSync(target, content);
 	}
 	const sessionState = ensureAgentSession(SESSION);
-	const pendingAdvisoryStart = sessionState.pendingAdvisoryMessages?.length ?? 0;
+	const pendingAdvisoryStart =
+		sessionState.pendingAdvisoryMessages?.length ?? 0;
 	await hook.toolAfter(
 		{ tool: 'Task', sessionID: SESSION, callID, args: coderArgs(taskId) },
 		{ output: `Implemented ${taskId}.` },
 	);
-	const newPendingAdvisories = (sessionState.pendingAdvisoryMessages ?? []).slice(
-		pendingAdvisoryStart,
-	);
+	const newPendingAdvisories = (
+		sessionState.pendingAdvisoryMessages ?? []
+	).slice(pendingAdvisoryStart);
 	const cleanupAdvisory = newPendingAdvisories.find((message) =>
 		message.startsWith('STANDARD_WORKTREE_LANDED_CLEANUP_PENDING:'),
 	);
 	const awaitingMerge = awaitingMergeByCallID.get(callID);
 	if (awaitingMerge) {
-		const cleanupDiagnostic =
-			cleanupAdvisory ?? JSON.stringify(awaitingMerge);
+		const cleanupDiagnostic = cleanupAdvisory ?? JSON.stringify(awaitingMerge);
 		throw new Error(
 			'landed worktree cleanup remained pending for ' +
 				callID +
