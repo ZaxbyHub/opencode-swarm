@@ -79,6 +79,7 @@ import {
 	compareTaskWorkflowStateRank,
 	isTaskEvidenceReceiptRollbackFailure,
 	readTaskEvidenceRaw,
+	type TaskRetryProvenanceEntry,
 } from '../gate-evidence';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
 import type { V2SubagentDialect } from '../host/v2/native-async-mode';
@@ -3061,8 +3062,14 @@ async function enforceCoderRetryEscalation(input: {
 	retryCount: number;
 	retryHistory: string[];
 	criticSatisfied: boolean;
+	/** PR #4247 review F-2: the durable charge ledger, named in refusals. */
+	retryProvenance?: TaskRetryProvenanceEntry[];
 }): Promise<void> {
 	if (input.retryCount < 3) return;
+	const lastCharge = input.retryProvenance?.at(-1);
+	const chargeNote = lastCharge
+		? ` Latest charge: ${lastCharge.outcome} (transition ${lastCharge.transitionId ?? 'none'}), retry count ${lastCharge.count}.`
+		: '';
 	let prior: Set<CoderRetryEscalationAction>;
 	try {
 		prior = readCoderRetryEscalations(
@@ -3089,7 +3096,7 @@ async function enforceCoderRetryEscalation(input: {
 			action: 'sounding_board_consultation',
 		});
 		throw new Error(
-			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} reached the bounded retry threshold. Dispatch critic_sounding_board for this exact task before another coder attempt.`,
+			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} reached the bounded retry threshold. Dispatch critic_sounding_board for this exact task before another coder attempt.${chargeNote}`,
 		);
 	}
 	if (prior.has('simplification')) {
@@ -3101,12 +3108,12 @@ async function enforceCoderRetryEscalation(input: {
 		});
 		throw new Error(
 			`TASK_RETRY_USER_ESCALATION_REQUIRED: task ${input.taskId} failed its critic-guided simplified retry. Stop and ask the user to change scope, authorize repair, or choose a different approach. ` +
-				`If the user authorizes repair, the architect calls update_task_status on this task with status "in_progress", force true, expected_state set to the task's current workflow state, expected_generation ${input.generation}, target_state "idle", a reason, and a transition_id — the audited repair reopens the task and clears the retry circuit (issue #3389). The task's plan status must already be in_progress; a task still pending in the plan takes one ordinary in_progress status update first.`,
+				`If the user authorizes repair, the architect calls update_task_status on this task with status "in_progress", force true, expected_state set to the task's current workflow state, expected_generation ${input.generation}, target_state "idle", a reason, and a transition_id — the audited repair reopens the task and clears the retry circuit (issue #3389). The task's plan status must already be in_progress; a task still pending in the plan takes one ordinary in_progress status update first.${chargeNote}`,
 		);
 	}
 	if (!input.criticSatisfied) {
 		throw new Error(
-			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} is waiting for an exact-generation critic_sounding_board APPROVED verdict.`,
+			`TASK_RETRY_CRITIC_REQUIRED: task ${input.taskId} is waiting for an exact-generation critic_sounding_board APPROVED verdict.${chargeNote}`,
 		);
 	}
 	await emitCoderRetryEscalation(input.directory, {
@@ -6386,6 +6393,7 @@ export function createDelegationGateHook(
 				retryCount: preflightWorkflow.retryCount,
 				retryHistory: preflightWorkflow.retryHistory,
 				criticSatisfied: preflightEvidence?.gates.critic_sounding_board != null,
+				retryProvenance: preflightWorkflow.retryProvenance,
 			});
 			if (preflightWorkflow.state === 'coder_delegated') {
 				const turboBypass =
@@ -6477,6 +6485,7 @@ export function createDelegationGateHook(
 					retryCount: coderWorkflow.retryCount,
 					retryHistory: coderWorkflow.retryHistory,
 					criticSatisfied: coderEvidence?.gates.critic_sounding_board != null,
+					retryProvenance: coderWorkflow.retryProvenance,
 				});
 			}
 		}
@@ -7667,7 +7676,7 @@ export function createDelegationGateHook(
 										);
 										pushAdvisory(
 											session,
-											`BACKGROUND CODER ROUND UNRECORDED: task ${evidenceTaskId} dispatch ${input.callID} is durably tracked, but its coder round could not be recorded (${reason}). Its completion falls back to the task-state admission rule.`,
+											`BACKGROUND CODER ROUND UNRECORDED: task ${evidenceTaskId} dispatch ${input.callID} is durably tracked, but its coder round could not be recorded (${reason}). Its completion falls back to the task-state admission rule. If the completion is later refused or the task stays held as CODER_DISPATCH_IN_PROGRESS, ask the user to run \`/swarm recover ${evidenceTaskId}\`.`,
 										);
 									}
 								}
@@ -9170,9 +9179,12 @@ export function createDelegationGateHook(
 											// Issue #4233 (B2, v1 hosts only): a host-authored
 											// infra <task_error> does not burn the content
 											// retry budget (no-mutation settlements only).
+											// PR #4247 review F-7: any raw observed file, even an
+											// out-of-scope one, is a real mutation and charges.
 											...(!accepted &&
 											!standardDispatch &&
 											foregroundInfraExemptionEnabled &&
+											rawObservedFiles?.length === 0 &&
 											isForegroundHostInfraTaskError(_output)
 												? { infraFailure: true }
 												: {}),

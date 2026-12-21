@@ -637,7 +637,7 @@ describe('assertCleanWorkingTree', () => {
 		);
 	});
 
-	test('error message asks the user to commit or set the changes aside (#4234)', async () => {
+	test('error message asks the user and never advises stash (#4234)', async () => {
 		let callCount = 0;
 		_internals.bunSpawn = () => {
 			callCount++;

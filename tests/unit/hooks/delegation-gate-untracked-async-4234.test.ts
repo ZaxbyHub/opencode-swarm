@@ -398,6 +398,9 @@ describe('#4202 D.4 / PC-11: legacy background coder round in toolAfter', () => 
 		);
 		expect(unrecorded).toHaveLength(1);
 		expect(unrecorded[0]).toContain('task 1.1 dispatch coder-call');
+		// PR #4247 review F-1: the advisory names the operator remedy.
+		expect(unrecorded[0]).toContain('CODER_DISPATCH_IN_PROGRESS');
+		expect(unrecorded[0]).toContain('ask the user to run `/swarm recover 1.1`');
 		expect((await snapshot()).openCoderDispatchId).toBeUndefined();
 	});
 });

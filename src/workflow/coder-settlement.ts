@@ -77,7 +77,7 @@ export interface CoderSettlementResult {
  * owning WAL records an untracked background launch (issue #4234).
  */
 export function untrackedAsyncCoderHint(taskId: string): string {
-	return `This coder was launched as an untracked background subagent. Set \`hooks.background_subagents: true\` in the opencode-swarm config and restart OpenCode, then run \`/swarm recover ${taskId}\`; if no coder is still running, \`/swarm recover ${taskId} --force\` releases it now.`;
+	return `This coder was launched as an untracked background subagent. Set \`hooks.background_subagents: true\` in the opencode-swarm config and restart OpenCode, then ask the user to run \`/swarm recover ${taskId}\` (a human-only command; without --force it reclaims the claim only after the stale-claim TTL, the longest coder max_duration_minutes plus 30 minutes and at least 2 hours, and only while no coder activity is seen). When no coder is still running, the user can run \`/swarm recover ${taskId} --force\` to release it now.`;
 }
 
 const LIVE_DISPATCHES_SYMBOL = Symbol.for(

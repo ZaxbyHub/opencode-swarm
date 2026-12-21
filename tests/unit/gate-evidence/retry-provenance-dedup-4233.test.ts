@@ -249,11 +249,12 @@ describe('retry audit bounds (#4233 AC3/AC5, #4202 AC1)', () => {
 		expect(current.supersededCoderDispatchIds?.at(-1)).toBe('coder:d-38');
 	});
 
-	test('the ring never records the same replaced id twice (A, B, A, B)', () => {
+	test('the ring never records the same replaced id twice; a replayed A is a no-op (A, B, A, B, PR #4247 F-3)', () => {
 		let current = snap('idle');
 		for (const id of ['A', 'B', 'A', 'B'])
 			current = step(current, coderDispatch(id));
-		expect(current.supersededCoderDispatchIds).toEqual(['coder:A', 'coder:B']);
+		expect(current.openCoderDispatchId).toBe('coder:B');
+		expect(current.supersededCoderDispatchIds).toEqual(['coder:A']);
 	});
 });
 

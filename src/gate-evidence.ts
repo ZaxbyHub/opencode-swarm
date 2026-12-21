@@ -1739,6 +1739,29 @@ function withoutOpenCoderDispatch(
 	return rest;
 }
 
+/**
+ * PR #4247 review F-3: a coder `dispatch_attempted` whose id is already in
+ * the superseded ring is a replay of a replaced round (A, then B, then A
+ * again). It must not reopen A or ring the live round B, which would refuse
+ * B's genuine completion; call ids are unique per host call, so a real new
+ * dispatch never matches. A terminal task is excluded so the reducer still
+ * refuses it with TASK_WORKFLOW_TERMINAL, as before.
+ */
+function isSupersededCoderDispatchReplay(
+	current: Pick<TaskWorkflowSnapshot, 'state' | 'supersededCoderDispatchIds'>,
+	event: TaskWorkflowTransitionEvent,
+): boolean {
+	return (
+		current.state !== 'complete' &&
+		current.state !== 'blocked' &&
+		current.state !== 'closed' &&
+		event.type === 'dispatch_attempted' &&
+		event.agentType === 'coder' &&
+		event.transitionId !== undefined &&
+		current.supersededCoderDispatchIds?.includes(event.transitionId) === true
+	);
+}
+
 export function reduceTaskWorkflowSnapshot(
 	current: TaskWorkflowSnapshot,
 	event: TaskWorkflowTransitionEvent,
@@ -1824,6 +1847,11 @@ export function reduceTaskWorkflowSnapshot(
 
 	switch (event.type) {
 		case 'dispatch_attempted': {
+			if (isSupersededCoderDispatchReplay(current, event)) {
+				// PR #4247 review F-3: the workflow is left exactly as it was.
+				const { authoritative: _authoritative, ...unchanged } = current;
+				return unchanged;
+			}
 			// A new coder dispatch opens a fresh attribution window. A prior
 			// generation-0 no-mutation proof must not survive it, even when the
 			// later dispatch is aborted before it can publish its own settlement;
@@ -2496,6 +2524,12 @@ function updateEvidenceForTransition(
 	const snapshot = getTaskWorkflowSnapshot(existing);
 	assertExpectedGeneration(snapshot, event);
 	if (isDuplicateTransition(snapshot, event) && existing) {
+		return existing;
+	}
+	// PR #4247 review F-3: a superseded-round dispatch replay leaves the whole
+	// evidence file untouched, including required_gates and
+	// test_engineer_exempt, which belong to the live round.
+	if (isSupersededCoderDispatchReplay(snapshot, event) && existing) {
 		return existing;
 	}
 

@@ -936,6 +936,52 @@ export async function ingestBackgroundStageBCompletion(args: {
 			const transitionId = `background-coder:${args.record.correlationId}`;
 			// Issue #4202 AC4: the coder dispatch this completion settles.
 			const settlesCoderDispatchId = `coder:${args.record.callID}`;
+			// PR #4247 review F-6: the reviewer-scope ready/mergeback mark is idempotent,
+			// so it runs on the normal tail AND on the settled-key early ack — a
+			// re-driven completion must still leave the generation published.
+			const publishReviewerScopeHandoff = (): StageBIngestionResult => {
+				if (args.reviewerReceiptOptions?.config?.enabled === true) {
+					// Lane-rooted background generations are never published ready
+					// from the primary root without merge-back verification (F-001):
+					// retain them as mergeback_pending; the merge-back verifier
+					// repoints and publishes when the primary matches.
+					const laneGeneration = getReviewerScopeGenerationForCoderCall({
+						parentSessionID: args.record.parentSessionId,
+						taskId,
+						coderCallID: args.record.callID,
+					});
+					const laneRooted =
+						laneGeneration !== null &&
+						laneGeneration.workspaceIdentity !==
+							canonicalWorkspaceIdentity(args.directory);
+					if (laneRooted) {
+						markReviewerScopeGenerationMergebackPending({
+							parentSessionID: args.record.parentSessionId,
+							taskId,
+							coderCallID: args.record.callID,
+						});
+						return { ok: true, consumed: true };
+					}
+				}
+				if (
+					args.reviewerReceiptOptions?.config?.enabled === true &&
+					!markReviewerScopeGenerationReady({
+						parentSessionID: args.record.parentSessionId,
+						taskId,
+						coderCallID: args.record.callID,
+						primaryWorkspaceIdentity:
+							canonicalWorkspaceIdentity(args.directory) ?? undefined,
+					})
+				) {
+					return {
+						ok: false,
+						consumed: false,
+						reason:
+							'background coder scope handoff could not be marked ready after evidence persisted',
+					};
+				}
+				return { ok: true, consumed: true };
+			};
 			const existingEvidence = await readTaskEvidence(args.directory, taskId);
 			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
 			// A retry of a completion this record already settled is answered
@@ -957,9 +1003,10 @@ export async function ingestBackgroundStageBCompletion(args: {
 				transitionAlreadySettled(existingWorkflow, transitionId)
 			) {
 				// Issue #4233 AC3: this completion already settled; a later event
-				// rewrote the tail. Ack it without a transition, a session reset
-				// or a ready mark, so nothing is charged or applied twice.
-				return { ok: true, consumed: true };
+				// rewrote the tail. Ack it without a transition or a session reset,
+				// so nothing is charged or applied twice. The idempotent
+				// scope-generation publication still runs (PR #4247 review F-6).
+				return publishReviewerScopeHandoff();
 			}
 			if (
 				!alreadyApplied &&
@@ -1092,47 +1139,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 					updateTaskWorkflowCache(parentSession, taskId, workflow);
 				}
 			}
-			if (args.reviewerReceiptOptions?.config?.enabled === true) {
-				// Lane-rooted background generations are never published ready
-				// from the primary root without merge-back verification (F-001):
-				// retain them as mergeback_pending; the merge-back verifier
-				// repoints and publishes when the primary matches.
-				const laneGeneration = getReviewerScopeGenerationForCoderCall({
-					parentSessionID: args.record.parentSessionId,
-					taskId,
-					coderCallID: args.record.callID,
-				});
-				const laneRooted =
-					laneGeneration !== null &&
-					laneGeneration.workspaceIdentity !==
-						canonicalWorkspaceIdentity(args.directory);
-				if (laneRooted) {
-					markReviewerScopeGenerationMergebackPending({
-						parentSessionID: args.record.parentSessionId,
-						taskId,
-						coderCallID: args.record.callID,
-					});
-					return { ok: true, consumed: true };
-				}
-			}
-			if (
-				args.reviewerReceiptOptions?.config?.enabled === true &&
-				!markReviewerScopeGenerationReady({
-					parentSessionID: args.record.parentSessionId,
-					taskId,
-					coderCallID: args.record.callID,
-					primaryWorkspaceIdentity:
-						canonicalWorkspaceIdentity(args.directory) ?? undefined,
-				})
-			) {
-				return {
-					ok: false,
-					consumed: false,
-					reason:
-						'background coder scope handoff could not be marked ready after evidence persisted',
-				};
-			}
-			return { ok: true, consumed: true };
+			return publishReviewerScopeHandoff();
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			if (isTaskWorkflowRoundSupersededError(err)) {

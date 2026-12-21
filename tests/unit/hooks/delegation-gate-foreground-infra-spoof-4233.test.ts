@@ -71,6 +71,8 @@ describe('#4233 B2 foreground infra exemption: v1 spoof legs', () => {
 		git(directory, ['init']);
 		git(directory, ['config', 'user.email', 'tests@example.com']);
 		git(directory, ['config', 'user.name', 'Tests']);
+		git(directory, ['config', 'commit.gpgsign', 'false']);
+		git(directory, ['config', 'core.autocrlf', 'false']);
 		fs.mkdirSync(path.join(directory, 'src'), { recursive: true });
 		fs.writeFileSync(path.join(directory, 'src', 'feature.ts'), 'export {};\n');
 		git(directory, ['add', '.']);

@@ -1834,14 +1834,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/gate-evidence.ts', 'src/council/council-evidence-writer.ts'],
 		writerCitations: [
-			'src/gate-evidence.ts:2540 transitionTaskWorkflowEvidence / :2896 recordGateEvidence / :3009 recordAgentDispatch — locked read-modify-write, atomic write',
+			'src/gate-evidence.ts:2574 transitionTaskWorkflowEvidence / :2930 recordGateEvidence / :3043 recordAgentDispatch — locked read-modify-write, atomic write',
 			'src/council/council-evidence-writer.ts:96 writeCouncilEvidence — gates.council section under withTaskEvidenceLock',
 		],
 		readerCitations: [
-			'src/gate-evidence.ts:3053 readTaskEvidence — FULL-FILE fail-open, async; :3129 readTaskEvidenceRaw — strict, sync',
+			'src/gate-evidence.ts:3087 readTaskEvidence — FULL-FILE fail-open, async; :3163 readTaskEvidenceRaw — strict, sync',
 			'src/council/council-evidence-writer.ts:207 hasCouncilEvidenceAttempt',
 		],
-		schemaVersion: 'workflow WAL states; unrecognized states degrade to null (documented src/gate-evidence.ts:3046-3049)',
+		schemaVersion: 'workflow WAL states; unrecognized states degrade to null (documented src/gate-evidence.ts:3080-3083)',
 		stateClass: 'authoritative',
 		privacyClass: 'mixed',
 		directFileExemption: {
@@ -1852,10 +1852,10 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'retryHistory ≤3 (schema src/gate-evidence.ts:819), retryProvenance ≤64 (src/gate-evidence.ts:825), settledTransitionKeys ≤64 (src/gate-evidence.ts:835), supersededCoderDispatchIds ≤32 (src/gate-evidence.ts:839); per-task file; evidence/ archived+cleaned at close',
 			scope: 'per-key',
 			keyspaceBound:
-			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:2318 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
+			'FINITE BY REAPER, not by key domain: one key per taskId — a flat .swarm/evidence/{taskId}.json (src/gate-evidence.ts:2346 getEvidencePath) whose taskId is only shape-validated (src/validation/task-id.ts:80-125), so the domain is open. The GLOBAL deleter is the same one the task-evidence-trajectory row cites: "evidence" is in ACTIVE_STATE_DIRS_TO_CLEAN (src/commands/close/constants.ts:253-269) and the close clean loop recursively removes the whole tree (src/commands/close/clean-stage.ts:176-190), taking every {taskId}.json with it. Note the per-file retryHistory ≤3 cap is NOT the keyspace bound — it caps one key\'s history and says nothing about how many keys exist. CAVEAT: archive-first-gated (src/commands/close/clean-stage.ts:176-185) and untouched by /swarm reset and /swarm reset-session, so an unclosed session holds one file per distinct taskId.',
 			citation: 'src/gate-evidence.ts:819; src/commands/close/constants.ts:253-269 ACTIVE_STATE_DIRS_TO_CLEAN',
 		},
-		readBound: { pattern: 'full-file', bound: 'single per-task JSON', sync: true, citation: 'src/gate-evidence.ts:3129-3136 readTaskEvidenceRaw (readFileSync at :3136)' },
+		readBound: { pattern: 'full-file', bound: 'single per-task JSON', sync: true, citation: 'src/gate-evidence.ts:3163-3170 readTaskEvidenceRaw (readFileSync at :3170)' },
 		lockModel: 'withTaskEvidenceLock (evidence/{taskId}.json key) — proper-lockfile, 60 s timeout, backoff+jitter',
 		crashBehavior: 'atomic write; WAL PREPARED fencing (assertTaskEvidenceWriteAllowed src/gate-evidence.ts:486)',
 		closePolicy: 'cleaned — evidence/ dir lifecycle',

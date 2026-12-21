@@ -112,6 +112,8 @@ async function setup(prefix: string): Promise<void> {
 	git(directory, ['init']);
 	git(directory, ['config', 'user.email', 'tests@example.com']);
 	git(directory, ['config', 'user.name', 'Tests']);
+	git(directory, ['config', 'commit.gpgsign', 'false']);
+	git(directory, ['config', 'core.autocrlf', 'false']);
 	fs.writeFileSync(path.join(directory, 'base.txt'), 'base\n');
 	git(directory, ['add', 'base.txt']);
 	git(directory, ['commit', '-m', 'test: seed repository']);

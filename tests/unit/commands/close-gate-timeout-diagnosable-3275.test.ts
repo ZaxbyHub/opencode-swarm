@@ -94,4 +94,23 @@ describe('close gate timeout diagnosability (#3317 C1)', () => {
 		expect(fs.readFileSync(tracked, 'utf8')).toBe(dirtyContent);
 		expect(fs.existsSync(path.join(root, '.swarm'))).toBe(true);
 	}, 60_000);
+
+	test('an EOUTPUT status read aborts close with "set it aside" wording and no stash advice', async () => {
+		const { root, tracked, dirtyContent } = createDirtyGitRepo('output');
+		gitStatusReadInternals.readOnce = async () => ({
+			ok: false,
+			code: 'EOUTPUT',
+			status: null,
+			stderrTail: 'output too large',
+		});
+		gitStatusReadInternals.resolveExecutable = async () => 'git';
+
+		const out = await handleCloseCommand(root, []);
+
+		expect(out).toContain('output safety bound');
+		expect(out).toContain('set it aside');
+		expect(out).not.toMatch(/git stash/i);
+		expect(out).not.toMatch(/\bstash\b/i);
+		expect(fs.readFileSync(tracked, 'utf8')).toBe(dirtyContent);
+	}, 60_000);
 });

@@ -263,6 +263,8 @@ describe('v2 2.6.4 end to end: coder round settles via background-result (#4234)
 		git('init');
 		git('config', 'user.email', 'tests@example.com');
 		git('config', 'user.name', 'Tests');
+		git('config', 'commit.gpgsign', 'false');
+		git('config', 'core.autocrlf', 'false');
 		writeFileSync(join(directory, 'base.txt'), 'base\n');
 		git('add', 'base.txt');
 		git('commit', '-m', 'seed');

@@ -104,6 +104,8 @@ describe('superseded worktree-lane coder, foreground path and collisions (#4202 
 		git(directory, ['init']);
 		git(directory, ['config', 'user.email', 'tests@example.com']);
 		git(directory, ['config', 'user.name', 'Tests']);
+		git(directory, ['config', 'commit.gpgsign', 'false']);
+		git(directory, ['config', 'core.autocrlf', 'false']);
 		fs.mkdirSync(path.join(directory, 'src'), { recursive: true });
 		fs.writeFileSync(
 			path.join(directory, 'src', 'feature.ts'),

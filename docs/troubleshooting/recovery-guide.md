@@ -115,21 +115,28 @@ OpenCode 2.3.x always launches native subagents in the background. When a valid
 Swarm configuration omits `hooks.background_subagents`, tracking is enabled on
 that host. An explicit `false` refuses native Swarm-role dispatch before launch.
 
-OpenCode 2.4 and later also return subagent results asynchronously (issue
-#4234), through the legacy argument mapping. When a valid Swarm configuration
-omits `hooks.background_subagents`, tracking is enabled on those hosts too, so
-a coder's later completion settles its round. An explicit `false` still wins.
-On OpenCode 1.x, OpenCode 2.0-2.2 and unrecognized host versions, and when the
-configuration failed validation or its project overlay was refused, omission
-keeps the default `false`.
+OpenCode 2.x from 2.4 on (not 3.x) also returns subagent results asynchronously
+(issue #4234), through the legacy argument mapping. When a valid Swarm
+configuration omits `hooks.background_subagents`, tracking is enabled on those
+hosts too, so a coder's later completion settles its round. This default is
+process-wide: it also enables background maintenance, the completion observer
+and admission for other `background: true` swarm roles. An explicit `false`
+still wins. On OpenCode 1.x, OpenCode 2.0-2.2, 3.x and unrecognized host
+versions, and when the configuration failed validation, needed value
+sanitizing or its project overlay was refused, omission keeps the default
+`false`.
 
 If a host returns a running placeholder for a coder while tracking is off, no
 completion can settle that coder's settlement record. Swarm keeps the record
 owned, so the task stays blocked, and pushes a `CODER_DISPATCH_UNTRACKED_ASYNC`
 advisory. Later `CODER_DISPATCH_IN_PROGRESS` refusals for that task then name
-the fix: set `hooks.background_subagents: true` and restart OpenCode, then run
-`/swarm recover <task>`; if no coder is still running,
-`/swarm recover <task> --force` releases it at once.
+the fix: set `hooks.background_subagents: true` and restart OpenCode, then ask
+the user to run `/swarm recover <task>`; if no coder is still running,
+`/swarm recover <task> --force` releases it at once. `/swarm recover` is a
+human-only command. Without `--force` it reclaims the claim only after the
+stale-claim TTL (the longest coder `max_duration_minutes` plus 30 minutes, at
+least 2 hours) and while no coder activity is seen, so a recent claim reports
+that it is not yet reclaimable.
 
 Setting `hooks.background_subagents: true` lifts the block: background swarm dispatches are
 **allowed and tracked** as durable pending records in `.swarm/background-delegations.jsonl`,
@@ -388,11 +395,20 @@ guard, so the session cannot progress on its own.
 - A coder settlement clears the task's open coder round only when it settles
   that round.
 - A completion from a superseded coder round is refused: its result is never applied to the task's workflow or evidence and never charged to the retry budget. This holds while the task's evidence records the supersession. That covers the 32-entry ring per task, for rounds superseded after this release, and not across a corrupt-evidence force repair. Superseding does not undo work. After a superseded completion, review the working tree and recent commits, and follow any settlement advisory the plugin shows. That advisory can be a manual-recovery instruction (`/swarm recover`).
-- If a background coder completion's reviewer-scope ready mark fails after its
-  settlement, and a later workflow event (for example the `stage_a_passed`
-  that `pre_check_batch` records) then rewrites the workflow tail, the re-drive
-  is acknowledged as already settled and the scope generation stays
-  `collecting`, not `ready`.
+- A superseded completion refused under the evidence lock carries
+  `TASK_WORKFLOW_ROUND_SUPERSEDED`; the earlier fast-path refusal says the
+  completion "answers replaced coder dispatch". A replayed dispatch of a
+  superseded round never reopens it while the round is in the 32-entry ring.
+- `BACKGROUND CODER ROUND UNRECORDED`: a legacy background coder dispatch is
+  tracked, but its round could not be recorded, so its completion falls back to
+  the task-state admission rule. If the completion is then refused or the task
+  stays held as `CODER_DISPATCH_IN_PROGRESS`, ask the user to run
+  `/swarm recover <task>`.
+- The coder retry-limit refusals name the latest charge recorded in
+  `workflow.retryProvenance`.
+- Deduplication is per transition id, not per coder round: if recovery settles
+  a round and a late failed terminal for that round arrives under another
+  transition id, the round can be charged twice (unchanged; tracked in #4248).
 
 `/swarm diagnose` classifies every task's recovery facts (missing / stale / ambiguous / corrupt / live_wedge) with its owning transition and generation; shell-correct invocations per host — including the doubled-leading-slash form `"//swarm …"` Git Bash needs under MSYS path conversion — and the deterministic-repair vs external-side-effect boundary are documented in [the task recovery runbook](recovery-runbook.md) (#2665).
 

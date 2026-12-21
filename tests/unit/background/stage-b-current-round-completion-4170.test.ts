@@ -87,7 +87,7 @@ describe('background coder completion of the current round (#4170)', () => {
 		expect(evidence.workflow.lastOutcome).toBe('accepted_mutation');
 	});
 
-	test('keeps the late refusal when a NEWER round already superseded this record', async () => {
+	test('refuses the completion as superseded (not merely late) when a NEWER round already replaced this record', async () => {
 		const snapshot = baseline(['src/a.ts']);
 		await seedWedgeWorkflow('newer-round-3-dispatch');
 		setSessionState('pre_check_passed');

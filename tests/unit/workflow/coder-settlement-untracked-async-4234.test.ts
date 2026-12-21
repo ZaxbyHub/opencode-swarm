@@ -183,6 +183,12 @@ describe('recoverCoderSettlement untracked-async hint (#4234 R3-7)', () => {
 		expect(HINT).toContain(`/swarm recover ${TASK_ID} --force`);
 		expect(untrackedAsyncCoderHint('2.7')).toContain('/swarm recover 2.7');
 		expect(untrackedAsyncCoderHint('2.7')).not.toContain(TASK_ID);
+		// PR #4247 review F-1: recover is human-only, so the agent asks the user,
+		// and a non-force recover waits for the stale-claim TTL.
+		expect(HINT).toContain(`ask the user to run \`/swarm recover ${TASK_ID}\``);
+		expect(HINT).toContain('human-only');
+		expect(HINT).toContain('stale-claim TTL');
+		expect(HINT).not.toMatch(/then run `\/swarm recover/);
 	});
 
 	test('(a)+(d) live foreign pid: the refusal gains exactly one space plus the hint once the WAL is marked, and is the old text before', async () => {

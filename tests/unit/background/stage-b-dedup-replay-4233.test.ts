@@ -5,8 +5,9 @@
  *   step 1  the `alreadyApplied` tail predicate holds: today's branch runs
  *           (session update, ready-mark retry).
  *   step 2  else a settledTransitionKeys hit (an id-less or later event hid
- *           the tail): ack only, `{ok:true, consumed:true}`, with no
- *           transition, no session-state update and no ready mark.
+ *           the tail): ack, `{ok:true, consumed:true}`, with no
+ *           transition and no session-state update; the idempotent
+ *           reviewer-scope ready mark still runs (PR #4247 review F-6).
  *   step 3  else the normal path.
  *
  * The ready-mark legs need receipts enabled (a real reviewer-scope
@@ -207,7 +208,7 @@ describe('PC-25: an old no-mutation record replayed after an in-scope tree chang
 	});
 });
 
-describe('R4-1 ready-mark retry and the R5-2 documented residual', () => {
+describe('R4-1 ready-mark retry and the R5-2 re-drive that reaches ready', () => {
 	/** Settle round 2 with receipts on while the ready mark fails. */
 	async function settleWithFailedReadyMark() {
 		const snapshot = baseline(['src/a.ts']);
@@ -257,7 +258,7 @@ describe('R4-1 ready-mark retry and the R5-2 documented residual', () => {
 		expect(rawWorkflow().retryCount).toBe(0);
 	});
 
-	test('R5-2 DOCUMENTED RESIDUAL: after stage_a_passed hides the tail, a re-drive is acked and the generation is NOT ready', async () => {
+	test('R5-2 (F-6): after stage_a_passed hides the tail, a re-drive is acked and the generation reaches ready', async () => {
 		const { snapshot } = await settleWithFailedReadyMark();
 		await stageAPassed(2);
 		const afterStageA = rawWorkflow();
@@ -266,11 +267,10 @@ describe('R4-1 ready-mark retry and the R5-2 documented residual', () => {
 
 		const redrive = await ingest(record('call-r2', snapshot), true);
 
-		// Step 2 acks the record: the lost ready-mark retry is the residual the
-		// plan accepts (base lost the same retry, so this is not a regression).
+		// Step 2 acks the record and still publishes the generation: the ready
+		// mark is idempotent, so the lost retry is no longer a residual.
 		expect(redrive).toEqual({ ok: true, consumed: true });
-		expect(generationStatus('call-r2')).toBe('collecting');
-		expect(generationStatus('call-r2')).not.toBe('ready');
+		expect(generationStatus('call-r2')).toBe('ready');
 		expect(rawWorkflow()).toEqual(afterStageA);
 	});
 });

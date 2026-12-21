@@ -85,7 +85,10 @@ describe('#4233 foreground terminal coder failure retry accounting', () => {
 		cleanup();
 	});
 
-	async function runForegroundCoder(terminalError: string) {
+	async function runForegroundCoder(
+		terminalError: string,
+		duringRound?: () => void,
+	) {
 		const hook = createDelegationGateHook(config, directory);
 		const args = {
 			subagent_type: 'coder',
@@ -100,6 +103,7 @@ describe('#4233 foreground terminal coder failure retry accounting', () => {
 		const before = getTaskWorkflowSnapshot(
 			await readTaskEvidence(directory, '1.1'),
 		);
+		duringRound?.();
 		await hook.toolAfter(
 			{ tool: 'Task', sessionID: 'parent', callID: 'coder-call', args },
 			{
@@ -130,6 +134,16 @@ describe('#4233 foreground terminal coder failure retry accounting', () => {
 			'The model produced an invalid patch and gave up.',
 		);
 		expect(before.retryCount).toBe(0);
+		expect(after.openCoderDispatchId).toBeUndefined();
+		expect(after.retryCount).toBe(1);
+		expect(after.infraExemptStreak).toBeUndefined();
+	});
+
+	test('PR #4247 F-7: an out-of-scope write before the infra error still charges the budget', async () => {
+		const { after } = await runForegroundCoder(
+			'ECONNREFUSED: Unable to connect. Is the computer able to access the url?',
+			() => fs.writeFileSync(path.join(directory, 'other.ts'), 'x\n'),
+		);
 		expect(after.openCoderDispatchId).toBeUndefined();
 		expect(after.retryCount).toBe(1);
 		expect(after.infraExemptStreak).toBeUndefined();

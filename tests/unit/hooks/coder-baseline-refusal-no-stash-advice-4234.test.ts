@@ -7,8 +7,7 @@
  * The permitted wording may name the commands only as a prohibition
  * ("never run git stash/reset/checkout/clean yourself"), so the pin is on
  * advice: a stash/reset/checkout/clean mention is acceptable only when a
- * negation ("never", "do not", "don't", "not") precedes it in the same
- * sentence. The error code itself is unchanged.
+ * negation ("never", "do not", "don't", "must not") immediately governs it. The error code itself is unchanged.
  *
  * Expected at base: "Commit or stash them before dispatching a coder" is
  * unconditional advice, and nothing tells the agent to stop or ask the user.
@@ -56,6 +55,8 @@ beforeEach(async () => {
 	git('init');
 	git('config', 'user.email', 'tests@example.com');
 	git('config', 'user.name', 'Tests');
+	git('config', 'commit.gpgsign', 'false');
+	git('config', 'core.autocrlf', 'false');
 	fs.mkdirSync(path.join(directory, 'src'), { recursive: true });
 	fs.writeFileSync(path.join(directory, 'src', 'feature.ts'), 'export {};\n');
 	git('add', '.');
@@ -89,6 +90,16 @@ async function refusalMessage(): Promise<string> {
 	return '';
 }
 
+/**
+ * A negation exempts a mention only when it IMMEDIATELY governs the word
+ * ("never run git stash", "do not use git reset", "never stash/reset"): the
+ * text just before the match must end in negation + optional verb + optional
+ * `git` + optional earlier members of the same slash/comma/or list. A negation
+ * elsewhere in the sentence ("Never X, but do run git reset") does not exempt.
+ */
+const GOVERNING_NEGATION =
+	/\b(never|not|don't|do not|must not)\s+(?:(?:run|use)\s+)?(?:git\s+)?(?:(?:stash|reset|checkout|clean)\s*(?:[/,]|,?\s+or)\s*)*$/i;
+
 /** Mentions of a state-changing git word that are NOT inside a prohibition. */
 function adviceMentions(message: string): string[] {
 	const found: string[] = [];
@@ -96,12 +107,41 @@ function adviceMentions(message: string): string[] {
 		const re = /\b(stash|reset|checkout|clean)\b/gi;
 		for (let m = re.exec(sentence); m !== null; m = re.exec(sentence)) {
 			const before = sentence.slice(0, m.index);
-			if (!/\b(never|not|don't|do not|must not)\b/i.test(before))
+			if (!GOVERNING_NEGATION.test(before))
 				found.push(`${m[1]} in: ${sentence}`);
 		}
 	}
 	return found;
 }
+
+describe('adviceMentions self-test (negation must govern the verb)', () => {
+	test('a distant earlier negation does not exempt a later instruction', () => {
+		const text =
+			'Never run git stash yourself, but do run git reset --hard HEAD now.';
+		const flagged = adviceMentions(text);
+		expect(flagged).toHaveLength(1);
+		expect(flagged[0]).toStartWith('reset in:');
+	});
+
+	test.each([
+		'Never run git stash yourself.',
+		"Do not use git reset on the user's tree.",
+		"Don't git checkout anything.",
+		'You must not run git clean.',
+		'Never stash/reset/checkout/clean the tree.',
+		'Do not stash, reset or clean.',
+	])('a prohibition that governs the verb is exempt: %s', (text) => {
+		expect(adviceMentions(text)).toEqual([]);
+	});
+
+	test.each([
+		'Commit or stash them before dispatching.',
+		'Run git stash and retry.',
+		'Do not worry; just run git clean -fd.',
+	])('plain advice is flagged: %s', (text) => {
+		expect(adviceMentions(text).length).toBeGreaterThan(0);
+	});
+});
 
 describe('dirty-baseline coder refusal wording (#4234 AC9)', () => {
 	test('control: the refusal keeps its error code and names the dirty file', async () => {

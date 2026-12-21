@@ -28,7 +28,10 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { transitionTaskWorkflowEvidence } from '../../../src/gate-evidence';
+import {
+	transitionAlreadySettled,
+	transitionTaskWorkflowEvidence,
+} from '../../../src/gate-evidence';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 let dir = '';
@@ -45,6 +48,8 @@ interface Wf {
 	state: string;
 	retryCount: number;
 	retryHistory: string[];
+	settledTransitionKeys?: string[];
+	lastTransitionId?: string;
 	retryProvenance?: Array<{
 		outcome: string;
 		transitionId: string;
@@ -191,5 +196,89 @@ describe('retry provenance is durable per charged count (#4233 AC5)', () => {
 		});
 		expect(wf().retryCount).toBe(1);
 		expect(provenance()?.length).toBe(1);
+	});
+});
+
+/**
+ * Keyed settlement arms (isKeyedSettlementEvent): a replay of an applied
+ * stage_a_failed / stage_b_failed id must be a no-op even after a later event
+ * rewrote lastTransitionId (the adjacent-duplicate fallback no longer
+ * matches), because only the durable settledTransitionKeys key can dedupe it.
+ */
+describe('stage failure charges are keyed settlements (#4233 AC3)', () => {
+	async function acceptedThenStageA(): Promise<void> {
+		await t({
+			type: 'dispatch_attempted',
+			agentType: 'coder',
+			expectedGeneration: 0,
+			transitionId: 'coder:call-k1',
+		});
+		await t({
+			type: 'accepted_mutation',
+			agentType: 'coder',
+			expectedGeneration: 0,
+			transitionId: 'coder:call-k1',
+		});
+	}
+
+	async function chargeThenRewriteTail(
+		failure: Record<string, unknown>,
+		prelude: () => Promise<void>,
+	): Promise<void> {
+		await prelude();
+		await t({ ...failure, expectedGeneration: wf().generation });
+		// A later dispatch with its own id overwrites lastTransitionId/lastOutcome
+		// (an id-less event would carry them forward unchanged).
+		await t({
+			type: 'dispatch_attempted',
+			agentType: 'coder',
+			expectedGeneration: wf().generation,
+			transitionId: 'coder:call-k2',
+		});
+	}
+
+	test.each([
+		[
+			'stage_a_failed',
+			{ type: 'stage_a_failed', transitionId: 'pre-check-tool:k1' },
+			async () => acceptedThenStageA(),
+		],
+		[
+			'stage_b_failed',
+			{
+				type: 'stage_b_failed',
+				gate: 'reviewer',
+				transitionId: 'stage-b:k1',
+			},
+			async () => {
+				await acceptedThenStageA();
+				await t({
+					type: 'stage_a_passed',
+					expectedGeneration: wf().generation,
+					transitionId: 'pre-check-tool:k1-pass',
+				});
+			},
+		],
+	])('%s replay after a tail rewrite is a durable no-op', async (_n, failure, prelude) => {
+		await chargeThenRewriteTail(failure, prelude);
+		const before = wf();
+		expect(before.retryCount).toBe(1);
+		const id = String(failure.transitionId);
+		const keysFor = (w: Wf) =>
+			(w.settledTransitionKeys ?? []).filter((k) => k.startsWith(`${id}#`));
+		// The adjacent-duplicate fallback cannot match: the tail was rewritten.
+		expect(before.lastTransitionId).not.toBe(id);
+		expect(keysFor(before)).toEqual([`${id}#${failure.type}`]);
+		expect(transitionAlreadySettled(before as never, id)).toBe(true);
+
+		await t({ ...failure, expectedGeneration: before.generation });
+
+		const after = wf();
+		expect(after.retryCount).toBe(1);
+		expect(keysFor(after)).toEqual([`${id}#${failure.type}`]);
+		expect(after.settledTransitionKeys).toEqual(before.settledTransitionKeys);
+		expect(after.retryProvenance?.length).toBe(1);
+		expect(after.generation).toBe(before.generation);
+		expect(transitionAlreadySettled(after as never, id)).toBe(true);
 	});
 });
