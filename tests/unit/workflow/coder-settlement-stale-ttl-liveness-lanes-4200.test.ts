@@ -279,6 +279,13 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 				state: 'COMMITTED',
 				accepted: false,
 			});
+			const cleanupPendingAdvisory = (
+				ensureAgentSession('parent', 'architect', directory)
+					.pendingAdvisoryMessages ?? []
+			).find((advisory) =>
+				advisory.startsWith('STANDARD_WORKTREE_LANDED_CLEANUP_PENDING:'),
+			);
+			expect(cleanupPendingAdvisory?.slice(0, 1000)).toBeUndefined();
 			expect(fs.existsSync(lane)).toBe(false);
 			expect(
 				fs
