@@ -41,7 +41,9 @@ do not delete the slot to force a retry. A repeated cleanup reconciles only
 its exact identity slot. If a new `.swarm` directory appears in the checkout
 after preservation, cleanup refuses to remove that checkout and retains both
 trees. Inspect the preserved slot and the surviving lane before retrying the
-settlement. An occupied or malformed slot also requires operator inspection.
+settlement. An occupied lane `.swarm/locks` directory stays in place and blocks
+the move; wait for its owner or investigate it before retrying. An occupied or
+malformed preservation slot also requires operator inspection.
 
 An older release may already have marked a settlement `ABORTED` with the reason
 `CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE`. Recovery of that specific state

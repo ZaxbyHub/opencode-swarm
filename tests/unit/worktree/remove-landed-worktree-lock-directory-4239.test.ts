@@ -48,7 +48,6 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 			path.join(state, 'scopes', 'scope.json'),
 			'unknown bytes\n',
 		);
-		fs.writeFileSync(path.join(state, 'locks', 'lock.json'), 'lock bytes\n');
 		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
 		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
 			branchName: lane.branchName,
@@ -63,9 +62,31 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 		expect(
 			fs.readFileSync(path.join(preserved, 'scopes', 'scope.json'), 'utf8'),
 		).toBe('unknown bytes\n');
+		expect(fs.readdirSync(path.join(preserved, 'locks'))).toEqual([]);
+	});
+
+	test('keeps an occupied lock directory in the live lane', async () => {
+		const lane = createLaneFixture4217('merge', {
+			laneCommit: false,
+			label: 'occupied-lock-4239',
+			trustedBase: true,
+		});
+		ignoreLaneState(lane.root);
+		const locks = path.join(lane.worktreePath, '.swarm', 'locks');
+		fs.mkdirSync(locks, { recursive: true });
+		fs.writeFileSync(path.join(locks, 'lock.json'), 'owner bytes\n');
+		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
+		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
+			branchName: lane.branchName,
+			expectedTip,
+		});
+		expect('error' in result).toBe(true);
+		expect(fs.readFileSync(path.join(locks, 'lock.json'), 'utf8')).toBe(
+			'owner bytes\n',
+		);
 		expect(
-			fs.readFileSync(path.join(preserved, 'locks', 'lock.json'), 'utf8'),
-		).toBe('lock bytes\n');
+			fs.existsSync(path.join(lane.root, '.swarm', 'landed-lane-state')),
+		).toBe(false);
 	});
 
 	test('reconciles the exact preservation slot after cleanup fails once', async () => {

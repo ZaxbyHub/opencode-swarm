@@ -1217,6 +1217,20 @@ function preserveLandedSwarmState(
 			'lane .swarm is not a direct directory and must be preserved in place',
 		);
 	}
+	if (sourceStat) {
+		const locks = path.join(source, 'locks');
+		const locksStat = landedDirectStat(locks);
+		if (locksStat) {
+			if (locksStat.isSymbolicLink() || !locksStat.isDirectory()) {
+				throw new Error(`lane lock path is not a direct directory: ${locks}`);
+			}
+			if (fs.readdirSync(locks).length > 0) {
+				throw new Error(
+					`lane lock directory is occupied and must be preserved in place: ${locks}`,
+				);
+			}
+		}
+	}
 	const slotStat = landedDirectStat(slot);
 	if (!sourceStat && !slotStat) return undefined;
 	if (!landedDirectStat(projectState)) fs.mkdirSync(projectState);
