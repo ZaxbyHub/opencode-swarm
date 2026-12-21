@@ -208,7 +208,7 @@ describe('#4217 recovery claim of an empty lane', () => {
 			expectRefusedAndPreserved(
 				f,
 				run,
-				'moved from the recorded source',
+				'not recorded source',
 				`Merge lane branch "${f.branchName}" into the target`,
 			);
 			expect(git(f.root, 'rev-parse', `refs/heads/${f.branchName}`)).toBe(

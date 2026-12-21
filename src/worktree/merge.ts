@@ -1614,11 +1614,17 @@ async function probeEmptyLaneWork(
 			primaryDir,
 		);
 		if (movedTipLanded.exitCode !== 0 || movedTipLanded.spawnFailure !== undefined) {
+			const unlandedTip =
+				GIT_OBJECT_ID_PATTERN.test(expectedSourceHead) &&
+				movedTipLanded.exitCode === 1 &&
+				movedTipLanded.spawnFailure === undefined;
 			return {
 				clean: false,
 				message: emptyLaneRefusal(
 					`lane branch \"${laneBranch}\" is at ${laneHead}, not recorded source ${expectedSourceHead}, and the observed tip is not proven on the target`,
-					EMPTY_LANE_PROBE_ERROR_HINT,
+					unlandedTip
+						? ` Merge lane branch "${laneBranch}" into the target, or reset it to ${expectedSourceHead}, then retry.`
+						: EMPTY_LANE_PROBE_ERROR_HINT,
 				),
 			};
 		}

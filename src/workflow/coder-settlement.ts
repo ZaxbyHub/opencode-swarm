@@ -1586,7 +1586,7 @@ function probeBranchExists(directory: string, branchName: string): boolean {
 		{
 			cwd: directory,
 			stdio: ['ignore', 'ignore', 'ignore'],
-			timeout: 5_000,
+			timeout: 15_000,
 			windowsHide: true,
 		},
 	);
@@ -1709,7 +1709,7 @@ function deriveCommittedSettlementAuthorityIdentity(
 			stdio: ['ignore', 'pipe', 'ignore'],
 			encoding: 'utf8',
 			maxBuffer: 64 * 1024,
-			timeout: 5_000,
+			timeout: 15_000,
 			windowsHide: true,
 		},
 	);

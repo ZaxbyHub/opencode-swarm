@@ -1863,6 +1863,7 @@ export class LeanTurboRunner {
 	private async _recordLandedCleanupFailure(
 		laneResult: LaneResult,
 		laneInState: LeanTurboLane,
+		worktreePath: string,
 		expectedTip: string | undefined,
 		error: string,
 	): Promise<MergeBackFailureInfo> {
@@ -1870,7 +1871,7 @@ export class LeanTurboRunner {
 		const failureInfo: MergeBackFailureInfo = {
 			laneId: laneResult.laneId,
 			branchName: laneInState.branchName,
-			worktreePath: laneInState.worktreePath ?? laneResult.worktreePath,
+			worktreePath,
 			status: 'partial',
 			reason,
 			replayHint:
@@ -1958,6 +1959,7 @@ export class LeanTurboRunner {
 						await this._recordLandedCleanupFailure(
 							lr,
 							laneInState,
+							laneInState.worktreePath,
 							expectedTip,
 							removalError,
 						),
@@ -2025,6 +2027,7 @@ export class LeanTurboRunner {
 								await this._recordLandedCleanupFailure(
 									lr,
 									laneInState,
+									laneInState.worktreePath,
 									expectedTip,
 									removalError,
 								),

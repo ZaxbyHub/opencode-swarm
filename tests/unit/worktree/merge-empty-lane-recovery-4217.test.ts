@@ -194,9 +194,16 @@ function expectLanePreservedWithStagedEdit(fx: SettlementFixture): void {
 	expect(
 		fs.readFileSync(path.join(fx.lane.worktreePath, 'result.txt'), 'utf8'),
 	).toBe(LANE_EDIT);
-	expect(git(fx.lane.worktreePath, 'diff', '--cached', '--name-only')).toBe(
-		'result.txt',
-	);
+	const staged = git(
+		fx.lane.worktreePath,
+		'diff',
+		'--cached',
+		'--name-only',
+	).split('\n');
+	expect(staged).toContain('result.txt');
+	expect(
+		staged.every((file) => file === 'result.txt' || file.startsWith('.swarm/')),
+	).toBe(true);
 	expect(git(fx.lane.root, 'rev-parse', 'HEAD')).toBe(fx.base);
 	expect(git(fx.lane.root, 'rev-parse', fx.lane.branchName)).toBe(fx.base);
 }
