@@ -210,6 +210,7 @@ describe('removeLandedWorktree supplemental safety', () => {
 		const generatedPath = path.join(worktreePath, '.turbo', 'cache.bin');
 		fs.mkdirSync(path.dirname(generatedPath), { recursive: true });
 		fs.writeFileSync(generatedPath, 'generated output\n');
+		fs.writeFileSync(path.join(worktreePath, '.git'), 'gitdir: fake-worktree\n');
 		const git = installGitStub(projectRoot, worktreePath, {
 			untracked: ['.turbo/cache.bin'],
 		});
@@ -247,6 +248,7 @@ describe('removeLandedWorktree supplemental safety', () => {
 		const latePath = path.join(worktreePath, '.turbo', 'late.bin');
 		fs.mkdirSync(path.dirname(generatedPath), { recursive: true });
 		fs.writeFileSync(generatedPath, 'generated output\n');
+		fs.writeFileSync(path.join(worktreePath, '.git'), 'gitdir: fake-worktree\n');
 		const git = installGitStub(projectRoot, worktreePath, {
 			untracked: ['.turbo/cache.bin'],
 		});
