@@ -166,7 +166,7 @@ CI (`.github/workflows/ci.yml`) no longer has per-directory test steps. The jobs
 | CI job | Tests it runs | Isolation |
 |--------|---------------|-----------|
 | `quality` | typecheck, biome, and the `check:*` ratchets (e.g. `check:mock-cleanup`, `check:test-file-cap`) | n/a |
-| `unit` | Every `*.test.ts` under `src/`, `tests/unit`, `tests/adversarial`, `tests/architect`, `tests/cli`, `tests/tools`, `tests/helpers`, plus top-level `tests/*.test.ts`, minus the quarantine lists in `scripts/ci/` | A matrix of 6 shards (round-robin over the sorted file list; Ubuntu always, plus macOS and Windows on `merge_group` or platform-path changes). Each file runs alone through `scripts/ci/repository-validation.ts --surface unit` with a 120 s test timeout and up to 2 retries |
+| `unit` | Every `*.test.ts` under `src/`, `tests/unit`, `tests/adversarial`, `tests/architect`, `tests/cli`, `tests/tools`, `tests/helpers`, plus top-level `tests/*.test.ts`, minus the quarantine lists in `scripts/ci/` | A matrix of 10 shards (round-robin over the sorted file list; Ubuntu always, plus macOS and Windows on `merge_group` or platform-path changes). Each file runs alone through `scripts/ci/repository-validation.ts --surface unit` with a 120 s test timeout and up to 2 retries |
 | `integration` | `tests/integration` and top-level `test/` | One file per process, same runner (`--surface integration`) |
 | `security` | `tests/security` | One batch (`bun test tests/security`) |
 | `coverage-shard` / `coverage` | The unit file set, measured per file under coverage; the aggregator merges lcov and enforces the threshold (`merge_group` only) | 6 shards |

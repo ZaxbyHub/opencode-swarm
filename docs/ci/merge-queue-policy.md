@@ -49,6 +49,9 @@ normal `docs/releases/pending/*.md` fragments remain valid.
 The Stage-A retain-six decision is landed by this record for the current
 evidence window. No Windows-ten implementation is landed; only a future
 Windows-ten experiment remains unlanded and gated by the reopening criteria.
+Superseded on 2026-12-21: the record "Unit shard count — six to ten
+(2026-12-21)" under "Explicit decisions" raised the unit matrix to ten shards
+on every OS without meeting that gate's queue branch.
 
 ## Post-#2551 baseline
 
@@ -271,6 +274,95 @@ sample still presses the ceiling.
 **Rollback.** Revert the raise. The 40m ceiling, the release wait budget of
 480 polls and the release job's 80 minutes stand again unchanged.
 
+### Unit shard count — six to ten (2026-12-21)
+
+**Decision: raise the `unit` matrix from six shards to ten on every OS.**
+`shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]`, `num_shards=10`, and the
+`unit-passed` completeness check's `--shards 10` move together. The 50-minute
+ceiling above does not change. `coverage-shard` stays at six shards and its
+six-file loops: its pool has its own ceiling record, and coverage shard N is
+no longer the file set of `unit (ubuntu-latest, N)`; each coverage shard
+writes its own manifest of the files it measured. The Windows container
+workflow (`windows-container-ci.yml`, lanes `unit-1` to `unit-6`) keeps its own
+six-way partition and is not a required context; this record does not align
+it. The change takes effect only with the repository owner's approval,
+recorded on the pull request that carries it; until then the pull request
+stays a draft and is not enqueued.
+
+**This record supersedes the Stage A decision** "Retain six Windows unit
+shards" below. Its reopening gate is not claimed: the median branch is met
+(40.0m against >=18m), but the queue branch of that gate is **not met**
+(P95 Windows runner queue 19.15m against <=5m), and no staged A/B was run.
+The grounds for superseding it anyway:
+
+1. The stop rule of the unit-ceiling record above names more unit shards as
+   the follow-up once a 50m kill is classified. The kills are classified:
+   they are slow cells, not hung tests. In run 50764951129 the
+   `unit (windows-latest, 4)` cell's "Run unit tests" step ended `success` at
+   09:50:02Z with every reported test file passing, and the ceiling then
+   cancelled the job in its post-test steps.
+2. Stage A weighed about eight minutes of wall time while cells had
+   headroom. Now required cells are cancelled and entries are evicted, which
+   is an availability failure, not a speed question.
+3. `timeout-minutes` counts from job start, so runner queue time cannot cause
+   a ceiling kill. Queue growth lengthens a group's wall time against the
+   queue's 180-minute status-check timeout instead.
+4. The live ruleset builds at most three entries together
+   (`max_entries_to_build: 3`, read 2026-12-21), not the five Stage A
+   assumed. Ten shards make 3 x 10 = 30 Windows unit cells per build window,
+   the same count as Stage A's six-shard baseline of 6 x 5 = 30. The
+   "Build concurrency" record below still reads "retain build concurrency
+   at 5"; the live ruleset is at 3, and this sizing assumes 3. If the ruleset
+   goes back to 5 entries, ten shards ask for 50 Windows unit cells per build
+   window, and queue time against the 180-minute status-check timeout must be
+   re-measured before that change lands.
+
+**Evidence.** The 20 most recent completed `merge_group` runs of `ci.yml`
+(jobs created 2026-12-19T17:10Z to 2026-12-21T09:00Z), less three runs where
+the release short-circuit skipped the matrix (50721516887, 50566659717,
+50544077779) and one run cancelled after five minutes (50560221240), leave 16
+qualifying runs and 96 Windows unit cells:
+
+| set | runs | test step median / P95 | job P95 / max | runner queue P95 | cells killed at 50m | runs with a cell >= 48m |
+|---|---|---|---|---|---|---|
+| all qualifying | 16 | 40.0 / 47.8 m | 49.8 / 50.3 m | 19.15 m | 5 | 7 |
+| without PR 4250's three builds | 13 | 39.3 / 45.9 m | 47.8 / 50.2 m | 19.36 m | 1 | 4 |
+
+Four of the five kills were in builds of PR 4250, whose changes add about one
+to three minutes to some Windows cells; the window without them still has a
+kill and four runs with a cell at 48m or more. The runner-queue tail comes
+from one burst, 2026-12-19 17:07Z to 18:06Z, when three merge-group runs were
+created within three seconds; Ubuntu unit cells queued in that burst too
+(median 14.6m, maximum 20.2m), which points at an account-wide runner cap. The burst is kept in the figures.
+Windows cell medians were 20.4–22.7m in the Stage A window (2026-09) and
+30.8–36.7m on 2026-11-29: the per-cell time roughly doubled in three months.
+
+**Sizing.** Using this document's "about a third in hand" rule, a cell must
+need at most 37.5 minutes under the 50-minute ceiling. With about 1.8 minutes
+of fixed per-cell overhead, the job P95 of 49.8m projects to
+(49.8 - 1.8) x 6/8 + 1.8 = 37.8m at eight shards, which fails the rule
+before any growth, and to (49.8 - 1.8) x 6/10 + 1.8 = 30.6m at ten. The
+projection assumes the round-robin split spreads slow files evenly; killed
+cells are cut at 50m, so the true tail is a lower bound.
+
+**Costs.** Every OS gains four cells per entry, each about two minutes of
+fixed overhead rather than new test work. Hosted macOS cells per build window
+rise from 9 to 21 with the Mac pool on (shards 1-3 stay on the pool) and from
+18 to 30 with it off; in the four burst runs at most five hosted macOS unit
+cells ran at once, so these add queue rounds and wall time, not ceiling risk. Ordinary pull
+requests start ten Ubuntu unit cells instead of six. The Windows container
+workflow adds nine hosted `windows-2022` jobs per merge-group entry that the
+cell counts above leave out.
+
+**Validation.** The pull request's own merge-group build is the canary: all
+30 unit cells must complete under 50 minutes and the group must finish inside
+the 180-minute status-check timeout. Record its Windows cell durations here.
+If hosted macOS or overall queue growth pushes group wall time toward 180
+minutes, bring a new record that raises Windows only.
+
+**Rollback.** Revert this change. The six-shard matrix, `num_shards=6` and
+`--shards 6` stand again together.
+
 ### Whole-tree cache-scan test allowance — raise (2026-12-01)
 
 **Decision: raise `WHOLE_TREE_SCAN_TIMEOUT_MS` from 30 s to 120 s.** The
@@ -460,6 +552,11 @@ approximately **8m** service-time benefit when all ten can run concurrently,
 but at `max_entries_to_build=5` the theoretical Windows-cell request grows
 from **30 to 50**. The account cap is unknown, so this is capacity risk rather
 than a claim that Windows service time is insignificant.
+
+**Superseded (2026-12-21).** The unit matrix is now ten shards on every OS;
+see "Unit shard count — six to ten (2026-12-21)" under "Explicit decisions".
+Coverage keeps the six-way partition. The text of this section is kept as the
+record of the earlier decision.
 
 **Expected benefit.** Preserve the current six-way partition and avoid moving
 the projected eight-minute service reduction into an unmeasured runner queue
@@ -655,7 +752,8 @@ underlying check.
 - Account concurrency is unknown, so the concurrency decision is intentionally
   conservative rather than a provider-capacity claim.
 - The retain-six Windows decision is landed for this evidence window; a future
-  Windows-ten experiment remains gated and unlanded.
+  Windows-ten experiment remains gated and unlanded. (Superseded 2026-12-21 by
+  "Unit shard count — six to ten (2026-12-21)": ten unit shards on every OS.)
 - The C9 contract requires three receipts per stage; all three Stage-D and
   all three Stage-A receipts are recorded as of 2026-09-07.
 
@@ -670,4 +768,6 @@ collect the required C9 receipt closure set.
 
 None. The documented timeout, concurrency, cancellation, and `ALLGREEN`
 semantics are retained. Recursive integration discovery adds coverage without
-changing those gates, and no Windows implementation is claimed here.
+changing those gates, and no Windows implementation is claimed here. The
+later record "Unit shard count — six to ten (2026-12-21)" changes the unit
+shard count; its own Rollback paragraph covers it.
