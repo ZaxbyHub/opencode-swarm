@@ -278,6 +278,7 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 				state: 'COMMITTED',
 				accepted: false,
 			});
+			expect(fs.existsSync(lane)).toBe(false);
 			expect(
 				fs
 					.readFileSync(path.join(directory, '.swarm', 'events.jsonl'), 'utf8')

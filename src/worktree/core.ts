@@ -1614,14 +1614,43 @@ async function inspectLandedWorktreeContents(
 	);
 }
 
+function getLandedDisposableParentDirectories(
+	disposableFiles: readonly LandedDisposableFile[],
+): string[] {
+	if (disposableFiles.length > LANDED_WORKTREE_PATH_LIMIT) {
+		throw new Error(
+			'untracked worktree inventory exceeds the landed cleanup limit',
+		);
+	}
+	const directories = new Set<string>();
+	for (const file of disposableFiles) {
+		const normalized = normalizeLandedRelativePath(file.relativePath);
+		if (normalized !== file.relativePath) {
+			throw new Error('disposable worktree path is not normalized');
+		}
+		const segments = normalized.split('/');
+		for (let length = 1; length < segments.length; length++) {
+			directories.add(segments.slice(0, length).join('/'));
+			if (directories.size > LANDED_TRACKED_TREE_PATH_LIMIT) {
+				throw new Error(
+					'generated worktree directory inventory exceeds the landed cleanup limit',
+				);
+			}
+		}
+	}
+	return [...directories];
+}
+
 /**
  * Build an exact, non-following inventory of the clean tracked checkout. The
  * only additional file allowed in a linked worktree is its root `.git` link.
- * Unknown files, directories, symlinks, or special entries fail closed.
+ * Empty parent directories of validated disposable files may remain after
+ * selective unlinking; unknown paths, symlinks, or special entries fail closed.
  */
 function inspectLandedTreeForRemoval(
 	worktreeRoot: string,
 	trackedPaths: readonly string[],
+	allowEmptyDirectories: readonly string[] = [],
 ): LandedTreeInventory {
 	if (trackedPaths.length > LANDED_TRACKED_TREE_PATH_LIMIT) {
 		throw new Error(
@@ -1653,6 +1682,35 @@ function inspectLandedTreeForRemoval(
 					'tracked worktree tree exceeds the landed cleanup limit',
 				);
 			}
+		}
+	}
+	if (allowEmptyDirectories.length > LANDED_TRACKED_TREE_PATH_LIMIT) {
+		throw new Error(
+			'generated worktree directory inventory exceeds the landed cleanup limit',
+		);
+	}
+	for (const directoryPath of allowEmptyDirectories) {
+		const normalized = normalizeLandedRelativePath(directoryPath);
+		if (normalized !== directoryPath) {
+			throw new Error('generated worktree directory path is not normalized');
+		}
+		if (
+			normalized === '.git' ||
+			normalized.startsWith('.git/') ||
+			expectedFiles.has(normalized)
+		) {
+			throw new Error(
+				`generated worktree directory conflicts with a file: ${normalized}`,
+			);
+		}
+		expectedDirectories.add(normalized);
+		if (
+			expectedFiles.size + expectedDirectories.size >
+			LANDED_TRACKED_TREE_PATH_LIMIT
+		) {
+			throw new Error(
+				'worktree tree inventory exceeds the landed cleanup limit',
+			);
 		}
 	}
 
@@ -2023,6 +2081,7 @@ async function removeLandedWorktreeDirectorySafely(
 	worktreeRoot: string,
 	requestedPath: string,
 	projectRootReal: string,
+	allowEmptyDirectories: readonly string[],
 ): Promise<string | undefined> {
 	const trackedOutput = await requireLandedGitRawOutput(
 		['ls-files', '-z'],
@@ -2039,6 +2098,7 @@ async function removeLandedWorktreeDirectorySafely(
 	const preMoveInventory = inspectLandedTreeForRemoval(
 		worktreeRoot,
 		trackedPaths,
+		allowEmptyDirectories,
 	);
 
 	const parentPath = path.dirname(worktreeRoot);
@@ -2081,6 +2141,7 @@ async function removeLandedWorktreeDirectorySafely(
 		const stagedInventory = inspectLandedTreeForRemoval(
 			registeredStagePath,
 			trackedPaths,
+			allowEmptyDirectories,
 		);
 		assertLandedTrackedFilesUnchanged(preMoveInventory, stagedInventory);
 
@@ -2100,6 +2161,7 @@ async function removeLandedWorktreeDirectorySafely(
 		const cleanupInventory = inspectLandedTreeForRemoval(
 			cleanupPath,
 			trackedPaths,
+			allowEmptyDirectories,
 		);
 		assertLandedTrackedFilesUnchanged(preMoveInventory, cleanupInventory);
 		const checkedRemoval = removeLandedTreeByCheckedUnlinks(
@@ -2420,8 +2482,11 @@ async function removeLandedWorktreeUnderLifecycleLock(
 	}
 
 	let disposableFiles: LandedDisposableFile[];
+	let disposableParentDirectories: string[];
 	try {
 		disposableFiles = await inspectLandedWorktreeContents(worktreeRoot);
+		disposableParentDirectories =
+			getLandedDisposableParentDirectories(disposableFiles);
 	} catch (error) {
 		return {
 			error:
@@ -2520,6 +2585,7 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		worktreeRoot,
 		requestedPath,
 		projectRootReal,
+		disposableParentDirectories,
 	);
 	if (directoryRemovalError) return { error: directoryRemovalError };
 	const recordsAfterRemoval = parseLandedWorktreeList(

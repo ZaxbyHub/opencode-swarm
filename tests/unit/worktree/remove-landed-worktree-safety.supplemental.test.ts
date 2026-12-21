@@ -44,6 +44,7 @@ function installGitStub(
 	getBranchExists: () => boolean;
 } {
 	let registered = true;
+	let registeredWorktreePath = worktreePath;
 	let branchExists = true;
 	const calls: string[][] = [];
 	_internals.withSettlementArtifactLifecycle = (async (_root, operation) =>
@@ -61,7 +62,8 @@ function installGitStub(
 		if (args[0] === 'check-ref-format') {
 			stdout = laneBranch;
 		} else if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') {
-			stdout = spawnOptions.cwd === projectRoot ? projectRoot : worktreePath;
+			stdout =
+				spawnOptions.cwd === projectRoot ? projectRoot : registeredWorktreePath;
 		} else if (args[0] === 'worktree' && args[1] === 'list') {
 			stdout =
 				'worktree ' +
@@ -71,7 +73,7 @@ function installGitStub(
 				'\nbranch refs/heads/main\n\n' +
 				(registered
 					? 'worktree ' +
-						worktreePath +
+						registeredWorktreePath +
 						'\nHEAD ' +
 						laneTip +
 						'\nbranch refs/heads/' +
@@ -90,12 +92,34 @@ function installGitStub(
 				? (options.ignored ?? [])
 				: (options.untracked ?? []);
 			stdout = entries
-				.filter((entry) => fs.existsSync(path.join(worktreePath, entry)))
+				.filter((entry) =>
+					fs.existsSync(path.join(registeredWorktreePath, entry)),
+				)
 				.join('\u0000');
 			if (stdout) stdout += '\u0000';
+		} else if (args[0] === 'worktree' && args[1] === 'move') {
+			const sourcePath = args[2];
+			const destinationPath = args[3];
+			if (
+				!registered ||
+				sourcePath !== registeredWorktreePath ||
+				!destinationPath ||
+				fs.existsSync(destinationPath)
+			) {
+				exitCode = 1;
+				stderr = 'worktree move did not match the registered path';
+			} else {
+				fs.renameSync(sourcePath, destinationPath);
+				registeredWorktreePath = destinationPath;
+			}
 		} else if (args[0] === 'worktree' && args[1] === 'remove') {
-			registered = false;
-			fs.rmSync(worktreePath, { recursive: true, force: true });
+			if (!registered || args[2] !== registeredWorktreePath) {
+				exitCode = 1;
+				stderr = 'worktree removal did not match the registered path';
+			} else {
+				registered = false;
+				fs.rmSync(registeredWorktreePath, { recursive: true, force: true });
+			}
 		} else if (args[0] === 'update-ref') {
 			if (args[2] !== 'refs/heads/' + laneBranch || args[3] !== laneTip) {
 				exitCode = 1;
@@ -210,5 +234,55 @@ describe('removeLandedWorktree supplemental safety', () => {
 		expect(
 			git.calls.some((args) => args[0] === 'update-ref' && args[1] === '-d'),
 		).toBe(true);
+	});
+
+	test('preserves a late file added under a recognized generated directory', async () => {
+		const projectRoot = path.join(tempRoot(), 'project');
+		fs.mkdirSync(projectRoot, { recursive: true });
+		const worktreePath = path.join(
+			resolveWorktreeBaseDir(projectRoot),
+			'lane-0',
+		);
+		const generatedPath = path.join(worktreePath, '.turbo', 'cache.bin');
+		const latePath = path.join(worktreePath, '.turbo', 'late.bin');
+		fs.mkdirSync(path.dirname(generatedPath), { recursive: true });
+		fs.writeFileSync(generatedPath, 'generated output\n');
+		const git = installGitStub(projectRoot, worktreePath, {
+			untracked: ['.turbo/cache.bin'],
+		});
+		let lateFileAdded = false;
+		_internals.renameLandedWorktreePath = (sourcePath, destinationPath) => {
+			ORIGINAL.renameLandedWorktreePath(sourcePath, destinationPath);
+			if (!lateFileAdded) {
+				lateFileAdded = true;
+				fs.writeFileSync(
+					path.join(destinationPath, '.turbo', 'late.bin'),
+					'late user write\n',
+				);
+			}
+		};
+
+		const result = await removeLandedWorktree(worktreePath, projectRoot, {
+			branchName: laneBranch,
+			expectedTip: laneTip,
+		});
+
+		expect('error' in result).toBe(true);
+		if ('error' in result) {
+			expect(result.error).toContain(
+				'unrecognized worktree path must be preserved: .turbo/late.bin',
+			);
+		}
+		expect(fs.existsSync(worktreePath)).toBe(true);
+		expect(fs.existsSync(generatedPath)).toBe(false);
+		expect(fs.readFileSync(latePath, 'utf8')).toBe('late user write\n');
+		expect(git.getRegistered()).toBe(true);
+		expect(git.getBranchExists()).toBe(true);
+		expect(
+			git.calls.some((args) => args[0] === 'worktree' && args[1] === 'remove'),
+		).toBe(false);
+		expect(
+			git.calls.some((args) => args[0] === 'update-ref' && args[1] === '-d'),
+		).toBe(false);
 	});
 });
