@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import * as fs from 'node:fs';
-import { realpathSync } from 'node:fs';
-import * as os from 'node:os';
-import * as path from 'node:path';
 import type { LeanTurboConfig } from '../../../../src/config/schema';
 import {
 	listRecoveryRecords,
@@ -14,6 +11,7 @@ import {
 	type MergeBackFailureInfo,
 } from '../../../../src/turbo/lean/runner';
 import { withFrozenClockAsync } from '../../../helpers/test-clock';
+import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const SESSION_ID = 'lean-landed-cleanup-session';
 const LANE_ID = 'lane-1';
@@ -98,9 +96,7 @@ describe('Lean Turbo landed worktree cleanup', () => {
 	let originalInternals: typeof LeanTurboRunner._internals;
 
 	beforeEach(() => {
-		tempDir = realpathSync(
-			fs.mkdtempSync(path.join(os.tmpdir(), 'lean-landed-cleanup-')),
-		);
+		tempDir = canonicalMkdtemp('lean-landed-cleanup-');
 		originalInternals = { ...LeanTurboRunner._internals };
 		LeanTurboRunner._internals.getMergeStrategy = mock(() => 'merge') as never;
 		LeanTurboRunner._internals.removeLaneProfileFromDisk = mock(

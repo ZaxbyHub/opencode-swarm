@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	_internals,
 	removeLandedWorktree,
 	resolveWorktreeBaseDir,
 } from '../../../src/worktree/core';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import {
 	cleanupLaneFixtures4217,
 	createLaneFixture4217,
@@ -19,7 +19,7 @@ const laneBranch = 'swarm-lane/test/lane-0';
 const laneTip = 'a'.repeat(40);
 
 function tempRoot(): string {
-	const root = fs.mkdtempSync(path.join(os.tmpdir(), 'landed-worktree-safe-'));
+	const root = canonicalMkdtemp('landed-worktree-safe-');
 	roots.push(root);
 	return root;
 }
