@@ -296,6 +296,7 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 			);
 			await failFirstMergeBackWithStagedWork(fx);
 			git(fx.lane.worktreePath, 'reset', '--hard');
+			git(fx.lane.worktreePath, 'clean', '-fd');
 
 			expect(
 				await recoverCoderSettlement(fx.lane.root, TASK_ID),
