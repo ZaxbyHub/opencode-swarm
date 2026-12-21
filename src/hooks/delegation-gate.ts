@@ -9001,8 +9001,9 @@ export function createDelegationGateHook(
 					try {
 						const mergedArgs = { ...(storedArgs ?? {}), ...directArgs };
 						const targetAgentForEvidence = stripKnownSwarmPrefix(subagentType);
-						const begunCoderSettlement =
-							begunCoderSettlementsByCallID.get(input.callID);
+						const begunCoderSettlement = begunCoderSettlementsByCallID.get(
+							input.callID,
+						);
 						let evidenceTaskId = await resolveEvidenceTaskId(
 							mergedArgs,
 							session,
