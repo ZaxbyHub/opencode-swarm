@@ -1813,14 +1813,39 @@ async function laneWorkLandingRefusal(
 			}
 		}
 	}
-	// Check residual edits on non-empty lanes too: the recorded source can be on
-	// the target while later work remains in its worktree.
+	let sourceHasCommitsBeyondRecordedBase = false;
+	if (provenance.sourceHead !== provenance.targetHeadBefore) {
+		const sourceInRecordedBase = await runGit(
+			[
+				'merge-base',
+				'--is-ancestor',
+				provenance.sourceHead,
+				provenance.targetHeadBefore,
+			],
+			primaryDir,
+		);
+		if (
+			sourceInRecordedBase.spawnFailure !== undefined ||
+			(sourceInRecordedBase.exitCode !== 0 &&
+				sourceInRecordedBase.exitCode !== 1)
+		) {
+			return emptyLaneRefusal(
+				`could not determine whether lane branch "${provenance.branchName}" contributed commits (${sourceInRecordedBase.stderr.trim() || `git exited ${sourceInRecordedBase.exitCode}`})`,
+				EMPTY_LANE_PROBE_ERROR_HINT,
+			);
+		}
+		sourceHasCommitsBeyondRecordedBase = sourceInRecordedBase.exitCode === 1;
+	}
+	// Empty lanes have no committed source, so all remaining work is outside
+	// the recorded landing. For non-empty lanes, tracked/staged edits are still
+	// refused here; nonignored untracked files are checked at the immediate
+	// cleanup boundary, where refusing them leaves a committed WAL retryable.
 	const probe = await probeEmptyLaneWork(
 		primaryDir,
 		provenance.branchName,
 		laneWorktreePath,
 		provenance.sourceHead,
-		true,
+		!sourceHasCommitsBeyondRecordedBase,
 	);
 	return probe.clean ? null : probe.message;
 }

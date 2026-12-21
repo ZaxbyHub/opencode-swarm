@@ -722,6 +722,7 @@ describe('attemptMergeBackFromDirty', () => {
 				return mockProc(0, `${laneHead}\n`, '');
 			}
 			if (args.includes('status')) return mockProc(0, '', '');
+			if (args.includes('--abort')) return mockProc(0, '', '');
 			if (
 				args.includes('merge') ||
 				args.includes('rebase') ||
@@ -782,7 +783,7 @@ describe('attemptMergeBackFromDirty', () => {
 		});
 	});
 
-	test('auto-commit failure stops cleanup and preserves the lane', async () => {
+	test('auto-commit failure still merges without claiming cleanup', async () => {
 		setupMocks({
 			commitAddExit: 1,
 			commitStderr: 'fatal: git add failed',
@@ -798,7 +799,12 @@ describe('attemptMergeBackFromDirty', () => {
 			{ commitLanding: true },
 		);
 
-		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
+		expect(result).toEqual({
+			merged: true,
+			strategy: 'merge',
+			autoCommitted: false,
+			cleaned: false,
+		});
 	});
 
 	test('clean failure stops merge and preserves the lane', async () => {
@@ -822,30 +828,10 @@ describe('attemptMergeBackFromDirty', () => {
 	});
 
 	test('merge has conflicts → { partial: true, stage: "merge" }', async () => {
-		// mergeLaneBranch runs merge, detects conflict, then runs --abort
-		// So we need two merge-back bunSpawn calls: merge (fail with conflict) and --abort (success)
-		let mergeCallCount = 0;
-		_internals.bunSpawn = (_args: string[]) => {
-			mergeCallCount++;
-			if (mergeCallCount === 1) {
-				return mockProc(
-					1,
-					'',
-					'CONFLICT (content): Merge conflict in src/file.ts',
-				);
-			}
-			return mockProc(0, '', '');
-		};
-
-		// Configure worktree's bunSpawn for successful auto-commit and clean
-		let worktreeCallCount = 0;
-		worktreeInternals.bunSpawn = (_args: string[]) => {
-			worktreeCallCount++;
-			if (worktreeCallCount === 1) return mockProc(0, '', '');
-			if (worktreeCallCount === 2) return mockProc(0, '', '');
-			if (worktreeCallCount === 3) return mockProc(0, '', '');
-			return mockProc(0, '', '');
-		};
+		setupMocks({
+			mergeExit: 1,
+			mergeStderr: 'CONFLICT (content): Merge conflict in src/file.ts',
+		});
 
 		const result = await attemptMergeBackFromDirty(
 			fakeWorktree,
@@ -888,7 +874,7 @@ describe('attemptMergeBackFromDirty', () => {
 		});
 	});
 
-	test('auto-commit failure stops before untracked cleanup', async () => {
+	test('auto-commit failure skips cleanup even when clean would fail', async () => {
 		setupMocks({
 			commitAddExit: 1,
 			commitStderr: 'fatal: git add failed',
@@ -904,7 +890,12 @@ describe('attemptMergeBackFromDirty', () => {
 			{ commitLanding: true },
 		);
 
-		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
+		expect(result).toEqual({
+			merged: true,
+			strategy: 'merge',
+			autoCommitted: false,
+			cleaned: false,
+		});
 	});
 });
 

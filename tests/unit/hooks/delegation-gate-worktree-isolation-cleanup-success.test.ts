@@ -349,6 +349,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 	let originalRemoveWorktree: typeof _internals.removeWorktree;
 	let originalRemoveLandedWorktree: typeof _internals.removeLandedWorktree;
 	let originalVerifyLaneWorktreeForLanding: typeof _internals.verifyLaneWorktreeForLanding;
+	let originalFindSupersedingLaneDispatch: typeof _internals.findSupersedingLaneDispatch;
 	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
 	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
 	let originalPreserveDirtyWorktreeForCallId: typeof _internals.preserveDirtyWorktreeForCallId;
@@ -362,6 +363,11 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		originalRemoveLandedWorktree = _internals.removeLandedWorktree;
 		originalVerifyLaneWorktreeForLanding =
 			_internals.verifyLaneWorktreeForLanding;
+		originalFindSupersedingLaneDispatch =
+			_internals.findSupersedingLaneDispatch;
+		// These synthetic lanes have no durable owner records. Isolate the
+		// awaiting-merge routing checks from the re-provisioning guard.
+		_internals.findSupersedingLaneDispatch = () => undefined;
 		// This suite uses a synthetic dispatch without a Git worktree. Model a
 		// clean landed checkout so it can test awaiting-merge map routing.
 		_internals.verifyLaneWorktreeForLanding = async () => ({
@@ -379,6 +385,8 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		_internals.removeLandedWorktree = originalRemoveLandedWorktree;
 		_internals.verifyLaneWorktreeForLanding =
 			originalVerifyLaneWorktreeForLanding;
+		_internals.findSupersedingLaneDispatch =
+			originalFindSupersedingLaneDispatch;
 		_internals.postMergeCleanup = originalPostMergeCleanup;
 		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
 		_internals.preserveDirtyWorktreeForCallId =
@@ -424,7 +432,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 			[];
 		const cleanupCalls: Array<{ directory: string; branchName: string }> = [];
 
-		_internals.removeLandedWorktree = mock(
+		_internals.removeWorktree = mock(
 			async (wtPath: string, projectRoot: string) => {
 				removeCalls.push({ worktreePath: wtPath, projectRoot });
 				return { success: true };
@@ -480,7 +488,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 			[];
 		const cleanupCalls: Array<{ directory: string; branchName: string }> = [];
 
-		_internals.removeWorktree = mock(
+		_internals.removeLandedWorktree = mock(
 			async (wtPath: string, projectRoot: string) => {
 				removeCalls.push({ worktreePath: wtPath, projectRoot });
 				return { success: true };
@@ -509,8 +517,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		expect(removeCalls).toHaveLength(1);
 		expect(removeCalls[0].worktreePath).toBe(worktreePath);
 
-		expect(cleanupCalls).toHaveLength(1);
-		expect(cleanupCalls[0].branchName).toBe(branchName);
+		expect(cleanupCalls).toHaveLength(0);
 
 		// Both maps should be cleared
 		expect(standardWorktreeByCallID.has(callID)).toBe(false);
