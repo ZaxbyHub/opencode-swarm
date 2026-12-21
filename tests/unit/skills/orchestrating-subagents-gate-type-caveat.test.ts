@@ -21,21 +21,21 @@ describe('orchestrating-subagents — issue-tracer 3.1.0 gate-type caveat', () =
 	])('%s row forbids general-family types under 3.1.0', (prefix) => {
 		const cell = agentTypeCell(prefix);
 		expect(cell).toContain(
-			`never ${DENIED} when the consumer is issue-tracer \`3.1.0\``,
+			`never ${DENIED} when the consumer is issue-tracer \`3.1.0\` and later`,
 		);
 		expect(cell).not.toContain('`general-purpose` or `BLOCKED`');
 	});
 
 	test('reviewer row and hard rule state the 3.1.0 rejection', () => {
 		expect(agentTypeCell('| Reviewer (independent validation) |')).toContain(
-			'issue-tracer `3.1.0` rejects `general`, `general-purpose`, `explore`, and `Explore`; use a disclosed substitute role type there',
+			'issue-tracer `3.1.0` and later reject `general`, `general-purpose`, `explore`, and `Explore`; use a disclosed substitute role type there',
 		);
 		const flat = read(SKILL).replace(/\s+/g, ' ');
 		expect(flat).toContain(
 			`validator never accepts ${DENIED} as a gate type, so a substitute there must be another dedicated role type`,
 		);
 		expect(flat).toContain(
-			'Issue-tracer `3.1.0` gates reject `general-purpose` as a reviewer type',
+			'Issue-tracer `3.1.0` and later gates reject `general-purpose` as a reviewer type',
 		);
 	});
 

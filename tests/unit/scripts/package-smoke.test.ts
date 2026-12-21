@@ -89,6 +89,7 @@ const issueTracerScripts = [
 	'trace-check.sh',
 	'repro-check.sh',
 	'generate-recurrence-table.sh',
+	'record-round.sh',
 ].map((name) => `.opencode/skills/issue-tracer/scripts/${name}`);
 
 const baseFiles = [
