@@ -151,4 +151,22 @@ describe('file_sha256 fallback (plan-frozen)', () => {
 		},
 		TEST_TIMEOUT_MS,
 	);
+
+	// Mutant killed: file_sha256 does not strip the leading backslash GNU
+	// sha256sum prints for a file name that holds a backslash, so the "hash"
+	// is "\<64hex>" and fails the 64-hex test ("could not hash").
+	test(
+		'a sha256sum line that starts with a backslash is accepted',
+		() => {
+			trace();
+			const r = phase3(
+				stubs({
+					sha256sum: `for f in "$@"; do :; done\nprintf '\\\\%s  *%s\\n' ${PLAN_SHA} "$f"`,
+				}),
+			);
+			expect(ruleLine(r.out, 'plan-frozen'), r.out).toBe('OK plan-frozen');
+			expect(r.code, r.out).toBe(0);
+		},
+		TEST_TIMEOUT_MS,
+	);
 });

@@ -115,7 +115,7 @@ describe('W2 APPROVE is final', () => {
 			'After three `ruling:` lines without an APPROVE the next line must be `consult: <path>`; after that, the owner decides.',
 		);
 		expect(gate).toContain(
-			'Rule `amendment-cycles` (phases 3 and 4.5) checks ruling shape, distinct amendment headings, the gate type, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced.',
+			'Rule `amendment-cycles` (phases 3 and 4.5) checks ruling shape, distinct amendment headings, that the dispatch type is not general, general-purpose, explore or Explore, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced.',
 		);
 		expect(gate).toContain(
 			'A design amendment (the selected fix or an AC changes) is the only cause of a new plan-critic round after approval.',
@@ -149,7 +149,7 @@ describe('W2 APPROVE is final', () => {
 		);
 		// The validator checks the shape, not the owner decision (D2).
 		const scope =
-			'checks ruling shape, distinct amendment headings, the gate type, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced.';
+			'checks ruling shape, distinct amendment headings, that the dispatch type is not general, general-purpose, explore or Explore, and that a `consult:` line follows the third ruling without an APPROVE before any fourth ruling; the owner decision after the consult, and that every amendment ends in an APPROVE, are human-enforced.';
 		expect(checks).toContain(`rule \`amendment-cycles\` ${scope}`);
 		expect(evidence).toContain(
 			`Rule \`amendment-cycles\` (protocol \`3.2.0\`) ${scope}`,

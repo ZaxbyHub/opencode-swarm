@@ -26,8 +26,9 @@ live in `.opencode/skills/issue-tracer/scripts/trace-check.sh` and the new
   outcomes and check amendments go to a new `07a-execution-log.md`
   (`## Amendment A<n>`, one `ruling:` line per ruling, a `consult:` line after
   three rulings without an APPROVE, then the owner decides). Rule
-  `amendment-cycles` checks the ruling shape, distinct amendment headings, the
-  gate type, and the `consult:` line before a fourth ruling; the owner
+  `amendment-cycles` checks the ruling shape, distinct amendment headings,
+  that the dispatch type is not general, general-purpose, explore or Explore,
+  and the `consult:` line before a fourth ruling; the owner
   decision and that every amendment ends in an APPROVE are human-enforced.
   Only a recorded design amendment opens another plan round.
 - **The ladder is enforced.** Each round's raw reply is kept as

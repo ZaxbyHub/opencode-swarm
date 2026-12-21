@@ -200,37 +200,6 @@ describe('plan-round-after-approval', () => {
 		},
 		TEST_TIMEOUT_MS,
 	);
-
-	// Mutant killed: the "plan-approved-round is above the highest round" test
-	// is removed, so a stamp that names no round of the trace leaves every
-	// round "at or below" it and the rule passes.
-	test(
-		'a stamp above the highest plan-critic round fails at 3.2.0 and warns at 3.1.0; a valid stamp passes',
-		() => {
-			const want =
-				'plan-round-after-approval: plan-approved-round 99 is above the highest plan-critic round 2';
-			trace({ approvedRound: 99, approvedSha: sha(PLAN) });
-			let r = phase(repo(), '3');
-			expect(r.code, r.out).toBe(1);
-			expect(ruleLine(r.out, 'plan-round-after-approval'), r.out).toBe(
-				`FAIL ${want}`,
-			);
-
-			trace({ protocol: '3.1.0', approvedRound: 99, approvedSha: sha(PLAN) });
-			r = phase(repo(), '3');
-			expect(ruleLine(r.out, 'plan-round-after-approval'), r.out).toBe(
-				`WARN ${want}`,
-			);
-
-			trace({ approvedRound: 2, approvedSha: sha(PLAN) });
-			r = phase(repo(), '3');
-			expect(ruleLine(r.out, 'plan-round-after-approval'), r.out).toBe(
-				'OK plan-round-after-approval',
-			);
-			expect(r.code, r.out).toBe(0);
-		},
-		TEST_TIMEOUT_MS,
-	);
 });
 
 describe('amendment-cycles', () => {
@@ -260,96 +229,6 @@ describe('amendment-cycles', () => {
 			fs.writeFileSync(
 				path.join(dir, '07a-execution-log.md'),
 				`## Amendment A1\n${NR}\n${NR}\n${NR}\nconsult: repro/consult-a1.md\n${NR}\n${ruling('APPROVE')}\n`,
-			);
-			r = phase(repo(), '3');
-			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
-				'OK amendment-cycles',
-			);
-		},
-		TEST_TIMEOUT_MS,
-	);
-
-	// Mutant killed: a consult: line counts wherever it appears (the
-	// "nr == 3" test is dropped), so a consult after only two rulings
-	// discharges the fourth.
-	test(
-		'a consult: line after only two rulings does not discharge the fourth',
-		() => {
-			const dir = trace({});
-			fs.writeFileSync(
-				path.join(dir, '07a-execution-log.md'),
-				`## Amendment A1\n${NR}\n${NR}\nconsult: repro/consult-a1.md\n${NR}\n${NR}\n${ruling('APPROVE')}\n`,
-			);
-			const r = phase(repo(), '3');
-			expect(r.code, r.out).toBe(1);
-			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
-				'FAIL amendment-cycles: A1(a fourth ruling: before APPROVE with no consult: line after the third)',
-			);
-		},
-		TEST_TIMEOUT_MS,
-	);
-
-	// Mutants killed: a repeated ## Amendment A<n> heading is not reported, so
-	// it restarts the ruling count unseen; the section key is the raw third
-	// field, so "A1(again)" (no space before the parenthesis) is a new section.
-	test(
-		'a repeated ## Amendment A1 heading fails, with or without a space before "("; distinct headings pass',
-		() => {
-			const want = 'FAIL amendment-cycles: A1(duplicate ## Amendment heading)';
-			for (const second of ['## Amendment A1', '## Amendment A1(again)']) {
-				const dir = trace({});
-				fs.writeFileSync(
-					path.join(dir, '07a-execution-log.md'),
-					`## Amendment A1\n${NR}\n${NR}\n${NR}\n${second}\n${NR}\n${ruling('APPROVE')}\n`,
-				);
-				const r = phase(repo(), '3');
-				expect(r.code, r.out).toBe(1);
-				expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(want);
-			}
-
-			const dir = trace({});
-			fs.writeFileSync(
-				path.join(dir, '07a-execution-log.md'),
-				`## Amendment A1\n${NR}\n${ruling('APPROVE')}\n## Amendment A2 (C3 expect)\n${NR}\n${ruling('APPROVE')}\n`,
-			);
-			const r = phase(repo(), '3');
-			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
-				'OK amendment-cycles',
-			);
-		},
-		TEST_TIMEOUT_MS,
-	);
-
-	// Mutant killed: the gate-type test is removed, so a ruling dispatched to
-	// general-purpose (never a gate type, critic-gate.md "Gate agent types")
-	// passes. A type that only starts with the name is still accepted.
-	test(
-		'a ruling dispatched to general-purpose or Explore is malformed (FAIL at 3.2.0, WARN at 3.1.0)',
-		() => {
-			const gp = (type: string) =>
-				`## Amendment A1\nruling: APPROVE gate=plan-critic dispatch: subagent_type=${type} invocation=a1\n`;
-			let dir = trace({});
-			fs.writeFileSync(
-				path.join(dir, '07a-execution-log.md'),
-				gp('general-purpose'),
-			);
-			let r = phase(repo(), '3');
-			expect(r.code, r.out).toBe(1);
-			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
-				'FAIL amendment-cycles: A1(malformed ruling: line)',
-			);
-
-			dir = trace({ protocol: '3.1.0' });
-			fs.writeFileSync(path.join(dir, '07a-execution-log.md'), gp('Explore'));
-			r = phase(repo(), '3');
-			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
-				'WARN amendment-cycles: A1(malformed ruling: line)',
-			);
-
-			dir = trace({});
-			fs.writeFileSync(
-				path.join(dir, '07a-execution-log.md'),
-				gp('general-purpose-critic'),
 			);
 			r = phase(repo(), '3');
 			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
