@@ -36,7 +36,7 @@ their source branch.
 For a landed lane, cleanup preserves the lane's entire `.swarm` directory at
 `<project>/.swarm/landed-lane-state/<identity-hash>/state` before removing the
 Git worktree. The adjacent `manifest.json` records the verified project,
-worktree, branch, and tip identity. Keep both files together for recovery;
+worktree, branch, tip, and dispatch identity. Keep both files together for recovery;
 do not delete the slot to force a retry. A repeated cleanup reconciles only
 its exact identity slot. If a new `.swarm` directory appears in the checkout
 after preservation, cleanup refuses to remove that checkout and retains both

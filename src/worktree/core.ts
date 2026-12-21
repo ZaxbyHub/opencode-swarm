@@ -1134,6 +1134,7 @@ export interface LandedWorktreeRemovalOptions {
 	expectedTip?: string;
 	worktreeDir?: string;
 	retainBranch?: boolean;
+	dispatchCallId?: string;
 }
 
 interface LandedWorktreeRecord {
@@ -1148,8 +1149,6 @@ interface LandedDisposableFile {
 	stat: fs.Stats;
 }
 
-const LANDED_PLAN_WRITE_MARKER_PATH = '.swarm/.plan-write-marker';
-const LANDED_PLAN_WRITE_MARKER_MAX_BYTES = 4096;
 const LANDED_STATE_MANIFEST_MAX_BYTES = 4096;
 
 function landedDirectStat(candidate: string): fs.Stats | undefined {
@@ -1170,6 +1169,25 @@ function requireLandedDirectDirectory(candidate: string): void {
 	}
 }
 
+function matchesLandedStateManifest(
+	candidate: string,
+	expected: Buffer,
+): boolean {
+	const stat = landedDirectStat(candidate);
+	if (!stat?.isFile() || stat.size !== expected.length) return false;
+	const fd = fs.openSync(candidate, 'r');
+	try {
+		const actual = Buffer.alloc(expected.length + 1);
+		const bytesRead = fs.readSync(fd, actual, 0, actual.length, 0);
+		return (
+			bytesRead === expected.length &&
+			actual.subarray(0, bytesRead).equals(expected)
+		);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
 /**
  * Move the entire ignored lane state out of Git's removal target. A stable slot
  * and exact manifest make an interrupted move recoverable without scanning or
@@ -1181,16 +1199,14 @@ function preserveLandedSwarmState(
 	worktreeRoot: string,
 	branchName: string,
 	branchTip: string,
-): string | undefined {
+	dispatchCallId?: string,
+): void {
 	const source = path.join(worktreeRoot, '.swarm');
 	const projectState = path.join(projectRoot, '.swarm');
 	const storageRoot = path.join(projectState, 'landed-lane-state');
-	const relative = path.relative(worktreeRoot, storageRoot);
 	if (
-		!relative ||
-		(!relative.startsWith('..' + path.sep) &&
-			relative !== '..' &&
-			!path.isAbsolute(relative))
+		sameLandedPath(worktreeRoot, storageRoot) ||
+		isLandedPathInsideBase(storageRoot, worktreeRoot)
 	) {
 		throw new Error(
 			'lane state preservation destination overlaps the worktree',
@@ -1201,13 +1217,20 @@ function preserveLandedSwarmState(
 		worktreeRoot,
 		branchName,
 		branchTip,
+		dispatchCallId,
 	});
 	const slotName = createHash('sha256').update(identity).digest('hex');
 	const slot = path.join(storageRoot, slotName);
 	const destination = path.join(slot, 'state');
 	const manifestPath = path.join(slot, 'manifest.json');
-	const manifest =
-		JSON.stringify({ schema: 1, status: 'PREPARED', identity }) + '\n';
+	const manifest = Buffer.from(
+		`${JSON.stringify({ schema: 1, status: 'PREPARED', identity })}\n`,
+	);
+	if (manifest.length > LANDED_STATE_MANIFEST_MAX_BYTES) {
+		throw new Error(
+			'lane state preservation identity exceeds the manifest limit',
+		);
+	}
 	const sourceStat = landedDirectStat(source);
 	if (
 		sourceStat &&
@@ -1224,15 +1247,20 @@ function preserveLandedSwarmState(
 			if (locksStat.isSymbolicLink() || !locksStat.isDirectory()) {
 				throw new Error(`lane lock path is not a direct directory: ${locks}`);
 			}
-			if (fs.readdirSync(locks).length > 0) {
-				throw new Error(
-					`lane lock directory is occupied and must be preserved in place: ${locks}`,
-				);
+			const directory = fs.opendirSync(locks);
+			try {
+				if (directory.readSync() !== null) {
+					throw new Error(
+						`lane lock directory is occupied and must be preserved in place: ${locks}`,
+					);
+				}
+			} finally {
+				directory.closeSync();
 			}
 		}
 	}
 	const slotStat = landedDirectStat(slot);
-	if (!sourceStat && !slotStat) return undefined;
+	if (!sourceStat && !slotStat) return;
 	if (!landedDirectStat(projectState)) fs.mkdirSync(projectState);
 	requireLandedDirectDirectory(projectState);
 	if (!landedDirectStat(storageRoot)) fs.mkdirSync(storageRoot);
@@ -1242,14 +1270,7 @@ function preserveLandedSwarmState(
 		fs.writeFileSync(manifestPath, manifest, { flag: 'wx' });
 	} else {
 		requireLandedDirectDirectory(slot);
-		const manifestStat = landedDirectStat(manifestPath);
-		if (
-			!manifestStat ||
-			!manifestStat.isFile() ||
-			manifestStat.isSymbolicLink() ||
-			manifestStat.size > LANDED_STATE_MANIFEST_MAX_BYTES ||
-			fs.readFileSync(manifestPath, 'utf8') !== manifest
-		) {
+		if (!matchesLandedStateManifest(manifestPath, manifest)) {
 			throw new Error(
 				`lane state preservation slot cannot be reconciled: ${slot}`,
 			);
@@ -1266,7 +1287,7 @@ function preserveLandedSwarmState(
 				`lane state preservation collision; both paths are retained: ${source}; ${destination}`,
 			);
 		}
-		return destination;
+		return;
 	}
 	if (!sourceStat) {
 		throw new Error(
@@ -1275,19 +1296,12 @@ function preserveLandedSwarmState(
 	}
 	fs.renameSync(source, destination);
 	requireLandedDirectDirectory(destination);
-	return destination;
 }
 
 interface LandedTreeFile {
 	relativePath: string;
 	absPath: string;
 	stat: fs.Stats;
-	planWriteMarkerContents?: Buffer;
-}
-
-interface LandedGeneratedFile {
-	relativePath: string;
-	contents: Buffer;
 }
 
 interface LandedTreeDirectory {
@@ -1710,136 +1724,6 @@ function sameLandedFileStat(left: fs.Stats, right: fs.Stats): boolean {
 	);
 }
 
-interface LandedPlanWriteMarkerSnapshot {
-	stat: fs.Stats;
-	contents: Buffer;
-}
-
-function readFinalizedLandedPlanWriteMarker(
-	markerPath: string,
-	expectedStat?: fs.Stats,
-	expectedContents?: Buffer,
-): LandedPlanWriteMarkerSnapshot {
-	const pathStat = fs.lstatSync(markerPath);
-	if (pathStat.isSymbolicLink() || !pathStat.isFile()) {
-		throw new Error(
-			'unrecognized plan write marker must be preserved: .swarm/.plan-write-marker',
-		);
-	}
-	if (expectedStat && !sameLandedFileStat(expectedStat, pathStat)) {
-		throw new Error(
-			'plan write marker changed during landed cleanup: .swarm/.plan-write-marker',
-		);
-	}
-	if (pathStat.size > LANDED_PLAN_WRITE_MARKER_MAX_BYTES) {
-		throw new Error(
-			'oversize plan write marker must be preserved: .swarm/.plan-write-marker',
-		);
-	}
-
-	const descriptor = fs.openSync(markerPath, 'r');
-	try {
-		const openedStat = fs.fstatSync(descriptor);
-		if (!openedStat.isFile() || !sameLandedFileStat(pathStat, openedStat)) {
-			throw new Error(
-				'plan write marker changed while opening: .swarm/.plan-write-marker',
-			);
-		}
-		const buffer = Buffer.alloc(LANDED_PLAN_WRITE_MARKER_MAX_BYTES + 1);
-		let bytesRead = 0;
-		while (bytesRead < buffer.length) {
-			const count = fs.readSync(
-				descriptor,
-				buffer,
-				bytesRead,
-				buffer.length - bytesRead,
-				bytesRead,
-			);
-			if (count === 0) break;
-			bytesRead += count;
-		}
-		const finalDescriptorStat = fs.fstatSync(descriptor);
-		const finalPathStat = fs.lstatSync(markerPath);
-		if (
-			bytesRead > LANDED_PLAN_WRITE_MARKER_MAX_BYTES ||
-			bytesRead !== finalDescriptorStat.size ||
-			!sameLandedFileStat(openedStat, finalDescriptorStat) ||
-			!sameLandedFileStat(finalDescriptorStat, finalPathStat)
-		) {
-			throw new Error(
-				'plan write marker changed while reading: .swarm/.plan-write-marker',
-			);
-		}
-
-		const contents = Buffer.from(buffer.subarray(0, bytesRead));
-		const text = contents.toString('utf8');
-		if (!Buffer.from(text, 'utf8').equals(contents)) {
-			throw new Error(
-				'unrecognized plan write marker must be preserved: .swarm/.plan-write-marker',
-			);
-		}
-		let decoded: unknown;
-		try {
-			decoded = JSON.parse(text) as unknown;
-		} catch {
-			throw new Error(
-				'unrecognized plan write marker must be preserved: .swarm/.plan-write-marker',
-			);
-		}
-		if (
-			typeof decoded !== 'object' ||
-			decoded === null ||
-			Array.isArray(decoded)
-		) {
-			throw new Error(
-				'unrecognized plan write marker must be preserved: .swarm/.plan-write-marker',
-			);
-		}
-		const marker = decoded as Record<string, unknown>;
-		const expectedKeys =
-			marker.source === 'save_plan'
-				? ['phases_count', 'source', 'tasks_count', 'timestamp']
-				: marker.source === 'plan_manager'
-					? [
-							'in_progress',
-							'phases_count',
-							'source',
-							'tasks_count',
-							'timestamp',
-						]
-					: [];
-		const actualKeys = Object.keys(marker).sort();
-		const timestamp = marker.timestamp;
-		if (
-			expectedKeys.length === 0 ||
-			actualKeys.length !== expectedKeys.length ||
-			actualKeys.some((key, index) => key !== expectedKeys[index]) ||
-			typeof timestamp !== 'string' ||
-			!Number.isFinite(Date.parse(timestamp)) ||
-			new Date(timestamp).toISOString() !== timestamp ||
-			typeof marker.phases_count !== 'number' ||
-			!Number.isSafeInteger(marker.phases_count) ||
-			marker.phases_count < 0 ||
-			typeof marker.tasks_count !== 'number' ||
-			!Number.isSafeInteger(marker.tasks_count) ||
-			marker.tasks_count < 0 ||
-			(marker.source === 'plan_manager' && marker.in_progress !== false)
-		) {
-			throw new Error(
-				'unrecognized or in-progress plan write marker must be preserved: .swarm/.plan-write-marker',
-			);
-		}
-		if (expectedContents && !contents.equals(expectedContents)) {
-			throw new Error(
-				'plan write marker contents changed during landed cleanup: .swarm/.plan-write-marker',
-			);
-		}
-		return { stat: finalPathStat, contents };
-	} finally {
-		fs.closeSync(descriptor);
-	}
-}
-
 async function inspectLandedWorktreeContents(
 	worktreeRoot: string,
 ): Promise<LandedDisposableFile[]> {
@@ -1917,7 +1801,6 @@ function inspectLandedTreeForRemoval(
 	worktreeRoot: string,
 	trackedPaths: readonly string[],
 	allowEmptyDirectories: readonly string[] = [],
-	allowGeneratedFiles: readonly LandedGeneratedFile[] = [],
 ): LandedTreeInventory {
 	if (trackedPaths.length > LANDED_TRACKED_TREE_PATH_LIMIT) {
 		throw new Error(
@@ -1980,32 +1863,6 @@ function inspectLandedTreeForRemoval(
 			);
 		}
 	}
-	if (allowGeneratedFiles.length > LANDED_TRACKED_TREE_PATH_LIMIT) {
-		throw new Error(
-			'generated worktree file inventory exceeds the landed cleanup limit',
-		);
-	}
-	const generatedFiles = new Map<string, Buffer>();
-	for (const generatedFile of allowGeneratedFiles) {
-		const normalized = normalizeLandedRelativePath(generatedFile.relativePath);
-		if (
-			normalized !== generatedFile.relativePath ||
-			normalized !== LANDED_PLAN_WRITE_MARKER_PATH ||
-			generatedFiles.has(normalized)
-		) {
-			throw new Error('generated worktree file path is not recognized');
-		}
-		expectedFiles.add(normalized);
-		generatedFiles.set(normalized, generatedFile.contents);
-		if (
-			expectedFiles.size + expectedDirectories.size >
-			LANDED_TRACKED_TREE_PATH_LIMIT
-		) {
-			throw new Error(
-				'worktree tree inventory exceeds the landed cleanup limit',
-			);
-		}
-	}
 
 	const files = new Map<string, LandedTreeFile>();
 	const directories: LandedTreeDirectory[] = [];
@@ -2045,22 +1902,7 @@ function inspectLandedTreeForRemoval(
 			if (relativePath === '.git' && !stat.isFile()) {
 				throw new Error('linked worktree .git entry is not a regular file');
 			}
-			const generatedContents = generatedFiles.get(relativePath);
-			if (generatedContents !== undefined) {
-				const marker = readFinalizedLandedPlanWriteMarker(
-					absPath,
-					stat,
-					generatedContents,
-				);
-				files.set(relativePath, {
-					relativePath,
-					absPath,
-					stat: marker.stat,
-					planWriteMarkerContents: marker.contents,
-				});
-			} else {
-				files.set(relativePath, { relativePath, absPath, stat });
-			}
+			files.set(relativePath, { relativePath, absPath, stat });
 		}
 	};
 	visit(worktreeRoot, '');
@@ -2095,14 +1937,7 @@ function assertLandedTrackedFilesUnchanged(
 	}
 	for (const [relativePath, previous] of before) {
 		const current = after.get(relativePath);
-		if (
-			!current ||
-			!sameLandedFileStat(previous.stat, current.stat) ||
-			(previous.planWriteMarkerContents !== undefined &&
-				!previous.planWriteMarkerContents.equals(
-					current.planWriteMarkerContents ?? Buffer.alloc(0),
-				))
-		) {
+		if (!current || !sameLandedFileStat(previous.stat, current.stat)) {
 			throw new Error(
 				`tracked worktree file changed during staged cleanup: ${relativePath}`,
 			);
@@ -2133,7 +1968,6 @@ interface EscrowedLandedFile {
 	absPath: string;
 	escrowPath: string;
 	stat: fs.Stats;
-	planWriteMarkerContents?: Buffer;
 }
 
 interface CheckedLandedTreeRemoval {
@@ -2277,13 +2111,6 @@ function removeLandedTreeByCheckedUnlinks(
 					`tracked worktree path changed during checked cleanup: ${file.relativePath}`,
 				);
 			}
-			if (file.planWriteMarkerContents !== undefined) {
-				readFinalizedLandedPlanWriteMarker(
-					file.absPath,
-					file.stat,
-					file.planWriteMarkerContents,
-				);
-			}
 			const escrowPath = path.join(escrowDirectory, `entry-${index}`);
 			_internals.renameLandedWorktreePath(file.absPath, escrowPath);
 			const escrowedFile: EscrowedLandedFile = {
@@ -2291,22 +2118,12 @@ function removeLandedTreeByCheckedUnlinks(
 				absPath: file.absPath,
 				escrowPath,
 				stat: file.stat,
-				...(file.planWriteMarkerContents === undefined
-					? {}
-					: { planWriteMarkerContents: file.planWriteMarkerContents }),
 			};
 			escrowed.push(escrowedFile);
 			const escrowStat = fs.lstatSync(escrowPath);
 			if (!sameLandedFileStat(file.stat, escrowStat)) {
 				throw new Error(
 					`tracked worktree path changed while entering escrow: ${file.relativePath}`,
-				);
-			}
-			if (file.planWriteMarkerContents !== undefined) {
-				readFinalizedLandedPlanWriteMarker(
-					escrowPath,
-					escrowStat,
-					file.planWriteMarkerContents,
 				);
 			}
 			escrowedFile.stat = escrowStat;
@@ -2345,13 +2162,6 @@ function removeLandedTreeByCheckedUnlinks(
 					error: `tracked worktree file changed in cleanup escrow: ${file.relativePath}; preserved at ${file.escrowPath}`,
 				};
 			}
-			if (file.planWriteMarkerContents !== undefined) {
-				readFinalizedLandedPlanWriteMarker(
-					file.escrowPath,
-					current,
-					file.planWriteMarkerContents,
-				);
-			}
 		}
 		for (const file of escrowed) {
 			const current = fs.lstatSync(file.escrowPath);
@@ -2360,13 +2170,6 @@ function removeLandedTreeByCheckedUnlinks(
 					directoryRemoved: true,
 					error: `tracked worktree file changed while leaving cleanup escrow: ${file.relativePath}; preserved at ${file.escrowPath}`,
 				};
-			}
-			if (file.planWriteMarkerContents !== undefined) {
-				readFinalizedLandedPlanWriteMarker(
-					file.escrowPath,
-					current,
-					file.planWriteMarkerContents,
-				);
 			}
 			fs.unlinkSync(file.escrowPath);
 		}
@@ -2429,7 +2232,6 @@ async function removeLandedWorktreeDirectorySafely(
 	requestedPath: string,
 	projectRootReal: string,
 	allowEmptyDirectories: readonly string[],
-	planWriteMarkerContents?: Buffer,
 ): Promise<string | undefined> {
 	const trackedOutput = await requireLandedGitRawOutput(
 		['ls-files', '-z'],
@@ -2441,22 +2243,12 @@ async function removeLandedWorktreeDirectorySafely(
 		LANDED_TRACKED_TREE_PATH_LIMIT,
 		'tracked',
 	);
-	const allowGeneratedFiles: LandedGeneratedFile[] =
-		planWriteMarkerContents === undefined
-			? []
-			: [
-					{
-						relativePath: LANDED_PLAN_WRITE_MARKER_PATH,
-						contents: planWriteMarkerContents,
-					},
-				];
 	// Snapshot tracked files before moving the registration. A later clean-status
 	// check alone cannot detect a write that lands after it but before deletion.
 	const preMoveInventory = inspectLandedTreeForRemoval(
 		worktreeRoot,
 		trackedPaths,
 		allowEmptyDirectories,
-		allowGeneratedFiles,
 	);
 
 	const parentPath = path.dirname(worktreeRoot);
@@ -2491,13 +2283,7 @@ async function removeLandedWorktreeDirectorySafely(
 		}
 		const stagedUntracked =
 			await inspectLandedWorktreeContents(registeredStagePath);
-		if (
-			stagedUntracked.some(
-				(file) =>
-					planWriteMarkerContents === undefined ||
-					file.relativePath !== LANDED_PLAN_WRITE_MARKER_PATH,
-			)
-		) {
+		if (stagedUntracked.length > 0) {
 			throw new Error(
 				'untracked paths appeared while moving the worktree into staging',
 			);
@@ -2506,7 +2292,6 @@ async function removeLandedWorktreeDirectorySafely(
 			registeredStagePath,
 			trackedPaths,
 			allowEmptyDirectories,
-			allowGeneratedFiles,
 		);
 		assertLandedTrackedFilesUnchanged(preMoveInventory, stagedInventory);
 
@@ -2527,7 +2312,6 @@ async function removeLandedWorktreeDirectorySafely(
 			cleanupPath,
 			trackedPaths,
 			allowEmptyDirectories,
-			allowGeneratedFiles,
 		);
 		assertLandedTrackedFilesUnchanged(preMoveInventory, cleanupInventory);
 		const checkedRemoval = removeLandedTreeByCheckedUnlinks(
@@ -2848,11 +2632,24 @@ async function removeLandedWorktreeUnderLifecycleLock(
 	}
 
 	try {
+		if (
+			landedDirectStat(path.join(worktreeRoot, '.swarm')) &&
+			(
+				await requireLandedGitRawOutput(
+					['ls-files', '-z', '--', ':(icase,literal).swarm'],
+					worktreeRoot,
+					'cannot verify lane .swarm is outside the tracked tree',
+				)
+			).length > 0
+		) {
+			throw new Error('tracked lane .swarm paths must remain in place');
+		}
 		preserveLandedSwarmState(
 			projectRootReal,
 			worktreeRoot,
 			branchName,
 			branchTip,
+			options.dispatchCallId,
 		);
 	} catch (error) {
 		return {
@@ -2864,62 +2661,10 @@ async function removeLandedWorktreeUnderLifecycleLock(
 
 	let disposableFiles: LandedDisposableFile[];
 	let disposableParentDirectories: string[];
-	let planWriteMarkerSnapshot: LandedPlanWriteMarkerSnapshot | undefined;
 	try {
 		disposableFiles = await inspectLandedWorktreeContents(worktreeRoot);
 		disposableParentDirectories =
 			getLandedDisposableParentDirectories(disposableFiles);
-		const swarmRoot = path.join(worktreeRoot, '.swarm');
-		if (fs.existsSync(swarmRoot)) {
-			const swarmStat = fs.lstatSync(swarmRoot);
-			if (swarmStat.isSymbolicLink() || !swarmStat.isDirectory()) {
-				throw new Error('unrecognized worktree path must be preserved: .swarm');
-			}
-			const swarmChildren = fs.readdirSync(swarmRoot);
-			if (swarmChildren.length === 0) {
-				throw new Error(
-					'unrecognized worktree directory must be preserved: .swarm',
-				);
-			}
-			const unexpectedSwarmChild = swarmChildren.find(
-				(child) =>
-					child !== 'locks' &&
-					child !== path.basename(LANDED_PLAN_WRITE_MARKER_PATH),
-			);
-			if (unexpectedSwarmChild) {
-				throw new Error(
-					`unrecognized worktree path must be preserved: .swarm/${unexpectedSwarmChild}`,
-				);
-			}
-			if (swarmChildren.includes('locks')) {
-				const locksRoot = path.join(swarmRoot, 'locks');
-				const locksStat = fs.lstatSync(locksRoot);
-				if (locksStat.isSymbolicLink() || !locksStat.isDirectory()) {
-					throw new Error(
-						'unrecognized worktree path must be preserved: .swarm/locks',
-					);
-				}
-				const lockChildren = fs.readdirSync(locksRoot);
-				if (lockChildren.length > 0) {
-					throw new Error(
-						`unrecognized worktree path must be preserved: .swarm/locks/${lockChildren[0]}`,
-					);
-				}
-				disposableParentDirectories.push('.swarm/locks');
-			}
-			if (
-				swarmChildren.includes(path.basename(LANDED_PLAN_WRITE_MARKER_PATH))
-			) {
-				const markerDisposableFile = disposableFiles.find(
-					(file) => file.relativePath === LANDED_PLAN_WRITE_MARKER_PATH,
-				);
-				planWriteMarkerSnapshot = readFinalizedLandedPlanWriteMarker(
-					path.join(worktreeRoot, LANDED_PLAN_WRITE_MARKER_PATH),
-					markerDisposableFile?.stat,
-				);
-			}
-			disposableParentDirectories.push('.swarm');
-		}
 	} catch (error) {
 		return {
 			error:
@@ -2928,12 +2673,6 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		};
 	}
 	for (const file of disposableFiles) {
-		if (
-			file.relativePath === LANDED_PLAN_WRITE_MARKER_PATH &&
-			planWriteMarkerSnapshot !== undefined
-		) {
-			continue;
-		}
 		try {
 			const current = fs.lstatSync(file.absPath);
 			if (
@@ -3025,7 +2764,6 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		requestedPath,
 		projectRootReal,
 		disposableParentDirectories,
-		planWriteMarkerSnapshot?.contents,
 	);
 	if (directoryRemovalError) return { error: directoryRemovalError };
 	const recordsAfterRemoval = parseLandedWorktreeList(

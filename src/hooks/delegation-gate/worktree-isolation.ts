@@ -3281,6 +3281,7 @@ export async function cleanupStandardWorktreeForCallId(
 							expectedTip: options.expectedTip,
 							worktreeDir: worktree_dir,
 							retainBranch: options.retainBranch,
+							dispatchCallId: callID,
 						},
 					);
 					if ('error' in result) failure = result.error;

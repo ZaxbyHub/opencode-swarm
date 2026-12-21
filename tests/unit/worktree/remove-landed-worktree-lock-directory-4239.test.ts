@@ -151,7 +151,10 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 			if (!injected && source.includes('swarm-landed-stage-')) {
 				const lateState = path.join(source, '.swarm');
 				fs.mkdirSync(lateState);
-				fs.writeFileSync(path.join(lateState, 'late.json'), 'late bytes\n');
+				fs.writeFileSync(
+					path.join(lateState, '.plan-write-marker'),
+					'late bytes\n',
+				);
 				injected = true;
 			}
 			originalRename(source, destination);
@@ -163,9 +166,9 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 		});
 		expect(injected).toBe(true);
 		expect('error' in result).toBe(true);
-		expect(fs.readFileSync(path.join(state, 'late.json'), 'utf8')).toBe(
-			'late bytes\n',
-		);
+		expect(
+			fs.readFileSync(path.join(state, '.plan-write-marker'), 'utf8'),
+		).toBe('late bytes\n');
 		expect(
 			fs.readFileSync(
 				path.join(preservedState(lane.root), 'plan-ledger.jsonl'),
