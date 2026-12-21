@@ -49,6 +49,9 @@ normal `docs/releases/pending/*.md` fragments remain valid.
 The Stage-A retain-six decision is landed by this record for the current
 evidence window. No Windows-ten implementation is landed; only a future
 Windows-ten experiment remains unlanded and gated by the reopening criteria.
+Superseded on 2026-12-21: the record "Unit shard count — six to ten
+(2026-12-21)" under "Explicit decisions" raised the unit matrix to ten shards
+on every OS without meeting that gate's queue branch.
 
 ## Post-#2551 baseline
 
@@ -544,6 +547,11 @@ approximately **8m** service-time benefit when all ten can run concurrently,
 but at `max_entries_to_build=5` the theoretical Windows-cell request grows
 from **30 to 50**. The account cap is unknown, so this is capacity risk rather
 than a claim that Windows service time is insignificant.
+
+**Superseded (2026-12-21).** The unit matrix is now ten shards on every OS;
+see "Unit shard count — six to ten (2026-12-21)" under "Explicit decisions".
+Coverage keeps the six-way partition. The text of this section is kept as the
+record of the earlier decision.
 
 **Expected benefit.** Preserve the current six-way partition and avoid moving
 the projected eight-minute service reduction into an unmeasured runner queue
