@@ -13,6 +13,7 @@ import {
 	LeanTurboRunner,
 	type MergeBackFailureInfo,
 } from '../../../../src/turbo/lean/runner';
+import { withFrozenClockAsync } from '../../../helpers/test-clock';
 
 const SESSION_ID = 'lean-landed-cleanup-session';
 const LANE_ID = 'lane-1';
@@ -176,30 +177,32 @@ describe('Lean Turbo landed worktree cleanup', () => {
 	});
 
 	test('retries landed cleanup without invoking the merge helper again', async () => {
-		const worktreePath = worktreePathFor(tempDir);
-		writeRecoveryRecord(tempDir, {
-			laneId: LANE_ID,
-			sessionId: 'previous-session',
-			branchName: BRANCH_NAME,
-			worktreePath,
-			status: 'partial',
-			reason: `LANDED_CLEANUP_PENDING:${SOURCE_TIP} cleanup failed: prior removal was blocked`,
-			recordedAt: Date.now(),
-			replayHint: 'The merge is already landed; retry cleanup only.',
-		});
-		const merge = LeanTurboRunner._internals.attemptMergeBackFromDirty;
-		const remove = LeanTurboRunner._internals.removeWorktree;
-		const runner = makeRunner(tempDir);
+		await withFrozenClockAsync(async () => {
+			const worktreePath = worktreePathFor(tempDir);
+			writeRecoveryRecord(tempDir, {
+				laneId: LANE_ID,
+				sessionId: 'previous-session',
+				branchName: BRANCH_NAME,
+				worktreePath,
+				status: 'partial',
+				reason: `LANDED_CLEANUP_PENDING:${SOURCE_TIP} cleanup failed: prior removal was blocked`,
+				recordedAt: Date.now(),
+				replayHint: 'The merge is already landed; retry cleanup only.',
+			});
+			const merge = LeanTurboRunner._internals.attemptMergeBackFromDirty;
+			const remove = LeanTurboRunner._internals.removeWorktree;
+			const runner = makeRunner(tempDir);
 
-		await expect(callCleanup(runner, completedLane())).resolves.toEqual([]);
+			await expect(callCleanup(runner, completedLane())).resolves.toEqual([]);
 
-		expect(merge).not.toHaveBeenCalled();
-		expect(remove).toHaveBeenCalledWith(worktreePath, tempDir, {
-			landed: true,
-			branchName: BRANCH_NAME,
-			expectedTip: SOURCE_TIP,
-			worktreeDir: undefined,
+			expect(merge).not.toHaveBeenCalled();
+			expect(remove).toHaveBeenCalledWith(worktreePath, tempDir, {
+				landed: true,
+				branchName: BRANCH_NAME,
+				expectedTip: SOURCE_TIP,
+				worktreeDir: undefined,
+			});
+			expect(listRecoveryRecords(tempDir)).toEqual([]);
 		});
-		expect(listRecoveryRecords(tempDir)).toEqual([]);
 	});
 });

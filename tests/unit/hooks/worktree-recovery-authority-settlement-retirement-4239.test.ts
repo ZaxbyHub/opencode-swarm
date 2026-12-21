@@ -12,6 +12,7 @@ import {
 	type WorktreeRecoverySettlementRetirementIdentity,
 } from '../../../src/hooks/delegation-gate/worktree-recovery-authority';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
+import { withFrozenClock } from '../../helpers/test-clock';
 
 type Fixture = ReturnType<typeof createSafeTestDir>;
 
@@ -327,25 +328,27 @@ describe('issue #4239 committed settlement authority retirement', () => {
 			),
 		).toEqual({ ok: false, code: 'uncertain_store' });
 
-		const busyDirectory = createDirectory();
-		const lockPath = path.join(
-			busyDirectory,
-			'.swarm',
-			'locks',
-			'worktree-recovery-authority.lock',
-		);
-		fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-		fs.writeFileSync(
-			lockPath,
-			JSON.stringify({
-				nonce: 'busy',
-				acquiredAt: Date.now(),
-				pid: process.pid,
-			}),
-			'utf8',
-		);
-		expect(
-			retire(busyDirectory, makeAuthority(busyDirectory), () => undefined),
-		).toEqual({ ok: false, code: 'busy' });
+		withFrozenClock(() => {
+			const busyDirectory = createDirectory();
+			const lockPath = path.join(
+				busyDirectory,
+				'.swarm',
+				'locks',
+				'worktree-recovery-authority.lock',
+			);
+			fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+			fs.writeFileSync(
+				lockPath,
+				JSON.stringify({
+					nonce: 'busy',
+					acquiredAt: Date.now(),
+					pid: process.pid,
+				}),
+				'utf8',
+			);
+			expect(
+				retire(busyDirectory, makeAuthority(busyDirectory), () => undefined),
+			).toEqual({ ok: false, code: 'busy' });
+		});
 	});
 });
