@@ -1,5 +1,15 @@
 # Changelog
 
+## [7.207.22](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.21...v7.207.22) (2026-12-21)
+
+
+### Bug Fixes
+
+* **coder-retry:** address pr review feedback on superseded replays, docs and pins ([fa19d77](https://github.com/ZaxbyHub/opencode-swarm/commit/fa19d77aea6bb28df699a56554f07b163af63820))
+* **coder-settlement:** dedupe retry charges, refuse superseded rounds, track v2 async coders ([9c2fa8d](https://github.com/ZaxbyHub/opencode-swarm/commit/9c2fa8d83bcb82631f367456693ef6d7a3ebc9b4))
+* **coder-settlement:** dedupe retry charges, refuse superseded rounds, track v2 async coders ([66176ec](https://github.com/ZaxbyHub/opencode-swarm/commit/66176ec210b182a797592674b2add1945f377529)), refs [#4234](https://github.com/ZaxbyHub/opencode-swarm/issues/4234) [#4202](https://github.com/ZaxbyHub/opencode-swarm/issues/4202) [#4233](https://github.com/ZaxbyHub/opencode-swarm/issues/4233)
+* **delegation-gate:** decide the legacy background-coder round skip under the evidence lock ([02a45bd](https://github.com/ZaxbyHub/opencode-swarm/commit/02a45bd06b4121f8fe7fd5e1699f65360ed36221)), refs [#4202](https://github.com/ZaxbyHub/opencode-swarm/issues/4202)
+
 ## [7.207.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.20...v7.207.21) (2026-12-20)
 
 
