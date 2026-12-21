@@ -2040,6 +2040,8 @@ export class LeanTurboRunner {
 						// Retire prior recovery only after the landed checkout and its
 						// proven branch ref have both been cleaned successfully.
 						clearRecoveryRecord(this._directory, lr.laneId, this._sessionID);
+						// The landed-worktree removal is complete; skip generic cleanup.
+						continue;
 					} else if (
 						('conflict' in mergeResult && mergeResult.conflict) ||
 						('partial' in mergeResult && mergeResult.partial)

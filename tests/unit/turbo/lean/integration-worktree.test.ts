@@ -590,7 +590,7 @@ describe('AC-3: .swarm/ state anchoring — primary root directory', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('AC-4: merge-back success after successful lane', () => {
-	test('mergeLaneBranch + removeWorktree + postMergeCleanup called in order for completed lane', async () => {
+	test('mergeLaneBranch is followed by one landed worktree removal for completed lane', async () => {
 		writeMinimalPlan(1);
 		writeScopeFiles({ '1.1': ['src/a.ts'] });
 
@@ -646,7 +646,7 @@ describe('AC-4: merge-back success after successful lane', () => {
 
 		restoreAllSeams();
 
-		expect(callOrder).toEqual(['merge', 'remove', 'cleanup']);
+		expect(callOrder).toEqual(['merge', 'remove']);
 	});
 
 	test('mergeLaneBranch called with correct primary directory and branch name', async () => {

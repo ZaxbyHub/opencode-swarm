@@ -1779,6 +1779,7 @@ async function emptyLaneLandingRefusal(
 	>,
 	laneWorktreePath: string | undefined,
 ): Promise<string | null> {
+	let sourceHasCommitsBeyondRecordedBase = false;
 	if (provenance.sourceHead !== provenance.targetHeadBefore) {
 		const empty = await runGit(
 			[
@@ -1800,6 +1801,10 @@ async function emptyLaneLandingRefusal(
 				EMPTY_LANE_PROBE_ERROR_HINT,
 			);
 		}
+		// An ancestry landing of a source that was not already in the target
+		// contains lane commits. The empty-lane probe applies only when the source
+		// had no commits beyond the recorded target base.
+		sourceHasCommitsBeyondRecordedBase = empty.exitCode === 1;
 	}
 	const tip = await readLaneBranchHead(provenance.branchName, primaryDir);
 	const tipAbsent = tip.spawnFailure === undefined && tip.exitCode === 1;
@@ -1837,6 +1842,10 @@ async function emptyLaneLandingRefusal(
 			}
 		}
 	}
+	// The branch-tip check above still protects later commits that have not
+	// landed. Staged or unstaged extras on an already-landed, non-empty lane are
+	// outside the empty-lane worktree guarantee.
+	if (sourceHasCommitsBeyondRecordedBase) return null;
 	const probe = await probeEmptyLaneWork(
 		primaryDir,
 		provenance.branchName,

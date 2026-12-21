@@ -525,18 +525,21 @@ describe('cleanUntrackedFiles', () => {
 		expect(allWarnings).toContain('Skipping clean');
 	});
 
-	test('proceeds with clean when dry-run fails (fail-open)', async () => {
+	test('refuses to clean when dry-run fails (fail-closed)', async () => {
 		let callCount = 0;
 		_internals.bunSpawn = () => {
 			callCount++;
 			if (callCount === 1) return mockProc(1, '', 'dry-run error'); // dry-run fails
-			return mockProc(0, '', ''); // clean proceeds
+			return mockProc(0, '', ''); // clean must not run
 		};
 
 		const result = await cleanUntrackedFiles(fakePath);
 
-		expect(result).toEqual({ cleaned: true });
-		expect(callCount).toBe(2);
+		expect(result).toEqual({
+			cleaned: false,
+			error: 'git clean dry run failed; refusing to clean: dry-run error',
+		});
+		expect(callCount).toBe(1);
 	});
 
 	test('returns { cleaned: false, error } when actual clean fails', async () => {

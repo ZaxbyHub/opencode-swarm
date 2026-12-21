@@ -684,8 +684,36 @@ describe('attemptMergeBackFromDirty', () => {
 			return mockProc(0, '', '');
 		};
 
-		_internals.bunSpawn = (_args: string[]) => {
-			return mockProc(mergeExit, '', mergeStderr);
+		const laneHead = 'a'.repeat(40);
+		const worktreeList = [
+			`worktree ${fakePrimary}`,
+			`HEAD ${laneHead}`,
+			'branch refs/heads/main',
+			'',
+			`worktree ${fakeWorktree}`,
+			`HEAD ${laneHead}`,
+			`branch refs/heads/${fakeBranch}`,
+			'',
+		].join('\n');
+		_internals.bunSpawn = (args: string[]) => {
+			if (args.includes('worktree') && args.includes('list')) {
+				return mockProc(0, worktreeList, '');
+			}
+			if (args.includes('symbolic-ref')) {
+				return mockProc(0, `refs/heads/${fakeBranch}\n`, '');
+			}
+			if (args.includes('rev-parse')) {
+				return mockProc(0, `${laneHead}\n`, '');
+			}
+			if (args.includes('status')) return mockProc(0, '', '');
+			if (
+				args.includes('merge') ||
+				args.includes('rebase') ||
+				args.includes('cherry-pick')
+			) {
+				return mockProc(mergeExit, '', mergeStderr);
+			}
+			return mockProc(0, '', '');
 		};
 	}
 
@@ -738,7 +766,7 @@ describe('attemptMergeBackFromDirty', () => {
 		});
 	});
 
-	test('auto-commit fails but clean succeeds and merge succeeds → { merged: true, autoCommitted: false, cleaned: true }', async () => {
+	test('auto-commit failure stops cleanup and preserves the lane', async () => {
 		setupMocks({
 			commitAddExit: 1,
 			commitStderr: 'fatal: git add failed',
@@ -754,15 +782,10 @@ describe('attemptMergeBackFromDirty', () => {
 			{ commitLanding: true },
 		);
 
-		expect(result).toEqual({
-			merged: true,
-			strategy: 'merge',
-			autoCommitted: false,
-			cleaned: true,
-		});
+		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
 	});
 
-	test('clean fails but auto-commit succeeds and merge succeeds → { merged: true, autoCommitted: true, cleaned: false }', async () => {
+	test('clean failure stops merge and preserves the lane', async () => {
 		setupMocks({
 			commitAddExit: 0,
 			commitCommitExit: 0,
@@ -779,12 +802,7 @@ describe('attemptMergeBackFromDirty', () => {
 			{ commitLanding: true },
 		);
 
-		expect(result).toEqual({
-			merged: true,
-			strategy: 'merge',
-			autoCommitted: true,
-			cleaned: false,
-		});
+		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
 	});
 
 	test('merge has conflicts → { partial: true, stage: "merge" }', async () => {
@@ -854,7 +872,7 @@ describe('attemptMergeBackFromDirty', () => {
 		});
 	});
 
-	test('both auto-commit and clean fail → { failed: true, stage: "cleanup" }', async () => {
+	test('auto-commit failure stops before untracked cleanup', async () => {
 		setupMocks({
 			commitAddExit: 1,
 			commitStderr: 'fatal: git add failed',
@@ -870,11 +888,7 @@ describe('attemptMergeBackFromDirty', () => {
 			{ commitLanding: true },
 		);
 
-		expect(result).toEqual({
-			failed: true,
-			stage: 'cleanup',
-			message: 'Auto-commit and clean both failed; abandoning worktree',
-		});
+		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
 	});
 });
 

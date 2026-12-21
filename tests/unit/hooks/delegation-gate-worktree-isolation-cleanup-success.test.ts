@@ -347,6 +347,7 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (production shape)', () => {
 	let tempDir: string;
 	let originalRemoveWorktree: typeof _internals.removeWorktree;
+	let originalRemoveLandedWorktree: typeof _internals.removeLandedWorktree;
 	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
 	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
 	let originalPreserveDirtyWorktreeForCallId: typeof _internals.preserveDirtyWorktreeForCallId;
@@ -357,6 +358,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		tempDir = makeTempProject('prod-shape-');
 		ensureAgentSession('test-session');
 		originalRemoveWorktree = _internals.removeWorktree;
+		originalRemoveLandedWorktree = _internals.removeLandedWorktree;
 		originalPostMergeCleanup = _internals.postMergeCleanup;
 		originalAttemptMergeBackFromDirty = _internals.attemptMergeBackFromDirty;
 		originalPreserveDirtyWorktreeForCallId =
@@ -365,6 +367,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 
 	afterEach(async () => {
 		_internals.removeWorktree = originalRemoveWorktree;
+		_internals.removeLandedWorktree = originalRemoveLandedWorktree;
 		_internals.postMergeCleanup = originalPostMergeCleanup;
 		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
 		_internals.preserveDirtyWorktreeForCallId =
@@ -410,7 +413,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 			[];
 		const cleanupCalls: Array<{ directory: string; branchName: string }> = [];
 
-		_internals.removeWorktree = mock(
+		_internals.removeLandedWorktree = mock(
 			async (wtPath: string, projectRoot: string) => {
 				removeCalls.push({ worktreePath: wtPath, projectRoot });
 				return { success: true };

@@ -158,7 +158,7 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 		);
 	});
 
-	test('an untracked-only lane is still a merged no-op (untracked files are out of scope)', async () => {
+	test('an untracked-only empty lane is preserved and refused', async () => {
 		const f = createLaneFixture4217('cherry-pick', {
 			laneCommit: false,
 			label: 'untracked',
@@ -167,7 +167,10 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 
 		const result = await mergeLaneBranch(f.root, f.branchName, 'cherry-pick');
 
-		expect(result).toEqual({ merged: true, strategy: 'cherry-pick' });
+		expect('merged' in result && result.merged).toBe(false);
+		expect(errorText(result)).toContain(UNMERGED_WORK_CODE);
+		expect(fs.existsSync(f.worktreePath)).toBe(true);
+		expect(fs.existsSync(path.join(f.worktreePath, 'scratch.tmp'))).toBe(true);
 	});
 
 	for (const [name, match] of [
@@ -191,7 +194,7 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 		});
 	}
 
-	test('the status probe runs in the lane worktree, read-only and tracked-only', async () => {
+	test('the status probe runs in the lane worktree and includes untracked work', async () => {
 		const f = createLaneFixture4217('cherry-pick', {
 			laneCommit: false,
 			label: 'argv',
@@ -208,7 +211,13 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 
 		expect(result).toEqual({ merged: true, strategy: 'cherry-pick' });
 		expect(statusCalls.map((c) => c.args)).toEqual([
-			['--no-optional-locks', 'status', '--porcelain', '--untracked-files=no'],
+			[
+				'--no-optional-locks',
+				'status',
+				'--porcelain=v1',
+				'-z',
+				'--untracked-files=all',
+			],
 		]);
 		// git records the lane under its long path; compare real paths so a temp
 		// root under an 8.3 short name (Windows CI: RUNNER~1) still matches.

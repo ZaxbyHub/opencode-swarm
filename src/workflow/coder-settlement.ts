@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
@@ -1653,30 +1653,51 @@ export async function recordCoderMergeProvenance(options: {
  * settlement terminal on this answer, and marking terminal while the branch
  * survives strands the coder's commits on an orphan branch.
  */
-function probeBranchExists(directory: string, branchName: string): boolean {
-	const result = spawnSync(
-		resolveGitExecutable(),
-		[
-			'-C',
-			directory,
-			'show-ref',
-			'--verify',
-			'--quiet',
-			`refs/heads/${branchName}`,
-		],
-		{
-			cwd: directory,
-			stdio: ['ignore', 'ignore', 'ignore'],
-			timeout: 15_000,
-			windowsHide: true,
-		},
-	);
-	if (result.error) throw result.error;
-	if (result.status === 0) return true;
-	if (result.status === 1) return false;
-	throw new Error(
-		`CODER_SETTLEMENT_CLEANUP_UNCERTAIN: git show-ref exited with status ${String(result.status)}`,
-	);
+type BranchExistsProbe = (
+	directory: string,
+	branchName: string,
+) => boolean | Promise<boolean>;
+
+async function probeBranchExists(
+	directory: string,
+	branchName: string,
+): Promise<boolean> {
+	let proc: ReturnType<typeof spawn> | undefined;
+	try {
+		const spawnedProc = spawn(
+			resolveGitExecutable(),
+			[
+				'-C',
+				directory,
+				'show-ref',
+				'--verify',
+				'--quiet',
+				`refs/heads/${branchName}`,
+			],
+			{
+				cwd: directory,
+				stdio: ['ignore', 'ignore', 'ignore'],
+				timeout: 15_000,
+				windowsHide: true,
+			},
+		);
+		proc = spawnedProc;
+		const status = await new Promise<number | null>((resolve, reject) => {
+			spawnedProc.once('error', reject);
+			spawnedProc.once('close', (code) => resolve(code));
+		});
+		if (status === 0) return true;
+		if (status === 1) return false;
+		throw new Error(
+			`CODER_SETTLEMENT_CLEANUP_UNCERTAIN: git show-ref exited with status ${String(status)}`,
+		);
+	} finally {
+		try {
+			proc?.kill();
+		} catch {
+			// The process may already have exited.
+		}
+	}
 }
 
 const WORKTREE_AUTHORITY_RETIREMENT_ADVISORY_COOLDOWN_MS = 10 * 60_000;
@@ -1755,11 +1776,11 @@ function matchesSettlementCleanupDescriptor(
 	);
 }
 
-function deriveCommittedSettlementAuthorityIdentity(
+async function deriveCommittedSettlementAuthorityIdentity(
 	directory: string,
 	wal: CoderSettlementWal,
 	cleanupDescriptor: BackgroundWorktreeDescriptor,
-): WorktreeRecoverySettlementRetirementIdentity | undefined {
+): Promise<WorktreeRecoverySettlementRetirementIdentity | undefined> {
 	const descriptor = wal.worktree;
 	const provenance = wal.mergeProvenance;
 	if (
@@ -1775,67 +1796,153 @@ function deriveCommittedSettlementAuthorityIdentity(
 		return undefined;
 	}
 
-	const mergeBase = spawnSync(
-		resolveGitExecutable(),
-		[
-			'-C',
-			directory,
-			'merge-base',
-			provenance.targetHeadBefore,
-			provenance.sourceHead,
-		],
-		{
-			cwd: directory,
-			stdio: ['ignore', 'pipe', 'ignore'],
-			encoding: 'utf8',
-			maxBuffer: 64 * 1024,
-			timeout: 15_000,
-			windowsHide: true,
-		},
-	);
-	const sourceBaseOid = String(mergeBase.stdout ?? '').trim();
+	const descriptorSnapshot = { ...descriptor };
+	const cleanupDescriptorSnapshot = { ...cleanupDescriptor };
+	const provenanceSnapshot = { ...provenance };
+	const walTaskId = wal.taskId;
+	const walTransitionId = wal.transitionId;
+	const MAX_MERGE_BASE_OUTPUT_BYTES = 64 * 1024;
+	let proc: ReturnType<typeof spawn> | undefined;
+	let stdout = '';
+	let stdoutBytes = 0;
+	let stdoutOverflow = false;
+	let sourceBaseOid = '';
+	try {
+		const spawnedProc = spawn(
+			resolveGitExecutable(),
+			[
+				'-C',
+				directory,
+				'merge-base',
+				provenanceSnapshot.targetHeadBefore,
+				provenanceSnapshot.sourceHead,
+			],
+			{
+				cwd: directory,
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: 15_000,
+				windowsHide: true,
+			},
+		);
+		proc = spawnedProc;
+		if (!spawnedProc.stdout) return undefined;
+		spawnedProc.stdout.on('data', (chunk: Buffer | string) => {
+			const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			const nextByteCount = stdoutBytes + bytes.byteLength;
+			if (nextByteCount > MAX_MERGE_BASE_OUTPUT_BYTES) {
+				stdoutOverflow = true;
+				try {
+					spawnedProc.kill();
+				} catch {
+					// The child may already have exited.
+				}
+				return;
+			}
+			stdoutBytes = nextByteCount;
+			stdout += bytes.toString('utf8');
+		});
+		const status = await new Promise<number | null>((resolve, reject) => {
+			spawnedProc.once('error', reject);
+			spawnedProc.once('close', (code) => resolve(code));
+		});
+		if (stdoutOverflow || status !== 0) return undefined;
+		sourceBaseOid = stdout.trim();
+	} catch {
+		return undefined;
+	} finally {
+		try {
+			proc?.kill();
+		} catch {
+			// The process may already have exited.
+		}
+	}
+	if (!GIT_OBJECT_ID_PATTERN.test(sourceBaseOid)) return undefined;
 	if (
-		mergeBase.error ||
-		mergeBase.status !== 0 ||
-		!GIT_OBJECT_ID_PATTERN.test(sourceBaseOid)
+		wal.state !== 'COMMITTED' ||
+		wal.taskId !== walTaskId ||
+		wal.transitionId !== walTransitionId ||
+		wal.worktree !== descriptor ||
+		wal.mergeProvenance !== provenance ||
+		!matchesSettlementCleanupDescriptor(descriptor, descriptorSnapshot) ||
+		!matchesSettlementCleanupDescriptor(
+			cleanupDescriptor,
+			cleanupDescriptorSnapshot,
+		) ||
+		provenance.operationId !== provenanceSnapshot.operationId ||
+		provenance.branchName !== provenanceSnapshot.branchName ||
+		provenance.strategy !== provenanceSnapshot.strategy ||
+		provenance.targetHeadBefore !== provenanceSnapshot.targetHeadBefore ||
+		provenance.sourceHead !== provenanceSnapshot.sourceHead
 	) {
 		return undefined;
 	}
 
-	return {
+	const identity: WorktreeRecoverySettlementRetirementIdentity = {
 		reservationId:
-			descriptor.reservationId ??
-			`worktree:${descriptor.parentSessionId}:${wal.taskId}`,
-		generation: descriptor.generation ?? 1,
-		canonicalBranch: descriptor.branchName,
-		canonicalPath: descriptor.worktreePath,
-		laneBranch: descriptor.branchName,
-		lanePath: descriptor.worktreePath,
-		expectedPrimaryHead: provenance.targetHeadBefore,
+			descriptorSnapshot.reservationId ??
+			`worktree:${descriptorSnapshot.parentSessionId}:${walTaskId}`,
+		generation: descriptorSnapshot.generation ?? 1,
+		canonicalBranch: descriptorSnapshot.branchName,
+		canonicalPath: descriptorSnapshot.worktreePath,
+		laneBranch: descriptorSnapshot.branchName,
+		lanePath: descriptorSnapshot.worktreePath,
+		expectedPrimaryHead: provenanceSnapshot.targetHeadBefore,
 		sourceBaseOid,
-		sourceHeadOid: provenance.sourceHead,
-		strategy: provenance.strategy,
+		sourceHeadOid: provenanceSnapshot.sourceHead,
+		strategy: provenanceSnapshot.strategy,
 	};
+	return Object.freeze(identity);
 }
 
-function retireCommittedSettlementAuthority(
+async function retireCommittedSettlementAuthority(
 	directory: string,
 	wal: CoderSettlementWal,
 	cleanupDescriptor: BackgroundWorktreeDescriptor,
-): boolean {
+): Promise<boolean> {
+	const descriptorSnapshot = { ...cleanupDescriptor };
+	const walState = wal.state;
+	const walTaskId = wal.taskId;
+	const walTransitionId = wal.transitionId;
+	const walWorktree = wal.worktree;
+	const walWorktreeSnapshot = walWorktree ? { ...walWorktree } : undefined;
+	const walMergeProvenance = wal.mergeProvenance;
+	const walMergeProvenanceSnapshot = walMergeProvenance
+		? { ...walMergeProvenance }
+		: undefined;
+	const identity = await deriveCommittedSettlementAuthorityIdentity(
+		directory,
+		wal,
+		descriptorSnapshot,
+	);
+	if (
+		wal.state !== walState ||
+		wal.taskId !== walTaskId ||
+		wal.transitionId !== walTransitionId ||
+		wal.worktree !== walWorktree ||
+		wal.mergeProvenance !== walMergeProvenance ||
+		(walWorktreeSnapshot &&
+			!matchesSettlementCleanupDescriptor(wal.worktree!, walWorktreeSnapshot)) ||
+		(walMergeProvenanceSnapshot &&
+			(wal.mergeProvenance?.operationId !==
+				walMergeProvenanceSnapshot.operationId ||
+				wal.mergeProvenance?.branchName !==
+					walMergeProvenanceSnapshot.branchName ||
+				wal.mergeProvenance?.strategy !== walMergeProvenanceSnapshot.strategy ||
+				wal.mergeProvenance?.targetHeadBefore !==
+					walMergeProvenanceSnapshot.targetHeadBefore ||
+				wal.mergeProvenance?.sourceHead !== walMergeProvenanceSnapshot.sourceHead)) ||
+		!matchesSettlementCleanupDescriptor(cleanupDescriptor, descriptorSnapshot)
+	) {
+		return false;
+	}
 	const result = retireWorktreeRecoveryAuthorityForCommittedSettlement(
 		directory,
 		{
-			originalCallID: cleanupDescriptor.callID,
-			parentSessionId: cleanupDescriptor.parentSessionId,
-			taskId: wal.taskId,
+			originalCallID: descriptorSnapshot.callID,
+			parentSessionId: descriptorSnapshot.parentSessionId,
+			taskId: walTaskId,
 		},
-		() =>
-			deriveCommittedSettlementAuthorityIdentity(
-				directory,
-				wal,
-				cleanupDescriptor,
-			),
+		() => identity,
 	);
 	if (result.ok) return true;
 
@@ -1879,9 +1986,10 @@ async function cleanupRecoveredWorktree(
 ): Promise<'completed' | 'skipped-uncertain'> {
 	const retainBranch =
 		options?.retainBranch ?? descriptor.landedUnstaged === true;
-	const branchExists = (): boolean =>
-		_internals.branchExists(directory, descriptor.branchName);
-	const hasResidue = existsSync(descriptor.worktreePath) || branchExists();
+	const branchExists = async (): Promise<boolean> =>
+		await _internals.branchExists(directory, descriptor.branchName);
+	const hasResidue =
+		existsSync(descriptor.worktreePath) || (await branchExists());
 	const {
 		awaitingMergeByCallID,
 		cleanupStandardWorktreeForCallId,
@@ -1930,7 +2038,7 @@ async function cleanupRecoveredWorktree(
 		if (!cleanupResult.skippedReprovisioned) {
 			if (
 				existsSync(descriptor.worktreePath) ||
-				(branchExists() && !retainBranch)
+				((await branchExists()) && !retainBranch)
 			) {
 				throw new Error('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
 			}
@@ -1940,17 +2048,17 @@ async function cleanupRecoveredWorktree(
 		// marker removal + cleanupComplete.
 	} else if (
 		existsSync(descriptor.worktreePath) ||
-		(branchExists() && !retainBranch)
+		((await branchExists()) && !retainBranch)
 	) {
 		throw new Error('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
 	}
 	if (
 		options?.committedSettlementWal?.state === 'COMMITTED' &&
-		!retireCommittedSettlementAuthority(
+		!(await retireCommittedSettlementAuthority(
 			directory,
 			options.committedSettlementWal,
 			descriptor,
-		)
+		))
 	) {
 		// The lane was already removed (or superseded) but authority retirement
 		// could not be proven. Keep the WAL retryable without touching a claim.
@@ -2103,7 +2211,11 @@ export async function completeCoderSettlementCleanup(
 		if (wal.cleanupComplete === true) {
 			if (
 				wal.state === 'COMMITTED' &&
-				!retireCommittedSettlementAuthority(directory, wal, wal.worktree)
+				!(await retireCommittedSettlementAuthority(
+					directory,
+					wal,
+					wal.worktree,
+				))
 			) {
 				await writeWal(filePath, { ...wal, cleanupComplete: false });
 			}
@@ -2157,7 +2269,7 @@ async function selfHealMissingLaneWorktree(
 	if (existsSync(descriptor.worktreePath)) return false;
 	// Throws CODER_SETTLEMENT_CLEANUP_UNCERTAIN (or the raw spawn error) when
 	// git cannot answer — intentionally NOT caught.
-	if (_internals.branchExists(directory, descriptor.branchName)) return false;
+	if (await _internals.branchExists(directory, descriptor.branchName)) return false;
 	const currentWal = await readWal(filePath, taskId);
 	if (currentWal?.mergeProvenance) {
 		const source = currentWal.mergeProvenance.sourceHead;
@@ -2276,7 +2388,11 @@ export async function recoverCoderSettlement(
 			if (wal.worktree) {
 				if (wal.cleanupComplete === true) {
 					if (
-						!retireCommittedSettlementAuthority(directory, wal, wal.worktree)
+						!(await retireCommittedSettlementAuthority(
+							directory,
+							wal,
+							wal.worktree,
+						))
 					) {
 						await writeWal(filePath, {
 							...wal,
@@ -3191,7 +3307,7 @@ export const _internals = {
 	 * are drivable without a second git fixture whose `.git` is unusable (which
 	 * would break every other git call and never reach the guard).
 	 */
-	branchExists: probeBranchExists,
+	branchExists: probeBranchExists as BranchExistsProbe,
 	// Test seam: recoverStaleCoderSettlements routes its per-task recovery
 	// through here so tests can deterministically simulate the
 	// listed-non-terminal → recovered-atomically race window (a concurrent
