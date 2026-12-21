@@ -224,17 +224,19 @@ describe('amendment-cycles shape', () => {
 	);
 
 	// Mutants killed: the ruling-line normalization strips only backticks and
-	// a list marker, so a bold "**ruling:**" line is never counted and four
-	// rulings with no consult pass; a "Ruling:" line in another case is
-	// skipped instead of reported.
+	// a list marker (or drops the tab or list-number step), so a bold, tabbed
+	// or numbered ruling line is never counted and four rulings with no
+	// consult pass; a "Ruling:" or "__ruling:__" line is skipped instead of
+	// reported.
 	test(
-		'bold ruling lines are counted, and a ruling line in another case is malformed',
+		'bold, numbered and tabbed ruling lines are counted, and a ruling line in another case or markup is malformed',
 		() => {
 			const bold = `- **ruling:** NEEDS_REVISION ${RL}`;
+			const tabbed = `ruling:\tNEEDS_REVISION\t${RL}`;
 			let dir = trace({});
 			fs.writeFileSync(
 				path.join(dir, '07a-execution-log.md'),
-				`## Amendment A1\n${bold}\n${bold}\n${bold}\n> ${bold}\n`,
+				`## Amendment A1\n${bold}\n1. ${tabbed}\n2. ${NR}\n> ${bold}\n`,
 			);
 			let r = phase(repo(), '3');
 			expect(r.code, r.out).toBe(1);
@@ -245,12 +247,12 @@ describe('amendment-cycles shape', () => {
 			dir = trace({});
 			fs.writeFileSync(
 				path.join(dir, '07a-execution-log.md'),
-				`## Amendment A1\nRuling: APPROVE ${RL}\n`,
+				`## Amendment A1\nRuling: APPROVE ${RL}\n## Amendment A2\n__ruling:__ APPROVE ${RL}\n`,
 			);
 			r = phase(repo(), '3');
 			expect(r.code, r.out).toBe(1);
 			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
-				'FAIL amendment-cycles: A1(malformed ruling: line)',
+				'FAIL amendment-cycles: A1(malformed ruling: line); A2(malformed ruling: line)',
 			);
 		},
 		TEST_TIMEOUT_MS,

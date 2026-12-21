@@ -2066,8 +2066,9 @@ amendment_cycles() {
     # Normalize like LEDGER_SCAN_AWK norm(): drop bold/code marks, list and
     # quote markers and list numbers, so "- **ruling:** ..." still counts.
     { l = $0; gsub(/[*`]/, "", l); gsub(/\t/, " ", l); sub(/^[-+> ]*/, "", l); sub(/^[0-9]+[.)] */, "", l); sub(/ +$/, "", l) }
-    # A ruling line in another case or spacing is never silently skipped.
-    tolower(l) ~ /^ruling *:/ && l !~ /^ruling:/ { m = m " " sec "(malformed ruling: line);"; next }
+    # A ruling line in another case, spacing or markup ("__ruling:__",
+    # "### ruling:", "| ruling: |") is reported, never silently skipped.
+    tolower(l) ~ /^[^a-z0-9]*ruling *:/ && l !~ /^ruling:/ { m = m " " sec "(malformed ruling: line);"; next }
     l ~ /^ruling:/ {
       if (l !~ /^ruling: (APPROVE|NEEDS_REVISION) gate=(plan-critic|implementation-review) dispatch: subagent_type=[A-Za-z0-9_.:-]+ invocation=[A-Za-z0-9_.:-]+$/) m = m " " sec "(malformed ruling: line);"
       else if (l ~ / subagent_type=(general|general-purpose|explore|Explore) /) m = m " " sec "(malformed ruling: line);"
