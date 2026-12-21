@@ -8,11 +8,11 @@ import { finishStandardWorktreeDispatch } from '../../../src/hooks/delegation-ga
 import { recordWorktreeProvisioningOwner } from '../../../src/hooks/delegation-gate/worktree-provisioning-owner';
 import { scanWorktreeRecoveryAuthoritiesForRecovery } from '../../../src/hooks/delegation-gate/worktree-recovery-authority';
 import {
-	_internals as settlementInternals,
 	beginCoderSettlement,
 	recordCoderMergeProvenance,
 	recoverCoderSettlement,
 	releaseCoderDispatchOwnership,
+	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
 import {
 	cleanupLaneFixtures4217,
