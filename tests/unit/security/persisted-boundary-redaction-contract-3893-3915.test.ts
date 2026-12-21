@@ -338,7 +338,7 @@ describe('persisted-boundary redaction contract (#3893/#3915 guardrail v2)', () 
 		// SPECIAL files carry reasons and the census/deferred sets are exact.
 		// This leg documents that TRIAGED_OUT entries must be reclassified in
 		// the same PR that makes one persist free text.
-		expect(SPECIAL_CLASSIFIED.size).toBe(9);
+		expect(SPECIAL_CLASSIFIED.size).toBe(10);
 		for (const reason of SPECIAL_CLASSIFIED.values()) {
 			expect(reason.length).toBeGreaterThan(10);
 		}
