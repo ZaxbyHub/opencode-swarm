@@ -108,8 +108,7 @@ async function acquireLifecycleAdmissionWithin(
 			'coder-settlement-artifact-lifecycle',
 		);
 		if (attempt.acquired) return attempt;
-		if (attemptNumber + 1 >= LIFECYCLE_ADMISSION_MAX_ATTEMPTS)
-			return attempt;
+		if (attemptNumber + 1 >= LIFECYCLE_ADMISSION_MAX_ATTEMPTS) return attempt;
 		const remaining = deadline - _internals.now();
 		if (remaining <= 0) return attempt;
 		await _internals.sleep(
