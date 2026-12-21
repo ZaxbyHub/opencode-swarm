@@ -9,6 +9,7 @@ import {
 	resetStandardWorktreeIsolationState,
 	type StandardWorktreeDispatch,
 } from '../../../src/hooks/delegation-gate/worktree-isolation';
+import { ensureAgentSession } from '../../../src/state';
 import type {
 	MergeOperationProvenance,
 	MergeStrategy,
@@ -38,6 +39,7 @@ function createDispatchFixture(strategy: MergeStrategy): {
 	);
 	tempRoots.push(root);
 	git(root, 'init', '--initial-branch=main');
+	fs.appendFileSync(path.join(root, '.git', 'info', 'exclude'), '\n.swarm/\n');
 	git(root, 'config', 'user.email', 'swarm-test@example.invalid');
 	git(root, 'config', 'user.name', 'Swarm Test');
 	fs.writeFileSync(path.join(root, 'result.txt'), 'base\n');
@@ -180,7 +182,14 @@ for (const strategy of ['merge', 'rebase', 'cherry-pick'] as const) {
 			expect(beforeMergeCalls).toBe(1);
 			expect(mergedCalls).toBe(2);
 			expect(git(root, 'rev-parse', 'HEAD')).toBe(targetAfterGitSuccess);
-			expect(fs.existsSync(worktreePath)).toBe(false);
+			const cleanupAdvisories = ensureAgentSession(
+				dispatch.parentSessionID,
+				'architect',
+				root,
+			).pendingAdvisoryMessages;
+			expect(fs.existsSync(worktreePath), cleanupAdvisories?.join('\n')).toBe(
+				false,
+			);
 			expect(git(root, 'branch', '--list', dispatch.handle.branchName)).toBe(
 				'',
 			);

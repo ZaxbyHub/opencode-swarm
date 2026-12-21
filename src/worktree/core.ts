@@ -24,6 +24,7 @@ import { advisoryWarn } from '../services/warning-buffer';
 import { log } from '../utils';
 import { renameSyncWithRetry } from '../utils/atomic-write';
 import { bunSpawn, collectGarbageBestEffort } from '../utils/bun-compat';
+import { canonicalExistingFilesystemPath } from '../utils/filesystem-identity';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import {
 	assertSettlementArtifactsRemovable,
@@ -1385,25 +1386,22 @@ function isTrustedLandedWorktreePath(
 ): boolean {
 	if (!path.isAbsolute(worktreePath)) return false;
 	const target = path.resolve(worktreePath);
-	let comparisonTarget = target;
-	try {
-		comparisonTarget = fs.realpathSync(target);
-	} catch {
-		// Retry after a successful earlier removal: the path itself is absent,
-		// so containment is established lexically against the configured base.
-	}
+	const physicalTarget = canonicalExistingFilesystemPath(target);
 	const bases = [
 		resolveWorktreeBaseDir(projectRoot),
 		...(worktreeDir ? [resolveWorktreeBaseDir(projectRoot, worktreeDir)] : []),
 	];
 	return bases.some((base) => {
-		let comparisonBase = base;
-		try {
-			comparisonBase = fs.realpathSync(base);
-		} catch {
-			// A base may not exist in an idempotent retry after removal.
+		// Missing paths occur on retries. Do not mix a lexical short path with
+		// the native path of its existing counterpart in that comparison.
+		const physicalBase = canonicalExistingFilesystemPath(base);
+		if (physicalTarget !== null) {
+			return (
+				physicalBase !== null &&
+				isLandedPathInsideBase(physicalTarget, physicalBase)
+			);
 		}
-		return isLandedPathInsideBase(comparisonTarget, comparisonBase);
+		return isLandedPathInsideBase(target, base);
 	});
 }
 
@@ -1588,6 +1586,10 @@ async function readLandedBranchTip(
 }
 
 function sameLandedPath(left: string, right: string): boolean {
+	const physicalLeft = canonicalExistingFilesystemPath(left);
+	const physicalRight = canonicalExistingFilesystemPath(right);
+	if (physicalLeft !== null && physicalRight !== null)
+		return physicalLeft === physicalRight;
 	return normalizeLandedPathKey(left) === normalizeLandedPathKey(right);
 }
 
