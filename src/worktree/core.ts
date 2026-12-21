@@ -9,7 +9,7 @@
  * @module worktree
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as os from 'node:os';
@@ -1150,6 +1150,119 @@ interface LandedDisposableFile {
 
 const LANDED_PLAN_WRITE_MARKER_PATH = '.swarm/.plan-write-marker';
 const LANDED_PLAN_WRITE_MARKER_MAX_BYTES = 4096;
+const LANDED_STATE_MANIFEST_MAX_BYTES = 4096;
+
+function landedDirectStat(candidate: string): fs.Stats | undefined {
+	try {
+		return fs.lstatSync(candidate);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+		throw error;
+	}
+}
+
+function requireLandedDirectDirectory(candidate: string): void {
+	const stat = landedDirectStat(candidate);
+	if (!stat || stat.isSymbolicLink() || !stat.isDirectory()) {
+		throw new Error(
+			`lane state preservation path is not a direct directory: ${candidate}`,
+		);
+	}
+}
+
+/**
+ * Move the entire ignored lane state out of Git's removal target. A stable slot
+ * and exact manifest make an interrupted move recoverable without scanning or
+ * guessing which artifact belongs to this worktree. The lifecycle lock protects
+ * in-process retries; exclusive creation protects an already occupied slot.
+ */
+function preserveLandedSwarmState(
+	projectRoot: string,
+	worktreeRoot: string,
+	branchName: string,
+	branchTip: string,
+): string | undefined {
+	const source = path.join(worktreeRoot, '.swarm');
+	const projectState = path.join(projectRoot, '.swarm');
+	const storageRoot = path.join(projectState, 'landed-lane-state');
+	const relative = path.relative(worktreeRoot, storageRoot);
+	if (
+		!relative ||
+		(!relative.startsWith('..' + path.sep) &&
+			relative !== '..' &&
+			!path.isAbsolute(relative))
+	) {
+		throw new Error(
+			'lane state preservation destination overlaps the worktree',
+		);
+	}
+	const identity = JSON.stringify({
+		projectRoot,
+		worktreeRoot,
+		branchName,
+		branchTip,
+	});
+	const slotName = createHash('sha256').update(identity).digest('hex');
+	const slot = path.join(storageRoot, slotName);
+	const destination = path.join(slot, 'state');
+	const manifestPath = path.join(slot, 'manifest.json');
+	const manifest =
+		JSON.stringify({ schema: 1, status: 'PREPARED', identity }) + '\n';
+	const sourceStat = landedDirectStat(source);
+	if (
+		sourceStat &&
+		(sourceStat.isSymbolicLink() || !sourceStat.isDirectory())
+	) {
+		throw new Error(
+			'lane .swarm is not a direct directory and must be preserved in place',
+		);
+	}
+	const slotStat = landedDirectStat(slot);
+	if (!sourceStat && !slotStat) return undefined;
+	if (!landedDirectStat(projectState)) fs.mkdirSync(projectState);
+	requireLandedDirectDirectory(projectState);
+	if (!landedDirectStat(storageRoot)) fs.mkdirSync(storageRoot);
+	requireLandedDirectDirectory(storageRoot);
+	if (!slotStat) {
+		fs.mkdirSync(slot);
+		fs.writeFileSync(manifestPath, manifest, { flag: 'wx' });
+	} else {
+		requireLandedDirectDirectory(slot);
+		const manifestStat = landedDirectStat(manifestPath);
+		if (
+			!manifestStat ||
+			!manifestStat.isFile() ||
+			manifestStat.isSymbolicLink() ||
+			manifestStat.size > LANDED_STATE_MANIFEST_MAX_BYTES ||
+			fs.readFileSync(manifestPath, 'utf8') !== manifest
+		) {
+			throw new Error(
+				`lane state preservation slot cannot be reconciled: ${slot}`,
+			);
+		}
+	}
+	const destinationStat = landedDirectStat(destination);
+	if (destinationStat) {
+		if (
+			sourceStat ||
+			destinationStat.isSymbolicLink() ||
+			!destinationStat.isDirectory()
+		) {
+			throw new Error(
+				`lane state preservation collision; both paths are retained: ${source}; ${destination}`,
+			);
+		}
+		return destination;
+	}
+	if (!sourceStat) {
+		throw new Error(
+			`lane state preservation source and destination are absent: ${source}; ${destination}`,
+		);
+	}
+	fs.renameSync(source, destination);
+	requireLandedDirectDirectory(destination);
+	return destination;
+}
 
 interface LandedTreeFile {
 	relativePath: string;
@@ -2718,6 +2831,21 @@ async function removeLandedWorktreeUnderLifecycleLock(
 					(error instanceof Error ? error.message : String(error)),
 			};
 		}
+	}
+
+	try {
+		preserveLandedSwarmState(
+			projectRootReal,
+			worktreeRoot,
+			branchName,
+			branchTip,
+		);
+	} catch (error) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: cannot preserve lane .swarm state: ' +
+				(error instanceof Error ? error.message : String(error)),
+		};
 	}
 
 	let disposableFiles: LandedDisposableFile[];

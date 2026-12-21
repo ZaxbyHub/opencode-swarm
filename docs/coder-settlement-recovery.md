@@ -33,6 +33,16 @@ and cleans up without applying the merge again. Dirty or changed lanes remain
 available for manual recovery, and cleanup of older settled records retains
 their source branch.
 
+For a landed lane, cleanup preserves the lane's entire `.swarm` directory at
+`<project>/.swarm/landed-lane-state/<identity-hash>/state` before removing the
+Git worktree. The adjacent `manifest.json` records the verified project,
+worktree, branch, and tip identity. Keep both files together for recovery;
+do not delete the slot to force a retry. A repeated cleanup reconciles only
+its exact identity slot. If a new `.swarm` directory appears in the checkout
+after preservation, cleanup refuses to remove that checkout and retains both
+trees. Inspect the preserved slot and the surviving lane before retrying the
+settlement. An occupied or malformed slot also requires operator inspection.
+
 An older release may already have marked a settlement `ABORTED` with the reason
 `CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE`. Recovery of that specific state
 preserves a surviving source and reports `RECOVERABLE_ORPHAN_COMMIT`, including

@@ -9,200 +9,148 @@ import {
 } from './_merge-empty-lane-4217-helpers';
 
 const ORIGINAL = { ..._internals };
-
 afterEach(() => {
 	Object.assign(_internals, ORIGINAL);
 	cleanupLaneFixtures4217();
 });
 
-describe('removeLandedWorktree lifecycle lock directory (#4239)', () => {
-	test('removes the worktree when the released lock directory is empty', async () => {
+function ignoreLaneState(root: string): void {
+	const commonDir = git(root, 'rev-parse', '--git-common-dir');
+	fs.appendFileSync(
+		path.resolve(root, commonDir, 'info', 'exclude'),
+		'\n.swarm/\n',
+	);
+}
+
+function preservedState(root: string): string {
+	const storageRoot = path.join(root, '.swarm', 'landed-lane-state');
+	const slots = fs.readdirSync(storageRoot);
+	expect(slots).toHaveLength(1);
+	return path.join(storageRoot, slots[0], 'state');
+}
+
+describe('removeLandedWorktree lane state preservation (#4239)', () => {
+	test('preserves the whole ignored state tree before removing a landed lane', async () => {
 		const lane = createLaneFixture4217('merge', {
 			laneCommit: false,
-			label: 'empty-lock-dir-4239',
+			label: 'whole-state-4239',
 			trustedBase: true,
 		});
-		fs.mkdirSync(path.join(lane.worktreePath, '.swarm', 'locks'), {
-			recursive: true,
-		});
-		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
-
-		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
-			branchName: lane.branchName,
-			expectedTip,
-		});
-
-		expect(result).toEqual({ success: true });
-		expect(fs.existsSync(lane.worktreePath)).toBe(false);
-	});
-
-	test('removes a finalized save_plan marker with the empty lock directory', async () => {
-		const lane = createLaneFixture4217('merge', {
-			laneCommit: false,
-			label: 'final-plan-marker-4239',
-			trustedBase: true,
-		});
-		const swarmRoot = path.join(lane.worktreePath, '.swarm');
-		fs.mkdirSync(path.join(swarmRoot, 'locks'), { recursive: true });
+		ignoreLaneState(lane.root);
+		const state = path.join(lane.worktreePath, '.swarm');
+		fs.mkdirSync(path.join(state, 'locks'), { recursive: true });
+		fs.mkdirSync(path.join(state, 'scopes'), { recursive: true });
 		fs.writeFileSync(
-			path.join(swarmRoot, '.plan-write-marker'),
-			JSON.stringify({
-				source: 'save_plan',
-				timestamp: '2026-12-20T00:00:00.000Z',
-				phases_count: 1,
-				tasks_count: 1,
-			}),
+			path.join(state, 'plan-ledger.jsonl'),
+			'{"task":"retained"}\n',
 		);
+		fs.writeFileSync(
+			path.join(state, 'scopes', 'scope.json'),
+			'unknown bytes\n',
+		);
+		fs.writeFileSync(path.join(state, 'locks', 'lock.json'), 'lock bytes\n');
 		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
-
 		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
 			branchName: lane.branchName,
 			expectedTip,
 		});
-
 		expect(result).toEqual({ success: true });
 		expect(fs.existsSync(lane.worktreePath)).toBe(false);
-	});
-
-	test('preserves an in-progress plan_manager marker', async () => {
-		const lane = createLaneFixture4217('merge', {
-			laneCommit: false,
-			label: 'in-progress-plan-marker-4239',
-			trustedBase: true,
-		});
-		const markerPath = path.join(
-			lane.worktreePath,
-			'.swarm',
-			'.plan-write-marker',
-		);
-		const markerContents = JSON.stringify({
-			source: 'plan_manager',
-			timestamp: '2026-12-20T00:00:00.000Z',
-			phases_count: 1,
-			tasks_count: 1,
-			in_progress: true,
-		});
-		fs.mkdirSync(path.dirname(markerPath), { recursive: true });
-		fs.writeFileSync(markerPath, markerContents);
-		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
-
-		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
-			branchName: lane.branchName,
-			expectedTip,
-		});
-
-		expect('error' in result).toBe(true);
-		expect('error' in result ? result.error : '').toContain(
-			'in-progress plan write marker must be preserved',
-		);
-		expect(fs.readFileSync(markerPath, 'utf8')).toBe(markerContents);
-		expect(fs.existsSync(lane.worktreePath)).toBe(true);
-	});
-
-	test('escrows a finalized marker whose bytes change during checked cleanup', async () => {
-		const lane = createLaneFixture4217('merge', {
-			laneCommit: false,
-			label: 'changed-plan-marker-4239',
-			trustedBase: true,
-		});
-		const markerPath = path.join(
-			lane.worktreePath,
-			'.swarm',
-			'.plan-write-marker',
-		);
-		const markerContents = JSON.stringify({
-			source: 'save_plan',
-			timestamp: '2026-12-20T00:00:00.000Z',
-			phases_count: 1,
-			tasks_count: 1,
-		});
-		const changedMarkerContents = JSON.stringify({
-			source: 'save_plan',
-			timestamp: '2026-12-20T00:00:01.000Z',
-			phases_count: 1,
-			tasks_count: 1,
-		});
-		fs.mkdirSync(path.dirname(markerPath), { recursive: true });
-		fs.writeFileSync(markerPath, markerContents);
-		const originalRename = _internals.renameLandedWorktreePath;
-		let changed = false;
-		let markerEscrowPath: string | undefined;
-		_internals.renameLandedWorktreePath = (sourcePath, destinationPath) => {
-			originalRename(sourcePath, destinationPath);
-			if (
-				!changed &&
-				path.basename(sourcePath) === '.plan-write-marker' &&
-				destinationPath.includes('swarm-landed-files-')
-			) {
-				const previousStat = fs.statSync(destinationPath);
-				fs.writeFileSync(destinationPath, changedMarkerContents);
-				fs.utimesSync(destinationPath, previousStat.atime, previousStat.mtime);
-				markerEscrowPath = destinationPath;
-				changed = true;
-			}
-		};
-		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
-
-		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
-			branchName: lane.branchName,
-			expectedTip,
-		});
-
-		expect(changed).toBe(true);
-		expect('error' in result).toBe(true);
-		expect(markerEscrowPath).toBeDefined();
+		const preserved = preservedState(lane.root);
 		expect(
-			markerEscrowPath === undefined
-				? ''
-				: fs.readFileSync(markerEscrowPath, 'utf8'),
-		).toBe(changedMarkerContents);
-		expect(git(lane.root, 'branch', '--list', lane.branchName)).toContain(
-			lane.branchName,
-		);
+			fs.readFileSync(path.join(preserved, 'plan-ledger.jsonl'), 'utf8'),
+		).toBe('{"task":"retained"}\n');
+		expect(
+			fs.readFileSync(path.join(preserved, 'scopes', 'scope.json'), 'utf8'),
+		).toBe('unknown bytes\n');
+		expect(
+			fs.readFileSync(path.join(preserved, 'locks', 'lock.json'), 'utf8'),
+		).toBe('lock bytes\n');
 	});
 
-	test('preserves a late ignored file created inside the lock directory', async () => {
+	test('reconciles the exact preservation slot after cleanup fails once', async () => {
 		const lane = createLaneFixture4217('merge', {
 			laneCommit: false,
-			label: 'late-lock-file-4239',
+			label: 'state-retry-4239',
 			trustedBase: true,
 		});
-		const locksRoot = path.join(lane.worktreePath, '.swarm', 'locks');
-		fs.mkdirSync(locksRoot, { recursive: true });
-		const commonDir = git(lane.root, 'rev-parse', '--git-common-dir');
-		const excludes = path.resolve(lane.root, commonDir, 'info', 'exclude');
-		fs.appendFileSync(excludes, '\n.swarm/\n');
-
+		ignoreLaneState(lane.root);
+		const state = path.join(lane.worktreePath, '.swarm');
+		fs.mkdirSync(state);
+		fs.writeFileSync(path.join(state, 'plan-ledger.jsonl'), 'retry bytes\n');
+		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
 		const originalRename = _internals.renameLandedWorktreePath;
-		const foreignFileName = 'foreign-lock-entry-4239.json';
-		const foreignFile = path.join(locksRoot, foreignFileName);
+		let refusedOnce = false;
+		_internals.renameLandedWorktreePath = (source, destination) => {
+			if (!refusedOnce && source.includes('swarm-landed-stage-')) {
+				refusedOnce = true;
+				throw new Error('injected cleanup failure');
+			}
+			originalRename(source, destination);
+		};
+		const first = await removeLandedWorktree(lane.worktreePath, lane.root, {
+			branchName: lane.branchName,
+			expectedTip,
+		});
+		expect('error' in first).toBe(true);
+		expect(refusedOnce).toBe(true);
+		expect(
+			fs.readFileSync(
+				path.join(preservedState(lane.root), 'plan-ledger.jsonl'),
+				'utf8',
+			),
+		).toBe('retry bytes\n');
+		_internals.renameLandedWorktreePath = originalRename;
+		const second = await removeLandedWorktree(lane.worktreePath, lane.root, {
+			branchName: lane.branchName,
+			expectedTip,
+		});
+		expect(second).toEqual({ success: true });
+		expect(
+			fs.readFileSync(
+				path.join(preservedState(lane.root), 'plan-ledger.jsonl'),
+				'utf8',
+			),
+		).toBe('retry bytes\n');
+	});
+
+	test('refuses to delete a new ignored state tree written after the move', async () => {
+		const lane = createLaneFixture4217('merge', {
+			laneCommit: false,
+			label: 'late-state-4239',
+			trustedBase: true,
+		});
+		ignoreLaneState(lane.root);
+		const state = path.join(lane.worktreePath, '.swarm');
+		fs.mkdirSync(state);
+		fs.writeFileSync(path.join(state, 'plan-ledger.jsonl'), 'original bytes\n');
+		const originalRename = _internals.renameLandedWorktreePath;
 		let injected = false;
-		_internals.renameLandedWorktreePath = (sourcePath, destinationPath) => {
-			if (!injected && sourcePath.includes('swarm-landed-stage-')) {
-				fs.writeFileSync(
-					path.join(sourcePath, '.swarm', 'locks', foreignFileName),
-					'preserve this file\n',
-				);
+		_internals.renameLandedWorktreePath = (source, destination) => {
+			if (!injected && source.includes('swarm-landed-stage-')) {
+				const lateState = path.join(source, '.swarm');
+				fs.mkdirSync(lateState);
+				fs.writeFileSync(path.join(lateState, 'late.json'), 'late bytes\n');
 				injected = true;
 			}
-			originalRename(sourcePath, destinationPath);
+			originalRename(source, destination);
 		};
-
 		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
 		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
 			branchName: lane.branchName,
 			expectedTip,
 		});
-
 		expect(injected).toBe(true);
 		expect('error' in result).toBe(true);
-		expect('error' in result ? result.error : '').toContain(
-			`.swarm/locks/${foreignFileName}`,
+		expect(fs.readFileSync(path.join(state, 'late.json'), 'utf8')).toBe(
+			'late bytes\n',
 		);
-		expect(fs.readFileSync(foreignFile, 'utf8')).toBe('preserve this file\n');
+		expect(
+			fs.readFileSync(
+				path.join(preservedState(lane.root), 'plan-ledger.jsonl'),
+				'utf8',
+			),
+		).toBe('original bytes\n');
 		expect(fs.existsSync(lane.worktreePath)).toBe(true);
-		expect(git(lane.root, 'branch', '--list', lane.branchName)).toContain(
-			lane.branchName,
-		);
 	});
 });
