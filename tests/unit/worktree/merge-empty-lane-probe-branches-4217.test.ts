@@ -263,6 +263,36 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 		const base = git(f.root, 'rev-parse', 'HEAD');
 		git(f.root, 'worktree', 'remove', f.worktreePath);
 		git(f.root, 'branch', '-D', f.branchName);
+		const branchRef = `refs/heads/${f.branchName}`;
+		let absenceProofs = 0;
+		_internals.bunSpawn = ((cmd: string[], opts: never) => {
+			const args = cmd.slice(1);
+			if (
+				argvIs(args, [
+					'rev-parse',
+					'--verify',
+					'--quiet',
+					branchRef,
+				])
+			) {
+				return {
+					exited: Promise.resolve(128),
+					stdout: new Response('').body,
+					stderr: new Response('fatal: Needed a single revision').body,
+				};
+			}
+			if (
+				argvIs(args, ['show-ref', '--verify', '--quiet', branchRef])
+			) {
+				absenceProofs += 1;
+				return {
+					exited: Promise.resolve(1),
+					stdout: new Response('').body,
+					stderr: new Response('').body,
+				};
+			}
+			return realBunSpawn(cmd as never, opts);
+		}) as typeof _internals.bunSpawn;
 
 		const landed = await reconcileLandedMerge(
 			f.root,
@@ -273,6 +303,7 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 		);
 
 		expect(landed).toEqual({ landed: true, method: 'ancestry' });
+		expect(absenceProofs).toBeGreaterThan(0);
 	});
 
 	test('a failed lane branch read is refused with the probe-error hint', async () => {

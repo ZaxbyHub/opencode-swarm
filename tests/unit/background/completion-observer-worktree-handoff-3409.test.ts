@@ -38,6 +38,7 @@ const realUpdateCoderSettlement = observerInternals.updateCoderSettlement;
 const realAttemptMergeBackFromDirty =
 	worktreeInternals.attemptMergeBackFromDirty;
 const realRemoveWorktree = worktreeInternals.removeWorktree;
+const realRemoveLandedWorktree = worktreeInternals.removeLandedWorktree;
 
 function git(directory: string, args: string[]): string {
 	const result = spawnSync('git', ['-C', directory, ...args], {
@@ -93,6 +94,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 		observerInternals.updateCoderSettlement = realUpdateCoderSettlement;
 		worktreeInternals.attemptMergeBackFromDirty = realAttemptMergeBackFromDirty;
 		worktreeInternals.removeWorktree = realRemoveWorktree;
+		worktreeInternals.removeLandedWorktree = realRemoveLandedWorktree;
 		releaseCoderDispatchOwnership(directory, TASK_ID, TRANSITION_ID);
 		resetStandardWorktreeIsolationState();
 		resetSwarmState();
@@ -327,10 +329,10 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 		await registerMixedOwnership();
 		const baselineHead = git(directory, ['rev-parse', 'HEAD']);
 		let removals = 0;
-		worktreeInternals.removeWorktree = async (...args) => {
+		worktreeInternals.removeLandedWorktree = async (...args) => {
 			removals += 1;
 			if (removals === 1) return { error: 'injected cleanup refusal' };
-			return realRemoveWorktree(...args);
+			return realRemoveLandedWorktree(...args);
 		};
 
 		await deliverCompletedTerminal();
@@ -340,7 +342,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 			state: 'settled',
 			outcome: { kind: 'standard-worktree', result: 'merged' },
 		});
-		// The first cleanup attempt must have actually reached removeWorktree.
+		// The first cleanup attempt must have reached landed-lane removal.
 		expect(removals).toBe(1);
 		expect(settled?.coderSettlement?.sourceHeadAfterCommit).toBe(
 			git(directory, ['rev-parse', BRANCH]),
@@ -358,7 +360,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 		expect(landedBytes).toBe('export const mixedWorktreeFeature = true;\n');
 		const sourceBranch = git(directory, ['rev-parse', BRANCH]);
 
-		worktreeInternals.removeWorktree = realRemoveWorktree;
+		worktreeInternals.removeLandedWorktree = realRemoveLandedWorktree;
 		let mergePasses = 0;
 		worktreeInternals.attemptMergeBackFromDirty = async (...args) => {
 			mergePasses += 1;
@@ -387,7 +389,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 	test('a compacted consumed settlement cleans retained lane from durable provenance', async () => {
 		await registerMixedOwnership();
 		const baselineHead = git(directory, ['rev-parse', 'HEAD']);
-		worktreeInternals.removeWorktree = async () => ({
+		worktreeInternals.removeLandedWorktree = async () => ({
 			error: 'injected cleanup refusal',
 		});
 
@@ -430,7 +432,7 @@ describe('#3409 background worktree settlement handoff ordering', () => {
 		expect(summary?.taskChangeContext).toBeUndefined();
 		expect(summary?.coderSettlement?.provenance).toBeDefined();
 
-		worktreeInternals.removeWorktree = realRemoveWorktree;
+		worktreeInternals.removeLandedWorktree = realRemoveLandedWorktree;
 		let mergePasses = 0;
 		worktreeInternals.attemptMergeBackFromDirty = async (...args) => {
 			mergePasses += 1;

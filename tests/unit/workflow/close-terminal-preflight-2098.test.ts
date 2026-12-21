@@ -154,7 +154,7 @@ describe('issue #2098 close terminal preflight', () => {
 	test('completes pending coder-settlement cleanup before close terminalization', async () => {
 		const root = canonicalMkdtemp('close-terminal-coder-cleanup-');
 		const repo = path.join(root, 'repo');
-		const worktree = path.join(root, 'lane');
+		const worktree = path.join(repo, '.swarm-worktrees', 'lane-session-close-cleanup', 'lane-1');
 		try {
 			fs.mkdirSync(repo);
 			git(repo, ['init']);
@@ -167,6 +167,7 @@ describe('issue #2098 close terminal preflight', () => {
 			);
 			git(repo, ['add', '.']);
 			git(repo, ['commit', '-m', 'seed']);
+			fs.mkdirSync(path.dirname(worktree), { recursive: true });
 			git(repo, [
 				'worktree',
 				'add',

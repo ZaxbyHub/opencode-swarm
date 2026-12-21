@@ -46,8 +46,7 @@ function createDispatchFixture(strategy: MergeStrategy): {
 
 	const worktreePath = path.join(
 		root,
-		'.swarm',
-		'worktrees',
+		'.swarm-worktrees',
 		'session',
 		strategy,
 	);

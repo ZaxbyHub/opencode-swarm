@@ -37,6 +37,7 @@ import type {
 } from '../../../../src/turbo/lean/state';
 import * as leanState from '../../../../src/turbo/lean/state';
 import * as worktreeModule from '../../../../src/turbo/lean/worktree';
+import { SpawnCwdMissingError } from '../../../../src/utils/bun-compat';
 import { cleanMergeOverlapSnapshot } from '../../../helpers/merge-overlap-fixture';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -1569,21 +1570,84 @@ describe('DD-7: git clean -fd in cleanup — untracked files cleaned', () => {
 				stderr: { text: () => Promise.resolve('') },
 			};
 		});
-		mergeBackModule._internals.bunSpawn = mock((args: string[]) => {
-			if (args[1] === 'merge') {
-				callOrder.push('merge:git-merge');
-			}
-			return {
-				exited: Promise.resolve(0),
-				exitCode: 0,
-				stdout: { text: () => Promise.resolve('') },
-				stderr: { text: () => Promise.resolve('') },
-			};
-		});
+		const worktreePath = path.join(tmpDir, '.swarm-worktrees', 'lane-1');
+		const branchName = 'swarm-lane/session-1/lane-1';
+		const laneHead = 'a'.repeat(40);
+		const worktreeList = [
+			`worktree ${tmpDir}`,
+			`HEAD ${laneHead}`,
+			'branch refs/heads/main',
+			'',
+			`worktree ${worktreePath}`,
+			`HEAD ${laneHead}`,
+			`branch refs/heads/${branchName}`,
+			'',
+		].join('\n');
+		mergeBackModule._internals.bunSpawn = mock(
+			(
+				args: string[],
+				options?: Parameters<typeof mergeBackModule._internals.bunSpawn>[1],
+			) => {
+				if (
+					args.includes('rev-parse') &&
+					args.includes('--git-dir') &&
+					options?.cwd === worktreePath
+				) {
+					const spawnError = new SpawnCwdMissingError(
+						worktreePath,
+						'missing',
+						args[0] ?? 'git',
+					);
+					return {
+						exited: Promise.resolve(1),
+						exitCode: 1,
+						stdout: { text: () => Promise.resolve('') },
+						stderr: { text: () => Promise.resolve(spawnError.message) },
+						spawnError,
+					};
+				}
+				if (args.includes('worktree') && args.includes('list')) {
+					return {
+						exited: Promise.resolve(0),
+						exitCode: 0,
+						stdout: { text: () => Promise.resolve(worktreeList) },
+						stderr: { text: () => Promise.resolve('') },
+					};
+				}
+				if (args.includes('symbolic-ref')) {
+					return {
+						exited: Promise.resolve(0),
+						exitCode: 0,
+						stdout: {
+							text: () =>
+								Promise.resolve(`refs/heads/${branchName}\n`),
+						},
+						stderr: { text: () => Promise.resolve('') },
+					};
+				}
+				if (args.includes('rev-parse')) {
+					return {
+						exited: Promise.resolve(0),
+						exitCode: 0,
+						stdout: { text: () => Promise.resolve(`${laneHead}\n`) },
+						stderr: { text: () => Promise.resolve('') },
+					};
+				}
+				if (args[1] === 'merge') {
+					callOrder.push('merge:git-merge');
+				}
+				return {
+					exited: Promise.resolve(0),
+					exitCode: 0,
+					stdout: { text: () => Promise.resolve('') },
+					stderr: { text: () => Promise.resolve('') },
+				};
+			},
+		);
 
 		const result = await mergeBackModule.attemptMergeBackFromDirty(
-			path.join(tmpDir, '.swarm-worktrees', 'lane-1'),
-			'swarm-lane/session-1/lane-1',
+			worktreePath,
+			branchName,
 			tmpDir,
 			// #2508: lean keeps committed landing — matches runner.ts.
 			'merge',
@@ -1712,7 +1776,7 @@ describe('FR-011: no dependency management in worktrees', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('end-to-end: full lane lifecycle with worktree isolation', () => {
-	test('startupOrphanRecovery → provision → dispatch → merge → remove → cleanup — complete pipeline', async () => {
+	test('startupOrphanRecovery → provision → dispatch → merge → landed worktree removal - complete pipeline', async () => {
 		writeMinimalPlan(1);
 		writeScopeFiles({ '1.1': ['src/a.ts'] });
 
@@ -1782,7 +1846,7 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 		expect(pipelineOrder).toContain('provisionWorktree');
 		expect(pipelineOrder).toContain('releaseLocks');
 		expect(pipelineOrder).toContain('mergeBack');
-		expect(pipelineOrder).toContain('postMergeCleanup');
+		expect(pipelineOrder).not.toContain('postMergeCleanup');
 		expect(pipelineOrder).toContain('removeWorktree');
 
 		// Locks should be acquired before provision
@@ -1793,10 +1857,14 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 		expect(pipelineOrder.indexOf('releaseLocks')).toBeLessThan(
 			pipelineOrder.indexOf('mergeBack'),
 		);
-		// Remove should come before cleanup
-		expect(pipelineOrder.indexOf('removeWorktree')).toBeLessThan(
-			pipelineOrder.indexOf('postMergeCleanup'),
-		);
+		expect(pipelineOrder).toEqual([
+			'orphanRecovery',
+			'acquireLocks',
+			'provisionWorktree',
+			'releaseLocks',
+			'mergeBack',
+			'removeWorktree',
+		]);
 	});
 });
 

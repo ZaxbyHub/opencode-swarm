@@ -155,7 +155,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		expect([...ledger.keys()].at(-1)).toContain(source);
 		expect(orphanAdvisories(source)).toHaveLength(1);
 	});
-	test('a historical source already landed by an ancestry merge releases its backup silently', async () => {
+	test('a landed historical source retains its backup when its lane identity is missing', async () => {
 		const f = fixture('historical-landed');
 		roots.push(f.root);
 		const source = await interrupted(f);
@@ -170,6 +170,27 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		await expect(recoverCoderSettlement(f.repo, TASK)).resolves.toBeNull();
 		expect(readWal(f)).toEqual(aborted);
 		expect(orphanAdvisories(source)).toEqual([]);
+		expect(
+			git(f.repo, [
+				'for-each-ref',
+				'--format=%(refname)',
+				'refs/swarm/coder-settlements/',
+			]),
+		).toBe(`refs/swarm/coder-settlements/${source}`);
+	});
+	test('a landed historical source releases its backup after verified lane cleanup', async () => {
+		const f = fixture('historical-landed-live');
+		roots.push(f.root);
+		const source = await interrupted(f);
+		legacySelfHealedAbort(f);
+		git(f.repo, ['merge', '-s', 'ours', '--no-edit', source]);
+		git(f.repo, [
+			'update-ref',
+			`refs/swarm/coder-settlements/${source}`,
+			source,
+		]);
+		await expect(recoverCoderSettlement(f.repo, TASK)).resolves.toBeNull();
+		expect(fs.existsSync(f.lane)).toBe(false);
 		expect(
 			git(f.repo, [
 				'for-each-ref',

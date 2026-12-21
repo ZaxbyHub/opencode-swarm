@@ -33,7 +33,7 @@ export function fixture(label: string) {
 		fs.mkdtempSync(path.join(canonicalTmpDir(), `settlement-extra-${label}-`)),
 	);
 	const repo = path.join(root, 'repo');
-	const lane = path.join(root, 'lane');
+	const lane = path.join(repo, '.swarm-worktrees', `session-${label}`, 'lane-1');
 	fs.mkdirSync(repo);
 	git(repo, ['init', '--initial-branch=main']);
 	git(repo, ['config', 'user.email', 'test@example.invalid']);
@@ -43,6 +43,7 @@ export function fixture(label: string) {
 	git(repo, ['add', '.']);
 	git(repo, ['commit', '-m', 'base']);
 	const branch = `swarm-lane/session-${label}/lane-1`;
+	fs.mkdirSync(path.dirname(lane), { recursive: true });
 	git(repo, ['worktree', 'add', '-b', branch, lane]);
 	const transitionId = `coder:${label}`;
 	const context: BackgroundTaskChangeContext = {

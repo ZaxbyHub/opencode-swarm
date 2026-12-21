@@ -159,7 +159,7 @@ describe('#4217 recovery claim of an empty lane', () => {
 				expectRefusedAndPreserved(
 					f,
 					run,
-					'holds uncommitted tracked or staged changes',
+					'holds tracked, staged, or non-ignored untracked changes',
 					'Discard those changes, or commit them and merge lane branch',
 				);
 				expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe(

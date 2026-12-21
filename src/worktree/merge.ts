@@ -2736,10 +2736,37 @@ async function readLaneBranchHead(
 	branchName: string,
 	primaryDir: string,
 ): Promise<GitResult> {
-	return runGit(
-		['rev-parse', '--verify', '--quiet', `refs/heads/${branchName}`],
+	const laneRef = branchName.startsWith('refs/heads/')
+		? branchName
+		: `refs/heads/${branchName}`;
+	const result = await runGit(
+		['rev-parse', '--verify', '--quiet', laneRef],
 		primaryDir,
 	);
+	if (
+		result.spawnFailure !== undefined ||
+		result.exitCode !== 128 ||
+		result.stderr.trim() !== 'fatal: Needed a single revision'
+	) {
+		return result;
+	}
+
+	// Git versions differ on whether a missing ref with `--verify --quiet`
+	// returns 1 silently or 128 with this exact diagnostic. Normalize only the
+	// latter after a second Git command proves the fully qualified ref absent.
+	// Any other ref-probe result preserves the original failure.
+	const refProbe = await runGit(
+		['show-ref', '--verify', '--quiet', laneRef],
+		primaryDir,
+	);
+	if (
+		refProbe.spawnFailure === undefined &&
+		refProbe.exitCode === 1 &&
+		refProbe.stderr.trim() === ''
+	) {
+		return { ...result, exitCode: 1, stdout: '', stderr: '' };
+	}
+	return result;
 }
 
 /**
