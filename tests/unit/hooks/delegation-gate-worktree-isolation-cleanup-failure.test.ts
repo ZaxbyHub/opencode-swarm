@@ -14,6 +14,7 @@ import {
 } from '../../../src/hooks/delegation-gate/worktree-isolation';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import type { WorktreeHandle } from '../../../src/worktree';
+import { freezeClock } from '../../helpers/test-clock';
 
 function makeTempProject(prefix: string): string {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -51,8 +52,10 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
 	let originalRemoveWorktree: typeof _internals.removeWorktree;
 	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
+	let restoreClock = (): void => {};
 
 	beforeEach(() => {
+		restoreClock = freezeClock({ fixedNow: 1_700_000_000_000 });
 		resetStandardWorktreeIsolationState();
 		resetSwarmState();
 		tempDir = makeTempProject('finish-std-');
@@ -63,6 +66,7 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 	});
 
 	afterEach(async () => {
+		restoreClock();
 		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
 		_internals.removeWorktree = originalRemoveWorktree;
 		_internals.postMergeCleanup = originalPostMergeCleanup;
