@@ -7,6 +7,7 @@ import { findInFlightCoderWork } from '../../../src/epic/start';
 import { finishStandardWorktreeDispatch } from '../../../src/hooks/delegation-gate/worktree-isolation';
 import { recordWorktreeProvisioningOwner } from '../../../src/hooks/delegation-gate/worktree-provisioning-owner';
 import { scanWorktreeRecoveryAuthoritiesForRecovery } from '../../../src/hooks/delegation-gate/worktree-recovery-authority';
+import { ensureAgentSession } from '../../../src/state';
 import {
 	_internals as settlementInternals,
 	beginCoderSettlement,
@@ -31,6 +32,12 @@ test('verified settlement recovery retires its preserved authority after removin
 		label: 'authority',
 		trustedBase: true,
 	});
+	// Match provisioning's runtime-state exclusion before recovery may stage files.
+	const commonDir = git(lane.root, 'rev-parse', '--git-common-dir');
+	fs.appendFileSync(
+		path.resolve(lane.root, commonDir, 'info', 'exclude'),
+		'\n.swarm/\n',
+	);
 	const taskId = '1.1';
 	const dispatch = { ...lane.dispatch, taskId, planTaskId: taskId };
 	const transitionId = `coder:${dispatch.callID}`;
@@ -99,7 +106,14 @@ test('verified settlement recovery retires its preserved authority after removin
 	releaseCoderDispatchOwnership(lane.root, taskId, transitionId);
 	expect(await recoverCoderSettlement(lane.root, taskId)).not.toBeNull();
 
-	expect(fs.existsSync(lane.worktreePath)).toBe(false);
+	const cleanupAdvisories = ensureAgentSession(
+		dispatch.parentSessionID,
+		'architect',
+		lane.root,
+	).pendingAdvisoryMessages;
+	expect(fs.existsSync(lane.worktreePath), cleanupAdvisories?.join('\n')).toBe(
+		false,
+	);
 	expect(git(lane.root, 'rev-parse', 'HEAD')).toBe(base);
 	const wal = JSON.parse(
 		fs.readFileSync(
