@@ -959,15 +959,33 @@ function settlementRetirementIdentityMatches(
 	);
 }
 
+function settlementClaimantRetirementIdentityMatches(
+	authority: WorktreeRecoveryAuthorityRecord,
+	identity: WorktreeRecoverySettlementRetirementIdentity,
+): boolean {
+	const stored = authority.immutable;
+	return (
+		stored.reservationId === identity.reservationId &&
+		stored.generation === identity.generation &&
+		stored.canonicalBranch === identity.canonicalBranch &&
+		stored.canonicalPath === identity.canonicalPath &&
+		stored.laneBranch === identity.laneBranch &&
+		stored.lanePath === identity.lanePath &&
+		stored.sourceHeadOid === identity.sourceHeadOid &&
+		stored.strategy === identity.strategy
+	);
+}
+
 /**
  * Retire a preserved publication authority after its COMMITTED settlement WAL
- * has proved the lane safe to remove. The call-ID/task/session triple is the
- * selector; Git heads are only part of the later immutable identity check.
+ * has proved the lane safe to remove. The call-ID/task/session triple selects
+ * the original publication or the exact recovery claimant; Git heads are
+ * checked only after that selection.
  *
  * The complete strict scan, classification, recheck, and write stay within one
- * authority-lock hold. Claimed-recovery WALs still take this path: their new
- * call ID proves absence only after the locked scan, and no claim journal is
- * created or consumed here.
+ * authority-lock hold. A committed recovery claimant has a different call ID
+ * from the original authority. Its exact live claim and credential select the
+ * authority for replay finalization after lane cleanup.
  */
 export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 	directory: string,
@@ -1003,11 +1021,22 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 				authority.immutable.taskId === selector.taskId &&
 				authority.immutable.parentSessionId === selector.parentSessionId,
 		);
-		if (sameOrigin.length === 0) {
+		const sameClaimant = scanned.authorities.filter(
+			(authority) =>
+				authority.immutable.taskId === selector.taskId &&
+				authority.status === 'claimed' &&
+				authority.claim?.claimantCallID === selector.originalCallID &&
+				authority.claim.claimantSessionId === selector.parentSessionId,
+		);
+		const selected = [
+			...sameOrigin,
+			...sameClaimant.filter((authority) => !sameOrigin.includes(authority)),
+		];
+		if (selected.length === 0) {
 			return { ok: true, outcome: 'absent' };
 		}
 
-		const nonFinalized = sameOrigin.filter(
+		const nonFinalized = selected.filter(
 			(authority) => authority.status !== 'finalized',
 		);
 		if (nonFinalized.length === 0) {
@@ -1024,7 +1053,10 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 		if (
 			nonFinalized.some(
 				(authority) =>
-					!settlementRetirementIdentityMatches(authority, identity!),
+					!(sameClaimant.includes(authority) &&
+					authority.immutable.originalCallID !== selector.originalCallID
+						? settlementClaimantRetirementIdentityMatches(authority, identity!)
+						: settlementRetirementIdentityMatches(authority, identity!)),
 			)
 		) {
 			return { ok: false, code: 'identity_mismatch' };
@@ -1035,7 +1067,41 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 
 		const candidate = nonFinalized[0]!;
 		if (candidate.status === 'claimed' || candidate.claim !== undefined) {
-			return { ok: false, code: 'active_claim' };
+			if (
+				candidate.status !== 'claimed' ||
+				!candidate.claim ||
+				candidate.immutable.originalCallID === selector.originalCallID ||
+				!sameClaimant.includes(candidate)
+			) {
+				return { ok: false, code: 'active_claim' };
+			}
+			const credential = readCredential(directory, candidate.authorityDigest);
+			if (
+				!credential ||
+				credential.authorityDigest !== candidate.authorityDigest ||
+				credential.claimantCallID !== candidate.claim.claimantCallID ||
+				credential.claimantSessionId !== candidate.claim.claimantSessionId ||
+				credential.childSessionId !== candidate.claim.childSessionId ||
+				credential.claimRevision !== candidate.claim.claimRevision ||
+				credential.leaseExpiresAt !== candidate.claim.leaseExpiresAt ||
+				!currentClaimMatches(candidate, {
+					authorityDigest: candidate.authorityDigest,
+					claimantCallID: credential.claimantCallID,
+					claimRevision: credential.claimRevision,
+					rawToken: credential.rawToken,
+				})
+			) {
+				return { ok: false, code: 'active_claim' };
+			}
+			const finalized = finalizeWorktreeRecoveryAuthorityUnlocked(directory, {
+				authorityDigest: candidate.authorityDigest,
+				claimantCallID: credential.claimantCallID,
+				claimRevision: credential.claimRevision,
+				rawToken: credential.rawToken,
+			});
+			return finalized.ok
+				? { ok: true, outcome: 'retired' }
+				: { ok: false, code: 'uncertain_store' };
 		}
 		if (candidate.status !== 'preserved') {
 			// `released` is currently schema-only. No writer owns its transition,
@@ -1526,7 +1592,7 @@ function finalizeWorktreeRecoveryAuthorityUnlocked(
 				}
 			: authority.claimCursor,
 		finalizedAt: nowMs(request.now),
-		settlement: request.settlement,
+		settlement: request.settlement ?? authority.settlement,
 	};
 	const nextAuthorities = [...store.authorities];
 	nextAuthorities[index] = finalized;

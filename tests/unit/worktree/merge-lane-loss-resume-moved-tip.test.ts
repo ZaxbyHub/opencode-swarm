@@ -2,14 +2,14 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
-	type MergeOperationProvenance,
-	reconcileLandedMerge,
-} from '../../../src/worktree/merge';
-import {
 	cleanupLaneFixtures4217,
 	createLaneFixture4217,
 	git,
 } from './_merge-empty-lane-4217-helpers';
+import {
+	reconcileLandedMerge,
+	type MergeOperationProvenance,
+} from '../../../src/worktree/merge';
 
 afterEach(() => {
 	cleanupLaneFixtures4217();

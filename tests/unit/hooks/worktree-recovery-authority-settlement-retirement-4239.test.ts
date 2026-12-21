@@ -6,6 +6,7 @@ import {
 	claimWorktreeRecoveryAuthority,
 	publishWorktreeRecoveryAuthority,
 	retireWorktreeRecoveryAuthorityForCommittedSettlement,
+	scanWorktreeRecoveryAuthoritiesForRecovery,
 	type WorktreeRecoveryImmutableIdentityInput,
 	type WorktreeRecoverySettlementRetirementIdentity,
 } from '../../../src/hooks/delegation-gate/worktree-recovery-authority';
@@ -72,8 +73,9 @@ function publish(
 
 function updateAuthorities(
 	directory: string,
-	update: (authorities: Array<Record<string, unknown>>) =>
-		Array<Record<string, unknown>>,
+	update: (
+		authorities: Array<Record<string, unknown>>,
+	) => Array<Record<string, unknown>>,
 ): void {
 	const storePath = _internals.getRecoveryStorePath(directory);
 	const store = JSON.parse(fs.readFileSync(storePath, 'utf8')) as {
@@ -87,7 +89,9 @@ function updateAuthorities(
 function retire(
 	directory: string,
 	input: WorktreeRecoveryImmutableIdentityInput,
-	resolveIdentity: () => WorktreeRecoverySettlementRetirementIdentity | undefined,
+	resolveIdentity: () =>
+		| WorktreeRecoverySettlementRetirementIdentity
+		| undefined,
 ) {
 	return retireWorktreeRecoveryAuthorityForCommittedSettlement(
 		directory,
@@ -122,7 +126,9 @@ describe('issue #4239 committed settlement authority retirement', () => {
 		const authority = makeAuthority(directory);
 		publish(directory, authority);
 
-		const result = retire(directory, authority, () => retirementIdentity(authority));
+		const result = retire(directory, authority, () =>
+			retirementIdentity(authority),
+		);
 
 		expect(result).toEqual({ ok: true, outcome: 'retired' });
 		expect(
@@ -163,7 +169,10 @@ describe('issue #4239 committed settlement authority retirement', () => {
 			})),
 		).toEqual({ ok: false, code: 'identity_mismatch' });
 
-		publish(directory, makeAuthority(directory, { targetHeadOid: 'e'.repeat(40) }));
+		publish(
+			directory,
+			makeAuthority(directory, { targetHeadOid: 'e'.repeat(40) }),
+		);
 		expect(
 			retire(directory, authority, () => retirementIdentity(authority)),
 		).toEqual({ ok: false, code: 'ambiguous_authority' });
@@ -197,6 +206,54 @@ describe('issue #4239 committed settlement authority retirement', () => {
 		expect(
 			retire(directory, authority, () => retirementIdentity(authority)),
 		).toEqual({ ok: false, code: 'uncertain_store' });
+	});
+
+	test('a committed recovery claimant retires the exact claimed authority on replay', async () => {
+		const directory = createDirectory();
+		const authority = makeAuthority(directory);
+		const published = publishWorktreeRecoveryAuthority(directory, authority);
+		if (!published.ok) throw new Error(published.code);
+		const claim = await claimWorktreeRecoveryAuthority(directory, {
+			authorityDigest: published.authority.authorityDigest,
+			claimantCallID: 'recovery-call',
+			claimantSessionId: 'recovery-session',
+			now: 1_000,
+			leaseMs: 500,
+			createChildSession: () => 'recovery-child',
+		});
+		if (!claim.ok) throw new Error(claim.code);
+		const claimant = {
+			...authority,
+			originalCallID: 'recovery-call',
+			parentSessionId: 'recovery-session',
+		};
+		const replayIdentity = {
+			...retirementIdentity(authority),
+			expectedPrimaryHead: 'f'.repeat(40),
+			sourceBaseOid: 'f'.repeat(40),
+		};
+
+		expect(
+			retire(directory, claimant, () => ({
+				...retirementIdentity(authority),
+				sourceHeadOid: 'e'.repeat(40),
+			})),
+		).toEqual({ ok: false, code: 'identity_mismatch' });
+		const credential = fs.readFileSync(claim.credentialPath);
+		fs.unlinkSync(claim.credentialPath);
+		expect(retire(directory, claimant, () => replayIdentity)).toEqual({
+			ok: false,
+			code: 'active_claim',
+		});
+		fs.writeFileSync(claim.credentialPath, credential);
+		expect(retire(directory, claimant, () => replayIdentity)).toEqual({
+			ok: true,
+			outcome: 'retired',
+		});
+		const scanned = scanWorktreeRecoveryAuthoritiesForRecovery(directory);
+		if (scanned.status !== 'ok') throw new Error(scanned.status);
+		expect(scanned.authorities[0].status).toBe('finalized');
+		expect(scanned.authorities[0].claim).toBeUndefined();
 	});
 
 	test('refuses a legacy store, an uncertain store, and a busy lock', () => {
@@ -234,7 +291,11 @@ describe('issue #4239 committed settlement authority retirement', () => {
 		fs.mkdirSync(path.dirname(lockPath), { recursive: true });
 		fs.writeFileSync(
 			lockPath,
-			JSON.stringify({ nonce: 'busy', acquiredAt: Date.now(), pid: process.pid }),
+			JSON.stringify({
+				nonce: 'busy',
+				acquiredAt: Date.now(),
+				pid: process.pid,
+			}),
 			'utf8',
 		);
 		expect(

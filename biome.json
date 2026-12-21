@@ -143,6 +143,18 @@
 					}
 				}
 			}
+		},
+		{
+			"includes": [
+				"tests/unit/worktree/merge-lane-loss-resume-moved-tip.test.ts"
+			],
+			"assist": {
+				"actions": {
+					"source": {
+						"organizeImports": "off"
+					}
+				}
+			}
 		}
 	]
 }
