@@ -86,6 +86,13 @@ async function beginEmptyLaneSettlement(
 		label,
 		trustedBase: true,
 	});
+	// Production excludes runtime state before dispatch. Match that here so
+	// recovery's auto-commit cannot stage newly recreated .swarm files.
+	const commonDir = git(lane.root, 'rev-parse', '--git-common-dir');
+	fs.appendFileSync(
+		path.resolve(lane.root, commonDir, 'info', 'exclude'),
+		'\n.swarm/\n',
+	);
 	const dispatch: StandardWorktreeDispatch = {
 		...lane.dispatch,
 		taskId: TASK_ID,

@@ -1294,7 +1294,17 @@ function preserveLandedSwarmState(
 			`lane state preservation source and destination are absent: ${source}; ${destination}`,
 		);
 	}
-	fs.renameSync(source, destination);
+	renameSyncWithRetry(source, destination, undefined, () => {
+		requireLandedDirectDirectory(projectState);
+		requireLandedDirectDirectory(storageRoot);
+		requireLandedDirectDirectory(slot);
+		requireLandedDirectDirectory(source);
+		if (landedDirectStat(destination)) {
+			throw new Error(
+				`lane state preservation destination appeared: ${destination}`,
+			);
+		}
+	});
 	requireLandedDirectDirectory(destination);
 }
 
