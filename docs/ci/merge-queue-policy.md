@@ -357,6 +357,15 @@ cell counts above leave out.
 **Validation.** The pull request's own merge-group build is the canary: all
 30 unit cells must complete under 50 minutes and the group must finish inside
 the 180-minute status-check timeout. Record its Windows cell durations here.
+
+Canary result (merge-group run 50827080122, merge commit 755c3b034,
+2026-12-21): all 30 unit cells passed. Windows cells, shards 1 to 10, took
+27.7, 21.9, 27.8, 27.6, 25.1, 19.3, 25.1, 28.4, 28.2 and 24.2 minutes
+(median 26.4, max 28.4). That is about 22 minutes below the 50-minute
+ceiling, against a projection of 30.6 minutes. Ubuntu cells took 6.1 to 11.4
+minutes and macOS cells 8.8 to 19.6 minutes. The run took 72.7 minutes from
+creation to completion, inside the 180-minute timeout.
+
 If hosted macOS or overall queue growth pushes group wall time toward 180
 minutes, bring a new record that raises Windows only.
 
