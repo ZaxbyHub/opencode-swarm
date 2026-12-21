@@ -107,6 +107,7 @@ export const _internals: {
 	) => Promise<void>;
 	/** Test seam for removeWorktree — allows tests to intercept worktree removal calls. */
 	removeWorktree: typeof removeWorktree;
+	preserveLandedSwarmState: typeof preserveLandedSwarmState;
 	/** Test seam for atomically moving a landed worktree into checked cleanup staging. */
 	renameLandedWorktreePath: (
 		sourcePath: string,
@@ -179,6 +180,7 @@ export const _internals: {
 		return removeLaneProfileFromDiskReal(_worktreePath, _laneIndex);
 	},
 	removeWorktree,
+	preserveLandedSwarmState,
 	renameLandedWorktreePath: (sourcePath, destinationPath) =>
 		renameSyncWithRetry(sourcePath, destinationPath),
 };
@@ -1680,8 +1682,8 @@ function parseLandedNulPaths(
 
 function isLandedPathDisposable(relativePath: string): boolean {
 	if (isCredentialLikeLandedPath(relativePath)) return false;
-	if (relativePath === '.swarm' || relativePath.startsWith('.swarm/'))
-		return true;
+	// The original lane state has already moved. Any .swarm path seen by
+	// inventory now belongs to a late writer and must stay in the checkout.
 	// Only these exact repository-root output directories are recognized as
 	// generated. A suffix match such as src/debug.log is user work and stays.
 	return ['dist', 'build', '.turbo', 'coverage', 'node_modules/.cache'].some(
@@ -2654,7 +2656,7 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		) {
 			throw new Error('tracked lane .swarm paths must remain in place');
 		}
-		preserveLandedSwarmState(
+		_internals.preserveLandedSwarmState(
 			projectRootReal,
 			worktreeRoot,
 			branchName,

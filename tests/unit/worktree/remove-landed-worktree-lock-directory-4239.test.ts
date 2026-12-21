@@ -135,7 +135,15 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 		).toBe('retry bytes\n');
 	});
 
-	test('refuses to delete a new ignored state tree written after the move', async () => {
+	test.each([
+		'before inventory',
+		'during staging',
+	] as const)('refuses to delete an ignored state tree recreated %s', (timing) =>
+		checkLateLaneState(timing));
+
+	async function checkLateLaneState(
+		timing: 'before inventory' | 'during staging',
+	) {
 		const lane = createLaneFixture4217('merge', {
 			laneCommit: false,
 			label: 'late-state-4239',
@@ -147,18 +155,28 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 		fs.writeFileSync(path.join(state, 'plan-ledger.jsonl'), 'original bytes\n');
 		const originalRename = _internals.renameLandedWorktreePath;
 		let injected = false;
-		_internals.renameLandedWorktreePath = (source, destination) => {
-			if (!injected && source.includes('swarm-landed-stage-')) {
-				const lateState = path.join(source, '.swarm');
-				fs.mkdirSync(lateState);
-				fs.writeFileSync(
-					path.join(lateState, '.plan-write-marker'),
-					'late bytes\n',
-				);
-				injected = true;
-			}
-			originalRename(source, destination);
+		const writeLateState = (checkout: string) => {
+			const lateState = path.join(checkout, '.swarm');
+			fs.mkdirSync(lateState);
+			fs.writeFileSync(
+				path.join(lateState, '.plan-write-marker'),
+				'late bytes\n',
+			);
+			injected = true;
 		};
+		if (timing === 'before inventory') {
+			_internals.preserveLandedSwarmState = (...args) => {
+				ORIGINAL.preserveLandedSwarmState(...args);
+				writeLateState(lane.worktreePath);
+			};
+		} else {
+			_internals.renameLandedWorktreePath = (source, destination) => {
+				if (!injected && source.includes('swarm-landed-stage-')) {
+					writeLateState(source);
+				}
+				originalRename(source, destination);
+			};
+		}
 		const expectedTip = git(lane.worktreePath, 'rev-parse', 'HEAD');
 		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
 			branchName: lane.branchName,
@@ -176,5 +194,5 @@ describe('removeLandedWorktree lane state preservation (#4239)', () => {
 			),
 		).toBe('original bytes\n');
 		expect(fs.existsSync(lane.worktreePath)).toBe(true);
-	});
+	}
 });
