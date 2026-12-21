@@ -155,7 +155,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		expect([...ledger.keys()].at(-1)).toContain(source);
 		expect(orphanAdvisories(source)).toHaveLength(1);
 	});
-	test('a landed historical source retains its backup when its lane identity is missing', async () => {
+	test('a landed historical source releases its backup when the lane and branch are already absent', async () => {
 		const f = fixture('historical-landed');
 		roots.push(f.root);
 		const source = await interrupted(f);
@@ -176,7 +176,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 				'--format=%(refname)',
 				'refs/swarm/coder-settlements/',
 			]),
-		).toBe(`refs/swarm/coder-settlements/${source}`);
+		).toBe('');
 	});
 	test('a landed historical source releases its backup after verified lane cleanup', async () => {
 		const f = fixture('historical-landed-live');

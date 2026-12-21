@@ -335,7 +335,7 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 				'rev-parse',
 				'--verify',
 				'--quiet',
-				`refs/heads/${f.branchName}`,
+				`refs/heads/${f.branchName}^{commit}`,
 			]),
 		);
 
