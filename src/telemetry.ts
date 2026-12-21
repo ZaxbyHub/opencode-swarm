@@ -373,6 +373,8 @@ type TelemetryProjectStreamEntry = {
 	stream: ReturnType<typeof createWriteStream> | null;
 	disabled: boolean;
 	emitCount: number;
+	/** Live plugin instance tokens owning this stream (ref-counted close). */
+	owners: Set<string>;
 };
 
 /**
@@ -510,6 +512,65 @@ export function resetTelemetryForTesting(): void {
 	_defaultEntry = null;
 }
 
+/**
+ * Release a plugin instance's ownership of `projectDirectory`'s telemetry
+ * stream and end the underlying WriteStream once no live owner remains.
+ *
+ * When `ownerToken` is omitted, the stream is closed unconditionally.
+ * If the closed entry held `_defaultEntry`, the most recently inserted
+ * remaining entry (or `null`) becomes the new default.
+ */
+export function closeTelemetryForDirectory(
+	projectDirectory: string,
+	ownerToken?: string,
+): void {
+	if (isBlankDirectory(projectDirectory)) {
+		return;
+	}
+	let key: string;
+	try {
+		key = canonicalRootKey(projectDirectory);
+	} catch {
+		return;
+	}
+	const entry = _projectStreams.get(key);
+	if (entry === undefined) {
+		return;
+	}
+	if (ownerToken !== undefined) {
+		entry.owners.delete(ownerToken);
+		if (entry.owners.size > 0) {
+			return;
+		}
+	}
+	_projectStreams.delete(key);
+	for (const [sessionId, rootKey] of _sessionProjectRoots) {
+		if (rootKey === key) {
+			_sessionProjectRoots.delete(sessionId);
+		}
+	}
+	const stream = entry.stream;
+	entry.stream = null;
+	if (_defaultEntry === entry) {
+		let nextDefault: TelemetryProjectStreamEntry | null = null;
+		for (const candidate of _projectStreams.values()) {
+			nextDefault = candidate;
+		}
+		syncDefaultVars(nextDefault);
+	}
+	if (stream !== null) {
+		try {
+			stream.end();
+		} catch (error) {
+			log(
+				`[telemetry] failed to close telemetry stream on dispose (non-fatal): ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
+	}
+}
+
 // ============================================================================
 // Core Functions
 // ============================================================================
@@ -550,7 +611,10 @@ export function resetTelemetryForTesting(): void {
  *
  * @param projectDirectory - Absolute path to the project root (blank: no-op)
  */
-export function initTelemetry(projectDirectory: string): void {
+export function initTelemetry(
+	projectDirectory: string,
+	ownerToken?: string,
+): void {
 	if (_disabled || isBlankDirectory(projectDirectory)) {
 		return; // #3165 B: a blank root would put .swarm/ under the cwd
 	}
@@ -559,6 +623,9 @@ export function initTelemetry(projectDirectory: string): void {
 		_projectDirectory !== null &&
 		sameProjectRoot(_projectDirectory, projectDirectory)
 	) {
+		if (ownerToken !== undefined && _defaultEntry !== null) {
+			_defaultEntry.owners.add(ownerToken);
+		}
 		return;
 	}
 	// Multi-project routing: when this root already owns a PARKED stream
@@ -572,6 +639,9 @@ export function initTelemetry(projectDirectory: string): void {
 		parked = undefined;
 	}
 	if (parked !== undefined) {
+		if (ownerToken !== undefined) {
+			parked.owners.add(ownerToken);
+		}
 		if (parked !== _defaultEntry) {
 			syncDefaultVars(parked);
 		}
@@ -587,12 +657,17 @@ export function initTelemetry(projectDirectory: string): void {
 		const telemetryPath = path.join(swarmDir, 'telemetry.jsonl');
 		const stream = createWriteStream(telemetryPath, { flags: 'a' });
 
+		const owners = new Set<string>();
+		if (ownerToken !== undefined) {
+			owners.add(ownerToken);
+		}
 		const entry: TelemetryProjectStreamEntry = {
 			root: projectDirectory,
 			canonicalKey: canonicalRootKey(projectDirectory),
 			stream,
 			disabled: false,
 			emitCount: 0,
+			owners,
 		};
 
 		// Guard on stream identity, per entry: a stale stream that was already

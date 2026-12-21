@@ -57,6 +57,7 @@ import { join } from 'node:path';
 import type { TelemetryListener } from '../telemetry.js';
 import { addTelemetryListener, removeTelemetryListener } from '../telemetry.js';
 import { renameSyncWithRetry } from '../utils/atomic-write';
+import { sameProjectRoot } from '../utils/canonical-root.js';
 import { getCatalogEntry } from './catalog.js';
 import type { ObservabilityEvent } from './envelope.js';
 import {
@@ -897,6 +898,42 @@ export function isOtlpExporterActive(): boolean {
  */
 export function resetOtlpExporterForTesting(): void {
 	persistState();
+	if (_listener !== null) {
+		try {
+			removeTelemetryListener(_listener);
+		} catch {
+			/* not registered */
+		}
+	}
+	_listener = null;
+	stopTimer();
+	_active = false;
+	_config = null;
+	_directory = null;
+	_state = null;
+}
+
+/**
+ * Tear down the OTLP exporter (flush state, remove listener, clear interval)
+ * only when `directory` owns the active registration, so disposing project A
+ * never stops project B's live exporter.
+ */
+export function disposeOtlpExporter(directory: string): void {
+	if (_directory === null) return;
+	let matches = _directory === directory;
+	if (!matches) {
+		try {
+			matches = sameProjectRoot(_directory, directory);
+		} catch {
+			matches = false;
+		}
+	}
+	if (!matches) return;
+	try {
+		persistState();
+	} catch {
+		/* non-fatal */
+	}
 	if (_listener !== null) {
 		try {
 			removeTelemetryListener(_listener);

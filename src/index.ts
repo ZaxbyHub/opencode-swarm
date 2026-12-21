@@ -299,6 +299,7 @@ import {
 } from './models/task-model-routing.js';
 import { initObservability } from './observability/index.js';
 import {
+	disposeOtlpExporter,
 	flushOtlpExporterForTesting,
 	isOtlpExporterActive,
 	registerOtlpExporter,
@@ -365,9 +366,11 @@ import {
 	swarmState,
 } from './state';
 import {
+	closeTelemetryForDirectory,
 	emit as emitTelemetry,
 	initTelemetry,
 	startHeartbeatTracking,
+	stopHeartbeatTracking,
 	telemetry,
 } from './telemetry';
 import { buildPluginToolObject } from './tools/plugin-registration';
@@ -1727,9 +1730,10 @@ async function initializeOpenCodeSwarm(
 	// #2482: register the SQLite observability sink FIRST so the very first
 	// emitted event is captured. Registration is O(1) (one listener push),
 	// never opens the DB, and never throws — safe on the init path.
+	const instanceExitCleanupToken = `${bootstrapRoot}#${++instanceExitCleanupCounter}`;
 	if (bootstrapStateWritesEnabled) {
 		registerObservabilityEventSink(bootstrapRoot);
-		initTelemetry(bootstrapRoot);
+		initTelemetry(bootstrapRoot, instanceExitCleanupToken);
 	}
 	startHeartbeatTracking();
 
@@ -3490,7 +3494,6 @@ async function initializeOpenCodeSwarm(
 	// Register THIS instance's cleanup in the shared once-guarded process
 	// dispatcher's registry (issue #2472 W9) — never process.on directly, which
 	// accumulated one 'exit' listener per init and never removed any.
-	const instanceExitCleanupToken = `${bootstrapRoot}#${++instanceExitCleanupCounter}`;
 	registerProcessExitCleanupDispatcher();
 	instanceExitCleanups.set(instanceExitCleanupToken, cleanupAutomation);
 
@@ -4127,6 +4130,20 @@ async function initializeOpenCodeSwarm(
 			// Remove THIS instance's registration; when the registry empties,
 			// remove the shared process listeners so repeated init/dispose
 			// cycles cannot accumulate them.
+			try {
+				disposeOtlpExporter(bootstrapRoot);
+			} catch (err) {
+				log('dispose OTLP exporter failed (non-fatal)', {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+			try {
+				closeTelemetryForDirectory(bootstrapRoot, instanceExitCleanupToken);
+			} catch (err) {
+				log('dispose telemetry stream failed (non-fatal)', {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
 			instanceExitCleanups.delete(instanceExitCleanupToken);
 			if (instanceExitCleanups.size === 0 && processExitCleanupRegistered) {
 				process.off('exit', runInstanceExitCleanups);
@@ -4135,6 +4152,9 @@ async function initializeOpenCodeSwarm(
 				}
 				processSignalCleanupHandlers = [];
 				processExitCleanupRegistered = false;
+			}
+			if (instanceExitCleanups.size === 0) {
+				stopHeartbeatTracking();
 			}
 			// Scoped provider eviction (issue #2472 W9): force-close only THIS
 			// project's pooled memory provider handles via evictAndClose. Never
