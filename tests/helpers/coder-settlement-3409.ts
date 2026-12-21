@@ -33,7 +33,12 @@ export function fixture(label: string) {
 		fs.mkdtempSync(path.join(canonicalTmpDir(), `settlement-extra-${label}-`)),
 	);
 	const repo = path.join(root, 'repo');
-	const lane = path.join(repo, '.swarm-worktrees', `session-${label}`, 'lane-1');
+	const lane = path.join(
+		repo,
+		'.swarm-worktrees',
+		`session-${label}`,
+		'lane-1',
+	);
 	fs.mkdirSync(repo);
 	git(repo, ['init', '--initial-branch=main']);
 	git(repo, ['config', 'user.email', 'test@example.invalid']);

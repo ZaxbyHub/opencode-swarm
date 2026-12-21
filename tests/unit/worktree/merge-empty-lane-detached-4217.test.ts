@@ -207,13 +207,11 @@ describe('#4217 follow-up: empty-lane probe edges', () => {
 
 		expect(reconciliation.landed).toBe(false);
 		if (!reconciliation.landed) {
-			expect(reconciliation.error ?? '').toContain(
-				'EMPTY_LANE_UNMERGED_WORK',
-			);
+			expect(reconciliation.error ?? '').toContain('EMPTY_LANE_UNMERGED_WORK');
 		}
 		expect(fs.existsSync(f.worktreePath)).toBe(true);
-		expect(fs.readFileSync(path.join(f.worktreePath, 'result.txt'), 'utf8')).toBe(
-			'extra\n',
-		);
+		expect(
+			fs.readFileSync(path.join(f.worktreePath, 'result.txt'), 'utf8'),
+		).toBe('extra\n');
 	});
 });

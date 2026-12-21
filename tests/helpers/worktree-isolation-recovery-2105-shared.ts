@@ -88,7 +88,9 @@ export function setupRecoveryIsolationHarness(): RecoveryIsolationHarness {
 				_internals.recoverMergeBackFromImmutableCoordinates,
 			verifyLaneWorktreeForLanding: _internals.verifyLaneWorktreeForLanding,
 		};
-		_internals.verifyLaneWorktreeForLanding = mock(() => ({ safe: true })) as never;
+		_internals.verifyLaneWorktreeForLanding = mock(() => ({
+			safe: true,
+		})) as never;
 		_internals.recoverMergeBackFromImmutableCoordinates = mock(async () => ({
 			merged: true as const,
 			strategy: 'merge',

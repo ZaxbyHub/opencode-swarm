@@ -3644,7 +3644,10 @@ describe('landed worktree cleanup', () => {
 			// Merge-back is followed by the single landed-worktree removal.
 			expect(callOrder).toContain('attemptMergeBackFromDirty');
 			expect(callOrder).toContain('removeWorktree');
-			expect(callOrder).toEqual(['attemptMergeBackFromDirty', 'removeWorktree']);
+			expect(callOrder).toEqual([
+				'attemptMergeBackFromDirty',
+				'removeWorktree',
+			]);
 
 			// attemptMergeBackFromDirty must be first
 			expect(callOrder[0]).toBe('attemptMergeBackFromDirty');

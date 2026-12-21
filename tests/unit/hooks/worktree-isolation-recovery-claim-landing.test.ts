@@ -244,7 +244,12 @@ describe('recovery-claim landing shape', () => {
 			'claim-landing-unstaged-',
 			PRODUCTION_LANE_BRANCH,
 		);
-		const worktreePath = path.join(fx.primary, '.swarm-worktrees', 'parent-1', 'task-1');
+		const worktreePath = path.join(
+			fx.primary,
+			'.swarm-worktrees',
+			'parent-1',
+			'task-1',
+		);
 		fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
 		await git(fx.primary, 'worktree', 'add', worktreePath, fx.laneBranch);
 		const seams = installClaimSeams(fx, 'call-unstaged', {

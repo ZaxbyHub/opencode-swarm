@@ -21,8 +21,8 @@ import {
 	startupOrphanRecovery,
 } from '../../../../src/turbo/lean/merge-back';
 import { _internals as worktreeInternals } from '../../../../src/turbo/lean/worktree';
-import { SpawnCwdMissingError } from '../../../../src/utils/bun-compat';
 import type { BunCompatSubprocess } from '../../../../src/utils/bun-compat';
+import { SpawnCwdMissingError } from '../../../../src/utils/bun-compat';
 import * as artifactAdmission from '../../../helpers/artifact-admission-stub';
 import { cleanMergeOverlapSnapshot } from '../../../helpers/merge-overlap-fixture';
 

@@ -1619,8 +1619,7 @@ describe('DD-7: git clean -fd in cleanup — untracked files cleaned', () => {
 						exited: Promise.resolve(0),
 						exitCode: 0,
 						stdout: {
-							text: () =>
-								Promise.resolve(`refs/heads/${branchName}\n`),
+							text: () => Promise.resolve(`refs/heads/${branchName}\n`),
 						},
 						stderr: { text: () => Promise.resolve('') },
 					};

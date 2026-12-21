@@ -3,12 +3,12 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { SWARM_WORKTREE_DIR_NAME } from '../../../src/config/constants';
 import type {
 	BackgroundTaskChangeContext,
 	BackgroundWorktreeDescriptor,
 } from '../../../src/background/pending-delegations';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
+import { SWARM_WORKTREE_DIR_NAME } from '../../../src/config/constants';
 import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,

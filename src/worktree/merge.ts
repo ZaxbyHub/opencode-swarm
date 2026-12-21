@@ -2469,7 +2469,7 @@ export async function reconcileLandedMerge(
 			primaryDir,
 		);
 		if (ancestry.exitCode === 0) {
-		const refusal = await laneWorkLandingRefusal(
+			const refusal = await laneWorkLandingRefusal(
 				primaryDir,
 				provenance,
 				options.laneWorktreePath,

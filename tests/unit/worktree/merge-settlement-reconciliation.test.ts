@@ -44,12 +44,7 @@ function createDispatchFixture(strategy: MergeStrategy): {
 	git(root, 'add', 'result.txt');
 	git(root, 'commit', '-m', 'base');
 
-	const worktreePath = path.join(
-		root,
-		'.swarm-worktrees',
-		'session',
-		strategy,
-	);
+	const worktreePath = path.join(root, '.swarm-worktrees', 'session', strategy);
 	fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
 	const branchName = `swarm/lane/session/${strategy}`;
 	git(root, 'worktree', 'add', '-b', branchName, worktreePath);

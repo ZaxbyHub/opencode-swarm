@@ -281,9 +281,7 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 					stderr: new Response('fatal: Needed a single revision').body,
 				};
 			}
-			if (
-				argvIs(args, ['show-ref', '--verify', '--quiet', branchRef])
-			) {
+			if (argvIs(args, ['show-ref', '--verify', '--quiet', branchRef])) {
 				absenceProofs += 1;
 				return {
 					exited: Promise.resolve(1),

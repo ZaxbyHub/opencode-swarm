@@ -1928,7 +1928,10 @@ async function retireCommittedSettlementAuthority(
 		wal.worktree !== walWorktree ||
 		wal.mergeProvenance !== walMergeProvenance ||
 		(walWorktreeSnapshot &&
-			!matchesSettlementCleanupDescriptor(wal.worktree!, walWorktreeSnapshot)) ||
+			!matchesSettlementCleanupDescriptor(
+				wal.worktree!,
+				walWorktreeSnapshot,
+			)) ||
 		(walMergeProvenanceSnapshot &&
 			(wal.mergeProvenance?.operationId !==
 				walMergeProvenanceSnapshot.operationId ||
@@ -1937,7 +1940,8 @@ async function retireCommittedSettlementAuthority(
 				wal.mergeProvenance?.strategy !== walMergeProvenanceSnapshot.strategy ||
 				wal.mergeProvenance?.targetHeadBefore !==
 					walMergeProvenanceSnapshot.targetHeadBefore ||
-				wal.mergeProvenance?.sourceHead !== walMergeProvenanceSnapshot.sourceHead)) ||
+				wal.mergeProvenance?.sourceHead !==
+					walMergeProvenanceSnapshot.sourceHead)) ||
 		!matchesSettlementCleanupDescriptor(cleanupDescriptor, descriptorSnapshot)
 	) {
 		return false;
@@ -2276,7 +2280,8 @@ async function selfHealMissingLaneWorktree(
 	if (existsSync(descriptor.worktreePath)) return false;
 	// Throws CODER_SETTLEMENT_CLEANUP_UNCERTAIN (or the raw spawn error) when
 	// git cannot answer — intentionally NOT caught.
-	if (await _internals.branchExists(directory, descriptor.branchName)) return false;
+	if (await _internals.branchExists(directory, descriptor.branchName))
+		return false;
 	const currentWal = await readWal(filePath, taskId);
 	if (currentWal?.mergeProvenance) {
 		const source = currentWal.mergeProvenance.sourceHead;

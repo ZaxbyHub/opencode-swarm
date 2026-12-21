@@ -96,7 +96,12 @@ export async function createStaleWorktreeFixture(
 ): Promise<Fixture> {
 	const root = canonicalMkdtemp(`coder-stale-wt-${label}-`);
 	const repo = path.join(root, 'repo');
-	const worktree = path.join(repo, '.swarm-worktrees', `session-${label}`, 'lane-1');
+	const worktree = path.join(
+		repo,
+		'.swarm-worktrees',
+		`session-${label}`,
+		'lane-1',
+	);
 	fs.mkdirSync(repo);
 	git(repo, ['init']);
 	git(repo, ['config', 'user.email', 'tests@example.com']);

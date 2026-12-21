@@ -289,127 +289,109 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 		RECOVERY_TEST_TIMEOUT_MS,
 	);
 
-	describe(
-		'landed lane settlement cleanup - regression: untracked work is preserved (F2)',
-		() => {
-			test(
-				'recovery refuses to remove a non-empty landed lane',
-				async () => {
-					// The committed source is on the target, but this later lane file
-					// is outside that landing and must survive settlement cleanup.
-					const fx = await beginEmptyLaneSettlement(
-						'cherry-pick',
-						'f2-landed-untracked',
-					);
-					await failFirstMergeBackWithStagedWork(fx);
-					git(fx.lane.root, 'config', 'core.hooksPath', '');
-					git(fx.lane.worktreePath, 'commit', '-m', 'commit the lane work');
-					const targetHeadBefore = git(
+	describe('landed lane settlement cleanup - regression: untracked work is preserved (F2)', () => {
+		test(
+			'recovery refuses to remove a non-empty landed lane',
+			async () => {
+				// The committed source is on the target, but this later lane file
+				// is outside that landing and must survive settlement cleanup.
+				const fx = await beginEmptyLaneSettlement(
+					'cherry-pick',
+					'f2-landed-untracked',
+				);
+				await failFirstMergeBackWithStagedWork(fx);
+				git(fx.lane.root, 'config', 'core.hooksPath', '');
+				git(fx.lane.worktreePath, 'commit', '-m', 'commit the lane work');
+				const targetHeadBefore = git(fx.lane.root, 'rev-parse', 'HEAD');
+				const sourceHead = git(fx.lane.worktreePath, 'rev-parse', 'HEAD');
+				git(fx.lane.root, 'merge', '--no-edit', fx.lane.branchName);
+				await recordCoderMergeProvenance({
+					directory: fx.lane.root,
+					taskId: TASK_ID,
+					transitionId: fx.transitionId,
+					provenance: {
+						operationId: fx.transitionId,
+						sourceHead,
+						targetHeadBefore,
+						branchName: fx.lane.branchName,
+						strategy: 'cherry-pick',
+					},
+					observedFiles: ['result.txt'],
+				});
+				expect(readWal(fx)).toMatchObject({
+					state: 'DISPATCHED',
+					mergeProvenance: { sourceHead, targetHeadBefore },
+				});
+
+				const untrackedPath = path.join(
+					fx.lane.worktreePath,
+					'recovery-untracked.txt',
+				);
+				const untrackedBytes = 'keep this lane work during recovery\n';
+				fs.writeFileSync(untrackedPath, untrackedBytes);
+				const noTipProbe =
+					await worktreeIsolationInternals.verifyLaneWorktreeForLanding(
 						fx.lane.root,
-						'rev-parse',
-						'HEAD',
-					);
-					const sourceHead = git(
 						fx.lane.worktreePath,
-						'rev-parse',
-						'HEAD',
+						fx.lane.branchName,
+						undefined,
 					);
-					git(fx.lane.root, 'merge', '--no-edit', fx.lane.branchName);
-					await recordCoderMergeProvenance({
-						directory: fx.lane.root,
-						taskId: TASK_ID,
-						transitionId: fx.transitionId,
-						provenance: {
-							operationId: fx.transitionId,
-							sourceHead,
-							targetHeadBefore,
-							branchName: fx.lane.branchName,
-							strategy: 'cherry-pick',
-						},
-						observedFiles: ['result.txt'],
-					});
-					expect(readWal(fx)).toMatchObject({
-						state: 'DISPATCHED',
-						mergeProvenance: { sourceHead, targetHeadBefore },
-					});
+				expect(noTipProbe).toMatchObject({ safe: false });
+				if (noTipProbe.safe === false) {
+					expect(noTipProbe.message).toContain('non-ignored untracked changes');
+				}
 
-					const untrackedPath = path.join(
-						fx.lane.worktreePath,
-						'recovery-untracked.txt',
+				const verifyLaneWorktreeForLanding =
+					worktreeIsolationInternals.verifyLaneWorktreeForLanding;
+				const guardResults: Awaited<
+					ReturnType<typeof verifyLaneWorktreeForLanding>
+				>[] = [];
+				worktreeIsolationInternals.verifyLaneWorktreeForLanding = async (
+					...args
+				) => {
+					const result = await verifyLaneWorktreeForLanding(...args);
+					guardResults.push(result);
+					return result;
+				};
+				let recovered: Awaited<ReturnType<typeof recoverCoderSettlement>>;
+				try {
+					recovered = await recoverCoderSettlement(fx.lane.root, TASK_ID);
+				} finally {
+					worktreeIsolationInternals.verifyLaneWorktreeForLanding =
+						verifyLaneWorktreeForLanding;
+				}
+				expect(recovered).not.toBeNull();
+				expect(guardResults).toHaveLength(1);
+				expect(guardResults[0]).toMatchObject({ safe: false });
+				if (guardResults[0]?.safe === false) {
+					expect(guardResults[0].message).toContain(
+						'non-ignored untracked changes',
 					);
-					const untrackedBytes = 'keep this lane work during recovery\n';
-					fs.writeFileSync(untrackedPath, untrackedBytes);
-					const noTipProbe =
-						await worktreeIsolationInternals.verifyLaneWorktreeForLanding(
-							fx.lane.root,
-							fx.lane.worktreePath,
-							fx.lane.branchName,
-							undefined,
-						);
-					expect(noTipProbe).toMatchObject({ safe: false });
-					if (noTipProbe.safe === false) {
-						expect(noTipProbe.message).toContain(
-							'non-ignored untracked changes',
-						);
-					}
+				}
 
-					const verifyLaneWorktreeForLanding =
-						worktreeIsolationInternals.verifyLaneWorktreeForLanding;
-					const guardResults: Awaited<
-						ReturnType<typeof verifyLaneWorktreeForLanding>
-					>[] = [];
-					worktreeIsolationInternals.verifyLaneWorktreeForLanding = async (
-						...args
-					) => {
-						const result = await verifyLaneWorktreeForLanding(...args);
-						guardResults.push(result);
-						return result;
-					};
-					let recovered: Awaited<
-						ReturnType<typeof recoverCoderSettlement>
-					>;
-					try {
-						recovered = await recoverCoderSettlement(
-							fx.lane.root,
-							TASK_ID,
-						);
-					} finally {
-						worktreeIsolationInternals.verifyLaneWorktreeForLanding =
-							verifyLaneWorktreeForLanding;
-					}
-					expect(recovered).not.toBeNull();
-					expect(guardResults).toHaveLength(1);
-					expect(guardResults[0]).toMatchObject({ safe: false });
-					if (guardResults[0]?.safe === false) {
-						expect(guardResults[0].message).toContain(
-							'non-ignored untracked changes',
-						);
-					}
-
-					expect(readWal(fx)).toMatchObject({
-						state: 'COMMITTED',
-						mergeProvenance: { sourceHead, targetHeadBefore },
-					});
-					expect(readWal(fx).cleanupComplete).not.toBe(true);
-					expect(fs.existsSync(fx.lane.worktreePath)).toBe(true);
-					expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
-					expect(git(fx.lane.root, 'show', 'HEAD:result.txt')).toBe(
-						LANE_EDIT.trimEnd(),
-					);
-					await expect(
-						completeCoderSettlementCleanup(
-							fx.lane.root,
-							TASK_ID,
-							fx.transitionId,
-						),
-					).resolves.toBeUndefined();
-					expect(readWal(fx).cleanupComplete).not.toBe(true);
-					expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
-				},
-				RECOVERY_TEST_TIMEOUT_MS,
-			);
-		},
-	);
+				expect(readWal(fx)).toMatchObject({
+					state: 'COMMITTED',
+					mergeProvenance: { sourceHead, targetHeadBefore },
+				});
+				expect(readWal(fx).cleanupComplete).not.toBe(true);
+				expect(fs.existsSync(fx.lane.worktreePath)).toBe(true);
+				expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
+				expect(git(fx.lane.root, 'show', 'HEAD:result.txt')).toBe(
+					LANE_EDIT.trimEnd(),
+				);
+				await expect(
+					completeCoderSettlementCleanup(
+						fx.lane.root,
+						TASK_ID,
+						fx.transitionId,
+					),
+				).resolves.toBeUndefined();
+				expect(readWal(fx).cleanupComplete).not.toBe(true);
+				expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
+			},
+			RECOVERY_TEST_TIMEOUT_MS,
+		);
+	});
 
 	test(
 		'refusal exit 2: discard the work, then recovery settles the empty lane',
