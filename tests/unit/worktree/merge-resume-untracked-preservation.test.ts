@@ -12,7 +12,7 @@ afterEach(() => cleanupLaneFixtures4217());
 
 test('resumed merge preserves an untracked source file before git clean', async () => {
 	const lane = createLaneFixture4217('merge', {
-		laneCommit: false,
+		laneCommit: true,
 		label: 'resume-untracked-source',
 		trustedBase: true,
 	});

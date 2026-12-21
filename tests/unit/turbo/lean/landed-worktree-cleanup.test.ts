@@ -83,7 +83,7 @@ function successfulMergeResult() {
 		autoCommitted: false,
 		cleaned: true,
 		provenance: {
-			operationId: 'lean-test-operation',
+			operationId: `lean:${SESSION_ID}:${LANE_ID}`,
 			sourceHead: SOURCE_TIP,
 			targetHeadBefore: TARGET_TIP,
 			branchName: BRANCH_NAME,
