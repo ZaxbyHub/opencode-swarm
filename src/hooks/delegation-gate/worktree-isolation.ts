@@ -3649,7 +3649,7 @@ export async function finishStandardWorktreeDispatch(
 				branchName: dispatch.handle.branchName,
 				strategy: coordinates.strategy,
 			};
-			const laneSafety = await verifyLaneWorktreeForLanding(
+			const laneSafety = await _internals.verifyLaneWorktreeForLanding(
 				directory,
 				dispatch.handle.worktreePath,
 				dispatch.handle.branchName,

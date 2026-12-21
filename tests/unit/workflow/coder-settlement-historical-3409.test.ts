@@ -182,6 +182,9 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		const f = fixture('historical-landed-live');
 		roots.push(f.root);
 		const source = await interrupted(f);
+		git(f.repo, ['worktree', 'remove', '--force', f.lane]);
+		expect(fs.existsSync(f.lane)).toBe(false);
+		expect(git(f.repo, ['rev-parse', '--verify', f.branch])).toBe(source);
 		legacySelfHealedAbort(f);
 		git(f.repo, ['merge', '-s', 'ours', '--no-edit', source]);
 		git(f.repo, [

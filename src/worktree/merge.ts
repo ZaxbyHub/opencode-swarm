@@ -1558,10 +1558,7 @@ async function probeEmptyLaneWork(
 			toInspect.set(matched.path, laneWorktreePath);
 		}
 	}
-	const laneHeadResult = await runGit(
-		['rev-parse', '--verify', `${laneRef}^{commit}`],
-		primaryDir,
-	);
+	const laneHeadResult = await readLaneBranchHead(laneBranch, primaryDir);
 	let laneHead: string;
 	if (
 		laneHeadResult.exitCode === 0 &&
@@ -2740,7 +2737,7 @@ async function readLaneBranchHead(
 		? branchName
 		: `refs/heads/${branchName}`;
 	const result = await runGit(
-		['rev-parse', '--verify', '--quiet', laneRef],
+		['rev-parse', '--verify', '--quiet', `${laneRef}^{commit}`],
 		primaryDir,
 	);
 	if (

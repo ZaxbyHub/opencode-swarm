@@ -272,7 +272,7 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 					'rev-parse',
 					'--verify',
 					'--quiet',
-					branchRef,
+					`${branchRef}^{commit}`,
 				])
 			) {
 				return {
@@ -304,6 +304,27 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 
 		expect(landed).toEqual({ landed: true, method: 'ancestry' });
 		expect(absenceProofs).toBeGreaterThan(0);
+	});
+
+	test('a lane ref to a non-commit object is refused without a lane worktree', async () => {
+		const f = emptyLane('tip-non-commit');
+		const base = git(f.root, 'rev-parse', 'HEAD');
+		git(f.root, 'worktree', 'remove', f.worktreePath);
+
+		const objectInput = path.join(f.root, 'non-commit-ref-input.txt');
+		fs.writeFileSync(objectInput, 'blob payload\n');
+		const blobId = git(f.root, 'hash-object', '-w', objectInput);
+		const refPath = path.join(f.root, '.git', 'refs', 'heads', ...f.branchName.split('/'));
+		fs.writeFileSync(refPath, `${blobId}\n`);
+
+		const landed = await reconcileLandedMerge(
+			f.root,
+			provenance(f, base, base),
+			{ laneWorktreePath: f.worktreePath },
+		);
+
+		expect(landed).toMatchObject({ landed: false });
+		expect(JSON.stringify(landed)).toContain('could not read lane branch');
 	});
 
 	test('a failed lane branch read is refused with the probe-error hint', async () => {
