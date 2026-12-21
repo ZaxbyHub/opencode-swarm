@@ -287,6 +287,46 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 		RECOVERY_TEST_TIMEOUT_MS,
 	);
 
+	describe(
+		'landed lane settlement cleanup - regression: untracked work is preserved (F2)',
+		() => {
+			test(
+				'recovery refuses to remove a non-empty landed lane',
+				async () => {
+					// The committed source is on the target, but this later lane file
+					// is outside that landing and must survive settlement cleanup.
+					const fx = await beginEmptyLaneSettlement(
+						'cherry-pick',
+						'f2-landed-untracked',
+					);
+					await failFirstMergeBackWithStagedWork(fx);
+					git(fx.lane.root, 'config', 'core.hooksPath', '');
+					git(fx.lane.worktreePath, 'commit', '-m', 'commit the lane work');
+					git(fx.lane.root, 'merge', '--no-edit', fx.lane.branchName);
+
+					const untrackedPath = path.join(
+						fx.lane.worktreePath,
+						'recovery-untracked.txt',
+					);
+					const untrackedBytes = 'keep this lane work during recovery\n';
+					fs.writeFileSync(untrackedPath, untrackedBytes);
+
+					await expect(
+						recoverCoderSettlement(fx.lane.root, TASK_ID),
+					).rejects.toThrow('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
+
+					expect(readWal(fx).state).toBe('COMMITTED');
+					expect(readWal(fx).cleanupComplete).not.toBe(true);
+					expect(fs.existsSync(fx.lane.worktreePath)).toBe(true);
+					expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
+					expect(git(fx.lane.root, 'show', 'HEAD:result.txt')).toBe(
+						LANE_EDIT.trimEnd(),
+					);
+				},
+				RECOVERY_TEST_TIMEOUT_MS,
+			);
+	);
+
 	test(
 		'refusal exit 2: discard the work, then recovery settles the empty lane',
 		async () => {

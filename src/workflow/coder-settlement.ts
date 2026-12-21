@@ -50,6 +50,7 @@ import {
 	type MergeOperationProvenance,
 	reconcileLandedMerge,
 	SOURCE_WORKTREE_GONE_STAGE,
+	verifyLaneWorktreeForLanding,
 } from '../worktree/merge.js';
 import { withSettlementArtifactLifecycle } from '../worktree/settlement-artifact-lifecycle.js';
 import {
@@ -1802,6 +1803,13 @@ async function deriveCommittedSettlementAuthorityIdentity(
 	const walTaskId = wal.taskId;
 	const walTransitionId = wal.transitionId;
 	const MAX_MERGE_BASE_OUTPUT_BYTES = 64 * 1024;
+	// WAL provenance reaches Git argv; reject malformed revisions before spawn.
+	if (
+		!GIT_OBJECT_ID_PATTERN.test(provenanceSnapshot.targetHeadBefore) ||
+		!GIT_OBJECT_ID_PATTERN.test(provenanceSnapshot.sourceHead)
+	) {
+		return undefined;
+	}
 	let proc: ReturnType<typeof spawn> | undefined;
 	let stdout = '';
 	let stdoutBytes = 0;
@@ -1986,6 +1994,30 @@ async function cleanupRecoveredWorktree(
 ): Promise<'completed' | 'skipped-uncertain'> {
 	const retainBranch =
 		options?.retainBranch ?? descriptor.landedUnstaged === true;
+	const committedSourceHead =
+		options?.committedSettlementWal?.state === 'COMMITTED'
+			? options.committedSettlementWal.mergeProvenance?.sourceHead
+			: undefined;
+	if (committedSourceHead && existsSync(descriptor.worktreePath)) {
+		if (!GIT_OBJECT_ID_PATTERN.test(committedSourceHead)) {
+			throw new Error(
+				'CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED: invalid landed source object id',
+			);
+		}
+		// Ancestry proves the merge, but a lane can gain untracked work after
+		// reconciliation. Recheck it immediately before any cleanup mutation.
+		const laneWorktree = await verifyLaneWorktreeForLanding(
+			directory,
+			descriptor.worktreePath,
+			descriptor.branchName,
+			committedSourceHead,
+		);
+		if (!laneWorktree.safe) {
+			throw new Error(
+				`CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED: ${laneWorktree.message}`,
+			);
+		}
+	}
 	const branchExists = async (): Promise<boolean> =>
 		await _internals.branchExists(directory, descriptor.branchName);
 	const hasResidue =
