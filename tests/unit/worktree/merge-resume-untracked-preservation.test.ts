@@ -21,6 +21,13 @@ test('resumed merge preserves an untracked source file before git clean', async 
 	const sourceFile = path.join(lane.worktreePath, 'src', 'debug.log');
 	fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
 	fs.writeFileSync(sourceFile, 'user source work\n');
+	const resume = {
+		operationId: 'resume-untracked-source',
+		sourceHead,
+		targetHeadBefore,
+		branchName: lane.branchName,
+		strategy: 'merge' as const,
+	};
 
 	const result = await attemptMergeBackFromDirty(
 		lane.worktreePath,
@@ -29,17 +36,23 @@ test('resumed merge preserves an untracked source file before git clean', async 
 		'merge',
 		{
 			commitLanding: true,
-			resume: {
-				operationId: 'resume-untracked-source',
-				sourceHead,
-				targetHeadBefore,
-				branchName: lane.branchName,
-				strategy: 'merge',
-			},
+			resume,
 		},
 	);
 
 	expect('failed' in result && result.failed).toBe(true);
 	expect(fs.readFileSync(sourceFile, 'utf8')).toBe('user source work\n');
 	expect(git(lane.root, 'rev-parse', 'HEAD')).toBe(targetHeadBefore);
+
+	// Removing the blocking file must leave this exact operation retryable.
+	fs.rmSync(sourceFile);
+	const retry = await attemptMergeBackFromDirty(
+		lane.worktreePath,
+		lane.branchName,
+		lane.root,
+		'merge',
+		{ commitLanding: true, resume },
+	);
+	expect(retry).toMatchObject({ merged: true });
+	expect(git(lane.root, 'rev-parse', 'HEAD')).not.toBe(targetHeadBefore);
 });

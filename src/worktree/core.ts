@@ -1263,7 +1263,7 @@ async function requireLandedGitOutput(
 				': ' +
 				(result.stderr.trim() ||
 					result.stdout.trim() ||
-					'git exited ' + result.exitCode),
+					`git exited ${result.exitCode}`),
 		);
 	}
 	return result.stdout.trim();
@@ -1281,7 +1281,7 @@ async function requireLandedGitRawOutput(
 				': ' +
 				(result.stderr.trim() ||
 					result.stdout.trim() ||
-					'git exited ' + result.exitCode),
+					`git exited ${result.exitCode}`),
 		);
 	}
 	return result.stdout;
@@ -1377,7 +1377,7 @@ async function readLandedBranchTip(
 	branchRef: string,
 ): Promise<string | undefined> {
 	const result = await runLandedGit(
-		['rev-parse', '--verify', '--quiet', branchRef + '^{commit}'],
+		['rev-parse', '--verify', '--quiet', `${branchRef}^{commit}`],
 		projectRoot,
 	);
 	if (result.exitCode === 1) return undefined;
@@ -1386,7 +1386,7 @@ async function readLandedBranchTip(
 			'cannot inspect branch ref: ' +
 				(result.stderr.trim() ||
 					result.stdout.trim() ||
-					'git exited ' + result.exitCode),
+					`git exited ${result.exitCode}`),
 		);
 	}
 	const tip = result.stdout.trim().toLowerCase();
@@ -1494,7 +1494,7 @@ function isLandedPathDisposable(relativePath: string): boolean {
 	// Only these exact repository-root output directories are recognized as
 	// generated. A suffix match such as src/debug.log is user work and stays.
 	return ['dist', 'build', '.turbo', 'coverage', 'node_modules/.cache'].some(
-		(root) => relativePath === root || relativePath.startsWith(root + '/'),
+		(root) => relativePath === root || relativePath.startsWith(`${root}/`),
 	);
 }
 
@@ -1505,7 +1505,7 @@ function getLandedDisposableFile(
 	const normalized = normalizeLandedRelativePath(relativePath);
 	if (!isLandedPathDisposable(normalized)) {
 		throw new Error(
-			'untracked source or credential must be preserved: ' + normalized,
+			`untracked source or credential must be preserved: ${normalized}`,
 		);
 	}
 	const segments = normalized.split('/');
@@ -1515,19 +1515,19 @@ function getLandedDisposableFile(
 		const parentStat = fs.lstatSync(parent);
 		if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
 			throw new Error(
-				'untracked path traverses a non-directory or symlink: ' + normalized,
+				`untracked path traverses a non-directory or symlink: ${normalized}`,
 			);
 		}
 	}
 	const absPath = path.join(worktreeRoot, ...segments);
 	const relativeFromRoot = path.relative(worktreeRoot, absPath);
 	if (relativeFromRoot.startsWith('..') || path.isAbsolute(relativeFromRoot)) {
-		throw new Error('untracked path escaped the worktree: ' + normalized);
+		throw new Error(`untracked path escaped the worktree: ${normalized}`);
 	}
 	const stat = fs.lstatSync(absPath);
 	if (stat.isSymbolicLink() || !stat.isFile()) {
 		throw new Error(
-			'untracked path is not a direct regular file: ' + normalized,
+			`untracked path is not a direct regular file: ${normalized}`,
 		);
 	}
 	return { relativePath: normalized, absPath, stat };
@@ -1553,7 +1553,7 @@ async function inspectLandedWorktreeContents(
 	if (tracked.exitCode !== 0) {
 		throw new Error(
 			'cannot inspect tracked worktree changes: ' +
-				(tracked.stderr.trim() || 'git exited ' + tracked.exitCode),
+				(tracked.stderr.trim() || `git exited ${tracked.exitCode}`),
 		);
 	}
 	if (tracked.stdout.length > 0) {
@@ -1630,7 +1630,7 @@ async function compareAndDeleteLandedBranch(
 			'branch ref changed or could not be compare-deleted: ' +
 				(deleted.stderr.trim() ||
 					deleted.stdout.trim() ||
-					'git exited ' + deleted.exitCode),
+					`git exited ${deleted.exitCode}`),
 		);
 	}
 	const remaining = await readLandedBranchTip(projectRoot, branchRef);
@@ -1645,7 +1645,7 @@ async function removeLandedWorktreeUnderLifecycleLock(
 	options: LandedWorktreeRemovalOptions,
 ): Promise<RemoveSuccess | RemoveFailure> {
 	const branchName = options.branchName;
-	const branchRef = 'refs/heads/' + branchName;
+	const branchRef = `refs/heads/${branchName}`;
 	const expectedTip = options.expectedTip?.toLowerCase();
 	const retainBranch = options.retainBranch === true;
 	if (
@@ -1960,7 +1960,7 @@ async function removeLandedWorktreeUnderLifecycleLock(
 				'LANDED_WORKTREE_REMOVAL_REFUSED: non-force git worktree removal failed: ' +
 				(removed.stderr.trim() ||
 					removed.stdout.trim() ||
-					'git exited ' + removed.exitCode),
+					`git exited ${removed.exitCode}`),
 		};
 	}
 	const recordsAfterRemoval = parseLandedWorktreeList(

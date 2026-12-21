@@ -1651,7 +1651,6 @@ function worktreeAuthorityRetirementAdvisoryClass(
 			return 'ambiguous authority';
 		case 'active_claim':
 			return 'active claim';
-		case 'uncertain_store':
 		default:
 			return 'uncertain store';
 	}
