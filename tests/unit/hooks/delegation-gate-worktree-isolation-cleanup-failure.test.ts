@@ -17,7 +17,7 @@ import type { WorktreeHandle } from '../../../src/worktree';
 import { freezeClock } from '../../helpers/test-clock';
 
 function makeTempProject(prefix: string): string {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix));
 	const real = fs.realpathSync(dir);
 	fs.mkdirSync(path.join(real, '.swarm'), { recursive: true });
 	return real;

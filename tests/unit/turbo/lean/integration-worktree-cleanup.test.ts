@@ -18,7 +18,9 @@ function restoreAllSeams() {
 
 beforeEach(() => {
 	tmpDir = fs.realpathSync(
-		fs.mkdtempSync(path.join(os.tmpdir(), 'integration-wt-cleanup-')),
+		fs.mkdtempSync(
+			path.join(fs.realpathSync(os.tmpdir()), 'integration-wt-cleanup-'),
+		),
 	);
 	mergeBackModule._internals.captureMergeOverlapSnapshot = async () =>
 		cleanMergeOverlapSnapshot;
