@@ -46,6 +46,7 @@ test('resumed merge preserves an untracked source file before git clean', async 
 
 	// Removing the blocking file must leave this exact operation retryable.
 	fs.rmSync(sourceFile);
+	fs.rmdirSync(path.dirname(sourceFile));
 	const retry = await attemptMergeBackFromDirty(
 		lane.worktreePath,
 		lane.branchName,

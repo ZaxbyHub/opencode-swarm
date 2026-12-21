@@ -3,7 +3,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BackgroundWorktreeDescriptor } from '../../../src/background/pending-delegations';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
-import { findInFlightCoderWork } from '../../../src/epic/start';
+import {
+	_internals as epicStartInternals,
+	findInFlightCoderWork,
+} from '../../../src/epic/start';
 import { recordWorktreeProvisioningOwner } from '../../../src/hooks/delegation-gate/worktree-provisioning-owner';
 import {
 	claimWorktreeRecoveryAuthority,
@@ -156,6 +159,14 @@ for (const releaseClaim of [false, true] as const) {
 		expect(JSON.parse(fs.readFileSync(walPath, 'utf8')).cleanupComplete).toBe(
 			true,
 		);
-		expect(await findInFlightCoderWork(lane.root)).toEqual([]);
+		// The fixture keeps an unrelated in-memory dispatch registered until afterEach.
+		// Isolate the durable gates that committed-WAL recovery must clear.
+		const countDispatches = epicStartInternals.countTrackedWorktreeDispatches;
+		epicStartInternals.countTrackedWorktreeDispatches = () => 0;
+		try {
+			expect(await findInFlightCoderWork(lane.root)).toEqual([]);
+		} finally {
+			epicStartInternals.countTrackedWorktreeDispatches = countDispatches;
+		}
 	}, 45_000);
 }
