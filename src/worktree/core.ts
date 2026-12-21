@@ -2433,7 +2433,7 @@ export async function cleanUntrackedFiles(
  * untracked changes before worktree provisioning (DD-2).
  *
  * If the working tree is dirty, returns a descriptive error message
- * instructing the user to commit or stash.
+ * asking the agent to stop and have the user commit or set the changes aside.
  *
  * @param directory - Project root (an absolute path to the git working tree).
  * @returns `{ clean: true }` when the working tree is clean, or
@@ -2468,7 +2468,7 @@ export async function assertCleanWorkingTree(
 		return {
 			clean: false,
 			error:
-				"Working tree has uncommitted changes. Please commit or stash before provisioning worktrees. Run 'git status' for details.",
+				"Working tree has uncommitted changes. Stop and ask the user to commit them or set them aside before provisioning worktrees. Run 'git status' for details.",
 		};
 	}
 

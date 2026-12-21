@@ -8,6 +8,7 @@ import {
 	TASK_GATE_REQUIREMENTS_RECONSTRUCTION_SENTINEL,
 	TASK_WORKFLOW_SCHEMA_MARKER,
 	type TaskEvidence,
+	type TaskWorkflowMetadata,
 } from '../gate-evidence.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { loadPlan } from '../plan/manager.js';
@@ -532,11 +533,39 @@ function hasLegacyReconstructionGate(gates: string[]): boolean {
 	return gates.includes(TASK_GATE_REQUIREMENTS_RECONSTRUCTION_SENTINEL);
 }
 
+/**
+ * Issues #4233/#4202: the durable audit fields a force repair keeps from a
+ * VALID evidence read (retry provenance, settled transition keys, the
+ * replaced coder dispatch ring). A missing or corrupt read carries nothing.
+ */
+type RepairAuditCarry = Pick<
+	TaskWorkflowMetadata,
+	'retryProvenance' | 'settledTransitionKeys' | 'supersededCoderDispatchIds'
+>;
+
+function repairAuditCarry(
+	workflow: TaskWorkflowMetadata | undefined,
+): RepairAuditCarry {
+	if (!workflow) return {};
+	return {
+		...(workflow.retryProvenance?.length
+			? { retryProvenance: workflow.retryProvenance }
+			: {}),
+		...(workflow.settledTransitionKeys?.length
+			? { settledTransitionKeys: workflow.settledTransitionKeys }
+			: {}),
+		...(workflow.supersededCoderDispatchIds?.length
+			? { supersededCoderDispatchIds: workflow.supersededCoderDispatchIds }
+			: {}),
+	};
+}
+
 function buildKnownRepairedEvidence(
 	taskId: string,
 	receipt: TaskGateRequirementsReceipt,
 	generation: number,
 	source: { sha256: string | null; generation: number | null },
+	auditCarry: RepairAuditCarry = {},
 ): TaskEvidence {
 	const requiredGates = withoutLegacyReconstructionGate(receipt.requiredGates);
 	if (requiredGates.length !== receipt.requiredGates.length) {
@@ -559,6 +588,7 @@ function buildKnownRepairedEvidence(
 			retryEpoch: 0,
 			lastOutcome: 'repair_idle',
 			lastTransitionId: buildRepairTransitionId(taskId, receipt.chainHash),
+			...auditCarry,
 			updatedAt: new Date().toISOString(),
 		},
 		repair_provenance: {
@@ -575,6 +605,7 @@ function buildUnknownRepairedEvidence(
 	seedGeneration: number,
 	source: { sha256: string | null; generation: number | null },
 	receiptHash: string | null,
+	auditCarry: RepairAuditCarry = {},
 ): TaskEvidence {
 	return {
 		taskId,
@@ -590,6 +621,7 @@ function buildUnknownRepairedEvidence(
 			retryEpoch: 0,
 			lastOutcome: 'repair_idle',
 			lastTransitionId: buildRepairTransitionId(taskId, 'unknown'),
+			...auditCarry,
 			updatedAt: new Date().toISOString(),
 		},
 		repair_provenance: {
@@ -913,6 +945,9 @@ export async function repairTaskGateEvidence(
 								: (latestReceipt?.generation ?? null),
 					},
 					latestReceipt?.chainHash ?? null,
+					repairAuditCarry(
+						read.status === 'valid' ? read.evidence?.workflow : undefined,
+					),
 				);
 			} else if (latestReceipt) {
 				nextEvidence = buildKnownRepairedEvidence(
@@ -926,6 +961,9 @@ export async function repairTaskGateEvidence(
 								? (read.generation ?? null)
 								: (latestReceipt.generation ?? null),
 					},
+					repairAuditCarry(
+						read.status === 'valid' ? read.evidence?.workflow : undefined,
+					),
 				);
 			} else if (read.status === 'missing') {
 				return {

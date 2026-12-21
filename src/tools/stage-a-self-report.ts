@@ -376,6 +376,8 @@ async function reconcileMisSettledBackgroundMutation(
 		const updated = await transitionTaskWorkflowEvidence(directory, taskId, {
 			type: 'accepted_mutation',
 			agentType: 'coder',
+			// Issue #4202 AC4: name the coder dispatch this reconcile settles.
+			context: { settlesCoderDispatchId: `coder:${record.callID}` },
 			expectedGeneration: snapshot.generation,
 			transitionId: `background-coder-reconcile:${record.correlationId}`,
 		});

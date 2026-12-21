@@ -21,6 +21,7 @@ import {
 	getTaskWorkflowSnapshot,
 	type TaskEvidence,
 	type TaskWorkflowTransitionEvent,
+	transitionAlreadySettled,
 	withTaskEvidenceTransaction,
 } from '../gate-evidence.js';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
@@ -67,6 +68,21 @@ export interface CoderSettlementResult {
 	evidence: TaskEvidence;
 	accepted: boolean;
 	alreadyApplied: boolean;
+	/**
+	 * Issue #4233 AC3: the WAL was already COMMITTED and the task evidence
+	 * records this transition as settled, but a later event rewrote the
+	 * workflow tail. Nothing was written; callers must not re-apply the
+	 * accepted session effects.
+	 */
+	ackOnly?: true;
+}
+
+/**
+ * Operator hint appended to a CODER_DISPATCH_IN_PROGRESS refusal when the
+ * owning WAL records an untracked background launch (issue #4234).
+ */
+export function untrackedAsyncCoderHint(taskId: string): string {
+	return `This coder was launched as an untracked background subagent. Set \`hooks.background_subagents: true\` in the opencode-swarm config and restart OpenCode, then ask the user to run \`/swarm recover ${taskId}\` (a human-only command; without --force it reclaims the claim only after the stale-claim TTL, the longest coder max_duration_minutes plus 30 minutes and at least 2 hours, and only while no coder activity is seen). When no coder is still running, the user can run \`/swarm recover ${taskId} --force\` to release it now.`;
 }
 
 const LIVE_DISPATCHES_SYMBOL = Symbol.for(
@@ -925,6 +941,9 @@ function settlementTransitionEvent(
 				context: {
 					declaredFiles: wal.context.declaredFiles,
 					settlementTransitionId: wal.transitionId,
+					// Issue #4233 (v1 foreground): a host-authored infra
+					// <task_error> rides only the no-mutation arm (R3-8).
+					...(wal.infraFailure === true ? { infraFailure: true } : {}),
 				},
 				expectedGeneration: wal.expectedGeneration,
 				transitionId: wal.transitionId,
@@ -1011,6 +1030,26 @@ async function commitPrepared(
 					evidence,
 					accepted: lockedWal.accepted === true,
 					alreadyApplied: true,
+				};
+			}
+			// Issue #4233 AC3: a COMMITTED settlement whose transition the
+			// evidence already records as settled is acked without a write,
+			// even after a later event rewrote the tail the predicate above
+			// reads. This runs before the NOT_PREPARED refusal and the #2763
+			// re-apply of a COMMITTED no-mutation WAL at idle. It is reachable
+			// only from a COMMITTED WAL: while a coder WAL is DISPATCHED or
+			// PREPARED, the evidence write fence (assertTaskEvidenceWriteAllowed)
+			// admits only that WAL's own transition, so the tail cannot move.
+			if (
+				lockedWal.state === 'COMMITTED' &&
+				snapshot.authoritative &&
+				transitionAlreadySettled(snapshot, lockedWal.transitionId)
+			) {
+				return {
+					evidence: transaction.read() as TaskEvidence,
+					accepted: lockedWal.accepted === true,
+					alreadyApplied: true,
+					ackOnly: true,
 				};
 			}
 			if (
@@ -1219,6 +1258,12 @@ export async function settleCoderDispatch(options: {
 	observedFiles?: readonly string[] | null;
 	/** #2508: landed via squash-unstaged — retain the lane branch at cleanup. */
 	landedUnstaged?: boolean;
+	/**
+	 * Issue #4233 (v1 hosts only): the foreground dispatch ended in a
+	 * host-authored, infra-classified `<task_error>`. Recorded on a fresh
+	 * no-mutation PREPARED WAL only; ignored for accepted settlements.
+	 */
+	infraFailure?: boolean;
 }): Promise<CoderSettlementResult> {
 	return withSettlementLock(
 		options.directory,
@@ -1268,6 +1313,9 @@ export async function settleCoderDispatch(options: {
 				accepted,
 				testEngineerExempt: options.testEngineerExempt,
 				settlementFailed,
+				...(options.infraFailure === true && !accepted
+					? { infraFailure: true }
+					: {}),
 			};
 			if (wal.state !== 'PREPARED') await writeWal(filePath, prepared);
 			liveDispatches.delete(
@@ -1398,6 +1446,41 @@ export async function transferCoderSettlementToBackground(options: {
 				ownership: 'background-delegation',
 			});
 			return 'transferred';
+		},
+	);
+}
+
+/**
+ * Issue #4234 fail-safe: record on the DISPATCHED WAL that its coder was
+ * launched as an untracked background subagent (the host returned a
+ * `running` placeholder while background tracking was off). The WAL stays
+ * DISPATCHED and owned, so the task stays blocked; recovery refusals then
+ * name the configuration fix. Returns false when the WAL is missing,
+ * replaced, or no longer DISPATCHED (nothing is written then).
+ */
+export async function markCoderSettlementUntrackedAsync(options: {
+	directory: string;
+	taskId: string;
+	transitionId: string;
+}): Promise<boolean> {
+	return withSettlementLock(
+		options.directory,
+		options.taskId,
+		'coder-untracked-async',
+		async () => {
+			const filePath = walPath(options.directory, options.taskId);
+			const wal = await readWal(filePath, options.taskId);
+			if (
+				wal === null ||
+				wal.transitionId !== options.transitionId ||
+				wal.state !== 'DISPATCHED'
+			) {
+				return false;
+			}
+			if (wal.untrackedAsync !== true) {
+				await writeWal(filePath, { ...wal, untrackedAsync: true });
+			}
+			return true;
 		},
 	);
 }
@@ -2248,9 +2331,12 @@ export async function recoverCoderSettlement(
 			staleAgeMs !== null && ttlMs !== null
 				? _internals.findLiveCoderActivity(ttlMs, quietMs)
 				: null;
+		// Issue #4234: an untracked background launch names the config fix.
+		const untrackedHint =
+			wal.untrackedAsync === true ? ` ${untrackedAsyncCoderHint(taskId)}` : '';
 		if (liveCoder !== null) {
 			throw new Error(
-				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: ${describeLiveCoderActivity(liveCoder, quietMs)}. Wait for that, or run /swarm recover ${taskId} --force if this task's coder is not running (for example, the named session belongs to another task); do not remove the WAL by hand.`,
+				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Its WAL is past the stale-claim TTL, but the reclaim is vetoed while a coder may still be running: ${describeLiveCoderActivity(liveCoder, quietMs)}. Wait for that, or run /swarm recover ${taskId} --force if this task's coder is not running (for example, the named session belongs to another task); do not remove the WAL by hand.${untrackedHint}`,
 			);
 		}
 		if (
@@ -2258,7 +2344,7 @@ export async function recoverCoderSettlement(
 			(wal.processId !== process.pid && isProcessAlive(wal.processId))
 		) {
 			throw new Error(
-				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Wait for that dispatch to settle or run /swarm recover ${taskId} (or /swarm reset-session) to unwedge it; do not remove the WAL by hand.`,
+				`CODER_DISPATCH_IN_PROGRESS: transition ${wal.transitionId} still owns task ${taskId} (${filePath}, state ${wal.state}, pid ${wal.processId}). Wait for that dispatch to settle or run /swarm recover ${taskId} (or /swarm reset-session) to unwedge it; do not remove the WAL by hand.${untrackedHint}`,
 			);
 		}
 		if (claimedInProcess) {

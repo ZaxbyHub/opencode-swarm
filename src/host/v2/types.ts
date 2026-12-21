@@ -847,6 +847,10 @@ export interface V2InitInput {
 	/** Per-setup subagent dialect resolved from the host version
 	 * (`resolveV2SubagentDialect(ctx.app?.version)` in setup.ts). */
 	readonly subagentDialect: V2SubagentDialect;
+	/** Issue #4234 (A1): the host returns subagent results asynchronously
+	 * (`isV2AsyncSubagentResultHost(ctx.app?.version)` in setup.ts), so
+	 * background tracking defaults on when the config omits it. */
+	readonly v2AsyncSubagentResultHost?: boolean;
 }
 
 /** The v1-shaped hooks object the adapter consumes (structural subset). */

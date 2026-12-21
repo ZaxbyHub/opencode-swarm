@@ -17,7 +17,10 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { measureGitDestruction } from '../../../src/commands/rollback-gate';
+import {
+	describeUnreadableCause,
+	measureGitDestruction,
+} from '../../../src/commands/rollback-gate';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const GIT_TIMEOUT_MS = 10_000;
@@ -72,4 +75,19 @@ describe('rollback gate exit-status detail (#3317 C5)', () => {
 			'index file smaller than expected',
 		);
 	}, 60_000);
+});
+
+describe('rollback gate output-bound wording (#4234 reword)', () => {
+	test.each([
+		'status',
+		'enumeration',
+	] as const)('EOUTPUT cause (%s read) says "set it aside" and never advises stash', (source) => {
+		const cause = describeUnreadableCause(
+			{ code: 'EOUTPUT', stderrTail: 'output too large' },
+			source,
+		);
+		expect(cause).toContain('output exceeded the read safety bound');
+		expect(cause).toContain('set it aside');
+		expect(cause).not.toMatch(/stash/i);
+	});
 });

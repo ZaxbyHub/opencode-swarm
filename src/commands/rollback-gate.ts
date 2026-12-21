@@ -313,7 +313,7 @@ export function describeUnreadableCause(
 		return 'the target-tree listing read timed out (ETIMEDOUT) — the host may be unable to complete child spawns while loaded; restart the host and retry';
 	}
 	if (measurement.code === 'EOUTPUT') {
-		return `the listing output exceeded the read safety bound (${measurement.stderrTail ?? 'output too large'}) — reduce the change footprint (commit or stash some work, or remove untracked bulk) and retry`;
+		return `the listing output exceeded the read safety bound (${measurement.stderrTail ?? 'output too large'}) — reduce the change footprint (commit some work or set it aside, or remove untracked bulk) and retry`;
 	}
 	if (measurement.code === 'ESIGNAL') {
 		return 'the target-tree listing process was terminated before it answered (signal) — something external stopped it; retry, and inspect what terminates child processes if it recurs';
@@ -340,7 +340,7 @@ function describeUnreadableStatusCause(measurement: {
 		return 'the read timed out (ETIMEDOUT) — the host may be unable to complete child spawns while loaded; restart the host and retry';
 	}
 	if (measurement.code === 'EOUTPUT') {
-		return `the status output exceeded the read safety bound (${measurement.stderrTail ?? 'output too large'}) — reduce the change footprint (commit or stash some work, or remove untracked bulk) and retry`;
+		return `the status output exceeded the read safety bound (${measurement.stderrTail ?? 'output too large'}) — reduce the change footprint (commit some work or set it aside, or remove untracked bulk) and retry`;
 	}
 	if (measurement.code === 'ESIGNAL') {
 		return 'the git process was terminated before it answered (signal) — something external stopped it; retry, and inspect what terminates child processes if it recurs';

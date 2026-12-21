@@ -1092,9 +1092,12 @@ export function createBackgroundCompletionObserver(opts: {
 									{
 										type: 'dispatch_no_mutation',
 										agentType: 'coder',
-										...(infraClassified
-											? { context: { infraFailure: true } }
-											: {}),
+										context: {
+											// Issue #4202 AC4: name the coder dispatch this
+											// terminal settles.
+											settlesCoderDispatchId: `coder:${record.callID}`,
+											...(infraClassified ? { infraFailure: true } : {}),
+										},
 										expectedGeneration,
 										transitionId: `background-coder-terminal:${terminal.eventId}`,
 									},
@@ -1700,7 +1703,7 @@ export function createBackgroundCompletionObserver(opts: {
 						recordResult !== undefined &&
 						((recordResult.text ?? '') !== '' ||
 							(recordResult.error ?? '') !== '');
-					const applied = await ingestBackgroundStageBCompletion({
+					const ingestResult = await ingestBackgroundStageBCompletion({
 						directory,
 						record: ingestion.record,
 						result: recordResultHasBody && recordResult ? recordResult : result,
@@ -1708,6 +1711,17 @@ export function createBackgroundCompletionObserver(opts: {
 							| import('../hooks/review-receipt-collector.js').ReviewerReceiptValidationOptions
 							| undefined,
 					});
+					// Issue #4202 (R3-1): the single normalization point for a
+					// coder completion refused with code 'superseded'.
+					const applied =
+						ingestResult.code === 'superseded'
+							? {
+									...ingestResult,
+									ok: false,
+									consumed: true,
+									stale: true,
+								}
+							: ingestResult;
 					// NOTE: a stale Stage B gate verdict is published parent-visibly
 					// by the pre-ingestion freshness flip above (reason + re-dispatch
 					// remedy, consumer field incident 2026-12-01). There is no second
