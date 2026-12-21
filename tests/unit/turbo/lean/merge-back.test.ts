@@ -21,6 +21,7 @@ import {
 	startupOrphanRecovery,
 } from '../../../../src/turbo/lean/merge-back';
 import { _internals as worktreeInternals } from '../../../../src/turbo/lean/worktree';
+import { SpawnCwdMissingError } from '../../../../src/utils/bun-compat';
 import type { BunCompatSubprocess } from '../../../../src/utils/bun-compat';
 import * as artifactAdmission from '../../../helpers/artifact-admission-stub';
 import { cleanMergeOverlapSnapshot } from '../../../helpers/merge-overlap-fixture';
@@ -695,7 +696,22 @@ describe('attemptMergeBackFromDirty', () => {
 			`branch refs/heads/${fakeBranch}`,
 			'',
 		].join('\n');
-		_internals.bunSpawn = (args: string[]) => {
+		_internals.bunSpawn = (args, options) => {
+			if (
+				args.includes('rev-parse') &&
+				args.includes('--git-dir') &&
+				options?.cwd === fakeWorktree
+			) {
+				const spawnError = new SpawnCwdMissingError(
+					fakeWorktree,
+					'missing',
+					args[0] ?? 'git',
+				);
+				return {
+					...mockProc(1, '', spawnError.message),
+					spawnError,
+				};
+			}
 			if (args.includes('worktree') && args.includes('list')) {
 				return mockProc(0, worktreeList, '');
 			}

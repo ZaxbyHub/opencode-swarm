@@ -1395,7 +1395,7 @@ const EMPTY_LANE_PROBE_ERROR_HINT =
 	' Fix the git error above (for example a stale lock file or a permission problem), then retry; the lane stays preserved until the check succeeds.';
 
 function emptyLaneRefusal(detail: string, hint: string): string {
-	return `${EMPTY_LANE_UNMERGED_WORK}: ${detail}. The lane branch added no commits to merge, so the lane was not merged and is preserved.${hint}`;
+	return `${EMPTY_LANE_UNMERGED_WORK}: ${detail}. The lane was not marked landed, and its worktree is preserved.${hint}`;
 }
 
 interface WorktreeListRecord {
@@ -1763,15 +1763,13 @@ async function verifyReconciledLaneWorktree(
 }
 
 /**
- * #4217 follow-up (F1): an ancestry answer proves the recorded source head is
- * reachable, not that the LANE's work landed. When the lane contributed no
- * commits (its recorded source head is reachable from the recorded target head)
- * the lane's only possible work is outside the branch, so the landing is
- * accepted only when the lane branch still points at the recorded source head
- * and `probeEmptyLaneWork` finds nothing to lose. Returns the refusal message,
- * or null when the landing stands. Non-empty lanes are never gated here.
+ * #4217 follow-up: an ancestry answer proves the recorded source head is
+ * reachable, not that later lane work landed. Refuse a moved tip that is not
+ * itself on the target, and refuse staged, unstaged, or untracked work left in
+ * a lane worktree. Returns the refusal message, or null when no lane work
+ * remains to lose.
  */
-async function emptyLaneLandingRefusal(
+async function laneWorkLandingRefusal(
 	primaryDir: string,
 	provenance: Pick<
 		MergeOperationProvenance,
@@ -1779,33 +1777,6 @@ async function emptyLaneLandingRefusal(
 	>,
 	laneWorktreePath: string | undefined,
 ): Promise<string | null> {
-	let sourceHasCommitsBeyondRecordedBase = false;
-	if (provenance.sourceHead !== provenance.targetHeadBefore) {
-		const empty = await runGit(
-			[
-				'merge-base',
-				'--is-ancestor',
-				provenance.sourceHead,
-				provenance.targetHeadBefore,
-			],
-			primaryDir,
-		);
-		if (
-			empty.spawnFailure !== undefined ||
-			(empty.exitCode !== 0 && empty.exitCode !== 1)
-		) {
-			return emptyLaneRefusal(
-				`could not determine whether lane branch "${provenance.branchName}" contributed commits (${
-					empty.stderr.trim() || `git exited ${empty.exitCode}`
-				})`,
-				EMPTY_LANE_PROBE_ERROR_HINT,
-			);
-		}
-		// An ancestry landing of a source that was not already in the target
-		// contains lane commits. The empty-lane probe applies only when the source
-		// had no commits beyond the recorded target base.
-		sourceHasCommitsBeyondRecordedBase = empty.exitCode === 1;
-	}
 	const tip = await readLaneBranchHead(provenance.branchName, primaryDir);
 	const tipAbsent = tip.spawnFailure === undefined && tip.exitCode === 1;
 	if (!tipAbsent) {
@@ -1842,10 +1813,8 @@ async function emptyLaneLandingRefusal(
 			}
 		}
 	}
-	// The branch-tip check above still protects later commits that have not
-	// landed. Staged or unstaged extras on an already-landed, non-empty lane are
-	// outside the empty-lane worktree guarantee.
-	if (sourceHasCommitsBeyondRecordedBase) return null;
+	// Check residual edits on non-empty lanes too: the recorded source can be on
+	// the target while later work remains in its worktree.
 	const probe = await probeEmptyLaneWork(
 		primaryDir,
 		provenance.branchName,
@@ -2251,7 +2220,7 @@ export async function recoverMergeBackFromImmutableCoordinates(
 		if ('error' in currentHead) {
 			return { error: currentHead.error };
 		}
-		const refusal = await emptyLaneLandingRefusal(
+		const refusal = await laneWorkLandingRefusal(
 			primaryDir,
 			{
 				sourceHead: coordinates.sourceHeadOid,
@@ -2421,7 +2390,7 @@ export async function reconcileLandedMerge(
 			primaryDir,
 		);
 		if (ancestry.exitCode === 0) {
-			const refusal = await emptyLaneLandingRefusal(
+			const refusal = await laneWorkLandingRefusal(
 				primaryDir,
 				provenance,
 				options.laneWorktreePath,
@@ -2466,8 +2435,8 @@ export async function reconcileLandedMerge(
 	// trailer search below can never see it. Only a verified source head with
 	// `--is-ancestor` exit 0 short-circuits; every other outcome (unverifiable
 	// head, exit 1, 128, other, spawn error) falls through to the trailer search.
-	// The ancestry answer is refused for an empty lane whose worktree still
-	// holds work the branch lacks (see `emptyLaneLandingRefusal`).
+	// The ancestry answer is refused if the lane branch or worktree still holds
+	// work the target lacks (see `laneWorkLandingRefusal`).
 	const sourceVerify = await runGit(
 		['rev-parse', '--verify', '--quiet', `${provenance.sourceHead}^{commit}`],
 		primaryDir,
@@ -2478,7 +2447,7 @@ export async function reconcileLandedMerge(
 			primaryDir,
 		);
 		if (ancestry.exitCode === 0) {
-			const refusal = await emptyLaneLandingRefusal(
+		const refusal = await laneWorkLandingRefusal(
 				primaryDir,
 				provenance,
 				options.laneWorktreePath,
@@ -3178,7 +3147,7 @@ export async function attemptMergeBackFromDirty(
 				return {
 					failed: true,
 					stage: 'cleanup',
-					message: `Auto-commit failed; cleanup was stopped to preserve lane work: ${commitResult.reason}`,
+					message: `Auto-commit failed for lane worktree "${worktreePath}" (branch "${branchName}"); cleanup was stopped to preserve lane work: ${commitResult.reason}`,
 				};
 			}
 			const unrecoverable = await handleSourceWorktreeGone(

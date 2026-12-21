@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { SWARM_WORKTREE_DIR_NAME } from '../../../src/config/constants';
 import type {
 	BackgroundTaskChangeContext,
 	BackgroundWorktreeDescriptor,
@@ -69,7 +70,12 @@ function createFixture(
 		fs.mkdtempSync(path.join(canonicalTmpDir(), `coder-wt-recovery-${label}-`)),
 	);
 	const repo = path.join(root, 'repo');
-	const worktree = path.join(root, 'lane');
+	const worktree = path.join(
+		repo,
+		SWARM_WORKTREE_DIR_NAME,
+		`session-${label}`,
+		'lane-1',
+	);
 	fs.mkdirSync(repo);
 	git(repo, ['init']);
 	git(repo, ['config', 'user.email', 'tests@example.com']);
@@ -85,6 +91,7 @@ function createFixture(
 	const callID = `call-${label}`;
 	const transitionId = `coder:${label}`;
 	const branch = `swarm-lane/session-${label}/lane-1`;
+	fs.mkdirSync(path.dirname(worktree), { recursive: true });
 	git(repo, ['worktree', 'add', '-b', branch, worktree]);
 	const context: BackgroundTaskChangeContext = {
 		declaredFiles: declaredFiles ?? [

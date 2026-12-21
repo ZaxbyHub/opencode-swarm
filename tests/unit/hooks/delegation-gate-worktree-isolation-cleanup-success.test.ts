@@ -348,6 +348,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 	let tempDir: string;
 	let originalRemoveWorktree: typeof _internals.removeWorktree;
 	let originalRemoveLandedWorktree: typeof _internals.removeLandedWorktree;
+	let originalVerifyLaneWorktreeForLanding: typeof _internals.verifyLaneWorktreeForLanding;
 	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
 	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
 	let originalPreserveDirtyWorktreeForCallId: typeof _internals.preserveDirtyWorktreeForCallId;
@@ -359,6 +360,14 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		ensureAgentSession('test-session');
 		originalRemoveWorktree = _internals.removeWorktree;
 		originalRemoveLandedWorktree = _internals.removeLandedWorktree;
+		originalVerifyLaneWorktreeForLanding =
+			_internals.verifyLaneWorktreeForLanding;
+		// This suite uses a synthetic dispatch without a Git worktree. Model a
+		// clean landed checkout so it can test awaiting-merge map routing.
+		_internals.verifyLaneWorktreeForLanding = async () => ({
+			safe: true,
+			laneHead: '0'.repeat(40),
+		});
 		originalPostMergeCleanup = _internals.postMergeCleanup;
 		originalAttemptMergeBackFromDirty = _internals.attemptMergeBackFromDirty;
 		originalPreserveDirtyWorktreeForCallId =
@@ -368,6 +377,8 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 	afterEach(async () => {
 		_internals.removeWorktree = originalRemoveWorktree;
 		_internals.removeLandedWorktree = originalRemoveLandedWorktree;
+		_internals.verifyLaneWorktreeForLanding =
+			originalVerifyLaneWorktreeForLanding;
 		_internals.postMergeCleanup = originalPostMergeCleanup;
 		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
 		_internals.preserveDirtyWorktreeForCallId =

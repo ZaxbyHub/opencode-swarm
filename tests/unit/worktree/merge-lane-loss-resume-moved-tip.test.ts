@@ -96,6 +96,39 @@ describe('reconcileLandedMerge preserves work added after a non-empty lane landi
 		);
 	});
 
+	test('accepts a moved lane tip after that tip is also on the target', async () => {
+		const { root, worktreePath, branchName } = createLaneFixture4217('merge', {
+			laneCommit: true,
+			label: 'resume-moved-tip-landed',
+		});
+		const targetHeadBefore = git(root, 'rev-parse', 'HEAD');
+		const sourceHead = git(worktreePath, 'rev-parse', 'HEAD');
+		git(root, 'merge', '--no-edit', sourceHead);
+
+		const laterLaneBytes = 'later lane commit landed\n';
+		fs.writeFileSync(path.join(worktreePath, 'later-lane.txt'), laterLaneBytes);
+		git(worktreePath, 'add', 'later-lane.txt');
+		git(worktreePath, 'commit', '-m', 'later lane commit');
+		const laneTip = git(worktreePath, 'rev-parse', 'HEAD');
+		git(root, 'merge', '--no-edit', laneTip);
+
+		const result = await reconcileLandedMerge(
+			root,
+			makeProvenance(
+				'operation-resume-moved-tip-landed',
+				sourceHead,
+				targetHeadBefore,
+				branchName,
+			),
+			{ laneWorktreePath: worktreePath },
+		);
+
+		expect(result).toMatchObject({ landed: true, method: 'ancestry' });
+		expect(git(root, 'show', 'HEAD:later-lane.txt')).toBe(
+			laterLaneBytes.trimEnd(),
+		);
+	});
+
 	test('refuses staged and unstaged lane edits without changing either copy', async () => {
 		const { root, worktreePath, branchName } = createLaneFixture4217('merge', {
 			laneCommit: true,

@@ -9,9 +9,9 @@
  * succeeds, and the abandon rule (auto-commit AND clean failed) does not fire.
  * The lane branch has zero commits, so without the worktree check the guard
  * returned `{ merged: true }` and callers force-removed the worktree, losing
- * the staged work. At base the empty-range cherry-pick exited 128 and the lane
- * was preserved; the fix restores that fail-closed outcome for a dirty lane,
- * now with an explicit EMPTY_LANE_UNMERGED_WORK error naming the lane worktree
+ * the staged work. A rejected auto-commit now stops before cleanup with a
+ * cleanup-stage preservation failure. The empty-range guard separately
+ * returns an explicit EMPTY_LANE_UNMERGED_WORK refusal naming the worktree
  * (never the misleading "empty commit set passed"), while a clean zero-commit
  * lane still settles as merged.
  *
@@ -85,11 +85,11 @@ describe('#4217 follow-up: empty cherry-pick lane with work left staged by a fai
 		// The hook really blocked the commit: the lane branch is still empty.
 		expect(git(f.worktreePath, 'rev-parse', 'HEAD')).toBe(mainBefore);
 		expect('merged' in result && result.merged).toBe(false);
-		expect(result).toMatchObject({ failed: true, stage: 'merge' });
+		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
 		const message = 'message' in result ? result.message : '';
-		expect(message).toContain(UNMERGED_WORK_CODE);
+		expect(message).toContain('Auto-commit failed for lane worktree');
+		expect(message).toContain('cleanup was stopped to preserve lane work');
 		expect(message).toContain(f.worktreePath);
-		expect(message).toContain('uncommitted tracked or staged changes');
 		expect(message).not.toContain('empty commit set passed');
 		expect(
 			fs.readFileSync(path.join(f.worktreePath, 'result.txt'), 'utf8'),
@@ -140,7 +140,7 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 		expect(calls.some((a) => a[0] === 'cherry-pick')).toBe(false);
 		expect(errorText(result)).toContain(UNMERGED_WORK_CODE);
 		expect(errorText(result)).toContain(
-			'uncommitted tracked or staged changes',
+			'tracked, staged, or non-ignored untracked changes',
 		);
 	});
 
@@ -154,7 +154,7 @@ describe('#4217 follow-up: the empty-range guard fails closed on the worktree ch
 		const result = await mergeLaneBranch(f.root, f.branchName, 'cherry-pick');
 
 		expect(errorText(result)).toContain(
-			'uncommitted tracked or staged changes',
+			'tracked, staged, or non-ignored untracked changes',
 		);
 	});
 
