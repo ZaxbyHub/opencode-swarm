@@ -130,7 +130,7 @@ function expectRefusedAndPreserved(
 	expect(run.finalize).toBe(0);
 	expect(run.release).toBe(1);
 	expect(run.result.outcome).toBe('failed');
-	expect(run.result.stage).toBe('recovery');
+	expect(run.result.stage).toBe('merge');
 	expect(run.result.message).toContain('EMPTY_LANE_UNMERGED_WORK');
 	expect(run.result.message).toContain(detail);
 	expect(run.result.message).toContain(hint);

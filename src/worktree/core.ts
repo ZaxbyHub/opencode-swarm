@@ -1326,11 +1326,11 @@ async function runLandedGit(
 		throw new Error('git could not start for landed cleanup: ' + (error instanceof Error ? error.message : String(error)));
 	}
 	const stdoutTask = readLandedGitStreamBounded(
-		proc.stdout as ReadableStream<Uint8Array>,
+		proc.stdout as unknown as ReadableStream<Uint8Array>,
 		LANDED_GIT_STDOUT_LIMIT_BYTES,
 	);
 	const stderrTask = readLandedGitStreamBounded(
-		proc.stderr as ReadableStream<Uint8Array>,
+		proc.stderr as unknown as ReadableStream<Uint8Array>,
 		LANDED_GIT_STDERR_LIMIT_BYTES,
 	);
 	try {
@@ -2208,7 +2208,7 @@ export async function cleanUntrackedFiles(
 ): Promise<CleanSuccess | CleanFailure> {
 	// --- Dry-run safety gate ---
 	const dryRun = await runGit(['clean', '-fdn'], worktreePath);
-	if (dryRun.spawnFailure !== undefined || dryRun.exitCode !== 0) {
+	if (dryRun.exitCode !== 0) {
 		const detail =
 			dryRun.stderr.trim() ||
 			dryRun.stdout.trim() ||

@@ -2138,7 +2138,7 @@ export async function recoverMergeBackFromImmutableCoordinates(
 		 * the lane branch with no tracked or staged changes. Every production
 		 * caller passes it; omitting it keeps the unguarded primitive.
 		 */
-		emptyLaneGuard?: { branchName: string; laneWorktreePath?: string };
+		emptyLaneGuard?: { branchName: string; laneWorktreePath: string };
 	},
 ): Promise<ImmutableMergeRecoveryResult> {
 	if (
@@ -3084,7 +3084,9 @@ export async function attemptMergeBackFromDirty(
 				// `commitLanding` lands squash-unstaged, never as a merge commit.
 				{
 					...(options.commitLanding
-						? { landingCommitMessage: options.landingCommitMessage }
+						? options.landingCommitMessage === undefined
+							? {}
+							: { landingCommitMessage: options.landingCommitMessage }
 						: { landUnstaged: true }),
 					emptyLaneGuard: {
 						branchName,

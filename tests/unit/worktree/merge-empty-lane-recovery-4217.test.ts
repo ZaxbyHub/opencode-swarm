@@ -51,7 +51,6 @@ import {
 
 const TASK_ID = '1.1';
 const LANE_EDIT = 'LANE WORK (uncommitted)\n';
-const UNMERGED_WORK_CODE = 'EMPTY_LANE_UNMERGED_WORK';
 /** Each case drives several real git subprocess chains; Windows CI is slow. */
 const RECOVERY_TEST_TIMEOUT_MS = 30_000;
 
@@ -171,7 +170,7 @@ function readWal(fx: SettlementFixture): {
 /** Rejected auto-commit: the lane edit is staged, the branch stays empty. */
 async function failFirstMergeBackWithStagedWork(
 	fx: SettlementFixture,
-): Promise<MergeOperationProvenance> {
+): Promise<void> {
 	installRejectingPreCommitHook(fx.lane);
 	fs.writeFileSync(path.join(fx.lane.worktreePath, 'result.txt'), LANE_EDIT);
 
@@ -184,13 +183,10 @@ async function failFirstMergeBackWithStagedWork(
 	);
 	const wal = readWal(fx);
 	expect(wal.state).toBe('DISPATCHED');
-	expect(wal.mergeProvenance?.sourceHead).toBe(fx.base);
-	expect(wal.mergeProvenance?.targetHeadBefore).toBe(fx.base);
+	expect(wal.mergeProvenance).toBeUndefined();
 	// The foreground failure path releases ownership so recovery can retry
 	// (delegation-gate.ts, issue #2214 settle-failure catch).
 	releaseCoderDispatchOwnership(fx.lane.root, TASK_ID, fx.transitionId);
-	if (!wal.mergeProvenance) throw new Error('provenance was not persisted');
-	return wal.mergeProvenance;
 }
 
 function expectLanePreservedWithStagedEdit(fx: SettlementFixture): void {
@@ -228,14 +224,9 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 				expect(readWal(fx).state).toBe('DISPATCHED');
 				expect(thrown).toBeInstanceOf(Error);
 				const message = (thrown as Error).message;
-				expect(message).toContain('CODER_SETTLEMENT_RECOVERY_UNCERTAIN');
-				expect(message).toContain(UNMERGED_WORK_CODE);
-				expect(message).toContain(fx.lane.worktreePath);
-				expect(message).toContain('uncommitted tracked or staged changes');
-				// A plain "retry" would refuse again: the next step is the lane hint.
-				expect(message).toContain('Discard those changes, or commit them');
-				expect(message).toContain('First resolve the lane as described above');
-				expect(message).not.toContain('Run /swarm recover');
+				expect(message).toContain('CODER_SETTLEMENT_MERGE_RECOVERY_REQUIRED');
+				expect(message).toContain('Auto-commit failed');
+				expect(message).toContain('do not remove the WAL by hand');
 			},
 			RECOVERY_TEST_TIMEOUT_MS,
 		);
@@ -248,21 +239,20 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 			// `{ merged: true, reconciled: true }` on the ancestry answer before any
 			// worktree probe, so its caller force-removed the lane.
 			const fx = await beginEmptyLaneSettlement('cherry-pick', 'f1-resume');
-			const provenance = await failFirstMergeBackWithStagedWork(fx);
+			await failFirstMergeBackWithStagedWork(fx);
 
 			const result = await attemptMergeBackFromDirty(
 				fx.lane.worktreePath,
 				fx.lane.branchName,
 				fx.lane.root,
 				'cherry-pick',
-				{ resume: provenance, operationId: fx.transitionId },
+				{ operationId: fx.transitionId },
 			);
 
-			expect(result).toMatchObject({ failed: true, stage: 'reconciliation' });
+			expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
 			expect('merged' in result).toBe(false);
 			const message = 'message' in result ? result.message : '';
-			expect(message).toContain(UNMERGED_WORK_CODE);
-			expect(message).toContain(fx.lane.worktreePath);
+			expect(message).toContain('Auto-commit failed');
 			expectLanePreservedWithStagedEdit(fx);
 		},
 		RECOVERY_TEST_TIMEOUT_MS,

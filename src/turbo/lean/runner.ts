@@ -1870,7 +1870,7 @@ export class LeanTurboRunner {
 		const failureInfo: MergeBackFailureInfo = {
 			laneId: laneResult.laneId,
 			branchName: laneInState.branchName,
-			worktreePath: laneInState.worktreePath,
+			worktreePath: laneInState.worktreePath ?? laneResult.worktreePath,
 			status: 'partial',
 			reason,
 			replayHint:
