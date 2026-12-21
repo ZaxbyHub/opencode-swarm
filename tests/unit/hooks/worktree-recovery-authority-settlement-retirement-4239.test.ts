@@ -5,6 +5,7 @@ import {
 	_internals,
 	claimWorktreeRecoveryAuthority,
 	publishWorktreeRecoveryAuthority,
+	releaseWorktreeRecoveryClaim,
 	retireWorktreeRecoveryAuthorityForCommittedSettlement,
 	scanWorktreeRecoveryAuthoritiesForRecovery,
 	type WorktreeRecoveryImmutableIdentityInput,
@@ -254,6 +255,51 @@ describe('issue #4239 committed settlement authority retirement', () => {
 		if (scanned.status !== 'ok') throw new Error(scanned.status);
 		expect(scanned.authorities[0].status).toBe('finalized');
 		expect(scanned.authorities[0].claim).toBeUndefined();
+	});
+
+	test('a released cleanup-pending claimant retires only through its latest exact journal entry', async () => {
+		const directory = createDirectory();
+		const authority = makeAuthority(directory);
+		const published = publishWorktreeRecoveryAuthority(directory, authority);
+		if (!published.ok) throw new Error(published.code);
+		const claim = await claimWorktreeRecoveryAuthority(directory, {
+			authorityDigest: published.authority.authorityDigest,
+			claimantCallID: 'released-call',
+			claimantSessionId: 'released-session',
+			leaseMs: 60_000,
+			createChildSession: () => 'released-child',
+		});
+		if (!claim.ok || !claim.authority.claim) throw new Error('claim failed');
+		const released = releaseWorktreeRecoveryClaim(directory, {
+			authorityDigest: published.authority.authorityDigest,
+			claimantCallID: 'released-call',
+			claimRevision: claim.authority.claim.claimRevision,
+			rawToken: claim.rawToken,
+		});
+		if (!released.ok) throw new Error(released.code);
+		const claimant = {
+			...authority,
+			originalCallID: 'released-call',
+			parentSessionId: 'released-session',
+		};
+		const replayIdentity = {
+			...retirementIdentity(authority),
+			expectedPrimaryHead: 'f'.repeat(40),
+		};
+		expect(
+			retire(
+				directory,
+				{ ...claimant, parentSessionId: 'wrong-session' },
+				() => replayIdentity,
+			),
+		).toEqual({ ok: false, code: 'uncertain_store' });
+		expect(retire(directory, claimant, () => replayIdentity)).toEqual({
+			ok: true,
+			outcome: 'retired',
+		});
+		const scanned = scanWorktreeRecoveryAuthoritiesForRecovery(directory);
+		if (scanned.status !== 'ok') throw new Error(scanned.status);
+		expect(scanned.authorities[0].status).toBe('finalized');
 	});
 
 	test('refuses a legacy store, an uncertain store, and a busy lock', () => {

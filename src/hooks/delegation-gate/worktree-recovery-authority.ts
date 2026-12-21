@@ -984,7 +984,8 @@ function settlementClaimantRetirementIdentityMatches(
  *
  * The complete strict scan, classification, recheck, and write stay within one
  * authority-lock hold. A committed recovery claimant has a different call ID
- * from the original authority. Its exact live claim and credential select the
+ * from the original authority. Its exact live claim and credential, or its
+ * latest RELEASED journal entry and matching claim cursor, select the
  * authority for replay finalization after lane cleanup.
  */
 export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
@@ -1028,11 +1029,58 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 				authority.claim?.claimantCallID === selector.originalCallID &&
 				authority.claim.claimantSessionId === selector.parentSessionId,
 		);
+		const releasedClaimByDigest = new Map(
+			latestJournalEntriesByAuthority(loadJournal(directory))
+				.filter(
+					(entry) =>
+						entry.state === 'RELEASED' &&
+						entry.claimantCallID === selector.originalCallID &&
+						entry.claimantSessionId === selector.parentSessionId,
+				)
+				.map((entry) => [entry.authorityDigest, entry]),
+		);
+		const sameReleasedClaimant = scanned.authorities.filter((authority) => {
+			const released = releasedClaimByDigest.get(authority.authorityDigest);
+			return (
+				authority.immutable.taskId === selector.taskId &&
+				authority.status === 'preserved' &&
+				authority.claim === undefined &&
+				released !== undefined &&
+				authority.claimCursor?.lastClaimRevision === released.claimRevision &&
+				authority.claimCursor.lastAttempt === released.attempt
+			);
+		});
 		const selected = [
 			...sameOrigin,
 			...sameClaimant.filter((authority) => !sameOrigin.includes(authority)),
+			...sameReleasedClaimant.filter(
+				(authority) =>
+					!sameOrigin.includes(authority) && !sameClaimant.includes(authority),
+			),
 		];
 		if (selected.length === 0) {
+			const preservedForTask = scanned.authorities.filter(
+				(authority) =>
+					authority.immutable.taskId === selector.taskId &&
+					authority.status === 'preserved' &&
+					authority.immutable.originalCallID !== selector.originalCallID,
+			);
+			if (preservedForTask.length > 0) {
+				let identity: WorktreeRecoverySettlementRetirementIdentity | undefined;
+				try {
+					identity = resolveIdentity();
+				} catch {
+					identity = undefined;
+				}
+				if (
+					!identity ||
+					preservedForTask.some((authority) =>
+						settlementClaimantRetirementIdentityMatches(authority, identity!),
+					)
+				) {
+					return { ok: false, code: 'uncertain_store' };
+				}
+			}
 			return { ok: true, outcome: 'absent' };
 		}
 
@@ -1053,7 +1101,8 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 		if (
 			nonFinalized.some(
 				(authority) =>
-					!(sameClaimant.includes(authority) &&
+					!((sameClaimant.includes(authority) ||
+						sameReleasedClaimant.includes(authority)) &&
 					authority.immutable.originalCallID !== selector.originalCallID
 						? settlementClaimantRetirementIdentityMatches(authority, identity!)
 						: settlementRetirementIdentityMatches(authority, identity!)),
@@ -1138,6 +1187,15 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 			},
 			'settlement-retire',
 		);
+		const releasedClaim = releasedClaimByDigest.get(candidate.authorityDigest);
+		if (releasedClaim && sameReleasedClaimant.includes(candidate)) {
+			recordJournalEntry(directory, {
+				...releasedClaim,
+				state: 'FINALIZED',
+				committedAt: nowMs(),
+				reason: 'released claim finalized after committed WAL cleanup',
+			});
+		}
 		return { ok: true, outcome: 'retired' };
 	} catch {
 		return { ok: false, code: 'uncertain_store' };
