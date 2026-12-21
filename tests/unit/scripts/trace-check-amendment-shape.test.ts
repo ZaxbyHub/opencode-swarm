@@ -222,4 +222,37 @@ describe('amendment-cycles shape', () => {
 		},
 		TEST_TIMEOUT_MS,
 	);
+
+	// Mutants killed: the ruling-line normalization strips only backticks and
+	// a list marker, so a bold "**ruling:**" line is never counted and four
+	// rulings with no consult pass; a "Ruling:" line in another case is
+	// skipped instead of reported.
+	test(
+		'bold ruling lines are counted, and a ruling line in another case is malformed',
+		() => {
+			const bold = `- **ruling:** NEEDS_REVISION ${RL}`;
+			let dir = trace({});
+			fs.writeFileSync(
+				path.join(dir, '07a-execution-log.md'),
+				`## Amendment A1\n${bold}\n${bold}\n${bold}\n> ${bold}\n`,
+			);
+			let r = phase(repo(), '3');
+			expect(r.code, r.out).toBe(1);
+			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
+				'FAIL amendment-cycles: A1(a fourth ruling: before APPROVE with no consult: line after the third)',
+			);
+
+			dir = trace({});
+			fs.writeFileSync(
+				path.join(dir, '07a-execution-log.md'),
+				`## Amendment A1\nRuling: APPROVE ${RL}\n`,
+			);
+			r = phase(repo(), '3');
+			expect(r.code, r.out).toBe(1);
+			expect(ruleLine(r.out, 'amendment-cycles'), r.out).toBe(
+				'FAIL amendment-cycles: A1(malformed ruling: line)',
+			);
+		},
+		TEST_TIMEOUT_MS,
+	);
 });
