@@ -31,6 +31,7 @@ import {
 	_internals as worktreeIsolationInternals,
 } from '../../../src/hooks/delegation-gate/worktree-isolation';
 import { recordWorktreeProvisioningOwner } from '../../../src/hooks/delegation-gate/worktree-provisioning-owner';
+import { ensureAgentSession } from '../../../src/state';
 import {
 	beginCoderSettlement,
 	completeCoderSettlementCleanup,
@@ -412,7 +413,15 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 				await recoverCoderSettlement(fx.lane.root, TASK_ID),
 			).not.toBeNull();
 			expect(readWal(fx).state).toBe('COMMITTED');
-			expect(fs.existsSync(fx.lane.worktreePath)).toBe(false);
+			const cleanupAdvisories = ensureAgentSession(
+				fx.dispatch.parentSessionID,
+				'architect',
+				fx.lane.root,
+			).pendingAdvisoryMessages;
+			expect(
+				fs.existsSync(fx.lane.worktreePath),
+				cleanupAdvisories?.join('\n'),
+			).toBe(false);
 		},
 		RECOVERY_TEST_TIMEOUT_MS,
 	);
