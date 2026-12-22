@@ -5,10 +5,8 @@ import * as path from 'node:path';
 import {
 	_internals,
 	addTelemetryListener,
-	closeTelemetryForDirectory,
 	emit,
 	initTelemetry,
-	noteTelemetrySessionProject,
 	ROTATION_CHECK_INTERVAL,
 	resetTelemetryForTesting,
 	rotateTelemetryIfNeeded,
@@ -481,82 +479,6 @@ describe('emit rotation wiring — regression: rotateTelemetryIfNeeded was never
 			expect(content).toContain('after-rotate');
 		} finally {
 			_internals.rotateTelemetryIfNeeded = original;
-		}
-	});
-});
-
-describe('closeTelemetryForDirectory', () => {
-	test('closes stream, cleans session root mapping, and permits reopening', async () => {
-		const dir = getTempDir();
-		try {
-			initTelemetry(dir);
-			noteTelemetrySessionProject('ses-dispose-1', dir);
-			emit('heartbeat', { sessionId: 'ses-dispose-1' });
-			await sleep(50);
-
-			closeTelemetryForDirectory(dir);
-			emit('heartbeat', { sessionId: 'ses-dispose-1' });
-			await sleep(50);
-
-			const beforeReopen = fs.readFileSync(getTelemetryPath(dir), 'utf-8');
-			const countBefore = beforeReopen.trim().split('\n').filter(Boolean).length;
-			expect(countBefore).toBe(1);
-
-			initTelemetry(dir);
-			emit('heartbeat', { sessionId: 'ses-dispose-1' });
-			await sleep(50);
-
-			const afterReopen = fs.readFileSync(getTelemetryPath(dir), 'utf-8');
-			const countAfter = afterReopen.trim().split('\n').filter(Boolean).length;
-			expect(countAfter).toBe(2);
-		} finally {
-			resetTelemetryForTesting();
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test('ref-counts owner tokens so disposing one owner keeps shared stream open', async () => {
-		const dir = getTempDir();
-		try {
-			initTelemetry(dir, 'owner-1');
-			initTelemetry(dir, 'owner-2');
-
-			closeTelemetryForDirectory(dir, 'owner-1');
-			emit('heartbeat', { sessionId: 'ses-still-open' });
-			await sleep(50);
-
-			const midContent = fs.readFileSync(getTelemetryPath(dir), 'utf-8');
-			expect(midContent).toContain('ses-still-open');
-
-			closeTelemetryForDirectory(dir, 'owner-2');
-			emit('heartbeat', { sessionId: 'ses-after-final-close' });
-			await sleep(50);
-
-			const finalContent = fs.readFileSync(getTelemetryPath(dir), 'utf-8');
-			expect(finalContent).not.toContain('ses-after-final-close');
-		} finally {
-			resetTelemetryForTesting();
-			fs.rmSync(dir, { recursive: true, force: true });
-		}
-	});
-
-	test('disposing project A leaves project B open and promotes B to default', async () => {
-		const dirA = getTempDir();
-		const dirB = getTempDir();
-		try {
-			initTelemetry(dirB, 'b-1');
-			initTelemetry(dirA, 'a-1');
-
-			closeTelemetryForDirectory(dirA, 'a-1');
-			emit('heartbeat', { sessionId: 'ses-routes-to-b' });
-			await sleep(50);
-
-			const contentB = fs.readFileSync(getTelemetryPath(dirB), 'utf-8');
-			expect(contentB).toContain('ses-routes-to-b');
-		} finally {
-			resetTelemetryForTesting();
-			fs.rmSync(dirA, { recursive: true, force: true });
-			fs.rmSync(dirB, { recursive: true, force: true });
 		}
 	});
 });

@@ -273,6 +273,7 @@ let _disabled: boolean = false;
 // Used by /swarm status to render "Last activity: Xs ago".
 let _heartbeatTrackingActive = false;
 let _heartbeatListener: TelemetryListener | null = null;
+const _heartbeatOwners = new Set<string>();
 const heartbeatTimestamps = new Map<string, number>();
 
 function capHeartbeatMap(): void {
@@ -284,7 +285,10 @@ function capHeartbeatMap(): void {
 	}
 }
 
-export function startHeartbeatTracking(): void {
+export function startHeartbeatTracking(ownerToken?: string): void {
+	// Owners are recorded at the start call itself (not at dispose
+	// registration), so an instance still initializing keeps tracking alive.
+	if (ownerToken !== undefined) _heartbeatOwners.add(ownerToken);
 	if (_heartbeatTrackingActive) return;
 	_heartbeatTrackingActive = true;
 	// Track the listener reference so stopHeartbeatTracking can remove it.
@@ -305,7 +309,16 @@ export function getLastHeartbeat(sessionId: string): number | undefined {
 	return heartbeatTimestamps.get(sessionId);
 }
 
-export function stopHeartbeatTracking(): void {
+/**
+ * With `ownerToken`, release one owner and stop only when none remain.
+ * Without it, stop unconditionally.
+ */
+export function stopHeartbeatTracking(ownerToken?: string): void {
+	if (ownerToken !== undefined) {
+		_heartbeatOwners.delete(ownerToken);
+		if (_heartbeatOwners.size > 0) return;
+	}
+	_heartbeatOwners.clear();
 	_heartbeatTrackingActive = false;
 	// Remove the previously-registered listener to prevent accumulation on
 	// repeated start/stop cycles. _listeners.filter preserves the registration
@@ -319,6 +332,7 @@ export function stopHeartbeatTracking(): void {
 
 export function resetHeartbeatTrackingForTesting(): void {
 	_heartbeatTrackingActive = false;
+	_heartbeatOwners.clear();
 	heartbeatTimestamps.clear();
 	// Drain any heartbeat listener from _listeners so the next test starts
 	// from a clean slate. Without this, listener accumulation would skew
@@ -425,6 +439,13 @@ export function noteTelemetrySessionProject(
 	}
 }
 
+/**
+ * Roots whose last owner released them (bounded FIFO). Late events tagged
+ * with one are dropped instead of falling back to another project's stream.
+ */
+const _closedRoots = new Set<string>();
+const MAX_TELEMETRY_CLOSED_ROOTS = 64;
+
 /** Sync the legacy module vars with the default entry's current state. */
 function syncDefaultVars(entry: TelemetryProjectStreamEntry | null): void {
 	_defaultEntry = entry;
@@ -458,6 +479,7 @@ function resolveStreamEntry(
 		if (key !== '') {
 			const byDirectory = _projectStreams.get(key);
 			if (byDirectory) return byDirectory;
+			if (_closedRoots.has(key)) return null;
 		}
 	}
 	const sessionId = data.sessionId;
@@ -466,6 +488,7 @@ function resolveStreamEntry(
 		if (rootKey) {
 			const bySession = _projectStreams.get(rootKey);
 			if (bySession) return bySession;
+			if (_closedRoots.has(rootKey)) return null;
 		}
 	}
 	return _defaultEntry;
@@ -476,7 +499,9 @@ function evictOverflowProjectStreams(): void {
 	while (_projectStreams.size > MAX_TELEMETRY_PROJECT_STREAMS) {
 		let evicted: TelemetryProjectStreamEntry | undefined;
 		for (const entry of _projectStreams.values()) {
-			if (entry === _defaultEntry) continue;
+			// A stream with a live owner is never evicted; the overflow is then
+			// bounded by the number of live plugin instances.
+			if (entry === _defaultEntry || entry.owners.size > 0) continue;
 			evicted = entry;
 			break;
 		}
@@ -509,20 +534,23 @@ export function resetTelemetryForTesting(): void {
 	}
 	_projectStreams.clear();
 	_sessionProjectRoots.clear();
+	_closedRoots.clear();
 	_defaultEntry = null;
 }
 
 /**
  * Release a plugin instance's ownership of `projectDirectory`'s telemetry
- * stream and end the underlying WriteStream once no live owner remains.
+ * stream and end the underlying WriteStream once no live owner remains. A token
+ * that does not own the stream releases nothing.
  *
- * When `ownerToken` is omitted, the stream is closed unconditionally.
  * If the closed entry held `_defaultEntry`, the most recently inserted
- * remaining entry (or `null`) becomes the new default.
+ * remaining entry (or `null`) becomes the new default. Later events tagged with
+ * the closed root (by directory or session) are dropped until it is
+ * initialized again.
  */
 export function closeTelemetryForDirectory(
 	projectDirectory: string,
-	ownerToken?: string,
+	ownerToken: string,
 ): void {
 	if (isBlankDirectory(projectDirectory)) {
 		return;
@@ -534,20 +562,20 @@ export function closeTelemetryForDirectory(
 		return;
 	}
 	const entry = _projectStreams.get(key);
-	if (entry === undefined) {
+	if (entry === undefined || !entry.owners.delete(ownerToken)) {
 		return;
 	}
-	if (ownerToken !== undefined) {
-		entry.owners.delete(ownerToken);
-		if (entry.owners.size > 0) {
-			return;
-		}
+	if (entry.owners.size > 0) {
+		return;
 	}
 	_projectStreams.delete(key);
-	for (const [sessionId, rootKey] of _sessionProjectRoots) {
-		if (rootKey === key) {
-			_sessionProjectRoots.delete(sessionId);
-		}
+	// Session mappings are kept (bounded) so late session events resolve to the
+	// closed root and are dropped.
+	_closedRoots.add(key);
+	while (_closedRoots.size > MAX_TELEMETRY_CLOSED_ROOTS) {
+		const oldest = _closedRoots.values().next().value;
+		if (oldest === undefined) break;
+		_closedRoots.delete(oldest);
 	}
 	const stream = entry.stream;
 	entry.stream = null;
@@ -600,16 +628,16 @@ export function closeTelemetryForDirectory(
  * (logged non-fatally, no re-home) — events keep flowing to the previous
  * directory until a later successful init.
  *
- * OWNERSHIP CONTRACT (last-init-wins): the newest successful initTelemetry
- * call owns THE single live stream for the whole process. In a
- * multi-project process, a project initialized earlier SHARES the latest
- * stream until it re-initializes; per-event project routing is out of scope
- * — the issue #2472 obligation is directory-CHANGE detection, not per-event
- * fan-out. Same-directory detection uses canonical project-root identity
- * (`sameProjectRoot`), so Windows case differences and symlink/junction
- * spellings of one root do not churn the stream.
+ * ROUTING AND OWNERSHIP: each project root has its own stream. The last
+ * initialized root is the default for events that carry neither a known
+ * directory nor a known session. Every `ownerToken` passed for a root owns its
+ * stream until released through `closeTelemetryForDirectory`. Same-directory
+ * detection uses canonical project-root identity (`sameProjectRoot`), so
+ * Windows case differences and symlink/junction spellings of one root do not
+ * churn the stream.
  *
  * @param projectDirectory - Absolute path to the project root (blank: no-op)
+ * @param ownerToken - Plugin instance token that holds the stream open
  */
 export function initTelemetry(
 	projectDirectory: string,
@@ -617,6 +645,11 @@ export function initTelemetry(
 ): void {
 	if (_disabled || isBlankDirectory(projectDirectory)) {
 		return; // #3165 B: a blank root would put .swarm/ under the cwd
+	}
+	try {
+		_closedRoots.delete(canonicalRootKey(projectDirectory));
+	} catch {
+		// unresolvable root: nothing to reopen
 	}
 	if (
 		_writeStream !== null &&
@@ -1733,6 +1766,8 @@ export const _internals: {
 	rotateTelemetryIfNeeded: typeof rotateTelemetryIfNeeded;
 	flushAndDrainTelemetry: typeof flushAndDrainTelemetry;
 	heartbeatListenerCount: () => number;
+	listenerCount: () => number;
+	streamForRoot: (root: string) => ReturnType<typeof createWriteStream> | null;
 	createObservation: typeof createObservation;
 	toLegacyTelemetryLine: typeof toLegacyTelemetryLine;
 	canonicalLineContent: typeof canonicalLineContent;
@@ -1742,6 +1777,9 @@ export const _internals: {
 	rotateTelemetryIfNeeded,
 	flushAndDrainTelemetry,
 	heartbeatListenerCount: () => (_heartbeatListener !== null ? 1 : 0),
+	listenerCount: () => _listeners.length,
+	streamForRoot: (root) =>
+		_projectStreams.get(canonicalRootKey(root))?.stream ?? null,
 	createObservation,
 	toLegacyTelemetryLine,
 	canonicalLineContent,

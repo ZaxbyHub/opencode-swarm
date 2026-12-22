@@ -1,0 +1,13 @@
+## Release telemetry resources on plugin dispose
+
+A disposed plugin instance now releases its `.swarm/telemetry.jsonl` stream,
+OTLP exporter registration, SQLite observability sink binding and heartbeat
+tracking. Long-running `opencode serve` processes no longer accumulate open
+telemetry descriptors across location reloads.
+
+Ownership is per plugin instance: a resource shared with a live instance stays
+open, and the exporter or sink returns to a surviving registration. A failed
+initialization releases what it had acquired. Events emitted late for a released
+project are dropped instead of being written into another project's file, and a
+dispose or re-registration during an export flush no longer re-sends accepted
+spans or ships one project's spool to another project's collector.

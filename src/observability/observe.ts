@@ -123,7 +123,7 @@ export function initObservability(input: InitObservabilityInput): void {
 		//
 		// SCOPE, stated honestly. Both branches run only when the caller SUPPLIES
 		// `cohortLabel` / `worktreeId`. The sole production caller
-		// (`src/index.ts:732-744`) passes `directory` and `provenance` only, so
+		// (`src/index.ts:738-750`) passes `directory` and `provenance` only, so
 		// `cohortRef` and `worktreeRef` are `undefined` in every real run today.
 		// AC3 is therefore asserted at unit level against this API
 		// (tests/unit/observability/identity-isolation.test.ts), not against a
@@ -263,7 +263,7 @@ function buildFallbackObservation(
  * `BigInt` payload, not on an unknown kind, not on `null` or `undefined` data.
  * It never calls `JSON.stringify`, never clones, and never deep-traverses
  * `data` — `src/telemetry.test.ts:137-162` emits exactly those payloads and
- * asserts `emit()` does not throw, and `src/telemetry.ts:276` documents the
+ * asserts `emit()` does not throw, and `src/telemetry.ts:277` documents the
  * never-throw guarantee. If anything inside fails, a minimal valid event is
  * returned carrying `relationshipViolations: ['observation_build_failed']`.
  *

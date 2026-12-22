@@ -20,7 +20,6 @@ import {
 } from '../../../src/observability/otel-mapping.js';
 import {
 	buildOtlpSpan,
-	disposeOtlpExporter,
 	flushOtlpExporterForTesting,
 	isOtlpExporterActive,
 	OTLP_EXPORT_SPOOL_DIR,
@@ -347,25 +346,4 @@ describe('transport happy path (real loopback collector)', () => {
 		expect(health?.spoolRecords).toBe(0);
 		expect(health?.dropped['partial_rejected'] ?? 0).toBe(2);
 	}, 20_000);
-});
-
-describe('disposeOtlpExporter', () => {
-	test('disposes exporter for the owning directory and clears active state', () => {
-		const dir = freshProjectDir();
-		registerOtlpExporter(dir, testExportConfig('http://127.0.0.1:9'));
-		expect(isOtlpExporterActive()).toBe(true);
-		disposeOtlpExporter(dir);
-		expect(isOtlpExporterActive()).toBe(false);
-	});
-
-	test('ignores dispose calls from a different directory', () => {
-		const ownerDir = freshProjectDir();
-		const otherDir = freshProjectDir();
-		registerOtlpExporter(ownerDir, testExportConfig('http://127.0.0.1:9'));
-		expect(isOtlpExporterActive()).toBe(true);
-		disposeOtlpExporter(otherDir);
-		expect(isOtlpExporterActive()).toBe(true);
-		disposeOtlpExporter(ownerDir);
-		expect(isOtlpExporterActive()).toBe(false);
-	});
 });

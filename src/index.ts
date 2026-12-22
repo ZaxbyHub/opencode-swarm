@@ -105,7 +105,10 @@ import {
 	type DashboardHandle,
 } from './dashboard/index.js';
 import { closeGroupCommitWriter } from './db/group-commit-writer.js';
-import { registerObservabilityEventSink } from './db/observability-event-store.js';
+import {
+	disposeObservabilityEventSink,
+	registerObservabilityEventSink,
+} from './db/observability-event-store.js';
 import { closeProjectDb } from './db/project-db.js';
 import {
 	armDispatchIdentity,
@@ -1055,8 +1058,13 @@ const runServerInit = async (ctx: Parameters<Plugin>[0]) => {
 	// opens the startup advisory window and resets per-boot contract state.
 	beginStartupServerInterval();
 	const postResolutionTasks: PostResolutionTask[] = [];
+	const initFailureReleases: Array<() => void> = [];
 	try {
-		const hooks = await initializeOpenCodeSwarm(ctx, postResolutionTasks);
+		const hooks = await initializeOpenCodeSwarm(
+			ctx,
+			postResolutionTasks,
+			initFailureReleases,
+		);
 		schedulePostResolutionTasksForInit(postResolutionTasks);
 		// Contract emission happens after the queue is scheduled (so the
 		// settle-interval origin precedes resolution) and before the manifest
@@ -1064,6 +1072,8 @@ const runServerInit = async (ctx: Parameters<Plugin>[0]) => {
 		endStartupServerInterval();
 		return hooks;
 	} catch (err) {
+		// No dispose handle will ever exist: release what init acquired.
+		for (const release of initFailureReleases) release();
 		// OpenCode's plugin loader silently drops plugins whose entry rejects,
 		// leaving the user staring at "in plugins" with no commands/agents and no
 		// visible error (issue #675). Surface init failures to stderr so the real
@@ -1388,6 +1398,7 @@ function writeBootstrapRootRedirectRecord(
 async function initializeOpenCodeSwarm(
 	ctx: Parameters<Plugin>[0],
 	postResolutionTasks: PostResolutionTask[],
+	initFailureReleases: Array<() => void>,
 ) {
 	// Issue #2236 RC3 item 3: the running plugin version was never logged at
 	// startup, so a user hitting a stale-cache/behavior-mismatch issue had no
@@ -1732,10 +1743,40 @@ async function initializeOpenCodeSwarm(
 	// never opens the DB, and never throws — safe on the init path.
 	const instanceExitCleanupToken = `${bootstrapRoot}#${++instanceExitCleanupCounter}`;
 	if (bootstrapStateWritesEnabled) {
-		registerObservabilityEventSink(bootstrapRoot);
+		registerObservabilityEventSink(bootstrapRoot, instanceExitCleanupToken);
 		initTelemetry(bootstrapRoot, instanceExitCleanupToken);
 	}
-	startHeartbeatTracking();
+	startHeartbeatTracking(instanceExitCleanupToken);
+	// Everything acquired above (and by the OTLP registration below) is owned by
+	// this instance's token; dispose and a failed init release it the same way.
+	const releaseInstanceObservability = (): void => {
+		const steps: Array<[string, () => void]> = [
+			['OTLP exporter', () => disposeOtlpExporter(instanceExitCleanupToken)],
+			[
+				'observability sink',
+				() => disposeObservabilityEventSink(instanceExitCleanupToken),
+			],
+			[
+				'telemetry stream',
+				() =>
+					closeTelemetryForDirectory(bootstrapRoot, instanceExitCleanupToken),
+			],
+			[
+				'heartbeat tracking',
+				() => stopHeartbeatTracking(instanceExitCleanupToken),
+			],
+		];
+		for (const [name, step] of steps) {
+			try {
+				step();
+			} catch (err) {
+				log(`dispose ${name} failed (non-fatal)`, {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	};
+	initFailureReleases.push(releaseInstanceObservability);
 
 	// #2485: opt-in remote OTLP/OpenInference export. Registration is O(1)
 	// (one listener push + one unref'd interval), never throws, and its only
@@ -1745,7 +1786,11 @@ async function initializeOpenCodeSwarm(
 	// `.swarm/otlp-export/` directory is created.
 	const otlpExportConfig = config.observability?.export;
 	if (otlpExportConfig !== undefined && bootstrapStateWritesEnabled) {
-		registerOtlpExporter(bootstrapRoot, otlpExportConfig);
+		registerOtlpExporter(
+			bootstrapRoot,
+			otlpExportConfig,
+			instanceExitCleanupToken,
+		);
 		if (isOtlpExporterActive()) {
 			postResolutionTasks.push(() => {
 				// Post-resolution first flush (spool replay after restart).
@@ -4130,20 +4175,7 @@ async function initializeOpenCodeSwarm(
 			// Remove THIS instance's registration; when the registry empties,
 			// remove the shared process listeners so repeated init/dispose
 			// cycles cannot accumulate them.
-			try {
-				disposeOtlpExporter(bootstrapRoot);
-			} catch (err) {
-				log('dispose OTLP exporter failed (non-fatal)', {
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
-			try {
-				closeTelemetryForDirectory(bootstrapRoot, instanceExitCleanupToken);
-			} catch (err) {
-				log('dispose telemetry stream failed (non-fatal)', {
-					error: err instanceof Error ? err.message : String(err),
-				});
-			}
+			releaseInstanceObservability();
 			instanceExitCleanups.delete(instanceExitCleanupToken);
 			if (instanceExitCleanups.size === 0 && processExitCleanupRegistered) {
 				process.off('exit', runInstanceExitCleanups);
@@ -4152,9 +4184,6 @@ async function initializeOpenCodeSwarm(
 				}
 				processSignalCleanupHandlers = [];
 				processExitCleanupRegistered = false;
-			}
-			if (instanceExitCleanups.size === 0) {
-				stopHeartbeatTracking();
 			}
 			// Scoped provider eviction (issue #2472 W9): force-close only THIS
 			// project's pooled memory provider handles via evictAndClose. Never

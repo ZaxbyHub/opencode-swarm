@@ -1,0 +1,135 @@
+/** Ownership, release and late-event routing of per-root telemetry streams. */
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+	_internals,
+	closeTelemetryForDirectory,
+	emit,
+	initTelemetry,
+	noteTelemetrySessionProject,
+	resetTelemetryForTesting,
+	startHeartbeatTracking,
+	stopHeartbeatTracking,
+} from '../../../src/telemetry';
+import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
+import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+
+let dirs: string[] = [];
+
+function freshDir(): string {
+	const dir = canonicalMkdtemp('close-telemetry-');
+	dirs.push(dir);
+	return dir;
+}
+
+/** End the stream and wait for its bytes to land. */
+async function drain(stream: NodeJS.WritableStream | null): Promise<void> {
+	if (stream === null) return;
+	await new Promise<void>((resolve) => stream.end(() => resolve()));
+}
+
+function lines(dir: string): string {
+	const file = join(dir, '.swarm', 'telemetry.jsonl');
+	return existsSync(file) ? readFileSync(file, 'utf8') : '';
+}
+
+beforeEach(() => {
+	resetTelemetryForTesting();
+});
+
+afterEach(() => {
+	resetTelemetryForTesting();
+	for (const dir of dirs) safeRmRecursive(dir);
+	dirs = [];
+});
+
+describe('closeTelemetryForDirectory', () => {
+	test('ends the stream only when the last owner releases it', () => {
+		const dir = freshDir();
+		initTelemetry(dir, 'a');
+		initTelemetry(dir, 'b');
+		const stream = _internals.streamForRoot(dir);
+
+		closeTelemetryForDirectory(dir, 'a');
+		expect(stream?.writableEnded).toBe(false);
+		closeTelemetryForDirectory(dir, 'b');
+		expect(stream?.writableEnded).toBe(true);
+		expect(_internals.streamForRoot(dir)).toBeNull();
+	});
+
+	test('a token that owns nothing releases nothing', () => {
+		const dir = freshDir();
+		initTelemetry(dir, 'a');
+		closeTelemetryForDirectory(dir, 'stranger');
+		expect(_internals.streamForRoot(dir)?.writableEnded).toBe(false);
+	});
+
+	test('an owner added through parked-entry revival holds the stream', () => {
+		const dirA = freshDir();
+		const dirB = freshDir();
+		initTelemetry(dirA, 'a1');
+		initTelemetry(dirB, 'b1');
+		initTelemetry(dirA, 'a2');
+		closeTelemetryForDirectory(dirA, 'a1');
+		expect(_internals.streamForRoot(dirA)?.writableEnded).toBe(false);
+	});
+
+	test('late events of a closed root are dropped, not misfiled', async () => {
+		const closed = freshDir();
+		const open = freshDir();
+		initTelemetry(closed, 'c');
+		noteTelemetrySessionProject('session-closed', closed);
+		initTelemetry(open, 'o');
+		closeTelemetryForDirectory(closed, 'c');
+
+		emit('heartbeat', { sessionId: 'x', directory: closed, mark: 'by-dir' });
+		emit('heartbeat', { sessionId: 'session-closed', mark: 'by-session' });
+		emit('heartbeat', { sessionId: 'y', mark: 'default' });
+		await drain(_internals.streamForRoot(open));
+
+		expect(lines(open)).toContain('default');
+		expect(lines(open)).not.toContain('by-dir');
+		expect(lines(open)).not.toContain('by-session');
+	});
+
+	test('re-initializing a closed root routes its events again', async () => {
+		const dir = freshDir();
+		initTelemetry(dir, 'a');
+		closeTelemetryForDirectory(dir, 'a');
+		initTelemetry(dir, 'b');
+		emit('heartbeat', { sessionId: 's', directory: dir, mark: 'reopened' });
+		await drain(_internals.streamForRoot(dir));
+		expect(lines(dir)).toContain('reopened');
+	});
+
+	test('closing the default root promotes a remaining one', async () => {
+		const dirA = freshDir();
+		const dirB = freshDir();
+		initTelemetry(dirB, 'b');
+		initTelemetry(dirA, 'a');
+		closeTelemetryForDirectory(dirA, 'a');
+		emit('heartbeat', { sessionId: 's', mark: 'promoted' });
+		await drain(_internals.streamForRoot(dirB));
+		expect(lines(dirB)).toContain('promoted');
+	});
+
+	test('overflow eviction never ends a stream that has a live owner', () => {
+		const first = freshDir();
+		initTelemetry(first, 'first');
+		const stream = _internals.streamForRoot(first);
+		for (let i = 0; i < 10; i++) initTelemetry(freshDir(), `t${i}`);
+		expect(stream?.writableEnded).toBe(false);
+	});
+});
+
+describe('heartbeat tracking ownership', () => {
+	test('stays registered until the last owner stops it', () => {
+		startHeartbeatTracking('a');
+		startHeartbeatTracking('b');
+		stopHeartbeatTracking('a');
+		expect(_internals.heartbeatListenerCount()).toBe(1);
+		stopHeartbeatTracking('b');
+		expect(_internals.heartbeatListenerCount()).toBe(0);
+	});
+});
