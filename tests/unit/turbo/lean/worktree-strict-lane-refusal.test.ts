@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	_internals,
@@ -8,6 +7,7 @@ import {
 } from '../../../../src/turbo/lean/worktree';
 import type { BunCompatSubprocess } from '../../../../src/utils/bun-compat';
 import * as artifactAdmission from '../../../helpers/artifact-admission-stub';
+import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const branch = 'swarm-lane/ses_strict/lane-1';
 const originalSpawn = _internals.bunSpawn;
@@ -34,7 +34,7 @@ describe('Lean worktree provisioning preserves occupied lanes', () => {
 	let commands: string[][];
 
 	beforeEach(() => {
-		scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'swarm-lean-strict-'));
+		scratch = canonicalMkdtemp('swarm-lean-strict-');
 		directory = path.join(scratch, 'repo');
 		worktreeDir = path.join(scratch, 'worktrees');
 		fs.mkdirSync(directory);
