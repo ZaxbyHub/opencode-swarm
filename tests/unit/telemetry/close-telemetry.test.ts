@@ -162,6 +162,47 @@ describe('closeTelemetryForDirectory', () => {
 	});
 });
 
+describe('eviction and closed-mark edge cases', () => {
+	const many = () => Array.from({ length: 8 }, () => freshDir());
+
+	test('a stranger token cannot close an ownerless stream', () => {
+		const dir = freshDir();
+		initTelemetry(dir);
+		closeTelemetryForDirectory(dir, 'stranger');
+		expect(_internals.streamForRoot(dir)?.writableEnded).toBe(false);
+	});
+
+	test('re-initializing clears the closed mark', async () => {
+		const dir = freshDir();
+		initTelemetry(dir, 'a');
+		closeTelemetryForDirectory(dir, 'a');
+		initTelemetry(dir);
+		const roots = many();
+		roots.forEach((r, i) => initTelemetry(r, `t${i}`));
+		expect(_internals.streamForRoot(dir)).toBeNull();
+		emit('heartbeat', { sessionId: 's', directory: dir, mark: 'fallback' });
+		await drain(_internals.streamForRoot(roots[7]));
+		expect(lines(roots[7])).toContain('fallback');
+	});
+
+	test('the oldest owned stream is the one evicted and ended', () => {
+		const roots = many();
+		roots.forEach((r, i) => initTelemetry(r, `t${i}`));
+		const oldest = _internals.streamForRoot(roots[0]);
+		initTelemetry(freshDir(), 'ninth');
+		expect(oldest?.writableEnded).toBe(true);
+		expect(_internals.streamForRoot(roots[0])).toBeNull();
+		expect(_internals.streamForRoot(roots[7])).not.toBeNull();
+	});
+
+	test('a new ownerless default is never the eviction victim', () => {
+		many().forEach((r, i) => initTelemetry(r, `t${i}`));
+		const newest = freshDir();
+		initTelemetry(newest);
+		expect(_internals.streamForRoot(newest)).not.toBeNull();
+	});
+});
+
 describe('heartbeat tracking ownership', () => {
 	test('stays registered until the last owner stops it', () => {
 		startHeartbeatTracking('a');

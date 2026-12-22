@@ -7,6 +7,7 @@ import {
 	registerObservabilityEventSink,
 	resetObservabilityEventSinkForTesting,
 } from '../../../src/db/observability-event-store.js';
+import { closeProjectDb, getProjectDb } from '../../../src/db/project-db.js';
 import {
 	disposeOtlpExporter,
 	flushOtlpExporterForTesting,
@@ -256,6 +257,82 @@ describe('a flush cycle whose registration ends mid-request', () => {
 			await first.close();
 		}
 	}, 20_000);
+});
+
+describe('ownership edge cases', () => {
+	test('counters of an accepted batch survive a same-directory re-bind', async () => {
+		const stub = await startStubCollector({ delayMs: 200 });
+		try {
+			const dir = freshProjectDir();
+			initTelemetry(dir, 'a');
+			registerOtlpExporter(dir, testExportConfig(stub.url), 'a');
+			emitDelegation();
+			const flush = flushOtlpExporterForTesting(dir);
+			while (stub.requests.length === 0) await Bun.sleep(5);
+			registerOtlpExporter(dir, testExportConfig(DEAD), 'b');
+			await flush;
+			expect(readOtlpExporterHealth(dir)?.exported).toBe(1);
+		} finally {
+			await stub.close();
+		}
+	}, 20_000);
+
+	test('disposing a non-holder does not rebind the slot', () => {
+		const dir = freshProjectDir();
+		registerOtlpExporter(dir, testExportConfig(DEAD), 'a');
+		registerOtlpExporter(dir, testExportConfig(DEAD), 'b');
+		const cleared = spyOn(globalThis, 'clearInterval');
+		try {
+			disposeOtlpExporter('a');
+			expect(cleared).not.toHaveBeenCalled();
+		} finally {
+			cleared.mockRestore();
+		}
+	});
+
+	test('re-registration moves an owner to the front of the handover order', () => {
+		const [a, b, c] = [freshProjectDir(), freshProjectDir(), freshProjectDir()];
+		initTelemetry(a, 'a');
+		registerOtlpExporter(a, testExportConfig(DEAD), 'a');
+		registerOtlpExporter(b, testExportConfig(DEAD), 'b');
+		registerOtlpExporter(a, testExportConfig(DEAD), 'a');
+		registerOtlpExporter(c, testExportConfig(DEAD), 'c');
+		disposeOtlpExporter('c');
+		emitDelegation();
+		expect(spool(a)).toHaveLength(1);
+		expect(spool(b)).toHaveLength(0);
+	});
+
+	test('a re-bind persists the outgoing counters', () => {
+		const dir = freshProjectDir();
+		initTelemetry(dir, 'a');
+		registerOtlpExporter(dir, testExportConfig(DEAD), 'a');
+		emitDelegation();
+		registerOtlpExporter(freshProjectDir(), testExportConfig(DEAD), 'b');
+		expect(readOtlpExporterHealth(dir)?.accepted).toBe(1);
+	});
+
+	test('a non-holder dispose leaves an untokened sink bound', () => {
+		const before = _internals.listenerCount();
+		registerObservabilityEventSink(freshProjectDir());
+		disposeObservabilityEventSink('nobody');
+		expect(_internals.listenerCount()).toBe(before + 1);
+	});
+
+	test('releasing the sink commits the pending events of its project', () => {
+		const dir = freshProjectDir();
+		initTelemetry(dir, 'a');
+		registerObservabilityEventSink(dir, 'a');
+		emitDelegation();
+		disposeObservabilityEventSink('a');
+		closeProjectDb(dir);
+		const db = getProjectDb(dir);
+		const row = db
+			.query('SELECT COUNT(*) AS n FROM observability_event')
+			.get() as { n: number };
+		closeProjectDb(dir);
+		expect(row.n).toBe(1);
+	});
 });
 
 describe('disposeObservabilityEventSink', () => {

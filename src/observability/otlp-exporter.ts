@@ -524,7 +524,7 @@ async function postBatch(
 	cfg: OtlpExportConfig,
 	url: string,
 	batch: Array<Record<string, unknown>>,
-	state: PersistedState,
+	counters: () => PersistedState,
 ): Promise<{
 	ok: boolean;
 	category: string | null;
@@ -604,8 +604,9 @@ async function postBatch(
 					};
 					const rejected = Number(parsed.partialSuccess?.rejectedSpans ?? 0);
 					if (rejected > 0) {
-						state.dropped.partial_rejected =
-							(state.dropped.partial_rejected ?? 0) + rejected;
+						const { dropped } = counters();
+						dropped.partial_rejected =
+							(dropped.partial_rejected ?? 0) + rejected;
 					}
 				}
 			} catch {
@@ -652,12 +653,10 @@ async function runFlushCycle(): Promise<void> {
 	const directory = _directory;
 	const state = _state;
 	const cfg = _config;
-	// A stale cycle must not overwrite the counters of a newer binding of the
-	// same directory.
-	const persist = (): void => {
-		if (_latestState.get(directory) !== state) return;
-		persistState(directory, state);
-	};
+	// Counters are booked on the newest binding of this directory, so a handover
+	// mid-request neither loses them nor overwrites newer ones.
+	const counters = (): PersistedState => _latestState.get(directory) ?? state;
+	const persist = (): void => persistState(directory, counters());
 	const url = endpointUrl(cfg);
 	if (url === null) return;
 	const now = _internals.now();
@@ -686,7 +685,7 @@ async function runFlushCycle(): Promise<void> {
 			try {
 				const parsed = JSON.parse(line) as SpoolRecord;
 				if (nowMs - parsed.t > cfg.spoolMaxAgeMs) {
-					noteDrop('spool_age', state);
+					noteDrop('spool_age', counters());
 					agedIds.add(parsed.id);
 					continue;
 				}
@@ -695,14 +694,14 @@ async function runFlushCycle(): Promise<void> {
 					span: parsed.r as Record<string, unknown>,
 				});
 			} catch {
-				noteDrop('spool_corrupt', state);
+				noteDrop('spool_corrupt', counters());
 			}
 		}
 		if (records.length === 0) {
 			// Everything scanned was aged (or corrupt): reclaim the aged
 			// lines before returning so the spool actually drains.
 			if (agedIds.size > 0) {
-				removeSpoolRecords(directory, agedIds, state);
+				removeSpoolRecords(directory, agedIds, counters());
 			}
 			persist();
 			return;
@@ -714,22 +713,22 @@ async function runFlushCycle(): Promise<void> {
 		for (let attempt = 0; attempt <= cfg.maxRetries; attempt++) {
 			if (attempt > 0) {
 				if (_state !== state) break;
-				state.retried += 1;
+				counters().retried += 1;
 			}
-			const result = await postBatch(cfg, url, batch, state);
+			const result = await postBatch(cfg, url, batch, counters);
 			if (result.ok) {
 				// Success bookkeeping ONLY on an accepted batch: a terminally
 				// rejected batch (below) is a drop, not an export.
-				state.exported += batch.length;
-				state.consecutiveFailures = 0;
-				state.circuitOpenAt = null;
-				state.lastSuccessAt = new Date().toISOString();
+				counters().exported += batch.length;
+				counters().consecutiveFailures = 0;
+				counters().circuitOpenAt = null;
+				counters().lastSuccessAt = new Date().toISOString();
 				outcome = 'ok';
 				break;
 			}
 			if (result.category === 'rejected_permanent') {
 				for (let d = 0; d < batch.length; d++)
-					noteDrop('rejected_permanent', state);
+					noteDrop('rejected_permanent', counters());
 				outcome = 'terminal'; // terminally dropped, not re-sent
 				// Leave consecutiveFailures/circuit state untouched: a 4xx is
 				// not a transient failure, but it must not clear an open
@@ -748,19 +747,20 @@ async function runFlushCycle(): Promise<void> {
 			// appended (or cap-dropped) by the listener during the network
 			// await above, silently losing unshipped records.
 			for (const aged of agedIds) batchIds.add(aged);
-			removeSpoolRecords(directory, batchIds, state);
+			removeSpoolRecords(directory, batchIds, counters());
 			continue;
 		}
 		// Disposed or re-bound mid-retry: leave the batch spooled for replay.
 		if (_state !== state) break;
 		// Transient failure exhausted the retry budget: keep the batch
 		// spooled (restart replay), open/extend the circuit, back off.
-		state.consecutiveFailures += 1;
-		if (state.consecutiveFailures >= cfg.circuitThreshold) {
-			state.circuitOpenAt = _internals.now();
+		counters().consecutiveFailures += 1;
+		if (counters().consecutiveFailures >= cfg.circuitThreshold) {
+			counters().circuitOpenAt = _internals.now();
 		}
-		state.nextAttemptAt = _internals.now() + backoffMs(cfg, cfg.maxRetries);
-		noteDrop('flush_failed', state);
+		counters().nextAttemptAt =
+			_internals.now() + backoffMs(cfg, cfg.maxRetries);
+		noteDrop('flush_failed', counters());
 		persist();
 		return;
 	}

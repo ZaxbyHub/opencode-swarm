@@ -1538,7 +1538,7 @@ function observeStoreHealthEvent(
 	if (!store) return;
 	// Five of the six store-health kinds emit `*_count`-suffixed payload keys;
 	// `skill_usage_health` (issue #2038) emits unsuffixed `corrupt` / `dropped`
-	// / `accepted` (src/telemetry.ts:1115-1128). Read both shapes — the alarm
+	// / `accepted` (src/telemetry.ts:1117-1130). Read both shapes — the alarm
 	// must not be structurally silent for the skill-usage store (review F1).
 	const corrupt = Math.max(toCount(data.corrupt_count), toCount(data.corrupt));
 	const dropped = Math.max(

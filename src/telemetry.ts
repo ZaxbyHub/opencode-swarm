@@ -630,8 +630,9 @@ export function closeTelemetryForDirectory(
  * telemetry state stays disabled.
  *
  * No-drop ordering + fail-open ownership retention (PR #2588, review finding
- * 6 / PRR-019): the NEW stream is created and published FIRST, and only then
- * is the old stream flushed/closed best-effort. The previous
+ * 6 / PRR-019): the NEW stream is created and published FIRST, and the previous
+ * default is parked, not ended; a stream ends only when its last owner releases
+ * it or the stream cap evicts it. The earlier
  * close-then-create order nulled `_writeStream` before the replacement
  * existed, so any emit racing the re-home was dropped by the
  * `_writeStream === null` guard, and a new-stream creation FAILURE took the
@@ -646,7 +647,8 @@ export function closeTelemetryForDirectory(
  * stream until released through `closeTelemetryForDirectory`. Same-directory
  * detection uses canonical project-root identity (`sameProjectRoot`), so
  * Windows case differences and symlink/junction spellings of one root do not
- * churn the stream.
+ * churn the stream. Past the stream cap the oldest non-default stream is ended
+ * (ownerless first) and, if it had owners, its later events are dropped.
  *
  * @param projectDirectory - Absolute path to the project root (blank: no-op)
  * @param ownerToken - Plugin instance token that holds the stream open
