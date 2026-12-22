@@ -2,7 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readSync, renameSync, r
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 const maxBytes = 2 * 1024 * 1024;
 
@@ -61,13 +61,191 @@ function expectPatternIsPortable(pattern) {
 	return !/\[\[:|\(\?=|\(\?!|\(\?<[=!]/.test(pattern);
 }
 
+// Only files Bun itself would run as tests can be probed; shell drivers, data
+// inputs and helper modules frozen with a check carry no Bun assertion to rank.
+const BUN_TEST_FILE = /(\.|_)(test|spec)\.[cm]?[jt]sx?$/;
+
+// Blank out comments, string, template-text and regex literal contents (newlines
+// and length preserved) so bracket matching only sees real code.
+function maskLiterals(source) {
+	const out = source.split('');
+	const blank = (from, to) => {
+		for (let i = from; i < to; i += 1) if (out[i] !== '\n') out[i] = ' ';
+	};
+	// Offset of the closing delimiter on the same line, or -1.
+	const closing = (from, delimiter, isRegex) => {
+		let inClass = false;
+		for (let i = from; i < source.length && source[i] !== '\n'; i += 1) {
+			if (source[i] === '\\') i += 1;
+			else if (isRegex && source[i] === '[') inClass = true;
+			else if (isRegex && source[i] === ']') inClass = false;
+			else if (source[i] === delimiter && !inClass) return i;
+		}
+		return -1;
+	};
+	const template = (from) => {
+		let text = from;
+		for (let i = from; i < source.length; i += 1) {
+			if (source[i] === '\\') i += 1;
+			else if (source[i] === '`') {
+				blank(text, i);
+				return i;
+			} else if (source[i] === '$' && source[i + 1] === '{') {
+				blank(text, i);
+				i = code(i + 2, true);
+				text = i + 1;
+			}
+		}
+		return source.length;
+	};
+	// Scans code; inside `${...}` returns the offset of the closing brace.
+	const code = (from, inTemplate) => {
+		let last = '';
+		let braces = 0;
+		for (let i = from; i < source.length; i += 1) {
+			const c = source[i];
+			if (c === '/' && (source[i + 1] === '/' || source[i + 1] === '*')) {
+				const line = source[i + 1] === '/';
+				let end = source.indexOf(line ? '\n' : '*/', i + 2);
+				end = end < 0 ? source.length : end + (line ? 0 : 2);
+				blank(i, end);
+				i = end - 1;
+				continue;
+			}
+			if (c === '`') {
+				i = template(i + 1);
+				last = c;
+				continue;
+			}
+			const regex = c === '/' &&
+				(last === '' || '(,=:[!&|?{;+-*>~^%'.includes(last) || /\breturn\s*$/.test(source.slice(Math.max(0, i - 12), i)));
+			if (c === "'" || c === '"' || regex) {
+				const end = closing(i + 1, c, regex);
+				if (end >= 0) {
+					blank(i + 1, end);
+					i = end;
+					last = c;
+					continue;
+				}
+			}
+			if (c === '{') braces += 1;
+			else if (c === '}') {
+				if (inTemplate && braces === 0) return i;
+				braces -= 1;
+			}
+			if (!/\s/.test(c)) last = c;
+		}
+		return source.length;
+	};
+	code(0, false);
+	return out.join('');
+}
+
+// End offset (exclusive) of a call chain such as `expect(a).not.toBe(b)`.
+function chainEnd(code, from) {
+	let i = from;
+	let end = from;
+	while (i < code.length) {
+		const rest = code.slice(i);
+		const gap = /^\s*/.exec(rest)[0].length;
+		const next = code[i + gap];
+		if (next === '(' || next === '[') {
+			let depth = 0;
+			let j = i + gap;
+			for (; j < code.length; j += 1) {
+				if ('([{'.includes(code[j])) depth += 1;
+				else if (')]}'.includes(code[j])) depth -= 1;
+				if (depth === 0) break;
+			}
+			if (depth !== 0) return -1;
+			i = j + 1;
+			end = i;
+			continue;
+		}
+		if (next === '`') {
+			const close = code.indexOf('`', i + gap + 1);
+			if (close < 0) return -1;
+			i = close + 1;
+			end = i;
+			continue;
+		}
+		// Type arguments (`toBe<string>(...)`): a chain cut short here would leave
+		// invalid code behind, so anything unrecognised fails closed.
+		if (next === '<') {
+			let depth = 0;
+			let j = i + gap;
+			for (; j < code.length; j += 1) {
+				if (code[j] === '<') depth += 1;
+				else if (code[j] === '>' && code[j - 1] !== '=') depth -= 1;
+				if (depth === 0) break;
+			}
+			if (depth !== 0 || !/^\s*[(`]/.test(code.slice(j + 1))) return -1;
+			i = j + 1;
+			continue;
+		}
+		const member = /^\s*(\?\.|\.)\s*[A-Za-z_$][\w$]*/.exec(rest);
+		if (!member) break;
+		i += member[0].length;
+		end = i;
+	}
+	return end;
+}
+
+function callSpans(code, pattern) {
+	const spans = [];
+	for (const match of code.matchAll(pattern)) {
+		const start = match.index;
+		if (spans.length && start < spans.at(-1)[1]) continue;
+		const end = chainEnd(code, start + match[1].length);
+		if (end < 0) return null;
+		spans.push([start, end]);
+	}
+	return spans;
+}
+
+// Group assertions by enclosing test block. The last assertion of each block is
+// that block's target; every earlier one, and every assertion outside a test
+// block (helpers, hooks), is a premise.
+function rankAssertions(source) {
+	const code = maskLiterals(source);
+	const assertions = callSpans(code, /(?<![\w$.])(expect(?!\s*\.\s*(?:assertions|hasAssertions)\b)|assert)\b(?=\s*[.(])/g);
+	const blocks = [];
+	for (const match of code.matchAll(/(?<![\w$.])(test|it)\b(?=\s*[.(])/g)) {
+		const end = chainEnd(code, match.index + match[1].length);
+		if (end >= 0) blocks.push([match.index, end]);
+	}
+	if (!assertions) return null;
+	const targets = [];
+	const groups = [];
+	const inBlock = new Set();
+	for (const [start, end] of blocks) {
+		const own = assertions.filter((a) => a[0] > start && a[1] <= end);
+		if (!own.length) continue;
+		for (const a of own) inBlock.add(a);
+		targets.push(own.at(-1));
+		groups.push(own.slice(0, -1));
+	}
+	if (!targets.length) return null;
+	groups.push(assertions.filter((a) => !inBlock.has(a)));
+	return { targets, groups };
+}
+
+function withoutSpans(source, spans) {
+	let result = source;
+	for (const [start, end] of [...spans].sort((a, b) => b[0] - a[0])) {
+		const newlines = result.slice(start, end).replace(/[^\n]/g, '');
+		result = `${result.slice(0, start)}void 0${newlines}${result.slice(end)}`;
+	}
+	return result;
+}
+
 function expectSatisfiedBy(expectPattern, log) {
 	// Match with the replay's own matcher (grep -E) so the freeze gate and the replay
 	// cannot disagree about a pattern's semantics. Fail closed if grep is unavailable.
-	const file = join(tmpdir(), `freeze-gate-probe-${process.pid}-${Date.now()}.log`);
-	writeFileSync(file, log, 'utf8');
+	const file = join(tmpdir(), `freeze-gate-probe-${randomUUID()}.log`);
+	writeFileSync(file, log, { flag: 'wx' });
 	try {
-		const r = spawnSync('grep', ['-Eq', '--', expectPattern, file], { timeout: 10000 });
+		const r = spawnSync('grep', ['-Eq', '--', expectPattern, file], { timeout: 10000, windowsHide: true });
 		if (r.error) throw new Error(`grep unavailable for the freeze gate: ${r.error.message}`);
 		return r.status === 0;
 	} finally {
@@ -79,191 +257,191 @@ function expectSatisfiedBy(expectPattern, log) {
 	}
 }
 
-function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot, baseCommit) {
-	if (!repoRoot || expectPattern === '-' || !expectPattern) return;
+// A signal cannot be handled while spawnSync blocks, so the gate records it,
+// yields between probes, cleans up and then re-raises it. Outside the gate the
+// default disposition applies.
+const SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'];
+let interrupted = null;
+const recordSignal = (signal) => {
+	interrupted = signal;
+};
+
+async function assertNotInterrupted() {
+	await new Promise((done) => setImmediate(done));
+	if (interrupted) throw new Error(`interrupted by ${interrupted}; nothing was published`);
+}
+
+const spawnOptions = (cwd, timeout) => ({
+	cwd,
+	timeout,
+	encoding: 'utf8',
+	stdio: ['ignore', 'pipe', 'pipe'],
+	maxBuffer: 4 * 1024 * 1024,
+	windowsHide: true,
+});
+
+// The frozen blob is the test being frozen. `checkpoint` hashes files without
+// writing objects, so an uncommitted test is read from the working tree only
+// when its bytes still hash to the frozen blob.
+function frozenSource(id, file, blob, repoRoot) {
+	const stored = spawnSync('git', ['cat-file', 'blob', blob], { ...spawnOptions(repoRoot, 30000), encoding: 'buffer' });
+	if (!stored.error && stored.status === 0) return stored.stdout;
+	const current = spawnSync('git', ['hash-object', `--path=${file}`, join(repoRoot, file)], spawnOptions(repoRoot, 30000));
+	if (current.error || current.status !== 0 || current.stdout.trim() !== blob) {
+		throw new Error(
+			`DISCRIMINATING check ${id}: cannot read the frozen bytes of ${file}; cannot establish the premise-rejection invariant`,
+		);
+	}
+	return readFileSync(join(repoRoot, file));
+}
+
+async function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot, baseCommit) {
+	const testFiles = [...files].filter(([file]) => BUN_TEST_FILE.test(file));
+	if (!testFiles.length) return;
+	if (expectPattern === '-' || !expectPattern) {
+		throw new Error(`DISCRIMINATING check ${id}: --expect must be a pattern, not "${expectPattern ?? ''}"`);
+	}
+	if (!repoRoot) {
+		throw new Error(
+			`DISCRIMINATING check ${id}: no repository root found; cannot establish the premise-rejection invariant`,
+		);
+	}
 	if (!expectPatternIsPortable(expectPattern)) {
 		throw new Error(
 			`DISCRIMINATING check ${id}: frozen --expect uses a construct whose JavaScript and grep -E interpretations differ; anchor it on a portable pattern`,
 		);
 	}
-	// FC-6: establish the premise-rejection invariant against BASE product code. After
-	// the fix lands, a working-tree probe is GREEN and the fail-closed throw would block
-	// any sanctioned post-fix AMEND or new DISCRIMINATING checkpoint. Run the probe in a
-	// detached base worktree so the product code it imports is the pre-fix code. Fall
-	// back to the working tree only when the base object is unavailable (throwaway repo).
-	let probeRoot = repoRoot;
-	let baseWorktree = null;
-	if (baseCommit && /^[0-9a-f]{40}$/.test(baseCommit)) {
-		const wt = join(tmpdir(), `freeze-gate-base-${process.pid}-${Date.now()}-${randomUUID()}`);
-		const add = spawnSync('git', ['worktree', 'add', '--detach', wt, baseCommit], {
-			cwd: repoRoot,
-			timeout: 120000,
-			encoding: 'utf8',
-			stdio: ['ignore', 'pipe', 'pipe'],
-			maxBuffer: 4 * 1024 * 1024,
-		});
-		if (!add.error && add.status === 0) {
-			baseWorktree = wt;
-			probeRoot = wt;
-			// FC-1: link node_modules so the probe resolves dependencies the same way the
-			// replay does. Without it the probe fails on module resolution and the gate goes
-			// fail-open (a premise-satisfiable oracle is admitted). Best effort: the
-			// load-failure check below rejects if the link could not be created.
-			const srcNm = join(repoRoot, 'node_modules');
-			const dstNm = join(wt, 'node_modules');
-			if (existsSync(srcNm) && !existsSync(dstNm)) {
-				try {
-					symlinkSync(srcNm, dstNm, process.platform === 'win32' ? 'junction' : 'dir');
-				} catch {
-					/* best effort */
-				}
-			}
-		}
-	}
+	// Probe against BASE product code: after the fix lands a working-tree probe is
+	// GREEN and would block any sanctioned post-fix AMEND.
+	const probeRoot = join(tmpdir(), `freeze-gate-base-${randomUUID()}`);
+	for (const signal of SIGNALS) process.on(signal, recordSignal);
 	try {
-	for (const [file, blob] of files) {
-		const testPath = join(repoRoot, file);
-		if (!regular(testPath)) {
+		const add = spawnSync('git', ['worktree', 'add', '--detach', probeRoot, baseCommit], spawnOptions(repoRoot, 120000));
+		if (add.error || add.status !== 0) {
 			throw new Error(
-				`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
+				`DISCRIMINATING check ${id}: cannot create a base worktree at ${baseCommit}; cannot establish the premise-rejection invariant`,
 			);
 		}
-		// FC-2: probe source is the FROZEN blob, not the base revision's copy. The frozen
-		// blob is the test being frozen; the base revision's copy can differ, so a
-		// legitimate DISCRIMINATING check whose test file already exists at base would
-		// otherwise be probed against the wrong source and blocked. Fall back to the
-		// working-tree copy when the blob object is unavailable (throwaway repository).
-		let source = null;
-		if (blob && /^[0-9a-f]{40}$/.test(blob)) {
-			const g = spawnSync('git', ['cat-file', 'blob', blob], {
-				cwd: repoRoot,
-				timeout: 30000,
-				encoding: 'utf8',
-				stdio: ['ignore', 'pipe', 'pipe'],
-				maxBuffer: 4 * 1024 * 1024,
-			});
-			if (!g.error && g.status === 0) source = g.stdout;
-		}
-		if (source === null) source = readFileSync(testPath, 'utf8');
-		const lines = source.split('\n');
-		const expectIdxs = [];
-		for (let i = 0; i < lines.length; i += 1) {
-			if (lines[i].includes('expect(')) expectIdxs.push(i);
-		}
-		// Run one probe in an exclusively-created, collision-safe copy so the frozen input
-		// is never rewritten and a pre-existing or concurrent file is never clobbered; only
-		// the file this invocation created is removed. The captured diagnostic is normalized
-		// back to the frozen path so a filename-anchored oracle is matched against the frozen
-		// file's identity, not the probe's temporary name.
-		const runProbe = (src) => {
-			const probePath = join(
-				probeRoot,
-				dirname(file),
-				basename(file).replace(/\.ts$/, '') + '.freeze-probe-' + randomUUID() + '.test.ts',
-			);
-			mkdirSync(dirname(probePath), { recursive: true });
-			writeFileSync(probePath, src, { flag: 'wx' });
+		// Resolve dependencies the way the replay does; a failed link surfaces as
+		// the load failure rejected below.
+		const srcNm = join(repoRoot, 'node_modules');
+		const dstNm = join(probeRoot, 'node_modules');
+		if (existsSync(srcNm) && !existsSync(dstNm)) {
 			try {
-				const r = spawnSync('bun', ['test', probePath], {
-					cwd: probeRoot,
-					timeout: 60000,
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					maxBuffer: 4 * 1024 * 1024,
-				});
+				symlinkSync(srcNm, dstNm, process.platform === 'win32' ? 'junction' : 'dir');
+			} catch (error) {
+				console.error(`generate-checkpoint-artifacts: could not link node_modules: ${error.message}`);
+			}
+		}
+		// Every frozen file (test, helpers, data) is placed as the replay places it.
+		const sources = new Map();
+		for (const [file, blob] of files) {
+			if (!regular(join(repoRoot, file))) {
+				throw new Error(
+					`DISCRIMINATING check ${id}: test file ${file} is missing; cannot establish the premise-rejection invariant`,
+				);
+			}
+			const bytes = frozenSource(id, file, blob, repoRoot);
+			mkdirSync(dirname(join(probeRoot, file)), { recursive: true });
+			rmSync(join(probeRoot, file), { force: true });
+			writeFileSync(join(probeRoot, file), bytes, { flag: 'wx' });
+			sources.set(file, bytes.toString('utf8'));
+		}
+		for (const [file] of testFiles) {
+			const testPath = join(repoRoot, file);
+			const source = sources.get(file);
+			// Each probe is an exclusively-created copy; its name is normalized back to
+			// the frozen path so a filename-anchored oracle still matches.
+			const runProbe = async (src) => {
+				await assertNotInterrupted();
+				const probePath = join(
+					probeRoot,
+					dirname(file),
+					basename(file).replace(/\.[cm]?[jt]sx?$/, '') + '.freeze-probe-' + randomUUID() + '.test' + /\.[cm]?[jt]sx?$/.exec(file)[0],
+				);
+				mkdirSync(dirname(probePath), { recursive: true });
+				writeFileSync(probePath, src, { flag: 'wx' });
+				const run = spawnSync('bun', ['test', probePath], spawnOptions(probeRoot, 60000));
+				if (run.error || run.signal) {
+					throw new Error(
+						`DISCRIMINATING check ${id}: cannot run the frozen test ${file} to establish the premise-rejection invariant: ${run.error?.message ?? run.signal}`,
+					);
+				}
 				const relProbe = relative(probeRoot, probePath);
-				const relTest = relative(probeRoot, join(probeRoot, file));
-				const output = `${r.stdout ?? ''}${r.stderr ?? ''}`
+				const output = `${run.stdout ?? ''}${run.stderr ?? ''}`
 					.replaceAll(probePath, testPath)
-					.replaceAll(relProbe, relTest)
-					.replaceAll(relProbe.replaceAll('\\', '/'), relTest.replaceAll('\\', '/'))
-					.replaceAll(relProbe.replaceAll('/', '\\'), relTest.replaceAll('/', '\\'));
-				return { run: r, output };
-			} finally {
-				try {
-					unlinkSync(probePath);
-				} catch {
-					/* best effort */
+					.replaceAll(relProbe, file)
+					.replaceAll(relProbe.replaceAll('\\', '/'), file.replaceAll('\\', '/'))
+					.replaceAll(relProbe.replaceAll('/', '\\'), file.replaceAll('/', '\\'));
+				unlinkSync(probePath);
+				return { run, output };
+			};
+			const full = await runProbe(source);
+			// A probe that failed to LOAD is not a premise failure and would admit
+			// any expect.
+			if (full.run.status !== 0 && /Cannot find (package|module)|Cannot resolve module/.test(full.output)) {
+				const loadLine = full.output
+					.split('\n')
+					.find((l) => /Cannot find|Cannot resolve/.test(l))
+					?.trim();
+				throw new Error(
+					`DISCRIMINATING check ${id}: the frozen test ${file} failed to load in the base environment; cannot establish the premise-rejection invariant${loadLine ? `: ${loadLine}` : ''}`,
+				);
+			}
+			if (full.run.status === 0) {
+				throw new Error(
+					`DISCRIMINATING check ${id}: cannot establish the premise-rejection invariant; the frozen test produced no failure to compare`,
+				);
+			}
+			const ranked = rankAssertions(source);
+			if (!ranked) {
+				throw new Error(
+					`DISCRIMINATING check ${id}: no expect/assert call found inside a test() block of ${file} (or the file could not be parsed); cannot identify the target assertion`,
+				);
+			}
+			// Remove every target, then the first k premises of each block, so a later
+			// premise hidden behind an earlier failure is also compared.
+			const depth = Math.max(...ranked.groups.map((group) => group.length));
+			for (let k = 0; k <= depth; k += 1) {
+				const removed = [...ranked.targets, ...ranked.groups.flatMap((group) => group.slice(0, k))];
+				const probe = await runProbe(withoutSpans(source, removed));
+				if (probe.run.status !== 0 && expectSatisfiedBy(expectPattern, probe.output)) {
+					throw new Error(
+						`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the diagnostic of the target, the last expect/assert call written in the test() block`,
+					);
+				}
+				const broken = /Unhandled error between tests|SyntaxError|ReferenceError/;
+				if (probe.run.status !== 0 && broken.test(probe.output) && !broken.test(full.output)) {
+					throw new Error(
+						`DISCRIMINATING check ${id}: a premise probe of ${file} did not run; cannot establish the premise-rejection invariant`,
+					);
 				}
 			}
-		};
-		const full = runProbe(source);
-		if (full.run.error) {
-			throw new Error(
-				`DISCRIMINATING check ${id}: cannot run the frozen test ${file} to establish the premise-rejection invariant: ${full.run.error.message}`,
-			);
 		}
-		// FC-1: a probe that failed to LOAD (module resolution) is not a premise failure;
-		// its output cannot match the expect, so without this the gate would admit the check.
-		if (full.run.status !== 0 && /Cannot find (package|module)|Cannot resolve module/.test(full.output)) {
-			const loadLine = full.output
-				.split('\n')
-				.find((l) => /Cannot find|Cannot resolve/.test(l))
-				?.trim();
-			throw new Error(
-				`DISCRIMINATING check ${id}: the frozen test ${file} failed to load in the base environment; cannot establish the premise-rejection invariant${loadLine ? `: ${loadLine}` : ''}`,
-			);
-		}
-		if (full.run.status === 0) {
-			// The probe passed, so no premise failure is observable and the invariant cannot
-			// be established. Fail closed rather than admit an unverified oracle.
-			throw new Error(
-				`DISCRIMINATING check ${id}: cannot establish the premise-rejection invariant; the frozen test produced no failure to compare`,
-			);
-		}
-		// The probe failed. Enforce the invariant for EVERY premise, not just the first
-		// reached failure: remove the target (last assertion) and the first k premises in
-		// turn, re-run, and reject if any resulting failure satisfies the expect. This
-		// unmasks a later premise hidden by an earlier failure.
-		const targetIdx = expectIdxs[expectIdxs.length - 1];
-		let premiseSatisfied = false;
-		for (let k = -1; k < expectIdxs.length - 1; k += 1) {
-			const removeSet = new Set(k >= 0 ? [...expectIdxs.slice(0, k + 1), targetIdx] : [targetIdx]);
-			const modified = lines.filter((_, idx) => !removeSet.has(idx)).join('\n');
-			const probe = runProbe(modified);
-			if (probe.run.status !== 0 && expectSatisfiedBy(expectPattern, probe.output)) {
-				premiseSatisfied = true;
-				break;
-			}
-		}
-		if (premiseSatisfied) {
-			throw new Error(
-				`DISCRIMINATING check ${id}: frozen --expect is satisfied by a premise failure; anchor it on the target assertion's own diagnostic`,
-			);
-		}
-	}
 	} finally {
-		if (baseWorktree) {
-			// FC-5: fail-safe cleanup. On Windows the node_modules junction survives
-			// `git worktree remove --force` with exit 0 and leaves the directory on disk,
-			// so remove the link first (non-recursive) and then judge cleanup by existence,
-			// not by the git exit status. rmSync runs only after the link is gone.
-			const dstNm = join(baseWorktree, 'node_modules');
-			try {
-				const st = lstatSync(dstNm, { throwIfNoEntry: false });
-				if (st && st.isSymbolicLink()) rmdirSync(dstNm);
-			} catch {
-				/* best effort */
-			}
-			const rm = spawnSync('git', ['worktree', 'remove', '--force', baseWorktree], {
-				cwd: repoRoot,
-				timeout: 60000,
-				stdio: ['ignore', 'pipe', 'pipe'],
-			});
-			if (rm.error || rm.status !== 0 || existsSync(baseWorktree)) {
-				try {
-					rmSync(baseWorktree, { recursive: true, force: true });
-				} catch {
-					/* best effort */
-				}
-			}
-			spawnSync('git', ['worktree', 'prune'], {
-				cwd: repoRoot,
-				timeout: 30000,
-				stdio: ['ignore', 'pipe', 'pipe'],
-			});
+		// Remove the node_modules link first (the link itself, never its target),
+		// then judge worktree cleanup by existence rather than by git's status.
+		const dstNm = join(probeRoot, 'node_modules');
+		try {
+			const st = lstatSync(dstNm, { throwIfNoEntry: false });
+			if (st?.isSymbolicLink()) (process.platform === 'win32' ? rmdirSync : unlinkSync)(dstNm);
+		} catch (error) {
+			console.error(`generate-checkpoint-artifacts: could not unlink ${dstNm}: ${error.message}`);
 		}
+		spawnSync('git', ['worktree', 'remove', '--force', probeRoot], spawnOptions(repoRoot, 60000));
+		if (existsSync(probeRoot)) {
+			try {
+				rmSync(probeRoot, { recursive: true, force: true });
+			} catch (error) {
+				console.error(`generate-checkpoint-artifacts: could not remove ${probeRoot}: ${error.message}`);
+			}
+		}
+		spawnSync('git', ['worktree', 'prune'], spawnOptions(repoRoot, 30000));
+		await new Promise((done) => setImmediate(done));
+		for (const signal of SIGNALS) process.removeListener(signal, recordSignal);
+		if (interrupted) process.kill(process.pid, interrupted);
 	}
+	await assertNotInterrupted();
 }
 
 const [manifest, trace, slug, mode, original] = process.argv.slice(2);
@@ -299,6 +477,7 @@ try {
 		const fields = line.split('\t');
 		const [seq, kind, file, blob, , id, , , base] = fields;
 		if (fields.length !== 10 || seq !== String(index + 1) || !file ||
+			isAbsolute(file) || file.split(/[\\/]/).includes('..') ||
 			!/^C[0-9]+$/.test(id) || ![blob, base].every((value) => /^[0-9a-f]{40}$/.test(value))) {
 			throw new Error('invalid checkpoint row');
 		}
@@ -315,7 +494,7 @@ try {
 		}
 		check.files.set(file, blob);
 	}
-	// FC-6: the freeze gate is a freeze-time gate. Re-running it for a check the
+	// The freeze gate is a freeze-time gate. Re-running it for a check the
 	// published manifest already froze identically is redundant, and wrong once the
 	// fix lands (a now-green DISCRIMINATING probe trips the fail-closed throw).
 	// Gate only checks this --publish adds or changes.
@@ -326,15 +505,17 @@ try {
 			if (!line.trim() || line.startsWith('#')) continue;
 			const fields = line.split('\t');
 			if (fields.length !== 10) continue;
-			const [, , file, blob, , id, , expect, base] = fields;
-			if (!frozenChecks.has(id)) frozenChecks.set(id, { files: new Map(), expect, base });
+			const [, , file, blob, , id, argv, expect, base] = fields;
+			if (!frozenChecks.has(id)) frozenChecks.set(id, { files: new Map(), argv, expect, base });
 			const frozenRow = frozenChecks.get(id);
 			frozenRow.files.set(file, blob);
+			frozenRow.argv = argv;
 			frozenRow.expect = expect;
 			frozenRow.base = base;
 		}
-	} catch {
-		// Published manifest absent or unreadable: gate every check (freeze-time behavior).
+	} catch (error) {
+		// No published manifest yet: gate every check.
+		if (error.code !== 'ENOENT') throw error;
 	}
 	const portable = format === 3;
 	const runScript = portable ? 'bash -- "$script"' : 'bash "$script"';
@@ -383,9 +564,9 @@ try {
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
 		if (classification === 'DISCRIMINATING' && mode !== '--verify') {
 			const frozen = frozenChecks.get(id);
-			const unchanged = frozen !== undefined && frozen.expect === expect && frozen.base === base &&
+			const unchanged = frozen !== undefined && frozen.argv === argv && frozen.expect === expect && frozen.base === base &&
 				frozen.files.size === files.size && [...files].every(([file, blob]) => frozen.files.get(file) === blob);
-			if (!unchanged) assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base);
+			if (!unchanged) await assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base);
 		}
 		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
 		if (classification !== 'NEW-SURFACE') {

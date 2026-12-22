@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { gitOut, initFreezeRepo } from '../../helpers/freeze-gate-repo';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp, canonicalTmpDir } from '../../helpers/tmpdir';
 
@@ -80,16 +81,24 @@ function runGenerator(
 ): RunResult {
 	const root = canonicalMkdtemp('oracle-freeze-gate-');
 	try {
-		fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+		const { base, base2 } = initFreezeRepo(root);
 		fs.mkdirSync(path.join(root, path.dirname(TEST_REL)), { recursive: true });
 		if (writeTestFile) fs.writeFileSync(path.join(root, TEST_REL), source);
+		const blobOf = (text: string) =>
+			gitOut(root, ['hash-object', '-w', '--stdin'], text);
+		const blob = blobOf(source);
+		const real = (row: string) =>
+			row
+				.replaceAll(BLOB, blob)
+				.replaceAll(BASE, base)
+				.replaceAll(BASE2, base2);
 		const traceDir = path.join(root, '.agents', 'issue-traces', SLUG);
 		fs.mkdirSync(path.join(traceDir, 'repro'), { recursive: true });
 
 		const argv = `bun --smol test ./${TEST_REL} --timeout 120000`;
 		const candidate = path.join(root, 'candidate.manifest');
 		const primaryRow = `1\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC1\t${argv}\t${expectPattern}\t${BASE}\t-`;
-		const allRows = [primaryRow, ...extraRows];
+		const allRows = [primaryRow, ...extraRows].map(real);
 		fs.writeFileSync(
 			candidate,
 			`# issue-tracer checkpoint manifest v2 rows=${allRows.length}\n` +
@@ -100,7 +109,9 @@ function runGenerator(
 		let publishedHash = '';
 		if (publishedFromPrimary) {
 			const published =
-				`# issue-tracer checkpoint manifest v2 rows=1\n` + primaryRow + '\n';
+				`# issue-tracer checkpoint manifest v2 rows=1\n` +
+				real(primaryRow) +
+				'\n';
 			fs.writeFileSync(
 				path.join(traceDir, 'repro', 'checkpoint.manifest'),
 				published,

@@ -78,48 +78,53 @@ function createFixture(
 	},
 ): string {
 	const root = canonicalMkdtemp('published-edges-fx-');
-	for (const cmd of [
-		['git', 'init', '-q'],
-		['git', 'config', 'user.name', 'Trace fixture'],
-		['git', 'config', 'user.email', 'trace@example.invalid'],
-		['git', 'commit', '--allow-empty', '-qm', 'base'],
-		[
-			'git',
-			'remote',
-			'add',
-			'origin',
-			'https://github.com/example/fixture.git',
-		],
-	]) {
-		const result = run(cmd, root);
-		expect(result.exitCode, result.stderr.toString()).toBe(0);
+	try {
+		for (const cmd of [
+			['git', 'init', '-q'],
+			['git', 'config', 'user.name', 'Trace fixture'],
+			['git', 'config', 'user.email', 'trace@example.invalid'],
+			['git', 'commit', '--allow-empty', '-qm', 'base'],
+			[
+				'git',
+				'remote',
+				'add',
+				'origin',
+				'https://github.com/example/fixture.git',
+			],
+		]) {
+			const result = run(cmd, root);
+			expect(result.exitCode, result.stderr.toString()).toBe(0);
+		}
+		const trace = path.join(root, `.agents/issue-traces/${slug}`);
+		fs.mkdirSync(trace, { recursive: true });
+		const state = [
+			'protocol: 3.0.0',
+			'published-issue: https://github.com/example/fixture/issues/3',
+		];
+		if (options.publishedOn?.length) {
+			state.push(`published-on: ${options.publishedOn.join(', ')}`);
+		}
+		if (options.publishedAcMap) {
+			state.push(`published-ac-map: ${options.publishedAcMap}`);
+		}
+		fs.writeFileSync(path.join(trace, 'state.md'), `${state.join('\n')}\n`);
+		const table = options.rows
+			.map(
+				(row, index) =>
+					`| ${row.ac} | NEW-SURFACE | C${index + 1} | ${row.argv} | missing | RED | GREEN | evidence |`,
+			)
+			.join('\n');
+		fs.writeFileSync(
+			path.join(trace, '02-reproduction.md'),
+			`## Acceptance checks\n| AC | class | check | argv | expect | pre-fix | post-fix | notes |\n${table}\n`,
+		);
+		fs.writeFileSync(path.join(root, 'gh'), ghShim(options.bodies), {
+			mode: 0o755,
+		});
+	} catch (error) {
+		safeRmRecursive(root);
+		throw error;
 	}
-	const trace = path.join(root, `.agents/issue-traces/${slug}`);
-	fs.mkdirSync(trace, { recursive: true });
-	const state = [
-		'protocol: 3.0.0',
-		'published-issue: https://github.com/example/fixture/issues/3',
-	];
-	if (options.publishedOn?.length) {
-		state.push(`published-on: ${options.publishedOn.join(', ')}`);
-	}
-	if (options.publishedAcMap) {
-		state.push(`published-ac-map: ${options.publishedAcMap}`);
-	}
-	fs.writeFileSync(path.join(trace, 'state.md'), `${state.join('\n')}\n`);
-	const table = options.rows
-		.map(
-			(row, index) =>
-				`| ${row.ac} | NEW-SURFACE | C${index + 1} | ${row.argv} | missing | RED | GREEN | evidence |`,
-		)
-		.join('\n');
-	fs.writeFileSync(
-		path.join(trace, '02-reproduction.md'),
-		`## Acceptance checks\n| AC | class | check | argv | expect | pre-fix | post-fix | notes |\n${table}\n`,
-	);
-	fs.writeFileSync(path.join(root, 'gh'), ghShim(options.bodies), {
-		mode: 0o755,
-	});
 	return root;
 }
 

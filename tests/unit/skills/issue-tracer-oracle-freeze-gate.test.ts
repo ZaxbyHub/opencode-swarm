@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { gitOut, initFreezeRepo } from '../../helpers/freeze-gate-repo';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -162,16 +163,24 @@ function runGenerator(
 ): RunResult {
 	const root = canonicalMkdtemp('oracle-freeze-gate-');
 	try {
-		fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+		const { base } = initFreezeRepo(root);
 		fs.mkdirSync(path.join(root, path.dirname(TEST_REL)), { recursive: true });
 		if (writeTestFile) fs.writeFileSync(path.join(root, TEST_REL), source);
+		const blobOf = (text: string) =>
+			gitOut(root, ['hash-object', '-w', '--stdin'], text);
+		const [blob, otherBlob] = [blobOf(source), blobOf(`${source}// amended\n`)];
+		const real = (row: string) =>
+			row
+				.replaceAll(BLOB, blob)
+				.replaceAll('c'.repeat(40), otherBlob)
+				.replaceAll(BASE, base);
 		const traceDir = path.join(root, '.agents', 'issue-traces', SLUG);
 		fs.mkdirSync(path.join(traceDir, 'repro'), { recursive: true });
 
 		const argv = `bun --smol test ./${TEST_REL} --timeout 120000`;
 		const candidate = path.join(root, 'candidate.manifest');
 		const primaryRow = `1\tCHECKPOINT\t${TEST_REL}\t${BLOB}\t100644\tC1\t${argv}\t${expectPattern}\t${BASE}\t-`;
-		const allRows = [primaryRow, ...extraRows];
+		const allRows = [primaryRow, ...extraRows].map(real);
 		fs.writeFileSync(
 			candidate,
 			`# issue-tracer checkpoint manifest v2 rows=${allRows.length}\n` +
@@ -184,7 +193,9 @@ function runGenerator(
 		let publishedHash = '';
 		if (publishedFromPrimary) {
 			const published =
-				`# issue-tracer checkpoint manifest v2 rows=1\n` + primaryRow + '\n';
+				`# issue-tracer checkpoint manifest v2 rows=1\n` +
+				real(primaryRow) +
+				'\n';
 			fs.writeFileSync(
 				path.join(traceDir, 'repro', 'checkpoint.manifest'),
 				published,
@@ -254,11 +265,9 @@ test('AC6: the freeze gate rejects a diagnostic unique to a masked second premis
 	expect(result.stderr).toContain('satisfied by a premise failure');
 }, 90_000);
 
-// R29 path-identity evidence: the probe runs in a temporary file, but the gate normalizes
-// the diagnostic back to the frozen path (absolute AND cwd-relative header forms), so a
-// header-anchored oracle is matched against the frozen file's identity and rejected, not
-// bypassed by the probe's temporary name. The oracle ends in .test.ts:$ so it matches the
-// frozen header but NOT the probe header (which carries .freeze-probe-<uuid> before .test.ts:).
+// R29: the probe runs in a temporary file, but the diagnostic is normalized back to the
+// frozen path, so a header-anchored oracle matches the frozen identity (the probe header
+// carries .freeze-probe-<uuid> before .test.ts:) and cannot bypass the gate.
 test('AC6: the freeze gate matches a header-anchored oracle against the frozen path', () => {
 	const result = runGenerator('gt-freeze-gate\\.test\\.ts:$', TARGET_TEST);
 	expect(result.exitCode, result.stderr).toBe(1);

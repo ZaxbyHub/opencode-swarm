@@ -340,7 +340,7 @@ test('a check that times out with an inherited writer publishes an incomplete lo
 	// The descendant this check left behind is registered IMMEDIATELY - the
 	// FIRST statement after the run, before any assertion - so the suite can
 	// stop it even if the runner did not.
-	registerDescendantFrom(descendantPidFile);
+	const descendantPid = registerDescendantFrom(descendantPidFile);
 
 	// A timeout is reported as a timeout, and the capture is not published as
 	// a complete log.
@@ -351,18 +351,9 @@ test('a check that times out with an inherited writer publishes an incomplete lo
 	expect(fs.readFileSync(baseLog, 'utf8')).toContain('capture incomplete');
 	expect(fs.readFileSync(baseLog, 'utf8')).not.toContain('CHILD-EXIT=0');
 	// The descendant is stopped by the runner.
-	if (fs.existsSync(descendantPidFile)) {
-		const descendantPid = Number(
-			fs.readFileSync(descendantPidFile, 'utf8').trim(),
-		);
-		if (Number.isFinite(descendantPid)) {
-			registerDescendant(descendantPid);
-			expect(
-				isAlive(descendantPid),
-				'the runner must stop the check tree',
-			).toBe(false);
-		}
-	}
+	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
+		false,
+	);
 }, 300_000);
 
 /** The PID the relay's reader recorded, if it is still there. */
@@ -475,9 +466,12 @@ test('a timeout with more than 2 MiB captured publishes no captured bytes', () =
 
 	// The descendant this check left behind is registered before any
 	// assertion, so the suite can stop it even if the runner did not.
-	registerDescendantFrom(descendantPidFile);
+	const descendantPid = registerDescendantFrom(descendantPidFile);
 	expect(result.code).toBe(6);
 	expect(result.out).toContain('TIMEOUT');
+	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
+		false,
+	);
 	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
 	const log = fs.readFileSync(baseLog, 'utf8');
 	// The marker is there, and NOT ONE byte of the captured output is.

@@ -1271,7 +1271,7 @@ execution_receipts() {
 }
 
 phase4_published_argv() {
-  local issue repo origin number replay replay_head extra raw_urls url urls_csv ac_map
+  local issue repo origin number replay replay_head bound_extras n raw_urls url urls_csv ac_map
   local replay_args=()
   # fetch_args must be an ARRAY, not a bare scalar local. On macOS bash 3.2 an
   # empty scalar expands through "${fetch_args[@]+...}" to one empty word, which

@@ -378,11 +378,20 @@ export function relayResidue(worktree: string, tmpRoot: string): string[] {
 export function isAlive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
-		return true;
+		return !isZombie(pid);
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException | undefined)?.code;
 		if (code === 'ESRCH') return false;
 		return true;
+	}
+}
+
+/** A killed orphan stays signalable until PID 1 reaps it (Linux only). */
+function isZombie(pid: number): boolean {
+	try {
+		return /^State:\s+Z/m.test(fs.readFileSync(`/proc/${pid}/status`, 'utf8'));
+	} catch {
+		return false;
 	}
 }
 
