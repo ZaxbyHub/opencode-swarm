@@ -80,6 +80,40 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 	const entries: SnapshotEntry[] = [];
 	let totalBytes = 0;
 	let visitedEntries = 0;
+	// Issue #4270: per-input-root accounting so the limit refusals name the
+	// budget, the actual, and the root that consumed it. A field phase close
+	// wedged on PHASE_SNAPSHOT_BYTE_LIMIT with no attribution: the operator
+	// shrank the plan — which is not a snapshot input at all — across two
+	// repair rounds before escalating to the user. The per-root counters are
+	// bumped at exactly the same statements as the global counters, so a
+	// breakdown always sums to the actuals named in the refusal message.
+	const bytesByRoot = new Map<string, number>();
+	const filesByRoot = new Map<string, number>();
+	const entriesByRoot = new Map<string, number>();
+	let currentRoot = '';
+
+	const bump = (map: Map<string, number>, delta: number): void => {
+		if (currentRoot === '') return;
+		map.set(currentRoot, (map.get(currentRoot) ?? 0) + delta);
+	};
+
+	const describeRoots = (): string => {
+		const labels = [
+			...new Set([
+				...bytesByRoot.keys(),
+				...filesByRoot.keys(),
+				...entriesByRoot.keys(),
+			]),
+		];
+		return `${labels
+			.map(
+				(label) =>
+					`${label}=${bytesByRoot.get(label) ?? 0}/${
+						filesByRoot.get(label) ?? 0
+					}/${entriesByRoot.get(label) ?? 0}`,
+			)
+			.join('; ')} (bytes/files/entries)`;
+	};
 
 	const visit = (absolute: string): void => {
 		if (!isContained(root, absolute)) {
@@ -105,8 +139,11 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 					const entry = handle.readSync();
 					if (!entry) break;
 					visitedEntries += 1;
+					bump(entriesByRoot, 1);
 					if (visitedEntries > MAX_SNAPSHOT_ENTRIES) {
-						throw new Error('PHASE_SNAPSHOT_ENTRY_LIMIT');
+						throw new Error(
+							`PHASE_SNAPSHOT_ENTRY_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_ENTRIES}-directory-entry budget at ${visitedEntries} entries; per input: ${describeRoots()}`,
+						);
 					}
 					names.push(entry.name);
 				}
@@ -128,11 +165,16 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 			);
 		}
 		if (entries.length >= MAX_SNAPSHOT_FILES) {
-			throw new Error('PHASE_SNAPSHOT_FILE_LIMIT');
+			throw new Error(
+				`PHASE_SNAPSHOT_FILE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_FILES}-file budget at ${entries.length} files; per input: ${describeRoots()}`,
+			);
 		}
 		totalBytes += stat.size;
+		bump(bytesByRoot, stat.size);
 		if (totalBytes > MAX_SNAPSHOT_BYTES) {
-			throw new Error('PHASE_SNAPSHOT_BYTE_LIMIT');
+			throw new Error(
+				`PHASE_SNAPSHOT_BYTE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_BYTES}-byte budget at ${totalBytes} bytes; per input: ${describeRoots()}`,
+			);
 		}
 		const descriptor = fs.openSync(
 			absolute,
@@ -163,12 +205,16 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 				sha256: createHash('sha256').update(bytes).digest('hex'),
 				bytes: bytes.byteLength,
 			});
+			bump(filesByRoot, 1);
 		} finally {
 			fs.closeSync(descriptor);
 		}
 	};
 
-	for (const relative of INPUTS) visit(path.join(root, ...relative.split('/')));
+	for (const relative of INPUTS) {
+		currentRoot = relative;
+		visit(path.join(root, ...relative.split('/')));
+	}
 	entries.sort((left, right) => compareUtf8(left.path, right.path));
 	return createHash('sha256')
 		.update(JSON.stringify({ schemaVersion: 1, entries }))
