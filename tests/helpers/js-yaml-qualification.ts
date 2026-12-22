@@ -556,6 +556,12 @@ export const EXPECTED_CONSUMERS: ReadonlyArray<ConsumerClassification> = [
 		classes: ['F1'],
 	},
 	{
+		path: 'tests/unit/scripts/ci/ci-coverage-hosted-switch.test.ts',
+		alias: 'load',
+		fixtures: ['ci.yml'],
+		classes: ['F1'],
+	},
+	{
 		path: 'tests/unit/scripts/ci/ci-merge-group-fast-paths-wiring.test.ts',
 		alias: 'load',
 		fixtures: ['ci.yml'],

@@ -1,0 +1,42 @@
+# CI: A Switch to Run the Coverage Shards on GitHub-Hosted Runners
+
+## What
+
+The `coverage-shard` job in `.github/workflows/ci.yml` reads a new repository
+variable, `COVERAGE_HOSTED`. With the value `on` (any letter case) the six
+merge-queue coverage shards run on `ubuntu-latest`. With any other value, or
+with no variable, they run on the self-hosted Linux pool as before. **This
+change sets no variable, so no job moves when it merges**, unless the
+organization already has a variable with that name set to `on`. Pull-request
+runs stay GitHub-hosted under every value.
+
+`scripts/ci/merge-group-stale-runner-classifier.ts` now treats the coverage
+shards as switch-conditional. It reads the runner labels of a failed shard from
+the job record before it blames the pool, and it reports `unknown` when it
+cannot get them. The `ci-fix-monitor` skill describes this. The decision record
+is "Coverage shard runner switch — off by default (2026-12-22)" in
+`docs/ci/merge-queue-policy.md`, and the recorded `.github/workflows/ci.yml`
+hash in `docs/ci/required-check-evidence.json` is refreshed.
+
+## Why
+
+In the four successful full merge-queue runs since the unit matrix went to ten
+shards, coverage finished last, 10.7 to 35.9 minutes after the unit gate. In
+October a coverage shard took a median of 14 minutes on GitHub-hosted runners,
+and 22 and 38 minutes on the pool's two machines. Whether hosted runners are
+still that fast at today's test count is not measured. The switch lets the
+repository owner measure it on real merge groups and go back without a pull
+request.
+
+## Migration / breaking changes
+
+None. To start the trial, run `gh variable set COVERAGE_HOSTED --body on` with
+no merge group in progress. To stop it, run
+`gh variable set COVERAGE_HOSTED --body off`. The pass and stop rules are in the
+decision record.
+
+## Caveats
+
+The coverage steps run only in a merge group, so pull-request CI cannot test
+the hosted route. With the switch on, each merge-group entry uses six more
+GitHub-hosted jobs, which can lengthen the wait of other hosted jobs.

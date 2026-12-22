@@ -18,8 +18,8 @@
  *
  * Job routing tables follow the security floor pinned by
  * tests/unit/scripts/ci/ci-self-hosted-routing.test.ts (issue #3404). On
- * merge_group, the coverage-shard matrix and the macOS memory-recall-regression
- * legs run on the self-hosted pool on every build.
+ * merge_group, the macOS memory-recall-regression leg runs on the self-hosted
+ * pool on every build.
  *
  * Where a failing job executed is decided by RUNNER PROVENANCE
  * (`runnerProvenance`): the runner labels accepted for that job when there
@@ -27,9 +27,10 @@
  * through `acceptRunnerEvidence`, which takes one REST job response and
  * keeps it only when it is bound to that job's own id and to the invoked run;
  * there is no public property through which a caller or a payload can supply
- * them. Unit macOS shards 1-3 are SWITCH-CONDITIONAL: they run on the pool
- * only while the repository variable UNIT_MAC_POOL is 'on' and are
- * GitHub-hosted otherwise. The variable's current value is not evidence of
+ * them. Two kinds of cell are SWITCH-CONDITIONAL: unit macOS shards 1-3 run on
+ * the pool only while the repository variable UNIT_MAC_POOL is 'on', and the
+ * coverage-shard cells run on the pool unless COVERAGE_HOSTED is 'on'; they are
+ * GitHub-hosted otherwise. A variable's current value is not evidence of
  * where a past run executed, so a checkout death in one of those cells counts
  * as a pool death only when accepted labels carry `self-hosted`. Without them
  * it is unverified: never cleared by another job's death, never turned into a
@@ -78,17 +79,20 @@ export interface FailureClassification {
  * to the pool by step evidence alone.
  */
 export const SELF_HOSTED_ROUTED_BASE_NAMES: readonly string[] = [
-	'coverage-shard',
 	'memory-recall-regression',
 ];
 
 /**
  * Jobs whose pool routing is conditional on a repository variable: ci.yml
- * routes macOS unit shards 1-3 to the pool only while UNIT_MAC_POOL is 'on'.
- * They are deliberately absent from SELF_HOSTED_ROUTED_BASE_NAMES — the
+ * routes macOS unit shards 1-3 to the pool only while UNIT_MAC_POOL is 'on',
+ * and every coverage shard to the pool unless COVERAGE_HOSTED is 'on'.
+ * They are deliberately absent from SELF_HOSTED_ROUTED_BASE_NAMES — a
  * variable's value now says nothing about where an earlier run executed.
  */
-export const SWITCH_CONDITIONAL_BASE_NAMES: readonly string[] = ['unit'];
+export const SWITCH_CONDITIONAL_BASE_NAMES: readonly string[] = [
+	'coverage-shard',
+	'unit',
+];
 
 /**
  * Highest macOS unit shard that ci.yml bounds onto the pool. Cross-pinned
@@ -270,9 +274,9 @@ export function isRoutedJob(name: string): boolean {
 }
 
 /**
- * True for a matrix cell that is on the pool only while its switch is on:
- * a unit macOS cell up to UNIT_MAC_POOL_MAX_SHARD. Never sufficient on its own
- * for a pool attribution — see `runnerProvenance`.
+ * True for a matrix cell whose switch decides whether it is on the pool: a
+ * unit macOS cell up to UNIT_MAC_POOL_MAX_SHARD, or any coverage shard. Never
+ * sufficient on its own for a pool attribution — see `runnerProvenance`.
  */
 export function isSwitchConditionalPoolCell(name: string): boolean {
 	const base = baseJobName(name);
@@ -621,7 +625,7 @@ export function classifyMergeGroupFailure(
 	);
 	const unverifiedNote =
 		unverifiedCheckoutDeaths.length > 0
-			? `; checkout death with unknown runner in ${names(unverifiedCheckoutDeaths)} — a unit macOS cell 1-3 is on the pool only while UNIT_MAC_POOL is on and this run's runner labels were not available; confirm the runner of that cell in the run view before treating it as a pool incident`
+			? `; checkout death with unknown runner in ${names(unverifiedCheckoutDeaths)} — a repository variable decides whether such a cell is on the pool (unit macOS cells 1-3: only while UNIT_MAC_POOL is on; coverage shards: unless COVERAGE_HOSTED is on) and this run's runner labels were not available; confirm the runner of that cell in the run view before treating it as a pool incident`
 			: '';
 	// The context every verdict carries.
 	const context = `${notGreenNote}${unverifiedNote}`;
@@ -652,8 +656,9 @@ export function classifyMergeGroupFailure(
 	// labels — whether it fails alone or beside a pool death. Nor are real
 	// work failures, nor anything beyond the recognized unit-passed cascade.
 	// This closes three masks: a hosted job dying at checkout beside a pool
-	// death, a pool job failing only at a whitelisted-named step, and a unit
-	// macOS cell being read as a pool incident without evidence of its runner.
+	// death, a pool job failing only at a whitelisted-named step, and a
+	// switch-conditional cell being read as a pool incident without evidence of
+	// its runner.
 	const unexplained = failing.filter((job) => {
 		if (checkoutFailed(job)) return provenance(job) !== 'pool';
 		return !realWorkFailure(job) && !cascadeAggregate(job);

@@ -82,7 +82,10 @@ const RUNNER_LABELS = `fromJSON('["self-hosted","Linux","X64"]')`;
 const MAC_RUNNER_LABELS = `fromJSON('["self-hosted","macOS","ARM64"]')`;
 
 const SANCTIONED_ROUTER_SHAPES: string[] = [
-	`github.event_name == 'merge_group' && ${RUNNER_LABELS} || 'ubuntu-latest'`,
+	// coverage-shard: the merge_group leg is on the pool unless the repository
+	// variable COVERAGE_HOSTED is 'on'. The switch clause can only yield the
+	// GitHub-hosted label, so no value of it widens what reaches the pool.
+	`vars.COVERAGE_HOSTED == 'on' && 'ubuntu-latest' || github.event_name == 'merge_group' && ${RUNNER_LABELS} || 'ubuntu-latest'`,
 	`github.event_name == 'pull_request' && 'ubuntu-latest' || ${RUNNER_LABELS}`,
 	// Per-OS matrix jobs: only the merge_group leg of the macOS matrix cell
 	// moves; every other leg (pull_request, and Linux/Windows always) falls

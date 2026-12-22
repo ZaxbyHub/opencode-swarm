@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
 	AGGREGATE_CASCADE_STEPS,
+	acceptRunnerEvidence,
 	baseJobName,
 	classifyMergeGroupFailure,
 	isRoutedJob,
@@ -126,16 +127,41 @@ function incidentJobs(): FixtureJob[] {
 	];
 }
 
+const INCIDENT_RUN = '40542293866';
+
+/** The REST job record of a coverage shard that ran on the self-hosted pool. */
+const poolRecord = (jobId: number) => ({
+	id: jobId,
+	run_id: Number(INCIDENT_RUN),
+	labels: ['self-hosted', 'Linux', 'X64'],
+});
+
+/**
+ * The incident with the runner labels of its two coverage-shard deaths
+ * accepted. Those cells are switch-conditional (COVERAGE_HOSTED), so without
+ * labels nothing places them on the pool.
+ */
+function incidentJobsOnPool(): FixtureJob[] {
+	const jobs = incidentJobs();
+	for (const job of jobs) {
+		if (!job.name.startsWith('coverage-shard (')) continue;
+		const detail = poolRecord(job.databaseId);
+		expect(acceptRunnerEvidence(job, detail, INCIDENT_RUN)).toBe(true);
+	}
+	return jobs;
+}
+
 describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', () => {
 	test('incident shape + not-our-ref log → runner-stale-clone, never test-failure', () => {
 		const result = classifyMergeGroupFailure(
-			incidentJobs(),
+			incidentJobsOnPool(),
 			new Map([
 				[
 					8,
 					`...\n${NOT_OUR_REF_LINE}\nThe process '/usr/bin/git' failed with exit code 128`,
 				],
 			]),
+			INCIDENT_RUN,
 		);
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.verdict).not.toBe('test-failure');
@@ -145,9 +171,22 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 	});
 
 	test('same shape with NO logs at all stays runner-stale-clone (step evidence is primary)', () => {
-		const result = classifyMergeGroupFailure(incidentJobs());
+		const result = classifyMergeGroupFailure(
+			incidentJobsOnPool(),
+			undefined,
+			INCIDENT_RUN,
+		);
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.reason).toContain('no log signature fetched');
+	});
+
+	test('same shape with no runner labels is unknown: coverage may have run on hosted runners', () => {
+		const result = classifyMergeGroupFailure(incidentJobs());
+		expect(result.verdict).toBe('unknown');
+		expect(result.reason).toContain(
+			'checkout death with unknown runner in coverage-shard (2), coverage-shard (5)',
+		);
+		expect(result.reason).toContain('COVERAGE_HOSTED');
 	});
 
 	test('signature regex accepts exactly 40 lowercase hex digits', () => {
@@ -167,13 +206,20 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		).toBe(false);
 	});
 
-	test('routing table: unconditional pool jobs, and the switch-conditional unit macOS cells', () => {
+	test('routing table: unconditional pool jobs, and the switch-conditional cells', () => {
 		expect(isRoutedJob('memory-recall-regression (ubuntu-latest)')).toBe(false);
 		expect(isRoutedJob('memory-recall-regression (macos-latest)')).toBe(true);
 		expect(isRoutedJob('memory-recall-regression (windows-latest)')).toBe(
 			false,
 		);
-		expect(isRoutedJob('coverage-shard (2)')).toBe(true);
+		// Every coverage shard is switch-conditional: COVERAGE_HOSTED decides.
+		for (const shard of [1, 2, 3, 4, 5, 6]) {
+			expect(isRoutedJob(`coverage-shard (${shard})`)).toBe(false);
+			expect(isSwitchConditionalPoolCell(`coverage-shard (${shard})`)).toBe(
+				true,
+			);
+		}
+		expect(isSwitchConditionalPoolCell('coverage')).toBe(false);
 		// The routing split moved these to GitHub-hosted runners: a checkout
 		// death in one of them is never pool evidence.
 		expect(isRoutedJob('quality')).toBe(false);
@@ -207,10 +253,11 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 	test('macos routed leg succeeding does not block the verdict (routed ≠ all-failing)', () => {
 		// Already asserted structurally by the incident fixture (macos leg is
 		// green there); pin the predicate composition explicitly too.
-		const jobs = incidentJobs();
+		const jobs = incidentJobsOnPool();
 		const routed = jobs.filter((job) => isRoutedJob(job.name));
 		expect(routed.some((job) => job.conclusion === 'success')).toBe(true);
-		expect(classifyMergeGroupFailure(jobs).verdict).toBe('runner-stale-clone');
+		const result = classifyMergeGroupFailure(jobs, undefined, INCIDENT_RUN);
+		expect(result.verdict).toBe('runner-stale-clone');
 	});
 
 	test('aggregate whitelist carries the exact ci.yml step literals', () => {
@@ -220,7 +267,7 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		]);
 	});
 
-	test('CLI: prints the verdict line and fetches logs for EVERY failing routed job by databaseId', () => {
+	test('CLI: prints the verdict line and fetches runner labels and logs for EVERY failing pool job by databaseId', () => {
 		const jsonCalls: string[][] = [];
 		const textCalls: string[][] = [];
 		const out: string[] = [];
@@ -230,6 +277,8 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 				if (args.join(' ') === 'run view 40542293866 --json jobs') {
 					return { jobs: incidentJobs() };
 				}
+				const lookup = /\/actions\/jobs\/(\d+)$/.exec(args[1] ?? '');
+				if (args[0] === 'api' && lookup) return poolRecord(Number(lookup[1]));
 				throw new Error(`unexpected ghJson args: ${args.join(' ')}`);
 			},
 			ghText(args: string[]) {
@@ -247,8 +296,10 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		expect(code).toBe(0);
 		expect(jsonCalls).toEqual([
 			['run', 'view', '40542293866', '--json', 'jobs'],
+			['api', 'repos/{owner}/{repo}/actions/jobs/8'],
+			['api', 'repos/{owner}/{repo}/actions/jobs/10'],
 		]);
-		// Failing routed jobs: coverage-shard (2) (8), coverage-shard (5) (10).
+		// Failing pool jobs: coverage-shard (2) (8), coverage-shard (5) (10).
 		// The macos memory-recall leg (3) is routed and green — no fetch. unit-passed (9)
 		// is hosted — no log fetch for it either.
 		expect(textCalls).toEqual([
