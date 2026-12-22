@@ -43,27 +43,15 @@ REPRO_RELAY_DIRS=()
 REPRO_RELAY_PID=""
 REPRO_RELAY_ARTIFACTS=()
 REPRO_CHECK_PID=""
-# Teardown-test seam: when REPRO_RUN_PIDFILE is set, record this run's own
-# shell PID (in the shell's numbering) so a test can deliver a signal this
-# script traps. On Windows a harness kill does not reach the shell's trap, so
-# the test signals this recorded PID through Git Bash instead. Gated by the
-# environment; a normal run never writes it.
+# Teardown-test seam: record the shell PID when REPRO_RUN_PIDFILE is set, so a
+# test can signal it (a harness kill misses the trap on Windows).
 if [ -n "${REPRO_RUN_PIDFILE:-}" ]; then
   printf '%s\n' "$$" > "$REPRO_RUN_PIDFILE"
 fi
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
 
-# Remove every artifact the bounded-log relay can leave behind. Called from
-# the EXIT trap, so a relay that is still running is stopped and its files are
-# removed on every exit path - success, failure, timeout, or signal.
-#
-# The relay shell is not the only process to stop: the reader it launched
-# (a separate shell that execs dd) blocks on the FIFO and holds the FIFO,
-# the chunk file and the inherited log descriptor. Its PID is recorded while
-# it runs, so it is stopped too - otherwise a reader could survive the run
-# with the log descriptor still open, which makes the removal of the log
-# unreliable.
+# Stop the relay and its reader and remove their artifacts on every exit path.
 cleanup_relay_artifacts() {
   local helper_pid="" attempt=0
   local unresolved=()
@@ -82,11 +70,7 @@ cleanup_relay_artifacts() {
     kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
     REPRO_CHECK_PID=""
   fi
-  # The reader is stopped next: while it lives it holds the FIFO's read end
-  # open, so the files it has open cannot be removed and a child still writing
-  # would block instead of seeing the end of the stream. (Bash defers a trap
-  # until the foreground command finishes, so the relay cannot be relied on to
-  # stop its own reader - the parent does it.)
+  # Stop the reader too: bash defers the relay trap while the reader runs.
   if [ -n "$helper_pid" ]; then
     kill -TERM "$helper_pid" 2>/dev/null || true
     sleep 0.2
@@ -111,19 +95,8 @@ cleanup_relay_artifacts() {
     rm -f -- ${REPRO_RELAY_ARTIFACTS[@]+"${REPRO_RELAY_ARTIFACTS[@]}"} 2>/dev/null || true
     REPRO_RELAY_ARTIFACTS=()
   fi
-  # The files are removed one by one and the directory afterwards: a
-  # recursive removal of a directory that still holds an open FIFO can fail
-  # as a whole, while the individual files are removable.
-  #
-  # The removal runs twice: the relay may write its count file once more
-  # while it is being stopped, and a single pass could remove the files
-  # before that write and leave them behind.
-  # Every directory THIS RUN created is removed, and a directory is forgotten
-  # only once it is confirmed absent: an empty or reset state must never turn
-  # the cleanup into a removal of paths at the root of the filesystem, and a
-  # directory that could not be removed must stay known to the exit trap,
-  # which retries it. The ownership is a LIST, so a second leg cannot
-  # overwrite the reference to a directory that is still unresolved.
+  # Remove files before directories, twice (the relay may write once more), and
+  # forget a directory only once it is confirmed absent.
   for REPRO_RELAY_DIR in ${REPRO_RELAY_DIRS[@]+"${REPRO_RELAY_DIRS[@]}"}; do
     while [ "$attempt" -lt 12 ]; do
       for relay_file in "$REPRO_RELAY_DIR"/chunk "$REPRO_RELAY_DIR"/count \
@@ -462,16 +435,9 @@ refuse_nonregular_target() {
 
 # Open a new regular file and retain a descriptor. `exec {var}>...` would be
 # convenient, but automatic brace descriptor allocation is Bash 4+ syntax and
-# breaks the system Bash 3.2 shipped with macOS. Probe a reserved range of
-# descriptors instead; callers write through $exclusive_fd and close it before
-# publishing the path with rename/mv. The range starts at 20, ABOVE the
-# 9-19 range the check is given: the check probes and writes 9-19, so a log
-# descriptor inside that range could be reached by the check and written
-# behind the relay's back. Keeping the log at 20+ puts it out of the check's
-# reach even if a close fails. The parent directory is checked by the caller;
-# portable shell code cannot hold an open directory descriptor across all
-# supported Bash/MSYS environments, so the final rename remains the
-# containment boundary.
+# breaks the system Bash 3.2 shipped with macOS. Probe descriptors from 20,
+# above the 9-19 range the check is given; callers write through $exclusive_fd
+# and close it before publishing with rename.
 open_exclusive_target() {
   local path="$1" fd
   refuse_nonregular_target "$path"
@@ -515,18 +481,8 @@ close_exclusive_target() {
   exclusive_fd=""
 }
 
-# Close EVERY descriptor in the check's range (9-19) in the current shell. The
-# check probes and writes 9-19, so any descriptor inherited into that range
-# lets the check write behind the relay's back. The parent can inherit such
-# descriptors from its harness - e.g. a harness that already holds fd 10 open
-# (observed on macOS under the Bun test runner). A forked child inherits every
-# open descriptor, so closing only $exclusive_fd would still let the check
-# write to any other inherited fd in the range. Closing the whole range makes
-# "no reserved fd is open in the check" hold on every platform. The log
-# descriptor itself lives at 20+ (open_exclusive_target), outside this range,
-# and is neutralized by the caller before the fork. Closing an already-closed
-# descriptor is a no-op; the guard keeps `set -e` and a closed fd from
-# aborting the chain.
+# Close the check's descriptor range (9-19), including descriptors inherited
+# from the harness. The log lives at 20+.
 close_reserved_fds() {
   local fd before after
   # Close the entire reserved range with a single exec, highest descriptor
@@ -552,15 +508,8 @@ close_reserved_fds() {
   done
 }
 
-# Null the reserved descriptors to /dev/null in the current shell. Closing alone
-# is not enough on macOS bash 3.2: a descriptor that is merely closed can let the
-# check's `>&"$fd"` write fall back to the check's stdout (the relay FIFO), so
-# the bytes still land in the published log behind the relay's back. Redirecting
-# every descriptor from 3 to 29 to /dev/null guarantees the check's writes to
-# that range are silent and can never reach the log or the FIFO, whether the
-# descriptor was inherited open, inherited closed, or a stubborn character
-# device. The log descriptor lives at 20+ and is neutralized by the caller before
-# the fork; the relay holds its own copy, so nulling 20-29 here is safe.
+# Closing is not enough on macOS bash 3.2 (writes can fall back to the FIFO),
+# so redirect descriptors 3-29 to /dev/null.
 null_reserved_fds() {
   local fd
   for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do
@@ -568,33 +517,15 @@ null_reserved_fds() {
   done
 }
 
-# Bounded relay for a check log.
-#
-# The child's output is carried by a FIFO and read here, so the log can be
-# bounded WHILE the child runs instead of only after it finished. The first
-# LOG_HEAD_CAP bytes go into the log through the descriptor the caller opened
-# (the child never inherits it); the trailing LOG_TAIL_CAP bytes are spooled
-# beside it so the published artifact can end with the child's tail. The
-# relay reads to EOF without ever exiting early, so the child never sees a
-# broken pipe (SIGPIPE) and the bound does not change its exit status. A check
-# that leaves a process holding the output open is the exception: the capture
-# is incomplete and the run exits 2.
-#
-# dd may return short reads from a pipe, so only an empty read means EOF. dd's
-# exit status IS consulted: a read error must never be reported as a clean EOF.
+# Bounded relay: bounds the log WHILE the check runs. The first LOG_HEAD_CAP
+# bytes go to the log, the last LOG_TAIL_CAP are spooled. It reads to EOF, so
+# the check never sees SIGPIPE; an output holder left behind makes the run
+# exit 2. Only an empty read means EOF, and a dd error is never EOF.
 bounded_relay() {
   local spool="$1" count_file="$2" chunk="$3" helper_pid_file="$4"
   local size room written=0 total=0 kept=0 helper=0 dd_status=0
-  # When the relay is stopped, its reader must go with it. The reader is a
-  # separate process blocked on the FIFO: while it lives it holds the FIFO's
-  # read end open, so a child still writing would block forever instead of
-  # seeing the end of the stream - and the relay's directory could not be
-  # removed while the reader holds the files open. The relay is blocked
-  # waiting for the reader it started, so the recorded PID is exactly the
-  # reader to stop.
-  # When the relay stops it takes its reader with it. The relay's own files
-  # are the parent's to remove: the parent needs the spool and the count
-  # after the relay is gone.
+  # Stopping the relay must stop its reader, which otherwise holds the FIFO
+  # open. The parent removes the relay files.
   trap 'if [ -s "$helper_pid_file" ]; then kill -TERM "$(tr -d " \t\r\n" < "$helper_pid_file")" 2>/dev/null || true; fi' EXIT HUP INT TERM
   # The spool exists from the start, so measuring it never fails.
   refuse_nonregular_target "$spool"
@@ -605,24 +536,14 @@ bounded_relay() {
   : > "$chunk"
   while :; do
     rm -f "$chunk"
-    # The reader runs in the FOREGROUND: an asynchronous command would get
-    # its standard input redirected from /dev/null, which would end the relay
-    # at the first block and close the FIFO under the child. The helper
-    # records its own PID (and keeps it across the exec) so the parent can
-    # stop a reader that is blocked on the FIFO when the relay is
-    # terminated.
+    # Foreground, because an async command gets /dev/null as stdin. The recorded
+    # PID lets the parent stop a blocked reader.
     dd_status=0
     rm -f "$helper_pid_file"
-    # The reader asks for up to 16 blocks per call to limit helper spawns. A
-    # pipe may return less, so iteration count depends on the writer. Partial
-    # reads are kept (no iflag=fullblock) so a stopped relay loses nothing it
-    # already read.
+    # Short reads are kept (no iflag=fullblock) so a stopped relay loses nothing.
     sh -c 'printf "%s\n" "$$" > "$1"; exec dd bs=65536 count=16 of="$2" 2>/dev/null' \
       _ "$helper_pid_file" "$chunk" || dd_status=$?
-    # The PID file exists only while a reader is running: the reader records
-    # its own PID when it starts and the file is removed as soon as it ends.
-    # A stale PID would make the parent stop a process that is already gone
-    # while the live reader survives.
+    # A stale PID would make the parent miss the live reader.
     rm -f "$helper_pid_file"
     if [ "$dd_status" -ne 0 ]; then
       echo "repro-check: the bounded log relay could not read the check output" >&2
@@ -689,11 +610,8 @@ publish_bounded_log() {
   rm -f "$temp" 2>/dev/null || true
 }
 
-# Runs one check leg. The status is reported through the global
-# RUN_ONE_STATUS rather than on stdout: run_one must run in the CURRENT
-# shell, because a command substitution would run it in a subshell where the
-# relay globals are invisible to the exit trap that cleans them up, and where
-# bash clears `set -e`.
+# Runs one check leg in the current shell (the exit trap needs the relay
+# globals); the status is returned in RUN_ONE_STATUS.
 RUN_ONE_STATUS=0
 
 run_one() {
@@ -712,14 +630,8 @@ run_one() {
   fifo="$relay_dir/relay.fifo"
   REPRO_RELAY_DIRS+=("$relay_dir")
   REPRO_RELAY_PID=""
-  # The log is opened and validated BEFORE the child runs, so an unsafe log
-  # path fails closed without executing the check. The relay writes through
-  # this descriptor; the child never inherits it.
-  #
-  # Ownership of the temporary log is established by the CREATION: the path
-  # is registered for removal only once this run has created it. A path that
-  # already existed and could not be opened is not this run's file and must
-  # survive untouched.
+  # Open the log before the check runs so an unsafe path fails closed. Register
+  # the temp for removal only after this run created it.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
   REPRO_RELAY_ARTIFACTS=("$temp")
   # The child's output is carried by a FIFO so the relay can bound it while
@@ -746,16 +658,8 @@ run_one() {
     echo "repro-check: the bounded log relay did not start" >&2
     exit 2
   fi
-  # Neutralize the log descriptor in the PARENT before the child is forked.
-  # Closing alone is not portable: macOS bash 3.2 was observed to leave the log
-  # descriptor (exclusive_fd) open through close_reserved_fds, and the child's
-  # per-descriptor /dev/null redirections below were observed NOT to override an
-  # inherited log descriptor, so the check could still write the log behind the
-  # relay's back. Redirecting the descriptor to /dev/null here guarantees the
-  # child inherits /dev/null at that descriptor instead of the log, even if the
-  # later close fails. The relay was forked above and holds its own copy of the
-  # descriptor, and publish_bounded_log re-opens the path, so nothing downstream
-  # needs the original descriptor.
+  # Point the log descriptor at /dev/null before forking, for the same macOS
+  # reason. The relay already holds its own copy.
   if [ -n "${exclusive_fd:-}" ]; then
     eval "exec $exclusive_fd>/dev/null" || true
     # Verify the redirect took: if the descriptor is still open, close it
@@ -767,20 +671,11 @@ run_one() {
   # Close the reserved descriptors in the PARENT before the child is forked, so
   # the child never inherits them. The child-side call below remains a backstop.
   close_reserved_fds
-  # The child's output goes to the FIFO. The reserved descriptor range is
-  # redirected to /dev/null in the child's redirections so the check can never
-  # write the log itself and bypass the bound. This does not rely on close:
-  # macOS bash 3.2 was observed to leave fd 10 (the log) open through both the
-  # per-descriptor and single-exec closes, so close alone is not portable.
-  # close_reserved_fds inside the child stays as a backstop.
+  # Redirect the reserved range to /dev/null in the child: on macOS bash 3.2
+  # closing alone was observed to leave the log descriptor open.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
-    # The check runs as a background job and is waited for: a trapped signal
-    # interrupts a wait, but bash defers a trap until the FOREGROUND command
-    # finishes - so a foreground check would postpone the cleanup (and the
-    # stopping of the relay's reader) until the check ended on its own.
-    # The check runs in its own process group, so the teardown can stop the
-    # whole tree - the check and anything it started - rather than only the
-    # process that wraps it.
+    # Background job plus wait, so a trapped signal is handled at once; own
+    # process group, so teardown stops the whole tree.
     if command -v setsid >/dev/null 2>&1; then
       ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
     else
@@ -826,10 +721,8 @@ run_one() {
     # runner owns, on this branch as much as on the timeout branch.
     [ "$timed" -eq 0 ] || status=124
   fi
-  # The child is gone, so the FIFO has no writer left - unless a descendant
-  # that inherited the write end is still alive. The relay is therefore given
-  # a bounded grace period and then stopped: waiting for an EOF that a
-  # surviving writer will never send could hang the whole run.
+  # A surviving descendant can hold the FIFO open, so the relay gets a bounded
+  # grace period and is then stopped.
   relay_wait=0
   while kill -0 "$relay_pid" 2>/dev/null; do
     relay_wait=$((relay_wait + 1))
@@ -863,21 +756,11 @@ run_one() {
     kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
     REPRO_CHECK_PID=""
   fi
-  # A timed-out check is an interrupted capture EVEN WHEN the relay itself
-  # exited cleanly: on macOS the descendant that holds the FIFO write end can
-  # be stopped before the relay's grace period ends, so the relay reaches EOF
-  # and reports success while the capture was still cut short. The incomplete
-  # marker is therefore keyed on the TIMEOUT status, not on the relay's exit
-  # status. A non-timeout run whose relay failed or had to be stopped captured
-  # an unknown prefix and is never published as a complete log.
+  # Key the marker on TIMEOUT, not the relay status: the relay can reach EOF
+  # although the capture was cut short.
   if [ "$status" -eq 124 ]; then
-    # The check timed out and the capture never reached a clean end of
-    # file. The captured bytes are an unknown prefix, so NOT ONE of them is
-    # published: the log states that the capture was incomplete, and the
-    # run keeps its TIMEOUT status.
-    # The paths are revalidated before the marker is written and again
-    # before the publish: a substituted temp or leaf must not be written
-    # through, and the parent must still be the one this run checked.
+    # An incomplete capture is an unknown prefix: publish only a marker, and
+    # revalidate the paths before writing and before publishing.
     refuse_nonregular_target "$temp"
     refuse_nonregular_target "$log"
     trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
