@@ -47,6 +47,11 @@ jobs:
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: ./scripts/ci/windows-container/require-cold-base.ps1
+      - name: Verify Windows Docker readiness before every build
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./scripts/ci/windows-container/Wait-Docker.ps1
       - name: Build the pinned image using the checked-out source
         shell: pwsh
         run: |
@@ -100,16 +105,20 @@ jobs:
       - name: Stage the exact in-container Rust build for packaging
         if: matrix.lane == 'checks'
         shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           $context = Join-Path $env:RUNNER_TEMP 'swarm-packed-rust-context'
           ./scripts/ci/windows-container/prepare-rust.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
           if ($LASTEXITCODE -ne 0) { throw 'Packed runner input staging failed' }
+          ./scripts/ci/windows-container/Wait-Docker.ps1
           docker build --pull --no-cache --isolation=process -t swarm-ci-packed-builder:local $context
           if ($LASTEXITCODE -ne 0) { throw 'Packed runner in-container build failed' }
           $overlay = Join-Path $env:RUNNER_TEMP 'swarm-packed-bun-context'
           New-Item -ItemType Directory -Path $overlay | Out-Null
           Copy-Item -LiteralPath scripts/ci/windows-container/Dockerfile.packed -Destination (Join-Path $overlay 'Dockerfile')
+          ./scripts/ci/windows-container/Wait-Docker.ps1
           docker build --no-cache --isolation=process -t swarm-ci-packed:local $overlay
           if ($LASTEXITCODE -ne 0) { throw 'Packed runner staging failed' }
       - name: Test the packed Plugin and its shipped Rust executable in the container
