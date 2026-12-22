@@ -1,5 +1,13 @@
 # Changelog
 
+## [7.208.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.0...v7.208.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **skills:** let the merge-queue watch template report an evicted pr ([223f81d](https://github.com/ZaxbyHub/opencode-swarm/commit/223f81d6ef33165cd621de8823cdfc0d3f3e1d56))
+* **skills:** let the merge-queue watch template report an evicted pr ([afc317a](https://github.com/ZaxbyHub/opencode-swarm/commit/afc317af317eadc14bdd0bed73dbd6313a489d76))
+
 ## [7.208.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.22...v7.208.0) (2026-12-21)
 
 
