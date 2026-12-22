@@ -30,8 +30,12 @@ afterEach(() => {
 	cleanupLaneFixtures4217();
 });
 
-for (const releaseClaim of [false, true] as const) {
-	test(`committed claimant WAL replay finalizes its ${releaseClaim ? 'released' : 'active'} exact claim after lane cleanup`, async () => {
+for (const [releaseClaim, distinctCanonical] of [
+	[false, false],
+	[true, false],
+	[false, true],
+] as const) {
+	test(`committed claimant WAL replay finalizes its ${releaseClaim ? 'released' : 'active'} exact claim after lane cleanup${distinctCanonical ? ' using the descriptor canonical values' : ''}`, async () => {
 		const lane = createLaneFixture4217('merge', {
 			laneCommit: true,
 			label: 'claimed-replay-retire',
@@ -45,14 +49,23 @@ for (const releaseClaim of [false, true] as const) {
 		git(lane.root, 'commit', '-m', 'advance target before recovery');
 		const targetHead = git(lane.root, 'rev-parse', 'HEAD');
 
+		// Neither the lane values nor the project root, so only the descriptor's
+		// canonical fields can match the authority.
+		const canonical = distinctCanonical
+			? {
+					canonicalBranch: 'swarm/canonical',
+					canonicalPath: path.join(lane.root, '.swarm', 'canonical'),
+				}
+			: undefined;
+
 		const published = publishWorktreeRecoveryAuthority(lane.root, {
 			originalCallID: lane.dispatch.callID,
 			parentSessionId: lane.dispatch.parentSessionID,
 			taskId,
 			reservationId: 'claimed-replay-reservation',
 			generation: 1,
-			canonicalBranch: lane.branchName,
-			canonicalPath: lane.root,
+			canonicalBranch: canonical?.canonicalBranch ?? lane.branchName,
+			canonicalPath: canonical?.canonicalPath ?? lane.root,
 			laneBranch: lane.branchName,
 			lanePath: lane.worktreePath,
 			expectedPrimaryHead: originalHead,
@@ -86,6 +99,7 @@ for (const releaseClaim of [false, true] as const) {
 			worktreeDir: null,
 			reservationId: 'claimed-replay-reservation',
 			generation: 1,
+			...canonical,
 		};
 		await beginCoderSettlement({
 			directory: lane.root,

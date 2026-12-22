@@ -768,7 +768,7 @@ export async function provisionWorktree(
 		directory,
 	);
 	const existingLaneRefusal = {
-		error: `Existing or unverifiable lane ${branchName} was preserved. Inspect ${worktreePath} and the lane's recovery record before retrying; once any work there is recovered, remove that worktree and branch.`,
+		error: `Existing or unverifiable lane ${branchName} was preserved. Inspect ${worktreePath}, recover any work, remove that worktree and branch ${branchName} (\`git worktree prune\` if the directory is already gone), and delete the lane's recovery record if one exists, then retry.`,
 	};
 	if (options.refuseExistingLane && checkResult.exitCode !== 0) {
 		try {

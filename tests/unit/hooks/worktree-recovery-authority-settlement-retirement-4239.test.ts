@@ -303,6 +303,46 @@ describe('issue #4239 committed settlement authority retirement', () => {
 		expect(scanned.authorities[0].status).toBe('finalized');
 	});
 
+	test.each([
+		'canonicalBranch',
+		'canonicalPath',
+	] as const)('does not retire on a %s mismatch, for publisher or claimant', async (field) => {
+		const directory = createDirectory();
+		const authority = makeAuthority(directory);
+		const published = publishWorktreeRecoveryAuthority(directory, authority);
+		if (!published.ok) throw new Error(published.code);
+		// A third path: neither the stored canonicalPath nor the directory.
+		const mismatched = () => ({
+			...retirementIdentity(authority),
+			[field]: path.join(directory, 'elsewhere'),
+		});
+		expect(retire(directory, authority, mismatched)).toEqual({
+			ok: false,
+			code: 'identity_mismatch',
+		});
+
+		const claim = await claimWorktreeRecoveryAuthority(directory, {
+			authorityDigest: published.authority.authorityDigest,
+			claimantCallID: 'recovery-call',
+			claimantSessionId: 'recovery-session',
+			leaseMs: 60_000,
+			createChildSession: () => 'recovery-child',
+		});
+		if (!claim.ok) throw new Error(claim.code);
+		const claimant = {
+			...authority,
+			originalCallID: 'recovery-call',
+			parentSessionId: 'recovery-session',
+		};
+		expect(retire(directory, claimant, mismatched)).toEqual({
+			ok: false,
+			code: 'identity_mismatch',
+		});
+		const scanned = scanWorktreeRecoveryAuthoritiesForRecovery(directory);
+		if (scanned.status !== 'ok') throw new Error(scanned.status);
+		expect(scanned.authorities[0].status).toBe('claimed');
+	});
+
 	test('refuses a legacy store, an uncertain store, and a busy lock', () => {
 		const legacyDirectory = createDirectory();
 		const legacyPath = _internals.getRecoveryStorePath(legacyDirectory);

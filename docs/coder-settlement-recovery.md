@@ -363,3 +363,10 @@ source. Resolve the stated condition, then retry the operation or run
   lane is not provisioned. Provisioning also refuses an existing lane checkout
   or branch of the same name, even one whose tip already landed: recover any
   work, then remove both.
+
+Lean Turbo never reprovisions a lane name whose branch or checkout still
+exists, even when no recovery record was written (for example after the process
+was killed mid-phase). Inspect the checkout, recover any work, remove the
+worktree and branch (`git worktree prune` first if the directory is gone), then
+run the phase again.
+

@@ -5,7 +5,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { autoCommitDirty } from '../../../src/worktree/core';
+import {
+	autoCommitDirty,
+	removeLandedWorktree,
+	unlinkUntrackedDependencyLink,
+} from '../../../src/worktree/core';
 import { mergeLaneBranch } from '../../../src/worktree/merge';
 import {
 	cleanupLaneFixtures4217,
@@ -71,6 +75,68 @@ describe('dependency link and lane auto-commit', () => {
 		expect(fs.readFileSync(host, 'utf8')).toBe('host\n');
 	});
 
+	/**
+	 * Commits node_modules as a 120000 entry whose blob is `linkTarget`. Written
+	 * directly: Git for Windows does not record a junction as a link.
+	 */
+	function commitLink(
+		lane: ReturnType<typeof linkedLane>['lane'],
+		linkTarget: string,
+	) {
+		const target = path.join(lane.root, 'target.txt');
+		fs.writeFileSync(target, linkTarget);
+		const oid = git(lane.worktreePath, 'hash-object', '-w', target);
+		fs.rmSync(target);
+		git(lane.worktreePath, 'add', '.gitignore');
+		git(
+			lane.worktreePath,
+			'update-index',
+			'--add',
+			'--cacheinfo',
+			`120000,${oid},node_modules`,
+		);
+		git(lane.worktreePath, 'commit', '-qm', 'coder commit with link');
+	}
+
+	test('leaves a link that is already in HEAD alone', async () => {
+		const { lane, host, link } = linkedLane('in-head');
+		commitLink(lane, path.dirname(host));
+
+		await unlinkUntrackedDependencyLink(lane.worktreePath);
+
+		expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+		expect(git(lane.worktreePath, 'ls-files', '--', 'node_modules')).toBe(
+			'node_modules',
+		);
+	});
+
+	test('landed cleanup does not inventory a tracked node_modules link', async () => {
+		const { lane, host, link } = linkedLane('landed-tracked');
+		fs.appendFileSync(
+			path.join(lane.root, '.git', 'info', 'exclude'),
+			'\n.swarm/\n.swarm-worktrees/\n',
+		);
+		commitLink(lane, fs.readlinkSync(link));
+		// Where Git cannot represent the link (junctions) the lane reads as dirty.
+		const clean =
+			git(
+				lane.worktreePath,
+				'status',
+				'--porcelain',
+				'--untracked-files=no',
+			) === '';
+		if (process.platform !== 'win32') expect(clean).toBe(true);
+
+		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
+			branchName: lane.branchName,
+			expectedTip: git(lane.worktreePath, 'rev-parse', 'HEAD'),
+		});
+
+		if (clean) expect(result).toEqual({ success: true });
+		else expect('error' in result && result.error).toContain('tracked');
+		expect(fs.readFileSync(host, 'utf8')).toBe('host\n');
+	});
+
 	test.each([
 		['merge', false],
 		['squash-unstaged', false],
@@ -78,8 +144,7 @@ describe('dependency link and lane auto-commit', () => {
 		['rebase', true],
 	] as const)('%s refuses a link the coder committed', async (strategy, drop) => {
 		const { lane, host } = linkedLane(`committed-${strategy}`);
-		git(lane.worktreePath, 'add', '-A');
-		git(lane.worktreePath, 'commit', '-qm', 'coder commit with link');
+		commitLink(lane, path.dirname(host));
 		if (drop) {
 			// Replayed strategies still apply the adding commit.
 			git(lane.worktreePath, 'rm', '-q', '--cached', 'node_modules');
