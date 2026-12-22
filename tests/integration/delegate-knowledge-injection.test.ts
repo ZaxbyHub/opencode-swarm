@@ -15,6 +15,7 @@ import { readKnowledgeEvents } from '../../src/hooks/knowledge-events.js';
 import { injectForDelegate } from '../../src/hooks/knowledge-injector.js';
 import type { KnowledgeConfig } from '../../src/hooks/knowledge-types.js';
 import { rebuildSynonymMap } from '../../src/services/synonym-map.js';
+import { safeRmRecursive } from '../helpers/safe-test-dir.js';
 import { canonicalMkdtemp } from '../helpers/tmpdir.js';
 
 const CONFIG: KnowledgeConfig = {
@@ -156,7 +157,7 @@ describe('injectForDelegate — per-agent + per-tool retrieval', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 	});
 
 	it('returns only in-scope directives, capped at delegate_max_inject_count', async () => {
@@ -300,7 +301,7 @@ describe('injectForDelegate — upgraded retrieval flows through (Task 6.3)', ()
 	});
 
 	afterEach(() => {
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 	});
 
 	it('surfaces and top-ranks a trigger-matching directive on the delegate path', async () => {

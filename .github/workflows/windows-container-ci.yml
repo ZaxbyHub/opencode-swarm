@@ -69,23 +69,79 @@ jobs:
           docker image inspect swarm-ci-win:local --format 'image={{.Id}} os={{.Os}}/{{.Architecture}} windows={{.OsVersion}}'
           if ($LASTEXITCODE -ne 0) { throw 'Could not attest the image identity' }
       - name: Execute the Windows CI suite in the built container
+        id: suite
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          # Persist JSON records before runner log processing. Never upload raw JUnit or stderr.
+          [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+          function Save-BunEvidence {
+            begin {
+              $path = Join-Path $env:RUNNER_TEMP 'bun-evidence.jsonl'
+              $utf8 = [Text.UTF8Encoding]::new($false, $true)
+              $writer = [IO.StreamWriter]::new($path, $false, $utf8)
+              $writer.NewLine = [string][char]10
+              $identities = 0
+              $receipts = [Collections.Generic.List[string]]::new()
+              $footer = $null
+              $afterFooter = $false
+            }
+            process {
+              if ($_ -cmatch '^\{"(bunTestIdentity|bunTestReceipt|surfaces|lane)":') {
+                if ($null -ne $footer) {
+                  $afterFooter = $true
+                  return
+                }
+                if ($Matches[1] -ceq 'lane') {
+                  $footer = $_
+                  return
+                }
+                $writer.WriteLine($_)
+                if ($Matches[1] -ceq 'bunTestIdentity') { $identities++; return }
+                if ($Matches[1] -ceq 'bunTestReceipt') {
+                  $receipts.Add($_)
+                }
+              }
+              Write-Output $_
+            }
+            end {
+              $writer.Dispose()
+              if ($LASTEXITCODE -ne 0) { return }
+              $expected = 0
+              foreach ($receipt in $receipts) {
+                $expected += (ConvertFrom-Json -InputObject $receipt -AsHashtable).total
+              }
+              if (!$footer -or $afterFooter -or !$identities -or $identities -ne $expected) {
+                throw "Incomplete Bun evidence: $identities of $expected"
+              }
+              $record = ConvertFrom-Json -InputObject $footer -AsHashtable
+              $lane = if ($record.lane -ceq 'unit') { 'unit-' + $record.shard } else { $record.lane }
+              $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($lane -cne $env:CI_LANE -or $record.commit -cne $env:SWARM_CI_SHA -or $record.evidenceSha256 -cne $digest) {
+                throw 'Bun evidence lane, commit or content mismatch'
+              }
+              [IO.File]::AppendAllText($path, ($footer + [char]10), $utf8)
+              Write-Output $footer
+            }
+            clean { if ($writer) { $writer.Dispose() } }
+          }
           switch -Regex -CaseSensitive ($env:CI_LANE) {
             '^unit-[1-6]$' {
               $n = $env:CI_LANE.Substring(5)
-              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts unit $n
+              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts unit $n | Save-BunEvidence
             }
             '^(integration|checks)$' {
-              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts $env:CI_LANE
+              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts $env:CI_LANE | Save-BunEvidence
             }
             '^rust$' {
               docker run --rm --isolation=process swarm-ci-win:local cargo.exe test --locked --all-targets -- --nocapture
             }
             default { throw 'Unknown Windows CI lane' }
           }
-          if ($LASTEXITCODE -ne 0) { throw "Native Windows CI step failed: $env:CI_LANE (exit $LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) {
+            [Console]::Error.WriteLine("Native Windows CI step failed: $env:CI_LANE (exit $LASTEXITCODE)")
+            exit $LASTEXITCODE
+          }
       - name: Test the full Node CLI suite in the container
         if: matrix.lane == 'checks'
         shell: pwsh
@@ -133,3 +189,11 @@ jobs:
         run: |
           docker run --rm --isolation=process swarm-ci-win:local C:/runner/target/release/swarm-sandbox-runner.exe --probe
           if ($LASTEXITCODE -ne 0) { throw 'Native Rust probe failed' }
+      - name: Retain reconciled Bun identities and receipts
+        if: always() && matrix.lane != 'rust' && steps.suite.outcome != 'skipped' && steps.suite.outcome != 'cancelled'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bun-evidence-${{ matrix.lane }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bun-evidence.jsonl
+          if-no-files-found: error
+          retention-days: 14

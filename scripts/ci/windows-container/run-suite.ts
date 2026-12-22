@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSurfaceItems, type ValidationSurface, validateRepository } from '../repository-validation';
+import { parseBunIdentities } from './bun-identities';
 import {
 	assertNativeWindowsHost,
 	assertNativeWindowsResult,
@@ -15,6 +18,14 @@ const unitFile = /^(?:src\/|tests\/(?:(?:unit|adversarial|architect|cli|tools|he
 const integrationFile = /^(?:tests\/integration\/|test\/)/;
 const shardCount = 6;
 let evidenceLines = 0;
+const evidence = createHash('sha256');
+
+// Bind every preceding UTF-8 JSONL record (including batch summaries) to the lane footer.
+function emitEvidence(record: object): void {
+	const line = JSON.stringify(record);
+	evidence.update(`${line}\n`);
+	console.log(line);
+}
 
 function git(...argv: string[]): string {
 	const result = Bun.spawnSync(['git', ...argv], { cwd: root, timeout: 30_000 });
@@ -35,7 +46,22 @@ async function execute(
 	expected: string[],
 	testFiles?: string[],
 ): Promise<void> {
+	const dir = await mkdtemp(path.join(tmpdir(), 'swarm-junit-'));
+	try {
+		await executeBatch(dir, surfaces, expected, testFiles);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}
+
+async function executeBatch(
+	bunJUnitDir: string,
+	surfaces: ValidationSurface[],
+	expected: string[],
+	testFiles?: string[],
+): Promise<void> {
 	const result = await validateRepository({
+		bunJUnitDir,
 		root,
 		mode: 'full',
 		surfaces,
@@ -53,7 +79,7 @@ async function execute(
 	}
 	verifyReceipts(expected, result.results.map((row) => ({ ...row, file: relative(row.file) })));
 	assertNativeWindowsResult(result.runtime.platform, result.status);
-	for (const row of result.results) {
+	for (const [index, row] of result.results.entries()) {
 		for (const stream of [row.stdout ?? '', row.stderr ?? '']) {
 			for (const line of stream.split(/\r?\n/)) {
 				if (evidenceLines < 64 && /^\[ISSUE-[^\]]+-EVIDENCE\]/.test(line)) {
@@ -71,10 +97,21 @@ async function execute(
 			if (file === 'tests/unit/tools/test-runner.test.ts' && !/\(pass\)[^\r\n]*accepts direct test files for convention scope without source extensions/.test(`${row.stdout ?? ''}\n${row.stderr ?? ''}`)) {
 				throw new Error('Pester-dependent test did not run and pass');
 			}
-			console.log(JSON.stringify({ bunTestReceipt: file, ...counts }));
+			const target = relative(row.argv[row.argv.indexOf('test') + 1]);
+			const files = row.kind === 'test' ? [file] : target.endsWith('.test.ts') ? [target]
+				: git('ls-files', '-z', '--', `${target}/*.test.ts`).split('\0').filter(Boolean);
+			const xml = await readFile(path.join(bunJUnitDir, `${index}.xml`), 'utf8');
+			try {
+				for (const identity of parseBunIdentities(xml, counts, files, root)) {
+					emitEvidence({ bunTestIdentity: file, ...identity });
+				}
+			} catch (cause) {
+				throw new Error(`Bun identity receipt failed: ${file}`, { cause });
+			}
+			emitEvidence({ bunTestReceipt: file, ...counts });
 		}
 	}
-	console.log(JSON.stringify({ surfaces, ...result.summary, inventorySha256: digest(expected) }));
+	emitEvidence({ surfaces, ...result.summary, inventorySha256: digest(expected) });
 }
 
 async function main(): Promise<void> {
@@ -106,14 +143,14 @@ async function main(): Promise<void> {
 			}
 		}
 		if (failed) throw new Error(`${failed} ${lane} batches did not pass`);
-		console.log(JSON.stringify({ lane, shard, commit, verifiedFiles: selected.length, allFiles: inventory.length, allFilesSha256: digest(inventory), shardSha256: digest(selected) }));
+		console.log(JSON.stringify({ lane, shard, commit, verifiedFiles: selected.length, allFiles: inventory.length, allFilesSha256: digest(inventory), shardSha256: digest(selected), evidenceSha256: evidence.digest('hex') }));
 		return;
 	}
 	const checks: ValidationSurface[] = ['security', 'memory-recall-regression', 'smoke', 'php-validation'];
 	if (lane !== 'checks') throw new Error('unknown Windows CI lane');
 	const expected = buildSurfaceItems({ root, surfaces: checks }).map((item) => item.file);
 	await execute(checks, expected);
-	console.log(JSON.stringify({ lane, commit, commands: expected.length, commandsSha256: digest(expected) }));
+	console.log(JSON.stringify({ lane, commit, commands: expected.length, commandsSha256: digest(expected), evidenceSha256: evidence.digest('hex') }));
 }
 
 if (import.meta.main) await main();

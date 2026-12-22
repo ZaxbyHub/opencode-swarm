@@ -769,7 +769,7 @@ jobs:
         run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Verify automount path checks on the Mac pool
         if: runner.environment == 'self-hosted' && matrix.os == 'macos-latest' && matrix.shard == 1 && needs.detect-release.outputs.is-release != 'true'
-        run: bun --smol test ./tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts ./tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts --timeout 30000
+        run: bun scripts/ci/native-bun.ts automount bun --smol test ./tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts ./tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts --timeout 30000
       # dist/ is generated output and no longer committed (#1047); build it so the
       # tests under tests/unit/build/ that load the bundle have a dist/ to read.
       - name: Build
@@ -956,7 +956,7 @@ jobs:
             # and never aggregated. The coverage gate (the dedicated coverage job)
             # owns the full-suite measurement; instrumenting every sharded test
             # process was pure overhead on every cell.
-            bun scripts/ci/repository-validation.ts --surface unit --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
+            bun scripts/ci/repository-validation.ts --native-identities --surface unit --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
             # Real GH Actions runs (not reproducible standalone locally, even
             # under simulated CPU load) have shown a low baseline of
             # single-shard flakes under the shared runners' resource
@@ -969,7 +969,7 @@ jobs:
               let retry_num+=1
               echo "::warning file=$f::Attempt $retry_num failed, retrying ($retry_num/$max_retries): $f"
               exit_code=0
-              bun scripts/ci/repository-validation.ts --surface unit --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
+              SWARM_NATIVE_RETRY=1 bun scripts/ci/repository-validation.ts --native-identities --surface unit --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
               if [ $exit_code -eq 0 ]; then
                 echo "::notice file=$f::Passed on retry $retry_num (flaky): $f"
                 echo "::notice file=$f::Passed on retry $retry_num (flaky): $f" >> "$flake_ann"
@@ -1024,6 +1024,13 @@ jobs:
             .swarm/repository-validation/unit-shard-${{ matrix.shard }}-*.json
             .swarm/repository-validation/unit-inventory.txt
             .swarm/repository-validation/unit-shard-${{ matrix.shard }}-expected-files.txt
+          if-no-files-found: error
+      - name: Upload native Bun identities
+        if: always() && needs.detect-release.outputs.is-release != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-unit-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
       # NOTE: the coverage gate used to run here as an extra step on
       # `unit (ubuntu-latest, 1)`, which made that one cell execute the entire
@@ -1556,7 +1563,7 @@ jobs:
             report_path=".swarm/repository-validation/integration-${item_index}.json"
             ((item_index+=1))
             exit_code=0
-            bun scripts/ci/repository-validation.ts --surface integration --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
+            bun scripts/ci/repository-validation.ts --native-identities --surface integration --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
             # Real GH Actions runs have shown a handful of files that pass
             # standalone locally (even under simulated CPU load) but fail
             # intermittently on the shared runners (matches the unit job's
@@ -1568,7 +1575,7 @@ jobs:
               let retry_num+=1
               echo "::warning file=$f::Attempt $retry_num failed, retrying ($retry_num/$max_retries): $f"
               exit_code=0
-              bun scripts/ci/repository-validation.ts --surface integration --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
+              SWARM_NATIVE_RETRY=1 bun scripts/ci/repository-validation.ts --native-identities --surface integration --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
               if [ $exit_code -eq 0 ]; then
                 echo "::notice file=$f::Passed on retry $retry_num (flaky): $f"
               fi
@@ -1605,6 +1612,13 @@ jobs:
         with:
           name: repository-validation-integration
           path: .swarm/repository-validation/integration-*.json
+          if-no-files-found: error
+      - name: Upload native Bun identities
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
           if-no-files-found: error
 
   # Release-please PRs skip package-check (version bumps don't change the bundle).
@@ -1730,7 +1744,14 @@ jobs:
         run: git hash-object bun.lock > node_modules/.bun-lock-hash
       - name: Security tests
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun test tests/security --timeout 120000
+        run: bun scripts/ci/native-bun.ts security bun test tests/security --timeout 120000
+      - name: Upload native Bun identities
+        if: always() && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-security-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
 
   # Merge-queue-only: on pull_request all steps are skipped, job reports success.
   php-validation:
@@ -1762,22 +1783,29 @@ jobs:
         run: bun install --frozen-lockfile
       - name: PHP profile command surface tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun --smol test tests/unit/lang/profiles-php.test.ts --timeout 60000
+        run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/lang/profiles-php.test.ts --timeout 60000
       - name: PHP framework detection and command overlay tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun --smol test tests/unit/lang/framework-detector.test.ts --timeout 60000
+        run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/lang/framework-detector.test.ts --timeout 60000
       - name: PHP Composer ecosystem discovery tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun --smol test tests/unit/build/discovery-php.test.ts --timeout 60000
+        run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/build/discovery-php.test.ts --timeout 60000
       - name: Composer audit handler tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun --smol test tests/unit/tools/pkg-audit-composer.test.ts --timeout 60000
+        run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/tools/pkg-audit-composer.test.ts --timeout 60000
       - name: Laravel SAST rule tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun --smol test tests/unit/tools/sast-scan-laravel.test.ts --timeout 60000
+        run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/tools/sast-scan-laravel.test.ts --timeout 60000
       - name: Laravel fixture detection and SAST coverage tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun --smol test tests/unit/lang/laravel-fixture.test.ts --timeout 60000
+        run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/lang/laravel-fixture.test.ts --timeout 60000
+      - name: Upload native Bun identities
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-php-validation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
 
   # Merge-queue-only: on pull_request all steps are skipped, job reports success.
   rust-sandbox-runner:
@@ -1862,7 +1890,7 @@ jobs:
         run: bun run build
       - name: Smoke tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
-        run: bun test tests/smoke --timeout 120000
+        run: bun scripts/ci/native-bun.ts smoke bun test tests/smoke --timeout 120000
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         # Pin a Node with flag-free node:sqlite (22.13+) for the #1873 repro below,
         # which drives the DB layer under Node via the node:sqlite fallback. Matches
@@ -1895,7 +1923,14 @@ jobs:
           set -euo pipefail
           node scripts/repro-2910-v2.mjs
           node scripts/repro-2910-v2-host.mjs
-          bun test tests/unit/host/v2/guidance-parity-fixture-2910.test.ts --timeout 120000
+          bun scripts/ci/native-bun.ts guidance bun test tests/unit/host/v2/guidance-parity-fixture-2910.test.ts --timeout 120000
+      - name: Upload native Bun identities
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-bun-smoke-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-bun/*.identity
+          if-no-files-found: error
       - name: Issue #704 repro — Desktop init under Node
         # Loads the compiled dist/ under Node (the runtime OpenCode Desktop's
         # sidecar uses on macOS) and asserts the plugin's `server()` resolves
