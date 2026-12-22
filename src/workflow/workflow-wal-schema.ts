@@ -37,6 +37,19 @@ export interface CoderSettlementWal {
 	cleanupComplete?: boolean;
 	/** Human-readable abort explanation; string of 1..512 chars, present on ABORTED WALs (issue #2214). */
 	abortReason?: string;
+	/**
+	 * The coder was launched as an untracked background subagent (issue
+	 * #4234): the host returned a `running` placeholder while background
+	 * tracking was off, so no completion will settle this WAL. Recovery
+	 * refusals then name the configuration fix.
+	 */
+	untrackedAsync?: boolean;
+	/**
+	 * The foreground dispatch ended in a host-authored, infra-classified
+	 * `<task_error>` (issue #4233, v1 hosts only); forwarded as
+	 * `context.infraFailure` on the no-mutation settlement only.
+	 */
+	infraFailure?: boolean;
 	recordedAt: string;
 }
 
@@ -326,6 +339,10 @@ export function parseCoderSettlementWal(
 			typeof parsed.cleanupComplete !== 'boolean') ||
 		(parsed.settlementFailed !== undefined &&
 			typeof parsed.settlementFailed !== 'boolean') ||
+		(parsed.untrackedAsync !== undefined &&
+			typeof parsed.untrackedAsync !== 'boolean') ||
+		(parsed.infraFailure !== undefined &&
+			typeof parsed.infraFailure !== 'boolean') ||
 		(parsed.abortReason !== undefined &&
 			(typeof parsed.abortReason !== 'string' ||
 				parsed.abortReason.length === 0 ||

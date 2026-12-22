@@ -276,7 +276,7 @@ export function checkEpicBranch(
 		code: 'EPIC_BRANCH_MISMATCH',
 		expected,
 		actual,
-		message: `EPIC_BRANCH_MISMATCH: the epic's work belongs on \`${expected}\`, but HEAD is ${actual === null ? 'detached' : `on \`${actual}\``}. Ask the user to commit or stash any changes and run \`git checkout ${expected}\`, then retry (or close the epic with \`/swarm epic close\`).`,
+		message: `EPIC_BRANCH_MISMATCH: the epic's work belongs on \`${expected}\`, but HEAD is ${actual === null ? 'detached' : `on \`${actual}\``}. Ask the user to commit or set aside any changes and run \`git checkout ${expected}\`, then retry (or close the epic with \`/swarm epic close\`).`,
 	};
 }
 
@@ -424,7 +424,7 @@ function dirtyRefusal(
 		details: [
 			`${dirty.length} uncommitted change(s) outside .swarm/ on ${branch ? `\`${branch}\`` : 'a detached HEAD'}: ${dirty.slice(0, 10).join(', ')}${dirty.length > 10 ? ', …' : ''}.`,
 			stagedSquashHint ??
-				'Landing switches branches, so the working tree must be clean: commit the changes to the epic branch (or stash them), then rerun `/swarm epic close`.',
+				'Landing switches branches, so the working tree must be clean: commit the changes to the epic branch (or ask the user to set them aside), then rerun `/swarm epic close`.',
 		],
 	};
 }
@@ -551,7 +551,7 @@ export function preflightEpicLanding(
 			dirty,
 			current,
 			onOriginal
-				? `You are on \`${originalBranch}\`. If these are the staged squash of an earlier close, commit them on \`${originalBranch}\` (or keep them) and finish with \`/swarm epic close --land none\`; otherwise commit or stash them, then rerun \`/swarm epic close\`.`
+				? `You are on \`${originalBranch}\`. If these are the staged squash of an earlier close, commit them on \`${originalBranch}\` (or keep them) and finish with \`/swarm epic close --land none\`; otherwise commit them or ask the user to set them aside, then rerun \`/swarm epic close\`.`
 				: null,
 		);
 	}
@@ -756,7 +756,7 @@ export function leaveEpicBranchOnAbandon(
 		if (dirty.length > 0) {
 			return {
 				status: 'left-in-place',
-				detail: `HEAD stays on ${current ? `\`${current}\`` : 'a detached HEAD'}: ${dirty.length} uncommitted change(s) outside .swarm/ — commit or stash them, then \`git checkout ${originalBranch}\``,
+				detail: `HEAD stays on ${current ? `\`${current}\`` : 'a detached HEAD'}: ${dirty.length} uncommitted change(s) outside .swarm/ — commit them or ask the user to set them aside, then \`git checkout ${originalBranch}\``,
 			};
 		}
 		checkoutExistingBranch(directory, originalBranch);

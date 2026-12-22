@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.16",
+  "tagCommit": "160dc2b770a61560b6e65bbb4cfce6c2e87b75bf",
+  "targetCommitish": "160dc2b770a61560b6e65bbb4cfce6c2e87b75bf",
+  "releaseBodySha256": "9cdd7d716f2d7a011b60d9b8628b95722d8725c2be05b42f2b03287e46129267",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/fix-agent-activity-context-md-lost-update-4209.md",
+      "sha256": "18011a188489f257ce00447c1fc84d2f0dbb8d0d7f4f3c31e83af9e0fdbff869"
+    }
+  ]
+}

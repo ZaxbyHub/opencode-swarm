@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import type { JobSummary } from '../../../../scripts/ci/merge-group-stale-runner-classifier';
 import {
 	AGGREGATE_CASCADE_STEPS,
@@ -77,7 +77,7 @@ function green(name: string, databaseId = 1): JobSummary {
 
 describe('classifier constants are cross-pinned against ci.yml (FB-06)', () => {
 	test('the classifier routing tables equal the routed job sets derived from ci.yml', () => {
-		const workflow = yaml.load(CI_YML) as any;
+		const workflow = load(CI_YML) as any;
 		const unconditional = new Set<string>();
 		const conditional = new Set<string>();
 		for (const [name, jobDef] of Object.entries<any>(workflow.jobs ?? {})) {
@@ -119,7 +119,7 @@ describe('classifier constants are cross-pinned against ci.yml (FB-06)', () => {
 	test('the unit pool-shard bound equals the ci.yml router clause', () => {
 		// The classifier treats unit macOS cells above the bound as hosted; the
 		// number must be the one the router actually routes.
-		const unit = (yaml.load(CI_YML) as any).jobs?.unit;
+		const unit = (load(CI_YML) as any).jobs?.unit;
 		const runsOn = String(unit?.['runs-on'] ?? '');
 		expect(runsOn).toContain(`matrix.shard <= ${UNIT_MAC_POOL_MAX_SHARD} &&`);
 		// The bound is a strict subset: routing every shard would put the pool

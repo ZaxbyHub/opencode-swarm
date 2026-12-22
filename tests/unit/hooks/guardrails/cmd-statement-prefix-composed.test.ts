@@ -7,8 +7,12 @@
  * reach the destructive arms through the same peel-then-unwrap composition
  * as the seeded outer form, never as a bare unpeeled word.
  *
- * Every shape blocks at the gate AND the explain surface with the F-8 honest
- * reason (the internal sentinel never leaks into the message).
+ * Every shape blocks at the gate AND the explain surface with the bare
+ * command's own recursive-delete reason: a statement prefix or a `cmd /c`
+ * hop does not move the working directory, so the peeled body keeps the
+ * caller's cwd and the real target is judged (PR #4160, F-8-new; it used to
+ * be refused as "working directory is uncertain"). The internal sentinel
+ * never leaks into the message.
  *
  * The write-family block pins the F-3 write-analysis peel contract — scoped
  * honestly (PR #4160, R2) to the bare `for … do` / `if …` shapes: the
@@ -28,8 +32,11 @@ import { canonicalMkdtemp, removeTreeWithRetry } from '../../../helpers/tmpdir';
 const CWD = canonicalMkdtemp('cmd-statement-prefix-composed-');
 const SESSION_ID = 'cmd-statement-prefix-composed-session';
 
-/** The wrapped-shape reason: the honest F-8 unresolved-chdir family. */
-const WRAPPED_REASON = /working directory is uncertain/i;
+/**
+ * The wrapped-shape reason: the recursive-delete arm judging the real
+ * `../outside-…` target (traversal), never the uncertain-cwd refusal.
+ */
+const WRAPPED_REASON = /Recursive delete target "\.\." .*traversal/i;
 
 function defaultConfig(): GuardrailsConfig {
 	return {

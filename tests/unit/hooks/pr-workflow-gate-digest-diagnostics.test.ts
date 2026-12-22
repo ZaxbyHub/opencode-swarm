@@ -30,7 +30,7 @@ const ARMS: ReadonlyArray<{
 		reason: 'file-cap',
 		names: 'the changed-file snapshot exceeded REVISION_MAX_FILES',
 		remediation:
-			'Reduce the changed-path count (commit or stash generated/vendored output) before retrying',
+			'Reduce the changed-path count (commit generated/vendored output or set it aside) before retrying',
 	},
 	{
 		reason: 'byte-cap',

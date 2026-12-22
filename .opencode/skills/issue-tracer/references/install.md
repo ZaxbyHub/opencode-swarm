@@ -2,7 +2,7 @@
 
 This skill is distributed as ONE canonical source with thin per-agent adapters. This reference documents where each of the five supported agents discovers the skill, how user-level installs can shadow the project copy, and how to reconcile a stale copy against the canonical version stamp.
 
-The canonical `SKILL.md` frontmatter is the source of truth for the skill content version. The canonical skill and both project adapter shims carry `metadata.version: 3.1.2`. The ledger protocol documented in `phase-0-setup.md` remains `3.1.0`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
+The canonical `SKILL.md` frontmatter is the source of truth for the skill content version. The canonical skill and both project adapter shims carry `metadata.version: 3.2.0`. The ledger protocol documented in `phase-0-setup.md` is `3.2.0`. When two resolvable copies disagree on `metadata.version`, the lower one is stale and must be reconciled.
 
 ## Discovery per agent (project-level)
 
@@ -90,6 +90,28 @@ Downgrade the traces first, then revert. A revert that lands first makes the old
 Until the revert lands, `trace-check.sh phase 0` still validates a present `gate-types:` line on a `3.0.0` trace, so a malformed line fails phase 0 even after the downgrade; fix or remove the line when downgrading.
 
 The cost is loss of dispatch-record enforcement for every downgraded trace. Protocol `3.0.0` also re-legitimizes self-pass (`critic-gate.md`), so a gate that `3.1.0` would have rejected can pass on a downgraded trace. A downgraded trace must not reach a gate pass through self-pass: re-run such gates with an independent subagent, or record them as self-pass and do not claim independent validation.
+
+## Rollback of protocol 3.2.0
+
+Downgrade the traces first, then revert. A revert that lands first makes the previous validator reject every `3.2.0` trace before any command runs, whatever its phase, including traces already past phase 4.6 that may still need later validation, until each `state.md` is edited. Roll back in this order:
+
+1. Set `protocol: 3.1.0` in the `state.md` of every `3.2.0` trace that may still be validated, whatever its phase. The current validator accepts `3.1.0` and, on that trace, prints `WARN` instead of `FAIL` for the hash mismatch of `plan-frozen`, `plan-round-after-approval`, `amendment-cycles`, `new-surface-revert-probe` and `pr-owner-grants`; the missing-stamp check of `plan-frozen`, the five round-history rules and `plan-size` do not run (`phase-0-setup.md`, **Protocol `3.2.0`**).
+2. Under that trace's gate table, record one line: `rollback-downgrade: <ISO date> protocol 3.2.0 -> 3.1.0 ahead of the revert of the loop-convergence change; plan-loop rules on this trace are no longer enforced`.
+3. Disclose there that round archives (`06-critic-review-round<K>.md`), `07a-execution-log.md`, `## Owner grants` lines and the `plan-approved-*` stamps already written remain in the artifacts but are no longer checked, and that any plan round run after the downgrade followed the protocol text by hand. Owner grants already quoted in the ledger stay valid as records.
+4. Land the revert of the loop-convergence change.
+
+The cost is loss of enforcement of the round archive, the computed progress label, the consult and grant rules, the plan freeze, and the NEW-SURFACE revert probe for every downgraded trace. The text rules in `critic-gate.md` are reverted with the change, so a downgraded trace is judged again by the older rules; do not reuse a round count or grant window from the `3.2.0` text without recording it in the ledger.
+
+## Host plan-critic prompts
+
+A host-level plan-critic agent prompt (for example a user-level agent definition outside this repository) is not versioned with this skill. This repository cannot change it. Until the host prompt carries the two lines below, its own older blocking rule can compete with the check-adequacy bar, and the plan critic gets both only from the dispatch template in `references/critic-gate.md`, which carries them on every dispatch even when the host prompt is stale. A host plan-critic prompt must carry these two lines exactly:
+
+```text
+Check adequacy: a finding on a check's adequacy is BLOCKING only when the check gives a wrong verdict on the tree under review (base or head) or on a named control, or when a named single-edit mutant of the planned or shipped change survives it. A suite or input constructed only to evade the check is CARRY, discharged by the Phase 4.5 reviewer. Do not block on a residual the plan states.
+progress: closed=<list> narrowed=<list> widened=<list> reopened=<list> new=<list> new_on_unchanged=<list> open=<n> blocking_checks=<list>
+```
+
+The second line is the round-2-and-later `progress:` line; `<list>` is comma-separated IDs with no spaces or the word `none`, and `blocking_checks` names the acceptance check ids that have an open BLOCKING finding this round. Owner actions after merge (tracked in the PR body): apply those lines to the host plan-critic agent prompt, and reconcile each user-level `issue-tracer` copy to `3.2.0` with the reconcile procedure above. `trace-check.sh handshake` already reports a stale user-level skill copy.
 
 ## Handshake semantics (automated, advisory)
 

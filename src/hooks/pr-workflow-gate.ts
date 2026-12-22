@@ -18359,7 +18359,7 @@ export function describePrWorkflowRevisionDigestFailure(
 	const detail = failure.detail ? ` (${failure.detail})` : '';
 	switch (failure.reason) {
 		case 'file-cap':
-			return `the changed-file snapshot exceeded REVISION_MAX_FILES${detail}. Reduce the changed-path count (commit or stash generated/vendored output) before retrying`;
+			return `the changed-file snapshot exceeded REVISION_MAX_FILES${detail}. Reduce the changed-path count (commit generated/vendored output or set it aside) before retrying`;
 		case 'byte-cap':
 			return `the changed-file snapshot exceeded REVISION_MAX_TOTAL_BYTES${detail}. Reduce the changed content size before retrying`;
 		case 'buffer-truncated':

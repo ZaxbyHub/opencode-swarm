@@ -252,15 +252,15 @@ test('handshake uses the vendored stamp when the canonical stamp is absent', () 
 	const f = fixture('agents');
 	const skill = 'skills/issue-tracer/SKILL.md';
 	const stamp = (version: string) => `metadata:\n  version: ${version}\n`;
-	f.write('.agents/' + skill, stamp('3.1.1'));
-	f.write('isolated home/.agents/' + skill, stamp('3.1.1'));
+	f.write('.agents/' + skill, stamp('3.2.0'));
+	f.write('isolated home/.agents/' + skill, stamp('3.2.0'));
 	const script = path.join(f.scripts, 'trace-check.sh');
 
 	const vendored = f.run(script, ['handshake']);
 	expect(vendored.code, vendored.output).toBe(0);
 	expect(vendored.stdout).toMatch(/^handshake: MATCH .*\.agents\/skills/m);
 
-	f.write('.opencode/' + skill, stamp('3.1.2'));
+	f.write('.opencode/' + skill, stamp('3.2.1'));
 	const canonical = f.run(script, ['handshake']);
 	expect(canonical.code, canonical.output).toBe(0);
 	expect(canonical.stdout).toMatch(/^handshake: STALE:.*\.agents\/skills/m);

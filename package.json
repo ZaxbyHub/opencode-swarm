@@ -1,6 +1,6 @@
 {
 	"name": "opencode-swarm",
-	"version": "7.207.15",
+	"version": "7.208.0",
 	"description": "Architect-centric agentic swarm plugin for OpenCode - hub-and-spoke orchestration with SME consultation, code generation, and QA review",
 	"main": "dist/index.js",
 	"types": "dist/index.d.ts",
@@ -157,7 +157,7 @@
 		"@types/picomatch": "^4.0.3",
 		"bun-types": "1.3.8",
 		"fast-check": "^4.9.0",
-		"js-yaml": "^4.1.1",
+		"js-yaml": "^5.6.0",
 		"typescript": "^5.7.3"
 	},
 	"peerDependencies": {

@@ -43,11 +43,15 @@ afterEach(() => {
 });
 
 describe('drift-check: no false positives on the real repository', () => {
+	// Explicit budget: the full sync detector sweep does several seconds of real
+	// git/filesystem work, over Bun's 5s default. When the default deadline
+	// fires mid-sweep, the in-flight git child is SIGTERM'd and the
+	// required-check-contract detector reports a bogus CAPTURE_SHA_MISMATCH.
 	test('runSyncDetectors produces zero error/warning findings on the current tree', () => {
 		const blocking = runSyncDetectors().filter((f) => f.severity !== 'notice');
 		// If this fails, the message lists the offending findings for triage.
 		expect(blocking.map((f) => `${f.category}: ${f.message}`)).toEqual([]);
-	});
+	}, 30_000);
 
 	test('the tool, command, agent, and docs-claim detectors are coherent on the real tree', () => {
 		expect(detectToolRegistrationDrift()).toEqual([]);

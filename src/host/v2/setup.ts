@@ -201,7 +201,10 @@ import {
 	clearV2AgentTransformSurface,
 	registerV2AgentTransformSurface,
 } from './model-apply';
-import { resolveV2SubagentDialect } from './native-async-mode';
+import {
+	isV2AsyncSubagentResultHost,
+	resolveV2SubagentDialect,
+} from './native-async-mode';
 import {
 	clearV2SessionClientState,
 	createV2SessionClient,
@@ -416,6 +419,11 @@ export async function openCodeSwarmV2Setup(
 		// so unknown host versions simply retain the legacy foreground
 		// semantics and setup no longer has a failure arm for this flag.
 		const subagentDialect = resolveV2SubagentDialect(ctx.app?.version);
+		// Issue #4234 (A1): 2.4+ hosts return subagent results asynchronously
+		// through the legacy dialect; the core defaults tracking on for them.
+		const v2AsyncSubagentResultHost = isV2AsyncSubagentResultHost(
+			ctx.app?.version,
+		);
 
 		// v1 PluginInput view — the init core consumes only `directory` and
 		// `client` (plus the subagent dialect, PR 3922). #3169 Phase 2: the
@@ -428,6 +436,7 @@ export async function openCodeSwarmV2Setup(
 			directory,
 			worktree: directory,
 			subagentDialect,
+			v2AsyncSubagentResultHost,
 		};
 
 		const hooks = await withTimeout(

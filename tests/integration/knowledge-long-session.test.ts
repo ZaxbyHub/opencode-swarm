@@ -20,6 +20,7 @@ import type {
 // message. Fixtures set swarmState.activeAgent and stamp a consistent
 // sessionID on every message.
 import { swarmState } from '../../src/state';
+import { safeRmRecursive } from '../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../helpers/tmpdir.js';
 
 const SESSION_ID = 'long-session';
@@ -160,7 +161,7 @@ describe('Knowledge injection long session integration', () => {
 
 	afterEach(() => {
 		swarmState.activeAgent.delete(SESSION_ID);
-		fs.rmSync(tempDir, { recursive: true, force: true });
+		safeRmRecursive(tempDir);
 	});
 
 	// -----------------------------------------------------------------------

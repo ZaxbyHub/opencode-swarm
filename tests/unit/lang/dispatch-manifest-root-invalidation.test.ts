@@ -66,14 +66,21 @@ describe('language dispatch manifest-root cache invalidation (#2489)', () => {
 			'{"name":"deep-workspace"}',
 		);
 
+		// Use whole-second metadata so the restoration does not itself change
+		// mtime through filesystem timestamp quantization.
+		const stableRootTime = new Date(
+			Math.floor(fs.statSync(closerRoot).mtimeMs / 1000) * 1000,
+		);
+		fs.utimesSync(closerRoot, stableRootTime, stableRootTime);
 		expect((await pickBackend(sourceDir))?.id).toBe('typescript');
-
-		// Every recorded directory matters: checking only the first few entries
-		// would miss this manifest four levels above the caller.
+		// Creating an entry would ordinarily advance directory mtime/size. Restore
+		// the cached timestamps to prove freshness comes from the live listing.
+		const cachedRootStamp = fs.statSync(closerRoot);
 		fs.writeFileSync(
 			path.join(closerRoot, 'Cargo.toml'),
 			'[package]\nname = "deep-worker"\n',
 		);
+		fs.utimesSync(closerRoot, cachedRootStamp.atime, cachedRootStamp.mtime);
 		expect((await pickBackend(sourceDir))?.id).toBe('rust');
 	});
 

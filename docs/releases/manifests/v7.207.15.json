@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.15",
+  "tagCommit": "61f59bb21ac3837a41d259ace9bb355203960830",
+  "targetCommitish": "61f59bb21ac3837a41d259ace9bb355203960830",
+  "releaseBodySha256": "76efdb87288b9a7af3657c38efa8414b3fbaef2c64dc59372444c33570614c8b",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/4192-feedback-round-lifecycle.md",
+      "sha256": "49e8b7f0c815a7d4487bb0174be45c34aed84a81214ba79127b48ec32655ea34"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/destructive-guard-wrapper-hardening.md",
+      "sha256": "7bdf2849c2149bd3d8dd1570ea4d6da1fd38475fe1ed925e3355705d4e2f7ca4"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/save-plan-revision-field-inheritance-4190.md",
+      "sha256": "fdcf8f46f26cd683515b014b1e6c22732d2da2febb71f28965585d172fe43b46"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/stage-b-current-round-completion-4170.md",
+      "sha256": "2d839570eca9478e8b993fba87683dfcf5442757c2acb844f31a2857b63c6bee"
+    }
+  ]
+}

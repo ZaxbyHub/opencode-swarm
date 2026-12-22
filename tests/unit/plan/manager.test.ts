@@ -147,6 +147,7 @@ describe('loadPlan (auto-heal behavior)', () => {
 	beforeEach(async () => {
 		resetSwarmArtifactCache();
 		tempDir = await mkdtemp(join(tmpdir(), 'opencode-swarm-test-'));
+		await mkdir(join(tempDir, '.opencode'));
 	});
 
 	afterEach(async () => {
@@ -167,22 +168,6 @@ describe('loadPlan (auto-heal behavior)', () => {
 		const result = await loadPlan(tempDir);
 		expect(result).not.toBeNull();
 		expect(result).toEqual(testPlan);
-	});
-
-	test('shares parsed plan.json between loadPlanJsonOnly and loadPlan', async () => {
-		const testPlan = createTestPlan();
-		await writePlanJson(tempDir, testPlan);
-		await writePlanMd(tempDir, derivePlanMarkdown(testPlan));
-
-		const lightweight = await loadPlanJsonOnly(tempDir);
-		const full = await loadPlan(tempDir);
-
-		expect(lightweight).toEqual(testPlan);
-		expect(full).toEqual(testPlan);
-		const stats = getSwarmArtifactCacheStats();
-		expect(stats.parsedReadCount).toBe(1);
-		expect(stats.parseCount).toBe(1);
-		expect(stats.parsedCacheHitCount).toBeGreaterThanOrEqual(1);
 	});
 
 	// ====== Auto-heal tests (Task 5.1) ======

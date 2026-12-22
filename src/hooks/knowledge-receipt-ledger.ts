@@ -27,6 +27,10 @@ import {
 	type KnowledgeReceiptTransitionObservation,
 } from './knowledge-receipt-observability.js';
 
+// #3767: re-export the typed request-rejection code union so receipt
+// consumers can import it from the ledger surface they already use.
+export type { ReceiptRequestRejectionCode } from './knowledge-receipt-ledger-storage.js';
+
 /**
  * Canonical terminal-outcome vocabulary for the authoritative receipt ledger
  * (issue #2032). This is the single declaration the outcome-aware consumers
@@ -2361,9 +2365,11 @@ function repairUncertaintyUnavailable(
 		.map((uncertainty) => `${uncertainty.session_id}/${uncertainty.phase}`)
 		.join(', ');
 	const detail = `receipt authority pending re-evaluation for repaired phase/session scope: ${scoped}`;
+	// #3767: pending re-evaluation is a deterministic policy state, not store
+	// unavailability — the block clears only via the repair re-evaluation flow.
 	return {
 		ok: false,
-		code: 'store_unavailable',
+		code: 'receipt_policy_rejected',
 		detail,
 		uncertainty: detail,
 	};
@@ -2638,8 +2644,10 @@ function salvageReceiptJournal(
 			};
 		}
 	}
+	// #3767: repair on a readable authority is a failed policy precondition,
+	// not a store failure — retrying the identical repair fails forever.
 	throw new ReceiptStoreError(
-		'store_unavailable',
+		'receipt_policy_rejected',
 		'repair requested on readable receipt authority',
 	);
 }
@@ -2680,8 +2688,10 @@ async function writeRepairQuarantineEntry(
 		return;
 	}
 	if (existing.length >= MAX_REPAIR_QUARANTINE_RECORDS) {
+		// #3767: quarantine capacity is a deterministic policy bound — the
+		// immutable history is preserved, so an identical retry cannot succeed.
 		throw new ReceiptStoreError(
-			'store_unavailable',
+			'receipt_policy_rejected',
 			'receipt repair quarantine is full; existing immutable records were preserved',
 		);
 	}
@@ -2731,7 +2741,7 @@ export async function repairKnowledgeReceiptLedger(
 				/^(fix|repair|test|debug|unknown|n\/?a|none)$/i.test(repairReason)
 			) {
 				throw new ReceiptStoreError(
-					'store_unavailable',
+					'receipt_policy_rejected',
 					'receipt repair requires exact phase/session identity and a substantive reason',
 				);
 			}
@@ -2786,7 +2796,7 @@ export async function repairKnowledgeReceiptLedger(
 				const rawBytes = raw.byteLength;
 				if (rawBytes > MAX_REPAIR_CAPTURE_BYTES) {
 					throw new ReceiptStoreError(
-						'store_unavailable',
+						'receipt_policy_rejected',
 						`receipt repair requires original authority <= ${MAX_REPAIR_CAPTURE_BYTES} bytes`,
 					);
 				}
@@ -2914,7 +2924,7 @@ export async function commitDisplayedMembership(
 		async (paths, state, graceDays) => {
 			if (!input.trace_id || !input.session_id || input.entries.length === 0)
 				throw new ReceiptStoreError(
-					'store_unavailable',
+					'receipt_policy_rejected',
 					'invalid displayed membership',
 				);
 			// #2947: reject an out-of-range phase_id at the write boundary — a
@@ -2925,7 +2935,7 @@ export async function commitDisplayedMembership(
 				(!Number.isSafeInteger(input.phase_id) || input.phase_id < 1)
 			)
 				throw new ReceiptStoreError(
-					'store_unavailable',
+					'receipt_policy_rejected',
 					'invalid displayed membership: phase_id must be a safe integer >= 1',
 				);
 			const eventId = randomUUID();
@@ -2968,7 +2978,9 @@ export async function commitDisplayedMembership(
 						existing.exposure_kind !== exposureKind
 					) {
 						throw new ReceiptStoreError(
-							'store_unavailable',
+							// #3767: an immutable-record mismatch is a permanent
+							// semantic conflict, not a store failure (J15 class).
+							'receipt_conflict',
 							`conflicting immutable membership for ${input.trace_id}/${entry.entry_id}`,
 						);
 					}
@@ -2980,7 +2992,7 @@ export async function commitDisplayedMembership(
 				}
 				if (input.phase && closedLifecycle?.closed_event_id) {
 					throw new ReceiptStoreError(
-						'store_unavailable',
+						'receipt_policy_rejected',
 						`cannot add receipt membership to closed lifecycle ${input.session_id}/${input.phase}`,
 					);
 				}
@@ -3236,7 +3248,7 @@ export async function validateAndCommitTerminalBatch(
 			)
 		) {
 			throw new ReceiptStoreError(
-				'store_unavailable',
+				'receipt_policy_rejected',
 				'invalid terminal payload',
 			);
 		}
@@ -3474,7 +3486,9 @@ export async function validateAndCommitTerminalBatch(
 					membership.source_link_id !== input.source_link_id)
 			) {
 				throw new ReceiptStoreError(
-					'store_unavailable',
+					// #3767: correlation metadata disagreement with recorded
+					// authority is a permanent semantic conflict.
+					'receipt_conflict',
 					`conflicting receipt correlation metadata for ${input.trace_id}/${item.entry_id}`,
 				);
 			}
@@ -3997,7 +4011,7 @@ export async function queryLiveMemberships(
 			});
 			if (overlaps.length > 0) {
 				throw new ReceiptStoreError(
-					'store_unavailable',
+					'receipt_policy_rejected',
 					repairUncertaintyUnavailable(overlaps).detail,
 				);
 			}
@@ -4099,7 +4113,10 @@ async function phaseTransition(
 ): Promise<ReceiptLedgerResult<{ event_id: string }>> {
 	return runLocked(directory, graceDays, async (paths, state) => {
 		if (!phase.trim()) {
-			throw new ReceiptStoreError('store_unavailable', 'phase is required');
+			throw new ReceiptStoreError(
+				'receipt_policy_rejected',
+				'phase is required',
+			);
 		}
 		const effectivePhaseId =
 			phaseId !== undefined && Number.isSafeInteger(phaseId) && phaseId >= 1
@@ -4159,13 +4176,13 @@ async function phaseTransition(
 		}
 		if (scopeKeys.size === 0) {
 			throw new ReceiptStoreError(
-				'store_unavailable',
+				'receipt_policy_rejected',
 				'no exact receipt lifecycle scope exists for phase closure',
 			);
 		}
 		if (sessionId === undefined && scopeKeys.size !== 1) {
 			throw new ReceiptStoreError(
-				'store_unavailable',
+				'receipt_policy_rejected',
 				'receipt lifecycle scope is ambiguous without an exact session identity',
 			);
 		}

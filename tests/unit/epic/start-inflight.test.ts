@@ -117,7 +117,7 @@ describe('findInFlightCoderWork', () => {
 		})) as never;
 		expect(await findInFlightCoderWork(dir)).toEqual([
 			'2 coder settlement(s) still owned by a running dispatch: 1.4 (PREPARED), 1.5 (DISPATCHED) — let them finish',
-			'2 stale or unreadable coder settlement(s): 1.1 (DISPATCHED), 1.3 (unreadable) — run `/swarm recover <taskId>` for each (it settles WALs whose owner process is gone)',
+			'2 stale or unreadable coder settlement(s): 1.1 (DISPATCHED), 1.3 (unreadable) — run `/swarm recover <taskId>` for each (it settles WALs whose owner process is gone, reclaims in-process claims older than the stale-claim TTL once no coder session is active, and retries settlements whose earlier recovery did not finish; an unreadable WAL needs the recovery runbook)',
 			'coder settlement directory exceeds the scan bound — cannot prove every settlement is final; run `/swarm recover` to settle stale WALs',
 		]);
 	});

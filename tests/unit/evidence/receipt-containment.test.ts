@@ -12,6 +12,7 @@ import {
 	writeExportBundle,
 	writeReceiptArtifact,
 } from '../../../src/evidence/receipt-store';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
@@ -93,8 +94,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			// Nothing landed outside the project.
 			expect(fs.readdirSync(outside)).toHaveLength(0);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -104,18 +105,15 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 		try {
 			await seedReport(dir);
 			const receipt = await buildVerificationReceipt(dir, 'phase', '1');
-			fs.rmSync(path.join(dir, '.swarm', 'evidence', 'receipts'), {
-				recursive: true,
-				force: true,
-			});
+			safeRmRecursive(path.join(dir, '.swarm', 'evidence', 'receipts'));
 			junction(outside, path.join(dir, '.swarm', 'evidence', 'receipts'));
 			await expect(writeReceiptArtifact(dir, receipt)).rejects.toThrow(
 				'RECEIPT_WRITE_PATH_ESCAPE',
 			);
 			expect(fs.readdirSync(outside)).toHaveLength(0);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -145,26 +143,87 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					.digest('hex'),
 				entries,
 			};
-			fs.rmSync(path.join(dir, '.swarm', 'evidence', 'receipts'), {
-				recursive: true,
-				force: true,
-			});
+			safeRmRecursive(path.join(dir, '.swarm', 'evidence', 'receipts'));
 			junction(outside, path.join(dir, '.swarm', 'evidence', 'receipts'));
 			await expect(
 				capturePhaseGateReport(dir, report as never),
 			).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
 			expect(fs.readdirSync(outside)).toHaveLength(0);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
-	test('FB-001 round 2: a junction planted DURING the lock wait is rejected by the in-critical-section re-validation', async () => {
-		const dir = makeDir('receipt-junc-toctou-');
-		const outside = canonicalMkdtemp('receipt-junc-out5-');
+	// POSIX only: this leg REPLACES the receipts dir, which holds the held,
+	// open lock file, and Windows cannot remove a directory with an open
+	// child handle (the holder releases only after the delete returns). The
+	// Windows-executed coverage of the same in-critical-section
+	// re-validation is the next test (round 2b), which plants the junction
+	// at the destination LEAF instead of replacing the locked directory.
+	// Rounds 1 and 3 do NOT reach that re-validation: round 1 plants before
+	// the pre-lock check, and round 3's swapper is caught by the writer's
+	// same-tick validator.
+	test.skipIf(process.platform === 'win32')(
+		'FB-001 round 2: a junction planted DURING the lock wait is rejected by the in-critical-section re-validation',
+		async () => {
+			const dir = makeDir('receipt-junc-toctou-');
+			const outside = canonicalMkdtemp('receipt-junc-out5-');
+			try {
+				// Seed a task receipt fixture (evidence/1.1.json with gates).
+				fs.writeFileSync(
+					path.join(dir, '.swarm', 'evidence', '1.1.json'),
+					JSON.stringify({
+						taskId: '1.1',
+						gates: {
+							g: { sessionId: 's', timestamp: STATIC_TIME, agent: 'a' },
+						},
+					}),
+				);
+				const receipt = await buildVerificationReceipt(dir, 'task', '1.1');
+				// Hold the exact unit lock the emission needs, from another writer.
+				const { withEvidenceLock } = await import('../../../src/evidence/lock');
+				let release!: () => void;
+				const gate = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+				const holder = withEvidenceLock(
+					fs.realpathSync(dir),
+					path.posix.join('evidence', 'receipts', 'unit-task-1.1.lock'),
+					'architect',
+					'holder',
+					async () => {
+						await gate;
+						return 1;
+					},
+				);
+				// Let the holder acquire the lock file. The settle waits must clear
+				// Windows Server Core filesystem latency (mktemp + lockfile creation
+				// can exceed 250 ms there); swapping too early lets the writer skip
+				// the lock wait entirely, which surfaces as an unhandled rejection.
+				await new Promise((resolve) => setTimeout(resolve, 2000));
+				const writing = writeReceiptArtifact(dir, receipt);
+				await new Promise((resolve) => setTimeout(resolve, 2000));
+				// Swap the (real, already-validated) receipts dir for a junction
+				// while the emission waits on the lock.
+				const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
+				safeRmRecursive(receiptsPath);
+				junction(outside, receiptsPath);
+				release();
+				await holder;
+				await expect(writing).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
+				expect(fs.readdirSync(outside)).toEqual([]);
+			} finally {
+				safeRmRecursive(dir);
+				safeRmRecursive(outside);
+			}
+		},
+	);
+
+	test('FB-001 round 2b: a leaf junction planted after the pre-lock check is rejected inside the critical section (all platforms)', async () => {
+		const dir = makeDir('receipt-junc-leaf-');
+		const outside = canonicalMkdtemp('receipt-junc-out6-');
 		try {
-			// Seed a task receipt fixture (evidence/1.1.json with gates).
 			fs.writeFileSync(
 				path.join(dir, '.swarm', 'evidence', '1.1.json'),
 				JSON.stringify({
@@ -173,11 +232,22 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 				}),
 			);
 			const receipt = await buildVerificationReceipt(dir, 'task', '1.1');
-			// Hold the exact unit lock the emission needs, from another writer.
+			const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
+			fs.mkdirSync(receiptsPath, { recursive: true });
+			const jsonLeaf = path.join(
+				receiptsPath,
+				`receipt-task-1.1-${receipt.receipt_hash.slice(0, 12)}.json`,
+			);
+			// Hold the unit lock; `held` resolves once the holder owns it, so
+			// no fixed sleep is needed to order the steps below.
 			const { withEvidenceLock } = await import('../../../src/evidence/lock');
 			let release!: () => void;
+			let markHeld!: () => void;
 			const gate = new Promise<void>((resolve) => {
 				release = resolve;
+			});
+			const held = new Promise<void>((resolve) => {
+				markHeld = resolve;
 			});
 			const holder = withEvidenceLock(
 				fs.realpathSync(dir),
@@ -185,26 +255,29 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 				'architect',
 				'holder',
 				async () => {
+					markHeld();
 					await gate;
 					return 1;
 				},
 			);
-			// Let the holder acquire the lock file.
-			await new Promise((resolve) => setTimeout(resolve, 250));
+			await held;
+			// writeReceiptArtifact runs its PRE-lock validation synchronously
+			// before its first await, so the destination is clean here...
 			const writing = writeReceiptArtifact(dir, receipt);
-			await new Promise((resolve) => setTimeout(resolve, 250));
-			// Swap the (real, already-validated) receipts dir for a junction
-			// while the emission waits on the lock.
-			const receiptsPath = path.join(dir, '.swarm', 'evidence', 'receipts');
-			fs.rmSync(receiptsPath, { recursive: true, force: true });
-			junction(outside, receiptsPath);
+			// ...and the junction lands while it waits on the held lock. Only
+			// the in-critical-section re-validation can see it now.
+			junction(outside, jsonLeaf);
 			release();
 			await holder;
 			await expect(writing).rejects.toThrow('RECEIPT_WRITE_PATH_ESCAPE');
 			expect(fs.readdirSync(outside)).toEqual([]);
+			// Discriminator: the in-lock re-validation rejects BEFORE any write.
+			// Without it, the Markdown sibling (written first) would land and
+			// only the later per-write JSON validator would throw.
+			expect(fs.existsSync(jsonLeaf.replace(/\.json$/, '.md'))).toBe(false);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -232,7 +305,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					stat = null;
 				}
 				if (stat && !stat.isSymbolicLink()) {
-					fs.rmSync(receiptsPath, { recursive: true, force: true });
+					safeRmRecursive(receiptsPath);
 					fs.symlinkSync(outside, receiptsPath, 'junction');
 					swapped = true;
 					return;
@@ -254,8 +327,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(swapped).toBe(true);
 			expect(fs.readdirSync(outside)).toEqual([]);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -297,7 +370,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 					stat = null;
 				}
 				if (stat && !stat.isSymbolicLink()) {
-					fs.rmSync(receiptsPath, { recursive: true, force: true });
+					safeRmRecursive(receiptsPath);
 					fs.symlinkSync(outside, receiptsPath, 'junction');
 					swapped = true;
 					return;
@@ -315,8 +388,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(swapped).toBe(true);
 			expect(fs.readdirSync(outside)).toEqual([]);
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -340,8 +413,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(fs.existsSync(path.join(physical, 'receipt.md'))).toBe(true);
 			expect(fs.existsSync(path.join(physical, 'artifacts'))).toBe(true);
 		} finally {
-			fs.rmSync(real, { recursive: true, force: true });
-			fs.rmSync(linkParent, { recursive: true, force: true });
+			safeRmRecursive(real);
+			safeRmRecursive(linkParent);
 		}
 	});
 
@@ -359,8 +432,8 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 				),
 			).toThrow('RECEIPT_ARTIFACT_UNSAFE_PATH');
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
-			fs.rmSync(outside, { recursive: true, force: true });
+			safeRmRecursive(dir);
+			safeRmRecursive(outside);
 		}
 	});
 
@@ -377,7 +450,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 				),
 			).toThrow('RECEIPT_ARTIFACT_NON_REGULAR');
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			safeRmRecursive(dir);
 		}
 	});
 
@@ -399,7 +472,7 @@ describe('receipt write-sink containment (FB-001/FB-002/PRR-004)', () => {
 			expect(ids).not.toContain('receipts');
 			expect(ids).toContain('1.1');
 		} finally {
-			fs.rmSync(dir, { recursive: true, force: true });
+			safeRmRecursive(dir);
 		}
 	});
 });

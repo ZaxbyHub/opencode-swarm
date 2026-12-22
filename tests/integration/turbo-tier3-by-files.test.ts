@@ -14,6 +14,7 @@ import { transitionTaskWorkflowEvidence } from '../../src/gate-evidence';
 import { createDelegationGateHook } from '../../src/hooks/delegation-gate';
 import { ensureAgentSession, resetSwarmState } from '../../src/state';
 import { writeApprovedPlan } from '../helpers/approved-plan';
+import { safeRmRecursive } from '../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../helpers/tmpdir';
 
 const CONFIG = { hooks: { delegation_gate: true } } as unknown as PluginConfig;
@@ -56,7 +57,7 @@ beforeEach(async () => {
 afterEach(() => {
 	resetSwarmState();
 	closeAllProjectDbs();
-	fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+	safeRmRecursive(dir);
 });
 
 describe('Turbo Stage A block — preflight (same task re-dispatched)', () => {

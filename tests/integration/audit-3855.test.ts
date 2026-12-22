@@ -72,7 +72,7 @@ function qualify(
 		.replaceAll('\r\n', '\n')
 		.split('      - name: Detect release-please\n');
 	const step = steps[1]?.match(
-		/^ *id: check\n *shell: bash\n *run: \|\n([\s\S]+?)\n        env:/,
+		/^ *id: check\n *shell: bash\n *run: \|\n([\s\S]+?)\n {8}env:/,
 	)?.[1];
 	if (!step) throw new Error('Cannot locate production detect-release gate');
 	write(

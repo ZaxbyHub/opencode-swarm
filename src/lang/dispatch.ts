@@ -121,20 +121,18 @@ async function manifestHash(
 
 /**
  * Cache of input-dir → resolved-manifest-root plus a bounded directory
- * metadata trace. The trace proves the topology observed during the upward
- * walk is unchanged without re-enumerating directories on warm lookups.
+ * listing trace. A warm lookup re-reads each traced directory's live listing
+ * (one readdir per directory, no stat) and compares it with the recorded
+ * entries; directory metadata is not used as a freshness proof.
  *
  * Cleared by `clearDispatchCache` along with the main cache.
  */
 const MAX_MANIFEST_SEARCH_DEPTH = 32;
 
+/** The listing a cold walk observed for one directory on the upward path. */
 type DirectoryFingerprint = {
 	directory: string;
-	dev: number;
-	ino: number;
-	size: number;
-	mtimeMs: number;
-	ctimeMs: number;
+	entries: ReadonlySet<string>;
 };
 
 type ManifestRootCacheValue = {
@@ -185,41 +183,33 @@ function cacheProfileKey(input: string, cacheKey: string): void {
 
 async function directoryFingerprint(
 	dir: string,
+	entries: ReadonlySet<string>,
 ): Promise<DirectoryFingerprint | null> {
 	try {
 		const stat = await fs.promises.stat(dir);
 		if (!stat.isDirectory()) return null;
-		return {
-			directory: dir,
-			dev: stat.dev,
-			ino: stat.ino,
-			size: stat.size,
-			mtimeMs: stat.mtimeMs,
-			ctimeMs: stat.ctimeMs,
-		};
+		return { directory: dir, entries: new Set(entries) };
 	} catch {
 		return null;
 	}
 }
 
-function fingerprintsMatch(
-	expected: DirectoryFingerprint,
-	actual: DirectoryFingerprint,
+function directoryEntriesMatch(
+	expected: ReadonlySet<string>,
+	actual: ReadonlySet<string>,
 ): boolean {
 	return (
-		expected.dev === actual.dev &&
-		expected.ino === actual.ino &&
 		expected.size === actual.size &&
-		expected.mtimeMs === actual.mtimeMs &&
-		expected.ctimeMs === actual.ctimeMs
+		[...expected].every((entry) => actual.has(entry))
 	);
 }
 
 /**
- * Capture a directory listing and stable metadata proof for a root-cache walk.
- * A matching pair of listings brackets the single metadata read: an entry added
- * or removed while enumerating leaves the walk non-cacheable, while the saved
- * fingerprint invalidates a later cache hit after either snapshot completes.
+ * Capture a directory listing for a root-cache walk. A matching pair of
+ * listings brackets a single stat that confirms the path is still a
+ * directory: an entry added or removed while enumerating leaves the walk
+ * non-cacheable, and the saved listing invalidates a later cache hit (see
+ * isManifestRootCacheEntryValid) once either snapshot completes.
  *
  * Keep this to one asynchronous stat per directory. Cold callers can cross
  * thirty or more directories, where three metadata reads per level can exceed
@@ -230,7 +220,8 @@ async function readDirectoryForManifestWalk(
 	dir: string,
 ): Promise<DirectoryWalkSnapshot> {
 	const entries = await tryReadDirectoryAsync(dir);
-	const fingerprint = await directoryFingerprint(dir);
+	const fingerprint =
+		entries === null ? null : await directoryFingerprint(dir, entries);
 	const after = await tryReadDirectoryAsync(dir);
 	if (entries === null || fingerprint === null || after === null) {
 		return { entries: null, complete: false, stopAtCurrent: true };
@@ -251,8 +242,17 @@ async function isManifestRootCacheEntryValid(
 	entry: ManifestRootCacheValue,
 ): Promise<boolean> {
 	for (const fingerprint of entry.trace) {
-		const current = await directoryFingerprint(fingerprint.directory);
-		if (current === null || !fingerprintsMatch(fingerprint, current)) {
+		// Directory metadata alone is not a freshness proof on every supported
+		// filesystem. Re-read each live listing instead of validating the cached
+		// entries against themselves. One readdir per traced directory preserves
+		// the warm-path bound while detecting manifests added without an mtime
+		// or ctime change. The selected root's manifest hash separately detects
+		// same-listing content replacements.
+		const entries = await tryReadDirectoryAsync(fingerprint.directory);
+		if (
+			entries === null ||
+			!directoryEntriesMatch(fingerprint.entries, entries)
+		) {
 			return false;
 		}
 	}

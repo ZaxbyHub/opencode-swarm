@@ -117,6 +117,8 @@ async function buildTerminalBookingWedge(
 		laterRecord?: boolean;
 		outOfScopeOnly?: boolean;
 		bookedEventId?: string;
+		/** Keep this coder round open across the terminal booking (#4202). */
+		openRoundId?: string;
 	},
 ): Promise<string> {
 	const terminalStatus = options.terminalStatus ?? 'stale';
@@ -133,6 +135,8 @@ async function buildTerminalBookingWedge(
 	git('init', '-b', 'main');
 	git('config', 'user.email', 'test@example.com');
 	git('config', 'user.name', 'Test');
+	git('config', 'commit.gpgsign', 'false');
+	git('config', 'core.autocrlf', 'false');
 	fs.mkdirSync(path.join(directory, 'context'), { recursive: true });
 	fs.writeFileSync(path.join(directory, 'context/entry-a.md'), 'v1\n');
 	fs.mkdirSync(path.join(directory, 'other'), { recursive: true });
@@ -224,11 +228,23 @@ async function buildTerminalBookingWedge(
 		expectedGeneration: 1,
 		transitionId: `repair:setup-${taskId}`,
 	});
+	if (options.openRoundId) {
+		await transitionTaskWorkflowEvidence(directory, taskId, {
+			type: 'dispatch_attempted',
+			agentType: 'coder',
+			expectedGeneration: 2,
+			transitionId: options.openRoundId,
+		});
+	}
 	await transitionTaskWorkflowEvidence(directory, taskId, {
 		type: 'dispatch_no_mutation',
 		agentType: 'coder',
 		expectedGeneration: 2,
 		transitionId: `background-coder-terminal:${options.bookedEventId ?? terminalEventId}`,
+		// Settles a round that is NOT open, so an open round survives booking.
+		...(options.openRoundId
+			? { context: { settlesCoderDispatchId: 'coder:never-opened' } }
+			: {}),
 	});
 	return terminalEventId;
 }
@@ -377,5 +393,43 @@ describe('stage-a-self-report terminal-booking reconciliation (#4166)', () => {
 				).not.toBe(true);
 			});
 		}
+	});
+
+	describe('#4202 AC4: the reconcile names the coder dispatch it settles', () => {
+		async function openRoundAfterReconcile(
+			taskId: string,
+			openRoundId: string,
+		): Promise<string | undefined> {
+			await buildTerminalBookingWedge(taskId, {
+				withInScopeChange: true,
+				openRoundId,
+			});
+			// Fixture control: the round is open and the booking is the tail.
+			const seeded = getTaskWorkflowSnapshot(
+				await readTaskEvidence(directory, taskId),
+			);
+			expect(seeded.openCoderDispatchId).toBe(openRoundId);
+			expect(seeded.lastTransitionId).toStartWith('background-coder-terminal:');
+
+			await report(PASS_PAYLOAD, { sessionTaskId: taskId });
+
+			const snapshot = getTaskWorkflowSnapshot(
+				await readTaskEvidence(directory, taskId),
+			);
+			expect(snapshot.state).toBe('pre_check_passed');
+			return snapshot.openCoderDispatchId;
+		}
+
+		test('the open round that IS the reconciled record call is cleared', async () => {
+			expect(
+				await openRoundAfterReconcile('9.20', 'coder:call-terminal-1'),
+			).toBeUndefined();
+		});
+
+		test('a different open coder round is left untouched', async () => {
+			expect(await openRoundAfterReconcile('9.21', 'coder:other-round')).toBe(
+				'coder:other-round',
+			);
+		});
 	});
 });

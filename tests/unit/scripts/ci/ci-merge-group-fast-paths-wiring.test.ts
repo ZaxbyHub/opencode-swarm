@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import * as path from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 
 /*
  * Wiring pins for the docs-only merge-group fast path (detect-release's
@@ -17,7 +17,7 @@ const CI_YML = path.join(
 	import.meta.dir,
 	'../../../../.github/workflows/ci.yml',
 );
-const workflow = yaml.load(
+const workflow = load(
 	readFileSync(CI_YML, 'utf8').replace(/\r\n/g, '\n'),
 ) as any;
 const jobs: Record<string, any> = workflow.jobs;

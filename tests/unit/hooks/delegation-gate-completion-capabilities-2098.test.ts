@@ -78,7 +78,7 @@ describe('issue #2098 completion recovery capabilities', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(directory, { recursive: true, force: true });
+		safeRmRecursive(directory);
 	});
 
 	const decide = (
@@ -191,3 +191,5 @@ describe('issue #2098 completion recovery — Code Mode wrapper pass-through', (
 		).toBe(false);
 	});
 });
+
+import { safeRmRecursive } from '../../helpers/safe-test-dir';

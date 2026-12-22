@@ -411,7 +411,8 @@ describe('commit-path phase_id validation — regression: phase_id 0 bricked the
 			entries: [{ entry_id: 'e0', critical: false }],
 		});
 		expect(committed.ok).toBe(false);
-		if (!committed.ok) expect(committed.code).toBe('store_unavailable');
+		// #3767: an invalid payload is a deterministic validation rejection.
+		if (!committed.ok) expect(committed.code).toBe('receipt_policy_rejected');
 		expect(journalLines(dir)).toBe(linesBefore);
 		// The store stays readable (the pre-fix bug bricked the next load).
 		const after = await queryLiveMemberships(dir, { session_id: 's1' });

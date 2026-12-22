@@ -109,7 +109,7 @@ describe('issue-tracer plan-critic loop', () => {
 			'The loop climbs to other agents before it reaches the owner, and stops only when an agent cannot unblock it.',
 		);
 		expect(gate).toContain(
-			'0. The breaker: round 12, or the last round an option-(d) answer granted, whichever is later.',
+			'0. The breaker: round 12, or the last round covered by any recorded owner-grant line (options a-d), whichever is later.',
 		);
 		expect(gate).toContain(
 			'1. CONVERGING, unless this is round 6 or later and no step-2 consult has run yet in this trace: run the next round. No consult and no owner question.',
@@ -118,7 +118,7 @@ describe('issue-tracer plan-critic loop', () => {
 			'The critic must show the observation that proves the consult wrong, or reclassify or close the finding itself.',
 		);
 		expect(gate).toContain(
-			"(a) redesign, (b) accept a quoted residual under the PR body's `## Waivers`, (c) cut scope, (d) continue, (e) answer the owner question asked",
+			"(a) redesign, (b) accept a quoted residual under the PR body's `## Waivers (or none)`, (c) cut scope, (d) continue, (e) answer the owner question asked",
 		);
 		expect(gate).toContain(
 			'A message that does not answer the escalation ("continue the work" after a restart, "keep going") is not an answer; with no answer, stop.',

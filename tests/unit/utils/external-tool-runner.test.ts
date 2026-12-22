@@ -71,6 +71,14 @@ function wait(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function waitForSignalCount(
+	signals: readonly string[],
+	count: number,
+): Promise<void> {
+	// Bounded by iteration count (~1s of 5ms ticks), not the wall clock.
+	for (let i = 0; i < 200 && signals.length < count; i++) await wait(5);
+}
+
 function createPendingProcess(
 	onKill?: (
 		signal: NodeJS.Signals | number | undefined,
@@ -220,7 +228,7 @@ describe('external-tool-runner', () => {
 			return result;
 		});
 
-		await wait(45);
+		await waitForSignalCount(pendingProc.signals, 2);
 		expect(resolved).toBe(false);
 		expect(pendingProc.signals.slice(0, 2)).toEqual(['SIGTERM', 'SIGKILL']);
 

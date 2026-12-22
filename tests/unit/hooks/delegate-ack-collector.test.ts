@@ -26,6 +26,7 @@ import {
 import { buildDelegateDirectiveBlock } from '../../../src/hooks/knowledge-injector.js';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader.js';
 import type { KnowledgeConfig } from '../../../src/hooks/knowledge-types.js';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 
 // ---------------------------------------------------------------------------
 // Test fixtures
@@ -166,7 +167,9 @@ describe('delegate-ack-collector', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(dir, { recursive: true, force: true });
+		// Windows: a handle can still be open on a file the test just wrote, so a
+		// plain rmSync fails EBUSY. The shared helper retries and reports why.
+		safeRmRecursive(dir);
 	});
 
 	// -------------------------------------------------------------------------

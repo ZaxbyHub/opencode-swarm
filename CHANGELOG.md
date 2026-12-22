@@ -1,5 +1,96 @@
 # Changelog
 
+## [7.208.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.22...v7.208.0) (2026-12-21)
+
+
+### Features
+
+* **issue-tracer:** make the plan-critic loop converge (protocol 3.2.0) ([5e28ea5](https://github.com/ZaxbyHub/opencode-swarm/commit/5e28ea56acc1245fb0bf1f41cf2b567c6698595a))
+
+
+### Bug Fixes
+
+* **issue-tracer:** close review findings on protocol 3.2.0 ([ffe3f2a](https://github.com/ZaxbyHub/opencode-swarm/commit/ffe3f2a1e9c123ec1553151263abe9d63f1c0f41))
+* **issue-tracer:** count bold and quoted ruling lines in amendment-cycles ([02efc7b](https://github.com/ZaxbyHub/opencode-swarm/commit/02efc7b1bf6dda5b2ab4896e9fc4bd3ebc45780b))
+* **issue-tracer:** report ruling lines in any markup in amendment-cycles ([e5fcdeb](https://github.com/ZaxbyHub/opencode-swarm/commit/e5fcdeb7ba00c02af9e619e83d97f6f8ff8b0df6))
+
+## [7.207.22](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.21...v7.207.22) (2026-12-21)
+
+
+### Bug Fixes
+
+* **coder-retry:** address pr review feedback on superseded replays, docs and pins ([fa19d77](https://github.com/ZaxbyHub/opencode-swarm/commit/fa19d77aea6bb28df699a56554f07b163af63820))
+* **coder-settlement:** dedupe retry charges, refuse superseded rounds, track v2 async coders ([9c2fa8d](https://github.com/ZaxbyHub/opencode-swarm/commit/9c2fa8d83bcb82631f367456693ef6d7a3ebc9b4))
+* **coder-settlement:** dedupe retry charges, refuse superseded rounds, track v2 async coders ([66176ec](https://github.com/ZaxbyHub/opencode-swarm/commit/66176ec210b182a797592674b2add1945f377529)), refs [#4234](https://github.com/ZaxbyHub/opencode-swarm/issues/4234) [#4202](https://github.com/ZaxbyHub/opencode-swarm/issues/4202) [#4233](https://github.com/ZaxbyHub/opencode-swarm/issues/4233)
+* **delegation-gate:** decide the legacy background-coder round skip under the evidence lock ([02a45bd](https://github.com/ZaxbyHub/opencode-swarm/commit/02a45bd06b4121f8fe7fd5e1699f65360ed36221)), refs [#4202](https://github.com/ZaxbyHub/opencode-swarm/issues/4202)
+
+## [7.207.21](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.20...v7.207.21) (2026-12-20)
+
+
+### Bug Fixes
+
+* **worktree:** never report an empty lane merged while it holds unmerged work ([ecc1a6d](https://github.com/ZaxbyHub/opencode-swarm/commit/ecc1a6db6584a3d3459a500de71e5e9856a92df6))
+
+## [7.207.20](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.19...v7.207.20) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** pin release-please-action to v5.0.3 (ships dist rebuild) ([e1b94b9](https://github.com/ZaxbyHub/opencode-swarm/commit/e1b94b9894ad40b96e7b7be1ecb9469ef3667a9d))
+* **stage-b,worktree:** unwedge stage-b settlement and empty-lane merge-back ([5af49e5](https://github.com/ZaxbyHub/opencode-swarm/commit/5af49e568fa73babf8b2da12ca088127fbc2752d))
+
+## [7.207.19](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.18...v7.207.19) (2026-12-19)
+
+
+### Bug Fixes
+
+* **4186:** bounded fail-closed redesign of census/resolver (review R8 R17/R18/R19/R20) ([cada88c](https://github.com/ZaxbyHub/opencode-swarm/commit/cada88c4b4173963d06ee99c431934f122cfc938))
+* **4186:** close default-plus-namespace scan and unknown-join corpus gaps (review R4 R8/R9) ([d8f4c56](https://github.com/ZaxbyHub/opencode-swarm/commit/d8f4c5609ff432ea7f3634518904844023422dda))
+* **4186:** close fail-open closure, scan, and corpus-identity gaps (review R3 R6/R7/R2) ([67d353b](https://github.com/ZaxbyHub/opencode-swarm/commit/67d353bffc58dace0f3b2f58386ef83cd377627c))
+* **4186:** fail closed on conditional corpus paths, opaque maps, and non-declaration parser refs (review R6 R12/R13/R14) ([2b6047f](https://github.com/ZaxbyHub/opencode-swarm/commit/2b6047f91a049f7649fefe7c0fe1ce1136d1744d))
+* **4186:** fail closed on direct-basename reads, function-local aliases, reassigned parameters (review R9 R21/R22/R23) ([f001c25](https://github.com/ZaxbyHub/opencode-swarm/commit/f001c25e112a08a5cfe87f5c53d2a9c7c3d75ed9))
+* **4186:** fail closed on escaping corpus composition and template-literal parser refs (review R7 R15/R16) ([5bdada9](https://github.com/ZaxbyHub/opencode-swarm/commit/5bdada9ba8f7be644b52f5ad054694faedc69562))
+* **4186:** fail closed on mutable module-name initializers and destructuring reassignment (review R11 R25/R26) ([899cfb8](https://github.com/ZaxbyHub/opencode-swarm/commit/899cfb84ef976c34d8a04eaa38d4b15613741ae0))
+* **4186:** fail closed on unknown path components and per-file import census (review R5 R9/R10/R11) ([48a6287](https://github.com/ZaxbyHub/opencode-swarm/commit/48a6287620bb3d19892f54a1e9d5de77d2613288))
+* **4186:** fail closed on unresolved parameter-alias dynamic loads and compound reassignment (review R10 R22/R24) ([27a2a2f](https://github.com/ZaxbyHub/opencode-swarm/commit/27a2a2fb3129263bbb643f7a347f25a9e97fee13))
+* **4186:** rebase onto main, route js-yaml bump through dep-bump channel ([550d08c](https://github.com/ZaxbyHub/opencode-swarm/commit/550d08c23e9cdd04682be14fc7c70583df46c2d9))
+
+## [7.207.18](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.17...v7.207.18) (2026-12-18)
+
+
+### Bug Fixes
+
+* **knowledge:** address [#4206](https://github.com/ZaxbyHub/opencode-swarm/issues/4206) review (pins, import order, defensive conflict route) ([6d06d21](https://github.com/ZaxbyHub/opencode-swarm/commit/6d06d214d08fb22803edcc29c561bf83465f2820))
+* **knowledge:** give deterministic receipt-ledger rejections typed permanent codes ([c408d8b](https://github.com/ZaxbyHub/opencode-swarm/commit/c408d8b689c2230bebab18e219d522c3c7195642))
+
+## [7.207.17](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.16...v7.207.17) (2026-12-18)
+
+
+### Bug Fixes
+
+* **coder-settlement:** longest TTL across roots, pin claimed roots at eviction, mark failed registrations ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([96c947a](https://github.com/ZaxbyHub/opencode-swarm/commit/96c947a1fd01294032a51c39d3523cad68b7c6a6))
+* **coder-settlement:** measure coder recency from guardrails' last successful completion ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([f6407d8](https://github.com/ZaxbyHub/opencode-swarm/commit/f6407d839d15c2ee1f89dfc0508210bd40aa73b6))
+* **coder-settlement:** require the quiet period at every liveness probe; pin the floor and ABORTED text ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([b73248b](https://github.com/ZaxbyHub/opencode-swarm/commit/b73248b83d427233f474fd321c371779ba8552ff))
+* **coder-settlement:** resolve the stale-claim policy over every registered root ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([f3f07ca](https://github.com/ZaxbyHub/opencode-swarm/commit/f3f07ca1cee8203647e3eb6b8707bfed0860cb1e))
+* **coder-settlement:** turn stale reclaim off when the quiet period outlasts the idle sweep ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([63c4af6](https://github.com/ZaxbyHub/opencode-swarm/commit/63c4af6a3e867558d1ca7ef5ed6463d589f7078d))
+* **guardrails:** drop loop-variable resolution from the human-only check ([4263dfb](https://github.com/ZaxbyHub/opencode-swarm/commit/4263dfb6a6f2a6a132677813fbcac13cb6e54622))
+* **guardrails:** end a command at & or | after an escaped &lt; or &gt; ([7c445d4](https://github.com/ZaxbyHub/opencode-swarm/commit/7c445d4f2d104b926eb85bd0a63044bb57bdc923))
+* **guardrails:** harden human-only and cmd.exe prefix guards after [#4160](https://github.com/ZaxbyHub/opencode-swarm/issues/4160) ([6013d6d](https://github.com/ZaxbyHub/opencode-swarm/commit/6013d6d0f186872025933d478180473034c6b718))
+* **guardrails:** never lose a comment-blind segment to the comment split ([7732e16](https://github.com/ZaxbyHub/opencode-swarm/commit/7732e165f1ccb5725250293425fe9ff6f50a1a77))
+* **guardrails:** read a process substitution whole before the human-only split ([cb46978](https://github.com/ZaxbyHub/opencode-swarm/commit/cb469788f73cde84b1c3c0e13dd05862d1269182))
+* **guardrails:** read the human-only check past bash redirections ([844d7d5](https://github.com/ZaxbyHub/opencode-swarm/commit/844d7d5e441cd00c07bc9c3c2a51ea3e78a751f4))
+* **guardrails:** strip named handles and process-substitution targets ([0f04065](https://github.com/ZaxbyHub/opencode-swarm/commit/0f040658de8a4c28f9bb08dfc75c11e90adbded5))
+* reclaim wedged coder settlements and reap stale pending-completions ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([78019e6](https://github.com/ZaxbyHub/opencode-swarm/commit/78019e687350c24148b0e75f80aa8c9fd3595513))
+* **state:** keep a session the idle sweep would drop while its coder is still live ([#4199](https://github.com/ZaxbyHub/opencode-swarm/issues/4199)) ([b0c5324](https://github.com/ZaxbyHub/opencode-swarm/commit/b0c5324cb8e9a882359b1ddf01e59f9a59d6d7e3))
+
+## [7.207.16](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.15...v7.207.16) (2026-12-17)
+
+
+### Bug Fixes
+
+* **agent-activity:** guard context.md flush against concurrent edits (lost update) ([acb6198](https://github.com/ZaxbyHub/opencode-swarm/commit/acb6198b5dffb2d81042c98ebe438e6f3af63604))
+* **agent-activity:** skip non-regular context.md; pin guard ordering, ENOENT strictness and skip warnings ([#4209](https://github.com/ZaxbyHub/opencode-swarm/issues/4209)) ([b8eb734](https://github.com/ZaxbyHub/opencode-swarm/commit/b8eb734f33c09093df722e4be1bb0058173928cc))
+
 ## [7.207.15](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.14...v7.207.15) (2026-12-17)
 
 

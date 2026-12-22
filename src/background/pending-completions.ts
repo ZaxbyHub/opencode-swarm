@@ -48,7 +48,10 @@
  *    `applied-elsewhere`;
  *  - an unparseable or schema-invalid entry file can never be applied; it is
  *    reaped (unlinked under the module lock and audited as
- *    `corrupt-discarded`) so it cannot hold a capacity slot or block a re-park.
+ *    `corrupt-discarded`) so it cannot hold a capacity slot or block a re-park;
+ *  - only when the store is FULL, an entry parked more than 24 h away from
+ *    the capture instant is reaped and audited as `stale-reaped` (#4199), so
+ *    a wave of never-reconciled entries cannot refuse every later capture.
  *
  * Lock-ordering: entries are mutated only under the pending-completions
  * directory lock, and NEVER while the delegations store lock or any observer
@@ -87,6 +90,24 @@ const MAX_PENDING_COMPLETION_ATTEMPTS = 5;
  * reconcile heals long before the stale sweep would burn the row.
  */
 const PENDING_COMPLETION_NO_ROW_TTL_MS = 15 * 60_000;
+/**
+ * Capacity-pressure retention cap for a parked entry file (#4199). Only when
+ * the store is FULL, an entry parked longer ago than this (either direction:
+ * a future-dated `receivedAt` from clock skew counts by its absolute
+ * distance, like the sweep probe) is reaped as `stale-reaped`. Rationale: at
+ * this age the entry no longer exempts its row from the automatic delegation
+ * stale sweep (PENDING_COMPLETION_SWEEP_EXEMPTION_MAX_AGE_MS, same 24 h), and
+ * an entry the reconcile has not applied in a day is far more likely dead
+ * weight (its row store uncertain for a day, or no reconcile running at all)
+ * than a pending replay. This is a deliberate trade-off, not a proof: the
+ * entry may still be the only replay copy for a row that is technically
+ * live, but keeping it would refuse every NEWER completion with `capacity`
+ * instead — 2026-12-15 field incident: 64 entries from one subagent wave
+ * held every slot for days. Entries are never reaped by age below capacity,
+ * and attempt-exhausted entries are retained like any other (the reconcile
+ * still re-applies them while their row is live).
+ */
+const PENDING_COMPLETION_MAX_ENTRY_AGE_MS = 24 * 60 * 60_000;
 /**
  * The capture runs inline in the serial v2 event pump, so it must never wait
  * out the evidence lock's 60 s default behind a wedged holder; the lock's
@@ -202,6 +223,7 @@ const _internals = {
 	noRowTtlMs: PENDING_COMPLETION_NO_ROW_TTL_MS,
 	maxAttempts: MAX_PENDING_COMPLETION_ATTEMPTS,
 	maxEntries: MAX_PENDING_COMPLETIONS,
+	maxEntryAgeMs: PENDING_COMPLETION_MAX_ENTRY_AGE_MS,
 	maxScan: MAX_PENDING_COMPLETION_SCAN,
 	captureLockTimeoutMs: PENDING_COMPLETION_CAPTURE_LOCK_TIMEOUT_MS,
 	maxInFlightJoinMs: PENDING_COMPLETION_MAX_INFLIGHT_JOIN_MS,
@@ -443,6 +465,61 @@ async function reapCorruptEntriesLocked(directory: string): Promise<number> {
 }
 
 /**
+ * Capacity-pressure reap (#4199): ONE scan that frees slots held by entries
+ * dead by entry-local evidence alone — no row lookups, so the pass stays safe
+ * when the delegation store is uncertain (the #2511 fail-closed state, where
+ * the row-driven reconcile retains everything). Two classes:
+ *  - corrupt (reads fine, does not parse) — audited `corrupt-discarded`,
+ *    exactly as reapCorruptEntriesLocked does;
+ *  - older than the capacity retention cap (PENDING_COMPLETION_MAX_ENTRY_AGE_MS,
+ *    absolute distance) — audited `stale-reaped` with reason `max-age` and the
+ *    entry's identity, receivedAt and attempts.
+ * Attempt-exhausted entries are NOT a class: the reconcile still re-applies
+ * them while their row is live, and each may be the only replay copy.
+ * MUST run under the pending-completions lock. Returns the files reaped.
+ */
+async function reapStaleEntriesLocked(
+	directory: string,
+	now: number,
+): Promise<number> {
+	const dir = pendingCompletionsDir(directory);
+	let reaped = 0;
+	for (const name of listEntryFileNames(directory).slice(
+		0,
+		_internals.maxScan,
+	)) {
+		const file = path.join(dir, name);
+		const read = await readEntryFile(file);
+		const expired =
+			read.kind === 'ok' &&
+			Math.abs(now - read.entry.receivedAt) > _internals.maxEntryAgeMs;
+		if (read.kind !== 'corrupt' && !expired) continue;
+		try {
+			await fs.promises.unlink(file);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') continue;
+		}
+		reaped++;
+		if (read.kind === 'ok') {
+			appendPendingCompletionEvent(directory, 'stale-reaped', read.entry, {
+				reason: 'max-age',
+				receivedAt: new Date(read.entry.receivedAt).toISOString(),
+				attempts: read.entry.attempts,
+			});
+			continue;
+		}
+		const stem = name.slice(0, -'.json'.length);
+		appendPendingCompletionEvent(
+			directory,
+			'corrupt-discarded',
+			SESSION_ID_RE.test(stem) ? { childSessionId: stem } : {},
+			{ reason: 'unparseable-or-schema-invalid' },
+		);
+	}
+	return reaped;
+}
+
+/**
  * Park one completion envelope durably. Idempotent: an existing valid entry
  * for the child wins (the earliest observation is kept); a corrupt one is
  * reaped and replaced. Capacity overflow, schema failure, and lock/IO failure
@@ -499,8 +576,11 @@ export async function recordPendingCompletion(
 				}
 				let count = listEntryFileNames(directory).length;
 				if (count >= _internals.maxEntries) {
-					// Corrupt files must not hold capacity slots forever.
-					await reapCorruptEntriesLocked(directory);
+					// Entry-locally dead files (corrupt, or past the capacity
+					// retention cap) must not hold capacity slots forever: the
+					// row-driven reconcile never expires an entry whose row
+					// lookup stays uncertain (#4199, 2026-12-15 field incident).
+					await reapStaleEntriesLocked(directory, input.now ?? Date.now());
 					count = listEntryFileNames(directory).length;
 				}
 				if (count >= _internals.maxEntries) return 'capacity' as const;
@@ -670,6 +750,7 @@ type PendingCompletionAction =
 	| 'no-row-expired'
 	| 'exhausted'
 	| 'corrupt-discarded'
+	| 'stale-reaped'
 	| 'capture-refused';
 
 /** Durable operator-visible outcome of a capture or reconcile decision. */

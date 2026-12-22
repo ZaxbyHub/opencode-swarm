@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 
 /*
  * Keep-node_modules contract for self-hosted-capable CI jobs (split out of
@@ -18,7 +18,7 @@ function parseWorkflow(name: string): any {
 		/\r\n/g,
 		'\n',
 	);
-	return yaml.load(text) as any;
+	return load(text) as any;
 }
 
 /** The `runs-on` value of a job, as a raw string (or '' when absent). */

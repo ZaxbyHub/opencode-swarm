@@ -9,10 +9,11 @@
  *
  * All writes use atomic temp+rename to prevent partial-file artifacts on failure.
  */
+import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
-import { bunWrite } from '../../utils/bun-compat';
+import { renameSyncWithRetry } from '../../utils/atomic-write';
 import { invalidateCachedArtifact } from '../../utils/swarm-artifact-cache';
 
 /**
@@ -185,13 +186,30 @@ async function atomicWriteJson<T>(filePath: string, data: T): Promise<void> {
 	await fs.mkdir(dir, { recursive: true });
 
 	// Atomic write: temp file in same directory, then rename
-	const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}`;
+	const tempPath = path.join(
+		dir,
+		`.tmp.${process.pid}.${Date.now()}.${randomBytes(12).toString('hex')}.tmp`,
+	);
+	let handle: fs.FileHandle | undefined;
 	try {
-		await bunWrite(tempPath, content);
-		await fs.rename(tempPath, filePath);
+		await fs.writeFile(tempPath, content, { encoding: 'utf-8', flag: 'wx' });
+		// Windows requires a write-capable handle for fsync; 'r' fails EPERM.
+		handle = await fs.open(tempPath, 'r+');
+		await handle.sync();
+		await handle.close();
+		handle = undefined;
+		// Deliberately the SYNC bounded-retry rename inside this async writer:
+		// it is the one canonical retry implementation (EPERM/EBUSY/EACCES/
+		// EEXIST, 6 attempts) and atomic-write.ts exports no async variant. The
+		// cost is accepted: under Windows target-lock contention it blocks the
+		// event loop for at most RENAME_RETRY_DELAYS_MS (~385 ms total), and
+		// the runner's own transient retry may wrap that. Uncontended, it is a
+		// single renameSync with no sleep.
+		renameSyncWithRetry(tempPath, filePath);
 		invalidateCachedArtifact(filePath);
 	} catch (error) {
-		// Clean up temp file on failure
+		// Close only the handle owned by this attempt before removing its temp.
+		if (handle) await handle.close().catch(() => undefined);
 		try {
 			rmSync(tempPath, { force: true });
 		} catch {}

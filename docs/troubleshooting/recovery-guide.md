@@ -115,6 +115,29 @@ OpenCode 2.3.x always launches native subagents in the background. When a valid
 Swarm configuration omits `hooks.background_subagents`, tracking is enabled on
 that host. An explicit `false` refuses native Swarm-role dispatch before launch.
 
+OpenCode 2.x from 2.4 on (not 3.x) also returns subagent results asynchronously
+(issue #4234), through the legacy argument mapping. When a valid Swarm
+configuration omits `hooks.background_subagents`, tracking is enabled on those
+hosts too, so a coder's later completion settles its round. This default is
+process-wide: it also enables background maintenance, the completion observer
+and admission for other `background: true` swarm roles. An explicit `false`
+still wins. On OpenCode 1.x, OpenCode 2.0-2.2, 3.x and unrecognized host
+versions, and when the configuration failed validation, needed value
+sanitizing or its project overlay was refused, omission keeps the default
+`false`.
+
+If a host returns a running placeholder for a coder while tracking is off, no
+completion can settle that coder's settlement record. Swarm keeps the record
+owned, so the task stays blocked, and pushes a `CODER_DISPATCH_UNTRACKED_ASYNC`
+advisory. Later `CODER_DISPATCH_IN_PROGRESS` refusals for that task then name
+the fix: set `hooks.background_subagents: true` and restart OpenCode, then ask
+the user to run `/swarm recover <task>`; if no coder is still running,
+`/swarm recover <task> --force` releases it at once. `/swarm recover` is a
+human-only command. Without `--force` it reclaims the claim only after the
+stale-claim TTL (the longest coder `max_duration_minutes` plus 30 minutes, at
+least 2 hours) and while no coder activity is seen, so a recent claim reports
+that it is not yet reclaimable.
+
 Setting `hooks.background_subagents: true` lifts the block: background swarm dispatches are
 **allowed and tracked** as durable pending records in `.swarm/background-delegations.jsonl`,
 and the observer ingests trusted `synthetic` task envelopes into that advisory ledger when
@@ -316,17 +339,76 @@ guard, so the session cannot progress on its own.
 **Recovery:**
 
 - `/swarm recover [task_id]` — settles stale records whose owning process is
-  gone. Human-only; the swarm's agents already self-heal this case via
-  `update_task_status`.
-- `/swarm recover <task_id> --force` — additionally releases ownership keys
-  still held by the current process. Only use when no coder dispatch is
-  genuinely still running: a still-running dispatch's late completion will
-  report `CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT`, which is safe to ignore.
+  gone, and reclaims an ownership key still held by the current process once
+  its record is older than the stale-claim TTL (issue #4199: the longest
+  coder `max_duration_minutes` of every project and worktree lane loaded in
+  the process plus 30 minutes, at least 2 hours, from the config loaded at
+  plugin startup; kept while a coder session in this process has a tool
+  call in flight younger than that TTL, or
+  activity within the liveness quiet period, the longest coder
+  `idle_timeout_minutes` of every project and worktree lane loaded in the
+  process and at least 30 minutes; a coder that resumes after more than 2
+  hours of complete silence is no longer recognised as a coder until its
+  next agent message, so it does not keep the claim; off when that limit is
+  `0`, a coder `idle_timeout_minutes` is above 120 (the process drops a
+  session after 2 hours without activity), guardrails are disabled or
+  `hooks.agent_activity` is off in any of them — see
+  `docs/coder-settlement-recovery.md`). Human-only; the swarm's agents already
+  self-heal both cases via `update_task_status`.
+- `/swarm recover <task_id> --force` — additionally releases every other
+  ownership key still held by the current process: one younger than the
+  stale-claim TTL, one past it whose reclaim the liveness guard vetoed, and
+  one whose automatic reclaim is disabled. Only use when no coder dispatch is
+  genuinely still running: a still-running dispatch's late completion
+  records nothing (see `docs/coder-settlement-recovery.md`), and changes it
+  made after the recovery are not attributed to the task.
 - `/swarm reset-session` — recovers all stale coder settlements as part of
   clearing session state.
 - Settlements owned by another live OpenCode process (a different pid on the
   same `.swarm/`) are never interrupted: close that instance or run
   `/swarm recover` there.
+
+### Coder retry accounting (issues #4233, #4202)
+
+- Each charge of a task's coder retry budget is recorded durably in the task
+  evidence (`workflow.retryProvenance`, newest 64), and each settled
+  transition id is kept (`workflow.settledTransitionKeys`, newest 64). A
+  replayed completion whose transition already settled is acknowledged without
+  a second charge, even after a later event (for example a verifier dispatch)
+  rewrote the workflow tail. A replay after more than 64 later keyed
+  settlements on the same task is no longer recognized. Evidence written
+  before this release has no keys and keeps its one-time materialization
+  replay. A corrupt-evidence force repair resets provenance and keys, and a
+  replay at the rebuilt generation may charge once, as before. A force repair
+  of evidence stamped for a different plan carries the prior campaign's
+  provenance, keys and ring; call and correlation ids are unique per host call,
+  so they cannot match a new settlement.
+- On OpenCode 1.x hosts, a foreground coder `Task` that ends in the host's own
+  `<task state="error">` envelope with a classified provider/network transient (for
+  example `ECONNREFUSED`) no longer consumes the content retry budget, with the
+  same 3-round bound as background coders. Text inside a `<task_result>` is
+  never classified. A coder in an isolated worktree lane (parallel or epic
+  mode) keeps counting these rounds: a failed lane round's edits are preserved
+  in its lane and not merged back, so Swarm cannot confirm the round changed
+  nothing. OpenCode v2
+  hosts keep counting these rounds for now.
+- A coder settlement clears the task's open coder round only when it settles
+  that round.
+- A completion from a superseded coder round is refused: its result is never applied to the task's workflow or evidence and never charged to the retry budget. This holds while the task's evidence records the supersession. That covers the 32-entry ring per task, for rounds superseded after this release, and not across a corrupt-evidence force repair. Superseding does not undo work. After a superseded completion, review the working tree and recent commits, and follow any settlement advisory the plugin shows. That advisory can be a manual-recovery instruction (`/swarm recover`).
+- A superseded completion refused under the evidence lock carries
+  `TASK_WORKFLOW_ROUND_SUPERSEDED`; the earlier fast-path refusal says the
+  completion "answers replaced coder dispatch". A replayed dispatch of a
+  superseded round never reopens it while the round is in the 32-entry ring.
+- `BACKGROUND CODER ROUND UNRECORDED`: a legacy background coder dispatch is
+  tracked, but its round could not be recorded, so its completion falls back to
+  the task-state admission rule. If the completion is then refused or the task
+  stays held as `CODER_DISPATCH_IN_PROGRESS`, ask the user to run
+  `/swarm recover <task>`.
+- The coder retry-limit refusals name the latest charge recorded in
+  `workflow.retryProvenance`.
+- Deduplication is per transition id, not per coder round: if recovery settles
+  a round and a late failed terminal for that round arrives under another
+  transition id, the round can be charged twice (unchanged; tracked in #4248).
 
 `/swarm diagnose` classifies every task's recovery facts (missing / stale / ambiguous / corrupt / live_wedge) with its owning transition and generation; shell-correct invocations per host — including the doubled-leading-slash form `"//swarm …"` Git Bash needs under MSYS path conversion — and the deterministic-repair vs external-side-effect boundary are documented in [the task recovery runbook](recovery-runbook.md) (#2665).
 
@@ -348,7 +430,7 @@ These apply only when `epic.mode.enabled: true` and an epic is open for the curr
 
 **Coder refused with `EPIC_ISOLATION_DEGRADED`:** in a git epic every coder must run in an isolated worktree, and isolation could not be provided (provisioning failed, the SDK client was unavailable, or `worktree.policy` is `"disabled"`). Fix the cause and retry, or end the epic with `/swarm epic close --abandon`.
 
-**`epic_next_wave` blocks `epic-branch-mismatch`:** HEAD is not the epic branch. Commit or stash, then `git checkout swarm/epic/<epicKey>`.
+**`epic_next_wave` blocks `epic-branch-mismatch`:** HEAD is not the epic branch. Commit or set aside the changes, then `git checkout swarm/epic/<epicKey>`.
 
 **`epic_next_wave` blocks `landing-index-dirty` (`EPIC_LANDING_INDEX_DIRTY`):** the primary checkout has staged changes. Unstage them (`git restore --staged -- <files>`), then re-dispatch the task.
 

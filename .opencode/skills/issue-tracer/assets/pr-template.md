@@ -61,6 +61,10 @@ List the invariants from the repository's invariant/architecture-contract doc an
 
 Any Full-Resolution Contract clause waived by the interactive user or a checked-in owner contract, quoted verbatim with its source. If none, write "none".
 
+## Owner grants
+
+Each `owner-grant:` line recorded under `## Owner grants` in `06a-findings-ledger.md`, with its quote verbatim, so a reviewer sees every plan-critic round the owner authorized past the round-12 breaker. If none, write "none".
+
 ## Merge status
 
 Awaiting explicit user approval; not merged.

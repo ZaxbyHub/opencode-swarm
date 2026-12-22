@@ -57,6 +57,9 @@ export const STATE_MOCK_TRANSITIVE_STUBS = {
 	buildRehydrationCache: async () => undefined,
 	beginInvocation: () => undefined,
 	getActiveWindow: () => undefined,
+	// #4200 round 15: coder-settlement reads the idle-sweep TTL for its
+	// stale-claim policy; same missing-binding failure class as above.
+	STALE_SESSION_TTL_MS: 7_200_000,
 	advanceTaskState: () => undefined,
 	advanceTaskStateAndPersist: async () => undefined,
 	getTaskState: () => undefined,

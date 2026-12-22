@@ -17,7 +17,7 @@ import {
 afterEach(cleanupFixtures);
 
 describe('trace-check protocol lifecycle', () => {
-	test('real trace-init seeds 3.1.0 and phase 0 accepts the initialized trace', () => {
+	test('real trace-init seeds 3.2.0 and phase 0 accepts the initialized trace', () => {
 		const fixture = makeTrace();
 		fs.rmSync(fixture.trace, { recursive: true, force: true });
 		const init = Bun.spawnSync({
@@ -42,7 +42,7 @@ describe('trace-check protocol lifecycle', () => {
 			.replace('handshake: unset', 'handshake: MATCH');
 		fs.writeFileSync(statePath, state);
 		const result = run(fixture.repo, 'phase', '0', '--slug', 'new-trace');
-		expect(state).toContain('protocol: 3.1.0');
+		expect(state).toContain('protocol: 3.2.0');
 		expect(result.code, result.out).toBe(0);
 		expect(result.out).toContain('OK protocol');
 	}, 120_000);

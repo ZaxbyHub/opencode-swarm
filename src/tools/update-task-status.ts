@@ -23,7 +23,6 @@ import {
 	sessionRouteEvidenceFromTaskGateRequirements,
 	type TaskGateRequirementsReceipt,
 } from '../evidence/task-gate-requirements.js';
-import type { transitionTaskWorkflowEvidence } from '../gate-evidence.js';
 import {
 	deriveApplicableGateSet,
 	evidenceStampedForDifferentPlan,
@@ -36,6 +35,7 @@ import {
 	readTaskEvidenceRaw,
 	resolveCurrentPlanIdentitySync,
 	TASK_GATE_REQUIREMENTS_RECONSTRUCTION_SENTINEL,
+	transitionTaskWorkflowEvidence,
 } from '../gate-evidence.js';
 import { hasDeclaredDiffScope, validateDiffScope } from '../hooks/diff-scope';
 import { validateSwarmPath } from '../hooks/utils.js';
@@ -1875,6 +1875,161 @@ export function checkCouncilGate(
 }
 
 /**
+ * Monotonic (per process) millisecond stamp for reconcile transition ids, so
+ * two reconciliations in the same millisecond still get distinct ids and never
+ * collide in isDuplicateTransition.
+ */
+let lastStageBReconcileMs = 0;
+
+function nextStageBReconcileMs(): number {
+	const now = Date.now();
+	lastStageBReconcileMs =
+		now > lastStageBReconcileMs ? now : lastStageBReconcileMs + 1;
+	return lastStageBReconcileMs;
+}
+
+/**
+ * Issue #4229 (plan B.4): reconcile a durable Stage-B `reviewer_run` residue.
+ *
+ * A Stage-B verdict reduced while the route was incomplete
+ * (`stage_b_completed` with `routeComplete: false`) caps the durable workflow
+ * at reviewer_run even when it carries every required gate, and no later
+ * event re-reduces it once the route completes. The completion guard then
+ * refuses with "all required proof exists but workflow state is
+ * reviewer_run", and the task_completed reducer independently requires
+ * tests_run.
+ *
+ * Acts only when ALL hold: durable `workflow.state === 'reviewer_run'`;
+ * `gates.pre_check` is present; the required gate set is non-empty, fully
+ * present and contains a Stage-B gate; route-receipt enforcement is enabled;
+ * and the calling session's route receipt is an authenticated
+ * `review_route_receipt`. It then emits `stage_b_route_reconciled` and, under
+ * the evidence lock (beforeCommit), re-reads the receipt and re-evaluates the
+ * route over the barrier's own route evidence with bindings and completeness
+ * required, aborting the commit unless the evaluated decision can advance.
+ * Enforcement disabled, no receipt, a router-error receipt and legacy
+ * unrouted tasks never reconcile. The reducer is the final fence (the state
+ * must still be reviewer_run with every required gate).
+ *
+ * Fail-closed: every throw, abort or refusal is swallowed and reported as
+ * `false`, so the caller's existing completion guard produces the existing
+ * refusal text unchanged. On success the caller session's live view is also
+ * advanced reviewer_run -> tests_run.
+ *
+ * Disclosed limits (PC-7): a completion refused later in the same call (for
+ * example by scope or the plan CAS) leaves an honest, idempotent durable
+ * tests_run behind; a rotated parent session (#4086 continuation head) reads
+ * no receipt under its own session id and is never reconciled (the same limit
+ * as describeRouteAllocationGap).
+ */
+export async function reconcileStageBRouteResidue(
+	directory: string,
+	taskId: string,
+	sessionId: string | undefined,
+): Promise<boolean> {
+	if (!sessionId) return false;
+	let evidence: ReturnType<typeof readTaskEvidenceRaw>;
+	try {
+		evidence = readTaskEvidenceRaw(directory, taskId);
+	} catch {
+		return false;
+	}
+	if (!evidence) return false;
+	const workflow = getTaskWorkflowSnapshot(evidence);
+	if (!workflow.authoritative || workflow.state !== 'reviewer_run') {
+		return false;
+	}
+	const gates = evidence.gates ?? {};
+	if (gates.pre_check == null) return false;
+	const requiredGates = Array.isArray(evidence.required_gates)
+		? evidence.required_gates
+		: [];
+	if (
+		requiredGates.length === 0 ||
+		requiredGates.some((gate) => gates[gate] == null) ||
+		!requiredGates.some(
+			(gate) => gate === 'reviewer' || gate === 'test_engineer',
+		)
+	) {
+		return false;
+	}
+	if (!isReviewRouteEnforcementEnabled(directory)) return false;
+	let route: ReturnType<typeof readReviewRouteReceiptSync> = null;
+	try {
+		route = readReviewRouteReceiptSync({
+			projectRoot: directory,
+			sessionId,
+			taskId,
+		});
+	} catch {
+		return false;
+	}
+	if (route?.kind !== 'review_route_receipt') return false;
+	const generation = workflow.generation;
+	try {
+		await transitionTaskWorkflowEvidence(
+			directory,
+			taskId,
+			{
+				type: 'stage_b_route_reconciled',
+				expectedGeneration: generation,
+				transitionId: `stage-b-route-reconcile:${taskId}:${generation}:${nextStageBReconcileMs()}`,
+			},
+			{
+				beforeCommit: () => {
+					const lockedRoute = readReviewRouteReceiptSync({
+						projectRoot: directory,
+						sessionId,
+						taskId,
+					});
+					if (lockedRoute?.kind !== 'review_route_receipt') {
+						throw new Error(
+							'STAGE_B_RECONCILE_ABORTED: no authenticated review route receipt under the evidence lock',
+						);
+					}
+					const decision = enforceReviewRouteReceipt({
+						enforcementEnabled: true,
+						routeReceipt: lockedRoute,
+						receipts: resolveStageBBarrierRouteEvidence(
+							directory,
+							swarmState.agentSessions.get(sessionId),
+							taskId,
+							sessionId,
+						),
+						sessionId,
+						taskId,
+						requireEvidenceBindings: true,
+						requireCompleteEvidence: true,
+						testEngineerExempt: isTestEngineerDurablyExempt(
+							readTaskEvidenceRaw(directory, taskId),
+						),
+					});
+					if (!decision.canAdvance) {
+						throw new Error(
+							`STAGE_B_RECONCILE_ABORTED: route is not complete under the evidence lock (${decision.reason ?? decision.mode})`,
+						);
+					}
+				},
+			},
+		);
+	} catch (error) {
+		logger.warn(
+			`[update-task-status] Stage-B route reconciliation skipped for ${taskId}: ${error instanceof Error ? error.message : String(error)}`,
+		);
+		return false;
+	}
+	const session = swarmState.agentSessions.get(sessionId);
+	if (session && getTaskState(session, taskId) === 'reviewer_run') {
+		try {
+			advanceTaskState(session, taskId, 'tests_run');
+		} catch {
+			// Non-fatal: the durable evidence is authoritative for completion.
+		}
+	}
+	return true;
+}
+
+/**
  * Execute the update_task_status tool.
  * Validates the task_id and status, then updates the task status in the plan.
  * Uses file locking on plan.json to prevent concurrent writes from corrupting the plan.
@@ -2273,6 +2428,17 @@ export async function executeUpdateTaskStatus(
 			!councilCheck.active &&
 			!taskDeclaresExternalEvidence
 		) {
+			// Issue #4229 (plan B.4, PC-7): reconcile a durable reviewer_run
+			// residue that already holds every required gate once the route is
+			// complete. Inside this guard on purpose: council-mode tasks,
+			// external-evidence tasks and phases that do not require a reviewer
+			// are never reconciled. Fail-closed: any refusal leaves the existing
+			// guard below to produce the existing refusal text.
+			await reconcileStageBRouteResidue(
+				directory,
+				args.task_id,
+				ctx?.sessionID,
+			);
 			const reviewerCheck = await checkReviewerGateWithScope(
 				args.task_id,
 				directory,

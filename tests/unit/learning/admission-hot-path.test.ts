@@ -39,6 +39,8 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 const knowledgeConfig = KnowledgeConfigSchema.parse({});
 
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
+
 function admissionConfig(overrides: Record<string, unknown> = {}) {
 	return {
 		enabled: true,
@@ -91,7 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
 	resetSessionQueue();
-	fs.rmSync(dir, { recursive: true, force: true });
+	safeRmRecursive(dir);
 	envCleanup();
 });
 

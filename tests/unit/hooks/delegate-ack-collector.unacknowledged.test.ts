@@ -34,6 +34,7 @@ import type { RankedEntry } from '../../../src/hooks/knowledge-reader.js';
 import { commitDisplayedMembership } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import type { KnowledgeConfig } from '../../../src/hooks/knowledge-types.js';
 import { loadPromotionEvidenceByEntry } from '../../../src/hooks/promotion-evidence-store.js';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 
 // ---------------------------------------------------------------------------
 // Fixtures (mirrors delegate-ack-collector.test.ts)
@@ -188,7 +189,7 @@ describe('delegate-ack-collector — non-critical silence', () => {
 	});
 
 	afterEach(() => {
-		fs.rmSync(dir, { recursive: true, force: true });
+		safeRmRecursive(dir);
 	});
 
 	/** Shown two non-criticals, delegate answered nothing. */

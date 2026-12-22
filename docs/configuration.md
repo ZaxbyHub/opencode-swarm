@@ -1434,7 +1434,7 @@ sections below.
 | `max_consecutive_errors` | number | `5` | 2–20 | Consecutive tool errors at which the error limit trips. |
 | `max_transient_retries` | number | `5` | 0–20 | Declared retry allowance for transient failures. The schema carries no further description. |
 | `warning_threshold` | number | `0.75` | 0.1–0.9 | Fraction of a limit (tool calls, duration, repetitions, errors) at which a soft warning is raised before the hard limit. |
-| `idle_timeout_minutes` | number | `60` | 5–240 | Minutes without a successful tool call at which the idle limit trips. |
+| `idle_timeout_minutes` | number | `60` | 5–240 | Minutes without a successful tool call at which the idle limit trips. For coder roles it also sets the coder-settlement liveness quiet period (the longest coder value of every project and worktree lane loaded in the process, at least 30 minutes; issue #4199). |
 | `no_op_warning_threshold` | number | `15` | 1–100 | Threshold at which the first stage of the no-op (non-writing) warning ladder latches. |
 | `max_coder_revisions` | integer | `5` | 1–20 | Coder revision count at which a `CODER REVISION LIMIT` advisory is pushed telling the architect to escalate or change approach (`src/hooks/guardrails/index.ts:1513`). |
 | `runaway_output_max_turns` | integer | `5` | 1–20 | Consecutive long-output turns without a tool call at which the runaway-output hard STOP guidance is injected (`src/hooks/guardrails/messages-transform.ts:517`). |
@@ -1456,6 +1456,43 @@ duration limit (`0`/`0`), and `coder` runs with `max_tool_calls: 400`,
 `warning_threshold: 0.85`. Only an entry under `guardrails.profiles.<role>`
 takes precedence over the built-in profile; the defaults in the table apply to
 roles without one.
+
+The coder duration also bounds coder-settlement recovery (issue #4199): an
+in-process coder dispatch claim is reclaimed without `--force`, by the next
+recovery of that task, once its settlement record is older than the stale-claim TTL: the longest
+coder-role `max_duration_minutes` of every project and worktree lane loaded
+in that process plus 30 minutes (at least 2 hours). No coder session in that
+process may have a tool call in flight younger than that TTL, or activity
+within the liveness quiet period: the
+longest coder-role `idle_timeout_minutes` (60 by default) of every project
+and worktree lane loaded in that process, at least 30 minutes, so a coder
+that guardrails still treats as live is not reclaimed, except a single tool
+call older than that TTL, which guardrails cannot trip until that call
+returns. A coder that resumes after more than 2 hours of complete silence
+is no longer recognised as a coder until its next agent message, so it does
+not keep the claim (the process has dropped its session, and unless the
+host names the agent on each tool call, its next tool call is recorded as
+the architect's). Setting any coder-role `max_duration_minutes` to `0` or
+`idle_timeout_minutes` above 120 (the process drops a session after 2 hours
+without activity, so a longer quiet period cannot be honoured),
+`guardrails.enabled` to `false`, or `hooks.agent_activity` to `false` turns
+that reclaim off, and it does so for every claim in the process when any
+project or worktree lane loaded there sets it. Each worktree-lane dispatch
+registers its own lane's settings, and its settings keep counting until
+OpenCode restarts, even after that project or lane is closed; at the
+256-registration cap the oldest registration whose project holds no live
+claim is dropped and its settings carry over to a newer one (if every
+registration holds a claim, the oldest is dropped and its claims fall back
+to `--force`). A lane whose
+plugin init never registered has no hooks, so its coder is invisible to both
+the guard and the reclaim policy. `idle_timeout_minutes` has no disabled value (the schema
+requires 5 to 240); a coder idle timeout that is not a positive finite
+number, which only a programmatically built config can carry, also turns
+the reclaim off rather than presuming the coder idle. Like the duration limit itself, the value is
+taken from the config loaded at plugin startup (both the TTL and the quiet
+period); editing the file mid-session changes neither until OpenCode
+restarts. See
+`docs/coder-settlement-recovery.md`.
 
 The built-in per-role limits:
 

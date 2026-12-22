@@ -22,7 +22,7 @@ failed=0
 legacy=0
 trace_root_real=""
 
-usage() { echo "usage: trace-check.sh {tree-id|handshake|phase <phase> --slug <slug> [--trace-dir <dir>]|merge --slug <slug>|rebind --gate <gate> --reason <text> --slug <slug>}" >&2; exit 2; }
+usage() { echo "usage: trace-check.sh {tree-id|handshake|phase <phase> --slug <slug> [--trace-dir <dir>]|ladder --slug <slug> [--reply <path>] [--trace-dir <dir>]|merge --slug <slug>|rebind --gate <gate> --reason <text> --slug <slug>}" >&2; exit 2; }
 valid_slug() { case "$1" in ''|*[!a-z0-9-]*) return 1;; *) return 0;; esac; }
 trim() { printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'; }
 has_bad_control() {
@@ -219,6 +219,35 @@ handshake() {
 rule_ok() { echo "OK $1"; }
 rule_bad() {
   if [ "$legacy" -eq 1 ]; then echo "WARN $1: $2"; else echo "FAIL $1: $2"; failed=1; fi
+}
+# Protocol 3.2.0 rules (plan-frozen, plan-round-after-approval,
+# amendment-cycles, pr-owner-grants, new-surface-revert-probe, and the
+# round-history rules) FAIL only on a protocol 3.2.0 trace. On 3.1.0, 3.0.0
+# and legacy traces a violation prints WARN and a pass prints nothing, so the
+# status lines of an older trace do not change. protocol_320 is set once the
+# state.md protocol line has been validated.
+protocol_320=0
+new_rule_ok() { if [ "$protocol_320" -eq 1 ]; then rule_ok "$1"; fi; }
+enforce_new_rule() {
+  if [ "$protocol_320" -eq 1 ]; then rule_bad "$1" "$2"; else echo "WARN $1: $2"; fi
+}
+state_key_count() { state_lines | grep -c "^$1:" || true; }
+# sha256 of the file's raw bytes (no line-ending normalization). A tool that
+# rejects -b is retried without it, and shasum is tried when sha256sum fails.
+file_sha256() {
+  local out="" f="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    out="$(sha256sum -b "$f" 2>/dev/null)" || out="$(sha256sum "$f" 2>/dev/null)" || out=""
+  fi
+  if [ -z "$out" ] && command -v shasum >/dev/null 2>&1; then
+    out="$(shasum -a 256 -b "$f" 2>/dev/null)" || out="$(shasum -a 256 "$f" 2>/dev/null)" || out=""
+  fi
+  [ -n "$out" ] || return 1
+  # GNU coreutils prefixes the line with a backslash when the name holds one.
+  out="${out#\\}"
+  out="${out%% *}"
+  [[ $out =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s\n' "$out"
 }
 state_lines() {
   trace_path_safe "$state" file || return 0
@@ -742,7 +771,7 @@ phase0() {
     if [ "$line" -le "$previous" ]; then rule_bad "state-order" "$key is out of order"; fi
     previous="$line"
   done
-  case "$(state_value protocol)" in 3.1.0|3.0.0) rule_ok protocol;; *) rule_bad protocol "expected 3.1.0 or 3.0.0";; esac
+  case "$(state_value protocol)" in 3.2.0|3.1.0|3.0.0) rule_ok protocol;; *) rule_bad protocol "expected 3.2.0, 3.1.0 or 3.0.0";; esac
   gate_types_read
   case "$GATE_TYPES_STATE" in
     ok)
@@ -1055,6 +1084,11 @@ phase3() {
   artifact_identity_matches_gate_or_rebind "$trace/06-critic-review.md" plan-critic "$head" "$tid" "06-critic-review.md"
   artifact_dispatch_check "$trace/06-critic-review.md" plan-critic
   gate_types_binding_check
+  plan_ladder_rules
+  plan_frozen
+  plan_round_after_approval
+  amendment_cycles
+  plan_size
 }
 
 executable_ids() {
@@ -1161,6 +1195,18 @@ EOF
       ;;
     PRESERVING) [ "$base_exit" -eq 0 ] || rule_bad "base-exit-$id" "preserving replay must be green at base" ;;
   esac
+  # new-surface-revert-probe (protocol 3.2.0): a NEW-SURFACE block records its
+  # revert probe as "revert-probe: RED repro/<check>.revert.log" (an optional
+  # "- " list marker) and that log exists (acceptance-checks.md recipe).
+  if [ "$class" = NEW-SURFACE ]; then
+    if [ "$(printf '%s\n' "$block" | P="revert-probe: RED repro/$id.revert.log" awk '{ l = $0; sub(/^- /, "", l); sub(/[ \t]+$/, "", l); if (l == ENVIRON["P"]) c++ } END { print c + 0 }')" -ne 1 ]; then
+      enforce_new_rule new-surface-revert-probe "NEW-SURFACE check $id needs exactly one line 'revert-probe: RED repro/$id.revert.log' in its 08-test-results.md block"
+    elif ! trace_path_safe "$trace/repro/$id.revert.log" file; then
+      enforce_new_rule new-surface-revert-probe "NEW-SURFACE check $id records a revert probe but repro/$id.revert.log is missing or unsafe"
+    else
+      new_rule_ok new-surface-revert-probe
+    fi
+  fi
   trace_path_safe "$trace/repro/$id.base.log" file || rule_bad "base-log-$id" "missing or unsafe replay log"
   trace_path_safe "$trace/repro/$id.head.log" file || rule_bad "head-log-$id" "missing or unsafe replay log"
   rule_ok "check-evidence-$id"
@@ -1168,6 +1214,7 @@ EOF
 phase4() {
   local file="$trace/08-test-results.md" id manifest check_block_count deferred_clean_count rows row class
   check_headings "$file" '## Regression Test' '## Acceptance check results' '## Quality Checks' '## Deferred-Work Scan' '## Verification Reasoning' '## Checkpoint verification'
+  plan_frozen require
   manifest="$trace/repro/checkpoint.manifest"
   trace_path_safe "$trace/02-reproduction.md" file || { rule_bad acceptance-source "missing or unsafe reproduction artifact"; return; }
   phase4_published_argv
@@ -1283,6 +1330,8 @@ phase42() {
 
 phase45() {
   clean_tree
+  plan_frozen require
+  amendment_cycles
   local file="$trace/08b-implementation-review.md" head tid
   check_headings "$file" '## Reviewed SHA / diff hash' '## Verdict' '## Independently re-run' '## Check integrity' '## Deferred / Scoped-Out / Unwired'
   trace_path_safe "$file" file || return
@@ -1296,6 +1345,7 @@ phase45() {
 phase46() {
   local ac file="$trace/09-final-critic.md" head tid evidence_count
   clean_tree
+  plan_frozen require
   check_headings "$file" '## Reviewed SHA / diff hash' '## Verdict' '## Review Freshness' '## Deferred / Scoped-Out / Unwired' '## Acceptance criteria evidence'
   trace_path_safe "$file" file || return
   trace_path_safe "$trace/01-issue-summary.md" file || { rule_bad acceptance-source "missing or unsafe issue summary"; return; }
@@ -1435,19 +1485,24 @@ final_ledger_discharged() {
 # predates the ledger protocol: WARN, not FAIL (same precedent as the
 # claim-recorded gate); a trace that has a ledger is held to the rule.
 plan_progress_recorded() {
-  local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n state text seen="" need have missing=""
-  rounds="$(normalize_terminal_cr "$review" | awk '
+  local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n pstate text seen="" need have missing="" value carried_first=0
+  # At protocol 3.2.0 the first round after a carried prefix is treated like round 1 (critic-gate.md), so it needs no progress: line.
+  if [ "$protocol_320" -eq 1 ]; then
+    value="$(state_value rounds-carried)"
+    if [[ $value =~ ^([1-9][0-9]*)\ from\ [a-z0-9-]+$ ]]; then carried_first=$((BASH_REMATCH[1] + 1)); fi
+  fi
+  rounds="$(normalize_terminal_cr "$review" | awk -v skip="$carried_first" '
     function norm(l) { gsub(/[*`]/, "", l); sub(/^[-+> \t]*/, "", l); sub(/^[0-9]+[.)][ \t]*/, "", l); sub(/[ \t]+$/, "", l); return l }
-    /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { cur = $3 + 0; if (cur >= 2) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
+    /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { cur = $3 + 0; if (cur >= 2 && cur != skip) { if (cur in seen) dup[cur] = 1; else order[++k] = cur; seen[cur] = 1 } next }
     cur >= 2 && !(cur in got) { l = norm($0); if (tolower(substr(l, 1, 9)) == "progress:") { body = substr(l, 10); sub(/^[ \t]+/, "", body); got[cur] = (body == "") ? "" : "progress: " body; empty[cur] = (body == "") } }
     END { for (i = 1; i <= k; i++) { r = order[i]; st = (r in dup) ? "DUP" : !(r in got) ? "NONE" : empty[r] ? "EMPTY" : "OK"; print r "\t" st "\t" got[r] } }')"
   [ -n "$rounds" ] || { rule_ok plan-progress-recorded; return; }
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-progress-recorded: 06-critic-review.md has round 2 or later but no 06a-findings-ledger.md (trace predates the findings ledger)"; return; fi
   trace_path_safe "$ledger" file || { rule_bad plan-progress-recorded "unsafe 06a-findings-ledger.md"; return; }
   section="$(normalize_terminal_cr "$ledger" | awk '/^## Progress([ \t]|$)/ { on=1; next } /^## / { on=0 } on { gsub(/[*`]/, ""); print }')"
-  while IFS=$'\t' read -r n state text; do
+  while IFS=$'\t' read -r n pstate text; do
     [ -n "$n" ] || continue
-    case "$state" in
+    case "$pstate" in
       DUP) missing="$missing round-$n(duplicate ## Round $n heading in 06-critic-review.md)"; continue ;;
       NONE) missing="$missing round-$n(no progress: line in 06-critic-review.md)"; continue ;;
       EMPTY) missing="$missing round-$n(empty progress: line in 06-critic-review.md)"; continue ;;
@@ -1501,6 +1556,620 @@ plan_owner_line() {
   if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then echo "WARN plan-owner-line: $msg (trace predates the findings ledger)"; return; fi
   rule_bad plan-owner-line "$msg"
 }
+
+# ---------------------------------------------------------------------------
+# Protocol 3.2.0 plan-critic loop rules (references/critic-gate.md "Progress
+# check", "Escalation ladder" and "After APPROVE").
+#
+# Round history: the live 06-critic-review.md holds the latest raw critic reply
+# (one "## Round N" heading); each earlier round K of this trace is kept as
+# 06-critic-review-round<K>.md, one raw reply per file. A trace whose earlier
+# rounds ran under another slug records "rounds-carried: <n> from <slug>" in
+# state.md; its rounds start at n+1, that first round is treated like round 1
+# (not judged; its BLOCKING and BOOKKEEPING finding lines give the base open
+# count and open set), and its findings ledger starts fresh (IDs restart at
+# PC-1). The reader runs at protocol 3.2.0 only; plan_progress_recorded keeps
+# reading the live file alone at every protocol.
+#
+# ladder_compute is the one implementation of the label, open-set, consult,
+# check-age and grant logic. phase 3 (plan_ladder_rules), the `ladder`
+# subcommand and record-round.sh (through `ladder --reply`) all consume its
+# output; none of them recomputes it.
+# ---------------------------------------------------------------------------
+ROUND_HEADING_AWK='{ sub(/\r$/, "", $0) } /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { print $3 + 0 }'
+
+# One pass over the round files given as arguments. ENVIRON["LADDER_ROUNDS"]
+# lists the round number of each argument in order. For each round it prints
+#   ROUND <k> <OK|BAD> <verdict or ->   PROG <k> <progress body>
+#   FIND <k> <id> <class>                HEADERR <k> <heading count> <number>
+# Only lines after the file's first round heading count. The progress line is
+# the first line starting with "progress:" after list, blockquote, numbering,
+# emphasis and backtick markers are removed (the plan_progress_recorded
+# normalization). A finding line is "PC-<n> | <CLASS> | ..." (an optional
+# "- " or "+ " list marker), CLASS one of BLOCKING, BOOKKEEPING, CARRY,
+# TRACE_RECORD or MINOR, optionally followed by non-word text such as
+# "CARRY (4.5: ...)"; the last line for an ID wins.
+ROUND_SCAN_AWK='
+  BEGIN { n = split(ENVIRON["LADDER_ROUNDS"], rk, " "); for (i = 1; i < ARGC; i++) fidx[ARGV[i]] = i }
+  function norm(l) { gsub(/[*`]/, "", l); gsub(/\t/, " ", l); sub(/^[-+> ]*/, "", l); sub(/^[0-9]+[.)] */, "", l); sub(/ +$/, "", l); return l }
+  { sub(/\r$/, "", $0); f = fidx[FILENAME] }
+  /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { hc[f]++; if (hc[f] == 1) hv[f] = $3 + 0; seen[f] = 1; next }
+  !seen[f] { next }
+  /^## Verdict[ \t]*$/ { inv[f] = 1; next }
+  /^## / { inv[f] = 0 }
+  inv[f] && !(f in vd) {
+    l = $0; sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); sub(/^Verdict: /, "", l)
+    if (l ~ /^(APPROVE|NEEDS_REVISION|BLOCKED|DISAPPROVED|REJECTED)$/) vd[f] = l
+  }
+  !(f in pg) { l = norm($0); if (tolower(substr(l, 1, 9)) == "progress:") { b = substr(l, 10); sub(/^ +/, "", b); pg[f] = b } }
+  {
+    l = $0; gsub(/[*`]/, "", l); sub(/^[ \t]*([-+][ \t]+)?/, "", l)
+    if (l ~ /^PC-[0-9]+[ \t]*\|/) {
+      split(l, c, "|"); id = c[1]; gsub(/[ \t]/, "", id); k = c[2]; sub(/^[ \t]+/, "", k)
+      if (match(k, /^(BLOCKING|BOOKKEEPING|CARRY|TRACE_RECORD|MINOR)/)) {
+        w = substr(k, 1, RLENGTH); r = substr(k, RLENGTH + 1)
+        if (r == "" || r ~ /^[^A-Za-z0-9_]/) { if (!((f, id) in cls)) { nf[f]++; fid[f, nf[f]] = id }; cls[f, id] = w }
+      }
+    }
+  }
+  END {
+    for (i = 1; i <= n; i++) {
+      k = rk[i]
+      if (hc[i] != 1 || hv[i] != k + 0) { printf "HEADERR\t%d\t%d\t%d\n", k, hc[i] + 0, hv[i] + 0; printf "ROUND\t%d\tBAD\t-\n", k; continue }
+      printf "ROUND\t%d\tOK\t%s\n", k, ((i in vd) ? vd[i] : "-")
+      if (i in pg) printf "PROG\t%d\t%s\n", k, pg[i]
+      for (j = 1; j <= nf[i]; j++) printf "FIND\t%d\t%s\t%s\n", k, fid[i, j], cls[i, fid[i, j]]
+    }
+  }
+'
+
+# One pass over 06a-findings-ledger.md (CR already stripped). Prints
+#   CONSULT <K> <1 when approach: and residual: lines are present> <IDs named>
+#     for each "## Consult (round K..." section (to the next "## " heading);
+#   GRANT <a> <b> <option> and QUOTE <owner words> for each well-formed
+#     "owner-grant: rounds=<a>-<b> option=<a|b|c|d> ask=<id> quote="<words>""
+#     line under "## Owner grants", GRANTBAD <line> for a malformed one;
+#   REC <line> for each non-empty line under "## Progress" (normalized like
+#     plan_progress_recorded); DESIGN <M> for each "## Design amendment (round M)".
+LEDGER_SCAN_AWK='
+  function norm(l) { gsub(/[*`]/, "", l); gsub(/\t/, " ", l); sub(/^[-+> ]*/, "", l); sub(/^[0-9]+[.)] */, "", l); sub(/ +$/, "", l); return l }
+  function flush() { if (cs) printf "CONSULT\t%d\t%d\t%s\n", ck, ((ap && rs) ? 1 : 0), ids; cs = 0 }
+  { sub(/\r$/, "", $0) }
+  /^## / {
+    flush(); sec = ""
+    if ($0 ~ /^## Consult \(round [0-9]+/) { t = $0; sub(/^## Consult \(round /, "", t); sub(/[^0-9].*$/, "", t); cs = 1; ck = t + 0; ap = 0; rs = 0; ids = "" }
+    else if ($0 ~ /^## Owner grants[ \t]*$/) sec = "G"
+    else if ($0 ~ /^## Progress([ \t]|$)/) sec = "P"
+    else if ($0 ~ /^## Design amendment \(round [0-9]+\)[ \t]*$/) { t = $0; sub(/^## Design amendment \(round /, "", t); sub(/\).*$/, "", t); printf "DESIGN\t%d\n", t + 0 }
+    next
+  }
+  cs {
+    l = norm($0)
+    if (l ~ /^approach: (RIGHT|WRONG) - [^ ]/) ap = 1
+    if (l ~ /^residual: [^ ]/) rs = 1
+    s = $0
+    while (match(s, /PC-[0-9]+/)) {
+      p = (RSTART > 1) ? substr(s, RSTART - 1, 1) : ""
+      if (p !~ /[A-Za-z0-9_-]/) ids = ids " " substr(s, RSTART, RLENGTH)
+      s = substr(s, RSTART + RLENGTH)
+    }
+    next
+  }
+  sec == "P" { l = norm($0); if (l != "") printf "REC\t%s\n", l; next }
+  sec == "G" {
+    l = $0; gsub(/\t/, " ", l); sub(/^ *([-*+] +)?/, "", l); sub(/ +$/, "", l)
+    if (substr(l, 1, 12) != "owner-grant:") next
+    if (l ~ /^owner-grant: rounds=[0-9]+-[0-9]+ option=[abcd] ask=[A-Za-z0-9_.:-]+ quote=".+"$/) {
+      split(l, g, " "); r = substr(g[2], 8); a = r; sub(/-.*$/, "", a); b = r; sub(/^[0-9]+-/, "", b)
+      q = l; sub(/^owner-grant: rounds=[0-9]+-[0-9]+ option=[abcd] ask=[A-Za-z0-9_.:-]+ quote="/, "", q); sub(/"$/, "", q)
+      printf "GRANT\t%d\t%d\t%s\n", a + 0, b + 0, substr(g[3], 8, 1)
+      printf "QUOTE\t%s\n", q
+    } else printf "GRANTBAD\t%s\n", l
+    next
+  }
+  END { flush() }
+'
+
+# The ladder engine: reads CFG/ROUND/PROG/FIND records and the ledger records
+# above, and prints (tab-separated)
+#   APPROVES <rounds>            LABEL <k> <label> <recorded label>
+#   OPEN <k> <open IDs>          PSERR <k> <message>       CHECKAGE <k> <checks>
+#   UNCONSULTED <k> <IDs>        APPROACH <k> <OK|MISSING|NONE> <checks>
+#   ROUND6 <OK|MISSING|NA>       GRANTERR <message>        GRANTCOV <k> <grant|MISSING>
+#   LASTGRANT <grant|none> <rounds since its last round>
+# Progress grammar: "progress: closed=<list> narrowed=<list> widened=<list>
+# reopened=<list> new=<list> new_on_unchanged=<list> open=<n>
+# blocking_checks=<list>", fields in this order, a list being comma-separated
+# IDs or "none". Labels (critic-gate.md "Progress check"), from the round after
+# the first round of the trace on: STALLED when reopened, widened or
+# new_on_unchanged is not none, or a check id is in blocking_checks of this
+# round and the two before it; otherwise CONVERGING when open is below the
+# previous round's open (the first judged round compares with the number of
+# BLOCKING and BOOKKEEPING finding lines of the first round's reply), or equal
+# to it with a narrowed ID and no new= ID that is BLOCKING or BOOKKEEPING in
+# this round's own reply; otherwise STALLED. Classes always come from the
+# round's own reply. Open set: Open(first) = BLOCKING and BOOKKEEPING IDs of the
+# first reply; Open(N) = Open(N-1) + new= IDs that are BLOCKING or BOOKKEEPING
+# in round N + reopened= - closed= + IDs whose finding line in round N is
+# BLOCKING or BOOKKEEPING and that are not in closed= (reclassified up) - IDs
+# whose finding line in round N has another class.
+LADDER_ENGINE_AWK='
+  function bbk(c) { return c == "BLOCKING" || c == "BOOKKEEPING" }
+  function trim(s) { sub(/^ +/, "", s); sub(/ +$/, "", s); return s }
+  function has(s, id) { return index(" " s " ", " " id " ") > 0 }
+  function add(s, id) { return has(s, id) ? s : trim(s " " id) }
+  function del(s, id,   t, i) { t = " " s " "; i = index(t, " " id " "); if (!i) return s; return trim(substr(t, 1, i) substr(t, i + length(id) + 2)) }
+  function csv(s) { s = trim(s); if (s == "") return "none"; gsub(/ +/, ",", s); return s }
+  function cnt(s,   a) { s = trim(s); return (s == "") ? 0 : split(s, a, " ") }
+  function parse(k,   n, a, i, key, val) {
+    n = split(pg[k], a, " ")
+    if (n != 8) return 0
+    for (i = 1; i <= 8; i++) {
+      key = names[i]
+      if (substr(a[i], 1, length(key) + 1) != key "=") return 0
+      val = substr(a[i], length(key) + 2)
+      if (key == "open") { if (val !~ /^[0-9]+$/) return 0; po[k] = val + 0; continue }
+      if (val == "none") { pf[k, key] = ""; continue }
+      if (key == "blocking_checks") { if (val !~ /^[A-Za-z0-9_.:-]+(,[A-Za-z0-9_.:-]+)*$/) return 0 }
+      else if (val !~ /^PC-[0-9]+(,PC-[0-9]+)*$/) return 0
+      gsub(/,/, " ", val); pf[k, key] = val
+    }
+    return 1
+  }
+  # The k-th round with a given progress text pairs with the k-th copy of it
+  # under ## Progress whose remainder is empty or only the result word.
+  function reclabel(t,   i, r, rest, seen, want, w) {
+    want = ++occ[t]; seen = 0
+    for (i = 1; i <= nrec; i++) {
+      r = rec[i]
+      if (index(tolower(r), tolower(t)) != 1) continue
+      rest = tolower(substr(r, length(t) + 1)); sub(/^[ \t]+/, "", rest); sub(/[ \t]+$/, "", rest)
+      if (rest == "") w = "NONE"
+      else if (rest ~ /^(->|=>|\||-|:|,|—|→)?[ \t]*(converging|stalled)[ \t.]*$/ || rest ~ /^\([ \t]*(converging|stalled)[ \t]*\)[ \t.]*$/) w = (index(rest, "converging") ? "CONVERGING" : "STALLED")
+      else continue
+      if (++seen == want) return w
+    }
+    return "MISSING"
+  }
+  function pserr(k, m) { printf "PSERR\t%d\t%s\n", k, m }
+  BEGIN { split("closed narrowed widened reopened new new_on_unchanged open blocking_checks", names, " ") }
+  $1 == "CFG" { cfg[$2] = $3; next }
+  $1 == "ROUND" { st[$2 + 0] = $3; vd[$2 + 0] = $4; next }
+  $1 == "PROG" { pg[$2 + 0] = $3; next }
+  $1 == "FIND" { k = $2 + 0; if (!((k, $3) in cl)) { nf[k]++; fid[k, nf[k]] = $3 }; cl[k, $3] = $4; next }
+  $1 == "CONSULT" { nc++; ck[nc] = $2 + 0; cap[nc] = $3 + 0; cids[nc] = " " $4 " "; next }
+  $1 == "GRANT" { ng++; ga[ng] = $2 + 0; gb[ng] = $3 + 0; gopt[ng] = $4; next }
+  $1 == "GRANTBAD" { bad[++nbad] = $2; next }
+  $1 == "REC" { rec[++nrec] = $2; next }
+  END {
+    start = cfg["start"] + 0; last = cfg["last"] + 0; ccmin = cfg["ccmin"] + 0
+    ap = ""; for (k = start; k <= last; k++) if (vd[k] == "APPROVE") ap = add(ap, k)
+    printf "APPROVES\t%s\n", csv(ap)
+    open = ""
+    for (j = 1; j <= nf[start]; j++) { id = fid[start, j]; if (bbk(cl[start, id])) open = add(open, id) }
+    prev = cnt(open); prevok = (st[start] == "OK")
+    if (start <= last) { printf "LABEL\t%d\tNOT_JUDGED\t-\n", start; printf "OPEN\t%d\t%s\n", start, csv(open) }
+    for (k = start + 1; k <= last; k++) {
+      lab = ""
+      if (st[k] != "OK") { pserr(k, "round data is missing or unreadable"); lab = "ERROR" }
+      else if (!(k in pg)) { pserr(k, "no progress: line in the round reply"); lab = "ERROR" }
+      else if (!parse(k)) { pserr(k, "progress: line does not match the protocol 3.2.0 grammar"); lab = "ERROR" }
+      if (lab == "ERROR") { lbl[k] = "ERROR"; oset[k] = open; printf "LABEL\t%d\tERROR\t-\n", k; printf "OPEN\t%d\t%s\n", k, csv(open); prevok = 0; continue }
+      pok[k] = 1
+      newbbk = 0; n = split(pf[k, "new"], a, " ")
+      for (i = 1; i <= n; i++) {
+        if (!((k, a[i]) in cl)) pserr(k, "new= ID " a[i] " has no finding line in the round reply")
+        else if (bbk(cl[k, a[i]])) newbbk = 1
+      }
+      chk = ""
+      if (pok[k - 1] && pok[k - 2]) {
+        n = split(pf[k, "blocking_checks"], a, " ")
+        for (i = 1; i <= n; i++) if (has(pf[k - 1, "blocking_checks"], a[i]) && has(pf[k - 2, "blocking_checks"], a[i])) chk = add(chk, a[i])
+      }
+      if (chk != "") printf "CHECKAGE\t%d\t%s\n", k, csv(chk)
+      cage[k] = chk
+      if (pf[k, "reopened"] != "" || pf[k, "widened"] != "" || pf[k, "new_on_unchanged"] != "" || chk != "") lab = "STALLED"
+      else if (!prevok) { lab = "ERROR"; pserr(k, "the previous round open count is unknown") }
+      else if (po[k] < prev || (po[k] == prev && pf[k, "narrowed"] != "" && !newbbk)) lab = "CONVERGING"
+      else lab = "STALLED"
+      n = split(pf[k, "new"], a, " "); for (i = 1; i <= n; i++) if (((k, a[i]) in cl) && bbk(cl[k, a[i]])) open = add(open, a[i])
+      n = split(pf[k, "reopened"], a, " "); for (i = 1; i <= n; i++) open = add(open, a[i])
+      n = split(pf[k, "closed"], a, " "); for (i = 1; i <= n; i++) open = del(open, a[i])
+      for (j = 1; j <= nf[k]; j++) { id = fid[k, j]; if (bbk(cl[k, id]) && !has(pf[k, "closed"], id)) open = add(open, id) }
+      for (j = 1; j <= nf[k]; j++) { id = fid[k, j]; if (!bbk(cl[k, id])) open = del(open, id) }
+      oset[k] = open; lbl[k] = lab
+      printf "LABEL\t%d\t%s\t%s\n", k, lab, reclabel("progress: " pg[k])
+      printf "OPEN\t%d\t%s\n", k, csv(open)
+      prev = po[k]; prevok = 1
+    }
+    for (k = start + 1; k < last; k++) {
+      if (lbl[k] != "STALLED") continue
+      n = split(oset[k], a, " "); miss = ""
+      for (i = 1; i <= n; i++) {
+        found = 0
+        for (c = 1; c <= nc; c++) if (ck[c] <= k && index(cids[c], " " a[i] " ")) { found = 1; break }
+        if (!found) miss = add(miss, a[i])
+      }
+      if (miss != "") printf "UNCONSULTED\t%d\t%s\n", k, csv(miss)
+      if (cage[k] != "") {
+        best = 0; for (c = 1; c <= nc; c++) if (ck[c] <= k && ck[c] > best) best = ck[c]
+        good = 0; for (c = 1; c <= nc; c++) if (ck[c] == best && cap[c]) good = 1
+        printf "APPROACH\t%d\t%s\t%s\n", k, ((best == 0) ? "NONE" : (good ? "OK" : "MISSING")), csv(cage[k])
+      }
+    }
+    if (last >= 7) {
+      r6 = (ccmin >= 1 && ccmin <= 6)
+      for (c = 1; c <= nc; c++) if (ck[c] >= 1 && ck[c] <= 6) r6 = 1
+      printf "ROUND6\t%s\n", (r6 ? "OK" : "MISSING")
+    } else print "ROUND6\tNA"
+    for (i = 1; i <= nbad; i++) printf "GRANTERR\tmalformed owner-grant line under ## Owner grants: %s\n", bad[i]
+    for (g = 1; g <= ng; g++) {
+      gv[g] = 0
+      if (ga[g] < 1 || gb[g] < ga[g]) printf "GRANTERR\towner-grant rounds=%d-%d is not an ascending round range\n", ga[g], gb[g]
+      else if (gb[g] - ga[g] + 1 > 4) printf "GRANTERR\towner-grant rounds=%d-%d covers more than four rounds\n", ga[g], gb[g]
+      else gv[g] = 1
+    }
+    for (g = 1; g <= ng; g++) for (h = g + 1; h <= ng; h++)
+      if (gv[g] && gv[h] && ga[g] <= gb[h] && ga[h] <= gb[g]) printf "GRANTERR\towner-grant rounds=%d-%d overlaps rounds=%d-%d\n", ga[g], gb[g], ga[h], gb[h]
+    for (k = start; k <= last; k++) {
+      if (k <= 12) continue
+      cov = ""; for (g = 1; g <= ng; g++) if (gv[g] && ga[g] <= k && k <= gb[g]) cov = ga[g] "-" gb[g] " option=" gopt[g]
+      printf "GRANTCOV\t%d\t%s\n", k, ((cov == "") ? "MISSING" : cov)
+    }
+    lastb = 0; lg = 0; for (g = 1; g <= ng; g++) if (gv[g] && gb[g] > lastb) { lastb = gb[g]; lg = g }
+    if (lg) printf "LASTGRANT\t%d-%d option=%s\t%d\n", ga[lg], gb[lg], gopt[lg], ((last > lastb) ? last - lastb : 0)
+    else print "LASTGRANT\tnone\t-"
+  }
+'
+
+LADDER_OK=1; LADDER_RC_ERR=""; LADDER_CC_ERR=""; LADDER_REPLY_ERR=""; LADDER_OUT=""; LADDER_RECORDS=""
+LADDER_START=1; LADDER_LAST=0; LADDER_LIVE=""; LADDER_REPLY_ROUND=""; LADDER_CARRIED=0; LADDER_CARRIED_FROM=""
+# ladder_compute [<reply path>]: build the round records of this trace (and of
+# one not-yet-recorded reply) and run the engine. Sets LADDER_OUT; problems
+# with the round history go to LADDER_RC_ERR (plan-rounds-complete), with
+# consults-carried to LADDER_CC_ERR, with the reply to LADDER_REPLY_ERR.
+# LADDER_OK=0 means the history could not be read at all.
+ladder_compute() {
+  local reply="${1:-}" live="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md"
+  local count value carried=0 start n k f heads records="" cc_min=0 r scan missing="" last tag hc hv
+  local files=() rounds=()
+  LADDER_OK=1; LADDER_RC_ERR=""; LADDER_CC_ERR=""; LADDER_REPLY_ERR=""; LADDER_OUT=""; LADDER_RECORDS=""
+  LADDER_START=1; LADDER_LAST=0; LADDER_LIVE=""; LADDER_REPLY_ROUND=""; LADDER_CARRIED=0; LADDER_CARRIED_FROM=""
+  count="$(state_key_count rounds-carried)"
+  if [ "$count" -gt 1 ]; then LADDER_RC_ERR=" state.md rounds-carried must appear at most once"; LADDER_OK=0; return 0; fi
+  if [ "$count" -eq 1 ]; then
+    value="$(state_value rounds-carried)"
+    if [[ $value =~ ^([1-9][0-9]*)\ from\ ([a-z0-9-]+)$ ]]; then
+      carried="${BASH_REMATCH[1]}"; LADDER_CARRIED_FROM="${BASH_REMATCH[2]}"
+    else
+      LADDER_RC_ERR=" state.md rounds-carried must be '<n> from <slug>'"; LADDER_OK=0; return 0
+    fi
+  fi
+  LADDER_CARRIED="$carried"; start=$((carried + 1)); LADDER_START="$start"
+  count="$(state_key_count consults-carried)"
+  if [ "$count" -gt 1 ]; then
+    LADDER_CC_ERR=" state.md consults-carried must appear at most once"
+  elif [ "$count" -eq 1 ]; then
+    value="$(state_value consults-carried)"
+    if [[ $value =~ ^([1-9][0-9]*(,[1-9][0-9]*)*)\ from\ ([a-z0-9-]+)$ ]]; then
+      for r in ${BASH_REMATCH[1]//,/ }; do
+        if [ "$r" -gt "$carried" ]; then
+          LADDER_CC_ERR="$LADDER_CC_ERR consults-carried round $r is not a carried round (rounds-carried: $carried)"
+        elif [ "$cc_min" -eq 0 ] || [ "$r" -lt "$cc_min" ]; then
+          cc_min="$r"
+        fi
+      done
+    else
+      LADDER_CC_ERR=" state.md consults-carried must be '<comma list of round numbers> from <slug>'"
+    fi
+  fi
+  if trace_path_safe "$live" file; then
+    heads="$(awk "$ROUND_HEADING_AWK" "$live")"
+    count="$(printf '%s\n' "$heads" | grep -c . || true)"
+    if [ "$count" -ne 1 ]; then
+      LADDER_RC_ERR="$LADDER_RC_ERR 06-critic-review.md holds $count ## Round headings; at protocol 3.2.0 it holds the latest round only and each earlier round K is archived as 06-critic-review-round<K>.md"
+      LADDER_OK=0; return 0
+    fi
+    n="$heads"; LADDER_LIVE="$n"
+    if [ "$n" -lt "$start" ]; then
+      LADDER_RC_ERR="$LADDER_RC_ERR live round $n is not above rounds-carried $carried"; LADDER_OK=0; return 0
+    fi
+  elif [ -n "$reply" ]; then
+    n=$((start - 1))
+  else
+    LADDER_RC_ERR="$LADDER_RC_ERR 06-critic-review.md is missing or unsafe"; LADDER_OK=0; return 0
+  fi
+  if [ -n "$reply" ]; then
+    heads="$(awk "$ROUND_HEADING_AWK" "$reply")"
+    count="$(printf '%s\n' "$heads" | grep -c . || true)"
+    if [ "$count" -ne 1 ]; then LADDER_REPLY_ERR="the reply must hold exactly one ## Round N heading (found $count)"; LADDER_OK=0; return 0; fi
+    if [ "$heads" -ne $((n + 1)) ]; then LADDER_REPLY_ERR="the reply is round $heads but the next round of this trace is $((n + 1))"; LADDER_OK=0; return 0; fi
+    LADDER_REPLY_ROUND="$heads"
+  fi
+  for ((k = start; k < n; k++)); do
+    f="$trace/06-critic-review-round$k.md"
+    if trace_path_safe "$f" file; then
+      files+=("$f"); rounds+=("$k")
+    else
+      records+="ROUND"$'\t'"$k"$'\t'"MISSING"$'\t-\n'; missing="$missing $k"
+    fi
+  done
+  [ -z "$missing" ] || LADDER_RC_ERR="$LADDER_RC_ERR missing round archive 06-critic-review-round<K>.md for K =$missing (live round $n)"
+  if [ -n "$LADDER_LIVE" ]; then files+=("$live"); rounds+=("$n"); fi
+  if [ -n "$reply" ]; then files+=("$reply"); rounds+=("$LADDER_REPLY_ROUND"); last="$LADDER_REPLY_ROUND"; else last="$n"; fi
+  LADDER_LAST="$last"
+  scan="$(LADDER_ROUNDS="${rounds[*]+"${rounds[*]}"}" awk "$ROUND_SCAN_AWK" ${files[@]+"${files[@]}"} </dev/null)"
+  while IFS=$'\t' read -r tag k hc hv; do
+    [ "$tag" = HEADERR ] || continue
+    LADDER_RC_ERR="$LADDER_RC_ERR 06-critic-review-round$k.md must hold exactly one ## Round $k heading (found $hc heading(s), first ## Round $hv)"
+  done <<< "$scan"
+  if [ -e "$ledger" ] || [ -L "$ledger" ]; then
+    if ! trace_path_safe "$ledger" file; then LADDER_RC_ERR="$LADDER_RC_ERR unsafe 06a-findings-ledger.md"; LADDER_OK=0; return 0; fi
+    records+="$(awk "$LEDGER_SCAN_AWK" "$ledger")"$'\n'
+  fi
+  LADDER_RECORDS="CFG"$'\t'"start"$'\t'"$start"$'\n'"CFG"$'\t'"last"$'\t'"$last"$'\n'"CFG"$'\t'"ccmin"$'\t'"$cc_min"$'\n'"$records$scan"$'\n'
+  LADDER_OUT="$(printf '%s' "$LADDER_RECORDS" | awk -F'\t' "$LADDER_ENGINE_AWK")"
+}
+
+# Phase 3, protocol 3.2.0 only: the round-history rules, read from
+# ladder_compute (W3/W4 in the convergence plan).
+plan_ladder_rules() {
+  local msg rule
+  [ "$protocol_320" -eq 1 ] || return 0
+  ladder_compute ""
+  if [ -z "$LADDER_RC_ERR" ]; then rule_ok plan-rounds-complete; else rule_bad plan-rounds-complete "${LADDER_RC_ERR# }"; fi
+  if [ "$LADDER_OK" -ne 1 ]; then
+    for rule in plan-progress-state plan-consult-recorded plan-breaker-grant plan-consult-approach; do
+      rule_bad "$rule" "the round history could not be read (see plan-rounds-complete)"
+    done
+    return 0
+  fi
+  msg="$(printf '%s\n' "$LADDER_OUT" | awk -F'\t' '
+    $1 == "PSERR" { m = m " round-" $2 "(" $3 ")" }
+    $1 == "LABEL" && ($3 == "CONVERGING" || $3 == "STALLED") {
+      if ($4 == "MISSING") m = m " round-" $2 "(progress: line not copied under ## Progress in 06a-findings-ledger.md)"
+      else if ($4 == "NONE") m = m " round-" $2 "(no label recorded under ## Progress; computed " $3 ")"
+      else if ($4 != $3) m = m " round-" $2 "(recorded " $4 ", computed " $3 ")"
+    }
+    END { print m }')"
+  if [ -z "$msg" ]; then rule_ok plan-progress-state; else rule_bad plan-progress-state "${msg# }"; fi
+  msg="$(printf '%s\n' "$LADDER_OUT" | awk -F'\t' '
+    $1 == "UNCONSULTED" { m = m " round-" $2 " is STALLED and followed by round " ($2 + 1) " but open ID(s) " $3 " are in no ## Consult (round K section with K <= " $2 ";" }
+    $1 == "ROUND6" && $2 == "MISSING" { m = m " round 7 or later exists but no ## Consult (round K section with K <= 6 is recorded and no consults-carried round is 6 or lower;" }
+    END { print m }')"
+  msg="$msg$LADDER_CC_ERR"
+  if [ -z "$msg" ]; then rule_ok plan-consult-recorded; else msg="${msg# }"; rule_bad plan-consult-recorded "${msg%;}"; fi
+  msg="$(printf '%s\n' "$LADDER_OUT" | awk -F'\t' '
+    $1 == "GRANTERR" { m = m " " $2 ";" }
+    $1 == "GRANTCOV" && $3 == "MISSING" { m = m " round-" $2 " is past the breaker (round 12) and no owner-grant line under ## Owner grants in 06a-findings-ledger.md covers it;" }
+    END { print m }')"
+  if [ -z "$msg" ]; then rule_ok plan-breaker-grant; else msg="${msg# }"; rule_bad plan-breaker-grant "${msg%;}"; fi
+  msg="$(printf '%s\n' "$LADDER_OUT" | awk -F'\t' '
+    $1 == "APPROACH" && $3 != "OK" { m = m " round-" $2 " is STALLED on check(s) " $4 " blocking in three consecutive rounds and is followed by round " ($2 + 1) ", but " (($3 == "NONE") ? "no consult section has K <= " $2 : "the consult section with the greatest K <= " $2 " has no approach: <RIGHT|WRONG> - <reason> and residual: <text or none> lines") ";" }
+    END { print m }')"
+  if [ -z "$msg" ]; then rule_ok plan-consult-approach; else msg="${msg# }"; rule_bad plan-consult-approach "${msg%;}"; fi
+}
+
+# plan-size (WARN only, protocol 3.2.0): 05-fix-plan.md is a current-state
+# document; superseded text goes to repro/plan-snapshots/.
+plan_size() {
+  local plan="$trace/05-fix-plan.md" size
+  [ "$protocol_320" -eq 1 ] || return 0
+  trace_path_safe "$plan" file || return 0
+  size="$(wc -c < "$plan" | tr -d '[:space:]')"
+  if [ "${size:-0}" -gt 150000 ]; then
+    echo "WARN plan-size: 05-fix-plan.md is $size bytes, over 150000; rewrite it in place as a current-state document and move superseded text to repro/plan-snapshots/"
+  else
+    rule_ok plan-size
+  fi
+}
+
+# plan-frozen (phases 3, 4, 4.5, 4.6): when state.md records
+# plan-approved-sha256, the raw bytes of 07-approved-plan.md hash to it.
+# With the argument "require" (phases 4, 4.5, 4.6) a protocol 3.2.0 trace
+# whose 07-approved-plan.md exists must also record both stamp lines, so the
+# freeze cannot be skipped by never writing them. Older traces are not checked
+# for the stamps: they predate them.
+plan_frozen() {
+  local plan="$trace/07-approved-plan.md" want actual count rcount
+  count="$(state_key_count plan-approved-sha256)"
+  if [ "${1:-}" = require ] && [ "$protocol_320" -eq 1 ] && { [ -e "$plan" ] || [ -L "$plan" ]; }; then
+    rcount="$(state_key_count plan-approved-round)"
+    if [ "$count" -eq 0 ] || [ "$rcount" -eq 0 ]; then
+      rule_bad plan-frozen "07-approved-plan.md exists but state.md lacks plan-approved-sha256 or plan-approved-round; at owner approval write both stamp lines (see references/critic-gate.md)"; return 0
+    fi
+    if [ "$rcount" -ne 1 ] || ! [[ $(state_value plan-approved-round) =~ ^[1-9][0-9]*$ ]]; then
+      rule_bad plan-frozen "state.md plan-approved-round must appear once as a positive round number"; return 0
+    fi
+  fi
+  [ "$count" -gt 0 ] || { new_rule_ok plan-frozen; return 0; }
+  want="$(state_value plan-approved-sha256)"
+  if [ "$count" -ne 1 ] || ! [[ $want =~ ^[0-9a-f]{64}$ ]]; then
+    enforce_new_rule plan-frozen "state.md plan-approved-sha256 must appear once as 64 lowercase hex"; return 0
+  fi
+  if ! trace_path_safe "$plan" file; then
+    enforce_new_rule plan-frozen "07-approved-plan.md is missing or unsafe, so plan-approved-sha256 cannot be checked"; return 0
+  fi
+  if ! actual="$(file_sha256 "$plan")"; then
+    enforce_new_rule plan-frozen "could not hash 07-approved-plan.md (sha256sum or shasum is required)"; return 0
+  fi
+  if [ "$actual" = "$want" ]; then
+    new_rule_ok plan-frozen
+  else
+    enforce_new_rule plan-frozen "07-approved-plan.md sha256 $actual differs from state.md plan-approved-sha256 $want; after owner approval 07 changes only through a design amendment, its re-approval and a restamp of plan-approved-round and plan-approved-sha256"
+  fi
+}
+
+# plan-round-after-approval (phase 3): every plan-critic round M above
+# state.md plan-approved-round has "## Design amendment (round M)" in the
+# ledger. At 3.2.0 the rounds are those of this trace up to the live round
+# (archives included); below 3.2.0 they are the live file's round headings.
+# plan-approved-round must not be above the highest round present (it is not
+# checked to name an APPROVE round).
+plan_round_after_approval() {
+  local approved count heads n m start=1 value rounds="" designs=" " missing="" note=""
+  local ledger="$trace/06a-findings-ledger.md"
+  count="$(state_key_count plan-approved-round)"
+  [ "$count" -gt 0 ] || { new_rule_ok plan-round-after-approval; return 0; }
+  approved="$(state_value plan-approved-round)"
+  if [ "$count" -ne 1 ] || ! [[ $approved =~ ^[1-9][0-9]*$ ]]; then
+    enforce_new_rule plan-round-after-approval "state.md plan-approved-round must appear once as a positive round number"; return 0
+  fi
+  trace_path_safe "$trace/06-critic-review.md" file || return 0
+  heads="$(awk "$ROUND_HEADING_AWK" "$trace/06-critic-review.md")"
+  n="$(printf '%s\n' "$heads" | sort -n | tail -n 1)"
+  # More than nine digits is above any round and would overflow the test.
+  if [ "${#approved}" -gt 9 ] || [ "$approved" -gt "${n:-0}" ]; then
+    enforce_new_rule plan-round-after-approval "plan-approved-round $approved is above the highest plan-critic round ${n:-0}"; return 0
+  fi
+  if [ "$protocol_320" -eq 1 ]; then
+    value="$(state_value rounds-carried)"
+    if [[ $value =~ ^([1-9][0-9]*)\ from\ [a-z0-9-]+$ ]]; then start=$((BASH_REMATCH[1] + 1)); fi
+    if [ -n "$n" ]; then for ((m = start; m <= n; m++)); do rounds="$rounds $m"; done; fi
+  else
+    rounds="$(printf '%s\n' "$heads" | tr '\n' ' ')"
+  fi
+  if [ -e "$ledger" ] || [ -L "$ledger" ]; then
+    if ! trace_path_safe "$ledger" file; then enforce_new_rule plan-round-after-approval "unsafe 06a-findings-ledger.md"; return 0; fi
+    designs=" $(awk "$LEDGER_SCAN_AWK" "$ledger" | awk -F'\t' '$1 == "DESIGN" { printf "%s ", $2 }')"
+  fi
+  for m in $rounds; do
+    [ "$m" -gt "$approved" ] || continue
+    case "$designs" in *" $m "*) ;; *) missing="$missing $m" ;; esac
+  done
+  if [ -z "$missing" ]; then new_rule_ok plan-round-after-approval; return 0; fi
+  if trace_path_safe "$trace/08-test-results.md" file; then
+    note="; 08-test-results.md exists, so an execution outcome goes to 07a-execution-log.md and a check amendment is an ## Amendment A<n> section with ruling: lines there, never a plan-critic round (critic-gate.md After APPROVE)"
+  fi
+  enforce_new_rule plan-round-after-approval "plan-critic round(s)$missing are above plan-approved-round $approved with no ## Design amendment (round M) section in 06a-findings-ledger.md$note"
+}
+
+# amendment-cycles (phases 3, 4.5): in 07a-execution-log.md, an
+# "## Amendment A<n>" section with more than three ruling: lines before its
+# first APPROVE carries a "consult: <path>" line after the third ruling and
+# before the fourth. A ruling line has the shape "ruling: <APPROVE|
+# NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch:
+# subagent_type=<type> invocation=<id>", where <type> is never general,
+# general-purpose, explore or Explore (critic-gate.md "Gate agent types").
+# Each A<n> heading appears once: a repeated heading would restart the count.
+amendment_cycles() {
+  local log="$trace/07a-execution-log.md" out
+  if [ ! -e "$log" ] && [ ! -L "$log" ]; then new_rule_ok amendment-cycles; return 0; fi
+  if ! trace_path_safe "$log" file; then enforce_new_rule amendment-cycles "unsafe 07a-execution-log.md"; return 0; fi
+  out="$(awk '
+    { sub(/\r$/, "", $0) }
+    /^## / {
+      sec = ""
+      if ($0 ~ /^## Amendment A[0-9]+([ \t]*\(.*\))?[ \t]*$/) {
+        # The A<n> token, whether or not a space precedes "(": "A1(x)" and
+        # "A1 (x)" are the same section.
+        t = substr($0, 14); match(t, /^A[0-9]+/); sec = "A" (substr(t, 2, RLENGTH - 1) + 0)
+        if (sec in seen) m = m " " sec "(duplicate ## Amendment heading);"
+        seen[sec] = 1; nr = 0; approved = 0; consulted = 0
+      }
+      else if ($0 ~ /^## Amendment/) m = m " malformed ## Amendment heading: " $0 ";"
+      next
+    }
+    sec == "" { next }
+    # Normalize like LEDGER_SCAN_AWK norm(): drop bold/code marks, list and
+    # quote markers and list numbers, so "- **ruling:** ..." still counts.
+    { l = $0; gsub(/[*`]/, "", l); gsub(/\t/, " ", l); sub(/^[-+> ]*/, "", l); sub(/^[0-9]+[.)] */, "", l); sub(/ +$/, "", l) }
+    # A ruling line in another case, spacing or markup ("__ruling:__",
+    # "### ruling:", "| ruling: |") is reported, never silently skipped.
+    tolower(l) ~ /^[^a-z0-9]*ruling *:/ && l !~ /^ruling:/ { m = m " " sec "(malformed ruling: line);"; next }
+    l ~ /^ruling:/ {
+      if (l !~ /^ruling: (APPROVE|NEEDS_REVISION) gate=(plan-critic|implementation-review) dispatch: subagent_type=[A-Za-z0-9_.:-]+ invocation=[A-Za-z0-9_.:-]+$/) m = m " " sec "(malformed ruling: line);"
+      else if (l ~ / subagent_type=(general|general-purpose|explore|Explore) /) m = m " " sec "(malformed ruling: line);"
+      if (approved) next
+      if (l ~ /^ruling: APPROVE /) { approved = 1; next }
+      nr++
+      if (nr == 4 && !consulted) m = m " " sec "(a fourth ruling: before APPROVE with no consult: line after the third);"
+      next
+    }
+    l ~ /^consult:[ \t]*[^ \t]/ { if (nr == 3) consulted = 1; next }
+    END { print m }
+  ' "$log")"
+  if [ -z "$out" ]; then new_rule_ok amendment-cycles; else out="${out# }"; enforce_new_rule amendment-cycles "${out%;}"; fi
+}
+
+# pr-owner-grants (phase 5): every owner-grant quote in the ledger appears in
+# the "## Owner grants" section of 10-pr-body.md, so each grant is visible
+# to the PR reviewer.
+pr_owner_grants() {
+  local ledger="$trace/06a-findings-ledger.md" body quotes q missing=""
+  if [ ! -e "$ledger" ] && [ ! -L "$ledger" ]; then new_rule_ok pr-owner-grants; return 0; fi
+  if ! trace_path_safe "$ledger" file; then enforce_new_rule pr-owner-grants "unsafe 06a-findings-ledger.md"; return 0; fi
+  quotes="$(awk "$LEDGER_SCAN_AWK" "$ledger" | awk -F'\t' '$1 == "QUOTE" { print substr($0, 7) }')"
+  body="$(normalize_terminal_cr "$trace/10-pr-body.md" | awk '{ sub(/\r$/, "", $0) } /^## / { on = ($0 ~ /^## Owner grants[ \t]*$/); next } on')"
+  while IFS= read -r q; do
+    [ -n "$q" ] || continue
+    case "$body" in *"$q"*) ;; *) missing="$missing \"$q\"" ;; esac
+  done <<< "$quotes"
+  if [ -z "$missing" ]; then new_rule_ok pr-owner-grants
+  else enforce_new_rule pr-owner-grants "owner-grant quote(s) from 06a-findings-ledger.md are absent from 10-pr-body.md (list them under ## Owner grants):$missing"; fi
+}
+
+# `trace-check.sh ladder --slug <slug> [--reply <path>]`: read-only report of
+# the plan-critic loop from ladder_compute. Exit 0 with the report, 1 when the
+# round history cannot be read or is incomplete (a history-error line; every
+# other line that could be computed is still printed), 2 on a usage or reply
+# problem. Stable lines
+# (record-round.sh reads trace-dir, live-round, reply-round, reply-progress,
+# history-error, label, unconsulted and breaker; history-error carries the
+# plan-rounds-complete problems, such as a missing round archive):
+#   ladder: trace-dir <dir>            ladder: rounds first=<a> last=<b> total=<b> carried=<n>[ from <slug>]
+#   ladder: live-round <N|none>        ladder: reply-round <K>     ladder: reply-progress <line|none>
+#   ladder: approve-rounds <list|none> ladder: label round <k> <NOT_JUDGED|CONVERGING|STALLED|ERROR>
+#   ladder: open round <k> <IDs|none>  ladder: unconsulted round <k> <IDs>
+#   ladder: check-age round <k> <checks>  ladder: approach round <k> MISSING (checks <list>)
+#   ladder: round-6-consult <present|MISSING|not-applicable>
+#   ladder: breaker round <k> grant <a-b option=<x>|MISSING>
+#   ladder: last-grant <a-b option=<x> rounds-since=<n>|none>   ladder: error <message>
+#   ladder: history-error <message>
+ladder_report() {
+  local p="" line
+  if [ "$protocol_320" -ne 1 ]; then
+    echo "trace-check: ladder reads the protocol 3.2.0 round archives; state.md protocol is ${protocol_value:-missing}" >&2
+    return 2
+  fi
+  if [ -n "$reply" ]; then
+    if has_bad_control "$reply"; then echo "trace-check: --reply cannot contain control bytes" >&2; return 2; fi
+    p="$(to_shell_path "$reply")"
+    case "$p" in /*) ;; *) p="$PWD/$p" ;; esac
+    if [ -L "$p" ] || [ ! -f "$p" ] || [ ! -r "$p" ]; then
+      echo "trace-check: --reply must be a readable regular file, not a symlink: $reply" >&2; return 2
+    fi
+  fi
+  ladder_compute "$p"
+  if [ -n "$LADDER_REPLY_ERR" ]; then echo "trace-check: ladder --reply: $LADDER_REPLY_ERR" >&2; return 2; fi
+  echo "ladder: trace-dir $trace"
+  echo "ladder: rounds first=$LADDER_START last=$LADDER_LAST total=$LADDER_LAST carried=$LADDER_CARRIED${LADDER_CARRIED_FROM:+ from $LADDER_CARRIED_FROM}"
+  echo "ladder: live-round ${LADDER_LIVE:-none}"
+  if [ -n "$p" ]; then
+    echo "ladder: reply-round $LADDER_REPLY_ROUND"
+    line="$(printf '%s\n' "$LADDER_RECORDS" | awk -F'\t' -v k="$LADDER_REPLY_ROUND" '$1 == "PROG" && $2 == k { print "progress: " $3; exit }')"
+    echo "ladder: reply-progress ${line:-none}"
+  fi
+  [ -z "$LADDER_RC_ERR" ] || echo "ladder: history-error${LADDER_RC_ERR}"
+  [ -z "$LADDER_CC_ERR" ] || echo "ladder: error${LADDER_CC_ERR}"
+  [ "$LADDER_OK" -eq 1 ] || return 1
+  printf '%s\n' "$LADDER_OUT" | awk -F'\t' '
+    $1 == "APPROVES" { print "ladder: approve-rounds " $2 }
+    $1 == "LABEL" { print "ladder: label round " $2 " " $3 }
+    $1 == "OPEN" { print "ladder: open round " $2 " " $3 }
+    $1 == "PSERR" { print "ladder: error round " $2 ": " $3 }
+    $1 == "CHECKAGE" { print "ladder: check-age round " $2 " " $3 }
+    $1 == "UNCONSULTED" { print "ladder: unconsulted round " $2 " " $3 }
+    $1 == "APPROACH" && $3 != "OK" { print "ladder: approach round " $2 " MISSING (checks " $4 ")" }
+    $1 == "ROUND6" { print "ladder: round-6-consult " (($2 == "OK") ? "present" : (($2 == "MISSING") ? "MISSING" : "not-applicable")) }
+    $1 == "GRANTERR" { print "ladder: error " $2 }
+    $1 == "GRANTCOV" { print "ladder: breaker round " $2 " grant " $3 }
+    $1 == "LASTGRANT" { print "ladder: last-grant " (($2 == "none") ? "none" : $2 " rounds-since=" $3) }
+  '
+  [ -z "$LADDER_RC_ERR" ] || return 1
+  return 0
+}
+
 phase5() {
   if is_already_fixed; then rule_ok obe-subset; return; fi
   local file="$trace/10-pr-body.md" merge_value pr_head_line pr_head_sha
@@ -1519,6 +2188,7 @@ phase5() {
     APPROVED:*) is_hex "${merge_value#APPROVED:}" && rule_ok merge-state || rule_bad merge-state "APPROVED: must be followed by a 40-hex sha" ;;
     *) rule_bad merge-state "not ready" ;;
   esac
+  pr_owner_grants
 }
 release_review() {
   local release head tid file url failed_before repo pr review run remote origin squash live identity classification_filter filter
@@ -1723,18 +2393,22 @@ case "$command" in
   release-review) phase="release-review" ;;
   receipts) phase="receipts" ;;
   rebind) phase="rebind" ;;
+  ladder) phase="ladder" ;;
   *) usage ;;
 esac
-slug=""; trace=""; gate=""; reason=""
+slug=""; trace=""; gate=""; reason=""; reply=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --slug) [ "$#" -ge 2 ] || usage; slug="$2"; shift 2;;
     --trace-dir) [ "$#" -ge 2 ] || usage; trace="$2"; shift 2;;
     --gate) [ "$#" -ge 2 ] || usage; gate="$2"; shift 2;;
     --reason) [ "$#" -ge 2 ] || usage; reason="$2"; shift 2;;
+    --reply) [ "$#" -ge 2 ] && [ -n "$2" ] || usage; reply="$2"; shift 2;;
     *) usage;;
   esac
 done
+# --reply adds one not-yet-recorded critic reply to the ladder computation.
+[ -z "$reply" ] || [ "$command" = ladder ] || usage
 valid_slug "$slug" || { echo "trace-check: invalid slug" >&2; exit 2; }
 [ -n "$trace" ] || trace="$root/.agents/issue-traces/$slug"
 trace="$(to_shell_path "$trace")"
@@ -1786,9 +2460,15 @@ if [ "${protocol_line:-0}" -eq 0 ]; then
 elif [ "${protocol_line:-0}" -ne 1 ]; then
   echo "FAIL state-protocol: protocol must appear exactly once"
   exit 1
-elif [ "$protocol_value" != "3.1.0" ] && [ "$protocol_value" != "3.0.0" ]; then
+elif [ "$protocol_value" != "3.2.0" ] && [ "$protocol_value" != "3.1.0" ] && [ "$protocol_value" != "3.0.0" ]; then
   echo "FAIL state-protocol: unsupported $protocol_value"
   exit 1
+fi
+if [ "$legacy" -eq 0 ] && [ "$protocol_value" = "3.2.0" ]; then protocol_320=1; fi
+
+if [ "$command" = ladder ]; then
+  ladder_report
+  exit $?
 fi
 
 if [ "$command" = rebind ]; then

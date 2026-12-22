@@ -17,7 +17,10 @@
  * coder dispatch, `openCoderDispatchId`), and three boundaries — a genuinely
  * late completion (a NEWER round's dispatch is open) keeps the refusal, a
  * workflow with no open round keeps the refusal, and the pre-existing
- * rework_required admission is unchanged. A settlement of this same call
+ * rework_required admission is unchanged for a call that no newer round
+ * replaced. Since #4202 a completion of a REPLACED round is refused as
+ * superseded in every state (code 'superseded'), rework_required included;
+ * stage-b-superseded-round-followup-4171.test.ts pins that. A settlement of this same call
  * closes its round and keeps the refusal; a retry of this record's own
  * settlement is answered as already applied. The open-dispatch rule (vs the
  * tail) is pinned in stage-b-open-coder-dispatch-4170.test.ts.
@@ -84,7 +87,7 @@ describe('background coder completion of the current round (#4170)', () => {
 		expect(evidence.workflow.lastOutcome).toBe('accepted_mutation');
 	});
 
-	test('keeps the late refusal when a NEWER round already superseded this record', async () => {
+	test('refuses the completion as superseded (not merely late) when a NEWER round already replaced this record', async () => {
 		const snapshot = baseline(['src/a.ts']);
 		await seedWedgeWorkflow('newer-round-3-dispatch');
 		setSessionState('pre_check_passed');
@@ -101,11 +104,14 @@ describe('background coder completion of the current round (#4170)', () => {
 			}),
 		);
 
-		// Round 3's dispatch is the open round — round 2's completion is
-		// genuinely late and the refusal stands.
+		// Round 3's dispatch replaced round 2, so round 2's completion is
+		// refused (#4202: as superseded, not merely late).
 		expect(result.ok).toBe(false);
 		expect(result.consumed).toBe(false);
-		expect(result.reason ?? '').toContain('late');
+		expect(result.code).toBe('superseded');
+		expect(result.reason ?? '').toContain(
+			'replaced coder dispatch coder:call-r2',
+		);
 	});
 
 	test('keeps the late refusal when no coder round is open', async () => {
@@ -136,14 +142,16 @@ describe('background coder completion of the current round (#4170)', () => {
 		const snapshot = baseline(['src/a.ts']);
 		await seedWedgeWorkflow('newer-round-3-dispatch');
 		setSessionState('rework_required');
-		startCoder('call-r2', ['src/a.ts']);
-		route('call-r2', 'src/a.ts');
+		// call-r4 never opened a round and no newer round replaced it, so
+		// only the state rule decides (#4202 refuses the replaced call-r2).
+		startCoder('call-r4', ['src/a.ts']);
+		route('call-r4', 'src/a.ts');
 		writeFile('src/a.ts', 'export const a = 2;\n');
-		fingerprint('call-r2', 'src/a.ts');
+		fingerprint('call-r4', 'src/a.ts');
 
 		const result = await ingest(
 			coderRecord({
-				callID: 'call-r2',
+				callID: 'call-r4',
 				baseline: snapshot,
 				declaredFiles: ['src/a.ts'],
 			}),

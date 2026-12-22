@@ -77,10 +77,10 @@ describe('test-runner feedback regressions', () => {
 			void cmd;
 			void options;
 			return {
-				stdout: delayedStream('--- PASS: TestOnly (0.00s)', 15),
-				stderr: delayedStream('', 15),
+				stdout: delayedStream('--- PASS: TestOnly (0.00s)', 750),
+				stderr: delayedStream('', 750),
 				exited: new Promise<number>((resolve) =>
-					setTimeout(() => resolve(0), 1),
+					setTimeout(() => resolve(0), 50),
 				),
 				exitCode: 0,
 				kill: () => {},
@@ -93,7 +93,7 @@ describe('test-runner feedback regressions', () => {
 			'target',
 			[],
 			false,
-			5,
+			250,
 			root,
 			false,
 			undefined,

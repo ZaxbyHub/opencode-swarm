@@ -25,6 +25,7 @@ import {
 	startAgentSession,
 	swarmState,
 } from '../../../src/state';
+import { safeRmAllRecursive } from '../../helpers/safe-test-dir';
 import { freezeClock, type Restore } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import {
@@ -110,8 +111,7 @@ afterEach(() => {
 	resetSwarmState();
 	clearScopeBindings();
 	closeAllProjectDbs();
-	for (const root of roots.splice(0))
-		fs.rmSync(root, { recursive: true, force: true });
+	safeRmAllRecursive(roots.splice(0));
 });
 
 describe('reset wiring (#3889, final-critic round 1)', () => {

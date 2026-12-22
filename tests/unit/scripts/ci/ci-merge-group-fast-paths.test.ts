@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import yaml from 'js-yaml';
+import { load } from 'js-yaml';
 import { safeRmRecursive } from '../../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
@@ -35,7 +35,7 @@ const BOT_EMAIL = '41898282+github-actions[bot]@users.noreply.github.com';
 const MAIN_REF = 'refs/remotes/origin/main';
 
 function detectScript(): string {
-	const workflow = yaml.load(fs.readFileSync(CI_YML, 'utf8')) as any;
+	const workflow = load(fs.readFileSync(CI_YML, 'utf8')) as any;
 	const step = workflow.jobs['detect-release'].steps.find(
 		(s: any) => s.id === 'check',
 	);

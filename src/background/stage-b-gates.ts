@@ -7,9 +7,13 @@ import {
 import {
 	getTaskWorkflowSnapshot,
 	isTaskEvidenceReceiptRollbackFailure,
+	isTaskWorkflowRoundSupersededError,
 	isTestEngineerDurablyExempt,
 	readTaskEvidence,
+	readTaskEvidenceRaw,
 	recordGateEvidence,
+	type TaskEvidence,
+	transitionAlreadySettled,
 	transitionTaskWorkflowEvidence,
 } from '../gate-evidence.js';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
@@ -44,7 +48,6 @@ import {
 	getStageBRouteEvidence,
 	getTaskState,
 	hasActiveTurboMode,
-	hasBothStageBCompletions,
 	isReviewerScopeGenerationSupersededForCoderCall,
 	isStageBRouteRequired,
 	markReviewerScopeGenerationMergebackPending,
@@ -62,13 +65,16 @@ import {
 	swarmState,
 	updateTaskWorkflowCache,
 } from '../state.js';
+import { pushAdvisory } from '../utils/advisory-queue.js';
 import * as logger from '../utils/logger.js';
+import { sanitizeDenialText } from '../utils/sanitize-advisory-text.js';
 import { normalizeAttributionPath } from './attribution-path.js';
 import type {
 	BackgroundDelegationRecord,
 	BackgroundDelegationResult,
 	BackgroundWorkspaceSnapshot,
 } from './pending-delegations.js';
+import { isStageBBarrierSatisfied } from './stage-b-barrier.js';
 import {
 	isReviewRouteEnforcementEnabled,
 	resolveStageBBarrierRouteEvidence,
@@ -346,6 +352,9 @@ export interface StageBIngestionResult {
 	 * (re-dispatch the gate that returned it). Undefined is treated as
 	 * `tests_not_run` (legacy shape). Never persisted. */
 	skipKind?: 'tests_not_run' | 'capture_loss';
+	/** `superseded`: the coder completion answers a replaced coder dispatch
+	 * (issue #4202). */
+	code?: 'superseded';
 	reason?: string;
 }
 
@@ -925,26 +934,98 @@ export async function ingestBackgroundStageBCompletion(args: {
 			const expectedGeneration =
 				args.record.taskChangeContext?.workflowGeneration ?? 0;
 			const transitionId = `background-coder:${args.record.correlationId}`;
+			// Issue #4202 AC4: the coder dispatch this completion settles.
+			const settlesCoderDispatchId = `coder:${args.record.callID}`;
+			// PR #4247 review F-6: the reviewer-scope ready/mergeback mark is idempotent,
+			// so it runs on the normal tail AND on the settled-key early ack — a
+			// re-driven completion must still leave the generation published.
+			const publishReviewerScopeHandoff = (): StageBIngestionResult => {
+				if (args.reviewerReceiptOptions?.config?.enabled === true) {
+					// Lane-rooted background generations are never published ready
+					// from the primary root without merge-back verification (F-001):
+					// retain them as mergeback_pending; the merge-back verifier
+					// repoints and publishes when the primary matches.
+					const laneGeneration = getReviewerScopeGenerationForCoderCall({
+						parentSessionID: args.record.parentSessionId,
+						taskId,
+						coderCallID: args.record.callID,
+					});
+					const laneRooted =
+						laneGeneration !== null &&
+						laneGeneration.workspaceIdentity !==
+							canonicalWorkspaceIdentity(args.directory);
+					if (laneRooted) {
+						markReviewerScopeGenerationMergebackPending({
+							parentSessionID: args.record.parentSessionId,
+							taskId,
+							coderCallID: args.record.callID,
+						});
+						return { ok: true, consumed: true };
+					}
+				}
+				if (
+					args.reviewerReceiptOptions?.config?.enabled === true &&
+					!markReviewerScopeGenerationReady({
+						parentSessionID: args.record.parentSessionId,
+						taskId,
+						coderCallID: args.record.callID,
+						primaryWorkspaceIdentity:
+							canonicalWorkspaceIdentity(args.directory) ?? undefined,
+					})
+				) {
+					return {
+						ok: false,
+						consumed: false,
+						reason:
+							'background coder scope handoff could not be marked ready after evidence persisted',
+					};
+				}
+				return { ok: true, consumed: true };
+			};
 			const existingEvidence = await readTaskEvidence(args.directory, taskId);
 			const existingWorkflow = getTaskWorkflowSnapshot(existingEvidence);
 			// A retry of a completion this record already settled is answered
 			// from the durable workflow before the late check: settling closes
 			// this record's open coder dispatch, so the late check below would
 			// otherwise refuse the retry and leave an applied settlement
-			// unconsumed. (This answer still reads the tail: an id-less event
-			// after the settlement hides it. An accepted retry is then refused
-			// by the generation pin; a no-mutation retry on an idle,
-			// coder_delegated or rework_required task passes the state rule
-			// and is charged a second time — pre-existing, unchanged here.)
+			// unconsumed. This first answer reads the tail; an id-less event
+			// after the settlement hides it, and the durable key check below
+			// answers that case (issue #4233 AC3).
 			const alreadyApplied =
 				existingWorkflow.authoritative &&
 				existingWorkflow.lastTransitionId === transitionId &&
 				existingWorkflow.lastOutcome ===
 					(accepted ? 'accepted_mutation' : 'dispatch_no_mutation') &&
 				existingWorkflow.generation === expectedGeneration + (accepted ? 1 : 0);
+			if (
+				!alreadyApplied &&
+				existingWorkflow.authoritative &&
+				transitionAlreadySettled(existingWorkflow, transitionId)
+			) {
+				// Issue #4233 AC3: this completion already settled; a later event
+				// rewrote the tail. Ack it without a transition or a session reset,
+				// so nothing is charged or applied twice. The idempotent
+				// scope-generation publication still runs (PR #4247 review F-6).
+				return publishReviewerScopeHandoff();
+			}
+			if (
+				!alreadyApplied &&
+				existingWorkflow.authoritative &&
+				existingWorkflow.supersededCoderDispatchIds?.includes(
+					settlesCoderDispatchId,
+				)
+			) {
+				return {
+					ok: false,
+					consumed: false,
+					code: 'superseded',
+					reason: `background coder completion for task ${taskId} answers replaced coder dispatch ${settlesCoderDispatchId}`,
+				};
+			}
 			const parentSession = swarmState.agentSessions.get(
 				args.record.parentSessionId,
 			);
+			let requireOpenCoderDispatchId: string | undefined;
 			if (parentSession && !alreadyApplied) {
 				const state = getTaskState(parentSession, taskId);
 				// #4170: a completion whose call is the durable workflow's OPEN
@@ -962,34 +1043,49 @@ export async function ingestBackgroundStageBCompletion(args: {
 				// collapsed the state to rework_required in the meantime).
 				// The open dispatch is tracked explicitly
 				// (`openCoderDispatchId`: set by a coder dispatch_attempted,
-				// cleared by any settlement of the round, repair_idle and the
-				// terminal transitions, carried by everything else) rather
-				// than read off the tail: `lastTransitionId` is carried forward
-				// by id-less events, so a verifier dispatch after this call
-				// already settled would rebuild a dispatch_attempted tail still
-				// naming it and charge the round twice. A verifier dispatch or
-				// a Stage A pass recorded while the round is open leaves it
-				// open. A newer round's dispatch, or a settlement of this one,
-				// closes it — the refusal below stays. Only the native 2.3
-				// background path records the coder dispatch (via
-				// beginCoderSettlement); a legacy-dialect background coder
-				// opens no round and keeps the state-only rule.
+				// cleared by a settlement of this round (issue #4202 AC4),
+				// repair_idle and the terminal transitions, carried by
+				// everything else) rather than read off the tail:
+				// `lastTransitionId` is carried forward by id-less events, so a
+				// verifier dispatch after this call already settled would
+				// rebuild a dispatch_attempted tail still naming it and charge
+				// the round twice. A verifier dispatch or a Stage A pass
+				// recorded while the round is open leaves it open. A newer
+				// round's dispatch, or a settlement of this one, closes it —
+				// the refusal below stays. The native 2.3 background path
+				// records the coder dispatch via beginCoderSettlement; a
+				// legacy-dialect background coder with tracking on records it
+				// in toolAfter once its delegation row is durable (issue #4202).
+				// A legacy record that opened no round keeps the state-only
+				// rule.
 				const answersOpenDispatch =
 					existingWorkflow.authoritative &&
-					existingWorkflow.openCoderDispatchId ===
-						`coder:${args.record.callID}`;
-				if (
-					!answersOpenDispatch &&
-					state !== 'idle' &&
-					state !== 'coder_delegated' &&
-					state !== 'rework_required'
-				) {
+					existingWorkflow.openCoderDispatchId === settlesCoderDispatchId;
+				const stateAdmits =
+					state === 'idle' ||
+					state === 'coder_delegated' ||
+					state === 'rework_required';
+				if (!answersOpenDispatch && !stateAdmits) {
 					return {
 						ok: false,
 						consumed: false,
 						reason: `background coder completion is late for task ${taskId}: current state is ${state}`,
 					};
 				}
+				// Issue #4202 AC4: admission relied on the unlocked read of the
+				// open round, so the reducer re-checks it under the evidence lock.
+				if (!stateAdmits) {
+					requireOpenCoderDispatchId = settlesCoderDispatchId;
+				}
+			}
+			const settlementContext = {
+				settlesCoderDispatchId,
+				...(requireOpenCoderDispatchId !== undefined
+					? { requireOpenCoderDispatchId }
+					: {}),
+			};
+			if (!alreadyApplied) {
+				await _internals.beforeCoderSettlementTransition(taskId);
 			}
 			const updated = alreadyApplied
 				? existingEvidence!
@@ -1001,6 +1097,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 									type: 'accepted_mutation',
 									agentType: 'coder',
 									context: {
+										...settlementContext,
 										testEngineerExempt: isMarkdownOnlyTaskChange(
 											taskChangeContext?.declaredFiles,
 											attributedFiles,
@@ -1012,6 +1109,7 @@ export async function ingestBackgroundStageBCompletion(args: {
 							: {
 									type: 'dispatch_no_mutation',
 									agentType: 'coder',
+									context: settlementContext,
 									expectedGeneration,
 									transitionId,
 								},
@@ -1041,49 +1139,17 @@ export async function ingestBackgroundStageBCompletion(args: {
 					updateTaskWorkflowCache(parentSession, taskId, workflow);
 				}
 			}
-			if (args.reviewerReceiptOptions?.config?.enabled === true) {
-				// Lane-rooted background generations are never published ready
-				// from the primary root without merge-back verification (F-001):
-				// retain them as mergeback_pending; the merge-back verifier
-				// repoints and publishes when the primary matches.
-				const laneGeneration = getReviewerScopeGenerationForCoderCall({
-					parentSessionID: args.record.parentSessionId,
-					taskId,
-					coderCallID: args.record.callID,
-				});
-				const laneRooted =
-					laneGeneration !== null &&
-					laneGeneration.workspaceIdentity !==
-						canonicalWorkspaceIdentity(args.directory);
-				if (laneRooted) {
-					markReviewerScopeGenerationMergebackPending({
-						parentSessionID: args.record.parentSessionId,
-						taskId,
-						coderCallID: args.record.callID,
-					});
-					return { ok: true, consumed: true };
-				}
-			}
-			if (
-				args.reviewerReceiptOptions?.config?.enabled === true &&
-				!markReviewerScopeGenerationReady({
-					parentSessionID: args.record.parentSessionId,
-					taskId,
-					coderCallID: args.record.callID,
-					primaryWorkspaceIdentity:
-						canonicalWorkspaceIdentity(args.directory) ?? undefined,
-				})
-			) {
+			return publishReviewerScopeHandoff();
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			if (isTaskWorkflowRoundSupersededError(err)) {
 				return {
 					ok: false,
 					consumed: false,
-					reason:
-						'background coder scope handoff could not be marked ready after evidence persisted',
+					code: 'superseded',
+					reason: `background coder completion refused: ${message}`,
 				};
 			}
-			return { ok: true, consumed: true };
-		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
 			return {
 				ok: false,
 				consumed: false,
@@ -1729,6 +1795,142 @@ function resolveBackgroundStageBRoute(input: {
 	return { route, binding, prospective, legacyUnrouted, supersededReason };
 }
 
+/**
+ * Issue #4229 (PC-13): the settlement loop advances the live task state
+ * through this indirection so unit tests can force an advance failure with
+ * `spyOn(_internals, 'advanceTaskState')` (restored by `mock.restore()`)
+ * instead of `mock.module`. Production behaviour is identical. Call sites must
+ * use `_internals.advanceTaskState(...)` and never destructure it, so a spy
+ * installed after module load is observed.
+ */
+export const _internals = {
+	advanceTaskState,
+	/**
+	 * Issue #4202 AC4 (PC-22): runs between the unlocked admission read of a
+	 * background coder completion and its locked settlement transition. A
+	 * no-op in production; tests spy on it to land a concurrent coder
+	 * dispatch inside that window. Call as
+	 * `_internals.beforeCoderSettlementTransition(...)`, never destructured.
+	 */
+	beforeCoderSettlementTransition: async (_taskId: string): Promise<void> => {},
+};
+
+/**
+ * Issue #4229 AC4: one user-visible advisory for a refused or failed Stage-B
+ * settlement advance, on top of the existing logger.warn. The dedupe key is
+ * built HERE and only here, and the message always starts with it verbatim
+ * (pushAdvisory dedupes on key presence in a queued message):
+ *  - `[stageb-settlement-refused:<reason>:<taskId>]` for every reason except
+ *    ROUTE_RECEIPT_INCOMPLETE;
+ *  - `[stageb-settlement-refused:ROUTE_RECEIPT_INCOMPLETE:<taskId>:<sorted
+ *    unbound slot ids joined by ':'>]` for that reason, so a later stranding
+ *    with a different slot set inside the same undrained window still
+ *    surfaces (queues clear every architect turn).
+ * Reasons: the completion decision's ROUTE_RECEIPT_* code, ROUTE_INVALIDATED,
+ * ROUTE_SUPERSEDED, ROUTE_EVIDENCE_CAPACITY and ADVANCE_FAILED.
+ */
+function noteStageBSettlementRefusal(
+	session: AgentSessionState,
+	taskId: string,
+	agent: StageBStateRole,
+	reason: string,
+	detail: string,
+	unboundSlotIds: readonly string[] = [],
+): void {
+	// #4229 review F-002: detail (err.message, supersededReason, callId) and slot
+	// ids are error/host-sourced; strip control characters before BOTH the body
+	// and the dedupe key are built (same policy as the foreground twin).
+	detail = sanitizeDenialText(detail);
+	taskId = sanitizeDenialText(taskId);
+	const sortedSlotIds = unboundSlotIds.map(sanitizeDenialText).sort();
+	const dedupeKey =
+		reason === 'ROUTE_RECEIPT_INCOMPLETE'
+			? `[stageb-settlement-refused:ROUTE_RECEIPT_INCOMPLETE:${taskId}:${sortedSlotIds.join(':')}]`
+			: `[stageb-settlement-refused:${reason}:${taskId}]`;
+	let body: string;
+	if (reason === 'ROUTE_RECEIPT_INCOMPLETE') {
+		// PC-3 / PC-14: the background loop cannot see whether a sibling
+		// dispatch is still in flight, so the text is conditional and
+		// non-imperative: wait first, dispatch only if nothing is running.
+		body = `Stage-B ${agent} verdict for task ${taskId} is recorded, but route slot(s) ${sortedSlotIds.join(', ')} have no settled evidence, so the task stays at reviewer_run. If a dispatch for those slot(s) is still running, wait for it; a completed dispatch advances the task. If none is running, dispatch the named slot(s).`;
+	} else if (reason === 'ADVANCE_FAILED') {
+		body = `Stage-B ${agent} settlement for task ${taskId} could not advance the task (${reason}): ${detail}. Next action: check the task's workflow state with update_task_status; re-dispatch Stage B for this task if it stays parked.`;
+	} else {
+		const nextAction =
+			reason === 'ROUTE_SUPERSEDED'
+				? 'continue this task from the parent session that now owns its route; this session cannot advance it'
+				: reason === 'ROUTE_INVALIDATED' || reason === 'ROUTE_EVIDENCE_CAPACITY'
+					? 're-dispatch Stage B for this task'
+					: 're-dispatch Stage B or repair the route receipt';
+		body = `Stage-B ${agent} settlement for task ${taskId} was refused (${reason}): ${detail}. Next action: ${nextAction}.`;
+	}
+	pushAdvisory(session, `${dedupeKey} ${body}`, { dedupeKey });
+}
+
+/**
+ * Durable task evidence for the advancement barrier. Read-only and
+ * synchronous; an unreadable or malformed file is `null` (no durable
+ * fallback, no stranded advisory) and never throws out of the loop.
+ */
+function readDurableStageBEvidence(
+	directory: string,
+	taskId: string,
+): TaskEvidence | null {
+	try {
+		return readTaskEvidenceRaw(directory, taskId);
+	} catch (err) {
+		logger.warn(
+			`[background-stage-b] durable evidence unreadable for ${taskId}; no durable barrier fallback: ${err instanceof Error ? err.message : String(err)}`,
+		);
+		return null;
+	}
+}
+
+/**
+ * Issue #4229 AC4 (PC-3, slot level): the route slots a stranded settlement is
+ * waiting for, or null when the incomplete-route refusal is a normal partial
+ * settlement. A task is stranded when the route decision is
+ * ROUTE_RECEIPT_INCOMPLETE while every required gate is already durable at a
+ * Stage-B state; the unbound slots are the receipt's reviewer and
+ * test-engineer identities (test engineers dropped when the task is exempt)
+ * minus the identities bound in the barrier's own route evidence.
+ */
+function strandedUnboundRouteSlots(input: {
+	route: ReturnType<typeof readReviewRouteReceiptSync>;
+	decisionReason: string | undefined;
+	boundEvidence: readonly ReviewRouteEvidence[];
+	durable: TaskEvidence | null;
+	testEngineerExempt: boolean;
+}): string[] | null {
+	if (input.decisionReason !== 'ROUTE_RECEIPT_INCOMPLETE') return null;
+	if (input.route?.kind !== 'review_route_receipt') return null;
+	const durable = input.durable;
+	const durableState = durable?.workflow?.state;
+	if (
+		!durable ||
+		(durableState !== 'pre_check_passed' && durableState !== 'reviewer_run')
+	) {
+		return null;
+	}
+	const requiredGates = Array.isArray(durable.required_gates)
+		? durable.required_gates
+		: [];
+	if (
+		requiredGates.length === 0 ||
+		requiredGates.some((gate) => durable.gates?.[gate] == null)
+	) {
+		return null;
+	}
+	const bound = new Set(
+		input.boundEvidence.map((entry) => entry.identity.trim()),
+	);
+	const unbound = [
+		...input.route.identities.reviewers,
+		...(input.testEngineerExempt ? [] : input.route.identities.testEngineers),
+	].filter((identity) => !bound.has(identity.trim()));
+	return unbound.length > 0 ? unbound : null;
+}
+
 function applyStageBStateCompletion(
 	taskId: string,
 	agent: StageBStateRole,
@@ -1770,11 +1972,25 @@ function applyStageBStateCompletion(
 			logger.warn(
 				`[background-stage-b] route receipt invalidated before completion recording for ${taskId} (call ${callId})`,
 			);
+			noteStageBSettlementRefusal(
+				session,
+				taskId,
+				agent,
+				'ROUTE_INVALIDATED',
+				`the route receipt was invalidated before completion recording (call ${callId})`,
+			);
 			continue;
 		}
 		if (routeEnabled && resolvedRoute.supersededReason) {
 			logger.warn(
 				`[background-stage-b] route receipt superseded before completion recording for ${taskId}: ${resolvedRoute.supersededReason}`,
+			);
+			noteStageBSettlementRefusal(
+				session,
+				taskId,
+				agent,
+				'ROUTE_SUPERSEDED',
+				resolvedRoute.supersededReason,
 			);
 			continue;
 		}
@@ -1803,6 +2019,14 @@ function applyStageBStateCompletion(
 		if (!completionDecision.canAdvance) {
 			logger.warn(
 				`[background-stage-b] route receipt blocked ${taskId}: ${completionDecision.reason ?? 'unknown reason'}`,
+			);
+			noteStageBSettlementRefusal(
+				session,
+				taskId,
+				agent,
+				/^ROUTE_RECEIPT_[A-Z_]+/.exec(completionDecision.reason ?? '')?.[0] ??
+					'ROUTE_RECEIPT_BLOCKED',
+				`route receipt blocked: ${completionDecision.reason ?? 'unknown reason'}`,
 			);
 			continue;
 		}
@@ -1840,6 +2064,13 @@ function applyStageBStateCompletion(
 				logger.warn(
 					`[background-stage-b] route receipt blocked before Stage-B evidence publication for ${taskId}: bounded route evidence capacity exceeded`,
 				);
+				noteStageBSettlementRefusal(
+					session,
+					taskId,
+					agent,
+					'ROUTE_EVIDENCE_CAPACITY',
+					'bounded route evidence capacity exceeded, so the verdict was not bound to its route slot',
+				);
 				continue;
 			}
 		} else if (
@@ -1848,6 +2079,13 @@ function applyStageBStateCompletion(
 		) {
 			logger.warn(
 				`[background-stage-b] route receipt blocked before Stage-B evidence publication for ${taskId}: bounded route evidence capacity exceeded`,
+			);
+			noteStageBSettlementRefusal(
+				session,
+				taskId,
+				agent,
+				'ROUTE_EVIDENCE_CAPACITY',
+				'bounded route evidence capacity exceeded, so the verdict was not bound to its route slot',
 			);
 			continue;
 		}
@@ -1865,6 +2103,13 @@ function applyStageBStateCompletion(
 		) {
 			logger.warn(
 				`[background-stage-b] route receipt invalidated before advancement for ${taskId} (call ${callId})`,
+			);
+			noteStageBSettlementRefusal(
+				session,
+				taskId,
+				agent,
+				'ROUTE_INVALIDATED',
+				`the route receipt was invalidated before advancement (call ${callId})`,
 			);
 			continue;
 		}
@@ -1891,29 +2136,79 @@ function applyStageBStateCompletion(
 			testEngineerExempt,
 		});
 		const routeComplete = advancementDecision.canAdvance;
+		// Issue #4229: the durable twin of the volatile completion projection.
+		// On the prepared (ingest) path the durable stage_b_completed write is
+		// awaited before this function runs, so this read sees it; a direct
+		// recovery caller reads whatever is durable now.
+		const durableEvidence = readDurableStageBEvidence(directory, taskId);
 
 		if (
-			routeComplete &&
-			(hasBothStageBCompletions(session, taskId) ||
-				(testEngineerExempt && agent === 'reviewer'))
+			isStageBBarrierSatisfied({
+				session,
+				taskId,
+				routeComplete,
+				agent,
+				testEngineerExempt,
+				// Only schema-marked workflow metadata reaches here: parseTaskEvidence
+				// rejects a workflow without TASK_WORKFLOW_SCHEMA_MARKER, so an
+				// unmarked record reads as null (no durable fallback).
+				durableWorkflow: durableEvidence?.workflow ?? null,
+				// -1 and undefined are the unbound generation (a direct caller
+				// with no launch generation): the durable fallback fails closed.
+				expectedGeneration:
+					typeof generation === 'number' && generation >= 0
+						? generation
+						: undefined,
+			})
 		) {
+			let target: 'reviewer_run' | 'tests_run' = 'reviewer_run';
 			try {
 				if (state === 'coder_delegated' || state === 'pre_check_passed') {
-					advanceTaskState(session, taskId, 'reviewer_run', {
+					target = 'reviewer_run';
+					_internals.advanceTaskState(session, taskId, 'reviewer_run', {
 						telemetrySessionId: parentSessionId,
 					});
 				}
 				if (getTaskState(session, taskId) === 'reviewer_run') {
-					advanceTaskState(session, taskId, 'tests_run', {
+					target = 'tests_run';
+					_internals.advanceTaskState(session, taskId, 'tests_run', {
 						telemetrySessionId: parentSessionId,
 					});
 				}
 			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
 				logger.warn(
-					`[background-stage-b] could not advance ${taskId} after ${agent}: ${err instanceof Error ? err.message : String(err)}`,
+					`[background-stage-b] could not advance ${taskId} after ${agent}: ${message}`,
+				);
+				noteStageBSettlementRefusal(
+					session,
+					taskId,
+					agent,
+					'ADVANCE_FAILED',
+					`advance to ${target} failed: ${message}`,
 				);
 			}
 			continue;
+		}
+
+		if (!routeComplete) {
+			const unboundSlotIds = strandedUnboundRouteSlots({
+				route: resolvedRoute.route,
+				decisionReason: advancementDecision.reason,
+				boundEvidence: advancementEvidence,
+				durable: durableEvidence,
+				testEngineerExempt,
+			});
+			if (unboundSlotIds) {
+				noteStageBSettlementRefusal(
+					session,
+					taskId,
+					agent,
+					'ROUTE_RECEIPT_INCOMPLETE',
+					'',
+					unboundSlotIds,
+				);
+			}
 		}
 
 		if (
@@ -1921,12 +2216,20 @@ function applyStageBStateCompletion(
 			(state === 'coder_delegated' || state === 'pre_check_passed')
 		) {
 			try {
-				advanceTaskState(session, taskId, 'reviewer_run', {
+				_internals.advanceTaskState(session, taskId, 'reviewer_run', {
 					telemetrySessionId: parentSessionId,
 				});
 			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
 				logger.warn(
-					`[background-stage-b] could not advance ${taskId} to reviewer_run: ${err instanceof Error ? err.message : String(err)}`,
+					`[background-stage-b] could not advance ${taskId} to reviewer_run: ${message}`,
+				);
+				noteStageBSettlementRefusal(
+					session,
+					taskId,
+					agent,
+					'ADVANCE_FAILED',
+					`advance to reviewer_run failed: ${message}`,
 				);
 			}
 		} else if (
@@ -1935,12 +2238,20 @@ function applyStageBStateCompletion(
 			state === 'reviewer_run'
 		) {
 			try {
-				advanceTaskState(session, taskId, 'tests_run', {
+				_internals.advanceTaskState(session, taskId, 'tests_run', {
 					telemetrySessionId: parentSessionId,
 				});
 			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
 				logger.warn(
-					`[background-stage-b] could not advance ${taskId} to tests_run: ${err instanceof Error ? err.message : String(err)}`,
+					`[background-stage-b] could not advance ${taskId} to tests_run: ${message}`,
+				);
+				noteStageBSettlementRefusal(
+					session,
+					taskId,
+					agent,
+					'ADVANCE_FAILED',
+					`advance to tests_run failed: ${message}`,
 				);
 			}
 		}
@@ -1955,4 +2266,5 @@ function applyStageBStateCompletion(
 export const _test_exports = {
 	resolveBackgroundStageBRoute,
 	applyStageBStateCompletion,
+	strandedUnboundRouteSlots,
 };

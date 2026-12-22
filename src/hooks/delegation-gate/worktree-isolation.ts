@@ -3598,9 +3598,19 @@ export async function finishStandardWorktreeDispatch(
 					// supplies the commit landing; only an EPIC landing carries a
 					// message (settlement.commitLanding is a boolean — a caller
 					// landing without an epic is a plain `git merge --no-edit`).
-					claimLanding
-						? { landingCommitMessage: epicLanding?.landingCommitMessage }
-						: { landUnstaged: true },
+					{
+						...(claimLanding
+							? { landingCommitMessage: epicLanding?.landingCommitMessage }
+							: { landUnstaged: true }),
+						// #4217 follow-up: an empty claimed lane is a no-op for every
+						// strategy, and the success cleanup below force-removes the
+						// lane. Refuse while the lane still holds work the captured
+						// coordinates do not carry.
+						emptyLaneGuard: {
+							branchName: dispatch.handle.branchName,
+							laneWorktreePath: dispatch.handle.worktreePath,
+						},
+					},
 				);
 			if ('merged' in recovered && recovered.merged) {
 				if (recovered.sourceCommitOrder && recovered.rewrittenCommitOrder) {
@@ -3909,7 +3919,11 @@ export async function finishStandardWorktreeDispatch(
 					: `preserved at ${dispatch.handle.worktreePath}`;
 			pushAdvisory(
 				session,
-				`STANDARD_WORKTREE_MERGE_FAILED: task ${dispatch.taskId} ${location}; stage: ${mergeResult.stage}; ${mergeResult.message}.`,
+				`STANDARD_WORKTREE_MERGE_FAILED: task ${dispatch.taskId} ${location}; stage: ${mergeResult.stage}; ${mergeResult.message}${
+					// A message that already ends a sentence (the #4217 hints) gets no
+					// second period.
+					mergeResult.message.endsWith('.') ? '' : '.'
+				}`,
 			);
 
 			// F-C004: retain failed merge lanes for recovery. In particular, a
