@@ -20,6 +20,14 @@
  *   - The diff ADDS at least one file under docs/releases/pending/ ending
  *     in .md (the mandate satisfied in the same PR). Added-only by design
  *     (FRAGMENT_SATISFACTION in user-visible-paths.ts).
+ *   - In the merge queue only: the entry is a proven release-please release
+ *     (mergeGroupReleaseProvenance) whose sole user-visible path is
+ *     package.json. A release consumes fragments; it does not ship one.
+ *
+ * Diff base: the merge-base with origin/main (or main). On a `merge_group`
+ * event it is the event's `merge_group.base_sha` instead, so each queue entry
+ * is judged on its own PR and not on the entries ahead of it. A PR that relies
+ * on the fragment of the PR ahead of it therefore needs its own fragment.
  *
  * Escape hatch: FRAGMENT_CHECK_ENFORCE=0|false|no|off soft-warns (prints
  * the violation, exits 0) — same convention as TEST_CAP_ENFORCE, for a
@@ -64,6 +72,10 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import {
+	mergeGroupReleaseProvenance,
+	trustedGitHubContext,
+} from './check-required-check-contract';
 import {
 	FRAGMENT_DIR,
 	FRAGMENT_SATISFACTION,
@@ -471,8 +483,35 @@ export function main(startDir: string = process.cwd()): number {
 	}
 	const cwd = rootClass.root;
 
+	// A merge-queue entry checks its own PR only: base_sha is the queue commit
+	// of the entry ahead (or the base branch tip), so base_sha..HEAD is one PR.
+	let queue: ReturnType<typeof trustedGitHubContext> | null = null;
+	if (process.env.GITHUB_EVENT_NAME === 'merge_group') {
+		try {
+			queue = trustedGitHubContext(cwd);
+		} catch (error) {
+			return failClosedOnGitInfra(
+				`${error instanceof Error ? error.message : String(error)} — failing the gate: the diff cannot be determined`,
+			);
+		}
+		const ancestor = runGit(
+			['merge-base', '--is-ancestor', queue.baseSha, 'HEAD'],
+			cwd,
+		);
+		if (ancestor.infra || ancestor.exitCode > 1) {
+			return failClosedOnGitInfra(
+				`could not check merge_group base_sha ${queue.baseSha} against HEAD (git exit ${ancestor.exitCode}${ancestor.infra ? describeInfra(ancestor) : ''}) — failing the gate: the diff cannot be determined`,
+			);
+		}
+		if (ancestor.exitCode === 1) {
+			return failClosedOnGitInfra(
+				`merge_group base_sha ${queue.baseSha} is not an ancestor of HEAD — failing the gate: the diff cannot be determined`,
+			);
+		}
+	}
+
 	let baseBranch: string | null = null;
-	for (const branch of BASE_BRANCH_CANDIDATES) {
+	for (const branch of queue ? [] : BASE_BRANCH_CANDIDATES) {
 		const verify = runGit(['rev-parse', '--verify', '--quiet', branch], cwd);
 		if (verify.infra || (verify.exitCode !== 0 && verify.exitCode !== 1)) {
 			return failClosedOnGitInfra(
@@ -485,7 +524,7 @@ export function main(startDir: string = process.cwd()): number {
 		}
 	}
 
-	if (baseBranch === null) {
+	if (queue === null && baseBranch === null) {
 		// Both candidates returned rc 1 = positively absent (a valid repo
 		// without main/origin/main — e.g. a trunk-initialized local checkout).
 		// CI always provides origin/main (full checkout); local runs on an
@@ -505,16 +544,18 @@ export function main(startDir: string = process.cwd()): number {
 	// diverged, so an unrelated PR gets blamed for main-side files — a
 	// false-positive block on ordinary base drift. Diffing from the
 	// merge-base restricts the comparison to this branch's own changes.
-	const mergeBase = runGit(['merge-base', baseBranch, 'HEAD'], cwd);
+	const base = queue?.baseSha ?? (baseBranch as string);
+	const baseLabel = queue ? `merge_group base_sha ${base}` : base;
+	const mergeBase = runGit(['merge-base', base, 'HEAD'], cwd);
 	if (mergeBase.infra || mergeBase.exitCode !== 0) {
 		return failClosedOnGitInfra(
-			`could not resolve merge-base with ${baseBranch} (git exit ${mergeBase.exitCode}) — failing the gate: the diff cannot be determined (broken or unrelated history)`,
+			`could not resolve merge-base with ${baseLabel} (git exit ${mergeBase.exitCode}) — failing the gate: the diff cannot be determined (broken or unrelated history)`,
 		);
 	}
 	const baseRef = mergeBase.stdout.trim();
 	if (baseRef.length === 0) {
 		return failClosedOnGitInfra(
-			`git merge-base with ${baseBranch} produced no base commit — failing the gate: the diff cannot be determined`,
+			`git merge-base with ${baseLabel} produced no base commit — failing the gate: the diff cannot be determined`,
 		);
 	}
 	const changed = runGit(
@@ -543,6 +584,27 @@ export function main(startDir: string = process.cwd()): number {
 	addedFiles = splitNulList(added.stdout);
 
 	const result = evaluateFragmentCheck({ changedFiles, addedFiles });
+
+	// A release bumps package.json and ships no fragment. Exempt it only when
+	// the head passes the release proof AND package.json is the sole visible path.
+	if (result.violation && queue) {
+		const visible = changedFiles.filter(isUserVisiblePath);
+		if (visible.length === 1 && visible[0] === 'package.json') {
+			const head = runGit(['rev-parse', 'HEAD'], cwd);
+			if (head.infra || head.exitCode !== 0) {
+				return failClosedOnGitInfra(
+					`could not read HEAD for the release check (git exit ${head.exitCode}${head.infra ? describeInfra(head) : ''}) — failing the gate: the diff cannot be determined`,
+				);
+			}
+			const headSha = head.stdout.trim();
+			if (mergeGroupReleaseProvenance(cwd, { ...queue, headSha })) {
+				console.log(
+					'[check-pending-fragment] OK — release merge group entry; fragment not required',
+				);
+				return 0;
+			}
+		}
+	}
 
 	if (!result.violation) {
 		console.log(`[check-pending-fragment] OK — ${result.message}`);

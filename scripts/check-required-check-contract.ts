@@ -1509,7 +1509,7 @@ function readGitHubEventPayload(): Record<string, unknown> | null {
 	}
 }
 
-function trustedGitHubContext(root: string): TrustedGitHubContext {
+export function trustedGitHubContext(root: string): TrustedGitHubContext {
 	const event = process.env.GITHUB_EVENT_NAME ?? '';
 	const actor = process.env.GITHUB_ACTOR ?? '';
 	const repository = process.env.GITHUB_REPOSITORY ?? '';
@@ -1582,7 +1582,7 @@ function headSubject(root: string, head = process.env.GITHUB_SHA || 'HEAD'): str
 	return result.exitCode === 0 ? result.stdout.trim() : '';
 }
 
-function mergeGroupReleaseProvenance(root: string, context: TrustedGitHubContext): boolean {
+export function mergeGroupReleaseProvenance(root: string, context: TrustedGitHubContext): boolean {
 	if (context.event !== 'merge_group' || context.repository !== 'ZaxbyHub/opencode-swarm') return false;
 	const metadata = runGit(['show', '-s', '--format=%P%x00%an%x00%ae%x00%cn%x00%ce%x00%s', context.headSha], root).stdout.trim();
 	const fields = metadata.split('\0');

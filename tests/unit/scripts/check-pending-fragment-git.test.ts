@@ -7,7 +7,15 @@
  *   - a user-visible PR without a fragment IS still flagged (gate not defanged)
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	test,
+} from 'bun:test';
 import {
 	existsSync,
 	mkdirSync,
@@ -19,6 +27,17 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _internals, main } from '../../../scripts/check-pending-fragment.ts';
+
+// Merge-queue CI sets this; these tests exercise main() on scratch repos.
+let savedEventName: string | undefined;
+beforeAll(() => {
+	savedEventName = process.env.GITHUB_EVENT_NAME;
+	delete process.env.GITHUB_EVENT_NAME;
+});
+afterAll(() => {
+	if (savedEventName !== undefined)
+		process.env.GITHUB_EVENT_NAME = savedEventName;
+});
 
 function git(dir: string, ...args: string[]): void {
 	const proc = Bun.spawnSync({
