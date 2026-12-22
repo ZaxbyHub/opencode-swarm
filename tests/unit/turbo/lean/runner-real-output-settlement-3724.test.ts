@@ -211,10 +211,6 @@ describe('LeanTurboRunner real-output settlement routing (#3724 item 3)', () => 
 				branchName: `swarm-lane/${SESSION_ID}/lane-1`,
 			}),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -252,7 +248,6 @@ describe('LeanTurboRunner real-output settlement routing (#3724 item 3)', () => 
 			);
 		} finally {
 			LeanTurboRunner._internals.provisionWorktree = origProvision;
-			LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 			LeanTurboRunner._internals.removeWorktree = origRemove;
 		}
 	}, 120_000);

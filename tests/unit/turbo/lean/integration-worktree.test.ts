@@ -61,7 +61,6 @@ const savedRunnerInternals = {
 	provisionWorktree: LeanTurboRunner._internals.provisionWorktree,
 	removeWorktree: LeanTurboRunner._internals.removeWorktree,
 	mergeLaneBranch: LeanTurboRunner._internals.mergeLaneBranch,
-	postMergeCleanup: LeanTurboRunner._internals.postMergeCleanup,
 	attemptMergeBackFromDirty:
 		LeanTurboRunner._internals.attemptMergeBackFromDirty,
 	startupOrphanRecovery: LeanTurboRunner._internals.startupOrphanRecovery,
@@ -246,9 +245,6 @@ function setupWorktreeMocks() {
 	);
 	LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 		Promise.resolve({ merged: true, strategy: 'merge' }),
-	);
-	LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-		Promise.resolve({ cleaned: true }),
 	);
 	LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(() =>
 		Promise.resolve({
@@ -444,9 +440,6 @@ describe('AC-2: per-lane worktree creation — distinct worktree directories', (
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
 		);
@@ -494,9 +487,6 @@ describe('AC-3: .swarm/ state anchoring — primary root directory', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
 		);
@@ -541,9 +531,6 @@ describe('AC-3: .swarm/ state anchoring — primary root directory', () => {
 		);
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
-		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
 		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -633,10 +620,6 @@ describe('AC-4: merge-back success after successful lane', () => {
 				cleaned: true,
 			});
 		});
-		LeanTurboRunner._internals.postMergeCleanup = mock(() => {
-			callOrder.push('cleanup');
-			return Promise.resolve({ cleaned: true });
-		});
 		LeanTurboRunner._internals.removeWorktree = mock(() => {
 			callOrder.push('remove');
 			return Promise.resolve({ success: true });
@@ -718,9 +701,6 @@ describe('AC-4: merge-back success after successful lane', () => {
 		);
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
-		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
 		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -836,9 +816,6 @@ describe('AC-5: failed lane isolation', () => {
 		// Override mockSessionOps for this test
 		injectMockSessionOps(runner, selectiveFailingOps);
 
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(() =>
 			Promise.resolve({
 				merged: true,
@@ -1704,11 +1681,6 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 			});
 		});
 
-		LeanTurboRunner._internals.postMergeCleanup = mock(() => {
-			pipelineOrder.push('postMergeCleanup');
-			return Promise.resolve({ cleaned: true });
-		});
-
 		LeanTurboRunner._internals.removeWorktree = mock(() => {
 			pipelineOrder.push('removeWorktree');
 			return Promise.resolve({ success: true });
@@ -1726,7 +1698,6 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 		expect(pipelineOrder).toContain('provisionWorktree');
 		expect(pipelineOrder).toContain('releaseLocks');
 		expect(pipelineOrder).toContain('mergeBack');
-		expect(pipelineOrder).not.toContain('postMergeCleanup');
 		expect(pipelineOrder).toContain('removeWorktree');
 
 		// Locks should be acquired before provision

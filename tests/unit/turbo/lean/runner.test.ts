@@ -1567,10 +1567,6 @@ describe('leanConfig propagation', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -1581,7 +1577,6 @@ describe('leanConfig propagation', () => {
 		LeanTurboRunner._internals.startupOrphanRecovery = origOrphanRecovery;
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		// With FR-107 default (worktree_isolation=true), provisionWorktree MUST be called
@@ -1636,10 +1631,6 @@ describe('worktree isolation integration', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -1650,7 +1641,6 @@ describe('worktree isolation integration', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -1724,10 +1714,6 @@ describe('worktree isolation integration', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -1738,7 +1724,6 @@ describe('worktree isolation integration', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		// Verify session.create was called with the worktree path, NOT tmpDir
@@ -1792,15 +1777,6 @@ describe('worktree isolation integration', () => {
 			},
 		);
 
-		const cleanupCalls: unknown[] = [];
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(
-			(...args: Parameters<typeof origCleanup>) => {
-				cleanupCalls.push(args);
-				return Promise.resolve({ cleaned: true });
-			},
-		);
-
 		const removeCalls: unknown[] = [];
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(
@@ -1815,12 +1791,10 @@ describe('worktree isolation integration', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.attemptMergeBackFromDirty = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
 		expect(mergeCalls.length).toBeGreaterThan(0);
-		expect(cleanupCalls).toHaveLength(0);
 		expect(removeCalls.length).toBeGreaterThan(0);
 	});
 
@@ -1944,10 +1918,6 @@ describe('worktree isolation integration', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -1959,7 +1929,6 @@ describe('worktree isolation integration', () => {
 		LeanTurboRunner._internals.startupOrphanRecovery = origRecovery;
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(recoveryCalls.length).toBe(1);
@@ -2064,10 +2033,6 @@ describe('worktree isolation integration', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2089,7 +2054,6 @@ describe('worktree isolation integration', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		// removeWorktree should have been called during cleanup for worktree lanes
@@ -2195,10 +2159,6 @@ describe('sequential merge-back after concurrent lanes (race condition fix)', ()
 			},
 		);
 
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2224,7 +2184,6 @@ describe('sequential merge-back after concurrent lanes (race condition fix)', ()
 			LeanTurboRunner._internals.startupOrphanRecovery = origOrphanRecovery;
 			LeanTurboRunner._internals.provisionWorktree = origProvision;
 			LeanTurboRunner._internals.attemptMergeBackFromDirty = origMerge;
-			LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 			LeanTurboRunner._internals.removeWorktree = origRemove;
 		}
 	});
@@ -2428,10 +2387,6 @@ describe('worktreePath persisted to durable state', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2442,7 +2397,6 @@ describe('worktreePath persisted to durable state', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -2498,10 +2452,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2512,7 +2462,6 @@ describe('transient worktree provision retry', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -2630,10 +2579,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2644,7 +2589,6 @@ describe('transient worktree provision retry', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -2705,10 +2649,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2720,7 +2660,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.acquireLaneLocks = origAcquire;
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -2776,10 +2715,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2791,7 +2726,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.acquireLaneLocks = origAcquire;
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(acquireCalls.length).toBeGreaterThan(0);
@@ -2948,10 +2882,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -2963,7 +2893,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.assertCleanWorkingTree = origAssertClean;
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		// Phase should succeed with worktree isolation
@@ -3105,10 +3034,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -3121,7 +3046,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.acquireLaneLocks = origAcquire;
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -3229,10 +3153,6 @@ describe('transient worktree provision retry', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -3243,7 +3163,6 @@ describe('transient worktree provision retry', () => {
 		// Restore
 		LeanTurboRunner._internals.provisionWorktree = origProvision;
 		LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 		LeanTurboRunner._internals.removeWorktree = origRemove;
 
 		expect(result.ok).toBe(true);
@@ -3372,16 +3291,6 @@ describe('merge-back failure handling', () => {
 			},
 		);
 
-		// Track cleanup calls
-		const cleanupCalls: unknown[] = [];
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(
-			(...args: Parameters<typeof origCleanup>) => {
-				cleanupCalls.push(args);
-				return Promise.resolve({ cleaned: true });
-			},
-		);
-
 		// Track remove calls
 		const removeCalls: unknown[] = [];
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
@@ -3400,10 +3309,8 @@ describe('merge-back failure handling', () => {
 			origOrphanRecovery,
 			origProvision,
 			origMerge,
-			origCleanup,
 			origRemove,
 			mergeCalls,
-			cleanupCalls,
 			removeCalls,
 		};
 	}
@@ -3413,7 +3320,6 @@ describe('merge-back failure handling', () => {
 		LeanTurboRunner._internals.startupOrphanRecovery = mocks.origOrphanRecovery;
 		LeanTurboRunner._internals.provisionWorktree = mocks.origProvision;
 		LeanTurboRunner._internals.attemptMergeBackFromDirty = mocks.origMerge;
-		LeanTurboRunner._internals.postMergeCleanup = mocks.origCleanup;
 		LeanTurboRunner._internals.removeWorktree = mocks.origRemove;
 	}
 
@@ -3451,7 +3357,6 @@ describe('merge-back failure handling', () => {
 		expect(mocks.removeCalls.length).toBe(0);
 
 		// postMergeCleanup should NOT have been called
-		expect(mocks.cleanupCalls.length).toBe(0);
 
 		// Phase result should include merge-back failures
 		expect(result.mergeBackFailures).toBeDefined();
@@ -3484,7 +3389,6 @@ describe('merge-back failure handling', () => {
 		expect(mocks.removeCalls.length).toBe(0);
 
 		// postMergeCleanup should NOT have been called
-		expect(mocks.cleanupCalls.length).toBe(0);
 
 		// Phase result should include merge-back failures
 		expect(result.mergeBackFailures).toBeDefined();
@@ -3515,7 +3419,6 @@ describe('merge-back failure handling', () => {
 		expect(mocks.removeCalls.length).toBeGreaterThan(0);
 
 		// No separate cleanup call is needed after landed-worktree removal.
-		expect(mocks.cleanupCalls).toHaveLength(0);
 
 		// Phase result should NOT have merge-back failures
 		expect(result.mergeBackFailures).toBeUndefined();
@@ -3624,11 +3527,6 @@ describe('landed worktree cleanup', () => {
 				cleaned: true,
 			});
 		});
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() => {
-			callOrder.push('postMergeCleanup');
-			return Promise.resolve({ cleaned: true });
-		});
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() => {
 			callOrder.push('removeWorktree');
@@ -3656,7 +3554,6 @@ describe('landed worktree cleanup', () => {
 			LeanTurboRunner._internals.startupOrphanRecovery = origOrphanRecovery;
 			LeanTurboRunner._internals.provisionWorktree = origProvision;
 			LeanTurboRunner._internals.attemptMergeBackFromDirty = origMerge;
-			LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 			LeanTurboRunner._internals.removeWorktree = origRemove;
 		}
 	});
@@ -3738,11 +3635,6 @@ describe('landed worktree cleanup', () => {
 				message: 'CONFLICT: Merge conflict in src/a.ts',
 			});
 		});
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() => {
-			callOrder.push('postMergeCleanup');
-			return Promise.resolve({ cleaned: true });
-		});
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() => {
 			callOrder.push('removeWorktree');
@@ -3764,7 +3656,6 @@ describe('landed worktree cleanup', () => {
 			LeanTurboRunner._internals.startupOrphanRecovery = origOrphanRecovery;
 			LeanTurboRunner._internals.provisionWorktree = origProvision;
 			LeanTurboRunner._internals.attemptMergeBackFromDirty = origMerge;
-			LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 			LeanTurboRunner._internals.removeWorktree = origRemove;
 		}
 	});
@@ -3994,10 +3885,6 @@ describe('FR-106: dirty-tree downgrade advisory', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -4031,7 +3918,6 @@ describe('FR-106: dirty-tree downgrade advisory', () => {
 			LeanTurboRunner._internals.assertCleanWorkingTree = origAssertClean;
 			LeanTurboRunner._internals.provisionWorktree = origProvision;
 			LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-			LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 			LeanTurboRunner._internals.removeWorktree = origRemove;
 		}
 	});
@@ -4109,10 +3995,6 @@ describe('FR-106: dirty-tree downgrade advisory', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		const origCleanup = LeanTurboRunner._internals.postMergeCleanup;
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		const origRemove = LeanTurboRunner._internals.removeWorktree;
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -4135,7 +4017,6 @@ describe('FR-106: dirty-tree downgrade advisory', () => {
 			LeanTurboRunner._internals.assertCleanWorkingTree = origAssertClean;
 			LeanTurboRunner._internals.provisionWorktree = origProvision;
 			LeanTurboRunner._internals.mergeLaneBranch = origMerge;
-			LeanTurboRunner._internals.postMergeCleanup = origCleanup;
 			LeanTurboRunner._internals.removeWorktree = origRemove;
 		}
 	});

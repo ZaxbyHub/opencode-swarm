@@ -103,9 +103,6 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		LeanTurboRunner._internals.removeLaneProfileFromDisk = mock(
 			async () => {},
 		) as never;
-		LeanTurboRunner._internals.postMergeCleanup = mock(async () => ({
-			cleaned: true,
-		})) as never;
 		LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(async () =>
 			successfulMergeResult(),
 		) as never;
@@ -143,7 +140,6 @@ describe('Lean Turbo landed worktree cleanup', () => {
 			expectedTip: SOURCE_TIP,
 			worktreeDir: undefined,
 		});
-		expect(LeanTurboRunner._internals.postMergeCleanup).not.toHaveBeenCalled();
 		expect(listRecoveryRecords(tempDir)).toEqual([]);
 	});
 
@@ -161,7 +157,6 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		expect(failures[0]?.status).toBe('partial');
 		expect(failures[0]?.reason).toContain('LANDED_CLEANUP_PENDING:');
 		expect(lane.status).toBe('failed');
-		expect(LeanTurboRunner._internals.postMergeCleanup).not.toHaveBeenCalled();
 		expect(listRecoveryRecords(tempDir)).toEqual([
 			expect.objectContaining({
 				laneId: LANE_ID,
@@ -173,7 +168,7 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		]);
 	});
 
-	test('retries landed cleanup without invoking the merge helper again', async () => {
+	test('an earlier cleanup record cannot skip the current lane landing', async () => {
 		await withFrozenClockAsync(async () => {
 			const worktreePath = worktreePathFor(tempDir);
 			writeRecoveryRecord(tempDir, {
@@ -192,14 +187,19 @@ describe('Lean Turbo landed worktree cleanup', () => {
 
 			await expect(callCleanup(runner, completedLane())).resolves.toEqual([]);
 
-			expect(merge).not.toHaveBeenCalled();
+			expect(merge).toHaveBeenCalledTimes(1);
 			expect(remove).toHaveBeenCalledWith(worktreePath, tempDir, {
 				landed: true,
 				branchName: BRANCH_NAME,
 				expectedTip: SOURCE_TIP,
 				worktreeDir: undefined,
 			});
-			expect(listRecoveryRecords(tempDir)).toEqual([]);
+			expect(listRecoveryRecords(tempDir)).toEqual([
+				expect.objectContaining({
+					sessionId: 'previous-session',
+					worktreePath,
+				}),
+			]);
 		});
 	});
 });

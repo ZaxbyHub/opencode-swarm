@@ -313,6 +313,10 @@ export function parseCoderSettlementWal(
 				worktree.taskId !== parsed.taskId ||
 				!isSafeWorktreePath(worktree.worktreePath) ||
 				!isSafeGitBranchName(worktree.branchName) ||
+				(worktree.canonicalPath !== undefined &&
+					!isSafeWorktreePath(worktree.canonicalPath)) ||
+				(worktree.canonicalBranch !== undefined &&
+					!isSafeGitBranchName(worktree.canonicalBranch)) ||
 				typeof worktree.worktreeId !== 'string' ||
 				typeof worktree.worktreeSessionId !== 'string' ||
 				!['merge', 'rebase', 'cherry-pick'].includes(

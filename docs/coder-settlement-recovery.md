@@ -272,7 +272,7 @@ coders legitimately run longer than the TTL.
 
 ## Preserved worktree authority after committed settlement (issue #4239)
 
-After a COMMITTED worktree settlement removes its lane, recovery retires the
+After a verified landing and removal of its lane, recovery retires the
 matching preserved authority under the authority-store lock. If the store is
 legacy, unreadable, busy, mismatched, ambiguous, or actively claimed, cleanup
 remains pending and the WAL stays retryable. The advisory names the task and
@@ -297,6 +297,40 @@ These codes are new with this recovery surface. Each one refuses an operation
 instead of guessing, and none of them discards a recorded settlement, lane or
 source. Resolve the stated condition, then retry the operation or run
 `/swarm recover <task-id>` again.
+
+- `LANDED_WORKTREE_REMOVAL_REFUSED`: strict cleanup could not verify that the
+  lane was safe to remove. Read the accompanying reason and check the named
+  checkout or staging path. Non-ignored files and unrecognized ignored files
+  are preserved. An ignored file under a recognized generated directory can
+  be deleted if it was inventoried before cleanup.
+- `STANDARD_WORKTREE_LANDED_CLEANUP_PENDING` and
+  `LANDED_CLEANUP_PENDING`: the standard or Lean Turbo merge landed, and
+  worktree removal still needs attention. Inspect the preserved lane and
+  branch. For coder settlements, use `/swarm recover <task-id>` after
+  resolving the refusal. Preserve and inspect any
+  `.swarm-landed-files-*`, `.swarm-landed-stage-*`, or
+  `.swarm-landed-cleanup-*` directories named by the diagnostic.
+
+A stopped Lean Turbo cleanup has a recovery record under `.swarm/recovery/`.
+Use its worktree path, branch and recorded source tip to reconcile the lane
+with Git before reusing its name. Lean phases can reuse the same lane names.
+Provisioning refuses an existing checkout or branch, including a leftover
+branch whose tip already landed. Preserve any work you find while reconciling
+the checkout and branch. Once the exact recorded lane and branch have been
+resolved, clear that recovery record before reusing the lane name.
+
+With `deps_strategy: "copy"` or `"link"`, landed cleanup can refuse while
+the lane still has its prepared `node_modules`. Verify that the entry is
+the copied tree or the dependency link you expect, then preserve the entry
+outside the lane before retrying standard coder settlement recovery. Move
+the link itself without traversing or deleting its target. For Lean Turbo,
+inspect the preserved checkout and its recovery record before reusing the
+lane.
+
+Tracked-file cleanup compares filesystem identity and change metadata. A
+writer holding an open file can still write between the final check and
+unlink. An interrupted cleanup can leave a protected sibling staging or
+escrow directory. Preserve it while reconciling the checkout with Git.
 
 - `CODER_SETTLEMENT_ARTIFACT_PROTECTED`: a cleanup tried to remove a lane
   worktree or branch that a `DISPATCHED` or `PREPARED` settlement still

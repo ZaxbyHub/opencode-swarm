@@ -2898,9 +2898,8 @@ async function releaseVerifiedSettlementSource(
  * 2. Clean untracked files
  * 3. Attempt the merge-back
  *
- * Each step is fault-tolerant: failures log a warning and continue.
- * Only when both auto-commit AND clean fail (not just skip) does the
- * pipeline abandon early with `{ failed: true, stage: 'cleanup' }`.
+ * A live lane whose auto-commit fails, or whose untracked files cannot be
+ * safely cleaned, is preserved and returns `{ failed: true, stage: 'cleanup' }`.
  *
  * @param worktreePath - Absolute path to the lane worktree directory.
  * @param branchName   - The lane branch name (e.g. `swarm-lane/<sessionId>/<laneId>`).
@@ -2923,7 +2922,6 @@ export async function attemptMergeBackFromDirty(
 ): Promise<DirtyMergeSuccess | DirtyMergePartial | DirtyMergeFailure> {
 	let autoCommitted = false;
 	let cleaned = false;
-	let autoCommitFailed = false;
 	let cleanFailed = false;
 	let provenance = options.resume;
 	/**
@@ -3187,7 +3185,6 @@ export async function attemptMergeBackFromDirty(
 		if (commitResult.committed) {
 			autoCommitted = true;
 		} else if (commitResult.reason !== 'Nothing to commit') {
-			autoCommitFailed = true;
 			const missingProbe = await runGit(
 				['rev-parse', '--git-dir'],
 				worktreePath,
@@ -3208,7 +3205,6 @@ export async function attemptMergeBackFromDirty(
 			);
 			if (unrecoverable) return unrecoverable;
 			sourceWorktreeMissing = true;
-			autoCommitFailed = false;
 			log(
 				`[worktree] attemptMergeBackFromDirty: auto-commit failed for worktree "${worktreePath}" branch "${branchName}": ${commitResult.reason}`,
 			);
@@ -3246,37 +3242,6 @@ export async function attemptMergeBackFromDirty(
 			log(
 				`[worktree] attemptMergeBackFromDirty: clean untracked failed for worktree "${worktreePath}" branch "${branchName}": ${cleanResult.error}`,
 			);
-		}
-	}
-
-	// Step 3a: Abandon if both auto-commit AND clean truly failed
-	if (autoCommitFailed && cleanFailed) {
-		// #2236 F0b: both steps also fail when the worktree DIRECTORY is gone,
-		// which is recoverable rather than fatal. Ask git directly — a
-		// `cwd-missing` spawn failure is the only accepted proof, so a live
-		// worktree whose git commands merely failed still abandons as before.
-		const probe = await runGit(['rev-parse', '--git-dir'], worktreePath);
-		if (probe.spawnFailure?.kind === 'cwd-missing') {
-			const unrecoverable = await handleSourceWorktreeGone(
-				await readLaneBranchHead(branchName, primaryDir),
-				worktreePath,
-				branchName,
-				primaryDir,
-				provenance,
-			);
-			if (unrecoverable) return unrecoverable;
-			sourceWorktreeMissing = true;
-			// Neither step could have lost anything: there was no working tree.
-			autoCommitFailed = false;
-			cleanFailed = false;
-			cleaned = false;
-		} else {
-			return {
-				failed: true,
-				stage: 'cleanup',
-				message: 'Auto-commit and clean both failed; abandoning worktree',
-				...(provenance ? { provenance } : {}),
-			};
 		}
 	}
 

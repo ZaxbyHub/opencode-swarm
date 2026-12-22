@@ -60,14 +60,13 @@ import {
 	attemptMergeBackFromDirty,
 	getMergeStrategy,
 	mergeLaneBranch,
-	postMergeCleanup,
 	startupOrphanRecovery,
 } from './merge-back';
 import type { LeanTurboLanePlan } from './planner';
 import { planLeanTurboLanes } from './planner';
 import {
 	clearRecoveryRecord,
-	listRecoveryRecords,
+	LANDED_CLEANUP_PENDING_PREFIX,
 	writeRecoveryRecord,
 } from './recovery';
 import type { LeanTurboDegradedTask, LeanTurboLane } from './state';
@@ -422,14 +421,6 @@ function removeLeanWorktree(
 	);
 }
 
-const LANDED_CLEANUP_PENDING_PREFIX = 'LANDED_CLEANUP_PENDING:';
-
-function getLandedCleanupExpectedTip(reason: string): string | undefined {
-	const match =
-		/^LANDED_CLEANUP_PENDING:([0-9a-f]{40}|[0-9a-f]{64})(?:\s|$)/.exec(reason);
-	return match?.[1];
-}
-
 function getWorktreeRemovalError(result: unknown): string | undefined {
 	if (typeof result !== 'object' || result === null) {
 		return 'strict removal returned no result';
@@ -466,7 +457,6 @@ export class LeanTurboRunner {
 		removeWorktree: typeof removeLeanWorktree;
 		removeLaneProfileFromDisk: typeof removeLaneProfileFromDiskReal;
 		mergeLaneBranch: typeof mergeLaneBranch;
-		postMergeCleanup: typeof postMergeCleanup;
 		attemptMergeBackFromDirty: typeof attemptMergeBackFromDirty;
 		startupOrphanRecovery: typeof startupOrphanRecovery;
 		getMergeStrategy: typeof getMergeStrategy;
@@ -493,7 +483,6 @@ export class LeanTurboRunner {
 		removeWorktree: removeLeanWorktree,
 		removeLaneProfileFromDisk: removeLaneProfileFromDiskReal,
 		mergeLaneBranch,
-		postMergeCleanup,
 		attemptMergeBackFromDirty,
 		startupOrphanRecovery,
 		getMergeStrategy,
@@ -1874,7 +1863,7 @@ export class LeanTurboRunner {
 			status: 'partial',
 			reason,
 			replayHint:
-				'The lane merge is already landed. Do not rerun merge-back; inspect the preserved lane worktree and ref, then retry only strict landed cleanup.',
+				'The lane merge already landed. Reconcile the preserved checkout and branch using the recorded source tip before reusing the lane name. See docs/coder-settlement-recovery.md.',
 		};
 
 		laneResult.status = 'failed';
@@ -1920,7 +1909,7 @@ export class LeanTurboRunner {
 	 * Each worktree lane is processed one at a time, preventing concurrent
 	 * git merge/rebase/cherry-pick from corrupting the shared .git index.
 	 *
-	 * - **Success lanes**: mergeLaneBranch → removeWorktree → postMergeCleanup
+	 * - **Success lanes**: merge-back, followed by strict landed cleanup
 	 * - **Success lanes with merge failure**: log warning, keep worktree, update lane result
 	 * - **Failed lanes**: attemptMergeBackFromDirty → removeWorktree
 	 *
@@ -1935,52 +1924,6 @@ export class LeanTurboRunner {
 		for (const lr of laneResults) {
 			const laneInState = this._laneStatuses.get(lr.laneId);
 			if (!laneInState?.worktreePath) continue;
-
-			const landedCleanupDebt = listRecoveryRecords(this._directory).find(
-				(record) =>
-					record.laneId === lr.laneId &&
-					record.branchName === laneInState.branchName &&
-					record.worktreePath === laneInState.worktreePath &&
-					record.reason.startsWith(LANDED_CLEANUP_PENDING_PREFIX),
-			);
-			if (landedCleanupDebt && laneInState.branchName) {
-				const expectedTip = getLandedCleanupExpectedTip(
-					landedCleanupDebt.reason,
-				);
-				const removalError = await this._removeLandedWorktree(
-					laneInState.worktreePath,
-					laneInState.branchName,
-					expectedTip,
-					leanConfig.worktree_dir,
-				);
-				if (removalError) {
-					mergeBackFailures.push(
-						await this._recordLandedCleanupFailure(
-							lr,
-							laneInState,
-							laneInState.worktreePath,
-							expectedTip,
-							removalError,
-						),
-					);
-					if (landedCleanupDebt.sessionId !== this._sessionID) {
-						clearRecoveryRecord(
-							this._directory,
-							lr.laneId,
-							landedCleanupDebt.sessionId,
-						);
-					}
-				} else {
-					clearRecoveryRecord(
-						this._directory,
-						lr.laneId,
-						landedCleanupDebt.sessionId,
-					);
-				}
-				// The source merge was already verified on an earlier attempt. Retry
-				// cleanup only; never invoke the merge helper a second time.
-				continue;
-			}
 
 			if (lr.status === 'completed') {
 				// Success path: commit dirty lane work, clean untracked files, then

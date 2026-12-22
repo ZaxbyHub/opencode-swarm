@@ -141,6 +141,23 @@ describe('cleanUntrackedFiles', () => {
 		});
 	});
 
+	test('does not run clean after a partly understood dry-run', async () => {
+		let callCount = 0;
+		_internals.bunSpawn = () => {
+			callCount++;
+			return mockProc(
+				0,
+				'Would remove dist/bundle.js\nWould skip repository nested\n',
+			);
+		};
+
+		expect(await cleanUntrackedFiles(fakePath)).toEqual({
+			cleaned: false,
+			error: 'git clean dry run returned malformed output; refusing to clean',
+		});
+		expect(callCount).toBe(1);
+	});
+
 	test('skips clean when dry-run shows mixed safe and unsafe files', async () => {
 		let callCount = 0;
 		_internals.bunSpawn = () => {
@@ -163,7 +180,3 @@ describe('cleanUntrackedFiles', () => {
 		expect(callCount).toBe(1);
 	});
 });
-
-// ---------------------------------------------------------------------------
-// assertCleanWorkingTree
-// ---------------------------------------------------------------------------

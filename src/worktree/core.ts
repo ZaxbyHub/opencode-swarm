@@ -109,6 +109,7 @@ export const _internals: {
 	/** Test seam for removeWorktree — allows tests to intercept worktree removal calls. */
 	removeWorktree: typeof removeWorktree;
 	preserveLandedSwarmState: typeof preserveLandedSwarmState;
+	statExistingLane: typeof landedDirectStat;
 	/** Test seam for atomically moving a landed worktree into checked cleanup staging. */
 	renameLandedWorktreePath: (
 		sourcePath: string,
@@ -182,6 +183,7 @@ export const _internals: {
 	},
 	removeWorktree,
 	preserveLandedSwarmState,
+	statExistingLane: landedDirectStat,
 	renameLandedWorktreePath: (sourcePath, destinationPath) =>
 		renameSyncWithRetry(sourcePath, destinationPath),
 };
@@ -746,6 +748,23 @@ export async function provisionWorktree(
 		['show-ref', '--verify', '--quiet', `refs/heads/${branchName}`],
 		directory,
 	);
+	const existingLaneRefusal = {
+		error: `Existing or unverifiable lane ${branchName} was preserved. Inspect ${worktreePath} and the lane's recovery record before retrying.`,
+	};
+	if (options.refuseExistingLane && checkResult.exitCode !== 0) {
+		try {
+			if (
+				checkResult.exitCode !== 1 ||
+				_internals.statExistingLane(worktreePath)
+			) {
+				return existingLaneRefusal;
+			}
+		} catch (error) {
+			return {
+				error: `Cannot verify the lane path is unused: ${error instanceof Error ? error.message : String(error)}`,
+			};
+		}
+	}
 	if (checkResult.exitCode === 0) {
 		// Branch exists — reconcile stale vs active worktree (FR-004)
 		//
@@ -843,7 +862,7 @@ export async function provisionWorktree(
 				e.prunable &&
 				(e.path === expectedPath || e.branch === `refs/heads/${branchName}`),
 		);
-		if (hasPrunableCollision) {
+		if (hasPrunableCollision && !options.refuseExistingLane) {
 			const pruneResult = await runGit(['worktree', 'prune'], directory);
 			if (pruneResult.exitCode !== 0) {
 				return {
@@ -867,6 +886,10 @@ export async function provisionWorktree(
 			entries = parsePorcelain(relistResult.stdout);
 		}
 
+		if (options.refuseExistingLane) {
+			entries = entries.filter((entry) => !entry.prunable);
+		}
+
 		// Case (b) active collision: branch is checked out in ANY registered
 		// worktree, OR the expected path is itself registered (regardless of
 		// on-disk presence).
@@ -888,6 +911,9 @@ export async function provisionWorktree(
 				error: `Branch already exists and worktree is active: ${branchName} (owned by another session)`,
 			};
 		}
+
+		// A Lean lane name can recur while an earlier phase still owns its state.
+		if (options.refuseExistingLane) return existingLaneRefusal;
 
 		const aheadResult = await runGit(
 			['rev-list', '--count', `HEAD..${branchName}`],
@@ -1728,13 +1754,18 @@ function getLandedDisposableFile(
 	return { relativePath: normalized, absPath, stat };
 }
 
-function sameLandedFileStat(left: fs.Stats, right: fs.Stats): boolean {
+function sameLandedFileStat(
+	left: fs.Stats,
+	right: fs.Stats,
+	afterFileRename = false,
+): boolean {
 	return (
 		left.dev === right.dev &&
 		left.ino === right.ino &&
 		left.mode === right.mode &&
 		left.size === right.size &&
-		left.mtimeMs === right.mtimeMs
+		left.mtimeMs === right.mtimeMs &&
+		(afterFileRename || left.ctimeMs === right.ctimeMs)
 	);
 }
 
@@ -1759,20 +1790,18 @@ async function inspectLandedWorktreeContents(
 		worktreeRoot,
 		'cannot inspect non-ignored untracked paths',
 	);
+	const untrackedPaths = parseLandedNulPaths(untracked);
+	if (untrackedPaths.length > 0) {
+		throw new Error(
+			`untracked source or credential must be preserved: ${normalizeLandedRelativePath(untrackedPaths[0])}`,
+		);
+	}
 	const ignored = await requireLandedGitRawOutput(
 		['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
 		worktreeRoot,
 		'cannot inspect ignored untracked paths',
 	);
-	const paths = new Set([
-		...parseLandedNulPaths(untracked),
-		...parseLandedNulPaths(ignored),
-	]);
-	if (paths.size > LANDED_WORKTREE_PATH_LIMIT) {
-		throw new Error(
-			'untracked worktree inventory exceeds the landed cleanup limit',
-		);
-	}
+	const paths = new Set(parseLandedNulPaths(ignored));
 	return [...paths].map((relativePath) =>
 		getLandedDisposableFile(worktreeRoot, relativePath),
 	);
@@ -1969,9 +1998,23 @@ function landedPathExists(candidate: string): boolean {
 	}
 }
 
-function createLandedCleanupSibling(parentPath: string, label: string): string {
+type LandedCleanupArtifact = 'files' | 'stage' | 'cleanup';
+
+export function isLandedCleanupArtifact(candidate: string): boolean {
+	return /^\.swarm-landed-(?:files|stage|cleanup)-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(
+		path.basename(candidate),
+	);
+}
+
+function createLandedCleanupSibling(
+	parentPath: string,
+	artifact: LandedCleanupArtifact,
+): string {
 	for (let attempt = 0; attempt < 3; attempt++) {
-		const candidate = path.join(parentPath, `.${label}-${randomUUID()}`);
+		const candidate = path.join(
+			parentPath,
+			`.swarm-landed-${artifact}-${randomUUID()}`,
+		);
 		if (!landedPathExists(candidate)) return candidate;
 	}
 	throw new Error('could not reserve a unique landed worktree cleanup path');
@@ -2091,10 +2134,7 @@ function removeLandedTreeByCheckedUnlinks(
 	const parentPath = path.dirname(worktreeRoot);
 	let escrowDirectory: string;
 	try {
-		escrowDirectory = createLandedCleanupSibling(
-			parentPath,
-			'swarm-landed-files',
-		);
+		escrowDirectory = createLandedCleanupSibling(parentPath, 'files');
 		fs.mkdirSync(escrowDirectory);
 	} catch (error) {
 		return {
@@ -2135,7 +2175,9 @@ function removeLandedTreeByCheckedUnlinks(
 			};
 			escrowed.push(escrowedFile);
 			const escrowStat = fs.lstatSync(escrowPath);
-			if (!sameLandedFileStat(file.stat, escrowStat)) {
+			// Renaming this file can itself change ctime. Once staged, use the
+			// new ctime for the final checks before any unlink.
+			if (!sameLandedFileStat(file.stat, escrowStat, true)) {
 				throw new Error(
 					`tracked worktree path changed while entering escrow: ${file.relativePath}`,
 				);
@@ -2266,14 +2308,8 @@ async function removeLandedWorktreeDirectorySafely(
 	);
 
 	const parentPath = path.dirname(worktreeRoot);
-	const registeredStagePath = createLandedCleanupSibling(
-		parentPath,
-		'swarm-landed-stage',
-	);
-	const cleanupPath = createLandedCleanupSibling(
-		parentPath,
-		'swarm-landed-cleanup',
-	);
+	const registeredStagePath = createLandedCleanupSibling(parentPath, 'stage');
+	const cleanupPath = createLandedCleanupSibling(parentPath, 'cleanup');
 	const moved = await runLandedGit(
 		['worktree', 'move', worktreeRoot, registeredStagePath],
 		projectRootReal,
@@ -2332,16 +2368,15 @@ async function removeLandedWorktreeDirectorySafely(
 			cleanupPath,
 			cleanupInventory,
 		);
-		if (checkedRemoval.error) {
-			if (checkedRemoval.directoryRemoved) {
-				directoryRemoved = true;
-				return `LANDED_WORKTREE_REMOVAL_REFUSED: ${checkedRemoval.error}`;
-			}
+		if (checkedRemoval.error && !checkedRemoval.directoryRemoved) {
 			throw new Error(checkedRemoval.error);
 		}
 		directoryRemoved = checkedRemoval.directoryRemoved;
+		const preservationDetail = checkedRemoval.error
+			? `; ${checkedRemoval.error}`
+			: '';
 		if (landedPathExists(registeredStagePath)) {
-			return `LANDED_WORKTREE_REMOVAL_REFUSED: registered staging path was recreated and preserved at ${registeredStagePath}`;
+			return `LANDED_WORKTREE_REMOVAL_REFUSED: registered staging path was recreated and preserved at ${registeredStagePath}${preservationDetail}`;
 		}
 
 		const unregistered = await runLandedGit(
@@ -2353,11 +2388,15 @@ async function removeLandedWorktreeDirectorySafely(
 				'LANDED_WORKTREE_REMOVAL_REFUSED: staged directory was safely removed but Git could not unregister the missing path: ' +
 				(unregistered.stderr.trim() ||
 					unregistered.stdout.trim() ||
-					`git exited ${unregistered.exitCode}`)
+					`git exited ${unregistered.exitCode}`) +
+				preservationDetail
 			);
 		}
 		if (landedPathExists(requestedPath)) {
-			return `LANDED_WORKTREE_REMOVAL_REFUSED: original worktree path was recreated and preserved at ${requestedPath}`;
+			return `LANDED_WORKTREE_REMOVAL_REFUSED: original worktree path was recreated and preserved at ${requestedPath}${preservationDetail}`;
+		}
+		if (checkedRemoval.error) {
+			return `LANDED_WORKTREE_REMOVAL_REFUSED: ${checkedRemoval.error}`;
 		}
 		return undefined;
 	} catch (error) {

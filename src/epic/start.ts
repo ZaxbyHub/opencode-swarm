@@ -61,6 +61,7 @@ import {
 import { loadPlanJsonOnly } from '../plan/manager.js';
 import { hasActiveTurboMode, swarmState } from '../state.js';
 import {
+	LANDED_CLEANUP_PENDING_PREFIX,
 	listRecoveryRecords,
 	recoveryReadErrored,
 } from '../turbo/lean/recovery.js';
@@ -349,9 +350,20 @@ export async function findInFlightCoderWork(
 
 	const recovery = _internals.listRecoveryRecords(directory);
 	if (recovery.length > 0) {
-		found.push(
-			`${recovery.length} preserved Lean recovery lane(s) in .swarm/recovery/ — finish them with Lean Turbo (\`/swarm turbo lean on\`, then \`/swarm turbo off\`) or discard those lanes`,
-		);
+		const landedCleanupCount = recovery.filter((record) =>
+			record.reason.startsWith(LANDED_CLEANUP_PENDING_PREFIX),
+		).length;
+		const mergeDebtCount = recovery.length - landedCleanupCount;
+		if (landedCleanupCount > 0) {
+			found.push(
+				`${landedCleanupCount} Lean lane(s) have landed with cleanup pending. Inspect the checkout, branch and source tip in .swarm/recovery/ and follow docs/coder-settlement-recovery.md before reusing the lane.`,
+			);
+		}
+		if (mergeDebtCount > 0) {
+			found.push(
+				`${mergeDebtCount} preserved Lean recovery lane(s) in .swarm/recovery/ — finish them with Lean Turbo (\`/swarm turbo lean on\`, then \`/swarm turbo off\`) or discard those lanes`,
+			);
+		}
 	} else if (_internals.recoveryReadErrored(directory)) {
 		found.push(
 			'Lean recovery records in .swarm/recovery/ are unreadable — inspect and repair or remove them',
