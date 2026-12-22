@@ -515,11 +515,13 @@ export const _internals: {
 		toPath: string,
 		delays?: readonly number[],
 	) => void;
+	latestStateKeys: () => string[];
 } = {
 	fetch: (input, init) => fetch(input as RequestInfo, init),
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	now: () => Date.now(),
 	renameWithRetry: renameSyncWithRetry,
+	latestStateKeys: () => [..._latestState.keys()],
 };
 
 async function postBatch(

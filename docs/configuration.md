@@ -2297,6 +2297,8 @@ Opt-in remote OTLP/OpenInference export, disabled by default. When enabled, cano
 | `observability.export.circuitThreshold` | number | `5` | Consecutive failed flush cycles before the circuit opens. |
 | `observability.export.circuitCooldownMs` | number | `60000` | Cooldown while open; one recovery probe afterwards. |
 
+Export is one process-wide slot: while any plugin instance has it enabled, events from every project loaded in that process are sent to that instance's collector.
+
 Independent kill switch: set `SWARM_OTLP_EXPORT_DISABLE=1` to force the exporter off even when config-enabled. Local operation (init, SQLite sink, `/swarm report`, recovery) never depends on the exporter or the collector. Exporter health is surfaced through `/swarm report` (state, mapping version, spooled records/bytes, accepted/exported/retried/dropped by reason, circuit state). Privacy: attributes come only from the pinned tables plus a closed `swarm.*` set, `content`-class events never export, and records are filtered before the spool append — no prompt/command/code/path/tool payload text reaches the spool or the wire. Known limitation: corporate HTTP proxies are not supported in this first bounded exporter.
 
 ## Local mission-control dashboard (issue #2509)

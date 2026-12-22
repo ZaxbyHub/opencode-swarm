@@ -138,7 +138,7 @@ before/after. The prune is:
 .swarm/telemetry.jsonl
 ```
 
-Line-delimited JSON. Auto-rotated at 10 MB (`src/telemetry.ts:486`).
+Line-delimited JSON. Auto-rotated at 10 MB (`src/telemetry.ts:356`).
 
 ### Event Schema
 

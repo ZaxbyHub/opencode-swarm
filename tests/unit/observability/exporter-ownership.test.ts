@@ -13,6 +13,7 @@ import {
 	flushOtlpExporterForTesting,
 	isOtlpExporterActive,
 	OTLP_EXPORT_SPOOL_DIR,
+	_internals as otlp,
 	readOtlpExporterHealth,
 	registerOtlpExporter,
 	resetOtlpExporterForTesting,
@@ -45,6 +46,25 @@ afterEach(() => {
 	resetOtlpExporterForTesting();
 	resetObservabilityEventSinkForTesting();
 	resetTelemetryForTesting();
+});
+
+describe('per-directory counter cache', () => {
+	test('is bounded and evicts the least recently bound directory', () => {
+		const config = testExportConfig(DEAD);
+		const bind = (dir: string) => registerOtlpExporter(dir, config, 'a');
+		const first = freshProjectDir();
+		const second = freshProjectDir();
+		bind(first);
+		bind(second);
+		const [firstKey, secondKey] = otlp.latestStateKeys();
+		for (let i = 0; i < 62; i++) bind(freshProjectDir());
+		bind(first);
+		bind(freshProjectDir());
+		const keys = otlp.latestStateKeys();
+		expect(keys).toHaveLength(64);
+		expect(keys).toContain(firstKey);
+		expect(keys).not.toContain(secondKey);
+	});
 });
 
 describe('disposeOtlpExporter ownership', () => {

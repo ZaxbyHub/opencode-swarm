@@ -450,7 +450,7 @@ const MAX_TELEMETRY_CLOSED_ROOTS = 64;
  * Roots that are still owned but lost their stream to the cap (bounded FIFO).
  * Their events skip the file write and still reach listeners.
  */
-const _evictedRoots = new Set<string>();
+const _evictedRoots = new Map<string, Set<string>>();
 
 /** Routing result for an evicted root: no file, listeners only. */
 const DETACHED_ENTRY: TelemetryProjectStreamEntry = {
@@ -462,13 +462,17 @@ const DETACHED_ENTRY: TelemetryProjectStreamEntry = {
 	owners: new Set(),
 };
 
-function rememberRoot(set: Set<string>, key: string): void {
-	set.add(key);
-	while (set.size > MAX_TELEMETRY_CLOSED_ROOTS) {
-		const oldest = set.values().next().value;
+function trimOldest(map: Set<string> | Map<string, Set<string>>): void {
+	while (map.size > MAX_TELEMETRY_CLOSED_ROOTS) {
+		const oldest = map.keys().next().value;
 		if (oldest === undefined) break;
-		set.delete(oldest);
+		map.delete(oldest);
 	}
+}
+
+function markRootClosed(key: string): void {
+	_closedRoots.add(key);
+	trimOldest(_closedRoots);
 }
 
 /** Sync the legacy module vars with the default entry's current state. */
@@ -539,10 +543,12 @@ function evictOverflowProjectStreams(): void {
 		}
 		if (evicted === undefined) break;
 		_projectStreams.delete(evicted.canonicalKey);
-		// An owned root lost its stream to the cap: drop its later events
-		// rather than let them fall into another project's file.
-		if (evicted.owners.size > 0)
-			rememberRoot(_evictedRoots, evicted.canonicalKey);
+		// An owned root lost its stream to the cap: keep its later events out
+		// of other projects' files, and remember who may still release it.
+		if (evicted.owners.size > 0) {
+			_evictedRoots.set(evicted.canonicalKey, evicted.owners);
+			trimOldest(_evictedRoots);
+		}
 		try {
 			evicted.stream?.end();
 		} catch {
@@ -599,7 +605,15 @@ export function closeTelemetryForDirectory(
 		return;
 	}
 	const entry = _projectStreams.get(key);
-	if (entry === undefined || !entry.owners.delete(ownerToken)) {
+	if (entry === undefined) {
+		const owners = _evictedRoots.get(key);
+		if (owners?.delete(ownerToken) && owners.size === 0) {
+			_evictedRoots.delete(key);
+			markRootClosed(key);
+		}
+		return;
+	}
+	if (!entry.owners.delete(ownerToken)) {
 		return;
 	}
 	if (entry.owners.size > 0) {
@@ -608,7 +622,7 @@ export function closeTelemetryForDirectory(
 	_projectStreams.delete(key);
 	// Session mappings are kept (bounded) so late session events resolve to the
 	// closed root and are dropped.
-	rememberRoot(_closedRoots, key);
+	markRootClosed(key);
 	const stream = entry.stream;
 	entry.stream = null;
 	if (_defaultEntry === entry) {
@@ -719,13 +733,15 @@ export function initTelemetry(
 		const telemetryPath = path.join(swarmDir, 'telemetry.jsonl');
 		const stream = createWriteStream(telemetryPath, { flags: 'a' });
 
-		const owners = new Set<string>();
+		const canonicalKey = canonicalRootKey(projectDirectory);
+		// A root re-opened after eviction keeps the owners that never released it.
+		const owners = new Set(_evictedRoots.get(canonicalKey));
 		if (ownerToken !== undefined) {
 			owners.add(ownerToken);
 		}
 		const entry: TelemetryProjectStreamEntry = {
 			root: projectDirectory,
-			canonicalKey: canonicalRootKey(projectDirectory),
+			canonicalKey,
 			stream,
 			disabled: false,
 			emitCount: 0,

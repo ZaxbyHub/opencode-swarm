@@ -1,6 +1,6 @@
 /** Ownership, release and late-event routing of per-root telemetry streams. */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
 	_internals,
@@ -206,6 +206,61 @@ describe('eviction and closed-mark edge cases', () => {
 		const newest = freshDir();
 		initTelemetry(newest);
 		expect(_internals.streamForRoot(newest)).not.toBeNull();
+	});
+});
+
+describe('owned roots evicted by the cap', () => {
+	const fill = (tag: string) =>
+		Array.from({ length: 8 }, (_, i) => {
+			const dir = freshDir();
+			initTelemetry(dir, `${tag}${i}`);
+			return dir;
+		});
+
+	test('disposing the last owner silences listeners too', () => {
+		const evicted = freshDir();
+		initTelemetry(evicted, 'a');
+		initTelemetry(evicted, 'b');
+		fill('t');
+		startHeartbeatTracking();
+		closeTelemetryForDirectory(evicted, 'stranger');
+		closeTelemetryForDirectory(evicted, 'a');
+		emit('heartbeat', { sessionId: 'held', directory: evicted });
+		expect(getLastHeartbeat('held')).toBeDefined();
+		closeTelemetryForDirectory(evicted, 'b');
+		emit('heartbeat', { sessionId: 'gone', directory: evicted });
+		expect(getLastHeartbeat('gone')).toBeUndefined();
+	});
+
+	test('re-opening keeps the owners that never released it', () => {
+		const evicted = freshDir();
+		initTelemetry(evicted, 'a');
+		fill('t');
+		initTelemetry(evicted, 'b');
+		closeTelemetryForDirectory(evicted, 'b');
+		expect(_internals.streamForRoot(evicted)?.writableEnded).toBe(false);
+		closeTelemetryForDirectory(evicted, 'a');
+		expect(_internals.streamForRoot(evicted)).toBeNull();
+	});
+
+	test('events of an evicted root never rotate a file in the cwd', () => {
+		const evicted = freshDir();
+		initTelemetry(evicted, 'a');
+		fill('t');
+		const cwd = freshDir();
+		mkdirSync(join(cwd, '.swarm'));
+		const bystander = join(cwd, '.swarm', 'telemetry.jsonl');
+		writeFileSync(bystander, 'x'.repeat(11 * 1024 * 1024));
+		const previous = process.cwd();
+		process.chdir(cwd);
+		try {
+			for (let i = 0; i < 200; i++) {
+				emit('heartbeat', { sessionId: 's', directory: evicted });
+			}
+		} finally {
+			process.chdir(previous);
+		}
+		expect(existsSync(`${bystander}.1`)).toBe(false);
 	});
 });
 
