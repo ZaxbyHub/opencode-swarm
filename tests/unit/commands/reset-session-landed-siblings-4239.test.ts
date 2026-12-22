@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { handleResetSessionCommand } from '../../../src/commands/reset-session';
 import { closeProjectDb } from '../../../src/db/project-db.js';
 import { resetSwarmState } from '../../../src/state';
+import { writeRecoveryRecord } from '../../../src/turbo/lean/recovery';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 let root = '';
@@ -51,5 +52,32 @@ describe('reset-session and retained landed-cleanup directories', () => {
 		await handleResetSessionCommand(repo, [], 'ses_op');
 
 		for (const file of kept) expect(existsSync(file)).toBe(true);
+	}, 120_000);
+});
+
+describe('reset-session and recorded Lean recovery lanes', () => {
+	test('keeps a lane whose only leftover is an ignored file', async () => {
+		writeFileSync(
+			path.join(repo, '.gitignore'),
+			'.env\n.swarm/\n.swarm-worktrees/\n',
+		);
+		git('add', '.gitignore');
+		git('commit', '-m', 'ignore');
+		const lane = path.join(repo, '.swarm-worktrees', 'ses-a', 'lane-1');
+		git('worktree', 'add', '-b', 'swarm-lane/ses-a/lane-1', lane);
+		writeFileSync(path.join(lane, '.env'), 'secret\n');
+		writeRecoveryRecord(repo, {
+			laneId: 'lane-1',
+			sessionId: 'ses-a',
+			branchName: 'swarm-lane/ses-a/lane-1',
+			worktreePath: lane,
+			status: 'partial',
+			reason: 'preserved',
+		});
+
+		const output = await handleResetSessionCommand(repo, [], 'ses_op');
+
+		expect(existsSync(path.join(lane, '.env'))).toBe(true);
+		expect(output).toContain('lane-1');
 	}, 120_000);
 });

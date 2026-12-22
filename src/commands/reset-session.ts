@@ -32,6 +32,10 @@ import {
 } from '../session/snapshot-store.js';
 import { SNAPSHOT_PROJECTION_FILE } from '../session/snapshot-writer.js';
 import { swarmState } from '../state';
+import {
+	listRecoveryRecords,
+	recoveryReadErrored,
+} from '../turbo/lean/recovery';
 import { recoverStaleCoderSettlements } from '../workflow/coder-settlement.js';
 import {
 	isPathUnderSwarmWorktreeBase,
@@ -52,6 +56,14 @@ import {
 	backupSwarmStateBeforeReset,
 	type ResetBackupResult,
 } from './reset-backup';
+
+function canonicalLanePath(lanePath: string): string {
+	try {
+		return fs.realpathSync(lanePath);
+	} catch {
+		return path.resolve(lanePath);
+	}
+}
 
 /**
  * _internals DI seam for testing reset-session without spawning real git processes.
@@ -879,8 +891,19 @@ export async function handleResetSessionCommand(
 					// preserved and surfaced with the confirm token.
 					let removedCount = 0;
 					const preservedOwn: string[] = [];
+					const recordedPaths = new Set(
+						listRecoveryRecords(directory).map((record) =>
+							canonicalLanePath(record.worktreePath),
+						),
+					);
 					for (const lane of own) {
-						if (livePaths.has(lane)) {
+						// A recorded Lean lane may hold only ignored files, which
+						// non-forced git removal would delete.
+						if (
+							livePaths.has(lane) ||
+							recoveryReadErrored(directory) ||
+							recordedPaths.has(canonicalLanePath(lane))
+						) {
 							preservedOwn.push(lane);
 							continue;
 						}
@@ -900,7 +923,7 @@ export async function handleResetSessionCommand(
 					if (preservedOwn.length > 0) {
 						const scope: PurgeCandidate[] = preservedOwn.map((lane) => ({
 							path: lane,
-							reason: 'uncommitted or live-owned work',
+							reason: 'uncommitted, recorded-for-recovery or live-owned work',
 						}));
 						// Disclosure: show the operator exactly what a confirmed
 						// purge would destroy (dirty vs live is indistinguishable
