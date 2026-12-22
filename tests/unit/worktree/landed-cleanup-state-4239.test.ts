@@ -177,7 +177,7 @@ describe('landed lane state preservation (#4239)', () => {
 			const slot = path.join(storage(lane), name);
 			fs.mkdirSync(slot, { recursive: true });
 			// All in the future, so the new slot is the oldest by mtime.
-			const when = new Date(Date.now() + (index + 1) * 60_000);
+			const when = 4_102_444_800 + index * 60; // 2100-01-01, seconds
 			fs.utimesSync(slot, when, when);
 		}
 		write(storage(lane), 'operator-note/keep.txt');
