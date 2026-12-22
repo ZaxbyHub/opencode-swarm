@@ -116,7 +116,6 @@ beforeEach(() => {
 			LeanTurboRunner._internals.removeLaneProfileFromDisk,
 		attemptMergeBackFromDirty:
 			LeanTurboRunner._internals.attemptMergeBackFromDirty,
-		postMergeCleanup: LeanTurboRunner._internals.postMergeCleanup,
 		publishLeanTurboLaneScopeBinding:
 			LeanTurboRunner._internals.publishLeanTurboLaneScopeBinding,
 	};
@@ -138,9 +137,6 @@ beforeEach(() => {
 		Promise.resolve({ removed: true }),
 	) as never;
 	LeanTurboRunner._internals.removeLaneProfileFromDisk = mock(() =>
-		Promise.resolve(undefined),
-	) as never;
-	LeanTurboRunner._internals.postMergeCleanup = mock(() =>
 		Promise.resolve(undefined),
 	) as never;
 });

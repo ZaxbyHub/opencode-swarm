@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSwarmFileSync } from '../../utils/atomic-write';
+import { canonicalRootKeyFresh } from '../../utils/canonical-root';
 
 const STORE_RELATIVE_PATH = path.join(
 	'.swarm',
@@ -174,7 +175,10 @@ export type WorktreeRecoverySettlementRetirementIdentity = Pick<
 	| 'sourceBaseOid'
 	| 'sourceHeadOid'
 	| 'strategy'
->;
+> & {
+	/** Authority source heads proven to be ancestors of the landed source head. */
+	coveredSourceHeadOids?: readonly string[];
+};
 
 export type WorktreeRecoverySettlementRetirementResult =
 	| { ok: true; outcome: 'retired' | 'absent' | 'already-finalized' }
@@ -771,7 +775,7 @@ function loadJournal(directory: string): WorktreeRecoveryClaimJournal {
 	}
 	return {
 		schemaVersion: 1,
-		entries: entries.slice(-MAX_JOURNAL_ENTRIES),
+		entries: boundJournalEntries(entries),
 	};
 }
 
@@ -797,7 +801,7 @@ function currentClaimMatches(
 }
 
 function latestJournalEntriesByAuthority(
-	journal: WorktreeRecoveryClaimJournal,
+	journal: Pick<WorktreeRecoveryClaimJournal, 'entries'>,
 ): WorktreeRecoveryClaimJournalEntry[] {
 	const latest = new Map<string, WorktreeRecoveryClaimJournalEntry>();
 	for (const entry of journal.entries) {
@@ -806,15 +810,29 @@ function latestJournalEntriesByAuthority(
 	return [...latest.values()];
 }
 
+/**
+ * Bound the journal without forgetting any authority's latest entry: superseded
+ * entries are evicted oldest-first, and plain FIFO applies only if the latest
+ * entries alone exceed the bound.
+ */
+function boundJournalEntries(
+	entries: WorktreeRecoveryClaimJournalEntry[],
+): WorktreeRecoveryClaimJournalEntry[] {
+	let excess = entries.length - MAX_JOURNAL_ENTRIES;
+	if (excess <= 0) return entries;
+	const latest = new Set(latestJournalEntriesByAuthority({ entries }));
+	return entries
+		.filter((entry) => latest.has(entry) || excess-- <= 0)
+		.slice(-MAX_JOURNAL_ENTRIES);
+}
+
 function recordJournalEntry(
 	directory: string,
 	entry: WorktreeRecoveryClaimJournalEntry,
 ): WorktreeRecoveryClaimJournal {
 	const journal = loadJournal(directory);
 	journal.entries.push(entry);
-	if (journal.entries.length > MAX_JOURNAL_ENTRIES) {
-		journal.entries = journal.entries.slice(-MAX_JOURNAL_ENTRIES);
-	}
+	journal.entries = boundJournalEntries(journal.entries);
 	_internals.writeClaimJournal(journalPath(directory), journal);
 	return journal;
 }
@@ -940,16 +958,32 @@ export function scanWorktreeRecoveryAuthoritiesForRecovery(
 	return loadStoreStrict(directory);
 }
 
+/**
+ * Publication stores the dispatch's canonicalPath, which standard dispatch sets
+ * to the project root; other publishers store the lane path.
+ */
+function canonicalPathMatches(
+	storedPath: string,
+	identity: WorktreeRecoverySettlementRetirementIdentity,
+	directory: string,
+): boolean {
+	const storedKey = canonicalRootKeyFresh(storedPath);
+	return [identity.canonicalPath, directory].some(
+		(candidate) => canonicalRootKeyFresh(candidate) === storedKey,
+	);
+}
+
 function settlementRetirementIdentityMatches(
 	authority: WorktreeRecoveryAuthorityRecord,
 	identity: WorktreeRecoverySettlementRetirementIdentity,
+	directory: string,
 ): boolean {
 	const stored = authority.immutable;
 	return (
 		stored.reservationId === identity.reservationId &&
 		stored.generation === identity.generation &&
 		stored.canonicalBranch === identity.canonicalBranch &&
-		stored.canonicalPath === identity.canonicalPath &&
+		canonicalPathMatches(stored.canonicalPath, identity, directory) &&
 		stored.laneBranch === identity.laneBranch &&
 		stored.lanePath === identity.lanePath &&
 		stored.expectedPrimaryHead === identity.expectedPrimaryHead &&
@@ -962,16 +996,19 @@ function settlementRetirementIdentityMatches(
 function settlementClaimantRetirementIdentityMatches(
 	authority: WorktreeRecoveryAuthorityRecord,
 	identity: WorktreeRecoverySettlementRetirementIdentity,
+	directory: string,
 ): boolean {
 	const stored = authority.immutable;
 	return (
 		stored.reservationId === identity.reservationId &&
 		stored.generation === identity.generation &&
 		stored.canonicalBranch === identity.canonicalBranch &&
-		stored.canonicalPath === identity.canonicalPath &&
+		canonicalPathMatches(stored.canonicalPath, identity, directory) &&
 		stored.laneBranch === identity.laneBranch &&
 		stored.lanePath === identity.lanePath &&
-		stored.sourceHeadOid === identity.sourceHeadOid &&
+		(stored.sourceHeadOid === identity.sourceHeadOid ||
+			identity.coveredSourceHeadOids?.includes(stored.sourceHeadOid) ===
+				true) &&
 		stored.strategy === identity.strategy
 	);
 }
@@ -1075,7 +1112,11 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 				if (
 					!identity ||
 					preservedForTask.some((authority) =>
-						settlementClaimantRetirementIdentityMatches(authority, identity!),
+						settlementClaimantRetirementIdentityMatches(
+							authority,
+							identity!,
+							directory,
+						),
 					)
 				) {
 					return { ok: false, code: 'uncertain_store' };
@@ -1104,8 +1145,16 @@ export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
 					!((sameClaimant.includes(authority) ||
 						sameReleasedClaimant.includes(authority)) &&
 					authority.immutable.originalCallID !== selector.originalCallID
-						? settlementClaimantRetirementIdentityMatches(authority, identity!)
-						: settlementRetirementIdentityMatches(authority, identity!)),
+						? settlementClaimantRetirementIdentityMatches(
+								authority,
+								identity!,
+								directory,
+							)
+						: settlementRetirementIdentityMatches(
+								authority,
+								identity!,
+								directory,
+							)),
 			)
 		) {
 			return { ok: false, code: 'identity_mismatch' };

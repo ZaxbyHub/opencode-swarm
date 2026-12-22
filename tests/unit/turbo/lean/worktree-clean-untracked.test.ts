@@ -162,8 +162,24 @@ describe('cleanUntrackedFiles', () => {
 		// Actual clean should NOT have been called
 		expect(callCount).toBe(1);
 	});
-});
 
-// ---------------------------------------------------------------------------
-// assertCleanWorkingTree
-// ---------------------------------------------------------------------------
+	test('refuses to clean when a dry-run line is not a "Would remove" line', async () => {
+		let callCount = 0;
+		_internals.bunSpawn = () => {
+			callCount++;
+			return mockProc(
+				0,
+				'Would remove dist/bundle.js\nWould skip repository vendor/x\n',
+				'',
+			);
+		};
+
+		const result = await cleanUntrackedFiles(fakePath);
+
+		expect(result).toEqual({
+			cleaned: false,
+			error: 'git clean dry run returned malformed output; refusing to clean',
+		});
+		expect(callCount).toBe(1);
+	});
+});

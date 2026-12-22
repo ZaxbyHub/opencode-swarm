@@ -15,6 +15,7 @@
  * - If lock acquisition fails for a lane, the lane is marked 'blocked'
  * - If dispatch fails, locks for that lane are released and lane is marked 'failed'
  */
+import * as path from 'node:path';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import { getSwarmAgents, resolveFallbackModel } from '../../agents/index';
 import { DEFAULT_LEAN_TURBO_CONFIG } from '../../config/constants';
@@ -52,7 +53,12 @@ import {
 	type ModelOverride,
 } from '../../utils/model-dispatch-fallback';
 import { isQuotaError } from '../../utils/provider-error-classification';
-import { removeLandedWorktree } from '../../worktree/core';
+import {
+	makeWorktreeBranchName,
+	removeLandedWorktree,
+	resolveWorktreeBaseDir,
+	shortenWorktreePath,
+} from '../../worktree/core';
 import type { LaneEvidence, PhaseEvidence } from './evidence';
 import { writeLaneEvidence, writePhaseEvidence } from './evidence';
 import { publishLeanTurboLaneScopeBinding } from './lane-scope';
@@ -60,7 +66,6 @@ import {
 	attemptMergeBackFromDirty,
 	getMergeStrategy,
 	mergeLaneBranch,
-	postMergeCleanup,
 	startupOrphanRecovery,
 } from './merge-back';
 import type { LeanTurboLanePlan } from './planner';
@@ -68,6 +73,7 @@ import { planLeanTurboLanes } from './planner';
 import {
 	clearRecoveryRecord,
 	listRecoveryRecords,
+	recoveryReadErrored,
 	writeRecoveryRecord,
 } from './recovery';
 import type { LeanTurboDegradedTask, LeanTurboLane } from './state';
@@ -466,7 +472,6 @@ export class LeanTurboRunner {
 		removeWorktree: typeof removeLeanWorktree;
 		removeLaneProfileFromDisk: typeof removeLaneProfileFromDiskReal;
 		mergeLaneBranch: typeof mergeLaneBranch;
-		postMergeCleanup: typeof postMergeCleanup;
 		attemptMergeBackFromDirty: typeof attemptMergeBackFromDirty;
 		startupOrphanRecovery: typeof startupOrphanRecovery;
 		getMergeStrategy: typeof getMergeStrategy;
@@ -493,7 +498,6 @@ export class LeanTurboRunner {
 		removeWorktree: removeLeanWorktree,
 		removeLaneProfileFromDisk: removeLaneProfileFromDiskReal,
 		mergeLaneBranch,
-		postMergeCleanup,
 		attemptMergeBackFromDirty,
 		startupOrphanRecovery,
 		getMergeStrategy,
@@ -660,7 +664,13 @@ export class LeanTurboRunner {
 			await LeanTurboRunner._internals.startupOrphanRecovery(this._directory, [
 				this._sessionID,
 			]);
+		}
 
+		// Retry cleanup of already-landed lanes before anything is provisioned:
+		// lane ids restart every phase, so a later lane can reuse the branch/path.
+		await this._settleLandedCleanupDebt(leanConfig.worktree_dir);
+
+		if (leanConfig.worktree_isolation) {
 			// DD-2: Assert clean working tree before provisioning worktrees.
 			// If dirty, degrade ALL lanes to shared-directory execution for this phase.
 			try {
@@ -1485,47 +1495,65 @@ export class LeanTurboRunner {
 		let worktreeDirectory: string | undefined;
 		if (leanConfig.worktree_isolation) {
 			let provisionError: string | undefined;
-			try {
-				const provisionResult =
-					await LeanTurboRunner._internals.provisionWorktree(
-						this._directory,
-						lane.laneId,
-						this._sessionID,
-						leanConfig,
-					);
-				if ('worktreePath' in provisionResult) {
-					worktreeDirectory = provisionResult.worktreePath;
-					// Track in state and persist to durable storage
-					if (laneInState) {
-						laneInState.worktreePath = provisionResult.worktreePath;
-						laneInState.branchName = provisionResult.branchName;
-					}
-					await this._persistLaneWorktreeFields(
-						lane.laneId,
-						provisionResult.worktreePath,
-						provisionResult.branchName,
-					);
-					// Issue #2527 F3: durable owner record whose lifetime is
-					// the lane's, not the five-minute lock TTL.
-					recordLiveLaneOwner(this._directory, {
-						lanePath: provisionResult.worktreePath,
-						branchName: provisionResult.branchName,
-						sessionId: this._sessionID,
-						taskId: lane.laneId,
-					});
-				} else {
-					provisionError = provisionResult.error;
-				}
-			} catch (provisionErr) {
+			// A preserved lane on this branch/path must not reach provisioning,
+			// which would force-remove a "clean" checkout with ignored files.
+			const preserved = this._findPreservedLane(
+				lane.laneId,
+				leanConfig.worktree_dir,
+			);
+			if (recoveryReadErrored(this._directory)) {
+				// An unreadable record cannot be matched to a lane, so none is safe.
 				provisionError =
-					provisionErr instanceof Error
-						? provisionErr.message
-						: String(provisionErr);
+					'a recovery record in .swarm/recovery/ is unreadable, so no lane can be proven unpreserved. Repair or remove that file, then run the phase again.';
+			} else if (preserved) {
+				provisionError = `a recovery record still preserves this lane (worktree=${preserved.worktreePath}; branch=${preserved.branchName ?? '(unknown)'}). Recover its work, remove that worktree and branch, then delete .swarm/recovery/${preserved.sessionId}-${preserved.laneId}.json. Recorded reason: ${preserved.reason}`;
+			} else {
+				try {
+					const provisionResult =
+						await LeanTurboRunner._internals.provisionWorktree(
+							this._directory,
+							lane.laneId,
+							this._sessionID,
+							leanConfig,
+						);
+					if ('worktreePath' in provisionResult) {
+						worktreeDirectory = provisionResult.worktreePath;
+						// Track in state and persist to durable storage
+						if (laneInState) {
+							laneInState.worktreePath = provisionResult.worktreePath;
+							laneInState.branchName = provisionResult.branchName;
+						}
+						await this._persistLaneWorktreeFields(
+							lane.laneId,
+							provisionResult.worktreePath,
+							provisionResult.branchName,
+						);
+						// Issue #2527 F3: durable owner record whose lifetime is
+						// the lane's, not the five-minute lock TTL.
+						recordLiveLaneOwner(this._directory, {
+							lanePath: provisionResult.worktreePath,
+							branchName: provisionResult.branchName,
+							sessionId: this._sessionID,
+							taskId: lane.laneId,
+						});
+					} else {
+						provisionError = provisionResult.error;
+					}
+				} catch (provisionErr) {
+					provisionError =
+						provisionErr instanceof Error
+							? provisionErr.message
+							: String(provisionErr);
+				}
 			}
 
 			// Retry once for transient errors, fail immediately for permanent ones
 			if (provisionError) {
-				if (isTransientProvisionError(provisionError)) {
+				if (
+					!preserved &&
+					!recoveryReadErrored(this._directory) &&
+					isTransientProvisionError(provisionError)
+				) {
 					log(
 						`[lean-turbo] worktree provision failed for lane ${lane.laneId}: ${provisionError} — retrying once...`,
 					);
@@ -1838,8 +1866,8 @@ export class LeanTurboRunner {
 	 *
 	 * Wraps `writeRecoveryRecord` (best-effort, non-fatal) with this session's
 	 * id and portable human recovery guidance. Called from every failure branch of
-	 * `_sequentialWorktreeCleanup`. Records are auto-cleared on successful
-	 * merge-back so they exist only while a lane is preserved.
+	 * `_sequentialWorktreeCleanup`. While a record exists its lane is not
+	 * reprovisioned; only landed-cleanup debt is retried (and cleared) by code.
 	 */
 	private _persistRecovery(info: MergeBackFailureInfo): void {
 		writeRecoveryRecord(this._directory, {
@@ -1914,13 +1942,70 @@ export class LeanTurboRunner {
 	}
 
 	/**
+	 * Retry strict cleanup for every landed-but-not-removed lane, from any
+	 * session, using the record's own branch, path and tip. A refusal keeps the
+	 * record (with the latest error) so the lane stays preserved.
+	 */
+	private async _settleLandedCleanupDebt(
+		worktreeDir: string | undefined,
+	): Promise<void> {
+		for (const record of listRecoveryRecords(this._directory)) {
+			if (
+				!record.branchName ||
+				!record.reason.startsWith(LANDED_CLEANUP_PENDING_PREFIX)
+			) {
+				continue;
+			}
+			const expectedTip = getLandedCleanupExpectedTip(record.reason);
+			const error = await this._removeLandedWorktree(
+				record.worktreePath,
+				record.branchName,
+				expectedTip,
+				worktreeDir,
+			);
+			if (!error) {
+				clearRecoveryRecord(this._directory, record.laneId, record.sessionId);
+				continue;
+			}
+			writeRecoveryRecord(this._directory, {
+				...record,
+				reason: `${LANDED_CLEANUP_PENDING_PREFIX}${expectedTip ?? 'unknown'} cleanup failed: ${error}`,
+			});
+			criticalWarn(
+				`[lean-turbo] landed lane ${record.laneId} of session ${record.sessionId} is still awaiting cleanup: ${error}. Worktree=${record.worktreePath}; branch=${record.branchName}.`,
+			);
+		}
+	}
+
+	/** Recovery record holding the branch or path this lane would provision. */
+	private _findPreservedLane(laneId: string, worktreeDir: string | undefined) {
+		const branchName = makeWorktreeBranchName(this._sessionID, laneId, {
+			purpose: 'lane',
+			branchStyle: 'legacy-lane',
+		});
+		const paths = [
+			path.resolve(
+				resolveWorktreeBaseDir(this._directory, worktreeDir),
+				this._sessionID,
+				laneId,
+			),
+			shortenWorktreePath(this._directory, this._sessionID, laneId),
+		];
+		return listRecoveryRecords(this._directory).find(
+			(record) =>
+				record.branchName === branchName ||
+				paths.includes(path.resolve(record.worktreePath)),
+		);
+	}
+
+	/**
 	 * Sequential worktree cleanup for completed and failed worktree lanes.
 	 *
 	 * Runs AFTER all lanes have been dispatched and completed via Promise.all.
 	 * Each worktree lane is processed one at a time, preventing concurrent
 	 * git merge/rebase/cherry-pick from corrupting the shared .git index.
 	 *
-	 * - **Success lanes**: mergeLaneBranch → removeWorktree → postMergeCleanup
+	 * - **Success lanes**: attemptMergeBackFromDirty → strict landed removal
 	 * - **Success lanes with merge failure**: log warning, keep worktree, update lane result
 	 * - **Failed lanes**: attemptMergeBackFromDirty → removeWorktree
 	 *
@@ -1935,52 +2020,6 @@ export class LeanTurboRunner {
 		for (const lr of laneResults) {
 			const laneInState = this._laneStatuses.get(lr.laneId);
 			if (!laneInState?.worktreePath) continue;
-
-			const landedCleanupDebt = listRecoveryRecords(this._directory).find(
-				(record) =>
-					record.laneId === lr.laneId &&
-					record.branchName === laneInState.branchName &&
-					record.worktreePath === laneInState.worktreePath &&
-					record.reason.startsWith(LANDED_CLEANUP_PENDING_PREFIX),
-			);
-			if (landedCleanupDebt && laneInState.branchName) {
-				const expectedTip = getLandedCleanupExpectedTip(
-					landedCleanupDebt.reason,
-				);
-				const removalError = await this._removeLandedWorktree(
-					laneInState.worktreePath,
-					laneInState.branchName,
-					expectedTip,
-					leanConfig.worktree_dir,
-				);
-				if (removalError) {
-					mergeBackFailures.push(
-						await this._recordLandedCleanupFailure(
-							lr,
-							laneInState,
-							laneInState.worktreePath,
-							expectedTip,
-							removalError,
-						),
-					);
-					if (landedCleanupDebt.sessionId !== this._sessionID) {
-						clearRecoveryRecord(
-							this._directory,
-							lr.laneId,
-							landedCleanupDebt.sessionId,
-						);
-					}
-				} else {
-					clearRecoveryRecord(
-						this._directory,
-						lr.laneId,
-						landedCleanupDebt.sessionId,
-					);
-				}
-				// The source merge was already verified on an earlier attempt. Retry
-				// cleanup only; never invoke the merge helper a second time.
-				continue;
-			}
 
 			if (lr.status === 'completed') {
 				// Success path: commit dirty lane work, clean untracked files, then
@@ -2037,9 +2076,6 @@ export class LeanTurboRunner {
 							continue;
 						}
 
-						// Retire prior recovery only after the landed checkout and its
-						// proven branch ref have both been cleaned successfully.
-						clearRecoveryRecord(this._directory, lr.laneId, this._sessionID);
 						// The landed-worktree removal is complete; skip generic cleanup.
 						continue;
 					} else if (

@@ -19,10 +19,15 @@ import {
 	buildSwarmBranchName,
 	matchSwarmLaneBranch,
 } from '../config/swarm-branch';
+import { closeProjectDb } from '../db/project-db';
+import { LOCK_TIMEOUT_MS } from '../parallel/file-locks';
 import { clearLiveLaneOwner } from '../parallel/lane-owners';
 import { advisoryWarn } from '../services/warning-buffer';
 import { log } from '../utils';
-import { renameSyncWithRetry } from '../utils/atomic-write';
+import {
+	renameSyncWithRetry,
+	unlinkSyncWithRetry,
+} from '../utils/atomic-write';
 import { bunSpawn, collectGarbageBestEffort } from '../utils/bun-compat';
 import { canonicalExistingFilesystemPath } from '../utils/filesystem-identity';
 import { resolveGitExecutable } from '../utils/git-executable.js';
@@ -109,6 +114,16 @@ export const _internals: {
 	/** Test seam for removeWorktree — allows tests to intercept worktree removal calls. */
 	removeWorktree: typeof removeWorktree;
 	preserveLandedSwarmState: typeof preserveLandedSwarmState;
+	/** Test seam: rename of lane `.swarm` into its preservation slot (EXDEV). */
+	renameLaneState: (
+		sourcePath: string,
+		destinationPath: string,
+		beforeAttempt: () => void,
+	) => void;
+	/** Test seam: release the lane's project DB handle before moving `.swarm`. */
+	closeProjectDb: typeof closeProjectDb;
+	/** Test seam for checked, non-recursive directory removal. */
+	rmdirSync: (directoryPath: string) => void;
 	/** Test seam for atomically moving a landed worktree into checked cleanup staging. */
 	renameLandedWorktreePath: (
 		sourcePath: string,
@@ -182,6 +197,10 @@ export const _internals: {
 	},
 	removeWorktree,
 	preserveLandedSwarmState,
+	renameLaneState: (sourcePath, destinationPath, beforeAttempt) =>
+		renameSyncWithRetry(sourcePath, destinationPath, undefined, beforeAttempt),
+	closeProjectDb,
+	rmdirSync: (directoryPath) => fs.rmdirSync(directoryPath),
 	renameLandedWorktreePath: (sourcePath, destinationPath) =>
 		renameSyncWithRetry(sourcePath, destinationPath),
 };
@@ -1144,6 +1163,7 @@ interface LandedWorktreeRecord {
 	path: string;
 	head?: string;
 	branch?: string;
+	locked?: boolean;
 }
 
 interface LandedDisposableFile {
@@ -1191,11 +1211,240 @@ function matchesLandedStateManifest(
 	}
 }
 
+/** Newest preservation slots kept under `.swarm/landed-lane-state/`. */
+export const LANDED_STATE_SLOT_RETENTION = 20;
+/** Distinct `state`, `state-2` .. `state-N` directories one slot may hold. */
+const LANDED_STATE_VARIANT_LIMIT = 20;
+const LANDED_STATE_COPY_ENTRY_LIMIT = 50_000;
+const LANDED_STATE_COPY_BYTE_LIMIT = 1024 * 1024 * 1024;
+const LANDED_LANE_LOCK_ENTRY_LIMIT = 1000;
+const LANDED_LANE_LOCK_MAX_BYTES = 64 * 1024;
+
+const LANDED_RMDIR_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
+
+/** Non-recursive rmdir with the same bounded Windows-lock retry as unlink. */
+function rmdirLandedWithRetry(directoryPath: string): void {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			_internals.rmdirSync(directoryPath);
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException)?.code;
+			if (
+				(code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') ||
+				attempt >= LANDED_RMDIR_RETRY_DELAYS_MS.length
+			) {
+				throw error;
+			}
+			Atomics.wait(
+				new Int32Array(new SharedArrayBuffer(4)),
+				0,
+				0,
+				LANDED_RMDIR_RETRY_DELAYS_MS[attempt],
+			);
+		}
+	}
+}
+
+function isLandedLockOwnerAlive(pid: unknown): boolean | undefined {
+	if (!Number.isSafeInteger(pid) || (pid as number) <= 0) return undefined;
+	try {
+		process.kill(pid as number, 0);
+		return true;
+	} catch (error) {
+		// Same rule as parallel/file-locks: only ESRCH proves the owner dead.
+		return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+	}
+}
+
+/**
+ * True when a `.swarm/locks` entry no longer protects anything, following
+ * `parallel/file-locks.ts`: a live owner pid always blocks; a provably dead
+ * owner, an expired lane sidecar, or an ownerless artifact past the lock TTL
+ * does not. Unrecognized entries always block.
+ */
+function isStaleLandedLaneLock(locks: string, name: string): boolean {
+	const entry = path.join(locks, name);
+	const stat = fs.lstatSync(entry);
+	if (stat.isSymbolicLink()) return false;
+	const aged = Date.now() - stat.mtimeMs > LOCK_TIMEOUT_MS;
+	if (stat.isDirectory()) return name.endsWith('.lock') && aged;
+	if (!stat.isFile() || stat.size > LANDED_LANE_LOCK_MAX_BYTES) return false;
+	let payload: {
+		ownerPid?: unknown;
+		breakerPid?: unknown;
+		expiresAt?: unknown;
+	} = {};
+	try {
+		payload = JSON.parse(fs.readFileSync(entry, 'utf8')) ?? {};
+	} catch {
+		// Torn or foreign bytes: ownerless, so only the TTL can retire it.
+	}
+	if (name.endsWith('.breaking') || name.includes('.take.')) {
+		const alive = isLandedLockOwnerAlive(payload.breakerPid);
+		return alive === undefined ? aged : !alive;
+	}
+	if (name.endsWith('.lck')) {
+		const alive = isLandedLockOwnerAlive(payload.ownerPid);
+		return alive === undefined ? aged : !alive;
+	}
+	if (name.endsWith('.meta')) {
+		if (
+			typeof payload.expiresAt === 'number' &&
+			payload.expiresAt < Date.now()
+		) {
+			return true;
+		}
+		return isLandedLockOwnerAlive(payload.ownerPid) === false;
+	}
+	if (name.endsWith('.lock')) {
+		return aged && !landedDirectStat(`${entry}.lock`);
+	}
+	return false;
+}
+
+function assertLandedLaneLocksReleased(source: string): void {
+	const locks = path.join(source, 'locks');
+	const locksStat = landedDirectStat(locks);
+	if (!locksStat) return;
+	if (locksStat.isSymbolicLink() || !locksStat.isDirectory()) {
+		throw new Error(`lane lock path is not a direct directory: ${locks}`);
+	}
+	const directory = fs.opendirSync(locks);
+	try {
+		let seen = 0;
+		for (
+			let entry = directory.readSync();
+			entry !== null;
+			entry = directory.readSync()
+		) {
+			if (
+				++seen > LANDED_LANE_LOCK_ENTRY_LIMIT ||
+				!isStaleLandedLaneLock(locks, entry.name)
+			) {
+				throw new Error(
+					`lane lock directory is occupied and must be preserved in place: ${locks}`,
+				);
+			}
+		}
+	} finally {
+		directory.closeSync();
+	}
+}
+
+function hashLandedFile(filePath: string): string {
+	const hash = createHash('sha256');
+	const buffer = Buffer.alloc(64 * 1024);
+	const fd = fs.openSync(filePath, 'r');
+	try {
+		for (;;) {
+			const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+			if (read === 0) break;
+			hash.update(buffer.subarray(0, read));
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	return hash.digest('hex');
+}
+
+/**
+ * Cross-device fallback: copy lane state without following links into a
+ * temporary sibling inside the slot, verify it, publish it with a rename, and
+ * only then remove exactly the source entries that were copied.
+ */
+function copyLandedStateAcrossDevices(
+	source: string,
+	slot: string,
+	destination: string,
+): void {
+	const staging = path.join(slot, `state.tmp-${randomUUID()}`);
+	const copied: Array<{ from: string; stat: fs.Stats }> = [];
+	const directories: string[] = [];
+	let entries = 0;
+	let bytes = 0;
+	const copy = (from: string, to: string): void => {
+		const stat = fs.lstatSync(from);
+		bytes += stat.isFile() ? stat.size : 0;
+		if (
+			++entries > LANDED_STATE_COPY_ENTRY_LIMIT ||
+			bytes > LANDED_STATE_COPY_BYTE_LIMIT
+		) {
+			throw new Error('lane state exceeds the cross-device copy limit');
+		}
+		if (stat.isSymbolicLink()) {
+			fs.symlinkSync(fs.readlinkSync(from), to);
+		} else if (stat.isDirectory()) {
+			fs.mkdirSync(to);
+			directories.push(from);
+			for (const name of fs.readdirSync(from)) {
+				copy(path.join(from, name), path.join(to, name));
+			}
+			return;
+		} else if (stat.isFile()) {
+			fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+			if (hashLandedFile(from) !== hashLandedFile(to)) {
+				throw new Error(`lane state copy verification failed: ${from}`);
+			}
+		} else {
+			throw new Error(`lane state holds a special file: ${from}`);
+		}
+		copied.push({ from, stat });
+	};
+	try {
+		copy(source, staging);
+		renameSyncWithRetry(staging, destination);
+	} catch (error) {
+		// Only our own partial copy is removed; the source is untouched.
+		fs.rmSync(staging, { recursive: true, force: true });
+		throw error;
+	}
+	for (const file of copied) {
+		if (!sameLandedFileStat(file.stat, fs.lstatSync(file.from))) {
+			throw new Error(
+				`lane state changed during cross-device preservation; both trees are retained: ${source}; ${destination}`,
+			);
+		}
+		unlinkSyncWithRetry(file.from);
+	}
+	// `directories` is parent-first, so reverse order is deepest-first.
+	for (const directory of directories.reverse()) {
+		rmdirLandedWithRetry(directory);
+	}
+}
+
+/** Keep the newest slots by modification time; never the one just written. */
+function pruneLandedStateSlots(storageRoot: string, currentSlot: string): void {
+	try {
+		const others = fs
+			.readdirSync(storageRoot, { withFileTypes: true })
+			.filter(
+				(entry) =>
+					entry.isDirectory() &&
+					entry.name !== currentSlot &&
+					/^[0-9a-f]{64}$/.test(entry.name),
+			)
+			.map((entry) => {
+				const slot = path.join(storageRoot, entry.name);
+				return { slot, mtimeMs: fs.lstatSync(slot).mtimeMs };
+			})
+			.sort((left, right) => right.mtimeMs - left.mtimeMs);
+		for (const stale of others.slice(LANDED_STATE_SLOT_RETENTION - 1)) {
+			// rmSync unlinks symlinks inside the slot without following them.
+			fs.rmSync(stale.slot, { recursive: true, force: true });
+		}
+	} catch (error) {
+		log(
+			`[swarm] landed lane state retention skipped: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}
+
 /**
  * Move the entire ignored lane state out of Git's removal target. A stable slot
  * and exact manifest make an interrupted move recoverable without scanning or
  * guessing which artifact belongs to this worktree. The lifecycle lock protects
- * in-process retries; exclusive creation protects an already occupied slot.
+ * in-process retries; a preserved `state` directory is never overwritten.
  */
 function preserveLandedSwarmState(
 	projectRoot: string,
@@ -1224,7 +1473,6 @@ function preserveLandedSwarmState(
 	});
 	const slotName = createHash('sha256').update(identity).digest('hex');
 	const slot = path.join(storageRoot, slotName);
-	const destination = path.join(slot, 'state');
 	const manifestPath = path.join(slot, 'manifest.json');
 	const manifest = Buffer.from(
 		`${JSON.stringify({ schema: 1, status: 'PREPARED', identity })}\n`,
@@ -1243,61 +1491,67 @@ function preserveLandedSwarmState(
 			'lane .swarm is not a direct directory and must be preserved in place',
 		);
 	}
-	if (sourceStat) {
-		const locks = path.join(source, 'locks');
-		const locksStat = landedDirectStat(locks);
-		if (locksStat) {
-			if (locksStat.isSymbolicLink() || !locksStat.isDirectory()) {
-				throw new Error(`lane lock path is not a direct directory: ${locks}`);
-			}
-			const directory = fs.opendirSync(locks);
-			try {
-				if (directory.readSync() !== null) {
-					throw new Error(
-						`lane lock directory is occupied and must be preserved in place: ${locks}`,
-					);
-				}
-			} finally {
-				directory.closeSync();
-			}
-		}
-	}
+	if (sourceStat) assertLandedLaneLocksReleased(source);
 	const slotStat = landedDirectStat(slot);
 	if (!sourceStat && !slotStat) return;
 	if (!landedDirectStat(projectState)) fs.mkdirSync(projectState);
 	requireLandedDirectDirectory(projectState);
 	if (!landedDirectStat(storageRoot)) fs.mkdirSync(storageRoot);
 	requireLandedDirectDirectory(storageRoot);
-	if (!slotStat) {
-		fs.mkdirSync(slot);
-		fs.writeFileSync(manifestPath, manifest, { flag: 'wx' });
-	} else {
-		requireLandedDirectDirectory(slot);
-		if (!matchesLandedStateManifest(manifestPath, manifest)) {
+	if (!slotStat) fs.mkdirSync(slot);
+	requireLandedDirectDirectory(slot);
+
+	const variants = Array.from(
+		{ length: LANDED_STATE_VARIANT_LIMIT },
+		(_, index) => path.join(slot, index === 0 ? 'state' : `state-${index + 1}`),
+	);
+	const preserved = variants.filter((candidate) => {
+		const stat = landedDirectStat(candidate);
+		if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
 			throw new Error(
 				`lane state preservation slot cannot be reconciled: ${slot}`,
 			);
 		}
-	}
-	const destinationStat = landedDirectStat(destination);
-	if (destinationStat) {
+		return stat !== undefined;
+	});
+	if (!matchesLandedStateManifest(manifestPath, manifest)) {
+		// A crash can leave no manifest, or a truncated one. Anything else is
+		// foreign content and is left for the operator.
+		const current = landedDirectStat(manifestPath);
 		if (
-			sourceStat ||
-			destinationStat.isSymbolicLink() ||
-			!destinationStat.isDirectory()
+			current &&
+			(!current.isFile() ||
+				current.size >= manifest.length ||
+				!manifest
+					.subarray(0, current.size)
+					.equals(fs.readFileSync(manifestPath)))
 		) {
 			throw new Error(
-				`lane state preservation collision; both paths are retained: ${source}; ${destination}`,
+				`lane state preservation slot cannot be reconciled: ${slot}`,
 			);
 		}
-		return;
+		if (!sourceStat && preserved.length === 0) return;
+		const pending = path.join(slot, `manifest.json.tmp-${randomUUID()}`);
+		fs.writeFileSync(pending, manifest, { flag: 'wx' });
+		renameSyncWithRetry(pending, manifestPath);
 	}
 	if (!sourceStat) {
+		if (preserved.length > 0) return;
 		throw new Error(
-			`lane state preservation source and destination are absent: ${source}; ${destination}`,
+			`lane state preservation source and destination are absent: ${source}; ${variants[0]}`,
 		);
 	}
-	renameSyncWithRetry(source, destination, undefined, () => {
+	const destination = variants.find(
+		(candidate) => !preserved.includes(candidate),
+	);
+	if (!destination) {
+		throw new Error(
+			`lane state preservation slot has no free state directory: ${source}; ${slot}`,
+		);
+	}
+	// An open SQLite handle blocks the directory rename on Windows.
+	_internals.closeProjectDb(worktreeRoot);
+	const beforeAttempt = (): void => {
 		requireLandedDirectDirectory(projectState);
 		requireLandedDirectDirectory(storageRoot);
 		requireLandedDirectDirectory(slot);
@@ -1307,8 +1561,16 @@ function preserveLandedSwarmState(
 				`lane state preservation destination appeared: ${destination}`,
 			);
 		}
-	});
+	};
+	try {
+		_internals.renameLaneState(source, destination, beforeAttempt);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
+		beforeAttempt();
+		copyLandedStateAcrossDevices(source, slot, destination);
+	}
 	requireLandedDirectDirectory(destination);
+	pruneLandedStateSlots(storageRoot, slotName);
 }
 
 interface LandedTreeFile {
@@ -1430,6 +1692,8 @@ function parseLandedWorktreeList(output: string): LandedWorktreeRecord[] {
 			current.head = line.slice('HEAD '.length).toLowerCase();
 		} else if (line.startsWith('branch ')) {
 			current.branch = line.slice('branch '.length);
+		} else if (line === 'locked' || line.startsWith('locked ')) {
+			current.locked = true;
 		}
 	}
 	finish();
@@ -1479,6 +1743,26 @@ const LANDED_WORKTREE_PATH_LIMIT = 5000;
 // separately bounded while leaving the smaller untracked-file safety cap intact.
 // `git ls-files` output remains capped by LANDED_GIT_STDOUT_LIMIT_BYTES.
 const LANDED_TRACKED_TREE_PATH_LIMIT = 50_000;
+// Ignored dependency/cache trees are walked directly and do not count against
+// LANDED_WORKTREE_PATH_LIMIT; this bounds that walk.
+const LANDED_DISPOSABLE_TREE_ENTRY_LIMIT = 500_000;
+/** Directory names whose git-ignored contents are reproducible. */
+const LANDED_DEPENDENCY_TREE_NAMES: ReadonlySet<string> = new Set([
+	'node_modules',
+	'__pycache__',
+	'.venv',
+	'venv',
+	'target',
+	'.next',
+	'.pytest_cache',
+	'.mypy_cache',
+	'.ruff_cache',
+	'.gradle',
+]);
+/** Name prefix of the stage, cleanup and escrow siblings of a landed lane. */
+export const LANDED_CLEANUP_SIBLING_PREFIX = '.swarm-landed-';
+/** Retained siblings per directory before further cleanup refuses. */
+export const LANDED_CLEANUP_SIBLING_LIMIT = 20;
 
 async function readLandedGitStreamBounded(
 	stream: ReadableStream<Uint8Array>,
@@ -1661,6 +1945,7 @@ function parseLandedNulPaths(
 	output: string,
 	pathLimit = LANDED_WORKTREE_PATH_LIMIT,
 	kind = 'untracked',
+	allowDirectories = false,
 ): string[] {
 	if (output.length === 0) return [];
 	if (!output.endsWith('\u0000')) {
@@ -1673,7 +1958,7 @@ function parseLandedNulPaths(
 		);
 	}
 	for (const entry of entries) {
-		if (!entry || entry.endsWith('/')) {
+		if (!entry || (!allowDirectories && entry.endsWith('/'))) {
 			throw new Error(
 				'Git returned an empty path or an ignored directory instead of a file inventory',
 			);
@@ -1682,30 +1967,96 @@ function parseLandedNulPaths(
 	return entries;
 }
 
-function isLandedPathDisposable(relativePath: string): boolean {
-	if (isCredentialLikeLandedPath(relativePath)) return false;
-	// The original lane state has already moved. Any .swarm path seen by
-	// inventory now belongs to a late writer and must stay in the checkout.
-	// Only these exact repository-root output directories are recognized as
-	// generated. A suffix match such as src/debug.log is user work and stays.
-	return ['dist', 'build', '.turbo', 'coverage', 'node_modules/.cache'].some(
-		(root) => relativePath === root || relativePath.startsWith(`${root}/`),
+/**
+ * Narrow secret-file test used inside dependency trees, where package and
+ * module names such as `js-tokens` or `tokenize.js` are not credentials.
+ */
+function isSecretDependencyFileName(name: string): boolean {
+	const lower = name.toLowerCase();
+	if (lower === 'cacert.pem') return false; // public CA bundle (certifi, pip)
+	return (
+		lower === '.env' ||
+		lower.startsWith('.env.') ||
+		lower === '.netrc' ||
+		/^(?:id_rsa|id_ed25519)(?:\.pub)?$/.test(lower) ||
+		/^(?:credentials?|secrets?|tokens?)(?:\.(?:json|ya?ml|toml|ini|txt))?$/.test(
+			lower,
+		) ||
+		/\.(?:pem|key|p12|pfx)$/.test(lower)
 	);
 }
 
-function getLandedDisposableFile(
-	worktreeRoot: string,
+/**
+ * Index of the dependency/cache directory segment in a path, or -1. A directory
+ * that holds tracked files is source (e.g. `src/target/`), not a generated tree.
+ */
+function landedDependencyTreeIndex(
+	segments: readonly string[],
+	finalIsLink: boolean,
+	trackedDirectories: ReadonlySet<string>,
+): number {
+	const limit = finalIsLink ? segments.length : segments.length - 1;
+	for (let index = 0; index < limit; index++) {
+		if (
+			LANDED_DEPENDENCY_TREE_NAMES.has(segments[index]) &&
+			!trackedDirectories.has(segments.slice(0, index + 1).join('/'))
+		) {
+			return index;
+		}
+	}
+	return -1;
+}
+
+/**
+ * Applies only to paths from the git-ignored inventory. A non-ignored untracked
+ * path is never disposable.
+ */
+function isLandedPathDisposable(
 	relativePath: string,
-): LandedDisposableFile {
-	const normalized = normalizeLandedRelativePath(relativePath);
-	if (!isLandedPathDisposable(normalized)) {
-		throw new Error(
-			`untracked source or credential must be preserved: ${normalized}`,
+	isLink: boolean,
+	trackedDirectories: ReadonlySet<string>,
+): boolean {
+	const segments = relativePath.split('/');
+	// The original lane state has already moved. Any .swarm path seen by
+	// inventory now belongs to a late writer and must stay in the checkout.
+	if (segments[0] === '.swarm' || segments.includes('.git')) return false;
+	const tree = landedDependencyTreeIndex(segments, isLink, trackedDirectories);
+	if (tree >= 0) {
+		return (
+			!isCredentialLikeLandedPath(segments.slice(0, tree).join('/')) &&
+			!isSecretDependencyFileName(segments[segments.length - 1])
 		);
 	}
-	const segments = normalized.split('/');
+	// Only these exact repository-root output directories are recognized as
+	// generated. A suffix match such as src/debug.log is user work and stays.
+	return (
+		!isLink &&
+		!isCredentialLikeLandedPath(relativePath) &&
+		segments.length > 1 &&
+		['dist', 'build', '.turbo', 'coverage'].includes(segments[0]) &&
+		!trackedDirectories.has(segments[0])
+	);
+}
+
+function isLandedInDependencyTree(
+	file: LandedDisposableFile,
+	trackedDirectories: ReadonlySet<string>,
+): boolean {
+	return (
+		landedDependencyTreeIndex(
+			file.relativePath.split('/'),
+			file.stat.isSymbolicLink(),
+			trackedDirectories,
+		) >= 0
+	);
+}
+
+function requireLandedDirectParents(
+	worktreeRoot: string,
+	normalized: string,
+): void {
 	let parent = worktreeRoot;
-	for (const segment of segments.slice(0, -1)) {
+	for (const segment of normalized.split('/').slice(0, -1)) {
 		parent = path.join(parent, segment);
 		const parentStat = fs.lstatSync(parent);
 		if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) {
@@ -1714,13 +2065,33 @@ function getLandedDisposableFile(
 			);
 		}
 	}
-	const absPath = path.join(worktreeRoot, ...segments);
+}
+
+function getLandedDisposableFile(
+	worktreeRoot: string,
+	relativePath: string,
+	trackedDirectories: ReadonlySet<string>,
+): LandedDisposableFile {
+	const normalized = normalizeLandedRelativePath(relativePath);
+	requireLandedDirectParents(worktreeRoot, normalized);
+	const absPath = path.join(worktreeRoot, ...normalized.split('/'));
 	const relativeFromRoot = path.relative(worktreeRoot, absPath);
 	if (relativeFromRoot.startsWith('..') || path.isAbsolute(relativeFromRoot)) {
 		throw new Error(`untracked path escaped the worktree: ${normalized}`);
 	}
 	const stat = fs.lstatSync(absPath);
-	if (stat.isSymbolicLink() || !stat.isFile()) {
+	if (
+		!isLandedPathDisposable(
+			normalized,
+			stat.isSymbolicLink(),
+			trackedDirectories,
+		)
+	) {
+		throw new Error(
+			`untracked source or credential must be preserved: ${normalized}`,
+		);
+	}
+	if (!stat.isSymbolicLink() && !stat.isFile()) {
 		throw new Error(
 			`untracked path is not a direct regular file: ${normalized}`,
 		);
@@ -1728,19 +2099,101 @@ function getLandedDisposableFile(
 	return { relativePath: normalized, absPath, stat };
 }
 
-function sameLandedFileStat(left: fs.Stats, right: fs.Stats): boolean {
+/** Changes to ctime cannot be masked by utimes; not relied on under win32. */
+function sameLandedFileStat(
+	left: fs.Stats,
+	right: fs.Stats,
+	compareChangeTime = false,
+): boolean {
 	return (
 		left.dev === right.dev &&
 		left.ino === right.ino &&
 		left.mode === right.mode &&
 		left.size === right.size &&
-		left.mtimeMs === right.mtimeMs
+		left.mtimeMs === right.mtimeMs &&
+		// Renaming or unlinking one hard link changes its siblings' ctime.
+		(!compareChangeTime ||
+			_internals.platform === 'win32' ||
+			left.nlink !== 1 ||
+			left.ctimeMs === right.ctimeMs)
 	);
+}
+
+interface LandedDisposableInventory {
+	files: LandedDisposableFile[];
+	/** Directories of wholly ignored trees, removed once their files are. */
+	directories: LandedTreeDirectory[];
+}
+
+/** True when the lane's root node_modules links to the project's own. */
+function isHostDependencyLink(
+	worktreeRoot: string,
+	projectRoot: string,
+): boolean {
+	const link = path.join(worktreeRoot, 'node_modules');
+	if (!landedDirectStat(link)?.isSymbolicLink()) return false;
+	const target = canonicalExistingFilesystemPath(link);
+	return (
+		target !== null &&
+		target ===
+			canonicalExistingFilesystemPath(path.join(projectRoot, 'node_modules'))
+	);
+}
+
+/** Bounded, non-following walk of a wholly git-ignored directory. */
+function walkLandedIgnoredDirectory(
+	worktreeRoot: string,
+	rootRelative: string,
+	inventory: LandedDisposableInventory,
+	trackedDirectories: ReadonlySet<string>,
+): void {
+	const pending = [rootRelative];
+	while (pending.length > 0) {
+		const relativeDirectory = pending.pop() as string;
+		const absDirectory = path.join(
+			worktreeRoot,
+			...relativeDirectory.split('/'),
+		);
+		inventory.directories.push({
+			relativePath: relativeDirectory,
+			absPath: absDirectory,
+		});
+		for (const name of fs.readdirSync(absDirectory)) {
+			if (name === '.git') {
+				throw new Error(
+					`nested repository must be preserved: ${relativeDirectory}`,
+				);
+			}
+			if (
+				inventory.files.length + inventory.directories.length >=
+				LANDED_DISPOSABLE_TREE_ENTRY_LIMIT
+			) {
+				throw new Error(
+					'ignored worktree tree exceeds the landed cleanup limit',
+				);
+			}
+			const relativePath = `${relativeDirectory}/${name}`;
+			const stat = fs.lstatSync(path.join(absDirectory, name));
+			if (stat.isDirectory() && !stat.isSymbolicLink()) {
+				pending.push(relativePath);
+			} else {
+				inventory.files.push(
+					getLandedDisposableFile(
+						worktreeRoot,
+						relativePath,
+						trackedDirectories,
+					),
+				);
+			}
+		}
+	}
 }
 
 async function inspectLandedWorktreeContents(
 	worktreeRoot: string,
-): Promise<LandedDisposableFile[]> {
+	projectRoot: string,
+	excludeLaneState = false,
+): Promise<LandedDisposableInventory> {
 	const tracked = await runLandedGit(
 		['status', '--porcelain=v1', '-z', '--untracked-files=no'],
 		worktreeRoot,
@@ -1754,34 +2207,183 @@ async function inspectLandedWorktreeContents(
 	if (tracked.stdout.length > 0) {
 		throw new Error('tracked or staged worktree changes must be preserved');
 	}
-	const untracked = await requireLandedGitRawOutput(
-		['ls-files', '--others', '--exclude-standard', '-z'],
-		worktreeRoot,
-		'cannot inspect non-ignored untracked paths',
+	for (const record of (
+		await requireLandedGitRawOutput(
+			['ls-files', '-s', '-z'],
+			worktreeRoot,
+			'cannot inventory submodule paths',
+		)
+	).split('\0')) {
+		if (!record.startsWith('160000 ')) continue;
+		const submodule = path.join(
+			worktreeRoot,
+			...record.slice(record.indexOf('\t') + 1).split('/'),
+		);
+		if (
+			landedDirectStat(submodule)?.isDirectory() &&
+			fs.readdirSync(submodule).length > 0
+		) {
+			throw new Error(
+				`populated submodule must be preserved: ${submodule}; save any work in it, then remove the lane with \`git worktree remove --force\``,
+			);
+		}
+	}
+	// `git worktree move` also refuses once a submodule was ever initialised in
+	// this lane, even after `git submodule deinit` emptied its directory.
+	const gitLinkPath = path.join(worktreeRoot, '.git');
+	const gitDirectory = landedDirectStat(gitLinkPath)?.isFile()
+		? /^gitdir: (.+)$/m.exec(fs.readFileSync(gitLinkPath, 'utf8'))?.[1].trim()
+		: undefined;
+	if (!gitDirectory) {
+		throw new Error(`cannot locate the lane Git directory: ${gitLinkPath}`);
+	}
+	const modules = path.resolve(worktreeRoot, gitDirectory, 'modules');
+	// Git refuses even an empty modules directory.
+	if (landedDirectStat(modules)?.isDirectory()) {
+		throw new Error(
+			`lane submodule repositories must be preserved: ${modules}; save any work in them, then remove the lane with \`git worktree remove --force\``,
+		);
+	}
+	const excluded: string[] = [];
+	if (excludeLaneState) excluded.push('.swarm');
+	// A deps_strategy link is unlinked as a link; Git must not list through it.
+	let hostLink = isHostDependencyLink(worktreeRoot, projectRoot);
+	if (
+		hostLink &&
+		(await requireLandedGitRawOutput(
+			['ls-files', '-z', '--', ':(literal)node_modules'],
+			worktreeRoot,
+			'cannot verify the dependency link is untracked',
+		)) !== ''
+	) {
+		hostLink = false;
+	}
+	if (hostLink) excluded.push('node_modules');
+	const pathspec =
+		excluded.length > 0
+			? ['--', '.', ...excluded.map((name) => `:(exclude,literal)${name}`)]
+			: [];
+	const untracked = parseLandedNulPaths(
+		await requireLandedGitRawOutput(
+			['ls-files', '--others', '--exclude-standard', '-z', ...pathspec],
+			worktreeRoot,
+			'cannot inspect non-ignored untracked paths',
+		),
 	);
-	const ignored = await requireLandedGitRawOutput(
-		['ls-files', '--others', '--ignored', '--exclude-standard', '-z'],
-		worktreeRoot,
-		'cannot inspect ignored untracked paths',
+	if (untracked.length > 0) {
+		throw new Error(
+			`untracked source or credential must be preserved: ${untracked[0]}`,
+		);
+	}
+	// --directory collapses wholly ignored trees so a large dependency tree
+	// does not exhaust the path cap or the Git output limit.
+	const ignored = parseLandedNulPaths(
+		await requireLandedGitRawOutput(
+			[
+				'ls-files',
+				'--others',
+				'--ignored',
+				'--exclude-standard',
+				'--directory',
+				'-z',
+				...pathspec,
+			],
+			worktreeRoot,
+			'cannot inspect ignored untracked paths',
+		),
+		LANDED_TRACKED_TREE_PATH_LIMIT,
+		'untracked',
+		true,
+	).filter(
+		// --directory can report an excluded directory despite the pathspec.
+		(entry) =>
+			!excluded.some((name) => entry === name || entry.startsWith(`${name}/`)),
 	);
-	const paths = new Set([
-		...parseLandedNulPaths(untracked),
-		...parseLandedNulPaths(ignored),
-	]);
-	if (paths.size > LANDED_WORKTREE_PATH_LIMIT) {
+	const inventory: LandedDisposableInventory = { files: [], directories: [] };
+	const trackedDirectories = new Set<string>();
+	if (ignored.length > 0) {
+		for (const file of parseLandedNulPaths(
+			await requireLandedGitRawOutput(
+				['ls-files', '-z'],
+				worktreeRoot,
+				'cannot inventory tracked paths before staged cleanup',
+			),
+			LANDED_TRACKED_TREE_PATH_LIMIT,
+			'tracked',
+		)) {
+			const segments = file.split('/');
+			for (let length = 1; length <= segments.length; length++) {
+				trackedDirectories.add(segments.slice(0, length).join('/'));
+			}
+		}
+	}
+	for (const entry of ignored) {
+		if (!entry.endsWith('/')) {
+			inventory.files.push(
+				getLandedDisposableFile(worktreeRoot, entry, trackedDirectories),
+			);
+			continue;
+		}
+		const relative = normalizeLandedRelativePath(entry.slice(0, -1));
+		if (relative === '.swarm' || relative.startsWith('.swarm/')) {
+			throw new Error(
+				`untracked source or credential must be preserved: ${relative}`,
+			);
+		}
+		requireLandedDirectParents(worktreeRoot, relative);
+		if (
+			fs
+				.lstatSync(path.join(worktreeRoot, ...relative.split('/')))
+				.isSymbolicLink()
+		) {
+			inventory.files.push(
+				getLandedDisposableFile(worktreeRoot, relative, trackedDirectories),
+			);
+			continue;
+		}
+		if (trackedDirectories.has(relative)) {
+			throw new Error(`ignored directory holds tracked files: ${relative}`);
+		}
+		walkLandedIgnoredDirectory(
+			worktreeRoot,
+			relative,
+			inventory,
+			trackedDirectories,
+		);
+	}
+	if (hostLink) {
+		const absPath = path.join(worktreeRoot, 'node_modules');
+		inventory.files.push({
+			relativePath: 'node_modules',
+			absPath,
+			stat: fs.lstatSync(absPath),
+		});
+	}
+	// Git can list a collapsed directory and a directory nested inside it.
+	inventory.files = [
+		...new Map(inventory.files.map((file) => [file.absPath, file])).values(),
+	];
+	inventory.directories = [
+		...new Map(
+			inventory.directories.map((entry) => [entry.absPath, entry]),
+		).values(),
+	];
+	if (
+		inventory.files.filter(
+			(file) => !isLandedInDependencyTree(file, trackedDirectories),
+		).length > LANDED_WORKTREE_PATH_LIMIT
+	) {
 		throw new Error(
 			'untracked worktree inventory exceeds the landed cleanup limit',
 		);
 	}
-	return [...paths].map((relativePath) =>
-		getLandedDisposableFile(worktreeRoot, relativePath),
-	);
+	return inventory;
 }
 
 function getLandedDisposableParentDirectories(
 	disposableFiles: readonly LandedDisposableFile[],
 ): string[] {
-	if (disposableFiles.length > LANDED_WORKTREE_PATH_LIMIT) {
+	if (disposableFiles.length > LANDED_DISPOSABLE_TREE_ENTRY_LIMIT) {
 		throw new Error(
 			'untracked worktree inventory exceeds the landed cleanup limit',
 		);
@@ -1880,6 +2482,7 @@ function inspectLandedTreeForRemoval(
 
 	const files = new Map<string, LandedTreeFile>();
 	const directories: LandedTreeDirectory[] = [];
+	const emptyGitlinks = new Set<string>();
 	let entryCount = 0;
 	const visit = (directoryPath: string, relativeDirectory: string): void => {
 		for (const name of fs.readdirSync(directoryPath)) {
@@ -1894,10 +2497,16 @@ function inspectLandedTreeForRemoval(
 			const absPath = path.join(directoryPath, name);
 			const stat = fs.lstatSync(absPath);
 			if (!stat.isSymbolicLink() && stat.isDirectory()) {
-				if (!expectedDirectories.has(relativePath)) {
-					throw new Error(
-						`unrecognized worktree directory must be preserved: ${relativePath}`,
-					);
+				// A tracked path that is an empty directory is an uninitialised
+				// submodule. Other unexpected directories are walked: any file in
+				// them is refused below, and empty ones hold nothing to preserve.
+				if (expectedFiles.has(relativePath)) {
+					if (fs.readdirSync(absPath).length > 0) {
+						throw new Error(
+							`unrecognized worktree directory must be preserved: ${relativePath}`,
+						);
+					}
+					emptyGitlinks.add(relativePath);
 				}
 				directories.push({ relativePath, absPath });
 				visit(absPath, relativePath);
@@ -1921,7 +2530,7 @@ function inspectLandedTreeForRemoval(
 	};
 	visit(worktreeRoot, '');
 	for (const relativePath of expectedFiles) {
-		if (!files.has(relativePath)) {
+		if (!files.has(relativePath) && !emptyGitlinks.has(relativePath)) {
 			throw new Error(
 				`expected tracked worktree file is missing: ${relativePath}`,
 			);
@@ -1951,7 +2560,7 @@ function assertLandedTrackedFilesUnchanged(
 	}
 	for (const [relativePath, previous] of before) {
 		const current = after.get(relativePath);
-		if (!current || !sameLandedFileStat(previous.stat, current.stat)) {
+		if (!current || !sameLandedFileStat(previous.stat, current.stat, true)) {
 			throw new Error(
 				`tracked worktree file changed during staged cleanup: ${relativePath}`,
 			);
@@ -2065,7 +2674,7 @@ function restoreLandedFileEscrow(
 	}
 	try {
 		if (fs.readdirSync(escrowDirectory).length === 0) {
-			fs.rmdirSync(escrowDirectory);
+			rmdirLandedWithRetry(escrowDirectory);
 		} else {
 			errors.push(`tracked file escrow remains at ${escrowDirectory}`);
 		}
@@ -2117,7 +2726,7 @@ function removeLandedTreeByCheckedUnlinks(
 		for (const [index, file] of orderedFiles.entries()) {
 			const current = fs.lstatSync(file.absPath);
 			if (
-				!sameLandedFileStat(file.stat, current) ||
+				!sameLandedFileStat(file.stat, current, true) ||
 				(!current.isFile() && !current.isSymbolicLink()) ||
 				(file.relativePath === '.git' && !current.isFile())
 			) {
@@ -2157,20 +2766,20 @@ function removeLandedTreeByCheckedUnlinks(
 			}
 			// Nonrecursive removal fails if a writer created anything after the
 			// inventory; never turn that race into a recursive deletion.
-			fs.rmdirSync(directory.absPath);
+			rmdirLandedWithRetry(directory.absPath);
 		}
 		const rootStat = fs.lstatSync(worktreeRoot);
 		if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
 			throw new Error('staged worktree root changed during checked cleanup');
 		}
-		fs.rmdirSync(worktreeRoot);
+		rmdirLandedWithRetry(worktreeRoot);
 		rootRemoved = true;
 
 		// Check every escrowed file before unlinking any. A changed file stays
 		// in escrow so a late writer's data is not discarded.
 		for (const file of escrowed) {
 			const current = fs.lstatSync(file.escrowPath);
-			if (!sameLandedFileStat(file.stat, current)) {
+			if (!sameLandedFileStat(file.stat, current, true)) {
 				return {
 					directoryRemoved: true,
 					error: `tracked worktree file changed in cleanup escrow: ${file.relativePath}; preserved at ${file.escrowPath}`,
@@ -2179,15 +2788,15 @@ function removeLandedTreeByCheckedUnlinks(
 		}
 		for (const file of escrowed) {
 			const current = fs.lstatSync(file.escrowPath);
-			if (!sameLandedFileStat(file.stat, current)) {
+			if (!sameLandedFileStat(file.stat, current, true)) {
 				return {
 					directoryRemoved: true,
 					error: `tracked worktree file changed while leaving cleanup escrow: ${file.relativePath}; preserved at ${file.escrowPath}`,
 				};
 			}
-			fs.unlinkSync(file.escrowPath);
+			unlinkSyncWithRetry(file.escrowPath);
 		}
-		fs.rmdirSync(escrowDirectory);
+		rmdirLandedWithRetry(escrowDirectory);
 		return { directoryRemoved: true };
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
@@ -2266,6 +2875,12 @@ async function removeLandedWorktreeDirectorySafely(
 	);
 
 	const parentPath = path.dirname(worktreeRoot);
+	const retained = fs
+		.readdirSync(parentPath)
+		.filter((name) => name.startsWith(LANDED_CLEANUP_SIBLING_PREFIX)).length;
+	if (retained >= LANDED_CLEANUP_SIBLING_LIMIT) {
+		return `LANDED_WORKTREE_REMOVAL_REFUSED: ${retained} retained ${LANDED_CLEANUP_SIBLING_PREFIX}* cleanup directories already exist in ${parentPath}; inspect and remove them before retrying`;
+	}
 	const registeredStagePath = createLandedCleanupSibling(
 		parentPath,
 		'swarm-landed-stage',
@@ -2295,9 +2910,11 @@ async function removeLandedWorktreeDirectorySafely(
 				`original worktree path was recreated during staging: ${requestedPath}`,
 			);
 		}
-		const stagedUntracked =
-			await inspectLandedWorktreeContents(registeredStagePath);
-		if (stagedUntracked.length > 0) {
+		const stagedUntracked = await inspectLandedWorktreeContents(
+			registeredStagePath,
+			projectRootReal,
+		);
+		if (stagedUntracked.files.length > 0) {
 			throw new Error(
 				'untracked paths appeared while moving the worktree into staging',
 			);
@@ -2335,7 +2952,19 @@ async function removeLandedWorktreeDirectorySafely(
 		if (checkedRemoval.error) {
 			if (checkedRemoval.directoryRemoved) {
 				directoryRemoved = true;
-				return `LANDED_WORKTREE_REMOVAL_REFUSED: ${checkedRemoval.error}`;
+				// Unregister the now-missing stage so a retry is not blocked by
+				// its claim on the lane branch.
+				let unregisterNote = '';
+				if (!landedPathExists(registeredStagePath)) {
+					const removed = await runLandedGit(
+						['worktree', 'remove', registeredStagePath],
+						projectRootReal,
+					);
+					if (removed.exitCode !== 0) {
+						unregisterNote = `; Git could not unregister ${registeredStagePath}: ${removed.stderr.trim() || removed.stdout.trim() || `git exited ${removed.exitCode}`}`;
+					}
+				}
+				return `LANDED_WORKTREE_REMOVAL_REFUSED: ${checkedRemoval.error}${unregisterNote}`;
 			}
 			throw new Error(checkedRemoval.error);
 		}
@@ -2571,6 +3200,12 @@ async function removeLandedWorktreeUnderLifecycleLock(
 				'LANDED_WORKTREE_REMOVAL_REFUSED: path is not exactly one registered worktree',
 		};
 	}
+	// `git worktree move` refuses a locked worktree; refuse before .swarm moves.
+	if (pathRecords[0].locked) {
+		return {
+			error: `LANDED_WORKTREE_REMOVAL_REFUSED: lane worktree is locked; run \`git worktree unlock\` on ${requestedPath} and retry`,
+		};
+	}
 	const registeredPath = getLandedWorktreeRecordPath(pathRecords[0]);
 	const worktreeRoot = fs.realpathSync(requestedPath);
 	if (!sameLandedPath(registeredPath, worktreeRoot)) {
@@ -2658,6 +3293,24 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		) {
 			throw new Error('tracked lane .swarm paths must remain in place');
 		}
+	} catch (error) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: cannot preserve lane .swarm state: ' +
+				(error instanceof Error ? error.message : String(error)),
+		};
+	}
+	// A lane that will be refused anyway keeps its .swarm where it is.
+	try {
+		await inspectLandedWorktreeContents(worktreeRoot, projectRootReal, true);
+	} catch (error) {
+		return {
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: ' +
+				(error instanceof Error ? error.message : String(error)),
+		};
+	}
+	try {
 		_internals.preserveLandedSwarmState(
 			projectRootReal,
 			worktreeRoot,
@@ -2673,12 +3326,16 @@ async function removeLandedWorktreeUnderLifecycleLock(
 		};
 	}
 
-	let disposableFiles: LandedDisposableFile[];
+	let inventory: LandedDisposableInventory;
 	let disposableParentDirectories: string[];
 	try {
-		disposableFiles = await inspectLandedWorktreeContents(worktreeRoot);
-		disposableParentDirectories =
-			getLandedDisposableParentDirectories(disposableFiles);
+		inventory = await inspectLandedWorktreeContents(
+			worktreeRoot,
+			projectRootReal,
+		);
+		disposableParentDirectories = getLandedDisposableParentDirectories([
+			...inventory.files,
+		]);
 	} catch (error) {
 		return {
 			error:
@@ -2686,13 +3343,12 @@ async function removeLandedWorktreeUnderLifecycleLock(
 				(error instanceof Error ? error.message : String(error)),
 		};
 	}
-	for (const file of disposableFiles) {
+	for (const file of inventory.files) {
 		try {
 			const current = fs.lstatSync(file.absPath);
 			if (
 				!sameLandedFileStat(file.stat, current) ||
-				current.isSymbolicLink() ||
-				!current.isFile()
+				(!current.isFile() && !current.isSymbolicLink())
 			) {
 				return {
 					error:
@@ -2700,12 +3356,32 @@ async function removeLandedWorktreeUnderLifecycleLock(
 						file.relativePath,
 				};
 			}
-			fs.unlinkSync(file.absPath);
+			// Unlinks a symlink or junction itself, never its target.
+			unlinkSyncWithRetry(file.absPath);
 		} catch (error) {
 			return {
 				error:
 					'LANDED_WORKTREE_REMOVAL_REFUSED: cannot selectively remove ' +
 					file.relativePath +
+					': ' +
+					(error instanceof Error ? error.message : String(error)),
+			};
+		}
+	}
+	const emptiedDirectories = [...inventory.directories].sort(
+		(left, right) =>
+			right.relativePath.split('/').length -
+			left.relativePath.split('/').length,
+	);
+	for (const directory of emptiedDirectories) {
+		try {
+			// Non-recursive: anything written since the walk keeps its parent.
+			rmdirLandedWithRetry(directory.absPath);
+		} catch (error) {
+			return {
+				error:
+					'LANDED_WORKTREE_REMOVAL_REFUSED: cannot selectively remove ' +
+					directory.relativePath +
 					': ' +
 					(error instanceof Error ? error.message : String(error)),
 			};
@@ -2758,8 +3434,11 @@ async function removeLandedWorktreeUnderLifecycleLock(
 					'LANDED_WORKTREE_REMOVAL_REFUSED: lane branch or HEAD changed during cleanup',
 			};
 		}
-		const remainingFiles = await inspectLandedWorktreeContents(worktreeRoot);
-		if (remainingFiles.length > 0) {
+		const remaining = await inspectLandedWorktreeContents(
+			worktreeRoot,
+			projectRootReal,
+		);
+		if (remaining.files.length > 0) {
 			return {
 				error:
 					'LANDED_WORKTREE_REMOVAL_REFUSED: untracked paths appeared during selective cleanup',
@@ -3079,6 +3758,40 @@ export async function isCleanWorktree(worktreePath: string): Promise<boolean> {
 }
 
 /**
+ * Removes a lane's untracked root `node_modules` link (`deps_strategy: 'link'`)
+ * before anything stages the lane. A `.gitignore` entry of `node_modules/` does
+ * not match a link, so `git add -A` would commit it, and merging that commit
+ * replaces the project's own `node_modules` with a link to itself. Unlinks the
+ * link only, never its target. Throws if Git cannot say whether it is tracked.
+ */
+export async function unlinkUntrackedDependencyLink(
+	worktreePath: string,
+): Promise<void> {
+	const link = path.join(worktreePath, 'node_modules');
+	if (!landedDirectStat(link)?.isSymbolicLink()) return;
+	const tracked = await requireLandedGitRawOutput(
+		['ls-files', '-z', '--', ':(literal)node_modules'],
+		worktreePath,
+		'cannot verify the dependency link is untracked',
+	);
+	if (tracked !== '') {
+		const committed = await requireLandedGitRawOutput(
+			['ls-tree', '-z', 'HEAD', '--', 'node_modules'],
+			worktreePath,
+			'cannot verify the dependency link is uncommitted',
+		);
+		// A committed link stays; the merge-back guard refuses it.
+		if (committed !== '') return;
+		await requireLandedGitRawOutput(
+			['rm', '--cached', '-q', '--', 'node_modules'],
+			worktreePath,
+			'cannot unstage the dependency link',
+		);
+	}
+	unlinkSyncWithRetry(link);
+}
+
+/**
  * Auto-commits dirty state in a worktree before cleanup.
  *
  * Stages all files (`git add -A`) and commits with the message
@@ -3093,6 +3806,15 @@ export async function autoCommitDirty(
 	worktreePath: string,
 ): Promise<AutoCommitSuccess | AutoCommitSkip> {
 	const COMMIT_MESSAGE = 'swarm-lane: auto-commit before cleanup';
+
+	try {
+		await unlinkUntrackedDependencyLink(worktreePath);
+	} catch (error) {
+		return {
+			committed: false,
+			reason: `git add skipped: ${error instanceof Error ? error.message : String(error)}`,
+		};
+	}
 
 	// Stage all files
 	const addResult = await runGit(['add', '-A'], worktreePath);

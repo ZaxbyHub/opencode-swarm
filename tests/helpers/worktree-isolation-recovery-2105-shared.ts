@@ -75,6 +75,7 @@ export function setupRecoveryIsolationHarness(): RecoveryIsolationHarness {
 			renewWorktreeRecoveryClaim: _internals.renewWorktreeRecoveryClaim,
 			provisionWorktree: _internals.provisionWorktree,
 			removeWorktree: _internals.removeWorktree,
+			removeLandedWorktree: _internals.removeLandedWorktree,
 			postMergeCleanup: _internals.postMergeCleanup,
 			releaseWorktreeRecoveryClaim: _internals.releaseWorktreeRecoveryClaim,
 			finalizeWorktreeRecoveryAuthority:

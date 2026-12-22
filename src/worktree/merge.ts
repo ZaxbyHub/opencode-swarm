@@ -1848,6 +1848,52 @@ async function laneWorkLandingRefusal(
 }
 
 /**
+ * Refusal for lane commits that would put a root `node_modules` symlink into
+ * the primary checkout. A `deps_strategy: link` link points at the primary's
+ * own `node_modules`, so landing it replaces that directory with a link to
+ * itself, and a `.gitignore` entry of `node_modules/` does not protect it. A
+ * coder can stage or commit the link itself, so this is checked at the merge.
+ */
+async function dependencyLinkRefusal(
+	primaryDir: string,
+	ref: string,
+	strategy: MergeStrategy,
+): Promise<string | null> {
+	if (!fs.existsSync(path.join(primaryDir, 'node_modules'))) return null;
+	const treeEntry = ['ls-tree', 'HEAD', '--', 'node_modules'];
+	const primary = await runGit(treeEntry, primaryDir);
+	if (primary.exitCode === 0 && primary.stdout.startsWith('120000')) {
+		return null;
+	}
+	// merge and squash apply the tip tree; rebase and cherry-pick replay every
+	// commit, so a link added and later removed still reaches the checkout.
+	const replays = strategy === 'rebase' || strategy === 'cherry-pick';
+	const lane = await runGit(
+		replays
+			? [
+					'log',
+					'--raw',
+					'--no-renames',
+					'--format=',
+					`HEAD..${ref}`,
+					'--',
+					'node_modules',
+				]
+			: ['ls-tree', ref, '--', 'node_modules'],
+		primaryDir,
+	);
+	if (primary.exitCode !== 0 || lane.exitCode !== 0) {
+		return `cannot verify that ${ref} leaves the primary node_modules in place: ${(primary.stderr || lane.stderr).trim()}`;
+	}
+	const addsLink = replays
+		? /^:\d{6} 120000 /m.test(lane.stdout)
+		: lane.stdout.startsWith('120000');
+	return addsLink
+		? `lane commits add a root node_modules symlink, which would replace the project's node_modules; remove it from the lane's commits (${ref}) and retry`
+		: null;
+}
+
+/**
  * Merges a lane branch back into the primary worktree using the specified
  * strategy.
  *
@@ -1873,6 +1919,15 @@ export async function mergeLaneBranch(
 	laneOptions: { laneWorktreePath?: string } = {},
 ): Promise<MergeSuccess | MergeConflict | MergeFailure> {
 	let result: GitResult;
+
+	const linkRefusal = await dependencyLinkRefusal(
+		primaryDir,
+		branchName,
+		strategy,
+	);
+	if (linkRefusal !== null) {
+		return { error: linkRefusal };
+	}
 
 	switch (strategy) {
 		case 'merge':
@@ -2268,6 +2323,15 @@ export async function recoverMergeBackFromImmutableCoordinates(
 				error: `Claimed lane worktree is not safe to land: ${laneSafety.message}`,
 			};
 		}
+	}
+
+	const linkRefusal = await dependencyLinkRefusal(
+		primaryDir,
+		coordinates.sourceHeadOid,
+		coordinates.strategy,
+	);
+	if (linkRefusal !== null) {
+		return { error: linkRefusal };
 	}
 
 	if (coordinates.strategy === 'merge') {
@@ -2898,9 +2962,9 @@ async function releaseVerifiedSettlementSource(
  * 2. Clean untracked files
  * 3. Attempt the merge-back
  *
- * Each step is fault-tolerant: failures log a warning and continue.
- * Only when both auto-commit AND clean fail (not just skip) does the
- * pipeline abandon early with `{ failed: true, stage: 'cleanup' }`.
+ * Steps 1 and 2 fail closed: a failed auto-commit or untracked-file cleanup
+ * returns `{ failed: true, stage: 'cleanup' }` and preserves the lane worktree.
+ * A worktree directory that is proven gone skips both steps.
  *
  * @param worktreePath - Absolute path to the lane worktree directory.
  * @param branchName   - The lane branch name (e.g. `swarm-lane/<sessionId>/<laneId>`).
@@ -2923,7 +2987,6 @@ export async function attemptMergeBackFromDirty(
 ): Promise<DirtyMergeSuccess | DirtyMergePartial | DirtyMergeFailure> {
 	let autoCommitted = false;
 	let cleaned = false;
-	let autoCommitFailed = false;
 	let cleanFailed = false;
 	let provenance = options.resume;
 	/**
@@ -3187,7 +3250,6 @@ export async function attemptMergeBackFromDirty(
 		if (commitResult.committed) {
 			autoCommitted = true;
 		} else if (commitResult.reason !== 'Nothing to commit') {
-			autoCommitFailed = true;
 			const missingProbe = await runGit(
 				['rev-parse', '--git-dir'],
 				worktreePath,
@@ -3208,7 +3270,6 @@ export async function attemptMergeBackFromDirty(
 			);
 			if (unrecoverable) return unrecoverable;
 			sourceWorktreeMissing = true;
-			autoCommitFailed = false;
 			log(
 				`[worktree] attemptMergeBackFromDirty: auto-commit failed for worktree "${worktreePath}" branch "${branchName}": ${commitResult.reason}`,
 			);
@@ -3246,37 +3307,6 @@ export async function attemptMergeBackFromDirty(
 			log(
 				`[worktree] attemptMergeBackFromDirty: clean untracked failed for worktree "${worktreePath}" branch "${branchName}": ${cleanResult.error}`,
 			);
-		}
-	}
-
-	// Step 3a: Abandon if both auto-commit AND clean truly failed
-	if (autoCommitFailed && cleanFailed) {
-		// #2236 F0b: both steps also fail when the worktree DIRECTORY is gone,
-		// which is recoverable rather than fatal. Ask git directly — a
-		// `cwd-missing` spawn failure is the only accepted proof, so a live
-		// worktree whose git commands merely failed still abandons as before.
-		const probe = await runGit(['rev-parse', '--git-dir'], worktreePath);
-		if (probe.spawnFailure?.kind === 'cwd-missing') {
-			const unrecoverable = await handleSourceWorktreeGone(
-				await readLaneBranchHead(branchName, primaryDir),
-				worktreePath,
-				branchName,
-				primaryDir,
-				provenance,
-			);
-			if (unrecoverable) return unrecoverable;
-			sourceWorktreeMissing = true;
-			// Neither step could have lost anything: there was no working tree.
-			autoCommitFailed = false;
-			cleanFailed = false;
-			cleaned = false;
-		} else {
-			return {
-				failed: true,
-				stage: 'cleanup',
-				message: 'Auto-commit and clean both failed; abandoning worktree',
-				...(provenance ? { provenance } : {}),
-			};
 		}
 	}
 

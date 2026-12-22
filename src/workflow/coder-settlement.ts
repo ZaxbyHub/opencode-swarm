@@ -29,6 +29,7 @@ import type { InFlightToolCallEntry } from '../hooks/agent-activity.js';
 import { removeWorktreeProvisioningOwner } from '../hooks/delegation-gate/worktree-provisioning-owner.js';
 import {
 	retireWorktreeRecoveryAuthorityForCommittedSettlement,
+	scanWorktreeRecoveryAuthoritiesForRecovery,
 	type WorktreeRecoverySettlementRetirementIdentity,
 } from '../hooks/delegation-gate/worktree-recovery-authority.js';
 import { validateSwarmPath } from '../hooks/utils.js';
@@ -1776,6 +1777,118 @@ function matchesSettlementCleanupDescriptor(
 	);
 }
 
+/** Exit status and capped stdout of one bounded git call; null status = failed. */
+async function runSettlementGit(
+	directory: string,
+	args: string[],
+): Promise<{ status: number | null; stdout: string }> {
+	let proc: ReturnType<typeof spawn> | undefined;
+	let stdout = '';
+	try {
+		const spawnedProc = spawn(
+			resolveGitExecutable(),
+			['-C', directory, ...args],
+			{
+				cwd: directory,
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: 15_000,
+				windowsHide: true,
+			},
+		);
+		proc = spawnedProc;
+		spawnedProc.stdout?.on('data', (chunk: Buffer | string) => {
+			if (stdout.length < 4096) stdout += chunk.toString();
+		});
+		const status = await new Promise<number | null>((resolve, reject) => {
+			spawnedProc.once('error', reject);
+			spawnedProc.once('close', (code) => resolve(code));
+		});
+		return { status, stdout: stdout.trim() };
+	} catch {
+		return { status: null, stdout: '' };
+	} finally {
+		try {
+			proc?.kill();
+		} catch {
+			// The process may already have exited.
+		}
+	}
+}
+
+const MAX_COVERED_AUTHORITY_HEADS = 32;
+
+/**
+ * Preserved authority heads of this lane that the landed source head already
+ * contains: a recovery claimant that committed on top of the preserved head.
+ */
+async function coveredAuthorityHeads(
+	directory: string,
+	taskId: string,
+	lanePath: string,
+	sourceHead: string,
+): Promise<string[]> {
+	const scanned = scanWorktreeRecoveryAuthoritiesForRecovery(directory);
+	if (scanned.status !== 'ok') return [];
+	const heads = new Set(
+		scanned.authorities
+			.filter(
+				({ immutable, status }) =>
+					status !== 'finalized' &&
+					immutable.taskId === taskId &&
+					immutable.lanePath === lanePath &&
+					immutable.sourceHeadOid !== sourceHead &&
+					GIT_OBJECT_ID_PATTERN.test(immutable.sourceHeadOid),
+			)
+			.map(({ immutable }) => immutable.sourceHeadOid),
+	);
+	const covered: string[] = [];
+	for (const head of [...heads].slice(0, MAX_COVERED_AUTHORITY_HEADS)) {
+		const { status } = await runSettlementGit(directory, [
+			'merge-base',
+			'--is-ancestor',
+			head,
+			sourceHead,
+		]);
+		if (status === 0) covered.push(head);
+	}
+	return covered;
+}
+
+/**
+ * Tag a lane branch tip that HEAD does not contain, so deleting the lane branch
+ * of a non-accepted settlement cannot lose it. False = could not be proven.
+ */
+async function preserveUnmergedLaneTip(
+	directory: string,
+	branchName: string,
+	callID: string,
+): Promise<boolean> {
+	const tip = await runSettlementGit(directory, [
+		'rev-parse',
+		'--verify',
+		`refs/heads/${branchName}^{commit}`,
+	]);
+	if (tip.status !== 0 || !GIT_OBJECT_ID_PATTERN.test(tip.stdout)) return false;
+	const merged = await runSettlementGit(directory, [
+		'merge-base',
+		'--is-ancestor',
+		tip.stdout,
+		'HEAD',
+	]);
+	if (merged.status === 0) return true;
+	if (merged.status !== 1) return false;
+	const sanitized = callID.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64);
+	const tagged = await runSettlementGit(directory, [
+		'tag',
+		// tag.gpgSign would demand a message and fail the lightweight tag.
+		'--no-sign',
+		'-f',
+		`swarm-preserved-${sanitized}-${tip.stdout.slice(0, 8)}`,
+		tip.stdout,
+	]);
+	return tagged.status === 0;
+}
+
 async function deriveCommittedSettlementAuthorityIdentity(
 	directory: string,
 	wal: CoderSettlementWal,
@@ -1864,6 +1977,12 @@ async function deriveCommittedSettlementAuthorityIdentity(
 		}
 	}
 	if (!GIT_OBJECT_ID_PATTERN.test(sourceBaseOid)) return undefined;
+	const coveredSourceHeadOids = await coveredAuthorityHeads(
+		directory,
+		walTaskId,
+		descriptorSnapshot.worktreePath,
+		provenanceSnapshot.sourceHead,
+	);
 	if (
 		wal.state !== 'COMMITTED' ||
 		wal.taskId !== walTaskId ||
@@ -1887,8 +2006,13 @@ async function deriveCommittedSettlementAuthorityIdentity(
 	const identity: WorktreeRecoverySettlementRetirementIdentity = {
 		reservationId:
 			descriptorSnapshot.reservationId ??
+			descriptorSnapshot.provisioningOwner?.reservationId ??
 			`worktree:${descriptorSnapshot.parentSessionId}:${walTaskId}`,
-		generation: descriptorSnapshot.generation ?? 1,
+		generation:
+			descriptorSnapshot.generation ??
+			descriptorSnapshot.provisioningOwner?.generation ??
+			1,
+		coveredSourceHeadOids,
 		canonicalBranch: descriptorSnapshot.branchName,
 		canonicalPath: descriptorSnapshot.worktreePath,
 		laneBranch: descriptorSnapshot.branchName,
@@ -1906,6 +2030,9 @@ async function retireCommittedSettlementAuthority(
 	wal: CoderSettlementWal,
 	cleanupDescriptor: BackgroundWorktreeDescriptor,
 ): Promise<boolean> {
+	// Without merge provenance nothing was merged back under this WAL, so no
+	// authority is proven landed: retire nothing and do not block cleanup.
+	if (wal.state === 'COMMITTED' && !wal.mergeProvenance) return true;
 	const descriptorSnapshot = { ...cleanupDescriptor };
 	const walState = wal.state;
 	const walTaskId = wal.taskId;
@@ -2018,22 +2145,44 @@ async function cleanupRecoveredWorktree(
 			mergeStrategy: descriptor.mergeStrategy,
 			queuedAt: Date.now(),
 		});
+	// A denied dispatch also commits its WAL (accepted false): only an accepted
+	// COMMITTED settlement is landing proof.
+	const committedWal =
+		options?.committedSettlementWal?.state === 'COMMITTED'
+			? options.committedSettlementWal
+			: undefined;
+	const landedWal = committedWal?.accepted === true ? committedWal : undefined;
+	let cleanupReason = options?.cleanupReason ?? 'success';
 	if (hasResidue) {
+		if (committedWal && !landedWal) {
+			if (
+				!retainBranch &&
+				(await branchExists()) &&
+				!(await preserveUnmergedLaneTip(
+					directory,
+					descriptor.branchName,
+					descriptor.callID,
+				))
+			) {
+				return 'skipped-uncertain';
+			}
+			// Preserve dirty work while the lane directory still exists; with it
+			// gone there is nothing to preserve and the branch cleanup proceeds.
+			cleanupReason = existsSync(descriptor.worktreePath)
+				? 'cancelled'
+				: 'success';
+		}
 		const cleanupResult = await cleanupStandardWorktreeForCallId(
 			descriptor.callID,
-			options?.cleanupReason ?? 'success',
+			cleanupReason,
 			directory,
 			descriptor.worktreeDir ?? undefined,
 			{
 				retainBranch,
-				// A COMMITTED WAL is durable landing proof even when a retry uses
-				// cleanupReason 'cancelled' to preserve late uncommitted work.
-				landed:
-					options?.committedSettlementWal?.state === 'COMMITTED'
-						? true
-						: undefined,
-				expectedTip:
-					options?.committedSettlementWal?.mergeProvenance?.sourceHead,
+				// An accepted COMMITTED WAL is durable landing proof even when a
+				// retry uses cleanupReason 'cancelled' to preserve late work.
+				landed: landedWal ? true : undefined,
+				expectedTip: landedWal?.mergeProvenance?.sourceHead,
 			},
 		);
 		if (

@@ -33,17 +33,42 @@ and cleans up without applying the merge again. Dirty or changed lanes remain
 available for manual recovery, and cleanup of older settled records retains
 their source branch.
 
-For a landed lane, cleanup preserves the lane's entire `.swarm` directory at
+For a landed lane, cleanup first inspects the checkout for tracked changes and
+for untracked or ignored files that are not disposable, so a refused lane keeps
+its `.swarm` directory. It then moves that directory to
 `<project>/.swarm/landed-lane-state/<identity-hash>/state` before removing the
-Git worktree. The adjacent `manifest.json` records the verified project,
-worktree, branch, tip, and dispatch identity. Keep both files together for recovery;
-do not delete the slot to force a retry. A repeated cleanup reconciles only
-its exact identity slot. If a new `.swarm` directory appears in the checkout
-after preservation, cleanup refuses to remove that checkout and retains both
-trees. Inspect the preserved slot and the surviving lane before retrying the
-settlement. An occupied lane `.swarm/locks` directory stays in place and blocks
-the move; wait for its owner or investigate it before retrying. An occupied or
-malformed preservation slot also requires operator inspection.
+Git worktree, copying and verifying it instead when `worktree.worktree_dir` is
+on another filesystem. The adjacent `manifest.json` records the verified
+project, worktree, branch, tip and dispatch identity. Keep them together for
+recovery. An existing state directory is never overwritten: a later `.swarm`
+for the same identity goes to `state-2` through `state-20`, after which cleanup
+refuses. The newest 20 identity slots are kept and older ones are pruned, so
+copy out anything you need to keep longer. A missing or truncated manifest from
+an interrupted move is rewritten; any other mismatching manifest needs operator
+inspection. A lock in the lane's `.swarm/locks` directory blocks the move while
+its owner is alive or cannot be ruled out; locks whose owner is dead or expired
+do not.
+
+Cleanup deletes only Git-ignored content that can be regenerated, including
+dependency and cache trees such as `node_modules`, `.venv`, `__pycache__`,
+`target` and `.next`, plus root `dist/`, `build/`, `coverage/` and `.turbo/`
+(a directory with those names that also holds tracked files is treated as
+source). Credential-like files, nested repositories,
+submodules initialised in the lane and non-ignored untracked files are
+refused; save their work and remove such a lane with
+`git worktree remove --force`. Inside a
+dependency tree the credential check is limited to conventional secret file
+names (`.env*`, `.netrc`, SSH keys, `secrets`/`credentials`/`token` data files
+and key or certificate extensions), so package files such as `tokenize.js` do
+not block removal. Empty directories are removed. The one non-ignored exception
+is a root `node_modules` link to the project's own. If removal leaves a
+`.swarm-landed-*` directory beside the lane, inspect and delete it yourself;
+cleanup refuses once 20 accumulate in one session directory.
+
+A settlement that committed without being accepted (for example a denied lane)
+is not treated as landed. Uncommitted work is preserved, and a lane tip that
+`HEAD` does not contain is tagged `swarm-preserved-<call-id>-<sha>` before the
+branch is removed. Git-ignored files in such a lane are removed with it.
 
 An older release may already have marked a settlement `ABORTED` with the reason
 `CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE`. Recovery of that specific state
@@ -316,3 +341,14 @@ source. Resolve the stated condition, then retry the operation or run
 - `CODER_SETTLEMENT_SOURCE_UNCERTAIN`: Git could not determine whether the
   recorded source object exists (for example an unreadable object store or a
   malformed object ID), so the source is never treated as absent.
+- `LANDED_WORKTREE_REMOVAL_REFUSED`: strict cleanup of an already-landed lane
+  kept the checkout. The message names the cause, such as a file that must be
+  preserved, a live lock, a claimed or moved branch, a full preservation slot
+  or too many retained cleanup directories.
+- `STANDARD_WORKTREE_LANDED_CLEANUP_PENDING`: a standard dispatch landed but
+  strict cleanup refused. Do not merge the lane again. Resolve the reported
+  cause and retry the committed settlement.
+- `LANDED_CLEANUP_PENDING`: the Lean Turbo recovery record for a landed lane
+  awaiting cleanup. Every phase run retries it before provisioning. While any
+  record exists for a lane's branch or path, or any record is unreadable, that
+  lane is not provisioned.

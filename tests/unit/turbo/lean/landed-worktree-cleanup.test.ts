@@ -103,9 +103,6 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		LeanTurboRunner._internals.removeLaneProfileFromDisk = mock(
 			async () => {},
 		) as never;
-		LeanTurboRunner._internals.postMergeCleanup = mock(async () => ({
-			cleaned: true,
-		})) as never;
 		LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(async () =>
 			successfulMergeResult(),
 		) as never;
@@ -143,7 +140,6 @@ describe('Lean Turbo landed worktree cleanup', () => {
 			expectedTip: SOURCE_TIP,
 			worktreeDir: undefined,
 		});
-		expect(LeanTurboRunner._internals.postMergeCleanup).not.toHaveBeenCalled();
 		expect(listRecoveryRecords(tempDir)).toEqual([]);
 	});
 
@@ -161,7 +157,6 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		expect(failures[0]?.status).toBe('partial');
 		expect(failures[0]?.reason).toContain('LANDED_CLEANUP_PENDING:');
 		expect(lane.status).toBe('failed');
-		expect(LeanTurboRunner._internals.postMergeCleanup).not.toHaveBeenCalled();
 		expect(listRecoveryRecords(tempDir)).toEqual([
 			expect.objectContaining({
 				laneId: LANE_ID,
@@ -173,13 +168,14 @@ describe('Lean Turbo landed worktree cleanup', () => {
 		]);
 	});
 
-	test('retries landed cleanup without invoking the merge helper again', async () => {
+	test('retries landed cleanup from the record itself, without merging again', async () => {
 		await withFrozenClockAsync(async () => {
-			const worktreePath = worktreePathFor(tempDir);
+			const branchName = `swarm-lane/previous-session/${LANE_ID}`;
+			const worktreePath = path.join(tempDir, 'previous-lane-worktree');
 			writeRecoveryRecord(tempDir, {
 				laneId: LANE_ID,
 				sessionId: 'previous-session',
-				branchName: BRANCH_NAME,
+				branchName,
 				worktreePath,
 				status: 'partial',
 				reason: `LANDED_CLEANUP_PENDING:${SOURCE_TIP} cleanup failed: prior removal was blocked`,
@@ -190,12 +186,16 @@ describe('Lean Turbo landed worktree cleanup', () => {
 			const remove = LeanTurboRunner._internals.removeWorktree;
 			const runner = makeRunner(tempDir);
 
-			await expect(callCleanup(runner, completedLane())).resolves.toEqual([]);
+			await (
+				runner as unknown as {
+					_settleLandedCleanupDebt: (dir?: string) => Promise<void>;
+				}
+			)._settleLandedCleanupDebt(undefined);
 
 			expect(merge).not.toHaveBeenCalled();
 			expect(remove).toHaveBeenCalledWith(worktreePath, tempDir, {
 				landed: true,
-				branchName: BRANCH_NAME,
+				branchName,
 				expectedTip: SOURCE_TIP,
 				worktreeDir: undefined,
 			});

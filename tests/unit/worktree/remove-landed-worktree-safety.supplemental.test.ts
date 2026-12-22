@@ -215,7 +215,7 @@ describe('removeLandedWorktree supplemental safety', () => {
 			'gitdir: fake-worktree\n',
 		);
 		const git = installGitStub(projectRoot, worktreePath, {
-			untracked: ['.turbo/cache.bin'],
+			ignored: ['.turbo/cache.bin'],
 		});
 
 		const result = await removeLandedWorktree(worktreePath, projectRoot, {
@@ -256,7 +256,7 @@ describe('removeLandedWorktree supplemental safety', () => {
 			'gitdir: fake-worktree\n',
 		);
 		const git = installGitStub(projectRoot, worktreePath, {
-			untracked: ['.turbo/cache.bin'],
+			ignored: ['.turbo/cache.bin'],
 		});
 		let lateFileAdded = false;
 		_internals.renameLandedWorktreePath = (sourcePath, destinationPath) => {

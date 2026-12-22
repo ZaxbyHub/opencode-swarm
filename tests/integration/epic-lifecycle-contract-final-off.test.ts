@@ -200,7 +200,12 @@ async function runFlow(
 						/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
 						'<uuid>',
 					)
-					.replace(/^locks\/[0-9a-f]{64}\.lock$/, 'locks/<hash>.lock'),
+					.replace(/^locks\/[0-9a-f]{64}\.lock$/, 'locks/<hash>.lock')
+					// Slot name hashes the absolute project and lane paths.
+					.replace(
+						/^landed-lane-state\/[0-9a-f]{64}\//,
+						'landed-lane-state/<identity>/',
+					),
 			)
 			.sort(),
 		epicTrace,

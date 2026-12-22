@@ -33,7 +33,10 @@ import {
 import { SNAPSHOT_PROJECTION_FILE } from '../session/snapshot-writer.js';
 import { swarmState } from '../state';
 import { recoverStaleCoderSettlements } from '../workflow/coder-settlement.js';
-import { isPathUnderSwarmWorktreeBase } from '../worktree/core';
+import {
+	isPathUnderSwarmWorktreeBase,
+	LANDED_CLEANUP_SIBLING_PREFIX,
+} from '../worktree/core';
 import {
 	cleanupOrphanedBranches,
 	type OrphanCleanupResult,
@@ -765,12 +768,20 @@ export async function handleResetSessionCommand(
 				for (const sessionEntry of fs.readdirSync(base, {
 					withFileTypes: true,
 				})) {
-					if (!sessionEntry.isDirectory()) continue;
+					// Retained landed-cleanup siblings are not lanes; never reclaim them.
+					if (
+						!sessionEntry.isDirectory() ||
+						sessionEntry.name.startsWith(LANDED_CLEANUP_SIBLING_PREFIX)
+					)
+						continue;
 					const sessionDir = path.join(base, sessionEntry.name);
 					for (const laneEntry of fs.readdirSync(sessionDir, {
 						withFileTypes: true,
 					})) {
-						if (laneEntry.isDirectory()) {
+						if (
+							laneEntry.isDirectory() &&
+							!laneEntry.name.startsWith(LANDED_CLEANUP_SIBLING_PREFIX)
+						) {
 							candidates.push(path.join(sessionDir, laneEntry.name));
 						}
 					}

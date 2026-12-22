@@ -17,3 +17,36 @@ owner-bound preservation slot under the project `.swarm` directory before Git
 removes the worktree. This retains plan ledgers, scope records, locks, and
 unknown future state. A late writer or ambiguous preservation slot stops
 cleanup and leaves the remaining checkout available for recovery.
+
+## Behavior changes
+
+- Cleanup of a landed lane now fails closed: non-ignored untracked files,
+  credential-like files, nested repositories and live locks keep the checkout.
+  Ignored dependency and cache trees are still removed.
+- Lean Turbo retries pending landed cleanup before each phase. A lane with a
+  remaining recovery record is not provisioned again until the operator
+  recovers it and deletes the record, including a retry of the same phase. An
+  unreadable record blocks every lane.
+- Preserved lane state is limited to the newest 20 identity slots under
+  `.swarm/landed-lane-state/`.
+- A committed but unaccepted settlement tags an unmerged lane tip as
+  `swarm-preserved-*` instead of treating it as landed.
+
+## Related fixes
+
+- A `deps_strategy: link` dependency link is removed before a lane is
+  auto-committed. Previously a `.gitignore` entry of `node_modules/` let the
+  link be committed, and merging it replaced the project's `node_modules`. If a
+  coder commits the link itself, merge-back now refuses and keeps the lane.
+- Preservation tags no longer fail under `tag.gpgSign=true`.
+
+## Known limits
+
+- A process that writes into a lane while it is being removed can still race
+  cleanup.
+- Git-ignored files in a denied or cancelled lane are removed with the lane, as
+  before.
+- Cross-filesystem preservation and Windows file-time behavior are covered by
+  injected failures and Windows CI, not by a two-volume run.
+
+See `docs/coder-settlement-recovery.md` for the recovery steps.

@@ -7026,6 +7026,8 @@ export function createDelegationGateHook(
 							provisioningOwner: exactProvisioningOwnerForBackgroundDescriptor(
 								standardDispatch.provisioningOwner,
 							),
+							reservationId: standardDispatch.reservationId,
+							generation: standardDispatch.generation,
 						}
 					: undefined,
 			);

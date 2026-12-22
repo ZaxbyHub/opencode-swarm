@@ -420,7 +420,7 @@ per row.
 | `impact-map` | .swarm/cache/impact-map.json | derived-rebuildable | rebuildable via buildImpactMap (:449-455); size bounded by repository file population (session-scoped) | full-file: rebuildable cache; stale entries rejected by mtime che… | untouched (cache/) | not a defect — this-gate |
 | `instruction-pairing-report` | .swarm/memory/instruction-pairing-report.json | derived-rebuildable | single file overwritten whole per command invocation — bounded by the paired task corpus (per-trigger) | write-only: n/a (operator-facing output; re-generated on demand) | untouched (disposable derived output) | not a defect — this-gate |
 
-### Category 8 — Close/reset, worktree, doctor, session, warnings/automation, skills (29 rows)
+### Category 8 — Close/reset, worktree, doctor, session, warnings/automation, skills (31 rows)
 
 | Row id | Path grammar | State class | Write limit (scope) | Read bound | Close policy | Disposition → owner |
 |---|---|---|---|---|---|---|
@@ -428,6 +428,8 @@ per row.
 | `close-archive-bundles` | .swarm/archive/swarm-{timestamp}-{suffix}/ | governed-content | one bundle per finalize; each bundle bounded by the per-session caps of its contents; NO … (per-trigger) | directory-scan: filename-only scans; contents never re-read | IS the close archive | retain by design — #2030 (merged) |
 | `reset-backups` | .swarm/reset-backups/{kind}-{timestamp}/ | governed-content | RESET_BACKUP_RETENTION 5 GLOBAL (:20, prune :125) (global) | write-only: n/a | untouched | not a defect — this-gate |
 | `worktree-status-owners` | Bounded merge-status, provisioning-owner/lifecycle, and recovery-authority/journal/credential stores under `.swarm/` | authoritative | hard global byte, entry, and file-count caps declared in the owning modules | directory-scan/indexed: bounded strict recovery scans | untouched (cross-session recovery state) | not a defect — this-gate; direct-file exemption (#2036) |
+| `landed-lane-state` | .swarm/landed-lane-state/{sha256}/{manifest.json, state, state-2..state-20} | governed-content | newest 20 slots, never the one just written; ≤20 state directories per slot (global) | directory-scan: one listing per preservation | untouched — preserved lane state survives close | retain by design — #4239 |
+| `landed-cleanup-siblings` | <worktree base>/{sessionId}/.swarm-landed-{stage,cleanup,files}-{uuid}/ | governed-content | ≤20 retained per session directory, then cleanup refuses; orphan recovery skips them (session-scoped) | directory-scan: one listing per landed cleanup | untouched | retain by design — #4239 |
 | `worktree-lane-profiles` | <worktree>/.swarm/lanes/{laneIndex}.env | operational | one bounded env file per lane per worktree; removed at lane teardown (:260) (per-key) | write-only: n/a | worktree-scoped — removed with the worktree | not a defect — this-gate |
 | `config-doctor-artifacts` | .swarm/config-doctor.json + .swarm/config-backup-{timestamp}.json | operational | single rewritten artifact + timestamped backups deleted by close (`src/commands/close/clean-stage.ts:192-220`) (global) | indexed: single JSON | doctor artifact untouched; config backups cleaned at c… | not a defect — this-gate |
 | `session-state-snapshot` | .swarm/session/{state.json, budget-state.json, session-start.jsonl, s… | authoritative | single snapshot per session; session/ dir archived+cleaned at close; session-start.jsonl … (session-scoped) | full-file: session-scoped files | cleaned — session/ dir lifecycle | not a defect — this-gate; direct-file exemption (#2036) |

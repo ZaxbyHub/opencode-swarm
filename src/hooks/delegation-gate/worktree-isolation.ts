@@ -48,7 +48,10 @@ import {
 	removeWorktree,
 	startupOrphanRecovery,
 } from '../../worktree';
-import { removeLandedWorktree } from '../../worktree/core';
+import {
+	removeLandedWorktree,
+	unlinkUntrackedDependencyLink,
+} from '../../worktree/core';
 import type {
 	DirtyMergeOptions,
 	ImmutableMergeRecoveryCoordinates,
@@ -2345,6 +2348,7 @@ export async function preserveBackgroundWorktreeOwnershipForCallId(
 				'-C',
 				dispatch.handle.worktreePath,
 				'tag',
+				'--no-sign',
 				tag,
 				ref,
 			],
@@ -2432,6 +2436,18 @@ export async function preserveDirtyWorktreeForCallId(
 	// onto `clean` or `preserved`. Every spawn in this function is guarded, not
 	// only the first: negative resolver cache entries expire on a TTL, so
 	// resolution can begin failing between two spawns in one call.
+	// The dependency link must never be staged (see core.ts).
+	try {
+		await unlinkUntrackedDependencyLink(worktreePath);
+	} catch (error) {
+		return {
+			outcome: 'preserve-failed',
+			preserved: false,
+			error: `dependency link check failed: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		};
+	}
 	let statusProc: ReturnType<typeof _internals.bunSpawn>;
 	try {
 		statusProc = _internals.bunSpawn(
@@ -2647,7 +2663,14 @@ export async function preserveDirtyWorktreeForCallId(
 	let tagProc: ReturnType<typeof _internals.bunSpawn>;
 	try {
 		tagProc = _internals.bunSpawn(
-			[_internals.resolveGitExecutable(), '-C', worktreePath, 'tag', tagName],
+			[
+				_internals.resolveGitExecutable(),
+				'-C',
+				worktreePath,
+				'tag',
+				'--no-sign',
+				tagName,
+			],
 			{
 				stdin: 'ignore',
 				stdout: 'pipe',
@@ -2732,6 +2755,18 @@ export async function preserveDirtyWorktreeAtPath(
 	// onto `clean` or `preserved`. Every spawn in this function is guarded, not
 	// only the first: negative resolver cache entries expire on a TTL, so
 	// resolution can begin failing between two spawns in one call.
+	// The dependency link must never be staged (see core.ts).
+	try {
+		await unlinkUntrackedDependencyLink(worktreePath);
+	} catch (error) {
+		return {
+			outcome: 'preserve-failed',
+			preserved: false,
+			error: `dependency link check failed: ${
+				error instanceof Error ? error.message : String(error)
+			}`,
+		};
+	}
 	let statusProc: ReturnType<typeof _internals.bunSpawn>;
 	try {
 		statusProc = _internals.bunSpawn(
@@ -2952,7 +2987,14 @@ export async function preserveDirtyWorktreeAtPath(
 	let tagProc: ReturnType<typeof _internals.bunSpawn>;
 	try {
 		tagProc = _internals.bunSpawn(
-			[_internals.resolveGitExecutable(), '-C', worktreePath, 'tag', tagName],
+			[
+				_internals.resolveGitExecutable(),
+				'-C',
+				worktreePath,
+				'tag',
+				'--no-sign',
+				tagName,
+			],
 			{
 				stdin: 'ignore',
 				stdout: 'pipe',
@@ -3018,7 +3060,7 @@ export async function cleanupStandardWorktreeForCallId(
 	 */
 	options?: {
 		retainBranch?: boolean;
-		/** Set only after a verified merge or from a COMMITTED settlement WAL. */
+		/** Set only after a verified merge or from an accepted COMMITTED settlement WAL. */
 		landed?: true;
 		/** Source tip recorded by the verified merge or COMMITTED WAL. */
 		expectedTip?: string;

@@ -348,9 +348,17 @@ export async function findInFlightCoderWork(
 	}
 
 	const recovery = _internals.listRecoveryRecords(directory);
-	if (recovery.length > 0) {
+	const landed = recovery.filter((record) =>
+		record.reason?.startsWith('LANDED_CLEANUP_PENDING:'),
+	).length;
+	if (landed > 0) {
 		found.push(
-			`${recovery.length} preserved Lean recovery lane(s) in .swarm/recovery/ — finish them with Lean Turbo (\`/swarm turbo lean on\`, then \`/swarm turbo off\`) or discard those lanes`,
+			`${landed} already-merged Lean lane(s) awaiting cleanup in .swarm/recovery/ (do not merge them again) — every Lean Turbo phase run retries the cleanup first; if it still refuses (\`/swarm status\` shows why), move those files out of the lane worktree and run a phase again, or remove the worktree and branch yourself and delete the lane's record file`,
+		);
+	}
+	if (recovery.length > landed) {
+		found.push(
+			`${recovery.length - landed} preserved Lean recovery lane(s) in .swarm/recovery/ — recover the work from each lane worktree, remove the worktree and branch, then delete its record file`,
 		);
 	} else if (_internals.recoveryReadErrored(directory)) {
 		found.push(

@@ -54,12 +54,16 @@ describe('#3409 dispatch publication and destructive admission serialize', () =>
 			git(f.repo, ['worktree', 'remove', '--force', f.lane]);
 			deleted = true;
 		});
-		const refusal = expect(cleanup).rejects.toThrow(
-			/CODER_SETTLEMENT_ARTIFACT_(PROTECTED|UNCERTAIN)/,
+		// Not expect().rejects: Bun blocks there, so release would never run.
+		const outcome = cleanup.then(
+			() => undefined,
+			(error: unknown) => error,
 		);
 		release.resolve();
 		await dispatch;
-		await refusal;
+		expect(String(await outcome)).toContain(
+			'CODER_SETTLEMENT_ARTIFACT_PROTECTED',
+		);
 		expect(deleted).toBe(false);
 		expect(fs.existsSync(f.lane)).toBe(true);
 		expect(readWal(f).state).toBe('DISPATCHED');

@@ -52,7 +52,7 @@ for (const releaseClaim of [false, true] as const) {
 			reservationId: 'claimed-replay-reservation',
 			generation: 1,
 			canonicalBranch: lane.branchName,
-			canonicalPath: lane.worktreePath,
+			canonicalPath: lane.root,
 			laneBranch: lane.branchName,
 			lanePath: lane.worktreePath,
 			expectedPrimaryHead: originalHead,
