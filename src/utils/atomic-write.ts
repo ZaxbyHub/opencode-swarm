@@ -169,7 +169,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 		parsesTarget: true,
 		producers: [
 			'src/turbo/lean/state.ts:129',
-			'src/turbo/lean/recovery.ts:175',
+			'src/turbo/lean/recovery.ts:178',
 			'src/hooks/delegation-gate/worktree-merge-status.ts:132',
 			'src/plan/ledger.ts:613',
 		],
