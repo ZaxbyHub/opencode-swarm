@@ -4655,12 +4655,12 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/observability/otlp-exporter.ts'],
 		writerCitations: [
-			'src/observability/otlp-exporter.ts:432 appendSpoolRecord — byte-capped rewrite with drop-oldest',
-			'src/observability/otlp-exporter.ts:379 persistState — throttled atomic state write',
+			'src/observability/otlp-exporter.ts:433 appendSpoolRecord — byte-capped rewrite with drop-oldest',
+			'src/observability/otlp-exporter.ts:380 persistState — throttled atomic state write',
 		],
 		readerCitations: [
-			'src/observability/otlp-exporter.ts:401 readSpoolLines — flush-bounded read, sync',
-			'src/observability/otlp-exporter.ts:988 readOtlpExporterHealth — health/report read, sync',
+			'src/observability/otlp-exporter.ts:402 readSpoolLines — flush-bounded read, sync',
+			'src/observability/otlp-exporter.ts:990 readOtlpExporterHealth — health/report read, sync',
 		],
 		schemaVersion: 'spool record v1 / state v1 (SPOOL_RECORD_VERSION/STATE_VERSION; mapping versions pinned separately #2029)',
 		stateClass: 'operational',

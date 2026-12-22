@@ -57,6 +57,7 @@ import { join } from 'node:path';
 import type { TelemetryListener } from '../telemetry.js';
 import { addTelemetryListener, removeTelemetryListener } from '../telemetry.js';
 import { renameSyncWithRetry } from '../utils/atomic-write';
+import { canonicalRootKey } from '../utils/canonical-root.js';
 import { getCatalogEntry } from './catalog.js';
 import type { ObservabilityEvent } from './envelope.js';
 import {
@@ -655,7 +656,8 @@ async function runFlushCycle(): Promise<void> {
 	const cfg = _config;
 	// Counters are booked on the newest binding of this directory, so a handover
 	// mid-request neither loses them nor overwrites newer ones.
-	const counters = (): PersistedState => _latestState.get(directory) ?? state;
+	const projectKey = canonicalRootKey(directory);
+	const counters = (): PersistedState => _latestState.get(projectKey) ?? state;
 	const persist = (): void => persistState(directory, counters());
 	const url = endpointUrl(cfg);
 	if (url === null) return;
@@ -905,7 +907,7 @@ function bindExporter(
 			emptyState(config.convention, config.circuitCooldownMs);
 		_state.convention = config.convention;
 		_state.circuitCooldownMs = config.circuitCooldownMs;
-		_latestState.set(directory, _state);
+		_latestState.set(canonicalRootKey(directory), _state);
 		_listener = (_event, _data, canonical?: ObservabilityEvent) => {
 			// Fully guarded: a listener error must never propagate into
 			// emit() (the bus also guards, but the exporter owns its failure).
