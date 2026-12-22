@@ -3,7 +3,7 @@ name: issue-tracer
 description: Evidence-first investigation, validation, and full resolution of issues and bugs. Use when asked to investigate, trace, root-cause, reproduce, plan, fix, resolve, close, or prepare a PR for an issue, bug report, defect, regression, failing test, crash, or confusing runtime behavior. Drives issue validation, acceptance-check-driven reproduction and fix planning, independent critic and implementation review, recurrence-class eradication, and an invariant-aware, PR-ready closure with a recorded human merge gate under a mandatory full-resolution contract that forbids partial fixes, deferred work, and unwired code.
 license: MIT
 metadata:
-  version: 3.1.1
+  version: 3.2.0
   source: .opencode/skills/issue-tracer/SKILL.md
   audience: swarm-plugin
 ---
@@ -18,7 +18,7 @@ The default behavior is plan-first: sync with the default branch, validate the i
 
 ## Full-Resolution Contract
 
-This contract is MANDATORY and blocking in every implementation mode. Closure is FORBIDDEN unless every clause is satisfied with evidence; a waiver requires the interactive user or a checked-in owner contract, quoted verbatim in the PR body's `## Waivers` section. See `references/full-resolution-contract.md` for the mechanical gates, rationalization stop-signs, and the No-Gap Closure Checklist.
+This contract is MANDATORY and blocking in every implementation mode. Closure is FORBIDDEN unless every clause is satisfied with evidence; a waiver requires the interactive user or a checked-in owner contract, quoted verbatim in the PR body's `## Waivers (or none)` section. See `references/full-resolution-contract.md` for the mechanical gates, rationalization stop-signs, and the No-Gap Closure Checklist.
 
 1. **Complete fix.** The reported issue is fully resolved on every affected runtime path.
 2. **No deferred work.** The diff introduces no TODO/FIXME/stub/placeholder/"follow-up" language; every hit of the mechanical scan is eliminated or dispositioned.
@@ -116,13 +116,13 @@ Read the referenced file before starting that phase. `state.md` is updated at ev
 
 - Generate ranked fix candidates targeting the frozen checks; perform full impact analysis.
 - Send the plan, the acceptance-check table, the manifest, and both identities to an independent plan-critic gate type (in ZCode, `swarm-plan-critic`); the orchestrator writes the dispatch record from its call, and the critic replays every check itself.
-- Revise until every blocker is resolved. Keep the `06a-findings-ledger.md` findings ledger; only BLOCKING and BOOKKEEPING findings block, and CARRY findings are discharged at 4.2/4.5. Findings about the trace's own records are TRACE_RECORD and never extend the loop. From round 2 on, whatever the verdict, copy the critic's `progress:` line under `## Progress` in the ledger and act on its result: a CONVERGING loop keeps going with no owner question; a STALLED loop (or round 6 without a consult) gets one consult with a helper from a model family different from both the author and the plan critic, whose evidence goes back to the critic; the owner is asked only when an agent cannot unblock it (an owner decision the consult confirms, including one behind a BLOCKED verdict or a critic owner question, two stalls in a row on consulted IDs, a dispute neither side can settle by experiment, or the round-12 breaker). See the escalation ladder in `references/critic-gate.md`. Copy the reviewed plan to `07-approved-plan.md` and stop for explicit user approval.
+- Revise until every blocker is resolved. Keep the `06a-findings-ledger.md` findings ledger; only BLOCKING and BOOKKEEPING findings block, and CARRY findings are discharged at 4.2/4.5. Findings about the trace's own records are TRACE_RECORD and never extend the loop. From round 2 on, whatever the verdict, copy the critic's `progress:` line under `## Progress` in the ledger and act on its result: a CONVERGING loop keeps going with no owner question; a STALLED loop (or round 6 without a consult) gets one consult with a helper from a model family different from both the author and the plan critic, whose evidence goes back to the critic; the owner is asked only when an agent cannot unblock it (an owner decision the consult confirms, including one behind a BLOCKED verdict or a critic owner question, two stalls in a row on consulted IDs, a dispute neither side can settle by experiment, or the round-12 breaker). See the escalation ladder in `references/critic-gate.md`. That file also holds the check-adequacy bar, `scripts/record-round.sh`, and `trace-check.sh ladder`. A check held BLOCKING three rounds running is STALLED. Copy the reviewed plan to `07-approved-plan.md`, stop for explicit user approval, then record `plan-approved-round` and `plan-approved-sha256` in `state.md`: an APPROVE is final, and only a recorded design amendment opens another plan round.
 - Reference: `references/critic-gate.md`.
 
 ### Phase 4: Implementation
 
 - Write or update the failing regression test and the defect-class guardrail test first; apply the minimal fix.
-- Re-run every check with `repro-check.sh run` and record RED-to-GREEN / GREEN-to-GREEN transitions; re-verify the checkpoint manifest.
+- Re-run every check with `repro-check.sh run` and record RED-to-GREEN / GREEN-to-GREEN transitions; re-verify the checkpoint manifest. Record execution outcomes and check amendments in `07a-execution-log.md`, never as plan rounds.
 - Run the repo's own quality gates; record commands and captured output; run `scan-deferred.sh`.
 - Reference: `references/acceptance-checks.md`, `references/full-resolution-contract.md`.
 
@@ -177,7 +177,7 @@ Stop and ask the user, or present options, when: reproduction requires unavailab
 
 ## Agent Adapter
 
-This skill is agent-neutral. Wherever the protocol says "your file-edit tool", "your plan/tasklist tool", or "your web tool", use the concrete tool for your runner. Every listed runner exposes fresh-context subagent dispatch; treat delegation as capability-first - detect it from the session's actual tool list, never from the runner's name. Role mapping: each gate uses the host's dedicated role type, named per trace by the optional `state.md` line `gate-types:` (plan critic, reviewer, final critic only; counsel has no key there) and otherwise by the defaults (in ZCode, plan critic `swarm-plan-critic`, reviewer `swarm-reviewer`, final critic `swarm-critic`, counsel `swarm-counsel`); another fresh-context role type is a disclosed substitute only, and `general`, `general-purpose`, `explore`, and `Explore` are never gate types under `3.1.0`. Under protocol `3.1.0`, self-pass cannot carry the orchestrator-written dispatch record and cannot pass; self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0`, stop and record why in `state.md`; never record a failed `general-purpose` attempt as artifact producer.
+This skill is agent-neutral. Wherever the protocol says "your file-edit tool", "your plan/tasklist tool", or "your web tool", use the concrete tool for your runner. Every listed runner exposes fresh-context subagent dispatch; treat delegation as capability-first - detect it from the session's actual tool list, never from the runner's name. Role mapping: each gate uses the host's dedicated role type, named per trace by the optional `state.md` line `gate-types:` (plan critic, reviewer, final critic only; counsel has no key there) and otherwise by the defaults (in ZCode, plan critic `swarm-plan-critic`, reviewer `swarm-reviewer`, final critic `swarm-critic`, counsel `swarm-counsel`); another fresh-context role type is a disclosed substitute only, and `general`, `general-purpose`, `explore`, and `Explore` are never gate types under `3.1.0` and later. Under protocol `3.1.0` and later, self-pass cannot carry the orchestrator-written dispatch record and cannot pass; self-pass is available to `3.0.0` traces only. With no independent subagent on `3.1.0` and later, stop and record why in `state.md`; never record a failed `general-purpose` attempt as artifact producer.
 
 | Role | Maps to |
 |---|---|

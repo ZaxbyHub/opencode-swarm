@@ -212,6 +212,8 @@ retrospective; encodes the repo's known queue traps):
 ```bash
 # Exit 0 merged | 2 entry-gone-while-open (only after 2 consecutive null reads
 # from SUCCESSFUL queries) | 3 budget out.
+# Start only after the GraphQL entry shows the PR is enrolled: an OPEN PR that
+# was never enqueued also reads null and exits 2.
 nulls=0
 for i in $(seq 1 60); do
   sleep 150
@@ -223,7 +225,7 @@ for i in $(seq 1 60); do
   if [ "$st" = "MERGED" ] && [ -n "$mergedAt" ] && [ "$mergedAt" != "null" ]; then
     echo "MERGED: $v"; exit 0
   fi
-  resp=$(gh api graphql -f query='{repository(owner:"<owner>",name:"<repo>"){pullRequest(number:<N>){mergeQueueEntry{position state}}}}' 2>/dev/null)
+  resp=$(gh api graphql -f query='{repository(owner:"<owner>",name:"<repo>"){pullRequest(number:<N>){number mergeQueueEntry{position state}}}}' 2>/dev/null)
   grc=$?
   if [ "$grc" -ne 0 ] || printf '%s' "$resp" | grep -q '"errors"'; then
     echo "poll$i: $v | queue: QUERY-FAILED (transport or GraphQL errors) — state unknown, counter held"

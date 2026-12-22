@@ -38,7 +38,7 @@
  * log counts as a job's own only when fetched by that job's id (the REST job
  * logs endpoint — `gh run view --job --log` associates archive files by a
  * normalized job NAME) and that id denotes exactly one job in the run. The
- * The ubuntu and windows memory-recall legs, unit macOS shards 4-6, the
+ * The ubuntu and windows memory-recall legs, unit macOS shards 4-10, the
  * ubuntu and windows unit legs, and every other job are always
  * GitHub-hosted.
  *

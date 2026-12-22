@@ -155,6 +155,19 @@ describe('swarm-pr-feedback mechanical gates', () => {
 		expect(intake).toContain('grc=$?');
 		expect(intake).toContain('grep -q \'"errors"\'');
 		expect(intake).toContain('state unknown, counter held');
+		// Every pullRequest field the loop reads must be selected by its query. An
+		// unselected `number` read as empty on every poll and made exit 2 unreachable.
+		const loop = intake.slice(intake.indexOf('## Merge-queue wait poll loop'));
+		const selection = loop.match(
+			/pullRequest\(number:<N>\)\{(.*?)\}\}\}'/,
+		)?.[1];
+		const readFields = [
+			...loop.matchAll(/\.data\.repository\.pullRequest\.(\w+)/g),
+		].map((match) => match[1]);
+		expect(readFields).toEqual(['number', 'mergeQueueEntry']);
+		for (const field of readFields) {
+			expect(selection?.split(/\W+/)).toContain(field);
+		}
 		expect(intake).toContain('pullRequest missing from response');
 		expect(intake).toContain('[ -n "$mergedAt" ]');
 		expect(intake).not.toContain('Gate on state==MERGED + mergedAt');

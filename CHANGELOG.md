@@ -1,5 +1,27 @@
 # Changelog
 
+## [7.208.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.0...v7.208.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **skills:** let the merge-queue watch template report an evicted pr ([223f81d](https://github.com/ZaxbyHub/opencode-swarm/commit/223f81d6ef33165cd621de8823cdfc0d3f3e1d56))
+* **skills:** let the merge-queue watch template report an evicted pr ([afc317a](https://github.com/ZaxbyHub/opencode-swarm/commit/afc317af317eadc14bdd0bed73dbd6313a489d76))
+
+## [7.208.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.22...v7.208.0) (2026-12-21)
+
+
+### Features
+
+* **issue-tracer:** make the plan-critic loop converge (protocol 3.2.0) ([5e28ea5](https://github.com/ZaxbyHub/opencode-swarm/commit/5e28ea56acc1245fb0bf1f41cf2b567c6698595a))
+
+
+### Bug Fixes
+
+* **issue-tracer:** close review findings on protocol 3.2.0 ([ffe3f2a](https://github.com/ZaxbyHub/opencode-swarm/commit/ffe3f2a1e9c123ec1553151263abe9d63f1c0f41))
+* **issue-tracer:** count bold and quoted ruling lines in amendment-cycles ([02efc7b](https://github.com/ZaxbyHub/opencode-swarm/commit/02efc7b1bf6dda5b2ab4896e9fc4bd3ebc45780b))
+* **issue-tracer:** report ruling lines in any markup in amendment-cycles ([e5fcdeb](https://github.com/ZaxbyHub/opencode-swarm/commit/e5fcdeb7ba00c02af9e619e83d97f6f8ff8b0df6))
+
 ## [7.207.22](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.21...v7.207.22) (2026-12-21)
 
 

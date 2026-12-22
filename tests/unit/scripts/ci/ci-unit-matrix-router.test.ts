@@ -53,7 +53,7 @@ const WORKFLOWS_DIR = join(import.meta.dir, '../../../../.github/workflows');
 const POOL = 'self-hosted';
 /** The repository's GitHub-hosted labels; also the domain for a router that reads no matrix axis. */
 const OS_DOMAIN = ['ubuntu-latest', 'macos-latest', 'windows-latest'];
-const SHARDS = [1, 2, 3, 4, 5, 6];
+const SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const EVENTS = [
 	'pull_request',
 	'pull_request_target',
