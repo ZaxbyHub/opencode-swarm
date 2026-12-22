@@ -29,8 +29,11 @@ cleanup and leaves the remaining checkout available for recovery.
   unreadable record blocks every lane.
 - Preserved lane state is limited to the newest 20 identity slots under
   `.swarm/landed-lane-state/`.
-- A committed but unaccepted settlement tags an unmerged lane tip as
-  `swarm-preserved-*` instead of treating it as landed.
+- A committed but unaccepted settlement counts as landed only when its merge
+  can be verified; otherwise an unmerged lane tip is tagged
+  `swarm-preserved-*` and its recovery authority is kept.
+- Lean Turbo provisioning refuses an existing checkout or branch of the same
+  lane name instead of reconciling it.
 
 ## Related fixes
 
@@ -50,3 +53,8 @@ cleanup and leaves the remaining checkout available for recovery.
   injected failures and Windows CI, not by a two-volume run.
 
 See `docs/coder-settlement-recovery.md` for the recovery steps.
+
+An unsuccessful or ambiguous dry run also stops untracked-file cleanup before
+Git can delete any files. See the
+[coder settlement recovery guide](../../coder-settlement-recovery.md) for
+cleanup refusal codes and preserved paths.

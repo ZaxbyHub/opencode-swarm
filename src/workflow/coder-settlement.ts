@@ -1773,7 +1773,9 @@ function matchesSettlementCleanupDescriptor(
 		left.branchName === right.branchName &&
 		left.mergeStrategy === right.mergeStrategy &&
 		left.reservationId === right.reservationId &&
-		left.generation === right.generation
+		left.generation === right.generation &&
+		left.canonicalBranch === right.canonicalBranch &&
+		left.canonicalPath === right.canonicalPath
 	);
 }
 
@@ -1887,6 +1889,21 @@ async function preserveUnmergedLaneTip(
 		tip.stdout,
 	]);
 	return tagged.status === 0;
+}
+
+async function hasCommittedSettlementLanding(
+	directory: string,
+	wal: CoderSettlementWal,
+): Promise<boolean> {
+	if (wal.state !== 'COMMITTED') return false;
+	if (wal.accepted === true) return true;
+	if (!wal.worktree || !wal.mergeProvenance) return false;
+	// An empty verified landing can commit with accepted=false. Conversely,
+	// a denied settlement can commit without landing any of its lane work.
+	const landing = await reconcileLandedMerge(directory, wal.mergeProvenance, {
+		laneWorktreePath: wal.worktree.worktreePath,
+	});
+	return landing.landed;
 }
 
 async function deriveCommittedSettlementAuthorityIdentity(
@@ -2013,8 +2030,10 @@ async function deriveCommittedSettlementAuthorityIdentity(
 			descriptorSnapshot.provisioningOwner?.generation ??
 			1,
 		coveredSourceHeadOids,
-		canonicalBranch: descriptorSnapshot.branchName,
-		canonicalPath: descriptorSnapshot.worktreePath,
+		canonicalBranch:
+			descriptorSnapshot.canonicalBranch ?? descriptorSnapshot.branchName,
+		canonicalPath:
+			descriptorSnapshot.canonicalPath ?? descriptorSnapshot.worktreePath,
 		laneBranch: descriptorSnapshot.branchName,
 		lanePath: descriptorSnapshot.worktreePath,
 		expectedPrimaryHead: provenanceSnapshot.targetHeadBefore,
@@ -2029,6 +2048,7 @@ async function retireCommittedSettlementAuthority(
 	directory: string,
 	wal: CoderSettlementWal,
 	cleanupDescriptor: BackgroundWorktreeDescriptor,
+	landingVerified?: boolean,
 ): Promise<boolean> {
 	// Without merge provenance nothing was merged back under this WAL, so no
 	// authority is proven landed: retire nothing and do not block cleanup.
@@ -2043,6 +2063,10 @@ async function retireCommittedSettlementAuthority(
 	const walMergeProvenanceSnapshot = walMergeProvenance
 		? { ...walMergeProvenance }
 		: undefined;
+	if (
+		!(landingVerified ?? (await hasCommittedSettlementLanding(directory, wal)))
+	)
+		return true;
 	const identity = await deriveCommittedSettlementAuthorityIdentity(
 		directory,
 		wal,
@@ -2122,6 +2146,10 @@ async function cleanupRecoveredWorktree(
 		cleanupReason?: 'success' | 'cancelled';
 	},
 ): Promise<'completed' | 'skipped-uncertain'> {
+	const settlement = options?.committedSettlementWal;
+	const landed =
+		settlement !== undefined &&
+		(await hasCommittedSettlementLanding(directory, settlement));
 	const retainBranch =
 		options?.retainBranch ?? descriptor.landedUnstaged === true;
 	const branchExists = async (): Promise<boolean> =>
@@ -2145,16 +2173,11 @@ async function cleanupRecoveredWorktree(
 			mergeStrategy: descriptor.mergeStrategy,
 			queuedAt: Date.now(),
 		});
-	// A denied dispatch also commits its WAL (accepted false): only an accepted
-	// COMMITTED settlement is landing proof.
-	const committedWal =
-		options?.committedSettlementWal?.state === 'COMMITTED'
-			? options.committedSettlementWal
-			: undefined;
-	const landedWal = committedWal?.accepted === true ? committedWal : undefined;
+	// A denied dispatch also commits its WAL (accepted false), and an empty
+	// verified landing can too: `landed` above is the only landing proof.
 	let cleanupReason = options?.cleanupReason ?? 'success';
 	if (hasResidue) {
-		if (committedWal && !landedWal) {
+		if (settlement?.state === 'COMMITTED' && !landed) {
 			if (
 				!retainBranch &&
 				(await branchExists()) &&
@@ -2179,10 +2202,10 @@ async function cleanupRecoveredWorktree(
 			descriptor.worktreeDir ?? undefined,
 			{
 				retainBranch,
-				// An accepted COMMITTED WAL is durable landing proof even when a
-				// retry uses cleanupReason 'cancelled' to preserve late work.
-				landed: landedWal ? true : undefined,
-				expectedTip: landedWal?.mergeProvenance?.sourceHead,
+				...(landed ? { landed: true as const } : {}),
+				expectedTip: landed
+					? settlement?.mergeProvenance?.sourceHead
+					: undefined,
 			},
 		);
 		if (
@@ -2213,11 +2236,13 @@ async function cleanupRecoveredWorktree(
 		throw new Error('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
 	}
 	if (
-		options?.committedSettlementWal?.state === 'COMMITTED' &&
+		landed &&
+		settlement &&
 		!(await retireCommittedSettlementAuthority(
 			directory,
-			options.committedSettlementWal,
+			settlement,
 			descriptor,
+			landed,
 		))
 	) {
 		// The lane was already removed (or superseded) but authority retirement

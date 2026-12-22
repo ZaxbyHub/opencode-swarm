@@ -59,6 +59,7 @@ export interface RecoveryRecord {
 }
 
 const RECOVERY_DIR_NAME = 'recovery';
+export const LANDED_CLEANUP_PENDING_PREFIX = 'LANDED_CLEANUP_PENDING:';
 
 interface RecoveryReadResult {
 	records: RecoveryRecord[];

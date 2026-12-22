@@ -3031,6 +3031,11 @@ Extended worktree isolation configuration. These settings apply to all worktree 
 
 > **Advisory for `deps_strategy: "skip"`:** When a task's gates include test/build commands and the lane was provisioned with `deps_strategy: "skip"`, the system emits a `WORKTREE_DEPS_SKIP` advisory suggesting to set `deps_strategy` to `"copy"` or `"link"` if the task requires host dependencies.
 
+Landed cleanup removes a git-ignored copied `node_modules` tree and unlinks a
+root `node_modules` link to the project's own without touching its target. It
+refuses content it cannot prove disposable, such as credential-like files; see
+[coder settlement recovery](coder-settlement-recovery.md).
+
 #### `worktree.lane_permissions` — Permission policy inside a lane
 
 OpenCode partitions **all** permission state by directory. A worktree lane runs in its own OpenCode instance, so it starts with an empty `approved` list — every prior "Allow always" is forgotten — and a private pending-prompt map. Because no TUI is attached to a lane instance, an `external_directory` prompt raised there can never be answered, and the lane blocks indefinitely.

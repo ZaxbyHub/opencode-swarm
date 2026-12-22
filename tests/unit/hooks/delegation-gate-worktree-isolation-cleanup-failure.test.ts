@@ -51,6 +51,7 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 	let tempDir: string;
 	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
 	let originalRemoveWorktree: typeof _internals.removeWorktree;
+	let originalRemoveLandedWorktree: typeof _internals.removeLandedWorktree;
 	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
 	let restoreClock = (): void => {};
 
@@ -62,6 +63,7 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 		ensureAgentSession('test-session');
 		originalAttemptMergeBackFromDirty = _internals.attemptMergeBackFromDirty;
 		originalRemoveWorktree = _internals.removeWorktree;
+		originalRemoveLandedWorktree = _internals.removeLandedWorktree;
 		originalPostMergeCleanup = _internals.postMergeCleanup;
 	});
 
@@ -69,6 +71,7 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 		restoreClock();
 		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
 		_internals.removeWorktree = originalRemoveWorktree;
+		_internals.removeLandedWorktree = originalRemoveLandedWorktree;
 		_internals.postMergeCleanup = originalPostMergeCleanup;
 		resetStandardWorktreeIsolationState();
 		resetSwarmState();
@@ -116,6 +119,8 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 				return { cleaned: true };
 			},
 		);
+		_internals.removeLandedWorktree = (worktree, project) =>
+			_internals.removeWorktree(worktree, project);
 
 		// Simulate partial merge result
 		_internals.attemptMergeBackFromDirty = mock(async () => ({
@@ -179,6 +184,8 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 				return { cleaned: true };
 			},
 		);
+		_internals.removeLandedWorktree = (worktree, project) =>
+			_internals.removeWorktree(worktree, project);
 
 		// Simulate failed merge result
 		_internals.attemptMergeBackFromDirty = mock(async () => ({

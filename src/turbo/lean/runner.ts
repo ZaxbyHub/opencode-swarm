@@ -72,6 +72,7 @@ import type { LeanTurboLanePlan } from './planner';
 import { planLeanTurboLanes } from './planner';
 import {
 	clearRecoveryRecord,
+	LANDED_CLEANUP_PENDING_PREFIX,
 	listRecoveryRecords,
 	recoveryReadErrored,
 	writeRecoveryRecord,
@@ -427,8 +428,6 @@ function removeLeanWorktree(
 		options as Parameters<typeof removeWorktree>[2],
 	);
 }
-
-const LANDED_CLEANUP_PENDING_PREFIX = 'LANDED_CLEANUP_PENDING:';
 
 function getLandedCleanupExpectedTip(reason: string): string | undefined {
 	const match =
@@ -1902,7 +1901,7 @@ export class LeanTurboRunner {
 			status: 'partial',
 			reason,
 			replayHint:
-				'The lane merge is already landed. Do not rerun merge-back; inspect the preserved lane worktree and ref, then retry only strict landed cleanup.',
+				'The lane merge already landed. Reconcile the preserved checkout and branch using the recorded source tip before reusing the lane name. See docs/coder-settlement-recovery.md.',
 		};
 
 		laneResult.status = 'failed';

@@ -161,6 +161,28 @@ describe('removeOwnedWorktreeDir (issue #2527)', () => {
 		expect(existsSync(legacyRemnant)).toBe(true);
 	}, 60_000);
 
+	test.each([
+		'files',
+		'stage',
+		'cleanup',
+	])('preserves a gitless landed %s artifact inside the default base', async (artifact) => {
+		const candidate = path.join(
+			repoA,
+			'.swarm-worktrees',
+			'ses_inactive',
+			`.swarm-landed-${artifact}-64d468cf-9c6a-4c4a-bbaf-2049c6704cc0`,
+		);
+		mkdirSync(candidate, { recursive: true });
+		const preserved = path.join(candidate, 'entry-0');
+		writeFileSync(preserved, 'preserved lane work\n');
+
+		expect(await removeOwnedWorktreeDir(candidate, repoA)).toEqual({
+			status: 'skipped',
+			reason: 'preserved landed cleanup artifact',
+		});
+		expect(existsSync(preserved)).toBe(true);
+	});
+
 	test('dirty own lane is refused by git — no rmSync escalation, work survives', async () => {
 		const dirtyLane = path.join(
 			repoA,

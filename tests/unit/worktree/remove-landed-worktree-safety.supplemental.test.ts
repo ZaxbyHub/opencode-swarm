@@ -200,6 +200,74 @@ describe('removeLandedWorktree supplemental safety', () => {
 		).toBe(false);
 	});
 
+	test('preserves non-ignored work under a generated directory', async () => {
+		const lane = createLaneFixture4217('merge', {
+			label: 'non-ignored-build-file',
+			trustedBase: true,
+		});
+		const sourceHead = git(lane.worktreePath, 'rev-parse', 'HEAD');
+		const generatedRoot = path.join(lane.worktreePath, 'build');
+		fs.mkdirSync(generatedRoot);
+		const sourcePath = path.join(generatedRoot, 'helper.ts');
+		const source = 'export const laneWork = true;\n';
+		fs.writeFileSync(sourcePath, source);
+
+		const result = await removeLandedWorktree(lane.worktreePath, lane.root, {
+			branchName: lane.branchName,
+			expectedTip: sourceHead,
+		});
+
+		expect(result).toEqual({
+			error:
+				'LANDED_WORKTREE_REMOVAL_REFUSED: untracked source or credential must be preserved: build/helper.ts',
+		});
+		expect(fs.readFileSync(sourcePath, 'utf8')).toBe(source);
+		expect(git(lane.root, 'rev-parse', lane.branchName)).toBe(sourceHead);
+	});
+
+	test.each([
+		'copy',
+		'link',
+	] as const)('keeps a %s dependency tree intact and settles once it is preserved elsewhere', async (strategy) => {
+		const lane = createLaneFixture4217('merge', {
+			label: `landed-deps-${strategy}`,
+			trustedBase: true,
+		});
+		const commonDir = git(lane.root, 'rev-parse', '--git-common-dir');
+		fs.appendFileSync(
+			path.resolve(lane.root, commonDir, 'info', 'exclude'),
+			'\nnode_modules\n',
+		);
+		const hostDependencies = path.join(lane.root, 'node_modules');
+		const laneDependencies = path.join(lane.worktreePath, 'node_modules');
+		const file = 'dependency.js';
+		const contents = 'export const keep = true;\n';
+		fs.mkdirSync(hostDependencies);
+		fs.writeFileSync(path.join(hostDependencies, file), contents);
+		if (strategy === 'copy') {
+			fs.cpSync(hostDependencies, laneDependencies, { recursive: true });
+		} else {
+			fs.symlinkSync(
+				hostDependencies,
+				laneDependencies,
+				process.platform === 'win32' ? 'junction' : 'dir',
+			);
+		}
+
+		const removal = {
+			branchName: lane.branchName,
+			expectedTip: git(lane.worktreePath, 'rev-parse', 'HEAD'),
+		};
+		// A copied tree is regenerable and the link is unlinked, never followed.
+		expect(
+			await removeLandedWorktree(lane.worktreePath, lane.root, removal),
+		).toEqual({ success: true });
+		expect(fs.existsSync(lane.worktreePath)).toBe(false);
+		expect(fs.readFileSync(path.join(hostDependencies, file), 'utf8')).toBe(
+			contents,
+		);
+	});
+
 	test('removes a recognized generated file, then non-force removes and compare-deletes the branch', async () => {
 		const projectRoot = path.join(tempRoot(), 'project');
 		fs.mkdirSync(projectRoot, { recursive: true });

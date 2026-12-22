@@ -31,7 +31,7 @@ afterEach(() => {
 
 describe('#3409 dispatch publication and destructive admission serialize', () => {
 	test('publication winning the lifecycle lock protects lane before cleanup can delete', async () => {
-		const f = fixture('publication-first');
+		const f = await fixture('publication-first');
 		roots.push(f.root);
 		const published = deferred();
 		const release = deferred();
@@ -69,7 +69,7 @@ describe('#3409 dispatch publication and destructive admission serialize', () =>
 		expect(readWal(f).state).toBe('DISPATCHED');
 	});
 	test('cleanup winning before admission refuses dispatch without publishing child state', async () => {
-		const f = fixture('cleanup-first');
+		const f = await fixture('cleanup-first');
 		roots.push(f.root);
 		const reachedAdmission = deferred();
 		const resumeAdmission = deferred();
@@ -109,7 +109,7 @@ describe('#3409 dispatch publication and destructive admission serialize', () =>
 		expect(_internals.liveDispatches.size).toBe(0);
 	});
 	test('a changed live lane head is rejected before dispatch transition', async () => {
-		const f = fixture('changed-head');
+		const f = await fixture('changed-head');
 		roots.push(f.root);
 		fs.writeFileSync(
 			path.join(f.lane, 'source.txt'),
@@ -126,7 +126,7 @@ describe('#3409 dispatch publication and destructive admission serialize', () =>
 		).toMatchObject({ generation: 0 });
 	});
 	test('a descriptor naming another branch cannot publish a dispatch', async () => {
-		const f = fixture('foreign-branch');
+		const f = await fixture('foreign-branch');
 		roots.push(f.root);
 		f.descriptor.branchName = 'swarm-lane/foreign/lane-1';
 		await expect(begin(f)).rejects.toThrow(

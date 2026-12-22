@@ -61,6 +61,7 @@ import {
 import { loadPlanJsonOnly } from '../plan/manager.js';
 import { hasActiveTurboMode, swarmState } from '../state.js';
 import {
+	LANDED_CLEANUP_PENDING_PREFIX,
 	listRecoveryRecords,
 	recoveryReadErrored,
 } from '../turbo/lean/recovery.js';
@@ -349,11 +350,11 @@ export async function findInFlightCoderWork(
 
 	const recovery = _internals.listRecoveryRecords(directory);
 	const landed = recovery.filter((record) =>
-		record.reason?.startsWith('LANDED_CLEANUP_PENDING:'),
+		record.reason?.startsWith(LANDED_CLEANUP_PENDING_PREFIX),
 	).length;
 	if (landed > 0) {
 		found.push(
-			`${landed} already-merged Lean lane(s) awaiting cleanup in .swarm/recovery/ (do not merge them again) — every Lean Turbo phase run retries the cleanup first; if it still refuses (\`/swarm status\` shows why), move those files out of the lane worktree and run a phase again, or remove the worktree and branch yourself and delete the lane's record file`,
+			`${landed} already-merged Lean lane(s) awaiting cleanup in .swarm/recovery/ (do not merge them again) — every Lean Turbo phase run retries the cleanup first; if it still refuses (\`/swarm status\` shows why), move those files out of the lane worktree and run a phase again, or remove the worktree and branch yourself and delete the lane's record file (see docs/coder-settlement-recovery.md)`,
 		);
 	}
 	if (recovery.length > landed) {

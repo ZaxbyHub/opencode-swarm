@@ -7023,11 +7023,13 @@ export function createDelegationGateHook(
 							mergeStrategy: standardDispatch.mergeStrategy,
 							laneIndex: standardDispatch.laneIndex,
 							worktreeDir: standardDispatch.worktree_dir ?? null,
+							reservationId: standardDispatch.reservationId,
+							generation: standardDispatch.generation,
+							canonicalBranch: standardDispatch.canonicalBranch,
+							canonicalPath: standardDispatch.canonicalPath,
 							provisioningOwner: exactProvisioningOwnerForBackgroundDescriptor(
 								standardDispatch.provisioningOwner,
 							),
-							reservationId: standardDispatch.reservationId,
-							generation: standardDispatch.generation,
 						}
 					: undefined,
 			);
@@ -7498,6 +7500,8 @@ export function createDelegationGateHook(
 												),
 											reservationId: standardDispatch.reservationId,
 											generation: standardDispatch.generation,
+											canonicalBranch: standardDispatch.canonicalBranch,
+											canonicalPath: standardDispatch.canonicalPath,
 										}
 									: undefined,
 								coderReservationId: coderReservation?.reservationId,

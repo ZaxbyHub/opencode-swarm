@@ -66,7 +66,7 @@ function backupRef(repo: string, source: string): string {
 describe('#3409 historical terminal recovery and source certainty', () => {
 	for (const entry of ['direct', 'scan', 'terminal-cleanup'] as const) {
 		test(`false self-heal preserves source through ${entry} without reviving generation`, async () => {
-			const f = fixture(`historical-${entry}`);
+			const f = await fixture(`historical-${entry}`);
 			roots.push(f.root);
 			const source = await interrupted(f);
 			removeLane(f);
@@ -103,7 +103,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		});
 	}
 	test('repeated recovery of a historical orphan never blocks and keeps the backup', async () => {
-		const f = fixture('historical-repeat');
+		const f = await fixture('historical-repeat');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -135,7 +135,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		expect(backupRef(f.repo, source)).toBe(source);
 	});
 	test('the advisory cooldown ledger stays bounded with FIFO eviction', async () => {
-		const f = fixture('historical-bounded');
+		const f = await fixture('historical-bounded');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -156,7 +156,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		expect(orphanAdvisories(source)).toHaveLength(1);
 	});
 	test('a landed historical source releases its backup when the lane and branch are already absent', async () => {
-		const f = fixture('historical-landed');
+		const f = await fixture('historical-landed');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -179,7 +179,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		).toBe('');
 	});
 	test('a landed historical source releases its backup after verified lane cleanup', async () => {
-		const f = fixture('historical-landed-live');
+		const f = await fixture('historical-landed-live');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		git(f.repo, ['worktree', 'remove', '--force', f.lane]);
@@ -203,7 +203,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		).toBe('');
 	});
 	test('ordinary explicit abort does not resurrect or pin historical source', async () => {
-		const f = fixture('explicit-abort');
+		const f = await fixture('explicit-abort');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -225,7 +225,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		expect(git(f.repo, ['cat-file', '-t', source])).toBe('commit');
 	});
 	test('definitely absent source can terminalize a missing lane', async () => {
-		const f = fixture('absent-source');
+		const f = await fixture('absent-source');
 		roots.push(f.root);
 		await interrupted(f);
 		removeLane(f);
@@ -241,7 +241,7 @@ describe('#3409 historical terminal recovery and source certainty', () => {
 		);
 	});
 	test('a corrupt source object remains pending rather than becoming absent', async () => {
-		const f = fixture('corrupt-source');
+		const f = await fixture('corrupt-source');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -288,7 +288,7 @@ function corruptLooseObject(repo: string, oid: string): void {
 // cannot be proven safe is never silently dropped.
 describe('#3409 historical ABORTED route still rejects real failures', () => {
 	test('an occupied backup ref rejects with the occupied-ref error and leaves the ABORTED WAL and ref untouched', async () => {
-		const f = fixture('abort-occupied-direct');
+		const f = await fixture('abort-occupied-direct');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -308,7 +308,7 @@ describe('#3409 historical ABORTED route still rejects real failures', () => {
 		expect(_internals.historicalOrphanAdvisoryAt.size).toBe(0);
 	});
 	test('an occupied backup ref rejects terminal cleanup instead of reporting a clean no-op', async () => {
-		const f = fixture('abort-occupied-cleanup');
+		const f = await fixture('abort-occupied-cleanup');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -326,7 +326,7 @@ describe('#3409 historical ABORTED route still rejects real failures', () => {
 		expect(orphanAdvisories(source)).toEqual([]);
 	});
 	test('an occupied backup ref surfaces as an error outcome in the stale-settlement scan', async () => {
-		const f = fixture('abort-occupied-scan');
+		const f = await fixture('abort-occupied-scan');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -346,7 +346,7 @@ describe('#3409 historical ABORTED route still rejects real failures', () => {
 		expect(readWal(f)).toEqual(aborted);
 	});
 	test('a symbolic backup ref is uncertain and rejects with CODER_SETTLEMENT_REF_UNCERTAIN', async () => {
-		const f = fixture('abort-symbolic-ref');
+		const f = await fixture('abort-symbolic-ref');
 		roots.push(f.root);
 		const source = await interrupted(f);
 		removeLane(f);
@@ -363,7 +363,7 @@ describe('#3409 historical ABORTED route still rejects real failures', () => {
 	});
 	for (const entry of ['direct', 'terminal-cleanup'] as const) {
 		test(`a corrupt source object on the ABORTED route rejects with CODER_SETTLEMENT_SOURCE_UNCERTAIN via ${entry}`, async () => {
-			const f = fixture(`abort-corrupt-${entry}`);
+			const f = await fixture(`abort-corrupt-${entry}`);
 			roots.push(f.root);
 			const source = await interrupted(f);
 			removeLane(f);

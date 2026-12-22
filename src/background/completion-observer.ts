@@ -3192,6 +3192,10 @@ async function settleCoder(
 		},
 		mergeStrategy: descriptor.mergeStrategy,
 		laneIndex: descriptor.laneIndex,
+		reservationId: descriptor.reservationId,
+		generation: descriptor.generation,
+		canonicalBranch: descriptor.canonicalBranch,
+		canonicalPath: descriptor.canonicalPath,
 		...(descriptor.worktreeDir ? { worktree_dir: descriptor.worktreeDir } : {}),
 	};
 	if (!worktreeTrackingMatches(descriptor))

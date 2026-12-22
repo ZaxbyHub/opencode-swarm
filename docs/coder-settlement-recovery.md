@@ -65,10 +65,19 @@ is a root `node_modules` link to the project's own. If removal leaves a
 `.swarm-landed-*` directory beside the lane, inspect and delete it yourself;
 cleanup refuses once 20 accumulate in one session directory.
 
-A settlement that committed without being accepted (for example a denied lane)
-is not treated as landed. Uncommitted work is preserved, and a lane tip that
-`HEAD` does not contain is tagged `swarm-preserved-<call-id>-<sha>` before the
-branch is removed. Git-ignored files in such a lane are removed with it.
+A settlement that committed without being accepted counts as landed only when
+its recorded merge can be verified (an empty verified landing does). Otherwise,
+for example for a denied lane, uncommitted work is preserved, and a lane tip
+that `HEAD` does not contain is tagged `swarm-preserved-<call-id>-<sha>` before
+the branch is removed. Git-ignored files in such a lane are removed with it, and
+its recovery authority is not retired.
+
+Tracked-file cleanup compares filesystem identity and change metadata. A writer
+holding an open file can still write between the final check and unlink. An
+interrupted cleanup can leave a `.swarm-landed-files-*`,
+`.swarm-landed-stage-*` or `.swarm-landed-cleanup-*` sibling. Orphan recovery
+and reset leave these alone; preserve them while reconciling the checkout with
+Git.
 
 An older release may already have marked a settlement `ABORTED` with the reason
 `CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE`. Recovery of that specific state
@@ -297,7 +306,7 @@ coders legitimately run longer than the TTL.
 
 ## Preserved worktree authority after committed settlement (issue #4239)
 
-After a COMMITTED worktree settlement removes its lane, recovery retires the
+After a verified landing and removal of its lane, recovery retires the
 matching preserved authority under the authority-store lock. If the store is
 legacy, unreadable, busy, mismatched, ambiguous, or actively claimed, cleanup
 remains pending and the WAL stays retryable. The advisory names the task and
@@ -351,4 +360,6 @@ source. Resolve the stated condition, then retry the operation or run
 - `LANDED_CLEANUP_PENDING`: the Lean Turbo recovery record for a landed lane
   awaiting cleanup. Every phase run retries it before provisioning. While any
   record exists for a lane's branch or path, or any record is unreadable, that
-  lane is not provisioned.
+  lane is not provisioned. Provisioning also refuses an existing lane checkout
+  or branch of the same name, even one whose tip already landed: recover any
+  work, then remove both.

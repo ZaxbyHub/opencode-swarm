@@ -644,6 +644,9 @@ export interface BackgroundWorktreeDescriptor {
 	worktreeDir: string | null;
 	reservationId?: string;
 	generation?: number;
+	/** Original dispatch coordinates used when publishing recovery authority. */
+	canonicalBranch?: string;
+	canonicalPath?: string;
 	provisioningOwner?: {
 		reservationId: string;
 		generation: number;
@@ -1264,6 +1267,8 @@ const WorktreeDescriptorSchema = z
 		worktreeDir: z.string().min(1).max(4_096).nullable(),
 		reservationId: z.string().min(1).max(512).optional(),
 		generation: z.number().int().min(1).optional(),
+		canonicalBranch: z.string().min(1).max(1_024).optional(),
+		canonicalPath: z.string().min(1).max(4_096).optional(),
 		provisioningOwner: z
 			.object({
 				reservationId: z.string().min(1).max(512),
