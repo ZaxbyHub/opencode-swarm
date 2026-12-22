@@ -14,4 +14,6 @@ spans or ships one project's spool to another project's collector.
 
 OTLP export remains one process-wide slot: while any instance has it enabled,
 events from every project loaded in that process are exported to that
-instance's collector.
+instance's collector. A project with
+`observability.export.enabled: false` no longer stops another live instance's
+exporter; set `SWARM_OTLP_EXPORT_DISABLE=1` to force export off.

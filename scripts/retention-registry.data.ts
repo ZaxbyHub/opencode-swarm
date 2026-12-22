@@ -215,7 +215,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			pattern: 'full-file',
 			bound: '≤ 2×10 MiB — both readers full-read but the rotation is a hard source-proven byte ceiling',
 			sync: true,
-			citation: 'src/telemetry.ts:381 (10 MiB) + cost-accounting.ts:137-140 (reads .1 then active)',
+			citation: 'src/telemetry.ts:356 (10 MiB) + cost-accounting.ts:137-140 (reads .1 then active)',
 		},
 		lockModel: 'none — single module-scoped write stream; rotation only from the throttled emit path',
 		crashBehavior: 'append stream; torn trailing line tolerated (both readers JSON.parse try/catch); flushAndDrainTelemetry replaces stream handle before end() (src/telemetry.ts:998-1041)',
@@ -232,7 +232,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'retain-by-design',
 			citation:
-				'Hard 10 MiB rotation + single-archive continuity (src/telemetry.ts:381,394) bounds every full-file reader at ≤20 MiB — the issue-directed reading ("document single-archive continuity and later migration owner rather than calling it unbounded"). Legacy retirement is owned by #2051.',
+				'Hard 10 MiB rotation + single-archive continuity (src/telemetry.ts:356,927) bounds every full-file reader at ≤20 MiB — the issue-directed reading ("document single-archive continuity and later migration owner rather than calling it unbounded"). Legacy retirement is owned by #2051.',
 		},
 	},
 	{
