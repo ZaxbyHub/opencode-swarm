@@ -2126,7 +2126,7 @@ function getLandedDisposableFile(
 }
 
 /**
- * Changes to ctime cannot be masked by utimes; not relied on under win32.
+ * Changes to ctime (NTFS ChangeTime on Windows) cannot be masked by utimes.
  * Pass `afterFileRename` when the rename of this file itself moved its ctime.
  */
 function sameLandedFileStat(
@@ -2141,10 +2141,7 @@ function sameLandedFileStat(
 		left.size === right.size &&
 		left.mtimeMs === right.mtimeMs &&
 		// Renaming or unlinking one hard link changes its siblings' ctime.
-		(afterFileRename ||
-			_internals.platform === 'win32' ||
-			left.nlink !== 1 ||
-			left.ctimeMs === right.ctimeMs)
+		(afterFileRename || left.nlink !== 1 || left.ctimeMs === right.ctimeMs)
 	);
 }
 
