@@ -258,6 +258,8 @@ let _flushTimer: ReturnType<typeof setInterval> | null = null;
 let _inFlight: Promise<void> | null = null;
 /** Owner of the bound slot; null for an untokened registration. */
 let _activeOwner: string | null = null;
+/** Newest loaded counters per bound directory: only they may be persisted. */
+const _latestState = new Map<string, PersistedState>();
 /** Enabled registrations per live plugin instance, in recency order. */
 const _registrations = new Map<
 	string,
@@ -522,6 +524,7 @@ async function postBatch(
 	cfg: OtlpExportConfig,
 	url: string,
 	batch: Array<Record<string, unknown>>,
+	state: PersistedState,
 ): Promise<{
 	ok: boolean;
 	category: string | null;
@@ -601,10 +604,8 @@ async function postBatch(
 					};
 					const rejected = Number(parsed.partialSuccess?.rejectedSpans ?? 0);
 					if (rejected > 0) {
-						if (_state !== null) {
-							_state.dropped.partial_rejected =
-								(_state.dropped.partial_rejected ?? 0) + rejected;
-						}
+						state.dropped.partial_rejected =
+							(state.dropped.partial_rejected ?? 0) + rejected;
 					}
 				}
 			} catch {
@@ -654,7 +655,7 @@ async function runFlushCycle(): Promise<void> {
 	// A stale cycle must not overwrite the counters of a newer binding of the
 	// same directory.
 	const persist = (): void => {
-		if (_state !== state && _directory === directory) return;
+		if (_latestState.get(directory) !== state) return;
 		persistState(directory, state);
 	};
 	const url = endpointUrl(cfg);
@@ -701,7 +702,7 @@ async function runFlushCycle(): Promise<void> {
 			// Everything scanned was aged (or corrupt): reclaim the aged
 			// lines before returning so the spool actually drains.
 			if (agedIds.size > 0) {
-				removeSpoolRecords(directory, agedIds);
+				removeSpoolRecords(directory, agedIds, state);
 			}
 			persist();
 			return;
@@ -715,7 +716,7 @@ async function runFlushCycle(): Promise<void> {
 				if (_state !== state) break;
 				state.retried += 1;
 			}
-			const result = await postBatch(cfg, url, batch);
+			const result = await postBatch(cfg, url, batch, state);
 			if (result.ok) {
 				// Success bookkeeping ONLY on an accepted batch: a terminally
 				// rejected batch (below) is a drop, not an export.
@@ -747,7 +748,7 @@ async function runFlushCycle(): Promise<void> {
 			// appended (or cap-dropped) by the listener during the network
 			// await above, silently losing unshipped records.
 			for (const aged of agedIds) batchIds.add(aged);
-			removeSpoolRecords(directory, batchIds);
+			removeSpoolRecords(directory, batchIds, state);
 			continue;
 		}
 		// Disposed or re-bound mid-retry: leave the batch spooled for replay.
@@ -772,7 +773,11 @@ async function runFlushCycle(): Promise<void> {
  * network await must never be consumed by the flush's cleanup. Unparseable
  * lines are dropped with `spool_corrupt` — they can never ship.
  */
-function removeSpoolRecords(directory: string, ids: Set<string>): void {
+function removeSpoolRecords(
+	directory: string,
+	ids: Set<string>,
+	state: PersistedState,
+): void {
 	const lines = readSpoolLines(directory);
 	if (lines.length === 0) return;
 	const kept: string[] = [];
@@ -787,7 +792,7 @@ function removeSpoolRecords(directory: string, ids: Set<string>): void {
 			kept.push(line);
 		} catch {
 			changed = true;
-			noteDrop('spool_corrupt');
+			noteDrop('spool_corrupt', state);
 		}
 	}
 	if (changed) {
@@ -888,6 +893,8 @@ function bindExporter(
 	ownerToken: string | null,
 ): void {
 	try {
+		// Counters survive a handover (and the next load of this directory).
+		persistState();
 		unbindExporter();
 		if (!isUsableExportConfig(config)) return;
 		_activeOwner = ownerToken;
@@ -898,6 +905,7 @@ function bindExporter(
 			emptyState(config.convention, config.circuitCooldownMs);
 		_state.convention = config.convention;
 		_state.circuitCooldownMs = config.circuitCooldownMs;
+		_latestState.set(directory, _state);
 		_listener = (_event, _data, canonical?: ObservabilityEvent) => {
 			// Fully guarded: a listener error must never propagate into
 			// emit() (the bus also guards, but the exporter owns its failure).
@@ -956,6 +964,7 @@ export function isOtlpExporterActive(): boolean {
 export function resetOtlpExporterForTesting(): void {
 	persistState();
 	_registrations.clear();
+	_latestState.clear();
 	unbindExporter();
 }
 

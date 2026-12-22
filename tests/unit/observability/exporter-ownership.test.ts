@@ -147,6 +147,117 @@ describe('disposeOtlpExporter ownership', () => {
 	}, 20_000);
 });
 
+describe('a flush cycle whose registration ends mid-request', () => {
+	const stateOf = (dir: string) =>
+		JSON.parse(
+			readFileSync(join(dir, OTLP_EXPORT_SPOOL_DIR, 'state.json'), 'utf8'),
+		);
+
+	test('stops retrying and leaves the batch and counters alone', async () => {
+		const stub = await startStubCollector({ delayMs: 200 });
+		stub.respond(503);
+		try {
+			const dir = freshProjectDir();
+			initTelemetry(dir, 'a');
+			registerOtlpExporter(dir, testExportConfig(stub.url), 'a');
+			emitDelegation();
+			const flush = flushOtlpExporterForTesting(dir);
+			while (stub.requests.length === 0) await Bun.sleep(5);
+			disposeOtlpExporter('a');
+			await flush;
+			expect(stub.requests).toHaveLength(1);
+			expect(spool(dir)).toHaveLength(1);
+			expect(stateOf(dir).retried).toBe(0);
+			expect(stateOf(dir).consecutiveFailures).toBe(0);
+		} finally {
+			await stub.close();
+		}
+	}, 20_000);
+
+	test('does not count a failure when disposed during the last retry', async () => {
+		const stub = await startStubCollector({ delayMs: 200 });
+		stub.respond(503);
+		try {
+			const dir = freshProjectDir();
+			initTelemetry(dir, 'a');
+			const config = testExportConfig(stub.url, { maxRetries: 0 });
+			registerOtlpExporter(dir, config, 'a');
+			emitDelegation();
+			const flush = flushOtlpExporterForTesting(dir);
+			while (stub.requests.length === 0) await Bun.sleep(5);
+			disposeOtlpExporter('a');
+			await flush;
+			expect(stateOf(dir).consecutiveFailures).toBe(0);
+			expect(stateOf(dir).dropped.flush_failed).toBeUndefined();
+		} finally {
+			await stub.close();
+		}
+	}, 20_000);
+
+	test('ships no further batch after dispose', async () => {
+		const stub = await startStubCollector({ delayMs: 200 });
+		try {
+			const dir = freshProjectDir();
+			initTelemetry(dir, 'a');
+			const config = testExportConfig(stub.url, { batchSize: 1 });
+			registerOtlpExporter(dir, config, 'a');
+			emitDelegation();
+			emitDelegation();
+			const flush = flushOtlpExporterForTesting(dir);
+			while (stub.requests.length === 0) await Bun.sleep(5);
+			disposeOtlpExporter('a');
+			await flush;
+			expect(stub.requests).toHaveLength(1);
+			expect(spool(dir)).toHaveLength(1);
+		} finally {
+			await stub.close();
+		}
+	}, 20_000);
+
+	test('never overwrites the counters of a newer binding of the directory', async () => {
+		const stub = await startStubCollector({ delayMs: 200 });
+		try {
+			const dir = freshProjectDir();
+			initTelemetry(dir, 'a');
+			registerOtlpExporter(dir, testExportConfig(stub.url), 'a');
+			emitDelegation();
+			const flush = flushOtlpExporterForTesting(dir);
+			while (stub.requests.length === 0) await Bun.sleep(5);
+			registerOtlpExporter(dir, testExportConfig(DEAD), 'b');
+			emitDelegation();
+			disposeOtlpExporter('b');
+			disposeOtlpExporter('a');
+			const accepted = stateOf(dir).accepted;
+			await flush;
+			expect(stateOf(dir).accepted).toBe(accepted);
+		} finally {
+			await stub.close();
+		}
+	}, 20_000);
+
+	test('books partial rejections against its own project', async () => {
+		const first = await startStubCollector({ delayMs: 200 });
+		first.respond(200, {}, '{"partialSuccess":{"rejectedSpans":7}}');
+		try {
+			const dirA = freshProjectDir();
+			const dirB = freshProjectDir();
+			initTelemetry(dirA, 'a');
+			registerOtlpExporter(dirA, testExportConfig(first.url), 'a');
+			emitDelegation();
+			const flush = flushOtlpExporterForTesting(dirA);
+			while (first.requests.length === 0) await Bun.sleep(5);
+			registerOtlpExporter(dirB, testExportConfig(DEAD), 'b');
+			await flush;
+			expect(readOtlpExporterHealth(dirB)?.dropped.partial_rejected).toBe(
+				undefined,
+			);
+			expect(stateOf(dirA).dropped.partial_rejected).toBe(7);
+		} finally {
+			await first.close();
+		}
+	}, 20_000);
+});
+
 describe('disposeObservabilityEventSink', () => {
 	test('removes the listener only when the last owner leaves', () => {
 		const dirA = freshProjectDir();

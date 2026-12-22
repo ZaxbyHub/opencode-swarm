@@ -114,12 +114,51 @@ describe('closeTelemetryForDirectory', () => {
 		expect(lines(dirB)).toContain('promoted');
 	});
 
-	test('overflow eviction never ends a stream that has a live owner', () => {
-		const first = freshDir();
-		initTelemetry(first, 'first');
-		const stream = _internals.streamForRoot(first);
-		for (let i = 0; i < 10; i++) initTelemetry(freshDir(), `t${i}`);
+	test('the stream cap holds even when owners never release', () => {
+		const roots = Array.from({ length: 10 }, () => freshDir());
+		roots.forEach((root, i) => initTelemetry(root, `t${i}`));
+		const open = roots.filter((r) => _internals.streamForRoot(r) !== null);
+		expect(open).toHaveLength(8);
+		expect(open).toContain(roots[9]);
+	});
+
+	test('overflow eviction takes an ownerless stream before an owned one', () => {
+		const owned = freshDir();
+		const ownerless = freshDir();
+		initTelemetry(owned, 'owner');
+		initTelemetry(ownerless);
+		const stream = _internals.streamForRoot(owned);
+		for (let i = 0; i < 7; i++) initTelemetry(freshDir(), `t${i}`);
 		expect(stream?.writableEnded).toBe(false);
+		expect(_internals.streamForRoot(ownerless)).toBeNull();
+	});
+
+	test('late events of an evicted owned root are dropped', async () => {
+		const evicted = freshDir();
+		initTelemetry(evicted, 'e');
+		for (let i = 0; i < 7; i++) initTelemetry(freshDir(), `t${i}`);
+		const last = freshDir();
+		initTelemetry(last, 'last');
+		emit('heartbeat', { sessionId: 's', directory: evicted, mark: 'late' });
+		emit('heartbeat', { sessionId: 'y', mark: 'default' });
+		await drain(_internals.streamForRoot(last));
+		expect(lines(last)).toContain('default');
+		expect(lines(last)).not.toContain('late');
+	});
+
+	test('the closed-root memory is bounded, oldest first', async () => {
+		const open = freshDir();
+		const roots = Array.from({ length: 65 }, () => freshDir());
+		for (const root of roots) {
+			initTelemetry(root, 'x');
+			closeTelemetryForDirectory(root, 'x');
+		}
+		initTelemetry(open, 'o');
+		emit('heartbeat', { sessionId: 's', directory: roots[0], mark: 'aged' });
+		emit('heartbeat', { sessionId: 's', directory: roots[1], mark: 'kept' });
+		await drain(_internals.streamForRoot(open));
+		expect(lines(open)).toContain('aged');
+		expect(lines(open)).not.toContain('kept');
 	});
 });
 

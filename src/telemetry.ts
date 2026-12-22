@@ -494,19 +494,36 @@ function resolveStreamEntry(
 	return _defaultEntry;
 }
 
-/** End and drop the oldest non-default entry past the cap. */
+function markRootClosed(key: string): void {
+	_closedRoots.add(key);
+	while (_closedRoots.size > MAX_TELEMETRY_CLOSED_ROOTS) {
+		const oldest = _closedRoots.values().next().value;
+		if (oldest === undefined) break;
+		_closedRoots.delete(oldest);
+	}
+}
+
+/**
+ * End and drop streams past the cap, oldest first and never the default.
+ * Ownerless streams go first; an owned one goes only when no other candidate
+ * exists, because the host is not guaranteed to call dispose.
+ */
 function evictOverflowProjectStreams(): void {
 	while (_projectStreams.size > MAX_TELEMETRY_PROJECT_STREAMS) {
 		let evicted: TelemetryProjectStreamEntry | undefined;
 		for (const entry of _projectStreams.values()) {
-			// A stream with a live owner is never evicted; the overflow is then
-			// bounded by the number of live plugin instances.
-			if (entry === _defaultEntry || entry.owners.size > 0) continue;
-			evicted = entry;
-			break;
+			if (entry === _defaultEntry) continue;
+			if (entry.owners.size === 0) {
+				evicted = entry;
+				break;
+			}
+			evicted ??= entry;
 		}
 		if (evicted === undefined) break;
 		_projectStreams.delete(evicted.canonicalKey);
+		// An owned root lost its stream to the cap: drop its later events
+		// rather than let them fall into another project's file.
+		if (evicted.owners.size > 0) markRootClosed(evicted.canonicalKey);
 		try {
 			evicted.stream?.end();
 		} catch {
@@ -571,12 +588,7 @@ export function closeTelemetryForDirectory(
 	_projectStreams.delete(key);
 	// Session mappings are kept (bounded) so late session events resolve to the
 	// closed root and are dropped.
-	_closedRoots.add(key);
-	while (_closedRoots.size > MAX_TELEMETRY_CLOSED_ROOTS) {
-		const oldest = _closedRoots.values().next().value;
-		if (oldest === undefined) break;
-		_closedRoots.delete(oldest);
-	}
+	markRootClosed(key);
 	const stream = entry.stream;
 	entry.stream = null;
 	if (_defaultEntry === entry) {
@@ -645,11 +657,6 @@ export function initTelemetry(
 ): void {
 	if (_disabled || isBlankDirectory(projectDirectory)) {
 		return; // #3165 B: a blank root would put .swarm/ under the cwd
-	}
-	try {
-		_closedRoots.delete(canonicalRootKey(projectDirectory));
-	} catch {
-		// unresolvable root: nothing to reopen
 	}
 	if (
 		_writeStream !== null &&
@@ -722,12 +729,13 @@ export function initTelemetry(
 		// emit after the swap lands on the new project's stream — there is no
 		// `_writeStream === null` window in which racing emits are dropped.
 		_projectStreams.set(entry.canonicalKey, entry);
+		_closedRoots.delete(entry.canonicalKey);
 		// The previous default is PARKED, not ended (multi-project misfiling
 		// fix): its project's events keep flowing to its own file through the
 		// map. Overflow past MAX_TELEMETRY_PROJECT_STREAMS ends the oldest
 		// non-default entry (never the default).
-		evictOverflowProjectStreams();
 		syncDefaultVars(entry);
+		evictOverflowProjectStreams();
 	} catch (error) {
 		// Fail-open ownership retention: keep the OLD stream latched (when one
 		// exists) and do NOT re-home. Logging only — a failed re-home must not

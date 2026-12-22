@@ -255,46 +255,46 @@ for a currently-unread kind). `ISSUE_LIFECYCLE_RETENTION = #2045`.
 
 #### session_started
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:786`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:794`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`. OTel mapping: `openinference`.
 
 #### session_ended
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:790`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:798`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`. OTel mapping: `openinference`.
 
 #### agent_activated
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:794`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:802`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`. OTel mapping: `openinference`.
 
 #### task_state_changed
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:854`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:862`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`, `taskId`. OTel mapping: `openinference`.
 
 #### phase_changed
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:902`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:910`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId` (the producer emits `oldPhase`/`newPhase`,
 not `phase`, so no `phaseId` is extractable — requiring one would violate on
 every event). OTel mapping: `openinference`.
 
 #### heartbeat
 Category `lifecycle`, severity `debug`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1084`. Consumer: `src/telemetry.ts:295` (in-process
+`src/telemetry.ts:1092`. Consumer: `src/telemetry.ts:295` (in-process
 `addTelemetryListener` heartbeat feeding `/swarm status`). Retention: **#2045**.
 Required workflow IDs: `hostSessionId`. `allowsLinks: false` — a point-in-time
 liveness ping has no work to link to.
 
 #### turbo_mode_changed
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1092`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:1100`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`.
 
 #### environment_detected
 Category `lifecycle`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1117`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:1125`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`. `allowsLinks: false` — a host-environment
 fact, not a unit of work.
 
@@ -302,7 +302,7 @@ fact, not a unit of work.
 
 #### delegation_begin
 Category `delegation`, severity `info`, privacy `pseudonymous`. Producers
-`src/telemetry.ts:798` and `src/background/delegation-lifecycle.ts`
+`src/telemetry.ts:806` and `src/background/delegation-lifecycle.ts`
 (`emitDelegationBegin`, lane dispatch — issue #2045). Consumers: none — owner
 **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`, `taskId`. OTel mapping: `genai`.
@@ -320,7 +320,7 @@ cost rollups are unaffected (they key on `delegation_end.record_id`).
 
 #### delegation_end
 Category `delegation`, severity `info`, privacy `pseudonymous`. Producers
-`src/telemetry.ts:808` and `src/background/delegation-lifecycle.ts`
+`src/telemetry.ts:816` and `src/background/delegation-lifecycle.ts`
 (`emitDelegationCostObservation`, claimed lane terminals — issue #2045).
 Consumer: `src/services/cost-accounting.ts:405`
 (`readTelemetryEvents` → `summarizeTelemetryCosts` → `/swarm costs`). Retention:
@@ -331,7 +331,7 @@ Consumer: `src/services/cost-accounting.ts:405`
 
 #### delegation_read_uncertain
 Category `delegation`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:841` (`delegationReadUncertain`, called from the advisory
+`src/telemetry.ts:849` (`delegationReadUncertain`, called from the advisory
 reader `readDelegationsDetailed` in `src/background/pending-delegations.ts`
 — issue #2511). Emitted at most once per store root per 60 s cooldown, only
 when the advisory delegation-store read stays uncertain after its one
@@ -373,12 +373,12 @@ inconclusive instead of guessing. Retention: **#2043**. Required workflow IDs:
 
 #### model_fallback
 Category `delegation`, severity `notice`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:935`. Consumers: none — owner **#2047**. Retention: **#2045**.
+`src/telemetry.ts:943`. Consumers: none — owner **#2047**. Retention: **#2045**.
 Required workflow IDs: `hostSessionId`. OTel mapping: `genai`.
 
 #### model_unresolved
 Category `delegation`, severity `warning`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:949` (issue #2271 bug 4: preflight confirmed a configured
+`src/telemetry.ts:957` (issue #2271 bug 4: preflight confirmed a configured
 agent model id does not resolve against the provider catalog — fires before
 any dispatch attempt, unlike a runtime `model_fallback`). Consumers: none —
 owner **#2047**. Retention: **#2045**. Required workflow IDs: `hostSessionId`.
@@ -391,29 +391,29 @@ phantom-conversation artifact, not a real session.
 
 #### gate_passed
 Category `gate`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:863`. Consumers: none — owner **#2047** (verified:
+`src/telemetry.ts:871`. Consumers: none — owner **#2047** (verified:
 `src/evaluation/gate-stats.ts:99` filters for `reviewer_gate_decision` only;
 nothing reads `gate_passed`). Retention: **#2045**. Required workflow IDs:
 `hostSessionId`, `taskId`.
 
 #### gate_failed
 Category `gate`, severity `warning`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:880`. Consumers: none — owner **#2047** (same verification as
+`src/telemetry.ts:888`. Consumers: none — owner **#2047** (same verification as
 `gate_passed`). Retention: **#2045**. Required workflow IDs: `hostSessionId`,
 `taskId`.
 
 #### gate_parse_error
 Category `gate`, severity `warning`, privacy **`sensitive`** (carries a
 free-text error message that can embed a path). Producer
-`src/telemetry.ts:867`. Consumers: none — owner **#2047**. Retention: **#2045**.
-Required workflow IDs: `taskId` only — verified at `src/telemetry.ts:866-872`:
+`src/telemetry.ts:875`. Consumers: none — owner **#2047**. Retention: **#2045**.
+Required workflow IDs: `taskId` only — verified at `src/telemetry.ts:874-880`:
 the producer takes only `(taskId, error)` and has **no** `sessionId`, unlike
 every sibling helper. Forbidden workflow IDs: `hostSessionId` (a session id on
 this kind would mean one was manufactured).
 
 #### reviewer_gate_decision
 Category `gate`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:890`. Consumer: `src/evaluation/gate-stats.ts:99`. Retention:
+`src/telemetry.ts:898`. Consumer: `src/evaluation/gate-stats.ts:99`. Retention:
 **#2045**. Required workflow IDs: `hostSessionId`, `taskId`.
 
 #### council_attempt
@@ -488,20 +488,20 @@ Emitted when the verdict-row parser recovers a legacy row with unescaped pipe ov
 
 #### training_vault_health
 
-Category `guardrail`, severity `notice`, privacy `pseudonymous` — producer `src/telemetry.ts:1286` (issue #2486). Consumers: none — owner #2047. Retention: #2045.
+Category `guardrail`, severity `notice`, privacy `pseudonymous` — producer `src/telemetry.ts:1294` (issue #2486). Consumers: none — owner #2047. Retention: #2045.
 
 Emitted on capture-stop transitions (quota bytes/records, disk floor, missing consent), on withdrawals, and available for quarantine aggregates for the consented training vault. Payload: `project_ref` (the 16-hex lineage pseudonym), `reason` (a stop/withdrawal enum), `count`. The metadata-only contract holds for the governed-content subsystem: no vault content, no raw paths, no session text ever rides this event.
 
 #### budget_updated
 Category `cost`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:906`. Consumers: none — owner **#2047**. Retention: **#2043**.
+`src/telemetry.ts:914`. Consumers: none — owner **#2047**. Retention: **#2043**.
 Required workflow IDs: `hostSessionId`.
 
 ### Guardrail category
 
 #### context_pruned
 Category `guardrail`, severity `notice`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:925`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:933`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 Bounded aggregate emitted once per enforcement pass when transcript mutation
@@ -514,7 +514,7 @@ content, tool output, path, or fabricated session identifier is written.
 #### retrieval_routed
 
 Category `guardrail`, severity `info`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1519`. Consumers: none — owner **#2047**. Retention:
+`src/telemetry.ts:1527`. Consumers: none — owner **#2047**. Retention:
 **#2047**. Required workflow IDs: `hostSessionId`.
 
 Emitted once after a retrieval request is routed successfully. Its payload is
@@ -525,17 +525,17 @@ content.
 
 #### hard_limit_hit
 Category `guardrail`, severity `error`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:963`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:971`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### revision_limit_hit
 Category `guardrail`, severity `warning`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:972`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:980`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### loop_detected
 Category `guardrail`, severity `warning`, privacy **`sensitive`**. Producer
-`src/telemetry.ts:976`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:984`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 `sensitive`, not `pseudonymous`, because the `loopType` argument carries
@@ -550,78 +550,78 @@ take the worst case across producers; one clean producer cannot downgrade it.
 
 #### scope_violation
 Category `guardrail`, severity `error`, privacy **`sensitive`** (carries `file`,
-a repository-relative or absolute path). Producer `src/telemetry.ts:1072`.
+a repository-relative or absolute path). Producer `src/telemetry.ts:1080`.
 Consumers: none — owner **#2047**. Retention: **#2047**. Required workflow IDs:
 `hostSessionId`.
 
 #### qa_skip_violation
 Category `guardrail`, severity `warning`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1080`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:1088`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### auto_oversight_escalation
 Category `guardrail`, severity `warning`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1102`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:1110`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId` (`phase` is an *optional* parameter here,
-`src/telemetry.ts:1102`, so `phaseId` is deliberately not required).
+`src/telemetry.ts:1110`, so `phaseId` is deliberately not required).
 
 ### PRM category
 
 #### no_op_strong_warning
 Category `guardrail`, severity `warning`, privacy `pseudonymous`. Repeated no-op agent turns crossed the strong-warning threshold.
-Producer `src/telemetry.ts:990`. Consumers: none — owner **#2047**. Retention: **#2047**.
+Producer `src/telemetry.ts:998`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`. Added to main by #2063 while this PR was open.
 
 #### gate_denial_loop
 Category `guardrail`, severity `warning`, privacy `pseudonymous`. The same (session, tool, denial-code) streak reached the hard rung (#2063 B1).
-Producer `src/telemetry.ts:1011`. Consumers: none — owner **#2047**. Retention: **#2047**.
+Producer `src/telemetry.ts:1019`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`. Added to main by #2063 while this PR was open.
 
 #### execution_stall_warning
 Category `guardrail`, severity `warning`, privacy `pseudonymous`. An ARMED execution episode reached the advisory rung (#2063 B5).
-Producer `src/telemetry.ts:1025`. Consumers: none — owner **#2047**. Retention: **#2047**.
+Producer `src/telemetry.ts:1033`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`. Added to main by #2063 while this PR was open.
 
 #### execution_stall_denied
 Category `guardrail`, severity `error`, privacy `pseudonymous`. A non-productive tool was hard-denied at the stop rung (#2063 B5).
-Producer `src/telemetry.ts:1042`. Consumers: none — owner **#2047**. Retention: **#2047**.
+Producer `src/telemetry.ts:1050`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`. Added to main by #2063 while this PR was open.
 
 #### swarm_internals_read_denied
 Category `guardrail`, severity `error`, privacy `sensitive`. A read resolved inside the installed opencode-swarm package and was denied (#2063 B4).
-Producer `src/telemetry.ts:1059`. Consumers: none — owner **#2047**. Retention: **#2047**.
+Producer `src/telemetry.ts:1067`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`. Added to main by #2063 while this PR was open.
 
 #### prm_hard_stop_delivered
 Category `prm`, severity `error`, privacy `pseudonymous`. DELIVERY of a PRM hard stop, distinct from the `prm_hard_stop` TRIGGER (#2063 C2).
-Producer `src/telemetry.ts:1500`. Consumers: none — owner **#2047**. Retention: **#2047**.
+Producer `src/telemetry.ts:1508`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`. Added to main by #2063 while this PR was open.
 
 #### prm_pattern_detected
 Category `prm`, severity `notice`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1132`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:1140`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### prm_course_correction_injected
 Category `prm`, severity `notice`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1146`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:1154`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### prm_escalation_triggered
 Category `prm`, severity `warning`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1159`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:1167`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### prm_hard_stop
 Category `prm`, severity `critical`, privacy `pseudonymous`. Producer
-`src/telemetry.ts:1173`. Consumers: none — owner **#2047**. Retention: **#2047**.
+`src/telemetry.ts:1181`. Consumers: none — owner **#2047**. Retention: **#2047**.
 Required workflow IDs: `hostSessionId`.
 
 #### prm_hard_stop_terminal
 Category `prm`, severity `critical`, privacy `pseudonymous`. TERMINAL/handoff
 transition of a PRM hard-stop episode (#2678) — the third noninterchangeable
 counter after the TRIGGER (`prm_hard_stop`) and DELIVERY
-(`prm_hard_stop_delivered`). Producer `src/telemetry.ts:1198`. Consumers:
+(`prm_hard_stop_delivered`). Producer `src/telemetry.ts:1206`. Consumers:
 none — owner **#2047**. Retention: **#2047**. Required workflow IDs:
 `hostSessionId`.
 
@@ -672,7 +672,7 @@ coordination root in the process, so only event OCCURRENCES are meaningful;
 it can gap when telemetry is disabled and restarts at 1 per process — and the
 closed two-value `trigger`
 vocabulary `plan_recovery` / `coordination_fence`; no paths, no session or
-project identity). Producer `src/telemetry.ts:1536` (emitted at the snapshot
+project identity). Producer `src/telemetry.ts:1544` (emitted at the snapshot
 coordination settlement chokepoint in
 `src/session/snapshot-coordination-init.ts`, issue #2794 — the F-004 follow-up
 on #2777/#2668). Exactly one event per coordination-initialization attempt
@@ -750,7 +750,7 @@ the operator flow ran and why it aborted, if it did.
 
 #### residue_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1257` (`residueHealth`, called by
+`src/telemetry.ts:1265` (`residueHealth`, called by
 `quarantineSwarmResidue` in `src/services/swarm-residue.ts` after a
 residue quarantine run — the close clean stage or `/swarm config doctor
 --quarantine-residue`; issue #2035). Consumers: none — owner **#2047**.
@@ -767,7 +767,7 @@ pressure without leaking workspace layout.
 
 #### context_telemetry_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1301` (`contextTelemetryHealth`, called by the bounded
+`src/telemetry.ts:1309` (`contextTelemetryHealth`, called by the bounded
 `.swarm/context-telemetry.jsonl` store in `src/context-map/telemetry.ts` after a
 compaction or close cut; issue #2037). Consumers: none — owner **#2047**.
 Retention: **#2047**. No workflow ID is required: context-map telemetry is
@@ -784,7 +784,7 @@ contents or workspace layout.
 
 #### skill_usage_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1338` (`skillUsageHealth`, called for the `.swarm/skill-usage.jsonl`
+`src/telemetry.ts:1346` (`skillUsageHealth`, called for the `.swarm/skill-usage.jsonl`
 store during compaction, migration, consumption, and pressure events; issue
 #2038). Consumers: none — owner **#2047**. Retention: **#2047**. No workflow
 ID is required: skill-usage tracking is aggregate-only and not correlated to a
@@ -805,7 +805,7 @@ health aggregate so later reporting (PR 16/19) can surface skill-usage
 pressure without leaking per-skill identifiers.
 #### core_events_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1364` (`coreEventsHealth`, called by the bounded
+`src/telemetry.ts:1372` (`coreEventsHealth`, called by the bounded
 `.swarm/events.jsonl` store in `src/events/core-events.ts` after a compaction
 or close cut; issue #2039). Consumers: none — owner **#2047**. Retention:
 **#2047**. No workflow ID is required: the aggregate is store-level and
@@ -835,7 +835,7 @@ for longer than the cache-refresh window.
 
 #### shell_audit_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1388` (`shellAuditHealth`, called by the bounded
+`src/telemetry.ts:1396` (`shellAuditHealth`, called by the bounded
 `.swarm/session/shell-audit.jsonl` security-audit store in
 `src/hooks/guardrails/shell-audit-store.ts` after a compaction or close cut;
 issue #2040). Consumers: none — owner **#2047**. Retention: **#2047**. No
@@ -855,7 +855,7 @@ per-type folded counts disclose.
 
 #### trajectory_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1411` (`trajectoryHealth`, called by the bounded
+`src/telemetry.ts:1419` (`trajectoryHealth`, called by the bounded
 `.swarm/trajectories/` PRM session-trajectory store in
 `src/prm/trajectory-store.ts` after a compaction pass or cleanup sweep, and —
 cooldown-bounded to one event per minute — when an append is skipped because
@@ -875,7 +875,7 @@ corruption in this store).
 
 #### pr_subscription_health
 Category `lifecycle`, severity `notice`, privacy `operational`. Producer
-`src/telemetry.ts:1440` (`prSubscriptionHealth`, called by the bounded
+`src/telemetry.ts:1448` (`prSubscriptionHealth`, called by the bounded
 `.swarm/pr-monitor/` PR-monitor subscription checkpoint store in
 `src/background/pr-subscriptions.ts` after a terminal-record compaction, a
 legacy-JSONL migration completion (including the one-time read-bootstrap), a
@@ -910,7 +910,7 @@ payload is strictly identifier-free — `store` (`evidence` | `events` | `lane`
 
 #### learning_health_alarm
 Category `lifecycle`, severity `warning`, privacy `operational`. Producer
-`src/telemetry.ts:1484` (`learningHealthAlarm`, called by the learning-health
+`src/telemetry.ts:1492` (`learningHealthAlarm`, called by the learning-health
 registry in `src/health/learning-health.ts` when one of the eight issue-#2044
 alarm families — `headroom_dead_streak`, `model_limit_fallback`,
 `retrieval_outcome_liveness`, `role_participation`, `promoted_fixture_share`,
@@ -1007,7 +1007,7 @@ row 17 records the authoritative knowledge-receipt partition added by #2031.
 
 | # | Store | Writer (file:line) | Reader(s) (file:line) | Discriminator | Clock | Schema ver. | Correlation carried | Correlation MISSING | Close/archive | State class | Owner |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | `.swarm/telemetry.jsonl` (+`.1`) | `src/telemetry.ts:533` (the `stream.write(line, …)` call) | `src/services/cost-accounting.ts:763` (`readTelemetryEvents`) → `summarizeTelemetryCosts` (`src/services/cost-accounting.ts:383`) → `/swarm costs`; `src/evaluation/gate-stats.ts:99`; in-process `addTelemetryListener` heartbeat (listener `src/telemetry.ts:295`, `addTelemetryListener` declared at `:542`) → `/swarm status` | `event` | ISO string | none | `sessionId`, `taskId`, `agentName`, `gate` | no trace/span id, no delegation id linking begin↔end; `gate_parse_error` has no `sessionId` (`gateParseError` emit payload, `src/telemetry.ts:866-872`) | yes — `ARCHIVE_ARTIFACTS` (`src/commands/close/constants.ts:50-51`) | operational | #2045 (lifecycle/terminals), #2043 (cost provenance) |
+| 1 | `.swarm/telemetry.jsonl` (+`.1`) | `src/telemetry.ts:550` (the `stream.write(line, …)` call) | `src/services/cost-accounting.ts:763` (`readTelemetryEvents`) → `summarizeTelemetryCosts` (`src/services/cost-accounting.ts:383`) → `/swarm costs`; `src/evaluation/gate-stats.ts:99`; in-process `addTelemetryListener` heartbeat (listener `src/telemetry.ts:295`, `addTelemetryListener` declared at `:542`) → `/swarm status` | `event` | ISO string | none | `sessionId`, `taskId`, `agentName`, `gate` | no trace/span id, no delegation id linking begin↔end; `gate_parse_error` has no `sessionId` (`gateParseError` emit payload, `src/telemetry.ts:874-880`) | yes — `ARCHIVE_ARTIFACTS` (`src/commands/close/constants.ts:50-51`) | operational | #2045 (lifecycle/terminals), #2043 (cost provenance) |
 | 2 | `.swarm/context-telemetry.jsonl` | `src/context-map/telemetry.ts:705` `recordTelemetry` (writes the store under the exclusive lock; compaction/atomic-rewrite at `compactStore:919` / `atomicReplace:493`) | `src/context-map/telemetry.ts:794` `getTelemetrySummary` → `src/commands/context-map-stats.ts:16` (sole non-test consumer, verified) | none (uniform shape) | ISO string | **2** (manifest header, issue #2037) | `task_id` only | `session_id`, agent identity beyond a free-text `agent_role` | yes — `ARCHIVE_ARTIFACTS` (`src/commands/close/constants.ts:79-86`); not in `ACTIVE_STATE_TO_CLEAN` | operational | **#2037** |
 | 3 | `.swarm/skill-usage.jsonl` (+ `.swarm/skill-usage-pending.json`) | `src/hooks/skill-usage-log.ts:535` | `readSkillUsageEntries:770`, `readSkillUsageEntriesTail:808`, `applySkillUsageFeedback:2109` → `bumpKnowledgeConfidenceBatchResult` | `type` (legacy marker variant only; acks now live in the sidecar) | ISO string | `version` on the sidecar document (`skillVersion` versions the *skill*, not the record) | `sessionID`, `agentName`, `taskID`, `skillPath` | no trace/span | `skill_usage_health` (counts-only) | derived (stream) / authoritative (sidecar) | **#2038 — closed** |
 | 4 | `.swarm/events.jsonl` | ~30 call sites | `src/services/context-budget-service.ts:257` (`countEvents` → `getCoreEventLifetimeCount`, `src/events/core-events.ts:995`: manifest-based lifetime counter used as the turn-count proxy — does NOT parse event bodies); `src/hooks/curator.ts:1702` (`readCoreEvents` window) | **`event` OR `type`** (split across writers: `src/context/role-filter.ts:152`/`src/tools/phase-complete.ts:2093` use `event:`; `src/hooks/curator.ts:1988`/`src/hooks/full-auto-intercept.ts:284` use `type:`; all four append through `appendCoreEventSync`/`appendCoreEventsSync`) | ISO string | none | inconsistent per writer | `sessionID` absent on `phase_complete`, `auto_oversight`, `context_filtered` | yes — `ARCHIVE_ARTIFACTS` (`src/commands/close/constants.ts:21`) | operational | **#2039** |
