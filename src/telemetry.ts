@@ -446,6 +446,31 @@ export function noteTelemetrySessionProject(
 const _closedRoots = new Set<string>();
 const MAX_TELEMETRY_CLOSED_ROOTS = 64;
 
+/**
+ * Roots that are still owned but lost their stream to the cap (bounded FIFO).
+ * Their events skip the file write and still reach listeners.
+ */
+const _evictedRoots = new Set<string>();
+
+/** Routing result for an evicted root: no file, listeners only. */
+const DETACHED_ENTRY: TelemetryProjectStreamEntry = {
+	root: '',
+	canonicalKey: '',
+	stream: null,
+	disabled: false,
+	emitCount: 0,
+	owners: new Set(),
+};
+
+function rememberRoot(set: Set<string>, key: string): void {
+	set.add(key);
+	while (set.size > MAX_TELEMETRY_CLOSED_ROOTS) {
+		const oldest = set.values().next().value;
+		if (oldest === undefined) break;
+		set.delete(oldest);
+	}
+}
+
 /** Sync the legacy module vars with the default entry's current state. */
 function syncDefaultVars(entry: TelemetryProjectStreamEntry | null): void {
 	_defaultEntry = entry;
@@ -480,6 +505,7 @@ function resolveStreamEntry(
 			const byDirectory = _projectStreams.get(key);
 			if (byDirectory) return byDirectory;
 			if (_closedRoots.has(key)) return null;
+			if (_evictedRoots.has(key)) return DETACHED_ENTRY;
 		}
 	}
 	const sessionId = data.sessionId;
@@ -489,18 +515,10 @@ function resolveStreamEntry(
 			const bySession = _projectStreams.get(rootKey);
 			if (bySession) return bySession;
 			if (_closedRoots.has(rootKey)) return null;
+			if (_evictedRoots.has(rootKey)) return DETACHED_ENTRY;
 		}
 	}
 	return _defaultEntry;
-}
-
-function markRootClosed(key: string): void {
-	_closedRoots.add(key);
-	while (_closedRoots.size > MAX_TELEMETRY_CLOSED_ROOTS) {
-		const oldest = _closedRoots.values().next().value;
-		if (oldest === undefined) break;
-		_closedRoots.delete(oldest);
-	}
 }
 
 /**
@@ -523,7 +541,8 @@ function evictOverflowProjectStreams(): void {
 		_projectStreams.delete(evicted.canonicalKey);
 		// An owned root lost its stream to the cap: drop its later events
 		// rather than let them fall into another project's file.
-		if (evicted.owners.size > 0) markRootClosed(evicted.canonicalKey);
+		if (evicted.owners.size > 0)
+			rememberRoot(_evictedRoots, evicted.canonicalKey);
 		try {
 			evicted.stream?.end();
 		} catch {
@@ -552,6 +571,7 @@ export function resetTelemetryForTesting(): void {
 	_projectStreams.clear();
 	_sessionProjectRoots.clear();
 	_closedRoots.clear();
+	_evictedRoots.clear();
 	_defaultEntry = null;
 }
 
@@ -588,7 +608,7 @@ export function closeTelemetryForDirectory(
 	_projectStreams.delete(key);
 	// Session mappings are kept (bounded) so late session events resolve to the
 	// closed root and are dropped.
-	markRootClosed(key);
+	rememberRoot(_closedRoots, key);
 	const stream = entry.stream;
 	entry.stream = null;
 	if (_defaultEntry === entry) {
@@ -648,7 +668,7 @@ export function closeTelemetryForDirectory(
  * detection uses canonical project-root identity (`sameProjectRoot`), so
  * Windows case differences and symlink/junction spellings of one root do not
  * churn the stream. Past the stream cap the oldest non-default stream is ended
- * (ownerless first) and, if it had owners, its later events are dropped.
+ * (ownerless first) and, if it had owners, its later events reach listeners but no file.
  *
  * @param projectDirectory - Absolute path to the project root (blank: no-op)
  * @param ownerToken - Plugin instance token that holds the stream open
@@ -732,6 +752,7 @@ export function initTelemetry(
 		// `_writeStream === null` window in which racing emits are dropped.
 		_projectStreams.set(entry.canonicalKey, entry);
 		_closedRoots.delete(entry.canonicalKey);
+		_evictedRoots.delete(entry.canonicalKey);
 		// The previous default is PARKED, not ended (multi-project misfiling
 		// fix): its project's events keep flowing to its own file through the
 		// map. Overflow past MAX_TELEMETRY_PROJECT_STREAMS ends the oldest
@@ -770,9 +791,8 @@ export function emit(
 		// the pre-routing process-wide `_disabled || _writeStream === null`
 		// fail-open guard, now per project instead of per process.
 		const entry = resolveStreamEntry(data);
-		if (entry === null || entry.disabled || entry.stream === null) {
-			return;
-		}
+		if (entry === null || entry.disabled) return;
+		if (entry.stream === null && entry !== DETACHED_ENTRY) return;
 
 		// Build the canonical observability event (issue #2029), then project it
 		// down to the legacy JSONL line. `createObservation` performs no I/O, never
@@ -797,7 +817,7 @@ export function emit(
 		const line = content + os.EOL;
 
 		const stream = entry.stream;
-		stream.write(line, (err) => {
+		stream?.write(line, (err) => {
 			// Only disable on write error if this entry still owns the stream.
 			if (err && entry.stream === stream) {
 				entry.disabled = true;
@@ -820,6 +840,7 @@ export function emit(
 		// statSync only fires occasionally. Per-entry: each project's stream
 		// rotates its own file. Safe to call opportunistically: it guards on
 		// size and swallows errors.
+		if (stream === null) return;
 		entry.emitCount++;
 		if (entry.emitCount >= ROTATION_CHECK_INTERVAL) {
 			entry.emitCount = 0;

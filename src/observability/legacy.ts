@@ -60,7 +60,7 @@ export const LEGACY_ADAPTER_RULES: readonly string[] = Object.freeze([
  */
 export const KNOWN_TELEMETRY_KEYS: Readonly<Record<string, readonly string[]>> =
 	Object.freeze({
-		// src/telemetry.ts:565-1228 — the convenience helpers.
+		// src/telemetry.ts:585-1249 — the convenience helpers.
 		session_started: Object.freeze(['sessionId', 'agentName']),
 		session_ended: Object.freeze(['sessionId', 'reason']),
 		agent_activated: Object.freeze(['sessionId', 'agentName', 'oldName']),

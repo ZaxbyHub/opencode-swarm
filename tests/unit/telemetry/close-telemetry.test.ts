@@ -6,6 +6,7 @@ import {
 	_internals,
 	closeTelemetryForDirectory,
 	emit,
+	getLastHeartbeat,
 	initTelemetry,
 	noteTelemetrySessionProject,
 	resetTelemetryForTesting,
@@ -133,13 +134,18 @@ describe('closeTelemetryForDirectory', () => {
 		expect(_internals.streamForRoot(ownerless)).toBeNull();
 	});
 
-	test('late events of an evicted owned root are dropped', async () => {
+	test('an evicted owned root keeps listeners but writes no file', async () => {
 		const evicted = freshDir();
 		initTelemetry(evicted, 'e');
 		for (let i = 0; i < 7; i++) initTelemetry(freshDir(), `t${i}`);
 		const last = freshDir();
 		initTelemetry(last, 'last');
+		startHeartbeatTracking();
+		noteTelemetrySessionProject('by-session', evicted);
 		emit('heartbeat', { sessionId: 's', directory: evicted, mark: 'late' });
+		emit('heartbeat', { sessionId: 'by-session', mark: 'late-session' });
+		expect(getLastHeartbeat('s')).toBeDefined();
+		expect(getLastHeartbeat('by-session')).toBeDefined();
 		emit('heartbeat', { sessionId: 'y', mark: 'default' });
 		await drain(_internals.streamForRoot(last));
 		expect(lines(last)).toContain('default');

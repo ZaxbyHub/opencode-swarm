@@ -11,3 +11,7 @@ initialization releases what it had acquired. Events emitted late for a released
 project are dropped instead of being written into another project's file, and a
 dispose or re-registration during an export flush no longer re-sends accepted
 spans or ships one project's spool to another project's collector.
+
+OTLP export remains one process-wide slot: while any instance has it enabled,
+events from every project loaded in that process are exported to that
+instance's collector.

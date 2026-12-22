@@ -261,6 +261,7 @@ let _inFlight: Promise<void> | null = null;
 let _activeOwner: string | null = null;
 /** Newest loaded counters per bound directory: only they may be persisted. */
 const _latestState = new Map<string, PersistedState>();
+const MAX_LATEST_STATES = 64;
 /** Enabled registrations per live plugin instance, in recency order. */
 const _registrations = new Map<
 	string,
@@ -889,6 +890,17 @@ function unbindExporter(): void {
 	_activeOwner = null;
 }
 
+/** Bounded FIFO; a cycle whose entry aged out books on its own counters. */
+function rememberLatestState(key: string, state: PersistedState): void {
+	_latestState.delete(key);
+	_latestState.set(key, state);
+	while (_latestState.size > MAX_LATEST_STATES) {
+		const oldest = _latestState.keys().next().value;
+		if (oldest === undefined) break;
+		_latestState.delete(oldest);
+	}
+}
+
 function bindExporter(
 	directory: string,
 	config: OtlpExportConfig,
@@ -907,7 +919,7 @@ function bindExporter(
 			emptyState(config.convention, config.circuitCooldownMs);
 		_state.convention = config.convention;
 		_state.circuitCooldownMs = config.circuitCooldownMs;
-		_latestState.set(canonicalRootKey(directory), _state);
+		rememberLatestState(canonicalRootKey(directory), _state);
 		_listener = (_event, _data, canonical?: ObservabilityEvent) => {
 			// Fully guarded: a listener error must never propagate into
 			// emit() (the bus also guards, but the exporter owns its failure).
