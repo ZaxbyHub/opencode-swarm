@@ -15,6 +15,7 @@
  * - If lock acquisition fails for a lane, the lane is marked 'blocked'
  * - If dispatch fails, locks for that lane are released and lane is marked 'failed'
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { OpencodeClient } from '@opencode-ai/sdk';
 import { getSwarmAgents, resolveFallbackModel } from '../../agents/index';
@@ -1276,9 +1277,15 @@ export class LeanTurboRunner {
 
 		this._laneLockMap = {};
 
-		// Remove worktrees for lanes that were active
-		for (const [_laneId, lane] of this._laneStatuses) {
-			if (lane.worktreePath) {
+		// Never delete a lane checkout on the error path: it can hold unmerged,
+		// uncommitted or ignored work, and the run aborted before proving it
+		// landed. Only clear the stale registration of an already-gone directory.
+		for (const [laneId, lane] of this._laneStatuses) {
+			if (lane.worktreePath && fs.existsSync(lane.worktreePath)) {
+				log(
+					`[lean-turbo] lane ${laneId} checkout preserved after failure: ${lane.worktreePath}`,
+				);
+			} else if (lane.worktreePath) {
 				try {
 					await LeanTurboRunner._internals.removeWorktree(
 						lane.worktreePath,

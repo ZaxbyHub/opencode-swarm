@@ -32,6 +32,8 @@ cleanup and leaves the remaining checkout available for recovery.
 - A committed but unaccepted settlement counts as landed only when its merge
   can be verified; otherwise an unmerged lane tip is tagged
   `swarm-preserved-*` and its recovery authority is kept.
+- When a Lean Turbo phase fails, the failure cleanup releases lane locks and
+  keeps every existing lane checkout instead of force-removing it.
 - Lean Turbo provisioning refuses an existing checkout or branch of the same
   lane name instead of reconciling it.
 

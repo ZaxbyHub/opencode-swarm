@@ -369,4 +369,3 @@ exists, even when no recovery record was written (for example after the process
 was killed mid-phase). Inspect the checkout, recover any work, remove the
 worktree and branch (`git worktree prune` first if the directory is gone), then
 run the phase again.
-
