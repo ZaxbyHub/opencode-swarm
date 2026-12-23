@@ -56,16 +56,16 @@ jobs:
             printf 'bun=%s\n' "$(bun --version)"
             printf 'redaction=none\n'
             sha256sum "$TEST_PATH"
-            printf 'limits=runtime:900s memory:3072MiB swap:0 tasks:256 file:64MiB network:private\n'
+            printf 'limits=runtime:900s memory:3072MiB swap:0 tasks:256 file:64MiB network:CI-package-install\n'
           } > "$evidence/identity.txt"
           rc=0
           sudo systemd-run --unit="$unit" --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
             --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="HOME=$HOME" \
             --setenv="REPRO_CHECK_FORCE_FALLBACK=1" --setenv="NODE_OPTIONS=--max-old-space-size=2048" \
-            --property=PrivateNetwork=yes --property=RuntimeMaxSec=900 --property=MemoryMax=3G \
+            --property=PrivateNetwork=no --property=RuntimeMaxSec=900 --property=MemoryMax=3G \
             --property=MemorySwapMax=0 --property=CPUQuota=200% --property=TasksMax=256 \
             --property=LimitFSIZE=67108864 --property=KillMode=control-group --property=TimeoutStopSec=5s \
-            /bin/bash "$GITHUB_WORKSPACE/packet/.github/diagnostics/4212-replay.sh" "$BASE" "$evidence" \
+            /bin/bash "$GITHUB_WORKSPACE/packet/.github/diagnostics/4212-package-ship.sh" "$BASE" "$evidence" \
             > "$evidence/stdout.txt" 2> "$evidence/stderr.txt" || rc=$?
           printf 'exit=%s\n' "$rc" >> "$evidence/identity.txt"
           test ! -e "/sys/fs/cgroup/system.slice/$unit.service"
@@ -76,7 +76,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: exact-candidate-replay-4212
+          name: exact-package-ship-4212
           path: ${{ runner.temp }}/replay-4212/
           if-no-files-found: error
           retention-days: 14
