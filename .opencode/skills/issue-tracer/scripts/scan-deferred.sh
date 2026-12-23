@@ -121,13 +121,20 @@ else
   if [ -f "$diff_err" ]; then command cat "$diff_err" >&2; fi
   exit 2
 fi
-if tracked_hits="$(printf '%s\n' "$diff" | awk '
+# Keep awk status separate from grep: failed awk can leave grep with an empty
+# stream and status 1 (no match); pipefail still reports grep's rightmost status.
+tracked_filtered="$scan_tmp/tracked-filtered.diff"
+if ! printf '%s\n' "$diff" | awk '
   /^diff --git / { in_header = 1; preimage = 0; print; next }
   in_header && /^@@ / { in_header = 0 }
   in_header && /^--- / { preimage = 1; next }
   in_header && preimage && /^\+\+\+ (a\/|b\/|\/dev\/null)/ { preimage = 0; next }
   { preimage = 0; print }
-' | grep -nIE "$tracked_pattern")"; then
+' > "$tracked_filtered"; then
+  echo "scan-deferred: could not filter tracked diff output" >&2
+  exit 2
+fi
+if tracked_hits="$(grep -nIE "$tracked_pattern" "$tracked_filtered")"; then
   hits="$tracked_hits"
 else
   grep_status=$?
