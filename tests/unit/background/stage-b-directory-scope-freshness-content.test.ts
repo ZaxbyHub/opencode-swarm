@@ -38,8 +38,8 @@ function git(dir: string, ...args: string[]): void {
 	execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
 }
 
-function makeProject(): string {
-	const dir = canonicalMkdtemp('swarm-directory-freshness-');
+function makeProject(prefix = 'swarm-directory-freshness-'): string {
+	const dir = canonicalMkdtemp(prefix);
 	git(dir, 'init', '-q');
 	git(dir, 'config', 'user.email', 'reg@example.com');
 	git(dir, 'config', 'user.name', 'Reg');
@@ -269,24 +269,36 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		expect(check.reason).toContain('content identities unavailable');
 	});
 
-	test.skipIf(process.platform === 'win32')(
-		'aggregate scoped reads fail closed at the 64 MiB budget',
-		() => {
-			const dir = makeProject();
-			try {
-				const content = Buffer.alloc(8 * 1024 * 1024, 1);
-				for (let index = 0; index < 9; index++) {
-					const file = path.join(dir, 'context', `${index}.bin`);
-					fs.mkdirSync(path.dirname(file), { recursive: true });
-					fs.writeFileSync(file, content);
-				}
-				const workspace = capture(dir);
-				expect(workspace.changedFileHashes).toBeNull();
-			} finally {
-				fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+	test('aggregate scoped reads fail closed at the 64 MiB budget', () => {
+		const dir = makeProject('b-');
+		try {
+			const content = Buffer.alloc(8 * 1024 * 1024, 1);
+			const files = Array.from({ length: 9 }, (_, i) => `context/${i}.bin`);
+			fs.mkdirSync(path.join(dir, 'context'));
+			for (const file of files.slice(0, 8)) {
+				fs.writeFileSync(path.join(dir, file), content);
 			}
-		},
-	);
+			const atLimit = capture(dir);
+			expect(atLimit.gitHead).toBeTruthy();
+			expect(Object.keys(atLimit.changedFileHashes ?? {}).sort()).toEqual(
+				files.slice(0, 8),
+			);
+
+			fs.writeFileSync(path.join(dir, files[8]), content);
+			const workspace = capture(dir);
+			expect(workspace.gitHead).toBe(atLimit.gitHead);
+			expect(workspace.changedFiles?.slice().sort()).toEqual(files);
+			expect(workspace.changedFileHashes).toBeNull();
+
+			// Keep the ninth file to rule out a failure specific to that path.
+			fs.unlinkSync(path.join(dir, files[0]));
+			expect(Object.keys(capture(dir).changedFileHashes ?? {}).sort()).toEqual(
+				files.slice(1),
+			);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+		}
+	});
 
 	test('an oversized dirty file fails closed at the actual read bound', () => {
 		const dir = makeProject();

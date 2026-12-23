@@ -29,6 +29,7 @@ import {
 	writeLaneEvidence,
 	writePhaseEvidence,
 } from '../../src/turbo/lean/evidence';
+import { canonicalMkdtemp } from '../helpers/tmpdir';
 
 // Test pattern: "project-root" + "subdir" to avoid polluting the actual .swarm directory
 async function mkSandbox(rootName: string): Promise<string> {
@@ -481,21 +482,24 @@ describe('Oversized Payload Handling', () => {
 		expect(result?.taskIds[0].length).toBe(100000);
 	});
 
-	test.skipIf(
-		process.platform === 'win32',
-		'skipped on Windows due to MAX_PATH temp file limitation',
-	)('accepts laneId at maximum allowed length (128)', async () => {
-		const evidence = laneEvidence();
-		const maxLaneId = 'a'.repeat(128);
-		evidence.laneId = maxLaneId;
+	test('accepts laneId at maximum allowed length (128)', async () => {
+		// The final JSON path is longer than the writer's random temp path.
+		const root = canonicalMkdtemp('e-');
+		try {
+			const evidence = laneEvidence();
+			const maxLaneId = 'a'.repeat(128);
+			evidence.laneId = maxLaneId;
 
-		await expect(
-			writeLaneEvidence(sandbox, 1, evidence),
-		).resolves.toBeUndefined();
+			await expect(
+				writeLaneEvidence(root, 1, evidence),
+			).resolves.toBeUndefined();
 
-		const result = await readLaneEvidence(sandbox, 1, evidence.laneId);
-		expect(result).not.toBeNull();
-		expect(result?.laneId).toBe(maxLaneId);
+			const result = await readLaneEvidence(root, 1, evidence.laneId);
+			expect(result).not.toBeNull();
+			expect(result?.laneId).toBe(maxLaneId);
+		} finally {
+			rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+		}
 	});
 
 	test('rejects laneId exceeding maximum length (129)', async () => {

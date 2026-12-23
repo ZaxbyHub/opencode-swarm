@@ -10,6 +10,8 @@ Both lanes record the checkout, workflow attempt and Bun runtime. Windows reject
 
 Native unit and integration reports now bind the final Bun summary to the diagnostic report even when stderr exceeds the capture limit. Test labels distinguish cases that used to share a name. Regenerate both lanes on the same revision before comparing results.
 
+Windows unit jobs now install the same pinned ripgrep executable on the runner and in the container. Directory containment tests use junctions on Windows and directory symlinks elsewhere.
+
 ## Why
 
 The first build can start before the Docker named pipe exists. Reruns and main pushes need the readiness check even when the cold-cache step does not run.

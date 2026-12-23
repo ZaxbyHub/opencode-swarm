@@ -58,6 +58,7 @@ $pester = Get-PinnedFile 'https://cdn.powershellgallery.com/packages/pester.5.7.
 $php = Get-PinnedFile 'https://windows.php.net/downloads/releases/archives/php-8.2.36-nts-Win32-vs16-x64.zip' 'php.zip' '0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799'
 $composer = Get-PinnedFile 'https://getcomposer.org/download/2.11.4/composer.phar' 'composer.phar' '564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de'
 $vcRedist = Get-PinnedFile 'https://download.visualstudio.microsoft.com/download/pr/3d45ef10-4d79-4d96-ba6f-3b0615ee9602/CC0FF0EB1DC3F5188AE6300FAEF32BF5BEEBA4BDD6E8E445A9184072096B713B/VC_redist.x64.exe' 'vc-redist.exe' 'cc0ff0eb1dc3f5188ae6300faef32bf5beeba4bdd6e8e445a9184072096b713b'
+& (Join-Path $PSScriptRoot '../install-ripgrep.ps1') -Destination (Join-Path $tools 'rg')
 $bunDir = Join-Path $tools 'bun'
 New-Item -ItemType Directory -Path $bunDir | Out-Null
 & (Join-Path $env:SystemRoot 'System32/tar.exe') -xzf $bun -C $bunDir --strip-components 2 package/bin/bun.exe
