@@ -6,7 +6,7 @@ slug=4212-context-flush
 trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
-test "$(git rev-parse HEAD)" = 1a4d2d7c81bee5aab152cc3657aac7e7827512a0
+test "$(git rev-parse HEAD)" = 498c4225eb1addee7ed107c9d503393f16d1f866
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
   shift 4
@@ -16,6 +16,7 @@ execute() {
   local cmd=(bash "$runner" run --slug "$slug" --base "$base" --timeout 25 --class "$class" --id "$id")
   if [ -n "$expect" ]; then cmd+=(--expect "$expect"); fi
   if [ "$class" = DISCRIMINATING ]; then cmd+=(--copy "$spec"); fi
+  if [ "$id" = C9 ]; then cmd+=(--copy tests/unit/hooks/agent-activity-async-truncation.test.ts); fi
   if [ "$id" = C8 ]; then cmd+=(--copy tests/unit/hooks/agent-activity-deferred-batch.test.ts); fi
   cmd+=(-- "${argv[@]}")
   printf 'argv: '; printf '%q ' "${cmd[@]}"; printf '\n'
@@ -31,12 +32,13 @@ execute C1 DISCRIMINATING 'Expected to contain: "External edit during yield"' 'e
 execute C2 DISCRIMINATING 'Expected to contain: "External edit after fsync"' 'after temp-file fsync' "$spec" || failed=1
 execute C3 DISCRIMINATING 'Expected to contain: "## Available Skills"' 'Available Skills writer' "$spec" || failed=1
 execute C4 DISCRIMINATING 'Expected: false' 'three flush triggers' "$spec" || failed=1
-execute C5 DISCRIMINATING '\(fail\).*leaves a file truncated during an edit' 'file truncated during an edit' "$spec" || failed=1
-execute C6 DISCRIMINATING 'Expected: 42' 'persistent skips are bounded' "$spec" || failed=1
+execute C5 DISCRIMINATING '-.*"body": ""' 'file truncated during an edit' "$spec" || failed=1
+execute C6 DISCRIMINATING '-.*"starts": 42' 'persistent skips are bounded' "$spec" || failed=1
 execute C7 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts || failed=1
 
-execute C8 DISCRIMINATING "Expected: 12" "" tests/unit/hooks/agent-activity-deferred-batch.test.ts || failed=1
+execute C8 DISCRIMINATING '-.*"observations": 12' "" tests/unit/hooks/agent-activity-deferred-batch.test.ts || failed=1
 
+execute C9 DISCRIMINATING '-.*"body": ""' "" tests/unit/hooks/agent-activity-async-truncation.test.ts || failed=1
 bun test --isolate --timeout 20000 tests/unit/hooks/agent-activity-async-truncation.test.ts > "$evidence/async-truncation.stdout.txt" 2> "$evidence/async-truncation.stderr.txt" || failed=1
 python3 "../packet/.github/diagnostics/4212-mutations.py" "$evidence" || failed=1
 bun run typecheck > "$evidence/typecheck.stdout.txt" 2> "$evidence/typecheck.stderr.txt" || failed=1
