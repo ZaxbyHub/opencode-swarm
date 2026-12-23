@@ -20,6 +20,8 @@ The unit job grants the container user Modify access only on its fresh scratch d
 
 The Bun comparator requires distinct workflow runs with matching attempt numbers. Unit comparisons require the full platform scope and direct passes for both pinned native Bun tests. Strict comparison is the default. A reviewed unit-only `osPairs` plan can account for specific platform skips with required passes elsewhere. Paired coverage is reported separately.
 
+When package evaluation does not finish, the smoke test reports which executors ran and up to 32 Git operation names and exit codes instead of dumping the full run. The completion and replay checks are unchanged.
+
 ## Why
 
 The first build can start before the Docker named pipe exists. Reruns and main pushes need the readiness check even when the cold-cache step does not run.
