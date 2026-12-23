@@ -14,7 +14,6 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 // not run `checkout HEAD --` over the user's own bytes. A CONFLICTED squash
 // still leaves unmerged entries and must still be restored. No test here reads
 // the clock, so no clock helper is needed.
-
 type Files = Record<string, string>;
 const roots: string[] = [];
 function git(cwd: string, ...args: string[]): string {
@@ -97,7 +96,6 @@ function porcelain(root: string): string {
 }
 const MARKERS = /^(<{7}|={7}|>{7})/m;
 const INCOMPLETE = 'restore of pre-merge state incomplete';
-
 describe('squash refusal must not overwrite user bytes #3409', () => {
 	test('refused squash on a tracked incoming path keeps the concurrent writer bytes', async () => {
 		const { root, lane, branch } = fixture({
@@ -131,7 +129,6 @@ describe('squash refusal must not overwrite user bytes #3409', () => {
 		expect(git(root, 'diff', '--cached', '--name-only')).toBe('');
 		expect(git(root, 'rev-parse', 'HEAD')).toBe(head);
 	});
-
 	// The writer lands AFTER the pre-squash snapshot (first.txt was `absent`), so
 	// the restore sees a changed lane-added path. It may only unlink it when the
 	// bytes are exactly the lane blob.
@@ -178,7 +175,6 @@ describe('squash refusal must not overwrite user bytes #3409', () => {
 			expect(porcelain(root)).toBe('');
 		}
 	});
-
 	test('a genuinely conflicted squash is still restored to the pre-merge state', async () => {
 		const { root, lane, branch } = fixture({
 			base: { 'second.txt': 'base second\n' },
@@ -200,7 +196,6 @@ describe('squash refusal must not overwrite user bytes #3409', () => {
 		expect(fs.existsSync(path.join(root, '.git', 'MERGE_HEAD'))).toBe(false);
 	});
 });
-
 describe('restore failure branches surface the failing operation #3409', () => {
 	const conflicted = () =>
 		fixture({
@@ -247,7 +242,6 @@ describe('restore failure branches surface the failing operation #3409', () => {
 		// Last step: everything was restored, only the final check failed.
 		'unmerged listing after restore': [false, false, false],
 	};
-
 	// Rows: [step, expected detail, exit code, stdout]. Exit 1 carries the detail
 	// as stderr; exit 7 has empty output so the restore falls back to "git exited
 	// 7"; exit 0 with one oid for the two files the restore hashes is a length
@@ -282,7 +276,6 @@ describe('restore failure branches surface the failing operation #3409', () => {
 		else expect(read(root, 'second.txt')).toBe('target second\n');
 		expect(fs.existsSync(path.join(root, 'first.txt'))).toBe(first);
 	});
-
 	// The snapshot is fail-closed: if the pre-merge state cannot be recorded the
 	// squash must not run at all, so nothing is staged, merged or overwritten.
 	test.each([
@@ -333,7 +326,6 @@ describe('restore failure branches surface the failing operation #3409', () => {
 		expect(read(root, 'base.txt')).toBe('user base\n');
 	});
 });
-
 describe('restore reports what it cannot prove it restored #3409', () => {
 	// Non-conflict, non-refusal failure: the restore compares against the snapshot.
 	test.each([
@@ -376,7 +368,6 @@ describe('restore reports what it cannot prove it restored #3409', () => {
 			);
 		}
 	});
-
 	test('an unmerged entry outside the incoming paths is reported by name', async () => {
 		const body = (mid: string) => `l1\nl2\nl3\n${mid}\nl5\nl6\nl7\nl8\n`;
 		const { root, branch } = fixture({
@@ -397,7 +388,6 @@ describe('restore reports what it cannot prove it restored #3409', () => {
 		// Honest report: the unmerged entry really is still there.
 		expect(git(root, 'ls-files', '-u')).toContain('b.txt');
 	});
-
 	test('a directory in HEAD named by an incoming path is never checked out over a sibling user edit', async () => {
 		// The lane adds a FILE `x`; the target meanwhile gained a DIRECTORY `x/`,
 		// so the only incoming path `x` is a tree entry in HEAD.
@@ -416,7 +406,6 @@ describe('restore reports what it cannot prove it restored #3409', () => {
 		expect(read(root, 'x/other')).toBe('user other\n');
 	});
 });
-
 describe('restore and unstage use literal pathspecs #3409', () => {
 	test('conflicted tracked src/[id].ts is restored without touching sibling src/i.ts', async () => {
 		const { root, branch } = fixture({
@@ -434,7 +423,6 @@ describe('restore and unstage use literal pathspecs #3409', () => {
 		expect(git(root, 'ls-files', '-u')).toBe('');
 		expect(porcelain(root)).toBe('M src/i.ts');
 	});
-
 	test('conflicted lane-added src/[id].ts is removed without touching sibling src/i.ts', async () => {
 		const { root, branch } = fixture({
 			base: { 'src/i.ts': 'i base\n', 'src/c.ts': 'c base\n' },
@@ -451,7 +439,6 @@ describe('restore and unstage use literal pathspecs #3409', () => {
 		expect(git(root, 'ls-files', '-u')).toBe('');
 		expect(porcelain(root)).toBe('M src/i.ts');
 	});
-
 	test('restore reset leaves a sibling src/i.ts staged by a concurrent writer staged and reports it', async () => {
 		const { root, branch } = fixture({
 			base: { 'src/[id].ts': 'id base\n', 'src/i.ts': 'i base\n' },
@@ -490,7 +477,6 @@ describe('restore and unstage use literal pathspecs #3409', () => {
 		expect(git(root, 'show', ':src/i.ts')).toBe('user staged i');
 		expect(read(root, 'src/i.ts')).toBe('user staged i\n');
 	});
-
 	// A staged sibling blocks a true (target-advanced) merge in git itself, so the
 	// success path with a user-staged file is only reachable fast-forwardable.
 	test('clean squash of src/[id].ts leaves the user-staged sibling src/i.ts staged', async () => {

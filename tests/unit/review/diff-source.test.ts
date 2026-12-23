@@ -217,9 +217,7 @@ function installGitStub(options: {
 	onCall?: (cmd: string[], opts?: BunCompatSpawnOptions) => void;
 	onKill?: () => void;
 }): void {
-	// Deterministic, host-independent resolution — asserted against below
-	// (`call.cmd[0]`) instead of letting the real resolver's PATH probing
-	// decide the value on whatever host runs the suite.
+	// Assert call.cmd[0] against a fixed resolver, independent of host PATH.
 	_internals.resolveGitExecutable = async () => 'git';
 	_internals.bunSpawn = ((cmd, spawnOptions) => {
 		options.onCall?.(cmd, spawnOptions);
@@ -365,7 +363,6 @@ describe('collectReviewDiff', () => {
 			expect(seen.some((line) => line.includes(`${BASE}...${HEAD}`))).toBe(
 				true,
 			);
-
 			installGitStub({
 				root: fixture.dir,
 				failCommand: 'rev-parse --show-toplevel',
@@ -380,7 +377,6 @@ describe('collectReviewDiff', () => {
 			fixture.cleanup();
 		}
 	});
-
 	test('rejects unsafe/binary/special paths and reports per-file and total caps', async () => {
 		const fixture = createSafeTestDir('review-untracked-');
 		try {
@@ -429,7 +425,6 @@ describe('collectReviewDiff', () => {
 			fixture.cleanup();
 		}
 	});
-
 	test('times out a stuck subprocess and always attempts cleanup', async () => {
 		const fixture = createSafeTestDir('review-timeout-');
 		let killed = 0;
@@ -455,7 +450,6 @@ describe('collectReviewDiff', () => {
 			fixture.cleanup();
 		}
 	});
-
 	test('rejects a symlink or junction, with a platform-safe creation fallback', async () => {
 		const fixture = createSafeTestDir('review-link-');
 		const outside = createSafeTestDir('review-outside-');
