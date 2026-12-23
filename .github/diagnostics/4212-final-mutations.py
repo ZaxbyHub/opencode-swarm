@@ -41,5 +41,5 @@ try:
 finally:
     target.write_text(original)
     (evidence/'mutation-inventory.json').write_text(json.dumps(inventory,indent=2))
-if len(inventory)!=5 or not all(i['killed'] for i in inventory):
+if len(inventory)!=len(mutations) or not all(i['killed'] for i in inventory):
     raise SystemExit(1)
