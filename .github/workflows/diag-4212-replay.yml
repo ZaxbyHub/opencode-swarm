@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 62caf4b218db8c7aceac97776890765b7ea8963a
+          ref: fc38ebcc9bb13eb23c2c1cc594aef78df37fa1d6
           path: subject
           fetch-depth: 1
           persist-credentials: false
@@ -30,7 +30,7 @@ jobs:
         working-directory: subject
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 62caf4b218db8c7aceac97776890765b7ea8963a
+          test "$(git rev-parse HEAD)" = fc38ebcc9bb13eb23c2c1cc594aef78df37fa1d6
           git fetch --no-tags --depth=1 origin 160dc2b770a61560b6e65bbb4cfce6c2e87b75bf
           git fetch --no-tags --depth=1 origin 9441b238ace65125b8ce9a2fb7fc45ebf4823619
           git fetch --no-tags --depth=1 origin c43fd2c5310fef3c2b624d668297c981cab33def
@@ -65,7 +65,7 @@ jobs:
             --property=PrivateNetwork=yes --property=RuntimeMaxSec=900 --property=MemoryMax=3G \
             --property=MemorySwapMax=0 --property=CPUQuota=200% --property=TasksMax=256 \
             --property=LimitFSIZE=67108864 --property=KillMode=control-group --property=TimeoutStopSec=5s \
-            /bin/bash "$GITHUB_WORKSPACE/packet/.github/diagnostics/4212-drift-f1.sh" "$BASE" "$evidence" \
+            /bin/bash "$GITHUB_WORKSPACE/packet/.github/diagnostics/4212-replay.sh" "$BASE" "$evidence" \
             > "$evidence/stdout.txt" 2> "$evidence/stderr.txt" || rc=$?
           printf 'exit=%s\n' "$rc" >> "$evidence/identity.txt"
           test ! -e "/sys/fs/cgroup/system.slice/$unit.service"
@@ -76,7 +76,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: exact-drift-f1-4212
+          name: exact-candidate-replay-4212
           path: ${{ runner.temp }}/replay-4212/
           if-no-files-found: error
           retention-days: 14

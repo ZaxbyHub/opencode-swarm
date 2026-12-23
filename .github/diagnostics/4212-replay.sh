@@ -6,7 +6,7 @@ slug=4212-context-flush
 trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
-test "$(git rev-parse HEAD)" = 62caf4b218db8c7aceac97776890765b7ea8963a
+test "$(git rev-parse HEAD)" = fc38ebcc9bb13eb23c2c1cc594aef78df37fa1d6
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
   local replaybase="$base"
@@ -49,4 +49,7 @@ bun run typecheck > "$evidence/typecheck.stdout.txt" 2> "$evidence/typecheck.std
 bun run check:registry-citations > "$evidence/registry.stdout.txt" 2> "$evidence/registry.stderr.txt" || failed=1
 bun run check:retention > "$evidence/retention.stdout.txt" 2> "$evidence/retention.stderr.txt" || failed=1
 bun run test:unit:ci tests/unit/evidence/task-file.test.ts tests/unit/hooks/agent-activity-context-md-stale-read-regression.test.ts tests/unit/hooks/agent-activity-adversarial.test.ts > "$evidence/wrapper-unit.stdout.txt" 2> "$evidence/wrapper-unit.stderr.txt" || failed=1
+bun run lint:ci > "$evidence/lint.stdout.txt" 2> "$evidence/lint.stderr.txt" || failed=1
+bun run build > "$evidence/build.stdout.txt" 2> "$evidence/build.stderr.txt" || failed=1
+bun run drift:check --enforce --no-report > "$evidence/drift.stdout.txt" 2> "$evidence/drift.stderr.txt" || failed=1
 exit "$failed"
