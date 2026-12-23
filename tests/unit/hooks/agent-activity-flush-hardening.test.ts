@@ -4,9 +4,9 @@ import { writeFileSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-	createAgentActivityHooks,
 	_flushForTesting,
 	_internals as activityInternals,
+	createAgentActivityHooks,
 } from '../../../src/hooks/agent-activity';
 import { skillPropagationGateBefore } from '../../../src/hooks/skill-propagation-gate';
 import { resetSwarmState, swarmState } from '../../../src/state';

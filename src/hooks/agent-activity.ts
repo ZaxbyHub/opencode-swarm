@@ -365,8 +365,8 @@ const MAX_FLUSH_CONFLICT_RETRIES = 2;
  * stat calls to inject a concurrent write inside the guarded window, or
  * return synthetic stamps (agent-activity-lost-update-regression.test.ts and
  * agent-activity-lost-update-guard-states.test.ts); production always uses
- * the real `node:fs/promises`.stat. Restore in afterEach via the saved
- * original reference.
+ * the real async and synchronous stat implementations. Restore modified
+ * members in afterEach via their saved original references.
  */
 export const _internals = {
 	stat: fsPromises.stat,
@@ -378,12 +378,12 @@ const STAT_FAILED = Symbol('context-md-stat-failed');
 const STAT_NOT_REGULAR = Symbol('context-md-not-regular');
 
 /**
- * Stamps context.md for the lost-update guard. Three outcomes:
+ * Stamps context.md for the lost-update guard. Four outcomes:
  * - a stamp: context.md exists as a regular file;
  * - `null`: the stat failed with code ENOENT exactly, so the file is absent
  *   and the flush proceeds and creates it (first-file creation);
- * - `STAT_FAILED`: any other stat error (EACCES, EIO, EMFILE, a code-less
- *   error), or an entry that is not a regular file (a directory would fail
+ * - `STAT_FAILED`: any other stat error (EACCES, EIO, EMFILE, a code-less error);
+ * - `STAT_NOT_REGULAR`: an entry that is not a regular file (a directory would fail
  *   the rename on every trigger; a FIFO or socket would be silently
  *   replaced). The guard cannot vouch for the file, so the flush is skipped
  *   with a debug-mode warning (`warn()` emits only under
