@@ -5,8 +5,8 @@
  * Records timing, success/failure, and periodically flushes aggregated stats.
  */
 
-import * as fsPromises from 'node:fs/promises';
 import * as fs from 'node:fs';
+import * as fsPromises from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import type { PluginConfig } from '../config/schema';
 import { atomicWriteFile } from '../evidence/task-file';
@@ -161,7 +161,7 @@ export function createAgentActivityHooks(
 		) {
 			return;
 		}
-		automaticFlush.eventsSinceSubmission = 0;
+		automaticFlush.eventsSinceSubmission -= AUTOMATIC_FLUSH_EVENT_BATCH;
 		automaticFlush.inFlight = true;
 
 		void (async () => {
@@ -257,7 +257,7 @@ export function createAgentActivityHooks(
 			swarmState.pendingEvents++;
 
 			automaticFlush.eventsSinceSubmission = Math.min(
-				AUTOMATIC_FLUSH_EVENT_BATCH,
+				Number.MAX_SAFE_INTEGER,
 				automaticFlush.eventsSinceSubmission + 1,
 			);
 			submitAutomaticFlush();
@@ -280,7 +280,9 @@ type FlushSkipCause =
 	| 'context_unreadable'
 	| 'write_failed';
 
-type FlushOutcome = { status: 'success' } | { status: 'skipped'; cause: FlushSkipCause };
+type FlushOutcome =
+	| { status: 'success' }
+	| { status: 'skipped'; cause: FlushSkipCause };
 
 function describeFlushSkip(cause: FlushSkipCause): string {
 	switch (cause) {
@@ -391,7 +393,9 @@ const STAT_NOT_REGULAR = Symbol('context-md-not-regular');
  */
 async function statStampOrNull(
 	path: string,
-): Promise<ContextStatStamp | null | typeof STAT_FAILED | typeof STAT_NOT_REGULAR> {
+): Promise<
+	ContextStatStamp | null | typeof STAT_FAILED | typeof STAT_NOT_REGULAR
+> {
 	try {
 		const s = await _internals.stat(path);
 		if (!s.isFile()) {
@@ -491,13 +495,12 @@ async function doFlush(directory: string): Promise<FlushOutcome> {
 			// entirely — the activity table is reconstructible in-memory state
 			// the next trigger re-flushes, the concurrently-written body is not.
 			//
-			// This NARROWS the race; it does not close it. A write that lands
-			// after this last stamp — during atomicWriteFile's setImmediate
-			// yield, its temp write, fsync or rename — is still overwritten.
-			// The mtimeMs/ctimeMs/size stamp also misses a same-size rewrite
-			// within one filesystem timestamp tick (the same accepted limit
-			// as swarm-artifact-cache). Issue #4212 tracks the residual
-			// window.
+			// The synchronous publication check below also covers edits during
+			// the atomic writer's yield and temp-file fsync. Metadata comparisons
+			// still miss same-size edits within one filesystem timestamp tick,
+			// and an external process can write between the final check and rename.
+			// A file already empty at every observation remains a supported empty
+			// file, indistinguishable from an edit truncated before this flush.
 			const stampAfterRead = await statStampOrNull(path);
 			if (stampAfterRead === STAT_FAILED)
 				return { status: 'skipped', cause: 'context_stat_failed' };
@@ -563,7 +566,9 @@ async function doFlush(directory: string): Promise<FlushOutcome> {
 					throw new TerminalFlushSkip('context_truncated');
 				}
 				if (!sameContextStatStamp(syncBaseline, latest)) {
-					throw new LateFlushConflict('context.md changed before atomic rename');
+					throw new LateFlushConflict(
+						'context.md changed before atomic rename',
+					);
 				}
 			};
 
