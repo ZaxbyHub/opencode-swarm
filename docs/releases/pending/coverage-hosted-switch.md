@@ -20,13 +20,14 @@ hash in `docs/ci/required-check-evidence.json` is refreshed.
 
 ## Why
 
-In the four successful full merge-queue runs since the unit matrix went to ten
-shards, coverage finished last, 10.7 to 35.9 minutes after the unit gate. In
-October a coverage shard took a median of 14 minutes on GitHub-hosted runners,
-and 22 and 38 minutes on the pool's two machines. Whether hosted runners are
-still that fast at today's test count is not measured. The switch lets the
-repository owner measure it on real merge groups and go back without a pull
-request.
+Coverage finished last in 11 of the first 18 successful full merge-queue runs
+with ten unit shards, 2.1 to 47.6 minutes after the last other job. In the other
+seven another job finished last, and faster coverage alone would not have ended
+the run earlier. The decision record names the runs. In October a coverage
+shard took a median of 14 minutes on GitHub-hosted runners, and 22 and 38
+minutes on the pool's two machines. Whether hosted runners are still that fast
+at today's test count is not measured. The switch lets the repository owner
+measure it on real merge groups and go back without a pull request.
 
 ## Migration / breaking changes
 

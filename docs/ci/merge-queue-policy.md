@@ -405,16 +405,19 @@ completed, before and after the shards moved to the pool on 2026-10-22/23:
 (The first coverage-ceiling record above says that hosted runners measure
 about 24 minutes per shard. These job records do not support that figure.)
 
-In the four successful full merge-group runs with ten unit shards up to
-2026-12-22 (50827080122, 50851325988, 50857158201, 50931458867) the `coverage`
-check was the last to finish, 10.7 to 35.9 minutes after `unit-passed`. In the
-last three the slowest coverage shard took 43 to 47 minutes.
+The first 18 successful full merge-group runs with ten unit shards are runs
+50827080122 to 51405084773 (2026-12-21 to 2026-12-23). In 11 of them the
+`coverage` check was the last to finish, 2.1 to 47.6 minutes after the last
+other job. In the other seven another job finished last. The slowest coverage
+shard took 40 to 49 minutes in all 18.
 
 **Expected result, an estimate and not a measurement:** the slowest hosted
 shard takes about 22 to 26 minutes (range 18 to 30). It comes from the October
 ratio of coverage time to Ubuntu unit time and today's Ubuntu unit time. If
-coverage leaves the critical path, the four runs above end 10.9 to 36.0
-minutes earlier (median 15.7).
+coverage leaves the critical path and nothing else changes, nine of the 18
+runs above end 10.7 to 47.6 minutes earlier, two end 2.1 and 2.5 minutes
+earlier, and seven do not change. Those are upper limits: the six extra hosted
+jobs per entry can make other hosted cells wait longer.
 
 **Cost.** Six more GitHub-hosted jobs per merge-group entry, about 90 to 130
 hosted job-minutes. They count against the organization's limit of concurrent
@@ -434,9 +437,11 @@ hosted jobs, so other hosted cells can wait longer in busy periods.
 **Pass.** In every one of those runs the slowest coverage shard is under 30
 minutes, no shard is cancelled, and the merged coverage percentage agrees with
 pool runs of nearby commits. If `UNIT_MAC_POOL` is on, coverage is also no
-longer the last required check in most of them. Record each shard's duration,
-the coverage percentage, and the runner waits of the Windows and macOS unit
-cells here.
+longer the last required check in most of them. In a busy queue that last
+point proves little, because late hosted cells can finish after coverage on
+the pool too: compare each run with pool runs that had similar runner waits.
+Record each shard's duration, the coverage percentage, and the runner waits of
+the Windows and macOS unit cells here.
 
 **Stop.** Turn the switch off at once if a hosted shard takes more than 35
 minutes, or if a shard fails for a reason that it does not have on the pool.
