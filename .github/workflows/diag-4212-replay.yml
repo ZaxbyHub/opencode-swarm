@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 003e2009cf476ec8da657a9331d0ace31d482fae
+          ref: 5458c99ce4a140aa0703fc37c65c99ff9f377a37
           path: subject
           fetch-depth: 1
           persist-credentials: false
@@ -30,7 +30,7 @@ jobs:
         working-directory: subject
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 003e2009cf476ec8da657a9331d0ace31d482fae
+          test "$(git rev-parse HEAD)" = 5458c99ce4a140aa0703fc37c65c99ff9f377a37
           git fetch --no-tags --depth=1 origin 9441b238ace65125b8ce9a2fb7fc45ebf4823619
           test "$(git rev-parse --is-shallow-repository)" = true
           test "$(git rev-list --count HEAD)" -le 2

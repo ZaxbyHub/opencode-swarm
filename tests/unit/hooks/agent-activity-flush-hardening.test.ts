@@ -218,6 +218,7 @@ describe('agent activity context flush (#4212)', () => {
 				await hooks.toolBefore(input, { args: {} });
 				await hooks.toolAfter(input, {});
 				await new Promise<void>((resolve) => setImmediate(resolve));
+				if ((i + 1) % 20 === 0) await _flushForTesting(directory);
 			}
 			// Drain all queued work before inspecting its output.
 			await _flushForTesting(directory);

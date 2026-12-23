@@ -6,7 +6,7 @@ slug=4212-context-flush
 trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
-test "$(git rev-parse HEAD)" = 003e2009cf476ec8da657a9331d0ace31d482fae
+test "$(git rev-parse HEAD)" = 5458c99ce4a140aa0703fc37c65c99ff9f377a37
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
   shift 4
@@ -25,10 +25,15 @@ execute() {
   printf '%s exit=%s\n' "$id" "$result"
   return "$result"
 }
-execute C1 DISCRIMINATING 'Expected to contain: "External edit during yield"' 'event-loop yield' "$spec"
-execute C2 DISCRIMINATING 'Expected to contain: "External edit after fsync"' 'after temp-file fsync' "$spec"
-execute C3 DISCRIMINATING 'Expected to contain: "## Available Skills"' 'Available Skills writer' "$spec"
-execute C4 DISCRIMINATING 'Expected: false' 'three flush triggers' "$spec"
-execute C5 DISCRIMINATING '\(fail\).*leaves a file truncated during an edit' 'file truncated during an edit' "$spec"
-execute C6 DISCRIMINATING 'Expected: <= 30' 'persistent skips are bounded' "$spec"
-execute C7 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts
+failed=0
+execute C1 DISCRIMINATING 'Expected to contain: "External edit during yield"' 'event-loop yield' "$spec" || failed=1
+execute C2 DISCRIMINATING 'Expected to contain: "External edit after fsync"' 'after temp-file fsync' "$spec" || failed=1
+execute C3 DISCRIMINATING 'Expected to contain: "## Available Skills"' 'Available Skills writer' "$spec" || failed=1
+execute C4 DISCRIMINATING 'Expected: false' 'three flush triggers' "$spec" || failed=1
+execute C5 DISCRIMINATING '\(fail\).*leaves a file truncated during an edit' 'file truncated during an edit' "$spec" || failed=1
+execute C6 DISCRIMINATING 'Expected: <= 30' 'persistent skips are bounded' "$spec" || failed=1
+execute C7 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts || failed=1
+
+printf "head-only async truncation probe\n"
+bun test --isolate --timeout 20000 tests/unit/hooks/agent-activity-async-truncation.test.ts > "$evidence/async-truncation.stdout.txt" 2> "$evidence/async-truncation.stderr.txt" || failed=1
+exit "$failed"
