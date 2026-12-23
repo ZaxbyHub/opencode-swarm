@@ -907,7 +907,6 @@ describe('validateProjectRoot (Task 1.2)', () => {
 	});
 
 	it('ignores parent .swarm/ without project indicators', () => {
-		// A known outer owner bounds the walk even on hosts with other projects above tmpdir.
 		writeFileSync(join(tempDir, 'package.json'), '{}');
 		mkdirSync(join(tempDir, 'subdir', '.swarm'));
 		const owner = _internals.realpathSync(tempDir);

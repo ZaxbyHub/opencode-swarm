@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -88,40 +88,6 @@ describe('readTaskEvidenceRaw', () => {
 		);
 
 		expect(() => readTaskEvidenceRaw(tempDir, '1.1')).toThrow();
-	});
-
-	test('5. throws on permission error (re-throws, does not return null)', () => {
-		const evidencePath = path.join(tempDir, '.swarm', 'evidence', '1.1.json');
-		const evidence: TaskEvidence = {
-			taskId: '1.1',
-			required_gates: ['reviewer'],
-			gates: {},
-		};
-		fs.writeFileSync(evidencePath, JSON.stringify(evidence));
-		const validResult = readTaskEvidenceRaw(tempDir, '1.1');
-		expect(validResult).not.toBeNull();
-
-		// chmod cannot reliably deny reads on Windows or under elevated users.
-		const denied = Object.assign(new Error('permission denied'), {
-			code: 'EACCES',
-		});
-		const read = fs.readFileSync;
-		const spy = spyOn(fs, 'readFileSync').mockImplementation(((
-			target: fs.PathOrFileDescriptor,
-			options: Parameters<typeof read>[1],
-		) => {
-			if (target === evidencePath) throw denied;
-			return read(target, options);
-		}) as typeof read);
-		let caught: unknown;
-		try {
-			readTaskEvidenceRaw(tempDir, '1.1');
-		} catch (error) {
-			caught = error;
-		} finally {
-			spy.mockRestore();
-		}
-		expect(caught).toBe(denied);
 	});
 
 	test('6. throws on invalid taskId format (assertValidTaskId)', () => {

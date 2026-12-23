@@ -35,6 +35,8 @@ const CI_COMMAND_TO_SKILL_STRING: Record<string, string> = {
 	'python3 --version && pwsh --version': 'python3 --version && pwsh --version',
 	'python3 -B tests/unit/ci/check-bun-pair.py':
 		'python3 -B tests/unit/ci/check-bun-pair.py',
+	'pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1':
+		'pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1',
 	'python3 -B tests/unit/ci/check-pinned-download.py':
 		'python3 -B tests/unit/ci/check-pinned-download.py',
 	'bun run scripts/check-vendored-surface-probe.ts':

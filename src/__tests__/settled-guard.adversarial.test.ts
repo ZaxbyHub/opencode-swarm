@@ -778,16 +778,7 @@ describe('ADVERSARIAL: PLAN-LOAD FAILURE — isTaskSettled fails open (returns f
 		// A directory cannot be read as a plan file, even by privileged users.
 		await mkdir(join(tempDir, '.swarm', 'plan.json'), { recursive: true });
 		expect(await isTaskSettled(tempDir, '1.1')).toBe(false);
-
-		// Rationale: A corrupt/unreadable plan.json is a separate error condition
-		// that should be handled by the loadPlan error recovery path. The settled-task
-		// guard should NOT be the layer that fails on corrupted data — that would
-		// wedge the delegation system permanently. The fail-open behavior is correct:
-		// if we can't determine whether a task is settled, we should allow the operation
-		// to proceed and let the plan load/save path surface the corruption error.
-		//
-		// This is an ASSESSMENT test — documenting the design decision.
-		expect(true).toBe(true);
+		// Fail open: plan loading, not the settled guard, handles corruption.
 	});
 });
 

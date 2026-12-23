@@ -84,6 +84,8 @@ jobs:
         run: python3 --version && pwsh --version
       - name: Test Bun evidence pairing
         run: python3 -B tests/unit/ci/check-bun-pair.py
+      - name: Test Windows unit scratch grant readback
+        run: pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1
       - name: Test pinned Windows downloads
         run: python3 -B tests/unit/ci/check-pinned-download.py
       - name: Preserve drift report for PR comment job

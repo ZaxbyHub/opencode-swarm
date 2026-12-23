@@ -4,7 +4,7 @@
 
 Windows CI checks the local Docker engine before the test and packaging builds. It rejects non-default contexts. On GitHub-hosted runners it can start a stopped, enabled Docker service once.
 
-Native and Windows container CI now record individual Bun test results. Windows tool preparation retries interrupted downloads and verifies the pinned digest before use. CI now runs the offline Bun evidence and pinned-download tests on pull requests, merge groups and pushes to main.
+Native and Windows container CI now record individual Bun test results. Windows tool preparation retries interrupted downloads and verifies the pinned digest before use. CI now runs the offline Bun evidence, PowerShell grant readback and pinned-download tests on pull requests, merge groups and pushes to main.
 
 Both lanes record the checkout, workflow attempt and Bun runtime. Windows rejects test names changed by decoding or redaction. A collector checks job logs and artifact bindings before an offline comparison against an independent test inventory. Older receipts without this evidence cannot establish coverage. See [Offline Bun evidence comparison](../../ci/compare-bun.md).
 
@@ -16,7 +16,9 @@ PlanSyncWorker constructor tests now run on all platforms. Watcher timing tests 
 
 On Windows, test history writes now treat a permission error during lock acquisition as contention only when the lock path is a directory. Other permission errors still surface.
 
-The Bun comparator requires distinct workflow runs with matching attempt numbers. Strict comparison is the default. A reviewed unit-only `osPairs` plan can account for specific platform skips with required passes elsewhere. Paired coverage is reported separately.
+The unit job grants the container user Modify access only on its fresh scratch directory and verifies the saved rule before launch.
+
+The Bun comparator requires distinct workflow runs with matching attempt numbers. Unit comparisons require the full platform scope and direct passes for both pinned native Bun tests. Strict comparison is the default. A reviewed unit-only `osPairs` plan can account for specific platform skips with required passes elsewhere. Paired coverage is reported separately.
 
 ## Why
 

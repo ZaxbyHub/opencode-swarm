@@ -8,6 +8,21 @@ missing evidence, **2** coverage blocked. `provenance` maps each structured key
 (surface, owner, child file, title components) to job IDs and statuses. The two
 workflows must have distinct run IDs and the same attempt number.
 
+## Stable unit cases
+
+Any scope containing `unit` requires Windows container, native Linux and
+native Darwin, plus native Windows if declared. Reduced unit comparisons
+are invalid (exit 1), not qualifying diagnostics. Other lanes by themselves
+provide no unit evidence.
+
+Run the checker from a separately reviewed revision. Its `STABLE_UNIT` keys
+pin both top-level tests in `tests/unit/ci/native-bun.test.ts` (reviewed blob
+`64e9b8f78e40b5a58ce3aa3ca7976d79c3902a46`). Each must appear exactly once in
+`cases`, never in `osPairs`, and pass once on every required leg. Change these
+keys only after explicit source review, never by regenerating them from results.
+This protects only those siblings; it does not establish completeness of the
+remaining baseline or qualify a workflow.
+
 ## Optional reviewed unit OS pairs
 
 Omit `osPairs` for strict all-pass comparison (`paired` is zero). Only for

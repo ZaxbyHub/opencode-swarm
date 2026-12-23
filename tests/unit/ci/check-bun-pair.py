@@ -13,6 +13,9 @@ ROOT = Path(__file__).resolve().parents[3]
 CI = ROOT / 'scripts/ci'
 CLI = CI / 'windows-container/compare-bun.py'
 FILE = 'tests/integration/pair.test.ts'
+ANCHOR = 'tests/unit/ci/native-bun.test.ts'
+FIRST = 'native validation binds structured cases to the original bounded report'
+SECOND = 'native security check binds tracked children and flags redacted titles without leaking them'
 
 
 def sha(raw):
@@ -41,7 +44,7 @@ class Pair(unittest.TestCase):
         (root / 'scripts/ci').mkdir(parents=True)
         (root / 'scripts/ci/bun-32056-keepalive.ts').touch()
         cls.guidance = 'tests/unit/host/v2/guidance-parity-fixture-2910.test.ts'
-        cls.units = sorted([cls.guidance] + [f'tests/unit/case{i}.test.ts' for i in range(10)])
+        cls.units = sorted([cls.guidance, ANCHOR] + [f'tests/unit/case{i}.test.ts' for i in range(9)])
         for file in [*cls.units, 'tests/smoke/demo.test.ts']:
             (root / file).parent.mkdir(parents=True, exist_ok=True)
             (root / file).write_text("import {test} from 'bun:test'; test('check',()=>{});")
@@ -76,7 +79,7 @@ class Pair(unittest.TestCase):
         # Exercise the same ordinary-pass gate on every selected fixture file.
         probe = "if (lane === 'unit') await probeShortNames();"
         assert source.count(probe) == 1
-        expected = [dict(file=file, title=['check']) for file in cls.units]
+        expected = [dict(file=file, title=[FIRST if file == ANCHOR else 'check']) for file in cls.units]
         source = source.replace(probe, 'requiredShortNames.splice(0, requiredShortNames.length, ...'
                                 + json.dumps(expected) + ');')
         (root / 'fixture.ts').write_text(source)
@@ -385,12 +388,12 @@ class Pair(unittest.TestCase):
     def test_real_pair(self):
         self.assertEqual(self.check(0)['direct'], 2)
 
-    def stream_change(self, change):
+    def stream_change(self, change, index=0):
         rows = [json.loads(line) for line in self.stream.splitlines()]
         change(rows)
         body = b''.join(compact(row) + b'\n' for row in rows[:-1])
         rows[-1]['evidenceSha256'] = sha(body)
-        self.data[0]['bun-evidence.jsonl'] = body + compact(rows[-1]) + b'\n'
+        self.data[index]['bun-evidence.jsonl'] = body + compact(rows[-1]) + b'\n'
 
     def side_change(self, **updates):
         payload = json.loads(self.side)['payload']
@@ -506,11 +509,14 @@ class Pair(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'guidance blockers'):
                     list(native(self.m, job, members, [owner], [owner], specs))
 
-    def unit_shards(self):
+    def unit_shards(self, titles=(FIRST, SECOND)):
         run = self.run_fixture
         container, native = self.m['jobs']
         self.m.update(lanes=['unit'], jobs=[], tracked=self.units, discovered=self.units,
                       cases={file: [[file, ['check']]] for file in self.units})
+        self.m['cases'][ANCHOR] = [[ANCHOR, [title]] for title in titles]
+        (self.root / ANCHOR).write_text("import {test} from 'bun:test';" + ''.join(
+            f'test({json.dumps(title)},()=>{{}});' for title in titles))
         self.data = []
         indices = []
         for shard in range(1, 7):
@@ -537,10 +543,6 @@ class Pair(unittest.TestCase):
                 self.addCleanup((self.root / report).unlink)
             self.data.extend([files, identities])
             indices.extend([shard+5]*2)
-        return indices
-
-    def test_reviewed_unit_pair(self):
-        indices = self.unit_shards()
         self.m['nativePlatforms'].append('darwin')
         # Local fixture only: rebind the Linux reports to model a second OS.
         for shard in range(10):
@@ -556,6 +558,62 @@ class Pair(unittest.TestCase):
                 identities[name] = compact(dict(payload=payload, sha256=sha(compact(payload))))
             self.data.extend([files, identities])
             indices.extend([16+shard]*2)
+        return indices
+
+    def test_unit_sibling_omitted_everywhere(self):
+        indices = self.unit_shards((FIRST,))
+        self.assertEqual(len(self.m['discovered']), 11)
+        self.assertEqual(self.check(1, indices)['detail'], 'stable unit baseline')
+
+        self.m['cases'][ANCHOR].append([ANCHOR, [SECOND]])
+        key = ['unit', ANCHOR, ANCHOR, [SECOND]]
+        self.assertCountEqual(self.check(2, indices)['missing'],
+                              [[key, leg] for leg in ('container:win32', 'native:linux', 'native:darwin')])
+
+    def test_unit_sibling_substituted_everywhere(self):
+        indices = self.unit_shards((FIRST, SECOND + ' changed'))
+        self.assertEqual(self.check(1, indices)['detail'], 'stable unit baseline')
+        self.m['cases'][ANCHOR][1] = [ANCHOR, [SECOND]]
+        result = self.check(2, indices)
+        self.assertEqual((len(result['missing']), len(result['extra'])), (3, 1))
+
+    def test_unit_anchor_plan(self):
+        indices = self.unit_shards()
+        cases = self.m['cases'][ANCHOR]
+        cases.append(cases[0])
+        self.assertEqual(self.check(1, indices)['detail'], 'stable unit baseline')
+        del self.m['cases'][ANCHOR]
+        for field in ('tracked', 'discovered'):
+            self.m[field] = [file for file in self.units if file != ANCHOR]
+        self.assertEqual(self.check(1, indices)['detail'], 'stable unit baseline')
+
+    def test_unit_anchor_cannot_pair(self):
+        indices = self.unit_shards()
+        index = self.units.index(ANCHOR) % 6
+        self.stream = self.data[index]['bun-evidence.jsonl']
+        for title in (FIRST, SECOND):
+            def skip(rows):
+                next(row for row in rows if row.get('title') == [title])['status'] = 'skip'
+                next(row for row in rows if row.get('bunTestReceipt') == ANCHOR).update(passed=1, skipped=1)
+            self.stream_change(skip, index)
+            self.assertTrue(self.check(2, indices)['nonpass'])
+            self.m['osPairs'] = [dict(file=ANCHOR, title=[title], skip=['container:win32'],
+                                      requirePass='native:linux', reason='fixture')]
+            self.assertEqual(self.check(1, indices)['detail'], 'stable unit OS pair')
+            del self.m['osPairs']
+
+    def test_unit_requires_full_scope(self):
+        indices = self.unit_shards()
+        self.m['nativePlatforms'].append('win32')
+        self.assertEqual(self.check(1, indices)['detail'], 'missing job')
+        self.m['nativePlatforms'] = ['linux']
+        del self.m['jobs'][16:], self.data[26:]
+        self.assertEqual(self.check(1, indices[:26])['detail'], 'stable unit scope')
+        self.m['nativePlatforms'] = ['darwin']
+        self.assertEqual(self.check(1, indices[:26])['detail'], 'stable unit scope')
+
+    def test_reviewed_unit_pair(self):
+        indices = self.unit_shards()
         self.stream = self.data[0]['bun-evidence.jsonl']
         owner = json.loads(self.stream.splitlines()[0])['bunTestIdentity']
         def skip(rows):
@@ -567,7 +625,7 @@ class Pair(unittest.TestCase):
                     requirePass='native:linux', reason='fixture requires Linux')
         self.m['osPairs'] = [rule]
         result = self.check(0, indices)
-        self.assertEqual((result['direct'], result['paired']), (len(self.units)-1, 1))
+        self.assertEqual((result['direct'], result['paired']), (len(self.units), 1))
         self.assertEqual(result['pairedCases'], [rule])
         for bad in ([], [rule, rule], [dict(rule, reason=' ')], [dict(rule, title=['*'])],
                     [dict(rule, skip=['*'])], [dict(rule, requirePass='container:win32')],
@@ -640,7 +698,15 @@ class Pair(unittest.TestCase):
 
     def test_six_to_ten_shards(self):
         indices = self.unit_shards()
-        self.assertEqual(self.check(0, indices)['direct'], len(self.units))
+        result = self.check(0, indices)
+        self.assertEqual((result['direct'], result['paired']), (len(self.units)+1, 0))
+        anchors = [(key, proof) for key, proof in result['provenance'] if key[1] == ANCHOR]
+        self.assertCountEqual([key for key, _ in anchors],
+                              [['unit', ANCHOR, ANCHOR, [title]] for title in (FIRST, SECOND)])
+        for _, proof in anchors:
+            self.assertCountEqual(proof, ['container:win32', 'native:linux', 'native:darwin'])
+            for rows in proof.values():
+                self.assertEqual([status for _, status in rows], ['pass'])
         name = 'unit-shard-1-0.json'
         raw = self.data[6][name]
         side = self.data[7][name+'.identity']

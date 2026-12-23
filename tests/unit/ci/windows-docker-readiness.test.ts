@@ -58,6 +58,48 @@ test('unit bind rechecks a single active default context and local pipe before a
 	);
 });
 
+test('unit bind adds and reads back a SID-only grant on the fresh leaf before launch', () => {
+	const script = read('./scripts/ci/windows-container/Invoke-UnitBind.ps1');
+	expect(script).not.toMatch(
+		/icacls|NTAccount|\.Translate\(|\.SetAccessRule|FullControl/i,
+	);
+	expect(script.match(/S-1-[\d-]+/g)).toEqual(['S-1-5-93-2-2']);
+	expect(script.match(/::SetAccessControl\(/g)).toHaveLength(1);
+	let cursor = 0;
+	for (const token of [
+		'New-Item -ItemType Directory -Path $source -ErrorAction Stop',
+		'try {',
+		'GetAttributes($source)',
+		'GetFileSystemEntries($source)',
+		"[Security.Principal.SecurityIdentifier]::new('S-1-5-93-2-2')",
+		'[Security.AccessControl.FileSystemAccessRule]::new(',
+		'$sid, [Security.AccessControl.FileSystemRights]::Modify',
+		'[Security.AccessControl.InheritanceFlags]::ObjectInherit',
+		'[Security.AccessControl.InheritanceFlags]::ContainerInherit',
+		'[Security.AccessControl.PropagationFlags]::None',
+		'[Security.AccessControl.AccessControlType]::Allow',
+		'$leaf = [IO.DirectoryInfo]::new($source)',
+		'$acl = [IO.FileSystemAclExtensions]::GetAccessControl($leaf',
+		'$acl.AddAccessRule($rule)',
+		'[IO.FileSystemAclExtensions]::SetAccessControl($leaf, $acl)',
+		'$saved = [IO.FileSystemAclExtensions]::GetAccessControl($leaf',
+		'$saved.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])',
+		'Assert-UnitGrant $rules',
+		'GetAttributes($source)',
+		'GetFileSystemEntries($source)',
+		'$started = $true',
+		'& $RunUnit $source $name',
+		'finally {',
+		'docker ps -aq',
+		'GetAttributes($source)',
+		'[IO.Directory]::Delete($source, $true)',
+	]) {
+		const index = script.indexOf(token, cursor);
+		expect(index, token).toBeGreaterThanOrEqual(cursor);
+		cursor = index + token.length;
+	}
+});
+
 for (const [file, job, condition] of [
 	['ci', 'quality', "needs.detect-release.outputs.is-release != 'true'"],
 	['drift-check', 'drift', undefined],
@@ -72,6 +114,14 @@ for (const [file, job, condition] of [
 		const lane = config.jobs[job];
 		expect(lane['runs-on']).toBe('ubuntu-latest');
 		expect(lane).not.toHaveProperty('continue-on-error');
+		const grants = lane.steps.filter(
+			(s) =>
+				s.run ===
+				'pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1',
+		);
+		expect(grants).toHaveLength(1);
+		expect(grants[0]).not.toHaveProperty('if');
+		expect(grants[0]).not.toHaveProperty('continue-on-error');
 		for (const script of ['check-bun-pair', 'check-pinned-download']) {
 			const step = lane.steps.find(
 				(s) => s.run === `python3 -B tests/unit/ci/${script}.py`,

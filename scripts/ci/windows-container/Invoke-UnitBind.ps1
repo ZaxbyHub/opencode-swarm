@@ -1,5 +1,18 @@
 param([Parameter(Mandatory)][scriptblock]$RunUnit)
 $ErrorActionPreference = 'Stop'
+function Assert-UnitGrant($rules, [string]$sidValue) {
+    $entries = @($rules | Where-Object { $_.IdentityReference.Value -ceq $sidValue })
+    # FileSystemAccessRule automatically includes Synchronize for Allow rules.
+    $rights = [Security.AccessControl.FileSystemRights]::Modify -bor [Security.AccessControl.FileSystemRights]::Synchronize
+    $flags = [Security.AccessControl.InheritanceFlags]::ObjectInherit -bor [Security.AccessControl.InheritanceFlags]::ContainerInherit
+    if ($entries.Count -ne 1 -or $entries[0].IsInherited -ne $false -or
+        $entries[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+        $entries[0].FileSystemRights -ne $rights -or $entries[0].InheritanceFlags -ne $flags -or
+        $entries[0].PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) {
+        throw 'Unexpected unit scratch grant'
+    }
+}
+
 if (!$IsWindows -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:GITHUB_ACTIONS -cne 'true' -or $env:CI_LANE -cnotmatch '^unit-[1-6]$' -or
     $env:SystemDrive -ine 'C:' -or [IO.DriveInfo]::new('C:\').DriveFormat -ine 'NTFS') {
@@ -18,9 +31,22 @@ $source = Join-Path 'C:\' $name
 $null = New-Item -ItemType Directory -Path $source -ErrorAction Stop
 $started = $false
 try {
-    # Same ContainerUser SID as Dockerfile.bun. Only grant on the disposable leaf.
-    icacls.exe $source /grant '*S-1-5-93-2-2:(OI)(CI)M' /Q
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot grant unit scratch access' }
+    if (([IO.File]::GetAttributes($source) -band [IO.FileAttributes]::ReparsePoint) -or
+        [IO.Directory]::GetFileSystemEntries($source).Length) { throw 'Expected an empty unit bind' }
+    # ContainerUser exists inside the image, not in the host account database.
+    $sid = [Security.Principal.SecurityIdentifier]::new('S-1-5-93-2-2')
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $sid, [Security.AccessControl.FileSystemRights]::Modify,
+        ([Security.AccessControl.InheritanceFlags]::ObjectInherit -bor [Security.AccessControl.InheritanceFlags]::ContainerInherit),
+        [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
+    $leaf = [IO.DirectoryInfo]::new($source)
+    $section = [Security.AccessControl.AccessControlSections]::Access
+    $acl = [IO.FileSystemAclExtensions]::GetAccessControl($leaf, $section)
+    $acl.AddAccessRule($rule)
+    [IO.FileSystemAclExtensions]::SetAccessControl($leaf, $acl)
+    $saved = [IO.FileSystemAclExtensions]::GetAccessControl($leaf, $section)
+    $rules = $saved.GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier])
+    Assert-UnitGrant $rules $sid.Value
     if (([IO.File]::GetAttributes($source) -band [IO.FileAttributes]::ReparsePoint) -or
         [IO.Directory]::GetFileSystemEntries($source).Length) { throw 'Expected an empty unit bind' }
     $started = $true

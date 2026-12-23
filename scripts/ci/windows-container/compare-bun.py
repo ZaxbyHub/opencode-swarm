@@ -18,6 +18,13 @@ PHP = ['lang/profiles-php', 'lang/framework-detector', 'build/discovery-php',
 SHA = r'[a-f0-9]{40}'
 ID = r'[1-9][0-9]*'
 
+# Independent, source-reviewed floor. Never infer these from a plan or results.
+NATIVE_BUN = 'tests/unit/ci/native-bun.test.ts'
+STABLE_UNIT = frozenset(('unit', NATIVE_BUN, NATIVE_BUN, (title,)) for title in (
+    'native validation binds structured cases to the original bounded report',
+    'native security check binds tracked children and flags redacted titles without leaking them',
+))
+
 
 def require(ok, reason):
     if not ok:
@@ -306,6 +313,8 @@ def assignments(m, groups, specs):
     platforms = m['nativePlatforms']
     require(platforms and len(set(platforms)) == len(platforms) and
             set(platforms) <= {'linux', 'darwin', 'win32'}, 'native scope')
+    if 'unit' in groups:
+        require({'linux', 'darwin'} <= set(platforms), 'stable unit scope')
     for lane, files in groups.items():
         count = 6 if lane == 'unit' else 1
         for i in range(count):
@@ -331,6 +340,7 @@ def reviewed_pairs(m, specs, baseline, legs):
         require(set(rule) == {'file', 'title', 'skip', 'requirePass', 'reason'}, 'OS pair schema')
         owner = rule['file']
         case = identity(owner, specs[owner], owner, rule['title'])
+        require(case not in STABLE_UNIT, 'stable unit OS pair')
         require(baseline[case] == 1 and not ambiguous_title(case) and case not in pairs,
                 'unknown or ambiguous OS pair')
         skips = rule['skip']
@@ -358,6 +368,8 @@ def compare(manifest):
         require(type(cases) is list and cases, 'empty baseline')
         baseline.update(identity(owner, specs[owner], *item) for item in cases)
     legs = ['container:win32'] + ['native:' + os for os in m['nativePlatforms']]
+    if 'unit' in groups:
+        require(all(baseline[key] == 1 for key in STABLE_UNIT), 'stable unit baseline')
     pairs = reviewed_pairs(m, specs, baseline, legs)
     seen = defaultdict(lambda: defaultdict(list))
     used, ids, runs = set(), set(), {}
