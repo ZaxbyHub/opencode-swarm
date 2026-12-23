@@ -13,7 +13,6 @@ mutations=[
 ('batch-admission', 'automaticFlush.eventsSinceSubmission < AUTOMATIC_FLUSH_EVENT_BATCH', 'automaticFlush.eventsSinceSubmission < 1', 'persistent skips are bounded', '-   "starts": 42'),
 ('deferred-inflight', 'automaticFlush.inFlight ||', 'false ||', '', '-   "observations": 12'),
 ('deferred-resubmit', 'automaticFlush.inFlight = false;\n\t\t\t\tsubmitAutomaticFlush();', 'automaticFlush.inFlight = false;', '', '-   "observations": 12')]
-mutations=[m for m in mutations if m[0]=='async-truncation']
 inventory=[]
 try:
     for name,old,new,filter,signature in mutations:
