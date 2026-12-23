@@ -62,13 +62,17 @@ export async function atomicWriteFile(
 	targetPath: string,
 	content: string,
 	validateTarget?: () => void,
+	validateBeforeRename?: () => void,
 ): Promise<void> {
 	// FB-001 (review round 3): forward an optional same-tick destination
 	// validator to the canonical writer so callers holding a lock can bind
 	// "chain verified link-free" to the exact write syscall (no intervening
 	// event-loop yield). Existing dual-destination callers pass nothing and
 	// are unaffected.
-	await atomicWriteFileAnyRoot(targetPath, content, { validateTarget });
+	await atomicWriteFileAnyRoot(targetPath, content, {
+		validateTarget,
+		validateBeforeRename,
+	});
 }
 
 /**
