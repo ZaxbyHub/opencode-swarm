@@ -161,7 +161,7 @@ export function createAgentActivityHooks(
 		) {
 			return;
 		}
-		automaticFlush.eventsSinceSubmission -= AUTOMATIC_FLUSH_EVENT_BATCH;
+		automaticFlush.eventsSinceSubmission = 0;
 		automaticFlush.inFlight = true;
 
 		void (async () => {
@@ -257,7 +257,7 @@ export function createAgentActivityHooks(
 			swarmState.pendingEvents++;
 
 			automaticFlush.eventsSinceSubmission = Math.min(
-				Number.MAX_SAFE_INTEGER,
+				AUTOMATIC_FLUSH_EVENT_BATCH,
 				automaticFlush.eventsSinceSubmission + 1,
 			);
 			submitAutomaticFlush();

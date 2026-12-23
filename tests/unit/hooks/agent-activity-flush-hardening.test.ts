@@ -222,7 +222,9 @@ describe('agent activity context flush (#4212)', () => {
 			}
 			// Drain all queued work before inspecting its output.
 			await _flushForTesting(directory);
-			expect(starts).toBeLessThanOrEqual(30);
+			// Three automatic flushes and four explicit drains each make six
+			// observations while the conflict injection remains active.
+			expect(starts).toBe(42);
 			expect(await readFile(contextPath, 'utf8')).toContain('conflict');
 			expect(swarmState.pendingEvents).toBe(79);
 			const messages = warning.mock.calls.map((args) => String(args[0]));
