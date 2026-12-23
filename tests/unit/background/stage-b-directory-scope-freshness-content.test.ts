@@ -33,11 +33,9 @@ afterEach(() => {
 	_internals.readScopedDirtyFileSync = originalScopedDirtyRead.readSync;
 	_internals.readScopedDirtyFileAsync = originalScopedDirtyRead.readAsync;
 });
-
 function git(dir: string, ...args: string[]): void {
 	execFileSync('git', ['-C', dir, ...args], { stdio: 'ignore' });
 }
-
 function makeProject(prefix = 'swarm-directory-freshness-'): string {
 	const dir = canonicalMkdtemp(prefix);
 	git(dir, 'init', '-q');
@@ -48,7 +46,6 @@ function makeProject(prefix = 'swarm-directory-freshness-'): string {
 	git(dir, 'commit', '-qm', 'base');
 	return dir;
 }
-
 function record(scope: string): BackgroundDelegationRecord {
 	return {
 		normalizedAgent: 'reviewer',
@@ -62,7 +59,6 @@ function record(scope: string): BackgroundDelegationRecord {
 		},
 	} as unknown as BackgroundDelegationRecord;
 }
-
 function current(
 	overrides: Partial<BackgroundWorkspaceSnapshot>,
 ): BackgroundWorkspaceSnapshot {
@@ -76,7 +72,6 @@ function current(
 		...overrides,
 	} as BackgroundWorkspaceSnapshot;
 }
-
 function capture(dir: string, scope = 'context'): BackgroundWorkspaceSnapshot {
 	return captureWorkspaceSnapshot(dir, {
 		scope,
@@ -94,7 +89,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		expect(check.stale).toBe(true);
 		expect(check.reason).toContain('in-scope dirty set changed');
 	});
-
 	test('a trailing-slash directory scope still matches descendants', () => {
 		const check = compareStageBWorkspace(
 			record('context/'),
@@ -103,7 +97,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		);
 		expect(check.stale).toBe(true);
 	});
-
 	test('backslash-normalized scope captures and compares the same content identities', () => {
 		const dir = makeProject();
 		try {
@@ -125,7 +118,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 		}
 	});
-
 	test('a missing individual content identity fails closed', () => {
 		const expected = record('context');
 		const actual = current({ changedFiles: ['context/entry.md'] });
@@ -138,7 +130,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 		expect(check.stale).toBe(true);
 		expect(check.reason).toContain('identities unavailable');
 	});
-
 	test.each([
 		'tracked',
 		'untracked',
@@ -167,7 +158,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
 		}
 	});
-
 	for (const name of ['note ', 'back\\slash.md', 'tab\tname.md']) {
 		test.skipIf(process.platform === 'win32')(
 			`a Git-observed name is not aliased before hashing: ${JSON.stringify(name)}`,
@@ -193,7 +183,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			},
 		);
 	}
-
 	test.skipIf(process.platform === 'win32')(
 		'a mode-only change to an already-dirty executable invalidates the verdict',
 		() => {
@@ -217,7 +206,6 @@ describe('stage-b directory scope freshness — content and path identity', () =
 			}
 		},
 	);
-
 	test('out-of-scope dirt does not invalidate an unchanged dirty in-scope file', () => {
 		const dir = makeProject();
 		try {
