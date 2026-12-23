@@ -273,6 +273,7 @@ let _disabled: boolean = false;
 // Used by /swarm status to render "Last activity: Xs ago".
 let _heartbeatTrackingActive = false;
 let _heartbeatListener: TelemetryListener | null = null;
+const _heartbeatOwners = new Set<string>();
 const heartbeatTimestamps = new Map<string, number>();
 
 function capHeartbeatMap(): void {
@@ -284,7 +285,10 @@ function capHeartbeatMap(): void {
 	}
 }
 
-export function startHeartbeatTracking(): void {
+export function startHeartbeatTracking(ownerToken?: string): void {
+	// Owners are recorded at the start call itself (not at dispose
+	// registration), so an instance still initializing keeps tracking alive.
+	if (ownerToken !== undefined) _heartbeatOwners.add(ownerToken);
 	if (_heartbeatTrackingActive) return;
 	_heartbeatTrackingActive = true;
 	// Track the listener reference so stopHeartbeatTracking can remove it.
@@ -305,7 +309,16 @@ export function getLastHeartbeat(sessionId: string): number | undefined {
 	return heartbeatTimestamps.get(sessionId);
 }
 
-export function stopHeartbeatTracking(): void {
+/**
+ * With `ownerToken`, release one owner and stop only when none remain.
+ * Without it, stop unconditionally.
+ */
+export function stopHeartbeatTracking(ownerToken?: string): void {
+	if (ownerToken !== undefined) {
+		_heartbeatOwners.delete(ownerToken);
+		if (_heartbeatOwners.size > 0) return;
+	}
+	_heartbeatOwners.clear();
 	_heartbeatTrackingActive = false;
 	// Remove the previously-registered listener to prevent accumulation on
 	// repeated start/stop cycles. _listeners.filter preserves the registration
@@ -319,6 +332,7 @@ export function stopHeartbeatTracking(): void {
 
 export function resetHeartbeatTrackingForTesting(): void {
 	_heartbeatTrackingActive = false;
+	_heartbeatOwners.clear();
 	heartbeatTimestamps.clear();
 	// Drain any heartbeat listener from _listeners so the next test starts
 	// from a clean slate. Without this, listener accumulation would skew
@@ -373,6 +387,8 @@ type TelemetryProjectStreamEntry = {
 	stream: ReturnType<typeof createWriteStream> | null;
 	disabled: boolean;
 	emitCount: number;
+	/** Live plugin instance tokens owning this stream (ref-counted close). */
+	owners: Set<string>;
 };
 
 /**
@@ -423,6 +439,42 @@ export function noteTelemetrySessionProject(
 	}
 }
 
+/**
+ * Roots whose last owner released them (bounded FIFO). Late events tagged
+ * with one are dropped instead of falling back to another project's stream.
+ */
+const _closedRoots = new Set<string>();
+const MAX_TELEMETRY_CLOSED_ROOTS = 64;
+
+/**
+ * Roots that are still owned but lost their stream to the cap (bounded FIFO).
+ * Their events skip the file write and still reach listeners.
+ */
+const _evictedRoots = new Map<string, Set<string>>();
+
+/** Routing result for an evicted root: no file, listeners only. */
+const DETACHED_ENTRY: TelemetryProjectStreamEntry = {
+	root: '',
+	canonicalKey: '',
+	stream: null,
+	disabled: false,
+	emitCount: 0,
+	owners: new Set(),
+};
+
+function trimOldest(map: Set<string> | Map<string, Set<string>>): void {
+	while (map.size > MAX_TELEMETRY_CLOSED_ROOTS) {
+		const oldest = map.keys().next().value;
+		if (oldest === undefined) break;
+		map.delete(oldest);
+	}
+}
+
+function markRootClosed(key: string): void {
+	_closedRoots.add(key);
+	trimOldest(_closedRoots);
+}
+
 /** Sync the legacy module vars with the default entry's current state. */
 function syncDefaultVars(entry: TelemetryProjectStreamEntry | null): void {
 	_defaultEntry = entry;
@@ -456,6 +508,8 @@ function resolveStreamEntry(
 		if (key !== '') {
 			const byDirectory = _projectStreams.get(key);
 			if (byDirectory) return byDirectory;
+			if (_closedRoots.has(key)) return null;
+			if (_evictedRoots.has(key)) return DETACHED_ENTRY;
 		}
 	}
 	const sessionId = data.sessionId;
@@ -464,22 +518,37 @@ function resolveStreamEntry(
 		if (rootKey) {
 			const bySession = _projectStreams.get(rootKey);
 			if (bySession) return bySession;
+			if (_closedRoots.has(rootKey)) return null;
+			if (_evictedRoots.has(rootKey)) return DETACHED_ENTRY;
 		}
 	}
 	return _defaultEntry;
 }
 
-/** End and drop the oldest non-default entry past the cap. */
+/**
+ * End and drop streams past the cap, oldest first and never the default.
+ * Ownerless streams go first; an owned one goes only when no other candidate
+ * exists, because the host is not guaranteed to call dispose.
+ */
 function evictOverflowProjectStreams(): void {
 	while (_projectStreams.size > MAX_TELEMETRY_PROJECT_STREAMS) {
 		let evicted: TelemetryProjectStreamEntry | undefined;
 		for (const entry of _projectStreams.values()) {
 			if (entry === _defaultEntry) continue;
-			evicted = entry;
-			break;
+			if (entry.owners.size === 0) {
+				evicted = entry;
+				break;
+			}
+			evicted ??= entry;
 		}
 		if (evicted === undefined) break;
 		_projectStreams.delete(evicted.canonicalKey);
+		// An owned root lost its stream to the cap: keep its later events out
+		// of other projects' files, and remember who may still release it.
+		if (evicted.owners.size > 0) {
+			_evictedRoots.set(evicted.canonicalKey, evicted.owners);
+			trimOldest(_evictedRoots);
+		}
 		try {
 			evicted.stream?.end();
 		} catch {
@@ -507,7 +576,73 @@ export function resetTelemetryForTesting(): void {
 	}
 	_projectStreams.clear();
 	_sessionProjectRoots.clear();
+	_closedRoots.clear();
+	_evictedRoots.clear();
 	_defaultEntry = null;
+}
+
+/**
+ * Release a plugin instance's ownership of `projectDirectory`'s telemetry
+ * stream and end the underlying WriteStream once no live owner remains. A token
+ * that does not own the stream releases nothing.
+ *
+ * If the closed entry held `_defaultEntry`, the most recently inserted
+ * remaining entry (or `null`) becomes the new default. Later events tagged with
+ * the closed root (by directory or session) are dropped until it is
+ * initialized again.
+ */
+export function closeTelemetryForDirectory(
+	projectDirectory: string,
+	ownerToken: string,
+): void {
+	if (isBlankDirectory(projectDirectory)) {
+		return;
+	}
+	let key: string;
+	try {
+		key = canonicalRootKey(projectDirectory);
+	} catch {
+		return;
+	}
+	const entry = _projectStreams.get(key);
+	if (entry === undefined) {
+		const owners = _evictedRoots.get(key);
+		if (owners?.delete(ownerToken) && owners.size === 0) {
+			_evictedRoots.delete(key);
+			markRootClosed(key);
+		}
+		return;
+	}
+	if (!entry.owners.delete(ownerToken)) {
+		return;
+	}
+	if (entry.owners.size > 0) {
+		return;
+	}
+	_projectStreams.delete(key);
+	// Session mappings are kept (bounded) so late session events resolve to the
+	// closed root and are dropped.
+	markRootClosed(key);
+	const stream = entry.stream;
+	entry.stream = null;
+	if (_defaultEntry === entry) {
+		let nextDefault: TelemetryProjectStreamEntry | null = null;
+		for (const candidate of _projectStreams.values()) {
+			nextDefault = candidate;
+		}
+		syncDefaultVars(nextDefault);
+	}
+	if (stream !== null) {
+		try {
+			stream.end();
+		} catch (error) {
+			log(
+				`[telemetry] failed to close telemetry stream on dispose (non-fatal): ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			);
+		}
+	}
 }
 
 // ============================================================================
@@ -529,8 +664,9 @@ export function resetTelemetryForTesting(): void {
  * telemetry state stays disabled.
  *
  * No-drop ordering + fail-open ownership retention (PR #2588, review finding
- * 6 / PRR-019): the NEW stream is created and published FIRST, and only then
- * is the old stream flushed/closed best-effort. The previous
+ * 6 / PRR-019): the NEW stream is created and published FIRST, and the previous
+ * default is parked, not ended; a stream ends only when its last owner releases
+ * it or the stream cap evicts it. The earlier
  * close-then-create order nulled `_writeStream` before the replacement
  * existed, so any emit racing the re-home was dropped by the
  * `_writeStream === null` guard, and a new-stream creation FAILURE took the
@@ -539,18 +675,22 @@ export function resetTelemetryForTesting(): void {
  * (logged non-fatally, no re-home) — events keep flowing to the previous
  * directory until a later successful init.
  *
- * OWNERSHIP CONTRACT (last-init-wins): the newest successful initTelemetry
- * call owns THE single live stream for the whole process. In a
- * multi-project process, a project initialized earlier SHARES the latest
- * stream until it re-initializes; per-event project routing is out of scope
- * — the issue #2472 obligation is directory-CHANGE detection, not per-event
- * fan-out. Same-directory detection uses canonical project-root identity
- * (`sameProjectRoot`), so Windows case differences and symlink/junction
- * spellings of one root do not churn the stream.
+ * ROUTING AND OWNERSHIP: each project root has its own stream. The last
+ * initialized root is the default for events that carry neither a known
+ * directory nor a known session. Every `ownerToken` passed for a root owns its
+ * stream until released through `closeTelemetryForDirectory`. Same-directory
+ * detection uses canonical project-root identity (`sameProjectRoot`), so
+ * Windows case differences and symlink/junction spellings of one root do not
+ * churn the stream. Past the stream cap the oldest non-default stream is ended
+ * (ownerless first) and, if it had owners, its later events reach listeners but no file.
  *
  * @param projectDirectory - Absolute path to the project root (blank: no-op)
+ * @param ownerToken - Plugin instance token that holds the stream open
  */
-export function initTelemetry(projectDirectory: string): void {
+export function initTelemetry(
+	projectDirectory: string,
+	ownerToken?: string,
+): void {
 	if (_disabled || isBlankDirectory(projectDirectory)) {
 		return; // #3165 B: a blank root would put .swarm/ under the cwd
 	}
@@ -559,6 +699,9 @@ export function initTelemetry(projectDirectory: string): void {
 		_projectDirectory !== null &&
 		sameProjectRoot(_projectDirectory, projectDirectory)
 	) {
+		if (ownerToken !== undefined && _defaultEntry !== null) {
+			_defaultEntry.owners.add(ownerToken);
+		}
 		return;
 	}
 	// Multi-project routing: when this root already owns a PARKED stream
@@ -572,6 +715,9 @@ export function initTelemetry(projectDirectory: string): void {
 		parked = undefined;
 	}
 	if (parked !== undefined) {
+		if (ownerToken !== undefined) {
+			parked.owners.add(ownerToken);
+		}
 		if (parked !== _defaultEntry) {
 			syncDefaultVars(parked);
 		}
@@ -587,12 +733,19 @@ export function initTelemetry(projectDirectory: string): void {
 		const telemetryPath = path.join(swarmDir, 'telemetry.jsonl');
 		const stream = createWriteStream(telemetryPath, { flags: 'a' });
 
+		const canonicalKey = canonicalRootKey(projectDirectory);
+		// A root re-opened after eviction keeps the owners that never released it.
+		const owners = new Set(_evictedRoots.get(canonicalKey));
+		if (ownerToken !== undefined) {
+			owners.add(ownerToken);
+		}
 		const entry: TelemetryProjectStreamEntry = {
 			root: projectDirectory,
-			canonicalKey: canonicalRootKey(projectDirectory),
+			canonicalKey,
 			stream,
 			disabled: false,
 			emitCount: 0,
+			owners,
 		};
 
 		// Guard on stream identity, per entry: a stale stream that was already
@@ -614,12 +767,14 @@ export function initTelemetry(projectDirectory: string): void {
 		// emit after the swap lands on the new project's stream — there is no
 		// `_writeStream === null` window in which racing emits are dropped.
 		_projectStreams.set(entry.canonicalKey, entry);
+		_closedRoots.delete(entry.canonicalKey);
+		_evictedRoots.delete(entry.canonicalKey);
 		// The previous default is PARKED, not ended (multi-project misfiling
 		// fix): its project's events keep flowing to its own file through the
 		// map. Overflow past MAX_TELEMETRY_PROJECT_STREAMS ends the oldest
 		// non-default entry (never the default).
-		evictOverflowProjectStreams();
 		syncDefaultVars(entry);
+		evictOverflowProjectStreams();
 	} catch (error) {
 		// Fail-open ownership retention: keep the OLD stream latched (when one
 		// exists) and do NOT re-home. Logging only — a failed re-home must not
@@ -652,9 +807,8 @@ export function emit(
 		// the pre-routing process-wide `_disabled || _writeStream === null`
 		// fail-open guard, now per project instead of per process.
 		const entry = resolveStreamEntry(data);
-		if (entry === null || entry.disabled || entry.stream === null) {
-			return;
-		}
+		if (entry === null || entry.disabled) return;
+		if (entry.stream === null && entry !== DETACHED_ENTRY) return;
 
 		// Build the canonical observability event (issue #2029), then project it
 		// down to the legacy JSONL line. `createObservation` performs no I/O, never
@@ -679,7 +833,7 @@ export function emit(
 		const line = content + os.EOL;
 
 		const stream = entry.stream;
-		stream.write(line, (err) => {
+		stream?.write(line, (err) => {
 			// Only disable on write error if this entry still owns the stream.
 			if (err && entry.stream === stream) {
 				entry.disabled = true;
@@ -702,6 +856,7 @@ export function emit(
 		// statSync only fires occasionally. Per-entry: each project's stream
 		// rotates its own file. Safe to call opportunistically: it guards on
 		// size and swallows errors.
+		if (stream === null) return;
 		entry.emitCount++;
 		if (entry.emitCount >= ROTATION_CHECK_INTERVAL) {
 			entry.emitCount = 0;
@@ -1658,6 +1813,8 @@ export const _internals: {
 	rotateTelemetryIfNeeded: typeof rotateTelemetryIfNeeded;
 	flushAndDrainTelemetry: typeof flushAndDrainTelemetry;
 	heartbeatListenerCount: () => number;
+	listenerCount: () => number;
+	streamForRoot: (root: string) => ReturnType<typeof createWriteStream> | null;
 	createObservation: typeof createObservation;
 	toLegacyTelemetryLine: typeof toLegacyTelemetryLine;
 	canonicalLineContent: typeof canonicalLineContent;
@@ -1667,6 +1824,9 @@ export const _internals: {
 	rotateTelemetryIfNeeded,
 	flushAndDrainTelemetry,
 	heartbeatListenerCount: () => (_heartbeatListener !== null ? 1 : 0),
+	listenerCount: () => _listeners.length,
+	streamForRoot: (root) =>
+		_projectStreams.get(canonicalRootKey(root))?.stream ?? null,
 	createObservation,
 	toLegacyTelemetryLine,
 	canonicalLineContent,

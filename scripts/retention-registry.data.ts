@@ -194,9 +194,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/telemetry.ts'],
 		writerCitations: [
-			'src/telemetry.ts:291 emit() — stream.write at :320',
+			'src/telemetry.ts:295 emit() — stream.write at :320',
 			'src/telemetry.ts:250 initTelemetry() — createWriteStream append at :264',
-			'src/telemetry.ts:366 rotateTelemetryIfNeeded() — renameSync at :394',
+			'src/telemetry.ts:380 rotateTelemetryIfNeeded() — renameSync at :394',
 		],
 		readerCitations: [
 			'src/services/cost-accounting.ts:133 readTelemetryEvents — FULL-FILE both generations via temp-snapshot copy (:150,:164), sync',
@@ -215,10 +215,10 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			pattern: 'full-file',
 			bound: '≤ 2×10 MiB — both readers full-read but the rotation is a hard source-proven byte ceiling',
 			sync: true,
-			citation: 'src/telemetry.ts:367 (10 MiB) + cost-accounting.ts:137-140 (reads .1 then active)',
+			citation: 'src/telemetry.ts:356 (10 MiB) + cost-accounting.ts:137-140 (reads .1 then active)',
 		},
 		lockModel: 'none — single module-scoped write stream; rotation only from the throttled emit path',
-		crashBehavior: 'append stream; torn trailing line tolerated (both readers JSON.parse try/catch); flushAndDrainTelemetry replaces stream handle before end() (src/telemetry.ts:438-469)',
+		crashBehavior: 'append stream; torn trailing line tolerated (both readers JSON.parse try/catch); flushAndDrainTelemetry replaces stream handle before end() (src/telemetry.ts:998-1041)',
 		closePolicy: 'archived+cleaned — flush (src/commands/close/archive-stage.ts:161-204), ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:50-51), ACTIVE_STATE_TO_CLEAN (src/commands/close/constants.ts:169-174)',
 		closeArrayMembership: {
 			'telemetry.jsonl': 'archive+clean',
@@ -232,7 +232,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'retain-by-design',
 			citation:
-				'Hard 10 MiB rotation + single-archive continuity (src/telemetry.ts:367,394) bounds every full-file reader at ≤20 MiB — the issue-directed reading ("document single-archive continuity and later migration owner rather than calling it unbounded"). Legacy retirement is owned by #2051.',
+				'Hard 10 MiB rotation + single-archive continuity (src/telemetry.ts:356,927) bounds every full-file reader at ≤20 MiB — the issue-directed reading ("document single-archive continuity and later migration owner rather than calling it unbounded"). Legacy retirement is owned by #2051.',
 		},
 	},
 	{
@@ -725,7 +725,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'MAX_PR_FEEDBACK_MONITOR_EVENTS 20 per queue (:20); MAX_QUEUE_BYTES 512 KiB per file (:21); in-memory cache MAX_TRACKED_SESSIONS 200 FIFO (:22); the retention sweep\'s pr-feedback-events family age-prunes every queue file at 30 d (src/retention/sweep.ts:91)',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY REAPER: the retention-sweep family pr-feedback-events (src/retention/sweep.ts:91) age-prunes every session queue file at 30 d — wired post-init (src/index.ts:1912) and pre-close (src/commands/close/orchestrator.ts:470-478) — so the session-file keyspace cannot outgrow the sweep horizon. The in-process MAX_TRACKED_SESSIONS=200 FIFO (src/background/pr-feedback-event-queue.ts:25) remains an in-memory bound only. This closes the #2038-class keyspace gap this row recorded under #2309.',
+				'FINITE BY REAPER: the retention-sweep family pr-feedback-events (src/retention/sweep.ts:91) age-prunes every session queue file at 30 d — wired post-init (src/index.ts:1961) and pre-close (src/commands/close/orchestrator.ts:470-478) — so the session-file keyspace cannot outgrow the sweep horizon. The in-process MAX_TRACKED_SESSIONS=200 FIFO (src/background/pr-feedback-event-queue.ts:25) remains an in-memory bound only. This closes the #2038-class keyspace gap this row recorded under #2309.',
 			citation: 'src/background/pr-feedback-event-queue.ts:19-22; src/retention/sweep.ts:91',
 		},
 		readBound: { pattern: 'indexed', bound: '≤512 KiB hard read bound', sync: false, citation: 'src/background/pr-feedback-event-queue.ts:441-471' },
@@ -739,7 +739,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'not-a-defect',
 			proof:
-				'The #2483 retention sweep\'s pr-feedback-events family age-prunes every session queue file at 30 d (src/retention/sweep.ts:91), wired post-init (src/index.ts:1912) and pre-close (src/commands/close/orchestrator.ts:470-478) — the keyspace gap behind the #2309/#2038 reclassification is closed; per-file caps 20 events / 512 KiB (src/background/pr-feedback-event-queue.ts:14-15) bound each key.',
+				'The #2483 retention sweep\'s pr-feedback-events family age-prunes every session queue file at 30 d (src/retention/sweep.ts:91), wired post-init (src/index.ts:1961) and pre-close (src/commands/close/orchestrator.ts:470-478) — the keyspace gap behind the #2309/#2038 reclassification is closed; per-file caps 20 events / 512 KiB (src/background/pr-feedback-event-queue.ts:14-15) bound each key.',
 		},
 	},
 	{
@@ -3703,7 +3703,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			bound: 'one bounded env file per lane per worktree; removed at lane teardown (:240)',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY CONCURRENCY PLUS TEARDOWN — but NOT by the constant one would reach for: MAX_LANES=8 (src/tools/dispatch-lanes.ts:92) governs the unrelated dispatch_lanes fan-out tool and is not on this path (its only uses are src/tools/dispatch-lanes.ts:471,491,1045,1678). allocateStandardLaneIndex is monotonic per session with no clamp and no recycling (src/hooks/delegation-gate/worktree-isolation.ts:195), so the set of index VALUES ever issued grows with dispatch count — that is not the bound. The bound is that each {laneIndex}.env lives INSIDE its own worktree (src/worktree/core.ts:250-254, provisioned per session/task at :738-742): concurrently live worktrees sit under MAX_TRACKED_STANDARD_WORKTREE_CALLS=256 above a max_concurrent_tasks ceiling clamped to <=64 (src/hooks/delegation-gate/worktree-isolation.ts:166-173), each file is unlinked at lane teardown (src/worktree/core.ts:271-291), and re-dispatching the same taskId removes the prior worktree wholesale before recreating it (src/worktree/core.ts:908-937). Crash-orphaned worktrees are swept by a global reaper, runInitOrphanRecovery (src/hooks/init-orphan-recovery.ts:200-224, wired at src/index.ts:1869). CAVEAT (verified, do not soften): that sweep runs only at plugin init, is timeout-wrapped and non-fatal (src/hooks/init-orphan-recovery.ts:54; src/index.ts:1867-1873), and enumerates only the default .swarm-worktrees base (src/hooks/init-orphan-recovery.ts:206-209) — worktrees provisioned under a custom worktree_dir (src/worktree/core.ts:641-648) fall outside its scan root entirely and are reclaimed only by their own teardown path.',
+				'FINITE BY CONCURRENCY PLUS TEARDOWN — but NOT by the constant one would reach for: MAX_LANES=8 (src/tools/dispatch-lanes.ts:92) governs the unrelated dispatch_lanes fan-out tool and is not on this path (its only uses are src/tools/dispatch-lanes.ts:471,491,1045,1678). allocateStandardLaneIndex is monotonic per session with no clamp and no recycling (src/hooks/delegation-gate/worktree-isolation.ts:195), so the set of index VALUES ever issued grows with dispatch count — that is not the bound. The bound is that each {laneIndex}.env lives INSIDE its own worktree (src/worktree/core.ts:250-254, provisioned per session/task at :738-742): concurrently live worktrees sit under MAX_TRACKED_STANDARD_WORKTREE_CALLS=256 above a max_concurrent_tasks ceiling clamped to <=64 (src/hooks/delegation-gate/worktree-isolation.ts:166-173), each file is unlinked at lane teardown (src/worktree/core.ts:271-291), and re-dispatching the same taskId removes the prior worktree wholesale before recreating it (src/worktree/core.ts:908-937). Crash-orphaned worktrees are swept by a global reaper, runInitOrphanRecovery (src/hooks/init-orphan-recovery.ts:200-224, wired at src/index.ts:1918). CAVEAT (verified, do not soften): that sweep runs only at plugin init, is timeout-wrapped and non-fatal (src/hooks/init-orphan-recovery.ts:54; src/index.ts:1916-1922), and enumerates only the default .swarm-worktrees base (src/hooks/init-orphan-recovery.ts:206-209) — worktrees provisioned under a custom worktree_dir (src/worktree/core.ts:641-648) fall outside its scan root entirely and are reclaimed only by their own teardown path.',
 			citation: 'src/worktree/core.ts:180-236',
 		},
 		readBound: { pattern: 'write-only', bound: 'n/a', sync: false, citation: 'no plugin reader' },
@@ -4707,18 +4707,18 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/observability/otlp-exporter.ts'],
 		writerCitations: [
-			'src/observability/otlp-exporter.ts:420 appendSpoolRecord — byte-capped rewrite with drop-oldest',
-			'src/observability/otlp-exporter.ts:370 persistState — throttled atomic state write',
+			'src/observability/otlp-exporter.ts:434 appendSpoolRecord — byte-capped rewrite with drop-oldest',
+			'src/observability/otlp-exporter.ts:381 persistState — throttled atomic state write',
 		],
 		readerCitations: [
-			'src/observability/otlp-exporter.ts:389 readSpoolLines — flush-bounded read, sync',
-			'src/observability/otlp-exporter.ts:916 readOtlpExporterHealth — health/report read, sync',
+			'src/observability/otlp-exporter.ts:403 readSpoolLines — flush-bounded read, sync',
+			'src/observability/otlp-exporter.ts:1004 readOtlpExporterHealth — health/report read, sync',
 		],
 		schemaVersion: 'spool record v1 / state v1 (SPOOL_RECORD_VERSION/STATE_VERSION; mapping versions pinned separately #2029)',
 		stateClass: 'operational',
 		privacyClass: 'metadata',
-		writeLimits: { bound: 'spoolMaxBytes (default 1 MiB, min 16 KiB) drop-oldest + spoolMaxAgeMs (default 24h) age sweep with terminal drop reasons (schema.ts observability.export); MAX_SPOOL_LINES_PER_FLUSH 2048; MAX_FLUSH_ITERATIONS 100', scope: 'global', citation: 'src/observability/otlp-exporter.ts:358-394' },
-		readBound: { pattern: 'line-bounded', bound: 'flush reads at most MAX_SPOOL_LINES_PER_FLUSH lines + health stat', sync: true, citation: 'src/observability/otlp-exporter.ts:580-583' },
+		writeLimits: { bound: 'spoolMaxBytes (default 1 MiB, min 16 KiB) drop-oldest + spoolMaxAgeMs (default 24h) age sweep with terminal drop reasons (schema.ts observability.export); MAX_SPOOL_LINES_PER_FLUSH 2048; MAX_FLUSH_ITERATIONS 100', scope: 'global', citation: 'src/observability/otlp-exporter.ts:368-407' },
+		readBound: { pattern: 'line-bounded', bound: 'flush reads at most MAX_SPOOL_LINES_PER_FLUSH lines + health stat', sync: true, citation: 'src/observability/otlp-exporter.ts:596-599' },
 		lockModel: 'single-flight flush promise (in-process); drop-oldest rewrites are whole-file atomic',
 		crashBehavior: 'spool survives crash; unshipped records replay after re-registration (restart replay); shipped-batch removal happens only after a 2xx',
 		closePolicy: 'untouched',
@@ -4727,7 +4727,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'n/a',
 		healthSignal: '/swarm report **OTLP export** section: state, mapping version, spooled records/bytes, accepted/exported/retried/dropped-by-reason, circuitOpen (src/commands/report.ts)',
 		owner: '#2485',
-		disposition: { kind: 'retain-by-design', citation: 'Opt-in bounded export spool: byte+age budgets with drop-oldest terminal reasons (src/observability/otlp-exporter.ts:358-394), privacy-filtered BEFORE append (no raw payload ever spooled, :773-781), restart replay by design (#2485).' },
+		disposition: { kind: 'retain-by-design', citation: 'Opt-in bounded export spool: byte+age budgets with drop-oldest terminal reasons (src/observability/otlp-exporter.ts:368-407), privacy-filtered BEFORE append (no raw payload ever spooled, :773-781), restart replay by design (#2485).' },
 	},
 	{
 		id: 'training-vault',
