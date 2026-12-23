@@ -5,6 +5,7 @@
  * Records timing, success/failure, and periodically flushes aggregated stats.
  */
 
+import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as nodePath from 'node:path';
 import type { PluginConfig } from '../config/schema';
@@ -12,7 +13,7 @@ import { atomicWriteFile } from '../evidence/task-file';
 import { sanitizeFailureEvidenceDisplay } from '../failures/invocation-failure';
 import type { ToolAggregate, ToolCallEntry } from '../state';
 import { swarmState } from '../state';
-import { warn } from '../utils';
+import { criticalWarn, warn } from '../utils';
 import { recordRealtimeLearningToolCall } from './realtime-learning-nudge';
 import { readSwarmFileAsync } from './utils';
 
@@ -120,6 +121,64 @@ export function createAgentActivityHooks(
 		};
 	}
 
+	const automaticFlush = {
+		eventsSinceSubmission: 0,
+		inFlight: false,
+		consecutiveSkips: 0,
+		lastWarningAt: 0,
+	};
+
+	const recordAutomaticOutcome = (outcome: FlushOutcome): void => {
+		if (outcome.status === 'success') {
+			automaticFlush.consecutiveSkips = 0;
+			automaticFlush.lastWarningAt = 0;
+			return;
+		}
+
+		automaticFlush.consecutiveSkips = Math.min(
+			MAX_CONSECUTIVE_FLUSH_SKIPS,
+			automaticFlush.consecutiveSkips + 1,
+		);
+		if (automaticFlush.consecutiveSkips < MAX_CONSECUTIVE_FLUSH_SKIPS) return;
+
+		const now = Date.now();
+		if (
+			automaticFlush.lastWarningAt > 0 &&
+			now - automaticFlush.lastWarningAt < FLUSH_WARNING_COOLDOWN_MS
+		) {
+			return;
+		}
+		criticalWarn(
+			`[agent-activity] automatic context.md flush skipped ${automaticFlush.consecutiveSkips} consecutive times: ${describeFlushSkip(outcome.cause)}; pending events remain queued`,
+		);
+		automaticFlush.lastWarningAt = now;
+	};
+
+	const submitAutomaticFlush = (): void => {
+		if (
+			automaticFlush.inFlight ||
+			automaticFlush.eventsSinceSubmission < AUTOMATIC_FLUSH_EVENT_BATCH
+		) {
+			return;
+		}
+		automaticFlush.eventsSinceSubmission = 0;
+		automaticFlush.inFlight = true;
+
+		void (async () => {
+			try {
+				recordAutomaticOutcome(await flushActivityToFile(directory));
+			} catch (error) {
+				warn('Agent activity flush trigger failed:', error);
+				recordAutomaticOutcome({ status: 'skipped', cause: 'write_failed' });
+			} finally {
+				automaticFlush.inFlight = false;
+				submitAutomaticFlush();
+			}
+		})().catch((error) => {
+			warn('Agent activity flush trigger failed:', error);
+		});
+	};
+
 	return {
 		/**
 		 * Records the start of a tool call
@@ -197,40 +256,84 @@ export function createAgentActivityHooks(
 			// Increment pending events counter
 			swarmState.pendingEvents++;
 
-			// If we have enough pending events, trigger flush (fire-and-forget)
-			if (swarmState.pendingEvents >= 20) {
-				flushActivityToFile(directory).catch((err) =>
-					warn('Agent activity flush trigger failed:', err),
-				);
-			}
+			automaticFlush.eventsSinceSubmission = Math.min(
+				AUTOMATIC_FLUSH_EVENT_BATCH,
+				automaticFlush.eventsSinceSubmission + 1,
+			);
+			submitAutomaticFlush();
 		},
 	};
 }
 
 // Flush promise to ensure only one flush operation runs at a time
-let flushPromise: Promise<void> | null = null;
+let flushPromise: Promise<FlushOutcome> | null = null;
+
+const AUTOMATIC_FLUSH_EVENT_BATCH = 20;
+const MAX_CONSECUTIVE_FLUSH_SKIPS = 3;
+const FLUSH_WARNING_COOLDOWN_MS = 60_000;
+
+type FlushSkipCause =
+	| 'context_changed'
+	| 'context_not_regular'
+	| 'context_stat_failed'
+	| 'context_truncated'
+	| 'context_unreadable'
+	| 'write_failed';
+
+type FlushOutcome =
+	| { status: 'success' }
+	| { status: 'skipped'; cause: FlushSkipCause };
+
+function describeFlushSkip(cause: FlushSkipCause): string {
+	switch (cause) {
+		case 'context_changed':
+			return 'context.md changed concurrently';
+		case 'context_not_regular':
+			return 'context.md is not a regular file';
+		case 'context_stat_failed':
+			return 'context.md could not be inspected';
+		case 'context_truncated':
+			return 'context.md was truncated during the flush';
+		case 'context_unreadable':
+			return 'context.md exists but could not be read';
+		case 'write_failed':
+			return 'the atomic context.md write failed';
+	}
+}
+
+class TerminalFlushSkip extends Error {
+	constructor(readonly skipCause: FlushSkipCause) {
+		super(skipCause);
+	}
+}
+
+class LateFlushConflict extends Error {}
 
 /**
  * Flushes activity data to context.md file
  * Ensures only one flush operation runs at a time
  * @param directory Project directory path
  */
-async function flushActivityToFile(directory: string): Promise<void> {
-	if (flushPromise) {
-		// Queue behind current flush
-		flushPromise = flushPromise
-			.then(() => doFlush(directory))
-			.catch((err) => {
-				warn('Queued agent activity flush failed:', err);
-			});
-		return flushPromise;
-	}
-
-	flushPromise = doFlush(directory);
+async function flushActivityToFile(directory: string): Promise<FlushOutcome> {
+	const previous = flushPromise;
+	const queued = previous
+		? previous.then(
+				() => doFlush(directory),
+				(error) => {
+					warn('Queued agent activity flush failed:', error);
+					return doFlush(directory);
+				},
+			)
+		: doFlush(directory);
+	const owned = queued.catch((error) => {
+		warn('Agent activity flush failed:', error);
+		return { status: 'skipped', cause: 'write_failed' } as const;
+	});
+	flushPromise = owned;
 	try {
-		await flushPromise;
+		return await owned;
 	} finally {
-		flushPromise = null;
+		if (flushPromise === owned) flushPromise = null;
 	}
 }
 
@@ -262,23 +365,25 @@ const MAX_FLUSH_CONFLICT_RETRIES = 2;
  * stat calls to inject a concurrent write inside the guarded window, or
  * return synthetic stamps (agent-activity-lost-update-regression.test.ts and
  * agent-activity-lost-update-guard-states.test.ts); production always uses
- * the real `node:fs/promises`.stat. Restore in afterEach via the saved
- * original reference.
+ * the real async and synchronous stat implementations. Restore modified
+ * members in afterEach via their saved original references.
  */
 export const _internals = {
 	stat: fsPromises.stat,
+	statSync: fs.statSync,
 };
 
 /** Returned by {@link statStampOrNull} when the guard cannot vouch for context.md: a non-ENOENT stat error or a non-regular file. */
 const STAT_FAILED = Symbol('context-md-stat-failed');
+const STAT_NOT_REGULAR = Symbol('context-md-not-regular');
 
 /**
- * Stamps context.md for the lost-update guard. Three outcomes:
+ * Stamps context.md for the lost-update guard. Four outcomes:
  * - a stamp: context.md exists as a regular file;
  * - `null`: the stat failed with code ENOENT exactly, so the file is absent
  *   and the flush proceeds and creates it (first-file creation);
- * - `STAT_FAILED`: any other stat error (EACCES, EIO, EMFILE, a code-less
- *   error), or an entry that is not a regular file (a directory would fail
+ * - `STAT_FAILED`: any other stat error (EACCES, EIO, EMFILE, a code-less error);
+ * - `STAT_NOT_REGULAR`: an entry that is not a regular file (a directory would fail
  *   the rename on every trigger; a FIFO or socket would be silently
  *   replaced). The guard cannot vouch for the file, so the flush is skipped
  *   with a debug-mode warning (`warn()` emits only under
@@ -288,20 +393,45 @@ const STAT_FAILED = Symbol('context-md-stat-failed');
  */
 async function statStampOrNull(
 	path: string,
-): Promise<ContextStatStamp | null | typeof STAT_FAILED> {
+): Promise<
+	ContextStatStamp | null | typeof STAT_FAILED | typeof STAT_NOT_REGULAR
+> {
 	try {
 		const s = await _internals.stat(path);
 		if (!s.isFile()) {
 			warn(
 				'[agent-activity] flush skipped: context.md is not a regular file, so the lost-update guard cannot vouch for it (issue #4209)',
 			);
-			return STAT_FAILED;
+			return STAT_NOT_REGULAR;
 		}
 		return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size };
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
 		warn(
 			'[agent-activity] flush skipped: context.md stat failed, so the lost-update guard cannot verify the file (issue #4209):',
+			error,
+		);
+		return STAT_FAILED;
+	}
+}
+
+/** Synchronous baseline and pre-rename observation for the AnyRoot writer. */
+function statStampSyncOrNull(
+	path: string,
+): ContextStatStamp | null | typeof STAT_FAILED | typeof STAT_NOT_REGULAR {
+	try {
+		const s = _internals.statSync(path);
+		if (!s.isFile()) {
+			warn(
+				'[agent-activity] flush skipped: context.md is not a regular file, so the lost-update guard cannot vouch for it (issue #4212)',
+			);
+			return STAT_NOT_REGULAR;
+		}
+		return { mtimeMs: s.mtimeMs, ctimeMs: s.ctimeMs, size: s.size };
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+		warn(
+			'[agent-activity] flush skipped: context.md synchronous stat failed, so the lost-update guard cannot verify the file (issue #4212):',
 			error,
 		);
 		return STAT_FAILED;
@@ -322,15 +452,26 @@ function sameContextStatStamp(
  * Actually performs the flush operation to update context.md
  * @param directory Project directory path
  */
-async function doFlush(directory: string): Promise<void> {
+async function doFlush(directory: string): Promise<FlushOutcome> {
 	try {
 		const path = nodePath.join(directory, '.swarm', 'context.md');
 		for (let attempt = 0; ; attempt++) {
+			// Keep the publication baseline in the real synchronous stat domain.
+			// Synthetic async stamps remain confined to the early conflict guard.
+			const syncBaseline = statStampSyncOrNull(path);
+			if (syncBaseline === STAT_FAILED)
+				return { status: 'skipped', cause: 'context_stat_failed' };
+			if (syncBaseline === STAT_NOT_REGULAR)
+				return { status: 'skipped', cause: 'context_not_regular' };
+
 			// Stamp BEFORE the read — the artifact cache's stamp validation
 			// makes the read itself fresh, but the read→write span is otherwise
 			// unguarded against a concurrent external write (host edit tool).
 			const stampBefore = await statStampOrNull(path);
-			if (stampBefore === STAT_FAILED) return;
+			if (stampBefore === STAT_FAILED)
+				return { status: 'skipped', cause: 'context_stat_failed' };
+			if (stampBefore === STAT_NOT_REGULAR)
+				return { status: 'skipped', cause: 'context_not_regular' };
 
 			// Read existing context.md. `null` means absent OR unreadable;
 			// the stamps below tell the two apart.
@@ -354,21 +495,34 @@ async function doFlush(directory: string): Promise<void> {
 			// entirely — the activity table is reconstructible in-memory state
 			// the next trigger re-flushes, the concurrently-written body is not.
 			//
-			// This NARROWS the race; it does not close it. A write that lands
-			// after this last stamp — during atomicWriteFile's setImmediate
-			// yield, its temp write, fsync or rename — is still overwritten.
-			// The mtimeMs/ctimeMs/size stamp also misses a same-size rewrite
-			// within one filesystem timestamp tick (the same accepted limit
-			// as swarm-artifact-cache). Issue #4212 tracks the residual
-			// window.
+			// The synchronous publication check below also covers edits during
+			// the atomic writer's yield and temp-file fsync. Metadata comparisons
+			// still miss same-size edits within one filesystem timestamp tick,
+			// and an external process can write between the final check and rename.
+			// A file already empty at every observation remains a supported empty
+			// file, indistinguishable from an edit truncated before this flush.
 			const stampAfterRead = await statStampOrNull(path);
-			if (stampAfterRead === STAT_FAILED) return;
+			if (stampAfterRead === STAT_FAILED)
+				return { status: 'skipped', cause: 'context_stat_failed' };
+			if (stampAfterRead === STAT_NOT_REGULAR)
+				return { status: 'skipped', cause: 'context_not_regular' };
+			if (
+				stampBefore !== null &&
+				stampAfterRead !== null &&
+				stampBefore.size > 0 &&
+				stampAfterRead.size === 0
+			) {
+				warn(
+					'[agent-activity] flush skipped: context.md was truncated during the flush; preserving pending events (issue #4212)',
+				);
+				return { status: 'skipped', cause: 'context_truncated' };
+			}
 			if (!sameContextStatStamp(stampBefore, stampAfterRead)) {
 				if (attempt >= MAX_FLUSH_CONFLICT_RETRIES) {
 					warn(
 						'[agent-activity] flush skipped: context.md changed concurrently (lost-update guard, issue #4209)',
 					);
-					return;
+					return { status: 'skipped', cause: 'context_changed' };
 				}
 				continue;
 			}
@@ -384,7 +538,7 @@ async function doFlush(directory: string): Promise<void> {
 				warn(
 					'[agent-activity] flush skipped: context.md exists but could not be read; rewriting it would erase its body (issue #4209)',
 				);
-				return;
+				return { status: 'skipped', cause: 'context_unreadable' };
 			}
 
 			// Capture pending count before write (new events may arrive during I/O)
@@ -394,18 +548,59 @@ async function doFlush(directory: string): Promise<void> {
 			// artifact cache after a successful rename so the next read-modify-write
 			// of context.md — this function's own read — never observes stale
 			// content, issue #1729)
-			await atomicWriteFile(path, updated);
+			const validateBeforeRename = (): void => {
+				const latest = statStampSyncOrNull(path);
+				if (latest === STAT_FAILED)
+					throw new TerminalFlushSkip('context_stat_failed');
+				if (latest === STAT_NOT_REGULAR)
+					throw new TerminalFlushSkip('context_not_regular');
+				if (
+					syncBaseline !== null &&
+					latest !== null &&
+					syncBaseline.size > 0 &&
+					latest.size === 0
+				) {
+					warn(
+						'[agent-activity] flush skipped: context.md was truncated during the flush; preserving pending events (issue #4212)',
+					);
+					throw new TerminalFlushSkip('context_truncated');
+				}
+				if (!sameContextStatStamp(syncBaseline, latest)) {
+					throw new LateFlushConflict(
+						'context.md changed before atomic rename',
+					);
+				}
+			};
+
+			try {
+				await atomicWriteFile(path, updated, undefined, validateBeforeRename);
+			} catch (error) {
+				if (error instanceof TerminalFlushSkip) {
+					return { status: 'skipped', cause: error.skipCause };
+				}
+				if (error instanceof LateFlushConflict) {
+					if (attempt >= MAX_FLUSH_CONFLICT_RETRIES) {
+						warn(
+							'[agent-activity] flush skipped: context.md changed concurrently (lost-update guard, issue #4209)',
+						);
+						return { status: 'skipped', cause: 'context_changed' };
+					}
+					continue;
+				}
+				throw error;
+			}
 
 			// Subtract flushed count (preserves events that arrived during write)
 			swarmState.pendingEvents = Math.max(
 				0,
 				swarmState.pendingEvents - flushedCount,
 			);
-			return;
+			return { status: 'success' };
 		}
 	} catch (error) {
 		warn('Agent activity flush failed:', error);
 		// Don't reset pendingEvents — will retry on next trigger
+		return { status: 'skipped', cause: 'write_failed' };
 	}
 }
 
