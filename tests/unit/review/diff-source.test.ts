@@ -113,17 +113,22 @@ describe('parseReviewDiffSelector', () => {
 			json: false,
 		});
 	});
-	test.each([
-		['--base'],
-		['--base', '-danger'],
-		['--base', 'main branch'],
-		['--base', 'main;touch'],
-		['--range', 'main'],
-		['--range', 'a..b..c'],
-		['--range', '..HEAD'],
-		['--working-tree', '--base', 'main'],
-		['--wat'],
-	].map((argv) => [argv[0] === '--working-tree' ? argv[0] : argv.join(' '), ...argv]))('rejects unsafe, malformed, and ambiguous argv: %p', (_label, ...argv) => {
+	test.each(
+		[
+			['--base'],
+			['--base', '-danger'],
+			['--base', 'main branch'],
+			['--base', 'main;touch'],
+			['--range', 'main'],
+			['--range', 'a..b..c'],
+			['--range', '..HEAD'],
+			['--working-tree', '--base', 'main'],
+			['--wat'],
+		].map((argv) => [
+			argv[0] === '--working-tree' ? argv[0] : argv.join(' '),
+			...argv,
+		]),
+	)('rejects unsafe, malformed, and ambiguous argv: %p', (_label, ...argv) => {
 		const parsed = parseReviewDiffSelector(argv);
 		expect(parsed.ok).toBe(false);
 		if (!parsed.ok) expect(parsed.code).toBeString();

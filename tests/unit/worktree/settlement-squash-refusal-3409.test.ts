@@ -286,8 +286,22 @@ describe('restore failure branches surface the failing operation #3409', () => {
 	// The snapshot is fail-closed: if the pre-merge state cannot be recorded the
 	// squash must not run at all, so nothing is staged, merged or overwritten.
 	test.each([
-		['index listing', 'index listing', steps['index listing'], 1, '', 'injected index failure'],
-		['hash-object: injected failure', 'hash-object', steps['hash-object'], 1, '', 'injected hash failure'],
+		[
+			'index listing',
+			'index listing',
+			steps['index listing'],
+			1,
+			'',
+			'injected index failure',
+		],
+		[
+			'hash-object: injected failure',
+			'hash-object',
+			steps['hash-object'],
+			1,
+			'',
+			'injected hash failure',
+		],
 		[
 			'hash-object: unexpected output length',
 			'hash-object',
