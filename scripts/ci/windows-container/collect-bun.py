@@ -16,6 +16,7 @@ CHECKOUT = 'Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
 UPLOAD = '##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
 WORKFLOWS = {'container': 'windows-container-ci', 'native': 'ci'}
 OS = {'linux': 'ubuntu-latest', 'win32': 'windows-latest', 'darwin': 'macos-latest'}
+RG_STEP = 'Install pinned ripgrep for Windows unit tests'
 TESTS = {
     'integration': ['Integration tests'], 'security': ['Security tests'],
     'unit': ['Build', 'Collect and partition test files', 'Run unit tests'],
@@ -79,6 +80,8 @@ def recipe(key, run, attempt):
     label = surface + ('-'+suffix.replace(', ', '-') if suffix else '')
     uploads = [f'native-bun-{label}-{run}-{attempt}']
     steps = ['Install dependencies', *TESTS[surface], 'Upload native Bun identities']
+    if platform == 'win32' and surface == 'unit':
+        steps.insert(0, RG_STEP)
     if surface in ('unit', 'integration'):
         uploads.append('repository-validation-'+label)
         steps.append('Upload repository validation reports')
@@ -109,6 +112,8 @@ def bind(fetch, m, key, run, attempt, workflow, jobs, artifacts, folder, repo_id
     suite = 'Execute the Windows CI suite in the built container' if leg == 'container' else TESTS[surface][-1]
     upload = 'Retain reconciled Bun identities and receipts' if leg == 'container' else 'Upload native Bun identities'
     require(checkout < steps.index(before) < runtime < steps.index(suite) < steps.index(upload), 'step order')
+    if RG_STEP in mandatory:
+        require(checkout < steps.index(RG_STEP) < steps.index(before), 'ripgrep staging order')
     for i in [checkout, runtime, *(one(steps, re.escape(n)) for n in mandatory)]:
         fields(row['steps'][i], status='completed', conclusion='success')
     job_id = positive(row['id'])

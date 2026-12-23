@@ -116,6 +116,32 @@ class Pair(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr or result.stdout)
         return json.loads(result.stdout)
 
+    def test_windows_unit_ripgrep_step(self):
+        import runpy
+        c = runpy.run_path(str(CLI.with_name('collect-bun.py')))
+        rg = 'Install pinned ripgrep for Windows unit tests'
+        key = ('native', 'win32', 'unit', 1)
+        name, _, required, _ = c['recipe'](key, '22', '1')
+        self.assertIn(rg, required)
+        for platform in ('linux', 'darwin'):
+            self.assertNotIn(rg, c['recipe'](('native', platform, 'unit', 1), '22', '1')[2])
+        names = [c['CHECKOUT'], rg, 'Install dependencies', 'Build', 'Collect and partition test files',
+                 'Record Bun binding', 'Run unit tests', 'Upload repository validation reports', 'Upload native Bun identities']
+
+        def bind(order, conclusion='success'):
+            steps = [dict(name=n, number=i+1, status='completed', conclusion=conclusion if n == rg else 'success')
+                     for i, n in enumerate(order)]
+            row = dict(id=1, run_id=22, run_attempt=1, head_sha='a'*40, status='completed', conclusion='success', steps=steps)
+            c['bind']({}.__getitem__, {'head': 'a'*40}, key, '22', '1', '', {name: row}, {}, self.root, 123)
+
+        with self.assertRaisesRegex(KeyError, '/actions/jobs/1/logs'):
+            bind(names)  # Only a valid sequence may reach the log fetch.
+        for order in (names[:1]+names[2:], names+[rg], names[1:2]+names[:1]+names[2:], names[:1]+names[2:]+[rg]):
+            with self.assertRaises(ValueError):
+                bind(order)
+        with self.assertRaises(ValueError):
+            bind(names, 'skipped')
+
     def test_collect(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('collector', CLI.with_name('collect-bun.py'))

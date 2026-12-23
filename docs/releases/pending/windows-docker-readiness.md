@@ -10,7 +10,9 @@ Both lanes record the checkout, workflow attempt and Bun runtime. Windows reject
 
 Native unit and integration reports now bind the final Bun summary to the diagnostic report even when stderr exceeds the capture limit. Test labels distinguish cases that used to share a name. Regenerate both lanes on the same revision before comparing results.
 
-Windows unit jobs now install the same pinned ripgrep executable on the runner and in the container. Directory containment tests use junctions on Windows and directory symlinks elsewhere.
+Windows unit jobs now install the same pinned ripgrep executable on the runner and in the container. The collector requires a successful ripgrep installation after checkout and before dependency installation on native Windows unit shards. Directory containment tests use junctions on Windows and directory symlinks elsewhere.
+
+PlanSyncWorker constructor tests now run on all platforms. Watcher timing tests retain their Linux-only scope.
 
 ## Why
 
