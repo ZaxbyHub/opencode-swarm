@@ -162,3 +162,62 @@ test('Bun identities survive container cleanup as per-attempt evidence', async (
 	expect(upload?.with.path).toBe('${{ runner.temp }}/bun-evidence.jsonl');
 	expect(upload?.with['if-no-files-found']).toBe('error');
 });
+test('every selected short-name case needs exactly one ordinary pass', async () => {
+	const { requiredShortNames, assertShortNamePasses } = await import(
+		'../../../scripts/ci/windows-container/short-names'
+	);
+	const rows = requiredShortNames.map(({ file, title }) => ({
+		file,
+		title,
+		occurrence: 1,
+		status: 'pass' as const,
+	}));
+	const files = [...new Set(rows.map((row) => row.file))];
+	expect(files).toHaveLength(3);
+	expect(rows).toHaveLength(5);
+	for (const file of files) {
+		const subset = rows.filter((row) => row.file === file);
+		assertShortNamePasses(files, [file], subset);
+		expect(() =>
+			assertShortNamePasses(
+				files.filter((f) => f !== file),
+				[],
+				[],
+			),
+		).toThrow(/inventory/);
+		for (const row of subset) {
+			const others = subset.filter((item) => item !== row);
+			for (const invalid of [
+				[],
+				[{ ...row, status: 'skip' as const }],
+				[{ ...row, status: 'todo' as const }],
+				[{ ...row, title: [...row.title, 'extra'] }],
+				[{ ...row, occurrence: 2 }],
+				[row, { ...row, occurrence: 2 }],
+			]) {
+				expect(() =>
+					assertShortNamePasses(files, [file], [...others, ...invalid]),
+				).toThrow(/ordinary pass/);
+			}
+		}
+	}
+});
+
+test('unit suite uses an isolated temporary bind before Bun starts', async () => {
+	const workflow = await readFile(
+		new URL(
+			'../../../.github/workflows/windows-container-ci.yml',
+			import.meta.url,
+		),
+		'utf8',
+	);
+	const unit =
+		workflow
+			.split('\n')
+			.find((line) => line.includes('run-suite.ts unit $n')) ?? '';
+	expect(unit).toContain('--mount "type=bind,source=$source,target=C:\\swtmp"');
+	expect(unit).toContain('-e TEMP=C:\\swtmp -e TMP=C:\\swtmp');
+	expect(unit).toContain('--isolation=process');
+	expect(unit).toContain('| Save-BunEvidence');
+	expect(workflow.match(/--mount/g)).toHaveLength(1);
+});

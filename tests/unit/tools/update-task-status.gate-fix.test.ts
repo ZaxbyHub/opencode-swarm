@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -25,6 +25,7 @@ describe('readTaskEvidenceRaw', () => {
 			fs.mkdtempSync(path.join(os.tmpdir(), 'read-task-evidence-raw-test-')),
 		);
 		originalCwd = process.cwd();
+		fs.mkdirSync(path.join(tempDir, '.git'));
 		process.chdir(tempDir);
 		// Create .swarm/evidence directory
 		fs.mkdirSync(path.join(tempDir, '.swarm', 'evidence'), { recursive: true });
@@ -89,27 +90,39 @@ describe('readTaskEvidenceRaw', () => {
 		expect(() => readTaskEvidenceRaw(tempDir, '1.1')).toThrow();
 	});
 
-	process.platform === 'win32'
-		? test.skip('5. throws on permission error (re-throws, does not return null) [SKIPPED: permission test requires non-admin Windows — chmod 0o000 ineffective as Administrator]', () => {})
-		: test('5. throws on permission error (re-throws, does not return null)', () => {
-				const evidencePath = path.join(
-					tempDir,
-					'.swarm',
-					'evidence',
-					'1.1.json',
-				);
-				const evidence: TaskEvidence = {
-					taskId: '1.1',
-					required_gates: ['reviewer'],
-					gates: {},
-				};
-				fs.writeFileSync(evidencePath, JSON.stringify(evidence));
+	test('5. throws on permission error (re-throws, does not return null)', () => {
+		const evidencePath = path.join(tempDir, '.swarm', 'evidence', '1.1.json');
+		const evidence: TaskEvidence = {
+			taskId: '1.1',
+			required_gates: ['reviewer'],
+			gates: {},
+		};
+		fs.writeFileSync(evidencePath, JSON.stringify(evidence));
+		const validResult = readTaskEvidenceRaw(tempDir, '1.1');
+		expect(validResult).not.toBeNull();
 
-				// For non-Windows, verify the function correctly parses valid JSON
-				// and throws on permission errors.
-				const validResult = readTaskEvidenceRaw(tempDir, '1.1');
-				expect(validResult).not.toBeNull();
-			});
+		// chmod cannot reliably deny reads on Windows or under elevated users.
+		const denied = Object.assign(new Error('permission denied'), {
+			code: 'EACCES',
+		});
+		const read = fs.readFileSync;
+		const spy = spyOn(fs, 'readFileSync').mockImplementation(((
+			target: fs.PathOrFileDescriptor,
+			options: Parameters<typeof read>[1],
+		) => {
+			if (target === evidencePath) throw denied;
+			return read(target, options);
+		}) as typeof read);
+		let caught: unknown;
+		try {
+			readTaskEvidenceRaw(tempDir, '1.1');
+		} catch (error) {
+			caught = error;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(caught).toBe(denied);
+	});
 
 	test('6. throws on invalid taskId format (assertValidTaskId)', () => {
 		expect(() => readTaskEvidenceRaw(tempDir, 'invalid')).toThrow(
@@ -188,6 +201,7 @@ describe('checkReviewerGate — evidence-first gate (Phase 3.1 fix)', () => {
 			fs.mkdtempSync(path.join(os.tmpdir(), 'gate-fix-evidence-test-')),
 		);
 		originalCwd = process.cwd();
+		fs.mkdirSync(path.join(tempDir, '.git'));
 		process.chdir(tempDir);
 
 		// Create .swarm directory with valid plan
@@ -508,6 +522,7 @@ describe('checkReviewerGate — evidence-first edge cases', () => {
 			fs.mkdtempSync(path.join(os.tmpdir(), 'gate-fix-edge-case-test-')),
 		);
 		originalCwd = process.cwd();
+		fs.mkdirSync(path.join(tempDir, '.git'));
 		process.chdir(tempDir);
 
 		fs.mkdirSync(path.join(tempDir, '.swarm'), { recursive: true });
@@ -645,6 +660,7 @@ describe('checkReviewerGate — evidence directory fallback removed (v6.35.1 Cod
 			fs.mkdtempSync(path.join(os.tmpdir(), 'gate-dir-evidence-test-')),
 		);
 		originalCwd = process.cwd();
+		fs.mkdirSync(path.join(tempDir, '.git'));
 		process.chdir(tempDir);
 
 		// Create .swarm directory with valid plan

@@ -826,6 +826,102 @@ describe('history-store', () => {
 			expect(records[1].result).toBe('fail');
 		});
 
+		describe('writer lock contention', () => {
+			const lock = () =>
+				path.join(tempDir, '.swarm', 'cache', 'test-history.jsonl.write-lock');
+
+			function appendWithFault(
+				platform: NodeJS.Platform,
+				code: string,
+				beforeRetry?: () => void,
+			) {
+				const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+				const mkdir = fs.mkdirSync;
+				let attempts = 0;
+				try {
+					Object.defineProperty(process, 'platform', { value: platform });
+					fs.mkdirSync = ((...args: Parameters<typeof mkdir>) => {
+						const [target, options] = args;
+						if (target === lock()) {
+							if (++attempts === 1)
+								throw Object.assign(new Error(code), { code });
+							if (attempts === 2) beforeRetry?.();
+						}
+						return mkdir(target, options);
+					}) as typeof mkdir;
+					appendTestRun(
+						{
+							timestamp: new Date().toISOString(),
+							taskId: 'lock',
+							testFile: 'a.test.ts',
+							testName: 'writer',
+							result: 'pass',
+							durationMs: 1,
+							changedFiles: [],
+						},
+						tempDir,
+					);
+					return attempts;
+				} finally {
+					fs.mkdirSync = mkdir;
+					Object.defineProperty(process, 'platform', original);
+				}
+			}
+
+			test('Windows EPERM without a lock directory remains fatal', () => {
+				fs.mkdirSync(path.dirname(lock()), { recursive: true });
+				const attempt = () => appendWithFault('win32', 'EPERM');
+				expect(attempt).toThrow('Failed to acquire test history lock: EPERM');
+				fs.writeFileSync(lock(), 'not a directory');
+				expect(attempt).toThrow('Failed to acquire test history lock: EPERM');
+				expect(fs.readFileSync(lock(), 'utf8')).toBe('not a directory');
+			});
+
+			test('other permission failures stay fatal even with an existing lock', () => {
+				fs.mkdirSync(lock(), { recursive: true });
+				expect(() => appendWithFault('linux', 'EPERM')).toThrow(
+					'Failed to acquire test history lock: EPERM',
+				);
+				expect(() => appendWithFault('win32', 'EACCES')).toThrow(
+					'Failed to acquire test history lock: EACCES',
+				);
+			});
+
+			test('Windows contention retains the deadline and leaves a live lock alone', () => {
+				fs.mkdirSync(lock(), { recursive: true });
+				const now = Date.now;
+				try {
+					expect(() =>
+						appendWithFault('win32', 'EPERM', () => {
+							Date.now = () => now() + 5_001;
+						}),
+					).toThrow('Timed out waiting for test history lock');
+				} finally {
+					Date.now = now;
+				}
+				expect(fs.existsSync(lock())).toBe(true);
+				expect(getAllHistory(tempDir)).toHaveLength(0);
+			});
+
+			test('Windows EPERM on a stale directory still requires fresh acquisition', () => {
+				fs.mkdirSync(lock(), { recursive: true });
+				fs.utimesSync(lock(), 1, 1);
+				expect(appendWithFault('win32', 'EPERM')).toBe(2);
+				expect(getAllHistory(tempDir)).toHaveLength(1);
+			});
+
+			test('Windows EPERM waits for the owner to release before acquiring', () => {
+				fs.mkdirSync(lock(), { recursive: true });
+				const attempts = appendWithFault('win32', 'EPERM', () => {
+					expect(getAllHistory(tempDir)).toHaveLength(0);
+					fs.rmdirSync(lock());
+				});
+				expect(attempts).toBe(2);
+				expect(getAllHistory(tempDir)).toHaveLength(1);
+				expect(fs.existsSync(lock())).toBe(false);
+			});
+		});
+
 		test('preserves all records under parallel appendTestRun callers', async () => {
 			const writerCount = 10;
 			const writesPerWriter = 4;

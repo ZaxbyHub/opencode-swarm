@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSurfaceItems, type ValidationSurface, validateRepository } from '../repository-validation';
 import { redactSecrets } from '../../../src/memory/redaction';
+import { assertShortNamePasses, probeShortNames, requiredShortNames } from './short-names';
 import { parseBunIdentities } from './bun-identities';
 import {
 	assertNativeWindowsHost,
@@ -18,6 +19,7 @@ const root = process.cwd();
 const unitFile = /^(?:src\/|tests\/(?:(?:unit|adversarial|architect|cli|tools|helpers)\/|[^/]+\.test\.ts$))/;
 const integrationFile = /^(?:tests\/integration\/|test\/)/;
 const shardCount = 6;
+const shortRows: ReturnType<typeof parseBunIdentities> = [];
 let evidenceLines = 0;
 const evidence = createHash('sha256');
 
@@ -116,6 +118,7 @@ async function executeBatch(
 				const identities = parseBunIdentities(xml, counts, files, root, () => {
 					throw new Error('Lossy Bun identity');
 				});
+				if (requiredShortNames.some(test => test.file === file)) shortRows.push(...identities);
 				for (const identity of identities) {
 					emitEvidence({ bunTestIdentity: file, ...identity });
 				}
@@ -145,6 +148,7 @@ async function main(): Promise<void> {
 			throw new Error(`Tracked and discovered ${lane} inventories differ: ${inventory.length} versus ${discovered.length}`);
 		}
 		const selected = partitionFiles(inventory, shard, lane === 'unit' ? shardCount : 1);
+		if (lane === 'unit') await probeShortNames();
 		let failed = 0;
 		// Batch for bounded reporting, not for discovery or command-line filtering.
 		for (let offset = 0; offset < selected.length; offset += 32) {
@@ -157,6 +161,7 @@ async function main(): Promise<void> {
 			}
 		}
 		if (failed) throw new Error(`${failed} ${lane} batches did not pass`);
+		if (lane === 'unit') assertShortNamePasses(inventory, selected, shortRows);
 		console.log(JSON.stringify({ lane, shard, commit, verifiedFiles: selected.length, allFiles: inventory.length, allFilesSha256: digest(inventory), shardSha256: digest(selected), evidenceSha256: evidence.digest('hex') }));
 		return;
 	}

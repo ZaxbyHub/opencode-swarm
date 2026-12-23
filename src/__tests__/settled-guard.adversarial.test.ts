@@ -774,7 +774,11 @@ describe('ADVERSARIAL: PLAN-LOAD FAILURE — isTaskSettled fails open (returns f
 		expect(result).toBe(false);
 	});
 
-	test.skip('ASSESSMENT: fail-open on unreadable plan is ACCEPTABLE', async () => {
+	test('isTaskSettled: unreadable plan.json returns false', async () => {
+		// A directory cannot be read as a plan file, even by privileged users.
+		await mkdir(join(tempDir, '.swarm', 'plan.json'), { recursive: true });
+		expect(await isTaskSettled(tempDir, '1.1')).toBe(false);
+
 		// Rationale: A corrupt/unreadable plan.json is a separate error condition
 		// that should be handled by the loadPlan error recovery path. The settled-task
 		// guard should NOT be the layer that fails on corrupted data — that would

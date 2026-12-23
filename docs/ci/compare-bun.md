@@ -3,10 +3,29 @@
 Run `python3 -B scripts/ci/windows-container/compare-bun.py /trusted/round.json`
 with unmodified GitHub artifact ZIPs next to the manifest, named `<archive-id>.zip`.
 The tool reads local bytes only. Redirect stdout to a fresh file and check the exit
-code: **0** complete direct passes within the declared scope, **1** invalid or
+code: **0** complete coverage within the declared scope, **1** invalid or
 missing evidence, **2** coverage blocked. `provenance` maps each structured key
-(surface, owner, child file, title components) to job IDs and statuses. `paired`
-is always zero. A count, similarity, rerun, skip or todo cannot substitute for a pass.
+(surface, owner, child file, title components) to job IDs and statuses. The two
+workflows must have distinct run IDs and the same attempt number.
+
+## Optional reviewed unit OS pairs
+
+Omit `osPairs` for strict all-pass comparison (`paired` is zero). Only for
+`lanes: ["unit"]` with native `linux` and `darwin` plus Windows container
+(and native `win32` if declared), the trusted collector plan may include a
+nonempty `osPairs` array. Freeze it independently before examining outputs.
+Each rule has exactly these fields:
+
+* `file`, `title`: exact unit owner path and title component array, unique in `cases`.
+* `skip`: nonempty list of distinct leg IDs expected to report exactly one skip.
+* `requirePass`: one declared leg outside `skip` that must record a unique
+  ordinary pass. Leg IDs are `container:win32` or `native:<platform>`.
+* `reason`: nonblank reviewed justification, not an inferred runner message.
+
+All other legs must also pass exactly once. A stale skip designation, missing
+row, duplicate, retry, TODO or substituted identity blocks coverage. `nonpass`
+includes deviations from the reviewed outcome. `pairedCases` lists satisfied
+rules, counted once each in `paired`, never in `direct`. No rules ship by default.
 
 ## Trust boundary
 

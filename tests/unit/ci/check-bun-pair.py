@@ -65,13 +65,20 @@ class Pair(unittest.TestCase):
             '900000', '--max-output-bytes', '65536', '--', FILE)
         cls.report = (root / report).read_bytes()
         cls.side = (root / 'native-bun/integration-0.json.identity').read_bytes()
-        # Exercise the actual batch, digest and footer code on Linux. Only the
-        # two Windows host checks are replaced, in this temporary copy only.
+        # Exercise actual batch, digest and footer code in this temporary Linux
+        # fixture, which has neither the Windows bind nor the CLI inventory.
         suite = CI / 'windows-container/run-suite.ts'
         source = suite.read_text().replace("from './", f"from '{suite.parent}/").replace("from '../", f"from '{CI}/")
         source = source.replace('assertNativeWindowsHost(process.platform, process.arch);', '')
         source = source.replace('assertNativeWindowsResult(result.runtime.platform, result.status);',
                                 "if (result.status !== 'passed') throw Error(result.status);")
+        # Replace only the platform probe with this fixture's own inventory.
+        # Exercise the same ordinary-pass gate on every selected fixture file.
+        probe = "if (lane === 'unit') await probeShortNames();"
+        assert source.count(probe) == 1
+        expected = [dict(file=file, title=['check']) for file in cls.units]
+        source = source.replace(probe, 'requiredShortNames.splice(0, requiredShortNames.length, ...'
+                                + json.dumps(expected) + ');')
         (root / 'fixture.ts').write_text(source)
         cls.stream = run('bun', 'fixture.ts', 'integration')
         cls.run_fixture = staticmethod(run)
@@ -142,6 +149,28 @@ class Pair(unittest.TestCase):
         with self.assertRaises(ValueError):
             bind(names, 'skipped')
 
+    def test_smoke_checkout_boundary(self):
+        import runpy
+        c = runpy.run_path(str(CLI.with_name('collect-bun.py')))
+        action = c['CHECKOUT']
+        group = '##[group]'+action
+        sha = 'a'*40
+        git = '[command]/usr/bin/git log -1 --format=%H'
+        first = [group, git, sha, 'BUN_BINDING []', 'Artifact download URL: https://example.test']
+        second = [group, git, sha]
+        key = ('native', 'win32', 'smoke', 0)
+        m = dict(event='merge_group', checkout=sha)
+        bound = c['smoke_log']
+        self.assertEqual(bound(first+second, key, m), first)
+        for lines in [first, first+second[:-1]+['b'*40], first+second+second,
+                      first[:3]+second+first[3:], first+second+['BUN_BINDING []']]:
+            with self.assertRaises(ValueError):
+                bound(lines, key, m)
+        self.assertEqual(bound(first+second, ('native','win32','unit',1), m), first+second)
+        workflow = (ROOT/'.github/workflows/ci.yml').read_text(encoding='utf-8')
+        self.assertIn('- name: "'+c['TESTS']['smoke'][-1]+'"', workflow)
+        self.assertIn('- name: Checkout packed Windows smoke source', workflow)
+
     def test_collect(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('collector', CLI.with_name('collect-bun.py'))
@@ -156,6 +185,11 @@ class Pair(unittest.TestCase):
         checkout = m['checkout']
         evidence = m.pop('jobs')
         m['attempts'] = {'container': ['11', '1'], 'native': ['22', '1']}
+        for bad in ({'container': ['11', '2'], 'native': ['22', '1']},
+                    {'container': ['11', '1'], 'native': ['11', '1']}):
+            with self.subTest(attempts=bad), self.assertRaises(ValueError):
+                c.collect(dict(m, attempts=bad), self.root/'invalid-round',
+                          lambda _: self.fail('invalid round reached GitHub'))
         commit: dict = dict(sha=checkout, tree=dict(sha=m['tree']), parents=[dict(sha=m[k]) for k in ('base', 'head')])
         data: dict = {'': repo, '/git/commits/'+checkout: commit,
                 '/git/trees/'+m['tree']+'?recursive=1': dict(sha=m['tree'], truncated=False,
@@ -212,6 +246,18 @@ class Pair(unittest.TestCase):
                 return json.loads((out/'round.json').read_bytes())
 
         self.assertEqual([j['jobId'] for j in collect()['jobs']], ['1','2'])
+        page = data[route+'/artifacts?per_page=100&page=1']
+        page['total_count'] += 3
+        artifacts.extend(dict(id=n, name='flake-annotations-unit-shard-1') for n in (91,92,93))
+        self.assertEqual([j['jobId'] for j in collect()['jobs']], ['1','2'])
+        artifacts[-1]['id'] = 91
+        with self.assertRaises(ValueError):
+            collect()
+        artifacts[-1].update(id=93, name=names[0])
+        with self.assertRaises(ValueError):
+            collect()
+        del artifacts[-3:]
+        page['total_count'] -= 3
         log = '/actions/jobs/2/logs'
         mutations: list[tuple[dict, str, Any]] = [(row, 'run_attempt', 2), (row['steps'][-1], 'conclusion', 'skipped'),
                 (data[route+'/attempts/1'], 'run_attempt', 2), (repo, 'private', True),
@@ -391,6 +437,10 @@ class Pair(unittest.TestCase):
         self.data = self.data[:1]
         self.check(1)
 
+    def test_cross_workflow_attempt_mismatch(self):
+        self.m['jobs'][0]['attempt'] = '2'
+        self.check(1)
+
     def test_no_implicit_allowances(self):
         self.m['allowSkips'] = True
         self.check(1)
@@ -456,7 +506,7 @@ class Pair(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'guidance blockers'):
                     list(native(self.m, job, members, [owner], [owner], specs))
 
-    def test_six_to_ten_shards(self):
+    def unit_shards(self):
         run = self.run_fixture
         container, native = self.m['jobs']
         self.m.update(lanes=['unit'], jobs=[], tracked=self.units, discovered=self.units,
@@ -480,9 +530,116 @@ class Pair(unittest.TestCase):
                     '--report', report, '--timeout', '120000', '--kill-timeout', '180000', '--suite-timeout',
                     '900000', '--max-output-bytes', '65536', '--', file)
                 files[name] = (self.root / report).read_bytes()
-                identities[name+'.identity'] = (self.root / 'native-bun' / (name+'.identity')).read_bytes()
+                sidecar = self.root / 'native-bun' / (name+'.identity')
+                identities[name+'.identity'] = sidecar.read_bytes()
+                # Producers create exclusive files in the shared temp fixture.
+                self.addCleanup(sidecar.unlink)
+                self.addCleanup((self.root / report).unlink)
             self.data.extend([files, identities])
             indices.extend([shard+5]*2)
+        return indices
+
+    def test_reviewed_unit_pair(self):
+        indices = self.unit_shards()
+        self.m['nativePlatforms'].append('darwin')
+        # Local fixture only: rebind the Linux reports to model a second OS.
+        for shard in range(10):
+            self.m['jobs'].append(dict(self.m['jobs'][6+shard], platform='darwin', jobId=str(17+shard)))
+            files = dict(self.data[6+2*shard])
+            identities = {}
+            for name, raw in self.data[7+2*shard].items():
+                payload = json.loads(raw)['payload']
+                report = json.loads(files[name[:-9]])
+                report['runtime']['platform'] = 'darwin'
+                files[name[:-9]] = compact(report)
+                payload.update(platform='darwin', reportSha256=sha(files[name[:-9]]))
+                identities[name] = compact(dict(payload=payload, sha256=sha(compact(payload))))
+            self.data.extend([files, identities])
+            indices.extend([16+shard]*2)
+        self.stream = self.data[0]['bun-evidence.jsonl']
+        owner = json.loads(self.stream.splitlines()[0])['bunTestIdentity']
+        def skip(rows):
+            rows[0].update(status='skip')
+            rows[1].update(passed=0, skipped=1)
+        self.stream_change(skip)
+        self.check(2, indices)
+        rule = dict(file=owner, title=['check'], skip=['container:win32'],
+                    requirePass='native:linux', reason='fixture requires Linux')
+        self.m['osPairs'] = [rule]
+        result = self.check(0, indices)
+        self.assertEqual((result['direct'], result['paired']), (len(self.units)-1, 1))
+        self.assertEqual(result['pairedCases'], [rule])
+        for bad in ([], [rule, rule], [dict(rule, reason=' ')], [dict(rule, title=['*'])],
+                    [dict(rule, skip=['*'])], [dict(rule, requirePass='container:win32')],
+                    [dict(rule, requirePass='native:win32')], [dict(rule, allowTodo=True)]):
+            with self.subTest(bad=bad):
+                self.m['osPairs'] = bad
+                self.check(1, indices)
+        self.m['osPairs'] = [rule]
+        self.m['nativePlatforms'].remove('darwin')
+        mac_jobs = self.m['jobs'][16:]
+        mac_data = self.data[26:]
+        del self.m['jobs'][16:], self.data[26:]
+        self.check(1, indices[:26])
+        self.m['nativePlatforms'].append('darwin')
+        self.m['jobs'].extend(mac_jobs)
+        self.data.extend(mac_data)
+
+        def todo(rows):
+            rows[0].update(status='todo')
+            rows[1].update(passed=0, todo=1)
+        def duplicate(rows):
+            skip(rows)
+            rows[1].update(total=2, skipped=2)
+            rows.insert(1, dict(rows[0], occurrence=2))
+        self.stream_change(duplicate)
+        result = self.check(2, indices)
+        self.assertTrue(result['ambiguous'])
+        self.assertEqual(result['paired'], 0)
+        self.stream_change(todo)
+        self.assertEqual(self.check(2, indices)['paired'], 0)
+        self.stream_change(lambda rows: rows[0].update(title=['substituted']))
+        self.assertTrue(self.check(2, indices)['missing'])
+        self.stream_change(lambda rows: None)
+        self.assertEqual(self.check(2, indices)['paired'], 0)  # stale split
+        self.stream_change(skip)
+        self.m['cases'][owner].append([owner, ['absent on every leg']])
+        self.assertEqual(len(self.check(2, indices)['missing']), 3)
+        self.m['cases'][owner].pop()
+
+        # Linux cannot be replaced by a passing Darwin job.
+        shard, index = self.units.index(owner) % 10, self.units.index(owner) // 10
+        name = f'unit-shard-{shard+1}-{index}.json'
+        files, identities = self.data[6+2*shard:8+2*shard]
+        payload = json.loads(identities[name+'.identity'])['payload']
+        def rebind():
+            identities[name+'.identity'] = compact(dict(payload=payload, sha256=sha(compact(payload))))
+        payload['retry'] = True
+        rebind()
+        self.check(1, indices)
+        payload['retry'] = False
+        report = json.loads(files[name])
+        row = report['results'][0]
+        lines = '0 pass\n1 skip\n0 fail\nRan 1 test across 1 file. [1ms]'
+        row.update(stderr=lines, nativeTerminalSha256=sha(compact([lines, len(lines), lines])))
+        files[name] = compact(report)
+        payload.update(terminal=dict(bytes=len(lines), lines=lines), blockers=['skip'],
+                       reportSha256=sha(files[name]))
+        payload['counts'].update(passed=0, skipped=1)
+        payload['rows'][0]['status'] = 'skip'
+        rebind()
+        self.assertEqual(self.check(2, indices)['paired'], 0)
+        self.m['osPairs'] = [dict(rule, skip=['container:win32', 'native:linux'],
+                                  requirePass='native:darwin', reason='Darwin fixture')]
+        self.assertEqual(self.check(0, indices)['paired'], 1)
+
+    def test_integration_cannot_pair(self):
+        self.m['osPairs'] = [dict(file=FILE, title=['a', 'b'], skip=['container:win32'],
+                                  requirePass='native:linux', reason='fixture')]
+        self.check(1)
+
+    def test_six_to_ten_shards(self):
+        indices = self.unit_shards()
         self.assertEqual(self.check(0, indices)['direct'], len(self.units))
         name = 'unit-shard-1-0.json'
         raw = self.data[6][name]

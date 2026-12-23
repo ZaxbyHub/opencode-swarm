@@ -76,6 +76,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Bun binding failed' }
       - name: Execute the Windows CI suite in the built container
         id: suite
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -142,7 +144,11 @@ jobs:
           switch -Regex -CaseSensitive ($env:CI_LANE) {
             '^unit-[1-6]$' {
               $n = $env:CI_LANE.Substring(5)
-              docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts unit $n | Save-BunEvidence
+              ./scripts/ci/windows-container/Invoke-UnitBind.ps1 {
+                param($source, $name)
+                docker run --rm --name $name --isolation=process --mount "type=bind,source=$source,target=C:\swtmp" -e TEMP=C:\swtmp -e TMP=C:\swtmp -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts unit $n | Save-BunEvidence
+                if ($LASTEXITCODE -ne 0) { throw "Windows unit container failed (exit $LASTEXITCODE)" }
+              }
             }
             '^(integration|checks)$' {
               docker run --rm --isolation=process -e CI=true -e SWARM_CI_SHA -e GITHUB_SHA swarm-ci-win:local bun.exe scripts/ci/windows-container/run-suite.ts $env:CI_LANE | Save-BunEvidence

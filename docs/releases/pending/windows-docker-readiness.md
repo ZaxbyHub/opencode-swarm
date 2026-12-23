@@ -14,6 +14,10 @@ Windows unit jobs now install the same pinned ripgrep executable on the runner a
 
 PlanSyncWorker constructor tests now run on all platforms. Watcher timing tests retain their Linux-only scope.
 
+On Windows, test history writes now treat a permission error during lock acquisition as contention only when the lock path is a directory. Other permission errors still surface.
+
+The Bun comparator requires distinct workflow runs with matching attempt numbers. Strict comparison is the default. A reviewed unit-only `osPairs` plan can account for specific platform skips with required passes elsewhere. Paired coverage is reported separately.
+
 ## Why
 
 The first build can start before the Docker named pipe exists. Reruns and main pushes need the readiness check even when the cold-cache step does not run.

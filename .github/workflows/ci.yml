@@ -1920,7 +1920,7 @@ jobs:
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         with:
           node-version: "22"
-      - name: v2-host-smoke — dual-host v2 lane (issue #2910)
+      - name: "v2-host-smoke — dual-host v2 lane (issue #2910)"
         id: v2-host-smoke
         # Three legs, gated exactly like the sibling repro steps (the repo's
         # every-PR lane IS the merge-queue lane):
@@ -2001,7 +2001,8 @@ jobs:
       # windows-latest leg for merge groups AND for PRs that touch
       # platform-sensitive paths (src/sandbox/**, runners/**, workflows), so the
       # packaging path is exercised before a release ever cuts binaries.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout packed Windows smoke source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: matrix.os == 'windows-latest' && (github.event_name == 'merge_group' || needs.detect-paths.outputs.touches-platform-paths == 'true') && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable
         if: matrix.os == 'windows-latest' && (github.event_name == 'merge_group' || needs.detect-paths.outputs.touches-platform-paths == 'true') && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'

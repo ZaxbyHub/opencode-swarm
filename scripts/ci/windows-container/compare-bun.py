@@ -320,9 +320,30 @@ def assignments(m, groups, specs):
                 yield ('native', platform, surface, i+1), (owners, owners[i::count])
 
 
+def reviewed_pairs(m, specs, baseline, legs):
+    if 'osPairs' not in m:
+        return {}
+    rules = m['osPairs']
+    require(type(rules) is list and rules and m['lanes'] == ['unit'] and
+            {'linux', 'darwin'} <= set(m['nativePlatforms']), 'OS pair scope')
+    pairs = {}
+    for rule in rules:
+        require(set(rule) == {'file', 'title', 'skip', 'requirePass', 'reason'}, 'OS pair schema')
+        owner = rule['file']
+        case = identity(owner, specs[owner], owner, rule['title'])
+        require(baseline[case] == 1 and not ambiguous_title(case) and case not in pairs,
+                'unknown or ambiguous OS pair')
+        skips = rule['skip']
+        require(type(skips) is list and skips and len(set(skips)) == len(skips) and
+                set(skips) <= set(legs) and rule['requirePass'] in legs and
+                rule['requirePass'] not in skips and rule['reason'].strip(), 'OS pair designation')
+        pairs[case] = rule
+    return pairs
+
+
 def compare(manifest):
     m = decode(manifest.read_bytes())
-    allowed = set('schemaVersion repository event pr head base checkout tree round bunVersion bunRevision lanes tracked discovered cases nativePlatforms workflowPins jobs'.split())
+    allowed = set('schemaVersion repository event pr head base checkout tree round bunVersion bunRevision lanes tracked discovered cases nativePlatforms workflowPins jobs osPairs'.split())
     require(set(m) <= allowed, 'unknown manifest field')
     fields(m, schemaVersion=1, bunVersion='1.3.13', bunRevision='bf2e2cecf27e800962b1e7f03d66278f9d5d2e79')
     require(all(re.fullmatch(SHA, m[k]) for k in ('head', 'base', 'checkout', 'tree')) and
@@ -336,6 +357,8 @@ def compare(manifest):
     for owner, cases in m['cases'].items():
         require(type(cases) is list and cases, 'empty baseline')
         baseline.update(identity(owner, specs[owner], *item) for item in cases)
+    legs = ['container:win32'] + ['native:' + os for os in m['nativePlatforms']]
+    pairs = reviewed_pairs(m, specs, baseline, legs)
     seen = defaultdict(lambda: defaultdict(list))
     used, ids, runs = set(), set(), {}
     for j in m['jobs']:
@@ -365,9 +388,11 @@ def compare(manifest):
             seen[case][leg + ':' + platform].append([j['jobId'], status])
     require(not pending, 'missing job')
     require(runs['native'][0] != runs['container'][0], 'conflicting runs')
-    legs = ['container:win32'] + ['native:' + os for os in m['nativePlatforms']]
+    equal(runs['native'][1], runs['container'][1], 'cross-workflow attempt mismatch')
     out: dict = dict(round=m['round'], checkout=m['checkout'], runs=runs, direct=0, paired=0,
                missing=[], extra=[], ambiguous=[], nonpass=[], provenance=[])
+    if pairs:
+        out['pairedCases'] = []
     for case in sorted(set(baseline) | set(seen)):
         proof = seen[case]
         out['provenance'].append([case, dict(proof)])
@@ -375,13 +400,23 @@ def compare(manifest):
             out['extra'].append(case)
         if baseline[case] > 1 or any(len(v) > 1 for v in proof.values()) or ambiguous_title(case):
             out['ambiguous'].append(case)
+        rule = pairs.get(case)
+        # A designation is mandatory even if another OS passed. Every leg
+        # outside the exact reviewed skip list must independently pass.
+        skips = rule['skip'] if rule else ()
+        covered = baseline[case] == 1 and not ambiguous_title(case)
         for leg in legs:
+            expected = 'skip' if leg in skips else 'pass'
             if not proof[leg]:
                 out['missing'].append([case, leg])
-            elif any(status != 'pass' for _, status in proof[leg]):
+            elif any(status != expected for _, status in proof[leg]):
                 out['nonpass'].append([case, leg])
-        if baseline[case] == 1 and not ambiguous_title(case) and all(
-                len(proof[leg]) == 1 and proof[leg][0][1] == 'pass' for leg in legs):
+            if len(proof[leg]) != 1 or proof[leg][0][1] != expected:
+                covered = False
+        if covered and rule:
+            out['paired'] += 1
+            out['pairedCases'].append(rule)
+        elif covered:
             out['direct'] += 1
     return out, 2 if any(out[k] for k in ('missing', 'extra', 'ambiguous', 'nonpass')) else 0
 

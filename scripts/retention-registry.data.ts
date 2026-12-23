@@ -3469,7 +3469,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/test-impact/history-store.ts'],
 		writerCitations: ['src/test-impact/history-store.ts:194 batchAppendTestRuns / :316 appendTestRun — locked read-prune-write pass; the GLOBAL caps run in the same pass on EVERY append (:62-79)'],
-		readerCitations: ['src/test-impact/history-store.ts:544 getTestHistory / :566 getAllHistory — full-file, sync'],
+		readerCitations: ['src/test-impact/history-store.ts:554 getTestHistory / :576 getAllHistory — full-file, sync'],
 		schemaVersion: 'run record schema (bounded fields :20-22)',
 		stateClass: 'operational',
 		privacyClass: 'metadata',

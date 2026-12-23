@@ -48,13 +48,17 @@ def index(fetch, path, key):
             count = reply['total_count']
             positive(count)
         fields(reply, total_count=count)
-        equal(len(reply[key]), min(100, count-len(rows)), 'incomplete page')
+        equal(len(reply[key]), min(100, count-len(ids)), 'incomplete page')
         for item in reply[key]:
             ident = positive(item['id'])
-            require(ident not in ids and item['name'] not in rows, 'ambiguous '+key)
+            require(ident not in ids, 'ambiguous '+key)
             ids.add(ident)
+            # Each OS uploads the same annotation name. These never supply proof.
+            if key == 'artifacts' and re.fullmatch(r'flake-annotations-unit-shard-(?:[1-9]|10)', item['name']):
+                continue
+            require(item['name'] not in rows, 'ambiguous '+key)
             rows[item['name']] = item
-        if len(rows) == count:
+        if len(ids) == count:
             return rows
         page += 1
 
@@ -94,6 +98,19 @@ def one(lines, pattern):
     return matches[0]
 
 
+def smoke_log(lines, key, m):
+    if key[:3] != ('native', 'win32', 'smoke') or m['event'] != 'merge_group':
+        return lines
+    groups = [i for i, line in enumerate(lines) if line.startswith('##[group]Run actions/checkout@')]
+    require(len(groups) == 2 and all(lines[i] == '##[group]'+CHECKOUT for i in groups), 'smoke checkouts')
+    split = groups[1]
+    require(one(lines, 'BUN_BINDING .*') < split, 'smoke binding order')
+    tail = lines[split:]
+    index = one(tail, r'\[command\](?:/[^ ]*/git|"[^"]+\\git.exe") log -1 --format=%H')
+    require(tail[index+1:index+2] == [m['checkout']], 'packed smoke checkout')
+    return lines[:split]
+
+
 def bind(fetch, m, key, run, attempt, workflow, jobs, artifacts, folder, repo_id):
     leg, platform, surface, shard = key
     name, job, mandatory, uploads = recipe(key, run, attempt)
@@ -120,8 +137,9 @@ def bind(fetch, m, key, run, attempt, workflow, jobs, artifacts, folder, repo_id
     log = fetch('/actions/jobs/'+job_id+'/logs').decode('utf-8-sig')
     lines = [re.sub(r'^\d{4}-\d\d-\d\dT[\d:.]+Z ', '', l) for l in log.splitlines()]
     git = r'\[command\](?:/[^ ]*/git|"[^"]+\\git.exe") '
-    sha_line = one(lines, git+r'log -1 --format=%H')
-    require(one(lines, re.escape('##[group]'+CHECKOUT)) < sha_line, 'checkout group')
+    tested = smoke_log(lines, key, m)
+    sha_line = one(tested, git+r'log -1 --format=%H')
+    require(one(tested, re.escape('##[group]'+CHECKOUT)) < sha_line, 'checkout group')
     equal(lines[sha_line+1], m['checkout'], 'tested checkout')
     if m['event'] == 'pull_request':
         require(one(lines, git+f"checkout --progress --force refs/remotes/pull/{m['pr']}/merge") < sha_line, 'merge ref')
@@ -132,6 +150,10 @@ def bind(fetch, m, key, run, attempt, workflow, jobs, artifacts, folder, repo_id
     equal([version, revision, os_name], [m['bunVersion'], m['bunRevision'], platform], 'runtime')
     if leg == 'container':
         equal([arch, cwd], ['x64', r'C:\swarm'], 'container runtime')
+    if tested is not lines:
+        packed = one(steps, 'Checkout packed Windows smoke source')
+        require(steps.index(upload) < packed, 'packed smoke order')
+        fields(row['steps'][packed], status='completed', conclusion='success')
     archives = []
     for label in uploads:
         require(label in artifacts, 'missing artifact: '+label)
@@ -144,7 +166,7 @@ def bind(fetch, m, key, run, attempt, workflow, jobs, artifacts, folder, repo_id
         digest = digest[7:]
         start = one(lines, re.escape('  name: '+label))
         end = one(lines, re.escape(f'Artifact download URL: https://github.com/{REPO}/actions/runs/{run}/artifacts/{ident}'))
-        require(marker < start < end and not any(l.startswith('##[group]Run ') for l in lines[start:end]), 'upload group')
+        require(marker < start < end < len(tested) and not any(l.startswith('##[group]Run ') for l in lines[start:end]), 'upload group')
         group = max(i for i in range(start) if lines[i].startswith('##[group]Run '))
         equal(lines[group], UPLOAD, 'upload action')
         stop = next((i for i in range(end+1, len(lines)) if lines[i].startswith('##[group]Run ')), len(lines))
@@ -171,6 +193,11 @@ def collect(plan, out, fetch=get):
     require('jobs' not in m and set(attempts) == set(WORKFLOWS), 'expected independent scope')
     fields(m, repository=REPO, workflowPins=dict.fromkeys(WORKFLOWS, m['checkout']))
     require(all(re.fullmatch(pair.SHA, m[k]) for k in ('head','base','checkout','tree')), 'git ids')
+    for entry in attempts.values():
+        require(type(entry) is list and len(entry) == 2 and
+                all(isinstance(v, str) and re.fullmatch(pair.ID, v) for v in entry), 'attempt')
+    require(attempts['container'][0] != attempts['native'][0], 'distinct workflow runs')
+    equal(attempts['container'][1], attempts['native'][1], 'cross-workflow attempt')
     repo = fetch('')
     fields(repo, full_name=REPO, private=False)
     repo_id = repo['id']

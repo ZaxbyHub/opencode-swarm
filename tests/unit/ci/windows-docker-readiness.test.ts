@@ -41,3 +41,19 @@ test('validate the active Docker context and restrict service startup', () => {
 	expect(script.match(/Start-Service -Name docker/g)).toHaveLength(1);
 	expect(script).not.toMatch(/docker .*\b(prune|pull)\b/);
 });
+
+test('unit bind rechecks a single active default context and local pipe before allocation', () => {
+	const script = read('./scripts/ci/windows-container/Invoke-UnitBind.ps1');
+	const guard = script.slice(0, script.indexOf('New-Item'));
+	expect(guard).toContain('$env:DOCKER_HOST -or $env:DOCKER_CONTEXT');
+	expect(guard).toContain('$active = docker context show');
+	expect(guard).toContain(
+		"$LASTEXITCODE -ne 0 -or $active -isnot [string] -or $active -cne 'default'",
+	);
+	expect(guard).toContain(
+		'$endpoint = docker context inspect default --format',
+	);
+	expect(guard).toContain(
+		"$LASTEXITCODE -ne 0 -or $endpoint -isnot [string] -or $endpoint -cne 'npipe:////./pipe/docker_engine'",
+	);
+});
