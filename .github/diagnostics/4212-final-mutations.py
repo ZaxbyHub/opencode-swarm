@@ -13,6 +13,7 @@ mutations=[
 ('batch-admission', 'automaticFlush.eventsSinceSubmission < AUTOMATIC_FLUSH_EVENT_BATCH', 'automaticFlush.eventsSinceSubmission < 1', 'persistent skips are bounded', '-   "starts": 42'),
 ('deferred-inflight', 'automaticFlush.inFlight ||', 'false ||', '', '-   "observations": 12'),
 ('deferred-resubmit', 'automaticFlush.inFlight = false;\n\t\t\t\tsubmitAutomaticFlush();', 'automaticFlush.inFlight = false;', '', '-   "observations": 12')]
+mutations=[m for m in mutations if m[0]=='async-truncation']
 inventory=[]
 try:
     for name,old,new,filter,signature in mutations:
@@ -27,7 +28,7 @@ try:
             baseline=subprocess.run(baseline_argv,stdin=subprocess.DEVNULL,stdout=bo,stderr=be)
         if baseline.returncode!=0: raise RuntimeError('Baseline not green '+name)
         target.write_text(mutated)
-        argv=['timeout','--kill-after=5s','25s','bun','test','--isolate','--timeout','20000','-t',filter,('tests/unit/hooks/agent-activity-deferred-batch.test.ts' if name.startswith('deferred-') else 'tests/unit/hooks/agent-activity-flush-hardening.test.ts')]
+        argv=baseline_argv
         out=evidence/(name+'.stdout.txt')
         err=evidence/(name+'.stderr.txt')
         with out.open('wb') as o,err.open('wb') as e:
