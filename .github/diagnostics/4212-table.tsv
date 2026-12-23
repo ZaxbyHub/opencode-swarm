@@ -1,0 +1,10 @@
+AC1	DISCRIMINATING	C1	bun test --isolate --timeout 20000 -t 'event-loop yield' tests/unit/hooks/agent-activity-flush-hardening.test.ts	Expected to contain: "External edit during yield"
+AC2	DISCRIMINATING	C2	bun test --isolate --timeout 20000 -t 'after temp-file fsync' tests/unit/hooks/agent-activity-flush-hardening.test.ts	Expected to contain: "External edit after fsync"
+AC3	DISCRIMINATING	C3	bun test --isolate --timeout 20000 -t 'Available Skills writer' tests/unit/hooks/agent-activity-flush-hardening.test.ts	Expected to contain: "## Available Skills"
+AC4	DISCRIMINATING	C4	bun test --isolate --timeout 20000 -t 'three flush triggers' tests/unit/hooks/agent-activity-flush-hardening.test.ts	Expected: false
+AC5	DISCRIMINATING	C5	bun test --isolate --timeout 20000 -t 'file truncated during an edit' tests/unit/hooks/agent-activity-flush-hardening.test.ts	-.*"body": ""
+AC6	DISCRIMINATING	C6	bun test --isolate --timeout 20000 -t 'persistent skips are bounded' tests/unit/hooks/agent-activity-flush-hardening.test.ts	-.*"starts": 42
+AC7	PRESERVING	C7	bun test --isolate --timeout 20000 tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts	-
+AC8	NON-EXECUTABLE	DOCS_ONLY	-	-
+AC9	DISCRIMINATING	C8	bun test --isolate --timeout 20000 tests/unit/hooks/agent-activity-deferred-batch.test.ts	-.*"observations": 12
+AC10	DISCRIMINATING	C9	bun test --isolate --timeout 20000 tests/unit/hooks/agent-activity-async-truncation.test.ts	-.*"body": ""
