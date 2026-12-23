@@ -103,6 +103,7 @@ export function finalSavePlanArgs(
 export function createFinalContractRepo(
 	prefix: string,
 	epic: Record<string, unknown> | undefined,
+	checkpointEnabled?: boolean,
 ): FinalContractRepo {
 	const dir = canonicalMkdtemp(prefix);
 	let restore: Restore | null = null;
@@ -154,6 +155,9 @@ export function createFinalContractRepo(
 			},
 			curator: { enabled: false },
 			turbo: { strategy: 'standard' },
+			...(checkpointEnabled === undefined
+				? {}
+				: { checkpoint: { enabled: checkpointEnabled } }),
 			...(epic ? { epic } : {}),
 		}),
 	);

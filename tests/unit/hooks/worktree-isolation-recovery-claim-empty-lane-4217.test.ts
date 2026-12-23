@@ -130,7 +130,7 @@ function expectRefusedAndPreserved(
 	expect(run.finalize).toBe(0);
 	expect(run.release).toBe(1);
 	expect(run.result.outcome).toBe('failed');
-	expect(run.result.stage).toBe('recovery');
+	expect(run.result.stage).toBe('merge');
 	expect(run.result.message).toContain('EMPTY_LANE_UNMERGED_WORK');
 	expect(run.result.message).toContain(detail);
 	expect(run.result.message).toContain(hint);
@@ -159,7 +159,7 @@ describe('#4217 recovery claim of an empty lane', () => {
 				expectRefusedAndPreserved(
 					f,
 					run,
-					'holds uncommitted tracked or staged changes',
+					'holds tracked, staged, or non-ignored untracked changes',
 					'Discard those changes, or commit them and merge lane branch',
 				);
 				expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe(
@@ -208,7 +208,7 @@ describe('#4217 recovery claim of an empty lane', () => {
 			expectRefusedAndPreserved(
 				f,
 				run,
-				'moved from the recorded source',
+				'not recorded source',
 				`Merge lane branch "${f.branchName}" into the target`,
 			);
 			expect(git(f.root, 'rev-parse', `refs/heads/${f.branchName}`)).toBe(

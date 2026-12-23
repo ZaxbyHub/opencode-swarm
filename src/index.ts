@@ -105,7 +105,10 @@ import {
 	type DashboardHandle,
 } from './dashboard/index.js';
 import { closeGroupCommitWriter } from './db/group-commit-writer.js';
-import { registerObservabilityEventSink } from './db/observability-event-store.js';
+import {
+	disposeObservabilityEventSink,
+	registerObservabilityEventSink,
+} from './db/observability-event-store.js';
 import { closeProjectDb } from './db/project-db.js';
 import {
 	armDispatchIdentity,
@@ -299,6 +302,7 @@ import {
 } from './models/task-model-routing.js';
 import { initObservability } from './observability/index.js';
 import {
+	disposeOtlpExporter,
 	flushOtlpExporterForTesting,
 	isOtlpExporterActive,
 	registerOtlpExporter,
@@ -365,9 +369,11 @@ import {
 	swarmState,
 } from './state';
 import {
+	closeTelemetryForDirectory,
 	emit as emitTelemetry,
 	initTelemetry,
 	startHeartbeatTracking,
+	stopHeartbeatTracking,
 	telemetry,
 } from './telemetry';
 import { buildPluginToolObject } from './tools/plugin-registration';
@@ -1052,8 +1058,13 @@ const runServerInit = async (ctx: Parameters<Plugin>[0]) => {
 	// opens the startup advisory window and resets per-boot contract state.
 	beginStartupServerInterval();
 	const postResolutionTasks: PostResolutionTask[] = [];
+	const initFailureReleases: Array<() => void> = [];
 	try {
-		const hooks = await initializeOpenCodeSwarm(ctx, postResolutionTasks);
+		const hooks = await initializeOpenCodeSwarm(
+			ctx,
+			postResolutionTasks,
+			initFailureReleases,
+		);
 		schedulePostResolutionTasksForInit(postResolutionTasks);
 		// Contract emission happens after the queue is scheduled (so the
 		// settle-interval origin precedes resolution) and before the manifest
@@ -1061,6 +1072,8 @@ const runServerInit = async (ctx: Parameters<Plugin>[0]) => {
 		endStartupServerInterval();
 		return hooks;
 	} catch (err) {
+		// No dispose handle will ever exist: release what init acquired.
+		for (const release of initFailureReleases) release();
 		// OpenCode's plugin loader silently drops plugins whose entry rejects,
 		// leaving the user staring at "in plugins" with no commands/agents and no
 		// visible error (issue #675). Surface init failures to stderr so the real
@@ -1385,6 +1398,7 @@ function writeBootstrapRootRedirectRecord(
 async function initializeOpenCodeSwarm(
 	ctx: Parameters<Plugin>[0],
 	postResolutionTasks: PostResolutionTask[],
+	initFailureReleases: Array<() => void>,
 ) {
 	// Issue #2236 RC3 item 3: the running plugin version was never logged at
 	// startup, so a user hitting a stale-cache/behavior-mismatch issue had no
@@ -1727,11 +1741,42 @@ async function initializeOpenCodeSwarm(
 	// #2482: register the SQLite observability sink FIRST so the very first
 	// emitted event is captured. Registration is O(1) (one listener push),
 	// never opens the DB, and never throws — safe on the init path.
+	const instanceExitCleanupToken = `${bootstrapRoot}#${++instanceExitCleanupCounter}`;
 	if (bootstrapStateWritesEnabled) {
-		registerObservabilityEventSink(bootstrapRoot);
-		initTelemetry(bootstrapRoot);
+		registerObservabilityEventSink(bootstrapRoot, instanceExitCleanupToken);
+		initTelemetry(bootstrapRoot, instanceExitCleanupToken);
 	}
-	startHeartbeatTracking();
+	startHeartbeatTracking(instanceExitCleanupToken);
+	// Everything acquired above (and by the OTLP registration below) is owned by
+	// this instance's token; dispose and a failed init release it the same way.
+	const releaseInstanceObservability = (): void => {
+		const steps: Array<[string, () => void]> = [
+			['OTLP exporter', () => disposeOtlpExporter(instanceExitCleanupToken)],
+			[
+				'observability sink',
+				() => disposeObservabilityEventSink(instanceExitCleanupToken),
+			],
+			[
+				'telemetry stream',
+				() =>
+					closeTelemetryForDirectory(bootstrapRoot, instanceExitCleanupToken),
+			],
+			[
+				'heartbeat tracking',
+				() => stopHeartbeatTracking(instanceExitCleanupToken),
+			],
+		];
+		for (const [name, step] of steps) {
+			try {
+				step();
+			} catch (err) {
+				log(`dispose ${name} failed (non-fatal)`, {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			}
+		}
+	};
+	initFailureReleases.push(releaseInstanceObservability);
 
 	// #2485: opt-in remote OTLP/OpenInference export. Registration is O(1)
 	// (one listener push + one unref'd interval), never throws, and its only
@@ -1741,7 +1786,11 @@ async function initializeOpenCodeSwarm(
 	// `.swarm/otlp-export/` directory is created.
 	const otlpExportConfig = config.observability?.export;
 	if (otlpExportConfig !== undefined && bootstrapStateWritesEnabled) {
-		registerOtlpExporter(bootstrapRoot, otlpExportConfig);
+		registerOtlpExporter(
+			bootstrapRoot,
+			otlpExportConfig,
+			instanceExitCleanupToken,
+		);
 		if (isOtlpExporterActive()) {
 			postResolutionTasks.push(() => {
 				// Post-resolution first flush (spool replay after restart).
@@ -3490,7 +3539,6 @@ async function initializeOpenCodeSwarm(
 	// Register THIS instance's cleanup in the shared once-guarded process
 	// dispatcher's registry (issue #2472 W9) — never process.on directly, which
 	// accumulated one 'exit' listener per init and never removed any.
-	const instanceExitCleanupToken = `${bootstrapRoot}#${++instanceExitCleanupCounter}`;
 	registerProcessExitCleanupDispatcher();
 	instanceExitCleanups.set(instanceExitCleanupToken, cleanupAutomation);
 
@@ -4127,6 +4175,7 @@ async function initializeOpenCodeSwarm(
 			// Remove THIS instance's registration; when the registry empties,
 			// remove the shared process listeners so repeated init/dispose
 			// cycles cannot accumulate them.
+			releaseInstanceObservability();
 			instanceExitCleanups.delete(instanceExitCleanupToken);
 			if (instanceExitCleanups.size === 0 && processExitCleanupRegistered) {
 				process.off('exit', runInstanceExitCleanups);

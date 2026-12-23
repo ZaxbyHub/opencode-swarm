@@ -41,21 +41,30 @@ function run(cwd: string, args: string[]) {
 		err: p.stderr.toString(),
 	};
 }
-function repo() {
+/**
+ * The fixture check writes a sentinel file before it exits, so a test can
+ * assert that the check was NEVER executed - the title of a test is not
+ * evidence.
+ */
+function repo(): { worktree: string; sentinel: string } {
 	const value = canonicalMkdtemp('repro-check-nonreg-');
 	roots.push(value);
 	git(value, 'init', '-q', '-b', 'main');
 	git(value, 'config', 'user.email', 'trace@example.invalid');
 	git(value, 'config', 'user.name', 'Trace');
+	const sentinel = path.join(value, 'check-ran.sentinel');
+	// The sentinel records the working directory of the leg that ran, so a
+	// test can tell WHICH leg executed: the base leg runs in a disposable
+	// worktree, the head leg in the repository root.
 	fs.writeFileSync(
 		path.join(value, 'check.sh'),
-		'#!/usr/bin/env bash\necho ok\nexit 0\n',
+		`#!/usr/bin/env bash\necho "$PWD" >> ${JSON.stringify(sentinel)}\necho ok\nexit 0\n`,
 	);
 	fs.chmodSync(path.join(value, 'check.sh'), 0o755);
 	fs.writeFileSync(path.join(value, 'subject.txt'), 'base\n');
 	git(value, 'add', '-A');
 	git(value, 'commit', '-q', '-m', 'base');
-	return value;
+	return { worktree: value, sentinel };
 }
 function args(base: string, kind: string, id = 'C1') {
 	return [
@@ -82,7 +91,7 @@ function args(base: string, kind: string, id = 'C1') {
 // exercised separately below, skipped on Windows.
 describe('repro-check.sh refuses a non-regular target at the base/head log paths', () => {
 	test('run exits with the base log path non-regular and never executes the check', () => {
-		const worktree = repo();
+		const { worktree, sentinel } = repo();
 		const base = git(worktree, 'rev-parse', 'HEAD');
 		const dir = path.join(worktree, '.agents/issue-traces/issue-1/repro');
 		fs.mkdirSync(path.join(dir, 'C1.base.log'), { recursive: true });
@@ -95,10 +104,12 @@ describe('repro-check.sh refuses a non-regular target at the base/head log paths
 		expect(result.code).toBe(2);
 		expect(result.err).toContain('refusing non-regular target');
 		expect(fs.statSync(path.join(dir, 'C1.base.log')).isDirectory()).toBe(true);
+		// The check never ran: the sentinel it writes on start is absent.
+		expect(fs.existsSync(sentinel)).toBe(false);
 	});
 
 	test('run exits with the head log path non-regular', () => {
-		const worktree = repo();
+		const { worktree, sentinel } = repo();
 		const base = git(worktree, 'rev-parse', 'HEAD');
 		const dir = path.join(worktree, '.agents/issue-traces/issue-1/repro');
 		fs.mkdirSync(path.join(dir, 'C1.head.log'), { recursive: true });
@@ -110,12 +121,20 @@ describe('repro-check.sh refuses a non-regular target at the base/head log paths
 		]);
 		expect(result.code).toBe(2);
 		expect(result.err).toContain('refusing non-regular target');
+		// The base leg ran (in a disposable worktree) but the head leg - the
+		// one that was refused - never did: no sentinel line names the
+		// repository root.
+		const ranIn = fs.existsSync(sentinel)
+			? fs.readFileSync(sentinel, 'utf8').split('\n').filter(Boolean)
+			: [];
+		expect(ranIn.length).toBe(1);
+		expect(ranIn[0]).not.toBe(worktree);
 	});
 });
 
 describe('repro-check.sh refuses a non-regular checkpoint.manifest', () => {
 	test('checkpoint exits with the manifest path non-regular', () => {
-		const worktree = repo();
+		const { worktree } = repo();
 		const base = git(worktree, 'rev-parse', 'HEAD');
 		const dir = path.join(worktree, '.agents/issue-traces/issue-1/repro');
 		fs.mkdirSync(path.join(dir, 'checkpoint.manifest'), { recursive: true });
@@ -143,7 +162,7 @@ describe('repro-check.sh opens manifest temp files without following links', () 
 	test.skipIf(process.platform === 'win32')(
 		'checkpoint stages privately when the legacy temp name is a symlink',
 		() => {
-			const worktree = repo();
+			const { worktree } = repo();
 			const base = git(worktree, 'rev-parse', 'HEAD');
 			const dir = path.join(worktree, '.agents/issue-traces/issue-1/repro');
 			fs.mkdirSync(dir, { recursive: true });
@@ -184,17 +203,18 @@ describe('repro-check.sh opens manifest temp files without following links', () 
 	);
 });
 
-describe('repro-check.sh refuses a non-regular bound_log truncate temp path', () => {
+describe('repro-check.sh refuses a non-regular truncation-publish temp path', () => {
 	test('run exits 2 when a directory occupies the deterministic truncate.tmp path and leaves the original log untouched', () => {
-		const worktree = repo();
+		const { worktree } = repo();
 		const base = git(worktree, 'rev-parse', 'HEAD');
 		const dir = path.join(worktree, '.agents/issue-traces/issue-1/repro');
 		fs.mkdirSync(dir, { recursive: true });
 		const logPath = path.join(dir, 'C1.base.log');
 		fs.writeFileSync(logPath, 'placeholder\n');
-		// bound_log() now uses a deterministic "<log>.truncate.tmp" name
-		// (not "<log>.truncate.$$"), so a directory pre-placed at that exact
-		// path is reachable from outside the script and must be refused.
+		// The bounded-log publisher uses a deterministic "<log>.truncate.tmp"
+		// name (not "<log>.truncate.$$"), so a directory pre-placed at that
+		// exact path is reachable from outside the script and must be
+		// refused.
 		fs.mkdirSync(`${logPath}.truncate.tmp`, { recursive: true });
 		const result = run(worktree, [
 			...args(base, 'PRESERVING'),
@@ -213,7 +233,7 @@ describe('repro-check.sh refuses a real pre-existing symlink at a leaf artifact 
 	test.skipIf(process.platform === 'win32')(
 		'run exits 2 and leaves the symlinked base log target untouched',
 		() => {
-			const worktree = repo();
+			const { worktree } = repo();
 			const base = git(worktree, 'rev-parse', 'HEAD');
 			const dir = path.join(worktree, '.agents/issue-traces/issue-1/repro');
 			fs.mkdirSync(dir, { recursive: true });

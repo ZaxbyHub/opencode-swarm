@@ -293,7 +293,11 @@ console.log('LANE_CUSTOM_VAR=' + (env.CUSTOM_VAR ?? 'UNSET'));
 			['lane-4', 0, 50, 150], // index 3: 0 + 3*50
 		];
 
-		for (const [laneId, portBase, stride, expectedPort] of testCases) {
+		// Lean never reprovisions an existing lane, so each case needs its own session.
+		for (const [
+			caseIndex,
+			[laneId, portBase, stride, expectedPort],
+		] of testCases.entries()) {
 			const config: LeanTurboConfig = {
 				runtime_isolation: {
 					enabled: true,
@@ -305,7 +309,7 @@ console.log('LANE_CUSTOM_VAR=' + (env.CUSTOM_VAR ?? 'UNSET'));
 			const result = await provisionWorktree(
 				tmpDir,
 				laneId,
-				`ses_lane${laneId.replace(/[^A-Za-z0-9]/g, '')}`,
+				`ses_case${caseIndex}`,
 				config,
 			);
 

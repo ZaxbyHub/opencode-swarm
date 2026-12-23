@@ -1947,7 +1947,7 @@ output.
 |-------|------|---------|-------|---------|
 | `truncation_enabled` | boolean | `true` | — | Enable or disable truncation. |
 | `max_lines` | number | `150` | 10–500 | Maximum output lines kept. |
-| `per_tool` | record<string, number> | unset | — | Per-tool overrides of the line limit, keyed by tool name (consumer: `src/index.ts:5568`, falls back to `max_lines`). |
+| `per_tool` | record<string, number> | unset | — | Per-tool overrides of the line limit, keyed by tool name (consumer: `src/index.ts:5617`, falls back to `max_lines`). |
 | `truncation_tools` | string[] | unset | — | Tools to apply truncation to. When unset: `diff`, `symbols`, `bash`, `shell`, `test_runner`, `lint`, `pre_check_batch`, `complexity_hotspots`, `pkg_audit`, `sbom_generate`, `schema_drift`. |
 
 Truncation runs only when a `tool_output` block is present in your config. The block has no default, so without it no tool output is truncated. A `per_tool` entry only takes effect for a tool that is in the effective `truncation_tools` set. When an output is truncated, the head lines and a 10-line tail are kept, and a footer is appended:
@@ -2296,6 +2296,8 @@ Opt-in remote OTLP/OpenInference export, disabled by default. When enabled, cano
 | `observability.export.backoffBaseMs` / `backoffMaxMs` | number | `200` / `30000` | Capped exponential backoff with jitter; also caps an honored 429 `Retry-After`. |
 | `observability.export.circuitThreshold` | number | `5` | Consecutive failed flush cycles before the circuit opens. |
 | `observability.export.circuitCooldownMs` | number | `60000` | Cooldown while open; one recovery probe afterwards. |
+
+Export is one process-wide slot: while any plugin instance has it enabled, events from every project loaded in that process are sent to that instance's collector.
 
 Independent kill switch: set `SWARM_OTLP_EXPORT_DISABLE=1` to force the exporter off even when config-enabled. Local operation (init, SQLite sink, `/swarm report`, recovery) never depends on the exporter or the collector. Exporter health is surfaced through `/swarm report` (state, mapping version, spooled records/bytes, accepted/exported/retried/dropped by reason, circuit state). Privacy: attributes come only from the pinned tables plus a closed `swarm.*` set, `content`-class events never export, and records are filtered before the spool append — no prompt/command/code/path/tool payload text reaches the spool or the wire. Known limitation: corporate HTTP proxies are not supported in this first bounded exporter.
 
@@ -3030,6 +3032,11 @@ Extended worktree isolation configuration. These settings apply to all worktree 
 | `"link"` | Creates symlinks (POSIX) or directory junctions (Windows). | Projects with many packages where copying is slow; requires filesystem support for symlinks. |
 
 > **Advisory for `deps_strategy: "skip"`:** When a task's gates include test/build commands and the lane was provisioned with `deps_strategy: "skip"`, the system emits a `WORKTREE_DEPS_SKIP` advisory suggesting to set `deps_strategy` to `"copy"` or `"link"` if the task requires host dependencies.
+
+Landed cleanup removes a git-ignored copied `node_modules` tree and unlinks a
+root `node_modules` link to the project's own without touching its target. It
+refuses content it cannot prove disposable, such as credential-like files; see
+[coder settlement recovery](coder-settlement-recovery.md).
 
 #### `worktree.lane_permissions` — Permission policy inside a lane
 

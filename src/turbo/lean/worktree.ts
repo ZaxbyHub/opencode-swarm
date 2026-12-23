@@ -98,6 +98,7 @@ export async function provisionWorktree(
 	const result = await provisionSharedWorktree(directory, laneId, sessionId, {
 		purpose: 'lane',
 		branchStyle: 'legacy-lane',
+		refuseExistingLane: true,
 		worktreeDir: config.worktree_dir,
 		mergeStrategy: config.merge_strategy,
 		depsStrategy: config.deps_strategy,

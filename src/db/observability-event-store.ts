@@ -205,6 +205,9 @@ function flushPendingWrites(directory: string): void {
 
 /** Directory the sink listener writes to; null until registered. */
 let _sinkDirectory: string | null = null;
+let _sinkOwner: string | null = null;
+/** Sink directory per live plugin instance, in recency order. */
+const _sinkRegistrations = new Map<string, string>();
 let _sinkListener: TelemetryListener | null = null;
 
 /** Per-process in-memory health deltas (persisted opportunistically). */
@@ -243,53 +246,29 @@ function noteDropped(directory: string, category: string): void {
  * `initTelemetry`: its canonical key is the cwd, so binding it would write the
  * sink into whatever project the process runs in (#3165 B).
  */
-export function registerObservabilityEventSink(directory: string): void {
+export function registerObservabilityEventSink(
+	directory: string,
+	ownerToken?: string,
+): void {
 	if (isBlankDirectory(directory)) return;
 	try {
 		const key = canonicalProjectKey(directory);
+		if (ownerToken !== undefined) {
+			_sinkRegistrations.delete(ownerToken);
+			_sinkRegistrations.set(ownerToken, directory);
+		}
+		_sinkOwner = ownerToken ?? null;
 		if (isObservabilitySinkDisabled()) {
 			// Kill switch: evict any previously registered listener (a stale
 			// registration from before the env var was set must not keep
 			// writing) and register nothing. The JSONL writer and the
 			// report-path import stay available — that is the rollback story.
-			if (_sinkListener !== null) {
-				const previous = _sinkDirectory;
-				if (previous !== null) {
-					if (projectDbExists(previous)) flushPendingWrites(previous);
-					_healthDeltas.delete(previous);
-					_eventsSinceRetentionCheck.delete(previous);
-					_eventsSinceHealthUpsert.delete(previous);
-				}
-				try {
-					removeTelemetryListener(_sinkListener);
-				} catch {
-					// not registered
-				}
-				_sinkListener = null;
-				_sinkDirectory = null;
-			}
+			evictSink();
 			return;
 		}
 		if (_sinkListener !== null) {
 			if (_sinkDirectory === key) return;
-			const previous = _sinkDirectory;
-			if (previous !== null) {
-				// Best-effort flush of the previous root's pending counters,
-				// then forget them: the per-root maps would otherwise grow
-				// without bound across rebinds (PRR-012). Only flush when the
-				// root already has a DB — getGroupCommitWriter would
-				// otherwise materialize one for a root with nothing pending.
-				if (projectDbExists(previous)) flushPendingWrites(previous);
-				_healthDeltas.delete(previous);
-				_eventsSinceRetentionCheck.delete(previous);
-				_eventsSinceHealthUpsert.delete(previous);
-			}
-			try {
-				removeTelemetryListener(_sinkListener);
-			} catch {
-				// not registered
-			}
-			_sinkListener = null;
+			evictSink();
 		}
 		_sinkDirectory = key;
 		_sinkListener = (
@@ -331,6 +310,44 @@ export function registerObservabilityEventSink(directory: string): void {
 	}
 }
 
+/**
+ * Flush the bound root's pending counters, forget its per-root maps (they would
+ * otherwise grow across rebinds, PRR-012) and remove the listener.
+ */
+function evictSink(): void {
+	if (_sinkListener === null) return;
+	const previous = _sinkDirectory;
+	if (previous !== null) {
+		// Only flush when the root already has a DB — getGroupCommitWriter
+		// would otherwise materialize one for a root with nothing pending.
+		if (projectDbExists(previous)) flushPendingWrites(previous);
+		_healthDeltas.delete(previous);
+		_eventsSinceRetentionCheck.delete(previous);
+		_eventsSinceHealthUpsert.delete(previous);
+	}
+	try {
+		removeTelemetryListener(_sinkListener);
+	} catch {
+		// not registered
+	}
+	_sinkListener = null;
+	_sinkDirectory = null;
+}
+
+/**
+ * Release a plugin instance's sink registration. The listener is removed only
+ * when this instance holds the binding; the most recent surviving registration
+ * then takes it over.
+ */
+export function disposeObservabilityEventSink(ownerToken: string): void {
+	_sinkRegistrations.delete(ownerToken);
+	if (_sinkOwner !== ownerToken) return;
+	_sinkOwner = null;
+	evictSink();
+	const next = [..._sinkRegistrations].pop();
+	if (next !== undefined) registerObservabilityEventSink(next[1], next[0]);
+}
+
 /** Test/reset hook: drops the listener and forgets the binding. */
 export function resetObservabilityEventSinkForTesting(): void {
 	if (_sinkListener !== null) {
@@ -342,6 +359,8 @@ export function resetObservabilityEventSinkForTesting(): void {
 	}
 	_sinkListener = null;
 	_sinkDirectory = null;
+	_sinkOwner = null;
+	_sinkRegistrations.clear();
 	_healthDeltas.clear();
 	_eventsSinceRetentionCheck.clear();
 	_eventsSinceHealthUpsert.clear();

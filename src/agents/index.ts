@@ -117,7 +117,7 @@ const _swarmAgentsMap = new Map<
 // Tracks gated-agent advisory messages emitted in the current createAgents
 // call. Top-level config.agents is merged into every swarm (see ~L933), so
 // without dedupe the advisory would fire once per swarm. Cleared in
-// createAgents. Plugin init calls createAgents twice (src/index.ts:647 via
+// createAgents. Plugin init calls createAgents twice (src/index.ts:653 via
 // getAgentConfigs and :653 directly), so a misconfigured gated agent produces
 // exactly 2 identical deferred warnings per init — cosmetic, accepted.
 // Issue #1914 Defect 3 / critic item 5.

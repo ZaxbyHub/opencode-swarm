@@ -35,6 +35,7 @@ import * as path from 'node:path';
 import { resolveWorktreeRepoOwnership } from '../config/lane-context';
 import { collectGarbageBestEffort, sleep } from '../utils/bun-compat';
 import {
+	isLandedCleanupArtifact,
 	isPathUnderSwarmWorktreeBase,
 	removeDirWithWindowsLockRetry,
 	removeWorktree,
@@ -105,6 +106,9 @@ export async function removeOwnedWorktreeDir(
 	worktreePath: string,
 	projectRoot: string,
 ): Promise<OwnedRemovalOutcome> {
+	if (isLandedCleanupArtifact(worktreePath)) {
+		return { status: 'skipped', reason: 'preserved landed cleanup artifact' };
+	}
 	const marker = probeGitMarker(path.join(worktreePath, '.git'));
 	if (marker === 'uncertain') {
 		return {

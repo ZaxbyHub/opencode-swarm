@@ -46,6 +46,8 @@ export interface WorktreeOptions {
 	 * `legacy-lane` preserves the PR #1188 Lean Turbo branch contract.
 	 */
 	branchStyle?: 'purpose' | 'legacy-lane';
+	/** Preserve a previous lane whenever a fresh dispatch reuses its name. */
+	refuseExistingLane?: boolean;
 	/**
 	 * Optional scope to materialize into the lane's `.swarm/scopes/scope-{taskId}.json`.
 	 * Enables scope durability for worktree lanes (FR-102 / SC-105, SC-106).
