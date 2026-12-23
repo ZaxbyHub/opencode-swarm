@@ -8,6 +8,7 @@ import type {
 	BackgroundWorktreeDescriptor,
 } from '../../../src/background/pending-delegations';
 import { captureWorkspaceSnapshot } from '../../../src/background/workspace-snapshot';
+import { SWARM_WORKTREE_DIR_NAME } from '../../../src/config/constants';
 import {
 	getTaskWorkflowSnapshot,
 	readTaskEvidence,
@@ -30,6 +31,7 @@ import {
 } from '../../../src/workflow/coder-settlement';
 import type { MergeOperationProvenance } from '../../../src/worktree/merge';
 import { canonicalTmpDir } from '../../helpers/tmpdir.js';
+import { registerDoomedBaselineWorktreeRecoveryTest } from './coder-settlement-doomed-baseline-recovery-case';
 
 const TASK_ID = '1.1';
 const realRemoveWorktreeProvisioningOwner =
@@ -69,7 +71,12 @@ function createFixture(
 		fs.mkdtempSync(path.join(canonicalTmpDir(), `coder-wt-recovery-${label}-`)),
 	);
 	const repo = path.join(root, 'repo');
-	const worktree = path.join(root, 'lane');
+	const worktree = path.join(
+		repo,
+		SWARM_WORKTREE_DIR_NAME,
+		`session-${label}`,
+		'lane-1',
+	);
 	fs.mkdirSync(repo);
 	git(repo, ['init']);
 	git(repo, ['config', 'user.email', 'tests@example.com']);
@@ -85,6 +92,7 @@ function createFixture(
 	const callID = `call-${label}`;
 	const transitionId = `coder:${label}`;
 	const branch = `swarm-lane/session-${label}/lane-1`;
+	fs.mkdirSync(path.dirname(worktree), { recursive: true });
 	git(repo, ['worktree', 'add', '-b', branch, worktree]);
 	const context: BackgroundTaskChangeContext = {
 		declaredFiles: declaredFiles ?? [
@@ -475,25 +483,15 @@ describe('issue #2098 coder settlement isolated-worktree recovery', () => {
 	// fails closed in the worktree branch (CODER_SETTLEMENT_RECOVERY_UNCERTAIN)
 	// and can NEVER reach the non-worktree doomed-abort, which does not run
 	// worktree cleanup. The abort entry point (tested above) owns that.
-	test('a worktree WAL with a doomed baseline fails closed in the worktree branch, never the doomed-abort', async () => {
-		const fixture = createFixture('doomed-worktree');
-		await begin(fixture);
-		const wal = readWal(fixture) as {
-			context: { baseline: { changedFiles: string[] } };
-		};
-		wal.context.baseline.changedFiles = ['src/untracked-wip.ts'];
-		fs.writeFileSync(walPath(fixture), `${JSON.stringify(wal, null, 2)}\n`);
-		_internals.liveDispatches.clear();
-
-		// #2202 enriched the message with transition/task/WAL-path/recovery
-		// command; pin the worktree-branch-specific attribution-uncertain text
-		// (the non-worktree doomed-abort never emits it).
-		await expect(recoverCoderSettlement(fixture.repo, TASK_ID)).rejects.toThrow(
-			'CODER_SETTLEMENT_RECOVERY_UNCERTAIN: transition coder:doomed-worktree for isolated task 1.1 could not attribute worktree changes to the declared scope',
-		);
-		// Fail-closed: the WAL was NOT aborted (no silent worktree abandonment)
-		// and the worktree is still there for manual reconciliation.
-		expect(readWal(fixture)).toMatchObject({ state: 'DISPATCHED' });
-		expect(fs.existsSync(fixture.worktree)).toBe(true);
+	registerDoomedBaselineWorktreeRecoveryTest({
+		createFixture,
+		begin,
+		readWal,
+		walPath,
+		liveDispatches: _internals.liveDispatches,
+		recoverCoderSettlement,
+		taskId: TASK_ID,
+		writeFileSync: fs.writeFileSync,
+		fileExists: fs.existsSync,
 	});
 });

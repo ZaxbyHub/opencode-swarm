@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteSwarmFileSync } from '../../utils/atomic-write';
+import { canonicalRootKeyFresh } from '../../utils/canonical-root';
 
 const STORE_RELATIVE_PATH = path.join(
 	'.swarm',
@@ -161,6 +162,36 @@ export type WorktreeRecoveryScanResult =
 export type WorktreeRecoveryLookupResult =
 	| { status: 'ok'; authorities: WorktreeRecoveryAuthorityRecord[] }
 	| { status: Exclude<ScanStatus, 'ok'>; reason: string };
+
+export type WorktreeRecoverySettlementRetirementIdentity = Pick<
+	WorktreeRecoveryImmutableIdentityInput,
+	| 'reservationId'
+	| 'generation'
+	| 'canonicalBranch'
+	| 'canonicalPath'
+	| 'laneBranch'
+	| 'lanePath'
+	| 'expectedPrimaryHead'
+	| 'sourceBaseOid'
+	| 'sourceHeadOid'
+	| 'strategy'
+> & {
+	/** Authority source heads proven to be ancestors of the landed source head. */
+	coveredSourceHeadOids?: readonly string[];
+};
+
+export type WorktreeRecoverySettlementRetirementResult =
+	| { ok: true; outcome: 'retired' | 'absent' | 'already-finalized' }
+	| {
+			ok: false;
+			code:
+				| 'busy'
+				| 'unsupported_legacy'
+				| 'uncertain_store'
+				| 'identity_mismatch'
+				| 'ambiguous_authority'
+				| 'active_claim';
+	  };
 
 type BaseMutationFailureCode =
 	| 'not_found'
@@ -744,7 +775,7 @@ function loadJournal(directory: string): WorktreeRecoveryClaimJournal {
 	}
 	return {
 		schemaVersion: 1,
-		entries: entries.slice(-MAX_JOURNAL_ENTRIES),
+		entries: boundJournalEntries(entries),
 	};
 }
 
@@ -770,7 +801,7 @@ function currentClaimMatches(
 }
 
 function latestJournalEntriesByAuthority(
-	journal: WorktreeRecoveryClaimJournal,
+	journal: Pick<WorktreeRecoveryClaimJournal, 'entries'>,
 ): WorktreeRecoveryClaimJournalEntry[] {
 	const latest = new Map<string, WorktreeRecoveryClaimJournalEntry>();
 	for (const entry of journal.entries) {
@@ -779,15 +810,29 @@ function latestJournalEntriesByAuthority(
 	return [...latest.values()];
 }
 
+/**
+ * Bound the journal without forgetting any authority's latest entry: superseded
+ * entries are evicted oldest-first, and plain FIFO applies only if the latest
+ * entries alone exceed the bound.
+ */
+function boundJournalEntries(
+	entries: WorktreeRecoveryClaimJournalEntry[],
+): WorktreeRecoveryClaimJournalEntry[] {
+	let excess = entries.length - MAX_JOURNAL_ENTRIES;
+	if (excess <= 0) return entries;
+	const latest = new Set(latestJournalEntriesByAuthority({ entries }));
+	return entries
+		.filter((entry) => latest.has(entry) || excess-- <= 0)
+		.slice(-MAX_JOURNAL_ENTRIES);
+}
+
 function recordJournalEntry(
 	directory: string,
 	entry: WorktreeRecoveryClaimJournalEntry,
 ): WorktreeRecoveryClaimJournal {
 	const journal = loadJournal(directory);
 	journal.entries.push(entry);
-	if (journal.entries.length > MAX_JOURNAL_ENTRIES) {
-		journal.entries = journal.entries.slice(-MAX_JOURNAL_ENTRIES);
-	}
+	journal.entries = boundJournalEntries(journal.entries);
 	_internals.writeClaimJournal(journalPath(directory), journal);
 	return journal;
 }
@@ -911,6 +956,301 @@ export function scanWorktreeRecoveryAuthoritiesForRecovery(
 	directory: string,
 ): WorktreeRecoveryScanResult {
 	return loadStoreStrict(directory);
+}
+
+/**
+ * Publication stores the dispatch's canonicalPath, which standard dispatch sets
+ * to the project root; other publishers store the lane path.
+ */
+function canonicalPathMatches(
+	storedPath: string,
+	identity: WorktreeRecoverySettlementRetirementIdentity,
+	directory: string,
+): boolean {
+	const storedKey = canonicalRootKeyFresh(storedPath);
+	return [identity.canonicalPath, directory].some(
+		(candidate) => canonicalRootKeyFresh(candidate) === storedKey,
+	);
+}
+
+function settlementRetirementIdentityMatches(
+	authority: WorktreeRecoveryAuthorityRecord,
+	identity: WorktreeRecoverySettlementRetirementIdentity,
+	directory: string,
+): boolean {
+	const stored = authority.immutable;
+	return (
+		stored.reservationId === identity.reservationId &&
+		stored.generation === identity.generation &&
+		stored.canonicalBranch === identity.canonicalBranch &&
+		canonicalPathMatches(stored.canonicalPath, identity, directory) &&
+		stored.laneBranch === identity.laneBranch &&
+		stored.lanePath === identity.lanePath &&
+		stored.expectedPrimaryHead === identity.expectedPrimaryHead &&
+		stored.sourceBaseOid === identity.sourceBaseOid &&
+		stored.sourceHeadOid === identity.sourceHeadOid &&
+		stored.strategy === identity.strategy
+	);
+}
+
+function settlementClaimantRetirementIdentityMatches(
+	authority: WorktreeRecoveryAuthorityRecord,
+	identity: WorktreeRecoverySettlementRetirementIdentity,
+	directory: string,
+): boolean {
+	const stored = authority.immutable;
+	return (
+		stored.reservationId === identity.reservationId &&
+		stored.generation === identity.generation &&
+		stored.canonicalBranch === identity.canonicalBranch &&
+		canonicalPathMatches(stored.canonicalPath, identity, directory) &&
+		stored.laneBranch === identity.laneBranch &&
+		stored.lanePath === identity.lanePath &&
+		(stored.sourceHeadOid === identity.sourceHeadOid ||
+			identity.coveredSourceHeadOids?.includes(stored.sourceHeadOid) ===
+				true) &&
+		stored.strategy === identity.strategy
+	);
+}
+
+/**
+ * Retire a preserved publication authority after its COMMITTED settlement WAL
+ * has proved the lane safe to remove. The call-ID/task/session triple selects
+ * the original publication or the exact recovery claimant; Git heads are
+ * checked only after that selection.
+ *
+ * The complete strict scan, classification, recheck, and write stay within one
+ * authority-lock hold. A committed recovery claimant has a different call ID
+ * from the original authority. Its exact live claim and credential, or its
+ * latest RELEASED journal entry and matching claim cursor, select the
+ * authority for replay finalization after lane cleanup.
+ */
+export function retireWorktreeRecoveryAuthorityForCommittedSettlement(
+	directory: string,
+	selector: {
+		originalCallID: string;
+		parentSessionId: string;
+		taskId: string;
+	},
+	resolveIdentity: () =>
+		| WorktreeRecoverySettlementRetirementIdentity
+		| undefined,
+): WorktreeRecoverySettlementRetirementResult {
+	let release: (() => void) | undefined;
+	try {
+		release = acquireAuthorityLock(directory);
+	} catch {
+		return { ok: false, code: 'uncertain_store' };
+	}
+	if (!release) return { ok: false, code: 'busy' };
+
+	try {
+		const scanned = loadStoreStrict(directory);
+		if (scanned.status === 'unsupported-legacy') {
+			return { ok: false, code: 'unsupported_legacy' };
+		}
+		if (scanned.status !== 'ok') {
+			return { ok: false, code: 'uncertain_store' };
+		}
+
+		const sameOrigin = scanned.authorities.filter(
+			(authority) =>
+				authority.immutable.originalCallID === selector.originalCallID &&
+				authority.immutable.taskId === selector.taskId &&
+				authority.immutable.parentSessionId === selector.parentSessionId,
+		);
+		const sameClaimant = scanned.authorities.filter(
+			(authority) =>
+				authority.immutable.taskId === selector.taskId &&
+				authority.status === 'claimed' &&
+				authority.claim?.claimantCallID === selector.originalCallID &&
+				authority.claim.claimantSessionId === selector.parentSessionId,
+		);
+		const releasedClaimByDigest = new Map(
+			latestJournalEntriesByAuthority(loadJournal(directory))
+				.filter(
+					(entry) =>
+						entry.state === 'RELEASED' &&
+						entry.claimantCallID === selector.originalCallID &&
+						entry.claimantSessionId === selector.parentSessionId,
+				)
+				.map((entry) => [entry.authorityDigest, entry]),
+		);
+		const sameReleasedClaimant = scanned.authorities.filter((authority) => {
+			const released = releasedClaimByDigest.get(authority.authorityDigest);
+			return (
+				authority.immutable.taskId === selector.taskId &&
+				authority.status === 'preserved' &&
+				authority.claim === undefined &&
+				released !== undefined &&
+				authority.claimCursor?.lastClaimRevision === released.claimRevision &&
+				authority.claimCursor.lastAttempt === released.attempt
+			);
+		});
+		const selected = [
+			...sameOrigin,
+			...sameClaimant.filter((authority) => !sameOrigin.includes(authority)),
+			...sameReleasedClaimant.filter(
+				(authority) =>
+					!sameOrigin.includes(authority) && !sameClaimant.includes(authority),
+			),
+		];
+		if (selected.length === 0) {
+			const preservedForTask = scanned.authorities.filter(
+				(authority) =>
+					authority.immutable.taskId === selector.taskId &&
+					authority.status === 'preserved' &&
+					authority.immutable.originalCallID !== selector.originalCallID,
+			);
+			if (preservedForTask.length > 0) {
+				let identity: WorktreeRecoverySettlementRetirementIdentity | undefined;
+				try {
+					identity = resolveIdentity();
+				} catch {
+					identity = undefined;
+				}
+				if (
+					!identity ||
+					preservedForTask.some((authority) =>
+						settlementClaimantRetirementIdentityMatches(
+							authority,
+							identity!,
+							directory,
+						),
+					)
+				) {
+					return { ok: false, code: 'uncertain_store' };
+				}
+			}
+			return { ok: true, outcome: 'absent' };
+		}
+
+		const nonFinalized = selected.filter(
+			(authority) => authority.status !== 'finalized',
+		);
+		if (nonFinalized.length === 0) {
+			return { ok: true, outcome: 'already-finalized' };
+		}
+
+		let identity: WorktreeRecoverySettlementRetirementIdentity | undefined;
+		try {
+			identity = resolveIdentity();
+		} catch {
+			identity = undefined;
+		}
+		if (!identity) return { ok: false, code: 'identity_mismatch' };
+		if (
+			nonFinalized.some(
+				(authority) =>
+					!((sameClaimant.includes(authority) ||
+						sameReleasedClaimant.includes(authority)) &&
+					authority.immutable.originalCallID !== selector.originalCallID
+						? settlementClaimantRetirementIdentityMatches(
+								authority,
+								identity!,
+								directory,
+							)
+						: settlementRetirementIdentityMatches(
+								authority,
+								identity!,
+								directory,
+							)),
+			)
+		) {
+			return { ok: false, code: 'identity_mismatch' };
+		}
+		if (nonFinalized.length !== 1) {
+			return { ok: false, code: 'ambiguous_authority' };
+		}
+
+		const candidate = nonFinalized[0]!;
+		if (candidate.status === 'claimed' || candidate.claim !== undefined) {
+			if (
+				candidate.status !== 'claimed' ||
+				!candidate.claim ||
+				candidate.immutable.originalCallID === selector.originalCallID ||
+				!sameClaimant.includes(candidate)
+			) {
+				return { ok: false, code: 'active_claim' };
+			}
+			const credential = readCredential(directory, candidate.authorityDigest);
+			if (
+				!credential ||
+				credential.authorityDigest !== candidate.authorityDigest ||
+				credential.claimantCallID !== candidate.claim.claimantCallID ||
+				credential.claimantSessionId !== candidate.claim.claimantSessionId ||
+				credential.childSessionId !== candidate.claim.childSessionId ||
+				credential.claimRevision !== candidate.claim.claimRevision ||
+				credential.leaseExpiresAt !== candidate.claim.leaseExpiresAt ||
+				!currentClaimMatches(candidate, {
+					authorityDigest: candidate.authorityDigest,
+					claimantCallID: credential.claimantCallID,
+					claimRevision: credential.claimRevision,
+					rawToken: credential.rawToken,
+				})
+			) {
+				return { ok: false, code: 'active_claim' };
+			}
+			const finalized = finalizeWorktreeRecoveryAuthorityUnlocked(directory, {
+				authorityDigest: candidate.authorityDigest,
+				claimantCallID: credential.claimantCallID,
+				claimRevision: credential.claimRevision,
+				rawToken: credential.rawToken,
+			});
+			return finalized.ok
+				? { ok: true, outcome: 'retired' }
+				: { ok: false, code: 'uncertain_store' };
+		}
+		if (candidate.status !== 'preserved') {
+			// `released` is currently schema-only. No writer owns its transition,
+			// so keep the WAL retryable until a maintainer reconciles the record.
+			return { ok: false, code: 'uncertain_store' };
+		}
+
+		const index = scanned.authorities.findIndex(
+			(authority) => authority.authorityDigest === candidate.authorityDigest,
+		);
+		if (index === -1) return { ok: false, code: 'uncertain_store' };
+		const current = scanned.authorities[index]!;
+		if (current.status === 'claimed' || current.claim !== undefined) {
+			return { ok: false, code: 'active_claim' };
+		}
+		if (current.status !== 'preserved') {
+			return { ok: false, code: 'uncertain_store' };
+		}
+
+		const finalized: WorktreeRecoveryAuthorityRecord = {
+			...current,
+			status: 'finalized',
+			claim: undefined,
+			finalizedAt: nowMs(),
+		};
+		const nextAuthorities = [...scanned.authorities];
+		nextAuthorities[index] = finalized;
+		_internals.writeRecoveryStore(
+			storePath(directory),
+			{
+				schemaVersion: 2,
+				authorities: nextAuthorities,
+				index: rebuildIndex(nextAuthorities),
+			},
+			'settlement-retire',
+		);
+		const releasedClaim = releasedClaimByDigest.get(candidate.authorityDigest);
+		if (releasedClaim && sameReleasedClaimant.includes(candidate)) {
+			recordJournalEntry(directory, {
+				...releasedClaim,
+				state: 'FINALIZED',
+				committedAt: nowMs(),
+				reason: 'released claim finalized after committed WAL cleanup',
+			});
+		}
+		return { ok: true, outcome: 'retired' };
+	} catch {
+		return { ok: false, code: 'uncertain_store' };
+	} finally {
+		release();
+	}
 }
 
 export function lookupWorktreeRecoveryAuthoritiesByTask(
@@ -1359,7 +1699,7 @@ function finalizeWorktreeRecoveryAuthorityUnlocked(
 				}
 			: authority.claimCursor,
 		finalizedAt: nowMs(request.now),
-		settlement: request.settlement,
+		settlement: request.settlement ?? authority.settlement,
 	};
 	const nextAuthorities = [...store.authorities];
 	nextAuthorities[index] = finalized;
@@ -1558,7 +1898,8 @@ export const _internals = {
 			| 'claim-commit'
 			| 'claim-renew'
 			| 'claim-release'
-			| 'claim-finalize',
+			| 'claim-finalize'
+			| 'settlement-retire',
 	): void => {
 		atomicWriteSwarmFileSync(targetPath, JSON.stringify(store, null, 2));
 	},

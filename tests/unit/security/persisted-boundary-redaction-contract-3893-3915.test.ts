@@ -71,6 +71,10 @@ const SPECIAL_CLASSIFIED: ReadonlyMap<string, string> = new Map([
 		'src/pr-review/persistence.ts',
 		'MACHINE_STATE: CAS state machinery (schemaVersion/revision/sessionID); reclassify if prose fields join the persisted state',
 	],
+	[
+		'src/worktree/core.ts',
+		'MACHINE_STATE: the landed lane manifest stores only schema, status, and exact project/worktree/branch/tip/dispatch identity for local recovery; reclassify if free text is added',
+	],
 	// F-004 discovery expansion: newly discovered writers with their own
 	// sanitization boundary (not redactSecrets).
 	[
@@ -334,7 +338,7 @@ describe('persisted-boundary redaction contract (#3893/#3915 guardrail v2)', () 
 		// SPECIAL files carry reasons and the census/deferred sets are exact.
 		// This leg documents that TRIAGED_OUT entries must be reclassified in
 		// the same PR that makes one persist free text.
-		expect(SPECIAL_CLASSIFIED.size).toBe(9);
+		expect(SPECIAL_CLASSIFIED.size).toBe(10);
 		for (const reason of SPECIAL_CLASSIFIED.values()) {
 			expect(reason.length).toBeGreaterThan(10);
 		}

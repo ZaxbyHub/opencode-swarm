@@ -92,7 +92,7 @@ async function historicalEmptyLaneAbort(f: Fixture): Promise<string> {
 
 describe('#4217 historical self-healed settlement whose lane path is reused', () => {
 	test('a reused, dirty lane path is reported truthfully: nothing to apply, backup kept, lane untouched', async () => {
-		const f = fixture('historical-lane-reuse');
+		const f = await fixture('historical-lane-reuse');
 		roots.push(f.root);
 		const base = await historicalEmptyLaneAbort(f);
 		const abortedWal = fs.readFileSync(walPath(f), 'utf8');

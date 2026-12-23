@@ -41,6 +41,7 @@ const TRANSITION_ID = `coder:${CALL_ID}`;
 const BRANCH = 'swarm/lane/handoff-dirty';
 const realTransfer = observerInternals.transferCoderSettlementToBackground;
 const realRemove = worktreeInternals.removeWorktree;
+const realRemoveLanded = worktreeInternals.removeLandedWorktree;
 
 function git(directory: string, args: string[]): string {
 	const result = spawnSync('git', ['-C', directory, ...args], {
@@ -93,6 +94,7 @@ describe('#3409 background handoff dirty-lane guards', () => {
 	afterEach(() => {
 		observerInternals.transferCoderSettlementToBackground = realTransfer;
 		worktreeInternals.removeWorktree = realRemove;
+		worktreeInternals.removeLandedWorktree = realRemoveLanded;
 		releaseCoderDispatchOwnership(directory, TASK_ID, TRANSITION_ID);
 		resetStandardWorktreeIsolationState();
 		resetSwarmState();
@@ -153,7 +155,7 @@ describe('#3409 background handoff dirty-lane guards', () => {
 			path.join(worktreePath, 'src', 'handoff-feature.ts'),
 			'export const handoffFeature = true;\n',
 		);
-		worktreeInternals.removeWorktree = async () => ({
+		worktreeInternals.removeLandedWorktree = async () => ({
 			error: 'injected cleanup refusal',
 		});
 		await createBackgroundCompletionObserver({

@@ -8,6 +8,8 @@ import type { CoderSettlementWal } from '../workflow/workflow-wal-schema.js';
 
 const MAX_INVENTORY_ENTRIES = 200;
 const LIFECYCLE_TARGET = 'locks/coder-settlement-artifacts';
+const LIFECYCLE_ADMISSION_WAIT_MS = 15_000;
+const LIFECYCLE_ADMISSION_MAX_ATTEMPTS = 64;
 
 class SettlementArtifactLifecycleError extends Error {
 	constructor(
@@ -71,6 +73,9 @@ export const _internals = {
 	readWal,
 	canonicalize: canonicalizeArtifact,
 	assertProjectRoot,
+	now: () => Number(process.hrtime.bigint()) / 1_000_000,
+	sleep: (ms: number) =>
+		new Promise<void>((resolve) => setTimeout(resolve, ms)),
 };
 
 function uncertain(detail: string): SettlementArtifactLifecycleError {
@@ -78,6 +83,39 @@ function uncertain(detail: string): SettlementArtifactLifecycleError {
 		'CODER_SETTLEMENT_ARTIFACT_UNCERTAIN',
 		detail,
 	);
+}
+
+/**
+ * Acquire lifecycle admission while concurrent dispatch and cleanup work
+ * drains. `tryAcquireLock` only waits about 310 ms per call; that is too short
+ * for a valid worktree removal to finish on slower filesystems. Keep retries
+ * local to this lifecycle lock and bounded so a held or uncertain lock still
+ * fails closed.
+ */
+async function acquireLifecycleAdmissionWithin(
+	root: string,
+): Promise<Awaited<ReturnType<typeof tryAcquireLock>>> {
+	const deadline = _internals.now() + LIFECYCLE_ADMISSION_WAIT_MS;
+	for (
+		let attemptNumber = 0;
+		attemptNumber < LIFECYCLE_ADMISSION_MAX_ATTEMPTS;
+		attemptNumber += 1
+	) {
+		const attempt = await _internals.tryAcquireLock(
+			root,
+			LIFECYCLE_TARGET,
+			'coder-settlement-artifact-lifecycle',
+			'coder-settlement-artifact-lifecycle',
+		);
+		if (attempt.acquired) return attempt;
+		if (attemptNumber + 1 >= LIFECYCLE_ADMISSION_MAX_ATTEMPTS) return attempt;
+		const remaining = deadline - _internals.now();
+		if (remaining <= 0) return attempt;
+		await _internals.sleep(
+			Math.min(remaining, 50 + Math.floor(Math.random() * 200)),
+		);
+	}
+	return { acquired: false };
 }
 
 /**
@@ -95,12 +133,7 @@ export async function withSettlementArtifactLifecycle<T>(
 		_internals.assertProjectRoot(directory);
 		root = await _internals.realpath(directory);
 		validateSwarmPath(root, LIFECYCLE_TARGET);
-		admission = await _internals.tryAcquireLock(
-			root,
-			LIFECYCLE_TARGET,
-			'coder-settlement-artifact-lifecycle',
-			'coder-settlement-artifact-lifecycle',
-		);
+		admission = await acquireLifecycleAdmissionWithin(root);
 	} catch (error) {
 		throw uncertain(
 			`cannot acquire lifecycle admission (${error instanceof Error ? error.message : String(error)})`,
