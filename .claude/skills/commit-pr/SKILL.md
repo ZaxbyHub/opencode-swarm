@@ -170,6 +170,9 @@ Run both linter AND formatter — e.g., `bunx @biomejs/biome@<version> check --w
 
 ```bash
 bun run typecheck
+python3 --version && pwsh --version
+python3 -B tests/unit/ci/check-bun-pair.py
+python3 -B tests/unit/ci/check-pinned-download.py
 bun run scripts/check-vendored-surface-probe.ts
 bun run lint:ci
 bun run scripts/check-tool-registration.ts

@@ -57,3 +57,28 @@ test('unit bind rechecks a single active default context and local pipe before a
 		"$LASTEXITCODE -ne 0 -or $endpoint -isnot [string] -or $endpoint -cne 'npipe:////./pipe/docker_engine'",
 	);
 });
+
+for (const [file, job, condition] of [
+	['ci', 'quality', "needs.detect-release.outputs.is-release != 'true'"],
+	['drift-check', 'drift', undefined],
+] as const) {
+	test(`${job} enforces offline Windows evidence and download tests`, () => {
+		const config = YAML.parse(read(`.github/workflows/${file}.yml`)) as {
+			on: { push?: { branches: string[] }; pull_request: unknown };
+			jobs: Record<string, { steps: Step[]; 'runs-on': string }>;
+		};
+		expect(config.on.pull_request).toBeDefined();
+		if (job === 'drift') expect(config.on.push?.branches).toContain('main');
+		const lane = config.jobs[job];
+		expect(lane['runs-on']).toBe('ubuntu-latest');
+		expect(lane).not.toHaveProperty('continue-on-error');
+		for (const script of ['check-bun-pair', 'check-pinned-download']) {
+			const step = lane.steps.find(
+				(s) => s.run === `python3 -B tests/unit/ci/${script}.py`,
+			);
+			expect(step).toBeDefined();
+			expect(step?.if).toBe(condition);
+			expect(step).not.toHaveProperty('continue-on-error');
+		}
+	});
+}

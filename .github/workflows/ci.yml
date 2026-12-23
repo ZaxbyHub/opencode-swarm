@@ -397,6 +397,16 @@ jobs:
       - name: Type check
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun run typecheck
+      # Hosted Ubuntu provides Python 3 and PowerShell; use the pinned Bun above.
+      - name: Verify offline fixture tools
+        if: needs.detect-release.outputs.is-release != 'true'
+        run: python3 --version && pwsh --version
+      - name: Test Bun evidence pairing
+        if: needs.detect-release.outputs.is-release != 'true'
+        run: python3 -B tests/unit/ci/check-bun-pair.py
+      - name: Test pinned Windows downloads
+        if: needs.detect-release.outputs.is-release != 'true'
+        run: python3 -B tests/unit/ci/check-pinned-download.py
       - name: Vendored surface type probe
         if: needs.detect-release.outputs.is-release != 'true'
         # CHECK_VENDORED_SELFTEST makes the probe additionally run its

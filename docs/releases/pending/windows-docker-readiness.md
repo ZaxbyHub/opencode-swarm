@@ -4,7 +4,7 @@
 
 Windows CI checks the local Docker engine before the test and packaging builds. It rejects non-default contexts. On GitHub-hosted runners it can start a stopped, enabled Docker service once.
 
-Native and Windows container CI now record individual Bun test results. Windows tool preparation retries interrupted downloads and verifies the pinned digest before use.
+Native and Windows container CI now record individual Bun test results. Windows tool preparation retries interrupted downloads and verifies the pinned digest before use. CI now runs the offline Bun evidence and pinned-download tests on pull requests, merge groups and pushes to main.
 
 Both lanes record the checkout, workflow attempt and Bun runtime. Windows rejects test names changed by decoding or redaction. A collector checks job logs and artifact bindings before an offline comparison against an independent test inventory. Older receipts without this evidence cannot establish coverage. See [Offline Bun evidence comparison](../../ci/compare-bun.md).
 

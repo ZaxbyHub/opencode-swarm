@@ -32,6 +32,11 @@ const CI_COMMAND_TO_SKILL_STRING: Record<string, string> = {
 	'if [[ "$DETECT_RELEASE_RESULT" != "success" || "$RELEASE_OWNER_RESULT" != "success" ]]; then && echo "::error::required dependency failed: detect-release=$DETECT_RELEASE_RESULT, release-owner-guard=$RELEASE_OWNER_RESULT" && exit 1 && fi':
 		'if [[ "$DETECT_RELEASE_RESULT" != "success" || "$RELEASE_OWNER_RESULT" != "success" ]]; then',
 	'bun run typecheck': 'bun run typecheck',
+	'python3 --version && pwsh --version': 'python3 --version && pwsh --version',
+	'python3 -B tests/unit/ci/check-bun-pair.py':
+		'python3 -B tests/unit/ci/check-bun-pair.py',
+	'python3 -B tests/unit/ci/check-pinned-download.py':
+		'python3 -B tests/unit/ci/check-pinned-download.py',
 	'bun run scripts/check-vendored-surface-probe.ts':
 		'bun run scripts/check-vendored-surface-probe.ts',
 	'bunx biome ci .': 'bun run lint:ci',
