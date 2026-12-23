@@ -13,7 +13,7 @@ A field phase close (68/68 tasks completed, all gates green) wedged permanently 
 
 ## Verification
 
-- New unit tests pin all three refusal messages, including the multi-root breakdown and the byte-for-byte sums (tests/unit/tools/phase-complete-snapshot-identity.test.ts, describe `snapshot limit attribution (#4270)`). Each test fails on the unmodified source and passes with the change.
+- New unit tests pin all three refusal messages, including the multi-root breakdown and the byte-for-byte sums (tests/unit/tools/phase-complete-snapshot-identity.test.ts, describe `snapshot limit attribution (#4270)`). A preflight-report test (tests/unit/tools/phase-complete-preflight-report.test.ts) checks that the message reaches the gate `detail` untruncated. Each test fails on the unmodified source and passes with the change.
 - The two pre-existing snapshot-identity tests (identity sensitivity, symlink fail-closed) pass unchanged.
 - `bun run typecheck`, `bun run lint:ci`, `bun run check:invariants`, `bun run check:events`, `bun run check:registry-citations`, `bun run check:retention`, `bun run check:mock-cleanup` and `bun run check:test-file-cap` pass.
 
