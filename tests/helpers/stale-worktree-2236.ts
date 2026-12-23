@@ -96,7 +96,12 @@ export async function createStaleWorktreeFixture(
 ): Promise<Fixture> {
 	const root = canonicalMkdtemp(`coder-stale-wt-${label}-`);
 	const repo = path.join(root, 'repo');
-	const worktree = path.join(root, 'lane');
+	const worktree = path.join(
+		repo,
+		'.swarm-worktrees',
+		`session-${label}`,
+		'lane-1',
+	);
 	fs.mkdirSync(repo);
 	git(repo, ['init']);
 	git(repo, ['config', 'user.email', 'tests@example.com']);
@@ -112,6 +117,7 @@ export async function createStaleWorktreeFixture(
 	const callID = `call-${label}`;
 	const transitionId = `coder:${label}`;
 	const branch = `swarm-lane/session-${label}/lane-1`;
+	fs.mkdirSync(path.dirname(worktree), { recursive: true });
 	git(repo, ['worktree', 'add', '-b', branch, worktree]);
 
 	const context: BackgroundTaskChangeContext = {

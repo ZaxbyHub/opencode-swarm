@@ -61,7 +61,6 @@ const savedRunnerInternals = {
 	provisionWorktree: LeanTurboRunner._internals.provisionWorktree,
 	removeWorktree: LeanTurboRunner._internals.removeWorktree,
 	mergeLaneBranch: LeanTurboRunner._internals.mergeLaneBranch,
-	postMergeCleanup: LeanTurboRunner._internals.postMergeCleanup,
 	attemptMergeBackFromDirty:
 		LeanTurboRunner._internals.attemptMergeBackFromDirty,
 	startupOrphanRecovery: LeanTurboRunner._internals.startupOrphanRecovery,
@@ -224,7 +223,6 @@ function setupWorktreeMocks() {
 	const provisionCalls: unknown[] = [];
 	const removeCalls: unknown[] = [];
 	const mergeCalls: unknown[] = [];
-	const cleanupCalls: unknown[] = [];
 	const attemptMergeCalls: unknown[] = [];
 	const recoveryCalls: unknown[] = [];
 	const acquireCalls: unknown[] = [];
@@ -246,9 +244,6 @@ function setupWorktreeMocks() {
 	);
 	LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 		Promise.resolve({ merged: true, strategy: 'merge' }),
-	);
-	LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-		Promise.resolve({ cleaned: true }),
 	);
 	LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(() =>
 		Promise.resolve({
@@ -274,7 +269,6 @@ function setupWorktreeMocks() {
 		provisionCalls,
 		removeCalls,
 		mergeCalls,
-		cleanupCalls,
 		attemptMergeCalls,
 		recoveryCalls,
 		acquireCalls,
@@ -444,9 +438,6 @@ describe('AC-2: per-lane worktree creation — distinct worktree directories', (
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
 		);
@@ -494,9 +485,6 @@ describe('AC-3: .swarm/ state anchoring — primary root directory', () => {
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
 		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
 		);
@@ -541,9 +529,6 @@ describe('AC-3: .swarm/ state anchoring — primary root directory', () => {
 		);
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
-		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
 		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -590,7 +575,7 @@ describe('AC-3: .swarm/ state anchoring — primary root directory', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('AC-4: merge-back success after successful lane', () => {
-	test('mergeLaneBranch + removeWorktree + postMergeCleanup called in order for completed lane', async () => {
+	test('mergeLaneBranch is followed by one landed worktree removal for completed lane', async () => {
 		writeMinimalPlan(1);
 		writeScopeFiles({ '1.1': ['src/a.ts'] });
 
@@ -633,10 +618,6 @@ describe('AC-4: merge-back success after successful lane', () => {
 				cleaned: true,
 			});
 		});
-		LeanTurboRunner._internals.postMergeCleanup = mock(() => {
-			callOrder.push('cleanup');
-			return Promise.resolve({ cleaned: true });
-		});
 		LeanTurboRunner._internals.removeWorktree = mock(() => {
 			callOrder.push('remove');
 			return Promise.resolve({ success: true });
@@ -646,7 +627,7 @@ describe('AC-4: merge-back success after successful lane', () => {
 
 		restoreAllSeams();
 
-		expect(callOrder).toEqual(['merge', 'remove', 'cleanup']);
+		expect(callOrder).toEqual(['merge', 'remove']);
 	});
 
 	test('mergeLaneBranch called with correct primary directory and branch name', async () => {
@@ -718,9 +699,6 @@ describe('AC-4: merge-back success after successful lane', () => {
 		);
 		LeanTurboRunner._internals.mergeLaneBranch = mock(() =>
 			Promise.resolve({ merged: true, strategy: 'merge' }),
-		);
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
 		);
 		LeanTurboRunner._internals.removeWorktree = mock(() =>
 			Promise.resolve({ success: true }),
@@ -836,9 +814,6 @@ describe('AC-5: failed lane isolation', () => {
 		// Override mockSessionOps for this test
 		injectMockSessionOps(runner, selectiveFailingOps);
 
-		LeanTurboRunner._internals.postMergeCleanup = mock(() =>
-			Promise.resolve({ cleaned: true }),
-		);
 		LeanTurboRunner._internals.attemptMergeBackFromDirty = mock(() =>
 			Promise.resolve({
 				merged: true,
@@ -1550,62 +1525,6 @@ describe('DD-10: Windows file-lock retry — EBUSY/EPERM', () => {
 // DD-7: git clean -fd in cleanup — untracked files cleaned before merge-back
 
 describe('DD-7: git clean -fd in cleanup — untracked files cleaned', () => {
-	test('attemptMergeBackFromDirty calls autoCommitDirty then cleanUntrackedFiles then merge', async () => {
-		const callOrder: string[] = [];
-
-		// Mock both worktree git helpers and merge-back git calls.
-		worktreeModule._internals.bunSpawn = mock((args: string[]) => {
-			if (args[1] === 'add' && args[2] === '-A') {
-				callOrder.push('autoCommit:git-add');
-			} else if (args[1] === 'commit') {
-				callOrder.push('autoCommit:git-commit');
-			} else if (args[1] === 'clean' && args[2] === '-fd') {
-				callOrder.push('cleanUntracked:git-clean');
-			}
-			return {
-				exited: Promise.resolve(0),
-				exitCode: 0,
-				stdout: { text: () => Promise.resolve('') },
-				stderr: { text: () => Promise.resolve('') },
-			};
-		});
-		mergeBackModule._internals.bunSpawn = mock((args: string[]) => {
-			if (args[1] === 'merge') {
-				callOrder.push('merge:git-merge');
-			}
-			return {
-				exited: Promise.resolve(0),
-				exitCode: 0,
-				stdout: { text: () => Promise.resolve('') },
-				stderr: { text: () => Promise.resolve('') },
-			};
-		});
-
-		const result = await mergeBackModule.attemptMergeBackFromDirty(
-			path.join(tmpDir, '.swarm-worktrees', 'lane-1'),
-			'swarm-lane/session-1/lane-1',
-			tmpDir,
-			// #2508: lean keeps committed landing — matches runner.ts.
-			'merge',
-			{ commitLanding: true },
-		);
-
-		restoreAllSeams();
-
-		expect('merged' in result && result.merged).toBe(true);
-		// Pipeline order: add → commit → clean → merge
-		expect(callOrder).toContain('autoCommit:git-add');
-		expect(callOrder.indexOf('autoCommit:git-add')).toBeLessThan(
-			callOrder.indexOf('autoCommit:git-commit'),
-		);
-		expect(callOrder.indexOf('autoCommit:git-commit')).toBeLessThan(
-			callOrder.indexOf('cleanUntracked:git-clean'),
-		);
-		expect(callOrder.indexOf('cleanUntracked:git-clean')).toBeLessThan(
-			callOrder.indexOf('merge:git-merge'),
-		);
-	});
-
 	test('cleanUntrackedFiles calls git clean -fd via bunSpawn', async () => {
 		const gitArgs: string[][] = [];
 		worktreeModule._internals.bunSpawn = mock((args: string[]) => {
@@ -1712,7 +1631,7 @@ describe('FR-011: no dependency management in worktrees', () => {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 describe('end-to-end: full lane lifecycle with worktree isolation', () => {
-	test('startupOrphanRecovery → provision → dispatch → merge → remove → cleanup — complete pipeline', async () => {
+	test('startupOrphanRecovery → provision → dispatch → merge → landed worktree removal - complete pipeline', async () => {
 		writeMinimalPlan(1);
 		writeScopeFiles({ '1.1': ['src/a.ts'] });
 
@@ -1760,11 +1679,6 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 			});
 		});
 
-		LeanTurboRunner._internals.postMergeCleanup = mock(() => {
-			pipelineOrder.push('postMergeCleanup');
-			return Promise.resolve({ cleaned: true });
-		});
-
 		LeanTurboRunner._internals.removeWorktree = mock(() => {
 			pipelineOrder.push('removeWorktree');
 			return Promise.resolve({ success: true });
@@ -1782,7 +1696,6 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 		expect(pipelineOrder).toContain('provisionWorktree');
 		expect(pipelineOrder).toContain('releaseLocks');
 		expect(pipelineOrder).toContain('mergeBack');
-		expect(pipelineOrder).toContain('postMergeCleanup');
 		expect(pipelineOrder).toContain('removeWorktree');
 
 		// Locks should be acquired before provision
@@ -1793,10 +1706,14 @@ describe('end-to-end: full lane lifecycle with worktree isolation', () => {
 		expect(pipelineOrder.indexOf('releaseLocks')).toBeLessThan(
 			pipelineOrder.indexOf('mergeBack'),
 		);
-		// Remove should come before cleanup
-		expect(pipelineOrder.indexOf('removeWorktree')).toBeLessThan(
-			pipelineOrder.indexOf('postMergeCleanup'),
-		);
+		expect(pipelineOrder).toEqual([
+			'orphanRecovery',
+			'acquireLocks',
+			'provisionWorktree',
+			'releaseLocks',
+			'mergeBack',
+			'removeWorktree',
+		]);
 	});
 });
 
@@ -1872,8 +1789,8 @@ describe('end-to-end: failed lane preserves worktree without merge-back', () => 
 // #1657: recovery-record auto-clear on successful merge-back
 // ═══════════════════════════════════════════════════════════════════════════════
 
-describe('#1657: recovery record auto-clears on successful merge-back', () => {
-	test('a pre-existing recovery record for a lane is cleared after that lane merges back successfully', async () => {
+describe('#1657: recovery records keep their lane preserved', () => {
+	test('a pre-existing recovery record stops its lane from being reprovisioned', async () => {
 		writeMinimalPlan(1);
 		writeScopeFiles({ '1.1': ['src/a.ts'], '1.2': ['src/b.ts'] });
 
@@ -1882,7 +1799,7 @@ describe('#1657: recovery record auto-clears on successful merge-back', () => {
 			leanConfig: { worktree_isolation: true },
 		});
 		injectMockSessionOps(runner, mockSessionOps);
-		setupWorktreeMocks(); // merge-back succeeds for every completed lane
+		const mocks = setupWorktreeMocks();
 
 		// Pre-write a recovery record for lane-1, simulating a prior failed
 		// merge-back that was preserved. The lane id convention from
@@ -1899,13 +1816,19 @@ describe('#1657: recovery record auto-clears on successful merge-back', () => {
 		});
 		expect(listRecoveryRecords(tmpDir)).toHaveLength(1);
 
-		await runner.runPhase(1);
+		const result = await runner.runPhase(1);
 
 		restoreAllSeams();
 
-		// After a successful phase where lane-1 merged back cleanly, its
-		// recovery record must be auto-cleared (no accumulation).
-		expect(listRecoveryRecords(tmpDir)).toEqual([]);
+		const lane = result.lanes.find((l) => l.laneId === 'lane-1');
+		expect(lane?.status).toBe('failed');
+		expect(lane?.error).toContain(
+			'a recovery record still preserves this lane',
+		);
+		expect(mocks.provisionCalls).toHaveLength(result.lanes.length - 1);
+		expect(listRecoveryRecords(tmpDir)).toEqual([
+			expect.objectContaining({ laneId: 'lane-1', status: 'conflict' }),
+		]);
 	});
 
 	test('a recovery record with no matching successful lane is preserved', async () => {

@@ -18,8 +18,10 @@
  *
  * This module writes a durable record under `.swarm/recovery/` on every
  * merge-back failure, lets `cleanupOrphanedBranches` EXEMPT recovery branches
- * (fail-safe on read error), and lets `/swarm status` surface them. Records are
- * auto-cleared when the lane later merges back successfully (no accumulation).
+ * (fail-safe on read error), and lets `/swarm status` surface them. While a
+ * record exists (or any record is unreadable) the runner does not reprovision
+ * the lane. Only landed-cleanup debt is retried and cleared by code; other
+ * records are removed by the operator after recovering the lane's work.
  *
  * Records live ONLY under `.swarm/recovery/` (AGENTS.md invariant 4 — `.swarm/`
  * containment). They are intentionally NOT part of the plan ledger or
@@ -57,6 +59,7 @@ export interface RecoveryRecord {
 }
 
 const RECOVERY_DIR_NAME = 'recovery';
+export const LANDED_CLEANUP_PENDING_PREFIX = 'LANDED_CLEANUP_PENDING:';
 
 interface RecoveryReadResult {
 	records: RecoveryRecord[];

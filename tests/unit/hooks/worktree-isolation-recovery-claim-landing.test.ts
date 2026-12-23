@@ -9,7 +9,7 @@
  * preserved before provenance/onBeforeMerge.
  *
  * #3577 (PRR-001/PRR-002): the unstaged leg drives the REAL worktree cleanup
- * (removeWorktree + postMergeCleanup delegated to their real implementations
+ * (removeLandedWorktree delegated to its real implementation
  * against a REAL registered `git worktree`) with the PRODUCTION lane branch
  * identity, and asserts the settlement terminal — finalize (not release) —
  * plus the retained production branch. The committed/refusal legs keep the
@@ -150,6 +150,7 @@ const installClaimSeams = (
 		release: _wti.releaseWorktreeRecoveryClaim,
 		finalize: _wti.finalizeWorktreeRecoveryAuthority,
 		remove: _wti.removeWorktree,
+		removeLanded: _wti.removeLandedWorktree,
 		postMergeCleanup: _wti.postMergeCleanup,
 		attemptDirty: _wti.attemptMergeBackFromDirty,
 		recover: _wti.recoverMergeBackFromImmutableCoordinates,
@@ -176,6 +177,12 @@ const installClaimSeams = (
 				...args,
 			) as never;
 		}) as never;
+		_wti.removeLandedWorktree = (async (...args: unknown[]) => {
+			counters.remove += 1;
+			return (originals.removeLanded as (...a: unknown[]) => unknown)(
+				...args,
+			) as never;
+		}) as never;
 		_wti.postMergeCleanup = (async (...args: unknown[]) => {
 			counters.postMerge += 1;
 			return (originals.postMergeCleanup as (...a: unknown[]) => unknown)(
@@ -186,6 +193,7 @@ const installClaimSeams = (
 		_wti.removeWorktree = (async () => ({
 			success: true,
 		})) as never;
+		_wti.removeLandedWorktree = (async () => ({})) as never;
 		_wti.postMergeCleanup = (async () => ({
 			cleaned: true,
 		})) as never;
@@ -212,6 +220,7 @@ const installClaimSeams = (
 				releaseWorktreeRecoveryClaim: originals.release,
 				finalizeWorktreeRecoveryAuthority: originals.finalize,
 				removeWorktree: originals.remove,
+				removeLandedWorktree: originals.removeLanded,
 				postMergeCleanup: originals.postMergeCleanup,
 				attemptMergeBackFromDirty: originals.attemptDirty,
 				recoverMergeBackFromImmutableCoordinates: originals.recover,
@@ -235,7 +244,13 @@ describe('recovery-claim landing shape', () => {
 			'claim-landing-unstaged-',
 			PRODUCTION_LANE_BRANCH,
 		);
-		const worktreePath = path.join(fx.root, 'wt-lane');
+		const worktreePath = path.join(
+			fx.primary,
+			'.swarm-worktrees',
+			'parent-1',
+			'task-1',
+		);
+		fs.mkdirSync(path.dirname(worktreePath), { recursive: true });
 		await git(fx.primary, 'worktree', 'add', worktreePath, fx.laneBranch);
 		const seams = installClaimSeams(fx, 'call-unstaged', {
 			realCleanup: true,

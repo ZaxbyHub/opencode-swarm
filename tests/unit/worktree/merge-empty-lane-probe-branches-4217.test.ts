@@ -263,6 +263,34 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 		const base = git(f.root, 'rev-parse', 'HEAD');
 		git(f.root, 'worktree', 'remove', f.worktreePath);
 		git(f.root, 'branch', '-D', f.branchName);
+		const branchRef = `refs/heads/${f.branchName}`;
+		let absenceProofs = 0;
+		_internals.bunSpawn = ((cmd: string[], opts: never) => {
+			const args = cmd.slice(1);
+			if (
+				argvIs(args, [
+					'rev-parse',
+					'--verify',
+					'--quiet',
+					`${branchRef}^{commit}`,
+				])
+			) {
+				return {
+					exited: Promise.resolve(128),
+					stdout: new Response('').body,
+					stderr: new Response('fatal: Needed a single revision').body,
+				};
+			}
+			if (argvIs(args, ['show-ref', '--verify', '--quiet', branchRef])) {
+				absenceProofs += 1;
+				return {
+					exited: Promise.resolve(1),
+					stdout: new Response('').body,
+					stderr: new Response('').body,
+				};
+			}
+			return realBunSpawn(cmd as never, opts);
+		}) as typeof _internals.bunSpawn;
 
 		const landed = await reconcileLandedMerge(
 			f.root,
@@ -273,6 +301,49 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 		);
 
 		expect(landed).toEqual({ landed: true, method: 'ancestry' });
+		expect(absenceProofs).toBeGreaterThan(0);
+	});
+
+	test('an existing lane ref that cannot peel to a commit is refused without a lane worktree', async () => {
+		const f = emptyLane('tip-non-commit');
+		const base = git(f.root, 'rev-parse', 'HEAD');
+		git(f.root, 'worktree', 'remove', f.worktreePath);
+		const branchRef = `refs/heads/${f.branchName}`;
+		let commitPeelProbes = 0;
+		let existingRefProofs = 0;
+		_internals.bunSpawn = ((cmd: string[], opts: never) => {
+			const args = cmd.slice(1);
+			if (
+				argvIs(args, [
+					'rev-parse',
+					'--verify',
+					'--quiet',
+					`${branchRef}^{commit}`,
+				])
+			) {
+				commitPeelProbes += 1;
+				return {
+					exited: Promise.resolve(128),
+					stdout: new Response('').body,
+					stderr: new Response('fatal: Needed a single revision').body,
+				};
+			}
+			if (argvIs(args, ['show-ref', '--verify', '--quiet', branchRef])) {
+				existingRefProofs += 1;
+			}
+			return realBunSpawn(cmd as never, opts);
+		}) as typeof _internals.bunSpawn;
+
+		const landed = await reconcileLandedMerge(
+			f.root,
+			provenance(f, base, base),
+			{ laneWorktreePath: f.worktreePath },
+		);
+
+		expect(commitPeelProbes).toBeGreaterThan(0);
+		expect(existingRefProofs).toBeGreaterThan(0);
+		expect(landed).toMatchObject({ landed: false });
+		expect(JSON.stringify(landed)).toContain('could not read lane branch');
 	});
 
 	test('a failed lane branch read is refused with the probe-error hint', async () => {
@@ -283,7 +354,7 @@ describe('#4217 empty-lane landing check: lane branch tip and target', () => {
 				'rev-parse',
 				'--verify',
 				'--quiet',
-				`refs/heads/${f.branchName}`,
+				`refs/heads/${f.branchName}^{commit}`,
 			]),
 		);
 

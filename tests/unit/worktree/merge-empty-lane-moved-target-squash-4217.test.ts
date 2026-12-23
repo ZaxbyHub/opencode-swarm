@@ -67,7 +67,6 @@ describe('#4217 empty lane after the target moved on', () => {
 				label: 'moved-staged',
 				trustedBase: true,
 			});
-			const base = git(f.root, 'rev-parse', 'HEAD');
 			const moved = moveTarget(f);
 			leaveStagedWork(f);
 
@@ -75,21 +74,14 @@ describe('#4217 empty lane after the target moved on', () => {
 
 			expect(fs.existsSync(f.worktreePath)).toBe(true);
 			expect(result.outcome).toBe('failed');
-			expect(messageOf(result)).toContain(CODE);
-			expect(provenance?.sourceHead).toBe(base);
-			expect(provenance?.targetHeadBefore).toBe(moved);
-			if (!provenance) throw new Error('provenance was not recorded');
-
-			const landed = await reconcileLandedMerge(f.root, provenance, {
-				laneWorktreePath: f.worktreePath,
-			});
-			expect(landed.landed).toBe(false);
-			expect(landed.landed ? '' : landed.error).toContain(
-				'holds uncommitted tracked or staged changes',
-			);
+			expect(result.stage).toBe('cleanup');
+			expect(messageOf(result)).toContain('Auto-commit failed');
+			// The fail-closed preflight returns before merge provenance exists.
+			expect(provenance).toBeUndefined();
 			expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe(
 				'result.txt',
 			);
+			expect(git(f.root, 'rev-parse', 'HEAD')).toBe(moved);
 		},
 		MERGE_BACK_TIMEOUT_MS,
 	);
@@ -137,11 +129,12 @@ describe('#4217 empty lane on the default merge landing (squash-unstaged)', () =
 			const { result } = await mergeBack4217(f, { commitLanding: false });
 
 			expect(fs.existsSync(f.worktreePath)).toBe(true);
-			expect(result.outcome).toBe('failed');
-			expect(messageOf(result)).toContain(CODE);
-			expect(messageOf(result)).toContain(
-				'holds uncommitted tracked or staged changes',
+			expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe(
+				'result.txt',
 			);
+			expect(result.outcome).toBe('failed');
+			expect(result.stage).toBe('cleanup');
+			expect(messageOf(result)).toContain('Auto-commit failed');
 		},
 		MERGE_BACK_TIMEOUT_MS,
 	);

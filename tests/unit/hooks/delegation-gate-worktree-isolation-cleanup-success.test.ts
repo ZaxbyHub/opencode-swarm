@@ -183,158 +183,7 @@ describe('FR-001a SC-001: cleanupStandardWorktreeForCallId — success path', ()
 
 // ─── Integration: finishStandardWorktreeDispatch unconditional cleanup ──────────
 
-describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merge', () => {
-	let tempDir: string;
-	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
-	let originalRemoveWorktree: typeof _internals.removeWorktree;
-	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
-
-	beforeEach(() => {
-		resetStandardWorktreeIsolationState();
-		resetSwarmState();
-		tempDir = makeTempProject('finish-std-');
-		ensureAgentSession('test-session');
-		originalAttemptMergeBackFromDirty = _internals.attemptMergeBackFromDirty;
-		originalRemoveWorktree = _internals.removeWorktree;
-		originalPostMergeCleanup = _internals.postMergeCleanup;
-	});
-
-	afterEach(async () => {
-		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
-		_internals.removeWorktree = originalRemoveWorktree;
-		_internals.postMergeCleanup = originalPostMergeCleanup;
-		resetStandardWorktreeIsolationState();
-		resetSwarmState();
-		try {
-			await fs.promises.rm(tempDir, { recursive: true, force: true });
-		} catch {
-			// best-effort
-		}
-	});
-
-	it('F-C004: partial merge preserves the worktree and branch for recovery', async () => {
-		const callID = 'call-finish-partial';
-		const worktreePath = path.join(tempDir, 'wt-partial');
-		const branchName = 'swarm-lane/test-session/lane-0';
-		const dispatch = makeMockDispatch(callID, worktreePath, branchName);
-
-		standardWorktreeByCallID.set(callID, dispatch);
-		awaitingMergeByCallID.set(callID, {
-			callID,
-			parentSessionID: 'test-session',
-			taskId: '1.1',
-			planTaskId: '1.1',
-			branch: branchName,
-			worktreePath,
-			mergeStrategy: 'merge',
-			queuedAt: Date.now(),
-		});
-		// Production moves the dispatch to awaiting-merge before merge-back.
-		standardWorktreeByCallID.delete(callID);
-
-		const removeCalls: Array<{ worktreePath: string; projectRoot: string }> =
-			[];
-		const cleanupCalls: Array<{ directory: string; branchName: string }> = [];
-
-		_internals.removeWorktree = mock(
-			async (wtPath: string, projectRoot: string) => {
-				removeCalls.push({ worktreePath: wtPath, projectRoot });
-				return { success: true };
-			},
-		);
-
-		_internals.postMergeCleanup = mock(
-			async (directory: string, branch: string) => {
-				cleanupCalls.push({ directory, branchName: branch });
-				return { cleaned: true };
-			},
-		);
-
-		// Simulate partial merge result
-		_internals.attemptMergeBackFromDirty = mock(async () => ({
-			partial: true,
-			stage: 'merge',
-			autoCommitted: true,
-			cleaned: false,
-			message: 'Merge conflict in src/index.ts',
-		}));
-
-		// Import finishStandardWorktreeDispatch after mocks are set
-		const { finishStandardWorktreeDispatch } = await import(
-			'../../../src/hooks/delegation-gate/worktree-isolation'
-		);
-
-		await finishStandardWorktreeDispatch(tempDir, dispatch, undefined, callID);
-
-		// F-C004: a conflict can retain uncommitted state; do not force-remove it.
-		expect(removeCalls).toHaveLength(0);
-		expect(cleanupCalls).toHaveLength(0);
-
-		// Maps should be cleared
-		expect(standardWorktreeByCallID.has(callID)).toBe(false);
-		expect(awaitingMergeByCallID.has(callID)).toBe(false);
-	});
-
-	it('F-C004: cleanup-stage failure preserves the worktree and branch for recovery', async () => {
-		const callID = 'call-finish-failed';
-		const worktreePath = path.join(tempDir, 'wt-failed');
-		const branchName = 'swarm-lane/test-session/lane-1';
-		const dispatch = makeMockDispatch(callID, worktreePath, branchName);
-
-		standardWorktreeByCallID.set(callID, dispatch);
-		awaitingMergeByCallID.set(callID, {
-			callID,
-			parentSessionID: 'test-session',
-			taskId: '1.1',
-			planTaskId: '1.1',
-			branch: branchName,
-			worktreePath,
-			mergeStrategy: 'merge',
-			queuedAt: Date.now(),
-		});
-		// Production moves the dispatch to awaiting-merge before merge-back.
-		standardWorktreeByCallID.delete(callID);
-
-		const removeCalls: Array<{ worktreePath: string; projectRoot: string }> =
-			[];
-		const cleanupCalls: Array<{ directory: string; branchName: string }> = [];
-
-		_internals.removeWorktree = mock(
-			async (wtPath: string, projectRoot: string) => {
-				removeCalls.push({ worktreePath: wtPath, projectRoot });
-				return { success: true };
-			},
-		);
-
-		_internals.postMergeCleanup = mock(
-			async (directory: string, branch: string) => {
-				cleanupCalls.push({ directory, branchName: branch });
-				return { cleaned: true };
-			},
-		);
-
-		// Simulate failed merge result
-		_internals.attemptMergeBackFromDirty = mock(async () => ({
-			failed: true,
-			stage: 'cleanup',
-			message: 'Auto-commit and clean both failed',
-		}));
-
-		const { finishStandardWorktreeDispatch } = await import(
-			'../../../src/hooks/delegation-gate/worktree-isolation'
-		);
-
-		await finishStandardWorktreeDispatch(tempDir, dispatch, undefined, callID);
-
-		// F-C004: cleanup-stage failure may retain dirty work; do not force-remove it.
-		expect(removeCalls).toHaveLength(0);
-		expect(cleanupCalls).toHaveLength(0);
-
-		// Maps should be cleared
-		expect(standardWorktreeByCallID.has(callID)).toBe(false);
-		expect(awaitingMergeByCallID.has(callID)).toBe(false);
-	});
-});
+// Partial and failed merge recovery cases live in the focused sibling test.
 
 // ─── Production-shape tests ────────────────────────────────────────────────────
 // These model the REAL production sequence from delegation-gate.ts:1734-1757:
@@ -347,6 +196,9 @@ describe('FR-001a: finishStandardWorktreeDispatch cleanup on partial/failed merg
 describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (production shape)', () => {
 	let tempDir: string;
 	let originalRemoveWorktree: typeof _internals.removeWorktree;
+	let originalRemoveLandedWorktree: typeof _internals.removeLandedWorktree;
+	let originalVerifyLaneWorktreeForLanding: typeof _internals.verifyLaneWorktreeForLanding;
+	let originalFindSupersedingLaneDispatch: typeof _internals.findSupersedingLaneDispatch;
 	let originalPostMergeCleanup: typeof _internals.postMergeCleanup;
 	let originalAttemptMergeBackFromDirty: typeof _internals.attemptMergeBackFromDirty;
 	let originalPreserveDirtyWorktreeForCallId: typeof _internals.preserveDirtyWorktreeForCallId;
@@ -357,6 +209,20 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		tempDir = makeTempProject('prod-shape-');
 		ensureAgentSession('test-session');
 		originalRemoveWorktree = _internals.removeWorktree;
+		originalRemoveLandedWorktree = _internals.removeLandedWorktree;
+		originalVerifyLaneWorktreeForLanding =
+			_internals.verifyLaneWorktreeForLanding;
+		originalFindSupersedingLaneDispatch =
+			_internals.findSupersedingLaneDispatch;
+		// These synthetic lanes have no durable owner records. Isolate the
+		// awaiting-merge routing checks from the re-provisioning guard.
+		_internals.findSupersedingLaneDispatch = () => undefined;
+		// This suite uses a synthetic dispatch without a Git worktree. Model a
+		// clean landed checkout so it can test awaiting-merge map routing.
+		_internals.verifyLaneWorktreeForLanding = async () => ({
+			safe: true,
+			laneHead: '0'.repeat(40),
+		});
 		originalPostMergeCleanup = _internals.postMergeCleanup;
 		originalAttemptMergeBackFromDirty = _internals.attemptMergeBackFromDirty;
 		originalPreserveDirtyWorktreeForCallId =
@@ -365,6 +231,11 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 
 	afterEach(async () => {
 		_internals.removeWorktree = originalRemoveWorktree;
+		_internals.removeLandedWorktree = originalRemoveLandedWorktree;
+		_internals.verifyLaneWorktreeForLanding =
+			originalVerifyLaneWorktreeForLanding;
+		_internals.findSupersedingLaneDispatch =
+			originalFindSupersedingLaneDispatch;
 		_internals.postMergeCleanup = originalPostMergeCleanup;
 		_internals.attemptMergeBackFromDirty = originalAttemptMergeBackFromDirty;
 		_internals.preserveDirtyWorktreeForCallId =
@@ -466,7 +337,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 			[];
 		const cleanupCalls: Array<{ directory: string; branchName: string }> = [];
 
-		_internals.removeWorktree = mock(
+		_internals.removeLandedWorktree = mock(
 			async (wtPath: string, projectRoot: string) => {
 				removeCalls.push({ worktreePath: wtPath, projectRoot });
 				return { success: true };
@@ -495,8 +366,7 @@ describe('FR-001a: cleanupStandardWorktreeForCallId — awaiting-merge state (pr
 		expect(removeCalls).toHaveLength(1);
 		expect(removeCalls[0].worktreePath).toBe(worktreePath);
 
-		expect(cleanupCalls).toHaveLength(1);
-		expect(cleanupCalls[0].branchName).toBe(branchName);
+		expect(cleanupCalls).toHaveLength(0);
 
 		// Both maps should be cleared
 		expect(standardWorktreeByCallID.has(callID)).toBe(false);

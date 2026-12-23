@@ -59,13 +59,12 @@ describe('#4217 follow-up — regression: empty merge/rebase lane force-removed 
 				expect(git(f.worktreePath, 'diff', '--cached', '--name-only')).toBe(
 					'result.txt',
 				);
-				expect(result).toMatchObject({ outcome: 'failed', stage: 'merge' });
+				expect(result).toMatchObject({ outcome: 'failed', stage: 'cleanup' });
 				const message = 'message' in result ? String(result.message) : '';
-				expect(message).toContain(UNMERGED_WORK_CODE);
-				expect(message).toContain(f.worktreePath);
-				expect(message).toContain('uncommitted tracked or staged changes');
-				// Provenance was recorded before the refusal (resume needs it).
-				expect(provenance?.sourceHead).toBe(base);
+				expect(message).toContain('Auto-commit failed');
+				// Fail-closed preflight runs before a merge is attempted, so no
+				// provenance is published for this refused lane.
+				expect(provenance).toBeUndefined();
 				expect(git(f.root, 'rev-parse', 'HEAD')).toBe(base);
 			},
 			MERGE_BACK_TIMEOUT_MS,
