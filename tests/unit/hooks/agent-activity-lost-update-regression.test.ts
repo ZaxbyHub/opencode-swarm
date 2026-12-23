@@ -20,12 +20,11 @@
  * The guard NARROWS the race; it does not close it. These tests inject the
  * concurrent write through the `_internals.stat` DI seam (same pattern as
  * swarm-artifact-cache tests) at the flush's SECOND stat call, which is always
- * INSIDE the guarded window. They do not model the field incident's timing,
- * and they cannot exercise the residual window: a write that lands after the
- * final stamp (atomicWriteFile's setImmediate yield, temp write, fsync,
- * rename) is still overwritten, and a same-size rewrite within one filesystem
- * timestamp tick is invisible to the mtime/ctime/size stamp. A follow-up
- * issue tracks the residual window. Because of that tick limit, every
+ * INSIDE the guarded window. The flush-hardening tests exercise the later
+ * pre-rename guard for edits during the writer's yield or temp-file sync.
+ * An external process can still write between that final check and rename,
+ * and a same-size rewrite within one filesystem timestamp tick can evade the
+ * mtime/ctime/size stamp. Because of that tick limit, every
  * injected write here changes the file's length, so a coarse-timestamp
  * filesystem still sees a new stamp.
  *
