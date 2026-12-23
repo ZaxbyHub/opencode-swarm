@@ -45,6 +45,9 @@ class Pair(unittest.TestCase):
         for file in [*cls.units, 'tests/smoke/demo.test.ts']:
             (root / file).parent.mkdir(parents=True, exist_ok=True)
             (root / file).write_text("import {test} from 'bun:test'; test('check',()=>{});")
+        (root / cls.units[0]).write_text(
+            "import {test,expect} from 'bun:test'; console.error('x'.repeat(80000)+'TAIL_CANARY');"
+            "test('check',()=>expect(1).toBe(1));")
         for directory in ['src', 'tests/adversarial', 'tests/architect', 'tests/cli', 'tests/tools', 'tests/helpers']:
             (root / directory).mkdir()
         run('git', 'init', '-q')
@@ -455,6 +458,51 @@ class Pair(unittest.TestCase):
             self.data.extend([files, identities])
             indices.extend([shard+5]*2)
         self.assertEqual(self.check(0, indices)['direct'], len(self.units))
+        name = 'unit-shard-1-0.json'
+        raw = self.data[6][name]
+        side = self.data[7][name+'.identity']
+        self.assertNotIn(b'TAIL_CANARY', raw + side)
+        prefix = json.loads(raw)['results'][0]['stderr']
+        self.assertEqual(len(prefix.encode()), 65536)
+        self.assertNotIn('Ran 1 test', prefix)
+        proof = json.loads(side)['payload']['terminal']
+        self.assertGreater(proof['bytes'], 80000)
+        lines = proof['lines']
+        self.assertIn('1 pass\n', lines)
+        self.assertIn('Ran 1 test across 1 file.', lines)
+
+        def reject(terminal=proof, stderr=prefix, rebind=True, **changes):
+            report = json.loads(raw)
+            row = report['results'][0]
+            row.update(stderr=stderr, **changes)
+            if rebind:
+                row['nativeTerminalSha256'] = sha(compact([stderr, terminal['bytes'], terminal['lines']]))
+            diagnostic = compact(report)
+            payload = json.loads(side)['payload']
+            payload.update(terminal=terminal, reportSha256=sha(diagnostic))
+            self.data[6][name] = diagnostic
+            self.data[7][name+'.identity'] = compact(dict(payload=payload, sha256=sha(compact(payload))))
+            self.check(1, indices)
+
+        # Same count, different capture; recomputing the envelope is insufficient.
+        other = json.loads(self.data[7]['unit-shard-1-1.json.identity'])['payload']
+        self.assertEqual(other['counts'], json.loads(side)['payload']['counts'])
+        reject(other['terminal'], rebind=False)
+        reject(dict(proof, bytes=proof['bytes'] + 1), rebind=False)
+        reject(stderr='y' + prefix[1:], rebind=False)
+        reject(stderr='short', stdout=lines)
+        reject(stderr=('x' * (65535 - len(lines))) + '\n' + lines.replace('1 pass', '9 pass'))
+        reject(attempts=[])
+        reject(dict(proof, bytes=65536))
+        reject(dict(proof, bytes=True))
+        reject(dict(proof, bytes=65537))  # too few omitted bytes to contain the footer
+        for invalid in ['', lines.split('Ran')[0], lines + '\nextra', ' ' * 257 + lines,
+                        lines.replace('1 pass', '01 pass'), lines.replace('1 pass', '2 pass'),
+                        lines.replace('0 fail', '1 fail'), lines.replace('1 file', '2 files'),
+                        lines.split('[')[0] + '[free text]']:
+            with self.subTest(invalid=invalid):
+                reject(dict(proof, lines=invalid))
+        self.data[6][name], self.data[7][name+'.identity'] = raw, side
         self.data[6]['unit-shard-1-expected-files.txt'] = b'other\n'
         self.check(1, indices)
 
@@ -468,6 +516,9 @@ class Pair(unittest.TestCase):
     def test_bounded_report_needs_terminal_proof(self):
         report = json.loads(self.report)
         report['results'][0]['stderr'] = 'no terminal summary'
+        proof = json.loads(self.side)['payload']['terminal']
+        row = report['results'][0]
+        row['nativeTerminalSha256'] = sha(compact([row['stderr'], proof['bytes'], proof['lines']]))
         raw = compact(report)
         self.side_change(reportSha256=sha(raw))
         self.data[2]['integration-0.json'] = raw

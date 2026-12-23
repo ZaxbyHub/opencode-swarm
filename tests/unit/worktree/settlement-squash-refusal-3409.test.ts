@@ -286,16 +286,17 @@ describe('restore failure branches surface the failing operation #3409', () => {
 	// The snapshot is fail-closed: if the pre-merge state cannot be recorded the
 	// squash must not run at all, so nothing is staged, merged or overwritten.
 	test.each([
-		['index listing', steps['index listing'], 1, '', 'injected index failure'],
-		['hash-object', steps['hash-object'], 1, '', 'injected hash failure'],
+		['index listing', 'index listing', steps['index listing'], 1, '', 'injected index failure'],
+		['hash-object: injected failure', 'hash-object', steps['hash-object'], 1, '', 'injected hash failure'],
 		[
+			'hash-object: unexpected output length',
 			'hash-object',
 			steps['hash-object'],
 			0,
 			'a\nb\n',
 			'unexpected output length',
 		],
-	] as const)('snapshot %s failure refuses the squash and touches nothing', async (operation, matches, code, out, detail) => {
+	] as const)('snapshot %s failure refuses the squash and touches nothing', async (_label, operation, matches, code, out, detail) => {
 		const { root, branch } = conflicted();
 		fs.writeFileSync(path.join(root, 'base.txt'), 'user base\n');
 		let squashRan = false;

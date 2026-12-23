@@ -206,9 +206,32 @@ def report(raw, name, p, path):
             <= timestamp(p['endedAt']) <= timestamp(r['endedAt']), 'retry or lifecycle')
     for stream in (row['stdout'], row['stderr']):
         require(len(stream.encode()) <= 65536 and '[TRUNCATED]' not in stream, 'bounded output')
-    text = re.sub(r'\x1b\[[0-9;]*m', '', row['stderr']).replace('\r\n', '\n').rstrip()
-    match = re.search(r'(?m)^ *(\d+) pass\n(?: *(\d+) skip\n)?(?: *(\d+) todo\n)? *0 fail\n'
-                      r'(?: *\d+ expect\(\) calls?\n)? *Ran (\d+) tests? across 1 file\. \[[^\n]+\]\Z', text)
+    proof = p['terminal']
+    require(set(proof) == {'bytes', 'lines'}, 'terminal schema')
+    size, lines = proof['bytes'], proof['lines']
+    require(type(size) is int and 0 < size <= 2**53-1 and isinstance(lines, str)
+            and 0 < len(lines) <= min(size, 256), 'terminal bounds')
+    equal(row['nativeTerminalSha256'], sha(encode([row['stderr'], size, lines])), 'terminal binding')
+    match = re.fullmatch(r' {0,12}(0|[1-9][0-9]{0,9}) pass\n(?: {0,12}([1-9][0-9]{0,9}) skip\n)?'
+                         r'(?: {0,12}([1-9][0-9]{0,9}) todo\n)? {0,12}0 fail\n'
+                         r'(?: {0,12}[1-9][0-9]{0,9} expect\(\) calls?\n)?'
+                         r'Ran ([1-9][0-9]{0,9}) tests? across 1 file\. \[[0-9]{1,10}(?:\.[0-9]{1,6})?(?:ms|s)\]', lines)
+    text = re.sub(r'\x1b\[[0-9;]*m', '', row['stderr']).replace('\r\n', '\n')
+    if size <= 65536:
+        require(('\n' + text.removesuffix('\n')).endswith('\n' + lines), 'terminal mismatch')
+    else:
+        # A detached footer cannot rescue a short diagnostic or override a
+        # conflicting visible summary, even if the envelope was rehashed.
+        require(len(row['stderr'].encode()) == 65536, 'short stderr prefix')
+        visible = re.search(r'(?m)^ *(?:[0-9]+ (?:pass|skip|todo|fail)\b|Ran [0-9]+ tests? across )', text)
+        if visible:
+            require((lines + '\n').startswith(text[visible.start():]), 'conflicting stderr prefix')
+        # Normalization only removes bytes. Any portion that cannot fit
+        # beyond the cap must already be visible at a line boundary.
+        minimum = len(lines) - (size - 65536)
+        if minimum > 0:
+            require(any(text.endswith('\n' + lines[:i]) for i in range(minimum, len(lines) + 1)),
+                    'impossible stderr overlap')
     if match is None:
         raise ValueError('missing native terminal counts')
     equal(list(map(int, match.groups('0'))), [p['counts'][k] for k in ('passed', 'skipped', 'todo', 'total')], 'terminal')
@@ -241,7 +264,7 @@ def native(m, job, members, full, selected, specs):
                     'platform arch bunVersion bunRevision junitSha256 repository event sha workflow workflowSha '
                     'run attempt job counts rows lossless blockers end').split())
         if validation:
-            keys.update(('reportSha256', 'retry'))
+            keys.update(('reportSha256', 'retry', 'terminal'))
         require(set(p) == keys, 'sidecar schema')
         require(raw == encode(dict(payload=p, sha256=sha(encode(p)))), 'sidecar digest')
         fields(p, **{k: m[k] for k in ('checkout', 'tree', 'repository', 'event', 'bunVersion', 'bunRevision')},

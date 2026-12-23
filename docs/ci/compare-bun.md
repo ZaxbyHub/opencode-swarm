@@ -30,6 +30,16 @@ completeness, uniqueness, runtime, checkout tree or job/upload bindings. Require
 those separately; the stream digest is not authentication.
 The comparator cannot repair existing incomplete artifacts or quarantines.
 
+Native unit and integration sidecars require `terminal`: the drained stderr
+byte count (`bytes`) and the actual final Bun summary (`lines`, at most 256
+ASCII characters after SGR and CRLF normalization). The diagnostic row commits
+`nativeTerminalSha256` over compact UTF-8 JSON `[stderr, bytes, lines]`; the
+sidecar still hashes the complete report. No raw tail is uploaded. The verifier
+requires agreement with visible stderr and JUnit cases. Only a full 65,536-byte
+prefix with observed overflow can lack the footer. Missing proof, older reports
+and retries are not eligible. These digests bind the two artifacts; they do not
+authenticate an untrusted producer.
+
 ## Manifest v1
 
 `tests/unit/ci/check-bun-pair.py` constructs executable examples. Fields:

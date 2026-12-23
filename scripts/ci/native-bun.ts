@@ -8,15 +8,33 @@ import { parseBunCounts } from './windows-container/suite-receipts';
 
 const digest = (data: string | Buffer) => createHash('sha256').update(data).digest('hex');
 
+// Match only Bun's single-file count block, never arbitrary bracketed text.
+const count = '[1-9][0-9]{0,9}';
+const terminalBlock = new RegExp(
+	`(?:^|\\n)( {0,12}(?:0|${count}) pass\\n(?: {0,12}${count} skip\\n)?` +
+	`(?: {0,12}${count} todo\\n)? {0,12}0 fail\\n(?: {0,12}${count} expect\\(\\) calls?\\n)?` +
+	`Ran ${count} tests? across 1 file\\. \\[[0-9]{1,10}(?:\\.[0-9]{1,6})?(?:ms|s)\\])\\n?$`,
+);
+
 // The diagnostic reader keeps a bounded prefix. Independently retain only the
 // terminal tail, never publish it and never substitute stdout for Bun stderr.
 function terminal() {
 	let tail = Buffer.alloc(0);
+	let bytes = 0;
 	return {
 		push(chunk: Uint8Array) {
+			bytes += chunk.byteLength;
 			tail = Buffer.concat([tail, chunk.subarray(-4096)]).subarray(-4096);
 		},
 		counts: () => parseBunCounts(tail.toString('utf8')),
+		proof() {
+			// Drop a potentially partial first line. Only SGR and CRLF may
+			// disappear; never persist surrounding logs, paths or free text.
+			const text = tail.toString('utf8').replaceAll(/\x1b\[[0-9;]*m/g, '').replaceAll('\r\n', '\n');
+			const footer = terminalBlock.exec(text);
+			if (!footer || footer[1].length > 256 || (bytes > tail.length && !footer[0].startsWith('\n'))) return undefined;
+			return { bytes, lines: footer[1] };
+		},
 	};
 }
 
@@ -24,6 +42,7 @@ type Execution = {
 	owner: string; surface: string; files: string[]; argv: string[]; cwd: string;
 	startedAt: string; endedAt: string; exitCode: number; signal: null;
 	reportSha256?: string; retry?: boolean;
+	terminal?: { bytes: number; lines: string };
 };
 
 async function publish(name: string, xmlPath: string, stream: ReturnType<typeof terminal>, execution: Execution) {
@@ -75,7 +94,13 @@ export async function captureValidation(options: ValidationOptions, validate: ty
 	const dir = await mkdtemp(join(tmpdir(), 'swarm-native-'));
 	try {
 		const stream = terminal();
-		const report = await validate({ ...options, bunJUnitDir: dir, onStderr: stream.push });
+		const report = await validate({
+			...options, bunJUnitDir: dir, onStderr: stream.push,
+			nativeTerminalDigest(stderr) {
+				const proof = stream.proof();
+				return proof && digest(JSON.stringify([stderr, proof.bytes, proof.lines]));
+			},
+		});
 		if (report.status !== 'passed' && report.status !== 'no_op') return report;
 		const [row] = report.results;
 		if (!report.reportPath || report.results.length !== 1 || row.surface !== surface || row.kind !== 'test' ||
@@ -85,6 +110,10 @@ export async function captureValidation(options: ValidationOptions, validate: ty
 		const owner = relative(report.root, row.file).split(sep).join('/');
 		if (owner !== options.testFiles[0].replace(/^\.\//, '') || owner.includes('\\') || owner.startsWith('../') || isAbsolute(owner)) {
 			throw new Error('Unexpected native file');
+		}
+		const proof = stream.proof();
+		if (!proof || row.nativeTerminalSha256 !== digest(JSON.stringify([row.stderr, proof.bytes, proof.lines]))) {
+			throw new Error('Missing native terminal proof');
 		}
 		const raw = await readFile(report.reportPath);
 		const saved = JSON.parse(raw.toString('utf8'));
@@ -97,7 +126,7 @@ export async function captureValidation(options: ValidationOptions, validate: ty
 		await publish(basename(report.reportPath), join(dir, '0.xml'), stream, {
 			owner, surface, files: [owner], argv: row.argv, cwd: row.cwd,
 			startedAt: row.startedAt, endedAt: row.endedAt, exitCode: row.exitCode, signal: row.signal,
-			reportSha256: digest(raw), retry,
+			reportSha256: digest(raw), retry, terminal: proof,
 		});
 		return report;
 	} finally {

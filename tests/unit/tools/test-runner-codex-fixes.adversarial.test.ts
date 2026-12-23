@@ -334,7 +334,7 @@ describe('isLanguageSpecificTestFile — C# detection adversarial', () => {
 // Security boundary: isLanguageSpecificTestFile should NOT crash on any input
 // ============================================================
 describe('isLanguageSpecificTestFile — security boundary: no crashes on any input', () => {
-	const maliciousInputs = [
+	const maliciousInputs = ([
 		// Path traversal attempts (though basename() handles these)
 		'../../etc/passwd',
 		'..\\..\\windows\\system32',
@@ -345,16 +345,16 @@ describe('isLanguageSpecificTestFile — security boundary: no crashes on any in
 		'`whoami`',
 		'$(whoami)',
 		// Special characters
-		'\x00',
+		['nul-hex', '\x00'],
 		'\n',
 		'\r',
 		'\t',
 		'\x1f',
 		// Unicode edge cases
-		'\u0000',
+		['nul-unicode', '\u0000'],
 		'\uFFFF',
-		'\uD800',
-		'\uDC00',
+		['high-surrogate', '\uD800'],
+		['low-surrogate', '\uDC00'],
 		// Very long strings
 		'A'.repeat(10000),
 		// Emoji
@@ -363,13 +363,13 @@ describe('isLanguageSpecificTestFile — security boundary: no crashes on any in
 		'\u202ETest.java',
 		// Null byte combined
 		'T\x00est.java',
-	];
+	] as const).map((value) => typeof value === 'string' ? [value, value] as const : value);
 
-	test.each(maliciousInputs)('input "%s" does not crash', (input) => {
+	test.each(maliciousInputs)('input "%s" does not crash', (_label, input) => {
 		expect(() => isLanguageSpecificTestFile(input)).not.toThrow();
 	});
 
-	test.each(maliciousInputs)('input "%s" returns a boolean', (input) => {
+	test.each(maliciousInputs)('input "%s" returns a boolean', (_label, input) => {
 		const result = isLanguageSpecificTestFile(input);
 		expect(typeof result).toBe('boolean');
 	});

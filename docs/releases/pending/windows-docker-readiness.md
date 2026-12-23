@@ -8,6 +8,8 @@ Native and Windows container CI now record individual Bun test results. Windows 
 
 Both lanes record the checkout, workflow attempt and Bun runtime. Windows rejects test names changed by decoding or redaction. A collector checks job logs and artifact bindings before an offline comparison against an independent test inventory. Older receipts without this evidence cannot establish coverage. See [Offline Bun evidence comparison](../../ci/compare-bun.md).
 
+Native unit and integration reports now bind the final Bun summary to the diagnostic report even when stderr exceeds the capture limit. Test labels distinguish cases that used to share a name. Regenerate both lanes on the same revision before comparing results.
+
 ## Why
 
 The first build can start before the Docker named pipe exists. Reruns and main pushes need the readiness check even when the cold-cache step does not run.

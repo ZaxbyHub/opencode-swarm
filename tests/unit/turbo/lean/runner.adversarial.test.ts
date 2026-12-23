@@ -414,7 +414,7 @@ describe('ATTACK VECTOR 3 — missing / corrupt plan.json', () => {
 		expect(result.reason).toBe('NO_PLAN');
 	});
 
-	test('runPhase when plan.json has null phases', async () => {
+	test('runPhase returns NO_PLAN for null phases (duplicate check)', async () => {
 		fs.writeFileSync(
 			path.join(tmpDir, '.swarm', 'plan.json'),
 			JSON.stringify({

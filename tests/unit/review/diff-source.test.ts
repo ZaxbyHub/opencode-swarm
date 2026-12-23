@@ -123,7 +123,7 @@ describe('parseReviewDiffSelector', () => {
 		['--range', '..HEAD'],
 		['--working-tree', '--base', 'main'],
 		['--wat'],
-	])('rejects unsafe, malformed, and ambiguous argv: %p', (...argv) => {
+	].map((argv) => [argv[0] === '--working-tree' ? argv[0] : argv.join(' '), ...argv]))('rejects unsafe, malformed, and ambiguous argv: %p', (_label, ...argv) => {
 		const parsed = parseReviewDiffSelector(argv);
 		expect(parsed.ok).toBe(false);
 		if (!parsed.ok) expect(parsed.code).toBeString();

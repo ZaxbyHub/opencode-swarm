@@ -113,6 +113,7 @@ export interface ValidationAttempt extends ValidationProcessResult {
 }
 
 export interface ValidationResult extends ValidationProcessResult {
+	nativeTerminalSha256?: string;
 	id: string;
 	surface: ValidationSurface;
 	file: string;
@@ -177,6 +178,8 @@ export interface ValidationOptions {
 	/** Caller-owned fresh directory; report indices correspond to results. */
 	bunJUnitDir?: string;
 	onStderr?: (chunk: Uint8Array) => void;
+	/** Single-file native CI only; commit the footer before writing diagnostics. */
+	nativeTerminalDigest?: (stderr: string) => string | undefined;
 	runProcess?: (item: ValidationItem) => Promise<ValidationProcessResult> | ValidationProcessResult;
 }
 
@@ -1382,6 +1385,9 @@ export async function validateRepository(options: ValidationOptions): Promise<Va
 		}
 	}
 
+	if (options.nativeTerminalDigest && results.length === 1 && results[0].status === 'passed') {
+		results[0].nativeTerminalSha256 = options.nativeTerminalDigest(results[0].stderr ?? '');
+	}
 	const summary = summarize(results);
 	const endedAt = new Date().toISOString();
 	const report: ValidationReport = {
