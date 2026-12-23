@@ -7,9 +7,6 @@ trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
 test "$(git rev-parse HEAD)" = "$base"
-probe=$(mktemp -d)
-git worktree add --detach "$probe" "$base"
-git worktree remove --force "$probe"
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
   shift 4
