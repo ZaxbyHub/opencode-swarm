@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+base=$1
+evidence=$2
+slug=4212-context-flush
+trace=".agents/issue-traces/$slug"
+runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
+spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
+test "$(git rev-parse HEAD)" = "$base"
+execute() {
+  local id=$1 class=$2 expect=$3 filter=$4
+  shift 4
+  local argv=(bun test --isolate --timeout 20000)
+  if [ -n "$filter" ]; then argv+=(-t "$filter"); fi
+  argv+=("$@")
+  local cmd=(bash "$runner" run --slug "$slug" --base "$base" --base-only --timeout 25 --class "$class" --id "$id")
+  if [ -n "$expect" ]; then cmd+=(--expect "$expect"); fi
+  if [ "$class" = DISCRIMINATING ]; then cmd+=(--copy "$spec"); fi
+  cmd+=(-- "${argv[@]}")
+  printf 'argv: '; printf '%q ' "${cmd[@]}"; printf '\n'
+  local result=0
+  "${cmd[@]}" || result=$?
+  cp "$trace/repro/$id.base.log" "$evidence/$id.base.log"
+  printf '%s exit=%s\n' "$id" "$result"
+  return "$result"
+}
+execute C1 DISCRIMINATING 'Expected to contain: "External edit during yield"' 'event-loop yield' "$spec"
+execute C2 DISCRIMINATING 'Expected to contain: "External edit after fsync"' 'after temp-file fsync' "$spec"
+execute C3 DISCRIMINATING 'Expected to contain: "## Available Skills"' 'Available Skills writer' "$spec"
+execute C4 DISCRIMINATING 'Expected: false' 'three flush triggers' "$spec"
+execute C5 DISCRIMINATING '\(fail\).*leaves a file truncated during an edit' 'file truncated during an edit' "$spec"
+execute C6 DISCRIMINATING 'Expected: <= 30' 'persistent skips are bounded' "$spec"
+execute P1 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts

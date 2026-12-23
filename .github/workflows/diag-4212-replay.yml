@@ -1,0 +1,80 @@
+name: Issue 4212 exact checkout replay
+on:
+  push:
+    branches: [diag/4212-exact-replay]
+permissions:
+  contents: read
+concurrency:
+  group: diag-4212-replay
+  cancel-in-progress: false
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: packet
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 9441b238ace65125b8ce9a2fb7fc45ebf4823619
+          path: subject
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: "1.3.13"
+      - name: Install locked dependencies
+        working-directory: subject
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = 9441b238ace65125b8ce9a2fb7fc45ebf4823619
+          test "$(git rev-parse --is-shallow-repository)" = true
+          test "$(git rev-list --count HEAD)" = 1
+          timeout --kill-after=10s 120s bun install --frozen-lockfile --ignore-scripts --network-concurrency 4
+      - name: Run canonical base replay in a bounded network-isolated service
+        working-directory: subject
+        shell: bash
+        env:
+          BASE: 9441b238ace65125b8ce9a2fb7fc45ebf4823619
+          TEST_PATH: tests/unit/hooks/agent-activity-flush-hardening.test.ts
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/replay-4212"
+          mkdir -p "$evidence" .agents/issue-traces/4212-context-flush/repro
+          cp "../packet/$TEST_PATH" "$TEST_PATH"
+          unit="swarm-replay-4212-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          {
+            printf 'revision=%s\n' "$(git rev-parse HEAD)"
+            printf 'tree=%s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf 'cwd=%s\n' "$PWD"
+            printf 'runner=%s/%s image=%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "${ImageVersion:-unknown}"
+            printf 'bun=%s\n' "$(bun --version)"
+            printf 'redaction=none\n'
+            sha256sum "$TEST_PATH"
+            printf 'limits=runtime:150s memory:2048MiB swap:0 tasks:256 file:2MiB network:private\n'
+          } > "$evidence/identity.txt"
+          rc=0
+          sudo systemd-run --unit="$unit" --wait --pipe --collect --uid="$(id -u)" --gid="$(id -g)" \
+            --working-directory="$PWD" --setenv="PATH=$PATH" --setenv="HOME=$HOME" \
+            --setenv="REPRO_CHECK_FORCE_FALLBACK=1" \
+            --property=PrivateNetwork=yes --property=RuntimeMaxSec=150 --property=MemoryMax=2G \
+            --property=MemorySwapMax=0 --property=CPUQuota=200% --property=TasksMax=256 \
+            --property=LimitFSIZE=2097152 --property=KillMode=control-group --property=TimeoutStopSec=5s \
+            /bin/bash "$GITHUB_WORKSPACE/packet/.github/diagnostics/4212-replay.sh" "$BASE" "$evidence" \
+            > "$evidence/stdout.txt" 2> "$evidence/stderr.txt" || rc=$?
+          printf 'exit=%s\n' "$rc" >> "$evidence/identity.txt"
+          test ! -e "/sys/fs/cgroup/system.slice/$unit.service"
+          test "$(git worktree list --porcelain | grep -c '^worktree ')" -eq 1
+          printf 'cleanup=verified\n' >> "$evidence/identity.txt"
+          cat "$evidence/identity.txt" "$evidence/stdout.txt" "$evidence/stderr.txt"
+          exit "$rc"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: exact-base-replay-4212
+          path: ${{ runner.temp }}/replay-4212/
+          if-no-files-found: error
+          retention-days: 14
