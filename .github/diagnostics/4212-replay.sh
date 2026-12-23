@@ -6,14 +6,14 @@ slug=4212-context-flush
 trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
-test "$(git rev-parse HEAD)" = "$base"
+test "$(git rev-parse HEAD)" = 003e2009cf476ec8da657a9331d0ace31d482fae
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
   shift 4
   local argv=(bun test --isolate --timeout 20000)
   if [ -n "$filter" ]; then argv+=(-t "$filter"); fi
   argv+=("$@")
-  local cmd=(bash "$runner" run --slug "$slug" --base "$base" --base-only --timeout 25 --class "$class" --id "$id")
+  local cmd=(bash "$runner" run --slug "$slug" --base "$base" --timeout 25 --class "$class" --id "$id")
   if [ -n "$expect" ]; then cmd+=(--expect "$expect"); fi
   if [ "$class" = DISCRIMINATING ]; then cmd+=(--copy "$spec"); fi
   cmd+=(-- "${argv[@]}")
@@ -21,6 +21,7 @@ execute() {
   local result=0
   "${cmd[@]}" || result=$?
   cp "$trace/repro/$id.base.log" "$evidence/$id.base.log"
+  cp "$trace/repro/$id.head.log" "$evidence/$id.head.log"
   printf '%s exit=%s\n' "$id" "$result"
   return "$result"
 }

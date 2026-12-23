@@ -1,4 +1,4 @@
-name: Issue 4212 exact checkout replay
+name: Issue 4212 candidate replay
 on:
   push:
     branches: [diag/4212-exact-replay]
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 9441b238ace65125b8ce9a2fb7fc45ebf4823619
+          ref: 003e2009cf476ec8da657a9331d0ace31d482fae
           path: subject
           fetch-depth: 1
           persist-credentials: false
@@ -30,9 +30,10 @@ jobs:
         working-directory: subject
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = 9441b238ace65125b8ce9a2fb7fc45ebf4823619
+          test "$(git rev-parse HEAD)" = 003e2009cf476ec8da657a9331d0ace31d482fae
+          git fetch --no-tags --depth=1 origin 9441b238ace65125b8ce9a2fb7fc45ebf4823619
           test "$(git rev-parse --is-shallow-repository)" = true
-          test "$(git rev-list --count HEAD)" = 1
+          test "$(git rev-list --count HEAD)" -le 2
           timeout --kill-after=10s 120s bun install --frozen-lockfile --ignore-scripts --network-concurrency 4
       - name: Run canonical base replay in a bounded network-isolated service
         working-directory: subject
@@ -74,7 +75,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: exact-base-replay-4212
+          name: exact-candidate-replay-4212
           path: ${{ runner.temp }}/replay-4212/
           if-no-files-found: error
           retention-days: 14
