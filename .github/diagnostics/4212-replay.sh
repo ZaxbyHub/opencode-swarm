@@ -6,16 +6,19 @@ slug=4212-context-flush
 trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
-test "$(git rev-parse HEAD)" = c43fd2c5310fef3c2b624d668297c981cab33def
+test "$(git rev-parse HEAD)" = 62caf4b218db8c7aceac97776890765b7ea8963a
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
+  local replaybase="$base"
+  if [ "$id" = C10 ]; then replaybase=c43fd2c5310fef3c2b624d668297c981cab33def; fi
   shift 4
   local argv=(bun test --isolate --timeout 20000)
   if [ -n "$filter" ]; then argv+=(-t "$filter"); fi
   argv+=("$@")
-  local cmd=(bash "$runner" run --slug "$slug" --base "$base" --timeout 25 --class "$class" --id "$id")
+  local cmd=(bash "$runner" run --slug "$slug" --base "$replaybase" --timeout 25 --class "$class" --id "$id")
   if [ -n "$expect" ]; then cmd+=(--expect "$expect"); fi
   if [ "$class" = DISCRIMINATING ]; then cmd+=(--copy "$spec"); fi
+  if [ "$id" = C10 ]; then cmd+=(--copy tests/unit/hooks/agent-activity-retry-truncation.test.ts); fi
   if [ "$id" = C9 ]; then cmd+=(--copy tests/unit/hooks/agent-activity-async-truncation.test.ts); fi
   if [ "$id" = C8 ]; then cmd+=(--copy tests/unit/hooks/agent-activity-deferred-batch.test.ts); fi
   cmd+=(-- "${argv[@]}")
@@ -39,6 +42,7 @@ execute C7 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/h
 execute C8 DISCRIMINATING '-.*"observations": 12' "" tests/unit/hooks/agent-activity-deferred-batch.test.ts || failed=1
 
 execute C9 DISCRIMINATING '-.*"body": ""' "" tests/unit/hooks/agent-activity-async-truncation.test.ts || failed=1
+execute C10 DISCRIMINATING '-.*"body": ""' "" tests/unit/hooks/agent-activity-retry-truncation.test.ts || failed=1
 bun test --isolate --timeout 20000 tests/unit/hooks/agent-activity-async-truncation.test.ts > "$evidence/async-truncation.stdout.txt" 2> "$evidence/async-truncation.stderr.txt" || failed=1
 python3 "../packet/.github/diagnostics/4212-mutations.py" "$evidence" || failed=1
 bun run typecheck > "$evidence/typecheck.stdout.txt" 2> "$evidence/typecheck.stderr.txt" || failed=1
