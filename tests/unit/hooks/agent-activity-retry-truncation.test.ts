@@ -34,8 +34,7 @@ describe('agent-activity — regression: truncation between retry attempts publi
 		// Attempt 1 then saw size 0 at every stamp, so it wrote the activity
 		// section into the truncated file and cleared pendingEvents.
 		// Only _internals.stat is replaced; statSync, reads and the atomic
-		// writer stay real. A file empty at every observation (stable empty)
-		// is covered by the frozen C7 check, not here.
+		// writer stay real. The guard-state tests cover a file that is already empty.
 		resetSwarmState();
 		directory = canonicalMkdtemp('activity-retry-truncation-');
 		await mkdir(join(directory, '.swarm'));

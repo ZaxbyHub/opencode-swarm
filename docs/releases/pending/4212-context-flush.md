@@ -1,11 +1,13 @@
 # Preserve concurrent context updates during activity flushes
 
 Activity flushes recheck `context.md` immediately before each atomic rename.
-Edits made during the writer's event-loop yield or temp-file sync are preserved
-through bounded rereading. A detected truncation skips the flush and retains
-pending activity. Queued flushes remain serialized, and automatic retries wait
-for another batch of tool events. Persistent skips produce a rate-limited
-warning naming the cause.
+A detected edit during the writer's event-loop yield or temp-file sync triggers
+a bounded reread. That preserves changes outside the generated Agent Activity
+section. A detected truncation skips the flush and retains pending activity.
+Queued flushes remain serialized. Automatic flushes count completed tool calls
+recorded by this hook and retry after another 20, independent of the shared
+pending-event count. Persistent skips produce a rate-limited warning naming
+the latest cause.
 
 Metadata checks retain their filesystem timestamp-resolution limit. A same-size
 edit within one timestamp tick can be indistinguishable from the previous file.

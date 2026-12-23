@@ -1210,3 +1210,6 @@ timestamp tick may be indistinguishable. An external writer can mutate the file
 between the final check and rename. A file already empty throughout every
 observation remains a supported empty file. The guard narrows the concurrent
 write window without claiming cross-process compare-and-swap.
+Rereading preserves text outside the generated Agent Activity section. The
+writer still regenerates content from that heading through the next level-two
+heading or the end of the file.

@@ -39,8 +39,8 @@ test('events during an in-flight flush produce one coalesced follow-up', async (
 		release = resolve;
 	});
 	let observations = 0;
-	// Keep all post-release work on the microtask queue. Real read failures
-	// and filesystem conflict injection remain covered by the frozen C7/C1 checks.
+	// Keep all post-release work on the microtask queue. The guard-state and
+	// lost-update regression tests cover read failures and filesystem conflicts.
 	readInternals.readCachedTextFile = async () => body;
 	_internals.stat = (async () => {
 		const observation = ++observations;

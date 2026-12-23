@@ -11,10 +11,25 @@ import {
 import { skillPropagationGateBefore } from '../../../src/hooks/skill-propagation-gate';
 import { resetSwarmState, swarmState } from '../../../src/state';
 import { _internals as atomicInternals } from '../../../src/utils/atomic-write';
+import { withFrozenClockAsync } from '../../helpers/test-clock';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const realStat = activityInternals.stat;
+const realStatSync = activityInternals.statSync;
 const realFsync = atomicInternals.fsyncSync;
+
+async function recordResult(
+	hooks: ReturnType<typeof createAgentActivityHooks>,
+	index: number,
+): Promise<void> {
+	const input = {
+		tool: 'example-tool',
+		sessionID: 'session',
+		callID: `call-${index}`,
+	};
+	await hooks.toolBefore(input, { args: {} });
+	await hooks.toolAfter(input, {});
+}
 
 describe('agent activity context flush (#4212)', () => {
 	let directory: string;
@@ -38,6 +53,7 @@ describe('agent activity context flush (#4212)', () => {
 
 	afterEach(async () => {
 		activityInternals.stat = realStat;
+		activityInternals.statSync = realStatSync;
 		atomicInternals.fsyncSync = realFsync;
 		await rm(directory, {
 			recursive: true,
@@ -68,6 +84,8 @@ describe('agent activity context flush (#4212)', () => {
 		expect(injected).toBe(true);
 		const content = await readFile(contextPath, 'utf8');
 		expect(content).toContain('External edit during yield');
+		expect(content).toContain('## Agent Activity');
+		expect(swarmState.pendingEvents).toBe(0);
 	});
 
 	test('preserves an external edit after temp-file fsync', async () => {
@@ -89,10 +107,49 @@ describe('agent activity context flush (#4212)', () => {
 		};
 		await _flushForTesting(directory);
 		expect(injected).toBe(true);
-		expect(await readFile(contextPath, 'utf8')).toContain(
-			'External edit after fsync',
-		);
+		const content = await readFile(contextPath, 'utf8');
+		expect(content).toContain('External edit after fsync');
+		expect(content).toContain('## Agent Activity');
+		expect(swarmState.pendingEvents).toBe(0);
 	});
+
+	test('stops after three conflicting pre-rename observations', async () => {
+		let writes = 0;
+		const edit = (attempt: number) =>
+			`# Context\nExternal edit ${'x'.repeat(attempt)}\n`;
+		atomicInternals.fsyncSync = (fd) => {
+			realFsync(fd);
+			// Stop injecting after four writes so an unbounded retry test fails
+			// without hanging or writing indefinitely.
+			if (++writes <= 4) writeFileSync(contextPath, edit(writes));
+		};
+		await _flushForTesting(directory);
+		expect(writes).toBe(3);
+		expect(await readFile(contextPath, 'utf8')).toBe(edit(3));
+		expect(swarmState.pendingEvents).toBe(1);
+	});
+
+	for (const phase of ['baseline', 'pre-rename'] as const) {
+		for (const failure of ['stat error', 'non-regular file'] as const) {
+			test(`skips on synchronous ${failure} at ${phase}`, async () => {
+				let calls = 0;
+				const failureCall = phase === 'baseline' ? 1 : 2;
+				activityInternals.statSync = ((path: string) => {
+					if (++calls !== failureCall) return realStatSync(path);
+					if (failure === 'stat error') {
+						throw Object.assign(new Error('stat denied'), { code: 'EACCES' });
+					}
+					return realStatSync(directory);
+				}) as typeof realStatSync;
+				await _flushForTesting(directory);
+				expect(calls).toBe(failureCall);
+				expect(await readFile(contextPath, 'utf8')).toBe(
+					'# Context\n\nOriginal body\n',
+				);
+				expect(swarmState.pendingEvents).toBe(1);
+			});
+		}
+	}
 
 	test('preserves the same-process Available Skills writer', async () => {
 		const skillDir = join(directory, '.opencode', 'skills', 'example');
@@ -189,6 +246,82 @@ describe('agent activity context flush (#4212)', () => {
 			body: await readFile(contextPath, 'utf8'),
 			pendingEvents: swarmState.pendingEvents,
 		}).toEqual({ body: '', pendingEvents: 1 });
+	});
+
+	test('automatically publishes when the twentieth tool result arrives', async () => {
+		const hooks = createAgentActivityHooks({}, directory);
+		let observations = 0;
+		activityInternals.stat = (async (path: string) => {
+			observations++;
+			return realStat(path);
+		}) as typeof realStat;
+		let onSync!: () => void;
+		const synced = new Promise<void>((resolve) => {
+			onSync = resolve;
+		});
+		atomicInternals.fsyncSync = (fd) => {
+			realFsync(fd);
+			onSync();
+		};
+		try {
+			for (let i = 0; i < 19; i++) await recordResult(hooks, i);
+			expect(observations).toBe(0);
+			await recordResult(hooks, 19);
+			expect(observations).toBeGreaterThan(0);
+			await synced;
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(await readFile(contextPath, 'utf8')).toContain(
+				'| example-tool | 21 |',
+			);
+			expect(swarmState.pendingEvents).toBe(0);
+		} finally {
+			// Drain outstanding work even when an assertion above fails.
+			await _flushForTesting(directory);
+		}
+	});
+
+	test('skip warnings wait for the cooldown and rearm after a success', async () => {
+		const hooks = createAgentActivityHooks({}, directory);
+		const warning = spyOn(console, 'warn').mockImplementation(() => {});
+		let index = 0;
+		const warnings = () =>
+			warning.mock.calls
+				.map(([message]) => String(message))
+				.filter((message) => message.includes('automatic context.md flush'));
+		const failStat = () => {
+			activityInternals.statSync = (() => {
+				throw Object.assign(new Error('stat denied'), { code: 'EACCES' });
+			}) as typeof realStatSync;
+		};
+		const batchAt = (fixedNow: number) =>
+			withFrozenClockAsync(
+				async () => {
+					for (let i = 0; i < 20; i++) await recordResult(hooks, index++);
+					// Wait for the automatic write and outcome before advancing time.
+					await _flushForTesting(directory);
+				},
+				{ fixedNow },
+			);
+		try {
+			failStat();
+			for (let i = 0; i < 3; i++) await batchAt(100_000);
+			expect(warnings()).toEqual([
+				expect.stringMatching(/at least 3 consecutive times\. Latest cause:/),
+			]);
+			await batchAt(159_999);
+			expect(warnings()).toHaveLength(1);
+			await batchAt(160_000);
+			expect(warnings()).toHaveLength(2);
+			activityInternals.statSync = realStatSync;
+			await batchAt(160_001);
+			failStat();
+			for (let i = 0; i < 2; i++) await batchAt(160_002);
+			expect(warnings()).toHaveLength(2);
+			await batchAt(160_002);
+			expect(warnings()).toHaveLength(3);
+		} finally {
+			warning.mockRestore();
+		}
 	});
 
 	test('persistent skips are bounded and produce one visible cause-naming warning', async () => {

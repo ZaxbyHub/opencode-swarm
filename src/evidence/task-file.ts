@@ -57,6 +57,8 @@ export function taskEvidencePath(directory: string, taskId: string): string {
  *
  * Failure-injection tests target `src/utils/atomic-write.ts:_internals`
  * (renameSync/unlinkSync) — the seam moved there with the implementation.
+ *
+ * @param validateBeforeRename Optional check run immediately before every rename attempt.
  */
 export async function atomicWriteFile(
 	targetPath: string,

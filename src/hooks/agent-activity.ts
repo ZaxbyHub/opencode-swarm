@@ -149,7 +149,7 @@ export function createAgentActivityHooks(
 			return;
 		}
 		criticalWarn(
-			`[agent-activity] automatic context.md flush skipped ${automaticFlush.consecutiveSkips} consecutive times: ${describeFlushSkip(outcome.cause)}; pending events remain queued`,
+			`[agent-activity] automatic context.md flush skipped at least ${MAX_CONSECUTIVE_FLUSH_SKIPS} consecutive times. Latest cause: ${describeFlushSkip(outcome.cause)}. Activity is retained and will be retried after another batch of tool events.`,
 		);
 		automaticFlush.lastWarningAt = now;
 	};
