@@ -16,7 +16,9 @@ PlanSyncWorker constructor tests now run on all platforms. Watcher timing tests 
 
 On Windows, test history writes now treat a permission error during lock acquisition as contention only when the lock path is a directory. Other permission errors still surface.
 
-The unit job grants the container user Modify access only on its fresh scratch directory and verifies the saved rule before launch.
+The unit job grants the container user Modify access only on its fresh scratch directory and verifies the saved rule before launch. After confirming container removal, it deletes read-only Git objects and unlinks directory junctions without following them. Cleanup cannot turn a failed container exit into a pass.
+
+The Windows checks lane now reads the tracked Bun test paths in one Git call before running checks. Git failures report the operation, timing and exit metadata without printing command output. The denial-redaction test checks a synthetic profile path without writing to the user’s home directory.
 
 The Bun comparator requires distinct workflow runs with matching attempt numbers. Unit comparisons require the full platform scope and direct passes for both pinned native Bun tests. Strict comparison is the default. A reviewed unit-only `osPairs` plan can account for specific platform skips with required passes elsewhere. Paired coverage is reported separately.
 

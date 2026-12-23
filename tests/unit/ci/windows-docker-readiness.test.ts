@@ -91,8 +91,9 @@ test('unit bind adds and reads back a SID-only grant on the fresh leaf before la
 		'& $RunUnit $source $name',
 		'finally {',
 		'docker ps -aq',
-		'GetAttributes($source)',
-		'[IO.Directory]::Delete($source, $true)',
+		'Unit container removal not confirmed',
+		'Remove-UnitScratch $source',
+		'Test-Path -LiteralPath $source',
 	]) {
 		const index = script.indexOf(token, cursor);
 		expect(index, token).toBeGreaterThanOrEqual(cursor);

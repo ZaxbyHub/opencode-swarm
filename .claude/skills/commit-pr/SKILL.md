@@ -220,7 +220,6 @@ list from the workflow — if CI adds a quality step, the parity test fails unti
 this skill teaches it.
 
 ### Tier 2 - unit tests
-
 ```bash
 bun run test:unit:ci               # CI-equivalent unit gate (quarantine ledgers + retry budget)
 bun run test:unit:ci <file>...     # scoped mode: run only the listed repo-relative test files
@@ -229,20 +228,17 @@ bun run test:unit:ci <file>...     # scoped mode: run only the listed repo-relat
 `bun run test:unit:ci` runs `scripts/ci/run-unit-tests-local.ts`, the CI-equivalent unit gate with per-platform quarantine ledgers (`scripts/ci/quarantined-tests.txt`, `quarantined-tests-macos.txt`, `quarantined-tests-windows.txt`) and the retry budget. The full serial run is 45–90 min, so use the scoped mode (`bun run test:unit:ci <file>...`) when the evidence justifies narrowing (e.g. you only touched one module). This closes the gap the hand-rolled loops left (~40% of CI's colocated `src/**` tests were uncovered).
 
 ### Tier 3 - integration
-
 ```bash
 bun test tests/integration ./test --timeout 120000
 ```
 
 ### Tier 4 - security and adversarial
-
 ```bash
 bun test tests/security --timeout 120000
 bun test tests/adversarial --timeout 120000
 ```
 
 ### Tier 5 - smoke
-
 ```bash
 bun test tests/smoke --timeout 120000
 ```
