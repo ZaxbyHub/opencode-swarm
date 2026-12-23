@@ -40,4 +40,6 @@ decision record.
 
 The coverage steps run only in a merge group, so pull-request CI cannot test
 the hosted route. With the switch on, each merge-group entry uses six more
-GitHub-hosted jobs, which can lengthen the wait of other hosted jobs.
+GitHub-hosted jobs. They wait for a hosted runner like all other hosted jobs and
+can lengthen the wait of the others, so in a busy queue a merge group can also
+end later than before.

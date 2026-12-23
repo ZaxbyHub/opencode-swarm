@@ -416,8 +416,11 @@ shard takes about 22 to 26 minutes (range 18 to 30). It comes from the October
 ratio of coverage time to Ubuntu unit time and today's Ubuntu unit time. If
 coverage leaves the critical path and nothing else changes, nine of the 18
 runs above end 10.7 to 47.6 minutes earlier, two end 2.1 and 2.5 minutes
-earlier, and seven do not change. Those are upper limits: the six extra hosted
-jobs per entry can make other hosted cells wait longer.
+earlier, and seven do not change. Those are upper limits. The hosted coverage
+shards must wait for a hosted runner too: in runs 51191541500 and 51191750575
+an Ubuntu unit cell waited 51 and 61 minutes. In such a period the gain can be
+smaller, and a run can even end later than on the pool. The six extra hosted
+jobs per entry can also make other hosted cells wait longer.
 
 **Cost.** Six more GitHub-hosted jobs per merge-group entry, about 90 to 130
 hosted job-minutes. They count against the organization's limit of concurrent
@@ -432,19 +435,29 @@ hosted jobs, so other hosted cells can wait longer in busy periods.
    can keep its runners. The runner labels in each job record show where a
    shard ran.
 3. Read at least five full merge-group runs. Runs for a release or for
-   documentation only skip the coverage steps and do not count.
+   documentation only skip the coverage steps and do not count. Runs that the
+   queue cancelled do not count either.
 
-**Pass.** In every one of those runs the slowest coverage shard is under 30
-minutes, no shard is cancelled, and the merged coverage percentage agrees with
-pool runs of nearby commits. If `UNIT_MAC_POOL` is on, coverage is also no
-longer the last required check in most of them. In a busy queue that last
-point proves little, because late hosted cells can finish after coverage on
-the pool too: compare each run with pool runs that had similar runner waits.
-Record each shard's duration, the coverage percentage, and the runner waits of
-the Windows and macOS unit cells here.
+**Pass.** In every one of those runs the slowest coverage shard runs for less
+than 30 minutes (started to completed), no shard is cancelled, and the merged
+coverage percentage differs by at most 0.1 percentage point from the nearest
+pool run. (In the 18 pool runs above it was 77.95% to 77.99%.) These three
+points decide the trial. They show that hosted runners can do the work, not
+that groups end earlier.
 
-**Stop.** Turn the switch off at once if a hosted shard takes more than 35
-minutes, or if a shard fails for a reason that it does not have on the pool.
+**Record.** For each run, record here the group time, the last check to finish,
+each shard's duration and runner wait, the coverage percentage, and the runner
+waits of the Ubuntu, Windows and macOS unit cells. Compare the group times and
+the runner waits with pool runs that had a similar load (the number of merge
+groups and pull-request runs active at the same time). Do not match on the
+waits, because the switch can change them. The record for a permanent move must
+show from these readings that groups end earlier. After a pass the switch can
+stay on only while that record is prepared. If the readings do not show that
+groups end earlier, turn the switch off.
+
+**Stop.** Turn the switch off at once if a hosted shard runs for more than 35
+minutes (started to completed), or if a shard fails for a reason that it does
+not have on the pool.
 If the trial ends without a pass, for example with a slowest shard between 30
 and 35 minutes, turn the switch off too.
 
