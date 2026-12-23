@@ -41,7 +41,11 @@ import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { log } from '../utils/index.js';
 import { withTimeout } from '../utils/timeout.js';
 import { migrateLegacyWorktreeBase } from '../worktree/base-migration';
-import { removeWorktree, resolveWorktreeBaseDir } from '../worktree/core';
+import {
+	LANDED_CLEANUP_SIBLING_PREFIX,
+	removeWorktree,
+	resolveWorktreeBaseDir,
+} from '../worktree/core';
 import {
 	cleanupOrphanedBranches,
 	scanRegisteredWorktreeLiveness,
@@ -268,6 +272,8 @@ async function enumerateOrphanedWorktreeDirs(
 		for (const entry of entries) {
 			if (!entry.isDirectory()) continue;
 			const sessionId = entry.name;
+			// Landed-cleanup stage and escrow siblings hold preserved work.
+			if (sessionId.startsWith(LANDED_CLEANUP_SIBLING_PREFIX)) continue;
 			// Skip active sessions
 			if (activeSessionIds.includes(sessionId)) continue;
 
@@ -284,6 +290,7 @@ async function enumerateOrphanedWorktreeDirs(
 
 			for (const laneEntry of sessionEntries) {
 				if (!laneEntry.isDirectory()) continue;
+				if (laneEntry.name.startsWith(LANDED_CLEANUP_SIBLING_PREFIX)) continue;
 				const worktreePath = path.join(worktreeRoot, sessionId, laneEntry.name);
 				if (protectedWorktreePaths.has(canonicalRootKeyFresh(worktreePath)))
 					continue;

@@ -303,12 +303,10 @@ describe('issue #2105 worktree isolation recovery settlement', () => {
 		}));
 		_internals.recoverMergeBackFromImmutableCoordinates =
 			exactRecovery as never;
-		_internals.removeWorktree = mock(async () => ({
+		const removeLandedWorktree = mock(async () => ({
 			success: true as const,
-		})) as never;
-		_internals.postMergeCleanup = mock(async () => ({
-			cleaned: true as const,
-		})) as never;
+		}));
+		_internals.removeLandedWorktree = removeLandedWorktree as never;
 		const renew = mock(() => ({
 			ok: true as const,
 			authority: {
@@ -353,6 +351,7 @@ describe('issue #2105 worktree isolation recovery settlement', () => {
 		);
 
 		expect(result.outcome).toBe('merged');
+		expect(removeLandedWorktree).toHaveBeenCalledTimes(1);
 		expect(dirtyMerge).not.toHaveBeenCalled();
 		// #3494: the claim path now threads landing options — no commitLanding
 		// (this settlement is empty) maps to { landUnstaged: true }, the same

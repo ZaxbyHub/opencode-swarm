@@ -8,6 +8,7 @@
  */
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
+import { envWithoutGitRedirects } from './hermetic-git-env';
 
 export interface GitSpawnResult {
 	exitCode: number;
@@ -27,7 +28,7 @@ export function gitSpawnBounded(
 			timeout: timeoutMs,
 			windowsHide: true,
 			env: {
-				...process.env,
+				...envWithoutGitRedirects(),
 				// A missing path is ignored by git; Windows cannot open NUL as a global
 				// config file (git resolves it to \\.\nul and exits 128).
 				GIT_CONFIG_GLOBAL: path.join(cwd, '__no_global_gitconfig__'),

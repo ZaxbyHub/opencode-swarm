@@ -27,6 +27,10 @@ import type {
 	MergeOperationProvenance,
 	MergeStrategy,
 } from '../../../src/worktree/merge';
+import {
+	envWithoutGitRedirects,
+	isStrippedGitEnvName,
+} from '../../helpers/hermetic-git-env';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const GIT_TIMEOUT_MS = 10_000;
@@ -36,37 +40,11 @@ const QUEUED_AT = 1_767_225_600_000;
 
 const tempRoots: string[] = [];
 
-/**
- * Inherited variables that would redirect git away from the fixture repo or
- * inject config the fixture did not write.
- */
-const STRIPPED_GIT_ENV = new Set([
-	'GIT_DIR',
-	'GIT_WORK_TREE',
-	'GIT_INDEX_FILE',
-	'GIT_COMMON_DIR',
-	'GIT_OBJECT_DIRECTORY',
-	'GIT_ALTERNATE_OBJECT_DIRECTORIES',
-	'GIT_NAMESPACE',
-	'GIT_CEILING_DIRECTORIES',
-	'GIT_CONFIG_PARAMETERS',
-	'GIT_CONFIG_COUNT',
-]);
-/** `git -c`-style env config pairs: GIT_CONFIG_KEY_<n> / GIT_CONFIG_VALUE_<n>. */
-const STRIPPED_GIT_CONFIG_PAIR = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
-
-/** Exported for the hermeticity pin; `name` is compared upper-cased. */
-export function isStrippedGitEnvName(name: string): boolean {
-	// Windows env names are case-insensitive: compare upper-cased.
-	const upper = name.toUpperCase();
-	return STRIPPED_GIT_ENV.has(upper) || STRIPPED_GIT_CONFIG_PAIR.test(upper);
-}
+/** Re-exported for the hermeticity pin. */
+export { isStrippedGitEnvName };
 
 function hermeticGitEnv(root: string): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(process.env)) {
-		if (!isStrippedGitEnvName(key)) env[key] = value;
-	}
+	const env = envWithoutGitRedirects();
 	// Never created: git treats a missing global config file as empty.
 	env.GIT_CONFIG_GLOBAL = path.join(root, '.git', 'absent-global.gitconfig');
 	env.GIT_CONFIG_NOSYSTEM = '1';

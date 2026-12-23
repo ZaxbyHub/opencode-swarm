@@ -57,6 +57,7 @@ import { join } from 'node:path';
 import type { TelemetryListener } from '../telemetry.js';
 import { addTelemetryListener, removeTelemetryListener } from '../telemetry.js';
 import { renameSyncWithRetry } from '../utils/atomic-write';
+import { canonicalRootKey } from '../utils/canonical-root.js';
 import { getCatalogEntry } from './catalog.js';
 import type { ObservabilityEvent } from './envelope.js';
 import {
@@ -256,6 +257,16 @@ let _directory: string | null = null;
 let _state: PersistedState | null = null;
 let _flushTimer: ReturnType<typeof setInterval> | null = null;
 let _inFlight: Promise<void> | null = null;
+/** Owner of the bound slot; null for an untokened registration. */
+let _activeOwner: string | null = null;
+/** Newest loaded counters per bound directory: only they may be persisted. */
+const _latestState = new Map<string, PersistedState>();
+const MAX_LATEST_STATES = 64;
+/** Enabled registrations per live plugin instance, in recency order. */
+const _registrations = new Map<
+	string,
+	{ directory: string; config: OtlpExportConfig }
+>();
 
 function spoolPath(directory: string): string {
 	return join(directory, OTLP_EXPORT_SPOOL_DIR, SPOOL_FILE);
@@ -285,11 +296,11 @@ function emptyState(
 	};
 }
 
-function noteDrop(reason: string): void {
-	if (_state === null) return;
-	_state.dropped[reason] = (_state.dropped[reason] ?? 0) + 1;
-	_state.lastErrorCategory = reason;
-	_state.lastErrorAt = new Date().toISOString();
+function noteDrop(reason: string, state: PersistedState | null = _state): void {
+	if (state === null) return;
+	state.dropped[reason] = (state.dropped[reason] ?? 0) + 1;
+	state.lastErrorCategory = reason;
+	state.lastErrorAt = new Date().toISOString();
 }
 
 /** Classification stamped on the rethrown error so the record-owning catch
@@ -367,13 +378,16 @@ function loadState(directory: string): PersistedState | null {
 	}
 }
 
-function persistState(): void {
-	if (_directory === null || _state === null) return;
+function persistState(
+	directory: string | null = _directory,
+	state: PersistedState | null = _state,
+): void {
+	if (directory === null || state === null) return;
 	try {
-		mkdirSync(join(_directory, OTLP_EXPORT_SPOOL_DIR), { recursive: true });
+		mkdirSync(join(directory, OTLP_EXPORT_SPOOL_DIR), { recursive: true });
 		atomicWrite(
-			statePath(_directory),
-			JSON.stringify(_state),
+			statePath(directory),
+			JSON.stringify(state),
 			'state_write_failed',
 		);
 	} catch (err) {
@@ -381,7 +395,7 @@ function persistState(): void {
 		// records, so it counts under its own category (#2969) and never
 		// touches the record-drop counters.
 		if (err instanceof SwarmWriteFailedError) {
-			noteDrop(err.swarmWriteClass);
+			noteDrop(err.swarmWriteClass, state);
 		}
 	}
 }
@@ -501,17 +515,20 @@ export const _internals: {
 		toPath: string,
 		delays?: readonly number[],
 	) => void;
+	latestStateKeys: () => string[];
 } = {
 	fetch: (input, init) => fetch(input as RequestInfo, init),
 	sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	now: () => Date.now(),
 	renameWithRetry: renameSyncWithRetry,
+	latestStateKeys: () => [..._latestState.keys()],
 };
 
 async function postBatch(
 	cfg: OtlpExportConfig,
 	url: string,
 	batch: Array<Record<string, unknown>>,
+	counters: () => PersistedState,
 ): Promise<{
 	ok: boolean;
 	category: string | null;
@@ -591,10 +608,9 @@ async function postBatch(
 					};
 					const rejected = Number(parsed.partialSuccess?.rejectedSpans ?? 0);
 					if (rejected > 0) {
-						if (_state !== null) {
-							_state.dropped.partial_rejected =
-								(_state.dropped.partial_rejected ?? 0) + rejected;
-						}
+						const { dropped } = counters();
+						dropped.partial_rejected =
+							(dropped.partial_rejected ?? 0) + rejected;
 					}
 				}
 			} catch {
@@ -635,24 +651,32 @@ async function postBatch(
  */
 async function runFlushCycle(): Promise<void> {
 	if (_directory === null || _config === null || _state === null) return;
+	// Bind this cycle to one registration: a dispose or re-registration during
+	// a network await must not redirect its bookkeeping or another project's
+	// spool.
+	const directory = _directory;
+	const state = _state;
 	const cfg = _config;
+	// Counters are booked on the newest binding of this directory, so a handover
+	// mid-request neither loses them nor overwrites newer ones.
+	const projectKey = canonicalRootKey(directory);
+	const counters = (): PersistedState => _latestState.get(projectKey) ?? state;
+	const persist = (): void => persistState(directory, counters());
 	const url = endpointUrl(cfg);
 	if (url === null) return;
 	const now = _internals.now();
-	if (_state.circuitOpenAt !== null) {
-		if (now < _state.circuitOpenAt + cfg.circuitCooldownMs) return;
+	if (state.circuitOpenAt !== null) {
+		if (now < state.circuitOpenAt + cfg.circuitCooldownMs) return;
 		// Cooldown elapsed: admit exactly one recovery probe. The probe is
 		// the normal first batch below; on success the circuit closes, on
 		// failure it re-opens for another full cooldown.
 	}
-	if (now < _state.nextAttemptAt) return;
+	if (now < state.nextAttemptAt) return;
 	for (let i = 0; i < MAX_FLUSH_ITERATIONS; i++) {
-		const lines = readSpoolLines(_directory).slice(
-			0,
-			MAX_SPOOL_LINES_PER_FLUSH,
-		);
+		if (_state !== state) break;
+		const lines = readSpoolLines(directory).slice(0, MAX_SPOOL_LINES_PER_FLUSH);
 		if (lines.length === 0) {
-			persistState();
+			persist();
 			return;
 		}
 		// Parse once and sweep aged records here too (the append path sweeps
@@ -666,7 +690,7 @@ async function runFlushCycle(): Promise<void> {
 			try {
 				const parsed = JSON.parse(line) as SpoolRecord;
 				if (nowMs - parsed.t > cfg.spoolMaxAgeMs) {
-					noteDrop('spool_age');
+					noteDrop('spool_age', counters());
 					agedIds.add(parsed.id);
 					continue;
 				}
@@ -675,16 +699,16 @@ async function runFlushCycle(): Promise<void> {
 					span: parsed.r as Record<string, unknown>,
 				});
 			} catch {
-				noteDrop('spool_corrupt');
+				noteDrop('spool_corrupt', counters());
 			}
 		}
 		if (records.length === 0) {
 			// Everything scanned was aged (or corrupt): reclaim the aged
 			// lines before returning so the spool actually drains.
 			if (agedIds.size > 0) {
-				removeSpoolRecords(_directory, agedIds);
+				removeSpoolRecords(directory, agedIds, counters());
 			}
-			persistState();
+			persist();
 			return;
 		}
 		const batchRecords = records.slice(0, cfg.batchSize);
@@ -692,20 +716,24 @@ async function runFlushCycle(): Promise<void> {
 		const batchIds = new Set(batchRecords.map((r) => r.id));
 		let outcome: 'ok' | 'terminal' | 'failed' = 'failed';
 		for (let attempt = 0; attempt <= cfg.maxRetries; attempt++) {
-			if (attempt > 0) _state.retried += 1;
-			const result = await postBatch(cfg, url, batch);
+			if (attempt > 0) {
+				if (_state !== state) break;
+				counters().retried += 1;
+			}
+			const result = await postBatch(cfg, url, batch, counters);
 			if (result.ok) {
 				// Success bookkeeping ONLY on an accepted batch: a terminally
 				// rejected batch (below) is a drop, not an export.
-				_state.exported += batch.length;
-				_state.consecutiveFailures = 0;
-				_state.circuitOpenAt = null;
-				_state.lastSuccessAt = new Date().toISOString();
+				counters().exported += batch.length;
+				counters().consecutiveFailures = 0;
+				counters().circuitOpenAt = null;
+				counters().lastSuccessAt = new Date().toISOString();
 				outcome = 'ok';
 				break;
 			}
 			if (result.category === 'rejected_permanent') {
-				for (let d = 0; d < batch.length; d++) noteDrop('rejected_permanent');
+				for (let d = 0; d < batch.length; d++)
+					noteDrop('rejected_permanent', counters());
 				outcome = 'terminal'; // terminally dropped, not re-sent
 				// Leave consecutiveFailures/circuit state untouched: a 4xx is
 				// not a transient failure, but it must not clear an open
@@ -724,21 +752,24 @@ async function runFlushCycle(): Promise<void> {
 			// appended (or cap-dropped) by the listener during the network
 			// await above, silently losing unshipped records.
 			for (const aged of agedIds) batchIds.add(aged);
-			removeSpoolRecords(_directory, batchIds);
+			removeSpoolRecords(directory, batchIds, counters());
 			continue;
 		}
+		// Disposed or re-bound mid-retry: leave the batch spooled for replay.
+		if (_state !== state) break;
 		// Transient failure exhausted the retry budget: keep the batch
 		// spooled (restart replay), open/extend the circuit, back off.
-		_state.consecutiveFailures += 1;
-		if (_state.consecutiveFailures >= cfg.circuitThreshold) {
-			_state.circuitOpenAt = _internals.now();
+		counters().consecutiveFailures += 1;
+		if (counters().consecutiveFailures >= cfg.circuitThreshold) {
+			counters().circuitOpenAt = _internals.now();
 		}
-		_state.nextAttemptAt = _internals.now() + backoffMs(cfg, cfg.maxRetries);
-		noteDrop('flush_failed');
-		persistState();
+		counters().nextAttemptAt =
+			_internals.now() + backoffMs(cfg, cfg.maxRetries);
+		noteDrop('flush_failed', counters());
+		persist();
 		return;
 	}
-	persistState();
+	persist();
 }
 
 /**
@@ -747,7 +778,11 @@ async function runFlushCycle(): Promise<void> {
  * network await must never be consumed by the flush's cleanup. Unparseable
  * lines are dropped with `spool_corrupt` — they can never ship.
  */
-function removeSpoolRecords(directory: string, ids: Set<string>): void {
+function removeSpoolRecords(
+	directory: string,
+	ids: Set<string>,
+	state: PersistedState,
+): void {
 	const lines = readSpoolLines(directory);
 	if (lines.length === 0) return;
 	const kept: string[] = [];
@@ -762,7 +797,7 @@ function removeSpoolRecords(directory: string, ids: Set<string>): void {
 			kept.push(line);
 		} catch {
 			changed = true;
-			noteDrop('spool_corrupt');
+			noteDrop('spool_corrupt', state);
 		}
 	}
 	if (changed) {
@@ -815,24 +850,70 @@ function stopTimer(): void {
 export function registerOtlpExporter(
 	directory: string,
 	config: OtlpExportConfig,
+	ownerToken?: string,
 ): void {
 	try {
-		if (_listener !== null) {
-			try {
-				removeTelemetryListener(_listener);
-			} catch {
-				/* not registered */
-			}
-			_listener = null;
+		if (ownerToken !== undefined) {
+			// An instance whose export is off never tears down a live peer's.
+			if (!isUsableExportConfig(config)) return;
+			_registrations.delete(ownerToken);
+			_registrations.set(ownerToken, { directory, config });
 		}
-		stopTimer();
+		bindExporter(directory, config, ownerToken ?? null);
+	} catch {
+		// Registration must never throw on the init path.
 		_active = false;
-		_config = null;
-		_directory = null;
-		_state = null;
-		if (config.enabled !== true) return;
-		if (process.env[KILL_SWITCH_ENV] === '1') return;
-		if (endpointUrl(config) === null) return;
+	}
+}
+
+function isUsableExportConfig(config: OtlpExportConfig): boolean {
+	return (
+		config.enabled === true &&
+		process.env[KILL_SWITCH_ENV] !== '1' &&
+		endpointUrl(config) !== null
+	);
+}
+
+/** Drop the bound listener, timer and in-memory state. */
+function unbindExporter(): void {
+	if (_listener !== null) {
+		try {
+			removeTelemetryListener(_listener);
+		} catch {
+			/* not registered */
+		}
+		_listener = null;
+	}
+	stopTimer();
+	_active = false;
+	_config = null;
+	_directory = null;
+	_state = null;
+	_activeOwner = null;
+}
+
+/** Bounded FIFO; a cycle whose entry aged out books on its own counters. */
+function rememberLatestState(key: string, state: PersistedState): void {
+	_latestState.delete(key);
+	_latestState.set(key, state);
+	while (_latestState.size > MAX_LATEST_STATES) {
+		const oldest = _latestState.keys().next().value;
+		if (oldest === undefined) break;
+		_latestState.delete(oldest);
+	}
+}
+
+function bindExporter(
+	directory: string,
+	config: OtlpExportConfig,
+	ownerToken: string | null,
+): void {
+	try {
+		// Counters survive a handover (and the next load of this directory).
+		persistState();
+		unbindExporter();
+		if (!isUsableExportConfig(config)) return;
+		_activeOwner = ownerToken;
 		_directory = directory;
 		_config = config;
 		_state =
@@ -840,6 +921,7 @@ export function registerOtlpExporter(
 			emptyState(config.convention, config.circuitCooldownMs);
 		_state.convention = config.convention;
 		_state.circuitCooldownMs = config.circuitCooldownMs;
+		rememberLatestState(canonicalRootKey(directory), _state);
 		_listener = (_event, _data, canonical?: ObservabilityEvent) => {
 			// Fully guarded: a listener error must never propagate into
 			// emit() (the bus also guards, but the exporter owns its failure).
@@ -897,19 +979,25 @@ export function isOtlpExporterActive(): boolean {
  */
 export function resetOtlpExporterForTesting(): void {
 	persistState();
-	if (_listener !== null) {
-		try {
-			removeTelemetryListener(_listener);
-		} catch {
-			/* not registered */
-		}
+	_registrations.clear();
+	_latestState.clear();
+	unbindExporter();
+}
+
+/**
+ * Release a plugin instance's registration. The bound exporter is torn down
+ * only when this instance holds the slot; the most recent surviving
+ * registration (any project) then takes it over.
+ */
+export function disposeOtlpExporter(ownerToken: string): void {
+	_registrations.delete(ownerToken);
+	if (_activeOwner !== ownerToken) return;
+	persistState();
+	unbindExporter();
+	const next = [..._registrations].pop();
+	if (next !== undefined) {
+		bindExporter(next[1].directory, next[1].config, next[0]);
 	}
-	_listener = null;
-	stopTimer();
-	_active = false;
-	_config = null;
-	_directory = null;
-	_state = null;
 }
 
 /** Merged health for `/swarm report`. Null when the exporter never ran here. */

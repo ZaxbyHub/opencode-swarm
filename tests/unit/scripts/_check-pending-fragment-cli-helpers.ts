@@ -1,4 +1,5 @@
 import * as path from 'node:path';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 
 /**
  * Subprocess helpers for tests/unit/scripts/check-pending-fragment-cli.test.ts
@@ -20,7 +21,7 @@ export interface CliResult {
 	stderr: string;
 }
 
-/** Bounded, non-interactive subprocess: fixed cwd, piped stdin, 30s timeout. */
+/** Bounded, non-interactive subprocess: explicit cwd, piped stdin, 30s timeout. */
 export function runCli(input: {
 	args: string[];
 	stdin: string;
@@ -28,11 +29,16 @@ export function runCli(input: {
 	 * always is). Takes precedence over `stdin` when set. */
 	stdinBytes?: Buffer;
 	timeoutMs?: number;
+	/** Repository the gate runs in; defaults to this checkout. */
+	cwd?: string;
+	/** Overrides merged onto the inherited environment. */
+	env?: Record<string, string>;
 }): CliResult {
 	const proc = Bun.spawnSync({
 		cmd: ['bun', SCRIPT, ...input.args],
-		cwd: REPO_ROOT,
+		cwd: input.cwd ?? REPO_ROOT,
 		stdin: input.stdinBytes ?? Buffer.from(input.stdin, 'utf8'),
+		env: { ...envWithoutGitRedirects(), ...input.env },
 		stdout: 'pipe',
 		stderr: 'pipe',
 		timeout: input.timeoutMs ?? 30_000,

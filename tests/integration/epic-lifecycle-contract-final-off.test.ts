@@ -91,7 +91,8 @@ async function runFlow(
 	resetSwarmState();
 	resetStandardWorktreeIsolationState();
 	closeAllProjectDbs();
-	const repo = createFinalContractRepo(prefix, epicBlock);
+	// Automatic checkpoints are best-effort and outside the Epic-off comparison.
+	const repo = createFinalContractRepo(prefix, epicBlock, false);
 	repos.push(repo);
 	const { dir } = repo;
 	const touchEpic = epicBlock !== undefined;
@@ -152,6 +153,15 @@ async function runFlow(
 		{ tool: 'Task', sessionID: SESSION, callID: 'c-1.2', args },
 		{ output: 'Implemented 1.2.' },
 	);
+	const settlementPath = path.join(
+		dir,
+		'.swarm',
+		'coder-settlements',
+		'1.2.json',
+	);
+	expect(JSON.parse(fs.readFileSync(settlementPath, 'utf8'))).toMatchObject({
+		worktree: { canonicalPath: dir, reservationId: expect.any(String) },
+	});
 	repo.setClock(10);
 	fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
 	fs.writeFileSync(path.join(dir, 'tests', 'sum.test.ts'), 'test\n');
@@ -191,8 +201,8 @@ async function runFlow(
 		evidence,
 		refs: repo.git(['for-each-ref', '--format=%(refname) %(objectname)']),
 		status: repo.git(['status', '--porcelain', '--untracked-files=all']),
-		// Random per-run names (scope-binding UUIDs, lock files hashed from
-		// the absolute project path) are normalized; the multiset is kept.
+		// Normalize only per-run IDs. The lane-state slot also hashes the
+		// absolute project and lane paths, which differ across the two repos.
 		swarmTree: listTree(swarm)
 			.map((file) =>
 				file
@@ -200,7 +210,12 @@ async function runFlow(
 						/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g,
 						'<uuid>',
 					)
-					.replace(/^locks\/[0-9a-f]{64}\.lock$/, 'locks/<hash>.lock'),
+					.replace(/^locks\/[0-9a-f]{64}\.lock$/, 'locks/<hash>.lock')
+					// Slot name hashes the absolute project and lane paths.
+					.replace(
+						/^landed-lane-state\/[0-9a-f]{64}\//,
+						'landed-lane-state/<hash>/',
+					),
 			)
 			.sort(),
 		epicTrace,
@@ -236,6 +251,12 @@ describe('Epic lifecycle contract — final, config off', () => {
 		expect(baseline.status).toContain('src/b.ts');
 		expect(baseline.status).toContain('?? tests/sum.test.ts');
 		expect(baseline.planJson).toContain('"status": "completed"');
+		expect(baseline.swarmTree).toContain(
+			'landed-lane-state/<hash>/manifest.json',
+		);
+		expect(baseline.swarmTree).toContain(
+			'landed-lane-state/<hash>/state/plan-ledger.jsonl',
+		);
 
 		// No Epic trace at all.
 		for (const run of [baseline, disabled]) {
@@ -243,6 +264,7 @@ describe('Epic lifecycle contract — final, config off', () => {
 			expect(run.refs).not.toContain('refs/swarm/');
 			expect(run.refs).not.toContain('swarm/epic/');
 			expect(run.swarmTree.filter((f) => /^epic/.test(f))).toEqual([]);
+			expect(run.swarmTree).not.toContain('checkpoints.json');
 		}
 
 		// Byte-identical non-Epic artifacts.

@@ -95,6 +95,10 @@ export const TIER1_PRESERVED_SWARM_ENTRIES: ReadonlySet<string> = new Set([
 	'close-lessons.md',
 	'full-auto-state.json',
 
+	// Lane .swarm state preserved by landed worktree cleanup (#4239), which
+	// keeps its own bounded set of slots.
+	'landed-lane-state',
+
 	// Evidence, scopes, and archives.
 	'evidence',
 	'evidence-cache',

@@ -25,6 +25,7 @@ describe('#4217 AC3 regression: empty cherry-pick lane dispatch, settle, and rec
 		const fixture = createLaneFixture4217('cherry-pick', {
 			laneCommit: false,
 			label: 'ac3',
+			trustedBase: true,
 		});
 		const mainHead = git(fixture.root, 'rev-parse', 'main');
 		const sourceHead = git(fixture.root, 'rev-parse', fixture.branchName);

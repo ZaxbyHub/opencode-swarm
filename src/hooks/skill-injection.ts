@@ -98,7 +98,7 @@ export function injectSkillsIntoDelegation(
 	options: SkillInjectionOptions = {},
 ): SkillInjectionResult {
 	// No recommended skills → nothing to inject. This mirrors the pre-extraction
-	// guard at src/index.ts:2104-2106 and is the primary "no-op" path.
+	// guard at src/index.ts:2153-2155 and is the primary "no-op" path.
 	if (!recommendedSkills || recommendedSkills.length === 0) {
 		return { injected: false, injectedSkills: [] };
 	}

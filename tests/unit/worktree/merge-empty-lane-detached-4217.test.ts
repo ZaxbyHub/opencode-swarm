@@ -182,7 +182,7 @@ describe('#4217 follow-up: empty-lane probe edges', () => {
 		).toEqual({ landed: true, method: 'ancestry' });
 	});
 
-	test('a NON-empty landed lane is not gated by the empty-lane probe', async () => {
+	test('a NON-empty landed lane with staged work is refused and preserved', async () => {
 		const f = createLaneFixture4217('merge', {
 			laneCommit: true,
 			label: 'non-empty',
@@ -193,18 +193,25 @@ describe('#4217 follow-up: empty-lane probe edges', () => {
 		fs.writeFileSync(path.join(f.worktreePath, 'result.txt'), 'extra\n');
 		git(f.worktreePath, 'add', 'result.txt');
 
+		const reconciliation = await reconcileLandedMerge(
+			f.root,
+			{
+				operationId: 'op-non-empty',
+				sourceHead,
+				targetHeadBefore,
+				branchName: f.branchName,
+				strategy: 'merge',
+			},
+			{ laneWorktreePath: f.worktreePath },
+		);
+
+		expect(reconciliation.landed).toBe(false);
+		if (!reconciliation.landed) {
+			expect(reconciliation.error ?? '').toContain('EMPTY_LANE_UNMERGED_WORK');
+		}
+		expect(fs.existsSync(f.worktreePath)).toBe(true);
 		expect(
-			await reconcileLandedMerge(
-				f.root,
-				{
-					operationId: 'op-non-empty',
-					sourceHead,
-					targetHeadBefore,
-					branchName: f.branchName,
-					strategy: 'merge',
-				},
-				{ laneWorktreePath: f.worktreePath },
-			),
-		).toEqual({ landed: true, method: 'ancestry' });
+			fs.readFileSync(path.join(f.worktreePath, 'result.txt'), 'utf8'),
+		).toBe('extra\n');
 	});
 });

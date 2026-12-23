@@ -279,9 +279,10 @@ describe('fail-closed Git parsing', () => {
 			'merge',
 		);
 
-		expect(result).toMatchObject({ failed: true, stage: 'pre-merge' });
-		expect(result.message).toContain('porcelain');
+		expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
+		expect(result.message).toContain('EMPTY_LANE_UNMERGED_WORK');
 		expect(calls.some((entry) => entry[0] === 'merge')).toBe(false);
+		expect(fs.existsSync(fixture.worktreePath)).toBe(true);
 	});
 
 	test('invalid lane HEAD output fails closed before merge', async () => {

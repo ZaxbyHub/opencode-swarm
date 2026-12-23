@@ -28,10 +28,13 @@ import {
 	finishStandardWorktreeDispatch,
 	type StandardWorktreeDispatch,
 	standardWorktreeByCallID,
+	_internals as worktreeIsolationInternals,
 } from '../../../src/hooks/delegation-gate/worktree-isolation';
 import { recordWorktreeProvisioningOwner } from '../../../src/hooks/delegation-gate/worktree-provisioning-owner';
+import { ensureAgentSession } from '../../../src/state';
 import {
 	beginCoderSettlement,
+	completeCoderSettlementCleanup,
 	recordCoderMergeProvenance,
 	recoverCoderSettlement,
 	releaseCoderDispatchOwnership,
@@ -51,7 +54,6 @@ import {
 
 const TASK_ID = '1.1';
 const LANE_EDIT = 'LANE WORK (uncommitted)\n';
-const UNMERGED_WORK_CODE = 'EMPTY_LANE_UNMERGED_WORK';
 /** Each case drives several real git subprocess chains; Windows CI is slow. */
 const RECOVERY_TEST_TIMEOUT_MS = 30_000;
 
@@ -84,6 +86,13 @@ async function beginEmptyLaneSettlement(
 		label,
 		trustedBase: true,
 	});
+	// Production excludes runtime state before dispatch. Match that here so
+	// recovery's auto-commit cannot stage newly recreated .swarm files.
+	const commonDir = git(lane.root, 'rev-parse', '--git-common-dir');
+	fs.appendFileSync(
+		path.resolve(lane.root, commonDir, 'info', 'exclude'),
+		'\n.swarm/\n',
+	);
 	const dispatch: StandardWorktreeDispatch = {
 		...lane.dispatch,
 		taskId: TASK_ID,
@@ -171,7 +180,7 @@ function readWal(fx: SettlementFixture): {
 /** Rejected auto-commit: the lane edit is staged, the branch stays empty. */
 async function failFirstMergeBackWithStagedWork(
 	fx: SettlementFixture,
-): Promise<MergeOperationProvenance> {
+): Promise<void> {
 	installRejectingPreCommitHook(fx.lane);
 	fs.writeFileSync(path.join(fx.lane.worktreePath, 'result.txt'), LANE_EDIT);
 
@@ -184,13 +193,10 @@ async function failFirstMergeBackWithStagedWork(
 	);
 	const wal = readWal(fx);
 	expect(wal.state).toBe('DISPATCHED');
-	expect(wal.mergeProvenance?.sourceHead).toBe(fx.base);
-	expect(wal.mergeProvenance?.targetHeadBefore).toBe(fx.base);
+	expect(wal.mergeProvenance).toBeUndefined();
 	// The foreground failure path releases ownership so recovery can retry
 	// (delegation-gate.ts, issue #2214 settle-failure catch).
 	releaseCoderDispatchOwnership(fx.lane.root, TASK_ID, fx.transitionId);
-	if (!wal.mergeProvenance) throw new Error('provenance was not persisted');
-	return wal.mergeProvenance;
 }
 
 function expectLanePreservedWithStagedEdit(fx: SettlementFixture): void {
@@ -198,9 +204,16 @@ function expectLanePreservedWithStagedEdit(fx: SettlementFixture): void {
 	expect(
 		fs.readFileSync(path.join(fx.lane.worktreePath, 'result.txt'), 'utf8'),
 	).toBe(LANE_EDIT);
-	expect(git(fx.lane.worktreePath, 'diff', '--cached', '--name-only')).toBe(
-		'result.txt',
-	);
+	const staged = git(
+		fx.lane.worktreePath,
+		'diff',
+		'--cached',
+		'--name-only',
+	).split('\n');
+	expect(staged).toContain('result.txt');
+	expect(
+		staged.every((file) => file === 'result.txt' || file.startsWith('.swarm/')),
+	).toBe(true);
 	expect(git(fx.lane.root, 'rev-parse', 'HEAD')).toBe(fx.base);
 	expect(git(fx.lane.root, 'rev-parse', fx.lane.branchName)).toBe(fx.base);
 }
@@ -228,14 +241,9 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 				expect(readWal(fx).state).toBe('DISPATCHED');
 				expect(thrown).toBeInstanceOf(Error);
 				const message = (thrown as Error).message;
-				expect(message).toContain('CODER_SETTLEMENT_RECOVERY_UNCERTAIN');
-				expect(message).toContain(UNMERGED_WORK_CODE);
-				expect(message).toContain(fx.lane.worktreePath);
-				expect(message).toContain('uncommitted tracked or staged changes');
-				// A plain "retry" would refuse again: the next step is the lane hint.
-				expect(message).toContain('Discard those changes, or commit them');
-				expect(message).toContain('First resolve the lane as described above');
-				expect(message).not.toContain('Run /swarm recover');
+				expect(message).toContain('CODER_SETTLEMENT_MERGE_RECOVERY_REQUIRED');
+				expect(message).toContain('Auto-commit failed');
+				expect(message).toContain('do not remove the WAL by hand');
 			},
 			RECOVERY_TEST_TIMEOUT_MS,
 		);
@@ -248,21 +256,20 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 			// `{ merged: true, reconciled: true }` on the ancestry answer before any
 			// worktree probe, so its caller force-removed the lane.
 			const fx = await beginEmptyLaneSettlement('cherry-pick', 'f1-resume');
-			const provenance = await failFirstMergeBackWithStagedWork(fx);
+			await failFirstMergeBackWithStagedWork(fx);
 
 			const result = await attemptMergeBackFromDirty(
 				fx.lane.worktreePath,
 				fx.lane.branchName,
 				fx.lane.root,
 				'cherry-pick',
-				{ resume: provenance, operationId: fx.transitionId },
+				{ operationId: fx.transitionId },
 			);
 
-			expect(result).toMatchObject({ failed: true, stage: 'reconciliation' });
+			expect(result).toMatchObject({ failed: true, stage: 'cleanup' });
 			expect('merged' in result).toBe(false);
 			const message = 'message' in result ? result.message : '';
-			expect(message).toContain(UNMERGED_WORK_CODE);
-			expect(message).toContain(fx.lane.worktreePath);
+			expect(message).toContain('Auto-commit failed');
 			expectLanePreservedWithStagedEdit(fx);
 		},
 		RECOVERY_TEST_TIMEOUT_MS,
@@ -290,6 +297,110 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 		RECOVERY_TEST_TIMEOUT_MS,
 	);
 
+	describe('landed lane settlement cleanup - regression: untracked work is preserved (F2)', () => {
+		test(
+			'recovery refuses to remove a non-empty landed lane',
+			async () => {
+				// The committed source is on the target, but this later lane file
+				// is outside that landing and must survive settlement cleanup.
+				const fx = await beginEmptyLaneSettlement(
+					'cherry-pick',
+					'f2-landed-untracked',
+				);
+				await failFirstMergeBackWithStagedWork(fx);
+				git(fx.lane.root, 'config', 'core.hooksPath', '');
+				git(fx.lane.worktreePath, 'commit', '-m', 'commit the lane work');
+				const targetHeadBefore = git(fx.lane.root, 'rev-parse', 'HEAD');
+				const sourceHead = git(fx.lane.worktreePath, 'rev-parse', 'HEAD');
+				git(fx.lane.root, 'merge', '--no-edit', fx.lane.branchName);
+				await recordCoderMergeProvenance({
+					directory: fx.lane.root,
+					taskId: TASK_ID,
+					transitionId: fx.transitionId,
+					provenance: {
+						operationId: fx.transitionId,
+						sourceHead,
+						targetHeadBefore,
+						branchName: fx.lane.branchName,
+						strategy: 'cherry-pick',
+					},
+					observedFiles: ['result.txt'],
+				});
+				expect(readWal(fx)).toMatchObject({
+					state: 'DISPATCHED',
+					mergeProvenance: { sourceHead, targetHeadBefore },
+				});
+
+				const untrackedPath = path.join(
+					fx.lane.worktreePath,
+					'recovery-untracked.txt',
+				);
+				const untrackedBytes = 'keep this lane work during recovery\n';
+				fs.writeFileSync(untrackedPath, untrackedBytes);
+				const noTipProbe =
+					await worktreeIsolationInternals.verifyLaneWorktreeForLanding(
+						fx.lane.root,
+						fx.lane.worktreePath,
+						fx.lane.branchName,
+						undefined,
+					);
+				expect(noTipProbe).toMatchObject({ safe: false });
+				if (noTipProbe.safe === false) {
+					expect(noTipProbe.message).toContain('non-ignored untracked changes');
+				}
+
+				const verifyLaneWorktreeForLanding =
+					worktreeIsolationInternals.verifyLaneWorktreeForLanding;
+				const guardResults: Awaited<
+					ReturnType<typeof verifyLaneWorktreeForLanding>
+				>[] = [];
+				worktreeIsolationInternals.verifyLaneWorktreeForLanding = async (
+					...args
+				) => {
+					const result = await verifyLaneWorktreeForLanding(...args);
+					guardResults.push(result);
+					return result;
+				};
+				let recovered: Awaited<ReturnType<typeof recoverCoderSettlement>>;
+				try {
+					recovered = await recoverCoderSettlement(fx.lane.root, TASK_ID);
+				} finally {
+					worktreeIsolationInternals.verifyLaneWorktreeForLanding =
+						verifyLaneWorktreeForLanding;
+				}
+				expect(recovered).not.toBeNull();
+				expect(guardResults).toHaveLength(1);
+				expect(guardResults[0]).toMatchObject({ safe: false });
+				if (guardResults[0]?.safe === false) {
+					expect(guardResults[0].message).toContain(
+						'non-ignored untracked changes',
+					);
+				}
+
+				expect(readWal(fx)).toMatchObject({
+					state: 'COMMITTED',
+					mergeProvenance: { sourceHead, targetHeadBefore },
+				});
+				expect(readWal(fx).cleanupComplete).not.toBe(true);
+				expect(fs.existsSync(fx.lane.worktreePath)).toBe(true);
+				expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
+				expect(git(fx.lane.root, 'show', 'HEAD:result.txt')).toBe(
+					LANE_EDIT.trimEnd(),
+				);
+				await expect(
+					completeCoderSettlementCleanup(
+						fx.lane.root,
+						TASK_ID,
+						fx.transitionId,
+					),
+				).resolves.toBeUndefined();
+				expect(readWal(fx).cleanupComplete).not.toBe(true);
+				expect(fs.readFileSync(untrackedPath, 'utf8')).toBe(untrackedBytes);
+			},
+			RECOVERY_TEST_TIMEOUT_MS,
+		);
+	});
+
 	test(
 		'refusal exit 2: discard the work, then recovery settles the empty lane',
 		async () => {
@@ -299,12 +410,25 @@ describe('#4217 follow-up — regression: recovery reported a dirty empty lane l
 			);
 			await failFirstMergeBackWithStagedWork(fx);
 			git(fx.lane.worktreePath, 'reset', '--hard');
+			git(fx.lane.worktreePath, 'clean', '-fd');
+			// The hook only creates the initial refusal. Remove it before
+			// retrying an otherwise clean lane: Git runs hooks before it reports
+			// "nothing to commit" on Windows.
+			git(fx.lane.root, 'config', '--unset', 'core.hooksPath');
 
 			expect(
 				await recoverCoderSettlement(fx.lane.root, TASK_ID),
 			).not.toBeNull();
 			expect(readWal(fx).state).toBe('COMMITTED');
-			expect(fs.existsSync(fx.lane.worktreePath)).toBe(false);
+			const cleanupAdvisories = ensureAgentSession(
+				fx.dispatch.parentSessionID,
+				'architect',
+				fx.lane.root,
+			).pendingAdvisoryMessages;
+			expect(
+				fs.existsSync(fx.lane.worktreePath),
+				cleanupAdvisories?.join('\n'),
+			).toBe(false);
 		},
 		RECOVERY_TEST_TIMEOUT_MS,
 	);

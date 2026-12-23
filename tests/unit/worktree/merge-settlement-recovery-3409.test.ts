@@ -45,7 +45,7 @@ function fixture(label: string): {
 	fs.writeFileSync(path.join(root, 'stable.txt'), 'base\n');
 	git(root, 'add', '.');
 	git(root, 'commit', '-m', 'base');
-	const worktree = path.join(root, '.swarm', 'worktrees', label);
+	const worktree = path.join(root, '.swarm-worktrees', label);
 	fs.mkdirSync(path.dirname(worktree), { recursive: true });
 	const branchName = `swarm/lane/${label}`;
 	git(root, 'worktree', 'add', '-b', branchName, worktree);
