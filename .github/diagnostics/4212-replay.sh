@@ -30,4 +30,4 @@ execute C3 DISCRIMINATING 'Expected to contain: "## Available Skills"' 'Availabl
 execute C4 DISCRIMINATING 'Expected: false' 'three flush triggers' "$spec"
 execute C5 DISCRIMINATING '\(fail\).*leaves a file truncated during an edit' 'file truncated during an edit' "$spec"
 execute C6 DISCRIMINATING 'Expected: <= 30' 'persistent skips are bounded' "$spec"
-execute P1 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts
+execute C7 PRESERVING '' '' tests/unit/hooks/agent-activity.test.ts tests/unit/hooks/agent-activity-lost-update-regression.test.ts tests/unit/hooks/agent-activity-lost-update-guard-states.test.ts tests/unit/hooks/agent-activity-atomic-write.test.ts
