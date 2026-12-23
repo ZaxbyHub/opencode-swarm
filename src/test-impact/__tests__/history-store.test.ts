@@ -910,6 +910,37 @@ describe('history-store', () => {
 				expect(getAllHistory(tempDir)).toHaveLength(1);
 			});
 
+			test('Windows EPERM does not reap a fresh successor to a stale lock', () => {
+				fs.mkdirSync(lock(), { recursive: true });
+				fs.utimesSync(lock(), 1, 1);
+				const mkdir = fs.mkdirSync;
+				const lstat = fs.lstatSync;
+				const now = Date.now;
+				let replaced = false;
+				try {
+					fs.lstatSync = ((target: fs.PathLike, options?: fs.StatOptions) => {
+						const snapshot = lstat(target, options);
+						if (target === lock() && !replaced) {
+							replaced = true;
+							fs.rmdirSync(lock());
+							mkdir(lock());
+						}
+						return snapshot;
+					}) as typeof lstat;
+					expect(() =>
+						appendWithFault('win32', 'EPERM', () => {
+							Date.now = () => now() + 5_001;
+						}),
+					).toThrow('Timed out waiting for test history lock');
+				} finally {
+					fs.lstatSync = lstat;
+					Date.now = now;
+				}
+				expect(replaced).toBe(true);
+				expect(fs.existsSync(lock())).toBe(true);
+				expect(getAllHistory(tempDir)).toHaveLength(0);
+			});
+
 			test('Windows EPERM waits for the owner to release before acquiring', () => {
 				fs.mkdirSync(lock(), { recursive: true });
 				const attempts = appendWithFault('win32', 'EPERM', () => {
