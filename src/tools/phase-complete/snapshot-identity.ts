@@ -79,6 +79,7 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 	const evidenceRoot = path.join(root, '.swarm', 'evidence');
 	const entries: SnapshotEntry[] = [];
 	let totalBytes = 0;
+	let visitedFiles = 0;
 	let visitedEntries = 0;
 	// Issue #4270: per-input-root accounting so the limit refusals name the
 	// budget, the actual, and the root that consumed it. A field phase close
@@ -86,7 +87,9 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 	// shrank the plan — which is not a snapshot input at all — across two
 	// repair rounds before escalating to the user. The per-root counters are
 	// bumped at exactly the same statements as the global counters, so a
-	// breakdown always sums to the actuals named in the refusal message.
+	// breakdown always sums to the actuals named in the refusal message. A file
+	// is counted before its limit checks, so the refused file is included. The
+	// walk stops at the first breach, so the refusal says totals are partial.
 	const bytesByRoot = new Map<string, number>();
 	const filesByRoot = new Map<string, number>();
 	const entriesByRoot = new Map<string, number>();
@@ -105,14 +108,15 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 				...entriesByRoot.keys(),
 			]),
 		];
-		return `${labels
+		const breakdown = labels
 			.map(
 				(label) =>
 					`${label}=${bytesByRoot.get(label) ?? 0}/${
 						filesByRoot.get(label) ?? 0
 					}/${entriesByRoot.get(label) ?? 0}`,
 			)
-			.join('; ')} (bytes/files/entries)`;
+			.join('; ');
+		return `${breakdown} (bytes/files/entries); partial totals: walk stopped at first breach, later inputs not scanned`;
 	};
 
 	const visit = (absolute: string): void => {
@@ -164,13 +168,15 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 				`PHASE_SNAPSHOT_NON_REGULAR: ${path.relative(root, absolute)}`,
 			);
 		}
-		if (entries.length >= MAX_SNAPSHOT_FILES) {
-			throw new Error(
-				`PHASE_SNAPSHOT_FILE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_FILES}-file budget at ${entries.length} files; per input: ${describeRoots()}`,
-			);
-		}
+		visitedFiles += 1;
+		bump(filesByRoot, 1);
 		totalBytes += stat.size;
 		bump(bytesByRoot, stat.size);
+		if (visitedFiles > MAX_SNAPSHOT_FILES) {
+			throw new Error(
+				`PHASE_SNAPSHOT_FILE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_FILES}-file budget at ${visitedFiles} files; per input: ${describeRoots()}`,
+			);
+		}
 		if (totalBytes > MAX_SNAPSHOT_BYTES) {
 			throw new Error(
 				`PHASE_SNAPSHOT_BYTE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_BYTES}-byte budget at ${totalBytes} bytes; per input: ${describeRoots()}`,
@@ -205,7 +211,6 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 				sha256: createHash('sha256').update(bytes).digest('hex'),
 				bytes: bytes.byteLength,
 			});
-			bump(filesByRoot, 1);
 		} finally {
 			fs.closeSync(descriptor);
 		}

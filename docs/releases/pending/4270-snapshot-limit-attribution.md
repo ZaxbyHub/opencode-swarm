@@ -2,7 +2,8 @@
 
 ## What changed
 
-- `phase_complete`'s snapshot identity limits now fail with attribution instead of a bare error name. `PHASE_SNAPSHOT_BYTE_LIMIT`, `PHASE_SNAPSHOT_FILE_LIMIT` and `PHASE_SNAPSHOT_ENTRY_LIMIT` each name the budget, the actual value at the refusal, and a per-input breakdown in the form `.swarm/evidence=…/…/…; .swarm/knowledge-receipts-v2.jsonl=…/…/… (bytes/files/entries)` covering every `INPUTS` root that contributed.
+- `phase_complete`'s snapshot identity limits now fail with attribution instead of a bare error name. `PHASE_SNAPSHOT_BYTE_LIMIT`, `PHASE_SNAPSHOT_FILE_LIMIT` and `PHASE_SNAPSHOT_ENTRY_LIMIT` each name the budget, the actual value at the refusal, and a per-input breakdown in the form `.swarm/evidence=…/…/…; .swarm/knowledge-receipts-v2.jsonl=…/…/… (bytes/files/entries)` covering each `INPUTS` root that contributed before the refusal, including the refused file. The walk stops at the first breach, so the message marks the totals as partial and later inputs are not listed.
+- A project that is over budget stays blocked; this change only says why. See #4270.
 - The per-root counters are bumped at exactly the same statements as the global counters, so a breakdown always sums to the actuals named in the refusal. The error names keep their prefixes, so substring matchers keep working; the preflight wrapper already forwards the full message as the gate `detail` (1024-character bound), which is ample for the six possible inputs.
 - The hash itself, the input set, the limits and the exclusion of derived `receipts/` entries are unchanged. This is attribution only: whether the append-only receipts journal belongs in the substrate at full size is a separate owner decision tracked in #4270.
 

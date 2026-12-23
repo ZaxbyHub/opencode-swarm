@@ -89,7 +89,8 @@ describe('snapshot limit attribution (#4270)', () => {
 		expect(message).toContain('16777228');
 		expect(message).toContain(
 			'.swarm/evidence=1/1/2; .swarm/spec.md=10/1/0; ' +
-				'.swarm/knowledge-receipts-v2.jsonl=16777217/0/0 (bytes/files/entries)',
+				'.swarm/knowledge-receipts-v2.jsonl=16777217/1/0 (bytes/files/entries); ' +
+				'partial totals: walk stopped at first breach, later inputs not scanned',
 		);
 	});
 
@@ -104,8 +105,25 @@ describe('snapshot limit attribution (#4270)', () => {
 		const message = runSnapshot(fixture.dir);
 		expect(message).not.toBe('');
 		expect(message).toContain('PHASE_SNAPSHOT_FILE_LIMIT');
-		expect(message).toContain('512-file budget at 512 files');
-		expect(message).toContain('.swarm/evidence=512/512/514');
+		expect(message).toContain('512-file budget at 513 files');
+		expect(message).toContain('.swarm/evidence=513/513/514');
+	});
+
+	test('a refused single-file input is listed in the breakdown', () => {
+		const fixture = createSafeTestDir('phase-snapshot-refused-');
+		cleanups.push(fixture.cleanup);
+		const dir = path.join(fixture.dir, '.swarm', 'evidence', '1');
+		fs.mkdirSync(dir, { recursive: true });
+		for (let i = 0; i < 512; i++) {
+			fs.writeFileSync(path.join(dir, `f${i}.json`), 'x');
+		}
+		fs.writeFileSync(path.join(fixture.dir, '.swarm', 'spec.md'), '0123456789');
+		const message = runSnapshot(fixture.dir);
+		expect(message).toContain('512-file budget at 513 files');
+		expect(message).toContain(
+			'.swarm/evidence=512/512/513; .swarm/spec.md=10/1/0',
+		);
+		expect(message).toContain('later inputs not scanned');
 	});
 
 	test('PHASE_SNAPSHOT_ENTRY_LIMIT names budget, actual, and per-root entries', () => {
@@ -123,5 +141,6 @@ describe('snapshot limit attribution (#4270)', () => {
 		expect(message).toContain('PHASE_SNAPSHOT_ENTRY_LIMIT');
 		expect(message).toContain('2048-directory-entry budget at 2049 entries');
 		expect(message).toContain('.swarm/evidence=0/0/2049');
+		expect(message).toContain('later inputs not scanned');
 	});
 });
