@@ -8,7 +8,7 @@ mutations=[
 ('tail-owner', 'if (flushPromise === owned) flushPromise = null;', 'flushPromise = null;', 'three flush triggers', 'Expected: false'),
 ('batch-admission', 'automaticFlush.eventsSinceSubmission < AUTOMATIC_FLUSH_EVENT_BATCH', 'automaticFlush.eventsSinceSubmission < 1', 'persistent skips are bounded', 'Expected: 42'),
 ('deferred-inflight', 'automaticFlush.inFlight ||', 'false ||', '', 'Expected: 12'),
-('deferred-resubmit', 'automaticFlush.inFlight = false;\\n\\t\\t\\t\\tsubmitAutomaticFlush();', 'automaticFlush.inFlight = false;', '', 'Expected: 12')]
+('deferred-resubmit', 'automaticFlush.inFlight = false;\n\t\t\t\tsubmitAutomaticFlush();', 'automaticFlush.inFlight = false;', '', 'Expected: 12')]
 inventory=[]
 try:
     for name,old,new,filter,signature in mutations:

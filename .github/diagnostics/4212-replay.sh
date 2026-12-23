@@ -6,7 +6,7 @@ slug=4212-context-flush
 trace=".agents/issue-traces/$slug"
 runner=.opencode/skills/issue-tracer/scripts/repro-check.sh
 spec=tests/unit/hooks/agent-activity-flush-hardening.test.ts
-test "$(git rev-parse HEAD)" = 11ea9427ab1174010fd0d6804c4149cfaf18dc65
+test "$(git rev-parse HEAD)" = 1a4d2d7c81bee5aab152cc3657aac7e7827512a0
 execute() {
   local id=$1 class=$2 expect=$3 filter=$4
   shift 4
