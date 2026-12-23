@@ -45,7 +45,6 @@ jobs:
           set -euo pipefail
           evidence="$RUNNER_TEMP/replay-4212"
           mkdir -p "$evidence" .agents/issue-traces/4212-context-flush/repro
-          cp "../packet/$TEST_PATH" "$TEST_PATH"
           unit="swarm-replay-4212-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           {
             printf 'revision=%s\n' "$(git rev-parse HEAD)"
