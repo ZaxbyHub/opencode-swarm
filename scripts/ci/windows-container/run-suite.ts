@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { buildSurfaceItems, type ValidationSurface, validateRepository } from '../repository-validation';
+import { redactSecrets } from '../../../src/memory/redaction';
 import { parseBunIdentities } from './bun-identities';
 import {
 	assertNativeWindowsHost,
@@ -30,7 +31,7 @@ function emitEvidence(record: object): void {
 function git(...argv: string[]): string {
 	const result = Bun.spawnSync(['git', ...argv], { cwd: root, timeout: 30_000 });
 	if (result.exitCode !== 0) throw new Error(`Git inventory failed: ${result.stderr.toString().slice(0, 500)}`);
-	return result.stdout.toString();
+	return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(result.stdout);
 }
 
 function relative(file: string): string {
@@ -41,11 +42,18 @@ function digest(files: readonly string[]): string {
 	return createHash('sha256').update(files.join('\n')).digest('hex');
 }
 
+function assertSafeNames(names: readonly string[]): void {
+	if (names.some(name => name.includes('\uFFFD') || redactSecrets(name) !== name)) {
+		throw new Error('Lossy Bun identity');
+	}
+}
+
 async function execute(
 	surfaces: ValidationSurface[],
 	expected: string[],
 	testFiles?: string[],
 ): Promise<void> {
+	assertSafeNames(expected);
 	const dir = await mkdtemp(path.join(tmpdir(), 'swarm-junit-'));
 	try {
 		await executeBatch(dir, surfaces, expected, testFiles);
@@ -100,15 +108,21 @@ async function executeBatch(
 			const target = relative(row.argv[row.argv.indexOf('test') + 1]);
 			const files = row.kind === 'test' ? [file] : target.endsWith('.test.ts') ? [target]
 				: git('ls-files', '-z', '--', `${target}/*.test.ts`).split('\0').filter(Boolean);
-			const xml = await readFile(path.join(bunJUnitDir, `${index}.xml`), 'utf8');
+			assertSafeNames([file, ...files]);
+			const bytes = await readFile(path.join(bunJUnitDir, `${index}.xml`));
 			try {
-				for (const identity of parseBunIdentities(xml, counts, files, root)) {
+				const xml = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+				// The callback runs on decoded names before any row leaves this process.
+				const identities = parseBunIdentities(xml, counts, files, root, () => {
+					throw new Error('Lossy Bun identity');
+				});
+				for (const identity of identities) {
 					emitEvidence({ bunTestIdentity: file, ...identity });
 				}
 			} catch (cause) {
 				throw new Error(`Bun identity receipt failed: ${file}`, { cause });
 			}
-			emitEvidence({ bunTestReceipt: file, ...counts });
+			emitEvidence({ bunTestReceipt: file, ...counts, lossless: true });
 		}
 	}
 	emitEvidence({ surfaces, ...result.summary, inventorySha256: digest(expected) });

@@ -68,6 +68,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native Windows container build failed' }
           docker image inspect swarm-ci-win:local --format 'image={{.Id}} os={{.Os}}/{{.Architecture}} windows={{.OsVersion}}'
           if ($LASTEXITCODE -ne 0) { throw 'Could not attest the image identity' }
+      - name: Record Bun binding
+        if: matrix.lane != 'rust'
+        shell: pwsh
+        run: |
+          docker run --rm --isolation=process -e GITHUB_SHA -e GITHUB_WORKFLOW_REF -e GITHUB_WORKFLOW_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT -e GITHUB_JOB swarm-ci-win:local bun.exe scripts/ci/windows-container/bun-binding.ts
+          if ($LASTEXITCODE -ne 0) { throw 'Bun binding failed' }
       - name: Execute the Windows CI suite in the built container
         id: suite
         shell: pwsh
@@ -109,6 +115,14 @@ jobs:
               if ($LASTEXITCODE -ne 0) { return }
               $expected = 0
               foreach ($receipt in $receipts) {
+                # Reject duplicate keys (including escaped aliases) and truthy strings/numbers.
+                $document = [Text.Json.JsonDocument]::Parse([string]$receipt)
+                try {
+                  $proof = @($document.RootElement.EnumerateObject() | Where-Object { $_.NameEquals('lossless') })
+                  if ($proof.Count -ne 1 -or $proof[0].Value.ValueKind -ne [Text.Json.JsonValueKind]::True) {
+                    throw 'Invalid Bun losslessness proof'
+                  }
+                } finally { $document.Dispose() }
                 $expected += (ConvertFrom-Json -InputObject $receipt -AsHashtable).total
               }
               if (!$footer -or $afterFooter -or !$identities -or $identities -ne $expected) {

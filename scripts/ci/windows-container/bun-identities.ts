@@ -85,7 +85,7 @@ export function parseBunIdentities(xml: string, counts: ReturnType<typeof parseB
 			const file = reportFile(attrs.file);
 			requireReport(attrs.failures === '0', 'non-green suite');
 			if (!stack.length) {
-				requireReport(pending.delete(file), `unexpected or repeated file ${file}`);
+				requireReport(pending.delete(file), 'unexpected or repeated file');
 				requireReport(reportFile(attrs.name) === file, 'file name mismatch');
 				// Bun embeds GitHub run metadata on each file, never on describe blocks.
 				const { GITHUB_SERVER_URL: server, GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: run, GITHUB_SHA: sha } = process.env;

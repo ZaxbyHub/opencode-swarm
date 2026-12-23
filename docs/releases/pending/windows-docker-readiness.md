@@ -6,6 +6,8 @@ Windows CI checks the local Docker engine before the test and packaging builds. 
 
 Native and Windows container CI now record individual Bun test results. Windows tool preparation retries interrupted downloads and verifies the pinned digest before use.
 
+Both lanes record the checkout, workflow attempt and Bun runtime. Windows rejects test names changed by decoding or redaction. A collector checks job logs and artifact bindings before an offline comparison against an independent test inventory. Older receipts without this evidence cannot establish coverage. See [Offline Bun evidence comparison](../../ci/compare-bun.md).
+
 ## Why
 
 The first build can start before the Docker named pipe exists. Reruns and main pushes need the readiness check even when the cold-cache step does not run.

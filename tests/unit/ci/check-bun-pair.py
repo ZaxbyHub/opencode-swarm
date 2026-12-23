@@ -1,0 +1,477 @@
+"""Offline integration fixture: real Bun producers, local test provenance only."""
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+CI = ROOT / 'scripts/ci'
+CLI = CI / 'windows-container/compare-bun.py'
+FILE = 'tests/integration/pair.test.ts'
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def compact(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+class Pair(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = root = Path(tmp.name)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('GITHUB_', 'SWARM_'))}
+
+        def run(*args, check=True):
+            result = subprocess.run(args, cwd=root, env=env, check=check, capture_output=True)
+            return result.stdout if check else result
+
+        (root / FILE).parent.mkdir(parents=True)
+        (root / FILE).write_text("import {describe,test} from 'bun:test'; describe('a',()=>test('b',()=>{})); test('a > b',()=>{});")
+        (root / 'package.json').write_text('{"scripts":{"test":"bun test"}}')
+        (root / 'scripts/ci').mkdir(parents=True)
+        (root / 'scripts/ci/bun-32056-keepalive.ts').touch()
+        cls.guidance = 'tests/unit/host/v2/guidance-parity-fixture-2910.test.ts'
+        cls.units = sorted([cls.guidance] + [f'tests/unit/case{i}.test.ts' for i in range(10)])
+        for file in [*cls.units, 'tests/smoke/demo.test.ts']:
+            (root / file).parent.mkdir(parents=True, exist_ok=True)
+            (root / file).write_text("import {test} from 'bun:test'; test('check',()=>{});")
+        for directory in ['src', 'tests/adversarial', 'tests/architect', 'tests/cli', 'tests/tools', 'tests/helpers']:
+            (root / directory).mkdir()
+        run('git', 'init', '-q')
+        run('git', 'add', '.')
+        run('git', '-c', 'user.email=test@example.invalid', '-c', 'user.name=test', 'commit', '-qm', 'fixture')
+        commit, tree = run('git', 'rev-parse', 'HEAD', 'HEAD^{tree}').decode().split()
+        env.update(RUNNER_TEMP=str(root), GITHUB_SHA=commit, SWARM_CI_SHA=commit,
+                   GITHUB_SERVER_URL='https://github.com', GITHUB_REPOSITORY='test/repo',
+                   GITHUB_WORKFLOW_SHA=commit, GITHUB_EVENT_NAME='pull_request', GITHUB_JOB='integration',
+                   GITHUB_WORKFLOW_REF='test/repo/.github/workflows/ci.yml@refs/pull/1/merge',
+                   GITHUB_RUN_ID='22', GITHUB_RUN_ATTEMPT='1')
+        report = '.swarm/repository-validation/integration-0.json'
+        run('bun', CI / 'repository-validation.ts', '--native-identities', '--surface', 'integration',
+            '--report', report, '--timeout', '120000', '--kill-timeout', '180000', '--suite-timeout',
+            '900000', '--max-output-bytes', '65536', '--', FILE)
+        cls.report = (root / report).read_bytes()
+        cls.side = (root / 'native-bun/integration-0.json.identity').read_bytes()
+        # Exercise the actual batch, digest and footer code on Linux. Only the
+        # two Windows host checks are replaced, in this temporary copy only.
+        suite = CI / 'windows-container/run-suite.ts'
+        source = suite.read_text().replace("from './", f"from '{suite.parent}/").replace("from '../", f"from '{CI}/")
+        source = source.replace('assertNativeWindowsHost(process.platform, process.arch);', '')
+        source = source.replace('assertNativeWindowsResult(result.runtime.platform, result.status);',
+                                "if (result.status !== 'passed') throw Error(result.status);")
+        (root / 'fixture.ts').write_text(source)
+        cls.stream = run('bun', 'fixture.ts', 'integration')
+        cls.run_fixture = staticmethod(run)
+        cls.checks = {}
+        for surface, target in [('guidance', cls.guidance), ('smoke', 'tests/smoke')]:
+            run('bun', CI / 'native-bun.ts', surface, 'bun', 'test', target, '--timeout', '120000')
+            name = surface + '-tests.identity'
+            cls.checks[name] = (root / 'native-bun' / name).read_bytes()
+        payload = json.loads(cls.side)['payload']
+        plan: dict = dict(schemaVersion=1, repository='test/repo', event='pull_request', pr=1,
+                        head='a'*40, base='b'*40, checkout=commit, tree=tree, round='local-1',
+                        bunVersion=payload['bunVersion'], bunRevision=payload['bunRevision'],
+                        lanes=['integration'], tracked=[FILE], discovered=[FILE],
+                        cases={FILE: [[FILE, ['a', 'b']], [FILE, ['a > b']]]},
+                        nativePlatforms=['linux'], workflowPins=dict(container=commit, native=commit), jobs=[])
+        cls.plan = plan
+        for i, platform in enumerate(['win32', 'linux']):
+            plan['jobs'].append(dict(platform=platform, arch='x64', run=['11', '22'][i], attempt='1',
+                workflow=payload['workflow'].replace('/ci.yml', ['/windows-container-ci.yml', '/ci.yml'][i]),
+                workflowSha=commit, job='integration', jobId=str(i+1), surface='integration', shard=1,
+                checkout=commit, tree=tree, stepsPassed=True, lossless=True, complete=True, exitCode=0,
+                bunRevision=payload['bunRevision'], bunVersion=payload['bunVersion'],
+                cwd=[r'C:\src', str(root)][i], leg=['container', 'native'][i], archives=[]))
+
+    def setUp(self):
+        self.m = json.loads(json.dumps(self.plan))
+        self.data = [{'bun-evidence.jsonl': self.stream}, {'integration-0.json.identity': self.side},
+                     {'integration-0.json': self.report}]
+
+    def check(self, code, job_indices=(0, 1, 1)):
+        for j in self.m['jobs']:
+            j['archives'] = []
+        for i, files in enumerate(self.data):
+            path = self.root / f'{i+1}.zip'
+            with zipfile.ZipFile(path, 'w') as z:
+                for name, raw in files.items():
+                    z.writestr(name, raw)
+            self.m['jobs'][job_indices[i]]['archives'].append(dict(id=str(i+1), sha256=sha(path.read_bytes())))
+        manifest = self.root / 'plan.json'
+        manifest.write_bytes(compact(self.m))
+        result = subprocess.run([sys.executable, CLI, manifest], capture_output=True)
+        self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+        return json.loads(result.stdout)
+
+    def test_collect(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('collector', CLI.with_name('collect-bun.py'))
+        from typing import Any
+        assert spec and spec.loader
+        c: Any = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(c)
+        self.check(0)
+        m = self.m
+        c.REPO = m['repository']
+        repo = dict(full_name=c.REPO, id=123, private=False)
+        checkout = m['checkout']
+        evidence = m.pop('jobs')
+        m['attempts'] = {'container': ['11', '1'], 'native': ['22', '1']}
+        commit: dict = dict(sha=checkout, tree=dict(sha=m['tree']), parents=[dict(sha=m[k]) for k in ('base', 'head')])
+        data: dict = {'': repo, '/git/commits/'+checkout: commit,
+                '/git/trees/'+m['tree']+'?recursive=1': dict(sha=m['tree'], truncated=False,
+                    tree=[dict(type='blob', path=FILE)])}
+        for i, job in enumerate(evidence):
+            run = int(job['run'])
+            route = f'/actions/runs/{run}'
+            pr = dict(number=1, **{k: dict(sha=m[k], repo=dict(id=123)) for k in ('base', 'head')})
+            data[route+'/attempts/1'] = dict(id=run, run_attempt=1, repository=repo, head_repository=repo,
+                path=job['workflow'].split('@')[0][len(c.REPO)+1:], head_sha=m['head'], pull_requests=[pr],
+                event='pull_request', status='completed', conclusion='success')
+            names = [['bun-evidence-integration-1'], ['native-bun-integration-22-1', 'repository-validation-integration']][i]
+            steps = ['Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1']
+            if i:
+                steps += ['Install dependencies', 'Record Bun binding', 'Integration tests', 'Upload repository validation reports',
+                          'Upload native Bun identities']
+            else:
+                steps += ['Prove cold Windows layers for the first PR attempt or when requested',
+                          'Verify Windows Docker readiness before every build',
+                          'Build the pinned image using the checked-out source', 'Record Bun binding',
+                          'Execute the Windows CI suite in the built container', 'Retain reconciled Bun identities and receipts']
+            row: dict = dict(id=i+1, run_id=run, run_attempt=1, head_sha=m['head'], status='completed', conclusion='success',
+                       name=['Windows container (integration)', 'integration'][i],
+                       steps=[dict(name=n, status='completed', conclusion='success', number=k+1) for k,n in enumerate(steps)])
+            data[route+'/attempts/1/jobs?per_page=100&page=1'] = dict(total_count=1, jobs=[row])
+            artifacts: list[dict] = []
+            data[route+'/artifacts?per_page=100&page=1'] = dict(total_count=len(names), artifacts=artifacts)
+            runtime = [m['bunVersion'], m['bunRevision'], job['platform'], 'x64', job['cwd'] if i else r'C:\swarm']
+            runtime += [checkout, m['tree'], job['workflow'], checkout, job['run'], '1',
+                        'integration' if i else 'windows-container']
+            lines = ['##[group]Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+                     '[command]/usr/bin/git checkout --progress --force refs/remotes/pull/1/merge',
+                     '[command]/usr/bin/git log -1 --format=%H', checkout, 'BUN_BINDING '+json.dumps(runtime)]
+            for a, name in zip(job['archives'], names):
+                ident = int(a['id'])
+                raw = (self.root / f'{ident}.zip').read_bytes()
+                data[f'/actions/artifacts/{ident}/zip'] = raw
+                artifacts.append(dict(id=ident, name=name, expired=False, digest='sha256:'+a['sha256'],
+                    size_in_bytes=len(raw), workflow_run=dict(id=run, repository_id=123, head_sha=m['head'])))
+                lines += ['##[group]Run actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9', '  name: '+name,
+                          'SHA256 digest of uploaded artifact is '+a['sha256'],
+                          f'Artifact {name} successfully finalized. Artifact ID {ident}',
+                          f'Artifact download URL: https://github.com/{c.REPO}/actions/runs/{run}/artifacts/{ident}']
+            data[f'/actions/jobs/{i+1}/logs'] = ''.join('2026-01-01T00:00:00.0000000Z '+l+'\n' for l in lines).encode()
+
+        def collect():
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / 'out'
+                try:
+                    c.collect(m, out, data.__getitem__)
+                except Exception:
+                    self.assertFalse(out.exists())
+                    raise
+                return json.loads((out/'round.json').read_bytes())
+
+        self.assertEqual([j['jobId'] for j in collect()['jobs']], ['1','2'])
+        log = '/actions/jobs/2/logs'
+        mutations: list[tuple[dict, str, Any]] = [(row, 'run_attempt', 2), (row['steps'][-1], 'conclusion', 'skipped'),
+                (data[route+'/attempts/1'], 'run_attempt', 2), (repo, 'private', True),
+                (data[route+'/attempts/1'], 'status', 'queued'), (pr, 'number', 2),
+                (row, 'steps', row['steps'][:1]+row['steps'][3:]+row['steps'][1:3]),
+                (row, 'steps', row['steps']*2), (m['cases'], FILE, m['cases'][FILE]*2),
+                (artifacts[0]['workflow_run'], 'id', 11), (artifacts[0], 'size_in_bytes', 5),
+                (commit, 'parents', commit['parents'][::-1]), (data, log, data[log]*2),
+                (data, log, data[log].replace(b'SHA256 digest', b'SHA256 digest of uploaded artifact is bad\nSHA256 digest')),
+                (data, log, data[log].replace(b'actions/checkout@3', b'actions/checkout@4')),
+                (data, log, data[log].replace(b'actions/upload-artifact@c', b'actions/upload-artifact@a')),
+                (data, log, data[log].replace(m['bunRevision'].encode(), b'unknown')),
+                (data, log, data[log].replace(checkout.encode(), m['head'].encode())),
+                (data, log, data[log].replace(b'Artifact ID 2', b'Artifact ID 3')),
+                (data, '/actions/artifacts/2/zip', b'bad'), (artifacts[0], 'expired', True),
+                (artifacts[0], 'digest', 'sha256:'+'0'*64), (artifacts[0], 'name', artifacts[1]['name']),
+                (data[route+'/attempts/1/jobs?per_page=100&page=1'], 'jobs', [])]
+        for obj, key, bad in mutations:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                old, obj[key] = obj[key], bad
+                try:
+                    collect()
+                finally:
+                    obj[key] = old
+
+    def test_lossy_producer(self):
+        marker = 'sk-' + 'X' * 28  # inert redactor fixture, never log the stream
+        path = self.root / FILE
+        original = path.read_bytes()
+        try:
+            for scope, title in [(marker, 'ok'), ('ok', marker), ('ok', '\ufffd')]:
+                path.write_text("import {describe,test} from 'bun:test'; "
+                                f"describe({json.dumps(scope)},()=>test({json.dumps(title)},()=>{{}}));")
+                result = self.run_fixture('bun', 'fixture.ts', 'integration', check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'Lossy Bun identity', result.stderr)
+                self.assertNotIn(marker.encode(), result.stdout + result.stderr)
+                self.assertNotIn(b'bunTestIdentity', result.stdout)
+                self.assertNotIn(b'"lane":', result.stdout)
+        finally:
+            path.write_bytes(original)
+
+    def test_lossy_file_name(self):
+        for name in ['sk-' + 'X' * 28, 'bad\ufffd']:
+            other = f'tests/integration/{name}.test.ts'
+            self.run_fixture('git', 'mv', FILE, other)
+            try:
+                result = self.run_fixture('bun', 'fixture.ts', 'integration', check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b'Lossy Bun identity', result.stderr)
+                self.assertNotIn(name.encode(), result.stdout + result.stderr)
+                self.assertNotIn(b'"lane":', result.stdout)
+            finally:
+                self.run_fixture('git', 'mv', other, FILE)
+
+    def test_receipt_proof(self):
+        receipt = json.loads(self.stream.splitlines()[2])
+        self.assertIs(receipt.get('lossless'), True)
+        self.stream_change(lambda r: r[2].pop('lossless'))
+        self.check(1)
+        for invalid in [False, None, 1, 'true']:
+            self.stream_change(lambda r: r[2].update(lossless=invalid))
+            self.check(1)
+
+    def test_powershell_artifact(self):
+        # Run the workflow verbatim with only the Docker executable replaced by
+        # a local native pipeline source. Test receipt validation independently
+        # of the outer digest by recomputing it for each malformed proof.
+        workflow = ROOT / '.github/workflows/windows-container-ci.yml'
+        extract = "console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(process.argv[1]).text())))"
+        steps = json.loads(self.run_fixture('bun', '-e', extract, workflow))['jobs']['windows-container']['steps']
+        step, = [s['run'] for s in steps if s.get('id') == 'suite']
+        driver = self.root / 'capture.ps1'
+        driver.write_text(step.replace('docker run ', 'bun replay.js '))
+        (self.root / 'replay.js').write_text(
+            "process.stdout.write(await Bun.file('input.jsonl').text()); process.exitCode=+process.env.REPLAY_EXIT;")
+        artifact = self.root / 'bun-evidence.jsonl'
+
+        def capture(stream, exit_code=0):
+            artifact.unlink(missing_ok=True)
+            (self.root / 'input.jsonl').write_bytes(stream)
+            env = dict(os.environ, RUNNER_TEMP=str(self.root), CI_LANE='integration',
+                       SWARM_CI_SHA=self.plan['checkout'], REPLAY_EXIT=str(exit_code))
+            return subprocess.run(['pwsh', '-NoProfile', '-NonInteractive', '-File', driver],
+                                  cwd=self.root, capture_output=True, env=env)
+
+        result = capture(self.stream)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(b'bunTestIdentity', result.stdout)
+        self.assertEqual(artifact.read_bytes(), self.stream)
+        self.data[0]['bun-evidence.jsonl'] = artifact.read_bytes()
+        self.assertEqual(self.check(0)['direct'], 2)
+        for change in [lambda r: r[2].pop('lossless'), lambda r: r[2].update(lossless=False),
+                       lambda r: r[2].update(lossless='true'), lambda r: r[2].update(lossless=1)]:
+            self.stream_change(change)
+            result = capture(self.data[0]['bun-evidence.jsonl'])
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'Invalid Bun losslessness proof', result.stderr)
+            self.assertNotIn(b'"lane":', artifact.read_bytes())
+        body, footer, _ = self.stream.rsplit(b'\n', 2)
+        body = body.replace(b'"lossless":true', br'"loss\u006cess":false,"lossless":true') + b'\n'
+        duplicate = body + compact(dict(json.loads(footer), evidenceSha256=sha(body))) + b'\n'
+        self.assertIn(b'Invalid Bun losslessness proof', capture(duplicate).stderr)
+        self.assertNotEqual(capture(self.stream.replace(b'a > b', b'a > c')).returncode, 0)
+        self.assertEqual(capture(self.stream, 17).returncode, 17)
+        self.assertNotIn(b'"lane":', artifact.read_bytes())
+
+        path = self.root / FILE
+        original = path.read_bytes()
+        try:
+            title = 'λ & <🌊>\nsecond line'
+            path.write_text("import {test} from 'bun:test'; "
+                            f"test({json.dumps(title)},()=>{{}}); test.skip('later',()=>{{}}); test.todo('later');")
+            stream = self.run_fixture('bun', 'fixture.ts', 'integration')
+            self.assertEqual(capture(stream).returncode, 0)
+            self.assertEqual(artifact.read_bytes(), stream)
+            rows = [json.loads(line) for line in stream.splitlines()]
+            self.assertEqual(rows[0]['title'], [title])
+            self.assertEqual([r['status'] for r in rows[:3]], ['pass', 'skip', 'todo'])
+            self.assertEqual(rows[2]['occurrence'], 2)
+            self.assertIs(rows[3]['lossless'], True)
+        finally:
+            path.write_bytes(original)
+
+    def test_real_pair(self):
+        self.assertEqual(self.check(0)['direct'], 2)
+
+    def stream_change(self, change):
+        rows = [json.loads(line) for line in self.stream.splitlines()]
+        change(rows)
+        body = b''.join(compact(row) + b'\n' for row in rows[:-1])
+        rows[-1]['evidenceSha256'] = sha(body)
+        self.data[0]['bun-evidence.jsonl'] = body + compact(rows[-1]) + b'\n'
+
+    def side_change(self, **updates):
+        payload = json.loads(self.side)['payload']
+        payload.update(updates)
+        self.data[1]['integration-0.json.identity'] = compact(dict(payload=payload, sha256=sha(compact(payload))))
+
+    def test_equal_count_substitution(self):
+        self.stream_change(lambda r: r[0].update(title=['a > b ']))
+        result = self.check(2)
+        self.assertTrue(result['missing'] and result['extra'])
+
+    def test_ambiguous(self):
+        self.stream_change(lambda r: r[1].update(title=r[0]['title'], occurrence=2))
+        self.assertTrue(self.check(2)['ambiguous'])
+
+    def test_wrong_binding(self):
+        for change in [dict(checkout='a'*40), dict(sha='a'*40), dict(tree='b'*40), dict(attempt='2'),
+                       dict(platform='win32'), dict(end=False), dict(lossless=False), dict(retry=True),
+                       dict(reportSha256='f'*64), dict(owner='other'), dict(schemaVersion=True), dict(blockers=['skip'])]:
+            with self.subTest(change=change):
+                self.side_change(**change)
+                self.check(1)
+
+    def test_skip_todo(self):
+        for status in ['skip', 'todo']:
+            self.stream_change(lambda r: (r[0].update(status=status),
+                               r[2].update(passed=1, skipped=int(status=='skip'), todo=int(status=='todo'))))
+            self.assertTrue(self.check(2)['nonpass'])
+
+    def test_incomplete_stream(self):
+        for change in [lambda r: r.pop(2), lambda r: r.pop(3), lambda r: r[0].pop('bunTestIdentity'),
+                       lambda r: r[0].update(occurrence=2), lambda r: r[2].update(total=3),
+                       lambda r: r[3].update(skipped=1), lambda r: r[-1].update(commit='a'*40)]:
+            self.stream_change(change)
+            self.check(1)
+
+    def test_no_fallback(self):
+        for i in range(3):
+            self.setUp()
+            self.data[i].clear()
+            self.check(1)
+        self.setUp()
+        self.m['jobs'].pop()
+        self.data = self.data[:1]
+        self.check(1)
+
+    def test_no_implicit_allowances(self):
+        self.m['allowSkips'] = True
+        self.check(1)
+
+    def test_no_unknown_proof_fields(self):
+        self.side_change(skipped=True)
+        self.check(1)
+
+    def test_no_loss_or_empty_inventory(self):
+        for change in [dict(discovered=[]), dict(cases={}), dict(lanes=['integration', 'unit']),
+                       dict(tracked=[FILE, FILE.upper()]), dict(nativePlatforms=['linux', 'darwin'])]:
+            self.setUp()
+            self.m.update(change)
+            self.check(1)
+        self.setUp()
+        del self.m['jobs'][0]['lossless']
+        self.check(1)
+
+    def test_malformed_zip_member_or_sidecar(self):
+        for raw in [self.side[:-1], self.side.replace(b'"end":true', b'"end":false,"end":true'),
+                    self.side.replace(b'"occurrence":1', b'"occurrence":3')]:
+            self.data[1]['integration-0.json.identity'] = raw
+            self.check(1)
+        self.setUp()
+        self.data[1]['../other.identity'] = self.side
+        self.check(1)
+
+    def test_reordered_duplicate_and_redaction(self):
+        rows = json.loads(self.side)['payload']['rows']
+        rows[1].update(title=rows[0]['title'], occurrence=2)
+        self.side_change(rows=rows, blockers=['duplicate'])
+        self.assertTrue(self.check(2)['ambiguous'])
+        self.side_change(rows=rows[::-1], blockers=['duplicate'])
+        self.check(1)
+        self.setUp()
+        self.stream_change(lambda r: r[0].update(title=['[REDACTED:key]']))
+        self.assertTrue(self.check(2)['ambiguous'])
+
+    def test_native_smoke_does_not_credit_guidance(self):
+        import runpy
+        native = runpy.run_path(str(CLI))['native']
+        job = dict(self.m['jobs'][1], surface='smoke')
+        self.m['tracked'] += [self.guidance, 'tests/smoke/demo.test.ts']
+        owner = 'surface:smoke/smoke-tests'
+        specs = {owner: ('smoke', ['tests/smoke/demo.test.ts'])}
+        rows = list(native(self.m, job, self.checks.copy(), [owner], [owner], specs))
+        self.assertEqual(rows, [(('smoke', owner, 'tests/smoke/demo.test.ts', ('check',)), 'pass')])
+
+    def test_ambiguous_guidance_cannot_clear_smoke(self):
+        import runpy
+        native = runpy.run_path(str(CLI))['native']
+        job = dict(self.m['jobs'][1], surface='smoke')
+        self.m['tracked'] += [self.guidance, 'tests/smoke/demo.test.ts']
+        owner = 'surface:smoke/smoke-tests'
+        specs = {owner: ('smoke', ['tests/smoke/demo.test.ts'])}
+        name = 'guidance-tests.identity'
+        for marker in ('[REDACTED:key]', '\ufffd'):
+            with self.subTest(marker=marker):
+                members = self.checks.copy()
+                payload = json.loads(members[name])['payload']
+                payload['rows'][0]['title'] = [marker, 'check']
+                members[name] = compact(dict(payload=payload, sha256=sha(compact(payload))))
+                with self.assertRaisesRegex(ValueError, 'guidance blockers'):
+                    list(native(self.m, job, members, [owner], [owner], specs))
+
+    def test_six_to_ten_shards(self):
+        run = self.run_fixture
+        container, native = self.m['jobs']
+        self.m.update(lanes=['unit'], jobs=[], tracked=self.units, discovered=self.units,
+                      cases={file: [[file, ['check']]] for file in self.units})
+        self.data = []
+        indices = []
+        for shard in range(1, 7):
+            self.m['jobs'].append(dict(container, surface='unit', shard=shard, jobId=str(shard)))
+            self.data.append({'bun-evidence.jsonl': run('bun', 'fixture.ts', 'unit', str(shard))})
+            indices.append(shard-1)
+        for shard in range(1, 11):
+            self.m['jobs'].append(dict(native, surface='unit', shard=shard, jobId=str(shard+6)))
+            selected = self.units[shard-1::10]
+            files = {'unit-inventory.txt': ('\n'.join(self.units)+'\n').encode(),
+                     f'unit-shard-{shard}-expected-files.txt': ('\n'.join(selected)+'\n').encode()}
+            identities = {}
+            for i, file in enumerate(selected):
+                name = f'unit-shard-{shard}-{i}.json'
+                report = '.swarm/repository-validation/' + name
+                run('bun', CI / 'repository-validation.ts', '--native-identities', '--surface', 'unit',
+                    '--report', report, '--timeout', '120000', '--kill-timeout', '180000', '--suite-timeout',
+                    '900000', '--max-output-bytes', '65536', '--', file)
+                files[name] = (self.root / report).read_bytes()
+                identities[name+'.identity'] = (self.root / 'native-bun' / (name+'.identity')).read_bytes()
+            self.data.extend([files, identities])
+            indices.extend([shard+5]*2)
+        self.assertEqual(self.check(0, indices)['direct'], len(self.units))
+        self.data[6]['unit-shard-1-expected-files.txt'] = b'other\n'
+        self.check(1, indices)
+
+    def test_stale_pr_or_workflow(self):
+        self.m['pr'] = 2
+        self.check(1)
+        self.setUp()
+        self.m['jobs'][0]['workflowSha'] = 'a' * 40
+        self.check(1)
+
+    def test_bounded_report_needs_terminal_proof(self):
+        report = json.loads(self.report)
+        report['results'][0]['stderr'] = 'no terminal summary'
+        raw = compact(report)
+        self.side_change(reportSha256=sha(raw))
+        self.data[2]['integration-0.json'] = raw
+        self.check(1)
+
+if __name__ == '__main__':
+    unittest.main()

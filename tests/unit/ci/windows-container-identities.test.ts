@@ -44,16 +44,22 @@ test('same-run Bun receipts distinguish duplicate pass, skip and todo across fil
 		expect(row.argv).toContain('--reporter=junit');
 		const xml = await readFile(join(root, '0.xml'), 'utf8');
 		const cases = parseBunIdentities(xml, counts, files);
-		const absolute = xml.replaceAll(
-			'tests/security/',
-			'C:\\swarm\\tests\\security\\',
-		);
-		expect(parseBunIdentities(absolute, counts, files, 'C:\\swarm')).toEqual(
-			cases,
-		);
-		expect(() =>
-			parseBunIdentities(absolute, counts, files, 'C:\\other'),
-		).toThrow();
+		// Exercise both reporter separators independently of the host OS.
+		for (const prefix of ['tests/security/', 'tests\\security\\']) {
+			const relative = xml.replaceAll(/tests[\\/]security[\\/]/g, prefix);
+			expect(relative).toContain(`file="${prefix}a.test.ts"`);
+			expect(parseBunIdentities(relative, counts, files)).toEqual(cases);
+			const absolute = relative.replaceAll(
+				prefix,
+				'C:\\swarm\\tests\\security\\',
+			);
+			expect(parseBunIdentities(absolute, counts, files, 'C:\\swarm')).toEqual(
+				cases,
+			);
+			expect(() =>
+				parseBunIdentities(absolute, counts, files, 'C:\\other'),
+			).toThrow();
+		}
 		for (const file of files) {
 			expect(cases.filter((c) => c.file === file)).toEqual(
 				(['pass', 'pass', 'skip', 'todo'] as const).map((status, i) => ({

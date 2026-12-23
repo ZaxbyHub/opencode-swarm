@@ -910,6 +910,9 @@ jobs:
           wc -l < "$tmpdir/quarantined.txt" > "$tmpdir/quarantined-count.txt"
           read -r quarantined_count < "$tmpdir/quarantined-count.txt"
           echo "Shard ${SHARD}/${num_shards} (${quarantined_count} file(s) quarantined repo-wide, issue #1705)"
+      - name: Record Bun binding
+        if: needs.detect-release.outputs.is-release != 'true'
+        run: bun scripts/ci/windows-container/bun-binding.ts
       - name: Run unit tests
         if: needs.detect-release.outputs.is-release != 'true'
         shell: bash
@@ -1510,6 +1513,9 @@ jobs:
         if: runner.environment == 'self-hosted' && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: git hash-object bun.lock > node_modules/.bun-lock-hash
+      - name: Record Bun binding
+        if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        run: bun scripts/ci/windows-container/bun-binding.ts
       - name: Integration tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
@@ -1742,6 +1748,9 @@ jobs:
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         shell: bash
         run: git hash-object bun.lock > node_modules/.bun-lock-hash
+      - name: Record Bun binding
+        if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        run: bun scripts/ci/windows-container/bun-binding.ts
       - name: Security tests
         if: needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun scripts/ci/native-bun.ts security bun test tests/security --timeout 120000
@@ -1781,6 +1790,9 @@ jobs:
       - name: Install dependencies
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun install --frozen-lockfile
+      - name: Record Bun binding
+        if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        run: bun scripts/ci/windows-container/bun-binding.ts
       - name: PHP profile command surface tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun scripts/ci/native-bun.ts php-validation bun --smol test tests/unit/lang/profiles-php.test.ts --timeout 60000
@@ -1888,6 +1900,9 @@ jobs:
       - name: Build package
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun run build
+      - name: Record Bun binding
+        if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        run: bun scripts/ci/windows-container/bun-binding.ts
       - name: Smoke tests
         if: github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         run: bun scripts/ci/native-bun.ts smoke bun test tests/smoke --timeout 120000
