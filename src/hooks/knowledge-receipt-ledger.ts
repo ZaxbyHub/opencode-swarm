@@ -2475,6 +2475,9 @@ async function ensureCutoverLocked(
 	graceDays: number,
 ): Promise<void> {
 	if (state.cutoverCompleted) return;
+	// Validate before cutover can turn a missing journal into apparent
+	// authority for a pre-existing archive.
+	if (state.recordCount === 0) await loadAndValidateArchive(paths, state);
 	const imported: ReceiptMembership[] = [];
 	const unverifiable = new Set<string>();
 	const unverifiableTraceIds = new Set<string>();

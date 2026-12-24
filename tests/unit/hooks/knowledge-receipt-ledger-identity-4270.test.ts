@@ -346,6 +346,21 @@ describe('knowledge receipt identity (#4270)', () => {
 		);
 		fs.writeFileSync(archivePath, `${JSON.stringify(membership)}\n`);
 		fs.rmSync(journalPath(directory));
+		const archiveBytes = fs.readFileSync(archivePath);
+
+		const write = await commitDisplayedMembership(directory, {
+			trace_id: 'unrelated-new-trace',
+			session_id: membershipIdentity.sessionId,
+			phase: membershipIdentity.phase,
+			entries: [{ entry_id: 'new-entry', critical: true }],
+		});
+		expect(write).toMatchObject({
+			ok: false,
+			code: 'store_corrupt',
+			detail: 'receipt archive exists without journal authority',
+		});
+		expect(fs.existsSync(journalPath(directory))).toBe(false);
+		expect(fs.readFileSync(archivePath)).toEqual(archiveBytes);
 
 		let callbackCalled = false;
 		await expect(
