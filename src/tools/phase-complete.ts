@@ -843,6 +843,7 @@ export async function executePhaseComplete(
 	const preflightChecks: PhaseGateCheck[] = [];
 	let commitReceiptBaseline: string | undefined;
 	let checkingCommitReceiptState = false;
+	let snapshotReceiptStorageUnavailable = false;
 
 	preflightChecks.push({
 		id: 'critical_directives',
@@ -1394,6 +1395,7 @@ export async function executePhaseComplete(
 				);
 			} catch (error) {
 				if (!(error instanceof ReceiptStoreError)) throw error;
+				snapshotReceiptStorageUnavailable = error.code === 'store_unavailable';
 				return passGate({ blocked: true, ...receiptSnapshotFailure(error) });
 			}
 		},
@@ -1403,13 +1405,20 @@ export async function executePhaseComplete(
 		phase,
 		checks: preflightChecks,
 	});
-	if (preflightReport.outcome === 'block') {
-		return JSON.stringify(
-			formatPhaseGateCompatibility(preflightReport),
-			null,
-			2,
+	const preflightBlock =
+		preflightReport.outcome === 'block'
+			? JSON.stringify(formatPhaseGateCompatibility(preflightReport), null, 2)
+			: undefined;
+	// Read-only storage can prevent both locks. Keep the established plan-lock
+	// diagnostic when the only preflight failure is unavailable receipt storage.
+	const deferReceiptStorageBlock =
+		snapshotReceiptStorageUnavailable &&
+		preflightReport.entries.every(
+			(entry) =>
+				entry.id === 'snapshot_identity' ||
+				(entry.outcome !== 'block' && entry.outcome !== 'error'),
 		);
-	}
+	if (preflightBlock && !deferReceiptStorageBlock) return preflightBlock;
 	for (const entry of preflightReport.entries) {
 		warnings.push(...entry.warnings);
 	}
@@ -1482,6 +1491,7 @@ export async function executePhaseComplete(
 		});
 	}
 	try {
+		if (preflightBlock) return preflightBlock;
 		const lockedPreflight = await collectPhaseGateReport({
 			phase,
 			checks: preflightChecks,
