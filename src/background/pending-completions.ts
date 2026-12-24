@@ -70,6 +70,7 @@ import { validateSwarmPath } from '../hooks/utils.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import * as logger from '../utils/logger.js';
+import { getNativeCompletionProviderError } from './native-completion-provenance.js';
 
 const SESSION_ID_RE = /^ses_[A-Za-z0-9_-]{1,252}$/;
 
@@ -146,6 +147,8 @@ export interface PendingCompletionEntry {
 	state: 'completed' | 'error' | 'cancelled';
 	/** The full rendered v1 task envelope text (replayable through the observer). */
 	text: string;
+	/** Native v2 host-error classification captured by the verified parser. */
+	providerTransient?: boolean;
 	receivedAt: number;
 	source: 'pump' | 'observer';
 	attempts: number;
@@ -158,6 +161,8 @@ export interface RecordPendingCompletionInput {
 	parentSessionId: string;
 	state: 'completed' | 'error' | 'cancelled';
 	text: string;
+	/** Native v2 host-error classification captured by the verified parser. */
+	providerTransient?: boolean;
 	source: 'pump' | 'observer';
 	now?: number;
 }
@@ -168,6 +173,7 @@ const PendingCompletionSchema = z.object({
 	parentSessionId: z.string().regex(SESSION_ID_RE),
 	state: z.enum(['completed', 'error', 'cancelled']),
 	text: z.string().max(MAX_PENDING_COMPLETION_TEXT_CHARS),
+	providerTransient: z.boolean().optional(),
 	receivedAt: z.number().int().nonnegative(),
 	source: z.enum(['pump', 'observer']),
 	attempts: z.number().int().nonnegative(),
@@ -547,6 +553,9 @@ export async function recordPendingCompletion(
 		...ids,
 		state: input.state,
 		text: input.text,
+		...(input.providerTransient !== undefined
+			? { providerTransient: input.providerTransient }
+			: {}),
 		receivedAt: input.now ?? Date.now(),
 		source: input.source,
 		attempts: 0,
@@ -631,11 +640,15 @@ export function createPumpCompletionCapture(
 	normalized: string;
 }) => Promise<void> {
 	return async (completion) => {
+		const nativeProviderError = getNativeCompletionProviderError(completion);
 		const parked = await recordPendingCompletion(directory, {
 			childSessionId: completion.child,
 			parentSessionId: completion.parent,
 			state: completion.state,
 			text: completion.normalized,
+			...(nativeProviderError
+				? { providerTransient: nativeProviderError.transient }
+				: {}),
 			source: 'pump',
 		});
 		if (parked) scheduleParkedCompletionReconcile(directory);

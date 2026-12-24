@@ -48,6 +48,7 @@ import type { ReviewRouteEvidence } from './review/routing-enforcement.js';
 import { redactEvidenceDeep } from './security/evidence-redaction.js';
 import type { TaskWorkflowState } from './state';
 import { telemetry } from './telemetry.js';
+import { log } from './utils/logger.js';
 import { assertStrictTaskId, isStrictTaskId } from './validation/task-id';
 import { readWorkflowWalFileSync } from './workflow/workflow-wal-file.js';
 
@@ -228,6 +229,7 @@ export interface TaskRetryProvenanceEntry {
 export const RETRY_PROVENANCE_LIMIT = 64;
 /** Newest settled transition keys kept per task (issue #4233 AC3). */
 export const SETTLED_TRANSITION_KEYS_LIMIT = 64;
+export const SETTLED_CODER_DISPATCH_LIMIT = 64;
 /** Newest superseded coder dispatch ids kept per task (issue #4202 AC1). */
 export const SUPERSEDED_CODER_DISPATCH_LIMIT = 32;
 /** Error code of the reducer's superseded-round refusal (issue #4202). */
@@ -303,6 +305,10 @@ export interface TaskWorkflowMetadata {
 	 * {@link SUPERSEDED_CODER_DISPATCH_LIMIT} ids.
 	 */
 	supersededCoderDispatchIds?: string[];
+	/** Coder calls settled without a mutation in this workflow generation. */
+	settledCoderDispatchIds?: string[];
+	/** Older same-generation settlements are outside the bounded identity list. */
+	settledCoderDispatchIdsEvicted?: true;
 	updatedAt: string;
 	/**
 	 * True when this task reached `complete` via a QA-exempt forced completion
@@ -840,6 +846,11 @@ const TaskWorkflowMetadataSchema = z.object({
 		.array(z.string().min(1))
 		.max(SUPERSEDED_CODER_DISPATCH_LIMIT)
 		.optional(),
+	settledCoderDispatchIds: z
+		.array(z.string().min(1).max(512))
+		.max(SETTLED_CODER_DISPATCH_LIMIT)
+		.optional(),
+	settledCoderDispatchIdsEvicted: z.literal(true).optional(),
 	updatedAt: z.string(),
 	forcedCompletion: z.boolean().optional(),
 	supervisedRecovery: z.boolean().optional(),
@@ -1327,7 +1338,11 @@ function auditCarry(
 	current: TaskWorkflowMetadata,
 ): Pick<
 	TaskWorkflowMetadata,
-	'retryProvenance' | 'settledTransitionKeys' | 'supersededCoderDispatchIds'
+	| 'retryProvenance'
+	| 'settledTransitionKeys'
+	| 'supersededCoderDispatchIds'
+	| 'settledCoderDispatchIds'
+	| 'settledCoderDispatchIdsEvicted'
 > {
 	return {
 		...(current.retryProvenance?.length
@@ -1338,6 +1353,12 @@ function auditCarry(
 			: {}),
 		...(current.supersededCoderDispatchIds?.length
 			? { supersededCoderDispatchIds: current.supersededCoderDispatchIds }
+			: {}),
+		...(current.settledCoderDispatchIds?.length
+			? { settledCoderDispatchIds: current.settledCoderDispatchIds }
+			: {}),
+		...(current.settledCoderDispatchIdsEvicted
+			? { settledCoderDispatchIdsEvicted: true as const }
 			: {}),
 	};
 }
@@ -1442,6 +1463,58 @@ function assertSettlementAdmitted(
 			`${TASK_WORKFLOW_ROUND_SUPERSEDED}: coder dispatch ${required} is no longer the open coder round (open: ${current.openCoderDispatchId ?? 'none'})`,
 		);
 	}
+}
+
+/**
+ * Named coder settlements with a stale launch generation still use the
+ * existing generation fence. Within this generation, a settled call or
+ * an unproved late call outside the bounded history cannot settle again.
+ */
+function isDuplicateCoderSettlement(
+	current: TaskWorkflowSnapshot,
+	event: TaskWorkflowTransitionEvent,
+): boolean {
+	if (
+		event.expectedGeneration !== current.generation ||
+		(event.type !== 'dispatch_no_mutation' &&
+			event.type !== 'accepted_mutation')
+	) {
+		return false;
+	}
+	const dispatchId = resolveSettledCoderDispatch(event);
+	if (
+		dispatchId === null ||
+		current.supersededCoderDispatchIds?.includes(dispatchId)
+	) {
+		return false;
+	}
+	const duplicate =
+		current.settledCoderDispatchIds?.includes(dispatchId) === true ||
+		(current.settledCoderDispatchIdsEvicted === true &&
+			current.openCoderDispatchId !== dispatchId);
+	if (duplicate) assertSettlementAdmitted(current, event, dispatchId);
+	return duplicate;
+}
+
+function coderDispatchesAfterNoMutation(
+	current: TaskWorkflowMetadata,
+	dispatchId: string | null,
+): Pick<
+	TaskWorkflowMetadata,
+	'settledCoderDispatchIds' | 'settledCoderDispatchIdsEvicted'
+> {
+	if (dispatchId === null) return {};
+	if (dispatchId.length > 512) return { settledCoderDispatchIdsEvicted: true };
+	return {
+		settledCoderDispatchIds: appendBounded(
+			current.settledCoderDispatchIds,
+			dispatchId,
+			SETTLED_CODER_DISPATCH_LIMIT,
+		),
+		...(current.settledCoderDispatchIds?.length === SETTLED_CODER_DISPATCH_LIMIT
+			? { settledCoderDispatchIdsEvicted: true as const }
+			: {}),
+	};
 }
 
 /** The open coder round after a settlement of `resolvedCall` (issue #4202 AC4). */
@@ -1771,6 +1844,10 @@ export function reduceTaskWorkflowSnapshot(
 		nowIso: string;
 	},
 ): TaskWorkflowMetadata {
+	if (isDuplicateCoderSettlement(current, event)) {
+		const { authoritative: _authoritative, ...unchanged } = current;
+		return unchanged;
+	}
 	if (
 		(current.state === 'complete' ||
 			current.state === 'blocked' ||
@@ -1945,6 +2022,7 @@ export function reduceTaskWorkflowSnapshot(
 				...withoutSettlement,
 				...openRoundAfterSettlement(current, resolvedCall),
 				...keysAfterSettlement(current, event, outcome),
+				...coderDispatchesAfterNoMutation(current, resolvedCall),
 				...(exempt
 					? {}
 					: provenanceAfterCharge(current, event, outcome, retryCount)),
@@ -2008,6 +2086,8 @@ export function reduceTaskWorkflowSnapshot(
 				...settled,
 				...openRoundAfterSettlement(current, resolvedCall),
 				...keysAfterSettlement(current, event, outcome),
+				settledCoderDispatchIds: undefined,
+				settledCoderDispatchIdsEvicted: undefined,
 			};
 			if (event.context?.settlementFailed === true) {
 				const retryCount = Math.min(current.retryCount + 1, 3);
@@ -2304,6 +2384,8 @@ export function reduceTaskWorkflowSnapshot(
 			return {
 				...withoutForced,
 				generation: current.generation + 1,
+				settledCoderDispatchIds: undefined,
+				settledCoderDispatchIdsEvicted: undefined,
 				state: 'idle',
 				retryCount: 0,
 				retryHistory: [],
@@ -2524,6 +2606,16 @@ function updateEvidenceForTransition(
 	const snapshot = getTaskWorkflowSnapshot(existing);
 	assertExpectedGeneration(snapshot, event);
 	if (isDuplicateTransition(snapshot, event) && existing) {
+		return existing;
+	}
+	if (existing && isDuplicateCoderSettlement(snapshot, event)) {
+		log('[gate-evidence] Ignored a late coder settlement.', {
+			transition: event.type,
+			generation: snapshot.generation,
+			reason: snapshot.settledCoderDispatchIdsEvicted
+				? 'bounded_settlement_history'
+				: 'already_settled',
+		});
 		return existing;
 	}
 	// PR #4247 review F-3: a superseded-round dispatch replay leaves the whole

@@ -161,3 +161,18 @@ export function isInfraTransientProviderError(signal: string): boolean {
 		INFRA_STATUS_PATTERN.test(signal)
 	);
 }
+
+// The v2 adapters call this only after proving the host-owned error channel.
+// Bounded provider diagnostics can mention a transient condition alongside a
+// permanent authentication or permission failure. That case stays chargeable.
+const PERMANENT_HOST_PROVIDER_ERROR =
+	/\b(?:401|403|unauthorized|forbidden|authentication|invalid api key|invalid credentials|permission denied|invalid request)\b/i;
+const MAX_HOST_PROVIDER_ERROR_CHARS = 4096;
+
+export function isV2HostTransientProviderError(signal: string): boolean {
+	return (
+		signal.length <= MAX_HOST_PROVIDER_ERROR_CHARS &&
+		!PERMANENT_HOST_PROVIDER_ERROR.test(signal) &&
+		isInfraTransientProviderError(signal)
+	);
+}

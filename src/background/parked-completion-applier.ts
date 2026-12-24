@@ -13,8 +13,11 @@
  * not the synthetic `stale` liveness terminal), never by the observer call's
  * own outcome.
  */
+
+import { markNativeCompletionProviderError } from './native-completion-provenance.js';
 import type { PendingCompletionEntry } from './pending-completions.js';
 import { findDelegationForCompletion } from './pending-delegations.js';
+import { parseTaskEnvelope } from './task-envelope.js';
 
 /** The slice of the completion observer the applier drives. */
 export interface ParkedCompletionObserver {
@@ -33,16 +36,41 @@ export function createParkedCompletionApplier(
 	const { observer, directory } = options;
 	return async (entry) => {
 		try {
+			const part = {
+				type: 'text',
+				synthetic: true,
+				sessionID: entry.parentSessionId,
+				text: entry.text,
+			};
+			// Pump entries are native v2 notices. Missing optional classification
+			// in an old entry means unclassified; it must not be inferred from its
+			// replayed display text. The observer-sourced v2 path records both
+			// true and false when the native parser saw an error state.
+			const providerTransient =
+				entry.providerTransient ??
+				(entry.source === 'pump' && entry.state === 'error'
+					? false
+					: undefined);
+			const parsed =
+				providerTransient !== undefined && entry.state === 'error'
+					? parseTaskEnvelope(entry.text)
+					: undefined;
+			if (
+				providerTransient !== undefined &&
+				parsed?.state === 'error' &&
+				parsed.sessionId === entry.childSessionId &&
+				typeof parsed.errorText === 'string'
+			) {
+				markNativeCompletionProviderError(part, {
+					errorText: parsed.errorText,
+					transient: providerTransient,
+				});
+			}
 			await observer.event({
 				event: {
 					type: 'message.part.updated',
 					properties: {
-						part: {
-							type: 'text',
-							synthetic: true,
-							sessionID: entry.parentSessionId,
-							text: entry.text,
-						},
+						part,
 					},
 				},
 			});
