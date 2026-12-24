@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.4",
+  "tagCommit": "fa170a7990d6a227c624291e6b5f76e57bb1e6a4",
+  "targetCommitish": "fa170a7990d6a227c624291e6b5f76e57bb1e6a4",
+  "releaseBodySha256": "f33b6755b9e5923e9f6d6ba4180a38d46d3c9ff91b81affb5a228e3609e743eb",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4233-v2-retry-accounting.md",
+      "sha256": "bdb66abb86f7491fe48ac1630390b95eceedb43c5e87e23188e83c68e7032362"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4270-receipt-phase-identity.md",
+      "sha256": "59ec59b55073111a8899b79b8d8c27fcb4baf4228bbbc5dbc06c7c8c7d03b7c2"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4271-completion-targets.md",
+      "sha256": "a632c287783f2e4bdac70aac320f2b77942ccee78fb4ac667fdfd54ea1a24408"
+    }
+  ]
+}
