@@ -100,9 +100,11 @@ async function recordVerifierDispatch(generation: number): Promise<void> {
 	});
 }
 
-function stripSettledKeys(): void {
+function stripSettlementIdentity(): void {
 	const evidence = JSON.parse(evidenceBytes());
 	delete evidence.workflow.settledTransitionKeys;
+	delete evidence.workflow.settledCoderDispatchIds;
+	delete evidence.workflow.settledCoderDispatchIdsEvicted;
 	fs.writeFileSync(evidencePath(), JSON.stringify(evidence, null, 2));
 }
 
@@ -163,8 +165,9 @@ describe('ackOnly replay of a COMMITTED settlement (#4233 AC3)', () => {
 		await begin();
 		await noMutation();
 		await recordVerifierDispatch(0);
-		stripSettledKeys();
+		stripSettlementIdentity();
 		expect((await workflow()).settledTransitionKeys).toBeUndefined();
+		expect((await workflow()).settledCoderDispatchIds).toBeUndefined();
 		expect((await workflow()).retryCount).toBe(1);
 
 		const replay = await noMutation();
