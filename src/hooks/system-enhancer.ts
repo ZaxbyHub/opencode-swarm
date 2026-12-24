@@ -52,6 +52,7 @@ import {
 	readCachedParsedFileSync,
 	readCachedTextFileSync,
 } from '../utils/swarm-artifact-cache';
+import { readContextActivity } from './context-generated-sections.js';
 
 const SPEC_STALENESS_CACHE_NAMESPACE = 'spec-staleness-json:v1';
 const HANDOFF_SOURCE_SESSION_PREFIX =
@@ -3384,15 +3385,8 @@ function extractAgentContext(
 	activeAgent: string,
 	maxChars: number,
 ): string | null {
-	// Find the ## Agent Activity section
-	const activityMatch = contextContent.match(
-		/## Agent Activity\n([\s\S]*?)(?=\n## |$)/,
-	);
-	if (!activityMatch) return null;
-
-	const activitySection = activityMatch[1].trim();
-	if (!activitySection || activitySection === 'No tool activity recorded yet.')
-		return null;
+	const activitySection = readContextActivity(contextContent);
+	if (activitySection === null) return null;
 
 	// Build context summary based on which agent is currently active
 	// The mapping tells agents what context from other agents is relevant to them

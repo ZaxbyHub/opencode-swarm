@@ -30,6 +30,7 @@ import {
 } from '../services/external-skill-identity.js';
 import { criticalWarn, warn } from '../utils/logger.js';
 import { invalidateCachedArtifact } from '../utils/swarm-artifact-cache.js';
+import { refreshGeneratedContextSection } from './context-generated-sections.js';
 import type { MessageWithParts } from './knowledge-types.js';
 import {
 	loadPlanTaskIdContext,
@@ -1305,30 +1306,11 @@ export async function skillPropagationGateBefore(
 					existingContent = _internals.readFileSync(contextPath, 'utf-8');
 				}
 
-				const sectionHeader = '## Available Skills';
-				const newSection = `${sectionHeader}\n${formattedIndex}\n`;
-
-				let updatedContent: string;
-				// Regex: match ## Available Skills heading + everything until the next ## heading or end of string
-				const sectionRegex = new RegExp(
-					`^${sectionHeader.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b[^\\n]*(?:\\n(?!##)[^\\n]*)*`,
-					'm',
+				const updatedContent = refreshGeneratedContextSection(
+					existingContent,
+					'skills',
+					formattedIndex,
 				);
-
-				if (sectionRegex.test(existingContent)) {
-					// Replace existing section using regex
-					updatedContent = existingContent.replace(
-						sectionRegex,
-						newSection.trimEnd(),
-					);
-				} else {
-					// Append new section
-					if (existingContent.length > 0 && !existingContent.endsWith('\n')) {
-						updatedContent = `${existingContent}\n${newSection}`;
-					} else {
-						updatedContent = existingContent + newSection;
-					}
-				}
 
 				// Ensure .swarm/ directory exists
 				const swarmDir = path.dirname(contextPath);
