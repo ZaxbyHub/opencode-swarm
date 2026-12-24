@@ -38,7 +38,7 @@
  * job already known to be on the pool; log text is not runner identity, and a
  * log counts as a job's own only when fetched by that job's id (the REST job
  * logs endpoint — `gh run view --job --log` associates archive files by a
- * normalized job NAME) and that id denotes exactly one job in the run. The
+ * normalized job NAME) and that id denotes exactly one job in the run.
  * The ubuntu and windows memory-recall legs, unit macOS shards 4-10, the
  * ubuntu and windows unit legs, and every other job are always
  * GitHub-hosted.
@@ -788,23 +788,28 @@ export function runCli(argv: string[], io: ClassifierIo): number {
 		return 1;
 	}
 
-	// A failing switch-conditional cell needs runner evidence before it can be
-	// attributed to the pool. `gh run view --json jobs` carries no runner
+	// A switch-conditional cell that did not end green needs runner evidence
+	// before it can be attributed to the pool, or named with its runner. `gh run view --json jobs` carries no runner
 	// fields, and runner evidence can reach a job only through
 	// `acceptRunnerEvidence`. The REST job endpoint reports a job's runner
 	// labels — the labels it asked for and was assigned to; the response is
 	// accepted only when it is bound to the requested job AND to this run and
 	// carries a usable list of labels. Anything else — a throw, a malformed
 	// payload, another job's or another run's record, an empty, sparse or mixed
-	// list — leaves the cell unverified. A request is made only for a failing
-	// job of unknown provenance whose id is usable and denotes exactly one job
-	// in this run. The evidence lands on the CLI's own copy of that job, and
+	// list — leaves the cell unverified, and the reason goes to stderr. A request
+	// is made only for a job of unknown provenance that ended neither in success
+	// nor skipped, and whose id is usable and denotes exactly one job in this run. The evidence lands on the CLI's own copy of that job, and
 	// counts only for this run. The `{owner}`/`{repo}` placeholders are filled
 	// by `gh` from the checkout the CLI runs in.
-	const unverifiedFailures = jobs.filter(
-		(job) => job.conclusion === 'failure' && runnerProvenance(job, runId) === 'unknown',
+	const unplaced = jobs.filter(
+		(job) =>
+			// `gh` reports an empty conclusion for a job that has not ended.
+			!!job.conclusion &&
+			job.conclusion !== 'success' &&
+			job.conclusion !== 'skipped' &&
+			runnerProvenance(job, runId) === 'unknown',
 	);
-	for (const job of unverifiedFailures) {
+	for (const job of unplaced) {
 		if (!isUsableJobId(job.databaseId)) continue;
 		if (jobs.some((other) => other !== job && other.databaseId === job.databaseId)) continue;
 		try {
@@ -813,9 +818,15 @@ export function runCli(argv: string[], io: ClassifierIo): number {
 				`repos/{owner}/{repo}/actions/jobs/${job.databaseId}`,
 			]) as unknown;
 			// The invoked run id stays the string it was given as.
-			acceptRunnerEvidence(job, detail, runId);
-		} catch {
+			if (!acceptRunnerEvidence(job, detail, runId)) {
+				io.err(`no usable runner labels for ${sanitizeJobName(job.name)}`);
+			}
+		} catch (error) {
 			// No runner evidence for this cell: it stays unverified.
+			const cause = error instanceof Error ? error.message : String(error);
+			io.err(
+				`runner lookup failed for ${sanitizeJobName(job.name)}: ${sanitizeJobName(cause).slice(0, 300)}`,
+			);
 		}
 	}
 

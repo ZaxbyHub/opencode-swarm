@@ -310,6 +310,67 @@ describe('merge-group stale-runner classifier positive (C4, issue #3487 AC1)', (
 		expect(out.some((line) => line.includes('reason:'))).toBe(true);
 	});
 
+	test('CLI: a cancelled coverage shard is named with the runner it was given, and gets no log request', () => {
+		const calls: string[][] = [];
+		const out: string[] = [];
+		const cancelled = {
+			...greenJob('coverage-shard (3)', 12),
+			conclusion: 'cancelled',
+		};
+		// Not ended yet: no lookup may be made for it.
+		const running = { ...greenJob('coverage-shard (4)', 13), conclusion: '' };
+		const io = {
+			ghJson(args: string[]) {
+				calls.push(args);
+				return args[0] === 'run'
+					? { jobs: [greenJob('detect-release', 1), cancelled, running] }
+					: poolRecord(12);
+			},
+			ghText(): string {
+				throw new Error('no log may be requested');
+			},
+			log: (line: string) => out.push(line),
+			err: (line: string) => out.push(`ERR: ${line}`),
+		};
+		expect(runCli(['--run', '40542293866'], io)).toBe(0);
+		expect(calls).toEqual([
+			['run', 'view', '40542293866', '--json', 'jobs'],
+			['api', 'repos/{owner}/{repo}/actions/jobs/12'],
+		]);
+		expect(out.slice(0, 2)).toEqual([
+			'unknown run=40542293866',
+			'reason: no failures to classify; runner unknown, not green: coverage-shard (4) (); pool legs not green: coverage-shard (3) (cancelled)',
+		]);
+	});
+
+	test('CLI: a runner lookup that gives no evidence says so on stderr, on one line', () => {
+		const lookups: Array<[() => unknown, string]> = [
+			[
+				() => {
+					throw new Error('HTTP 502\nforged line');
+				},
+				'runner lookup failed for coverage-shard (2): HTTP 502 forged line',
+			],
+			[() => null, 'no usable runner labels for coverage-shard (2)'],
+		];
+		for (const [lookup, message] of lookups) {
+			const out: string[] = [];
+			const errors: string[] = [];
+			const io = {
+				ghJson: (args: string[]) =>
+					args[0] === 'run'
+						? { jobs: [checkoutDeathJob('coverage-shard (2)', 8)] }
+						: lookup(),
+				ghText: () => '',
+				log: (line: string) => out.push(line),
+				err: (line: string) => errors.push(line),
+			};
+			expect(runCli(['--run', '40542293866'], io)).toBe(0);
+			expect(errors).toEqual([message]);
+			expect(out[0]).toBe('unknown run=40542293866');
+		}
+	});
+
 	test('main(io, argv) propagates exit code 0 through process.exitCode', () => {
 		const previous = process.exitCode;
 		process.exitCode = 1;

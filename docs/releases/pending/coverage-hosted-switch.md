@@ -12,8 +12,9 @@ runs stay GitHub-hosted under every value.
 
 `scripts/ci/merge-group-stale-runner-classifier.ts` now treats the coverage
 shards as switch-conditional. It reads the runner labels of a failed shard from
-the job record before it blames the pool, and it reports `unknown` when it
-cannot get them. The `ci-fix-monitor` skill describes this. The decision record
+the job record before it blames the pool. When it cannot get them, it reports
+`unknown`. A lookup that fails prints its cause to stderr. A shard that was
+cancelled or timed out is looked up too, only to name its runner. The `ci-fix-monitor` skill describes this. The decision record
 is "Coverage shard runner switch — off by default (2026-12-22)" in
 `docs/ci/merge-queue-policy.md`, and the recorded `.github/workflows/ci.yml`
 hash in `docs/ci/required-check-evidence.json` is refreshed.
@@ -23,9 +24,9 @@ hash in `docs/ci/required-check-evidence.json` is refreshed.
 Coverage finished last in 11 of the first 18 successful full merge-queue runs
 with ten unit shards, 2.1 to 47.6 minutes after the last other job. In the other
 seven another job finished last, and faster coverage alone would not have ended
-the run earlier. The decision record names the runs. In October a coverage
-shard took a median of 14 minutes on GitHub-hosted runners, and 22 and 38
-minutes on the pool's two machines. Whether hosted runners are still that fast
+the run earlier. The decision record names the runs. On 2026-10-20 to
+2026-10-22 a coverage shard took a median of 14 minutes on GitHub-hosted
+runners. On 2026-10-27 it took 22 and 38 minutes on the pool's two machines. Whether hosted runners are still that fast
 at today's test count is not measured. The switch lets the repository owner
 measure it on real merge groups and go back without a pull request.
 

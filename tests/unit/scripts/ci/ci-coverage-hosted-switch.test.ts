@@ -117,6 +117,11 @@ describe('coverage-shard runner switch (COVERAGE_HOSTED)', () => {
 			'Use the preinstalled Bun when it matches the pin',
 			'Record node_modules lockfile hash',
 		]);
+		// No other step may carry the pool guard: a step that does would be in
+		// neither this list nor the one of the next test.
+		expect(steps.filter((step) => step.if?.includes(POOL_GUARD))).toEqual(
+			poolOnly,
+		);
 		for (const step of poolOnly) {
 			// Exactly the two guards joined by &&, in either order.
 			expect(

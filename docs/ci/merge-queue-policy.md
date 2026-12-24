@@ -434,14 +434,20 @@ hosted jobs, so other hosted cells can wait longer in busy periods.
    `gh variable set COVERAGE_HOSTED --body on`. A group that is already built
    can keep its runners. The runner labels in each job record show where a
    shard ran.
-3. Read at least five full merge-group runs. Runs for a release or for
+3. Read five full merge-group runs. Runs for a release or for
    documentation only skip the coverage steps and do not count. Runs that the
-   queue cancelled do not count either.
+   queue cancelled do not count either, nor does a run in which the runner
+   labels of any of the six shard jobs are not `ubuntu-latest`. Check a run in
+   which a shard fails against the Stop rule first. If that rule does not
+   apply, the run does not count, because it has no merged coverage percentage.
+4. Decide after the fifth run that counts: pass, or switch off.
 
 **Pass.** In every one of those runs the slowest coverage shard runs for less
 than 30 minutes (started to completed), no shard is cancelled, and the merged
-coverage percentage differs by at most 0.1 percentage point from the nearest
-pool run. (In the 18 pool runs above it was 77.95% to 77.99%.) These three
+coverage percentage differs by at most 0.1 percentage point from the last
+successful full pool run before the trial, not a release or a documentation
+run. (In the 18 pool runs above it was 77.95%
+to 77.99%.) These three
 points decide the trial. They show that hosted runners can do the work, not
 that groups end earlier.
 
@@ -456,8 +462,9 @@ stay on only while that record is prepared. If the readings do not show that
 groups end earlier, turn the switch off.
 
 **Stop.** Turn the switch off at once if a hosted shard runs for more than 35
-minutes (started to completed), or if a shard fails for a reason that it does
-not have on the pool.
+minutes (started to completed), or if a hosted shard fails for anything other than
+test files that also fail in an Ubuntu unit cell of the same run. This rule is
+strict on purpose: it can also stop the trial for a failure that the pool has.
 If the trial ends without a pass, for example with a slowest shard between 30
 and 35 minutes, turn the switch off too.
 

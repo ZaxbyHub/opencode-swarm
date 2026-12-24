@@ -222,9 +222,9 @@ For a failed `merge_group` batch, classify it before diagnosing
 bun scripts/ci/merge-group-stale-runner-classifier.ts --run <run-id>
 ```
 
-The classifier reads per-job step evidence. For a failing job whose runner it
-cannot place from the workflow's routing, and whose id is usable and unique
-in the run, it requests that job from the REST job endpoint and keeps the
+The classifier reads per-job step evidence. For a job that ended neither in
+success nor skipped, whose runner it cannot place from the workflow's routing,
+and whose id is usable and unique in the run, it requests that job from the REST job endpoint and keeps the
 labels only when the response is bound to the exact job and run; the labels
 count only for that run, and only on the CLI's own copy of the job. It then
 requests a log by job id from the REST job-logs endpoint for every failing
@@ -237,7 +237,8 @@ reason says the logs were not consulted). It exits 0 for every verdict and 1
 only for a usage error or when the run's job list cannot be read; a list longer
 than its 4096-row bound is read as empty, so the verdict is `unknown` (`no
 failures to classify`). A failed
-job-detail request leaves the cell unverified; the dedicated diagnostic
+job-detail request leaves the cell unverified and prints its cause to stderr;
+the dedicated diagnostic
 (`checkout death with unknown runner`) names checkout deaths only. Accepted
 labels set a cell's provenance whatever it failed at — a conditional work
 failure with pool labels and a usable, unique id is named under
@@ -257,8 +258,9 @@ failures are cascades. Two kinds of clause are appended to a reason when they
 have entries: one names each job whose conclusion is neither success nor
 skipped and that is neither a checkout death nor a `unit-passed` cascade, by
 its provenance; the other names each unverified checkout death. Cancelled and
-timed-out cells are not failing jobs: no detail is requested for them. A log
-is requested for a failing job of pool provenance with a usable, unique id
+timed-out cells are not failing jobs: the runner detail of a
+switch-conditional one is requested only to name its runner, and none gets a
+log request. A log is requested for a failing job of pool provenance with a usable, unique id
 whatever it failed at, so a pool-labelled cell that failed with no failed
 step recorded gets one too; the request does not make it a work failure. A
 failed log request loses only the
