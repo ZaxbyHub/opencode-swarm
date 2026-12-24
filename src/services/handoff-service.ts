@@ -7,6 +7,7 @@
 
 import type { ExecutionProfile } from '../config/plan-schema';
 import { resolveActivePhaseId } from '../config/plan-schema';
+import { isGeneratedContextMarker } from '../hooks/context-generated-sections';
 import { readSwarmFileAsync } from '../hooks/utils';
 import { loadPlanJsonOnly } from '../plan/manager';
 import { readSnapshotRows } from '../session/snapshot-store.js';
@@ -332,7 +333,7 @@ function extractPhaseMetrics(content: string | null): string {
 			break;
 		}
 
-		if (inPhaseMetrics) {
+		if (inPhaseMetrics && !isGeneratedContextMarker(line.trimEnd())) {
 			metricsLines.push(line);
 		}
 	}

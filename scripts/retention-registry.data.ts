@@ -4142,7 +4142,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/commands/close/orchestrator.ts close-summary (written AFTER clean, survives into next session); src/commands/close/clean-stage.ts context.md reset stub',
 			'session-reflection.ts:1299 writeSessionReflection — fs.writeFile',
 			'handoff.ts:53/63 — atomic handoff briefs',
-			'agent-activity.ts:455 doFlush — context.md section rewrite (automatic flush batch ≥20 events :271)',
+			'agent-activity.ts:456 doFlush — context.md section rewrite (automatic flush batch ≥20 events :272)',
 		],
 		readerCitations: ['system-enhancer + context-budget read handoff.md; agent-activity reads context.md before rewrite'],
 		schemaVersion: 'markdown/json session documents',

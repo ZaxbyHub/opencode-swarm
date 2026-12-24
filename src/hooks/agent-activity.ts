@@ -14,6 +14,7 @@ import { sanitizeFailureEvidenceDisplay } from '../failures/invocation-failure';
 import type { ToolAggregate, ToolCallEntry } from '../state';
 import { swarmState } from '../state';
 import { criticalWarn, warn } from '../utils';
+import { refreshGeneratedContextSection } from './context-generated-sections.js';
 import { recordRealtimeLearningToolCall } from './realtime-learning-nudge';
 import { readSwarmFileAsync } from './utils';
 
@@ -494,14 +495,10 @@ async function doFlush(directory: string): Promise<FlushOutcome> {
 			const content = await readSwarmFileAsync(directory, 'context.md');
 			const existing = content ?? '';
 
-			// Build the Agent Activity section
-			const activitySection = renderActivitySection();
-
-			// Replace or append the ## Agent Activity section
-			const updated = replaceOrAppendSection(
+			const updated = refreshGeneratedContextSection(
 				existing,
-				'## Agent Activity',
-				activitySection,
+				'activity',
+				renderActivityBody(),
 			);
 
 			// Lost-update guard (issue #4209): if anything wrote context.md
@@ -607,8 +604,8 @@ async function doFlush(directory: string): Promise<FlushOutcome> {
  * Renders the agent activity section as markdown
  * @returns Formatted markdown string
  */
-function renderActivitySection(): string {
-	const lines: string[] = ['## Agent Activity', ''];
+function renderActivityBody(): string {
+	const lines: string[] = [];
 
 	if (swarmState.toolAggregates.size === 0) {
 		lines.push('No tool activity recorded yet.');
@@ -633,40 +630,6 @@ function renderActivitySection(): string {
 	}
 
 	return lines.join('\n');
-}
-
-/**
- * Replaces or appends a section in markdown content
- * @param content Original markdown content
- * @param heading Section heading to replace
- * @param newSection New section content
- * @returns Updated markdown content
- */
-function replaceOrAppendSection(
-	content: string,
-	heading: string,
-	newSection: string,
-): string {
-	// Find the heading in the content
-	const headingIndex = content.indexOf(heading);
-
-	if (headingIndex === -1) {
-		// Append at end with double newline separator
-		return `${content.trimEnd()}\n\n${newSection}\n`;
-	}
-
-	// Find the next ## heading after this one (or end of content)
-	const afterHeading = content.substring(headingIndex + heading.length);
-	const nextHeadingMatch = afterHeading.match(/\n## /);
-
-	if (nextHeadingMatch && nextHeadingMatch.index !== undefined) {
-		// Replace from heading to next heading
-		const endIndex = headingIndex + heading.length + nextHeadingMatch.index;
-		return `${content.substring(0, headingIndex)}${newSection}\n${content.substring(endIndex + 1)}`;
-	}
-
-	// Replace from heading to end of file
-	return `${content.substring(0, headingIndex)}${newSection}\n`;
 }
 
 // Export for testing purposes
