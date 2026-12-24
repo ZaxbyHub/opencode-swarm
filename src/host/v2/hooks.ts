@@ -37,6 +37,7 @@ import { addDeferredWarning } from '../../services/warning-buffer';
 import { log } from '../../utils';
 import { withTimeout } from '../../utils/timeout';
 import { noteDispatchRunning } from './delegation-trace';
+import { markForegroundTransientError } from './foreground-transient-error.js';
 import { resolveV2ToolBeforeBudgetMs } from './hook-budget';
 import {
 	rememberVerifiedNativeChild,
@@ -556,6 +557,11 @@ async function onV2ToolAfter(
 				}) +
 				'\n',
 		);
+	}
+	const hostMessage =
+		event.status === 'error' ? event.error?.message : undefined;
+	if (isSubagent && !nativeAsyncSubagent && typeof hostMessage === 'string') {
+		markForegroundTransientError(output, hostMessage);
 	}
 	await withTimeout(
 		Promise.resolve(

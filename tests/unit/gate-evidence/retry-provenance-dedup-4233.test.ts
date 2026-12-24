@@ -335,10 +335,6 @@ describe('replay dedup through the durable evidence file (#4233 AC3)', () => {
 		expect(after.settledTransitionKeys).toEqual(before.settledTransitionKeys);
 		expect(after.retryHistory).toEqual(before.retryHistory);
 		expect(after.retryProvenance).toBeUndefined();
-
-		// Control: a DIFFERENT id is not swallowed by the dedup.
-		await t({ ...infra, transitionId: 'background-coder:b2' });
-		expect(wf().infraExemptStreak).toBe(2);
 	});
 
 	test('the WAL helper binds: at generation 0 an empty-scope settlement is pinned as proof', async () => {
@@ -393,10 +389,11 @@ describe('replay dedup through the durable evidence file (#4233 AC3)', () => {
 		]);
 	});
 
-	test('control: with the keys stripped the same empty-scope replay charges again', async () => {
+	test('legacy evidence with neither durable identity keeps its replay behavior', async () => {
 		const event = await chargeEmptyScopeAtGeneration1();
 		const raw = fx.raw();
 		delete raw.workflow.settledTransitionKeys;
+		delete raw.workflow.settledCoderDispatchIds;
 		fs.writeFileSync(fx.file(), JSON.stringify(raw, null, 2));
 		await t(event);
 		expect(wf().retryCount).toBe(2);

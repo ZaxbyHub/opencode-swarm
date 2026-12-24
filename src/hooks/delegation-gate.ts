@@ -82,6 +82,7 @@ import {
 	type TaskRetryProvenanceEntry,
 } from '../gate-evidence';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
+import { takeForegroundTransientError } from '../host/v2/foreground-transient-error.js';
 import type { V2SubagentDialect } from '../host/v2/native-async-mode';
 import {
 	routeReviewForChanges,
@@ -4267,9 +4268,8 @@ export function createDelegationGateHook(
 		subagentDialect?: V2SubagentDialect;
 		backgroundSubagentsEnabled?: boolean;
 		/**
-		 * Issue #4233 (ASK-5): set by plugin init for an OpenCode v2 host. The
-		 * foreground infra retry exemption (B2) applies only when this is not
-		 * true, so direct callers keep the v1 behavior.
+		 * OpenCode v2 uses the adapter's host error provenance. Direct legacy
+		 * callers retain the v1 foreground envelope contract.
 		 */
 		hostIsV2?: boolean;
 	},
@@ -4326,7 +4326,7 @@ export function createDelegationGateHook(
 	const backgroundSubagentsEnabled =
 		options?.backgroundSubagentsEnabled ??
 		config.hooks?.background_subagents === true;
-	const foregroundInfraExemptionEnabled = options?.hostIsV2 !== true;
+	const v2Host = options?.hostIsV2 === true;
 	const backgroundPendingTimeoutMs =
 		(((config.hooks as Record<string, unknown> | undefined)
 			?.background_pending_timeout_minutes as number | undefined) ?? 30) *
@@ -9203,16 +9203,16 @@ export function createDelegationGateHook(
 												(!standardDispatch && isTerminalFailure) ||
 												unattributedEmptyScopeMutation,
 											observedFiles: rawObservedFiles,
-											// Issue #4233 (B2, v1 hosts only): a host-authored
-											// infra <task_error> does not burn the content
-											// retry budget (no-mutation settlements only).
+											// A host-classified provider outage keeps the content
+											// budget intact for a clean foreground settlement.
 											// PR #4247 review F-7: any raw observed file, even an
 											// out-of-scope one, is a real mutation and charges.
 											...(!accepted &&
 											!standardDispatch &&
-											foregroundInfraExemptionEnabled &&
 											rawObservedFiles?.length === 0 &&
-											isForegroundHostInfraTaskError(_output)
+											(v2Host
+												? takeForegroundTransientError(_output)
+												: isForegroundHostInfraTaskError(_output))
 												? { infraFailure: true }
 												: {}),
 										});
