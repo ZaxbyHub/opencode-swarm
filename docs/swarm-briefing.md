@@ -278,6 +278,8 @@ The `FILE:` directive in a coder delegation has **runtime significance** beyond 
 
 The architect can also call the `declare_scope` tool explicitly to pre-declare scope before composing the delegation text. Scope entries may be individual file paths or directory paths (all files below a directory are considered in-scope).
 
+Directory entries in a plan task’s `files_touched` define scope. `completion_verify` checks identifiers in explicitly listed files. If a completed task has only directory entries, use `save_plan` to add the concrete project-relative files alongside those entries. The existing task ID retains its completed status when status reset is omitted.
+
 Under Epic Mode the declared scope is also frozen when `epic_next_wave` issues the task's wave; re-declaring outside it refuses the dispatch (`EPIC_WAVE_SCOPE_DRIFT` — a frozen scope never grows), and undeclared writes are learned as co-writes that keep later tasks apart. Declare complete scopes up front.
 
 ---
