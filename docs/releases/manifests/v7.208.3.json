@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.3",
+  "tagCommit": "33f1eb732a33d3f0bc00ab11ca4283a41b0826ee",
+  "targetCommitish": "33f1eb732a33d3f0bc00ab11ca4283a41b0826ee",
+  "releaseBodySha256": "4c4c9d96d7f3d0796a637b9cac22d80ff3151c20ace7f038922e326559ef5080",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4212-context-flush.md",
+      "sha256": "416fe63d8e6d8df9665de99f6382d2f3034cce7d0329f644f91060d17668c6b9"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4270-snapshot-limit-attribution.md",
+      "sha256": "6fcb9faa78ce76e2f53f58f1c1e1c4d6f090d0d8860b8bd57b77fc81a6f27b03"
+    }
+  ]
+}
