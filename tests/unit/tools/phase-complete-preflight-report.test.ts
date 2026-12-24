@@ -1,10 +1,14 @@
 import { describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import {
 	collectPhaseGateReport,
 	formatPhaseGateCompatibility,
 	type PhaseGateCheck,
 } from '../../../src/tools/phase-complete/preflight-report';
+import { computePhaseEvidenceSnapshot } from '../../../src/tools/phase-complete/snapshot-identity';
 import { TOOL_NAME_SET } from '../../../src/tools/tool-names';
+import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 function check(
 	id: string,
@@ -68,6 +72,38 @@ describe('phase_complete structured preflight report', () => {
 		]);
 		expect(report.entries[1].detail?.length).toBeLessThanOrEqual(1024);
 		expect(report.entries[3].recovery?.action).toBe('run_phase_review');
+	});
+
+	test('a snapshot limit refusal reaches the gate detail untruncated', async () => {
+		const fixture = createSafeTestDir('phase-preflight-snapshot-');
+		try {
+			const journal = path.join(fixture.dir, '.swarm');
+			fs.mkdirSync(journal, { recursive: true });
+			const handle = fs.openSync(
+				path.join(journal, 'knowledge-receipts-v2.jsonl'),
+				'w',
+			);
+			fs.ftruncateSync(handle, 16 * 1024 * 1024 + 1);
+			fs.closeSync(handle);
+
+			const report = await collectPhaseGateReport({
+				phase: 1,
+				checks: [
+					check('snapshot_identity', async () => {
+						computePhaseEvidenceSnapshot(fixture.dir);
+						throw new Error('snapshot unexpectedly within budget');
+					}),
+				],
+			});
+
+			expect(report.entries[0].code).toBe('SNAPSHOT_IDENTITY_ERROR');
+			expect(report.entries[0].detail).toContain(
+				'.swarm/knowledge-receipts-v2.jsonl=16777217/1/0',
+			);
+			expect(report.entries[0].detail).toEndWith('later inputs not scanned');
+		} finally {
+			fixture.cleanup();
+		}
 	});
 
 	test('compatibility formatter preserves legacy top-level fields', async () => {
