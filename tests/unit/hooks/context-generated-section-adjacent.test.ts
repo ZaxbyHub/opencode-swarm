@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { _flushForTesting } from '../../../src/hooks/agent-activity';
 import { skillPropagationGateBefore } from '../../../src/hooks/skill-propagation-gate';
 import { resetSwarmState, swarmState } from '../../../src/state';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const activity = [
 	'## Agent Activity',
@@ -20,7 +20,7 @@ test.each([
 	['activity'],
 	['skills'],
 ] as const)('adjacent legacy sections both migrate when %s refreshes first', async (first) => {
-	const directory = await mkdtemp(join(tmpdir(), 'adjacent-context-'));
+	const directory = canonicalMkdtemp('adjacent-context-');
 	resetSwarmState();
 	try {
 		const skill = join(directory, '.claude', 'skills', 'fixture');

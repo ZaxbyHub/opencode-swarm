@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { _flushForTesting } from '../../../src/hooks/agent-activity';
 import { skillPropagationGateBefore } from '../../../src/hooks/skill-propagation-gate';
 import { resetSwarmState, swarmState } from '../../../src/state';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const table = (name: string) =>
 	[
@@ -16,7 +16,7 @@ const list = (name: string) =>
 	`  - file:.claude/skills/${name}/SKILL.md - ${name}: User copy.`;
 
 test('AC4 lookalikes preserve complete user sections and stable boundary bytes', async () => {
-	const directory = await mkdtemp(join(tmpdir(), 'context-controls-'));
+	const directory = canonicalMkdtemp('context-controls-');
 	resetSwarmState();
 	try {
 		await mkdir(join(directory, '.swarm'));

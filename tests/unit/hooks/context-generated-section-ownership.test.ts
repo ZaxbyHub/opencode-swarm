@@ -1,17 +1,17 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { _flushForTesting } from '../../../src/hooks/agent-activity';
 import { skillPropagationGateBefore } from '../../../src/hooks/skill-propagation-gate';
 import { resetSwarmState, swarmState } from '../../../src/state';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 let directory: string;
 let contextPath: string;
 
 beforeEach(async () => {
 	resetSwarmState();
-	directory = await mkdtemp(join(tmpdir(), 'context-ownership-'));
+	directory = canonicalMkdtemp('context-ownership-');
 	await mkdir(join(directory, '.swarm'));
 	contextPath = join(directory, '.swarm', 'context.md');
 	const skillDir = join(directory, '.claude', 'skills', 'fixture');
