@@ -327,9 +327,8 @@ describe('#4202 D.4 / PC-11: legacy background coder round in toolAfter', () => 
 		expect(after.lastTransitionId).toBe('background-coder:coder-session');
 		expect(after.supersededCoderDispatchIds).toBeUndefined();
 		const evidence = await readTaskEvidence(directory, '1.1');
-		expect(evidence?.workflow?.settledCoderDispatchIds).toEqual([
-		'coder:coder-call',
-	]);
+		const settledDispatchIds = evidence?.workflow?.settledCoderDispatchIds;
+		expect(settledDispatchIds).toEqual(['coder:coder-call']);
 		expect(
 			advisories().some((m) => m.includes('BACKGROUND CODER ROUND UNRECORDED')),
 		).toBe(false);
