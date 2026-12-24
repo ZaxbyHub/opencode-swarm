@@ -1,5 +1,5 @@
 # Cloudflare Workers AI fallback
 
-Workers AI daily-allocation exhaustion and Workers Free model unavailability now use the existing configured model fallback. Provider message errors and direct dispatches share the same classification. Explicit authentication errors retain their current handling.
+The Workers AI daily neuron allocation error and the Workers Free refusal for an `@cf/` model now advance the configured fallback. Explicit authentication errors retain their current handling.
 
-On v2 hosts, these errors follow the existing sticky fallback behavior, so the configured fallback remains selected until the host restarts.
+On v2 hosts, the fallback model remains selected until the host restarts, even after the daily neuron allocation resets. Evaluation and mutation generation stop after one attempt on these messages when they use the same model for every attempt.

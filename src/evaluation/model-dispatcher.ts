@@ -9,6 +9,7 @@ import {
 	parseModelString,
 } from '../utils/model-dispatch-fallback.js';
 import {
+	isCloudflareFallbackError,
 	isQuotaError,
 	isTransientProviderError,
 } from '../utils/provider-error-classification';
@@ -174,6 +175,7 @@ export function createEvaluationModelDispatcher(
 		let resolvedAgentName: string | undefined;
 		const controller = new AbortController();
 		let timedOut = false;
+		let attempts = 0;
 		const abortListener = () => controller.abort();
 		request.abortSignal?.addEventListener('abort', abortListener, {
 			once: true,
@@ -219,6 +221,7 @@ export function createEvaluationModelDispatcher(
 			);
 			const dispatched = await dispatchWithModelFallback({
 				dispatch: async (_model, context) => {
+					attempts++;
 					const result = await dispatchEphemeralAgent({
 						client,
 						directory: request.sessionDirectory,
@@ -242,7 +245,10 @@ export function createEvaluationModelDispatcher(
 				classify: (error) => {
 					const message =
 						error instanceof Error ? error.message : String(error);
-					return isTransientProviderError(message) ? 'transient' : 'permanent';
+					return !isCloudflareFallbackError(message) &&
+						isTransientProviderError(message)
+						? 'transient'
+						: 'permanent';
 				},
 				maxTransientRetriesPerModel: 2,
 				backoffMs: () => 0,
@@ -264,7 +270,7 @@ export function createEvaluationModelDispatcher(
 			const cancelled = request.abortSignal?.aborted === true;
 			const msg = error instanceof Error ? error.message : String(error);
 			const quotaMessage = isQuotaError(msg)
-				? `${msg} (model quota/usage limit; retried the same model 2 time(s) — not substituted, to preserve benchmark attribution)`
+				? `${msg} (model quota/usage limit; retried the same model ${Math.max(0, attempts - 1)} time(s) — not substituted, to preserve benchmark attribution)`
 				: msg;
 			return {
 				status: cancelled ? 'cancelled' : timedOut ? 'timeout' : 'error',
