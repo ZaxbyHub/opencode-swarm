@@ -12,7 +12,7 @@
  */
 
 import type { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { sanitizeDiagnosticText } from '../scope/path-identity.js';
@@ -23,6 +23,7 @@ import {
 	lexicalRootAliasKey,
 } from '../utils/canonical-root.js';
 import { canonicalExistingFilesystemPath } from '../utils/filesystem-identity.js';
+import { warn } from '../utils/logger.js';
 import {
 	isBlankDirectory,
 	looksLikeWindowsDrivePath,
@@ -603,10 +604,17 @@ function closeDatabaseHandle(db: Database): boolean {
 	}
 }
 
-function closeRecord(physicalKey: string, record: ProjectDbRecord): void {
+function closeRecord(
+	physicalKey: string,
+	record: ProjectDbRecord,
+	opts?: { skipCheckpoint?: boolean },
+): void {
 	_projectDbs.delete(physicalKey);
 	for (const alias of [...record.aliases]) unbindAlias(alias, physicalKey);
-	_internals.checkpointWalBestEffort(record.db);
+	// Stale-handle eviction (#4249): the main file is already gone, so a
+	// checkpoint would only wait on a peer transaction for frames bound to
+	// the deleted inode. Skip it there; the connection close still runs.
+	if (!opts?.skipCheckpoint) _internals.checkpointWalBestEffort(record.db);
 	const collected = closeDatabaseHandle(record.db);
 	// On Windows, Bun releases whose close path still defers evicted Statement
 	// wrapper finalization until GC leave `swarm.db` locked on an immediate
@@ -1056,7 +1064,20 @@ export function getProjectDb(directory: string): Database {
 		// through to the materialize/open path instead of returning a
 		// handle whose next use fails with SQLITE_IOERR_VNODE (#4249).
 		if (!_internals.dbFileExists(join(key, '.swarm', 'swarm.db'))) {
-			closeRecord(key, existing);
+			// Never evict a handle inside an open transaction: the outer
+			// COMMIT would target the closed handle while later writes land
+			// on a fresh DB. Fail typed and let the transaction roll back;
+			// a later call reopens after it settles.
+			if (existing.db.inTransaction) {
+				throw new ProjectDbError(
+					'open_failed',
+					`Backing file for cached project DB ${key} is missing inside an open transaction; refusing to evict the transaction handle.`,
+				);
+			}
+			warn(
+				`Stale project DB handle evicted for ${key}: .swarm/swarm.db is missing; reopening.`,
+			);
+			closeRecord(key, existing, { skipCheckpoint: true });
 		} else {
 			bindAlias(existing, key, alias);
 			return existing.db;
@@ -1223,6 +1244,16 @@ export const _internals = {
 	projectDbAliasCount: () => _projectDbAliases.size,
 	// Backing-file existence probe for the cache-hit paths (#4249). A seam
 	// so tests can drive the missing-file state on Windows, where deleting
-	// an open DB file fails with EBUSY.
-	dbFileExists: (p: string): boolean => existsSync(p),
+	// an open DB file fails with EBUSY. Only ENOENT/ENOTDIR count as
+	// missing: any other stat error (EACCES, EPERM, ...) treats the file
+	// as present so a transient probe failure never evicts a live handle.
+	dbFileExists: (p: string): boolean => {
+		try {
+			statSync(p);
+			return true;
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			return code !== 'ENOENT' && code !== 'ENOTDIR';
+		}
+	},
 };
