@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withValidatedReceiptIdentity } from '../../hooks/knowledge-receipt-ledger.js';
 
 const MAX_SNAPSHOT_FILES = 512;
 const MAX_SNAPSHOT_ENTRIES = 2_048;
@@ -9,7 +10,6 @@ const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const INPUTS = [
 	'.swarm/evidence',
 	'.swarm/spec.md',
-	'.swarm/knowledge-receipts-v2.jsonl',
 	'specs',
 	'openspec/specs',
 	'openspec/changes',
@@ -74,7 +74,12 @@ export const SNAPSHOT_EXCLUDED_EVIDENCE_ENTRIES = new Set(['receipts']);
 // exactly {'receipts'}; the derived-writer exemptions are a sibling surface,
 // never an extension of this set.
 
-export function computePhaseEvidenceSnapshot(directory: string): string {
+// The receipt ledger is budgeted and validated separately. This versioned
+// digest binds its logical authority to the byte-bounded static inputs.
+export function computePhaseEvidenceSnapshotWithReceipt(
+	directory: string,
+	receiptIdentity: string,
+): string {
 	const root = fs.realpathSync(directory);
 	const evidenceRoot = path.join(root, '.swarm', 'evidence');
 	const entries: SnapshotEntry[] = [];
@@ -222,6 +227,14 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 	}
 	entries.sort((left, right) => compareUtf8(left.path, right.path));
 	return createHash('sha256')
-		.update(JSON.stringify({ schemaVersion: 1, entries }))
+		.update(JSON.stringify({ schemaVersion: 2, receiptIdentity, entries }))
 		.digest('hex');
+}
+
+export async function computePhaseEvidenceSnapshot(
+	directory: string,
+): Promise<string> {
+	return withValidatedReceiptIdentity(directory, async (receiptIdentity) =>
+		computePhaseEvidenceSnapshotWithReceipt(directory, receiptIdentity),
+	);
 }
