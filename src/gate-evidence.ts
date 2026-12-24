@@ -1488,11 +1488,12 @@ function isDuplicateCoderSettlement(
 	) {
 		return false;
 	}
-	return (
+	const duplicate =
 		current.settledCoderDispatchIds?.includes(dispatchId) === true ||
 		(current.settledCoderDispatchIdsEvicted === true &&
-			current.openCoderDispatchId !== dispatchId)
-	);
+			current.openCoderDispatchId !== dispatchId);
+	if (duplicate) assertSettlementAdmitted(current, event, dispatchId);
+	return duplicate;
 }
 
 function coderDispatchesAfterNoMutation(
