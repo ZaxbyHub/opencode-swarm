@@ -13,13 +13,24 @@
  * VIOLATION verdict.
  */
 
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { rmSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 import { _internals, main } from '../../../scripts/check-pending-fragment.ts';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { runCli } from './_check-pending-fragment-cli-helpers';
+
+// Merge-queue CI sets this; these tests pin the path outside the queue.
+let savedEventName: string | undefined;
+beforeAll(() => {
+	savedEventName = process.env.GITHUB_EVENT_NAME;
+	delete process.env.GITHUB_EVENT_NAME;
+});
+afterAll(() => {
+	if (savedEventName !== undefined)
+		process.env.GITHUB_EVENT_NAME = savedEventName;
+});
 
 /** Directories this process created (exact-list cleanup, #3308 pattern). */
 const createdTempDirs: string[] = [];
