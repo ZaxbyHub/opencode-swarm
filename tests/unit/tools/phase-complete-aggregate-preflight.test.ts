@@ -183,7 +183,7 @@ describe('phase_complete aggregate observational preflight', () => {
 		expect(inventory(directory)).toEqual(before);
 	});
 
-	test('knowledge close intent is written after locked revalidation without self-invalidating the snapshot', async () => {
+	function enableReceiptClosure() {
 		fs.writeFileSync(
 			path.join(directory, '.opencode', 'opencode-swarm.json'),
 			JSON.stringify({
@@ -206,6 +206,74 @@ describe('phase_complete aggregate observational preflight', () => {
 		phaseCompletePreflightInternals.runArchitectureSupervisorGate = async () =>
 			pass();
 		phaseCompletePreflightInternals.runFinalCouncilGate = async () => pass();
+	}
+
+	for (const intent of [true, false]) {
+		for (const code of [
+			'receipt_policy_rejected',
+			'store_unavailable',
+			'lock_timeout',
+		] as const) {
+			const stage = intent ? 'intent' : 'closed';
+			test(`receipt recovery: ${stage} ${code}`, async () => {
+				enableReceiptClosure();
+				const detail = `ledger ${stage} detail`;
+				const failure = async () =>
+					({ ok: false, code, detail, uncertainty: detail }) as const;
+				phaseCompleteReceiptInternals.recordPhaseCloseIntent = intent
+					? failure
+					: async () => ({ ok: true, event_id: 'intent' });
+				phaseCompleteReceiptInternals.commitPhaseClosed = failure;
+				const output = JSON.parse(
+					await executePhaseComplete(
+						{ phase: 1, sessionID: 'receipt' },
+						directory,
+					),
+				);
+				expect(output.success).toBe(false);
+				expect(output.status).toBe('incomplete');
+				expect(intent ? output.errors : output.warnings).toContain(detail);
+				expect((intent ? output.warnings : output.errors) ?? []).not.toContain(
+					detail,
+				);
+				if (code === 'receipt_policy_rejected') {
+					expect(output.reason).toBe(
+						intent
+							? 'PHASE_CLOSE_INTENT_POLICY_REJECTED'
+							: 'PHASE_RECEIPT_CLOSE_POLICY_REJECTED',
+					);
+					expect(output.message).toBe(
+						intent
+							? 'Phase completion blocked: receipt close intent rejected by policy.'
+							: 'Plan phase closed, but receipt closure was rejected by policy.',
+					);
+					expect(output.recovery).toEqual({
+						kind: 'user_action',
+						action:
+							'Check the phase label, identify the exact owning session and reconcile its receipt lifecycle scope.',
+					});
+				} else {
+					expect(output.reason).toBe(
+						intent
+							? 'PHASE_CLOSE_INTENT_FAILED'
+							: 'PHASE_RECEIPT_CLOSE_PENDING',
+					);
+					expect(output.message).toBe(
+						intent
+							? 'Phase completion blocked: could not persist receipt phase-close intent.'
+							: 'Plan phase closed, but receipt lifecycle closure is pending reconciliation; retry phase_complete.',
+					);
+					expect(output.recovery).toEqual({
+						kind: 'retry',
+						action: 'phase_complete',
+					});
+				}
+			});
+		}
+	}
+
+	test('knowledge close intent is written after locked revalidation without self-invalidating the snapshot', async () => {
+		enableReceiptClosure();
 		let intents = 0;
 		let closes = 0;
 		phaseCompleteReceiptInternals.recordPhaseCloseIntent = async () => {

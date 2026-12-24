@@ -44,6 +44,7 @@ import { curateAndStoreSwarm } from '../hooks/knowledge-curator.js';
 import { updateRetrievalOutcome } from '../hooks/knowledge-reader.js';
 import {
 	commitPhaseClosed,
+	type ReceiptUnavailable,
 	recordPhaseCloseIntent,
 	withValidatedReceiptIdentity,
 } from '../hooks/knowledge-receipt-ledger.js';
@@ -129,6 +130,37 @@ import {
 } from './phase-complete/preflight-report.js';
 import { computePhaseEvidenceSnapshotWithReceipt } from './phase-complete/snapshot-identity.js';
 import { resolveWorkingDirectory } from './resolve-working-directory';
+
+function receiptClosureFailure(
+	code: ReceiptUnavailable['code'],
+	stage: 'intent' | 'closed',
+) {
+	const intent = stage === 'intent';
+	if (code === 'receipt_policy_rejected') {
+		return {
+			reason: intent
+				? 'PHASE_CLOSE_INTENT_POLICY_REJECTED'
+				: 'PHASE_RECEIPT_CLOSE_POLICY_REJECTED',
+			message: intent
+				? 'Phase completion blocked: receipt close intent rejected by policy.'
+				: 'Plan phase closed, but receipt closure was rejected by policy.',
+			recovery: {
+				kind: 'user_action' as const,
+				action:
+					'Check the phase label, identify the exact owning session and reconcile its receipt lifecycle scope.',
+			},
+		};
+	}
+	return {
+		reason: intent
+			? 'PHASE_CLOSE_INTENT_FAILED'
+			: 'PHASE_RECEIPT_CLOSE_PENDING',
+		message: intent
+			? 'Phase completion blocked: could not persist receipt phase-close intent.'
+			: 'Plan phase closed, but receipt lifecycle closure is pending reconciliation; retry phase_complete.',
+		recovery: { kind: 'retry' as const, action: 'phase_complete' },
+	};
+}
 
 function receiptSnapshotFailure(error: ReceiptStoreError) {
 	if (error.code === 'lock_timeout') {
@@ -1672,15 +1704,12 @@ export async function executePhaseComplete(
 					success: false,
 					phase,
 					status: 'incomplete' as const,
-					reason: 'PHASE_CLOSE_INTENT_FAILED',
-					message:
-						'Phase completion blocked: could not persist receipt phase-close intent.',
+					...receiptClosureFailure(closeIntent.code, 'intent'),
 					agentsDispatched,
 					agentsMissing: [],
 					warnings,
 					gate_report: lockedPreflight,
 					errors: [closeIntent.detail],
-					recovery: { kind: 'retry', action: 'phase_complete' },
 				});
 			}
 		}
@@ -1989,14 +2018,11 @@ export async function executePhaseComplete(
 				success: false,
 				phase,
 				status: 'incomplete' as const,
-				reason: 'PHASE_RECEIPT_CLOSE_PENDING',
-				message:
-					'Plan phase closed, but receipt lifecycle closure is pending reconciliation; retry phase_complete.',
+				...receiptClosureFailure(receiptClose.code, 'closed'),
 				agentsDispatched,
 				agentsMissing: [],
 				warnings: [...warnings, receiptClose.detail],
 				gate_report: preflightReport,
-				recovery: { kind: 'retry', action: 'phase_complete' },
 			});
 		}
 	}
