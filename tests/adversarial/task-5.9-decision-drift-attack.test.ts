@@ -1,7 +1,7 @@
 /** Adversarial security tests for decision-drift detection (Task 5.9). */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,7 @@ import {
 	findContradictions,
 	formatDriftForContext,
 } from '../../src/services/decision-drift-analyzer';
+import { removeTreeWithRetry } from '../helpers/tmpdir';
 
 describe('ATTACK VECTOR 1: Malformed Context/Plan Inputs', () => {
 	let tempDir: string;
@@ -21,10 +22,8 @@ describe('ATTACK VECTOR 1: Malformed Context/Plan Inputs', () => {
 		await mkdir(join(tempDir, '.swarm'), { recursive: true });
 	});
 
-	afterEach(async () => {
-		try {
-			await rm(tempDir, { recursive: true, force: true });
-		} catch {}
+	afterEach(() => {
+		removeTreeWithRetry(tempDir);
 	});
 
 	test('handles binary data in context.md without crashing', async () => {
@@ -207,10 +206,8 @@ describe('ATTACK VECTOR 2: Contradiction-Spam Prompt Bloat', () => {
 		await mkdir(join(tempDir, '.swarm'), { recursive: true });
 	});
 
-	afterEach(async () => {
-		try {
-			await rm(tempDir, { recursive: true, force: true });
-		} catch {}
+	afterEach(() => {
+		removeTreeWithRetry(tempDir);
 	});
 
 	test('limits contradictions via maxSignals config', async () => {
@@ -380,10 +377,8 @@ describe('ATTACK VECTOR 3: Malformed Evidence JSON', () => {
 		await mkdir(join(tempDir, '.swarm', 'evidence'), { recursive: true });
 	});
 
-	afterEach(async () => {
-		try {
-			await rm(tempDir, { recursive: true, force: true });
-		} catch {}
+	afterEach(() => {
+		removeTreeWithRetry(tempDir);
 	});
 
 	test('handles corrupted evidence JSON files', async () => {
@@ -480,15 +475,16 @@ describe('ATTACK VECTOR 3: Malformed Evidence JSON', () => {
 			`## Decisions\n- Use TypeScript`,
 		);
 
-		// Note: Permission tests may not work on all platforms
+		// The analyzer does not read evidence/, so an unreadable one must be harmless.
+		const evidenceDir = join(tempDir, '.swarm', 'evidence');
+		await chmod(evidenceDir, 0o000);
 		try {
-			await chmod(join(tempDir, '.swarm', 'evidence'), 0o000);
-		} catch {
-			// Skip on platforms that don't support chmod
+			const result = await analyzeDecisionDrift(tempDir);
+			expect(result).toBeDefined();
+		} finally {
+			// A folder left at mode 000 cannot be deleted by afterEach or by CI cleanup.
+			await chmod(evidenceDir, 0o755);
 		}
-
-		const result = await analyzeDecisionDrift(tempDir);
-		expect(result).toBeDefined();
 	});
 
 	test('handles symlinks in evidence directory', async () => {
