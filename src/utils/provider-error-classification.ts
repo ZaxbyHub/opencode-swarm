@@ -57,7 +57,8 @@ export const TRANSIENT_MODEL_ERROR_PATTERN =
  * branch's `retry_same`. Same loose vocabulary as the transient pattern above
  * so bare class-name signals ("Error: ModelUnavailableError") hit this branch.
  */
-export const MODEL_UNAVAILABLE_PATTERN = /model.?unavailable/i;
+export const MODEL_UNAVAILABLE_PATTERN =
+	/model.?unavailable|\bmodel\s+@cf\/[^\s:]+\s+is not available on the Workers Free plan\b/i;
 
 /**
  * Issue #1896: provider quota / usage-limit / billing exhaustion — a class
@@ -67,7 +68,7 @@ export const MODEL_UNAVAILABLE_PATTERN = /model.?unavailable/i;
  * tool stdout, so `Disk quota exceeded` shell output cannot false-trigger it.
  */
 export const QUOTA_ERROR_PATTERN =
-	/quota|usage.?limit|insufficient.?(?:quota|credits?)|\b402\b|payment.?required|credit.?balance|out of credits|billing.?(?:hard.?)?limit/i;
+	/quota|usage.?limit|insufficient.?(?:quota|credits?)|\b402\b|payment.?required|credit.?balance|out of credits|billing.?(?:hard.?)?limit|\bused up your daily free allocation of [\d,]+ neurons\b/i;
 
 /**
  * Issue #2673: deterministic request-SHAPE rejection by a strict provider —
@@ -92,6 +93,7 @@ export function isTransientProviderError(signal: string): boolean {
 	if (!signal) return false;
 	if (TRANSIENT_MODEL_ERROR_PATTERN.test(signal)) return true;
 	if (QUOTA_ERROR_PATTERN.test(signal)) return true;
+	if (MODEL_UNAVAILABLE_PATTERN.test(signal)) return true;
 	const status = extractStatusCode(signal);
 	return status !== null && TRANSIENT_STATUS_CODES.has(status);
 }
