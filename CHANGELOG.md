@@ -1,5 +1,16 @@
 # Changelog
 
+## [7.208.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.2...v7.208.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **agent-activity:** clarify flush diagnostics and coverage ([8acc47a](https://github.com/ZaxbyHub/opencode-swarm/commit/8acc47a11f53898da17b1765d4cbe62843510383))
+* **agent-activity:** preserve concurrent context updates ([2bf6545](https://github.com/ZaxbyHub/opencode-swarm/commit/2bf6545bf45ba70f5db15e85aed0965a968f7bfb))
+* **agent-activity:** preserve concurrent context updates ([fc38ebc](https://github.com/ZaxbyHub/opencode-swarm/commit/fc38ebcc9bb13eb23c2c1cc594aef78df37fa1d6))
+* **phase-complete:** attribute snapshot limit refusals to the input that consumed the budget (Refs [#4270](https://github.com/ZaxbyHub/opencode-swarm/issues/4270)) ([3b549ab](https://github.com/ZaxbyHub/opencode-swarm/commit/3b549abfe5c615a59e15771ddabc2d5a48a53460))
+* **phase-complete:** count the refused file and mark snapshot totals as partial ([fde5879](https://github.com/ZaxbyHub/opencode-swarm/commit/fde58790e87122f7ce4bc3bd4380573f97c0be5d))
+
 ## [7.208.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.1...v7.208.2) (2026-12-23)
 
 
