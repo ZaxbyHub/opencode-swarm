@@ -372,6 +372,111 @@ minutes, bring a new record that raises Windows only.
 **Rollback.** Revert this change. The six-shard matrix, `num_shards=6` and
 `--shards 6` stand again together.
 
+### Coverage shard runner switch — off by default (2026-12-22)
+
+**Decision: put the runner of `coverage-shard` behind the repository variable
+`COVERAGE_HOSTED`, and leave it unset.** On `merge_group` the shards run on
+the self-hosted Linux pool, as before, for every effective value other than
+`on`. With `on` they run on `ubuntu-latest`. The effective value is the
+repository variable, or the organization's variable of that name when the
+repository has none; letter case does not matter. No other event reaches the
+pool under any value. The shard count (6), the job ceiling (60 minutes), the
+coverage script and the 65% threshold do not change.
+
+This record permits a trial of hosted coverage shards. It does not move them:
+the routing that PR #4175 kept (the Linux pool serves the coverage shards)
+stands until the repository owner turns the switch on, and the switch alone
+does not make the move permanent. A permanent move needs a new record with the
+trial's readings.
+
+**Evidence.** Successful `coverage-shard` jobs of `merge_group` runs, started →
+completed, before and after the shards moved to the pool on 2026-10-22/23:
+
+| day | runners | shards | median | max |
+|---|---|---|---|---|
+| 2026-10-20 | GitHub-hosted | 472 | 14.3 m | 20.0 m |
+| 2026-10-21 | GitHub-hosted | 174 | 14.2 m | 19.0 m |
+| 2026-10-22 | GitHub-hosted | 18 | 13.9 m | 17.2 m |
+| 2026-10-23 | pool, faster machine | 7 | 23.4 m | 25.0 m |
+| 2026-10-23 | pool, slower machine | 14 | 33.6 m | 36.4 m |
+| 2026-10-27 | pool, faster machine | 32 | 21.9 m | 27.8 m |
+| 2026-10-27 | pool, slower machine | 83 | 38.0 m | 44.3 m |
+
+(The first coverage-ceiling record above says that hosted runners measure
+about 24 minutes per shard. These job records do not support that figure.)
+
+The first 18 successful full merge-group runs with ten unit shards are runs
+50827080122 to 51405084773 (2026-12-21 to 2026-12-23). In 11 of them the
+`coverage` check was the last to finish, 2.1 to 47.6 minutes after the last
+other job. In the other seven another job finished last. The slowest coverage
+shard took 40 to 49 minutes in all 18.
+
+**Expected result, an estimate and not a measurement:** the slowest hosted
+shard takes about 22 to 26 minutes (range 18 to 30). It comes from the October
+ratio of coverage time to Ubuntu unit time and today's Ubuntu unit time. If
+coverage leaves the critical path and nothing else changes, nine of the 18
+runs above end 10.7 to 47.6 minutes earlier, two end 2.1 and 2.5 minutes
+earlier, and seven do not change. Those are upper limits. The hosted coverage
+shards must wait for a hosted runner too: in runs 51191541500 and 51191750575
+an Ubuntu unit cell waited 51 and 61 minutes. In such a period the gain can be
+smaller, and a run can even end later than on the pool. The six extra hosted
+jobs per entry can also make other hosted cells wait longer.
+
+**Cost.** Six more GitHub-hosted jobs per merge-group entry, about 90 to 130
+hosted job-minutes. They count against the organization's limit of concurrent
+hosted jobs, so other hosted cells can wait longer in busy periods.
+
+**Trial.**
+
+1. Set `UNIT_MAC_POOL` and the number of Mac runners to the values you want to
+   keep. Do not change them during the trial.
+2. With no merge group in progress, run
+   `gh variable set COVERAGE_HOSTED --body on`. A group that is already built
+   can keep its runners. The runner labels in each job record show where a
+   shard ran.
+3. Read five full merge-group runs. Runs for a release or for
+   documentation only skip the coverage steps and do not count. Runs that the
+   queue cancelled do not count either, nor does a run in which the runner
+   labels of any of the six shard jobs are not `ubuntu-latest`. Check a run in
+   which a shard fails against the Stop rule first. If that rule does not
+   apply, the run does not count, because it has no merged coverage percentage.
+4. Decide after the fifth run that counts: pass, or switch off.
+
+**Pass.** In every one of those runs the slowest coverage shard runs for less
+than 30 minutes (started to completed), no shard is cancelled, and the merged
+coverage percentage differs by at most 0.1 percentage point from the last
+successful full pool run before the trial, not a release or a documentation
+run. (In the 18 pool runs above it was 77.95%
+to 77.99%.) These three
+points decide the trial. They show that hosted runners can do the work, not
+that groups end earlier.
+
+**Record.** For each run, record here the group time, the last check to finish,
+each shard's duration and runner wait, the coverage percentage, and the runner
+waits of the Ubuntu, Windows and macOS unit cells. Compare the group times and
+the runner waits with pool runs that had a similar load (the number of merge
+groups and pull-request runs active at the same time). Do not match on the
+waits, because the switch can change them. The record for a permanent move must
+show from these readings that groups end earlier. After a pass the switch can
+stay on only while that record is prepared. If the readings do not show that
+groups end earlier, turn the switch off.
+
+**Stop.** Turn the switch off at once if a hosted shard runs for more than 35
+minutes (started to completed), or if a hosted shard fails for anything other than
+test files that also fail in an Ubuntu unit cell of the same run. This rule is
+strict on purpose: it can also stop the trial for a failure that the pool has.
+If the trial ends without a pass, for example with a slowest shard between 30
+and 35 minutes, turn the switch off too.
+
+**Rollback.** `gh variable set COVERAGE_HOSTED --body off`. No pull request is
+needed. Deleting the repository variable also turns it off, unless the
+organization has a variable of that name with the value `on`. Groups that are
+already built can keep their runners.
+
+**Not covered before the trial.** The coverage steps run only on
+`merge_group`, so a pull request cannot exercise the hosted route. The first
+merge group with the switch on is its first real run.
+
 ### Whole-tree cache-scan test allowance — raise (2026-12-01)
 
 **Decision: raise `WHOLE_TREE_SCAN_TIMEOUT_MS` from 30 s to 120 s.** The

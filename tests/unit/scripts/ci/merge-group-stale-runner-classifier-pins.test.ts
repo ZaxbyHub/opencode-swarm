@@ -184,7 +184,7 @@ describe('untested production branches (FB-07/FB-13)', () => {
 		const io = {
 			ghJson: () => ({
 				jobs: [
-					checkoutDeath('coverage-shard (2)', 8),
+					checkoutDeath('memory-recall-regression (macos-latest)', 8),
 					green('detect-release', 1),
 				],
 			}),
@@ -301,7 +301,7 @@ describe('feedback-round-2 pins (FB-18/19/20)', () => {
 		const ESC = String.fromCharCode(27);
 		const NL = String.fromCharCode(10);
 		const jobs = [
-			checkoutDeath('coverage-shard (2)', 8),
+			checkoutDeath('memory-recall-regression (macos-latest)', 8),
 			job(
 				'unit (windows-latest, 3)',
 				`cancelled${NL}forged-reason: runner-stale-clone${ESC}[31m`,
