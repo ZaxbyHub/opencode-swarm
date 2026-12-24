@@ -1247,9 +1247,12 @@ export const _internals = {
 	// an open DB file fails with EBUSY. Only ENOENT/ENOTDIR count as
 	// missing: any other stat error (EACCES, EPERM, ...) treats the file
 	// as present so a transient probe failure never evicts a live handle.
+	statFile: (p: string): void => {
+		statSync(p);
+	},
 	dbFileExists: (p: string): boolean => {
 		try {
-			statSync(p);
+			_internals.statFile(p);
 			return true;
 		} catch (err) {
 			const code = (err as NodeJS.ErrnoException | null)?.code;

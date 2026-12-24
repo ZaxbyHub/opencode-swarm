@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import {
 	_internals,
 	closeAllProjectDbs,
+	closeProjectDb,
 	getProjectDb,
 	withProjectDbReadOnly,
 } from '../../../src/db/project-db.js';
@@ -20,6 +21,7 @@ import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 let tempDir: string;
 let savedExists: unknown;
+let savedCheckpoint: unknown;
 
 beforeEach(() => {
 	tempDir = canonicalMkdtemp('project-db-deleted-swarm-');
@@ -29,6 +31,11 @@ afterEach(() => {
 	if (savedExists !== undefined) {
 		(_internals as Record<string, unknown>).dbFileExists = savedExists;
 		savedExists = undefined;
+	}
+	if (savedCheckpoint !== undefined) {
+		(_internals as Record<string, unknown>).checkpointWalBestEffort =
+			savedCheckpoint;
+		savedCheckpoint = undefined;
 	}
 	closeAllProjectDbs();
 	removeTreeWithRetry(tempDir);
@@ -110,6 +117,67 @@ describe('project-db deleted .swarm follow-up (#4249)', () => {
 		getProjectDb(tempDir);
 		const result = withProjectDbReadOnly(tempDir, () => 'read-ok');
 		expect(result).toBe('read-ok');
+	});
+
+	test('dbFileExists classifies only ENOENT/ENOTDIR as missing', () => {
+		expect(_internals.dbFileExists(dbFilePath())).toBe(false);
+		const marker = path.join(tempDir, 'marker.txt');
+		fs.writeFileSync(marker, 'x');
+		expect(_internals.dbFileExists(marker)).toBe(true);
+		// Path through a regular file yields ENOTDIR, not presence.
+		expect(_internals.dbFileExists(path.join(marker, 'child'))).toBe(false);
+	});
+
+	test('dbFileExists maps stat error codes: ENOENT/ENOTDIR missing, others present', () => {
+		const original = (_internals as Record<string, unknown>).statFile;
+		try {
+			for (const [code, expected] of [
+				['ENOENT', false],
+				['ENOTDIR', false],
+				['EACCES', true],
+				['EPERM', true],
+				['EBUSY', true],
+			] as const) {
+				(_internals as Record<string, unknown>).statFile = () => {
+					const err = new Error(code) as NodeJS.ErrnoException;
+					err.code = code;
+					throw err;
+				};
+				expect(_internals.dbFileExists('anything')).toBe(expected);
+			}
+		} finally {
+			(_internals as Record<string, unknown>).statFile = original;
+		}
+	});
+
+	test('a probe error on a cache hit keeps the cached handle', () => {
+		const first = getProjectDb(tempDir);
+		const original = (_internals as Record<string, unknown>).statFile;
+		try {
+			(_internals as Record<string, unknown>).statFile = () => {
+				const err = new Error('EACCES') as NodeJS.ErrnoException;
+				err.code = 'EACCES';
+				throw err;
+			};
+			expect(getProjectDb(tempDir)).toBe(first);
+		} finally {
+			(_internals as Record<string, unknown>).statFile = original;
+		}
+	});
+
+	test('stale eviction skips the checkpoint; ordinary close runs it', () => {
+		let checkpoints = 0;
+		savedCheckpoint = (_internals as Record<string, unknown>)
+			.checkpointWalBestEffort;
+		(_internals as Record<string, unknown>).checkpointWalBestEffort = () => {
+			checkpoints += 1;
+		};
+		getProjectDb(tempDir);
+		stubFileMissing(() => false);
+		getProjectDb(tempDir);
+		expect(checkpoints).toBe(0);
+		closeProjectDb(tempDir);
+		expect(checkpoints).toBe(1);
 	});
 
 	test('does not evict a handle inside an open transaction', () => {
