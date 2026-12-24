@@ -99,7 +99,7 @@ describe('project-db deleted .swarm follow-up (#4249)', () => {
 	test('real deletion of .swarm reopens a fresh handle', () => {
 		if (process.platform === 'win32') return; // EBUSY: open file cannot be deleted
 		const first = getProjectDb(tempDir);
-		fs.rmSync(path.join(tempDir, '.swarm'), { recursive: true, force: true });
+		removeTreeWithRetry(path.join(tempDir, '.swarm'));
 		const second = getProjectDb(tempDir);
 		expect(second).not.toBe(first);
 		expect(fs.existsSync(dbFilePath())).toBe(true);
