@@ -962,6 +962,9 @@ export function withProjectDbReadOnly<T>(
 	// through the already-open handle when one exists. This is observational: no
 	// migrations, PRAGMAs, cache mutations, or new handles are introduced here.
 	const cached = _projectDbs.get(canonicalRootKeyFresh(directory));
+	// A cached writer whose backing file was deleted (#4249) must not serve
+	// reads through a stale handle: stay read-only and report absence.
+	if (cached && !_internals.dbFileExists(projectDbPath(directory))) return null;
 	if (cached) return read(cached.db);
 	const dbFile = projectDbPath(directory);
 	if (!existsSync(dbFile)) return null;
@@ -1048,8 +1051,16 @@ export function getProjectDb(directory: string): Database {
 	const alias = lexicalAliasKey(directory);
 	const existing = _projectDbs.get(key);
 	if (existing) {
-		bindAlias(existing, key, alias);
-		return existing.db;
+		// The cache is process-lifetime, but the backing file is not: if
+		// `.swarm/swarm.db` was deleted, evict the stale record and fall
+		// through to the materialize/open path instead of returning a
+		// handle whose next use fails with SQLITE_IOERR_VNODE (#4249).
+		if (!_internals.dbFileExists(join(key, '.swarm', 'swarm.db'))) {
+			closeRecord(key, existing);
+		} else {
+			bindAlias(existing, key, alias);
+			return existing.db;
+		}
 	}
 
 	const swarmDir = join(key, '.swarm');
@@ -1210,4 +1221,8 @@ export const _internals = {
 	platform: (): string => process.platform,
 	projectDbCount: () => _projectDbs.size,
 	projectDbAliasCount: () => _projectDbAliases.size,
+	// Backing-file existence probe for the cache-hit paths (#4249). A seam
+	// so tests can drive the missing-file state on Windows, where deleting
+	// an open DB file fails with EBUSY.
+	dbFileExists: (p: string): boolean => existsSync(p),
 };
