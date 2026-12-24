@@ -1,5 +1,19 @@
 # Changelog
 
+## [7.208.4](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.3...v7.208.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **phase-complete:** verify explicit files in directory-scoped tasks ([a31aad9](https://github.com/ZaxbyHub/opencode-swarm/commit/a31aad98031fd482f20eee6f7545d97039ed2474))
+* preserve coder retry accounting across v2 provider failures ([58c8112](https://github.com/ZaxbyHub/opencode-swarm/commit/58c8112338dd8c4c91ddcd4a4854944052ac3692))
+* preserve coder retry accounting across v2 provider failures ([bc83ffa](https://github.com/ZaxbyHub/opencode-swarm/commit/bc83ffa7d4991fdad92d0c30e91692c494b9a30c))
+* preserve open coder round admission on replay ([dc75276](https://github.com/ZaxbyHub/opencode-swarm/commit/dc7527677b4e671a6112b15d6168d7c4025f517f))
+* preserve read-only phase commit lock diagnostics ([54f2aa4](https://github.com/ZaxbyHub/opencode-swarm/commit/54f2aa407d4561f166c37711d08964b169eed963))
+* reject orphan receipt archives before ledger cutover ([b2f3ab2](https://github.com/ZaxbyHub/opencode-swarm/commit/b2f3ab21eac6da599d348c655ac474cbffc7a979))
+* validate receipt identity under the phase commit lock ([0f0fce2](https://github.com/ZaxbyHub/opencode-swarm/commit/0f0fce2c7098eb36f509cd7bb295958d8a687963))
+* validate receipt identity under the phase commit lock ([d9c34bd](https://github.com/ZaxbyHub/opencode-swarm/commit/d9c34bda101c5ce4e8f615c51d203d6521064a07))
+
 ## [7.208.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.2...v7.208.3) (2026-12-24)
 
 
