@@ -14,9 +14,9 @@ import {
 } from '../unit/tools/_phase-complete-test-helpers.js';
 
 function createRelativeTempDir(): string {
-	const baseDir = 'tmp';
-	if (!fs.existsSync(baseDir)) fs.mkdirSync(baseDir, { recursive: true });
-	return fs.mkdtempSync(path.join(baseDir, 'pc-e2e-'));
+	if (!cwdSandbox) throw new Error('Missing test sandbox');
+	const dir = fs.mkdtempSync(path.join(cwdSandbox.cwd, 'pc-e2e-'));
+	return path.relative(cwdSandbox.cwd, dir);
 }
 
 // This suite builds cwd-relative workspaces (the code under test resolves
