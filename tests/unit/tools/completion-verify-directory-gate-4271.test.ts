@@ -51,7 +51,7 @@ test('directory-only completed task gets actionable gate guidance', async () => 
 		agentsDispatched: [],
 		sessionID: 'completion-verify-directory-gate-4271',
 		pluginConfig: PluginConfigSchema.parse({}),
-		preflightNowMs: Date.now(),
+		preflightNowMs: 0,
 		safeWarn: () => {},
 	});
 
