@@ -305,6 +305,7 @@ interface LedgerState {
 	phaseLifecycle: Map<string, PhaseLifecycle>;
 	repairUncertainties: Map<string, ReceiptRepairUncertainty>;
 	auditTail: ReceiptAuditSummary[];
+	archivePrefix?: ArchivePrefixCommitment;
 	lastSeq: number;
 	lastHash: string;
 	recordCount: number;
@@ -922,6 +923,15 @@ interface ArchivedEmptyTrace extends EmptyTrace {
 
 type ArchiveSummary = ReceiptMembership | ArchivedEmptyTrace;
 
+interface ArchivePrefixCommitment {
+	count: number;
+	digest: string;
+}
+
+interface LoadedReceiptArchive {
+	summaries: ArchiveSummary[];
+}
+
 function parseEmptyTrace(
 	value: unknown,
 	requireSummaryKind = false,
@@ -1153,8 +1163,346 @@ function parseArchiveSummary(value: unknown): ArchiveSummary | null {
 
 function archiveKey(summary: ArchiveSummary): string {
 	return 'entry_id' in summary
-		? `membership:${keyOf(summary.trace_id, summary.entry_id)}`
-		: `empty:${emptyKeyOf(summary.trace_id, summary.session_id)}`;
+		? 'membership:' + keyOf(summary.trace_id, summary.entry_id)
+		: 'empty:' + emptyKeyOf(summary.trace_id, summary.session_id);
+}
+
+function parseArchivePrefixCommitment(
+	value: unknown,
+): ArchivePrefixCommitment | null {
+	if (
+		!isPlainRecord(value) ||
+		!hasOnlyKeys(value, ['count', 'digest']) ||
+		!Number.isSafeInteger(value.count) ||
+		(value.count as number) < 1 ||
+		(value.count as number) > MAX_ARCHIVE_RECORDS ||
+		typeof value.digest !== 'string' ||
+		!/^[0-9a-f]{64}$/.test(value.digest)
+	) {
+		return null;
+	}
+	return { count: value.count as number, digest: value.digest };
+}
+
+type LogicalReceiptSummary =
+	| { kind: 'membership'; key: string; value: ReceiptMembership }
+	| { kind: 'empty_trace'; key: string; value: EmptyTrace };
+
+function logicalReceiptSummary(
+	summary: ReceiptMembership | EmptyTrace | ArchiveSummary,
+): LogicalReceiptSummary {
+	if ('entry_id' in summary) {
+		return {
+			kind: 'membership',
+			key: 'membership:' + keyOf(summary.trace_id, summary.entry_id),
+			value: summary,
+		};
+	}
+	return {
+		kind: 'empty_trace',
+		key: 'empty:' + emptyKeyOf(summary.trace_id, summary.session_id),
+		value: {
+			trace_id: summary.trace_id,
+			session_id: summary.session_id,
+			phase: summary.phase,
+			task_id: summary.task_id,
+			committed_at: summary.committed_at,
+			empty_event_id: summary.empty_event_id,
+			grace_days: summary.grace_days,
+			phase_close_intent_at: summary.phase_close_intent_at,
+			phase_closed_at: summary.phase_closed_at,
+			terminal_event_id: summary.terminal_event_id,
+		},
+	};
+}
+
+function stableReceiptJson(value: unknown): string {
+	if (value === null) return 'null';
+	if (
+		typeof value === 'string' ||
+		typeof value === 'number' ||
+		typeof value === 'boolean'
+	) {
+		const encoded = JSON.stringify(value);
+		if (encoded === undefined) {
+			throw new Error('receipt identity contains an unsupported value');
+		}
+		return encoded;
+	}
+	if (Array.isArray(value)) {
+		return '[' + value.map((item) => stableReceiptJson(item)).join(',') + ']';
+	}
+	if (!isPlainRecord(value)) {
+		throw new Error('receipt identity contains a non-record value');
+	}
+	const keys = Object.keys(value)
+		.filter((key) => value[key] !== undefined)
+		.sort();
+	return (
+		'{' +
+		keys
+			.map((key) => JSON.stringify(key) + ':' + stableReceiptJson(value[key]))
+			.join(',') +
+		'}'
+	);
+}
+
+function digestCanonicalRecords(
+	domain: string,
+	records: Iterable<unknown>,
+): string {
+	const hash = createHash('sha256');
+	hash.update(domain, 'utf8');
+	hash.update('\n', 'utf8');
+	for (const record of records) {
+		const encoded = Buffer.from(stableReceiptJson(record), 'utf8');
+		hash.update(String(encoded.byteLength), 'utf8');
+		hash.update(':', 'utf8');
+		hash.update(encoded);
+		hash.update('\n', 'utf8');
+	}
+	return hash.digest('hex');
+}
+
+function makeArchivePrefixCommitment(
+	summaries: readonly ArchiveSummary[],
+): ArchivePrefixCommitment | undefined {
+	if (summaries.length === 0) return undefined;
+	return {
+		count: summaries.length,
+		digest: digestCanonicalRecords(
+			'opencode-swarm/knowledge-receipt-archive-prefix/v1',
+			summaries,
+		),
+	};
+}
+
+function sameLogicalReceiptSummary(
+	left: LogicalReceiptSummary,
+	right: LogicalReceiptSummary,
+): boolean {
+	return stableReceiptJson(left) === stableReceiptJson(right);
+}
+
+async function loadAndValidateArchive(
+	paths: ReceiptLedgerPaths,
+	state: LedgerState,
+): Promise<LoadedReceiptArchive> {
+	const rawBytes = await readBytesIfPresent(paths.archive, MAX_ARCHIVE_BYTES);
+	let raw: string | null = null;
+	if (rawBytes !== null) {
+		try {
+			raw = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+		} catch {
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				'receipt archive is not valid UTF-8',
+			);
+		}
+	}
+	const summaries: ArchiveSummary[] = [];
+	const seenKeys = new Set<string>();
+	if (raw) {
+		const lines = raw.split('\n');
+		if (lines.at(-1) === '') lines.pop();
+		for (const line of lines) {
+			if (!line) {
+				throw new ReceiptStoreError(
+					'store_corrupt',
+					'receipt archive contains an empty summary line',
+				);
+			}
+			let summary: ArchiveSummary | null = null;
+			try {
+				summary = parseArchiveSummary(JSON.parse(line));
+			} catch {
+				summary = null;
+			}
+			if (!summary) {
+				throw new ReceiptStoreError(
+					'store_corrupt',
+					'receipt archive contains an invalid summary',
+				);
+			}
+			const key = archiveKey(summary);
+			if (seenKeys.has(key)) {
+				throw new ReceiptStoreError(
+					'store_corrupt',
+					'receipt archive contains duplicate summaries',
+				);
+			}
+			seenKeys.add(key);
+			summaries.push(summary);
+			if (summaries.length > MAX_ARCHIVE_RECORDS) {
+				throw new ReceiptStoreError(
+					'store_corrupt',
+					'receipt archive exceeds the record limit',
+				);
+			}
+		}
+	}
+	if (state.recordCount === 0 && summaries.length > 0) {
+		throw new ReceiptStoreError(
+			'store_corrupt',
+			'receipt archive exists without journal authority',
+		);
+	}
+
+	const liveByKey = new Map<string, LogicalReceiptSummary>();
+	for (const membership of state.memberships.values()) {
+		const logical = logicalReceiptSummary(membership);
+		if (
+			!state.cutoverCompleted &&
+			membership.origin === 'legacy' &&
+			!state.legacyTraceRegistry.has(membership.trace_id)
+		) {
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				'pre-cutover legacy membership is missing its trace registry marker',
+			);
+		}
+		liveByKey.set(logical.key, logical);
+	}
+	for (const trace of state.emptyTraces.values()) {
+		const logical = logicalReceiptSummary(trace);
+		liveByKey.set(logical.key, logical);
+	}
+	for (const summary of summaries) {
+		const archived = logicalReceiptSummary(summary);
+		const live = liveByKey.get(archived.key);
+		if (live && !sameLogicalReceiptSummary(live, archived)) {
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				'receipt archive conflicts with live authority',
+			);
+		}
+	}
+
+	const commitment = state.archivePrefix;
+	if (commitment) {
+		if (summaries.length < commitment.count) {
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				'receipt archive is shorter than its committed prefix',
+			);
+		}
+		const actualDigest = digestCanonicalRecords(
+			'opencode-swarm/knowledge-receipt-archive-prefix/v1',
+			summaries.slice(0, commitment.count),
+		);
+		if (actualDigest !== commitment.digest) {
+			throw new ReceiptStoreError(
+				'store_corrupt',
+				'receipt archive does not match its committed prefix',
+			);
+		}
+		for (const summary of summaries.slice(commitment.count)) {
+			const archived = logicalReceiptSummary(summary);
+			const live = liveByKey.get(archived.key);
+			if (!live || !sameLogicalReceiptSummary(live, archived)) {
+				throw new ReceiptStoreError(
+					'store_corrupt',
+					'receipt archive has an unmatched post-commit suffix',
+				);
+			}
+		}
+	}
+
+	return { summaries };
+}
+
+function* receiptIdentityRecords(
+	state: LedgerState,
+	archivedSummaries: readonly ArchiveSummary[],
+): Iterable<unknown> {
+	const memberships = new Map<string, ReceiptMembership>();
+	const emptyTraces = new Map<string, EmptyTrace>();
+	for (const membership of state.memberships.values()) {
+		memberships.set(
+			keyOf(membership.trace_id, membership.entry_id),
+			membership,
+		);
+	}
+	for (const trace of state.emptyTraces.values()) {
+		emptyTraces.set(emptyKeyOf(trace.trace_id, trace.session_id), trace);
+	}
+	for (const summary of archivedSummaries) {
+		if ('entry_id' in summary) {
+			const key = keyOf(summary.trace_id, summary.entry_id);
+			if (!memberships.has(key)) memberships.set(key, summary);
+		} else {
+			const key = emptyKeyOf(summary.trace_id, summary.session_id);
+			if (!emptyTraces.has(key)) {
+				emptyTraces.set(
+					key,
+					logicalReceiptSummary(summary).value as EmptyTrace,
+				);
+			}
+		}
+	}
+
+	yield {
+		kind: 'flags',
+		cutover_completed: state.cutoverCompleted,
+		legacy_unverifiable: state.legacyUnverifiable,
+	};
+	const membershipEntries = [...memberships.entries()].sort(
+		([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+	);
+	const emptyEntries = [...emptyTraces.entries()].sort(([left], [right]) =>
+		left < right ? -1 : left > right ? 1 : 0,
+	);
+	for (const [key, value] of membershipEntries) {
+		yield { kind: 'membership', key, value };
+	}
+	for (const [key, value] of emptyEntries) {
+		yield {
+			kind: 'empty_trace',
+			key,
+			value: logicalReceiptSummary(value).value,
+		};
+	}
+
+	const legacyRegistry = new Set(state.legacyTraceRegistry);
+	for (const membership of memberships.values()) {
+		if (membership.origin === 'legacy') legacyRegistry.add(membership.trace_id);
+	}
+	for (const traceId of [...legacyRegistry].sort()) {
+		yield { kind: 'legacy_trace_registry', trace_id: traceId };
+	}
+	for (const traceId of [...state.legacyUnverifiableTraceIds].sort()) {
+		yield { kind: 'legacy_unverifiable_trace_id', trace_id: traceId };
+	}
+
+	const lifecycleEntries = [...state.phaseLifecycle.entries()].sort(
+		([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+	);
+	for (const [key, value] of lifecycleEntries) {
+		yield { kind: 'phase_lifecycle', key, value };
+	}
+	const repairEntries = [...state.repairUncertainties.entries()].sort(
+		([left], [right]) => (left < right ? -1 : left > right ? 1 : 0),
+	);
+	for (const [key, value] of repairEntries) {
+		yield { kind: 'repair_uncertainty', key, value };
+	}
+	for (let index = 0; index < state.auditTail.length; index++) {
+		yield {
+			kind: 'audit_tail',
+			index,
+			value: state.auditTail[index],
+		};
+	}
+}
+
+function receiptIdentity(
+	state: LedgerState,
+	archivedSummaries: readonly ArchiveSummary[],
+): string {
+	return digestCanonicalRecords(
+		'opencode-swarm/knowledge-receipt-identity/v1',
+		receiptIdentityRecords(state, archivedSummaries),
+	);
 }
 
 function applyRecord(state: LedgerState, record: JournalRecord): void {
@@ -1239,6 +1587,10 @@ function applyRecord(state: LedgerState, record: JournalRecord): void {
 		}
 		state.cutoverCompleted = record.payload.cutover_completed === true;
 		state.legacyUnverifiable = record.payload.legacy_unverifiable === true;
+		state.archivePrefix =
+			record.payload.archive_prefix === undefined
+				? undefined
+				: (record.payload.archive_prefix as ArchivePrefixCommitment);
 	} else if (
 		record.kind === 'membership_committed' ||
 		record.kind === 'legacy_imported'
@@ -1782,7 +2134,10 @@ function validateRecordPayload(row: JournalRecord): boolean {
 					'phase_lifecycle',
 					'repair_uncertainties',
 					'audit_tail',
+					'archive_prefix',
 				]) &&
+				(payload.archive_prefix === undefined ||
+					parseArchivePrefixCommitment(payload.archive_prefix) !== null) &&
 				Array.isArray(payload.memberships) &&
 				payload.memberships.every((item) => parseMembership(item) !== null) &&
 				Array.isArray(payload.empty_traces) &&
@@ -2120,6 +2475,9 @@ async function ensureCutoverLocked(
 	graceDays: number,
 ): Promise<void> {
 	if (state.cutoverCompleted) return;
+	// Validate before cutover can turn a missing journal into apparent
+	// authority for a pre-existing archive.
+	if (state.recordCount === 0) await loadAndValidateArchive(paths, state);
 	const imported: ReceiptMembership[] = [];
 	const unverifiable = new Set<string>();
 	const unverifiableTraceIds = new Set<string>();
@@ -2545,7 +2903,30 @@ async function runLocked<T>(
 	}
 }
 
-function buildCheckpointPayload(state: LedgerState): Record<string, unknown> {
+export async function withValidatedReceiptIdentity<T>(
+	directory: string,
+	action: (identity: string) => Promise<T>,
+): Promise<T> {
+	const result = await withReceiptLedgerLock(directory, async (paths) => {
+		const state = await loadState(paths);
+		const archive = await loadAndValidateArchive(paths, state);
+		const identity = receiptIdentity(state, archive.summaries);
+		// The lock wrapper classifies receipt I/O failures. Preserve an
+		// independent plan failure through lock release.
+		try {
+			return { ok: true as const, value: await action(identity) };
+		} catch (error) {
+			return { ok: false as const, error };
+		}
+	});
+	if (!result.ok) throw result.error;
+	return result.value;
+}
+
+function buildCheckpointPayload(
+	state: LedgerState,
+	archivePrefix: ArchivePrefixCommitment | undefined = state.archivePrefix,
+): Record<string, unknown> {
 	return {
 		memberships: [...state.memberships.values()],
 		empty_traces: [...state.emptyTraces.values()],
@@ -2556,6 +2937,7 @@ function buildCheckpointPayload(state: LedgerState): Record<string, unknown> {
 		phase_lifecycle: [...state.phaseLifecycle.values()],
 		repair_uncertainties: [...state.repairUncertainties.values()],
 		audit_tail: state.auditTail,
+		...(archivePrefix ? { archive_prefix: archivePrefix } : {}),
 	};
 }
 
@@ -2763,6 +3145,7 @@ export async function repairKnowledgeReceiptLedger(
 						? DEFAULT_RECEIPT_GRACE_DAYS
 						: configuredGraceDays(directory));
 				await ensureCutoverLocked(paths, state, resolvedGraceDays);
+				await loadAndValidateArchive(paths, state);
 				const overlaps = overlappingRepairUncertainties(state, {
 					phase: input.phase,
 					session_id: input.session_id,
@@ -2807,6 +3190,8 @@ export async function repairKnowledgeReceiptLedger(
 						? DEFAULT_RECEIPT_GRACE_DAYS
 						: configuredGraceDays(directory));
 				await ensureCutoverLocked(paths, salvaged.state, resolvedGraceDays);
+				const archive = await loadAndValidateArchive(paths, salvaged.state);
+				const archivePrefix = makeArchivePrefixCommitment(archive.summaries);
 				const key = repairUncertaintyKey(input.phase, input.session_id);
 				const existing = salvaged.state.repairUncertainties.get(key);
 				const repairId = existing?.repair_id ?? randomUUID();
@@ -2839,10 +3224,11 @@ export async function repairKnowledgeReceiptLedger(
 				fresh.phaseLifecycle = new Map(salvaged.state.phaseLifecycle);
 				fresh.repairUncertainties = new Map(salvaged.state.repairUncertainties);
 				fresh.auditTail = [...salvaged.state.auditTail];
+				fresh.archivePrefix = archivePrefix;
 				const checkpoint = makeRecord(
 					fresh,
 					'checkpoint',
-					buildCheckpointPayload(salvaged.state),
+					buildCheckpointPayload(salvaged.state, archivePrefix),
 				);
 				const rewritten = [`${JSON.stringify(checkpoint)}\n`];
 				applyRecord(fresh, checkpoint);
@@ -4319,26 +4705,12 @@ async function compactIfNeeded(
 		state.recordCount <= _internals.maxJournalRecords
 	)
 		return;
+	const existingArchive = await loadAndValidateArchive(paths, state);
 	const archiveById = new Map<string, ArchiveSummary>();
-	const existing = await readUtf8IfPresent(paths.archive, MAX_ARCHIVE_BYTES);
-	if (existing) {
-		for (const line of existing.split('\n').filter(Boolean)) {
-			let summary: ArchiveSummary | null = null;
-			try {
-				summary = parseArchiveSummary(JSON.parse(line));
-			} catch {
-				// handled below
-			}
-			if (!summary) {
-				throw new ReceiptStoreError(
-					'store_corrupt',
-					'receipt archive contains an invalid summary',
-				);
-			}
-			archiveById.set(archiveKey(summary), summary);
-		}
+	for (const summary of existingArchive.summaries) {
+		archiveById.set(archiveKey(summary), summary);
 	}
-	const retainedArchive = [...archiveById.values()];
+	const retainedArchive = [...existingArchive.summaries];
 	let archiveContent = serializeArchive(retainedArchive);
 	let archiveBytes = Buffer.byteLength(archiveContent, 'utf8');
 	let archiveChanged = false;
@@ -4368,6 +4740,7 @@ async function compactIfNeeded(
 	if (archiveChanged) {
 		await _internals.atomicWriteFsynced(paths.archive, archiveContent);
 	}
+	const archivePrefix = makeArchivePrefixCommitment(retainedArchive);
 	const retainedIds = new Set(retainedArchive.map(archiveKey));
 	for (const membership of eligible) {
 		if (retainedIds.has(archiveKey(membership))) {
@@ -4388,7 +4761,13 @@ async function compactIfNeeded(
 			(membership) =>
 				membership.origin === 'legacy' && membership.trace_id === traceId,
 		);
-		if (!stillLive) state.legacyTraceRegistry.delete(traceId);
+		const archivedLegacy = retainedArchive.some(
+			(summary) =>
+				'entry_id' in summary &&
+				summary.origin === 'legacy' &&
+				summary.trace_id === traceId,
+		);
+		if (!stillLive && archivedLegacy) state.legacyTraceRegistry.delete(traceId);
 	}
 	state.traceIds = new Set(
 		[...state.memberships.values()].map((membership) => membership.trace_id),
@@ -4401,17 +4780,12 @@ async function compactIfNeeded(
 	fresh.phaseLifecycle = new Map(state.phaseLifecycle);
 	fresh.repairUncertainties = new Map(state.repairUncertainties);
 	fresh.auditTail = [...state.auditTail];
-	const checkpoint = makeRecord(fresh, 'checkpoint', {
-		memberships: [...state.memberships.values()],
-		empty_traces: [...state.emptyTraces.values()],
-		cutover_completed: state.cutoverCompleted,
-		legacy_unverifiable: state.legacyUnverifiable,
-		legacy_trace_registry: [...state.legacyTraceRegistry].sort(),
-		legacy_unverifiable_trace_ids: [...state.legacyUnverifiableTraceIds].sort(),
-		phase_lifecycle: [...state.phaseLifecycle.values()],
-		repair_uncertainties: [...state.repairUncertainties.values()],
-		audit_tail: state.auditTail,
-	});
+	fresh.archivePrefix = archivePrefix;
+	const checkpoint = makeRecord(
+		fresh,
+		'checkpoint',
+		buildCheckpointPayload(state, archivePrefix),
+	);
 	await _internals.atomicWriteFsynced(
 		paths.journal,
 		`${JSON.stringify(checkpoint)}\n`,
@@ -4419,6 +4793,7 @@ async function compactIfNeeded(
 	state.lastSeq = checkpoint.seq;
 	state.lastHash = checkpoint.hash;
 	state.recordCount = 1;
+	state.archivePrefix = archivePrefix;
 	queueRecordObservations(state, checkpoint);
 }
 

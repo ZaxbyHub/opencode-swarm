@@ -252,9 +252,9 @@ describe('receipt hardening (review round 1)', () => {
 				path.join(dir, '.swarm', 'evidence', 'retro-1', 'evidence.json'),
 				'{}',
 			);
-			const before = computePhaseEvidenceSnapshot(dir);
+			const before = await computePhaseEvidenceSnapshot(dir);
 			fs.mkdirSync(path.join(dir, '.swarm', 'evidence', 'receipts'));
-			expect(computePhaseEvidenceSnapshot(dir)).toBe(before);
+			expect(await computePhaseEvidenceSnapshot(dir)).toBe(before);
 			fs.writeFileSync(
 				path.join(
 					dir,
@@ -265,7 +265,7 @@ describe('receipt hardening (review round 1)', () => {
 				),
 				'{}',
 			);
-			expect(computePhaseEvidenceSnapshot(dir)).toBe(before);
+			expect(await computePhaseEvidenceSnapshot(dir)).toBe(before);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
