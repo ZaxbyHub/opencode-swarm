@@ -597,11 +597,21 @@ export function main(startDir: string = process.cwd()): number {
 				);
 			}
 			const headSha = head.stdout.trim();
-			if (mergeGroupReleaseProvenance(cwd, { ...queue, headSha })) {
+			const unread: string[] = [];
+			if (
+				mergeGroupReleaseProvenance(cwd, { ...queue, headSha }, (commit) =>
+					unread.push(commit),
+				)
+			) {
 				console.log(
 					'[check-pending-fragment] OK — release merge group entry; fragment not required',
 				);
 				return 0;
+			}
+			if (unread.length > 0) {
+				return failClosedOnGitInfra(
+					`could not read commit ${unread[0]} for the release check (git show failed or timed out) — failing the gate: whether this entry is a release cannot be determined`,
+				);
 			}
 		}
 	}

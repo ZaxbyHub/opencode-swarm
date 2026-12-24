@@ -8,11 +8,14 @@
  * is checked) and runs the real CLI on the last entry.
  */
 
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
-import { _internals, main } from '../../../scripts/check-pending-fragment';
-import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
+import { main } from '../../../scripts/check-pending-fragment';
+import {
+	envWithoutGitRedirects,
+	isStrippedGitEnvName,
+} from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { type CliResult, runCli } from './_check-pending-fragment-cli-helpers';
@@ -201,6 +204,70 @@ function runGate(
 	});
 }
 
+type GitFailure = 'exit' | 'timeout' | 'throw';
+
+/**
+ * Run the gate in this process and fail the one Git call whose command line
+ * contains `target`. The release proof has its own Git helper, so the call is
+ * replaced on `Bun.spawnSync`, which both helpers use.
+ */
+function runGateWithGitFailure(
+	queue: Queue,
+	target: string,
+	failure: GitFailure,
+): { rc: number; stderr: string; hits: number } {
+	const eventPath = path.join(tempDir('cpf-event-'), 'event.json');
+	const merge_group = { base_sha: queue.base, head_sha: queue.head };
+	writeFileSync(eventPath, JSON.stringify({ merge_group }));
+	const savedEnv = { ...process.env };
+	const realSpawn = Bun.spawnSync;
+	const errors: string[] = [];
+	let hits = 0;
+	const spawn = spyOn(Bun, 'spawnSync').mockImplementation(((options: {
+		cmd: string[];
+		env?: Record<string, string | undefined>;
+	}) => {
+		if (!options.cmd.join(' ').includes(target)) {
+			// Bun gives a child without `env` the startup environment, which
+			// still has the names deleted from process.env below.
+			return realSpawn({
+				...options,
+				env: options.env ?? { ...process.env },
+			} as Parameters<typeof realSpawn>[0]);
+		}
+		hits++;
+		if (failure === 'throw') throw new Error('injected: git did not start');
+		return {
+			exitCode: failure === 'timeout' ? null : 128,
+			stdout: Buffer.from(''),
+			stderr: Buffer.from('injected'),
+		};
+	}) as unknown as typeof Bun.spawnSync);
+	const error = spyOn(console, 'error').mockImplementation((...args) => {
+		errors.push(args.map(String).join(' '));
+	});
+	try {
+		for (const name of Object.keys(process.env)) {
+			if (isStrippedGitEnvName(name)) delete process.env[name];
+		}
+		Object.assign(process.env, {
+			GITHUB_EVENT_NAME: 'merge_group',
+			GITHUB_EVENT_PATH: eventPath,
+			GITHUB_REPOSITORY: 'ZaxbyHub/opencode-swarm',
+			FRAGMENT_CHECK_ENFORCE: '',
+		});
+		const rc = main(queue.dir);
+		return { rc, stderr: errors.join('\n'), hits };
+	} finally {
+		spawn.mockRestore();
+		error.mockRestore();
+		for (const name of Object.keys(process.env)) {
+			if (!(name in savedEnv)) delete process.env[name];
+		}
+		Object.assign(process.env, savedEnv);
+	}
+}
+
 function expectOk(result: CliResult): void {
 	expect(result.stderr).toBe('');
 	expect(result.stdout).toContain('[check-pending-fragment] OK');
@@ -305,64 +372,66 @@ describe('pending-fragment gate on merge_group: the release check reads HEAD', (
 		},
 		TEST_TIMEOUT_MS,
 	);
+});
 
-	test(
-		'a git failure while HEAD is read is reported as such, not as a VIOLATION',
-		() => {
-			const queue = buildQueue([release()]);
-			const eventPath = path.join(tempDir('cpf-event-'), 'event.json');
-			writeFileSync(
-				eventPath,
-				JSON.stringify({
-					merge_group: { base_sha: queue.base, head_sha: queue.head },
-				}),
-			);
-			const env: Record<string, string> = {
-				GITHUB_EVENT_NAME: 'merge_group',
-				GITHUB_EVENT_PATH: eventPath,
-				GITHUB_REPOSITORY: 'ZaxbyHub/opencode-swarm',
-				FRAGMENT_CHECK_ENFORCE: '',
-			};
-			const saved = Object.keys(env).map(
-				(name) => [name, process.env[name]] as const,
-			);
-			const realSpawn = _internals.spawnSync;
-			const realError = console.error;
-			const errors: string[] = [];
-			let headReads = 0;
-			let rc = -1;
-			try {
-				Object.assign(process.env, env);
-				console.error = (...args: unknown[]) => {
-					errors.push(args.map(String).join(' '));
-				};
-				_internals.spawnSync = ((options: { cmd: string[] }) => {
-					if (!options.cmd.join(' ').endsWith('rev-parse HEAD')) {
-						return realSpawn(options as Parameters<typeof realSpawn>[0]);
-					}
-					headReads++;
-					return {
-						exitCode: 128,
-						stdout: Buffer.from(''),
-						stderr: Buffer.from('fatal: injected'),
-					};
-				}) as typeof _internals.spawnSync;
-				rc = main(queue.dir);
-			} finally {
-				_internals.spawnSync = realSpawn;
-				console.error = realError;
-				for (const [name, value] of saved) {
-					if (value === undefined) delete process.env[name];
-					else process.env[name] = value;
-				}
-			}
-			expect(headReads).toBe(1);
-			expect(errors.join('\n')).toContain('could not read HEAD');
-			expect(errors.join('\n')).not.toContain('VIOLATION');
-			expect(rc).toBe(1);
-		},
-		TEST_TIMEOUT_MS,
-	);
+describe('pending-fragment gate on merge_group: a Git failure is not a VIOLATION', () => {
+	const PROOF = 'whether this entry is a release cannot be determined';
+	const DIFF = 'the diff cannot be determined';
+	const cases: Array<[string, string, GitFailure, string, string]> = [
+		[
+			'HEAD read, exit 128',
+			'rev-parse HEAD',
+			'exit',
+			'could not read HEAD',
+			DIFF,
+		],
+		[
+			'ancestor check, timeout',
+			'--is-ancestor',
+			'timeout',
+			'the spawned git timed out',
+			DIFF,
+		],
+		[
+			'ancestor check, no start',
+			'--is-ancestor',
+			'throw',
+			'the spawned git could not be run',
+			DIFF,
+		],
+		[
+			'release proof, group head',
+			'--format=%P%x00',
+			'timeout',
+			'could not read commit',
+			PROOF,
+		],
+		[
+			'release proof, release commit',
+			'--format=%an%x00',
+			'exit',
+			'could not read commit',
+			PROOF,
+		],
+	];
+	for (const [name, target, failure, reason, consequence] of cases) {
+		test(
+			name,
+			() => {
+				const result = runGateWithGitFailure(
+					buildQueue([release()]),
+					target,
+					failure,
+				);
+				expect(result.hits).toBe(1);
+				expect(result.stderr).toContain(reason);
+				expect(result.stderr).toContain(consequence);
+				expect(result.stderr).not.toContain('VIOLATION');
+				expect(result.rc).toBe(1);
+			},
+			TEST_TIMEOUT_MS,
+		);
+	}
 });
 
 describe('pending-fragment gate on merge_group: unusable event range', () => {

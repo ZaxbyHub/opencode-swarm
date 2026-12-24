@@ -1582,10 +1582,22 @@ function headSubject(root: string, head = process.env.GITHUB_SHA || 'HEAD'): str
 	return result.exitCode === 0 ? result.stdout.trim() : '';
 }
 
-export function mergeGroupReleaseProvenance(root: string, context: TrustedGitHubContext): boolean {
+/**
+ * False means "not a proven release", also when Git could not answer.
+ * `onGitFailure` lets a caller tell those two apart in its message.
+ */
+export function mergeGroupReleaseProvenance(
+	root: string,
+	context: TrustedGitHubContext,
+	onGitFailure: (commit: string) => void = () => {},
+): boolean {
 	if (context.event !== 'merge_group' || context.repository !== 'ZaxbyHub/opencode-swarm') return false;
-	const metadata = runGit(['show', '-s', '--format=%P%x00%an%x00%ae%x00%cn%x00%ce%x00%s', context.headSha], root).stdout.trim();
-	const fields = metadata.split('\0');
+	const shown = runGit(['show', '-s', '--format=%P%x00%an%x00%ae%x00%cn%x00%ce%x00%s', context.headSha], root);
+	if (shown.exitCode !== 0) {
+		onGitFailure(context.headSha);
+		return false;
+	}
+	const fields = shown.stdout.trim().split('\0');
 	const [parents, author, authorEmail, committer, committerEmail, subject] = fields;
 	if (!subject || !author || !authorEmail || !committer || !committerEmail) return false;
 	const botAuthor = author === 'github-actions[bot]' && authorEmail === '41898282+github-actions[bot]@users.noreply.github.com';
@@ -1594,7 +1606,12 @@ export function mergeGroupReleaseProvenance(root: string, context: TrustedGitHub
 	if (!/^Merge pull request #[0-9]+ from ZaxbyHub\/release-please--/.test(subject)) return false;
 	const releaseParent = parents.split(' ').filter(Boolean)[1];
 	if (!isCommitSha(releaseParent)) return false;
-	const parentMeta = runGit(['show', '-s', '--format=%an%x00%ae%x00%s', releaseParent], root).stdout.trim().split('\0');
+	const parentShown = runGit(['show', '-s', '--format=%an%x00%ae%x00%s', releaseParent], root);
+	if (parentShown.exitCode !== 0) {
+		onGitFailure(releaseParent);
+		return false;
+	}
+	const parentMeta = parentShown.stdout.trim().split('\0');
 	return parentMeta[0] === 'github-actions[bot]' && parentMeta[1] === '41898282+github-actions[bot]@users.noreply.github.com' && /^chore\(main\): release /.test(parentMeta[2] ?? '');
 }
 
