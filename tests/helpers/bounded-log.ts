@@ -33,7 +33,17 @@ export const TRACE_REL = '.agents/issue-traces/issue-1';
  * stay on disk.
  */
 const fixtureRoots: string[] = [];
-const fixtureDescendants: number[] = [];
+/**
+ * On Windows, Git Bash numbers its processes itself, so a PID that a shell
+ * script printed is NOT a Windows PID: Windows can resolve it to an
+ * unrelated process, because it ignores the low two bits. `shell` records
+ * which numbering a PID belongs to.
+ */
+interface Descendant {
+	pid: number;
+	shell: boolean;
+}
+const fixtureDescendants: Descendant[] = [];
 
 /**
  * Remove every fixture this module created and stop every descendant it saw.
@@ -45,10 +55,17 @@ const fixtureDescendants: number[] = [];
 export function cleanupFixtures(): void {
 	// A descendant is forgotten only once it is confirmed gone; one that
 	// survives stays registered, so the suite can fail on it.
-	const survivors: number[] = [];
-	for (const pid of fixtureDescendants) {
-		terminate(pid);
-		if (isAlive(pid)) survivors.push(pid);
+	const survivors: Descendant[] = [];
+	for (const descendant of fixtureDescendants) {
+		const { pid, shell } = descendant;
+		try {
+			if (shell) terminateBash(pid);
+			else terminate(pid);
+			if (shell ? pidAliveBash(pid) : isAlive(pid)) survivors.push(descendant);
+		} catch {
+			// The probe gave no answer, and an unknown state is not a success.
+			survivors.push(descendant);
+		}
 	}
 	fixtureDescendants.length = 0;
 	fixtureDescendants.push(...survivors);
@@ -76,7 +93,7 @@ export function cleanupFixtures(): void {
 
 /** The descendants that survived the cleanup, for the suite to report. */
 export function leftoverDescendants(): number[] {
-	return [...fixtureDescendants];
+	return fixtureDescendants.map(({ pid }) => pid);
 }
 
 /**
@@ -117,9 +134,56 @@ export function leftoverFixtures(): string[] {
 	return [...fixtureRoots];
 }
 
-/** Register a descendant process the suite owns, so it is always stopped. */
+function register(pid: number, shell: boolean): void {
+	if (!Number.isFinite(pid) || pid <= 0) return;
+	unregister(pid, shell);
+	fixtureDescendants.push({ pid, shell });
+}
+
+/** Forget a process that is confirmed gone: its number can be reused. */
+function unregister(pid: number, shell: boolean): void {
+	const at = fixtureDescendants.findIndex(
+		(entry) => entry.pid === pid && entry.shell === shell,
+	);
+	if (at >= 0) fixtureDescendants.splice(at, 1);
+}
+
+/** Register a process the suite spawned (a native PID), so it is stopped. */
 export function registerDescendant(pid: number): void {
-	if (Number.isFinite(pid) && pid > 0) fixtureDescendants.push(pid);
+	register(pid, false);
+}
+
+/** Register a process by the PID a shell script printed for it. */
+export function registerShellDescendant(pid: number): void {
+	register(pid, true);
+}
+
+/** The first PID in a file another process writes, or null while there is none. */
+export function readPidFile(file: string): number | null {
+	return readPidLines(file)[0] ?? null;
+}
+
+/**
+ * The PIDs in a file another process writes, one on each line.
+ *
+ * The writer creates the file before it fills it and may remove it at any
+ * time, so a missing, empty or locked file means "not yet". An empty file must
+ * not become PID 0, which `kill` reads as the caller's own process group.
+ */
+export function readPidLines(file: string): number[] {
+	let text: string;
+	try {
+		text = fs.readFileSync(file, 'utf8');
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code ?? '';
+		if (['ENOENT', 'EBUSY', 'EPERM', 'EACCES'].includes(code)) return [];
+		throw error;
+	}
+	return text
+		.split('\n')
+		.map((line) => line.trim())
+		.filter((line) => /^[1-9]\d*$/.test(line))
+		.map(Number);
 }
 
 export function git(cwd: string, ...args: string[]): string {
@@ -221,7 +285,8 @@ export function repo(
 
 /**
  * A check that leaves a background descendant holding its output, records the
- * descendant's PID so the test can terminate and reap it, and then sleeps.
+ * descendant's PID so the test can terminate and reap it, and then sleeps. The
+ * PIDs are appended, because every leg of a run leaves its own descendant.
  */
 export function repoWithDescendant(
 	descendantPidFile: string,
@@ -237,7 +302,7 @@ export function repoWithDescendant(
 		probe,
 		[
 			'#!/usr/bin/env bash',
-			`( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
+			`( sleep 120 ) & echo $! >> ${JSON.stringify(descendantPidFile)}`,
 			'echo "CHILD-EXIT=0"',
 			`sleep ${sleepSeconds}`,
 			'exit 0',
@@ -368,7 +433,8 @@ export function relayResidue(worktree: string, tmpRoot: string): string[] {
 }
 
 /**
- * True while the process may still exist.
+ * True while the process may still exist. Takes a NATIVE PID: use
+ * `pidAliveBash` for a PID that a shell script printed.
  *
  * Only "no such process" means the process is gone. Any other error (a
  * permission problem, for instance) leaves its state UNCONFIRMED, and an
@@ -395,42 +461,77 @@ function isZombie(pid: number): boolean {
 	}
 }
 
+/** Run one Git Bash command on a shell PID (Windows only). */
+function bashOnPid(script: string, pid: number): string {
+	const result = Bun.spawnSync({
+		cmd: bashCommand('-c', script, 'pid', String(pid)),
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'ignore',
+		timeout: 10_000,
+	});
+	return result.stdout.toString().trim();
+}
+
+/** Test seam: a shell that gives no answer, and a shorter wait for a signal. */
+export const _internals = { bashOnPid, signalGraceMs: 5_000 };
+
 /**
- * Aliveness probe that also works for Git Bash (MSYS) PIDs on Windows.
+ * Aliveness probe for a PID that a shell script printed.
  *
- * `process.kill(pid, 0)` cannot see an MSYS PID on Windows - it reports ESRCH
- * for a live Git Bash child - so the signal-teardown case uses this instead: a
- * `kill -0` run inside Git Bash, which resolves MSYS PIDs correctly on Windows
- * and real PIDs elsewhere. Returns true only when the process is alive.
+ * On Windows `process.kill(pid, 0)` looks the number up among the Windows
+ * PIDs and ignores the low two bits. It then misses a live Git Bash process,
+ * or answers for an unrelated one. Only Git Bash can resolve its own PIDs.
+ * A probe that gives no answer throws: it must not read as "gone".
  */
 export function pidAliveBash(pid: number): boolean {
-	if (!Number.isFinite(pid) || pid <= 0) return false;
-	const result = Bun.spawnSync({
-		cmd: bashCommand('-c', 'kill -0 "$1"', 'kill0', String(pid)),
-		stdin: 'ignore',
-		stdout: 'ignore',
-		stderr: 'ignore',
-		timeout: 5_000,
-	});
-	return result.exitCode === 0;
+	if (!Number.isInteger(pid) || pid <= 0)
+		throw new Error(`not a process id: ${pid}`);
+	if (process.platform !== 'win32') return isAlive(pid);
+	const answer = _internals.bashOnPid(
+		'if kill -0 "$1"; then echo alive; else echo gone; fi',
+		pid,
+	);
+	if (answer !== 'alive' && answer !== 'gone')
+		throw new Error(`no answer from the shell about process ${pid}`);
+	return answer === 'alive';
 }
 
 /**
- * Poll until the process stops answering the Git-Bash aliveness probe, or the
- * bounded deadline passes. Returns true once it is gone. The bounded poll
- * allows a process that is mid-exit to finish; a process still alive at the
- * deadline is reported as not gone, so a caller can fail on it.
+ * Poll until the process stops answering the aliveness probe, or the bounded
+ * deadline passes. Returns true once it is gone, and then forgets it. There is
+ * always at least one probe, so a timeout of 0 means "right now". A process
+ * still alive at the deadline is reported as not gone.
  */
 export async function pidGoneBash(
 	pid: number,
 	timeoutMs = 10_000,
 ): Promise<boolean> {
-	const deadline = Date.now() + timeoutMs;
-	while (Date.now() < deadline) {
-		if (!pidAliveBash(pid)) return true;
+	const deadline = performance.now() + timeoutMs;
+	while (pidAliveBash(pid)) {
+		if (performance.now() >= deadline) return false;
 		await Bun.sleep(100);
 	}
-	return false;
+	unregister(pid, true);
+	return true;
+}
+
+/**
+ * The processes of a check tree that outlived the run that just returned.
+ *
+ * The check is immediate on POSIX. A Git Bash process ends itself when it reads
+ * the signal, a moment after `kill` returned, so Windows gets a short grace
+ * that all the PIDs share.
+ */
+export async function survivorsOfRun(pids: number[]): Promise<number[]> {
+	const graceMs = process.platform === 'win32' ? 2_000 : 0;
+	const deadline = performance.now() + graceMs;
+	const survivors: number[] = [];
+	for (const pid of pids) {
+		const left = Math.max(0, deadline - performance.now());
+		if (!(await pidGoneBash(pid, left))) survivors.push(pid);
+	}
+	return survivors;
 }
 
 /** Terminate a process this test owns, then wait for it to be gone. */
@@ -450,6 +551,77 @@ export function terminate(pid: number): void {
 		}
 	}
 	for (let i = 0; i < 50 && isAlive(pid); i++) Bun.sleepSync(100);
+}
+
+/**
+ * Terminate a process by the PID a shell script printed for it.
+ *
+ * A probe without an answer counts as "still alive", so the escalation goes on
+ * to KILL. Throws when the process is not confirmed gone at the end.
+ */
+export function terminateBash(pid: number): void {
+	if (process.platform !== 'win32') {
+		terminate(pid);
+		return;
+	}
+	if (!Number.isInteger(pid) || pid <= 0)
+		throw new Error(`not a process id: ${pid}`);
+	let unanswered: unknown;
+	const alive = (): boolean => {
+		try {
+			unanswered = undefined;
+			return pidAliveBash(pid);
+		} catch (error) {
+			unanswered = error;
+			return true;
+		}
+	};
+	for (const signal of ['TERM', 'KILL']) {
+		if (!alive()) return;
+		_internals.bashOnPid(`kill -${signal} "$1"`, pid);
+		const deadline = performance.now() + _internals.signalGraceMs;
+		while (alive()) {
+			if (performance.now() >= deadline) break;
+			Bun.sleepSync(100);
+		}
+	}
+	if (alive())
+		throw new Error(`process ${pid} is not confirmed gone`, {
+			cause: unanswered,
+		});
+}
+
+/**
+ * Stop a run that is still going, for the `finally` of a test.
+ *
+ * The shell PID goes first, because on Windows `proc.pid` is only the outer
+ * wrapper and the run's own trap has to stop the tree. This never throws: that
+ * would hide the failure that led here. What is not confirmed gone stays
+ * registered, so the cleanup tries again and the suite fails on it. An exited
+ * run is left alone, because Windows can already have reused its PID.
+ */
+export async function stopRun(
+	proc: Bun.Subprocess,
+	runPidFile: string,
+): Promise<void> {
+	if (proc.exitCode !== null || proc.signalCode !== null) return;
+	const runPid = readPidFile(runPidFile);
+	registerDescendant(proc.pid);
+	if (runPid !== null) {
+		registerShellDescendant(runPid);
+		try {
+			terminateBash(runPid);
+			if (!pidAliveBash(runPid)) unregister(runPid, true);
+		} catch (error) {
+			console.error(`could not stop run ${runPid}: ${error}`);
+		}
+	}
+	try {
+		await terminateAndWait(proc.pid);
+		unregister(proc.pid, false);
+	} catch (error) {
+		console.error(`could not stop run wrapper ${proc.pid}: ${error}`);
+	}
 }
 
 // `expect` is imported here so the helpers above can assert inside them.
@@ -488,7 +660,7 @@ export function repoWithHeadLegSleep(
 			'# comparing paths. The base leg finishes quickly and the run reaches',
 			'# the head leg, which is still running when the signal arrives.',
 			'if [ -d .git ]; then',
-			`\t( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
+			`\t( sleep 120 ) & echo $! >> ${JSON.stringify(descendantPidFile)}`,
 			`\tsleep ${sleepSeconds}`,
 			'fi',
 			'exit 0',

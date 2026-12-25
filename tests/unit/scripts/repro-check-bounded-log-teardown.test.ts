@@ -6,21 +6,22 @@ import {
 	checkpoint,
 	cleanupFixtures,
 	git,
-	isAlive,
 	leftoverDescendants,
 	leftoverFixtures,
 	pidAliveBash,
 	pidGoneBash,
-	registerDescendant,
+	readPidFile,
+	readPidLines,
+	registerShellDescendant,
 	relayResidue,
 	repoWithDescendant,
 	repoWithHeadLegSleep,
 	run,
 	runCheck,
 	SCRIPT,
+	stopRun,
+	survivorsOfRun,
 	TRACE_REL,
-	terminate,
-	terminateAndWait,
 } from '../../helpers/bounded-log';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -35,15 +36,14 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
 const roots: string[] = [];
 
 /**
- * Register the descendant the check left behind, the moment its PID is
- * readable. It is registered BEFORE any assertion, so an early failure still
- * reaches the cleanup with the process on record.
+ * Register every descendant the check left behind, one for each leg that ran,
+ * the moment the PIDs are readable. They are registered BEFORE any assertion,
+ * so an early failure still reaches the cleanup with the processes on record.
  */
-function registerDescendantFrom(pidFile: string): number {
-	if (!fs.existsSync(pidFile)) return Number.NaN;
-	const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-	if (Number.isFinite(pid)) registerDescendant(pid);
-	return pid;
+function registerDescendantsFrom(pidFile: string): number[] {
+	const pids = readPidLines(pidFile);
+	for (const pid of pids) registerShellDescendant(pid);
+	return pids;
 }
 afterEach(() => {
 	// The descendants are stopped BEFORE the paths are removed, and every
@@ -68,7 +68,7 @@ afterEach(() => {
 	).toEqual([]);
 });
 
-test('a check that leaves a descendant holding the output open is not published as complete', () => {
+test('a check that leaves a descendant holding the output open is not published as complete', async () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const observationFile = path.join(obsDir, 'observed.txt');
@@ -89,7 +89,7 @@ test('a check that leaves a descendant holding the output open is not published 
 	// The descendant the check left behind is registered IMMEDIATELY - the
 	// FIRST statement after the run, before any assertion - so an early
 	// failure still reaches the cleanup with the process on record.
-	const descendantPid = registerDescendantFrom(descendantPidFile);
+	const descendantPids = registerDescendantsFrom(descendantPidFile);
 	const elapsed = performance.now() - started;
 	// The run must finish well inside the descendant's lifetime.
 	expect(elapsed).toBeLessThan(60_000);
@@ -97,14 +97,16 @@ test('a check that leaves a descendant holding the output open is not published 
 	// log: the run fails closed instead.
 	expect(result.code, result.err).toBe(2);
 	expect(result.err).toContain('refusing to publish an incomplete log');
-	expect(fs.existsSync(descendantPidFile)).toBe(true);
-	expect(Number.isFinite(descendantPid)).toBe(true);
+	// The run stops at its first leg.
+	expect(descendantPids).toHaveLength(1);
 	// The descendant the check left behind belongs to the RUN: the runner
 	// stops the check's whole process group, so the descendant must be dead
-	// when the run returns - without the test terminating it.
-	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
-		false,
-	);
+	// when the run returns (Windows: at most 2s later) - without the test
+	// terminating it.
+	expect(
+		await survivorsOfRun(descendantPids),
+		'the runner must stop the check tree',
+	).toEqual([]);
 }, 300_000);
 
 test('a signal during capture stops the run, kills the reader and publishes nothing', async () => {
@@ -177,8 +179,9 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		let descendantPid = Number.NaN;
 		let readerPid: number | null = null;
 		while (performance.now() < deadline) {
-			if (!Number.isFinite(descendantPid) && fs.existsSync(descendantPidFile))
-				descendantPid = registerDescendantFrom(descendantPidFile);
+			if (!Number.isFinite(descendantPid))
+				descendantPid =
+					registerDescendantsFrom(descendantPidFile)[0] ?? Number.NaN;
 			readerPid = readReaderPid(tmpRoot);
 			if (Number.isFinite(descendantPid) && readerPid !== null) break;
 			await Bun.sleep(100);
@@ -196,8 +199,7 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// signal-driven teardown - not by the ordinary capture teardown having
 		// already stopped them. The head leg sleeps 45s after spawning the
 		// descendant and the relay reader blocks on the FIFO, so this window is
-		// not a race against startup. Aliveness uses a Git Bash `kill -0`
-		// probe because process.kill cannot see MSYS PIDs on Windows.
+		// not a race against startup.
 		expect(
 			proc.exitCode,
 			'the run must still be running immediately before the signal',
@@ -222,19 +224,16 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 		// signal an MSYS PID and lets the run's TERM trap run its teardown. That
 		// is what makes this test prove signal-driven teardown rather than a
 		// plain hard kill. The same command is portable to Linux/macOS.
-		let runMsysPid = Number.NaN;
+		let runMsysPid = readPidFile(runPidFile);
 		const pidDeadline = performance.now() + 10_000;
-		while (performance.now() < pidDeadline) {
-			if (fs.existsSync(runPidFile)) {
-				runMsysPid = Number(fs.readFileSync(runPidFile, 'utf8').trim());
-				if (Number.isFinite(runMsysPid)) break;
-			}
+		while (runMsysPid === null && performance.now() < pidDeadline) {
 			await Bun.sleep(50);
+			runMsysPid = readPidFile(runPidFile);
 		}
 		expect(
-			Number.isFinite(runMsysPid),
+			runMsysPid,
 			'the run must record its shell PID so the signal can be delivered',
-		).toBe(true);
+		).not.toBeNull();
 		const signal = Bun.spawnSync(
 			bashCommand('-c', 'kill -TERM "$1"', 'kill', String(runMsysPid)),
 			{
@@ -296,11 +295,11 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 	} finally {
 		// The spawned run is stopped AND WAITED FOR even when the race
 		// expired: a test must not leave a process of its own running.
-		await terminateAndWait(proc.pid);
+		await stopRun(proc, runPidFile);
 	}
 }, 300_000);
 
-test('a check that times out with an inherited writer publishes an incomplete log', () => {
+test('a check that times out with an inherited writer publishes an incomplete log', async () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const descendantPidFile = path.join(obsDir, 'descendant.pid');
@@ -340,20 +339,23 @@ test('a check that times out with an inherited writer publishes an incomplete lo
 	// The descendant this check left behind is registered IMMEDIATELY - the
 	// FIRST statement after the run, before any assertion - so the suite can
 	// stop it even if the runner did not.
-	const descendantPid = registerDescendantFrom(descendantPidFile);
+	const descendantPids = registerDescendantsFrom(descendantPidFile);
 
 	// A timeout is reported as a timeout, and the capture is not published as
 	// a complete log.
 	expect(result.code).toBe(6);
 	expect(result.out).toContain('TIMEOUT');
+	// Both legs ran, and each one left its own descendant.
+	expect(descendantPids).toHaveLength(2);
 	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
 	expect(fs.existsSync(baseLog)).toBe(true);
 	expect(fs.readFileSync(baseLog, 'utf8')).toContain('capture incomplete');
 	expect(fs.readFileSync(baseLog, 'utf8')).not.toContain('CHILD-EXIT=0');
 	// The descendant is stopped by the runner.
-	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
-		false,
-	);
+	expect(
+		await survivorsOfRun(descendantPids),
+		'the runner must stop the check tree',
+	).toEqual([]);
 }, 300_000);
 
 /** The PID the relay's reader recorded, if it is still there. */
@@ -361,15 +363,13 @@ function readReaderPid(tmpRoot: string): number | null {
 	if (!fs.existsSync(tmpRoot)) return null;
 	for (const name of fs.readdirSync(tmpRoot)) {
 		if (!name.startsWith('issue-tracer-relay.')) continue;
-		const pidFile = path.join(tmpRoot, name, 'helper.pid');
-		if (!fs.existsSync(pidFile)) continue;
-		const pid = Number(fs.readFileSync(pidFile, 'utf8').trim());
-		if (Number.isFinite(pid)) return pid;
+		const pid = readPidFile(path.join(tmpRoot, name, 'helper.pid'));
+		if (pid !== null) return pid;
 	}
 	return null;
 }
 
-test('the watchdog fallback route stops the check tree as well', () => {
+test('the watchdog fallback route stops the check tree as well', async () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const descendantPidFile = path.join(obsDir, 'descendant.pid');
@@ -390,19 +390,20 @@ test('the watchdog fallback route stops the check tree as well', () => {
 		REPRO_CHECK_FORCE_FALLBACK: '1',
 	});
 	// The descendant is registered before any assertion below.
-	const descendantPid = registerDescendantFrom(descendantPidFile);
+	const descendantPids = registerDescendantsFrom(descendantPidFile);
 	expect(result.code, result.err).toBe(2);
 	expect(result.err).toContain('refusing to publish an incomplete log');
 
 	// The descendant is stopped by the runner on this route too.
-	expect(fs.existsSync(descendantPidFile)).toBe(true);
-	expect(Number.isFinite(descendantPid)).toBe(true);
-	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
-		false,
-	);
+	// The run stops at its first leg.
+	expect(descendantPids).toHaveLength(1);
+	expect(
+		await survivorsOfRun(descendantPids),
+		'the runner must stop the check tree',
+	).toEqual([]);
 }, 300_000);
 
-test('a timeout with more than 2 MiB captured publishes no captured bytes', () => {
+test('a timeout with more than 2 MiB captured publishes no captured bytes', async () => {
 	const obsDir = canonicalMkdtemp('repro-bounded-obs-');
 	roots.push(obsDir);
 	const descendantPidFile = path.join(obsDir, 'descendant.pid');
@@ -421,7 +422,7 @@ test('a timeout with more than 2 MiB captured publishes no captured bytes', () =
 		path.join(worktree, 'check.sh'),
 		[
 			'#!/usr/bin/env bash',
-			`( sleep 120 ) & echo $! > ${JSON.stringify(descendantPidFile)}`,
+			`( sleep 120 ) & echo $! >> ${JSON.stringify(descendantPidFile)}`,
 			'for i in $(seq 1 40); do',
 			'\thead -c 65536 /dev/zero | tr "\\0" "y"',
 			'done',
@@ -466,12 +467,15 @@ test('a timeout with more than 2 MiB captured publishes no captured bytes', () =
 
 	// The descendant this check left behind is registered before any
 	// assertion, so the suite can stop it even if the runner did not.
-	const descendantPid = registerDescendantFrom(descendantPidFile);
+	const descendantPids = registerDescendantsFrom(descendantPidFile);
 	expect(result.code).toBe(6);
 	expect(result.out).toContain('TIMEOUT');
-	expect(isAlive(descendantPid), 'the runner must stop the check tree').toBe(
-		false,
-	);
+	// Both legs ran, and each one left its own descendant.
+	expect(descendantPids).toHaveLength(2);
+	expect(
+		await survivorsOfRun(descendantPids),
+		'the runner must stop the check tree',
+	).toEqual([]);
 	const baseLog = path.join(worktree, TRACE_REL, 'repro', 'C1.base.log');
 	const log = fs.readFileSync(baseLog, 'utf8');
 	// The marker is there, and NOT ONE byte of the captured output is.
