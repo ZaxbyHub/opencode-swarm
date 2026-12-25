@@ -293,6 +293,23 @@ test.skipIf(process.platform !== 'win32')(
 	60_000,
 );
 
+test.skipIf(process.platform !== 'win32')(
+	'a live run with no shell PID on file is reported and its wrapper stopped',
+	async () => {
+		const { proc, pidFile, stop } = await spawnRun(SLEEPING_RUN);
+		const error = spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			await stopRun(proc, `${pidFile}.absent`);
+			expect(error.mock.calls.join()).toContain('cannot confirm the run shell');
+			expect(isAlive(proc.pid)).toBe(false);
+		} finally {
+			error.mockRestore();
+			await stop();
+		}
+	},
+	60_000,
+);
+
 test('a live process of a check tree is reported and stays on record', async () => {
 	const pid = leaveSleep();
 	registerShellDescendant(pid);
