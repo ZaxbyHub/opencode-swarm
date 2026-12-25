@@ -143,14 +143,20 @@ export function trackInjectionWrite(
 }
 
 /**
- * Resolve once the injection bookkeeping now running for `directory` has
- * settled. Never rejects. Has no deadline: a teardown caller must bound it.
+ * Resolve once no injection bookkeeping runs for `directory`, including writes
+ * that start during the wait. Never rejects. Has no deadline: a teardown caller
+ * must bound it, and must abort `signal` then, so that the loop ends too.
  */
 export async function drainKnowledgeInjectionWrites(
 	directory: string,
+	signal?: AbortSignal,
 ): Promise<void> {
-	const pending = pendingInjectionWrites.get(path.resolve(directory));
-	if (pending) await Promise.all(pending.writes);
+	const root = path.resolve(directory);
+	while (!signal?.aborted) {
+		const writes = pendingInjectionWrites.get(root)?.writes;
+		if (!writes?.size) return;
+		await Promise.all(writes);
+	}
 }
 
 /**

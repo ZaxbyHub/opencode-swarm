@@ -4208,8 +4208,8 @@ async function initializeOpenCodeSwarm(
 			// Last: while snapshot coordination is closing, a new instance of this
 			// root cannot start. These writes use files only, not the closed DB.
 			// Shared, so a repeated dispose does not wait for a hung write again.
-			knowledgeWritesDrain ??= withTimeout(
-				drainKnowledgeInjectionWrites(bootstrapRoot),
+			knowledgeWritesDrain ??= withTimeoutSignal(
+				(signal) => drainKnowledgeInjectionWrites(bootstrapRoot, signal),
 				KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS,
 				new Error(
 					`knowledge bookkeeping still running after ${KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS}ms`,

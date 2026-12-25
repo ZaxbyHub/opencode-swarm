@@ -205,6 +205,26 @@ describe('knowledge injector bookkeeping writes', () => {
 		expect(await isSettled(other)).toBe(true);
 	});
 
+	test('a write that starts during the drain is awaited', async () => {
+		let finishSecond = () => {};
+		const second = new Promise<void>((resolve) => {
+			finishSecond = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			openGate = resolve;
+		});
+		trackInjectionWrite(
+			dir,
+			gate.then(() => trackInjectionWrite(dir, second)),
+		);
+		const drained = drainKnowledgeInjectionWrites(dir);
+		openGate();
+		const early = await isSettled(drained);
+		finishSecond();
+		await drained;
+		expect(early).toBe(false);
+	});
+
 	test('the skip event of an injection that finds nothing is drained too', async () => {
 		let finishEvent = () => {};
 		const events: string[] = [];
@@ -289,5 +309,27 @@ describe('knowledge injector bookkeeping writes', () => {
 		// Settles only because `hung` was dropped.
 		expect(await isSettled(drained)).toBe(true);
 		await otherDrained;
+	});
+
+	test('a drained project starts again: a second overflow is logged again', async () => {
+		const debug = process.env.OPENCODE_SWARM_DEBUG;
+		process.env.OPENCODE_SWARM_DEBUG = '1';
+		const warned = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			for (const expected of [1, 2]) {
+				for (let i = 0; i < 513; i++) {
+					trackInjectionWrite(dir, Promise.resolve());
+				}
+				await drainKnowledgeInjectionWrites(dir);
+				const drops = warned.mock.calls.filter((call) =>
+					String(call[0]).includes('no longer waited for'),
+				);
+				expect(drops).toHaveLength(expected);
+			}
+		} finally {
+			warned.mockRestore();
+			if (debug === undefined) delete process.env.OPENCODE_SWARM_DEBUG;
+			else process.env.OPENCODE_SWARM_DEBUG = debug;
+		}
 	});
 });

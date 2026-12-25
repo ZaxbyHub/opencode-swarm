@@ -15,6 +15,7 @@ import {
 	getSnapshotCoordinationStatus,
 } from '../../../src/session/snapshot-coordination-init';
 import { resetSwarmState } from '../../../src/state';
+import { _internals as timeoutInternals } from '../../../src/utils/timeout';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 import {
 	bootSwarmPluginHost,
@@ -164,7 +165,7 @@ test('dispose gives up on a write that never settles after 2 s, and only once', 
 	// Fire the 2 s deadline at once, so the test does not wait for it.
 	const realSetTimeout = globalThis.setTimeout;
 	let deadlines = 0;
-	const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((
+	const timers = spyOn(timeoutInternals, 'setTimeout').mockImplementation(((
 		run: () => void,
 		ms?: number,
 	) => {
@@ -185,6 +186,55 @@ test('dispose gives up on a write that never settles after 2 s, and only once', 
 		await host.hooks.dispose();
 		expect(deadlines).toBe(1);
 	} finally {
+		timers.mockRestore();
+	}
+});
+
+test('an endless chain of writes ends at the limit, and the drain stops with it', async () => {
+	const host = await bootSwarmPluginHost(directory, { quiet: true });
+	const turn = () => new Promise<void>((resolve) => setImmediate(resolve));
+	let running = true;
+	let links = 0;
+	// Each write starts the next one before it settles, one per event-loop turn.
+	const link = async (): Promise<void> => {
+		await turn();
+		links++;
+		if (running) trackInjectionWrite(directory, link());
+	};
+
+	const realSetTimeout = globalThis.setTimeout;
+	let fireDeadline: (() => void) | undefined;
+	const timers = spyOn(timeoutInternals, 'setTimeout').mockImplementation(((
+		run: () => void,
+		ms?: number,
+	) => {
+		if (ms === 2_000) fireDeadline = run;
+		return realSetTimeout(run, ms);
+	}) as typeof setTimeout);
+	// Only the drain waits for a Set, so these calls count its passes.
+	const waits = spyOn(Promise, 'all');
+	const passes = () =>
+		waits.mock.calls.filter(([values]) => (values as unknown) instanceof Set)
+			.length;
+	try {
+		trackInjectionWrite(directory, link());
+		let disposed = false;
+		const disposing = host.hooks.dispose().then(() => {
+			disposed = true;
+		});
+		for (let i = 0; i < 500 && passes() < 5; i++) await turn();
+		expect(passes()).toBeGreaterThanOrEqual(5);
+		expect(disposed).toBe(false);
+
+		fireDeadline?.();
+		await disposing;
+		const atLimit = passes();
+		const until = links + 20;
+		while (links < until) await turn();
+		expect(passes()).toBe(atLimit);
+	} finally {
+		running = false;
+		waits.mockRestore();
 		timers.mockRestore();
 	}
 });
