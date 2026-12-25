@@ -709,7 +709,8 @@ export async function migrateKnowledgeFamily(
 			if (member.mergeStrategy === 'sum-counters') {
 				// No check here: a stop after the store would make the retry add up
 				// its near-duplicates a second time. Merge into the current counts
-				// instead, so that a new owner of the lock keeps what it saved.
+				// instead, to keep what a new owner of the lock saved before this
+				// read. A write of that owner after the read is still lost.
 				const { merged } = mergeMember(
 					member,
 					readSourceMember(member, destinationDir),

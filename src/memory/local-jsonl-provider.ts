@@ -905,7 +905,7 @@ export class LocalJsonlMemoryProvider
 				assertEventIdentityCompatible(prior, event);
 			} catch (error) {
 				throw new MemoryValidationError(
-					`${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(event.id)}. To repair the store, delete the later row with this id from ${filePath}`,
+					`${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(event.id)}. To repair the store, delete the later row with this id from ${path.basename(filePath)}`,
 				);
 			}
 			if (!prior) events.push(event);

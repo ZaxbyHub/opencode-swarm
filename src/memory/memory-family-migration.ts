@@ -480,6 +480,15 @@ function stageSqliteDb(
 	return { stagedPath };
 }
 
+/** After a lost lock, a second migration can remove the copy of this one. */
+function assertStagedCopyExists(stagedPath: string): void {
+	if (!existsSync(stagedPath)) {
+		throw new Error(
+			'the staged copy of the source database is gone; run the command again',
+		);
+	}
+}
+
 /**
  * Merge a staged SQLite DB into the destination. If the destination has no
  * existing DB, atomically rename the staged file into place. If the
@@ -503,6 +512,7 @@ async function mergeStagedSqlite(
 	if (!existsSync(destDbPath)) {
 		// Empty destination — atomic rename. Synchronous, so that no other work
 		// runs between the test above and the last file.
+		assertStagedCopyExists(stagedPath);
 		renameSyncWithRetry(stagedPath, destDbPath);
 		// Move sidecars too.
 		for (const suffix of ['-wal', '-shm']) {
@@ -739,11 +749,7 @@ async function mergeStagedSqlite(
 			// then make schema preparation, collision validation, and every table
 			// insert one atomic destination transaction.
 			// ATTACH would create a missing file and merge nothing.
-			if (!existsSync(stagedPath)) {
-				throw new Error(
-					'the staged copy of the source database is gone; run the command again',
-				);
-			}
+			assertStagedCopyExists(stagedPath);
 			const safePath = stagedPath.replace(/'/g, "''");
 			db.run(`ATTACH DATABASE '${safePath}' AS staged;`);
 			attached = true;

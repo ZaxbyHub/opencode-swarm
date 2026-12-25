@@ -225,8 +225,9 @@ describe('an outcome after the lock is lost', () => {
 		expect(error.message).toContain('different payload');
 		expect(error.message).toContain('"outcome-1"');
 		expect(error.message).toContain(
-			`delete the later row with this id from ${file}`,
+			'delete the later row with this id from outcome-events.jsonl',
 		);
+		expect(error.message).not.toContain(root);
 		// Deleting the later row, as the message says, repairs the store.
 		fs.writeFileSync(file, good);
 		expect(await outcomesOf(removable.id)).toEqual(['useful']);

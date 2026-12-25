@@ -98,10 +98,14 @@ describe('two memory migrations into one destination', () => {
 		).toEqual([]);
 	});
 
-	test('a merge fails when its copy is gone', async () => {
+	test.each([
+		'existing',
+		'empty',
+	])('a merge into the %s destination fails when its copy is gone', async (kind) => {
 		seedDb('first', 'row-first');
 		seedDb('second', 'row-second');
-		seedDb('shared');
+		if (kind === 'existing') seedDb('shared');
+		else fs.mkdirSync(storage('shared'), { recursive: true });
 		const first = _internals.stageSqliteDb(storage('first'), storage('shared'));
 		const second = _internals.stageSqliteDb(
 			storage('second'),
