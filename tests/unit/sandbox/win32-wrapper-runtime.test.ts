@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -8,6 +8,7 @@ import {
 	WindowsSandboxExecutor,
 } from '../../../src/sandbox/win32/restricted-environment-executor';
 import { safeRmRecursive } from '../../helpers/safe-test-dir.js';
+import { canonicalMkdtemp, canonicalTmpDir } from '../../helpers/tmpdir.js';
 
 const isWindows = process.platform === 'win32';
 // Per-test floor for the spawn-heavy transport cells (#2973 retirement of the
@@ -36,21 +37,48 @@ function powershellPath(): string {
 	);
 }
 
-function executeThroughOpenCodeShape(command: string, tempDir?: string) {
-	const executor = new WindowsSandboxExecutor([], tempDir);
-	const wrapped = executor.wrapCommand(command, [], tempDir);
-	const result = spawnSync(
+// cmd.exe skips the current directory in command lookup when this variable
+// exists. Each spawn pins it so that the host environment cannot decide.
+const CWD_LOOKUP_VARIABLE = 'NoDefaultCurrentDirectoryInExePath';
+type CwdLookupVariable = 'unset' | 'set';
+
+function childEnv(cwdLookupVariable: CwdLookupVariable): NodeJS.ProcessEnv {
+	const env: NodeJS.ProcessEnv = {};
+	for (const [key, value] of Object.entries(process.env)) {
+		if (key.toLowerCase() !== CWD_LOOKUP_VARIABLE.toLowerCase()) {
+			env[key] = value;
+		}
+	}
+	if (cwdLookupVariable === 'set') env[CWD_LOOKUP_VARIABLE] = '1';
+	return env;
+}
+
+function runWrapped(
+	wrapped: string,
+	cwdLookupVariable: CwdLookupVariable = 'unset',
+) {
+	return spawnSync(
 		powershellPath(),
 		['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', wrapped],
 		{
 			cwd: process.cwd(),
+			env: childEnv(cwdLookupVariable),
 			encoding: 'utf8',
 			stdio: ['ignore', 'pipe', 'pipe'],
 			timeout: 30_000,
 			windowsHide: true,
 		},
 	);
-	return { result, wrapped };
+}
+
+function executeThroughOpenCodeShape(
+	command: string,
+	tempDir?: string,
+	cwdLookupVariable?: CwdLookupVariable,
+) {
+	const executor = new WindowsSandboxExecutor([], tempDir);
+	const wrapped = executor.wrapCommand(command, [], tempDir);
+	return { result: runWrapped(wrapped, cwdLookupVariable), wrapped };
 }
 
 function decodeWrapperScript(wrapped: string): string {
@@ -96,80 +124,6 @@ describe('Windows fallback wrapper transport', () => {
 	);
 
 	test.skipIf(!isWindows)(
-		'executes every CRLF-delimited command',
-		() => {
-			const { result } = executeThroughOpenCodeShape(
-				'echo first\r\necho second',
-			);
-			expect(result.error).toBeUndefined();
-			expect(result.status).toBe(0);
-			expect(result.stdout).toContain('first');
-			expect(result.stdout).toContain('second');
-		},
-		WRAPPER_TEST_TIMEOUT_MS,
-	);
-
-	test.skipIf(!isWindows)(
-		'executes every LF-delimited command',
-		() => {
-			const { result } = executeThroughOpenCodeShape('echo first\necho second');
-			expect(result.error).toBeUndefined();
-			expect(result.status).toBe(0);
-			expect(result.stdout).toContain('first');
-			expect(result.stdout).toContain('second');
-		},
-		WRAPPER_TEST_TIMEOUT_MS,
-	);
-
-	test.skipIf(!isWindows)(
-		'does not expose a percent-expanded temp path to cmd call reparsing',
-		() => {
-			const expansionName = 'SWARM_F003_C3D4';
-			const originalExpansion = process.env[expansionName];
-			const tempDir = path.join(os.tmpdir(), `%${expansionName}%`);
-			mkdirSync(tempDir, { recursive: true });
-			process.env[expansionName] = 'x" & echo F003_INJECTED & rem "';
-			try {
-				const { result } = executeThroughOpenCodeShape(
-					'echo intended-first\r\necho intended-second',
-					tempDir,
-				);
-				expect(result.error).toBeUndefined();
-				expect(result.status).toBe(0);
-				expect(result.stdout).toContain('intended-first');
-				expect(result.stdout).toContain('intended-second');
-				expect(result.stdout).not.toContain('F003_INJECTED');
-			} finally {
-				if (originalExpansion === undefined) delete process.env[expansionName];
-				else process.env[expansionName] = originalExpansion;
-				safeRmRecursive(tempDir);
-			}
-		},
-		WRAPPER_TEST_TIMEOUT_MS,
-	);
-
-	test.skipIf(!isWindows)(
-		'preserves multiline execution from temp paths containing legal cmd metacharacters',
-		() => {
-			const tempDir = path.join(os.tmpdir(), 'swarm-! caret^ amp&');
-			mkdirSync(tempDir, { recursive: true });
-			try {
-				const { result } = executeThroughOpenCodeShape(
-					'echo metachar-first\r\necho metachar-second',
-					tempDir,
-				);
-				expect(result.error).toBeUndefined();
-				expect(result.status).toBe(0);
-				expect(result.stdout).toContain('metachar-first');
-				expect(result.stdout).toContain('metachar-second');
-			} finally {
-				safeRmRecursive(tempDir);
-			}
-		},
-		WRAPPER_TEST_TIMEOUT_MS,
-	);
-
-	test.skipIf(!isWindows)(
 		'preserves developer tools and separately transports quotes and Unicode',
 		() => {
 			const command = `node -e "process.stdout.write('snowman ☃; hash #')"`;
@@ -197,17 +151,7 @@ describe('Windows fallback wrapper transport', () => {
 				},
 			);
 			const script = decodeWrapperScript(wrapped);
-			const result = spawnSync(
-				powershellPath(),
-				['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', wrapped],
-				{
-					cwd: process.cwd(),
-					encoding: 'utf8',
-					stdio: ['ignore', 'pipe', 'pipe'],
-					timeout: 30_000,
-					windowsHide: true,
-				},
-			);
+			const result = runWrapped(wrapped);
 
 			expect(script).toContain("swarm-O''Brien temp");
 			expect(script).toContain("$env:SWARM_QUOTE_TEST = 'O''Brien'");
@@ -236,7 +180,7 @@ describe('Windows fallback wrapper transport', () => {
 
 		expect(script).toContain(`[Convert]::FromBase64String('${commandBase64}')`);
 		expect(script).toContain('\\System32\\cmd.exe');
-		expect(script).toContain("('call \"' + $batchName + '\"')");
+		expect(script).toContain("('call \".\\' + $batchName + '\"')");
 		expect(script).not.toContain("('call \"' + $batchPath + '\"')");
 		expect(script).toContain('/d /v:off /s /c');
 		expect(script).toContain('$LASTEXITCODE');
@@ -309,6 +253,146 @@ describe('Windows fallback wrapper transport', () => {
 			}
 
 			expect(executed).toBeGreaterThan(0);
+		},
+		WRAPPER_TEST_TIMEOUT_MS,
+	);
+});
+
+describe.each<CwdLookupVariable>([
+	'unset',
+	'set',
+])('Windows fallback multi-line transport, NoDefaultCurrentDirectoryInExePath %s', (cwdLookupVariable) => {
+	test.skipIf(!isWindows)(
+		'executes every CRLF-delimited command',
+		() => {
+			const { result } = executeThroughOpenCodeShape(
+				'echo first\r\necho second',
+				undefined,
+				cwdLookupVariable,
+			);
+			expect(result.error).toBeUndefined();
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain('first');
+			expect(result.stdout).toContain('second');
+		},
+		WRAPPER_TEST_TIMEOUT_MS,
+	);
+
+	test.skipIf(!isWindows)(
+		'executes every LF-delimited command',
+		() => {
+			const { result } = executeThroughOpenCodeShape(
+				'echo first\necho second',
+				undefined,
+				cwdLookupVariable,
+			);
+			expect(result.error).toBeUndefined();
+			expect(result.status).toBe(0);
+			expect(result.stdout).toContain('first');
+			expect(result.stdout).toContain('second');
+		},
+		WRAPPER_TEST_TIMEOUT_MS,
+	);
+
+	test.skipIf(!isWindows)(
+		'does not expose a percent-expanded temp path to cmd call reparsing',
+		() => {
+			const expansionName = 'SWARM_F003_C3D4';
+			const originalExpansion = process.env[expansionName];
+			const tempDir = path.join(canonicalTmpDir(), `%${expansionName}%`);
+			mkdirSync(tempDir, { recursive: true });
+			process.env[expansionName] = 'x" & echo F003_INJECTED & rem "';
+			try {
+				const { result } = executeThroughOpenCodeShape(
+					'echo intended-first\r\necho intended-second',
+					tempDir,
+					cwdLookupVariable,
+				);
+				expect(result.error).toBeUndefined();
+				expect(result.status).toBe(0);
+				expect(result.stdout).toContain('intended-first');
+				expect(result.stdout).toContain('intended-second');
+				expect(result.stdout).not.toContain('F003_INJECTED');
+			} finally {
+				if (originalExpansion === undefined) delete process.env[expansionName];
+				else process.env[expansionName] = originalExpansion;
+				safeRmRecursive(tempDir);
+			}
+		},
+		WRAPPER_TEST_TIMEOUT_MS,
+	);
+
+	test.skipIf(!isWindows)(
+		'preserves multiline execution from temp paths containing legal cmd metacharacters',
+		() => {
+			const tempDir = path.join(canonicalTmpDir(), 'swarm-! caret^ amp&');
+			mkdirSync(tempDir, { recursive: true });
+			try {
+				const { result } = executeThroughOpenCodeShape(
+					'echo metachar-first\r\necho metachar-second',
+					tempDir,
+					cwdLookupVariable,
+				);
+				expect(result.error).toBeUndefined();
+				expect(result.status).toBe(0);
+				expect(result.stdout).toContain('metachar-first');
+				expect(result.stdout).toContain('metachar-second');
+			} finally {
+				safeRmRecursive(tempDir);
+			}
+		},
+		WRAPPER_TEST_TIMEOUT_MS,
+	);
+
+	test.skipIf(!isWindows)(
+		'propagates the exit code of a multi-line command',
+		() => {
+			const { result } = executeThroughOpenCodeShape(
+				'echo first\r\nexit /b 37',
+				undefined,
+				cwdLookupVariable,
+			);
+			expect(result.error).toBeUndefined();
+			expect(result.status).toBe(37);
+			expect(result.stdout).toContain('first');
+		},
+		WRAPPER_TEST_TIMEOUT_MS,
+	);
+
+	test.skipIf(!isWindows)(
+		'runs the transported batch file, not a file with the same name on PATH',
+		() => {
+			const pathDir = canonicalMkdtemp('swarm-path-decoy-');
+			try {
+				writeFileSync(
+					path.join(pathDir, 'opencode-swarm-decoy.cmd'),
+					'@echo DECOY_RAN\r\n',
+				);
+				process.env.PATH = `${pathDir};${originalPath ?? ''}`;
+				const wrapped = new WindowsSandboxExecutor().wrapCommand(
+					'echo first\r\necho second',
+					[],
+				);
+				// Pin the random batch name so that the decoy can match it.
+				const script = decodeWrapperScript(wrapped);
+				const pinned = script.replace(
+					"[Guid]::NewGuid().ToString('N')",
+					"'decoy'",
+				);
+				expect(pinned).not.toBe(script);
+				const result = runWrapped(
+					wrapped.replace(
+						Buffer.from(script, 'utf16le').toString('base64'),
+						Buffer.from(pinned, 'utf16le').toString('base64'),
+					),
+					cwdLookupVariable,
+				);
+				expect(result.stdout).not.toContain('DECOY_RAN');
+				expect(result.stdout).toContain('second');
+				expect(result.status).toBe(0);
+			} finally {
+				safeRmRecursive(pathDir);
+			}
 		},
 		WRAPPER_TEST_TIMEOUT_MS,
 	);

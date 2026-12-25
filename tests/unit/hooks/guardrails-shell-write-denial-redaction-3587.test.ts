@@ -346,10 +346,11 @@ describe('3587 reason channel folds home/profile paths (file-authority)', () => 
 		// The pre-change display for RELATIVE inputs (the W4-pinned
 		// behavior): the reason carries the normalized relative form, never
 		// an absolute render, so ../shape assertions keep matching.
+		// The workspace is a fixture, so the checkout layout cannot matter.
 		const decision = checkFileAuthority(
 			'coder',
 			'../x',
-			process.cwd(),
+			wsFixture(),
 			undefined,
 			{ declaredScope: ['src/'] },
 		);
