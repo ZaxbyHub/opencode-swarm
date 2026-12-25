@@ -116,9 +116,6 @@ const READ_ONLY: Record<string, Entry> = {
 		why: 'git rev-parse',
 	},
 	'src/services/swarm-residue.ts#queryTracked': { why: 'git ls-files' },
-	'src/session/worktree-link-suggestion.ts#countWorktrees': {
-		why: 'git worktree list',
-	},
 	'src/tools/checkpoint.ts#captureIndexEntryForBackup': {
 		why: 'git cat-file',
 	},
