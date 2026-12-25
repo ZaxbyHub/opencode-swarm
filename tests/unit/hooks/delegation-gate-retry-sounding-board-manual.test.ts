@@ -31,11 +31,15 @@ function git(directory: string, args: string[]): void {
 		stdout: 'pipe',
 		stderr: 'pipe',
 		encoding: 'utf8',
-		timeout: 5_000,
+		timeout: 15_000, // slow Windows runners have passed 5 s
 		maxBuffer: 128 * 1024,
 		windowsHide: true,
 	});
-	if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+	if (result.status !== 0) {
+		throw new Error(
+			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout}`,
+		);
+	}
 }
 
 interface RetryEvent {

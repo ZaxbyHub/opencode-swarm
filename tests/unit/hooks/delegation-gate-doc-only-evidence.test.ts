@@ -34,10 +34,14 @@ function git(directory: string, args: string[]): void {
 		stdin: 'ignore',
 		stdio: 'pipe',
 		encoding: 'utf-8',
-		timeout: 5_000,
+		timeout: 15_000, // slow Windows runners have passed 5 s
 		maxBuffer: 128 * 1024,
 	});
-	if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+	if (result.status !== 0) {
+		throw new Error(
+			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout}`,
+		);
+	}
 }
 
 function makePlan(filesTouched: string[]): Plan {
