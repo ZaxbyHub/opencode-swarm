@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateProjectRoot } from '../evidence/manager.js';
 import { resolveRetentionCap } from '../retention/caps.js';
+import { advisoryWarn } from '../services/warning-buffer.js';
+import { renameSyncWithRetry } from '../utils/atomic-write.js';
 
 export type TestRunResult = 'pass' | 'fail' | 'skip';
 
@@ -296,7 +298,7 @@ export function batchAppendTestRuns(
 			const content = `${lines.join('\n')}\n`;
 			const tempPath = `${historyPath}.tmp`;
 			fs.writeFileSync(tempPath, content, 'utf-8');
-			fs.renameSync(tempPath, historyPath);
+			renameSyncWithRetry(tempPath, historyPath);
 		} catch (err) {
 			try {
 				const tempPath = `${historyPath}.tmp`;
@@ -428,7 +430,7 @@ export function appendTestRun(
 			const content = `${lines.join('\n')}\n`;
 			const tempPath = `${historyPath}.tmp`;
 			fs.writeFileSync(tempPath, content, 'utf-8');
-			fs.renameSync(tempPath, historyPath);
+			renameSyncWithRetry(tempPath, historyPath);
 		} catch (err) {
 			// Clean up temp file if rename failed
 			try {
@@ -467,6 +469,71 @@ function classifyLockFailure(
 		return fs.lstatSync(lockPath).isDirectory() ? 'held' : 'fatal';
 	} catch {
 		return 'unseen';
+	}
+}
+
+function sleepSync(ms: number): void {
+	const until = Date.now() + ms;
+	while (Date.now() < until) {
+		// Intentional short, bounded busy wait for synchronous lock retries.
+	}
+}
+
+/**
+ * Under Bun on Windows, deleting a folder that another process has open gives
+ * EFAULT when that handle allows no sharing, and EBUSY otherwise.
+ */
+const HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES = new Set([
+	'EBUSY',
+	'EPERM',
+	'EFAULT',
+	'ENOTEMPTY',
+]);
+
+/** Waits between release attempts on Windows: 385 ms in total. */
+const HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS = [10, 25, 50, 100, 200] as const;
+
+/**
+ * Release the lock. An outside handle (scanner, indexer) can make the removal
+ * fail on Windows, and a lock that stays blocks every writer until it is stale,
+ * so the removal is retried. The write has already succeeded or failed by now:
+ * this function never throws, it reports a lock that it cannot remove.
+ *
+ * A writer that held the lock past the stale limit may have lost it to another
+ * writer. Only a stale lock can be replaced, so the replacement is newer by at
+ * least that limit; half of it leaves room for coarse file timestamps.
+ */
+function releaseHistoryWriteLock(
+	lockPath: string,
+	acquiredMtimeMs: number | undefined,
+): void {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			if (
+				acquiredMtimeMs !== undefined &&
+				fs.lstatSync(lockPath).mtimeMs - acquiredMtimeMs >
+					HISTORY_WRITE_LOCK_STALE_MS / 2
+			) {
+				return;
+			}
+			fs.rmSync(lockPath, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException)?.code;
+			if (code === 'ENOENT') return;
+			const delay = HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS[attempt];
+			if (
+				process.platform !== 'win32' ||
+				!HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES.has(code ?? '') ||
+				delay === undefined
+			) {
+				advisoryWarn(
+					`[test-history] could not release the write lock; test history may miss records until it is removed (tried again when it is ${HISTORY_WRITE_LOCK_STALE_MS / 1000} s old): ${error instanceof Error ? error.message : String(error)}`,
+				);
+				return;
+			}
+			sleepSync(delay);
+		}
 	}
 }
 
@@ -518,21 +585,16 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 		}
 	}
 
+	let acquiredMtimeMs: number | undefined;
+	try {
+		acquiredMtimeMs = fs.lstatSync(lockPath).mtimeMs;
+	} catch {
+		// Without a timestamp the release skips the ownership check.
+	}
 	try {
 		return fn();
 	} finally {
-		try {
-			fs.rmSync(lockPath, { recursive: true, force: true });
-		} catch {
-			// Best-effort cleanup. Stale lock handling retries acquisition on next write.
-		}
-	}
-
-	function sleepSync(ms: number): void {
-		const until = Date.now() + ms;
-		while (Date.now() < until) {
-			// Intentional short, bounded busy wait for synchronous lock retries.
-		}
+		releaseHistoryWriteLock(lockPath, acquiredMtimeMs);
 	}
 }
 

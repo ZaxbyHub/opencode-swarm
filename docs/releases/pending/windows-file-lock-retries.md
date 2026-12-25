@@ -1,16 +1,31 @@
-# Short Windows file locks no longer fail a write or strand a file
+# Fewer lost test-history records and leftover files after short Windows file locks
 
 ## What changed
 
-- **Test history.** On Windows, a writer that asked for the test-history lock
-  at the moment another writer released it could stop with `EPERM`. It now
-  tries again. A real permission error is still reported with its own text,
-  after about a quarter of a second. Other platforms do not change.
+- **Test history.** On Windows, a write to the test history now tries again
+  when another process holds the lock or the history file for a moment. This
+  covers taking the lock (up to 5 seconds), replacing the file, and releasing
+  the lock (up to 385 ms each). If the lock cannot be released, the record is
+  kept and `/swarm diagnose` shows a warning. A writer that took more than
+  60 seconds no longer removes the lock of the writer that replaced it.
 - **Close archive and receipt export.** When either one fails, it removes its
-  unfinished files. On Windows, a virus scanner or indexer that held one of
-  those files for a moment made the removal fail, and the files stayed. The
-  removal now waits: up to 385 ms for the archive file and up to 550 ms for the
-  export folder. The original error is still the one reported.
-- **`/swarm close`.** The cleanup of exported receipt folders had the same
-  problem. It now waits up to 550 ms for each locked folder before it reports
-  a warning.
+  unfinished files. On Windows this removal now waits for a short lock: up to
+  385 ms for the archive file and up to 550 ms for the export folder.
+- **`/swarm close`.** The cleanup of exported receipt folders now waits for
+  short locks too: up to 550 ms for the whole cleanup, not for each folder.
+
+## Why
+
+Virus scanners and indexers open new files for a moment. On Windows this blocks
+a delete or a rename. The old cleanup asked the runtime to try again, but Bun
+ignores that option, so one short lock was enough to leave files behind. For
+the test history, one short lock could lose a record, or block all writers for
+up to a minute.
+
+## Known caveats
+
+- Files can still remain if a lock lasts longer than these waits. `/swarm close`
+  warns about each receipt folder that it could not remove, and a later close
+  tries again.
+- `test_runner` does not show an error when it cannot save test history. The
+  record is missing, and the test result is not affected.

@@ -67,7 +67,6 @@ src/services/skill-optimizer/store.ts: 1
 src/services/swarm-residue.ts: 2
 src/session/snapshot-reader.ts: 1
 src/telemetry.ts: 1
-src/test-impact/history-store.ts: 2
 src/tools/apply-patch.ts: 1
 src/tools/checkpoint.ts: 1
 src/tools/sast-baseline.ts: 2
