@@ -377,6 +377,37 @@ describe('evaluation model dispatcher — same-model quota retry (#1896)', () =>
 		expect(result.error as string).toContain('quota/usage limit');
 	});
 
+	for (const errorMessage of [
+		'You have used up your daily free allocation of 10,000 neurons.',
+		'Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+		'AI.Error.RateLimit: You have used up your daily free allocation of 10,000 neurons.',
+		'AI.Error.RateLimit: Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+	]) {
+		test(`does not retry a Cloudflare allocation or plan restriction: ${errorMessage}`, async () => {
+			const fake = fakeClientWithRetryPrompt({ failTimes: 1, errorMessage });
+			const dispatch = createEvaluationModelDispatcher(fake.client);
+			const result = await dispatch(request({ timeoutMs: 5_000 }));
+			expect(result.status).toBe('error');
+			expect(fake.modelsRequested()).toHaveLength(1);
+			expect(fake.deleteCalls()).toBe(1);
+		});
+	}
+
+	for (const errorMessage of [
+		'quota exceeded',
+		'Model unavailable: example/retired',
+		'HTTP 429',
+		'HTTP 503',
+	]) {
+		test(`preserves the retry budget for ${errorMessage}`, async () => {
+			const fake = fakeClientWithRetryPrompt({ failTimes: 2, errorMessage });
+			const dispatch = createEvaluationModelDispatcher(fake.client);
+			const result = await dispatch(request({ timeoutMs: 5_000 }));
+			expect(result.status).toBe('completed');
+			expect(fake.modelsRequested()).toHaveLength(3);
+		});
+	}
+
 	test('does NOT retry a permanent (non-transient, non-quota) error', async () => {
 		// 401 unauthorized is permanent — no retry, immediate error return.
 		const fake = fakeClientWithRetryPrompt({
