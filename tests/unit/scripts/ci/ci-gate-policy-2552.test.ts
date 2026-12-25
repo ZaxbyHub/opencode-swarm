@@ -103,10 +103,10 @@ describe('CI gate policy — Stage-D discovery anchors (issue #2552)', () => {
 			"find tests/integration test -name '*.test.ts' -type f",
 		);
 		expect(ownerSections.security).toContain(
-			'run: bun test tests/security --timeout 120000',
+			'run: bun scripts/ci/native-bun.ts security bun test tests/security --timeout 120000',
 		);
 		expect(ownerSections.smoke).toContain(
-			'run: bun test tests/smoke --timeout 120000',
+			'run: bun scripts/ci/native-bun.ts smoke bun test tests/smoke --timeout 120000',
 		);
 
 		for (const owner of Object.values(TEST_DIRECTORY_OWNERS)) {

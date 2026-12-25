@@ -20,7 +20,7 @@ import type { PluginConfig } from '../../../src/config';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
-import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 const config = {
 	hooks: { delegation_gate: true },
@@ -39,12 +39,7 @@ beforeEach(async () => {
 
 afterEach(() => {
 	resetSwarmState();
-	fs.rmSync(testDir, {
-		recursive: true,
-		force: true,
-		maxRetries: 5,
-		retryDelay: 50,
-	});
+	removeTreeWithRetry(testDir);
 });
 
 function writeCorruptEvidence(taskId: string, content: string): void {

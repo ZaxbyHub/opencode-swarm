@@ -2832,10 +2832,10 @@ export function startAgentSession(
 			// non-fatal — fail-open
 		}
 		// Advisory: if this repo has multiple worktrees and this one is unlinked,
-		// suggest `/swarm link`. Deferred off the init critical path and never
-		// awaited (Invariant 1); fully fail-open internally.
+		// suggest `/swarm link`. Runs after this synchronous call returns, starts no
+		// subprocess, and is fully fail-open internally.
 		queueMicrotask(() => {
-			void maybeSuggestWorktreeLink(directory, sessionId);
+			maybeSuggestWorktreeLink(directory, sessionId);
 		});
 	}
 

@@ -59,7 +59,7 @@ describe('full-auto policy parity (anti-drift)', () => {
 			},
 			'FR-004 override bypass (reviewer naming a skill tool)',
 		],
-	])('emitted allow-list == resolveAgentCapabilityTools (%s)', (raw, label) => {
+	])('emitted allow-list == resolveAgentCapabilityTools (%j: %s)', (raw, label) => {
 		const config = PluginConfigSchema.parse(raw as Record<string, unknown>);
 		const agents = getAgentConfigs(config);
 		for (const name of [
