@@ -16,6 +16,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sanitizeDiagnosticText } from '../../scope/path-identity';
+import {
+	AGENT_SHELL_ENV,
+	agentChildEnvOverrides,
+	HOST_SESSION_ENV,
+} from '../../utils/agent-shell-marker';
+import { mergeEnvForChild } from '../../utils/bun-compat';
 import { criticalWarn } from '../../utils/logger';
 
 // Runtime-portable equivalent of __dirname: works from both the TypeScript source
@@ -408,6 +414,7 @@ export async function execute(
 				windowsHide: true,
 				stdio: ['pipe', 'pipe', 'pipe'],
 				cwd: policy.workspace_roots[0] ?? os.tmpdir(),
+				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 			});
 		} catch (err) {
 			clearTimeout(timeout);
@@ -502,7 +509,17 @@ export function buildDefaultPolicy(
 		child_process_cap: 16,
 		wall_clock_timeout_ms: 600_000,
 		network_mode: 'off',
-		env_allowlist: ['PATH', 'TEMP', 'TMP', 'USERPROFILE', 'SYSTEMROOT'],
+		env_allowlist: [
+			'PATH',
+			'TEMP',
+			'TMP',
+			'USERPROFILE',
+			'SYSTEMROOT',
+			// The runner copies only these names, so without them a sandboxed
+			// agent shell would reach the CLI without its mark.
+			AGENT_SHELL_ENV,
+			HOST_SESSION_ENV,
+		],
 		env_overrides: {
 			HTTP_PROXY: 'http://127.0.0.1:1',
 			HTTPS_PROXY: 'http://127.0.0.1:1',

@@ -13,6 +13,7 @@ import {
 	writePrWorkflowAtomicJson,
 } from '../hooks/pr-workflow-gate.js';
 import { validateSwarmPath } from '../hooks/utils.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { bunSpawn } from '../utils/bun-compat.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
 import { containsControlChars } from '../utils/path-security.js';
@@ -874,6 +875,7 @@ async function runGit(
 			stdout: options.captureStdout ? 'pipe' : 'ignore',
 			stderr: 'ignore',
 			timeout: GIT_TIMEOUT_MS,
+			envOverrides: agentChildEnvOverrides(),
 		},
 	);
 	try {

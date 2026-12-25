@@ -4,6 +4,7 @@ import type { tool } from '@opencode-ai/plugin';
 import { z } from 'zod';
 import { isCommandAvailable } from '../build/discovery';
 import { warn } from '../utils';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker';
 import { bunSpawn, classifySpawnFailure } from '../utils/bun-compat';
 import { resolveExecutableFromPath } from '../utils/external-tool-runner';
 import { createSwarmTool } from './create-tool';
@@ -327,6 +328,7 @@ async function runNpmAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 			// #2476 AC5: the cmd.exe-routed form carries a pre-quoted verbatim
 			// tail; keep Node from re-quoting it into a broken command line.
 			// killProcessTree (PRR-001): the timeout kill must reach the .cmd's
@@ -486,6 +488,7 @@ async function runPipAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 		});
 
 		const timeoutPromise = new Promise<'timeout'>((resolve) =>
@@ -699,6 +702,7 @@ async function runCargoAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 			// #2476 AC5: the cmd.exe-routed form carries a pre-quoted verbatim
 			// tail; keep Node from re-quoting it into a broken command line.
 			// killProcessTree (PRR-001): the timeout kill must reach the .cmd's
@@ -873,6 +877,7 @@ async function runGoAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 		});
 
 		const timeoutPromise = new Promise<'timeout'>((resolve) =>
@@ -1042,6 +1047,7 @@ async function runDotnetAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 		});
 
 		const timeoutPromise = new Promise<'timeout'>((resolve) =>
@@ -1218,6 +1224,7 @@ async function runBundleAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 		});
 
 		const timeoutPromise = new Promise<'timeout'>((resolve) =>
@@ -1419,6 +1426,7 @@ async function runDartAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 		});
 
 		const timeoutPromise = new Promise<'timeout'>((resolve) =>
@@ -1559,6 +1567,7 @@ async function runComposerAudit(directory: string): Promise<AuditResult> {
 			stdout: 'pipe',
 			stderr: 'pipe',
 			cwd: directory,
+			envOverrides: agentChildEnvOverrides(),
 		});
 
 		const timeoutPromise = new Promise<'timeout'>((resolve) =>

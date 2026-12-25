@@ -1,5 +1,6 @@
 import { stat } from 'node:fs/promises';
 import * as path from 'node:path';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { type BunCompatSubprocess, bunSpawn } from '../utils/bun-compat';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 
@@ -48,6 +49,7 @@ async function git(directory: string, args: string[]): Promise<GitResult> {
 			timeout: 10000,
 			maxBuffer: 65536,
 			env: gitEnvWithoutRepoRedirectors(),
+			envOverrides: agentChildEnvOverrides(),
 		});
 		if (proc.spawnError) throw proc.spawnError;
 		const [exitCode, stdout, stderr] = await Promise.all([

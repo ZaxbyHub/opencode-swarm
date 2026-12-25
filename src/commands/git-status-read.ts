@@ -24,6 +24,7 @@ import {
 	gitBinaryMissingMessage,
 	isNotGitRepositoryMessage,
 } from '../git/branch';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker';
 import {
 	type BunCompatSpawnOptions,
 	type BunCompatSubprocess,
@@ -190,6 +191,7 @@ async function readOnceDefault(
 			// consumers as defense-in-depth. Wrapper default: 5 MiB.
 			maxBuffer: ignoreOutput ? undefined : maxBufferBytes,
 			env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+			envOverrides: agentChildEnvOverrides(),
 		};
 		proc = gitStatusReadInternals.spawn([executable, ...args], options);
 		// Process-creation failures (for example ENOENT) are synchronous

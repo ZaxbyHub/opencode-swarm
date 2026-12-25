@@ -3,6 +3,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { tool } from '@opencode-ai/plugin';
 import { z } from 'zod';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
 import {
 	containsControlChars,
@@ -449,6 +451,7 @@ export const git_blame: ReturnType<typeof tool> = createSwarmTool({
 			windowsHide: true,
 			maxBuffer: 5 * 1024 * 1024,
 			stdio: ['ignore', 'pipe', 'pipe'],
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		});
 
 		// Check for timeout FIRST (ETIMEDOUT is on result.error, not result.signal)

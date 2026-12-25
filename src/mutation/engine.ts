@@ -9,6 +9,8 @@ import {
 } from 'node:fs';
 import * as path from 'node:path';
 import { MAX_SAFE_TEST_FILES } from '../test-impact/constants.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import {
 	resolveExecutableFromPath,
 	runExternalTool,
@@ -366,6 +368,7 @@ const runLegacyTestSeam: MutationCommandRunner = async (args) => {
 			cwd: args.cwd,
 			timeout: args.timeoutMs,
 			stdio: 'pipe',
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		});
 		if (result.error) {
 			const code = (result.error as NodeJS.ErrnoException).code;

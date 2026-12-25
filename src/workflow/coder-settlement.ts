@@ -42,6 +42,8 @@ import {
 	STALE_SESSION_TTL_MS,
 	swarmState,
 } from '../state.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
@@ -1795,6 +1797,7 @@ async function runSettlementGit(
 				stdio: ['ignore', 'pipe', 'ignore'],
 				timeout: 15_000,
 				windowsHide: true,
+				env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 			},
 		);
 		proc = spawnedProc;

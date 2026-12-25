@@ -22,6 +22,7 @@ import {
 import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
+import { useOperatorEnv } from '../../helpers/operator-env';
 
 const KEY = 'knowledge hive-quarantine';
 
@@ -234,14 +235,12 @@ describe('knowledge hive-quarantine policy (issue #2033)', () => {
 
 	test('CLI refuses the alias of a human-only command from a non-interactive shell (review finding 1)', async () => {
 		const { run } = await import('../../../src/cli/index.js');
-		const prev = process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-		delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
+		const restore = useOperatorEnv();
 		try {
 			// 'memory-import' is a deprecated alias of human-only 'memory import'.
 			await expect(run(['memory-import'])).resolves.toBe(1);
 		} finally {
-			if (prev === undefined) delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-			else process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = prev;
+			restore();
 		}
 	});
 
@@ -263,23 +262,20 @@ describe('knowledge hive-quarantine policy (issue #2033)', () => {
 
 	test('CLI refuses human-only commands from non-interactive shells (CC-2)', async () => {
 		const { run } = await import('../../../src/cli/index.js');
-		const prev = process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-		delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
+		const restore = useOperatorEnv();
 		try {
 			await expect(
 				run(['knowledge', 'hive-quarantine', 'status']),
 			).resolves.toBe(1);
 			await expect(run(['reset'])).resolves.toBe(1);
 		} finally {
-			if (prev === undefined) delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-			else process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = prev;
+			restore();
 		}
 	});
 
 	test('SWARM_ALLOW_HUMAN_ONLY_CLI=1 is the explicit automation opt-in (CC-2)', async () => {
 		const { run } = await import('../../../src/cli/index.js');
-		const prev = process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-		process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = '1';
+		const restore = useOperatorEnv('1');
 		try {
 			// 'reset' is restricted: with the opt-in the CLI dispatches it (the
 			// handler itself is mocked nowhere — the real reset handler runs on a
@@ -287,8 +283,7 @@ describe('knowledge hive-quarantine policy (issue #2033)', () => {
 			const code = await run(['reset']);
 			expect(code).toBe(0);
 		} finally {
-			if (prev === undefined) delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-			else process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = prev;
+			restore();
 		}
 	});
 

@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { agentChildEnvOverrides } from './agent-shell-marker';
 import { type BunCompatSubprocess, bunSpawn } from './bun-compat';
 import { warn } from './logger';
 
@@ -408,6 +409,7 @@ export async function runExternalTool(
 		proc = _internals.bunSpawn([options.executable, ...options.args], {
 			cwd: options.cwd,
 			env: options.env,
+			envOverrides: agentChildEnvOverrides(),
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',

@@ -2,6 +2,7 @@ import * as child_process from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { mergeEnvForChild } from '../utils/bun-compat';
 import { resolveGhExecutable } from '../utils/gh-executable.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
@@ -94,6 +95,7 @@ export function ghExec(args: string[], cwd: string): string {
 			windowsHide: true,
 			maxBuffer: MAX_OUTPUT_BYTES,
 			stdio: ['ignore', 'pipe', 'pipe'],
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		});
 
 		if (result.error) {
@@ -152,7 +154,10 @@ const __spawnSyncSeam = {
 			envOverrides?: Record<string, string | null>;
 		},
 	) => {
-		const mergedEnv = mergeEnvForChild(options?.env, options?.envOverrides);
+		const mergedEnv = mergeEnvForChild(options?.env, {
+			...options?.envOverrides,
+			...agentChildEnvOverrides(),
+		});
 		return child_process.spawnSync(cmd, args, {
 			...options,
 			env: mergedEnv as NodeJS.ProcessEnv | undefined,
@@ -188,7 +193,10 @@ function spawnSyncWithTransientRetry(
 	},
 ): child_process.SpawnSyncReturns<string> {
 	for (let attempt = 0; attempt < MAX_TRANSIENT_RETRIES; attempt++) {
-		const result = __spawnSyncSeam.spawnSync(command, args, options);
+		const result = __spawnSyncSeam.spawnSync(command, args, {
+			...options,
+			envOverrides: { ...options?.envOverrides, ...agentChildEnvOverrides() },
+		});
 
 		if (result.error) {
 			if (
@@ -247,9 +255,8 @@ export async function ghExecAsync(
  *
  * `label` names the CLI in error messages ('gh' / 'glab') so existing
  * GitHub-path error text is unchanged. `opts.env` is an overlay merged onto
- * process.env via mergeEnvForChild ONLY when defined — an absent overlay
- * leaves the spawn options without an `env` key, preserving the inherit-
- * process.env behavior the gh path has always had.
+ * process.env ONLY when defined. The agent shell mark is always set, and goes
+ * in last so that an overlay cannot undo it. Callers pass no mark of their own.
  */
 async function forgeExecAsyncImpl(
 	binary: string,
@@ -263,11 +270,13 @@ async function forgeExecAsyncImpl(
 			cwd,
 			// stdin must be 'ignore' to prevent pipe blocking on Windows (AGENTS.md v7.3.3)
 			stdio: ['ignore', 'pipe', 'pipe'],
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		};
 		if (opts?.env) {
-			spawnOptions.env = mergeEnvForChild(undefined, opts.env) as
-				| NodeJS.ProcessEnv
-				| undefined;
+			spawnOptions.env = mergeEnvForChild(undefined, {
+				...opts.env,
+				...agentChildEnvOverrides(),
+			});
 		}
 		const proc = child_process.spawn(binary, args, spawnOptions);
 

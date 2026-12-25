@@ -12,6 +12,7 @@ import {
 	dcSplitSegments,
 	dcUnwrapWrappers,
 } from '../hooks/guardrails/destructive-command.js';
+import { forcePushIn } from './git-force-push.js';
 
 export type CommandRiskCategory =
 	| 'catastrophic'
@@ -594,6 +595,25 @@ export function getSharedClassifierGuardrailBlock(
 	return null;
 }
 
+/** One whole-command segment with the `git-push-force` rule. */
+function forcePushClassification(
+	original: string,
+): Readonly<CommandClassificationV1> {
+	const segment: CommandSegmentClassificationV1 = {
+		segment: original.trim().slice(0, MAX_EVIDENCE_CHARS),
+		category: 'catastrophic',
+		reason: 'git push that forces',
+		ruleId: 'git-push-force',
+	};
+	return Object.freeze({
+		v: 1,
+		originalDigest: digest(original),
+		aggregate: segment.category,
+		ambiguous: hasAmbiguousSyntax(dcNormalizeCommand(original)),
+		segments: Object.freeze([Object.freeze(segment)]),
+	});
+}
+
 export function classifyCommand(
 	original: string,
 ): Readonly<CommandClassificationV1> {
@@ -609,6 +629,10 @@ export function classifyCommand(
 			segments: Object.freeze([]),
 		});
 	}
+	// Read once, on the original text, and before the size and segment caps: a
+	// forced push must not pass because the command is long. The reader has its
+	// own work cap.
+	if (forcePushIn(original)) return forcePushClassification(original);
 	if (Buffer.byteLength(original, 'utf8') > MAX_COMMAND_BYTES) {
 		return Object.freeze({
 			v: 1,
