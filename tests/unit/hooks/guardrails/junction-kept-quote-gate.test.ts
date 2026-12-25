@@ -204,8 +204,6 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		`echo 'cmd /c mklink /J a "b"' >> notes.txt`,
 		'cmd //c mklink /J lnk "sub"',
 		`cmd //c 'mklink /J lnk sub'`,
-		`cmd //c 'mklink /J "my link" sub'`,
-		`cmd //c "mklink /J"' "my link" sub'`,
 		`cmd //c "mklink /J lnk"' sub'`,
 		`echo 'mklink /J lnk "sub"'`,
 		`git commit -m 'mklink /J lnk "sub"'`,
@@ -216,6 +214,23 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 				{ tool: 'bash', sessionID: SESSION_ID, callID: 'c4072-kq-ok' },
 				{ args: { command } },
 			);
+		});
+	}
+
+	// #4072/#4082 residual: a kept-quote multi-word link name puts the
+	// link itself at the drive root; the unread spelling is blocked.
+	for (const command of [
+		`cmd //c 'mklink /J "my link" sub'`,
+		`cmd //c "mklink /J"' "my link" sub'`,
+	]) {
+		test(`the gate blocks a kept-quote multi-word link name: ${command}`, async () => {
+			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+			await expect(
+				hooks.toolBefore(
+					{ tool: 'bash', sessionID: SESSION_ID, callID: 'c4072-kq-block' },
+					{ args: { command } },
+				),
+			).rejects.toThrow(/BLOCKED/);
 		});
 	}
 
