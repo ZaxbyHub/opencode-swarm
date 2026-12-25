@@ -5,7 +5,6 @@ import { existsSync, realpathSync } from 'node:fs';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	resolveHiveDataDir,
@@ -17,6 +16,11 @@ import { redactSecrets } from '../memory/redaction';
 import { resolveRetentionCap } from '../retention/caps.js';
 import { appendCappedJsonl, readTailJsonl } from '../retention/jsonl-cap.js';
 import * as logger from '../utils/logger.js';
+import {
+	assertLockHeld,
+	LockCompromisedError,
+	lockfile,
+} from '../utils/safe-lockfile.js';
 import { readCachedParsedFile } from '../utils/swarm-artifact-cache.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import { reinforceSwarmKnowledgeEntry } from './knowledge-reinforcement.js';
@@ -707,6 +711,7 @@ export async function transactFile<T>(
 		const data = await read(filePath);
 		const result = mutate(data);
 		if (result === null) return false;
+		assertLockHeld(release);
 		await write(filePath, result);
 		return true;
 	} finally {
@@ -1324,6 +1329,38 @@ const CONFIDENCE_FLOOR = 0.1;
 /** Confidence ceiling (maximum possible value). */
 const CONFIDENCE_CEILING = 1.0;
 
+/** A single confidence adjustment request. */
+export interface KnowledgeConfidenceDelta {
+	id: string;
+	delta: number;
+	receipt_events?: Array<{
+		event_id: string;
+		timestamp: string;
+		outcome: 'applied' | 'violated' | 'ignored';
+	}>;
+}
+
+/**
+ * Discriminated result of a batch confidence bump (issue #2038, BLK-4).
+ *
+ * `applied` is `0` both for "no matching knowledge IDs" (permanent — the ids
+ * are archived, deleted, or mistyped) and for "threw / lost its lock"
+ * (transient). A single counter cannot decide dequeue-vs-retain for the
+ * skill-usage pending queue: dequeuing on the transient case silently drops
+ * feedback, retaining on the permanent case creates an unbounded exempt set.
+ * `failed` separates them, within the limit stated on the field.
+ */
+export interface BumpKnowledgeConfidenceResult {
+	/** Number of knowledge entries actually touched. */
+	applied: number;
+	/**
+	 * True when the batch threw or lost its lock before anything was saved.
+	 * NOT set when a lock could not be acquired or a store could not be read or
+	 * written: `applyConfidenceDeltas` only logs those.
+	 */
+	failed: boolean;
+}
+
 /**
  * Batch-update confidence scores on knowledge entries identified by their UUIDs.
  *
@@ -1339,52 +1376,6 @@ const CONFIDENCE_CEILING = 1.0;
  *
  * @param directory - Project root directory (used to resolve `.swarm/knowledge.jsonl`).
  * @param deltas    - Array of {id, delta} tuples. Delta may be positive (boost) or negative (decay).
- */
-export async function bumpKnowledgeConfidenceBatch(
-	directory: string,
-	deltas: KnowledgeConfidenceDelta[],
-	options?: ConfidenceFloorOptions,
-): Promise<number> {
-	const { applied } = await bumpKnowledgeConfidenceBatchResult(
-		directory,
-		deltas,
-		options,
-	);
-	return applied;
-}
-
-/** A single confidence adjustment request. */
-export interface KnowledgeConfidenceDelta {
-	id: string;
-	delta: number;
-	receipt_events?: Array<{
-		event_id: string;
-		timestamp: string;
-		outcome: 'applied' | 'violated' | 'ignored';
-	}>;
-}
-
-/**
- * Discriminated result of a batch confidence bump (issue #2038, BLK-4).
- *
- * `bumpKnowledgeConfidenceBatch` returns `0` both for "no matching knowledge
- * IDs" (permanent — the ids are archived, deleted, or mistyped) and for
- * "threw / lock failed" (transient — contention or I/O). A single counter
- * cannot decide dequeue-vs-retain for the skill-usage pending queue: dequeuing
- * on the transient case silently drops feedback, retaining on the permanent
- * case creates an unbounded exempt set. `failed` separates them.
- */
-export interface BumpKnowledgeConfidenceResult {
-	/** Number of knowledge entries actually touched. */
-	applied: number;
-	/** True when the batch threw or its lock could not be acquired. */
-	failed: boolean;
-}
-
-/**
- * Additive variant of {@link bumpKnowledgeConfidenceBatch} that distinguishes
- * "applied nothing" from "failed to run". Existing consumers are unchanged;
- * `bumpKnowledgeConfidenceBatch` is a thin wrapper over this function.
  */
 export async function bumpKnowledgeConfidenceBatchResult(
 	directory: string,
@@ -1423,7 +1414,15 @@ export async function bumpKnowledgeConfidenceBatchResult(
 		const hiveOnly = deltas.filter((d) => !swarmIds.has(d.id));
 		if (hiveOnly.length > 0) {
 			touchedHive.push(
-				...(await applyConfidenceDeltas(hivePath, hiveOnly, feedbackScope)),
+				...(await applyConfidenceDeltas(
+					hivePath,
+					hiveOnly,
+					feedbackScope,
+				).catch((err) => {
+					// A caller that retries the batch would apply the swarm deltas twice.
+					if (touchedSwarm.length > 0) return [];
+					throw err;
+				})),
 			);
 		}
 
@@ -1444,7 +1443,7 @@ export async function bumpKnowledgeConfidenceBatchResult(
 		return { applied: touchedSwarm.length + touchedHive.length, failed: false };
 	} catch (err) {
 		logger.log(
-			'[knowledge-store] bumpKnowledgeConfidenceBatch failed (fail-open):',
+			'[knowledge-store] bumpKnowledgeConfidenceBatchResult failed (fail-open):',
 			err instanceof Error ? err.message : String(err),
 		);
 		return { applied: 0, failed: true };
@@ -1631,7 +1630,7 @@ async function applyConfidenceFloorAction(
 	}
 }
 
-/** Options for the G2 confidence-floor action in bumpKnowledgeConfidenceBatch. */
+/** Options for the G2 confidence-floor action in bumpKnowledgeConfidenceBatchResult. */
 export interface ConfidenceFloorOptions {
 	/** Action when a just-bumped entry sits at the confidence floor with a
 	 * net-negative outcome signal. `'none'` preserves the legacy dead-end
@@ -1747,6 +1746,7 @@ async function applyConfidenceDeltas(
 		}
 
 		if (mutated) {
+			assertLockHeld(release);
 			// R-8a (4.5 round 8): route through serializeKnowledgeLine so
 			// re-persisted lines get the same floor as every other writer.
 			const content =
@@ -1755,6 +1755,8 @@ async function applyConfidenceDeltas(
 			await atomicWriteFile(filePath, content);
 		}
 	} catch (err) {
+		// Nothing was written, so `touched` must not be reported as applied.
+		if (err instanceof LockCompromisedError) throw err;
 		logger.log(
 			`[knowledge-store] applyConfidenceDeltas failed on ${filePath} (fail-open):`,
 			err instanceof Error ? err.message : String(err),
@@ -1800,7 +1802,6 @@ export const _internals: {
 	computeOutcomeSignal: typeof computeOutcomeSignal;
 	selectKnowledgeCapSurvivors: typeof selectKnowledgeCapSurvivors;
 	inferTags: typeof inferTags;
-	bumpKnowledgeConfidenceBatch: typeof bumpKnowledgeConfidenceBatch;
 	getArchivedKnowledgeIds: typeof getArchivedKnowledgeIds;
 } = {
 	getPlatformConfigDir,
@@ -1827,6 +1828,5 @@ export const _internals: {
 	computeOutcomeSignal,
 	selectKnowledgeCapSurvivors,
 	inferTags,
-	bumpKnowledgeConfidenceBatch,
 	getArchivedKnowledgeIds,
 };

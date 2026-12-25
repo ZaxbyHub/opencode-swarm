@@ -34,16 +34,27 @@
  * from the `/swarm memory link` / `/swarm memory unlink` command handlers.
  */
 
-import { copyFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
-import { mkdir, rename } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+	copyFileSync,
+	existsSync,
+	readdirSync,
+	readFileSync,
+	unlinkSync,
+} from 'node:fs';
+import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
 } from '../knowledge/family-migration-shared.js';
+import { renameSyncWithRetry } from '../utils/atomic-write.js';
 import { warn } from '../utils/logger.js';
+import {
+	assertLockHeld,
+	lockfile as lockfileImport,
+} from '../utils/safe-lockfile.js';
 import { MEMORY_FAMILY } from './memory-family-manifest.js';
 import {
 	assertEventIdentityCompatible,
@@ -58,10 +69,8 @@ import { isCohortRoot, rootStoragePath } from './storage-root.js';
  * exposed through {@link _internals} so tests can classify acquisition
  * failures deterministically (same DI pattern as `src/full-auto/state.ts`).
  */
-type MigrationLockFile = {
-	lock: typeof import('proper-lockfile')['lock'];
-};
-const lockfile = lockfileImport as unknown as MigrationLockFile;
+type MigrationLockFile = Pick<typeof lockfileImport, 'lock'>;
+const lockfile: MigrationLockFile = lockfileImport;
 
 /** Failure category for destination-lock admission (#2577, #2575 contract). */
 export type MemoryMigrationLockErrorCategory = 'contention' | 'storage';
@@ -426,11 +435,16 @@ function validateSerializedJsonl(serialized: string): boolean {
 	return true;
 }
 
+const STAGED_DB_PREFIX = '.memory.db.stage';
+
 /**
  * Copy the SQLite DB file (+ non-empty WAL/SHM sidecars) from source to a
  * staging path under the destination directory. The caller MUST have drained
  * and closed the source provider first (the command handler does this via
  * `evictAndCloseForRoot`).
+ *
+ * The name is unique, so that a migration never merges the copy of another one.
+ * Copies that a crash left behind are removed first.
  *
  * Returns the staging path, or null if the source DB does not exist.
  */
@@ -440,7 +454,15 @@ function stageSqliteDb(
 ): { stagedPath: string } | null {
 	const sourceDbPath = path.join(sourceStoragePath, 'memory.db');
 	if (!existsSync(sourceDbPath)) return null;
-	const stagedPath = path.join(destDir, '.memory.db.stage');
+	for (const name of readdirSync(destDir)) {
+		if (!name.startsWith(STAGED_DB_PREFIX)) continue;
+		try {
+			unlinkSync(path.join(destDir, name));
+		} catch {
+			/* best-effort — still open in another process */
+		}
+	}
+	const stagedPath = path.join(destDir, `${STAGED_DB_PREFIX}.${randomUUID()}`);
 	copyFileSync(sourceDbPath, stagedPath);
 	// Copy WAL/SHM sidecars if present and non-empty (post-checkpoint they
 	// should be empty/absent, but copy-as-is is still correct — SQLite
@@ -456,6 +478,15 @@ function stageSqliteDb(
 		}
 	}
 	return { stagedPath };
+}
+
+/** After a lost lock, a second migration can remove the copy of this one. */
+function assertStagedCopyExists(stagedPath: string): void {
+	if (!existsSync(stagedPath)) {
+		throw new Error(
+			'the staged copy of the source database is gone; run the command again',
+		);
+	}
 }
 
 /**
@@ -479,14 +510,16 @@ async function mergeStagedSqlite(
 }> {
 	const destDbPath = path.join(destStoragePath, 'memory.db');
 	if (!existsSync(destDbPath)) {
-		// Empty destination — atomic rename.
-		await rename(stagedPath, destDbPath);
+		// Empty destination — atomic rename. Synchronous, so that no other work
+		// runs between the test above and the last file.
+		assertStagedCopyExists(stagedPath);
+		renameSyncWithRetry(stagedPath, destDbPath);
 		// Move sidecars too.
 		for (const suffix of ['-wal', '-shm']) {
 			const stagedSidecar = `${stagedPath}${suffix}`;
 			if (existsSync(stagedSidecar)) {
 				try {
-					await rename(stagedSidecar, `${destDbPath}${suffix}`);
+					renameSyncWithRetry(stagedSidecar, `${destDbPath}${suffix}`);
 				} catch {
 					/* best-effort */
 				}
@@ -715,6 +748,8 @@ async function mergeStagedSqlite(
 			// ATTACH is connection state rather than transaction state. Attach first,
 			// then make schema preparation, collision validation, and every table
 			// insert one atomic destination transaction.
+			// ATTACH would create a missing file and merge nothing.
+			assertStagedCopyExists(stagedPath);
 			const safePath = stagedPath.replace(/'/g, "''");
 			db.run(`ATTACH DATABASE '${safePath}' AS staged;`);
 			attached = true;
@@ -979,6 +1014,7 @@ export async function migrateMemoryFamily(
 		// 2-7. For each member: read source, merge into destination, validate, commit.
 		for (const member of MEMORY_FAMILY) {
 			if (member.mergeStrategy === 'skip') continue;
+			assertLockHeld(destRelease);
 			const srcPath = path.join(sourceStoragePath, member.filename);
 			const destPath = path.join(destStoragePath, member.filename);
 

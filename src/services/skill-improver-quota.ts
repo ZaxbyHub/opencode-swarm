@@ -10,7 +10,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 
 /**
  * Hard ceiling on how long any single quota call will wait for the
@@ -134,6 +134,15 @@ export async function getQuotaState(
 	directory: string,
 	opts: QuotaCheckOptions,
 ): Promise<QuotaState> {
+	return readOrRollOver(directory, opts, null);
+}
+
+/** `release` is the lock of the caller, or null when the caller has none. */
+async function readOrRollOver(
+	directory: string,
+	opts: QuotaCheckOptions,
+	release: (() => Promise<void>) | null,
+): Promise<QuotaState> {
 	const filePath = resolveQuotaPath(directory, opts.scope);
 	const today = todayKey(opts.window, opts.now);
 	const existing = await readState(filePath);
@@ -145,6 +154,7 @@ export async function getQuotaState(
 			window: opts.window,
 		};
 		// Persist on rollover so subsequent reads are stable.
+		assertLockHeld(release);
 		await writeState(filePath, fresh);
 		return fresh;
 	}
@@ -167,7 +177,7 @@ export async function reserveQuota(
 	let release: (() => Promise<void>) | null = null;
 	try {
 		release = await acquireLock(path.dirname(filePath));
-		const state = await getQuotaState(directory, opts);
+		const state = await readOrRollOver(directory, opts, release);
 		if (state.calls_used + opts.nCalls > opts.maxCalls) {
 			return {
 				allowed: false,
@@ -181,6 +191,7 @@ export async function reserveQuota(
 			max_calls: opts.maxCalls,
 			last_run_at: (opts.now ?? new Date()).toISOString(),
 		};
+		assertLockHeld(release);
 		await writeState(filePath, next);
 		return { allowed: true, state: next };
 	} finally {
@@ -209,12 +220,13 @@ export async function releaseQuota(
 	let release: (() => Promise<void>) | null = null;
 	try {
 		release = await acquireLock(path.dirname(filePath));
-		const state = await getQuotaState(directory, opts);
+		const state = await readOrRollOver(directory, opts, release);
 		const next: QuotaState = {
 			...state,
 			calls_used: Math.max(0, state.calls_used - opts.nCalls),
 			max_calls: opts.maxCalls,
 		};
+		assertLockHeld(release);
 		await writeState(filePath, next);
 		return next;
 	} finally {

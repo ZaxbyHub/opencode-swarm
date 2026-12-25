@@ -29,6 +29,7 @@ import {
 } from '../knowledge/curation-policy.js';
 import type { HardenableRecord } from '../services/unactionable-hardening.js';
 import { log } from '../utils/logger';
+import { LockCompromisedError } from '../utils/safe-lockfile';
 
 /**
  * Resolves a user-supplied ID or prefix against a list of entries.
@@ -108,6 +109,11 @@ async function authorizeUserCuration(
 	return { ok: true, curationContext: { input, context } };
 }
 
+/** The lock can be lost after the last write: the entry ID is then not wrong. */
+function lockLostMessage(action: string, check: string): string {
+	return `⚠️ The lock on the knowledge store was lost during this ${action}. The change may already be complete. Before you try again, check the result: ${check}`;
+}
+
 /**
  * Handles /swarm knowledge quarantine <id> [reason] command.
  * Moves a knowledge entry to quarantine with optional reason.
@@ -161,6 +167,12 @@ export async function handleKnowledgeQuarantineCommand(
 			'[knowledge-command] quarantineEntry error:',
 			error instanceof Error ? error.message : String(error),
 		);
+		if (error instanceof LockCompromisedError) {
+			return lockLostMessage(
+				'quarantine',
+				'`/swarm knowledge` no longer lists an entry that is in quarantine.',
+			);
+		}
 		return `❌ Failed to quarantine entry. Check the entry ID and try again.`;
 	}
 }
@@ -251,6 +263,12 @@ export async function handleKnowledgeRestoreCommand(
 			'[knowledge-command] restoreEntry error:',
 			error instanceof Error ? error.message : String(error),
 		);
+		if (error instanceof LockCompromisedError) {
+			return lockLostMessage(
+				'restore',
+				`\`/swarm knowledge restore ${inputId}\` changes nothing if the entry is already restored, and says so.`,
+			);
+		}
 		return `❌ Failed to restore entry. Check the entry ID and try again.`;
 	}
 }

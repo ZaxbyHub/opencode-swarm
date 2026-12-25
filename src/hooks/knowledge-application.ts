@@ -9,9 +9,9 @@
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import { warn } from '../utils/logger.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import {
 	resolveHiveKnowledgePath,
@@ -142,6 +142,7 @@ async function appendAudit(
 				.filter((line) => line.trim().length > 0);
 			if (lines.length > MAX_LEGACY_APPLICATION_LOG_ENTRIES) {
 				const trimmed = lines.slice(-MAX_LEGACY_APPLICATION_LOG_ENTRIES);
+				assertLockHeld(release);
 				await atomicWriteFile(filePath, `${trimmed.join('\n')}\n`);
 			}
 		} catch (err) {

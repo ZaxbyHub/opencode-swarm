@@ -29,12 +29,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import type { CounterRollup } from '../hooks/knowledge-events.js';
 import { _internals as eventsInternals } from '../hooks/knowledge-events.js';
 import { findNearDuplicate } from '../hooks/knowledge-store.js';
 import type { KnowledgeEntryBase } from '../hooks/knowledge-types.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { mergeEntryFields } from './entry-merge.js';
 import {
 	KNOWLEDGE_FAMILY,
@@ -588,8 +588,8 @@ async function snapshotSourceFamily(
 		   appending to: a concurrent append could be absent from this snapshot,
 		   but (1) atomicWriteFile means reads never see torn files, (2) the
 		   shared cohort is never deleted, so the append survives for still-
-		   linked peers, and (3) the migration is id-keyed and idempotent, so a
-		   retry recovers. No data is lost to the cohort. */
+		   linked peers, and (3) the logs are deduplicated by key, so a later
+		   link or unlink picks it up. No data is lost to the cohort. */
 	}
 	for (const member of KNOWLEDGE_FAMILY) {
 		snapshot[member.filename] = readSourceMember(member, storeDir);
@@ -603,6 +603,19 @@ async function snapshotSourceFamily(
 	}
 	return snapshot;
 }
+
+/**
+ * Commit order. A retry after a partial commit merges the source again, and two
+ * strategies add numbers up again when it does: `sum-counters` always, and
+ * `dedup-id-merge` for a near-duplicate (its id is only in `merged_from`).
+ * They are written last, so that a stop before them leaves nothing to repeat.
+ */
+const COMMIT_RANK: Record<KnowledgeFamilyMember['mergeStrategy'], number> = {
+	'append-union': 0,
+	'append-concat': 0,
+	'dedup-id-merge': 1,
+	'sum-counters': 2,
+};
 
 /**
  * Migrate the complete knowledge family from `sourceDir` into `destinationDir`,
@@ -683,11 +696,30 @@ export async function migrateKnowledgeFamily(
 		// 5. Commit: write each merged member atomically (temp + rename). Because
 		//    validation passed for all members, a mid-commit failure leaves the
 		//    destination with a partial migration — but the pointer is NOT flipped
-		//    by this function, so the worktree stays in its prior link state and a
-		//    retry is idempotent (every strategy is id-keyed: re-merging already-
-		//    present ids/entries is a no-op). See critic C5.
+		//    by this function, so the worktree stays in its prior link state. A
+		//    retry is a no-op for the key-deduped logs; COMMIT_RANK puts the
+		//    other members last. See critic C5.
+		staged.sort(
+			(a, b) =>
+				COMMIT_RANK[a.member.mergeStrategy] -
+				COMMIT_RANK[b.member.mergeStrategy],
+		);
 		for (const { member, serialized } of staged) {
 			const destPath = path.join(destinationDir, member.filename);
+			if (member.mergeStrategy === 'sum-counters') {
+				// No check here: a stop after the store would make the retry add up
+				// its near-duplicates a second time. Merge into the current counts
+				// instead, to keep what a new owner of the lock saved before this
+				// read. A write of that owner after the read is still lost.
+				const { merged } = mergeMember(
+					member,
+					readSourceMember(member, destinationDir),
+					sourceSnapshot[member.filename] ?? {},
+				);
+				await atomicWriteFile(destPath, serialize(member, merged));
+				continue;
+			}
+			assertLockHeld(destRelease);
 			await atomicWriteFile(destPath, serialized);
 		}
 	} finally {

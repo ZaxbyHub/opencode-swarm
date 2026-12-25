@@ -10,7 +10,6 @@ import {
 } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
 import { validateSwarmPath } from '../hooks/utils';
 import {
 	queryNodeByFile,
@@ -20,6 +19,7 @@ import { getGraphNode } from '../tools/repo-graph/query';
 import { getGraphPath } from '../tools/repo-graph/storage';
 import type { GraphNode, RepoGraph } from '../tools/repo-graph/types';
 import { atomicWriteSwarmFile } from '../utils/atomic-write';
+import { lockfile as lockfileImport } from '../utils/safe-lockfile.js';
 import { type MemoryConfig, resolveMemoryConfig } from './config';
 import {
 	createMemoryGateway,

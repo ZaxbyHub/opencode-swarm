@@ -23,7 +23,6 @@ export function setupMocks() {
 		enforceKnowledgeCap: async () => {},
 		sweepAgedEntries: async () => {},
 		sweepStaleTodos: async () => {},
-		bumpKnowledgeConfidenceBatch: async () => {},
 	}));
 
 	mock.module('../../../src/hooks/knowledge-validator.js', () => ({

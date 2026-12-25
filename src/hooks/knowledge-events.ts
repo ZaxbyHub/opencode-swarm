@@ -26,11 +26,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import { resolveHiveEventsPath as resolveHiveEventsPathImpl } from '../knowledge/hive-paths.js';
 import { canonicalRootKey } from '../utils/canonical-root.js';
 import { warn } from '../utils/logger.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import {
 	queryHistoricalOutcomes,
@@ -423,6 +423,7 @@ export async function appendKnowledgeEventsBatch(
 			if (lines.length > MAX_EVENT_LOG_ENTRIES) {
 				const evicted = lines.slice(0, lines.length - MAX_EVENT_LOG_ENTRIES);
 				const trimmed = lines.slice(lines.length - MAX_EVENT_LOG_ENTRIES);
+				assertLockHeld(release);
 				await foldEvictedEventsIntoBaseline(directory, evicted, filePath);
 				await atomicWriteFile(filePath, `${trimmed.join('\n')}\n`);
 			}
@@ -513,6 +514,7 @@ export async function appendHiveKnowledgeEvent(
 				.filter((line) => line.trim().length > 0);
 			if (lines.length > MAX_EVENT_LOG_ENTRIES) {
 				const trimmed = lines.slice(lines.length - MAX_EVENT_LOG_ENTRIES);
+				assertLockHeld(release);
 				await atomicWriteFile(filePath, `${trimmed.join('\n')}\n`);
 			}
 		} catch (err) {
@@ -1265,21 +1267,23 @@ const VERDICT_CONFIDENCE_DECAY = 0.05;
 /**
  * Read authoritative receipt terminals (applied/violated/ignored), aggregate
  * per knowledge entry, and apply bounded confidence deltas via
- * `bumpKnowledgeConfidenceBatch`.
+ * `bumpKnowledgeConfidenceBatchResult`.
  *
  * Complements `applySkillUsageFeedback` (skill-usage-log.ts) which bridges
  * skill compliance → confidence. This function bridges raw knowledge verdict
  * events → confidence, closing the loop where `entry.confidence` was static
  * after creation regardless of how often the entry was applied or violated.
  *
- * Fail-open: errors are logged but never thrown.
+ * Fail-open: errors are logged but never thrown. After a failed batch no
+ * `lastProcessedTimestamp` is returned, so the caller keeps its marker and the
+ * same verdicts are read again. The cursor in each entry makes that safe.
  */
 export async function applyKnowledgeVerdictFeedback(
 	directory: string,
 	options?: {
 		sinceTimestamp?: string;
 		sinceEventId?: string;
-		/** G2: forwarded to bumpKnowledgeConfidenceBatch. */
+		/** G2: forwarded to bumpKnowledgeConfidenceBatchResult. */
 		floorOptions?: ConfidenceFloorOptions;
 	},
 ): Promise<{
@@ -1407,14 +1411,16 @@ export async function applyKnowledgeVerdictFeedback(
 
 		let bumps = 0;
 		if (deltas.length > 0) {
-			const { bumpKnowledgeConfidenceBatch } = await import(
+			const { bumpKnowledgeConfidenceBatchResult } = await import(
 				'./knowledge-store.js'
 			);
-			bumps = await bumpKnowledgeConfidenceBatch(
+			const { applied, failed } = await bumpKnowledgeConfidenceBatchResult(
 				directory,
 				deltas,
 				options?.floorOptions,
 			);
+			if (failed) return { processed: 0, bumps: 0 };
+			bumps = applied;
 		}
 
 		return {

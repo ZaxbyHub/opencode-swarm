@@ -62,7 +62,6 @@ describe('knowledge-query tool verification tests', () => {
 			enforceKnowledgeCap: async () => {},
 			sweepAgedEntries: async () => {},
 			sweepStaleTodos: async () => {},
-			bumpKnowledgeConfidenceBatch: async () => {},
 		}));
 	});
 

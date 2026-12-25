@@ -32,7 +32,6 @@ function setupMocks() {
 		enforceKnowledgeCap: async () => {},
 		sweepAgedEntries: async () => {},
 		sweepStaleTodos: async () => {},
-		bumpKnowledgeConfidenceBatch: async () => {},
 		transactFile: async <T>(
 			filePath: string,
 			read: (filePath: string) => Promise<T>,

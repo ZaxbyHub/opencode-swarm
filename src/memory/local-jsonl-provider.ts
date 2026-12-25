@@ -9,9 +9,12 @@ import {
 	writeFile,
 } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
 import { validateSwarmPath } from '../hooks/utils';
 import { warn } from '../utils';
+import {
+	assertLockHeld,
+	lockfile as lockfileImport,
+} from '../utils/safe-lockfile.js';
 import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from './config';
 import {
 	applyPatchToMemory,
@@ -88,6 +91,8 @@ type AuditOperation =
 	| 'compact'
 	| 'invalid_load';
 
+type LockRelease = () => Promise<void>;
+
 const lockfile = lockfileImport as unknown as {
 	lock: (
 		file: string,
@@ -96,7 +101,7 @@ const lockfile = lockfileImport as unknown as {
 			stale: number;
 			retries: { retries: number; minTimeout: number; maxTimeout: number };
 		},
-	) => Promise<() => Promise<void>>;
+	) => Promise<LockRelease>;
 };
 
 interface AuditEvent {
@@ -220,7 +225,7 @@ export class LocalJsonlMemoryProvider
 
 	async upsert(record: MemoryRecord): Promise<MemoryRecord> {
 		await this.initialize();
-		const next = await this.withOutcomeStoreLock(async () => {
+		const next = await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			const existing = this.memories.get(record.id);
 			if (existing?.metadata.deleted === true) {
@@ -273,7 +278,7 @@ export class LocalJsonlMemoryProvider
 					throw new MemoryValidationError('memory outcome limit exceeded');
 				}
 				for (const imported of importedEvents) {
-					await this.appendOutcomeEventUnlocked(imported, events);
+					await this.appendOutcomeEventUnlocked(release, imported, events);
 					if (!events.some((candidate) => candidate.id === imported.id)) {
 						events.push(imported);
 					}
@@ -311,7 +316,7 @@ export class LocalJsonlMemoryProvider
 		anchors: MemoryAnchor[] = [],
 	): Promise<MemoryRecord> {
 		await this.initialize();
-		const next = await this.withOutcomeStoreLock(async () => {
+		const next = await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			const persisted = this.memories.get(memoryId);
 			if (!persisted) {
@@ -352,6 +357,9 @@ export class LocalJsonlMemoryProvider
 				storedBase,
 				eventAlreadyCommitted ? events : [...events, nextEvent],
 			);
+			// A late base row would hide the generation, and with it the outcomes,
+			// that a new owner of the lock recorded.
+			assertLockHeld(release);
 			// Persist the generation-bearing base row once. On retry after a
 			// partial two-file failure, the refreshed base already carries the
 			// committed generation, so the repair touches only outcome-events.jsonl.
@@ -361,7 +369,7 @@ export class LocalJsonlMemoryProvider
 			) {
 				await this.appendMemoryUnlocked(storedBase);
 			}
-			await this.appendOutcomeEventUnlocked(nextEvent, events);
+			await this.appendOutcomeEventUnlocked(release, nextEvent, events);
 			if (!eventAlreadyCommitted) {
 				events.push(nextEvent);
 			}
@@ -379,13 +387,14 @@ export class LocalJsonlMemoryProvider
 
 	async delete(id: string, reason?: string): Promise<void> {
 		await this.initialize();
-		const changed = await this.withOutcomeStoreLock(async () => {
+		const changed = await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			const existing = this.memories.get(id);
 			if (!existing) return false;
 			if (this.config.hardDelete) {
 				this.memories.delete(id);
 				await this.rewriteMemoryFamilyUnlocked(
+					release,
 					Array.from(this.memories.values()),
 				);
 			} else {
@@ -729,9 +738,10 @@ export class LocalJsonlMemoryProvider
 
 	async compact(): Promise<void> {
 		await this.initialize();
-		await this.withOutcomeStoreLock(async () => {
+		await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			await this.rewriteMemoryFamilyUnlocked(
+				release,
 				Array.from(this.memories.values()),
 			);
 		});
@@ -743,7 +753,7 @@ export class LocalJsonlMemoryProvider
 		options: MemoryCompactOptions = {},
 	): Promise<MemoryCompactResult> {
 		await this.initialize();
-		const result = await this.withOutcomeStoreLock(async () => {
+		const result = await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			const now = options.now ? new Date(options.now) : new Date();
 			const kept: MemoryRecord[] = [];
@@ -765,7 +775,7 @@ export class LocalJsonlMemoryProvider
 			current.remaining = kept.length;
 			if (current.dryRun) return current;
 			this.memories = new Map(kept.map((memory) => [memory.id, memory]));
-			await this.rewriteMemoryFamilyUnlocked(kept);
+			await this.rewriteMemoryFamilyUnlocked(release, kept);
 			return current;
 		});
 		if (result.dryRun) return result;
@@ -796,7 +806,9 @@ export class LocalJsonlMemoryProvider
 		await appendJsonl(this.pathFor('audit'), event);
 	}
 
-	private async withOutcomeStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+	private async withOutcomeStoreLock<T>(
+		fn: (release: LockRelease) => Promise<T>,
+	): Promise<T> {
 		const storageDirectory = path.dirname(this.pathFor('memories'));
 		await mkdir(storageDirectory, { recursive: true });
 		const release = await lockfile.lock(storageDirectory, {
@@ -805,7 +817,7 @@ export class LocalJsonlMemoryProvider
 			retries: { retries: 20, minTimeout: 25, maxTimeout: 250 },
 		});
 		try {
-			return await fn();
+			return await fn(release);
 		} finally {
 			await release().catch(() => {});
 		}
@@ -889,13 +901,20 @@ export class LocalJsonlMemoryProvider
 				continue;
 			}
 			const prior = events.find((candidate) => candidate.id === event.id);
-			assertEventIdentityCompatible(prior, event);
+			try {
+				assertEventIdentityCompatible(prior, event);
+			} catch (error) {
+				throw new MemoryValidationError(
+					`${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(event.id)}. To repair the store, delete the later row with this id from ${path.basename(filePath)}`,
+				);
+			}
 			if (!prior) events.push(event);
 		}
 		return events;
 	}
 
 	private async appendOutcomeEventUnlocked(
+		release: LockRelease,
 		event: MemoryOutcomeEvent,
 		existing: readonly MemoryOutcomeEvent[],
 	): Promise<void> {
@@ -904,10 +923,14 @@ export class LocalJsonlMemoryProvider
 		if (same) return;
 		const filePath = this.pathFor('outcome-events');
 		await repairIncompleteJsonlTail(filePath);
-		await appendJsonl(filePath, event);
+		// `existing` was read under the lock. If a new owner used this id since
+		// then, a second row with other content makes every later read fail.
+		assertLockHeld(release);
+		await appendFile(filePath, `${JSON.stringify(event)}\n`, 'utf-8');
 	}
 
 	private async rewriteMemoryFamilyUnlocked(
+		release: LockRelease,
 		memories: readonly MemoryRecord[],
 	): Promise<void> {
 		const liveGenerations = new Set(
@@ -919,7 +942,9 @@ export class LocalJsonlMemoryProvider
 		const events = this.readOutcomeEventsSync().filter((event) =>
 			liveGenerations.has(`${event.memoryId}\0${event.generation}`),
 		);
+		assertLockHeld(release);
 		await writeJsonlAtomic(this.pathFor('outcome-events'), events);
+		assertLockHeld(release);
 		await writeJsonlAtomic(
 			this.pathFor('memories'),
 			memories.map(stripMaterializedOutcomes),

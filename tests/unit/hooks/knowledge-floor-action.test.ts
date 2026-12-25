@@ -1,5 +1,5 @@
 /**
- * Tests for the G2 (#1715) confidence-floor action in bumpKnowledgeConfidenceBatch.
+ * Tests for the G2 (#1715) confidence-floor action in bumpKnowledgeConfidenceBatchResult.
  *
  * Previously confidence feedback dead-ended at the floor with no consequence.
  * Now a floor-clamped entry with a net-negative outcome signal is demoted
@@ -23,7 +23,7 @@ import {
 	validateAndCommitTerminalBatch,
 } from '../../../src/hooks/knowledge-receipt-ledger.js';
 import {
-	bumpKnowledgeConfidenceBatch,
+	bumpKnowledgeConfidenceBatchResult,
 	resolveSwarmKnowledgePath,
 } from '../../../src/hooks/knowledge-store.js';
 
@@ -169,7 +169,7 @@ describe('G2 confidence-floor action (#1715)', () => {
 			{ type: 'violated', knowledge_id: id },
 		]);
 		// -0.1 delta clamps to floor 0.1
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: -0.1 }]);
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: -0.1 }]);
 		const entry = await readEntry(dir, id);
 		expect(entry?.confidence).toBe(0.1);
 		expect(entry?.confidence_floor_demoted).toBe(true);
@@ -183,7 +183,7 @@ describe('G2 confidence-floor action (#1715)', () => {
 			{ type: 'violated', knowledge_id: id },
 			{ type: 'violated', knowledge_id: id },
 		]);
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: -0.1 }]);
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: -0.1 }]);
 		const entry = await readEntry(dir, id);
 		expect(entry?.confidence).toBe(0.1);
 		expect(entry?.confidence_floor_demoted).toBeUndefined();
@@ -201,7 +201,7 @@ describe('G2 confidence-floor action (#1715)', () => {
 			{ type: 'applied', knowledge_id: id },
 			{ type: 'violated', knowledge_id: id },
 		]);
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: -0.1 }]);
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: -0.1 }]);
 		const entry = await readEntry(dir, id);
 		expect(entry?.confidence).toBe(0.1);
 		expect(entry?.confidence_floor_demoted).toBeUndefined();
@@ -226,7 +226,7 @@ describe('G2 confidence-floor action (#1715)', () => {
 		writeFileSync(fp, JSON.stringify(entries[0]) + '\n', 'utf-8');
 
 		// +0.4 boost → rises well above floor; no events → recovered branch fires
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: 0.4 }]);
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: 0.4 }]);
 		const entry = await readEntry(dir, id);
 		expect(entry?.confidence).toBeGreaterThan(0.1);
 		expect(entry?.confidence_floor_demoted).toBe(false);
@@ -241,7 +241,7 @@ describe('G2 confidence-floor action (#1715)', () => {
 			{ type: 'violated', knowledge_id: id },
 			{ type: 'violated', knowledge_id: id },
 		]);
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: -0.1 }], {
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: -0.1 }], {
 			floorAction: 'none',
 		});
 		const entry = await readEntry(dir, id);
@@ -258,9 +258,9 @@ describe('G2 confidence-floor action (#1715)', () => {
 			{ type: 'violated', knowledge_id: id },
 			{ type: 'violated', knowledge_id: id },
 		]);
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: -0.1 }]);
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: -0.1 }]);
 		// Second run with a no-op delta (0) — entry stays at floor, flag stays true
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: 0 }]);
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: 0 }]);
 		const entry = await readEntry(dir, id);
 		expect(entry?.confidence).toBe(0.1);
 		expect(entry?.confidence_floor_demoted).toBe(true);
@@ -277,7 +277,7 @@ describe('G2 confidence-floor action (#1715)', () => {
 			{ type: 'violated', knowledge_id: id },
 		]);
 		// -0.1 delta clamps to floor 0.1, triggering quarantine routing
-		await bumpKnowledgeConfidenceBatch(dir, [{ id, delta: -0.1 }], {
+		await bumpKnowledgeConfidenceBatchResult(dir, [{ id, delta: -0.1 }], {
 			floorAction: 'quarantine',
 		});
 

@@ -97,7 +97,7 @@ export const SWARM_TEMP_GRAMMARS: readonly SwarmTempGrammar[] = [
 		producers: [
 			'src/commands/handoff.ts (pre-#2035; site=handoff.md; migrated-to=src/commands/handoff.ts:handleHandoffCommand)',
 			'src/commands/handoff.ts (pre-#2035; site=handoff-prompt.md; migrated-to=src/commands/handoff.ts:handleHandoffCommand)',
-			'src/memory/local-jsonl-provider.ts:1288',
+			'src/memory/local-jsonl-provider.ts:1313',
 			'src/config/bundled-skills.ts:412',
 		],
 	},
