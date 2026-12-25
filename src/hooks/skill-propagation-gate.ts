@@ -28,8 +28,8 @@ import {
 	verifyPromotedExternalSkillSync,
 	withPromotionRecordIndex,
 } from '../services/external-skill-identity.js';
+import { atomicWriteSwarmFileSync } from '../utils/atomic-write.js';
 import { criticalWarn, warn } from '../utils/logger.js';
-import { invalidateCachedArtifact } from '../utils/swarm-artifact-cache.js';
 import { refreshGeneratedContextSection } from './context-generated-sections.js';
 import type { MessageWithParts } from './knowledge-types.js';
 import {
@@ -291,10 +291,9 @@ export const _internals: {
 	statSync: typeof fs.statSync;
 	lstatSync: typeof fs.lstatSync;
 	realpathSync: typeof fs.realpathSync;
-	mkdirSync: typeof fs.mkdirSync;
 	appendFileSync: typeof fs.appendFileSync;
 	readFileSync: typeof fs.readFileSync;
-	writeFileSync: typeof fs.writeFileSync;
+	atomicWriteSwarmFileSync: typeof atomicWriteSwarmFileSync;
 	skillPropagationGateBefore: typeof skillPropagationGateBefore;
 	skillPropagationTransformScan: typeof skillPropagationTransformScan;
 	SKILL_CAPABLE_AGENTS: Set<string>;
@@ -320,10 +319,9 @@ export const _internals: {
 	statSync: fs.statSync.bind(fs),
 	lstatSync: fs.lstatSync.bind(fs),
 	realpathSync: fs.realpathSync.bind(fs),
-	mkdirSync: fs.mkdirSync.bind(fs),
 	appendFileSync: fs.appendFileSync.bind(fs),
 	readFileSync: fs.readFileSync.bind(fs),
-	writeFileSync: fs.writeFileSync.bind(fs),
+	atomicWriteSwarmFileSync,
 	// Function references assigned after declaration (see end of file)
 	skillPropagationGateBefore:
 		null as unknown as typeof skillPropagationGateBefore,
@@ -1004,6 +1002,100 @@ export function extractTaskIdFromPrompt(
 // Before-tool hook
 // ============================================================================
 
+class SkillContextConflict extends Error {}
+
+function sameSkillContextIdentity(
+	a: fs.Stats | null,
+	b: fs.Stats | null,
+): boolean {
+	if (a === null || b === null) return a === b;
+	return (
+		a.dev === b.dev &&
+		a.ino === b.ino &&
+		a.size === b.size &&
+		a.mtimeMs === b.mtimeMs &&
+		a.ctimeMs === b.ctimeMs &&
+		a.mode === b.mode &&
+		a.uid === b.uid &&
+		a.gid === b.gid
+	);
+}
+
+/**
+ * Re-render only our section when another context writer wins publication.
+ * An existing empty file may be an editor's in-progress save. Leave it in place
+ * so the editor can finish writing through its open file handle.
+ */
+function refreshSkillContext(directory: string, formattedIndex: string): void {
+	const contextPath = path.join(directory, '.swarm', 'context.md');
+	// Remember presence across retries so a deleted file stays deleted.
+	let observedPresent = false;
+	const statContext = (): fs.Stats | null => {
+		let stat: fs.Stats;
+		try {
+			stat = _internals.lstatSync(contextPath);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
+			if (observedPresent)
+				throw new Error('context.md was deleted during refresh');
+			return null;
+		}
+		if (!stat.isFile()) throw new Error('context.md is not a regular file');
+		observedPresent = true;
+		if (stat.size === 0) throw new Error('context.md is empty');
+		return stat;
+	};
+	const readSnapshot = (): { content: string; stat: fs.Stats | null } => {
+		const before = statContext();
+		const content = before ? _internals.readFileSync(contextPath, 'utf-8') : '';
+		const after = statContext();
+		if (!sameSkillContextIdentity(before, after)) {
+			throw new SkillContextConflict('context.md changed during read');
+		}
+		return { content, stat: after };
+	};
+	// One initial attempt plus two conflict retries. Other failures skip this
+	// optional refresh and are caught by the hook's existing fail-open warning.
+	for (let attempt = 0; attempt <= 2; attempt++) {
+		try {
+			const snapshot = readSnapshot();
+			if (snapshot.stat) {
+				// Rename can replace a read-only POSIX file when its directory
+				// is writable. Windows exposes the read-only flag in stat.mode.
+				if (process.platform === 'win32') {
+					if ((snapshot.stat.mode & 0o200) === 0)
+						throw new Error('context.md is read-only');
+				} else {
+					fs.accessSync(contextPath, fs.constants.W_OK);
+				}
+			}
+			const updated = refreshGeneratedContextSection(
+				snapshot.content,
+				'skills',
+				formattedIndex,
+			);
+			_internals.atomicWriteSwarmFileSync(contextPath, updated, {
+				posixMetadata: snapshot.stat ?? undefined,
+				validateBeforeRename: () => {
+					// Repeated for transient rename retries too. An external writer
+					// can still race the final synchronous check-to-rename interval.
+					const latest = readSnapshot();
+					if (
+						latest.content !== snapshot.content ||
+						!sameSkillContextIdentity(latest.stat, snapshot.stat)
+					) {
+						throw new SkillContextConflict('context.md changed before rename');
+					}
+				},
+			});
+			return;
+		} catch (error) {
+			if (!(error instanceof SkillContextConflict) || attempt === 2)
+				throw error;
+		}
+	}
+}
+
 /**
  * Pre-tool gate. When the architect delegates via Task tool to a skill-capable
  * agent and the SKILLS field is missing or 'none' while skills exist in the
@@ -1300,25 +1392,7 @@ export async function skillPropagationGateBefore(
 				metadataBySkillPath,
 			);
 			if (formattedIndex.length > 0) {
-				const contextPath = path.join(directory, '.swarm', 'context.md');
-				let existingContent = '';
-				if (_internals.existsSync(contextPath)) {
-					existingContent = _internals.readFileSync(contextPath, 'utf-8');
-				}
-
-				const updatedContent = refreshGeneratedContextSection(
-					existingContent,
-					'skills',
-					formattedIndex,
-				);
-
-				// Ensure .swarm/ directory exists
-				const swarmDir = path.dirname(contextPath);
-				if (!_internals.existsSync(swarmDir)) {
-					_internals.mkdirSync(swarmDir, { recursive: true }); // drift-test:exempt — context.md is in PRESERVED_SWARM_PATHS, variable resolution prevents static match
-				}
-				_internals.writeFileSync(contextPath, updatedContent, 'utf-8'); // drift-test:exempt
-				invalidateCachedArtifact(contextPath);
+				refreshSkillContext(directory, formattedIndex);
 			}
 		} catch (err) {
 			warn(
