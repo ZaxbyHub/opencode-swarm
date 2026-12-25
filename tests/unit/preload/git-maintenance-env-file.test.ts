@@ -11,15 +11,15 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '../../..');
-const BUN_COMPAT = pathToFileURL(
-	path.join(REPO_ROOT, 'src/utils/bun-compat.ts'),
-).href;
+const THIS_FILE = './tests/unit/preload/git-maintenance-env-file.test.ts';
+const LOAD_TEST = 'bun test loads it, or keeps the config of the caller';
+/** Set for the nested `bun test`, which starts without any GIT_CONFIG_*. */
+const NESTED_RUN = 'SWARM_ENV_FILE_NESTED_RUN';
 const AUTO_MAINTENANCE = /run_command:.*maintenance run --auto/;
 const COMMIT = [
 	...['-c', 'user.name=T', '-c', 'user.email=t@example.com'],
@@ -73,8 +73,8 @@ function inTestProcess(
 	const { env: _, ...git } = bounded();
 	const script = `
 const { spawnSync, execFileSync, execSync } = require('node:child_process');
-const { bunSpawnSync } = await import(${JSON.stringify(BUN_COMPAT)});
 const git = ${JSON.stringify(git)};
+const bunGit = { cwd: git.cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: git.timeout, maxBuffer: git.maxBuffer };
 console.log(JSON.stringify(${expression}));`;
 	const result = spawnSync(process.execPath, ['-e', script], {
 		...bounded(),
@@ -87,9 +87,33 @@ console.log(JSON.stringify(${expression}));`;
 }
 
 describe('.env.test turns git auto-maintenance off', () => {
-	test('bun test loads it, or keeps the config of the caller', () => {
-		expect(process.env.GIT_CONFIG_COUNT).toBeDefined();
-	});
+	test(LOAD_TEST, () => {
+		if (process.env[NESTED_RUN]) {
+			expect({
+				count: process.env.GIT_CONFIG_COUNT,
+				key: process.env.GIT_CONFIG_KEY_0,
+				value: process.env.GIT_CONFIG_VALUE_0,
+			}).toEqual({ count: '1', key: 'maintenance.auto', value: 'false' });
+			return;
+		}
+		// This process may hold the config of the caller, so only its presence
+		// is checked here. The values are checked in a nested `bun test`.
+		expect(Number(process.env.GIT_CONFIG_COUNT)).toBeGreaterThan(0);
+		const { NODE_ENV: _, ...env } = cleanEnv;
+		const nested = spawnSync(
+			process.execPath,
+			['test', THIS_FILE, '-t', LOAD_TEST],
+			{
+				...bounded(),
+				cwd: REPO_ROOT,
+				env: { ...env, [NESTED_RUN]: '1' },
+				timeout: 60_000,
+			},
+		);
+		expect(nested.status, nested.stderr).toBe(0);
+		// A filter that matches nothing must not pass.
+		expect(nested.stderr).toMatch(/\b1 pass\b/);
+	}, 90_000);
 
 	test('a commit starts no auto-maintenance, but does without the setting', () => {
 		const commit = inTestProcess(
@@ -112,15 +136,15 @@ describe('.env.test turns git auto-maintenance off', () => {
 	spawnSync: spawnSync('git', ${read}, git).stdout.trim(),
 	execFileSync: execFileSync('git', ${read}, git).trim(),
 	execSync: execSync('git ${READ.join(' ')}', git).trim(),
-	bunSpawnSync: bunSpawnSync(['git', ...${read}], {
-		cwd: git.cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: git.timeout,
-	}).stdout.toString().trim(),
+	bunSpawnSync: Bun.spawnSync(['git', ...${read}], bunGit).stdout.toString().trim(),
+	bunSpawn: (await new Response(Bun.spawn(['git', ...${read}], bunGit).stdout).text()).trim(),
 }`),
 		).toEqual({
 			spawnSync: 'false',
 			execFileSync: 'false',
 			execSync: 'false',
 			bunSpawnSync: 'false',
+			bunSpawn: 'false',
 		});
 	});
 

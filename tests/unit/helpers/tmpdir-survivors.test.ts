@@ -78,7 +78,9 @@ test('does not follow a link', () => {
 		fs.symlinkSync(target, link, 'junction');
 		expect(survivors()).toBe('(entries left: 1; link)');
 	} finally {
-		fs.unlinkSync(link);
+		// lstat, not existsSync: existsSync follows the link. The guard keeps a
+		// failed setup from replacing its own error and leaking `target`.
+		if (fs.lstatSync(link, { throwIfNoEntry: false })) fs.unlinkSync(link);
 		real.removeTree(target);
 	}
 });
