@@ -979,6 +979,9 @@ jobs:
             report_path=".swarm/repository-validation/unit-shard-${SHARD}-${item_index}.json"
             ((item_index+=1))
             exit_code=0
+            # Named before each attempt: the output goes to a file, so a cell
+            # that hangs would otherwise not say where.
+            echo "Running: $f"
             # No --coverage here: per-file coverage is overwritten each invocation
             # and never aggregated. The coverage gate (the dedicated coverage job)
             # owns the full-suite measurement; instrumenting every sharded test
@@ -995,6 +998,7 @@ jobs:
             while [ $exit_code -ne 0 ] && [ $retry_num -lt $max_retries ]; do
               let retry_num+=1
               echo "::warning file=$f::Attempt $retry_num failed, retrying ($retry_num/$max_retries): $f"
+              echo "Running (retry $retry_num/$max_retries): $f"
               exit_code=0
               bun scripts/ci/repository-validation.ts --surface unit --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
               if [ $exit_code -eq 0 ]; then
