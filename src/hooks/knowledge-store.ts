@@ -1329,6 +1329,34 @@ const CONFIDENCE_FLOOR = 0.1;
 /** Confidence ceiling (maximum possible value). */
 const CONFIDENCE_CEILING = 1.0;
 
+/** A single confidence adjustment request. */
+export interface KnowledgeConfidenceDelta {
+	id: string;
+	delta: number;
+	receipt_events?: Array<{
+		event_id: string;
+		timestamp: string;
+		outcome: 'applied' | 'violated' | 'ignored';
+	}>;
+}
+
+/**
+ * Discriminated result of a batch confidence bump (issue #2038, BLK-4).
+ *
+ * `applied` is `0` both for "no matching knowledge IDs" (permanent — the ids
+ * are archived, deleted, or mistyped) and for "threw / lock failed"
+ * (transient — contention or I/O). A single counter cannot decide
+ * dequeue-vs-retain for the skill-usage pending queue: dequeuing on the
+ * transient case silently drops feedback, retaining on the permanent case
+ * creates an unbounded exempt set. `failed` separates them.
+ */
+export interface BumpKnowledgeConfidenceResult {
+	/** Number of knowledge entries actually touched. */
+	applied: number;
+	/** True when the batch threw, or its lock could not be acquired or was lost. */
+	failed: boolean;
+}
+
 /**
  * Batch-update confidence scores on knowledge entries identified by their UUIDs.
  *
@@ -1344,52 +1372,6 @@ const CONFIDENCE_CEILING = 1.0;
  *
  * @param directory - Project root directory (used to resolve `.swarm/knowledge.jsonl`).
  * @param deltas    - Array of {id, delta} tuples. Delta may be positive (boost) or negative (decay).
- */
-export async function bumpKnowledgeConfidenceBatch(
-	directory: string,
-	deltas: KnowledgeConfidenceDelta[],
-	options?: ConfidenceFloorOptions,
-): Promise<number> {
-	const { applied } = await bumpKnowledgeConfidenceBatchResult(
-		directory,
-		deltas,
-		options,
-	);
-	return applied;
-}
-
-/** A single confidence adjustment request. */
-export interface KnowledgeConfidenceDelta {
-	id: string;
-	delta: number;
-	receipt_events?: Array<{
-		event_id: string;
-		timestamp: string;
-		outcome: 'applied' | 'violated' | 'ignored';
-	}>;
-}
-
-/**
- * Discriminated result of a batch confidence bump (issue #2038, BLK-4).
- *
- * `bumpKnowledgeConfidenceBatch` returns `0` both for "no matching knowledge
- * IDs" (permanent — the ids are archived, deleted, or mistyped) and for
- * "threw / lock failed" (transient — contention or I/O). A single counter
- * cannot decide dequeue-vs-retain for the skill-usage pending queue: dequeuing
- * on the transient case silently drops feedback, retaining on the permanent
- * case creates an unbounded exempt set. `failed` separates them.
- */
-export interface BumpKnowledgeConfidenceResult {
-	/** Number of knowledge entries actually touched. */
-	applied: number;
-	/** True when the batch threw, or its lock could not be acquired or was lost. */
-	failed: boolean;
-}
-
-/**
- * Additive variant of {@link bumpKnowledgeConfidenceBatch} that distinguishes
- * "applied nothing" from "failed to run". Existing consumers are unchanged;
- * `bumpKnowledgeConfidenceBatch` is a thin wrapper over this function.
  */
 export async function bumpKnowledgeConfidenceBatchResult(
 	directory: string,
@@ -1457,7 +1439,7 @@ export async function bumpKnowledgeConfidenceBatchResult(
 		return { applied: touchedSwarm.length + touchedHive.length, failed: false };
 	} catch (err) {
 		logger.log(
-			'[knowledge-store] bumpKnowledgeConfidenceBatch failed (fail-open):',
+			'[knowledge-store] bumpKnowledgeConfidenceBatchResult failed (fail-open):',
 			err instanceof Error ? err.message : String(err),
 		);
 		return { applied: 0, failed: true };
@@ -1644,7 +1626,7 @@ async function applyConfidenceFloorAction(
 	}
 }
 
-/** Options for the G2 confidence-floor action in bumpKnowledgeConfidenceBatch. */
+/** Options for the G2 confidence-floor action in bumpKnowledgeConfidenceBatchResult. */
 export interface ConfidenceFloorOptions {
 	/** Action when a just-bumped entry sits at the confidence floor with a
 	 * net-negative outcome signal. `'none'` preserves the legacy dead-end
@@ -1816,7 +1798,6 @@ export const _internals: {
 	computeOutcomeSignal: typeof computeOutcomeSignal;
 	selectKnowledgeCapSurvivors: typeof selectKnowledgeCapSurvivors;
 	inferTags: typeof inferTags;
-	bumpKnowledgeConfidenceBatch: typeof bumpKnowledgeConfidenceBatch;
 	getArchivedKnowledgeIds: typeof getArchivedKnowledgeIds;
 } = {
 	getPlatformConfigDir,
@@ -1843,6 +1824,5 @@ export const _internals: {
 	computeOutcomeSignal,
 	selectKnowledgeCapSurvivors,
 	inferTags,
-	bumpKnowledgeConfidenceBatch,
 	getArchivedKnowledgeIds,
 };

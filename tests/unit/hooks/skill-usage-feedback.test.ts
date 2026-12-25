@@ -1,6 +1,6 @@
 /**
  * Unit tests for skill-usage feedback bridge functions:
- * - bumpKnowledgeConfidenceBatch (knowledge-store.ts)
+ * - bumpKnowledgeConfidenceBatchResult (knowledge-store.ts)
  * - resolveSourceKnowledgeIds (skill-usage-log.ts)
  * - applySkillUsageFeedback (skill-usage-log.ts)
  *
@@ -13,7 +13,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import {
-	bumpKnowledgeConfidenceBatch,
+	bumpKnowledgeConfidenceBatchResult,
 	_internals as ks_internals,
 	resolveSwarmKnowledgePath,
 } from '../../../src/hooks/knowledge-store.js';
@@ -91,10 +91,10 @@ function makeEntry(
 }
 
 // =============================================================================
-// bumpKnowledgeConfidenceBatch tests
+// bumpKnowledgeConfidenceBatchResult tests
 // =============================================================================
 
-describe('bumpKnowledgeConfidenceBatch', () => {
+describe('bumpKnowledgeConfidenceBatchResult', () => {
 	let tempDir: string;
 
 	beforeEach(() => {
@@ -115,7 +115,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 			},
 		]);
 
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-001', delta: 0.05 },
 		]);
 
@@ -129,7 +129,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 			{ id: 'uuid-cap', lesson: 'high confidence entry', confidence: 0.98 },
 		]);
 
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-cap', delta: 0.05 },
 		]);
 
@@ -143,7 +143,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 			{ id: 'uuid-floor', lesson: 'low confidence entry', confidence: 0.15 },
 		]);
 
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-floor', delta: -0.1 },
 		]);
 
@@ -158,7 +158,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 		]);
 
 		// delta for a non-existent entry — should not throw
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-present', delta: 0.05 },
 			{ id: 'uuid-missing', delta: 0.05 },
 		]);
@@ -179,7 +179,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 			},
 		]);
 
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-ts', delta: 0.05 },
 		]);
 
@@ -194,7 +194,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 			{ id: 'uuid-unchanged', lesson: 'should not change', confidence: 0.7 },
 		]);
 
-		await bumpKnowledgeConfidenceBatch(tempDir, []);
+		await bumpKnowledgeConfidenceBatchResult(tempDir, []);
 
 		const entries = readSwarmKnowledge(tempDir);
 		expect(entries).toHaveLength(1);
@@ -208,7 +208,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 			{ id: 'uuid-c', lesson: 'entry c', confidence: 0.8 },
 		]);
 
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-a', delta: 0.05 },
 			{ id: 'uuid-b', delta: 0.1 },
 			{ id: 'uuid-c', delta: -0.2 },
@@ -227,7 +227,7 @@ describe('bumpKnowledgeConfidenceBatch', () => {
 		]);
 
 		// The implementation merges deltas for the same ID
-		await bumpKnowledgeConfidenceBatch(tempDir, [
+		await bumpKnowledgeConfidenceBatchResult(tempDir, [
 			{ id: 'uuid-dup', delta: 0.02 },
 			{ id: 'uuid-dup', delta: 0.03 },
 		]);
@@ -503,7 +503,7 @@ describe('applySkillUsageFeedback', () => {
 		expect(result.processed).toBe(1);
 		expect(result.bumps).toBe(1);
 
-		// Verify bumpKnowledgeConfidenceBatch was called (via knowledge file)
+		// Verify bumpKnowledgeConfidenceBatchResult was called (via knowledge file)
 		const entries = readSwarmKnowledge(tempDir);
 		expect(entries).toHaveLength(1);
 		expect(entries[0]!.confidence).toBeCloseTo(0.55); // 0.5 + 0.05

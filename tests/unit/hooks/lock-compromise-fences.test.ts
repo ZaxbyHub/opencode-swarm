@@ -5,7 +5,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import properLockfile from 'proper-lockfile';
 import {
 	_internals as hiveInternals,
 	transactHiveStore,
@@ -45,6 +44,7 @@ import {
 	todayKey,
 } from '../../../src/services/skill-improver-quota';
 import { redirectHiveHome } from '../../helpers/hive-home';
+import { withLosableLocks } from '../../helpers/losable-locks';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 import { collectUncaughtErrors } from '../../helpers/uncaught-errors';
 
@@ -94,30 +94,6 @@ function seed(file: string, ...rows: unknown[]): string {
 const lineCount = (file: string): number =>
 	fs.readFileSync(file, 'utf-8').trimEnd().split('\n').length;
 
-/** Every lock is granted; `lose()` then reports it lost, as the timer would. */
-async function withLosableLocks(
-	run: (lose: () => void) => Promise<void>,
-	losesAtOnce: (target: string) => boolean = () => true,
-): Promise<void> {
-	const reports: Array<() => void> = [];
-	const lose = (): void => {
-		for (const report of reports) report();
-	};
-	const lock = spyOn(properLockfile, 'lock').mockImplementation(
-		async (target, options) => {
-			reports.push(() => options?.onCompromised?.(new Error('taken over')));
-			if (losesAtOnce(target)) lose();
-			return async () => {};
-		},
-	);
-	try {
-		await run(lose);
-		expect(reports.length).toBeGreaterThan(0);
-	} finally {
-		lock.mockRestore();
-	}
-}
-
 describe('a real lock directory that disappears during a transaction', () => {
 	test('gives no uncaught error, a warning, and no write', async () => {
 		const uncaught = collectUncaughtErrors();
@@ -152,6 +128,15 @@ describe('a real lock directory that disappears during a transaction', () => {
 
 type Prepared = { file: string; run: () => Promise<unknown> };
 
+const filesBelow = (directory: string): Record<string, string> =>
+	Object.fromEntries(
+		fs
+			.readdirSync(directory, { recursive: true, encoding: 'utf-8' })
+			.map((name) => path.join(directory, name))
+			.filter((file) => fs.statSync(file).isFile())
+			.map((file) => [file, fs.readFileSync(file, 'utf-8')]),
+	);
+
 const knowledge = (): string => path.join(swarmDir, 'knowledge.jsonl');
 
 const rejecting: Array<[string, () => Prepared]> = [
@@ -171,14 +156,17 @@ const rejecting: Array<[string, () => Prepared]> = [
 	],
 	[
 		'restoreEntry',
-		() => ({
-			file: seed(path.join(swarmDir, 'knowledge-quarantined.jsonl'), {
-				...ENTRY,
-				status: 'quarantined',
-				original_status: 'candidate',
-			}),
-			run: () => restoreEntry(root, ENTRY.id),
-		}),
+		() => {
+			seed(path.join(swarmDir, 'knowledge-rejected.jsonl'), { id: ENTRY.id });
+			return {
+				file: seed(path.join(swarmDir, 'knowledge-quarantined.jsonl'), {
+					...ENTRY,
+					status: 'quarantined',
+					original_status: 'candidate',
+				}),
+				run: () => restoreEntry(root, ENTRY.id),
+			};
+		},
 	],
 	[
 		'unarchiveEntry',
@@ -225,31 +213,34 @@ const rejecting: Array<[string, () => Prepared]> = [
 			};
 		},
 	],
-	...[reserveQuota, releaseQuota].map((change): [string, () => Prepared] => [
-		change.name,
-		() => {
-			const now = new Date(0);
-			return {
-				file: seed(resolveQuotaPath(root), {
-					date: todayKey('utc', now),
-					calls_used: 3,
-					max_calls: 10,
-					window: 'utc',
-				}),
-				run: () =>
-					change(root, { nCalls: 1, maxCalls: 10, window: 'utc', now }),
-			};
-		},
-	]),
+	...[reserveQuota, releaseQuota].flatMap((change) =>
+		['today', 'on a new day'].map((day): [string, () => Prepared] => [
+			`${change.name} ${day}`,
+			() => {
+				const now = new Date(0);
+				return {
+					file: seed(resolveQuotaPath(root), {
+						date: day === 'today' ? todayKey('utc', now) : '1969-12-31',
+						calls_used: 3,
+						max_calls: 10,
+						window: 'utc',
+					}),
+					run: () =>
+						change(root, { nCalls: 1, maxCalls: 10, window: 'utc', now }),
+				};
+			},
+		]),
+	),
 ];
 
 describe('no store is replaced after the lock is lost', () => {
 	test.each(rejecting)('%s rejects', async (_name, prepare) => {
 		await withLosableLocks(async () => {
 			const { file, run } = prepare();
-			const before = fs.readFileSync(file, 'utf-8');
+			const before = filesBelow(root);
+			expect(before[file]).toBeDefined();
 			await expect(run()).rejects.toMatchObject(LOST);
-			expect(fs.readFileSync(file, 'utf-8')).toBe(before);
+			expect(filesBelow(root)).toEqual(before);
 		});
 	});
 

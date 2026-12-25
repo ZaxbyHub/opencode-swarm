@@ -134,6 +134,15 @@ export async function getQuotaState(
 	directory: string,
 	opts: QuotaCheckOptions,
 ): Promise<QuotaState> {
+	return readOrRollOver(directory, opts, null);
+}
+
+/** `release` is the lock of the caller, or null when the caller has none. */
+async function readOrRollOver(
+	directory: string,
+	opts: QuotaCheckOptions,
+	release: (() => Promise<void>) | null,
+): Promise<QuotaState> {
 	const filePath = resolveQuotaPath(directory, opts.scope);
 	const today = todayKey(opts.window, opts.now);
 	const existing = await readState(filePath);
@@ -145,6 +154,7 @@ export async function getQuotaState(
 			window: opts.window,
 		};
 		// Persist on rollover so subsequent reads are stable.
+		assertLockHeld(release);
 		await writeState(filePath, fresh);
 		return fresh;
 	}
@@ -167,7 +177,7 @@ export async function reserveQuota(
 	let release: (() => Promise<void>) | null = null;
 	try {
 		release = await acquireLock(path.dirname(filePath));
-		const state = await getQuotaState(directory, opts);
+		const state = await readOrRollOver(directory, opts, release);
 		if (state.calls_used + opts.nCalls > opts.maxCalls) {
 			return {
 				allowed: false,
@@ -210,7 +220,7 @@ export async function releaseQuota(
 	let release: (() => Promise<void>) | null = null;
 	try {
 		release = await acquireLock(path.dirname(filePath));
-		const state = await getQuotaState(directory, opts);
+		const state = await readOrRollOver(directory, opts, release);
 		const next: QuotaState = {
 			...state,
 			calls_used: Math.max(0, state.calls_used - opts.nCalls),

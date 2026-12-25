@@ -2850,7 +2850,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/hooks/knowledge-validator.ts'],
 		writerCitations: [
-			'src/hooks/knowledge-validator.ts:881 quarantineEntry (cap 100, lock, atomic store rewrite + sidecar append) / :788 appendUnactionable (cap 200, Jaccard dedupe) / :1046 restoreEntry / :1199 unarchiveEntry',
+			'src/hooks/knowledge-validator.ts:881 quarantineEntry (cap 100, lock, atomic store rewrite + sidecar append) / :788 appendUnactionable (cap 200, Jaccard dedupe) / :1048 restoreEntry / :1203 unarchiveEntry',
 			'rejected + rewrites written via knowledge-store.ts:1059 (cap 20) / :373 (MAX_REWRITE_HISTORY 2000)',
 		],
 		readerCitations: ['readKnowledge delegates (knowledge-store.ts:292-357); curator-postmortem reads unactionable ≤1000 (curator-postmortem.ts:43,1213)'],
@@ -2860,7 +2860,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writeLimits: {
 			bound: 'rejected FIFO 20 (default); quarantined FIFO 100; unactionable FIFO 200 (deduped); rewrites FIFO 2000',
 			scope: 'global',
-			citation: 'src/hooks/knowledge-store.ts:1062,378; src/hooks/knowledge-validator.ts:810,1010-1018',
+			citation: 'src/hooks/knowledge-store.ts:1062,378; src/hooks/knowledge-validator.ts:810,1024-1035',
 		},
 		readBound: { pattern: 'full-file', bound: '≤ cap per list (20/100/200/2000)', sync: true, citation: 'citations above' },
 		lockModel: 'directory proper-lockfile (retries 5, stale 5000) — same knowledge lock domain',
@@ -2873,7 +2873,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'restore/unarchive paths return quarantined/archived entries',
 		healthSignal: 'n/a',
 		owner: 'this-gate',
-		disposition: { kind: 'not-a-defect', proof: 'Every list has a hard FIFO cap (20/100/200/2000) enforced under the knowledge lock (knowledge-store.ts:1062,378; knowledge-validator.ts:810,1010-1018).' },
+		disposition: { kind: 'not-a-defect', proof: 'Every list has a hard FIFO cap (20/100/200/2000) enforced under the knowledge lock (knowledge-store.ts:1062,378; knowledge-validator.ts:810,1024-1035).' },
 	},
 	{
 		id: 'knowledge-retractions',
