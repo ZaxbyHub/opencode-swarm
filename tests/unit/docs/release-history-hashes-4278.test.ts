@@ -17,7 +17,7 @@ const manifestNames = readdirSync(MANIFESTS).filter((name) =>
 );
 
 describe('committed release history copies', () => {
-	test('the check reads the whole manifest folder', () => {
+	test('floor: more than 400 manifests are read', () => {
 		expect(manifestNames.length).toBeGreaterThan(400);
 	});
 

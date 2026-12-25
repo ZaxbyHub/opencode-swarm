@@ -91,6 +91,10 @@ const LEADING_FORMS: Array<[string, string]> = [
 	['BOM then blank lines', `${BOM}\n\n## Alpha\n\nBody.`],
 	['BOM then frontmatter', `${BOM}---\nissue: 1\n---\n\n## Alpha`],
 	['blank line then frontmatter', '\n---\nissue: 1\n---\n\n## Alpha'],
+	[
+		'frontmatter then an indented first line',
+		'---\nissue: 1\n---\n\n    indented\n\nBody.',
+	],
 	['BOM plus literal marker', `${BOM}\n## Alpha ${MARKER_START} end`],
 ];
 

@@ -230,6 +230,7 @@ describe('issue #4278 — a fragment with a real BEL byte', () => {
 	const positions: Array<[string, Fragment[]]> = [
 		['first position', [a(bell), b('Plain.')]],
 		['inner position', [a('Plain.'), b(bell)]],
+		['with a literal marker', [a(`${bell} ${START}`), b('Plain.')]],
 	];
 
 	test.each(positions)('published verbatim resolves: %s', async (_n, files) => {

@@ -149,6 +149,7 @@ function publishedFragmentForms(content) {
 export const MAX_PROVENANCE_PARTS = 256;
 export const MAX_PROVENANCE_SEGMENTATIONS = 2;
 export const MAX_PROVENANCE_WORK = 100_000;
+const MAX_LOGGED_FRAGMENT_PATHS = 10;
 
 /**
  * Segment the separator-split published parts back onto workspace entries
@@ -170,6 +171,18 @@ export const MAX_PROVENANCE_WORK = 100_000;
  */
 export function matchPartsToEntries(parts, available) {
 	if (!Array.isArray(parts) || parts.length === 0) return [];
+	const solutions = searchSegmentations(parts, available);
+	return solutions.length === 1
+		? solutions[0].map((placement) => placement.entry)
+		: null;
+}
+
+/**
+ * The search behind `matchPartsToEntries`. It stops at the second complete
+ * segmentation, so the result holds none, one or two of them. Each one lists
+ * its entries in published order with the payload span that they explain.
+ */
+function searchSegmentations(parts, available) {
 	if (parts.length > MAX_PROVENANCE_PARTS) {
 		throw new Error('incomplete release provenance: parts cap exceeded');
 	}
@@ -230,7 +243,7 @@ export function matchPartsToEntries(parts, available) {
 			// completes, keeping every non-unique outcome fail-closed.
 			for (const match of matches) {
 				used.add(match.filePath);
-				chosen.push(match);
+				chosen.push({ entry: match, start, end });
 				const exhaustive = consider(end + FRAGMENT_SEPARATOR.length);
 				used.delete(match.filePath);
 				chosen.pop();
@@ -239,9 +252,32 @@ export function matchPartsToEntries(parts, available) {
 		}
 		return true;
 	};
-	const exhaustive = consider(0);
-	if (!exhaustive || solutions.length !== 1) return null;
-	return solutions[0];
+	consider(0);
+	return solutions;
+}
+
+/**
+ * Paths of the entries that two segmentations place differently. The span is
+ * part of the comparison, so two published files with equal text, which only
+ * swap places, are named too.
+ */
+function competingFragmentPaths([left, right]) {
+	const missingFrom = (solution, other) =>
+		solution.filter(
+			(a) =>
+				!other.some(
+					(b) =>
+						b.entry === a.entry && b.start === a.start && b.end === a.end,
+				),
+		);
+	const competing = [...missingFrom(left, right), ...missingFrom(right, left)];
+	return [...new Set(competing.map(({ entry }) => entry.filePath))].sort();
+}
+
+function formatFragmentPaths(paths) {
+	const shown = paths.slice(0, MAX_LOGGED_FRAGMENT_PATHS).join(', ');
+	const hidden = paths.length - MAX_LOGGED_FRAGMENT_PATHS;
+	return hidden > 0 ? `${shown} and ${hidden} more` : shown;
 }
 
 function publishedBlockMatchesEntries(releaseBody, entries) {
@@ -280,7 +316,6 @@ export function reconstructPublishedBlockFromWorkspace(
 	const {
 		listFragments = listPendingFragmentState,
 		readFragment = readFragmentFromWorkspace,
-		knownEntries = [],
 	} = options;
 	const pending = listFragments(repoRoot).filter((item) => item.regular);
 	if (pending.length > MAX_PENDING_FRAGMENT_SCAN) {
@@ -306,21 +341,22 @@ export function reconstructPublishedBlockFromWorkspace(
 			throw error;
 		}
 	});
-	// In production this adds nothing: the listing and the reader use the same
-	// directory. It keeps a marker match valid for a caller that injects a
-	// reader without a listing.
-	const listed = new Set(available.map((entry) => entry.filePath));
-	available.push(...knownEntries.filter((entry) => !listed.has(entry.filePath)));
-	const segmented = matchPartsToEntries(
+	const solutions = searchSegmentations(
 		payload.split(FRAGMENT_SEPARATOR),
 		available,
 	);
-	if (!segmented) {
+	if (solutions.length === 0) {
 		throw new Error(
-			'incomplete release provenance: published fragment has no unique exact segmentation of workspace fragments',
+			'incomplete release provenance: published block has no exact segmentation of workspace fragments',
 		);
 	}
-	const selected = segmented.map((entry, order) => ({
+	if (solutions.length > 1) {
+		throw new Error(
+			'incomplete release provenance: published block has no unique exact segmentation of workspace fragments, because these pending files compete for the same text: ' +
+				formatFragmentPaths(competingFragmentPaths(solutions)),
+		);
+	}
+	const selected = solutions[0].map(({ entry }, order) => ({
 		...entry,
 		prNumber: null,
 		order,
@@ -558,9 +594,15 @@ export const FRONTMATTER_MAX_LINES = 32;
 
 // A quoted key, a plain key, or a conventional-commit key (`feat(diff)`, `fix!`).
 // A scope holds no spaces, so prose such as `Breaking (read first): ...` is not a key.
-const FRONTMATTER_KEY = String.raw`(?:"[^"]*"|'[^']*'|[A-Za-z_][A-Za-z0-9_. -]*|[a-z]+(?:\([^()\s]+\)!?|!))`;
-const FRONTMATTER_KEY_LINE = new RegExp(`^${FRONTMATTER_KEY}\\s*:(?:\\s|$)`);
-const FRONTMATTER_LIST_KEY_LINE = new RegExp(`^${FRONTMATTER_KEY}\\s*:$`);
+const frontmatterKey = (plainKey) =>
+	String.raw`(?:"[^"]*"|'[^']*'|${plainKey}|[a-z]+(?:\([^()\s]+\)!?|!))`;
+const FRONTMATTER_KEY_LINE = new RegExp(
+	`^${frontmatterKey('[A-Za-z_][A-Za-z0-9_. -]*')}\\s*:(?:\\s|$)`,
+);
+// Above a list, an unquoted key holds no spaces: `Breaking changes:` is prose.
+const FRONTMATTER_LIST_KEY_LINE = new RegExp(
+	`^${frontmatterKey('[A-Za-z_][A-Za-z0-9_.-]*')}\\s*:$`,
+);
 
 /**
  * A line is frontmatter-shaped if it is blank, a comment, or a YAML mapping
@@ -584,8 +626,10 @@ function isYamlFrontmatterLine(line) {
  *
  * Two shapes from real fragments are also accepted (issue #4278): a BOM before
  * the opening `---`, and indented list items directly below a key without a
- * value. Any other list can be prose between two rules, and lost text is worse
- * than a visible header, so it keeps the block. The BOM goes only with a block.
+ * value, where the key is quoted or holds no spaces. Any other list, such as
+ * one below `Breaking changes:`, can be prose between two rules, and lost text
+ * is worse than a visible header, so it keeps the block. The BOM goes only with
+ * a block.
  *
  * When a block IS stripped, the immediately-following blank line(s) are
  * consumed too, so the rendered form is position-independent: the publish
@@ -1656,6 +1700,16 @@ export async function reconcileTaggedRelease(options) {
 		throw new Error('canonical tag commit is required');
 	}
 	if (typeof release.body !== 'string') throw new Error('release body is required');
+	// Git commits CRLF in the history copy as LF, so the recorded hash of such a
+	// body does not match the committed file. As for an amendment, any CR is
+	// refused.
+	if (release.body.includes('\r')) {
+		throw new Error(
+			'release body must use LF line endings, but the body of ' +
+				tagName +
+				' contains a CR character',
+		);
+	}
 	if (!Array.isArray(entries)) throw new Error('entries must be an array');
 	if (entries.length > MAX_FRAGMENT_ENTRIES) {
 		throw new Error('consumed fragment entry cap exceeded');
@@ -3034,11 +3088,10 @@ export async function resolveReleaseEntries(
 	} = options;
 	const payload = customReleaseNotesPayload(releaseBody);
 	if (payload) {
-		let markerEntries = [];
 		let markerSelection = null;
 		try {
 			const markerCandidates = resolveAllCandidates(payload, log);
-			markerEntries = collectFragmentsForPrs(
+			const markerEntries = collectFragmentsForPrs(
 				markerCandidates,
 				repoRoot,
 				log,
@@ -3061,7 +3114,7 @@ export async function resolveReleaseEntries(
 			const scanned = reconstructPublishedBlockFromWorkspace(
 				repoRoot,
 				releaseBody,
-				{ listFragments, readFragment, knownEntries: markerEntries },
+				{ listFragments, readFragment },
 			);
 			const confirmed =
 				markerSelection?.length === scanned.length &&
@@ -3075,6 +3128,14 @@ export async function resolveReleaseEntries(
 				'bounded workspace provenance scan did not resolve exactly: ' +
 					(error instanceof Error ? error.message : String(error)),
 			);
+			if (markerSelection) {
+				log(
+					'::warning::marker-derived match discarded, the changelog fallback decides: ' +
+						formatFragmentPaths(
+							markerSelection.map((entry) => entry.filePath),
+						),
+				);
+			}
 		}
 	}
 	const strippedBody = stripCustomReleaseNotesBlock(releaseBody);

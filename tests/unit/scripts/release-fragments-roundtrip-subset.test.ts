@@ -77,6 +77,7 @@ async function resolve(options: {
 	);
 	const logs: string[] = [];
 	const verified: number[] = [];
+	const changelogCalls: string[] = [];
 	let entries: Array<{ filePath: string; content?: string }> | null = null;
 	let error = '';
 	try {
@@ -104,14 +105,21 @@ async function resolve(options: {
 							.map((item) => item.filePath),
 					};
 				},
-				readChangelog: () => {
-					throw new Error('changelog fallback must not be reached');
+				statChangelog: (filePath: string) => {
+					changelogCalls.push(`stat ${filePath}`);
+					return { size: 0 };
+				},
+				readChangelog: (filePath: string) => {
+					changelogCalls.push(`read ${filePath}`);
+					return '';
 				},
 			},
 		);
 	} catch (caught) {
 		error = caught instanceof Error ? caught.message : String(caught);
 	}
+	// Every body here cites PRs, so CHANGELOG.md must not be consulted.
+	expect(changelogCalls, 'AC4-PREMISE: no CHANGELOG fallback').toEqual([]);
 	return {
 		result: entries === null ? `threw: ${error}` : exact(entries),
 		error,

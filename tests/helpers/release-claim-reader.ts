@@ -24,9 +24,11 @@ function readBounded(file: string, cap: number): string | null {
 }
 
 /**
- * Recover the original text of one fragment from a release archive. The
- * publisher trims the end of a fragment and neutralizes literal markers, so
- * both changes are undone. Only a text with the claimed hash is returned.
+ * Recover the original text of one fragment from a release archive. This undoes
+ * only two changes of the publisher: neutralized literal markers and one removed
+ * final newline. Any other change returns null: removed frontmatter, a BEL shown
+ * as `^G`, more trimmed whitespace, or a rule between blank lines inside the
+ * fragment. Only a text with the claimed hash is returned.
  */
 export function recoverArchivedFragment(
 	archive: string,
