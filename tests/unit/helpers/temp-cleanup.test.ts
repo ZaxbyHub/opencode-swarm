@@ -59,6 +59,25 @@ test('a removal that reports success but leaves the folder is named', () => {
 	expect(warnings[0]).toContain(dir);
 });
 
+test('the single attempt also names a folder that stays', () => {
+	const dir = canonicalMkdtemp('temp-cleanup-once-');
+	const rm = spyOn(fs, 'rmSync').mockImplementation(() => {});
+	let warnings: string[];
+	try {
+		warnings = warningsFrom(() =>
+			removeTempDirs([...'abcde', dir], () => {
+				throw new Error('EBUSY');
+			}),
+		);
+	} finally {
+		rm.mockRestore();
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+
+	expect(warnings).toHaveLength(6);
+	expect(warnings[5]).toContain(`still present after removal: ${dir}`);
+});
+
 test('after five failures the other folders get one attempt', () => {
 	const retried: string[] = [];
 	const once: string[] = [];

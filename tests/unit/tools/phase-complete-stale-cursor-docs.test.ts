@@ -154,7 +154,6 @@ describe('phase_complete stale-cursor docs gate (issue #2702)', () => {
 	});
 
 	afterEach(() => {
-		isolated.cleanup();
 		resetSwarmState();
 		resetPhaseParticipationForTests();
 		if (savedXdgConfigHome === undefined) {
@@ -163,6 +162,8 @@ describe('phase_complete stale-cursor docs gate (issue #2702)', () => {
 			process.env.XDG_CONFIG_HOME = savedXdgConfigHome;
 		}
 		cleanup();
+		// Last: it restores the values from before this test.
+		isolated.cleanup();
 	});
 
 	test('cursor-mistagged docs receipt unblocks phase 3 and is normalized to it', async () => {
