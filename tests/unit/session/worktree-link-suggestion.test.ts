@@ -196,6 +196,38 @@ describe('worktree-link-suggestion', () => {
 		}
 	});
 
+	test('counts a bare repo nested in another repo as its own repo', () => {
+		const outer = createSafeTestDir('wt-count-bare-');
+		const wtHost = createSafeTestDir('wt-count-bare-host-');
+		try {
+			initRepo(outer.dir);
+			git(outer.dir, ['worktree', 'add', '-q', path.join(wtHost.dir, 'a')]);
+			git(outer.dir, ['worktree', 'add', '-q', path.join(wtHost.dir, 'b')]);
+			const bare = path.join(outer.dir, 'nested.git');
+			git(outer.dir, ['clone', '-q', '--bare', outer.dir, bare]);
+
+			for (const dir of [bare, path.join(bare, 'refs')]) {
+				expect(gitWorktreeCount(dir)).toBe(1);
+				expect(_internals.countWorktrees(dir)).toBe(1);
+			}
+
+			const linked = path.join(wtHost.dir, 'c');
+			git(bare, ['worktree', 'add', '-q', '-b', 'linked', linked]);
+			for (const dir of [bare, linked]) {
+				expect(gitWorktreeCount(dir)).toBe(2);
+				expect(_internals.countWorktrees(dir)).toBe(2);
+			}
+			// The outer repo's own count, also from inside its `.git` folder.
+			for (const dir of [outer.dir, path.join(outer.dir, '.git')]) {
+				expect(gitWorktreeCount(dir)).toBe(3);
+				expect(_internals.countWorktrees(dir)).toBe(3);
+			}
+		} finally {
+			outer.cleanup();
+			wtHost.cleanup();
+		}
+	});
+
 	test('counts the same worktrees as git from every kind of checkout', () => {
 		const main = createSafeTestDir('wt-count-main-');
 		const wtHost = createSafeTestDir('wt-count-host-');

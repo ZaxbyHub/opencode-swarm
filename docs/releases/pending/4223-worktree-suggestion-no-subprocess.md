@@ -14,8 +14,7 @@ None. The suggestion text and the once-per-session rule are unchanged.
 
 ## Known caveats
 
-- The count no longer uses the `GIT_DIR` and `GIT_CEILING_DIRECTORIES` environment variables, git's `safe.directory` rule, or git's stop at a filesystem boundary, and it no longer needs git to be installed.
-- A session started directly inside a bare repository folder no longer gets the suggestion. Its linked worktrees still do.
+- The count no longer uses the `GIT_DIR` and `GIT_CEILING_DIRECTORIES` environment variables, git's `safe.directory` and `safe.bareRepository` rules, or git's stop at a filesystem boundary, and it no longer needs git to be installed.
 - On Windows, a worktree whose main repository is on a different network share (`\\server\share`) no longer gets the suggestion. That includes a worktree on a local drive, and the same share under another server name. Reading a share that does not answer blocked session start for about 20 seconds in a test.
 - These points affect only the suggestion text and whether it appears.
 - The metadata reads have no time limit. A mapped network drive or a network mount that stops answering can still delay session start.

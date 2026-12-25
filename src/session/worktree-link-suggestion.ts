@@ -77,9 +77,17 @@ function resolvePointer(from: string, target: string): string {
 	return resolved;
 }
 
+/** True when `dir` is itself a git dir, such as a bare repo. */
+function isGitDir(dir: string): boolean {
+	return ['HEAD', 'objects', 'refs'].every((name) =>
+		fs.existsSync(path.join(dir, name)),
+	);
+}
+
 /**
  * Find the git dir that owns `directory`: the nearest ancestor's `.git` folder,
- * or the target of its `.git` pointer file (linked worktree or submodule).
+ * the target of its `.git` pointer file (linked worktree or submodule), or the
+ * ancestor itself when it is a bare repo.
  * Starts from the real path, as git does, and skips a `.git` folder without a
  * `HEAD`. Throws when a pointer file is malformed.
  */
@@ -101,6 +109,7 @@ function findGitDir(directory: string): string | null {
 		if (stat?.isDirectory() && fs.existsSync(path.join(dotGit, 'HEAD'))) {
 			return dotGit;
 		}
+		if (isGitDir(current)) return current;
 		const parent = path.dirname(current);
 		if (parent === current) return null;
 		current = parent;
@@ -111,7 +120,7 @@ function findGitDir(directory: string): string | null {
 /**
  * Count the worktrees of the repo that owns `directory`: the main one plus each
  * registered entry, including stale ones, as `git worktree list` does. Returns 0
- * on any failure. Does not recognise a bare repo as `directory`.
+ * on any failure.
  *
  * Reads the git metadata directly. A background `git -C <directory>` holds that
  * folder as its working directory, and Windows cannot delete the folder until
