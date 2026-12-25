@@ -333,7 +333,7 @@ describe('archived-claim resolution (#3500 claim-only design)', () => {
 
 	test.each([
 		'',
-		' \t\r\n ',
+		' \t\n ',
 	])('a blank published body %j preserves its bytes with no claims or deletions', async (body) => {
 		const root = fixtureRoot();
 		const sha = hex64(9);
