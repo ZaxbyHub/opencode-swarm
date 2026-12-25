@@ -653,6 +653,11 @@ jobs:
   # lists, no duplication.
   unit:
     needs: [detect-release, quality, detect-paths]
+    # The values this matrix was built with, for unit-passed. Every cell writes
+    # the same ones. They are empty when no cell reaches the relay step.
+    outputs:
+      touches-platform-paths: ${{ steps.expected-matrix.outputs.touches-platform-paths }}
+      is-release: ${{ steps.expected-matrix.outputs.is-release }}
     strategy:
       fail-fast: false
       matrix:
@@ -724,6 +729,17 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then
             echo "SWARM_REQUIRE_AUTO_HOME=1" >> "$GITHUB_ENV"
           fi
+      # No `if:`, and ahead of checkout, so a cell that dies later has already
+      # said what was expected of it.
+      - name: Publish the expected unit matrix
+        id: expected-matrix
+        shell: bash
+        env:
+          TOUCHES_PLATFORM_PATHS: ${{ needs.detect-paths.outputs.touches-platform-paths }}
+          IS_RELEASE: ${{ needs.detect-release.outputs.is-release }}
+        run: |
+          echo "touches-platform-paths=$TOUCHES_PLATFORM_PATHS" >> "$GITHUB_OUTPUT"
+          echo "is-release=$IS_RELEASE" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-release.outputs.is-release != 'true'
         with:
@@ -1087,30 +1103,26 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           UNIT_RESULT: ${{ needs.unit.result }}
+          TOUCHES_PLATFORM_PATHS: ${{ needs.unit.outputs.touches-platform-paths }}
+          IS_RELEASE: ${{ needs.unit.outputs.is-release }}
         run: |
-          # Merge groups always expand to 30 cells. On pull_request, infer the
-          # actual matrix from the downloaded artifact directories so this gate
-          # never assumes platform cells that were not scheduled.
-          expected_os="ubuntu-latest"
-          if [ "$EVENT" = "merge_group" ]; then
-            expected_os="ubuntu-latest,macos-latest,windows-latest"
-          elif [ -d unit-reports/repository-validation-unit-macos-latest-1 ] || [ -d unit-reports/repository-validation-unit-windows-latest-1 ]; then
-            if [ ! -d unit-reports/repository-validation-unit-macos-latest-1 ] || [ ! -d unit-reports/repository-validation-unit-windows-latest-1 ]; then
-              echo "::error::Partial platform artifact set; expected both macOS and Windows artifacts"
-              exit 1
-            fi
-            expected_os="ubuntu-latest,macos-latest,windows-latest"
+          # The expected cells come from the values the unit matrix was built
+          # with, never from the artifacts that arrived. Merge groups always
+          # expand to 30 cells. Elsewhere only an explicit "false" means Ubuntu
+          # only: an empty value (no cell reached its relay step) expects all.
+          expected_os="ubuntu-latest,macos-latest,windows-latest"
+          if [ "$EVENT" != "merge_group" ] && [ "$TOUCHES_PLATFORM_PATHS" = "false" ]; then
+            expected_os="ubuntu-latest"
           fi
-          # Release-please runs intentionally skip unit steps and therefore
-          # upload no reports. A successful unit job with no downloaded JSON is
-          # the only no-op case; any non-success remains a hard failure.
           find unit-reports -name '*.json' -type f -print -quit > "$RUNNER_TEMP/unit-report-probe.txt" 2>/dev/null || true
           if [ ! -s "$RUNNER_TEMP/unit-report-probe.txt" ]; then
-            if [ "$UNIT_RESULT" = "success" ]; then
-              echo "No unit validation reports were uploaded; treating this as an intentional no-op."
+            # Release-please runs skip every unit step and upload no reports.
+            # That is the only no-op case.
+            if [ "$IS_RELEASE" = "true" ] && [ "$UNIT_RESULT" = "success" ]; then
+              echo "This is a release run: the unit cells ran no tests and uploaded no reports."
               exit 0
             fi
-            echo "::error::Unit validation reports are missing after a non-successful unit job"
+            echo "::error::Unit validation reports are missing (unit job result '$UNIT_RESULT', expected runners: $expected_os)"
             exit 1
           fi
           if ! bun scripts/ci/verify-repository-validation-reports.ts --directory unit-reports --root "$PWD" --surface unit --artifact-prefix repository-validation-unit- --expected-os "$expected_os" --shards 10 --inventory-file unit-inventory.txt; then
@@ -1455,8 +1467,8 @@ jobs:
   # to satisfy required checks without doing work. Also skipped for release-please.
   # CI-004: starts after `quality`, NOT behind the unit matrix. This job checks
   # out, installs and runs from source; it consumes no artifact or output from
-  # `unit` (the only needs.unit.* reference in this file is unit-passed's
-  # `needs.unit.result`). Serialising it behind the 20-25 min Windows unit
+  # `unit` (the only needs.unit.* references in this file are in unit-passed).
+  # Serialising it behind the 20-25 min Windows unit
   # shards only lengthened the merge-group critical path — measured as a
   # ~25 min tail after `unit` finished on a 59 min run. Every required check
   # still has to pass; only the ordering changed.
