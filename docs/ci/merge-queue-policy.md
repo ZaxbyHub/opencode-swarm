@@ -557,6 +557,68 @@ or the coverage-only skip above.
 
 **Rollback.** Revert the raise. The allowance stands again at 30 s.
 
+### Slow Windows test limits — raise (2026-12-25)
+
+**Decision: raise test limits in six files.** The git child limit becomes 15 s
+in `delegation-gate-retry-sounding-board-manual`,
+`delegation-gate-doc-only-evidence`, `delegation-gate-claim-partial-commit`
+(each was 5 s) and `tests/helpers/execute-journey-driver.ts` (was 10 s). The
+eight tests of `claim-partial-commit` that set 30 s now set 90 s. In
+`pr-feedback-transition`, "mismatched handoff content is rejected fail-closed"
+goes from 15 s to 60 s. In `pr-subscriptions-checkpoint`, "hundreds of poll
+updates keep the store inside documented bounds" goes from 30 s to 90 s. The
+new limits apply on every OS. The change takes effect only with the repository
+owner's approval, recorded on the pull request that carries it; until that
+approval is given the pull request stays a draft and is not enqueued.
+
+**Evidence.** Failed attempts of the hosted Windows `unit` job, from its
+validation reports (field `attempts`). Of the 16 runs below, 10 ended in
+success, because a retry passed. The durations of passing tests come from the
+same reports.
+
+| test or child | limit | runs with a failed attempt | passing: median / p99 / max |
+|---|---|---|---|
+| `claim-partial-commit` git child | 5 s | 51121835513, 51511325435, 51195319339, 51165814433 (`spawnSync git ETIMEDOUT`) | whole test: 0.4–0.9 / 1.2–4.2 / 3.2–5.3 s |
+| `retry-sounding-board-manual` git child | 5 s | 51200868020, 51191750575, 51144480341 | whole test: 0.5–1.7 / 1.3–5.0 / 3.0–12.2 s |
+| `doc-only-evidence` git child | 5 s | 50842129107, 51165814433, 50887324859 | whole test: 0.6–1.6 / 2.4–4.1 / 4.0–4.4 s |
+| journey driver git child | 10 s | 51666173871, 51138671914, 50243750414 | whole test, median / max: 2.3–3.6 / 10.5–11.0 s |
+| "mismatched handoff" test | 15 s | 51143489127 (15.16 s), 50511646002 (15.11 s) | 3.9 / 6.4 / 11.5 s |
+| "hundreds of poll updates" test | 30 s | 50521356602 (35.81 s), 50117310082 (49.49 s) | 8.5 / 14.5 / 18.0 s |
+
+The time of a failed test is cut by its limit (the two 15.1 s readings), so
+each failed reading is a lower bound.
+
+**Strength of the git child evidence.** It is weak. Only
+`claim-partial-commit` prints the time kill, and only its 5 s limit is shown to
+be too short. For the other git children the kill is inferred: the error text
+is empty, and the test line before the failed hook reads at least the limit.
+The time of one git step in a passing run is not recorded, so no reading sizes
+the new value.
+
+**Sizing.** 15 s is three times the 5 s limit. The delegation tests run five
+git children in setup: 5 x 15 s = 75 s, inside the 90 s test limit of
+`claim-partial-commit` and the 120 s default of the other two. The journey
+tests run more git children than their 120 s or 180 s limit can hold if every
+child is slow; the test limit then ends the test. 90 s is about 1.8 times the
+slowest failed reading of the poll test. 60 s is about 5 times the slowest
+passing reading of the handoff test.
+
+**Why only these files.** They are the files for which failed attempts were
+read. Over 100 other test files also combine git children with 5 s or 10 s
+limits. Their failure history was not searched, and no limit is raised on
+suspicion.
+
+**Rejected alternative.** A faster fixture. Where the time goes inside git on a
+slow Windows runner was not profiled.
+
+**Validation.** The Windows `unit` cells of the next merge groups. The git
+helpers now print `status`, `signal` and `error`.
+
+**Stop rule.** A timeout at these values is not answered with a higher number
+on this record. Profile the step first and bring a new record.
+
+**Rollback.** Revert the raise.
+
 ### Build concurrency
 
 **Decision:** retain build concurrency at 5.
