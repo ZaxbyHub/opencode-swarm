@@ -1021,13 +1021,15 @@ function sameSkillContextIdentity(
 	);
 }
 
-/** Re-render only our section when another context writer wins publication. */
+/**
+ * Re-render only our section when another context writer wins publication.
+ * An existing empty file may be an editor's in-progress save. Leave it in place
+ * so the editor can finish writing through its open file handle.
+ */
 function refreshSkillContext(directory: string, formattedIndex: string): void {
 	const contextPath = path.join(directory, '.swarm', 'context.md');
-	// These observations span retries: deletion/truncation must never become a
-	// supposedly new empty baseline on the next attempt.
+	// Remember presence across retries so a deleted file stays deleted.
 	let observedPresent = false;
-	let observedNonEmpty = false;
 	const statContext = (): fs.Stats | null => {
 		let stat: fs.Stats;
 		try {
@@ -1040,10 +1042,7 @@ function refreshSkillContext(directory: string, formattedIndex: string): void {
 		}
 		if (!stat.isFile()) throw new Error('context.md is not a regular file');
 		observedPresent = true;
-		if (stat.size > 0) observedNonEmpty = true;
-		else if (observedNonEmpty) {
-			throw new Error('context.md was truncated during refresh');
-		}
+		if (stat.size === 0) throw new Error('context.md is empty');
 		return stat;
 	};
 	const readSnapshot = (): { content: string; stat: fs.Stats | null } => {
@@ -1060,6 +1059,16 @@ function refreshSkillContext(directory: string, formattedIndex: string): void {
 	for (let attempt = 0; attempt <= 2; attempt++) {
 		try {
 			const snapshot = readSnapshot();
+			if (snapshot.stat) {
+				// Rename can replace a read-only POSIX file when its directory
+				// is writable. Windows exposes the read-only flag in stat.mode.
+				if (process.platform === 'win32') {
+					if ((snapshot.stat.mode & 0o200) === 0)
+						throw new Error('context.md is read-only');
+				} else {
+					fs.accessSync(contextPath, fs.constants.W_OK);
+				}
+			}
 			const updated = refreshGeneratedContextSection(
 				snapshot.content,
 				'skills',

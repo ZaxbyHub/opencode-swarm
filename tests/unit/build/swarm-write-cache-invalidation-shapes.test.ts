@@ -82,8 +82,7 @@ describe('G2 scanner — covered write shapes are actually detected (#1729)', ()
 				].join('\n'),
 			},
 			{
-				label:
-					'W — member-form writeFileSync over a path.join target (src/hooks/skill-propagation-gate.ts)',
+				label: 'W — member-form writeFileSync over a path.join target',
 				unsafe: [
 					'export async function g(directory: string, updatedContent: string) {',
 					"\tconst contextPath = path.join(directory, '.swarm', 'context.md');",

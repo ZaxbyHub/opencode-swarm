@@ -117,7 +117,10 @@ describe('skills context publication — regression: lost updates (#4290, PC-1)'
 		expectNoStagingFiles();
 	});
 
-	test('does not forget nonempty content between conflict retries', async () => {
+	test.each([
+		'delete',
+		'truncate',
+	] as const)('does not forget a previous snapshot when the file is changed (%s) between retries', async (change) => {
 		let attempts = 0;
 		_internals.atomicWriteSwarmFileSync = (target, content, options) => {
 			attempts++;
@@ -125,24 +128,61 @@ describe('skills context publication — regression: lost updates (#4290, PC-1)'
 			try {
 				atomicWriteSwarmFileSync(target, content, options);
 			} finally {
-				// Truncate after the conflicting attempt, before the next baseline.
-				fs.writeFileSync(contextPath, '');
+				// The first attempt conflicted, before the next baseline.
+				if (change === 'delete') fs.unlinkSync(contextPath);
+				else fs.writeFileSync(contextPath, '');
 			}
 		};
 		expect((await runGate()).blocked).toBe(false);
 		expect(attempts).toBe(1);
+		if (change === 'delete') expect(fs.existsSync(contextPath)).toBe(false);
+		else expect(readContext()).toBe('');
+		expectNoStagingFiles();
+	});
+
+	test('creates skills content when context is absent', async () => {
+		fs.unlinkSync(contextPath);
+		expect((await runGate()).blocked).toBe(false);
+		expect(readContext()).toContain('publication-fixture');
+		expectNoStagingFiles();
+	});
+
+	test('leaves an existing empty context alone', async () => {
+		fs.writeFileSync(contextPath, '');
+		expect((await runGate()).blocked).toBe(false);
 		expect(readContext()).toBe('');
 		expectNoStagingFiles();
 	});
 
-	test.each([
-		'absent',
-		'empty',
-	] as const)('creates skills content from an initially %s context', async (state) => {
-		if (state === 'absent') fs.unlinkSync(contextPath);
-		else fs.writeFileSync(contextPath, '');
+	test('preserves a save that started before the first snapshot', async () => {
+		const saved = '# Context\n\n## Notes\n' + 'Saved editor text. '.repeat(30);
+		let publications = 0;
+		_internals.atomicWriteSwarmFileSync = (target, content, options) => {
+			publications++;
+			atomicWriteSwarmFileSync(target, content, options);
+		};
+		const editor = fs.openSync(contextPath, 'w');
+		try {
+			expect((await runGate()).blocked).toBe(false);
+			fs.writeFileSync(editor, saved, 'utf8');
+		} finally {
+			fs.closeSync(editor);
+		}
+		expect(readContext()).toBe(saved);
+		expect(publications).toBe(0);
+		expectNoStagingFiles();
+	});
+
+	test('does not replace an empty context created before publication', async () => {
+		fs.unlinkSync(contextPath);
+		let attempts = 0;
+		_internals.atomicWriteSwarmFileSync = (target, content, options) => {
+			if (++attempts === 1) fs.writeFileSync(contextPath, '');
+			atomicWriteSwarmFileSync(target, content, options);
+		};
 		expect((await runGate()).blocked).toBe(false);
-		expect(readContext()).toContain('publication-fixture');
+		expect(readContext()).toBe('');
+		expect(attempts).toBe(1);
 		expectNoStagingFiles();
 	});
 
@@ -249,6 +289,27 @@ describe('skills context publication — regression: preserve unverifiable state
 		expect(readContext()).toBe(initial);
 		expectNoStagingFiles();
 	});
+
+	test.skipIf(process.platform !== 'win32' && process.getuid?.() === 0)(
+		'skips a read-only context before attempting publication',
+		async () => {
+			let publications = 0;
+			_internals.atomicWriteSwarmFileSync = (target, content, options) => {
+				publications++;
+				atomicWriteSwarmFileSync(target, content, options);
+			};
+			fs.chmodSync(contextPath, 0o444);
+			try {
+				expect(fs.statSync(contextPath).mode & 0o222).toBe(0);
+				expect((await runGate()).blocked).toBe(false);
+				expect(publications).toBe(0);
+				expect(readContext()).toBe(initial);
+				expectNoStagingFiles();
+			} finally {
+				fs.chmodSync(contextPath, 0o644);
+			}
+		},
+	);
 
 	test('passes regular-file metadata to the publisher', async () => {
 		const stamp = fs.statSync(contextPath);
