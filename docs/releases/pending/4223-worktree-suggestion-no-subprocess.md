@@ -6,7 +6,7 @@ When a session starts, the plugin checks whether the repository has more than on
 
 ## Why
 
-On Windows, a folder cannot be deleted while a running process uses it as its working directory. The background `git` process held the project folder for a short time after session start. A delete at that moment failed with `EBUSY`. With `git` slowed by 100 ms, this reproduced the failed test cleanups seen in the Windows container CI lane (#4223).
+On Windows, a folder cannot be deleted while a running process uses it as its working directory. The background `git` process held the project folder for a short time after session start. A delete at that moment failed with `EBUSY`. With `git` slowed by 100 ms, this reproduced some of the failed test cleanups seen in the Windows container CI lane (#4223).
 
 ## Migration
 

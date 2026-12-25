@@ -96,7 +96,7 @@ function findGitDir(directory: string): string | null {
 /**
  * Count the worktrees of the repo that owns `directory`: the main one plus each
  * registered entry, including stale ones, as `git worktree list` does. Returns 0
- * on any failure, and when `directory` is itself a bare repo.
+ * on any failure. Does not recognise a bare repo as `directory`.
  *
  * Reads the git metadata directly. A background `git -C <directory>` holds that
  * folder as its working directory, and Windows cannot delete the folder until
