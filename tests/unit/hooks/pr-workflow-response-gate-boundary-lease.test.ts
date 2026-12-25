@@ -9,6 +9,7 @@ import {
 	createPrWorkflowResponseGate,
 	_internals as responseGateInternals,
 } from '../../../src/hooks/pr-workflow-response-gate.js';
+import { disableSkillContractCopy } from '../../helpers/skill-contract-copy.js';
 import {
 	idleEventFor,
 	makeTempDir,
@@ -83,6 +84,7 @@ let directory = '';
 const originalReadPrWorkflowGateState =
 	responseGateInternals.readPrWorkflowGateState;
 
+disableSkillContractCopy();
 beforeEach(() => {
 	directory = makeTempDir('pr-response-gate-boundary-');
 	responseGateInternals.readPrWorkflowGateState =
