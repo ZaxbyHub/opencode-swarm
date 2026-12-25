@@ -243,17 +243,24 @@ test('a run that is still going has its trap run and leaves nothing', async () =
 	}
 }, 60_000);
 
+/** The PID of a new background process, in the shell's numbering. */
+function leaveSleep(): number {
+	const shell = Bun.spawnSync({
+		cmd: bashCommand('-c', LEAVE_SLEEP),
+		cwd: process.cwd(),
+		stdin: 'ignore',
+		stdout: 'pipe',
+		stderr: 'ignore',
+		timeout: 10_000,
+	});
+	return Number(shell.stdout.toString().trim());
+}
+
 test('a run that exited by itself is left alone', async () => {
 	const { proc, pidFile, stop } = await spawnRun('echo $$ > "$1"');
 	try {
 		await proc.exited;
-		const shell = Bun.spawnSync({
-			cmd: bashCommand('-c', LEAVE_SLEEP),
-			stdin: 'ignore',
-			stdout: 'pipe',
-			timeout: 10_000,
-		});
-		const other = Number(shell.stdout.toString().trim());
+		const other = leaveSleep();
 		// As if the number of the exited run had been given to another process.
 		fs.writeFileSync(pidFile, `${other}\n`);
 		await stopRun(proc, pidFile);
@@ -287,13 +294,7 @@ test.skipIf(process.platform !== 'win32')(
 );
 
 test('a live process of a check tree is reported and stays on record', async () => {
-	const shell = Bun.spawnSync({
-		cmd: bashCommand('-c', LEAVE_SLEEP),
-		stdin: 'ignore',
-		stdout: 'pipe',
-		timeout: 10_000,
-	});
-	const pid = Number(shell.stdout.toString().trim());
+	const pid = leaveSleep();
 	registerShellDescendant(pid);
 	expect(await survivorsOfRun([pid])).toEqual([pid]);
 	expect(leftoverDescendants()).toEqual([pid]);
@@ -304,13 +305,7 @@ test('a live process of a check tree is reported and stays on record', async () 
 test.skipIf(process.platform !== 'win32')(
 	'a process the cleanup cannot confirm gone stays on record',
 	async () => {
-		const shell = Bun.spawnSync({
-			cmd: bashCommand('-c', LEAVE_SLEEP),
-			stdin: 'ignore',
-			stdout: 'pipe',
-			timeout: 10_000,
-		});
-		const pid = Number(shell.stdout.toString().trim());
+		const pid = leaveSleep();
 		registerShellDescendant(pid);
 		await withoutAnswers(() => cleanupFixtures());
 		expect(leftoverDescendants()).toEqual([pid]);
