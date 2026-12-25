@@ -266,12 +266,11 @@ describe('CLI update command', () => {
 		// '/opencode/node_modules/opencode-swarm' which has a recognized
 		// leaf name but is OUTSIDE the user's home directory. The safety
 		// guard must refuse this path. Issue #675 hardening.
-		//
-		// We do NOT create that directory (it's at root and we don't have
-		// permission anyway). We only verify the CLI exits cleanly without
-		// attempting to delete anything outside the user's control.
+		// Only the CLI's exit and output are checked; nothing is created there.
 		const result = await runCLI(['update'], {
 			XDG_CACHE_HOME: '/',
+			// Without this, Bun creates its own cache at <drive>/bun.
+			BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
 			XDG_CONFIG_HOME: xdgConfigHome,
 		});
 
