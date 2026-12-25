@@ -25,9 +25,10 @@ import {
 // 2026-09-12 passed-on-retry flake (CI run 34670762927, macos-latest
 // unit-shard 1) failed the race test with "Expected length: 1 / Received
 // length: 0" — BOTH racing Task calls rejected. The recovered attempt-1
-// stderr lives in that run's repository-validation artifact. This spec pins
-// the production semantics that make that outcome a fail-closed transient,
-// NOT an atomicity violation:
+// stderr lives in that run's repository-validation artifact. The same
+// signature was later traced to a product defect: a winner that failed after it
+// consumed the declaration (pr-feedback-scope-shadow-projection-race.test.ts).
+// This spec pins the semantics of a real pre-consumption transient:
 //   - a pre-consumption transient rejecting both racing calls leaves the
 //     declaration UNCONSUMED (non-destructive) — the next attempt races a
 //     clean declaration;
@@ -99,10 +100,9 @@ describe('PR_FEEDBACK scope race under an injected pre-consume transient (#2973)
 				),
 			);
 
-		// Leg 1 — controlled reproduction of the 2026-09-12 failure shape:
-		// the seam fires once per racing call BEFORE any consumption; throwing
-		// on the first two invocations rejects BOTH calls pre-consume. The real
-		// incident was an un-retried race; leg 2 below covers recovery separately.
+		// Leg 1 — the seam fires once per racing call BEFORE any consumption;
+		// throwing on the first two invocations rejects BOTH calls pre-consume.
+		// Leg 2 below covers recovery separately.
 		let seamInvocations = 0;
 		delegationInternals.beforePrFeedbackScopeConsume = async () => {
 			seamInvocations += 1;
