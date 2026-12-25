@@ -95,7 +95,7 @@ import {
 const INJECTION_SENTINEL = `${String.fromCharCode(0x200c)}[[KNOWLEDGE-INJECTED]]`;
 const defaultSearchKnowledge = searchKnowledge;
 
-/** Per project. Guards against writes that never settle; a dropped one still runs. */
+/** Per project, runs and writes together. A dropped one still runs. */
 const MAX_PENDING_INJECTION_WRITES = 512;
 /** Keyed by resolved project root; a root leaves the map with its last write. */
 const pendingInjectionWrites = new Map<
@@ -148,7 +148,7 @@ export function trackInjectionWrite(
 /**
  * Resolve once no injection run and no bookkeeping write is tracked for
  * `directory`, including those that start during the wait. Waits for every
- * plugin instance of that root. Not covered: a run that has not started yet,
+ * plugin instance of that root in this process. Not covered: a run that has not started yet,
  * for example while an earlier handler of the chat chain is still working.
  * Never rejects. Has no deadline: a teardown caller must bound it, and must
  * abort `signal` then, so that the loop ends too.
