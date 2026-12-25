@@ -3,7 +3,12 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PhaseGateReport } from '../tools/phase-complete/preflight-report';
 import { renameSyncWithRetry } from '../utils/atomic-write';
+import { collectGarbageBestEffort, sleep } from '../utils/bun-compat';
 import { assertProjectRoot } from '../utils/project-boundary';
+import {
+	removeDirWithWindowsLockRetry,
+	type WindowsLockRetryDeps,
+} from '../worktree/core';
 import { writeImmutableArtifact } from './immutable-store';
 import { withEvidenceLock } from './lock';
 import {
@@ -78,16 +83,22 @@ function assertContainedWriteTarget(root: string, destination: string): void {
  * Windows-safe removal: transient EBUSY/EPERM handles (AV/indexer, the class
  * `renameSyncWithRetry` and `tests/helpers/tmpdir.ts` both document) must not
  * mask the ORIGINAL export failure, and must not strand staging residue where
- * no reaper reaches (FB-015b/PRR-018). Retries; never throws.
+ * no reaper reaches (FB-015b/PRR-018). Retries for at most 550 ms without
+ * blocking the event loop (`maxRetries` on `rmSync` does nothing under Bun);
+ * never throws. Each wait lets other work run, so the destination chain is
+ * walked again before every attempt (FB-001).
  */
-function removeTreeQuietly(target: string): void {
+async function removeTreeQuietly(root: string, target: string): Promise<void> {
 	try {
-		fs.rmSync(target, {
-			recursive: true,
-			force: true,
-			maxRetries: 4,
-			retryDelay: 25,
-		});
+		await removeDirWithWindowsLockRetry(
+			target,
+			() => {
+				assertContainedWriteTarget(root, target);
+				return true;
+			},
+			`RECEIPT_WRITE_PATH_ESCAPE: ${target}`,
+			_internals.removalDeps,
+		);
 	} catch {
 		// Residue is reaped by the close plan-export stage (FB-003); never
 		// let cleanup replace the real failure.
@@ -413,9 +424,7 @@ export async function writeExportBundle(
 		exportRoot,
 		`.${bundleName}.tmp-${process.pid}-${Date.now()}`,
 	);
-	const cleanup = (): void => {
-		removeTreeQuietly(staging);
-	};
+	const cleanup = (): Promise<void> => removeTreeQuietly(root, staging);
 	try {
 		if (!isContained(root, staging)) {
 			throw new Error('RECEIPT_BUNDLE_PATH_ESCAPE');
@@ -512,7 +521,7 @@ export async function writeExportBundle(
 			// throwing. R3-F1 (round 3): the loser's staging dir must still be
 			// cleaned (an early return here skips the outer catch's cleanup).
 			if (fs.existsSync(finalDir)) {
-				cleanup();
+				await cleanup();
 				return {
 					bundleDir: finalDir,
 					receiptPath: path.join(finalDir, 'receipt.json'),
@@ -523,7 +532,7 @@ export async function writeExportBundle(
 			throw renameError;
 		}
 	} catch (error) {
-		cleanup();
+		await cleanup();
 		throw error;
 	}
 	return {
@@ -540,6 +549,7 @@ export const _internals: {
 	copyFile: (source: string, destination: string) => Promise<void>;
 	sha256: (bytes: Buffer) => Promise<string>;
 	pruneLstat: (target: string) => fs.Stats;
+	removalDeps: WindowsLockRetryDeps;
 } = {
 	writeImmutableArtifact,
 	pruneLstat: (target) => fs.lstatSync(target),
@@ -549,6 +559,12 @@ export const _internals: {
 	},
 	sha256: (bytes) =>
 		Promise.resolve(createHash('sha256').update(bytes).digest('hex')),
+	removalDeps: {
+		platform: process.platform,
+		rmSync: (target, options) => fs.rmSync(target, options),
+		collectGarbageBestEffort,
+		sleep,
+	},
 };
 
 export { MAX_RETAINED_PER_UNIT, MAX_RECEIPT_GATES };

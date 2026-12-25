@@ -30,6 +30,7 @@ import type { Database } from 'bun:sqlite';
 import * as fsSync from 'node:fs';
 import path from 'node:path';
 import { loadDatabaseCtor } from '../db/sqlite-loader';
+import { unlinkSyncWithRetry } from '../utils/atomic-write';
 
 // ── Result types ────────────────────────────────────────────────────────────
 
@@ -106,7 +107,7 @@ export const _internals: {
 	existsSync: typeof fsSync.existsSync;
 	statSync: typeof fsSync.statSync;
 	renameSync: typeof fsSync.renameSync;
-	rmSync: typeof fsSync.rmSync;
+	unlinkSyncWithRetry: typeof unlinkSyncWithRetry;
 	now: () => number;
 	randomSuffix: () => string;
 	/**
@@ -119,7 +120,7 @@ export const _internals: {
 	existsSync: fsSync.existsSync,
 	statSync: fsSync.statSync,
 	renameSync: fsSync.renameSync,
-	rmSync: fsSync.rmSync,
+	unlinkSyncWithRetry,
 	now: () => Date.now(),
 	randomSuffix: () => Math.random().toString(36).slice(2, 8),
 	DatabaseCtor: null,
@@ -135,23 +136,18 @@ function resolveDatabaseCtor(): typeof Database {
 
 /**
  * Remove a failed temp destination without throwing. On Windows an antivirus
- * indexer can briefly hold the file (EPERM); `rmSync` with `maxRetries` waits
- * it out. A leftover temp inside the unique archive dir is harmless — the dir
- * is fresh per close, so it never collides with real artifacts.
+ * indexer can briefly hold the file (EPERM/EBUSY); the bounded unlink retry
+ * waits it out (385 ms of sleep at most, blocking). `rmSync` with `maxRetries`
+ * does not: Bun ignores that option. A leftover temp inside the unique archive
+ * dir is harmless — the dir is fresh per close, so it never collides with real
+ * artifacts.
  */
 function safeRemoveTemp(tempPath: string): void {
 	try {
-		// `recursive: true` is required for `maxRetries`/`retryDelay` to take
-		// effect on Node (the retry logic only runs in recursive mode), which is
-		// what makes the Windows antivirus-EPERM retry actually fire.
-		_internals.rmSync(tempPath, {
-			force: true,
-			recursive: true,
-			maxRetries: 3,
-			retryDelay: 100,
-		});
+		_internals.unlinkSyncWithRetry(tempPath);
 	} catch {
-		// Stale temp in a unique archive dir is acceptable and non-fatal.
+		// Already absent, or a stale temp in a unique archive dir: acceptable
+		// and non-fatal.
 	}
 }
 
