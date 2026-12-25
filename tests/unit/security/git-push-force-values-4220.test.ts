@@ -55,6 +55,7 @@ const REFUSED: string[] = [
 	"bash -c 'F=--fo\\rce; git push $F'",
 	'pri\\ntf -v F %s --force; git push $F',
 	'f\\or F in --force; do git push $F; done',
+	"eval 'F=--force'; git push $F",
 ];
 
 const ALLOWED: string[] = [

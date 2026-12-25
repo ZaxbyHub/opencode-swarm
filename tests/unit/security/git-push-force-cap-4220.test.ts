@@ -30,6 +30,9 @@ const overCap = `A="${'a '.repeat(1_900)}";${Array.from(
 	(_, i) => `git push $A ${i}$A;`,
 ).join('')}`;
 
+/** More work than the cap, without the word push: here-documents that never end. */
+const filler = `cat ${Array.from({ length: 64 }, (_, i) => `<<A${i}`).join(' ')}${'\n'.repeat(20_000)}ls`;
+
 /** Each spelling is refused, whether a word test can read it or not. */
 const OVER_CAP: string[] = [
 	'git push --force',
@@ -42,6 +45,25 @@ const OVER_CAP: string[] = [
 	'git -c remote.o.mirror=true push o',
 	'git p"us"h --forc?',
 	'git pu\\sh $(echo --force)',
+	"git p'u'sh origin +main",
+	'git pu^sh origin +main',
+	'git pu\\\nsh origin +main',
+	'git pus{h,x} origin +main',
+	'git pus{h..h} origin +main',
+	'git {p..p}ush origin +main',
+	'g{i..i}t pus{h..h} origin +main',
+];
+
+/** The fallback above the cap finds no push here. */
+const OVER_CAP_ALLOWED: string[] = [
+	'git pusx origin +main',
+	'git status; pushd x',
+	'echo push',
+	'git status; const {a,b} = x;',
+	'git pull origin {main,dev}',
+	'git p{ull,x} origin main',
+	'git add f{1..300}',
+	'git status; cat > a.css <<E\np{margin:0,a}\nE',
 ];
 
 const REFUSED: string[] = [
@@ -80,14 +102,23 @@ describe('above the work cap', () => {
 		expect(label('A="a a";git push $A 0$A;git push $A 1$A;')).toBe('allow');
 	});
 
-	test('without the word push the command stays allowed', () => {
-		expect(label(overCap.replaceAll('push', 'pusx'))).toBe('allow');
+	test('the filler alone reaches the cap', () => {
+		expect(Buffer.byteLength(filler)).toBeLessThan(64 * 1024);
+		expect(label(`git push origin main\n${filler}`)).toBe('force');
+		expect(label('git push origin main\ncat <<A0 <<A1\n\nls')).toBe('allow');
 	});
 
+	for (const command of OVER_CAP_ALLOWED) {
+		test(`without a push: ${JSON.stringify(command)}`, () => {
+			expect(label(`${command}\n${filler}`)).toBe('allow');
+			expect(label(`${filler}\n${command}`)).toBe('allow');
+		});
+	}
+
 	for (const command of OVER_CAP) {
-		test(command, () => {
-			expect(label(`${overCap} ${command}`)).toBe('force');
-			expect(label(`${command}; ${overCap}`)).toBe('force');
+		test(JSON.stringify(command), () => {
+			expect(label(`${command}\n${filler}`)).toBe('force');
+			expect(label(`${filler}\n${command}`)).toBe('force');
 		});
 	}
 });

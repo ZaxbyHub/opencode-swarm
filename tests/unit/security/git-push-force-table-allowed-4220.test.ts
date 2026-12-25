@@ -38,6 +38,11 @@ const label = (message: string | null): string => {
 const SAMPLE = ['A001', 'A003', 'A008', 'A019', 'A043', 'A054', 'A080', 'A090'];
 
 describe('#4220 AC6 table: ordinary commands stay allowed (controls)', () => {
+	test('no allowed row is missing', () => {
+		const counts = [PART_1, PART_2, PART_3].map((rows) => rows.length);
+		expect(counts).toEqual([170, 170, 138]);
+	});
+
 	for (const [id, command] of ALLOWED_ROWS) {
 		test(`${id} ${JSON.stringify(command)}`, () => {
 			const got = label(classified(command));

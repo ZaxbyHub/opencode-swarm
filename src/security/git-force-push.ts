@@ -17,6 +17,7 @@ import {
 	peelStatement,
 	type ShellWord,
 	splitShellWords,
+	unquotedParts,
 } from '../hooks/guardrails/command-carriers.js';
 import { dcUnwrapWrappers } from '../hooks/guardrails/destructive-command.js';
 
@@ -25,13 +26,14 @@ const MAX_WORDS = 256; // expansions of one word
 const MAX_VALUE_CHARS = 4096; // a longer expansion is unreadable
 const MAX_HEREDOCS = 64; // later ones are read as plain lines
 const MAX_COMMAND_NAME_CHARS = 2000; // text read to find a command's name
+const MAX_LIST_CHARS = 256; // a longer list is not a spelling of one word
 
 /**
  * The one cap on the work for a command, in characters read, over all its
  * readings, statements, expansions and nested payloads together. Real
  * commands and scripts of up to 64 KB stayed below 1,000,000. Above the cap
  * `forcePushIn` stops reading and refuses every text that holds the words
- * `git` and `push`.
+ * `git` and `push`, also when a brace list yields them.
  */
 const MAX_WORK = 6_000_000;
 
@@ -149,7 +151,7 @@ class StatementReader {
 
 	private readEscape(): void {
 		const next = this.text[this.i + 1] ?? '';
-		// `C:\repo\; git ...` ends the statement on Windows: read both ways.
+		// `\;` ends a `find -exec` clause, and `C:\repo\;` a Windows statement.
 		if (next === ';' && this.quote === '') this.end();
 		else this.current += `\\${next}`;
 		this.i++;
@@ -366,7 +368,7 @@ class StatementReader {
 function commandNameOf(statement: string, work: Work): string {
 	const text = statement.trim().slice(0, MAX_COMMAND_NAME_CHARS);
 	work.spend(text.length);
-	let words = peelStatement(text);
+	let words = callOf(text);
 	for (let depth = 0; depth < MAX_DEPTH; depth++) {
 		const inner = carrierRun(words)?.payloads.at(-1);
 		if (!inner) break;
@@ -663,12 +665,18 @@ const isGit = (word: ShellWord | undefined): boolean =>
 		/^git(?:\.exe)?$/i.test(commandBaseName(text)),
 	);
 
-/** Without `push` only a variable or a brace range can hold the subcommand. */
+/** Whether `text` can hold a brace list or range: `pu{s..s}h`, `p{ush,x}`. */
+function canHoldList(text: string): boolean {
+	const open = text.indexOf('{');
+	return open !== -1 && /,|\.\./.test(text.slice(open));
+}
+
+/** Without `push` only a variable or a brace list can hold the subcommand. */
 function canHoldPush(statement: string): boolean {
 	const text = statement.replace(/['"\\^]/g, '');
-	if (/push/i.test(text)) return true;
+	if (/push/i.test(text) || canHoldList(text)) return true;
 	const git = text.search(/git/i);
-	return git !== -1 && /[$%{]/.test(text.slice(git));
+	return git !== -1 && /[$%]/.test(text.slice(git));
 }
 
 const REDIRECT = /^(?:\d+|&)?[<>][<>&|]*$/;
@@ -704,17 +712,30 @@ function scriptForces(
 		if (!canHoldPush(statement)) continue;
 		work.spend(statement.length);
 		const words = callOf(statement);
-		if (words.length === 0) continue;
-		if (isGit(words[0])) {
+		const command = words[0];
+		if (command === undefined) continue;
+		if (isGit(command)) {
 			if (gitPushForces(words, scope)) return true;
 			continue;
 		}
-		if (depth >= MAX_DEPTH) continue;
+		if (isUnreadable(command, work) && mentionsPush(command.word)) return true;
 		for (const payload of payloadsOf(words)) {
-			if (scriptForces(payload, depth + 1, scope, work)) return true;
+			const isForced =
+				depth < MAX_DEPTH
+					? scriptForces(payload, depth + 1, scope, work)
+					: mentionsPush(payload);
+			if (isForced) return true;
 		}
 	}
 	return false;
+}
+
+/** Whether the brace lists of a command word have too many results to read. */
+function isUnreadable({ word, raw }: ShellWord, work: Work): boolean {
+	const text = unquotedParts(raw);
+	// After a quote that never closes, the rest of the text is no word.
+	if (!text.includes('{') || /['"]/.test(text)) return false;
+	return expandBraces(word, MAX_WORDS, work.spend) === null;
 }
 
 function payloadsOf(words: ShellWord[]): string[] {
@@ -770,6 +791,15 @@ function powershellReading(text: string): string {
 	return out + text.slice(copied);
 }
 
+/**
+ * What bash reads as text, but other shells do not: the `#` of `a\ #`, of
+ * `$(date)#` and after a no-break space starts no comment, and the `$` of
+ * `\$'a'` and `$$'a'` (the process id) no ANSI-C string.
+ */
+const BASH_LITERAL =
+	/(?<!\\)(?:\\\\)*\\(?:[ \t;&|()](?=#)|\$(?='))|(?<!\$)(?:\$\$)+(?=')|\$\([^()]*\)(?=#)|[^\S \t\n]#/g;
+
+/** A new reading is added after the others, so that no refusal is lost. */
 function readingsOf(original: string): Set<string> {
 	return new Set([
 		original,
@@ -777,20 +807,47 @@ function readingsOf(original: string): Set<string> {
 		powershellReading(original),
 		// `"C:\repo\"` closes on Windows.
 		original.replace(/"([a-z]:\\[^"\n]*)\\"/gi, '"$1/"'),
+		// So do `"..\repo\"` and `"\\host\x\"`.
+		original.replace(
+			/(?<!\\)"((?:[a-z]:|\.\.?|\\)(?:\\[^"\n]*)?)\\"/gi,
+			'"$1/"',
+		),
+		// `# C:\repo\` and `cd C:\repo\` end at the line end. The first reading
+		// keeps the continued lines of a push after such a comment.
+		original.replace(/^[ \t]*#[^'"`\r\n]*\\\r?$/gm, '#'),
+		original.replace(/(?<!\\)\\+\r?\n/g, '\n'),
+		// cmd ends the statement at the `&` of `cd C:\repo\& git ...`.
+		original.replace(/\\&/g, '&'),
+		original.replace(BASH_LITERAL, '_'),
 	]);
 }
 
-/** The linear test above the work cap: which push it is was not read. */
+/** Whether `text` holds `word`, also as `pus{h,x}` or `{p..p}ush`. */
+function holdsWord(text: string, word: string): boolean {
+	if (new RegExp(`\\b${word}\\b`, 'i').test(text)) return true;
+	return text
+		.split(/[\s;&|()<>`]+/)
+		.some(
+			(part) =>
+				part.length <= MAX_LIST_CHARS &&
+				canHoldList(part) &&
+				expandBraces(part, MAX_WORDS)?.includes(word),
+		);
+}
+
+/** The test for text above a limit: which push it is was not read. */
 function mentionsPush(original: string): boolean {
 	const text = original.replace(/\\\r?\n/g, '').replace(/['"\\^]/g, '');
-	return /\bgit\b/i.test(text) && /\bpush\b/i.test(text);
+	return holdsWord(text, 'git') && holdsWord(text, 'push');
 }
 
 /** Whether `original` runs a `git push` that forces. */
 export function forcePushIn(original: string): boolean {
 	const joined = original.replace(/\\\r?\n/g, '');
 	// Quotes and escapes can stand between the letters: `git p"ush"`.
-	if (!/p[\\^'"]*u[\\^'"]*s/i.test(joined)) return false;
+	if (!/p[\\^'"]*u[\\^'"]*s/i.test(joined) && !canHoldList(joined)) {
+		return false;
+	}
 	const work = new Work();
 	const scope = new Scope(new Map(), work);
 	try {

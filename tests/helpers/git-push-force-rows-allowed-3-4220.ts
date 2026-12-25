@@ -198,6 +198,7 @@ export const ALLOWED_ROWS: [id: string, command: string][] = [
 		'git notes add -m "git push origin +main" && git push origin refs/notes/commits',
 	],
 	['A425', 'git push the branch + open a PR'],
+	// Known limit: aliases are not read. A later fix may refuse these two.
 	['A426', "alias gp='git push origin +main'"],
 	['A427', 'git config alias.fp "push origin +main"'],
 	['A428', 'cat docs/a.md # git push origin +main'],

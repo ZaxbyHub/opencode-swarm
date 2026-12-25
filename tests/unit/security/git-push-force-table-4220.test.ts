@@ -40,6 +40,11 @@ const label = (message: string | null): string => {
 const SAMPLE = ['R001', 'R025', 'R027', 'R056', 'R070', 'R078', 'R083', 'R065'];
 
 describe('#4220 AC6 table: force pushes are refused', () => {
+	test('no refused row is missing', () => {
+		const counts = [PART_1, PART_2, PART_3].map((rows) => rows.length);
+		expect(counts).toEqual([170, 170, 66]);
+	});
+
 	for (const [id, command] of REFUSED_ROWS) {
 		test(`${id} ${JSON.stringify(command)}`, () => {
 			const got = label(classified(command));
@@ -98,9 +103,13 @@ describe('#4220 AC6 table: the classifier is bounded (controls)', () => {
 		test(`${id} is classified in under 1000 ms`, () => {
 			const command = build();
 			classifyCommand('git status');
-			const started = performance.now();
-			classifyCommand(command);
-			const ms = Math.round(performance.now() - started);
+			// Best of two, so that a busy machine does not decide the row.
+			const times = [0, 1].map(() => {
+				const started = performance.now();
+				classifyCommand(command);
+				return performance.now() - started;
+			});
+			const ms = Math.round(Math.min(...times));
 			const result =
 				ms < 1000
 					? `AC6 BOUNDED ${id}`

@@ -66,9 +66,10 @@ const ALLOWED: [id: string, command: string][] = [
 		'after-indented-end-apostrophe-plain',
 		"cat <<'EOF'\n  EOF\nit's\nEOF\ngit push origin main",
 	],
-	// A pull that looks alike: `+main` there is a fetch refspec.
-	['pull-quoted-u', 'git p"ull" origin +main'],
-	['pull-single-quoted-u', "git p'u'll origin main"],
+	// A pull that looks alike: `+push-fix` there is a fetch refspec. Without the
+	// word push the reader would not look at the statement.
+	['pull-quoted-u', 'git p"ull" origin +push-fix'],
+	['pull-single-quoted-u', "git p'u'll origin +push-fix"],
 ];
 
 describe('#4220 AC6 round 6: rare spellings are refused', () => {
@@ -120,7 +121,7 @@ const SLOW: [id: string, command: string][] = [
 	// The same, with text that makes all the readings of the command differ.
 	[
 		'value-in-many-words-all-readings',
-		`"c:\\a\\";a \`\nb "\`x";${bigValue}${manyWords}`,
+		`"c:\\a\\";a \`\nb "\`x";c \\\nd \\&e $$'f';${bigValue}${manyWords}`,
 	],
 	['nested-heredoc-substitutions', nested(3_000)],
 	[

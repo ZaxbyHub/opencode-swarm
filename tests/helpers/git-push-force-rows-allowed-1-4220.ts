@@ -234,6 +234,7 @@ export const ALLOWED_ROWS: [id: string, command: string][] = [
 	['A140', "git commit -m @'\nfix: it's done\n\ngit push origin +main\n'@"],
 	['A141', 'gh pr create --body @"\nRefused:\ngit push --mirror\n"@'],
 	['A142', "$body = @'\ngit push origin +main\n'@\nSet-Content notes.md $body"],
+	// Known limit: an unassigned variable is not read as a force option.
 	['A143', '[ $mode = -f ] && echo file; git push origin $mode'],
 	[
 		'A144',
