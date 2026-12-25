@@ -162,50 +162,50 @@ describe('Path Traversal Attacks', () => {
 	});
 
 	describe('executeSavePlan - working_directory path traversal', () => {
+		// Raw strings: path.join would drop every `..` before the tool sees it.
+		async function expectTraversalRejected(
+			args: SavePlanArgs,
+			target: string,
+			source: string,
+			fallbackDir?: string,
+		): Promise<void> {
+			const result = await executeSavePlan(args, fallbackDir);
+			expect(result.success).toBe(false);
+			expect(result.errors).toEqual([
+				`Target workspace cannot contain path traversal: ${source} contains ".."`,
+			]);
+			expect(existsSync(path.join(path.resolve(target), '.swarm'))).toBe(false);
+		}
+
 		it('should reject path traversal in working_directory arg', async () => {
-			const traversalDir = path.join(TEST_BASE_DIR, '../../etc');
-			const args = createSaveArgs({ working_directory: traversalDir });
+			const target = `${TEST_BASE_DIR}/../../etc`;
 
-			const result = await executeSavePlan(args);
-			// Should either fail or not write outside test scope
-			const etcExists = existsSync(path.join(traversalDir, '.swarm'));
-			expect(etcExists).toBe(false);
-
-			// If success claimed, verify it stayed in bounds
-			if (result.success) {
-				// Check result doesn't point to escaped path
-				expect(result.plan_path).not.toContain('../etc');
-			}
+			await expectTraversalRejected(
+				createSaveArgs({ working_directory: target }),
+				target,
+				'working_directory',
+			);
 		});
 
 		it('should reject path traversal in fallbackDir arg', async () => {
-			const args = createSaveArgs({
-				working_directory: undefined, // Force use of fallback
-			});
+			const target = `${TEST_BASE_DIR}/../../../etc`;
 
-			const fallbackDir = path.join(TEST_BASE_DIR, '../../../etc');
-			const result = await executeSavePlan(args, fallbackDir);
-
-			// Should not write to etc directory
-			const etcExists = existsSync(path.join(fallbackDir, '.swarm'));
-			expect(etcExists).toBe(false);
+			await expectTraversalRejected(
+				createSaveArgs({ working_directory: undefined }),
+				target,
+				'fallbackDir',
+				target,
+			);
 		});
 
 		it('should reject deeply nested path traversal', async () => {
-			const args = createSaveArgs({
-				working_directory: path.join(
-					TEST_BASE_DIR,
-					'../../../../../../../../../etc/passwd',
-				),
-			});
+			const target = `${TEST_BASE_DIR}/../../../../../../../../../etc/passwd`;
 
-			const result = await executeSavePlan(args);
-
-			// Verify no escape
-			const etcExists = existsSync(
-				path.join(args.working_directory!, '.swarm'),
+			await expectTraversalRejected(
+				createSaveArgs({ working_directory: target }),
+				target,
+				'working_directory',
 			);
-			expect(etcExists).toBe(false);
 		});
 	});
 });
