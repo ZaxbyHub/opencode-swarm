@@ -60,8 +60,9 @@ describe('PR workflow gate has authoritative real-host Task precedence', () => {
 		plugin = await bootKnowledgeHost(directory);
 		// Plugin start copies the bundled skills after server() resolves. Join
 		// that copy so it cannot still be writing when teardown deletes the folder.
-		expect(await awaitBundledSkillsMaterialization(directory, 15_000)).toBe(
-			'ready',
+		// A 'failed' copy has settled too.
+		expect(['ready', 'failed']).toContain(
+			await awaitBundledSkillsMaterialization(directory, 15_000),
 		);
 		_test_exports.resolveCurrentGitHead = () => HEAD_SHA;
 		_test_exports.resolveCurrentGitHeadAsync = async () => HEAD_SHA;
