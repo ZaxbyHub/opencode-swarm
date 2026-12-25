@@ -37,7 +37,11 @@ function git(directory: string, args: string[]): void {
 		timeout: 5_000,
 		maxBuffer: 128 * 1024,
 	});
-	if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+	if (result.status !== 0) {
+		throw new Error(
+			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout}`,
+		);
+	}
 }
 
 function makePlan(filesTouched: string[]): Plan {

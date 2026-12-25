@@ -557,6 +557,72 @@ or the coverage-only skip above.
 
 **Rollback.** Revert the raise. The allowance stands again at 30 s.
 
+### Slow Windows test limits — raise (2026-12-25)
+
+**Decision: raise test limits in three test files.** In
+`delegation-gate-claim-partial-commit` the git child limit goes from 5 s to
+15 s, and the eight tests that set 30 s now set 90 s. In
+`pr-feedback-transition`, "mismatched handoff content is rejected fail-closed"
+goes from 15 s to 60 s. In `pr-subscriptions-checkpoint`, "hundreds of poll
+updates keep the store inside documented bounds" goes from 30 s to 90 s. The
+new limits apply on every OS. The change takes effect only with the repository
+owner's approval, recorded on the pull request that carries it; until that
+approval is given the pull request stays a draft and is not enqueued.
+
+**Not raised.** The git child limits of `retry-sounding-board-manual` and
+`doc-only-evidence` (5 s) and of `tests/helpers/execute-journey-driver.ts`
+(10 s) stay. That time killed these children is only inferred: the error text
+is empty, and the test line before the failed hook reads at least the limit.
+No limit is raised on suspicion. The same change makes these helpers print
+`status`, `signal` and `error`, so the next failure shows the cause.
+
+**Evidence.** Failed attempts of the hosted Windows `unit` job, from its
+validation reports (field `attempts`). Of the 16 runs below, 10 ended in
+success, because a retry passed. The durations of passing tests come from the
+same reports.
+
+| test or child | limit | runs with a failed attempt | passing: median / p99 / max | change |
+|---|---|---|---|---|
+| `claim-partial-commit` git child | 5 s | 51121835513, 51511325435, 51195319339, 51165814433 (`spawnSync git ETIMEDOUT`) | whole test: 0.4–0.9 / 1.2–4.2 / 3.2–5.3 s | 15 s |
+| `retry-sounding-board-manual` git child | 5 s | 50842129107, 51200868020, 51191750575, 51144480341 | whole test: 0.5–1.7 / 1.3–5.0 / 3.0–12.2 s | none |
+| `doc-only-evidence` git child | 5 s | 50842129107, 51165814433, 50887324859 | whole test: 0.6–1.6 / 2.4–4.1 / 4.0–4.4 s | none |
+| journey driver git child | 10 s | 51666173871, 51138671914, 50243750414 | whole test, median / max: 2.3–3.6 / 10.5–11.0 s | none |
+| "mismatched handoff" test | 15 s | 51143489127 (15.16 s), 50511646002 (15.11 s) | 3.9 / 6.4 / 11.5 s | 60 s |
+| "hundreds of poll updates" test | 30 s | 50521356602 (35.81 s), 50117310082 (49.49 s) | 8.5 / 14.5 / 18.0 s | 90 s |
+
+The time of a failed test is cut by its limit (the two 15.1 s readings), so
+each failed reading is a lower bound.
+
+**Sizing.** 15 s is three times the 5 s limit. It is not sized from a reading:
+the time of one git step in a passing run is not recorded. A
+`claim-partial-commit` fixture runs five git children: 5 x 15 s = 75 s, inside
+the 90 s test limit. 90 s is about 1.8 times the slowest failed reading of the
+poll test. 60 s is about 5 times the slowest passing reading of the handoff
+test.
+
+**The file limit still applies.** The hosted `unit` job stops the test process
+of each file after 180 s (`--kill-timeout 180000` in
+`.github/workflows/ci.yml`). Two tests that each use their 90 s reach it. The
+attempt then ends as `timed_out`, the job tries the file up to two more times,
+and after that the file fails the shard. The raise still helps: a passing test
+of these files takes seconds (see the table), so one slow test now has room
+under the file limit, where its own limit stopped it before. A runner that is
+slow for several tests of one file still fails.
+
+**Why only these limits.** For them the failed attempts show that time was the
+cause. Over 100 other test files also combine git children with 5 s or 10 s
+limits. Their failure history was not searched.
+
+**Rejected alternative.** A faster fixture. Where the time goes inside git on a
+slow Windows runner was not profiled.
+
+**Validation.** The Windows `unit` cells of the next merge groups.
+
+**Stop rule.** A timeout at these values is not answered with a higher number
+on this record. Profile the step first and bring a new record.
+
+**Rollback.** Revert the raise.
+
 ### Build concurrency
 
 **Decision:** retain build concurrency at 5.

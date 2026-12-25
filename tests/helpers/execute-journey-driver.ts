@@ -236,6 +236,36 @@ export interface JourneyProject {
 	cleanup: () => void;
 }
 
+const GIT_TIMEOUT_MS = 10_000;
+
+function gitFailure(
+	args: string[],
+	result: ReturnType<typeof spawnSync>,
+): Error {
+	return new Error(
+		`git ${args.join(' ')} failed: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout || ''}`,
+	);
+}
+
+/** `diff --quiet` exits 1 for "differs"; a killed child must not read as that. */
+export function hasStagedChanges(
+	directory: string,
+	command: readonly string[] = ['git'],
+	timeoutMs = GIT_TIMEOUT_MS,
+): boolean {
+	const [bin = 'git', ...prefix] = command;
+	const args = ['diff', '--cached', '--quiet'];
+	const result = spawnSync(bin, [...prefix, '-C', directory, ...args], {
+		stdio: 'ignore',
+		timeout: timeoutMs,
+		windowsHide: true,
+	});
+	if (result.status !== 0 && result.status !== 1) {
+		throw gitFailure(args, result);
+	}
+	return result.status === 1;
+}
+
 function git(directory: string, args: string[]): void {
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		cwd: directory,
@@ -243,15 +273,11 @@ function git(directory: string, args: string[]): void {
 		stdout: 'pipe',
 		stderr: 'pipe',
 		encoding: 'utf8',
-		timeout: 10_000,
+		timeout: GIT_TIMEOUT_MS,
 		maxBuffer: 256 * 1024,
 		windowsHide: true,
 	});
-	if (result.status !== 0) {
-		throw new Error(
-			`git ${args.join(' ')} failed: ${result.stderr || result.stdout}`,
-		);
-	}
+	if (result.status !== 0) throw gitFailure(args, result);
 }
 
 /**
@@ -308,12 +334,7 @@ export function createJourneyProject(prefix: string): JourneyProject {
  * architect/coder performs before the next dispatch needs a clean baseline). */
 export function commitWorkingTree(directory: string, message: string): void {
 	git(directory, ['add', '-A', 'src']);
-	const staged = spawnSync(
-		'git',
-		['-C', directory, 'diff', '--cached', '--quiet'],
-		{ stdio: 'ignore', timeout: 10_000, windowsHide: true },
-	);
-	if (staged.status !== 0) git(directory, ['commit', '-m', message]);
+	if (hasStagedChanges(directory)) git(directory, ['commit', '-m', message]);
 }
 
 /** Journey defaults merged under any test-provided config overrides. */
@@ -350,12 +371,7 @@ export async function bootJourneyHost(options: {
 	// over the same project re-writes an identical file — nothing stages, so
 	// the commit is conditional.
 	git(options.directory, ['add', '.opencode/opencode-swarm.json']);
-	const staged = spawnSync(
-		'git',
-		['-C', options.directory, 'diff', '--cached', '--quiet'],
-		{ stdio: 'ignore', timeout: 10_000, windowsHide: true },
-	);
-	if (staged.status !== 0) {
+	if (hasStagedChanges(options.directory)) {
 		git(options.directory, [
 			'commit',
 			'-m',

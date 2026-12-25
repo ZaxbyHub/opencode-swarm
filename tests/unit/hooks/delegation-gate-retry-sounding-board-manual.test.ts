@@ -35,7 +35,11 @@ function git(directory: string, args: string[]): void {
 		maxBuffer: 128 * 1024,
 		windowsHide: true,
 	});
-	if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+	if (result.status !== 0) {
+		throw new Error(
+			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout}`,
+		);
+	}
 }
 
 interface RetryEvent {
