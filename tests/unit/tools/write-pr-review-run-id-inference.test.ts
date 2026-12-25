@@ -32,6 +32,7 @@ import {
 	PR_REVIEW_TRIGGER_DEFINITIONS,
 	_internals as writerInternals,
 } from '../../../src/tools/write-pr-review-trigger-eval.js';
+import { failPrWorkflowStateCommits } from '../../helpers/pr-workflow-state-fault.js';
 import { LEGACY_PR_REVIEW_RESILIENCE_POLICY } from '../pr-review-test-policy.js';
 
 const tempDirs: string[] = [];
@@ -273,10 +274,10 @@ describe('PR review run_id inference and reservation (#2333)', () => {
 	test('an omitted run_id recovers a reservation left before the state binding persisted', async () => {
 		const root = tempRoot();
 		await establishBoundReviewGate(root);
-		gateInternals.beforeAtomicTempWrite = async () => {
-			gateInternals.beforeAtomicTempWrite = undefined;
-			throw new Error('injected state-persist crash');
-		};
+		const allowCommits = failPrWorkflowStateCommits(
+			root,
+			'injected state-persist crash',
+		);
 		const input = {
 			pr_head_sha: HEAD_SHA,
 			base_ref: 'origin/main',
@@ -287,8 +288,10 @@ describe('PR review run_id inference and reservation (#2333)', () => {
 			await executeWritePrReviewTriggerEval(input, root, {
 				sessionID: SESSION_ID,
 			}),
-		) as { success: boolean };
+		) as { success: boolean; message?: string };
+		allowCommits();
 		expect(failed.success).toBe(false);
+		expect(failed.message).toContain('injected state-persist crash');
 
 		const runRoot = join(root, '.swarm', 'pr-review');
 		const reservations = readdirSync(runRoot).filter((entry) =>

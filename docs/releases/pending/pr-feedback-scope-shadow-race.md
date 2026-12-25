@@ -1,14 +1,20 @@
-# Fix: a PR-feedback scope reservation no longer fails after it was committed
+# Fix: a shadow-file error no longer refuses a PR workflow change that is already saved
 
 ## What changed
 
-- A read of the PR workflow gate state now repairs the JSON shadow file (`.swarm/pr-workflow-gates/<session>.json`) only while it holds the session mutation lock. If another call or process holds or awaits that lock, the read returns the SQLite state and leaves the file alone.
-- Before the repair, the read loads the SQLite row again. It no longer writes an older state over a newer shadow, and it no longer recreates the shadow of a deleted workflow.
+SQLite holds the PR workflow gate state. The JSON file `.swarm/pr-workflow-gates/<session>.json` is only a shadow copy of it.
+
+- When the shadow file cannot be written after the SQLite commit, the change now succeeds. The error is written to the log, and a later read repairs the file. The same error is logged at most once per minute for each session.
+- A read repairs the shadow file only while it holds the session lock, and it never waits for that lock. An error during the repair is logged and does not refuse the read.
+- Clearing a workflow now removes the shadow file before the SQLite row. A concurrent read, or a shadow file that cannot be deleted, no longer brings a cleared workflow back. If the file cannot be deleted, the clear fails, the workflow stays active, and you can try again. A corrupt row is still deleted first, because the shadow file is then the only recovery source.
+- When a lock file cannot be filled in after it was created, it is removed at once. Before, it could block all changes of that session for 30 seconds.
 
 ## Why
 
-Two coder `Task` calls that raced for one PR-feedback scope could both be refused. The winner committed its reservation to SQLite and then published the shadow file. At that moment the other call saw the old shadow and replaced it without the lock. The winner then stopped with `BLOCKED: PR workflow atomic destination file changed or escaped .swarm`, and the other call was correctly refused with `already consumed by another Task call`. The scope was used up, but no coder ran, and a retry needed a fresh `task_id`.
+Two coder `Task` calls that raced for one PR-feedback scope could both be refused. The first call saved its reservation in SQLite and then wrote the shadow file. The second call read the state at that moment and replaced the shadow file without the lock. The first call then stopped with `BLOCKED: PR workflow atomic destination file changed or escaped .swarm`, although its reservation was saved. The scope was used up, no coder ran, and a retry needed a fresh `task_id`. A file error in the same step, such as a repeated `EPERM` on Windows, had the same result.
+
+This race is reproduced in a test. It fits the CI failures of the scope race test, where both calls were refused, but the old CI logs do not prove that it caused all of them.
 
 ## Migration
 
-None. SQLite was and is the authority. A shadow file that is skipped during contention is published by the lock holder or repaired by a later read.
+None.

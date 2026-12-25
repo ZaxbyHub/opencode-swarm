@@ -20,6 +20,7 @@ import {
 	PR_ARTIFACT_SESSION_ID,
 	persistPrReviewBatch,
 } from '../../helpers/pr-review-artifact-fixtures.js';
+import { failPrWorkflowStateCommits } from '../../helpers/pr-workflow-state-fault.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 import { LEGACY_PR_REVIEW_RESILIENCE_POLICY } from '../pr-review-test-policy.js';
 
@@ -406,17 +407,15 @@ describe('write_pr_review_artifact partial base coverage adversarial cases (#235
 
 	test('cleans up the disclosure when durable admission state cannot be written', async () => {
 		const { missingDimension, records } = await establishFivePlusOne();
-		// #3312 AC10 supersedes #2350's unconsumed-budget admission pin: seed
-		// the consumed legacy retry so the admission reaches the state-write
-		// stage the injection targets. The seeding MUST precede the
-		// beforeAtomicRename hook install — the retry consumption writes gate
-		// state through writeAtomicJson, so installing the hook first would
-		// consume rename #1 on the seeding path and shift the injection.
+		// Seed the consumed legacy retry first (#3312 AC10): it writes atomically too.
 		await consumeLegacyContractRetry(missingDimension);
-		let renameCalls = 0;
+		// The disclosure is the first atomic write. The state commit then fails.
+		let allowCommits: (() => void) | undefined;
 		_test_exports.beforeAtomicRename = async () => {
-			renameCalls += 1;
-			if (renameCalls === 2) throw new Error('injected gate state failure');
+			allowCommits ??= failPrWorkflowStateCommits(
+				directory,
+				'injected gate state failure',
+			);
 		};
 		const result = JSON.parse(
 			await executeWritePrReviewArtifact(
@@ -434,6 +433,7 @@ describe('write_pr_review_artifact partial base coverage adversarial cases (#235
 		) as { success: boolean; message: string };
 		expect(result.success).toBe(false);
 		expect(result.message).toContain('injected gate state failure');
+		allowCommits?.();
 		const state = await readPrWorkflowGateState(
 			directory,
 			PR_ARTIFACT_SESSION_ID,

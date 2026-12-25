@@ -1,5 +1,14 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	type Mock,
+	spyOn,
+	test,
+} from 'bun:test';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { getProjectDb } from '../../../src/db/project-db.js';
 import {
@@ -20,6 +29,8 @@ import {
 } from '../hooks/pr-workflow-gate.test-fixtures.js';
 
 const STALE_SHADOW = '{"stale":true}';
+const originalIsProcessAlive = _test_exports.isProcessAlive;
+let errorLog: Mock<typeof console.error>;
 
 function shadowPath(): string {
 	return workflowGateStatePath(tempDir, SESSION_ID);
@@ -33,26 +44,40 @@ function lockPath(): string {
 	);
 }
 
-function writeLock(pid: number): void {
+function writeLock(): void {
 	writeFileSync(
 		lockPath(),
-		JSON.stringify({ ownerToken: 'other-holder', pid, createdAtMs: 1 }),
+		JSON.stringify({
+			ownerToken: 'other-holder',
+			pid: process.pid,
+			createdAtMs: 1,
+		}),
 	);
+}
+
+function failLockWrite(code: string): void {
+	_test_exports.beforeSessionStateLockWrite = async () => {
+		_test_exports.beforeSessionStateLockWrite = undefined;
+		throw Object.assign(new Error(`${code}: injected`), { code });
+	};
 }
 
 beforeEach(async () => {
 	setupPrWorkflowGateFixtures();
+	errorLog = spyOn(console, 'error').mockImplementation(() => {});
 	await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
 	writeFileSync(shadowPath(), STALE_SHADOW);
 });
 afterEach(async () => {
 	_test_exports.beforeSessionStateLockWrite = undefined;
+	_test_exports.isProcessAlive = originalIsProcessAlive;
+	errorLog.mockRestore();
 	await teardownPrWorkflowGateFixtures();
 });
 
 describe('PR workflow shadow repair takes the session mutation lock (#2973)', () => {
 	test('a read under a live holder returns the authority and leaves the shadow alone', async () => {
-		writeLock(process.pid);
+		writeLock();
 
 		const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
 
@@ -61,64 +86,49 @@ describe('PR workflow shadow repair takes the session mutation lock (#2973)', ()
 		expect(JSON.parse(readFileSync(lockPath(), 'utf8')).ownerToken).toBe(
 			'other-holder',
 		);
+		expect(errorLog).not.toHaveBeenCalled();
 	});
 
 	test('a read reclaims the lock of a dead holder and repairs', async () => {
-		const originalIsProcessAlive = _test_exports.isProcessAlive;
 		_test_exports.isProcessAlive = () => false;
-		try {
-			writeLock(process.pid);
-			const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
-			expect(JSON.parse(readFileSync(shadowPath(), 'utf8'))).toEqual(
-				JSON.parse(JSON.stringify(state)),
-			);
-		} finally {
-			_test_exports.isProcessAlive = originalIsProcessAlive;
-		}
-
-		expect(existsSync(lockPath())).toBe(false);
-	});
-
-	test('while the lock is held, only the holder repairs, and it does not wait for itself', async () => {
-		// Chained outside the lock, so it does not inherit the holder's context.
-		let startOutsideRead!: () => void;
-		const outsideRead = new Promise<void>((resolve) => {
-			startOutsideRead = resolve;
-		}).then(() => readPrWorkflowGateState(tempDir, SESSION_ID));
-
-		await withSessionStateMutation(tempDir, SESSION_ID, async () => {
-			startOutsideRead();
-			expect((await outsideRead)?.mode).toBe('PR_FEEDBACK');
-			expect(readFileSync(shadowPath(), 'utf8')).toBe(STALE_SHADOW);
-
-			await readPrWorkflowGateState(tempDir, SESSION_ID);
-			expect(readFileSync(shadowPath(), 'utf8')).not.toBe(STALE_SHADOW);
-		});
-		expect(existsSync(lockPath())).toBe(false);
-	});
-
-	test.each([
-		'EPERM',
-		'EBUSY',
-	])('a read returns the authority when the lock file reports %s', async (code) => {
-		_test_exports.beforeSessionStateLockWrite = async () => {
-			throw Object.assign(new Error(code), { code });
-		};
+		writeLock();
 
 		const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
 
-		expect(state?.mode).toBe('PR_FEEDBACK');
-		expect(readFileSync(shadowPath(), 'utf8')).toBe(STALE_SHADOW);
+		expect(JSON.parse(readFileSync(shadowPath(), 'utf8'))).toEqual(
+			JSON.parse(JSON.stringify(state)),
+		);
+		expect(existsSync(lockPath())).toBe(false);
 	});
 
-	test('another lock failure is not hidden', async () => {
+	test('a read from inside the lock neither waits for itself nor repairs', async () => {
+		await withSessionStateMutation(tempDir, SESSION_ID, async () => {
+			// The in-process queue must be enough: the lock file is briefly absent
+			// between two queued mutations.
+			rmSync(lockPath());
+			const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
+			expect(state?.mode).toBe('PR_FEEDBACK');
+			expect(readFileSync(shadowPath(), 'utf8')).toBe(STALE_SHADOW);
+		});
+
+		await readPrWorkflowGateState(tempDir, SESSION_ID);
+		expect(readFileSync(shadowPath(), 'utf8')).not.toBe(STALE_SHADOW);
+	});
+
+	test('a repair publishes the row it reads under the lock, not the one it read before', async () => {
 		_test_exports.beforeSessionStateLockWrite = async () => {
-			throw new Error('BLOCKED: lock escaped');
+			getProjectDb(tempDir).run(
+				`UPDATE coordination_state
+				 SET revision = revision + 1, generation = generation + 1,
+				     payload = json_set(payload, '$.revision', generation + 1)
+				 WHERE namespace LIKE 'pr-workflow.state:%'`,
+			);
 		};
 
-		await expect(readPrWorkflowGateState(tempDir, SESSION_ID)).rejects.toThrow(
-			'BLOCKED: lock escaped',
-		);
+		const before = await readPrWorkflowGateState(tempDir, SESSION_ID);
+
+		expect(before?.revision).toBe(1);
+		expect(JSON.parse(readFileSync(shadowPath(), 'utf8')).revision).toBe(2);
 	});
 
 	test('a row deleted before the lock is taken does not get its shadow back', async () => {
@@ -132,5 +142,53 @@ describe('PR workflow shadow repair takes the session mutation lock (#2973)', ()
 		await readPrWorkflowGateState(tempDir, SESSION_ID);
 
 		expect(existsSync(shadowPath())).toBe(false);
+	});
+});
+
+describe('a failed lock write does not leave a lock behind', () => {
+	test.each([
+		'EPERM',
+		'EBUSY',
+	])('a read that meets %s returns the state, and a mutation then succeeds', async (code) => {
+		failLockWrite(code);
+
+		const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
+
+		expect(state?.mode).toBe('PR_FEEDBACK');
+		expect(String(errorLog.mock.calls[0]?.[0])).toContain(code);
+		expect(existsSync(lockPath())).toBe(false);
+		expect(
+			await withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
+		).toBe('ran');
+	});
+
+	test('a mutation reports the specific error, and the next one succeeds', async () => {
+		failLockWrite('EBUSY');
+
+		await expect(
+			withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
+		).rejects.toThrow('EBUSY: injected');
+
+		expect(existsSync(lockPath())).toBe(false);
+		expect(
+			await withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
+		).toBe('ran');
+	});
+
+	test('a lock file that another process put in place is kept', async () => {
+		_test_exports.beforeSessionStateLockWrite = async () => {
+			_test_exports.beforeSessionStateLockWrite = undefined;
+			// The original stays on disk, so the replacement has another inode.
+			await fsp.rename(lockPath(), `${lockPath()}.moved`);
+			writeLock();
+		};
+
+		await expect(
+			withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
+		).rejects.toThrow('state mutation lock changed or escaped .swarm');
+
+		expect(JSON.parse(readFileSync(lockPath(), 'utf8')).ownerToken).toBe(
+			'other-holder',
+		);
 	});
 });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fsp from 'node:fs/promises';
 import {
 	createDelegationGateHook,
@@ -53,6 +53,22 @@ async function declareScope(): Promise<void> {
 	expect(prepared.success).toBe(true);
 }
 
+function taskRunner(): (callID: string) => Promise<void> {
+	const delegation = createDelegationGateHook(makeConfig(), tempDir);
+	return (callID) =>
+		delegation.toolBefore(
+			{ tool: 'Task', sessionID: SESSION_ID, callID },
+			{
+				args: {
+					subagent_type: 'coder',
+					task_id: '9.9',
+					prompt:
+						'TASK: 9.9\nFILE: src/index.ts\nACCEPTANCE: close the authenticated feedback item',
+				},
+			},
+		);
+}
+
 function deferred(): { promise: Promise<void>; resolve: () => void } {
 	let resolve!: () => void;
 	const promise = new Promise<void>((r) => {
@@ -85,20 +101,7 @@ describe('PR_FEEDBACK reservation vs a concurrent shadow repair (#2973)', () => 
 	// shadow. The loser reads the committed row inside that window.
 	test('the committed winner succeeds while a contender reads its unpublished shadow', async () => {
 		await declareScope();
-		const delegation = createDelegationGateHook(makeConfig(), tempDir);
-		const runTask = (callID: string) =>
-			delegation.toolBefore(
-				{ tool: 'Task', sessionID: SESSION_ID, callID },
-				{
-					args: {
-						subagent_type: 'coder',
-						task_id: '9.9',
-						prompt:
-							'TASK: 9.9\nFILE: src/index.ts\nACCEPTANCE: close the authenticated feedback item',
-					},
-				},
-			);
-
+		const runTask = taskRunner();
 		const shadowPath = workflowGateStatePath(tempDir, SESSION_ID);
 		// The loser has finished every unlocked read when it reaches the seam.
 		const loserFinishedReading = deferred();
@@ -110,8 +113,6 @@ describe('PR_FEEDBACK reservation vs a concurrent shadow repair (#2973)', () => 
 			consumeAttempts += 1;
 			if (consumeAttempts === 2) loserFinishedReading.resolve();
 		};
-		// Chained here, not called from the hook below: the hook runs inside the
-		// winner's lock, and the loser must not inherit that async context.
 		const winnerPublishing = deferred();
 		const loser = winnerPublishing.promise.then(() => runTask('loser'));
 		loser.catch(() => {});
@@ -155,5 +156,43 @@ describe('PR_FEEDBACK reservation vs a concurrent shadow repair (#2973)', () => 
 			'9.9',
 		);
 		expect(declaration?.consumedByCallId).toBe('winner');
+	});
+
+	// The declaration is already consumed in SQLite when the publish fails, so a
+	// rejection would burn the scope with no coder running.
+	test('a winner whose shadow publish fails still succeeds, and a later read repairs', async () => {
+		await declareScope();
+		const errorLog = spyOn(console, 'error').mockImplementation(() => {});
+		const shadowPath = workflowGateStatePath(tempDir, SESSION_ID);
+		let consuming = false;
+		let failedRenames = 0;
+		delegationInternals.beforePrFeedbackScopeConsume = async () => {
+			consuming = true;
+		};
+		_test_exports.rename = async (from, to) => {
+			if (!consuming || to !== shadowPath || failedRenames === 3) {
+				return fsp.rename(from, to);
+			}
+			failedRenames += 1;
+			throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' });
+		};
+		try {
+			await taskRunner()('winner');
+			expect(failedRenames).toBe(3);
+			expect(String(errorLog.mock.calls[0]?.[0])).toContain('EPERM: injected');
+		} finally {
+			errorLog.mockRestore();
+		}
+
+		_test_exports.resetTrackedStateCache();
+		const declaration = await resolvePrFeedbackScopeDeclaration(
+			tempDir,
+			SESSION_ID,
+			'9.9',
+		);
+		expect(declaration?.consumedByCallId).toBe('winner');
+		expect(await fsp.readFile(shadowPath, 'utf8')).toContain(
+			'"consumedByCallId": "winner"',
+		);
 	});
 });
