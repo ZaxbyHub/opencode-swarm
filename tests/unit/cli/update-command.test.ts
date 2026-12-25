@@ -333,11 +333,10 @@ describe('evictLockFiles', () => {
 		await writeFile(lockPath, '{}');
 
 		const proc = Bun.spawn([process.execPath, 'run', CLI_PATH, 'update'], {
-			env: {
-				...process.env,
+			env: cliChildEnv({
 				XDG_CACHE_HOME: xdgCacheHome,
 				XDG_CONFIG_HOME: xdgConfigHome,
-			},
+			}),
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});
@@ -357,11 +356,10 @@ describe('evictLockFiles', () => {
 		await mkdir(lockAsDir, { recursive: true });
 
 		const proc = Bun.spawn([process.execPath, 'run', CLI_PATH, 'update'], {
-			env: {
-				...process.env,
+			env: cliChildEnv({
 				XDG_CACHE_HOME: xdgCacheHome,
 				XDG_CONFIG_HOME: xdgConfigHome,
-			},
+			}),
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});
@@ -378,11 +376,10 @@ describe('evictLockFiles', () => {
 	test('no-cache-found path lists lock file paths in console output', async () => {
 		// No cache, no lock files — should list both.
 		const proc = Bun.spawn([process.execPath, 'run', CLI_PATH, 'update'], {
-			env: {
-				...process.env,
+			env: cliChildEnv({
 				XDG_CACHE_HOME: xdgCacheHome,
 				XDG_CONFIG_HOME: xdgConfigHome,
-			},
+			}),
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});
@@ -414,11 +411,10 @@ describe('evictLockFiles', () => {
 		await writeFile(nestedLockPath, '{}');
 
 		const proc = Bun.spawn([process.execPath, 'run', CLI_PATH, 'update'], {
-			env: {
-				...process.env,
+			env: cliChildEnv({
 				XDG_CACHE_HOME: nestedCacheBase,
 				XDG_CONFIG_HOME: xdgConfigHome,
-			},
+			}),
 			stdout: 'pipe',
 			stderr: 'pipe',
 		});

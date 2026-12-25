@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { handlePreflightCommand } from '../../../src/services/preflight-service';
+import { cliChildEnv } from '../../helpers/cli-child-env';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir.js';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..', '..');
@@ -155,6 +156,7 @@ function runCli(fixtureDir: string): {
 } {
 	const proc = spawnSync('bun', [CLI_JS, 'run', 'preflight'], {
 		cwd: fixtureDir,
+		env: cliChildEnv(),
 		stdio: ['ignore', 'pipe', 'pipe'],
 		encoding: 'utf8',
 		timeout: 60_000,

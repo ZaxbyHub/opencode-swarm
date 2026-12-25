@@ -10,6 +10,7 @@ async function runCLI(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
 	const proc = Bun.spawn(['bun', 'run', CLI_PATH, ...args], {
 		cwd,
+		env: cliChildEnv(),
 		stdout: 'pipe',
 		stderr: 'pipe',
 	});
@@ -26,6 +27,7 @@ import {
 	resolveCommand,
 	validateAliases,
 } from '../../../src/commands/registry.js';
+import { cliChildEnv } from '../../helpers/cli-child-env';
 import { fileTempRoot } from '../../helpers/file-temp-root';
 
 const TMP_ROOT = fileTempRoot('drive-root-');
