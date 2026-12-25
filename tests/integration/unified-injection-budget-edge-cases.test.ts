@@ -12,7 +12,10 @@ import type {
 	MessageWithParts,
 	PluginConfig,
 } from '../../src/config';
-import { createKnowledgeInjectorHook } from '../../src/hooks/knowledge-injector.js';
+import {
+	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
+} from '../../src/hooks/knowledge-injector.js';
 import {
 	allocateInjectionBudget,
 	clearTurnLedger,
@@ -138,7 +141,9 @@ describe('Unified injection budget edge cases (FR-002)', () => {
 		resetSwarmState();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hook does not await its bookkeeping writes; they use this folder.
+		await drainKnowledgeInjectionWrites(tempDir);
 		safeRmRecursive(tempDir);
 		clearTurnLedger('test-session');
 	});

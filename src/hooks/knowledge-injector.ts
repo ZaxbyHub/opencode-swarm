@@ -139,7 +139,7 @@ export function trackInjectionWrite(
 		if (!pending.dropLogged) {
 			pending.dropLogged = true;
 			warn(
-				`[knowledge-injector] more than ${MAX_PENDING_INJECTION_WRITES} bookkeeping writes are running; the oldest are no longer waited for`,
+				`[knowledge-injector] more than ${MAX_PENDING_INJECTION_WRITES} injection runs and bookkeeping writes are pending; the oldest are no longer waited for`,
 			);
 		}
 	}
@@ -148,8 +148,8 @@ export function trackInjectionWrite(
 /**
  * Resolve once no injection run and no bookkeeping write is tracked for
  * `directory`, including those that start during the wait. Waits for every
- * plugin instance of that root in this process. Not covered: a run that has not started yet,
- * for example while an earlier handler of the chat chain is still working.
+ * plugin instance of that root in this process. Not covered: a run that has
+ * not started yet, such as one behind an earlier handler of the chat chain.
  * Never rejects. Has no deadline: a teardown caller must bound it, and must
  * abort `signal` then, so that the loop ends too.
  */
