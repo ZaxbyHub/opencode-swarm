@@ -469,6 +469,9 @@ export class WindowsSandboxExecutor implements SandboxExecutor {
 		// PowerShell-native cmdlets run only after their existing strict validation.
 		// Other commands use the absolute system command interpreter and propagate
 		// its exact status through the nested PowerShell process.
+		// The batch file is called as `.\<name>`: a bare name is searched on PATH when
+		// NoDefaultCurrentDirectoryInExePath is set, and `call` re-parses `%` and `^`
+		// in a full path.
 		const commandExec = isPowerShellNativeCommand(command)
 			? `Invoke-Expression $command;
   exit 0;`
@@ -481,7 +484,7 @@ export class WindowsSandboxExecutor implements SandboxExecutor {
       [IO.File]::WriteAllText($batchPath, $command, [Text.UTF8Encoding]::new($false));
       Push-Location -LiteralPath $env:TEMP;
       $batchLocationPushed = $true;
-      & '${escapedCmdExe}' /d /v:off /s /c ('call "' + $batchName + '"');
+      & '${escapedCmdExe}' /d /v:off /s /c ('call ".\\' + $batchName + '"');
     } else {
       & '${escapedCmdExe}' /d /v:off /s /c $command;
     }
