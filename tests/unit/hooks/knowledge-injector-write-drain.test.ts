@@ -205,6 +205,26 @@ describe('knowledge injector bookkeeping writes', () => {
 		expect(await isSettled(other)).toBe(true);
 	});
 
+	test('a trailing separator names the same project on both sides', async () => {
+		for (const [writtenFor, drainedFor] of [
+			[dir + path.sep, dir],
+			[dir, dir + path.sep],
+		]) {
+			let finish = () => {};
+			trackInjectionWrite(
+				writtenFor,
+				new Promise<void>((resolve) => {
+					finish = resolve;
+				}),
+			);
+			const drained = drainKnowledgeInjectionWrites(drainedFor);
+			const early = await isSettled(drained);
+			finish();
+			await drained;
+			expect(early).toBe(false);
+		}
+	});
+
 	test('a write that starts during the drain is awaited', async () => {
 		let finishSecond = () => {};
 		const second = new Promise<void>((resolve) => {

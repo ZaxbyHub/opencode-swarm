@@ -4206,19 +4206,25 @@ async function initializeOpenCodeSwarm(
 				});
 			}
 			// Last: while snapshot coordination is closing, a new instance of this
-			// root cannot start. These writes use files only, not the closed DB.
-			// Shared, so a repeated dispose does not wait for a hung write again.
+			// root cannot start. The tracked writes use files only; an injection run
+			// still in flight can reopen the DB (loadPlan), as it could before.
+			// Kept after a timeout only, so a repeated dispose does not wait for a
+			// hung write again but does wait for work that is new since a success.
 			knowledgeWritesDrain ??= withTimeoutSignal(
 				(signal) => drainKnowledgeInjectionWrites(bootstrapRoot, signal),
 				KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS,
 				new Error(
 					`knowledge bookkeeping still running after ${KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS}ms`,
 				),
-			).catch((err: unknown) => {
-				log('dispose knowledge-write drain failed (non-fatal)', {
-					error: err instanceof Error ? err.message : String(err),
+			)
+				.then(() => {
+					knowledgeWritesDrain = undefined;
+				})
+				.catch((err: unknown) => {
+					log('dispose knowledge-write drain failed (non-fatal)', {
+						error: err instanceof Error ? err.message : String(err),
+					});
 				});
-			});
 			await knowledgeWritesDrain;
 		},
 

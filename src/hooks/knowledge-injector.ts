@@ -108,6 +108,9 @@ const pendingInjectionWrites = new Map<
  * result later phases read. Awaiting it in the hook would add the wait for the
  * contended `.swarm` lock to every injection, so it is tracked instead and
  * {@link drainKnowledgeInjectionWrites} waits for it.
+ *
+ * Each whole injection run is tracked too, from its entry: a run registers its
+ * writes only after several awaits, and a drain must not finish in that gap.
  */
 export function trackInjectionWrite(
 	directory: string,
@@ -143,9 +146,12 @@ export function trackInjectionWrite(
 }
 
 /**
- * Resolve once no injection bookkeeping runs for `directory`, including writes
- * that start during the wait. Never rejects. Has no deadline: a teardown caller
- * must bound it, and must abort `signal` then, so that the loop ends too.
+ * Resolve once no injection run and no bookkeeping write is tracked for
+ * `directory`, including those that start during the wait. Waits for every
+ * plugin instance of that root. Not covered: a run that has not started yet,
+ * for example while an earlier handler of the chat chain is still working.
+ * Never rejects. Has no deadline: a teardown caller must bound it, and must
+ * abort `signal` then, so that the loop ends too.
  */
 export async function drainKnowledgeInjectionWrites(
 	directory: string,
@@ -1303,7 +1309,7 @@ export function createKnowledgeInjectorHook(
 	let cachedCriticalIds: string[] = [];
 	let cachedTraceId: string | null = null;
 
-	return safeHook(
+	const hook = safeHook(
 		async (
 			_input: Record<string, never>,
 			output: { messages?: MessageWithParts[] },
@@ -2004,6 +2010,12 @@ export function createKnowledgeInjectorHook(
 			}
 		},
 	);
+
+	return (input, output) => {
+		const run = hook(input, output);
+		trackInjectionWrite(directory, run);
+		return run;
+	};
 }
 
 export const _internals: {

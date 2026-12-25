@@ -168,7 +168,18 @@ function hasDirectiveComplianceBlock(text: string): boolean {
  * Returns the number of directives injected (0 when nothing was injected),
  * primarily for test assertions. Never throws.
  */
-export async function injectDelegateDirectivesBefore(
+export function injectDelegateDirectivesBefore(
+	directory: string,
+	input: DelegateInjectionInput,
+	config: KnowledgeConfig,
+): Promise<number> {
+	const run = runDelegateInjection(directory, input, config);
+	// The whole run, so that a teardown drain also covers its later writes.
+	trackInjectionWrite(directory, run);
+	return run;
+}
+
+async function runDelegateInjection(
 	directory: string,
 	input: DelegateInjectionInput,
 	config: KnowledgeConfig,
