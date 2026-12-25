@@ -27,22 +27,26 @@ export async function withLosableLocks(
 }
 
 /**
- * Run `operation` and report its locks lost directly after the atomic write
- * number `count`. Returns the number of atomic writes that it made.
+ * Run `operation`. Directly after the first atomic write whose target matches,
+ * run `peer` (what the new owner of the lock does) and report the locks lost.
  */
-export async function losingAfterWrite(
-	count: number,
+export async function losingAtWrite(
+	matches: (target: string) => boolean,
 	operation: () => Promise<unknown>,
-): Promise<number> {
+	peer: () => void = () => {},
+): Promise<void> {
 	const rename = atomicWrite.renameSync;
-	let writes = 0;
+	let lost = false;
 	try {
 		await withLosableLocks(
 			async (lose) => {
-				atomicWrite.renameSync = (...args) => {
-					rename(...args);
-					writes++;
-					if (writes === count) lose();
+				atomicWrite.renameSync = (from, to) => {
+					rename(from, to);
+					// Also asked after the loss: `losingAfterWrite` counts here.
+					if (!matches(to) || lost) return;
+					lost = true;
+					peer();
+					lose();
 				};
 				await operation();
 			},
@@ -51,5 +55,17 @@ export async function losingAfterWrite(
 	} finally {
 		atomicWrite.renameSync = rename;
 	}
+}
+
+/**
+ * Run `operation` and report its locks lost directly after the atomic write
+ * number `count`. Returns the number of atomic writes that it made.
+ */
+export async function losingAfterWrite(
+	count: number,
+	operation: () => Promise<unknown>,
+): Promise<number> {
+	let writes = 0;
+	await losingAtWrite(() => ++writes === count, operation);
 	return writes;
 }

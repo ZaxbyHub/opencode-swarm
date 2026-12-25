@@ -27,7 +27,7 @@ import {
 } from '../security/write-authority.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
 import { assertProjectRoot } from '../utils/project-boundary.js';
-import { lockfile } from '../utils/safe-lockfile.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import {
 	type BlueprintPatchV1,
 	type HarnessBlueprintV1,
@@ -2551,7 +2551,7 @@ function approvalFactAlreadyCommittedWithinReplayBound(
 
 async function withHarnessLock<T>(
 	directory: string,
-	work: () => Promise<T>,
+	work: (release: LockRelease) => Promise<T>,
 ): Promise<T> {
 	ensureStoreDirectories(directory);
 	const release = (await (
@@ -2571,7 +2571,7 @@ async function withHarnessLock<T>(
 		realpath: false,
 	})) as LockRelease;
 	try {
-		return await work();
+		return await work(release);
 	} finally {
 		await release().catch(() => {});
 	}
@@ -2727,6 +2727,7 @@ function pruneInactiveLedgerArtifacts(args: {
 
 async function compactHarnessLedgerUnderLock(args: {
 	directory: string;
+	release: LockRelease;
 	current: HarnessCurrentProjectionV1;
 	retainedCandidates: readonly RetainedCandidateBinding[];
 	compactedRecords: number;
@@ -2739,17 +2740,21 @@ async function compactHarnessLedgerUnderLock(args: {
 		path.join(targetDir, segmentName(1)),
 		`${JSON.stringify(snapshot)}\n`,
 	);
+	assertLockHeld(args.release);
 	await writeLedgerGenerationPointer(args.directory, generationDir);
 	const compactedCurrent = buildCurrentProjectionFromRecord(snapshot);
 	await _storeInternals.writeCurrentProjection(
 		args.directory,
 		compactedCurrent,
 	);
+	// The caller now prunes what this snapshot does not name.
+	assertLockHeld(args.release);
 	return compactedCurrent;
 }
 
 async function reconcileHarnessPhysicalRetentionUnderLock(args: {
 	directory: string;
+	release: LockRelease;
 	current: HarnessCurrentProjectionV1;
 	maxReplayRecords?: number;
 	maxInactiveCandidates?: number;
@@ -2779,6 +2784,7 @@ async function reconcileHarnessPhysicalRetentionUnderLock(args: {
 		try {
 			effectiveCurrent = await compactHarnessLedgerUnderLock({
 				directory: args.directory,
+				release: args.release,
 				current: args.current,
 				retainedCandidates: retainedInactiveCandidates,
 				compactedRecords: args.current.ledgerHeadSeq,
@@ -3146,7 +3152,7 @@ export async function recordHarnessCandidate(args: {
 		args.candidate,
 		candidatePath(args.directory, args.candidate.candidate.candidateId),
 	);
-	return withHarnessLock(args.directory, async () => {
+	return withHarnessLock(args.directory, async (release) => {
 		const { current, initialTruncated } = loadCurrentForMutation(
 			args.directory,
 			args.maxReplayRecords,
@@ -3177,6 +3183,7 @@ export async function recordHarnessCandidate(args: {
 			) {
 				const retention = await reconcileHarnessPhysicalRetentionUnderLock({
 					directory: args.directory,
+					release,
 					current,
 					maxReplayRecords: args.maxReplayRecords,
 					maxInactiveCandidates: args.maxInactiveCandidates,
@@ -3204,6 +3211,8 @@ export async function recordHarnessCandidate(args: {
 			await writePromptArtifacts(args.directory, args.candidate);
 			await atomicWriteSwarmFile(target, serialized);
 		}
+		// Not inside the `try` below: its `catch` moves the candidate away.
+		assertLockHeld(release);
 		const record = buildLedgerRecord({
 			directory: args.directory,
 			current,
@@ -3231,6 +3240,7 @@ export async function recordHarnessCandidate(args: {
 				if (committed) {
 					const retention = await reconcileHarnessPhysicalRetentionUnderLock({
 						directory: args.directory,
+						release,
 						current: buildCurrentProjectionFromRecord(record),
 						maxReplayRecords: args.maxReplayRecords,
 						maxInactiveCandidates: args.maxInactiveCandidates,
@@ -3281,6 +3291,7 @@ export async function recordHarnessCandidate(args: {
 		}
 		const retention = await reconcileHarnessPhysicalRetentionUnderLock({
 			directory: args.directory,
+			release,
 			current: buildCurrentProjectionFromRecord(record),
 			maxReplayRecords: args.maxReplayRecords,
 			maxInactiveCandidates: args.maxInactiveCandidates,
@@ -3457,7 +3468,7 @@ export async function recoverHarnessCorruptTail(
 	maxReplayRecords?: number,
 ): Promise<HarnessHistoryResult> {
 	assertProjectRoot(directory);
-	return withHarnessLock(directory, async () => {
+	return withHarnessLock(directory, async (release) => {
 		const repaired = repairTornLedgerTailUnderLock(
 			directory,
 			readVerifiedLedgerRecords(directory, maxReplayRecords),
@@ -3467,6 +3478,7 @@ export async function recoverHarnessCorruptTail(
 		await _storeInternals.writeCurrentProjection(directory, current);
 		const retention = await reconcileHarnessPhysicalRetentionUnderLock({
 			directory,
+			release,
 			current,
 			maxReplayRecords,
 			initialTruncated: repaired.truncated,
@@ -3496,7 +3508,7 @@ export async function activateHarnessCandidate(args: {
 	maxInactiveCandidates?: number;
 }): Promise<ActivateHarnessCandidateResult> {
 	assertProjectRoot(args.directory);
-	return withHarnessLock(args.directory, async () => {
+	return withHarnessLock(args.directory, async (release) => {
 		const { current, initialTruncated } = loadCurrentForMutation(
 			args.directory,
 			args.maxReplayRecords,
@@ -3689,6 +3701,7 @@ export async function activateHarnessCandidate(args: {
 			payloadHash: version.manifestHash,
 			prunedVersionIds,
 		});
+		assertLockHeld(release);
 		appendLedgerRecordWithCommitRecovery(
 			args.directory,
 			record,
@@ -3712,6 +3725,7 @@ export async function activateHarnessCandidate(args: {
 		);
 		const retention = await reconcileHarnessPhysicalRetentionUnderLock({
 			directory: args.directory,
+			release,
 			current: committedCurrent,
 			maxReplayRecords: args.maxReplayRecords,
 			maxInactiveCandidates: args.maxInactiveCandidates,
@@ -3744,7 +3758,7 @@ export async function rollbackHarnessVersion(args: {
 	maxInactiveCandidates?: number;
 }): Promise<RollbackHarnessVersionResult> {
 	assertProjectRoot(args.directory);
-	return withHarnessLock(args.directory, async () => {
+	return withHarnessLock(args.directory, async (release) => {
 		const { current, initialTruncated } = loadCurrentForMutation(
 			args.directory,
 			args.maxReplayRecords,
@@ -3933,6 +3947,7 @@ export async function rollbackHarnessVersion(args: {
 			payloadHash: version.manifestHash,
 			prunedVersionIds,
 		});
+		assertLockHeld(release);
 		appendLedgerRecordWithCommitRecovery(
 			args.directory,
 			record,
@@ -3954,6 +3969,7 @@ export async function rollbackHarnessVersion(args: {
 		);
 		const retention = await reconcileHarnessPhysicalRetentionUnderLock({
 			directory: args.directory,
+			release,
 			current: committedCurrent,
 			maxReplayRecords: args.maxReplayRecords,
 			maxInactiveCandidates: args.maxInactiveCandidates,

@@ -44,7 +44,7 @@ import {
 	todayKey,
 } from '../../../src/services/skill-improver-quota';
 import { redirectHiveHome } from '../../helpers/hive-home';
-import { withLosableLocks } from '../../helpers/losable-locks';
+import { losingAtWrite, withLosableLocks } from '../../helpers/losable-locks';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 import { collectUncaughtErrors } from '../../helpers/uncaught-errors';
 
@@ -300,11 +300,11 @@ describe('no store is replaced after the lock is lost', () => {
 	});
 });
 
-describe('a log is appended but not trimmed after the lock is lost', () => {
+describe('the trim of a log after the lock is lost', () => {
 	const rows = (count: number): object[] =>
 		Array.from({ length: count }, (_, i) => ({ row: i }));
 
-	test('application log', async () => {
+	test('is skipped in the application log', async () => {
 		const max = MAX_LEGACY_APPLICATION_LOG_ENTRIES;
 		const log = seed(
 			path.join(swarmDir, 'knowledge-application.jsonl'),
@@ -316,7 +316,7 @@ describe('a log is appended but not trimmed after the lock is lost', () => {
 		expect(lineCount(log)).toBe(max + 1);
 	});
 
-	test('project and hive event logs', async () => {
+	test('is skipped in the project and hive event logs', async () => {
 		const max = MAX_EVENT_LOG_ENTRIES;
 		const event = { type: 'injection_skip', reason: 'test' } as never;
 		const local = seed(
@@ -332,7 +332,28 @@ describe('a log is appended but not trimmed after the lock is lost', () => {
 		expect(lineCount(hive)).toBe(max + 1);
 	});
 
-	test('hive audit log, when the lock is lost after the commit', async () => {
+	test('still removes events whose counts are already saved', async () => {
+		const max = MAX_EVENT_LOG_ENTRIES;
+		const event = { type: 'injection_skip', reason: 'test' } as never;
+		const log = seed(
+			path.join(swarmDir, 'knowledge-events.jsonl'),
+			...rows(max),
+		);
+		const peerLine = '{"row":"peer"}';
+		// A stop here would leave them in the log and in the saved counts.
+		await losingAtWrite(
+			(target) => target.endsWith('knowledge-counter-baseline.json'),
+			() => appendKnowledgeEvent(root, event),
+			() => fs.appendFileSync(log, `${peerLine}\n`),
+		);
+		const kept = fs.readFileSync(log, 'utf-8');
+		expect(kept).not.toContain('{"row":0}');
+		// The price, see "Known caveats" in the release note.
+		expect(kept).not.toContain(peerLine);
+		expect(lineCount(log)).toBe(max);
+	});
+
+	test('is skipped in the hive audit log of a commit', async () => {
 		const max = MAX_EVENT_LOG_ENTRIES;
 		const hive = seed(resolveHiveEventsPath(), ...rows(max));
 		const write = hiveInternals.atomicWriteFile;

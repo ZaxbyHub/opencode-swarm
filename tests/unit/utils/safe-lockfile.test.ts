@@ -17,6 +17,8 @@ import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 import { collectUncaughtErrors } from '../../helpers/uncaught-errors';
 
 const FAST = { stale: 2000, update: 1000 } as const;
+/** Refreshed as fast, but a stalled test process does not make it stale. */
+const REFRESHED = { stale: 60_000, update: 1000 } as const;
 const REFRESH_WAIT_MS = 5000;
 
 let root: string;
@@ -166,11 +168,13 @@ describe('the lock itself is unchanged', () => {
 	test('excludes a second holder, survives a refresh, and can be taken again', async () => {
 		const target = makeTarget('normal');
 		const lockDir = `${target}.lock`;
-		const release = await lockfile.lock(target, FAST);
-		await expect(lockfile.lock(target, FAST)).rejects.toMatchObject({
+		const release = await lockfile.lock(target, REFRESHED);
+		await expect(lockfile.lock(target, REFRESHED)).rejects.toMatchObject({
 			code: 'ELOCKED',
 		});
-		expect(() => lockfile.lockSync(target, FAST)).toThrow(/already being held/);
+		expect(() => lockfile.lockSync(target, REFRESHED)).toThrow(
+			/already being held/,
+		);
 
 		const acquired = fs.statSync(lockDir).mtimeMs;
 		await until(() => fs.statSync(lockDir).mtimeMs !== acquired);
@@ -179,7 +183,7 @@ describe('the lock itself is unchanged', () => {
 		await release();
 		expect(fs.existsSync(lockDir)).toBe(false);
 		await expect(release()).rejects.toMatchObject({ code: 'ERELEASED' });
-		const releaseSync = lockfile.lockSync(target, FAST);
+		const releaseSync = lockfile.lockSync(target, REFRESHED);
 		expect(fs.existsSync(lockDir)).toBe(true);
 		releaseSync();
 		expect(fs.existsSync(lockDir)).toBe(false);

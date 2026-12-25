@@ -11,7 +11,10 @@ import {
 import * as path from 'node:path';
 import { validateSwarmPath } from '../hooks/utils';
 import { warn } from '../utils';
-import { lockfile as lockfileImport } from '../utils/safe-lockfile.js';
+import {
+	assertLockHeld,
+	lockfile as lockfileImport,
+} from '../utils/safe-lockfile.js';
 import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from './config';
 import {
 	applyPatchToMemory,
@@ -88,6 +91,8 @@ type AuditOperation =
 	| 'compact'
 	| 'invalid_load';
 
+type LockRelease = () => Promise<void>;
+
 const lockfile = lockfileImport as unknown as {
 	lock: (
 		file: string,
@@ -96,7 +101,7 @@ const lockfile = lockfileImport as unknown as {
 			stale: number;
 			retries: { retries: number; minTimeout: number; maxTimeout: number };
 		},
-	) => Promise<() => Promise<void>>;
+	) => Promise<LockRelease>;
 };
 
 interface AuditEvent {
@@ -379,13 +384,14 @@ export class LocalJsonlMemoryProvider
 
 	async delete(id: string, reason?: string): Promise<void> {
 		await this.initialize();
-		const changed = await this.withOutcomeStoreLock(async () => {
+		const changed = await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			const existing = this.memories.get(id);
 			if (!existing) return false;
 			if (this.config.hardDelete) {
 				this.memories.delete(id);
 				await this.rewriteMemoryFamilyUnlocked(
+					release,
 					Array.from(this.memories.values()),
 				);
 			} else {
@@ -729,9 +735,10 @@ export class LocalJsonlMemoryProvider
 
 	async compact(): Promise<void> {
 		await this.initialize();
-		await this.withOutcomeStoreLock(async () => {
+		await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			await this.rewriteMemoryFamilyUnlocked(
+				release,
 				Array.from(this.memories.values()),
 			);
 		});
@@ -743,7 +750,7 @@ export class LocalJsonlMemoryProvider
 		options: MemoryCompactOptions = {},
 	): Promise<MemoryCompactResult> {
 		await this.initialize();
-		const result = await this.withOutcomeStoreLock(async () => {
+		const result = await this.withOutcomeStoreLock(async (release) => {
 			await this.refreshMemoriesUnlocked();
 			const now = options.now ? new Date(options.now) : new Date();
 			const kept: MemoryRecord[] = [];
@@ -765,7 +772,7 @@ export class LocalJsonlMemoryProvider
 			current.remaining = kept.length;
 			if (current.dryRun) return current;
 			this.memories = new Map(kept.map((memory) => [memory.id, memory]));
-			await this.rewriteMemoryFamilyUnlocked(kept);
+			await this.rewriteMemoryFamilyUnlocked(release, kept);
 			return current;
 		});
 		if (result.dryRun) return result;
@@ -796,7 +803,9 @@ export class LocalJsonlMemoryProvider
 		await appendJsonl(this.pathFor('audit'), event);
 	}
 
-	private async withOutcomeStoreLock<T>(fn: () => Promise<T>): Promise<T> {
+	private async withOutcomeStoreLock<T>(
+		fn: (release: LockRelease) => Promise<T>,
+	): Promise<T> {
 		const storageDirectory = path.dirname(this.pathFor('memories'));
 		await mkdir(storageDirectory, { recursive: true });
 		const release = await lockfile.lock(storageDirectory, {
@@ -805,7 +814,7 @@ export class LocalJsonlMemoryProvider
 			retries: { retries: 20, minTimeout: 25, maxTimeout: 250 },
 		});
 		try {
-			return await fn();
+			return await fn(release);
 		} finally {
 			await release().catch(() => {});
 		}
@@ -908,6 +917,7 @@ export class LocalJsonlMemoryProvider
 	}
 
 	private async rewriteMemoryFamilyUnlocked(
+		release: LockRelease,
 		memories: readonly MemoryRecord[],
 	): Promise<void> {
 		const liveGenerations = new Set(
@@ -919,7 +929,9 @@ export class LocalJsonlMemoryProvider
 		const events = this.readOutcomeEventsSync().filter((event) =>
 			liveGenerations.has(`${event.memoryId}\0${event.generation}`),
 		);
+		assertLockHeld(release);
 		await writeJsonlAtomic(this.pathFor('outcome-events'), events);
+		assertLockHeld(release);
 		await writeJsonlAtomic(
 			this.pathFor('memories'),
 			memories.map(stripMaterializedOutcomes),
