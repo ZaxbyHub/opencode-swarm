@@ -12,7 +12,7 @@ Re-check the claim state from the Phase 0 claim gate (`references/phase-0-setup.
 
 ## Classification enum (with evidence requirements)
 
-Record one value in `classification:` and justify it in `01-issue-summary.md`'s `## Classification` section:
+Record one value in `classification:` and justify it in `01-issue-summary.md`'s `## Classification` section. The Phase 1 gate requires the classification value as a whole token within that section; a substring, a different case, or a match after the next `## ` heading does not count:
 
 - `VALID` - the issue describes a real defect against the repo's current default branch; evidence is a reproduction attempt or a concrete code-level contradiction of the expected behavior.
 - `AMBIGUOUS` - the report is real but underspecified; evidence is the specific missing information, resolved through the ask-vs-assume rule below.

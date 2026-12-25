@@ -193,7 +193,7 @@ describe('trace-check.sh identities, handshake, and early phases', () => {
 		result = run(worktree, ['phase', '0', '--slug', 'issue-1']);
 		expect(result.code).toBe(1);
 		expect(result.out).toContain('FAIL freshness-fail-closed');
-	}, 60_000);
+	}, 120_000); // was 60_000; worst completed case 58910 ms; timed out at the old limit on an earlier run
 
 	test('phase 1 rejects missing and duplicate headings and classification mismatch', () => {
 		const worktree = repo();

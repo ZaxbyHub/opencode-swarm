@@ -3,13 +3,10 @@
 set -eu
 export LC_ALL=C
 
-# Bounds for a check log. These are FIXED, not configurable: the artifact the
-# relay produces is byte-identical to the artifact the historical post-execution
-# bound produced, and a configurable cap could not keep that identity.
-#
-# LOG_HEAD_CAP is the largest the log file may grow while the child runs (the
-# historical 2 MiB ceiling). LOG_TAIL_CAP is the trailing window the artifact
-# keeps, and LOG_KEEP is the leading window - both are the historical 1 MiB.
+# Check-log bounds, FIXED so the relay's artifact stays byte-identical to the
+# historical post-execution one: LOG_HEAD_CAP is the growth ceiling while the
+# child runs (2 MiB); LOG_KEEP and LOG_TAIL_CAP are the leading and trailing
+# windows kept (1 MiB each).
 LOG_HEAD_CAP=2097152
 LOG_TAIL_CAP=1048576
 LOG_KEEP=1048576
@@ -134,10 +131,18 @@ has_bad_control() {
   # Shell variables can carry newlines, but grep treats them as record
   # separators; reject those explicitly before scanning the remaining bytes.
   case "$1" in *$'\t'*|*$'\n'*|*$'\r'*) return 0;; esac
-  local matches
+  local matches grep_status
   # grep -c drains stdin. A terminal grep -q can make printf receive SIGPIPE
   # under inherited pipefail, turning a real control byte into a false miss.
-  matches="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -c '[[:cntrl:]]' || true)"
+  if matches="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -c '[[:cntrl:]]')"; then
+    grep_status=0
+  else
+    grep_status=$?
+  fi
+  if [ "$grep_status" -gt 1 ]; then
+    echo "repro-check: could not check manifest field for control bytes" >&2
+    exit 2
+  fi
   [ "${matches:-0}" -gt 0 ]
 }
 # POSIX pathnames may contain tabs/newlines, but trace paths are also rendered
@@ -153,12 +158,10 @@ is_inside_root() {
   return 0
 }
 
-# Resolve a repository-relative path without following a symlink or junction in
-# any component. `-f`, `cp`, and `git hash-object` all follow links, so checking
-# only the parent directory is insufficient: a link leaf could copy or freeze
-# bytes from outside the repository and later make verification report a false
-# match. Use the canonical repository root as the walk anchor so a symlinked
-# checkout path does not weaken the component checks.
+# Resolve a repo-relative path refusing a symlink/junction in ANY component:
+# `-f`, `cp` and `git hash-object` follow links, so a link leaf could freeze
+# outside bytes and report a false match. Walk from the canonical repo root so a
+# symlinked checkout path does not weaken the component checks.
 repo_path_safe() {
   local rel="$1" current part
   is_inside_root "$rel" || return 1
@@ -249,11 +252,9 @@ require_contained() {
   esac
 }
 
-# Validate a trace artifact immediately before reading or hashing it.  Shell
-# tests such as `[ -f ]` and `git hash-object` follow symlinks, so walk every
-# component first and require the canonical parent to remain beneath the
-# canonical trace root.  This rejects both POSIX symlinks and Windows
-# junctions surfaced by MSYS as `test -L`, including dangling leaf links.
+# Validate a trace artifact before reading or hashing it: `[ -f ]` and
+# `git hash-object` follow symlinks, so walk each component (symlinks, MSYS
+# `test -L` junctions, dangling leaves) and keep the parent under the root.
 trace_path_safe() {
   local path="$1" kind="${2:-file}" ancestor parent resolved
   [ -n "$trace_root_real" ] || { echo "repro-check: trace root is not initialized" >&2; exit 2; }
@@ -304,35 +305,15 @@ trace_for() {
 }
 manifest_for() { trace_for; printf '%s\n' "$trace_dir/repro/checkpoint.manifest"; }
 
-# Structural integrity of the checkpoint manifest, shared by `checkpoint` and
-# `verify-checkpoint` so both refuse the same mangled file. Three properties:
-# line 1 is the version header AND records the expected data-row count; every
-# later line carries exactly 10 TAB-separated fields; the seq column counts
-# 1..N with no gaps.
-#
-# The recorded count is what makes this total rather than a PREFIX invariant.
-# Seq contiguity alone is satisfied by any prefix of a valid file, so `head -3`
-# (or deleting just the last row) would still validate - silently dropping
-# those checks from the replay set AND un-freezing their paths, so a plain
-# `checkpoint` could then re-baseline a weakened check to green through the
-# very guard below. Comparing the header count against the rows actually
-# present closes the tail; seq closes the middle. Together they refuse deletion
-# anywhere, reordering, duplication, and field mangling.
-#
-# The legacy header with no `rows=` count (`... v1`) is REJECTED rather than
-# accepted for compatibility: accepting it would itself be a one-line bypass
-# (write the old header, then truncate freely). Existing v3 manifests can,
-# however, contain an AMEND row with the historical FORMAT_ONLY reason. That
-# reason is accepted only by verification (and by a later, newly reasoned
-# amendment while recovering such a trace); do_checkpoint never accepts it as
-# a new reason, so FORMAT_ONLY cannot be introduced through this script.
-#
-# This is tamper-EVIDENCE, not tamper-proofing: the trace directory is the
-# agent's own write surface, so a rewriter that renumbers every row AND
-# restamps the header count still gets through, and so does deleting the
-# manifest outright and re-running `checkpoint` (nothing binds the file's
-# existence or completeness to anything outside it). What it stops is a
-# partial write or a hand edit that leaves the file internally inconsistent.
+# Manifest integrity, shared by `checkpoint` and `verify-checkpoint`: line 1 is
+# the version header AND the data-row count; rows have exactly 10 TAB fields;
+# seq runs 1..N. The count matters because seq alone accepts any prefix:
+# truncation would drop checks and un-freeze their paths for re-baselining. The
+# legacy `... v1` header without `rows=` is REJECTED (writing it would bypass).
+# A historical AMEND FORMAT_ONLY reason is accepted only by verification and a
+# later, newly reasoned amendment; do_checkpoint never accepts it as new.
+# Tamper-EVIDENCE only: renumbering plus restamping the count, or deleting and
+# re-running `checkpoint`, still passes. It catches partial writes and hand edits.
 validate_manifest() {
   local file="$1" allow_conflicts="${2:-}" allow_legacy_format_only="${3:-}" problem counts header
   trace_path_safe "$file" file || { echo "repro-check: checkpoint manifest missing or unsafe" >&2; exit 2; }
@@ -419,12 +400,9 @@ manifest_has_pair() {
     'NR > 1 && $3 == want_path && $6 == want_check { found = 1; exit } END { exit !found }' "$1"
 }
 
-# Refuse to redirect/append into a pre-existing path that is not a regular
-# file (a symlink, device, fifo, directory, ...). Must run immediately before
-# every `>`/`>>` into a leaf artifact path (base/head logs, checkpoint
-# manifest), since a pre-existing symlink there would otherwise be silently
-# followed by the shell redirection, writing through it to an arbitrary
-# target.
+# Refuse a pre-existing non-regular leaf (symlink, device, fifo, directory).
+# Call immediately before every `>`/`>>` into an artifact (logs, manifest), else
+# the redirection writes through a symlink to an arbitrary target.
 refuse_nonregular_target() {
   local path="$1"
   if { [ -e "$path" ] && [ ! -f "$path" ]; } || [ -L "$path" ]; then
@@ -433,11 +411,9 @@ refuse_nonregular_target() {
   fi
 }
 
-# Open a new regular file and retain a descriptor. `exec {var}>...` would be
-# convenient, but automatic brace descriptor allocation is Bash 4+ syntax and
-# breaks the system Bash 3.2 shipped with macOS. Probe descriptors from 20,
-# above the 9-19 range the check is given; callers write through $exclusive_fd
-# and close it before publishing with rename.
+# Open a new regular file and keep its descriptor. `exec {var}>` is Bash 4+
+# (macOS ships 3.2), so probe descriptors from 20, above the check's 9-19;
+# callers write through $exclusive_fd and close it before renaming.
 open_exclusive_target() {
   local path="$1" fd
   refuse_nonregular_target "$path"
@@ -577,11 +553,8 @@ bounded_relay() {
   rm -f "$chunk" "$spool.trim"
 }
 
-# Publish the bounded log.
-#
-# The artifact is byte-identical to the historical one: an output of at most
-# 2 MiB is published unchanged, and a larger one becomes the first LOG_KEEP
-# bytes, the truncation marker, and the last LOG_TAIL_CAP bytes.
+# Publish the bounded log, byte-identical to the historical artifact: up to 2 MiB
+# unchanged, else LOG_KEEP bytes + truncation marker + last LOG_TAIL_CAP bytes.
 publish_bounded_log() {
   local log="$1" temp="$2" spool="$3" count_file="$4"
   local total truncated
@@ -933,11 +906,21 @@ do_run() {
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
   cleanup() { cleanup_relay_artifacts; git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
-  # A caught signal ENDS the run: the handler returns, and a handler that
-  # returns would let the run continue into another leg or start another
-  # reader after the teardown.
   trap cleanup EXIT
-  trap 'cleanup; exit 143' HUP INT TERM
+  # A caught signal ENDS the run: a handler that returns would let the run
+  # continue into another leg or start another reader after the teardown.
+  # Later signals are ignored so they cannot cut the teardown short.
+  interrupt() {
+    trap - EXIT
+    trap '' HUP INT TERM
+    local signal="$1"
+    cleanup
+    printf 'repro-check.sh: INTERRUPTED (%s); output is incomplete\n' "$signal" >&2
+    exit 143
+  }
+  trap 'interrupt HUP' HUP
+  trap 'interrupt INT' INT
+  trap 'interrupt TERM' TERM
   git worktree add --detach "$worktree" "$base" >/dev/null 2>&1 || { echo "repro-check: could not create disposable worktree" >&2; exit 2; }
   worktree_real="$(cd "$worktree" 2>/dev/null && pwd -P)" || { echo "repro-check: disposable worktree cannot be resolved" >&2; exit 2; }
   for arg in ${copies[@]+"${copies[@]}"}; do copy_path "$arg"; done
@@ -1040,11 +1023,8 @@ verify_manifest_semantics() {
     return 1
   }
   table_exec="$(printf '%s\n' "$rows" | awk -F '\t' '$2 != "NON-EXECUTABLE" { print $3 "\t" $4 "\t" $5 }' | LC_ALL=C sort)"
-  # A single acceptance check may freeze multiple files. The manifest keeps
-  # one row per (path, check-id) pair for file-integrity replay, while the
-  # acceptance table has one semantic row per check. Collapse the effective
-  # manifest by check-id here, but reject a hand-edited manifest that gives one
-  # check divergent argv/expect semantics on different paths.
+  # The manifest has a row per (path, check-id); the acceptance table one per
+  # check. Collapse by check-id, rejecting divergent argv/expect across paths.
   if ! manifest_semantics="$(awk -F '\t' '
     NR > 1 {
       pair = length($3) ":" $3 ":" $6
@@ -1120,11 +1100,9 @@ do_checkpoint() (
     seq="$(awk 'END {print NR - 1}' "$manifest")"
   fi
   if [ "$kind" = AMEND ] && [ -f "$manifest" ]; then
-    # An amendment may be the next step in reconciling two same-path checks
-    # that captured different bytes. Strict verification still rejects the
-    # intermediate manifest; permit only this targeted append to proceed. The
-    # legacy FORMAT_ONLY exception is validation-only: the reason parser above
-    # still rejects a newly requested FORMAT_ONLY amendment.
+    # An amendment may be reconciling same-path checks with different bytes, so
+    # permit this append though strict verification rejects the intermediate
+    # manifest. FORMAT_ONLY is validation-only: the parser still rejects a new one.
     validate_manifest "$manifest" allow-conflicts allow-legacy-format-only
   elif [ -f "$manifest" ]; then
     validate_manifest "$manifest"
@@ -1134,10 +1112,8 @@ do_checkpoint() (
     is_inside_root "$path" || { echo "repro-check: checkpoint path must be repo-relative without ..: $path" >&2; exit 2; }
     has_bad_path "$path" && { echo "repro-check: checkpoint path cannot contain control bytes" >&2; exit 2; }
     repo_file_safe "$path" || { echo "repro-check: checkpoint path must be a regular in-repository file: $path" >&2; exit 2; }
-    # Re-running the sanctioned `checkpoint` command on an already-frozen pair
-    # would append a fresh CHECKPOINT row that last-writer-wins re-baselines a
-    # weakened check to green in do_verify. Refuse it: superseding a frozen
-    # pair requires an AMEND row that names a reason and stays in the file.
+    # Re-running `checkpoint` on a frozen pair would append a row that re-baselines
+    # a weakened check to green in do_verify; superseding needs a reasoned AMEND.
     for checked in ${paths[@]+"${paths[@]}"}; do
       [ "$path" != "$checked" ] || { echo "repro-check: $path ($check_id) is already frozen in this invocation" >&2; exit 2; }
     done

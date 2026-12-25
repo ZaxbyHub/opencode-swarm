@@ -30,6 +30,13 @@ function readTable() {
 }
 
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
+const runGit = (args, cwd) => spawnSync('git', args, {
+	cwd,
+	encoding: 'utf8',
+	stdio: ['ignore', 'pipe', 'pipe'],
+	timeout: 5000,
+	maxBuffer: 64 * 1024,
+});
 
 // --- Frozen --expect premise-rejection gate (issue #4208 AC6) ---
 // A DISCRIMINATING check's frozen --expect must match the target assertion's
@@ -295,7 +302,7 @@ function frozenSource(id, file, blob, repoRoot) {
 	return readFileSync(join(repoRoot, file));
 }
 
-async function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot, baseCommit) {
+async function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern, files, repoRoot, baseCommit, isCopied) {
 	const testFiles = [...files].filter(([file]) => BUN_TEST_FILE.test(file));
 	if (!testFiles.length) return;
 	if (expectPattern === '-' || !expectPattern) {
@@ -333,7 +340,8 @@ async function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern
 				console.error(`generate-checkpoint-artifacts: could not link node_modules: ${error.message}`);
 			}
 		}
-		// Every frozen file (test, helpers, data) is placed as the replay places it.
+		// Every frozen file is read and verified, but placed only as the replay
+		// places it: an undeclared path that exists at base keeps its base bytes.
 		const sources = new Map();
 		for (const [file, blob] of files) {
 			if (!regular(join(repoRoot, file))) {
@@ -342,10 +350,11 @@ async function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern
 				);
 			}
 			const bytes = frozenSource(id, file, blob, repoRoot);
+			sources.set(file, bytes.toString('utf8'));
+			if (!isCopied(file, blob)) continue;
 			mkdirSync(dirname(join(probeRoot, file)), { recursive: true });
 			rmSync(join(probeRoot, file), { force: true });
 			writeFileSync(join(probeRoot, file), bytes, { flag: 'wx' });
-			sources.set(file, bytes.toString('utf8'));
 		}
 		for (const [file] of testFiles) {
 			const testPath = join(repoRoot, file);
@@ -379,10 +388,10 @@ async function assertDiscriminatingExpectNotPremiseSatisfiable(id, expectPattern
 			const full = await runProbe(source);
 			// A probe that failed to LOAD is not a premise failure and would admit
 			// any expect.
-			if (full.run.status !== 0 && /Cannot find (package|module)|Cannot resolve module/.test(full.output)) {
+			if (full.run.status !== 0 && /Cannot find (package|module)|Cannot resolve module|SyntaxError: Export named/.test(full.output)) {
 				const loadLine = full.output
 					.split('\n')
-					.find((l) => /Cannot find|Cannot resolve/.test(l))
+					.find((l) => /Cannot find|Cannot resolve|Export named/.test(l))
 					?.trim();
 				throw new Error(
 					`DISCRIMINATING check ${id}: the frozen test ${file} failed to load in the base environment; cannot establish the premise-rejection invariant${loadLine ? `: ${loadLine}` : ''}`,
@@ -485,6 +494,28 @@ try {
 		if (kind !== (pairs.has(key) ? 'AMEND' : 'CHECKPOINT')) throw new Error('invalid checkpoint history');
 		pairs.set(key, fields);
 	}
+	const declarations = new Set();
+	const declarationFile = join(trace, 'repro', 'checkpoint.copies');
+	if (regular(declarationFile)) {
+		const declarationStat = lstatSync(declarationFile);
+		if (!declarationStat.isFile() || declarationStat.size > maxBytes) {
+			throw new Error('checkpoint.copies is not a regular file under 2 MiB');
+		}
+		for (const [index, line] of readFileSync(declarationFile, 'utf8').split(/\r?\n/).entries()) {
+			if (!line) continue;
+			const fields = line.split('\t');
+			if (fields.length !== 2 || !/^C[0-9]+$/.test(fields[0]) || !fields[1] || /[\r\n]/.test(fields[1])) {
+				throw new Error(`invalid checkpoint.copies line ${index + 1}`);
+			}
+			if (fields[1].startsWith('-') || fields[1].includes('\\') || fields[1].split('/').includes('..')) {
+				throw new Error(`unsafe checkpoint.copies path on line ${index + 1}`);
+			}
+			const key = JSON.stringify([fields[1], fields[0]]);
+			if (!pairs.has(key)) throw new Error(`checkpoint.copies names a pair outside the manifest: ${fields[0]} ${fields[1]}`);
+			if (declarations.has(key)) throw new Error(`duplicate checkpoint.copies pair: ${fields[0]} ${fields[1]}`);
+			declarations.add(key);
+		}
+	}
 	const checks = new Map();
 	for (const [, , file, blob, , id, argv, expect, base] of pairs.values()) {
 		if (!checks.has(id)) checks.set(id, { argv, expect, base, files: new Map() });
@@ -497,7 +528,7 @@ try {
 	// The freeze gate is a freeze-time gate. Re-running it for a check the
 	// published manifest already froze identically is redundant, and wrong once the
 	// fix lands (a now-green DISCRIMINATING probe trips the fail-closed throw).
-	// Gate only checks this --publish adds or changes.
+	// Gate only checks this --publish adds, changes, or places differently.
 	const frozenChecks = new Map();
 	const publishedManifest = join(trace, 'repro', 'checkpoint.manifest');
 	try {
@@ -555,6 +586,61 @@ try {
 	driver.push(runScript + ' verify-generated --slug ' + quote(slug) + ' --trace-dir "$trace_dir"');
 	const inventory = ['## Test inventory', '', '<!-- GENERATED from checkpoint.manifest -->', ''];
 	const repoRoot = findRepoRoot(trace);
+	const commits = new Set();
+	const baseBlobs = new Map();
+	// Blob id of a frozen path at the check's base, or null when it is absent
+	// there. Any other git answer throws.
+	const baseBlob = (id, file, base) => {
+		const key = JSON.stringify([base, file]);
+		if (baseBlobs.has(key)) return baseBlobs.get(key);
+		if (!repoRoot) throw new Error(`no repository root found; cannot check the frozen paths of ${id} at base ${base}`);
+		if (!commits.has(base)) {
+			const commit = runGit(['cat-file', '-e', `${base}^{commit}`], repoRoot);
+			if (commit.error || commit.status === null || commit.status !== 0 || commit.stderr) {
+				throw new Error(`base ${base} does not resolve to a commit: ${commit.stderr || commit.error?.message || 'git failed'}`);
+			}
+			commits.add(base);
+		}
+		const exists = runGit(['cat-file', '-e', `${base}:${file}`], repoRoot);
+		const absent = exists.status === 128 && /^fatal: path '.+' (?:does not exist in|exists on disk, but not in) '.+'\r?\n?$/.test(exists.stderr);
+		if (exists.error || exists.status === null ||
+			(exists.status !== 0 && !absent) ||
+			(exists.status === 0 && exists.stderr) ||
+			(absent && exists.stdout)) {
+			throw new Error(`could not check ${file} at base ${base}: ${exists.stderr || exists.error?.message || 'git failed'}`);
+		}
+		let blob = null;
+		if (!absent) {
+			const object = runGit(['rev-parse', '--verify', `${base}:${file}`], repoRoot);
+			if (object.error || object.status !== 0 || object.stderr || !/^[0-9a-f]{40}\r?\n?$/.test(object.stdout)) {
+				throw new Error(`could not read ${file} at base ${base}: ${object.stderr || object.error?.message || 'git failed'}`);
+			}
+			blob = object.stdout.trim();
+		}
+		baseBlobs.set(key, blob);
+		return blob;
+	};
+	// The one placement rule of the freeze gate and the generated replay: a frozen
+	// path is copied onto the base tree when it is absent there or declared for
+	// the check.
+	const placement = (id, file, blob, base) => {
+		const atBase = baseBlob(id, file, base);
+		return {
+			copy: atBase === null || declarations.has(JSON.stringify([file, id])),
+			differs: atBase !== null && atBase !== blob,
+		};
+	};
+	const replayFile = join(trace, 'repro', 'replay-base.sh');
+	// The --frozen-copy part of this check's published replay line, or null when
+	// there is no single such line to compare with.
+	const publishedCopies = (flags, argv) => {
+		if (!regular(replayFile)) return null;
+		const start = ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ');
+		const end = ' -- bash -c ' + quote(argv);
+		const lines = readFileSync(replayFile, 'utf8').split(/\r?\n/)
+			.filter((line) => line.startsWith('bash ') && line.includes(start) && line.endsWith(end));
+		return lines.length === 1 ? lines[0].slice(lines[0].indexOf(start) + start.length, -end.length) : null;
+	};
 	for (const [id, { files, argv, expect, base }] of checks) {
 		const criterion = classes.get(id);
 		if (criterion && (criterion.argv !== argv || criterion.expect !== expect)) {
@@ -562,21 +648,46 @@ try {
 		}
 		const classification = criterion?.classification ?? (table.length ? null : expect === '-' ? 'PRESERVING' : 'DISCRIMINATING');
 		if (!classification) throw new Error(`missing acceptance classification for ${id}`);
+		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
 		if (classification === 'DISCRIMINATING' && mode !== '--verify') {
 			const frozen = frozenChecks.get(id);
 			const unchanged = frozen !== undefined && frozen.argv === argv && frozen.expect === expect && frozen.base === base &&
 				frozen.files.size === files.size && [...files].every(([file, blob]) => frozen.files.get(file) === blob);
-			if (!unchanged) await assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base);
+			let gate = !unchanged;
+			// An unchanged row is gated again when a declaration moved one of its
+			// files between frozen and base bytes, or that cannot be ruled out.
+			const differing = unchanged ? [...files].filter(([file, blob]) => placement(id, file, blob, base).differs) : [];
+			if (differing.length) {
+				const published = publishedCopies(flags, argv);
+				gate = published === null || differing.some(([file, blob]) =>
+					placement(id, file, blob, base).copy !== published.includes(` ${quote('--frozen-copy')} ${quote(file)} `));
+			}
+			if (gate) {
+				await assertDiscriminatingExpectNotPremiseSatisfiable(id, expect, files, repoRoot, base,
+					(file, blob) => placement(id, file, blob, base).copy);
+			}
 		}
-		const flags = ['--base-only', '--slug', slug, '--base', base, '--id', id, '--class', classification, '--expect', expect];
 		if (classification !== 'NEW-SURFACE') {
-			for (const [file, blob] of files) flags.push('--frozen-copy', file, blob);
+			for (const [file, blob] of files) {
+				const { copy, differs } = placement(id, file, blob, base);
+				if (copy) {
+					flags.push('--frozen-copy', file, blob);
+					continue;
+				}
+				// Refused only after the gate, so the gate's diagnostics come first.
+				if (classification === 'DISCRIMINATING' && mode !== '--verify' && differs && BUN_TEST_FILE.test(file)) {
+					throw new Error(
+						`DISCRIMINATING check ${id}: ${file} differs from base ${base} and the replay would run the base bytes; declare it in repro/checkpoint.copies (check id ${id}, a tab, the path)`,
+					);
+				}
+				driver.push(`# NOTE: ${file} exists at base ${base}; base bytes kept`);
+			}
 		}
 		driver.push(runScript + ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));
 		inventory.push(`- ${id} — ${argv}`);
 		for (const [file, blob] of files) inventory.push(`  - ${file} (${blob})`);
 	}
-	const generated = new Map([[join(trace, 'repro', 'replay-base.sh'), driver.join('\n') + '\n']]);
+	const generated = new Map([[replayFile, driver.join('\n') + '\n']]);
 	const plan = join(trace, '05-fix-plan.md');
 	if (regular(plan)) {
 		const content = readFileSync(plan, 'utf8');

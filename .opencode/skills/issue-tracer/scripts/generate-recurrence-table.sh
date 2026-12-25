@@ -142,7 +142,17 @@ table="$outdir/recurrence-table.md"
 # and concurrent generations to one outdir never expose a partial table.
 tmp_table="$outdir/.recurrence-table.tmp-$$"
 cleanup() { rm -f -- "$tmp_table"; }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+interrupt() {
+  trap - EXIT HUP INT TERM
+  local signal="$1"
+  cleanup
+  printf 'generate-recurrence-table.sh: INTERRUPTED (%s); output is incomplete\n' "$signal" >&2
+  exit 130
+}
+trap 'interrupt HUP' HUP
+trap 'interrupt INT' INT
+trap 'interrupt TERM' TERM
 
 {
   echo '# Phase 4.2 recurrence dispositions (generated)'

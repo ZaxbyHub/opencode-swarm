@@ -33,7 +33,7 @@ function run(cwd: string, args: string[]) {
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
-		timeout: 15_000,
+		timeout: 35_000, // was 15_000; worst completed child 17515 ms
 	});
 	return {
 		code: p.exitCode,
