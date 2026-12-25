@@ -105,26 +105,15 @@ describe('Path Traversal Attacks', () => {
 
 	describe('savePlan - working_directory path traversal', () => {
 		it('should reject path traversal attempt with ../ sequence', async () => {
-			const maliciousDir = path.join(
-				TEST_BASE_DIR,
-				'legitimate',
-				'../../../malicious',
-			);
+			// Raw string: path.join would drop the `..` before savePlan sees it.
+			// savePlan has no `..` check; it rejects the target as unverifiable.
+			const maliciousDir = `${TEST_BASE_DIR}/legitimate/../../../malicious`;
 			const plan = createMinimalPlan('Malicious Path', VALID_SWARM_ID);
 
-			// Note: On Windows, path.join normalizes ../ so this may resolve to a valid path
-			// The test verifies that the system doesn't write outside intended scope
-			try {
-				await savePlan(maliciousDir, plan);
-				// Check that no files were created outside TEST_BASE_DIR
-				const maliciousExists = existsSync(
-					path.join(path.resolve(maliciousDir), '.swarm'),
-				);
-				expect(maliciousExists).toBe(false);
-			} catch (error) {
-				// Error is acceptable if it prevents path traversal
-				expect(error).toBeDefined();
-			}
+			await expect(savePlan(maliciousDir, plan)).rejects.toThrow(
+				`Cannot verify project root for "${maliciousDir}" — directory may not exist or is inaccessible`,
+			);
+			expect(existsSync(path.resolve(maliciousDir))).toBe(false);
 		});
 
 		it('should reject absolute path escaping workspace', async () => {
