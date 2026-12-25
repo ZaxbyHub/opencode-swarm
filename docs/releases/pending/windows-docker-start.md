@@ -1,13 +1,13 @@
-# Windows container CI starts a stopped Docker service
+# Windows container CI reports Docker service starts and readiness failures
 
 ## What changed
 
-The advisory Windows container workflow checks the Docker engine in the cold-cache step and before the main image build. One of these is the first Docker use of every job. On a GitHub-hosted VM it starts a stopped, enabled `docker` service once, and the job then shows a warning with recent Docker service events. If the engine stays unavailable, the job prints the service state and those events, then fails with the original error. Later steps do not start the service.
+In the cold-cache step and the step before the main image build, the Windows container workflow now shows a warning with the service events since boot when it had to start the `docker` service. When the engine stays unavailable there, it shows the service state and those events, then fails with the original error.
 
 ## Why
 
-Observed: jobs failed with `failed to connect to the docker API at npipe` at their first Docker use. The jobs that waited for it did not recover. In one job the `docker` service was stopped, and a start recovered it. Inferred: the other failures of this kind had the same cause. Unknown: why the service is stopped.
+The service was seen stopped on a hosted VM, and why it stops is unknown.
 
 ## Migration and compatibility
 
-No migration or breaking changes. Builds and tests are not retried.
+No migration or breaking changes. When and how the service is started does not change.

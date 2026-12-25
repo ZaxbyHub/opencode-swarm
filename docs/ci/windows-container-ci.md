@@ -28,11 +28,9 @@ Running the suites natively on Windows required changes outside the CI scripts. 
 
 Observed: jobs failed because the local engine pipe did not exist, always at their first Docker use. The jobs that waited for it did not recover. In the one job that recorded the `docker` service state, the service was `Stopped` with start type `Automatic`, and a start recovered it. Inferred: the other missing-pipe failures had the same stopped service. Unknown: why the service is stopped.
 
-`Wait-Docker.ps1` requires the default context and the local named pipe, probes the engine up to 24 times at 5 second intervals, and at the third probe starts a stopped `Automatic` or `Manual` service once. It does not retry a build, pull, prune or test.
+`Wait-Docker.ps1` requires the default context and the local named pipe, probes the engine up to 24 times at 5 second intervals, and at the third probe starts a stopped `Automatic` or `Manual` service once. It does not retry a build, pull, prune or test. It runs in the cold-proof step, in a step before the main image build and before each packaging build.
 
-`Assert-DockerReady.ps1` runs at two points: in the cold-proof step (through `require-cold-base.ps1`), and in every job directly before the main image build. In a job with the cold-proof step, the second check can therefore start a service that stopped in between, with the warning below. No later step starts the service, so an engine that dies after the build check fails the job.
-
-`Assert-DockerReady.ps1` prints a `::warning::` when the service was stopped before the check and is running after it. With that warning, and when readiness fails, it prints up to 20 events each from the `docker` provider and from Service Control Manager entries about Docker (since boot, 500 characters per message). A failure also prints the service state and start type, then rethrows the original error. The diagnostics are best effort.
+The cold-proof step and the step before the main image build call it through `Assert-DockerReady.ps1`. That script prints a `::warning::` when the service was stopped before the check and is running after it. With that warning, and when readiness fails, it prints up to 20 events each from the `docker` provider and from Service Control Manager entries about Docker (since boot, 500 characters per message). A failure also prints the service state and start type, then rethrows the original error. The diagnostics are best effort. The checks before the packaging builds do not report.
 
 ## Cold proof
 

@@ -25,8 +25,7 @@
  * explicit `git -C <dir>`, `stdin` closed immediately, bounded `maxBuffer`, and
  * a `timeout` — Node's `execFile` sends SIGTERM (then SIGKILL) on timeout, so
  * the child is terminated without a manual `kill()`. A defensive `child.on('error')`
- * guard resolves the promise rather than hanging on a spawn failure. This
- * mirrors the compliant precedent in `src/session/worktree-link-suggestion.ts`.
+ * guard resolves the promise rather than hanging on a spawn failure.
  *
  * This module performs NO writes and holds NO module-level state (invariant 8).
  * It is NOT imported on the plugin-init path (invariant 1); the only caller is

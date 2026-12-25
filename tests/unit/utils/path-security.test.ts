@@ -10,6 +10,7 @@ import {
 	validateProjectDirectory,
 	validateSymlinkBoundary,
 } from '../../../src/utils/path-security';
+import { withDirectoryAlias } from '../../helpers/directory-alias.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 describe('containsPathTraversal', () => {
@@ -334,31 +335,21 @@ describe('validateSymlinkBoundary', () => {
 		fs.rmSync(tmpDir, { recursive: true });
 	});
 
-	test.skipIf(process.platform === 'win32')(
-		'throws for symlink escaping boundary',
-		() => {
-			const tmpDir = fs.mkdtempSync(
-				path.join(fs.realpathSync(os.tmpdir()), 'symlink-test-'),
-			);
-			const linkTarget = fs.mkdtempSync(
-				path.join(fs.realpathSync(os.tmpdir()), 'symlink-target-'),
-			);
-			const linkPath = path.join(tmpDir, 'malicious_link');
-
-			// Create symlink from linkPath to linkTarget
-			fs.symlinkSync(linkTarget, linkPath);
-
-			// linkPath -> linkTarget escapes tmpDir boundary
-			expect(() => validateSymlinkBoundary(linkPath, tmpDir)).toThrow(
-				'Symlink resolution escaped boundary',
-			);
-
-			// Cleanup
-			fs.unlinkSync(linkPath);
-			fs.rmSync(linkTarget, { recursive: true });
-			fs.rmSync(tmpDir, { recursive: true });
-		},
-	);
+	test('throws for symlink escaping boundary', async () => {
+		const tmpDir = canonicalMkdtemp('symlink-test-');
+		const linkTarget = canonicalMkdtemp('symlink-target-');
+		const linkPath = path.join(tmpDir, 'malicious_link');
+		try {
+			await withDirectoryAlias(linkTarget, linkPath, () => {
+				expect(() => validateSymlinkBoundary(linkPath, tmpDir)).toThrow(
+					'Symlink resolution escaped boundary',
+				);
+			});
+		} finally {
+			fs.rmdirSync(tmpDir);
+			fs.rmdirSync(linkTarget);
+		}
+	});
 
 	test('rejects a not-yet-existing target whose ".." tail would escape the root', () => {
 		const root = fs.mkdtempSync(
@@ -398,57 +389,43 @@ describe(
 		// realpathSync-or-path.resolve fallback (the old validateSymlinkBoundary
 		// body) makes the first test throw spuriously and the second test throw
 		// for the wrong reason (both symptoms of the apples-to-oranges bug).
-		test.skipIf(process.platform === 'win32')(
-			'accepts a not-yet-existing target directly under a symlinked root',
-			() => {
-				const realBase = fs.mkdtempSync(
-					path.join(fs.realpathSync(os.tmpdir()), 'symlink-root-real-'),
-				);
-				const linkRoot = path.join(
-					fs.realpathSync(os.tmpdir()),
-					`symlink-root-link-${process.pid}-${Date.now()}`,
-				);
-				fs.symlinkSync(realBase, linkRoot, 'dir');
-
-				try {
+		test('accepts a not-yet-existing target directly under a symlinked root', async () => {
+			const realBase = canonicalMkdtemp('symlink-root-real-');
+			const parent = canonicalMkdtemp('symlink-root-link-');
+			const linkRoot = path.join(parent, 'linked');
+			try {
+				await withDirectoryAlias(realBase, linkRoot, () => {
 					// repo-graph.json does not exist yet — this is the exact shape
 					// of the pre-fix failure (creating .swarm/repo-graph.json under
 					// a workspace root that is itself a symlink).
 					const target = path.join(linkRoot, 'repo-graph.json');
+					expect(fs.existsSync(target)).toBe(false);
 					expect(() => validateSymlinkBoundary(target, linkRoot)).not.toThrow();
-				} finally {
-					fs.unlinkSync(linkRoot);
-					fs.rmSync(realBase, { recursive: true });
-				}
-			},
-		);
-
-		test.skipIf(process.platform === 'win32')(
-			'rejects a not-yet-existing target under a symlinked subdirectory that escapes the root',
-			() => {
-				const root = fs.mkdtempSync(
-					path.join(fs.realpathSync(os.tmpdir()), 'symlink-escape-root-'),
-				);
-				const elsewhere = fs.mkdtempSync(
-					path.join(fs.realpathSync(os.tmpdir()), 'symlink-escape-target-'),
-				);
-				const linkedSubdir = path.join(root, 'escape-link');
-				fs.symlinkSync(elsewhere, linkedSubdir, 'dir');
-
-				try {
+				});
+			} finally {
+				fs.rmdirSync(parent);
+				fs.rmdirSync(realBase);
+			}
+		});
+		test('rejects a not-yet-existing target under a symlinked subdirectory that escapes the root', async () => {
+			const root = canonicalMkdtemp('symlink-escape-root-');
+			const elsewhere = canonicalMkdtemp('symlink-escape-target-');
+			const linkedSubdir = path.join(root, 'escape-link');
+			try {
+				await withDirectoryAlias(elsewhere, linkedSubdir, () => {
 					// evil.txt does not exist yet, but its parent (the symlinked
 					// subdirectory) does — the nearest-existing-ancestor walk must
 					// still resolve that symlink and reject the escape.
 					const target = path.join(linkedSubdir, 'evil.txt');
+					expect(fs.existsSync(target)).toBe(false);
 					expect(() => validateSymlinkBoundary(target, root)).toThrow(
 						'Symlink resolution escaped boundary',
 					);
-				} finally {
-					fs.unlinkSync(linkedSubdir);
-					fs.rmSync(root, { recursive: true });
-					fs.rmSync(elsewhere, { recursive: true });
-				}
-			},
-		);
+				});
+			} finally {
+				fs.rmdirSync(root);
+				fs.rmdirSync(elsewhere);
+			}
+		});
 	},
 );

@@ -1,4 +1,4 @@
-# Readiness gate for a job's first Docker use. A needed service start is reported,
+# Wait-Docker.ps1 with reporting. A needed service start is reported,
 # and a failure stays Wait-Docker's own error. Diagnostics are best effort.
 $ErrorActionPreference = 'Stop'
 
@@ -47,10 +47,10 @@ try {
     $failure = $_
     $service = Get-DockerService
     if ($service) { Write-Host "Docker service: $($service.Status), start type: $($service.StartType)" }
-    Write-DockerEvents
+    try { Write-DockerEvents } catch { Write-Host "Docker diagnostics failed: $($_.Exception.Message)" }
     throw $failure
 }
 if ($before -eq 'Stopped' -and "$((Get-DockerService).Status)" -eq 'Running') {
     Write-Host '::warning::The docker service was stopped before the readiness check and is running after it.'
-    Write-DockerEvents
+    try { Write-DockerEvents } catch { Write-Host "Docker diagnostics failed: $($_.Exception.Message)" }
 }
