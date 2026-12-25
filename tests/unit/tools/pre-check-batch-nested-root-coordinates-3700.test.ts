@@ -141,6 +141,8 @@ function buildNestedFixture(
 	const bare = path.join(root, 'zaxbyhub.git');
 	git(root, 'init', '-q', '-b', 'main', repo);
 	git(root, 'init', '-q', '--bare', '-b', 'main', bare);
+	// git does not pass `.env.test` config to the receiving side of a push.
+	git(bare, 'config', 'receive.autogc', 'false');
 	git(repo, 'remote', 'add', 'zaxbyhub', bare);
 	git(repo, 'config', 'core.autocrlf', 'false');
 	write(repo, `${dirName}/.opencode/marker.txt`, '');
