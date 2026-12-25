@@ -706,13 +706,13 @@ Some other content.`;
 			expect(swarmState.pendingEvents).toBe(0);
 		});
 
-		it('should auto-trigger flush at 20 pending events', async () => {
+		it('publishes a batch of 20 recorded tool results', async () => {
 			const hooks = createAgentActivityHooks(defaultConfig, tempDir);
 
 			// Create empty context.md file so write succeeds
 			await writeFile(join(tempDir, '.swarm', 'context.md'), '# Test');
 
-			// Execute 20 rapid toolBefore + toolAfter calls to reach pendingEvents >= 20
+			// Record 20 completed calls, the activity hook's automatic batch size.
 			for (let i = 0; i < 20; i++) {
 				const callID = `auto-flush-test-${i}`;
 				await hooks.toolBefore(

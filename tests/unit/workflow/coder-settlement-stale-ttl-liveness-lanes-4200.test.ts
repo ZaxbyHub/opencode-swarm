@@ -108,6 +108,7 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 		if (s === undefined) throw new Error('lane child session missing');
 		s.lastToolCallTime = nowMs - idleMs;
 		s.lastAgentEventTime = nowMs - idleMs;
+		s.lastToolCompletionTime = nowMs - idleMs;
 		return s;
 	}
 
@@ -278,6 +279,14 @@ describe('stale-ttl liveness veto sees worktree-lane coders (#4200 round 5)', ()
 				state: 'COMMITTED',
 				accepted: false,
 			});
+			const cleanupPendingAdvisory = (
+				ensureAgentSession('parent', 'architect', directory)
+					.pendingAdvisoryMessages ?? []
+			).find((advisory) =>
+				advisory.startsWith('STANDARD_WORKTREE_LANDED_CLEANUP_PENDING:'),
+			);
+			expect(cleanupPendingAdvisory?.slice(0, 1000)).toBeUndefined();
+			expect(fs.existsSync(lane)).toBe(false);
 			expect(
 				fs
 					.readFileSync(path.join(directory, '.swarm', 'events.jsonl'), 'utf8')

@@ -33,6 +33,52 @@ and cleans up without applying the merge again. Dirty or changed lanes remain
 available for manual recovery, and cleanup of older settled records retains
 their source branch.
 
+For a landed lane, cleanup first inspects the checkout for tracked changes and
+for untracked or ignored files that are not disposable, so a refused lane keeps
+its `.swarm` directory. It then moves that directory to
+`<project>/.swarm/landed-lane-state/<identity-hash>/state` before removing the
+Git worktree, copying and verifying it instead when `worktree.worktree_dir` is
+on another filesystem. The adjacent `manifest.json` records the verified
+project, worktree, branch, tip and dispatch identity. Keep them together for
+recovery. An existing state directory is never overwritten: a later `.swarm`
+for the same identity goes to `state-2` through `state-20`, after which cleanup
+refuses. The newest 20 identity slots are kept and older ones are pruned, so
+copy out anything you need to keep longer. A missing or truncated manifest from
+an interrupted move is rewritten; any other mismatching manifest needs operator
+inspection. A lock in the lane's `.swarm/locks` directory blocks the move while
+its owner is alive or cannot be ruled out; locks whose owner is dead or expired
+do not.
+
+Cleanup deletes only Git-ignored content that can be regenerated, including
+dependency and cache trees such as `node_modules`, `.venv`, `__pycache__`,
+`target` and `.next`, plus root `dist/`, `build/`, `coverage/` and `.turbo/`
+(a directory with those names that also holds tracked files is treated as
+source). Credential-like files, nested repositories,
+submodules initialised in the lane and non-ignored untracked files are
+refused; save their work and remove such a lane with
+`git worktree remove --force`. Inside a
+dependency tree the credential check is limited to conventional secret file
+names (`.env*`, `.netrc`, SSH keys, `secrets`/`credentials`/`token` data files
+and key or certificate extensions), so package files such as `tokenize.js` do
+not block removal. Empty directories are removed. The one non-ignored exception
+is a root `node_modules` link to the project's own. If removal leaves a
+`.swarm-landed-*` directory beside the lane, inspect and delete it yourself;
+cleanup refuses once 20 accumulate in one session directory.
+
+A settlement that committed without being accepted counts as landed only when
+its recorded merge can be verified (an empty verified landing does). Otherwise,
+for example for a denied lane, uncommitted work is preserved, and a lane tip
+that `HEAD` does not contain is tagged `swarm-preserved-<call-id>-<sha>` before
+the branch is removed. Git-ignored files in such a lane are removed with it, and
+its recovery authority is not retired.
+
+Tracked-file cleanup compares filesystem identity and change metadata. A writer
+holding an open file can still write between the final check and unlink. An
+interrupted cleanup can leave a `.swarm-landed-files-*`,
+`.swarm-landed-stage-*` or `.swarm-landed-cleanup-*` sibling. Orphan recovery
+and reset leave these alone; preserve them while reconciling the checkout with
+Git.
+
 An older release may already have marked a settlement `ABORTED` with the reason
 `CODER_SETTLEMENT_SELF_HEALED_MISSING_WORKTREE`. Recovery of that specific state
 preserves a surviving source and reports `RECOVERABLE_ORPHAN_COMMIT`, including
@@ -258,6 +304,27 @@ late completion records nothing (see the outcomes above), exactly as after
 `--force`. Raise the coder `max_duration_minutes`, or set it to `0`, if your
 coders legitimately run longer than the TTL.
 
+## Preserved worktree authority after committed settlement (issue #4239)
+
+After a verified landing and removal of its lane, recovery retires the
+matching preserved authority under the authority-store lock. If the store is
+legacy, unreadable, busy, mismatched, ambiguous, or actively claimed, cleanup
+remains pending and the WAL stays retryable. The advisory names the task and
+transition; inspect `/swarm lanes` and the settlement WAL and authority
+evidence, then inspect the lane and Git refs before any manual action.
+
+For a legacy or corrupt authority store, preserve the current store and WAL
+evidence and seek maintainer-led reconciliation. A verified v2 backup may be
+restored only while OpenCode is stopped and after comparing the entire current
+store to prove the restore cannot erase newer authority records. If that
+comparison cannot be completed, no whole-store restore is safe.
+
+For an identity mismatch or ambiguous authority, preserve every record and
+ask a maintainer to reconcile the durable identities. For an active claim,
+wait for its lease path to complete or explicitly release it through the
+existing claim lease workflow. Do not bypass recovery, delete records, or
+hand-edit the authority store.
+
 ## Operator-visible error codes
 
 These codes are new with this recovery surface. Each one refuses an operation
@@ -283,3 +350,22 @@ source. Resolve the stated condition, then retry the operation or run
 - `CODER_SETTLEMENT_SOURCE_UNCERTAIN`: Git could not determine whether the
   recorded source object exists (for example an unreadable object store or a
   malformed object ID), so the source is never treated as absent.
+- `LANDED_WORKTREE_REMOVAL_REFUSED`: strict cleanup of an already-landed lane
+  kept the checkout. The message names the cause, such as a file that must be
+  preserved, a live lock, a claimed or moved branch, a full preservation slot
+  or too many retained cleanup directories.
+- `STANDARD_WORKTREE_LANDED_CLEANUP_PENDING`: a standard dispatch landed but
+  strict cleanup refused. Do not merge the lane again. Resolve the reported
+  cause and retry the committed settlement.
+- `LANDED_CLEANUP_PENDING`: the Lean Turbo recovery record for a landed lane
+  awaiting cleanup. Every phase run retries it before provisioning. While any
+  record exists for a lane's branch or path, or any record is unreadable, that
+  lane is not provisioned. Provisioning also refuses an existing lane checkout
+  or branch of the same name, even one whose tip already landed: recover any
+  work, then remove both.
+
+Lean Turbo never reprovisions a lane name whose branch or checkout still
+exists, even when no recovery record was written (for example after the process
+was killed mid-phase). Inspect the checkout, recover any work, remove the
+worktree and branch (`git worktree prune` first if the directory is gone), then
+run the phase again.

@@ -1,5 +1,63 @@
 # Changelog
 
+## [7.208.4](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.3...v7.208.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **phase-complete:** verify explicit files in directory-scoped tasks ([a31aad9](https://github.com/ZaxbyHub/opencode-swarm/commit/a31aad98031fd482f20eee6f7545d97039ed2474))
+* preserve coder retry accounting across v2 provider failures ([58c8112](https://github.com/ZaxbyHub/opencode-swarm/commit/58c8112338dd8c4c91ddcd4a4854944052ac3692))
+* preserve coder retry accounting across v2 provider failures ([bc83ffa](https://github.com/ZaxbyHub/opencode-swarm/commit/bc83ffa7d4991fdad92d0c30e91692c494b9a30c))
+* preserve open coder round admission on replay ([dc75276](https://github.com/ZaxbyHub/opencode-swarm/commit/dc7527677b4e671a6112b15d6168d7c4025f517f))
+* preserve read-only phase commit lock diagnostics ([54f2aa4](https://github.com/ZaxbyHub/opencode-swarm/commit/54f2aa407d4561f166c37711d08964b169eed963))
+* reject orphan receipt archives before ledger cutover ([b2f3ab2](https://github.com/ZaxbyHub/opencode-swarm/commit/b2f3ab21eac6da599d348c655ac474cbffc7a979))
+* validate receipt identity under the phase commit lock ([0f0fce2](https://github.com/ZaxbyHub/opencode-swarm/commit/0f0fce2c7098eb36f509cd7bb295958d8a687963))
+* validate receipt identity under the phase commit lock ([d9c34bd](https://github.com/ZaxbyHub/opencode-swarm/commit/d9c34bda101c5ce4e8f615c51d203d6521064a07))
+
+## [7.208.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.2...v7.208.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **agent-activity:** clarify flush diagnostics and coverage ([8acc47a](https://github.com/ZaxbyHub/opencode-swarm/commit/8acc47a11f53898da17b1765d4cbe62843510383))
+* **agent-activity:** preserve concurrent context updates ([2bf6545](https://github.com/ZaxbyHub/opencode-swarm/commit/2bf6545bf45ba70f5db15e85aed0965a968f7bfb))
+* **agent-activity:** preserve concurrent context updates ([fc38ebc](https://github.com/ZaxbyHub/opencode-swarm/commit/fc38ebcc9bb13eb23c2c1cc594aef78df37fa1d6))
+* **phase-complete:** attribute snapshot limit refusals to the input that consumed the budget (Refs [#4270](https://github.com/ZaxbyHub/opencode-swarm/issues/4270)) ([3b549ab](https://github.com/ZaxbyHub/opencode-swarm/commit/3b549abfe5c615a59e15771ddabc2d5a48a53460))
+* **phase-complete:** count the refused file and mark snapshot totals as partial ([fde5879](https://github.com/ZaxbyHub/opencode-swarm/commit/fde58790e87122f7ce4bc3bd4380573f97c0be5d))
+
+## [7.208.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.1...v7.208.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* **issue-tracer:** close PR 4245 review findings in the freeze gate and relay ([4f4d5b6](https://github.com/ZaxbyHub/opencode-swarm/commit/4f4d5b6c51d0f51a44987c9de4e15e275ecf5ae4))
+* **issue-tracer:** keep the skill within the bundled copy bounds ([1fb46e6](https://github.com/ZaxbyHub/opencode-swarm/commit/1fb46e67f81e53e472b79b12e3d21b09e018cddf))
+* **lifecycle:** close telemetry stream, OTLP exporter timer, and heartbeat listener on dispose ([7d5743c](https://github.com/ZaxbyHub/opencode-swarm/commit/7d5743cd0e2656f60af977286016f03f8a3a2054))
+* **lifecycle:** keep listeners for evicted roots, bound exporter state, sync producer citations ([b997aa0](https://github.com/ZaxbyHub/opencode-swarm/commit/b997aa0ca788eb95b94a472179c81ad8709ae40b))
+* **lifecycle:** own telemetry resources per instance and address review findings ([cb2247d](https://github.com/ZaxbyHub/opencode-swarm/commit/cb2247d57ff04027994301910e2250381904a7c3))
+* multi-issue published-argv parity and frozen --expect authoring rule ([469e395](https://github.com/ZaxbyHub/opencode-swarm/commit/469e395443a2b94c8f8e723f2b06b8aa94046754))
+* **observability:** keep accepted-batch counters across a handover ([b45b189](https://github.com/ZaxbyHub/opencode-swarm/commit/b45b1893f1104c770c5a399e3f386fd2f9ea75d1))
+* **observability:** key exporter counters by canonical project root ([9560ba8](https://github.com/ZaxbyHub/opencode-swarm/commit/9560ba830df8499f00c560c6e50bebc6cb3e0d78))
+* **reset-session:** keep recorded Lean recovery lanes without a confirm token ([a05dc10](https://github.com/ZaxbyHub/opencode-swarm/commit/a05dc1065b0d367a75d7a91d218096a3b45bd798))
+* **telemetry:** bound owned streams and keep stale flush cycles off newer state ([733e4ee](https://github.com/ZaxbyHub/opencode-swarm/commit/733e4ee4327139961aab511d95d7fdc44954ba28))
+* **telemetry:** release evicted roots on dispose, test cache bounds, repoint citations ([e90ebd7](https://github.com/ZaxbyHub/opencode-swarm/commit/e90ebd798cbfcee6024b55c33a7229f98573e0a5))
+* update the recovery.ts temp-constructor citation ([4dcc66d](https://github.com/ZaxbyHub/opencode-swarm/commit/4dcc66d06af299bd3d53c92cf6e5fd1d20eef9a4))
+* **worktree:** address lane preservation review feedback ([b6793dd](https://github.com/ZaxbyHub/opencode-swarm/commit/b6793dd6c1f342a01aeddbf821a301fcde83b569))
+* **worktree:** clearer refusal for leftover lanes, portable link test, coverage for retirement and link guards ([0ab8a24](https://github.com/ZaxbyHub/opencode-swarm/commit/0ab8a242fa13f4c39d6e799a80debc24fd757a54))
+* **worktree:** compare tracked-file ctime on Windows as well ([119ddc3](https://github.com/ZaxbyHub/opencode-swarm/commit/119ddc36028002a1dc3145ec03a189a6d0ac8adb))
+* **worktree:** keep Lean Turbo lane checkouts on failure cleanup ([be680c6](https://github.com/ZaxbyHub/opencode-swarm/commit/be680c6660957cb7c4f1a70a865ec2850943365e))
+* **worktree:** preserve lane work during merge and recovery ([94cfdf2](https://github.com/ZaxbyHub/opencode-swarm/commit/94cfdf2dbff9d9d65174a950b323eb093ce74108))
+* **worktree:** protect preserved lane state from retention sweep; update shifted citations and tests ([a3e0d69](https://github.com/ZaxbyHub/opencode-swarm/commit/a3e0d69c61ea67b3a6b9a10cd22fda8c0932be88))
+* **worktree:** resolve review findings on landed cleanup and lane recovery ([8097bbb](https://github.com/ZaxbyHub/opencode-swarm/commit/8097bbbbb2b9c6b0499363a36a2b838f91930784))
+
+## [7.208.1](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.0...v7.208.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **skills:** let the merge-queue watch template report an evicted pr ([223f81d](https://github.com/ZaxbyHub/opencode-swarm/commit/223f81d6ef33165cd621de8823cdfc0d3f3e1d56))
+* **skills:** let the merge-queue watch template report an evicted pr ([afc317a](https://github.com/ZaxbyHub/opencode-swarm/commit/afc317af317eadc14bdd0bed73dbd6313a489d76))
+
 ## [7.208.0](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.207.22...v7.208.0) (2026-12-21)
 
 

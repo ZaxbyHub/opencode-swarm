@@ -1,5 +1,12 @@
 import { describe, expect, test } from 'bun:test';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { gitSpawnBounded } from '../../helpers/git-spawn-bounded';
+import {
+	safeRmAllRecursive,
+	safeRmRecursive,
+} from '../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 import { runCli, SCRIPT } from './_check-pending-fragment-cli-helpers';
 
 /**
@@ -20,6 +27,41 @@ import { runCli, SCRIPT } from './_check-pending-fragment-cli-helpers';
  * isolation), and because that file is already 265 lines against the FR-006
  * 500-line cap.
  */
+
+/** Merge-queue CI sets merge_group, and its base_sha is not in a fixture. */
+const OUTSIDE_QUEUE = { GITHUB_EVENT_NAME: '' };
+
+async function git(dir: string, ...args: string[]): Promise<void> {
+	const result = await gitSpawnBounded(args, dir, 30_000);
+	if (result.exitCode !== 0) {
+		throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+	}
+}
+
+/** Scratch repo: one base commit on main, `files` committed on a PR branch. */
+async function createPrRepo(files: Record<string, string>): Promise<string> {
+	const dir = canonicalMkdtemp('cpf-cli-');
+	try {
+		await git(dir, 'init', '-b', 'main');
+		await git(dir, 'config', 'user.email', 't@t');
+		await git(dir, 'config', 'user.name', 't');
+		fs.writeFileSync(path.join(dir, 'package.json'), '{"version":"1.0.0"}\n');
+		await git(dir, 'add', '.');
+		await git(dir, 'commit', '-m', 'base');
+		await git(dir, 'checkout', '-b', 'pr-branch');
+		for (const [name, content] of Object.entries(files)) {
+			const target = path.join(dir, name);
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			fs.writeFileSync(target, content);
+		}
+		await git(dir, 'add', '.');
+		await git(dir, 'commit', '-m', 'pr change');
+		return dir;
+	} catch (error) {
+		safeRmRecursive(dir);
+		throw error;
+	}
+}
 
 describe('check-pending-fragment CLI surface', () => {
 	test('argv dispatch: --print-requirement prints the verdict line and exits 1 on a violation', () => {
@@ -89,12 +131,82 @@ describe('check-pending-fragment CLI surface', () => {
 		expect(result.stderr).toContain('--added requires a value');
 	});
 
-	test('no-flag invocation still runs the repository gate, not the classifier', () => {
-		// The default (ci.yml quality job) path must be untouched by the mode.
-		const result = runCli({ args: [], stdin: '' });
-		expect(result.stdout).toContain('[check-pending-fragment]');
-		expect(result.stdout).not.toContain('required=');
-		expect(result.exitCode).toBe(0);
+	// The no-flag path diffs HEAD against main, so these cases build their own
+	// repository. Running them against this checkout made the result depend on
+	// the PR under test: every release PR changes package.json with no fragment,
+	// which is a correct violation there.
+	test('no-flag invocation runs the repository gate and passes a satisfied PR', async () => {
+		const dir = await createPrRepo({
+			'package.json': '{"version":"1.0.1"}\n',
+			'docs/releases/pending/my-change.md': '# my change\n',
+		});
+		try {
+			const result = runCli({
+				args: [],
+				stdin: '',
+				cwd: dir,
+				env: OUTSIDE_QUEUE,
+			});
+			expect(result.stdout).toContain('pending fragment present');
+			expect(result.stdout).not.toContain('required=');
+			expect(result.exitCode).toBe(0);
+		} finally {
+			safeRmRecursive(dir);
+		}
+	});
+
+	test('no-flag invocation exits 1 on a release-shaped diff with no fragment', async () => {
+		const dir = await createPrRepo({
+			'package.json': '{"version":"1.0.1"}\n',
+			'CHANGELOG.md': '# 1.0.1\n',
+		});
+		try {
+			const result = runCli({
+				args: [],
+				stdin: '',
+				cwd: dir,
+				env: { ...OUTSIDE_QUEUE, FRAGMENT_CHECK_ENFORCE: '1' },
+			});
+			expect(result.stderr).toContain('[check-pending-fragment] VIOLATION');
+			expect(result.stderr).toContain('package.json');
+			expect(result.stdout).not.toContain('required=');
+			expect(result.exitCode).toBe(1);
+		} finally {
+			safeRmRecursive(dir);
+		}
+	});
+
+	test('an inherited GIT_DIR redirects neither the fixture nor the gate', async () => {
+		const bystander = await createPrRepo({ 'src/index.ts': 'export {};\n' });
+		const snapshot = (): string[] =>
+			['HEAD', 'config', 'refs/heads/main', 'refs/heads/pr-branch'].map(
+				(name) => fs.readFileSync(path.join(bystander, '.git', name), 'utf8'),
+			);
+		const previous = process.env.GIT_DIR;
+		let dir: string | undefined;
+		try {
+			const before = snapshot();
+			process.env.GIT_DIR = path.join(bystander, '.git');
+			dir = await createPrRepo({
+				'package.json': '{"version":"1.0.1"}\n',
+				'docs/releases/pending/my-change.md': '# my change\n',
+			});
+			const result = runCli({
+				args: [],
+				stdin: '',
+				cwd: dir,
+				env: OUTSIDE_QUEUE,
+			});
+			expect(snapshot()).toEqual(before);
+			expect(fs.existsSync(path.join(dir, '.git'))).toBe(true);
+			// The bystander has no fragment, so judging it would be a violation.
+			expect(result.stdout).toContain('pending fragment present');
+			expect(result.exitCode).toBe(0);
+		} finally {
+			if (previous === undefined) delete process.env.GIT_DIR;
+			else process.env.GIT_DIR = previous;
+			safeRmAllRecursive(dir ? [dir, bystander] : [bystander]);
+		}
 	});
 
 	test('the script under test exists where the workflows invoke it', () => {

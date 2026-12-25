@@ -1,5 +1,5 @@
-import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import type {
@@ -27,6 +27,11 @@ import {
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
 import type { InFlightToolCallEntry } from '../hooks/agent-activity.js';
 import { removeWorktreeProvisioningOwner } from '../hooks/delegation-gate/worktree-provisioning-owner.js';
+import {
+	retireWorktreeRecoveryAuthorityForCommittedSettlement,
+	scanWorktreeRecoveryAuthoritiesForRecovery,
+	type WorktreeRecoverySettlementRetirementIdentity,
+} from '../hooks/delegation-gate/worktree-recovery-authority.js';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { tryAcquireLock } from '../parallel/file-locks.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity.js';
@@ -40,9 +45,10 @@ import {
 import { canonicalRootKeyFresh } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import * as logger from '../utils/logger.js';
-import type { MergeOperationProvenance } from '../worktree/merge.js';
 import {
 	EMPTY_LANE_UNMERGED_WORK,
+	GIT_OBJECT_ID_PATTERN,
+	type MergeOperationProvenance,
 	reconcileLandedMerge,
 	SOURCE_WORKTREE_GONE_STAGE,
 } from '../worktree/merge.js';
@@ -1648,30 +1654,471 @@ export async function recordCoderMergeProvenance(options: {
  * settlement terminal on this answer, and marking terminal while the branch
  * survives strands the coder's commits on an orphan branch.
  */
-function probeBranchExists(directory: string, branchName: string): boolean {
-	const result = spawnSync(
-		resolveGitExecutable(),
-		[
-			'-C',
-			directory,
-			'show-ref',
-			'--verify',
-			'--quiet',
-			`refs/heads/${branchName}`,
-		],
+type BranchExistsProbe = (
+	directory: string,
+	branchName: string,
+) => boolean | Promise<boolean>;
+
+async function probeBranchExists(
+	directory: string,
+	branchName: string,
+): Promise<boolean> {
+	let proc: ReturnType<typeof spawn> | undefined;
+	try {
+		const spawnedProc = spawn(
+			resolveGitExecutable(),
+			[
+				'-C',
+				directory,
+				'show-ref',
+				'--verify',
+				'--quiet',
+				`refs/heads/${branchName}`,
+			],
+			{
+				cwd: directory,
+				stdio: ['ignore', 'ignore', 'ignore'],
+				timeout: 15_000,
+				windowsHide: true,
+			},
+		);
+		proc = spawnedProc;
+		const status = await new Promise<number | null>((resolve, reject) => {
+			spawnedProc.once('error', reject);
+			spawnedProc.once('close', (code) => resolve(code));
+		});
+		if (status === 0) return true;
+		if (status === 1) return false;
+		throw new Error(
+			`CODER_SETTLEMENT_CLEANUP_UNCERTAIN: git show-ref exited with status ${String(status)}`,
+		);
+	} finally {
+		try {
+			proc?.kill();
+		} catch {
+			// The process may already have exited.
+		}
+	}
+}
+
+const WORKTREE_AUTHORITY_RETIREMENT_ADVISORY_COOLDOWN_MS = 10 * 60_000;
+const MAX_WORKTREE_AUTHORITY_RETIREMENT_ADVISORIES = 256;
+const worktreeAuthorityRetirementAdvisoryAt = new Map<string, number>();
+
+type WorktreeAuthorityRetirementAdvisoryClass =
+	| 'legacy store'
+	| 'uncertain store'
+	| 'store busy'
+	| 'identity mismatch'
+	| 'ambiguous authority'
+	| 'active claim';
+
+function shouldEmitWorktreeAuthorityRetirementAdvisory(key: string): boolean {
+	const now = Date.now();
+	const last = worktreeAuthorityRetirementAdvisoryAt.get(key);
+	if (
+		last !== undefined &&
+		now - last >= 0 &&
+		now - last < WORKTREE_AUTHORITY_RETIREMENT_ADVISORY_COOLDOWN_MS
+	) {
+		return false;
+	}
+	worktreeAuthorityRetirementAdvisoryAt.delete(key);
+	worktreeAuthorityRetirementAdvisoryAt.set(key, now);
+	while (
+		worktreeAuthorityRetirementAdvisoryAt.size >
+		MAX_WORKTREE_AUTHORITY_RETIREMENT_ADVISORIES
+	) {
+		const oldest = worktreeAuthorityRetirementAdvisoryAt.keys().next().value;
+		if (oldest === undefined) break;
+		worktreeAuthorityRetirementAdvisoryAt.delete(oldest);
+	}
+	return true;
+}
+
+function worktreeAuthorityRetirementAdvisoryClass(
+	code:
+		| 'unsupported_legacy'
+		| 'busy'
+		| 'identity_mismatch'
+		| 'ambiguous_authority'
+		| 'active_claim'
+		| 'uncertain_store',
+): WorktreeAuthorityRetirementAdvisoryClass {
+	switch (code) {
+		case 'unsupported_legacy':
+			return 'legacy store';
+		case 'busy':
+			return 'store busy';
+		case 'identity_mismatch':
+			return 'identity mismatch';
+		case 'ambiguous_authority':
+			return 'ambiguous authority';
+		case 'active_claim':
+			return 'active claim';
+		default:
+			return 'uncertain store';
+	}
+}
+
+function matchesSettlementCleanupDescriptor(
+	left: BackgroundWorktreeDescriptor,
+	right: BackgroundWorktreeDescriptor,
+): boolean {
+	return (
+		left.callID === right.callID &&
+		left.parentSessionId === right.parentSessionId &&
+		left.taskId === right.taskId &&
+		left.worktreePath === right.worktreePath &&
+		left.branchName === right.branchName &&
+		left.mergeStrategy === right.mergeStrategy &&
+		left.reservationId === right.reservationId &&
+		left.generation === right.generation &&
+		left.canonicalBranch === right.canonicalBranch &&
+		left.canonicalPath === right.canonicalPath
+	);
+}
+
+/** Exit status and capped stdout of one bounded git call; null status = failed. */
+async function runSettlementGit(
+	directory: string,
+	args: string[],
+): Promise<{ status: number | null; stdout: string }> {
+	let proc: ReturnType<typeof spawn> | undefined;
+	let stdout = '';
+	try {
+		const spawnedProc = spawn(
+			resolveGitExecutable(),
+			['-C', directory, ...args],
+			{
+				cwd: directory,
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: 15_000,
+				windowsHide: true,
+			},
+		);
+		proc = spawnedProc;
+		spawnedProc.stdout?.on('data', (chunk: Buffer | string) => {
+			if (stdout.length < 4096) stdout += chunk.toString();
+		});
+		const status = await new Promise<number | null>((resolve, reject) => {
+			spawnedProc.once('error', reject);
+			spawnedProc.once('close', (code) => resolve(code));
+		});
+		return { status, stdout: stdout.trim() };
+	} catch {
+		return { status: null, stdout: '' };
+	} finally {
+		try {
+			proc?.kill();
+		} catch {
+			// The process may already have exited.
+		}
+	}
+}
+
+const MAX_COVERED_AUTHORITY_HEADS = 32;
+
+/**
+ * Preserved authority heads of this lane that the landed source head already
+ * contains: a recovery claimant that committed on top of the preserved head.
+ */
+async function coveredAuthorityHeads(
+	directory: string,
+	taskId: string,
+	lanePath: string,
+	sourceHead: string,
+): Promise<string[]> {
+	const scanned = scanWorktreeRecoveryAuthoritiesForRecovery(directory);
+	if (scanned.status !== 'ok') return [];
+	const heads = new Set(
+		scanned.authorities
+			.filter(
+				({ immutable, status }) =>
+					status !== 'finalized' &&
+					immutable.taskId === taskId &&
+					immutable.lanePath === lanePath &&
+					immutable.sourceHeadOid !== sourceHead &&
+					GIT_OBJECT_ID_PATTERN.test(immutable.sourceHeadOid),
+			)
+			.map(({ immutable }) => immutable.sourceHeadOid),
+	);
+	const covered: string[] = [];
+	for (const head of [...heads].slice(0, MAX_COVERED_AUTHORITY_HEADS)) {
+		const { status } = await runSettlementGit(directory, [
+			'merge-base',
+			'--is-ancestor',
+			head,
+			sourceHead,
+		]);
+		if (status === 0) covered.push(head);
+	}
+	return covered;
+}
+
+/**
+ * Tag a lane branch tip that HEAD does not contain, so deleting the lane branch
+ * of a non-accepted settlement cannot lose it. False = could not be proven.
+ */
+async function preserveUnmergedLaneTip(
+	directory: string,
+	branchName: string,
+	callID: string,
+): Promise<boolean> {
+	const tip = await runSettlementGit(directory, [
+		'rev-parse',
+		'--verify',
+		`refs/heads/${branchName}^{commit}`,
+	]);
+	if (tip.status !== 0 || !GIT_OBJECT_ID_PATTERN.test(tip.stdout)) return false;
+	const merged = await runSettlementGit(directory, [
+		'merge-base',
+		'--is-ancestor',
+		tip.stdout,
+		'HEAD',
+	]);
+	if (merged.status === 0) return true;
+	if (merged.status !== 1) return false;
+	const sanitized = callID.replace(/[^A-Za-z0-9._-]/g, '-').slice(0, 64);
+	const tagged = await runSettlementGit(directory, [
+		'tag',
+		// tag.gpgSign would demand a message and fail the lightweight tag.
+		'--no-sign',
+		'-f',
+		`swarm-preserved-${sanitized}-${tip.stdout.slice(0, 8)}`,
+		tip.stdout,
+	]);
+	return tagged.status === 0;
+}
+
+async function hasCommittedSettlementLanding(
+	directory: string,
+	wal: CoderSettlementWal,
+): Promise<boolean> {
+	if (wal.state !== 'COMMITTED') return false;
+	if (wal.accepted === true) return true;
+	if (!wal.worktree || !wal.mergeProvenance) return false;
+	// An empty verified landing can commit with accepted=false. Conversely,
+	// a denied settlement can commit without landing any of its lane work.
+	const landing = await reconcileLandedMerge(directory, wal.mergeProvenance, {
+		laneWorktreePath: wal.worktree.worktreePath,
+	});
+	return landing.landed;
+}
+
+async function deriveCommittedSettlementAuthorityIdentity(
+	directory: string,
+	wal: CoderSettlementWal,
+	cleanupDescriptor: BackgroundWorktreeDescriptor,
+): Promise<WorktreeRecoverySettlementRetirementIdentity | undefined> {
+	const descriptor = wal.worktree;
+	const provenance = wal.mergeProvenance;
+	if (
+		wal.state !== 'COMMITTED' ||
+		!descriptor ||
+		!provenance ||
+		wal.taskId !== descriptor.taskId ||
+		!matchesSettlementCleanupDescriptor(descriptor, cleanupDescriptor) ||
+		provenance.operationId !== wal.transitionId ||
+		provenance.branchName !== descriptor.branchName ||
+		provenance.strategy !== descriptor.mergeStrategy
+	) {
+		return undefined;
+	}
+
+	const descriptorSnapshot = { ...descriptor };
+	const cleanupDescriptorSnapshot = { ...cleanupDescriptor };
+	const provenanceSnapshot = { ...provenance };
+	const walTaskId = wal.taskId;
+	const walTransitionId = wal.transitionId;
+	const MAX_MERGE_BASE_OUTPUT_BYTES = 64 * 1024;
+	// WAL provenance reaches Git argv; reject malformed revisions before spawn.
+	if (
+		!GIT_OBJECT_ID_PATTERN.test(provenanceSnapshot.targetHeadBefore) ||
+		!GIT_OBJECT_ID_PATTERN.test(provenanceSnapshot.sourceHead)
+	) {
+		return undefined;
+	}
+	let proc: ReturnType<typeof spawn> | undefined;
+	let stdout = '';
+	let stdoutBytes = 0;
+	let stdoutOverflow = false;
+	let sourceBaseOid = '';
+	try {
+		const spawnedProc = spawn(
+			resolveGitExecutable(),
+			[
+				'-C',
+				directory,
+				'merge-base',
+				provenanceSnapshot.targetHeadBefore,
+				provenanceSnapshot.sourceHead,
+			],
+			{
+				cwd: directory,
+				stdio: ['ignore', 'pipe', 'ignore'],
+				timeout: 15_000,
+				windowsHide: true,
+			},
+		);
+		proc = spawnedProc;
+		if (!spawnedProc.stdout) return undefined;
+		spawnedProc.stdout.on('data', (chunk: Buffer | string) => {
+			const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+			const nextByteCount = stdoutBytes + bytes.byteLength;
+			if (nextByteCount > MAX_MERGE_BASE_OUTPUT_BYTES) {
+				stdoutOverflow = true;
+				try {
+					spawnedProc.kill();
+				} catch {
+					// The child may already have exited.
+				}
+				return;
+			}
+			stdoutBytes = nextByteCount;
+			stdout += bytes.toString('utf8');
+		});
+		const status = await new Promise<number | null>((resolve, reject) => {
+			spawnedProc.once('error', reject);
+			spawnedProc.once('close', (code) => resolve(code));
+		});
+		if (stdoutOverflow || status !== 0) return undefined;
+		sourceBaseOid = stdout.trim();
+	} catch {
+		return undefined;
+	} finally {
+		try {
+			proc?.kill();
+		} catch {
+			// The process may already have exited.
+		}
+	}
+	if (!GIT_OBJECT_ID_PATTERN.test(sourceBaseOid)) return undefined;
+	const coveredSourceHeadOids = await coveredAuthorityHeads(
+		directory,
+		walTaskId,
+		descriptorSnapshot.worktreePath,
+		provenanceSnapshot.sourceHead,
+	);
+	if (
+		wal.state !== 'COMMITTED' ||
+		wal.taskId !== walTaskId ||
+		wal.transitionId !== walTransitionId ||
+		wal.worktree !== descriptor ||
+		wal.mergeProvenance !== provenance ||
+		!matchesSettlementCleanupDescriptor(descriptor, descriptorSnapshot) ||
+		!matchesSettlementCleanupDescriptor(
+			cleanupDescriptor,
+			cleanupDescriptorSnapshot,
+		) ||
+		provenance.operationId !== provenanceSnapshot.operationId ||
+		provenance.branchName !== provenanceSnapshot.branchName ||
+		provenance.strategy !== provenanceSnapshot.strategy ||
+		provenance.targetHeadBefore !== provenanceSnapshot.targetHeadBefore ||
+		provenance.sourceHead !== provenanceSnapshot.sourceHead
+	) {
+		return undefined;
+	}
+
+	const identity: WorktreeRecoverySettlementRetirementIdentity = {
+		reservationId:
+			descriptorSnapshot.reservationId ??
+			descriptorSnapshot.provisioningOwner?.reservationId ??
+			`worktree:${descriptorSnapshot.parentSessionId}:${walTaskId}`,
+		generation:
+			descriptorSnapshot.generation ??
+			descriptorSnapshot.provisioningOwner?.generation ??
+			1,
+		coveredSourceHeadOids,
+		canonicalBranch:
+			descriptorSnapshot.canonicalBranch ?? descriptorSnapshot.branchName,
+		canonicalPath:
+			descriptorSnapshot.canonicalPath ?? descriptorSnapshot.worktreePath,
+		laneBranch: descriptorSnapshot.branchName,
+		lanePath: descriptorSnapshot.worktreePath,
+		expectedPrimaryHead: provenanceSnapshot.targetHeadBefore,
+		sourceBaseOid,
+		sourceHeadOid: provenanceSnapshot.sourceHead,
+		strategy: provenanceSnapshot.strategy,
+	};
+	return Object.freeze(identity);
+}
+
+async function retireCommittedSettlementAuthority(
+	directory: string,
+	wal: CoderSettlementWal,
+	cleanupDescriptor: BackgroundWorktreeDescriptor,
+	landingVerified?: boolean,
+): Promise<boolean> {
+	// Without merge provenance nothing was merged back under this WAL, so no
+	// authority is proven landed: retire nothing and do not block cleanup.
+	if (wal.state === 'COMMITTED' && !wal.mergeProvenance) return true;
+	const descriptorSnapshot = { ...cleanupDescriptor };
+	const walState = wal.state;
+	const walTaskId = wal.taskId;
+	const walTransitionId = wal.transitionId;
+	const walWorktree = wal.worktree;
+	const walWorktreeSnapshot = walWorktree ? { ...walWorktree } : undefined;
+	const walMergeProvenance = wal.mergeProvenance;
+	const walMergeProvenanceSnapshot = walMergeProvenance
+		? { ...walMergeProvenance }
+		: undefined;
+	if (
+		!(landingVerified ?? (await hasCommittedSettlementLanding(directory, wal)))
+	)
+		return true;
+	const identity = await deriveCommittedSettlementAuthorityIdentity(
+		directory,
+		wal,
+		descriptorSnapshot,
+	);
+	if (
+		wal.state !== walState ||
+		wal.taskId !== walTaskId ||
+		wal.transitionId !== walTransitionId ||
+		wal.worktree !== walWorktree ||
+		wal.mergeProvenance !== walMergeProvenance ||
+		(walWorktreeSnapshot &&
+			!matchesSettlementCleanupDescriptor(
+				wal.worktree!,
+				walWorktreeSnapshot,
+			)) ||
+		(walMergeProvenanceSnapshot &&
+			(wal.mergeProvenance?.operationId !==
+				walMergeProvenanceSnapshot.operationId ||
+				wal.mergeProvenance?.branchName !==
+					walMergeProvenanceSnapshot.branchName ||
+				wal.mergeProvenance?.strategy !== walMergeProvenanceSnapshot.strategy ||
+				wal.mergeProvenance?.targetHeadBefore !==
+					walMergeProvenanceSnapshot.targetHeadBefore ||
+				wal.mergeProvenance?.sourceHead !==
+					walMergeProvenanceSnapshot.sourceHead)) ||
+		!matchesSettlementCleanupDescriptor(cleanupDescriptor, descriptorSnapshot)
+	) {
+		return false;
+	}
+	const result = retireWorktreeRecoveryAuthorityForCommittedSettlement(
+		directory,
 		{
-			cwd: directory,
-			stdio: ['ignore', 'ignore', 'ignore'],
-			timeout: 5_000,
-			windowsHide: true,
+			originalCallID: descriptorSnapshot.callID,
+			parentSessionId: descriptorSnapshot.parentSessionId,
+			taskId: walTaskId,
 		},
+		() => identity,
 	);
-	if (result.error) throw result.error;
-	if (result.status === 0) return true;
-	if (result.status === 1) return false;
-	throw new Error(
-		`CODER_SETTLEMENT_CLEANUP_UNCERTAIN: git show-ref exited with status ${String(result.status)}`,
-	);
+	if (result.ok) return true;
+
+	const advisoryClass = worktreeAuthorityRetirementAdvisoryClass(result.code);
+	const rootDigest = createHash('sha256')
+		.update(canonicalRootKeyFresh(directory))
+		.digest('hex');
+	const advisoryKey = `${rootDigest}\0${wal.taskId}\0${wal.transitionId}\0${advisoryClass}`;
+	if (shouldEmitWorktreeAuthorityRetirementAdvisory(advisoryKey)) {
+		advisoryWarn(
+			`[coder-settlement] cleanup remains pending for task ${wal.taskId} transition ${wal.transitionId}: worktree recovery authority retirement was refused (${advisoryClass}). Inspect /swarm lanes and the WAL/authority evidence, then inspect the lane and Git refs before any manual action. See docs/coder-settlement-recovery.md.`,
+		);
+	}
+	return false;
 }
 
 async function cleanupRecoveredWorktree(
@@ -1688,6 +2135,8 @@ async function cleanupRecoveredWorktree(
 	 */
 	options?: {
 		retainBranch?: boolean;
+		/** COMMITTED WAL whose authority should be retired after lane cleanup. */
+		committedSettlementWal?: CoderSettlementWal;
 		/**
 		 * #3888 r7: G1 runs fail-closed dirty-work preservation only for
 		 * denied/cancelled. The ABORTED-recovery retry passes 'cancelled' so a
@@ -1697,11 +2146,16 @@ async function cleanupRecoveredWorktree(
 		cleanupReason?: 'success' | 'cancelled';
 	},
 ): Promise<'completed' | 'skipped-uncertain'> {
+	const settlement = options?.committedSettlementWal;
+	const landed =
+		settlement !== undefined &&
+		(await hasCommittedSettlementLanding(directory, settlement));
 	const retainBranch =
 		options?.retainBranch ?? descriptor.landedUnstaged === true;
-	const branchExists = (): boolean =>
-		_internals.branchExists(directory, descriptor.branchName);
-	const hasResidue = existsSync(descriptor.worktreePath) || branchExists();
+	const branchExists = async (): Promise<boolean> =>
+		await _internals.branchExists(directory, descriptor.branchName);
+	const hasResidue =
+		existsSync(descriptor.worktreePath) || (await branchExists());
 	const {
 		awaitingMergeByCallID,
 		cleanupStandardWorktreeForCallId,
@@ -1719,15 +2173,45 @@ async function cleanupRecoveredWorktree(
 			mergeStrategy: descriptor.mergeStrategy,
 			queuedAt: Date.now(),
 		});
+	// A denied dispatch also commits its WAL (accepted false), and an empty
+	// verified landing can too: `landed` above is the only landing proof.
+	let cleanupReason = options?.cleanupReason ?? 'success';
 	if (hasResidue) {
+		if (settlement?.state === 'COMMITTED' && !landed) {
+			if (
+				!retainBranch &&
+				(await branchExists()) &&
+				!(await preserveUnmergedLaneTip(
+					directory,
+					descriptor.branchName,
+					descriptor.callID,
+				))
+			) {
+				return 'skipped-uncertain';
+			}
+			// Preserve dirty work while the lane directory still exists; with it
+			// gone there is nothing to preserve and the branch cleanup proceeds.
+			cleanupReason = existsSync(descriptor.worktreePath)
+				? 'cancelled'
+				: 'success';
+		}
 		const cleanupResult = await cleanupStandardWorktreeForCallId(
 			descriptor.callID,
-			options?.cleanupReason ?? 'success',
+			cleanupReason,
 			directory,
 			descriptor.worktreeDir ?? undefined,
-			retainBranch ? { retainBranch: true } : undefined,
+			{
+				retainBranch,
+				...(landed ? { landed: true as const } : {}),
+				expectedTip: landed
+					? settlement?.mergeProvenance?.sourceHead
+					: undefined,
+			},
 		);
-		if (cleanupResult.skippedOwnershipUncertain) {
+		if (
+			cleanupResult.skippedOwnershipUncertain ||
+			cleanupResult.landedCleanupPending
+		) {
 			// #3888: the ownership inventory was unreadable, so destruction was
 			// skipped and the tracking entry retained. Leave the WAL incomplete
 			// (retryable) and return before both the UNVERIFIED throw and the
@@ -1737,7 +2221,7 @@ async function cleanupRecoveredWorktree(
 		if (!cleanupResult.skippedReprovisioned) {
 			if (
 				existsSync(descriptor.worktreePath) ||
-				(branchExists() && !retainBranch)
+				((await branchExists()) && !retainBranch)
 			) {
 				throw new Error('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
 			}
@@ -1747,9 +2231,23 @@ async function cleanupRecoveredWorktree(
 		// marker removal + cleanupComplete.
 	} else if (
 		existsSync(descriptor.worktreePath) ||
-		(branchExists() && !retainBranch)
+		((await branchExists()) && !retainBranch)
 	) {
 		throw new Error('CODER_SETTLEMENT_WORKTREE_CLEANUP_UNVERIFIED');
+	}
+	if (
+		landed &&
+		settlement &&
+		!(await retireCommittedSettlementAuthority(
+			directory,
+			settlement,
+			descriptor,
+			landed,
+		))
+	) {
+		// The lane was already removed (or superseded) but authority retirement
+		// could not be proven. Keep the WAL retryable without touching a claim.
+		return 'skipped-uncertain';
 	}
 	const provisioningOwner =
 		descriptor.provisioningOwner ??
@@ -1894,9 +2392,23 @@ export async function completeCoderSettlementCleanup(
 		// is nothing for cleanup to do that could not disturb a later generation.
 		if ((await preserveHistoricalSelfHealedSource(directory, wal)) === 'orphan')
 			return;
-		if (!wal.worktree || wal.cleanupComplete === true) return;
+		if (!wal.worktree) return;
+		if (wal.cleanupComplete === true) {
+			if (
+				wal.state === 'COMMITTED' &&
+				!(await retireCommittedSettlementAuthority(
+					directory,
+					wal,
+					wal.worktree,
+				))
+			) {
+				await writeWal(filePath, { ...wal, cleanupComplete: false });
+			}
+			return;
+		}
 		if (
 			(await cleanupRecoveredWorktree(directory, wal.worktree, {
+				committedSettlementWal: wal,
 				// #3888 r8: an ABORTED settlement's retryable cleanup must use
 				// fail-closed dirty-work preservation (G1 runs preservation only
 				// for denied/cancelled); COMMITTED settlements keep the landed
@@ -1942,7 +2454,8 @@ async function selfHealMissingLaneWorktree(
 	if (existsSync(descriptor.worktreePath)) return false;
 	// Throws CODER_SETTLEMENT_CLEANUP_UNCERTAIN (or the raw spawn error) when
 	// git cannot answer — intentionally NOT caught.
-	if (_internals.branchExists(directory, descriptor.branchName)) return false;
+	if (await _internals.branchExists(directory, descriptor.branchName))
+		return false;
 	const currentWal = await readWal(filePath, taskId);
 	if (currentWal?.mergeProvenance) {
 		const source = currentWal.mergeProvenance.sourceHead;
@@ -2058,9 +2571,25 @@ export async function recoverCoderSettlement(
 			return null;
 		}
 		if (wal.state === 'COMMITTED') {
-			if (wal.worktree && wal.cleanupComplete !== true) {
+			if (wal.worktree) {
+				if (wal.cleanupComplete === true) {
+					if (
+						!(await retireCommittedSettlementAuthority(
+							directory,
+							wal,
+							wal.worktree,
+						))
+					) {
+						await writeWal(filePath, {
+							...wal,
+							cleanupComplete: false,
+						});
+					}
+					return null;
+				}
 				if (
 					(await cleanupRecoveredWorktree(directory, wal.worktree, {
+						committedSettlementWal: wal,
 						// #3903 FB-001: this is a RETRY of an incomplete WAL, not the
 						// original successful landing. 'success' would skip FR-001c
 						// dirty-work preservation and force-remove a failed/cancelled
@@ -2225,9 +2754,18 @@ export async function recoverCoderSettlement(
 						const committed = await commitPrepared(directory, wal, {
 							landedUnstaged,
 						});
+						const committedForCleanup = await readWal(filePath, taskId);
+						if (
+							committedForCleanup === null ||
+							committedForCleanup.state !== 'COMMITTED' ||
+							committedForCleanup.transitionId !== wal.transitionId
+						) {
+							throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+						}
 						if (
 							(await cleanupRecoveredWorktree(directory, worktree, {
 								retainBranch: landedUnstaged,
+								committedSettlementWal: committedForCleanup,
 							})) === 'skipped-uncertain'
 						) {
 							// #3888: ownership uncertain — return the committed
@@ -2367,11 +2905,20 @@ export async function recoverCoderSettlement(
 						`CODER_SETTLEMENT_MERGE_RECOVERY_REQUIRED: transition ${wal.transitionId} for task ${taskId} worktree merge-back did not reach merged (${filePath}, state ${wal.state}, outcome ${mergeResult.outcome}${mergeResult.outcome === 'failed' && mergeResult.message ? `: ${mergeResult.message}` : ''}). Run /swarm recover ${taskId} (or /swarm reset-session), then retry; do not remove the WAL by hand.`,
 					);
 				}
+				const committedForCleanup = await readWal(filePath, taskId);
+				if (
+					committedForCleanup === null ||
+					committedForCleanup.state !== 'COMMITTED' ||
+					committedForCleanup.transitionId !== wal.transitionId
+				) {
+					throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+				}
 				if (
 					(await cleanupRecoveredWorktree(directory, descriptor, {
 						// #2508: a squash-unstaged landing intentionally keeps the lane
 						// branch as the backup for the unstaged bytes.
 						retainBranch: mergeResult.strategy === 'squash-unstaged',
+						committedSettlementWal: committedForCleanup,
 					})) === 'skipped-uncertain'
 				) {
 					// #3888: ownership uncertain — WAL stays retryable.
@@ -2462,9 +3009,18 @@ export async function recoverCoderSettlement(
 		}
 		const committed = await commitPrepared(directory, wal);
 		if (wal.worktree) {
+			const committedForCleanup = await readWal(filePath, taskId);
 			if (
-				(await cleanupRecoveredWorktree(directory, wal.worktree)) ===
-				'skipped-uncertain'
+				committedForCleanup === null ||
+				committedForCleanup.state !== 'COMMITTED' ||
+				committedForCleanup.transitionId !== wal.transitionId
+			) {
+				throw new Error('CODER_SETTLEMENT_WAL_REPLACED');
+			}
+			if (
+				(await cleanupRecoveredWorktree(directory, wal.worktree, {
+					committedSettlementWal: committedForCleanup,
+				})) === 'skipped-uncertain'
 			) {
 				// #3888: ownership uncertain — WAL stays retryable.
 				return committed;
@@ -2937,7 +3493,7 @@ export const _internals = {
 	 * are drivable without a second git fixture whose `.git` is unusable (which
 	 * would break every other git call and never reach the guard).
 	 */
-	branchExists: probeBranchExists,
+	branchExists: probeBranchExists as BranchExistsProbe,
 	// Test seam: recoverStaleCoderSettlements routes its per-task recovery
 	// through here so tests can deterministically simulate the
 	// listed-non-terminal → recovered-atomically race window (a concurrent

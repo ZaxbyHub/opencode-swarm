@@ -38,8 +38,13 @@
  */
 
 import { noteChildSessionEvent } from '../../background/child-activity';
+import {
+	getNativeCompletionProviderError,
+	markNativeCompletionProviderError,
+} from '../../background/native-completion-provenance.js';
 import { recordSessionChatAgent } from '../../models/task-model-routing';
 import { log } from '../../utils';
+import { isV2HostTransientProviderError } from '../../utils/provider-error-classification.js';
 import { withTimeout } from '../../utils/timeout';
 import {
 	noteDelegationHostEvent,
@@ -513,7 +518,30 @@ export function parseV2NativeSubagentCompletion(
 			state,
 			inner: wrapper[3],
 		});
-		return { child, parent, state, normalized };
+		const completion: V2NativeSubagentCompletion = {
+			child,
+			parent,
+			state,
+			normalized,
+		};
+		if (state === 'error') {
+			// The error body is the only host-rendered diagnostic position in
+			// this wrapper. Require one bounded, single-line message with no
+			// structural tags before consulting the narrow provider classifier;
+			// arbitrary display text, summaries, or extra sections stay unmarked.
+			const errorText = wrapper[3];
+			const unambiguousHostError =
+				errorText.length > 0 &&
+				errorText.length <= 4096 &&
+				errorText === errorText.trim() &&
+				!/[<>\r\n]/.test(errorText);
+			markNativeCompletionProviderError(completion, {
+				errorText: errorText.length <= 4096 ? errorText : '',
+				transient:
+					unambiguousHostError && isV2HostTransientProviderError(errorText),
+			});
+		}
+		return completion;
 	} catch {
 		return undefined;
 	}
@@ -528,15 +556,20 @@ export function mapV2NativeSubagentCompletion(
 	const parsed = parseV2NativeSubagentCompletion(envelope);
 	if (!parsed) return undefined;
 	if (getVerifiedParent(parsed.child) !== parsed.parent) return undefined;
+	const part: Record<string, unknown> = {
+		type: 'text',
+		synthetic: true,
+		sessionID: parsed.parent,
+		text: parsed.normalized,
+	};
+	const nativeProviderError = getNativeCompletionProviderError(parsed);
+	if (nativeProviderError) {
+		markNativeCompletionProviderError(part, nativeProviderError);
+	}
 	return {
 		type: 'message.part.updated',
 		properties: {
-			part: {
-				type: 'text',
-				synthetic: true,
-				sessionID: parsed.parent,
-				text: parsed.normalized,
-			},
+			part,
 		},
 	};
 }

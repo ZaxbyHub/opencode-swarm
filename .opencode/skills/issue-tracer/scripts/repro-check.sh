@@ -3,6 +3,14 @@
 set -eu
 export LC_ALL=C
 
+# Check-log bounds, FIXED so the relay's artifact stays byte-identical to the
+# historical post-execution one: LOG_HEAD_CAP is the growth ceiling while the
+# child runs (2 MiB); LOG_KEEP and LOG_TAIL_CAP are the leading and trailing
+# windows kept (1 MiB each).
+LOG_HEAD_CAP=2097152
+LOG_TAIL_CAP=1048576
+LOG_KEEP=1048576
+
 to_shell_path() {
   case "$(uname -s 2>/dev/null || true)" in
     MINGW* | MSYS* | CYGWIN*) if command -v cygpath >/dev/null 2>&1; then cygpath -u "$1"; return; fi ;;
@@ -26,8 +34,87 @@ root_real="$(cd "$root" && pwd -P)"
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 . "$script_dir/github-api.sh"
 trace_root_real=""
+# Artifacts of the bounded-log relay. One owner cleans them up: the relay
+# directory (FIFO included), the relay process, and the temporary files.
+REPRO_RELAY_DIRS=()
+REPRO_RELAY_PID=""
+REPRO_RELAY_ARTIFACTS=()
+REPRO_CHECK_PID=""
+# Teardown-test seam: record the shell PID when REPRO_RUN_PIDFILE is set, so a
+# test can signal it (a harness kill misses the trap on Windows).
+if [ -n "${REPRO_RUN_PIDFILE:-}" ]; then
+  printf '%s\n' "$$" > "$REPRO_RUN_PIDFILE"
+fi
 
 usage() { echo "usage: repro-check.sh {run|checkpoint|verify-checkpoint|verify-semantics|verify-generated|anchor|verify-anchor} --slug <slug> ..." >&2; exit 2; }
+
+# Stop the relay and its reader and remove their artifacts on every exit path.
+cleanup_relay_artifacts() {
+  local helper_pid="" attempt=0
+  local unresolved=()
+  for REPRO_RELAY_DIR in ${REPRO_RELAY_DIRS[@]+"${REPRO_RELAY_DIRS[@]}"}; do
+    if [ -s "$REPRO_RELAY_DIR/helper.pid" ]; then
+      helper_pid="$(tr -d ' \t\r\n' < "$REPRO_RELAY_DIR/helper.pid" 2>/dev/null)"
+      break
+    fi
+  done
+  # The check is stopped FIRST: while it lives it holds the FIFO's write end,
+  # so the relay's files cannot be removed and it would keep writing into a
+  # stream nobody reads.
+  if [ -n "${REPRO_CHECK_PID:-}" ]; then
+    kill -TERM -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -TERM "$REPRO_CHECK_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
+    REPRO_CHECK_PID=""
+  fi
+  # Stop the reader too: bash defers the relay trap while the reader runs.
+  if [ -n "$helper_pid" ]; then
+    kill -TERM "$helper_pid" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "$helper_pid" 2>/dev/null || true
+  fi
+  if [ -n "${REPRO_RELAY_PID:-}" ]; then
+    kill -TERM "$REPRO_RELAY_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL "$REPRO_RELAY_PID" 2>/dev/null || true
+    # The relay is WAITED for: until it is gone it may still write its count
+    # file, and the removal below would race with it.
+    wait "$REPRO_RELAY_PID" 2>/dev/null || true
+    REPRO_RELAY_PID=""
+  fi
+  # The log descriptor is closed before anything is removed, so a reader that
+  # still holds it cannot keep the file alive.
+  close_exclusive_target 2>/dev/null || true
+  # The temporary log is ONE path and is removed as one literal operand: an
+  # unquoted expansion would split it on spaces and expand any glob character
+  # in it, which could remove paths the run does not own.
+  if [ -n "${REPRO_RELAY_ARTIFACTS:-}" ]; then
+    rm -f -- ${REPRO_RELAY_ARTIFACTS[@]+"${REPRO_RELAY_ARTIFACTS[@]}"} 2>/dev/null || true
+    REPRO_RELAY_ARTIFACTS=()
+  fi
+  # Remove files before directories, twice (the relay may write once more), and
+  # forget a directory only once it is confirmed absent.
+  for REPRO_RELAY_DIR in ${REPRO_RELAY_DIRS[@]+"${REPRO_RELAY_DIRS[@]}"}; do
+    while [ "$attempt" -lt 12 ]; do
+      for relay_file in "$REPRO_RELAY_DIR"/chunk "$REPRO_RELAY_DIR"/count \
+        "$REPRO_RELAY_DIR"/spool "$REPRO_RELAY_DIR"/spool.trim \
+        "$REPRO_RELAY_DIR"/helper.pid "$REPRO_RELAY_DIR"/relay.fifo \
+        "$REPRO_RELAY_DIR"/relay.fifo.lnk; do
+        rm -f -- "$relay_file" 2>/dev/null || true
+      done
+      rmdir "$REPRO_RELAY_DIR" 2>/dev/null || true
+      [ -d "$REPRO_RELAY_DIR" ] || break
+      attempt=$((attempt + 1))
+      sleep 0.2
+    done
+    rm -rf -- "$REPRO_RELAY_DIR" 2>/dev/null || true
+    if [ -d "$REPRO_RELAY_DIR" ]; then
+      echo "repro-check: the relay scratch directory could not be removed: $REPRO_RELAY_DIR" >&2
+      unresolved+=("$REPRO_RELAY_DIR")
+    fi
+  done
+  REPRO_RELAY_DIRS=(${unresolved[@]+"${unresolved[@]}"})
+}
 valid_slug() { case "$1" in ''|*[!a-z0-9-]*) return 1;; *) return 0;; esac; }
 valid_id() {
   local suffix
@@ -71,12 +158,10 @@ is_inside_root() {
   return 0
 }
 
-# Resolve a repository-relative path without following a symlink or junction in
-# any component. `-f`, `cp`, and `git hash-object` all follow links, so checking
-# only the parent directory is insufficient: a link leaf could copy or freeze
-# bytes from outside the repository and later make verification report a false
-# match. Use the canonical repository root as the walk anchor so a symlinked
-# checkout path does not weaken the component checks.
+# Resolve a repo-relative path refusing a symlink/junction in ANY component:
+# `-f`, `cp` and `git hash-object` follow links, so a link leaf could freeze
+# outside bytes and report a false match. Walk from the canonical repo root so a
+# symlinked checkout path does not weaken the component checks.
 repo_path_safe() {
   local rel="$1" current part
   is_inside_root "$rel" || return 1
@@ -167,11 +252,9 @@ require_contained() {
   esac
 }
 
-# Validate a trace artifact immediately before reading or hashing it.  Shell
-# tests such as `[ -f ]` and `git hash-object` follow symlinks, so walk every
-# component first and require the canonical parent to remain beneath the
-# canonical trace root.  This rejects both POSIX symlinks and Windows
-# junctions surfaced by MSYS as `test -L`, including dangling leaf links.
+# Validate a trace artifact before reading or hashing it: `[ -f ]` and
+# `git hash-object` follow symlinks, so walk each component (symlinks, MSYS
+# `test -L` junctions, dangling leaves) and keep the parent under the root.
 trace_path_safe() {
   local path="$1" kind="${2:-file}" ancestor parent resolved
   [ -n "$trace_root_real" ] || { echo "repro-check: trace root is not initialized" >&2; exit 2; }
@@ -222,35 +305,15 @@ trace_for() {
 }
 manifest_for() { trace_for; printf '%s\n' "$trace_dir/repro/checkpoint.manifest"; }
 
-# Structural integrity of the checkpoint manifest, shared by `checkpoint` and
-# `verify-checkpoint` so both refuse the same mangled file. Three properties:
-# line 1 is the version header AND records the expected data-row count; every
-# later line carries exactly 10 TAB-separated fields; the seq column counts
-# 1..N with no gaps.
-#
-# The recorded count is what makes this total rather than a PREFIX invariant.
-# Seq contiguity alone is satisfied by any prefix of a valid file, so `head -3`
-# (or deleting just the last row) would still validate - silently dropping
-# those checks from the replay set AND un-freezing their paths, so a plain
-# `checkpoint` could then re-baseline a weakened check to green through the
-# very guard below. Comparing the header count against the rows actually
-# present closes the tail; seq closes the middle. Together they refuse deletion
-# anywhere, reordering, duplication, and field mangling.
-#
-# The legacy header with no `rows=` count (`... v1`) is REJECTED rather than
-# accepted for compatibility: accepting it would itself be a one-line bypass
-# (write the old header, then truncate freely). Existing v3 manifests can,
-# however, contain an AMEND row with the historical FORMAT_ONLY reason. That
-# reason is accepted only by verification (and by a later, newly reasoned
-# amendment while recovering such a trace); do_checkpoint never accepts it as
-# a new reason, so FORMAT_ONLY cannot be introduced through this script.
-#
-# This is tamper-EVIDENCE, not tamper-proofing: the trace directory is the
-# agent's own write surface, so a rewriter that renumbers every row AND
-# restamps the header count still gets through, and so does deleting the
-# manifest outright and re-running `checkpoint` (nothing binds the file's
-# existence or completeness to anything outside it). What it stops is a
-# partial write or a hand edit that leaves the file internally inconsistent.
+# Manifest integrity, shared by `checkpoint` and `verify-checkpoint`: line 1 is
+# the version header AND the data-row count; rows have exactly 10 TAB fields;
+# seq runs 1..N. The count matters because seq alone accepts any prefix:
+# truncation would drop checks and un-freeze their paths for re-baselining. The
+# legacy `... v1` header without `rows=` is REJECTED (writing it would bypass).
+# A historical AMEND FORMAT_ONLY reason is accepted only by verification and a
+# later, newly reasoned amendment; do_checkpoint never accepts it as new.
+# Tamper-EVIDENCE only: renumbering plus restamping the count, or deleting and
+# re-running `checkpoint`, still passes. It catches partial writes and hand edits.
 validate_manifest() {
   local file="$1" allow_conflicts="${2:-}" allow_legacy_format_only="${3:-}" problem counts header
   trace_path_safe "$file" file || { echo "repro-check: checkpoint manifest missing or unsafe" >&2; exit 2; }
@@ -337,12 +400,9 @@ manifest_has_pair() {
     'NR > 1 && $3 == want_path && $6 == want_check { found = 1; exit } END { exit !found }' "$1"
 }
 
-# Refuse to redirect/append into a pre-existing path that is not a regular
-# file (a symlink, device, fifo, directory, ...). Must run immediately before
-# every `>`/`>>` into a leaf artifact path (base/head logs, checkpoint
-# manifest), since a pre-existing symlink there would otherwise be silently
-# followed by the shell redirection, writing through it to an arbitrary
-# target.
+# Refuse a pre-existing non-regular leaf (symlink, device, fifo, directory).
+# Call immediately before every `>`/`>>` into an artifact (logs, manifest), else
+# the redirection writes through a symlink to an arbitrary target.
 refuse_nonregular_target() {
   local path="$1"
   if { [ -e "$path" ] && [ ! -f "$path" ]; } || [ -L "$path" ]; then
@@ -351,36 +411,30 @@ refuse_nonregular_target() {
   fi
 }
 
-# Open a new regular file and retain a descriptor. `exec {var}>...` would be
-# convenient, but automatic brace descriptor allocation is Bash 4+ syntax and
-# breaks the system Bash 3.2 shipped with macOS. Probe a small reserved range
-# of descriptors instead; callers write through $exclusive_fd and close it
-# before publishing the path with rename/mv. The parent directory is checked
-# by the caller; portable shell code cannot hold an open directory descriptor
-# across all supported Bash/MSYS environments, so the final rename remains
-# the containment boundary.
+# Open a new regular file and keep its descriptor. `exec {var}>` is Bash 4+
+# (macOS ships 3.2), so probe descriptors from 20, above the check's 9-19;
+# callers write through $exclusive_fd and close it before renaming.
 open_exclusive_target() {
   local path="$1" fd
   refuse_nonregular_target "$path"
   set -C
-  for fd in 9 10 11 12 13 14 15 16 17 18 19; do
+  for fd in 20 21 22 23 24 25 26 27 28 29; do
     # A successful duplication means the descriptor is already in use; leave
     # it untouched and try the next reserved descriptor.
-    if true >&"$fd" 2>/dev/null; then
+    if true 2>/dev/null >&"$fd"; then
       continue
     fi
     case "$fd" in
-      9) exec 9>"$path" && exclusive_fd=9 && set +C && return 0 ;;
-      10) exec 10>"$path" && exclusive_fd=10 && set +C && return 0 ;;
-      11) exec 11>"$path" && exclusive_fd=11 && set +C && return 0 ;;
-      12) exec 12>"$path" && exclusive_fd=12 && set +C && return 0 ;;
-      13) exec 13>"$path" && exclusive_fd=13 && set +C && return 0 ;;
-      14) exec 14>"$path" && exclusive_fd=14 && set +C && return 0 ;;
-      15) exec 15>"$path" && exclusive_fd=15 && set +C && return 0 ;;
-      16) exec 16>"$path" && exclusive_fd=16 && set +C && return 0 ;;
-      17) exec 17>"$path" && exclusive_fd=17 && set +C && return 0 ;;
-      18) exec 18>"$path" && exclusive_fd=18 && set +C && return 0 ;;
-      19) exec 19>"$path" && exclusive_fd=19 && set +C && return 0 ;;
+      20) exec 20>"$path" && exclusive_fd=20 && set +C && return 0 ;;
+      21) exec 21>"$path" && exclusive_fd=21 && set +C && return 0 ;;
+      22) exec 22>"$path" && exclusive_fd=22 && set +C && return 0 ;;
+      23) exec 23>"$path" && exclusive_fd=23 && set +C && return 0 ;;
+      24) exec 24>"$path" && exclusive_fd=24 && set +C && return 0 ;;
+      25) exec 25>"$path" && exclusive_fd=25 && set +C && return 0 ;;
+      26) exec 26>"$path" && exclusive_fd=26 && set +C && return 0 ;;
+      27) exec 27>"$path" && exclusive_fd=27 && set +C && return 0 ;;
+      28) exec 28>"$path" && exclusive_fd=28 && set +C && return 0 ;;
+      29) exec 29>"$path" && exclusive_fd=29 && set +C && return 0 ;;
     esac
   done
   set +C
@@ -389,53 +443,239 @@ open_exclusive_target() {
 
 close_exclusive_target() {
   case "${exclusive_fd:-}" in
-    9) exec 9>&- ;;
-    10) exec 10>&- ;;
-    11) exec 11>&- ;;
-    12) exec 12>&- ;;
-    13) exec 13>&- ;;
-    14) exec 14>&- ;;
-    15) exec 15>&- ;;
-    16) exec 16>&- ;;
-    17) exec 17>&- ;;
-    18) exec 18>&- ;;
-    19) exec 19>&- ;;
+    20) exec 20>&- ;;
+    21) exec 21>&- ;;
+    22) exec 22>&- ;;
+    23) exec 23>&- ;;
+    24) exec 24>&- ;;
+    25) exec 25>&- ;;
+    26) exec 26>&- ;;
+    27) exec 27>&- ;;
+    28) exec 28>&- ;;
+    29) exec 29>&- ;;
   esac
   exclusive_fd=""
 }
 
-bound_log() {
-  local log="$1" total kept=1048576 omitted temp
-  total="$(wc -c < "$log" | tr -d ' ')"
-  [ "$total" -le 2097152 ] && return
-  temp="$log.truncate.tmp"
-  open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
-  { head -c "$kept" "$log"; printf '\n[... truncated %s bytes ...]\n' "$((total - (kept * 2)))"; tail -c "$kept" "$log"; } >&"$exclusive_fd"
-  close_exclusive_target
-  mv "$temp" "$log"
+# Close the check's descriptor range (9-19), including descriptors inherited
+# from the harness. The log lives at 20+.
+close_reserved_fds() {
+  local fd before after
+  # Close the entire reserved range with a single exec, highest descriptor
+  # first: per-descriptor closes in a forward loop were observed to leave
+  # fd 10 and fd 11 open on macOS bash 3.2 while fd 9 closed cleanly.
+  exec 19>&- 18>&- 17>&- 16>&- 15>&- 14>&- 13>&- 12>&- 11>&- 10>&- 9>&- || true
+  # Verify each descriptor; redirect any survivor to /dev/null so the child
+  # can never write to it.
+  for fd in 19 18 17 16 15 14 13 12 11 10 9; do
+    before=0
+    after=0
+    true 2>/dev/null >&"$fd" && before=1
+    if [ "$before" -eq 1 ]; then
+      eval "exec $fd>&-" || true
+      true 2>/dev/null >&"$fd" && after=1
+      # bash 3.2 on macOS can report a successful close yet leave the
+      # descriptor open; redirect the survivor to /dev/null so the child can
+      # never write to it.
+      if [ "$after" -eq 1 ]; then
+        eval "exec $fd>/dev/null" || true
+      fi
+    fi
+  done
 }
+
+# Closing is not enough on macOS bash 3.2 (writes can fall back to the FIFO),
+# so redirect descriptors 3-29 to /dev/null.
+null_reserved_fds() {
+  local fd
+  for fd in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29; do
+    eval "exec $fd>/dev/null" || true
+  done
+}
+
+# Bounded relay: bounds the log WHILE the check runs. The first LOG_HEAD_CAP
+# bytes go to the log, the last LOG_TAIL_CAP are spooled. It reads to EOF, so
+# the check never sees SIGPIPE; an output holder left behind makes the run
+# exit 2. Only an empty read means EOF, and a dd error is never EOF.
+bounded_relay() {
+  local spool="$1" count_file="$2" chunk="$3" helper_pid_file="$4"
+  local size room written=0 total=0 kept=0 helper=0 dd_status=0
+  # Stopping the relay must stop its reader, which otherwise holds the FIFO
+  # open. The parent removes the relay files.
+  trap 'if [ -s "$helper_pid_file" ]; then kill -TERM "$(tr -d " \t\r\n" < "$helper_pid_file")" 2>/dev/null || true; fi' EXIT HUP INT TERM
+  # The spool exists from the start, so measuring it never fails.
+  refuse_nonregular_target "$spool"
+  : > "$spool"
+  refuse_nonregular_target "$count_file"
+  : > "$count_file"
+  refuse_nonregular_target "$chunk"
+  : > "$chunk"
+  while :; do
+    rm -f "$chunk"
+    # Foreground, because an async command gets /dev/null as stdin. The recorded
+    # PID lets the parent stop a blocked reader.
+    dd_status=0
+    rm -f "$helper_pid_file"
+    # Short reads are kept (no iflag=fullblock) so a stopped relay loses nothing.
+    sh -c 'printf "%s\n" "$$" > "$1"; exec dd bs=65536 count=16 of="$2" 2>/dev/null' \
+      _ "$helper_pid_file" "$chunk" || dd_status=$?
+    # A stale PID would make the parent miss the live reader.
+    rm -f "$helper_pid_file"
+    if [ "$dd_status" -ne 0 ]; then
+      echo "repro-check: the bounded log relay could not read the check output" >&2
+      exit 3
+    fi
+    size="$(wc -c < "$chunk" | tr -d ' ')"
+    if [ "${size:-0}" -eq 0 ]; then break; fi
+    total=$((total + size))
+    # The count is kept current after every block, so it survives a relay
+    # that has to be stopped before it reaches the end of the output.
+    printf '%s\n' "$total" > "$count_file"
+    # Rolling tail: the spool keeps the last LOG_TAIL_CAP bytes of the output.
+    cat "$chunk" >> "$spool"
+    kept="$(wc -c < "$spool" | tr -d ' ')"
+    if [ "$kept" -gt "$LOG_TAIL_CAP" ]; then
+      tail -c "$LOG_TAIL_CAP" "$spool" > "$spool.trim" && mv "$spool.trim" "$spool"
+    fi
+    # Leading window: the log grows to LOG_HEAD_CAP and no further.
+    if [ "$written" -lt "$LOG_HEAD_CAP" ]; then
+      room=$((LOG_HEAD_CAP - written))
+      if [ "$size" -le "$room" ]; then
+        cat "$chunk" >&"$exclusive_fd"
+        written=$((written + size))
+      else
+        head -c "$room" "$chunk" >&"$exclusive_fd"
+        written=$((LOG_HEAD_CAP))
+      fi
+    fi
+  done
+  printf '%s\n' "$total" > "$count_file"
+  rm -f "$chunk" "$spool.trim"
+}
+
+# Publish the bounded log, byte-identical to the historical artifact: up to 2 MiB
+# unchanged, else LOG_KEEP bytes + truncation marker + last LOG_TAIL_CAP bytes.
+publish_bounded_log() {
+  local log="$1" temp="$2" spool="$3" count_file="$4"
+  local total truncated
+  total="$(tr -d ' \t\r\n' < "$count_file" 2>/dev/null)"
+  [ -n "$total" ] || total=0
+  if [ "$total" -le "$LOG_HEAD_CAP" ]; then
+    mv "$temp" "$log"
+    return 0
+  fi
+  truncated="$log.truncate.tmp"
+  # The truncation file is created through the same exclusive-descriptor
+  # contract as every other artifact, so a pre-existing target there is
+  # refused rather than clobbered and a symlink is never followed.
+  open_exclusive_target "$truncated" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
+  # The truncation temp is owned from the moment it exists: a failure after
+  # this point must not leave it behind.
+  REPRO_RELAY_ARTIFACTS+=("$truncated")
+  {
+    head -c "$LOG_KEEP" "$temp"
+    printf '\n[... truncated %s bytes ...]\n' "$((total - (LOG_KEEP * 2)))"
+    tail -c "$LOG_TAIL_CAP" "$spool"
+  } >&"$exclusive_fd"
+  close_exclusive_target
+  mv "$truncated" "$log"
+  # The head temp is consumed by the publish; it must not survive it.
+  rm -f "$temp" 2>/dev/null || true
+}
+
+# Runs one check leg in the current shell (the exit trap needs the relay
+# globals); the status is returned in RUN_ONE_STATUS.
+RUN_ONE_STATUS=0
 
 run_one() {
   local cwd="$1" log="$2" seconds="$3"; shift 3
-  local status=0 pid started timed=0 waited=0 temp parent
+  local status=0 pid child_pid=0 started timed=0 waited=0 temp parent
+  local spool count_file chunk helper_pid_file relay_dir relay_pid=0 relay_done=0 relay_wait=0
   parent="$(dirname "$log")"
   trace_path_safe "$parent" dir || { echo "repro-check: log parent is missing or unsafe" >&2; exit 2; }
   refuse_nonregular_target "$log"
   temp="$log.run.tmp.$$.$RANDOM"
+  relay_dir="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-relay.XXXXXX")"
+  spool="$relay_dir/spool"
+  count_file="$relay_dir/count"
+  chunk="$relay_dir/chunk"
+  helper_pid_file="$relay_dir/helper.pid"
+  fifo="$relay_dir/relay.fifo"
+  REPRO_RELAY_DIRS+=("$relay_dir")
+  REPRO_RELAY_PID=""
+  # Open the log before the check runs so an unsafe path fails closed. Register
+  # the temp for removal only after this run created it.
   open_exclusive_target "$temp" || { echo "repro-check: could not create log temp file safely" >&2; exit 2; }
+  REPRO_RELAY_ARTIFACTS=("$temp")
+  # The child's output is carried by a FIFO so the relay can bound it while
+  # the child runs. Without one the log would be written unbounded, so fail
+  # closed instead of producing an unbounded artifact.
+  mkfifo_cmd="${REPRO_CHECK_MKFIFO:-mkfifo}"
+  if [ -z "$mkfifo_cmd" ] || ! command -v "$mkfifo_cmd" >/dev/null 2>&1 || ! "$mkfifo_cmd" "$fifo" 2>/dev/null; then
+    echo "repro-check: could not create the bounded relay FIFO; refusing to write an unbounded log" >&2
+    exit 2
+  fi
+  # The relay opens the FIFO for reading and the child's redirection opens it
+  # for writing; the two rendezvous. The relay is checked for liveness before
+  # the parent blocks on that open, so a relay that died cannot hang the run.
+  ( bounded_relay "$spool" "$count_file" "$chunk" "$helper_pid_file" < "$fifo" ) &
+  relay_pid=$!
+  REPRO_RELAY_PID="$relay_pid"
+  relay_wait=0
+  while [ "$relay_wait" -lt 50 ]; do
+    kill -0 "$relay_pid" 2>/dev/null && break
+    relay_wait=$((relay_wait + 1))
+    sleep 0.1
+  done
+  if ! kill -0 "$relay_pid" 2>/dev/null; then
+    echo "repro-check: the bounded log relay did not start" >&2
+    exit 2
+  fi
+  # Point the log descriptor at /dev/null before forking, for the same macOS
+  # reason. The relay already holds its own copy.
+  if [ -n "${exclusive_fd:-}" ]; then
+    eval "exec $exclusive_fd>/dev/null" || true
+    # Verify the redirect took: if the descriptor is still open, close it
+    # outright so the child cannot inherit the log even if the redirect failed.
+    if true 2>/dev/null >&"$exclusive_fd"; then
+      eval "exec $exclusive_fd>&-" || true
+    fi
+  fi
+  # Close the reserved descriptors in the PARENT before the child is forked, so
+  # the child never inherits them. The child-side call below remains a backstop.
+  close_reserved_fds
+  # Redirect the reserved range to /dev/null in the child: on macOS bash 3.2
+  # closing alone was observed to leave the log descriptor open.
   if [ "${REPRO_CHECK_FORCE_FALLBACK:-0}" != "1" ] && command -v timeout >/dev/null 2>&1; then
-    ( cd "$cwd" && timeout --foreground -k 5 "${seconds}s" "$@" ) >&"$exclusive_fd" 2>&1 || status=$?
+    # Background job plus wait, so a trapped signal is handled at once; own
+    # process group, so teardown stops the whole tree.
+    if command -v setsid >/dev/null 2>&1; then
+      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && exec setsid timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
+    else
+      # Without setsid, job control gives the check its own process group,
+      # so the teardown can still stop the whole tree.
+      set -m
+      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && timeout --foreground -k 5 "${seconds}s" "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
+      set +m
+    fi
+    child_pid=$!
+    REPRO_CHECK_PID="$child_pid"
+    wait "$child_pid" || status=$?
+    # The check's group stays on record until the capture is over: a
+    # descendant that inherited the output is still part of the tree the
+    # runner owns, and the teardown stops it.
   else
     # POSIX watchdog fallback: run the child in its own process group so the
     # whole group (not just the immediate child) can be killed on timeout.
     if command -v setsid >/dev/null 2>&1; then
-      ( cd "$cwd" && exec setsid "$@" ) >&"$exclusive_fd" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && exec setsid "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
     else
       set -m
-      ( cd "$cwd" && "$@" ) >&"$exclusive_fd" 2>&1 &
+      ( cd "$cwd" && close_reserved_fds && close_exclusive_target && null_reserved_fds && "$@" ) > "$fifo" 2>&1 3>/dev/null 4>/dev/null 5>/dev/null 6>/dev/null 7>/dev/null 8>/dev/null 9>/dev/null 10>/dev/null 11>/dev/null 12>/dev/null 13>/dev/null 14>/dev/null 15>/dev/null 16>/dev/null 17>/dev/null 18>/dev/null 19>/dev/null 20>/dev/null 21>/dev/null 22>/dev/null 23>/dev/null 24>/dev/null 25>/dev/null 26>/dev/null 27>/dev/null 28>/dev/null 29>/dev/null &
       set +m
     fi
     pid=$!
+    REPRO_CHECK_PID="$pid"
     started=$SECONDS
     while kill -0 "$pid" 2>/dev/null; do
       if [ "$((SECONDS - started))" -ge "$seconds" ]; then
@@ -449,14 +689,89 @@ run_one() {
       sleep 1
     done
     wait "$pid" 2>/dev/null || status=$?
+    # The check's group stays on record until the common teardown below: a
+    # descendant that inherited the output is still part of the tree the
+    # runner owns, on this branch as much as on the timeout branch.
     [ "$timed" -eq 0 ] || status=124
   fi
+  # A surviving descendant can hold the FIFO open, so the relay gets a bounded
+  # grace period and is then stopped.
+  relay_wait=0
+  while kill -0 "$relay_pid" 2>/dev/null; do
+    relay_wait=$((relay_wait + 1))
+    if [ "$relay_wait" -ge 50 ]; then
+      kill -TERM "$relay_pid" 2>/dev/null || true
+      sleep 0.5
+      kill -KILL "$relay_pid" 2>/dev/null || true
+      # The relay's own helper (the reader blocked on the FIFO) is stopped
+      # too, so no relay process survives the run.
+      if [ -s "$helper_pid_file" ]; then
+        helper_pid="$(tr -d ' \t\r\n' < "$helper_pid_file" 2>/dev/null)"
+        if [ -n "$helper_pid" ]; then
+          kill -TERM "$helper_pid" 2>/dev/null || true
+          sleep 0.2
+          kill -KILL "$helper_pid" 2>/dev/null || true
+        fi
+      fi
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$relay_pid" 2>/dev/null || relay_done=$?
+  REPRO_RELAY_PID=""
   close_exclusive_target
+  # The check's process group is stopped here: the check itself has finished,
+  # but a descendant that inherited the output may still be running and still
+  # holds the FIFO's write end. The runner owns that tree.
+  if [ -n "${REPRO_CHECK_PID:-}" ]; then
+    kill -TERM -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -TERM "$REPRO_CHECK_PID" 2>/dev/null || true
+    sleep 0.2
+    kill -KILL -- "-$REPRO_CHECK_PID" 2>/dev/null || kill -KILL "$REPRO_CHECK_PID" 2>/dev/null || true
+    REPRO_CHECK_PID=""
+  fi
+  # Key the marker on TIMEOUT, not the relay status: the relay can reach EOF
+  # although the capture was cut short.
+  if [ "$status" -eq 124 ]; then
+    # An incomplete capture is an unknown prefix: publish only a marker, and
+    # revalidate the paths before writing and before publishing.
+    refuse_nonregular_target "$temp"
+    refuse_nonregular_target "$log"
+    trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
+    printf '%s\n' '[... capture incomplete: the check was interrupted before its output ended ...]' > "$temp"
+    refuse_nonregular_target "$log"
+    trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
+    mv "$temp" "$log"
+    # This leg's relay state is finished with, and it is removed before
+    # the next leg starts.
+    rm -f -- "$spool" "$count_file" 2>/dev/null || true
+    rm -rf -- "$relay_dir" 2>/dev/null || true
+    # The directory stays OWNED until its removal is confirmed: an
+    # unresolved removal must still be known to the exit trap, which
+    # retries it. The ownership list is not cleared here.
+    if [ -d "$relay_dir" ]; then
+      echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
+    fi
+    REPRO_RELAY_ARTIFACTS=()
+    RUN_ONE_STATUS=124
+    return 0
+  fi
+  if [ "$relay_done" -ne 0 ]; then
+    echo "repro-check: the bounded log relay did not finish; refusing to publish an incomplete log" >&2
+    exit 2
+  fi
   trace_path_safe "$parent" dir || { echo "repro-check: log parent became unsafe" >&2; exit 2; }
   refuse_nonregular_target "$log"
-  mv "$temp" "$log"
-  bound_log "$log"
-  printf '%s\n' "$status"
+  publish_bounded_log "$log" "$temp" "$spool" "$count_file"
+  # The relay's whole directory goes with it - the FIFO inside it included -
+  # so a successful run leaves nothing behind either.
+  rm -rf "$relay_dir" 2>/dev/null || true
+  # The directory stays owned until its removal is confirmed: an unresolved
+  # removal must still be known to the exit trap, which retries it.
+  if [ -d "$relay_dir" ]; then
+    echo "repro-check: the relay scratch directory could not be removed: $relay_dir" >&2
+  fi
+  REPRO_RELAY_ARTIFACTS=()
+  RUN_ONE_STATUS="$status"
 }
 
 worktree_path_safe() {
@@ -590,14 +905,18 @@ do_run() {
   set_trace_root
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
-  cleanup() { git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
+  cleanup() { cleanup_relay_artifacts; git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
   trap cleanup EXIT
+  # A caught signal ENDS the run: a handler that returns would let the run
+  # continue into another leg or start another reader after the teardown.
+  # Later signals are ignored so they cannot cut the teardown short.
   interrupt() {
-    trap - EXIT HUP INT TERM
+    trap - EXIT
+    trap '' HUP INT TERM
     local signal="$1"
     cleanup
     printf 'repro-check.sh: INTERRUPTED (%s); output is incomplete\n' "$signal" >&2
-    exit 130
+    exit 143
   }
   trap 'interrupt HUP' HUP
   trap 'interrupt INT' INT
@@ -615,7 +934,8 @@ do_run() {
     index=$((index + 1))
   done
   link_deps
-  base_status="$(run_one "$worktree" "$trace_dir/repro/$check_id.base.log" "$timeout_seconds" "$@")"
+  run_one "$worktree" "$trace_dir/repro/$check_id.base.log" "$timeout_seconds" "$@"
+  base_status="$RUN_ONE_STATUS"
   trace_path_safe "$trace_dir/repro/$check_id.base.log" file || { echo "repro-check: base log was not created safely" >&2; exit 2; }
   if [ "$base_only" -eq 1 ]; then
     printf 'base %s: %s exit=%s log=repro/%s.base.log\n' "$check_id" "$base" "$base_status" "$check_id"
@@ -626,7 +946,8 @@ do_run() {
       *) grep -Eq -- "$expect" "$trace_dir/repro/$check_id.base.log"; exit $?;;
     esac
   fi
-  head_status="$(run_one "$root" "$trace_dir/repro/$check_id.head.log" "$timeout_seconds" "$@")"
+  run_one "$root" "$trace_dir/repro/$check_id.head.log" "$timeout_seconds" "$@"
+  head_status="$RUN_ONE_STATUS"
   trace_path_safe "$trace_dir/repro/$check_id.head.log" file || { echo "repro-check: head log was not created safely" >&2; exit 2; }
   if [ "$base_status" -eq 124 ] || [ "$head_status" -eq 124 ]; then
     base_result="TIMEOUT"; head_result="TIMEOUT"; verdict="FAIL"; exit_code=6
@@ -702,11 +1023,8 @@ verify_manifest_semantics() {
     return 1
   }
   table_exec="$(printf '%s\n' "$rows" | awk -F '\t' '$2 != "NON-EXECUTABLE" { print $3 "\t" $4 "\t" $5 }' | LC_ALL=C sort)"
-  # A single acceptance check may freeze multiple files. The manifest keeps
-  # one row per (path, check-id) pair for file-integrity replay, while the
-  # acceptance table has one semantic row per check. Collapse the effective
-  # manifest by check-id here, but reject a hand-edited manifest that gives one
-  # check divergent argv/expect semantics on different paths.
+  # The manifest has a row per (path, check-id); the acceptance table one per
+  # check. Collapse by check-id, rejecting divergent argv/expect across paths.
   if ! manifest_semantics="$(awk -F '\t' '
     NR > 1 {
       pair = length($3) ":" $3 ":" $6
@@ -782,11 +1100,9 @@ do_checkpoint() (
     seq="$(awk 'END {print NR - 1}' "$manifest")"
   fi
   if [ "$kind" = AMEND ] && [ -f "$manifest" ]; then
-    # An amendment may be the next step in reconciling two same-path checks
-    # that captured different bytes. Strict verification still rejects the
-    # intermediate manifest; permit only this targeted append to proceed. The
-    # legacy FORMAT_ONLY exception is validation-only: the reason parser above
-    # still rejects a newly requested FORMAT_ONLY amendment.
+    # An amendment may be reconciling same-path checks with different bytes, so
+    # permit this append though strict verification rejects the intermediate
+    # manifest. FORMAT_ONLY is validation-only: the parser still rejects a new one.
     validate_manifest "$manifest" allow-conflicts allow-legacy-format-only
   elif [ -f "$manifest" ]; then
     validate_manifest "$manifest"
@@ -796,10 +1112,8 @@ do_checkpoint() (
     is_inside_root "$path" || { echo "repro-check: checkpoint path must be repo-relative without ..: $path" >&2; exit 2; }
     has_bad_path "$path" && { echo "repro-check: checkpoint path cannot contain control bytes" >&2; exit 2; }
     repo_file_safe "$path" || { echo "repro-check: checkpoint path must be a regular in-repository file: $path" >&2; exit 2; }
-    # Re-running the sanctioned `checkpoint` command on an already-frozen pair
-    # would append a fresh CHECKPOINT row that last-writer-wins re-baselines a
-    # weakened check to green in do_verify. Refuse it: superseding a frozen
-    # pair requires an AMEND row that names a reason and stays in the file.
+    # Re-running `checkpoint` on a frozen pair would append a row that re-baselines
+    # a weakened check to green in do_verify; superseding needs a reasoned AMEND.
     for checked in ${paths[@]+"${paths[@]}"}; do
       [ "$path" != "$checked" ] || { echo "repro-check: $path ($check_id) is already frozen in this invocation" >&2; exit 2; }
     done

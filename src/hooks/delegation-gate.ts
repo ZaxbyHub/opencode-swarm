@@ -82,6 +82,7 @@ import {
 	type TaskRetryProvenanceEntry,
 } from '../gate-evidence';
 import { isMarkdownOnlyTaskChange } from '../gate-evidence-classification.js';
+import { takeForegroundTransientError } from '../host/v2/foreground-transient-error.js';
 import type { V2SubagentDialect } from '../host/v2/native-async-mode';
 import {
 	routeReviewForChanges,
@@ -4267,9 +4268,8 @@ export function createDelegationGateHook(
 		subagentDialect?: V2SubagentDialect;
 		backgroundSubagentsEnabled?: boolean;
 		/**
-		 * Issue #4233 (ASK-5): set by plugin init for an OpenCode v2 host. The
-		 * foreground infra retry exemption (B2) applies only when this is not
-		 * true, so direct callers keep the v1 behavior.
+		 * OpenCode v2 uses the adapter's host error provenance. Direct legacy
+		 * callers retain the v1 foreground envelope contract.
 		 */
 		hostIsV2?: boolean;
 	},
@@ -4326,7 +4326,7 @@ export function createDelegationGateHook(
 	const backgroundSubagentsEnabled =
 		options?.backgroundSubagentsEnabled ??
 		config.hooks?.background_subagents === true;
-	const foregroundInfraExemptionEnabled = options?.hostIsV2 !== true;
+	const v2Host = options?.hostIsV2 === true;
 	const backgroundPendingTimeoutMs =
 		(((config.hooks as Record<string, unknown> | undefined)
 			?.background_pending_timeout_minutes as number | undefined) ?? 30) *
@@ -4380,12 +4380,13 @@ export function createDelegationGateHook(
 	// id the toolBefore scope preflight resolved. FIFO-capped like its siblings.
 	const begunCoderSettlementsByCallID = new Map<
 		string,
-		{ taskId: string | null; transitionId: string }
+		{ taskId: string | null; transitionId: string; hadWorktree: boolean }
 	>();
 	const rememberBegunCoderSettlement = (
 		callID: string,
 		taskId: string | null,
 		transitionId: string,
+		hadWorktree: boolean,
 	): void => {
 		if (
 			!begunCoderSettlementsByCallID.has(callID) &&
@@ -4398,7 +4399,11 @@ export function createDelegationGateHook(
 				`BEGUN_SETTLEMENT_CONTEXT_CAPACITY: refusing coder dispatch because ${MAX_PENDING_CODER_CHANGE_CONTEXTS} live begun settlements are already tracked`,
 			);
 		}
-		begunCoderSettlementsByCallID.set(callID, { taskId, transitionId });
+		begunCoderSettlementsByCallID.set(callID, {
+			taskId,
+			transitionId,
+			hadWorktree,
+		});
 	};
 	const backgroundCoderReservationByCallID = new Map<
 		string,
@@ -5089,7 +5094,12 @@ export function createDelegationGateHook(
 			context,
 			...(worktree ? { worktree } : {}),
 		});
-		rememberBegunCoderSettlement(input.callID, taskId, `coder:${input.callID}`);
+		rememberBegunCoderSettlement(
+			input.callID,
+			taskId,
+			`coder:${input.callID}`,
+			worktree !== undefined,
+		);
 	};
 	const shouldRememberCoderTaskChangeContext = (
 		_declaredFiles: string[] | null,
@@ -7013,6 +7023,10 @@ export function createDelegationGateHook(
 							mergeStrategy: standardDispatch.mergeStrategy,
 							laneIndex: standardDispatch.laneIndex,
 							worktreeDir: standardDispatch.worktree_dir ?? null,
+							reservationId: standardDispatch.reservationId,
+							generation: standardDispatch.generation,
+							canonicalBranch: standardDispatch.canonicalBranch,
+							canonicalPath: standardDispatch.canonicalPath,
 							provisioningOwner: exactProvisioningOwnerForBackgroundDescriptor(
 								standardDispatch.provisioningOwner,
 							),
@@ -7486,6 +7500,8 @@ export function createDelegationGateHook(
 												),
 											reservationId: standardDispatch.reservationId,
 											generation: standardDispatch.generation,
+											canonicalBranch: standardDispatch.canonicalBranch,
+											canonicalPath: standardDispatch.canonicalPath,
 										}
 									: undefined,
 								coderReservationId: coderReservation?.reservationId,
@@ -8991,26 +9007,37 @@ export function createDelegationGateHook(
 					try {
 						const mergedArgs = { ...(storedArgs ?? {}), ...directArgs };
 						const targetAgentForEvidence = stripKnownSwarmPrefix(subagentType);
+						const begunCoderSettlement = begunCoderSettlementsByCallID.get(
+							input.callID,
+						);
 						let evidenceTaskId = await resolveEvidenceTaskId(
 							mergedArgs,
 							session,
 							directory,
 							evidenceTaskResolutionOptions(targetAgentForEvidence),
 						);
-						// Issue #2214 belt: the toolBefore scope preflight may have
-						// resolved the task via sources resolveEvidenceTaskId lacks
-						// (e.g. the declare_scope pending-scope map). For a coder
-						// dispatch whose settlement this call durably began, trust the
-						// begun-settlement record instead of silently skipping
-						// finalization — a skipped settle wedges the DISPATCHED WAL.
+						// The begun settlement owns the coder task identity for this
+						// call. Worktree routing mutates stored Task args in place to the
+						// lane child session ID, and recovery can clear the dispatch
+						// descriptor before a late toolAfter arrives.
 						if (
-							!evidenceTaskId &&
-							stripKnownSwarmPrefix(subagentType) === 'coder'
+							targetAgentForEvidence === 'coder' &&
+							typeof begunCoderSettlement?.taskId === 'string'
 						) {
-							const begun = begunCoderSettlementsByCallID.get(input.callID);
-							if (begun?.taskId) evidenceTaskId = begun.taskId;
+							evidenceTaskId = begunCoderSettlement.taskId;
 						}
 						coderSettleTaskId = evidenceTaskId;
+						if (
+							targetAgentForEvidence === 'coder' &&
+							begunCoderSettlement?.hadWorktree === true &&
+							typeof begunCoderSettlement.taskId === 'string' &&
+							!standardDispatch &&
+							!isTerminalFailure
+						) {
+							throw new Error(
+								`CODER_SETTLEMENT_ATTRIBUTION_UNCERTAIN: isolated task ${begunCoderSettlement.taskId} completed after its recovered worktree lane was removed`,
+							);
+						}
 						if (evidenceTaskId) {
 							const turbo = hasActiveTurboMode(input.sessionID);
 							const gateAgents = [
@@ -9176,16 +9203,16 @@ export function createDelegationGateHook(
 												(!standardDispatch && isTerminalFailure) ||
 												unattributedEmptyScopeMutation,
 											observedFiles: rawObservedFiles,
-											// Issue #4233 (B2, v1 hosts only): a host-authored
-											// infra <task_error> does not burn the content
-											// retry budget (no-mutation settlements only).
+											// A host-classified provider outage keeps the content
+											// budget intact for a clean foreground settlement.
 											// PR #4247 review F-7: any raw observed file, even an
 											// out-of-scope one, is a real mutation and charges.
 											...(!accepted &&
 											!standardDispatch &&
-											foregroundInfraExemptionEnabled &&
 											rawObservedFiles?.length === 0 &&
-											isForegroundHostInfraTaskError(_output)
+											(v2Host
+												? takeForegroundTransientError(_output)
+												: isForegroundHostInfraTaskError(_output))
 												? { infraFailure: true }
 												: {}),
 										});

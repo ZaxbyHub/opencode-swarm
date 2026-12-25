@@ -171,7 +171,7 @@ Each entry below points at a release note in `docs/releases/` and the invariant(
 - **Root cause of the inline-await and microtask missteps:** treating `withTimeout` as if it makes work free, then treating `queueMicrotask` as if it waits for the enclosing async function. `withTimeout` is `Promise.race` against an (unref'd) timer (`src/utils/timeout.ts`) — it only protects against an *unbounded* await; it does nothing to remove awaited work's actual latency. A microtask runs at the next await boundary, so it can still overlap unresolved initialization. The wrapper-owned post-resolution task queue removes both hazards.
 - **Invariants established:** **Bounded ≠ free.** Decide await-vs-defer explicitly for every init step:
   - **Defer via the wrapper-owned post-resolution task queue** when the work does non-trivial I/O and **nothing downstream in `initializeOpenCodeSwarm` depends on its completion before `server()` resolves**. Do not use `queueMicrotask` inside the initializer: a later `await` lets that microtask run while `server()` remains unresolved. The wrapper schedules registered tasks from an unref'd timer after the initializer resolves, before any realistic user turn. This is the `repoGraphHook` precedent and what bundled-skill sync follows.
-  - **`await` (still `withTimeout`-bounded + fail-open)** only when the work is genuinely fast (<~50 ms typical) **and** must complete before a later init step — e.g. `ensureSwarmGitExcluded` (`src/index.ts:357`) must run before `.swarm/` artifacts are written.
+  - **`await` (still `withTimeout`-bounded + fail-open)** only when the work is genuinely fast (<~50 ms typical) **and** must complete before a later init step — e.g. `ensureSwarmGitExcluded` (`src/index.ts:361`) must run before `.swarm/` artifacts are written.
   - **Cross-platform proof is mandatory.** Linux/macOS `repro-704` passing does **not** prove Windows; cold-FS op latency is several× higher there. The T1 400 ms assertion (`scripts/repro-704.mjs:42`) runs on the Windows runner in the `smoke` matrix (`.github/workflows/ci.yml`); the CI step's summary comment mentions the looser 10 s `BUDGET_MS` (T2/T3), but T1 is the tight bound that catches this class of regression. Green locally is necessary, not sufficient.
 - **Maps to AGENTS.md:** invariant 1 (plugin init).
 
@@ -1194,3 +1194,22 @@ Two failures motivated the automated check:
 - The required-check detector treats missing, malformed, stale, mismatched, or semantically unknown external evidence as blocking. It reads only bounded top-level workflow events and job IDs; matrix-expanded check names remain explicit contract records. The external capture SHA and pinned Contents blobs describe the observed base; separate local workflow hashes detect edits to the checked-in proposal. The pre-promotion `RULESET_DIVERGENCE` notice for `drift` is visible but does not fail enforcement until an authorized operator promotes it in the live ruleset.
 - When you add a new skill that exists in **both** `.opencode/skills/` and `.claude/skills/`, classify it in `src/config/skill-mirrors.ts` (`identical` / `divergent` / `adapter` / `opencode-only`), or the check warns until you do.
 - Drift compute is sub-second, so CI caches only dependency install (the real cost), not per-file SHA-256 results.
+
+### Issue #4212 — activity flush publication checks
+
+The activity writer captures real synchronous destination metadata before its
+read and validates it again immediately before every atomic rename. Changes
+use the existing bounded reread loop. A detected nonzero-to-zero truncation
+skips the whole flush and retains pending events. Async and sync stamp comparisons
+stay separate; truncation memory spans every observation and retry attempt.
+Queued flushes clear their shared tail only while owning it. Automatic flushes
+use event batches and bounded skip-warning state.
+
+The metadata guard retains three limits. Same-size edits within one filesystem
+timestamp tick may be indistinguishable. An external writer can mutate the file
+between the final check and rename. A file already empty throughout every
+observation remains a supported empty file. The guard narrows the concurrent
+write window without claiming cross-process compare-and-swap.
+Rereading preserves text outside the generated Agent Activity section. The
+writer still regenerates content from that heading through the next level-two
+heading or the end of the file.

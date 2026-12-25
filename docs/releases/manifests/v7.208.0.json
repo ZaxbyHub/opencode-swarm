@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.0",
+  "tagCommit": "5df7004b2b5c94e39aa9fc7569854d8ef6577eba",
+  "targetCommitish": "5df7004b2b5c94e39aa9fc7569854d8ef6577eba",
+  "releaseBodySha256": "22df62eb63d76e0f6c28d422d353a486e9bc6760a8c1171207385e73d73670f1",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/issue-tracer-loop-convergence.md",
+      "sha256": "b0b16e3977cdf0accd0d97e3c1cc1f59492169c3cd289291d07ebd3e72e3f543"
+    }
+  ]
+}

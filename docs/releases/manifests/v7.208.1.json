@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.1",
+  "tagCommit": "c0495f8c6883c02f0c50d350f61c674b412561ff",
+  "targetCommitish": "c0495f8c6883c02f0c50d350f61c674b412561ff",
+  "releaseBodySha256": "ae4a1725b288bce38f855c62db486c2725c5360907bf19dfddf48430d6a92be3",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/merge-watch-eviction-exit.md",
+      "sha256": "25d7a829b8bd796c29c5a8296d14892cbe6c3677df926574673c1bc3f266afc9"
+    }
+  ]
+}

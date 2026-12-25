@@ -105,8 +105,8 @@ function waitForTemporaryTable(
 	outdir: string,
 	deadlineMs: number,
 ): string | undefined {
-	const deadline = Date.now() + deadlineMs;
-	while (Date.now() < deadline) {
+	const deadline = performance.now() + deadlineMs;
+	while (performance.now() < deadline) {
 		const found = temporaryTables(outdir)[0];
 		if (found) return found;
 		Bun.sleepSync(10);
@@ -116,9 +116,9 @@ function waitForTemporaryTable(
 
 /** Wait until the temporary table has content (the render has started). */
 function waitForContent(file: string, deadlineMs: number): number {
-	const deadline = Date.now() + deadlineMs;
+	const deadline = performance.now() + deadlineMs;
 	let size = 0;
-	while (Date.now() < deadline) {
+	while (performance.now() < deadline) {
 		size = fs.statSync(file).size;
 		if (size > 0) return size;
 		Bun.sleepSync(10);
@@ -214,18 +214,10 @@ describe('generate-recurrence-table.sh interrupt handling (AC5)', () => {
 			const stdout = await new Response(proc.stdout).text();
 			const stderr = await new Response(proc.stderr).text();
 
-			expect(exitCode, 'AC5-DEFECT: the interrupted run exited 0').not.toBe(0);
-			expect(stderr, 'AC5-DEFECT: no INTERRUPTED line on stderr').toMatch(
-				/INTERRUPTED/i,
-			);
 			expect(
 				stdout,
 				'AC5-CONTRACT: the run printed no INTERRUPTED',
 			).not.toMatch(/INTERRUPTED/i);
-			// The interrupted run must not continue into the rendered table.
-			expect(stderr, 'AC5-DEFECT: the run carried on').not.toContain(
-				'count-drift',
-			);
 			expect(
 				fs.existsSync(path.join(box.outdir, 'recurrence-table.md')),
 				'AC5-CONTRACT: a table was rendered after the interrupt',
@@ -236,6 +228,20 @@ describe('generate-recurrence-table.sh interrupt handling (AC5)', () => {
 			expect(fs.existsSync(tmpPath), 'AC5-CONTRACT: the table was left').toBe(
 				false,
 			);
+			// The interrupted run must end as interrupted and must not continue
+			// into the rendered table.
+			expect(
+				{
+					exitedNonZero: exitCode !== 0,
+					interruptedOnStderr: /INTERRUPTED/i.test(stderr),
+					countDriftOnStderr: stderr.includes('count-drift'),
+				},
+				'AC5-DEFECT: the interrupted run did not end as interrupted',
+			).toEqual({
+				exitedNonZero: true,
+				interruptedOnStderr: true,
+				countDriftOnStderr: false,
+			});
 		}, 20_000);
 	}
 });

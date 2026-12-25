@@ -39,7 +39,7 @@ const realMarkTransferPending =
 const realUpdateSettlement = observerInternals.updateCoderSettlement;
 const realSleep = observerInternals.sleep;
 const realMerge = worktreeInternals.attemptMergeBackFromDirty;
-const realRemove = worktreeInternals.removeWorktree;
+const realRemoveLanded = worktreeInternals.removeLandedWorktree;
 
 function git(directory: string, args: string[]): string {
 	const result = spawnSync('git', ['-C', directory, ...args], {
@@ -96,7 +96,7 @@ describe('#3409 background handoff refusal fences', () => {
 		observerInternals.updateCoderSettlement = realUpdateSettlement;
 		observerInternals.sleep = realSleep;
 		worktreeInternals.attemptMergeBackFromDirty = realMerge;
-		worktreeInternals.removeWorktree = realRemove;
+		worktreeInternals.removeLandedWorktree = realRemoveLanded;
 		releaseCoderDispatchOwnership(directory, TASK_ID, TRANSITION_ID);
 		resetStandardWorktreeIsolationState();
 		resetSwarmState();
@@ -273,7 +273,7 @@ describe('#3409 background handoff refusal fences', () => {
 
 	test('a foreign tracking owner arriving during handoff is preserved before cleanup', async () => {
 		await register();
-		worktreeInternals.removeWorktree = async () => ({
+		worktreeInternals.removeLandedWorktree = async () => ({
 			error: 'injected cleanup refusal',
 		});
 		await complete();
@@ -281,9 +281,9 @@ describe('#3409 background handoff refusal fences', () => {
 		expect(settled?.coderSettlement?.state).toBe('settled');
 		expect(fs.existsSync(worktreePath)).toBe(true);
 		let removalAttempts = 0;
-		worktreeInternals.removeWorktree = async (...args) => {
+		worktreeInternals.removeLandedWorktree = async (...args) => {
 			removalAttempts += 1;
-			return realRemove(...args);
+			return realRemoveLanded(...args);
 		};
 		const foreign = {
 			callID: CALL_ID,
@@ -317,7 +317,7 @@ describe('#3409 background handoff refusal fences', () => {
 	for (const remnant of ['dirty lane', 'advanced source branch'] as const) {
 		test(`compacted consumed history preserves ${remnant} without replaying a merge`, async () => {
 			await register();
-			worktreeInternals.removeWorktree = async () => ({
+			worktreeInternals.removeLandedWorktree = async () => ({
 				error: 'injected cleanup refusal',
 			});
 			await complete();
@@ -395,9 +395,9 @@ describe('#3409 background handoff refusal fences', () => {
 			// The setup refusal stub must not mask a forced removal: count calls and
 			// delegate to the real implementation so a bypassed guard really removes.
 			let removalAttempts = 0;
-			worktreeInternals.removeWorktree = async (...args) => {
+			worktreeInternals.removeLandedWorktree = async (...args) => {
 				removalAttempts += 1;
-				return realRemove(...args);
+				return realRemoveLanded(...args);
 			};
 
 			const recovered = await createBackgroundCompletionObserver({

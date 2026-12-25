@@ -286,7 +286,13 @@ test('checkpoint omits a NEW-SURFACE frozen copy so its base leg sees the missin
 		].join('\n'),
 	);
 	checkpoint('C1', 'bash "driver one.sh"', ['driver one.sh', 'copy input.txt']);
-	checkpoint('C2', 'bash driver-two.sh', ['driver-two.sh'], undefined, 'No such file');
+	checkpoint(
+		'C2',
+		'bash driver-two.sh',
+		['driver-two.sh'],
+		undefined,
+		'No such file',
+	);
 	checkpoint(
 		'C3',
 		'bash preserving.sh',
@@ -298,7 +304,7 @@ test('checkpoint omits a NEW-SURFACE frozen copy so its base leg sees the missin
 	const replay = run(`${trace}/repro/replay-base.sh`);
 	expect(replay.code, replay.output).toBe(0);
 	expect(read(`${trace}/repro/C1.base.log`)).toContain('base-gap-one');
-	expect(read(`${trace}/repro/C2.base.log`)).toMatch(/No such file|cannot find|not found/i);
+	expect(read(`${trace}/repro/C2.base.log`)).toContain('No such file');
 	expect(read(`${trace}/repro/C3.base.log`)).toContain('retained');
 
 	const runner = `${trace}/repro/replay-base.sh`;

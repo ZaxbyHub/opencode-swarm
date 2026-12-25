@@ -137,7 +137,7 @@ describe('findInFlightCoderWork', () => {
 			owners: [{}],
 		})) as never;
 		expect(await findInFlightCoderWork(dir)).toEqual([
-			'2 preserved Lean recovery lane(s) in .swarm/recovery/ — finish them with Lean Turbo (`/swarm turbo lean on`, then `/swarm turbo off`) or discard those lanes',
+			'2 preserved Lean recovery lane(s) in .swarm/recovery/ — recover the work from each lane worktree, remove the worktree and branch, then delete its record file',
 			'2 preserved/claimed worktree recovery lane(s) — inspect with `/swarm lanes`; merge or discard them (`/swarm reset-session` can purge dirty lanes)',
 			'1 worktree lane(s) being provisioned — let the dispatch finish (`/swarm lanes`)',
 		]);

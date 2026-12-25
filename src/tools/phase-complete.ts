@@ -45,7 +45,9 @@ import { updateRetrievalOutcome } from '../hooks/knowledge-reader.js';
 import {
 	commitPhaseClosed,
 	recordPhaseCloseIntent,
+	withValidatedReceiptIdentity,
 } from '../hooks/knowledge-receipt-ledger.js';
+import { ReceiptStoreError } from '../hooks/knowledge-receipt-ledger-storage.js';
 import type { ConfidenceFloorOptions } from '../hooks/knowledge-store.js';
 import {
 	resolveHiveKnowledgePath,
@@ -125,8 +127,29 @@ import {
 	type PhaseGateCheck,
 	type PhaseGateReport,
 } from './phase-complete/preflight-report.js';
-import { computePhaseEvidenceSnapshot } from './phase-complete/snapshot-identity.js';
+import { computePhaseEvidenceSnapshotWithReceipt } from './phase-complete/snapshot-identity.js';
 import { resolveWorkingDirectory } from './resolve-working-directory';
+
+function receiptSnapshotFailure(error: ReceiptStoreError) {
+	if (error.code === 'lock_timeout') {
+		return {
+			reason: 'PHASE_COMMIT_LOCKED',
+			message:
+				'Plan write is locked by concurrent knowledge-receipt ledger writers.',
+			recovery: { kind: 'retry' as const, action: 'phase_complete' },
+		};
+	}
+	return {
+		reason: 'SNAPSHOT_IDENTITY_ERROR',
+		message: `Could not validate the knowledge-receipt authority (${error.code}): ${error.message.slice(0, 500)}`,
+		recovery_guidance:
+			'Check receipt artifact access. For damaged journal data, inspect repair_knowledge_receipt_ledger. If a committed archive is missing or damaged, restore the matching journal and archive from a verified backup before retrying.',
+		recovery: {
+			kind: 'user_action' as const,
+			action: 'repair_knowledge_receipt_ledger',
+		},
+	};
+}
 
 /** Narrow seam for receipt/plan ordering tests. */
 export const phaseCompleteReceiptInternals = {
@@ -818,6 +841,9 @@ export async function executePhaseComplete(
 		...extra,
 	});
 	const preflightChecks: PhaseGateCheck[] = [];
+	let commitReceiptBaseline: string | undefined;
+	let checkingCommitReceiptState = false;
+	let snapshotReceiptStorageUnavailable = false;
 
 	preflightChecks.push({
 		id: 'critical_directives',
@@ -825,6 +851,20 @@ export async function executePhaseComplete(
 		applicable: knowledgeEnabled,
 		notApplicableDetail: 'knowledge directives are disabled',
 		run: async () => {
+			if (checkingCommitReceiptState) {
+				try {
+					// Bind the directive decision to the receipt authority after the
+					// phase-close intent, while keeping lock contention in its gate
+					// report. The directive query acquires its own receipt lock.
+					commitReceiptBaseline = await withValidatedReceiptIdentity(
+						dir,
+						async (receiptIdentity) => receiptIdentity,
+					);
+				} catch (error) {
+					if (!(error instanceof ReceiptStoreError)) throw error;
+					return passGate({ blocked: true, ...receiptSnapshotFailure(error) });
+				}
+			}
 			const requestedAccept = Array.isArray(args.acceptViolations)
 				? args.acceptViolations.filter(
 						(value): value is string =>
@@ -1329,14 +1369,35 @@ export async function executePhaseComplete(
 			const policyHash = createHash('sha256')
 				.update(JSON.stringify(config))
 				.digest('hex');
-			const evidenceHash = computePhaseEvidenceSnapshot(dir);
-			return passGate({
-				evidenceRefs: [
-					`plan-structure:${structureHash}`,
-					`policy:${policyHash}`,
-					`phase-evidence:${evidenceHash}`,
-				],
-			});
+			try {
+				return await withValidatedReceiptIdentity(
+					dir,
+					async (receiptIdentity) => {
+						if (
+							commitReceiptBaseline !== undefined &&
+							receiptIdentity !== commitReceiptBaseline
+						) {
+							return passGate({
+								blocked: true,
+								reason: 'PHASE_PREFLIGHT_STALE',
+								message:
+									'Knowledge receipts changed while checking the commit boundary.',
+							});
+						}
+						return passGate({
+							evidenceRefs: [
+								`plan-structure:${structureHash}`,
+								`policy:${policyHash}`,
+								`phase-evidence:${computePhaseEvidenceSnapshotWithReceipt(dir, receiptIdentity)}`,
+							],
+						});
+					},
+				);
+			} catch (error) {
+				if (!(error instanceof ReceiptStoreError)) throw error;
+				snapshotReceiptStorageUnavailable = error.code === 'store_unavailable';
+				return passGate({ blocked: true, ...receiptSnapshotFailure(error) });
+			}
 		},
 	});
 
@@ -1344,13 +1405,20 @@ export async function executePhaseComplete(
 		phase,
 		checks: preflightChecks,
 	});
-	if (preflightReport.outcome === 'block') {
-		return JSON.stringify(
-			formatPhaseGateCompatibility(preflightReport),
-			null,
-			2,
+	const preflightBlock =
+		preflightReport.outcome === 'block'
+			? JSON.stringify(formatPhaseGateCompatibility(preflightReport), null, 2)
+			: undefined;
+	// Read-only storage can prevent both locks. Keep the established plan-lock
+	// diagnostic when the only preflight failure is unavailable receipt storage.
+	const deferReceiptStorageBlock =
+		snapshotReceiptStorageUnavailable &&
+		preflightReport.entries.every(
+			(entry) =>
+				entry.id === 'snapshot_identity' ||
+				(entry.outcome !== 'block' && entry.outcome !== 'error'),
 		);
-	}
+	if (preflightBlock && !deferReceiptStorageBlock) return preflightBlock;
 	for (const entry of preflightReport.entries) {
 		warnings.push(...entry.warnings);
 	}
@@ -1423,6 +1491,7 @@ export async function executePhaseComplete(
 		});
 	}
 	try {
+		if (preflightBlock) return preflightBlock;
 		const lockedPreflight = await collectPhaseGateReport({
 			phase,
 			checks: preflightChecks,
@@ -1445,19 +1514,29 @@ export async function executePhaseComplete(
 					status: 'incomplete' as const,
 					reason: 'PHASE_COMMIT_LOCKED',
 					message:
-						'Plan write is locked by concurrent knowledge-receipt ledger writers (directive-gate bounded read timed out).',
+						'Plan write is locked by concurrent knowledge-receipt ledger writers.',
 					agentsDispatched,
 					agentsMissing: [],
 					warnings,
 					gate_report: lockedPreflight,
 					errors: [
-						'Concurrent knowledge-receipt write detected; critical-directive gate read timed out.',
+						contention.detail ??
+							'Concurrent knowledge-receipt write detected; receipt lock timed out.',
 					],
 					recovery: contention.recovery ?? {
 						kind: 'retry',
 						action: 'phase_complete',
 					},
 				});
+			}
+			const snapshotFailure = lockedPreflight.entries.find(
+				(entry) => entry.outcome === 'block' || entry.outcome === 'error',
+			);
+			if (
+				snapshotFailure?.id === 'snapshot_identity' &&
+				snapshotFailure.code === 'SNAPSHOT_IDENTITY_ERROR'
+			) {
+				return JSON.stringify(formatPhaseGateCompatibility(lockedPreflight));
 			}
 			return JSON.stringify({
 				success: false,
@@ -1605,6 +1684,22 @@ export async function executePhaseComplete(
 				});
 			}
 		}
+		const formatReceiptFailure = (
+			error: ReceiptStoreError,
+			report: PhaseGateReport,
+		) =>
+			JSON.stringify({
+				success: false,
+				phase,
+				status: error.code === 'lock_timeout' ? 'incomplete' : 'blocked',
+				...receiptSnapshotFailure(error),
+				agentsDispatched,
+				agentsMissing: [],
+				warnings,
+				gate_report: report,
+			});
+
+		checkingCommitReceiptState = true;
 		const commitPreflight = await collectPhaseGateReport({
 			phase,
 			checks: preflightChecks,
@@ -1624,19 +1719,29 @@ export async function executePhaseComplete(
 					status: 'incomplete' as const,
 					reason: 'PHASE_COMMIT_LOCKED',
 					message:
-						'Plan write is locked by concurrent knowledge-receipt ledger writers (directive-gate bounded read timed out).',
+						'Plan write is locked by concurrent knowledge-receipt ledger writers.',
 					agentsDispatched,
 					agentsMissing: [],
 					warnings,
 					gate_report: commitPreflight,
 					errors: [
-						'Concurrent knowledge-receipt write detected; critical-directive gate read timed out.',
+						contention.detail ??
+							'Concurrent knowledge-receipt write detected; receipt lock timed out.',
 					],
 					recovery: contention.recovery ?? {
 						kind: 'retry',
 						action: 'phase_complete',
 					},
 				});
+			}
+			const snapshotFailure = commitPreflight.entries.find(
+				(entry) => entry.outcome === 'block' || entry.outcome === 'error',
+			);
+			if (
+				snapshotFailure?.id === 'snapshot_identity' &&
+				snapshotFailure.code === 'SNAPSHOT_IDENTITY_ERROR'
+			) {
+				return JSON.stringify(formatPhaseGateCompatibility(commitPreflight));
 			}
 			return JSON.stringify({
 				success: false,
@@ -1679,6 +1784,32 @@ export async function executePhaseComplete(
 				recovery: { kind: 'retry', action: 'phase_complete' },
 			});
 		}
+		// The plan lock is already held. Hold the receipt lock too from the
+		// final validated observation through the authoritative plan write.
+		// Release it before recording phase_closed or emitting receipts.
+		const saveGuardedPhasePlan = (target: Parameters<typeof savePlan>[1]) =>
+			withValidatedReceiptIdentity(dir, async (receiptIdentity) =>
+				phaseCompleteCommitInternals.savePlan(dir, target, {
+					preserveCompletedStatuses: true,
+					planLockAlreadyHeld: true,
+					completedPhaseIds: [phase],
+					preCommitCheck: () => {
+						const currentPolicyHash = createHash('sha256')
+							.update(JSON.stringify(loadPluginConfigWithMeta(dir).config))
+							.digest('hex');
+						if (
+							computePhaseEvidenceSnapshotWithReceipt(dir, receiptIdentity) !==
+								expectedCommitEvidenceHash ||
+							currentPolicyHash !== expectedCommitPolicyHash
+						) {
+							throw new Error(
+								'PHASE_PREFLIGHT_STALE: evidence changed at the authoritative transition boundary',
+							);
+						}
+					},
+				}),
+			);
+
 		if (
 			plan &&
 			phaseObject &&
@@ -1686,33 +1817,7 @@ export async function executePhaseComplete(
 		) {
 			phaseObject.status = 'complete';
 			try {
-				const saveDurability = await phaseCompleteCommitInternals.savePlan(
-					dir,
-					plan,
-					{
-						preserveCompletedStatuses: true,
-						planLockAlreadyHeld: true,
-						// #3770: this save is the phase-status transition —
-						// record the durable `phase_completed` ledger event (and
-						// with it the transition identity the completion event's
-						// exactly-once dedupe keys on).
-						completedPhaseIds: [phase],
-						preCommitCheck: () => {
-							const currentPolicyHash = createHash('sha256')
-								.update(JSON.stringify(loadPluginConfigWithMeta(dir).config))
-								.digest('hex');
-							if (
-								computePhaseEvidenceSnapshot(dir) !==
-									expectedCommitEvidenceHash ||
-								currentPolicyHash !== expectedCommitPolicyHash
-							) {
-								throw new Error(
-									'PHASE_PREFLIGHT_STALE: evidence changed at the authoritative transition boundary',
-								);
-							}
-						},
-					},
-				);
+				const saveDurability = await saveGuardedPhasePlan(plan);
 				// #2531 (AC5): surface the manager's explicit durability outcome
 				// so an advisory-surface (plan.md) write failure reaches the
 				// calling agent instead of being silently swallowed.
@@ -1725,6 +1830,9 @@ export async function executePhaseComplete(
 					);
 				}
 			} catch (error) {
+				if (error instanceof ReceiptStoreError) {
+					return formatReceiptFailure(error, commitPreflight);
+				}
 				if (
 					error instanceof Error &&
 					error.message.startsWith('PHASE_PREFLIGHT_STALE:')
@@ -1778,26 +1886,7 @@ export async function executePhaseComplete(
 			const existingIdentity = await phaseCompletionIdentity(dir, phase);
 			if (existingIdentity?.endsWith(':none') === true) {
 				try {
-					const backfillDurability =
-						await phaseCompleteCommitInternals.savePlan(dir, plan, {
-							preserveCompletedStatuses: true,
-							planLockAlreadyHeld: true,
-							completedPhaseIds: [phase],
-							preCommitCheck: () => {
-								const currentPolicyHash = createHash('sha256')
-									.update(JSON.stringify(loadPluginConfigWithMeta(dir).config))
-									.digest('hex');
-								if (
-									computePhaseEvidenceSnapshot(dir) !==
-										expectedCommitEvidenceHash ||
-									currentPolicyHash !== expectedCommitPolicyHash
-								) {
-									throw new Error(
-										'PHASE_PREFLIGHT_STALE: evidence changed at the authoritative transition boundary',
-									);
-								}
-							},
-						});
+					const backfillDurability = await saveGuardedPhasePlan(plan);
 					if (backfillDurability.durability === 'incomplete') {
 						warnings.push(
 							`Plan saved with incomplete durability; degraded surfaces: ${backfillDurability.degraded_surfaces.join(', ')}` +
@@ -1807,6 +1896,9 @@ export async function executePhaseComplete(
 						);
 					}
 				} catch (error) {
+					if (error instanceof ReceiptStoreError) {
+						return formatReceiptFailure(error, commitPreflight);
+					}
 					if (
 						error instanceof Error &&
 						error.message.startsWith('PHASE_PREFLIGHT_STALE:')

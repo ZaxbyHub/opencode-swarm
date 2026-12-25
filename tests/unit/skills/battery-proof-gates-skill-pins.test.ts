@@ -51,14 +51,14 @@ describe('issue-tracer cluster-preflight + generator skill pins (#3605 AC2/AC3)'
 		);
 	}, 30_000);
 
-	test('issue-tracer skill stamp is 3.2.0 in the canonical and both shims', () => {
-		// Skill content advances with the 3.2.0 ledger protocol.
+	test('issue-tracer skill stamp is 3.2.1 in the canonical and both shims', () => {
+		// Skill content 3.2.1; the ledger protocol stays 3.2.0.
 		for (const relative of [
 			'.opencode/skills/issue-tracer/SKILL.md',
 			'.claude/skills/issue-tracer/SKILL.md',
 			'.agents/skills/issue-tracer/SKILL.md',
 		]) {
-			expect(read(relative)).toMatch(/^\s*version: 3\.2\.0\s*$/m);
+			expect(read(relative)).toMatch(/^\s*version: 3\.2\.1\s*$/m);
 		}
 	}, 30_000);
 });

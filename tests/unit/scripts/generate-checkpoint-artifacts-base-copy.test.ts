@@ -79,7 +79,13 @@ function fixture(): Fixture {
 	const base = git(repo, 'rev-parse', 'HEAD');
 	fs.writeFileSync(
 		path.join(repo, 'tests', 'head-only.test.ts'),
-		'// head only\n',
+		[
+			"import { expect, test } from 'bun:test';",
+			"test('head only', () => {",
+			"\texpect(1, 'RED: head only').toBe(2);",
+			'});',
+			'',
+		].join('\n'),
 	);
 	// The code under test differs between base and head, so copying the head
 	// bytes onto the base leg would really replace the base bytes.
@@ -208,12 +214,13 @@ describe('generate-checkpoint-artifacts.mjs base-leg copy rule (AC1)', () => {
 		expect(result.code, 'fixture: generator refused to publish').toBe(0);
 		const line = driverLine(driver(box), 'C1');
 		expect(line, 'fixture: no driver line for C1').not.toBe('');
-		expect(line, 'AC1-DEFECT: base path copied to the base leg').not.toContain(
-			'--frozen-copy',
-		);
-		expect(line, 'AC1-DEFECT: base path copied to the base leg').not.toContain(
-			'src/app.ts',
-		);
+		expect(
+			{
+				frozenCopyFlag: line.includes('--frozen-copy'),
+				appPath: line.includes('src/app.ts'),
+			},
+			'AC1-DEFECT: base path copied to the base leg',
+		).toEqual({ frozenCopyFlag: false, appPath: false });
 	}, 20_000);
 
 	test('a NEW-SURFACE check is never given a frozen copy', () => {
@@ -222,12 +229,13 @@ describe('generate-checkpoint-artifacts.mjs base-leg copy rule (AC1)', () => {
 		expect(result.code, 'fixture: generator refused to publish').toBe(0);
 		const line = driverLine(driver(box), 'C2');
 		expect(line, 'fixture: no driver line for C2').not.toBe('');
-		expect(line, 'AC1-DEFECT: NEW-SURFACE check was copied').not.toContain(
-			'--frozen-copy',
-		);
-		expect(line, 'AC1-DEFECT: NEW-SURFACE check was copied').not.toContain(
-			'tests/head-only.test.ts',
-		);
+		expect(
+			{
+				frozenCopyFlag: line.includes('--frozen-copy'),
+				headOnlyPath: line.includes('tests/head-only.test.ts'),
+			},
+			'AC1-DEFECT: NEW-SURFACE check was copied',
+		).toEqual({ frozenCopyFlag: false, headOnlyPath: false });
 	}, 20_000);
 
 	test('a head-only path is still copied for a DISCRIMINATING check', () => {
@@ -268,13 +276,12 @@ describe('generate-checkpoint-artifacts.mjs base-leg copy rule (AC1)', () => {
 		// under C1 - so this (check-id, path) pair is outside the manifest.
 		const result = publish(box, { copies: 'C1\ttests/head-only.test.ts\n' });
 		expect(
-			result.code,
-			'AC1-DEFECT: the declaration outside the manifest was accepted',
-		).not.toBe(0);
-		expect(
-			fs.existsSync(driverPath(box)),
-			'AC1-DEFECT: a driver was left behind by the refused generation',
-		).toBe(false);
+			{
+				exitedZero: result.code === 0,
+				driverLeft: fs.existsSync(driverPath(box)),
+			},
+			'AC1-DEFECT: the declaration outside the manifest was accepted or left a driver behind',
+		).toEqual({ exitedZero: false, driverLeft: false });
 	}, 20_000);
 
 	test('an undeclared base path is noted in the driver', () => {
@@ -295,13 +302,12 @@ describe('generate-checkpoint-artifacts.mjs base-leg copy rule (AC1)', () => {
 		// A well-formed 40-hex commit that is not in this repository.
 		const result = publish(box, { base: '1'.repeat(40) });
 		expect(
-			result.code,
-			'AC1-DEFECT: the unresolvable base commit was accepted',
-		).not.toBe(0);
-		expect(
-			fs.existsSync(driverPath(box)),
-			'AC1-DEFECT: a driver was left behind by the refused generation',
-		).toBe(false);
+			{
+				exitedZero: result.code === 0,
+				driverLeft: fs.existsSync(driverPath(box)),
+			},
+			'AC1-DEFECT: the unresolvable base commit was accepted or left a driver behind',
+		).toEqual({ exitedZero: false, driverLeft: false });
 	}, 20_000);
 
 	test('a git that cannot run fails generation closed', () => {
@@ -309,11 +315,13 @@ describe('generate-checkpoint-artifacts.mjs base-leg copy rule (AC1)', () => {
 		const empty = path.join(box.repo, 'no-git-here');
 		fs.mkdirSync(empty, { recursive: true });
 		const result = publish(box, { env: envWithoutGit(empty) });
-		expect(result.code, 'AC1-DEFECT: the missing git was accepted').not.toBe(0);
 		expect(
-			fs.existsSync(driverPath(box)),
-			'AC1-DEFECT: a driver was left behind by the refused generation',
-		).toBe(false);
+			{
+				exitedZero: result.code === 0,
+				driverLeft: fs.existsSync(driverPath(box)),
+			},
+			'AC1-DEFECT: the missing git was accepted or left a driver behind',
+		).toEqual({ exitedZero: false, driverLeft: false });
 	}, 20_000);
 
 	test('verify reports a declared driver stale when the declaration is removed', () => {

@@ -119,7 +119,7 @@ export function isSessionBoundArchitect(
  *
  * PRIMARY: `swarmState.activeAgent.get(sessionID)` — set reliably by the
  * `chat.message` hook. FALLBACK: `ORCHESTRATOR_NAME` ('architect'), mirroring
- * the existing pre-#1849 behavior at `src/index.ts:2039-2041` (when no active
+ * the existing pre-#1849 behavior at `src/index.ts:2088-2090` (when no active
  * agent is mapped, the session is treated as the primary/architect).
  *
  * Never throws. Emits a bounded, debug-gated diagnostic only when the session

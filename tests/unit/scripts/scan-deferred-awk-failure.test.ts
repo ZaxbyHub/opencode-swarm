@@ -240,13 +240,10 @@ describe('scan-deferred.sh awk filter stage failure (AC14)', () => {
 		).toBe('1');
 
 		const plain = scanPlain(dir);
-		expect(plain.code, 'control: a staged marker was not reported').not.toBe(
-			0,
+		expect(plain.code, 'control: a staged marker was not reported').not.toBe(0);
+		expect(plain.all, 'control: a staged marker was not reported').toContain(
+			`${MARK}: not implemented`,
 		);
-		expect(
-			plain.all,
-			'control: a staged marker was not reported',
-		).toContain(`${MARK}: not implemented`);
 
 		const withShim = scanWithAwkShim(dir, shim, log, false);
 		expect(
@@ -257,14 +254,12 @@ describe('scan-deferred.sh awk filter stage failure (AC14)', () => {
 			withShim.all,
 			'control: a staged marker was not reported under the stand-in',
 		).toContain(`${MARK}: not implemented`);
-		expect(
-			withShim.out,
-			'control: the scan reported clean',
-		).not.toContain('scan-deferred: clean');
-		expect(
-			fs.existsSync(log),
-			'control: the awk stand-in never ran',
-		).toBe(true);
+		expect(withShim.out, 'control: the scan reported clean').not.toContain(
+			'scan-deferred: clean',
+		);
+		expect(fs.existsSync(log), 'control: the awk stand-in never ran').toBe(
+			true,
+		);
 	}, 30_000);
 
 	test('control: a clean repository with the stand-in stays clean', () => {
@@ -279,10 +274,9 @@ describe('scan-deferred.sh awk filter stage failure (AC14)', () => {
 			false,
 		);
 		expect(result.code, 'control: a clean repository failed the gate').toBe(0);
-		expect(
-			result.out,
-			'control: a clean repository failed the gate',
-		).toContain('scan-deferred: clean');
+		expect(result.out, 'control: a clean repository failed the gate').toContain(
+			'scan-deferred: clean',
+		);
 	}, 30_000);
 
 	test('a failing awk filter stage is not reported as clean', () => {
@@ -302,19 +296,15 @@ describe('scan-deferred.sh awk filter stage failure (AC14)', () => {
 		// Fixture: the armed stand-in really fails the filter stage.
 		const armed = runStandInProbe(shim, true);
 		expect(armed.code, 'fixture: the armed stand-in did not fail').toBe(2);
-		expect(
-			armed.out,
-			'fixture: the armed stand-in produced output',
-		).toBe('');
+		expect(armed.out, 'fixture: the armed stand-in produced output').toBe('');
 
 		const result = scanWithAwkShim(dir, shim, log, true);
 
 		// Fixture: the scan itself reached the stand-in (the injection landed).
 		const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
-		expect(
-			calls,
-			'fixture: the scan never ran the awk stand-in',
-		).toContain(STANDIN_LOG);
+		expect(calls, 'fixture: the scan never ran the awk stand-in').toContain(
+			STANDIN_LOG,
+		);
 		// Contract: the repository still resolves; the failure is the filter
 		// stage, not an earlier base lookup.
 		expect(
@@ -326,16 +316,16 @@ describe('scan-deferred.sh awk filter stage failure (AC14)', () => {
 		// fail the gate with the scanner's own diagnostic instead of falling
 		// through to the clean result.
 		expect(
-			result.code,
-			'AC14-DEFECT: the failed filter stage read as clean',
-		).not.toBe(0);
-		expect(
-			result.out,
-			'AC14-DEFECT: the clean line was printed',
-		).not.toContain('scan-deferred: clean');
-		expect(
-			result.err,
-			'AC14-DEFECT: no scanner failure diagnostic',
-		).toMatch(/^scan-deferred: /m);
+			{
+				exitedNonZero: result.code !== 0,
+				cleanLineOnStdout: result.out.includes('scan-deferred: clean'),
+				scannerDiagnosticOnStderr: /^scan-deferred: /m.test(result.err),
+			},
+			'AC14-DEFECT: the failed filter stage did not fail the gate',
+		).toEqual({
+			exitedNonZero: true,
+			cleanLineOnStdout: false,
+			scannerDiagnosticOnStderr: true,
+		});
 	}, 30_000);
 });

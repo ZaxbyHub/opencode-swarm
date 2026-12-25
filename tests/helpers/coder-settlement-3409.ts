@@ -5,7 +5,9 @@ import type {
 	BackgroundTaskChangeContext,
 	BackgroundWorktreeDescriptor,
 } from '../../src/background/pending-delegations';
-import { captureWorkspaceSnapshot } from '../../src/background/workspace-snapshot';
+import { captureWorkspaceSnapshotAsync } from '../../src/background/workspace-snapshot';
+import { bunSpawn } from '../../src/utils/bun-compat';
+import { resolveGitExecutable } from '../../src/utils/git-executable';
 import {
 	beginCoderSettlement,
 	recordCoderMergeProvenance,
@@ -28,26 +30,54 @@ export function git(directory: string, args: string[]): string {
 	return result.stdout.trim();
 }
 
-export function fixture(label: string) {
+async function prepareGit(directory: string, args: string[]): Promise<void> {
+	const proc = bunSpawn([resolveGitExecutable(), '-C', directory, ...args], {
+		cwd: directory,
+		stdin: 'ignore',
+		stdout: 'ignore',
+		stderr: 'ignore',
+		timeout: 10_000,
+	});
+	try {
+		const exit = await proc.exited;
+		if (exit !== 0) throw new Error(`Fixture git ${args[0]} exited ${exit}`);
+	} finally {
+		try {
+			proc.kill();
+		} catch {
+			// The child may have already exited.
+		}
+	}
+}
+
+// Windows Bun can report a synchronous Git timeout immediately after the
+// preceding async admission test. Use bounded asynchronous setup per fixture.
+export async function fixture(label: string) {
 	const root = fs.realpathSync(
 		fs.mkdtempSync(path.join(canonicalTmpDir(), `settlement-extra-${label}-`)),
 	);
 	const repo = path.join(root, 'repo');
-	const lane = path.join(root, 'lane');
+	const lane = path.join(
+		repo,
+		'.swarm-worktrees',
+		`session-${label}`,
+		'lane-1',
+	);
 	fs.mkdirSync(repo);
-	git(repo, ['init', '--initial-branch=main']);
-	git(repo, ['config', 'user.email', 'test@example.invalid']);
-	git(repo, ['config', 'user.name', 'Tests']);
-	git(repo, ['config', 'core.autocrlf', 'false']);
+	await prepareGit(repo, ['init', '--initial-branch=main']);
+	await prepareGit(repo, ['config', 'user.email', 'test@example.invalid']);
+	await prepareGit(repo, ['config', 'user.name', 'Tests']);
+	await prepareGit(repo, ['config', 'core.autocrlf', 'false']);
 	fs.writeFileSync(path.join(repo, 'source.txt'), 'base\n');
-	git(repo, ['add', '.']);
-	git(repo, ['commit', '-m', 'base']);
+	await prepareGit(repo, ['add', '.']);
+	await prepareGit(repo, ['commit', '-m', 'base']);
 	const branch = `swarm-lane/session-${label}/lane-1`;
-	git(repo, ['worktree', 'add', '-b', branch, lane]);
+	fs.mkdirSync(path.dirname(lane), { recursive: true });
+	await prepareGit(repo, ['worktree', 'add', '-b', branch, lane]);
 	const transitionId = `coder:${label}`;
 	const context: BackgroundTaskChangeContext = {
 		declaredFiles: ['source.txt'],
-		baseline: captureWorkspaceSnapshot(lane),
+		baseline: await captureWorkspaceSnapshotAsync(lane),
 		workflowGeneration: 0,
 	};
 	const descriptor: BackgroundWorktreeDescriptor = {
@@ -65,7 +95,7 @@ export function fixture(label: string) {
 	};
 	return { root, repo, lane, branch, transitionId, context, descriptor };
 }
-export type Fixture = ReturnType<typeof fixture>;
+export type Fixture = Awaited<ReturnType<typeof fixture>>;
 export function begin(f: Fixture): Promise<void> {
 	return beginCoderSettlement({
 		directory: f.repo,

@@ -8,7 +8,7 @@
  *
  * Two hard constraints govern every function here:
  *   1. **Never throw.** `emit()` documents a never-throw guarantee
- *      (`src/telemetry.ts:276,304`) and `src/telemetry.test.ts:137-162`
+ *      (`src/telemetry.ts:277,304`) and `src/telemetry.test.ts:137-162`
  *      exercises circular objects, functions, `Symbol`s and `BigInt`s.
  *   2. **Never deep-traverse, clone, or serialize the payload.** Only
  *      `Object.keys` (shallow) and own-key reads. See `LegacyProjectionSchema`
@@ -60,7 +60,7 @@ export const LEGACY_ADAPTER_RULES: readonly string[] = Object.freeze([
  */
 export const KNOWN_TELEMETRY_KEYS: Readonly<Record<string, readonly string[]>> =
 	Object.freeze({
-		// src/telemetry.ts:548-1218 — the convenience helpers.
+		// src/telemetry.ts:591-1265 — the convenience helpers.
 		session_started: Object.freeze(['sessionId', 'agentName']),
 		session_ended: Object.freeze(['sessionId', 'reason']),
 		agent_activated: Object.freeze(['sessionId', 'agentName', 'oldName']),
@@ -571,7 +571,7 @@ export function adaptLegacyTelemetryPayload(
 		// array identity is stable per kind and the derived Set can be memoized.
 		// Rebuilding it per emit was the single largest cost on the `emit()` hot
 		// path (~2.3us p50); AGENTS.md invariant 1 and the frugality contract at
-		// src/telemetry.ts:393-396 make that worth avoiding.
+		// src/telemetry.ts:409-412 make that worth avoiding.
 		const known = knownKeySetFor(knownKeys);
 		const ownKeys = Object.keys(record);
 

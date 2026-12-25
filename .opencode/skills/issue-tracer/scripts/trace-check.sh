@@ -49,12 +49,9 @@ section_token_count() {
   '
 }
 
-# Validate the caller-selected trace directory before opening state.md.  The
-# lexical prefix check rejects absolute escapes and dot components before any
-# canonicalization (which would otherwise turn an escaped path back into an
-# apparently safe one).  The deepest existing ancestor and each existing
-# component are then checked for symlinks/junctions so a path that looks inside
-# the root cannot redirect reads outside it.
+# Validate the caller-selected trace directory before opening state.md: reject
+# absolute escapes and dot components BEFORE canonicalization (which would make
+# them look safe), then symlinks/junctions on the ancestor and each component.
 validate_trace_dir() {
   local candidate="$1" check parent resolved canonical_candidate
   has_bad_control "$candidate" && { echo "trace-check: --trace-dir cannot contain control bytes" >&2; exit 2; }
@@ -80,10 +77,8 @@ validate_trace_dir() {
   case "$candidate/" in
     "$root_real/.agents/issue-traces/"*) ;;
     *)
-      # Windows may preserve an 8.3 alias (for example RUNNER~1) in the
-      # caller's absolute path while Git resolves the repository through its
-      # long spelling. Resolve an existing explicit directory before rejecting
-      # it, while retaining the lexical traversal/backslash rejection above.
+      # Windows may preserve an 8.3 alias (RUNNER~1) while Git resolves the long
+      # spelling, so resolve an existing directory; the rejections above stay.
       canonical_candidate="$(cd "$candidate" 2>/dev/null && pwd -P)" || {
         echo "trace-check: --trace-dir must be inside .agents/issue-traces" >&2
         exit 2
@@ -126,12 +121,9 @@ validate_trace_dir() {
   [ "$check" = "$root_real" ] || { echo "trace-check: --trace-dir is not rooted at the project" >&2; exit 2; }
 }
 
-# Validate a path below the already-canonical trace root immediately before it
-# is read.  `[ -f ]` follows symlinks, so it cannot be used as the first check:
-# a leaf or an intermediate directory could redirect an otherwise in-root
-# artifact to an arbitrary outside file.  The ancestor walk catches both POSIX
-# symlinks and Windows junctions as reported by MSYS `test -L`; the canonical
-# parent check is defense in depth for filesystem races and unusual link forms.
+# Validate a path below the canonical trace root immediately before reading it.
+# `[ -f ]` follows symlinks, so walk ancestors first (POSIX symlinks and MSYS
+# `test -L` junctions); the canonical parent check is defense in depth.
 trace_path_safe() {
   local path="$1" kind="${2:-file}" ancestor parent resolved
   [ -n "$trace_root_real" ] || { echo "trace-check: trace root is not initialized" >&2; exit 2; }
@@ -167,12 +159,9 @@ trace_path_safe() {
 }
 
 tree_id() {
-  # Trace artifacts under .agents/issue-traces/ must never affect this
-  # identity. trace-init.sh writes that directory to info/exclude, but that
-  # entry is an unenforced convention, so after staging the working tree
-  # (tracked + untracked-not-ignored, exactly like `git add -A .`) the trace
-  # directory is removed from the temporary index explicitly. Never use
-  # `add -f` here: it would stage gitignored content (node_modules, build
+  # .agents/issue-traces/ must never affect this identity. Its info/exclude
+  # entry is unenforced, so remove the directory from the temporary index after
+  # staging. Never use `add -f`: it stages ignored content (node_modules, build
   # output), making the identity machine-specific and writing ignored blobs
   # into the real object store.
   local index
@@ -221,11 +210,10 @@ rule_bad() {
   if [ "$legacy" -eq 1 ]; then echo "WARN $1: $2"; else echo "FAIL $1: $2"; failed=1; fi
 }
 # Protocol 3.2.0 rules (plan-frozen, plan-round-after-approval,
-# amendment-cycles, pr-owner-grants, new-surface-revert-probe, and the
-# round-history rules) FAIL only on a protocol 3.2.0 trace. On 3.1.0, 3.0.0
-# and legacy traces a violation prints WARN and a pass prints nothing, so the
-# status lines of an older trace do not change. protocol_320 is set once the
-# state.md protocol line has been validated.
+# amendment-cycles, pr-owner-grants, new-surface-revert-probe, round history)
+# FAIL only on a 3.2.0 trace; on 3.1.0, 3.0.0 and legacy traces a violation
+# prints WARN and a pass prints nothing, so older status lines do not change.
+# protocol_320 is set only after the state.md protocol line is validated.
 protocol_320=0
 new_rule_ok() { if [ "$protocol_320" -eq 1 ]; then rule_ok "$1"; fi; }
 enforce_new_rule() {
@@ -273,12 +261,9 @@ check_headings() {
   while IFS= read -r heading; do rule_bad "duplicate-heading-${heading#\#\# }" "in $(basename "$file")"; done < <(awk '{ sub(/\r$/, "", $0); if ($0 ~ /^## /) print }' "$file" 2>/dev/null | sort | uniq -d)
 }
 
-# Parse the `## Gates` table row-by-row (split on '|', trim each cell) and
-# return success (0) iff a row exists whose gate/verdict/commit/treeid all
-# match. An empty commit/treeid argument means "don't filter on that column".
-# An unanchored substring match here previously let a DISAPPROVED row satisfy
-# an APPROVE gate, since "APPROVE|RECORDED" as a regex also matches
-# "DISAPPROVED"; matching is done cell-by-cell after trimming instead.
+# Succeed iff a `## Gates` table row matches gate/verdict/commit/treeid cell by
+# cell (trimmed); an empty commit/treeid means no filter. Never substring-match:
+# "APPROVE|RECORDED" also matches "DISAPPROVED".
 gate_row_exists() {
   local gate="$1" verdict_want="$2" commit="$3" treeid="$4" line g v c t
   trace_path_safe "$state" file || return 1
@@ -302,14 +287,10 @@ state_gate() {
   gate_row_exists "$gate" "$verdict_want" "$commit" "$treeid" && rule_ok "gate-$gate" || rule_bad "gate-$gate" "missing approved bound row"
 }
 
-# Extract the section starting at a `## <heading>` line up to (but not
-# including) the next `## ` heading or EOF, then require EXACTLY one verdict
-# line in the section, and that line must be `APPROVE` or `Verdict: APPROVE`.
-# Blank lines and template-guidance lines (starting with `[`) are ignored.
-# Any additional verdict line - bare or `Verdict: X` - for NEEDS_REVISION,
-# BLOCKED, DISAPPROVED, or REJECTED fails the section even if an APPROVE line
-# is also present, so a stray leftover verdict cannot be shadowed by a later
-# APPROVE.
+# The `## <heading>` section (to the next `## ` or EOF) must hold EXACTLY one
+# verdict line, `APPROVE` or `Verdict: APPROVE`; blank and `[` lines are
+# ignored. Any NEEDS_REVISION, BLOCKED, DISAPPROVED or REJECTED verdict line
+# fails it, so a stray verdict cannot be shadowed by a later APPROVE.
 artifact_verdict_approved() {
   local file="$1"
   trace_path_safe "$file" file || return 1
@@ -336,12 +317,9 @@ artifact_verdict_approved() {
   ' "$file" 2>/dev/null
 }
 
-# Extract the `## Reviewed SHA / diff hash` section from an artifact and
-# require exactly one line matching `reviewed-commit: <40hex>` and exactly
-# one matching `tree-id: <40hex>`. Sets ARTIFACT_COMMIT / ARTIFACT_TREE
-# (empty unless exactly one matching line was found) and
-# ARTIFACT_COMMIT_COUNT / ARTIFACT_TREE_COUNT (the actual match counts, so
-# callers can distinguish "0 matches" from "duplicate matches").
+# From `## Reviewed SHA / diff hash`, require one `reviewed-commit: <40hex>` and
+# one `tree-id: <40hex>` line. Sets ARTIFACT_COMMIT / ARTIFACT_TREE (empty unless
+# exactly one) and their *_COUNT match counts (0 vs duplicate).
 artifact_identity() {
   local file="$1" section
   trace_path_safe "$file" file || return 1
@@ -397,12 +375,11 @@ artifact_identity() {
   fi
 }
 
-# Gate agent types for the three dispatch-checked gates. The optional state.md
-# line `gate-types: plan-critic=<type> implementation-review=<type>
-# final-critic=<type>` (one line, all three keys exactly once, any order, single
-# spaces, each <type> a dispatch-record type token) names the host's types.
-# Without the line the ZCode defaults apply. A deny-listed type is never a gate
-# type: it is rejected in gate-types and in a dispatch record, disclosed or not.
+# Gate agent types for the three dispatch-checked gates. Optional state.md line
+# `gate-types: plan-critic=<type> implementation-review=<type>
+# final-critic=<type>` (one line, each key once, any order, single spaces) names
+# the host's types; otherwise ZCode defaults apply. A deny-listed type is
+# rejected in gate-types and in a dispatch record, disclosed or not.
 GATE_TYPE_DENY_LIST='general general-purpose explore Explore'
 gate_type_denied() {
   case " $GATE_TYPE_DENY_LIST " in *" $1 "*) return 0;; *) return 1;; esac
@@ -480,10 +457,9 @@ REVIEWED_FENCE_AWK='
     }
 '
 
-# Parse the dispatch record only from the fence-aware Reviewed section. Every
-# unfenced `dispatch:` line is counted across the artifact, so misplaced or
-# duplicate records fail even when a valid line is also present. The section's
-# disclosure bit requires non-whitespace content inside a fenced block.
+# Read the dispatch record from the fence-aware Reviewed section, but count every
+# unfenced `dispatch:` line in the artifact so misplaced or duplicate records
+# fail. The disclosure bit requires non-blank content inside a fence.
 artifact_dispatch_read() {
   local file="$1" values
   trace_path_safe "$file" file || return 1
@@ -583,13 +559,12 @@ artifact_dispatch_pair() {
   fi
 }
 
-# Phase 3 binds the effective gate-types into 06-critic-review.md: its Reviewed
-# section carries exactly one unfenced `gate-types: <value>` line, the state.md
-# value verbatim or `absent` when state.md has no gate-types line. Phase 3 and
-# every later dispatch-checked run (4.5, 4.6, release-review) compare it with
-# the current state.md, so a gate-types line added or edited after the plan
-# critic ran fails instead of turning a substitute that needed a disclosure
-# into a declared type. Counting and fencing mirror artifact_dispatch_read.
+# Phase 3 binds gate-types into 06-critic-review.md: its Reviewed section has
+# exactly one unfenced `gate-types: <value>` line (state.md verbatim, or
+# `absent`). Every dispatch-checked run compares it with state.md, so a line
+# added or edited after the plan critic ran fails,
+# rather than turning a substitute needing disclosure into a declared type. Counting and fencing mirror
+# artifact_dispatch_read.
 artifact_gate_types_binding_read() {
   local file="$1" values
   trace_path_safe "$file" file || return 1
@@ -643,14 +618,10 @@ gate_types_binding_check() {
   fi
 }
 
-# Require the artifact's own `## Reviewed SHA / diff hash` identity to equal
-# the expected commit/tree-id (the same values state_gate was called with for
-# this phase), AND require a `<gate> | APPROVE | <expected-commit> |
-# <expected-tree>` row to exist in the ledger. Checking only "the first
-# APPROVE row for this gate" here (regardless of which commit/tree it names)
-# previously let a STALE re-review row satisfy a CURRENT artifact and vice
-# versa, once the append-only re-review path produced two APPROVE rows for
-# the same gate.
+# Require the artifact's Reviewed identity to equal the expected commit/tree-id
+# AND a `<gate> | APPROVE | <commit> | <tree>` ledger row. Never check only the
+# first APPROVE row: the append-only re-review path leaves several, and a stale
+# one would satisfy a current artifact (and vice versa).
 artifact_identity_matches_gate() {
   local file="$1" gate="$2" expected_commit="$3" expected_treeid="$4"
   artifact_identity "$file"
@@ -665,10 +636,8 @@ artifact_identity_matches_gate() {
   fi
 }
 
-# Success iff a rebind-marked APPROVE row for the gate binds (commit, treeid)
-# with an artifact cell of `<artifact> rebind(<reason>)`, exactly the shape
-# `rebind` emits. An unmarked APPROVE row at the same coordinates does not
-# satisfy this - the rebind marker is what makes the head-drift event explicit.
+# Success iff a `<artifact> rebind(<reason>)` APPROVE row (the shape `rebind`
+# emits) binds (commit, treeid) for the gate; an unmarked row does not count.
 rebind_row_exists() {
   local gate="$1" commit="$2" treeid="$3" artifact="$4" line g v c t a
   trace_path_safe "$state" file || return 1
@@ -689,13 +658,10 @@ EOF
   return 1
 }
 
-# Phase 3 only: accept either the strict identity match or an explicit rebind
-# chain. Strict: the artifact's identity pair equals the current head/tree AND
-# an APPROVE row binds that pair. Rebind chain: the artifact's identity pair
-# equals a historical APPROVE row for the gate AND a rebind-marked APPROVE row
-# (emitted by `trace-check.sh rebind`, carrying `rebind(<reason>)`) binds the
-# current head/tree. Phases 4.5/4.6 deliberately keep the strict check; their
-# sanctioned drift path is a fresh delta-review artifact (06b/09b).
+# Phase 3 only: accept the strict identity match, or a rebind chain (artifact
+# pair equals a historical APPROVE row AND a `rebind(<reason>)` APPROVE row
+# binds the current head/tree). Phases 4.5/4.6 stay strict; their drift path is
+# a delta-review artifact (06b/09b).
 artifact_identity_matches_gate_or_rebind() {
   local file="$1" gate="$2" expected_commit="$3" expected_treeid="$4" artifact_prefix="$5"
   artifact_identity "$file"
@@ -785,12 +751,9 @@ phase0() {
   is_hex "$(state_value base-sha)" && rule_ok base-sha || rule_bad base-sha "must be 40 hex"
   is_hex "$(state_value phase0-tree-id)" && rule_ok phase0-tree-id || rule_bad phase0-tree-id "must be 40 hex"
   # Accept only these exact forms:
-  #   synced                                            -> OK
-  #   behind:<n>                                        -> FAIL (must sync first)
-  #   fetch-failed:<reason> user-override:"<non-empty>"  -> OK (explicit override)
-  #   fetch-failed:<reason>                              -> FAIL (fail closed)
-  #   user-override:"<non-empty>"                        -> OK (standalone override)
-  #   anything else                                      -> FAIL (unknown value)
+  #   synced | user-override:"<non-empty>"               -> OK
+  #   fetch-failed:<reason> user-override:"<non-empty>"  -> OK
+  #   behind:<n> | fetch-failed:<reason> | anything else -> FAIL (fail closed)
   fresh="$(state_value freshness)"
   case "$fresh" in
     unset|'') rule_bad freshness "must be recorded" ;;
@@ -832,11 +795,9 @@ acceptance_ids() {
   sed 's/\r$//' "$file" 2>/dev/null | grep -E '^- \[[ x]\] AC[0-9]+:' | sed -E 's/^- \[[ x]\] (AC[0-9]+):.*/\1/'
 }
 
-# Return normalized acceptance-table rows as tab-separated cells. The table is
-# intentionally tolerant of LF or CRLF line endings, but never of an embedded
-# control byte: strip only the record-ending CR before validating cells. Shape
-# and control validation happen in this complete pass before phase25 uses AC,
-# check, argv, expect, or notes in rule names/messages.
+# Normalized acceptance-table rows as tab-separated cells. LF or CRLF, no other
+# control byte; shape and controls are validated in this full pass BEFORE phase25
+# uses AC, check, argv, expect or notes in rule names/messages.
 acceptance_table_header() {
   awk '
     { sub(/\r$/, "", $0) }
@@ -889,11 +850,9 @@ phase1() {
   classification_count="$(section_token_count "$file" '## Classification' "$value")"
   if [ "${classification_count:-0}" -gt 0 ]; then rule_ok classification
   else rule_bad classification "artifact does not match state"; fi
-  # Cluster preflight (#3605 AC3): the claim/open-PR sweep must be recorded as
-  # a trace artifact BEFORE Phase-0 setup work, with per-candidate claim and
-  # open-PR evidence. Universal by design: every trace selects a cluster of
-  # >=1 issue, the validator cannot distinguish collated from single, and the
-  # parallel-session race applies identically to single-issue picks.
+  # Cluster preflight (#3605 AC3): record the claim/open-PR sweep, with per
+  # candidate evidence, BEFORE Phase-0 setup work. Applies to every trace:
+  # parallel-session races hit single-issue picks too.
   preflight="$trace/repro/cluster-preflight.md"
   if [ ! -f "$preflight" ]; then
     rule_bad cluster-preflight "phase-1 requires repro/cluster-preflight.md (claim/open-PR sweep recorded before Phase-0 setup)"
@@ -916,11 +875,9 @@ phase1() {
     rule_bad cluster-preflight "preflight artifact records no candidate sections (recorded-at alone is vacuous)"
     return
   fi
-  # Every candidate section must carry BOTH evidence classes: a claim line and
-  # an open-PR line (awk-scoped section-wise; a missing class fails naming the
-  # candidate heading). The section scope resets on EVERY '## ' heading, so a
-  # trailing non-candidate section (## Summary, ## Notes) carrying the words
-  # "claim"/"open PR" cannot be attributed to the last candidate.
+  # Every candidate section needs a claim line AND an open-PR line. The scope
+  # resets on EVERY '## ' heading, so words in a trailing ## Summary/## Notes
+  # are not attributed to the last candidate.
   candidates_ok="$(printf '%s\n' "$preflight_text" | awk '
     /^## / {
       if (sec != "" && !(has_claim && has_openpr)) { bad = bad (bad == "" ? "" : ", ") sec }
@@ -964,10 +921,8 @@ phase25() {
     rule_bad acceptance-table "each row must have exactly 10 pipe columns and no control bytes"
     return
   fi
-  # Keep Phase 2.5 bound to the same semantic verifier used at Phase 4. The
-  # helper is read-only: it validates the manifest and acceptance table, and
-  # does not invoke trace-check, so calling it through bash cannot recurse or
-  # introduce checkpoint side effects.
+  # Same semantic verifier as Phase 4. It is read-only and never calls
+  # trace-check, so this cannot recurse or create checkpoints.
   if bash "$script_dir/repro-check.sh" verify-semantics --slug "$slug" --trace-dir "$trace" >/dev/null 2>&1; then
     rule_ok acceptance-manifest-semantics
   else
@@ -1015,17 +970,13 @@ EOF
   is_hex "$checkpoint" && [ "$checkpoint" = "$(state_value checkpoint-tree-id)" ] && rule_ok red-checkpoint || rule_bad red-checkpoint "state binding missing or invalid"
   manifest_path="$trace/repro/checkpoint.manifest"
   trace_path_safe "$trace/repro" dir || { rule_bad checkpoint-manifest "missing or unsafe repro directory"; return; }
-  # Header shape only - repro-check.sh owns full validation (row count, seq
-  # run, field count). The `rows=<N>` suffix is required, matching the fact
-  # that repro-check refuses a header with no count; awk rather than a
-  # `head | grep -q` pipeline so no SIGPIPE can decide the verdict, and the
-  # END guard makes an empty manifest fail instead of vacuously passing.
+  # Header shape only (repro-check.sh owns full validation; `rows=<N>` required).
+  # awk, not `head | grep -q`, so SIGPIPE cannot decide the verdict; the END
+  # guard fails an empty manifest.
   trace_path_safe "$manifest_path" file && awk 'NR == 1 { sub(/\r$/, "", $0); if ($0 ~ /^# issue-tracer checkpoint manifest v[123] rows=[0-9]+$/) exit 0; exit 1 } END { if (NR == 0) exit 1 }' "$manifest_path" && rule_ok checkpoint-manifest || { rule_bad checkpoint-manifest "missing or invalid"; return; }
-  # A checkpoint tree has one effective blob per path. Multiple acceptance
-  # checks may share a path when they captured identical bytes; those rows can
-  # be deduplicated while deriving the tree. Divergent effective blobs for one
-  # path are unsafe, however, and must fail before the tree/path comparison can
-  # accidentally treat the manifest as a path-only set.
+  # One effective blob per path: rows sharing identical bytes are deduplicated,
+  # but divergent blobs for one path must fail before the tree/path comparison
+  # can treat the manifest as a path-only set.
   if awk -F '\t' '
     NR > 1 {
       if ($3 ~ /[[:cntrl:]]/) { bad = 1; next }
@@ -1104,12 +1055,10 @@ manifest_has_check_id() {
   ' "$manifest"
 }
 
-# Validate one recorded replay block against the acceptance table and the
-# checkpoint manifest. Presence of `### Check C1` alone is not evidence: the
-# block must carry the base/head SHA, exit status, result, verdict, and the two
-# replay logs produced by `repro-check.sh run`. The result pair is checked
-# against the row's class and the post-fix column, so a fabricated narrative
-# cannot turn Phase 4 green without real replay artifacts.
+# Validate one replay block against the acceptance table and checkpoint manifest.
+# `### Check C1` alone is not evidence: require base/head SHA, exit status,
+# result, verdict and both `repro-check.sh run` logs, with the result pair
+# checked against the row's class and post-fix column.
 phase4_check_evidence() {
   local file="$1" id="$2" rows row class expect post block base_line head_line
   local base_sha head_sha manifest_base base_exit head_exit base_result head_result verdict
@@ -1152,10 +1101,8 @@ EOF
   head_exit="$(printf '%s\n' "$head_line" | sed -E 's/.* exit=([0-9]+) result=.*/\1/')"
   base_result="$(printf '%s\n' "$base_line" | sed -E 's/.* result=([^ ]+) log=.*/\1/')"
   head_result="$(printf '%s\n' "$head_line" | sed -E 's/.* result=([^ ]+) log=.*/\1/')"
-  # A check can cover multiple paths, and an AMEND row supersedes the earlier
-  # row for its exact (path, check-id) pair. Resolve the effective pair rows
-  # first, then select the highest sequence so an amended checkpoint's base
-  # SHA—not the historical first row—binds the replay evidence.
+  # AMEND rows supersede earlier (path, check-id) rows: resolve effective pairs,
+  # then take the highest seq so the amended base SHA binds the replay evidence.
   manifest_base="$(awk -F '\t' -v want="$id" '
     NR > 1 && $6 == want {
       pair = length($3) ":" $3 ":" $6
@@ -1279,8 +1226,13 @@ execution_receipts() {
 }
 
 phase4_published_argv() {
-  local issue repo origin number replay replay_head
+  local issue repo origin number replay replay_head bound_extras n raw_urls url urls_csv ac_map
   local replay_args=()
+  # fetch_args must be an ARRAY, not a bare scalar local. On macOS bash 3.2 an
+  # empty scalar expands through "${fetch_args[@]+...}" to one empty word, which
+  # the checker rejects as "invalid arguments"; an empty array expands to nothing.
+  local fetch_args=()
+  local numbers=()
   issue="$(state_value published-issue)"
   [ -n "$issue" ] || return 0
   if [[ ! "$issue" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)$ ]]; then
@@ -1295,6 +1247,35 @@ phase4_published_argv() {
     "https://github.com/$repo"|"git@github.com:$repo"|"ssh://git@github.com/$repo") ;;
     *) rule_bad published-argv "published issue repository differs from origin"; return ;;
   esac
+  numbers+=("$number")
+  # published-on: optional comma-separated issue URLs on the SAME origin repo
+  # (acceptance-checks.md "Published acceptance commands"). Blanks are skipped;
+  # any other invalid URL fails the rule.
+  raw_urls="$(state_value published-on)"
+  if [ -n "$raw_urls" ]; then
+    bound_extras=0
+    while IFS= read -r url; do
+      [ -n "$url" ] || continue
+      url="$(printf '%s' "$url" | tr -d '[:space:]')"
+      [ -n "$url" ] || continue
+      if [[ ! "$url" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/issues/([1-9][0-9]*)$ ]]; then
+        rule_bad published-argv "invalid published-on URL: $url"
+        return
+      fi
+      local extra_repo="${BASH_REMATCH[1]}"
+      extra_repo="$(printf '%s' "$extra_repo" | tr '[:upper:]' '[:lower:]')"
+      if [ "$extra_repo" != "$repo" ]; then
+        rule_bad published-argv "published-on issue repository differs from origin: $url"
+        return
+      fi
+      numbers+=("${BASH_REMATCH[2]}")
+      bound_extras=1
+    done < <(printf '%s\n' "$raw_urls" | tr ',' '\n')
+    if [ "$bound_extras" -eq 0 ]; then
+      rule_bad published-argv "published-on lists no valid issue URLs"
+      return
+    fi
+  fi
   replay="$trace/repro/published-replay.tsv"
   if [ -e "$replay" ] || [ -L "$replay" ]; then
     trace_path_safe "$replay" file || { rule_bad published-argv "unsafe published argv replay"; return; }
@@ -1302,14 +1283,51 @@ phase4_published_argv() {
     replay_head="$(git rev-parse HEAD)" || { rule_bad published-argv "unable to identify replay head"; return; }
     replay_args=(--published-replay "$replay" --expected-head "$replay_head" --checkpoint-manifest "$trace/repro/checkpoint.manifest")
   fi
+  urls_csv="$(printf '%s\n' ${numbers[@]+"${numbers[@]}"} | paste -sd, -)"
+  # Fail-closed pass-through of the optional renumbered-criteria map; the checker
+  # validates the grammar and every referenced issue/source.
+  ac_map="$(state_value published-ac-map)"
+  if [ "${#numbers[@]}" -ge 2 ]; then
+    fetch_args=(--searched-issues "$urls_csv")
+    [ -n "$ac_map" ] && fetch_args+=(--ac-map "$ac_map")
+  elif [ -n "$ac_map" ]; then
+    # A renumbering map only makes sense for a collated trace: with a single
+    # bound issue every criterion resolves by literal id, and the checker has
+    # no numeric issue key to bind map entries against. Fail closed instead of
+    # silently rejecting every mapped row as an unbound issue.
+    rule_bad published-argv "published-ac-map requires at least two bound issues (published-on)"
+    return
+  fi
   if (
     set -o pipefail
-    bounded_gh_api 30 "repos/$repo/issues/$number" --jq '.body' |
-      bash "$script_dir/check-published-argv.sh" --reproduction "$trace/02-reproduction.md" --published-issue-body - ${replay_args[@]+"${replay_args[@]}"}
+    if [ "${#numbers[@]}" -ge 2 ]; then
+      # Several bound issues: fetch each body bounded, join on stdin with the
+      # documented marker line. Every failed fetch aborts the producer
+      # immediately — a compound loop's own exit status would otherwise mask an
+      # intermediate failure (the assignment after a failed fetch succeeds).
+      local separator_printed=0
+      for n in ${numbers[@]+"${numbers[@]}"}; do
+        if [ "$separator_printed" -eq 1 ]; then
+          printf '%s\n' '<<<published-issue-body-separator>>>'
+        fi
+        if ! bounded_gh_api 30 "repos/$repo/issues/$n" --jq '.body'; then
+          echo "trace-check: published-argv fetch failed for issue $n" >&2
+          exit 1
+        fi
+        separator_printed=1
+      done
+    else
+      bounded_gh_api 30 "repos/$repo/issues/$number" --jq '.body'
+    fi |
+      bash "$script_dir/check-published-argv.sh" --reproduction "$trace/02-reproduction.md" --published-issue-body - ${fetch_args[@]+"${fetch_args[@]}"} ${replay_args[@]+"${replay_args[@]}"}
   ); then
     rule_ok published-argv
   else
-    rule_bad published-argv "could not verify published acceptance commands"
+    if [ "${#numbers[@]}" -ge 2 ]; then
+      rule_bad published-argv "could not verify published acceptance commands (searched issues: $urls_csv)"
+    else
+      rule_bad published-argv "could not verify published acceptance commands"
+    fi
   fi
 }
 
@@ -1362,38 +1380,28 @@ phase46() {
   final_ledger_discharged "$file" final-carry-discharged CARRY '^CARRY([^A-Z]|$)' '## CARRY discharge' no
   final_ledger_discharged "$file" final-trace-record-discharged TRACE_RECORD '^TRACE[ -]?RECORD([^A-Z]|$)' '## TRACE_RECORD discharge' yes
 }
-# Print the IDs of the 06a-findings-ledger.md rows (| ID | round | class | ...)
-# whose class cell, uppercased with Markdown emphasis, backticks and
-# underscores removed, matches the ERE in $2 (so TRACE_RECORD is matched as
-# TRACERECORD). A matching row whose ID is not a bare PC-<n> prints
-# "BAD:<id>". Rows are told apart by shape, not by where they sit: a row with
-# six or more cells, or whose last cell (the status) starts with OPEN, CLOSED
-# or REOPENED, is a ledger row and is always read, indented or not, in any
-# section. The status is read from the last cell, so a "|" inside a claim
-# does not hide it. Inside a "Consult" section (a heading of any level whose
-# text starts with "Consult", case-insensitive, up to the next heading
-# outside a code fence), shorter rows without a ledger status are the
-# helper's advisory output (critic-gate.md: consult classes are recorded
-# under "## Consult (round N)", never in a row's class cell) and are not
-# read. Rows inside code fences are read here (reading too much only adds a
-# discharge requirement); the CARRY row-existence check in
-# final_ledger_discharged skips fenced rows and fails on an unclosed fence.
-# Known limits: a row with no
-# leading "|" is not read, and a row of five or fewer cells with no status
-# inside a Consult section is skipped (neither matches the six-column schema).
+# Print the IDs of 06a-findings-ledger.md rows (| ID | round | class | ...) whose
+# class cell, uppercased without emphasis, backticks and underscores, matches ERE
+# $2 (TRACE_RECORD is matched as TRACERECORD); a non-bare-PC-<n> ID prints
+# "BAD:<id>". A ledger row is told by shape, in any section and indented or not:
+# six or more cells, or a last (status) cell starting OPEN, CLOSED or REOPENED
+# (read from the last cell so a "|" in a claim cannot hide it). Under a
+# "Consult..." heading (any level, any case, to the next unfenced heading),
+# shorter rows without a status are advisory and skipped (critic-gate.md).
+# Fenced rows are read (that only adds a discharge requirement);
+# final_ledger_discharged's CARRY row check skips them and fails on an unclosed
+# fence. Known limits: a row with no leading "|", or a status-less row of five or
+# fewer cells in a Consult section, is not read.
 ledger_class_ids() {
   normalize_terminal_cr "$1" | awk -F'|' -v want="$2" 'function fenceop(l,   t, c, k) { if (l ~ /^(    |\t)/) return 0; t = l; sub(/^ */, "", t); c = substr(t, 1, 1); if (c != "`" && c != "~") return 0; k = 0; while (substr(t, k + 1, 1) == c) k++; if (k < 3) return 0; fc_try = c; fl_try = k; rest_try = substr(t, k + 1); if (c == "`" && index(rest_try, "`")) return 0; return 1 } fenceop($0) { if (!fence) { fence = 1; fc = fc_try; fl = fl_try; next } if (fc_try == fc && fl_try >= fl && rest_try ~ /^[ \t]*$/) { fence = 0; next } } !fence && /^[ \t]*#+[ \t]/ { consult = (toupper($0) ~ /^[ \t]*#+[ \t]+CONSULT([ \t(:]|$)/); next } /^[ \t]*\|/ { id=$2; cls=$4; n = NF; if ($n ~ /^[ \t]*$/) n--; st=$n; cells = n - 1; gsub(/[`*_]/, "", id); gsub(/[`*_]/, "", cls); gsub(/[`*_~]/, "", st); gsub(/^[ \t]+|[ \t]+$/, "", id); gsub(/^[ \t]+|[ \t]+$/, "", cls); gsub(/^[ \t]+|[ \t]+$/, "", st); if (consult && cells < 6 && toupper(st) !~ /^(OPEN|CLOSED|REOPENED)([^A-Z]|$)/) next; if (toupper(cls) ~ want) { if (id ~ /^PC-[0-9]+$/) print id; else print "BAD:" id } }' | sort -u
 }
-# carry_review_ids: for final-carry-discharged, read 06-critic-review.md and
-# set CARRY_REVIEW_IDS (every PC-<n> ID on a line that also names CARRY) and
-# CARRY_LATEST_IDS (IDs whose latest 06 finding is classed CARRY: read from a
-# "PC-<n> | class | claim" row, from the third cell when the second is not a
-# class word, as in the ledger's "| PC-<n> | round | class |" shape, or from a
-# "#### PC-<n> [CLASS]" heading; a leading list marker is ignored, so a
-# bulleted row is read like any other; prose without a "|" is not read. A class
-# that starts with other words takes its first class word, and any other
-# mention of CARRY counts as CARRY). Returns 1 with CARRY_REVIEW_ERR set when
-# the file is unsafe, unreadable or cannot be parsed (fails closed).
+# For final-carry-discharged: from 06-critic-review.md set CARRY_REVIEW_IDS
+# (every PC-<n> on a line naming CARRY) and CARRY_LATEST_IDS (latest finding
+# classed CARRY: from a "PC-<n> | class | claim" row, the third cell when the
+# second is not a class word (ledger shape), or a "#### PC-<n> [CLASS]" heading;
+# list markers ignored, prose without "|" not read). The class is the first
+# class word; any other mention of CARRY counts as CARRY. Returns 1 with
+# CARRY_REVIEW_ERR set if the file is unsafe, unreadable or unparsable.
 carry_review_ids() {
   local review="$trace/06-critic-review.md" text
   CARRY_REVIEW_IDS=""; CARRY_LATEST_IDS=""; CARRY_REVIEW_ERR=""
@@ -1404,33 +1412,23 @@ carry_review_ids() {
   CARRY_LATEST_IDS="$(set -o pipefail; printf '%s\n' "$text" | awk -F'|' 'function clean(x) { gsub(/[`*_]/, "", x); gsub(/^[ \t]+|[ \t]+$/, "", x); return x } function norm(k) { k=toupper(k); if (k ~ /^(CARRY|(BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$))/) return k; if (match(k, /(^|[^A-Z0-9])(CARRY|BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Z0-9]|$)/)) { k=substr(k, RSTART); sub(/^[^A-Z0-9]/, "", k); return k } if (k ~ /CARRY/) return "CARRY"; return "" } { line=$0; sub(/^[ \t]*([-*+][ \t]+|[0-9]+\.[ \t]+)?/, "", line); gsub(/[`*_]/, "", line); if (line ~ /^#+[ \t]+PC-[0-9]+[ \t]+\[[^]]+\]/) { id=line; sub(/^#+[ \t]+/, "", id); cls=id; sub(/[ \t].*/, "", id); sub(/^[^[]*\[/, "", cls); sub(/\].*/, "", cls); if (norm(clean(cls)) != "") last[id]=norm(clean(cls)); next } if (line !~ /\|/) next; sub(/^\|/, "", line); n=split(line, c, "|"); id=clean(c[1]); k=norm(clean(c[2])); if (k == "" && n >= 3 && toupper(clean(c[2])) ~ /^(R?[0-9]+|ROUND[ \t]*[0-9]+|OPEN|CLOSED|REOPENED)$/ && (toupper(clean(c[3])) ~ /^CARRY/ || clean(c[3]) ~ /(^|[^A-Za-z0-9])(CARRY|BLOCKING|BOOKKEEPING|CONTRADICTS|OWNERDECISION|NEEDSEXPERIMENT|NOTSHOWN|MINOR|TRACERECORD)([^A-Za-z0-9]|$)/)) k=norm(clean(c[3])); if (id ~ /^PC-[0-9]+$/ && n >= 2 && k != "") last[id]=k } END { for (i in last) if (toupper(last[i]) ~ /^CARRY/) print i }' | sort -u)" || { CARRY_REVIEW_ERR="could not parse 06-critic-review.md"; return 1; }
 }
 # final_ledger_discharged <09 file> <rule> <class label> <class ERE> <section heading> <reject-open yes|no>
-# Every ledger row of the class (see ledger_class_ids) must have a line under
-# the final critic's discharge section that names the ID and carries a
-# path:line; an undischarged ID is a NEEDS_REVISION item
-# (references/critic-gate.md "What blocks" and "Trace-record findings").
-# - final-carry-discharged: CARRY rows, "## CARRY discharge".
-# - final-trace-record-discharged: TRACE_RECORD rows, "## TRACE_RECORD
-#   discharge"; a line for the ID marked open (case-insensitive: "open:",
-#   an OPEN cell, including a last cell with no closing pipe, "still open"
-#   in any position except the whole words "not still open" ("not" after a
-#   letter, digit, hyphen or "can" does not count) or a word such as
-#   "still open-source", "not true", "status: open" in any case, or the
-#   upper-case word OPEN anywhere (not touching a letter or digit, and not
-#   joined by a hyphen to a following word such as OPEN-SOURCE), as in
-#   "OPEN, see" or "OPEN (see") fails
-#   even when it also cites a path:line. Lower-case prose such as "no
-#   longer open" or "reopened" is not read as open. "still open" in
-#   history prose ("was still open in round 2") and any other upper-case
-#   OPEN (an enum name, "was OPEN") also fail: write the discharge as
-#   "true (path:line)".
-# A matching row whose ID is not a bare PC-<n> fails closed. The path:line
-# must contain a '.' or '/' (src/a.ts:10), so a time like 12:30 does not
-# count. A discharge line must name exactly one PC-<n> ID; a line naming two
-# discharges neither. No ledger, or a ledger with no rows of the class,
-# passes, except for CARRY (see carry_review_ids): a missing ledger fails
-# when 06-critic-review.md names a PC-<n> ID with CARRY, every such ID needs
-# a ledger row, and every ID whose latest 06 finding is CARRY needs a CARRY
-# row. A ledger or 06 file the rule cannot parse fails closed.
+# Every ledger row of the class needs a line under the final critic's discharge
+# section naming exactly one PC-<n> ID (a line naming two discharges neither)
+# with a path:line containing '.' or '/' (so 12:30 does not count); otherwise
+# NEEDS_REVISION (critic-gate.md "What blocks", "Trace-record findings").
+# Rules: final-carry-discharged ("## CARRY discharge") and
+# final-trace-record-discharged ("## TRACE_RECORD discharge"). With reject-open,
+# a line marked open fails even with a path:line: any-case "open:",
+# "status: open", "not true", an OPEN cell (also last, unclosed), "still open"
+# (except whole words "not still open" - a "not" after a letter, digit, hyphen or
+# "can" does not count - or "still open-source"), or upper-case
+# OPEN not touching a letter/digit and not hyphen-joined to a following word.
+# Lower-case "no longer open" or "reopened" passes; history prose with "still
+# open" or upper-case OPEN fails, so write "true (path:line)".
+# A non-bare-PC-<n> ID fails closed, as does an unparsable ledger or 06 file. No
+# ledger or no rows of the class passes, except CARRY (see carry_review_ids): a
+# missing ledger fails if 06 names a CARRY PC-<n>; every such ID needs a ledger
+# row, and every latest-CARRY ID needs a CARRY row.
 final_ledger_discharged() {
   local final="$1" rule="$2" label="$3" want="$4" heading="$5" reject_open="$6"
   local ledger="$trace/06a-findings-ledger.md" ids id section lines norm missing="" open="" bad rows unrecorded="" stale=""
@@ -1467,23 +1465,15 @@ final_ledger_discharged() {
   if [ -z "$missing" ] && [ -z "$open" ]; then rule_ok "$rule"; return; fi
   rule_bad "$rule" "$label ID(s) under $heading in 09-final-critic.md:${missing:+ without a discharging path:line:$missing}${open:+ marked open:$open}"
 }
-# Phase 3 progress check (references/critic-gate.md "Progress check"): every
-# "## Round N" with N >= 2 in 06-critic-review.md (a heading suffix such as
-# "## Round 2 (delta)" is allowed; a round number may appear only once, and a
-# heading such as "## Round 2 responses" is not a round heading) must
-# carry the critic's "progress:" line with a non-empty body: the first line in
-# that round's section, up to the next "## Round" heading, that starts with
-# "progress:" (case-insensitive) once list markers, blockquote markers,
-# numbering, emphasis and backticks are removed. That line must be copied
-# verbatim under the "## Progress" section of 06a-findings-ledger.md (lines
-# normalized the same way). After the copied text the line may hold only the
-# CONVERGING/STALLED result (optionally after "->", "=>", "|", "-", ":", "(",
-# ",", an em dash or an arrow), so
-# a copy that extends the text ("open=1" vs "open=10", or extra fields) does
-# not count. Two rounds with the same progress text need two copies. Round 1
-# is never judged. A trace with rounds 2+ but no 06a-findings-ledger.md
-# predates the ledger protocol: WARN, not FAIL (same precedent as the
-# claim-recorded gate); a trace that has a ledger is held to the rule.
+# Phase 3 progress check (critic-gate.md "Progress check"): every "## Round N",
+# N >= 2, in 06-critic-review.md (a suffix like "(delta)" is allowed, each number
+# once; "## Round 2 responses" is not a round) needs a non-empty "progress:" line:
+# the section's first (to the next "## Round"), any case, after list, quote, number, emphasis and backtick
+# markers are removed. Copy it verbatim (same normalization) under "## Progress"
+# in 06a-findings-ledger.md; only CONVERGING/STALLED may follow (optionally after
+# "->", "=>", "|", "-", ":", "(", ",", em dash or arrow), so "open=1" does not
+# match "open=10". Equal texts need one copy per round. Round 1 is not judged.
+# No ledger (legacy): WARN, not FAIL (as claim-recorded).
 plan_progress_recorded() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" rounds section n pstate text seen="" need have missing="" value carried_first=0
   # At protocol 3.2.0 the first round after a carried prefix is treated like round 1 (critic-gate.md), so it needs no progress: line.
@@ -1514,24 +1504,16 @@ plan_progress_recorded() {
   done <<< "$rounds"
   [ -z "$missing" ] && rule_ok plan-progress-recorded || rule_bad plan-progress-recorded "progress: line(s) not copied verbatim under ## Progress in 06a-findings-ledger.md:$missing"
 }
-# plan-owner-line: every "## Round N" of 06-critic-review.md carries a
-# non-empty "OWNER:" line (critic-gate.md findings template: "OWNER: <the one
-# question only the owner can answer>" or "OWNER: None"), so an owner question
-# cannot be dropped by leaving the line out. Emphasis, backticks and list,
-# blockquote or numbering markers are ignored. Round headings may carry
-# trailing whitespace. A code fence opens on ``` or ~~~ indented at most
-# three spaces (a backtick opener whose info string holds a backtick is
-# inline code, not a fence) and closes only on the same character, at
-# least the opener's length, with nothing after it but whitespace. Lines
-# inside a fence do not count; an unclosed fence, or a round heading inside
-# a fence (which the other phase 3 rules still read as a round), fails the
-# rule. Lines under a "## Round N <suffix>" heading
-# that is not a round (such as "## Round 1 responses") do not count, up to
-# the next "## " heading. Best effort: an OWNER: line quoted in prose, or
-# under any other later "## " heading, still counts. A trace without
-# 06a-findings-ledger.md predates the line and only gets a WARN; a new
-# round-1 trace with no findings has no ledger either, and cannot be told
-# apart from a legacy one, so it gets the same WARN.
+# plan-owner-line: every "## Round N" (trailing blanks ok) of 06-critic-review.md
+# needs a non-empty "OWNER:" line ("OWNER: <question>" or "OWNER: None"), so an
+# owner question cannot be dropped. Emphasis, backticks and list/quote/number
+# markers are ignored. Fences: ``` or ~~~ indented <= 3 (a backtick opener with a
+# backtick in its info string is not one), closed by the same char, at least as
+# long, then only blanks. Fenced lines do not count; an unclosed fence or a
+# fenced round heading (which other phase 3 rules still read) fails. Lines under
+# a non-round "## Round N <suffix>" heading do not count, up to the next "## ".
+# Best effort: a quoted OWNER: line, or one under another later "## ", counts.
+# No ledger only WARNs (legacy and finding-less round-1 traces look alike).
 plan_owner_line() {
   local review="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md" missing
   local out problems msg
@@ -1558,37 +1540,28 @@ plan_owner_line() {
 }
 
 # ---------------------------------------------------------------------------
-# Protocol 3.2.0 plan-critic loop rules (references/critic-gate.md "Progress
-# check", "Escalation ladder" and "After APPROVE").
-#
-# Round history: the live 06-critic-review.md holds the latest raw critic reply
-# (one "## Round N" heading); each earlier round K of this trace is kept as
-# 06-critic-review-round<K>.md, one raw reply per file. A trace whose earlier
-# rounds ran under another slug records "rounds-carried: <n> from <slug>" in
-# state.md; its rounds start at n+1, that first round is treated like round 1
-# (not judged; its BLOCKING and BOOKKEEPING finding lines give the base open
-# count and open set), and its findings ledger starts fresh (IDs restart at
-# PC-1). The reader runs at protocol 3.2.0 only; plan_progress_recorded keeps
-# reading the live file alone at every protocol.
-#
-# ladder_compute is the one implementation of the label, open-set, consult,
-# check-age and grant logic. phase 3 (plan_ladder_rules), the `ladder`
-# subcommand and record-round.sh (through `ladder --reply`) all consume its
-# output; none of them recomputes it.
+# Protocol 3.2.0 plan-critic loop rules (critic-gate.md "Progress check",
+# "Escalation ladder", "After APPROVE").
+# Round history: live 06-critic-review.md holds the latest raw reply (one
+# "## Round N" heading); earlier round K is 06-critic-review-round<K>.md.
+# "rounds-carried: <n> from <slug>" in state.md starts rounds at n+1; that round
+# is treated like round 1 (not judged; its BLOCKING/BOOKKEEPING lines give the
+# base open count and set) and the ledger restarts at PC-1. Read at 3.2.0 only;
+# plan_progress_recorded reads just the live file at every protocol.
+# ladder_compute is the one implementation of label, open-set, consult, check-age
+# and grant logic: phase 3 (plan_ladder_rules), `ladder` and record-round.sh
+# (via `ladder --reply`) consume its output and never recompute it.
 # ---------------------------------------------------------------------------
 ROUND_HEADING_AWK='{ sub(/\r$/, "", $0) } /^## Round [0-9]+([ \t]*\(.*\))?[ \t]*$/ { print $3 + 0 }'
 
-# One pass over the round files given as arguments. ENVIRON["LADDER_ROUNDS"]
-# lists the round number of each argument in order. For each round it prints
+# One pass over the round files; ENVIRON["LADDER_ROUNDS"] gives each argument's
+# round number. Prints per round:
 #   ROUND <k> <OK|BAD> <verdict or ->   PROG <k> <progress body>
 #   FIND <k> <id> <class>                HEADERR <k> <heading count> <number>
-# Only lines after the file's first round heading count. The progress line is
-# the first line starting with "progress:" after list, blockquote, numbering,
-# emphasis and backtick markers are removed (the plan_progress_recorded
-# normalization). A finding line is "PC-<n> | <CLASS> | ..." (an optional
-# "- " or "+ " list marker), CLASS one of BLOCKING, BOOKKEEPING, CARRY,
-# TRACE_RECORD or MINOR, optionally followed by non-word text such as
-# "CARRY (4.5: ...)"; the last line for an ID wins.
+# Only lines after the first round heading count. Progress: the first line
+# starting "progress:" after normalizing as plan_progress_recorded does. Finding:
+# "PC-<n> | <CLASS> | ..." (optional "- " or "+ "), CLASS BLOCKING, BOOKKEEPING,
+# CARRY, TRACE_RECORD or MINOR, then optional non-word text; last per ID wins.
 ROUND_SCAN_AWK='
   BEGIN { n = split(ENVIRON["LADDER_ROUNDS"], rk, " "); for (i = 1; i < ARGC; i++) fidx[ARGV[i]] = i }
   function norm(l) { gsub(/[*`]/, "", l); gsub(/\t/, " ", l); sub(/^[-+> ]*/, "", l); sub(/^[0-9]+[.)] */, "", l); sub(/ +$/, "", l); return l }
@@ -1623,14 +1596,13 @@ ROUND_SCAN_AWK='
   }
 '
 
-# One pass over 06a-findings-ledger.md (CR already stripped). Prints
-#   CONSULT <K> <1 when approach: and residual: lines are present> <IDs named>
-#     for each "## Consult (round K..." section (to the next "## " heading);
-#   GRANT <a> <b> <option> and QUOTE <owner words> for each well-formed
-#     "owner-grant: rounds=<a>-<b> option=<a|b|c|d> ask=<id> quote="<words>""
-#     line under "## Owner grants", GRANTBAD <line> for a malformed one;
-#   REC <line> for each non-empty line under "## Progress" (normalized like
-#     plan_progress_recorded); DESIGN <M> for each "## Design amendment (round M)".
+# One pass over 06a-findings-ledger.md (CR stripped). Prints:
+#   CONSULT <K> <1 if approach: and residual: present> <IDs named>  per
+#     "## Consult (round K..." section (to the next "## ");
+#   GRANT <a> <b> <option> and QUOTE <words> per well-formed "## Owner grants" line
+#     owner-grant: rounds=<a>-<b> option=<a|b|c|d> ask=<id> quote="<words>"
+#     else GRANTBAD <line>; REC <line> per non-empty "## Progress" line
+#     (normalized); DESIGN <M> per "## Design amendment (round M)".
 LEDGER_SCAN_AWK='
   function norm(l) { gsub(/[*`]/, "", l); gsub(/\t/, " ", l); sub(/^[-+> ]*/, "", l); sub(/^[0-9]+[.)] */, "", l); sub(/ +$/, "", l); return l }
   function flush() { if (cs) printf "CONSULT\t%d\t%d\t%s\n", ck, ((ap && rs) ? 1 : 0), ids; cs = 0 }
@@ -1670,29 +1642,25 @@ LEDGER_SCAN_AWK='
   END { flush() }
 '
 
-# The ladder engine: reads CFG/ROUND/PROG/FIND records and the ledger records
-# above, and prints (tab-separated)
+# The ladder engine: reads CFG/ROUND/PROG/FIND and ledger records; prints (tabs)
 #   APPROVES <rounds>            LABEL <k> <label> <recorded label>
 #   OPEN <k> <open IDs>          PSERR <k> <message>       CHECKAGE <k> <checks>
 #   UNCONSULTED <k> <IDs>        APPROACH <k> <OK|MISSING|NONE> <checks>
 #   ROUND6 <OK|MISSING|NA>       GRANTERR <message>        GRANTCOV <k> <grant|MISSING>
 #   LASTGRANT <grant|none> <rounds since its last round>
-# Progress grammar: "progress: closed=<list> narrowed=<list> widened=<list>
-# reopened=<list> new=<list> new_on_unchanged=<list> open=<n>
-# blocking_checks=<list>", fields in this order, a list being comma-separated
-# IDs or "none". Labels (critic-gate.md "Progress check"), from the round after
-# the first round of the trace on: STALLED when reopened, widened or
-# new_on_unchanged is not none, or a check id is in blocking_checks of this
-# round and the two before it; otherwise CONVERGING when open is below the
-# previous round's open (the first judged round compares with the number of
-# BLOCKING and BOOKKEEPING finding lines of the first round's reply), or equal
-# to it with a narrowed ID and no new= ID that is BLOCKING or BOOKKEEPING in
-# this round's own reply; otherwise STALLED. Classes always come from the
-# round's own reply. Open set: Open(first) = BLOCKING and BOOKKEEPING IDs of the
-# first reply; Open(N) = Open(N-1) + new= IDs that are BLOCKING or BOOKKEEPING
-# in round N + reopened= - closed= + IDs whose finding line in round N is
-# BLOCKING or BOOKKEEPING and that are not in closed= (reclassified up) - IDs
-# whose finding line in round N has another class.
+# Progress grammar, fields in order, lists being comma IDs or "none":
+# "progress: closed= narrowed= widened= reopened= new= new_on_unchanged=
+# open=<n> blocking_checks=".
+# Labels (critic-gate.md "Progress check"), from the second round of the trace:
+# STALLED when reopened, widened or new_on_unchanged is not none, or a check id is
+# in blocking_checks of this and the two prior rounds; else CONVERGING when open
+# is below the previous open (first judged round: the first reply's BLOCKING +
+# BOOKKEEPING count), or equal with a narrowed ID and no BLOCKING/BOOKKEEPING
+# new= ID; else STALLED. Classes always come from the round's own reply.
+# Open(first) = first reply's BLOCKING and BOOKKEEPING IDs. Open(N) = Open(N-1)
+# + BLOCKING/BOOKKEEPING new= IDs + reopened= - closed= + IDs classed
+# BLOCKING/BOOKKEEPING in round N but not in closed= (reclassified up) - IDs
+# classed otherwise in round N.
 LADDER_ENGINE_AWK='
   function bbk(c) { return c == "BLOCKING" || c == "BOOKKEEPING" }
   function trim(s) { sub(/^ +/, "", s); sub(/ +$/, "", s); return s }
@@ -1824,11 +1792,9 @@ LADDER_ENGINE_AWK='
 
 LADDER_OK=1; LADDER_RC_ERR=""; LADDER_CC_ERR=""; LADDER_REPLY_ERR=""; LADDER_OUT=""; LADDER_RECORDS=""
 LADDER_START=1; LADDER_LAST=0; LADDER_LIVE=""; LADDER_REPLY_ROUND=""; LADDER_CARRIED=0; LADDER_CARRIED_FROM=""
-# ladder_compute [<reply path>]: build the round records of this trace (and of
-# one not-yet-recorded reply) and run the engine. Sets LADDER_OUT; problems
-# with the round history go to LADDER_RC_ERR (plan-rounds-complete), with
-# consults-carried to LADDER_CC_ERR, with the reply to LADDER_REPLY_ERR.
-# LADDER_OK=0 means the history could not be read at all.
+# Build round records (this trace plus optional unrecorded reply) and run the
+# engine into LADDER_OUT. Errors: LADDER_RC_ERR (plan-rounds-complete),
+# LADDER_CC_ERR (consults-carried), LADDER_REPLY_ERR. LADDER_OK=0: unreadable.
 ladder_compute() {
   local reply="${1:-}" live="$trace/06-critic-review.md" ledger="$trace/06a-findings-ledger.md"
   local count value carried=0 start n k f heads records="" cc_min=0 r scan missing="" last tag hc hv
@@ -1964,12 +1930,10 @@ plan_size() {
   fi
 }
 
-# plan-frozen (phases 3, 4, 4.5, 4.6): when state.md records
-# plan-approved-sha256, the raw bytes of 07-approved-plan.md hash to it.
-# With the argument "require" (phases 4, 4.5, 4.6) a protocol 3.2.0 trace
-# whose 07-approved-plan.md exists must also record both stamp lines, so the
-# freeze cannot be skipped by never writing them. Older traces are not checked
-# for the stamps: they predate them.
+# plan-frozen (phases 3, 4, 4.5, 4.6): with plan-approved-sha256 in state.md, the
+# raw bytes of 07-approved-plan.md must hash to it. "require" (4, 4.5, 4.6): a
+# 3.2.0 trace with that file must record both stamp lines, so the freeze cannot
+# be skipped. Older traces predate the stamps.
 plan_frozen() {
   local plan="$trace/07-approved-plan.md" want actual count rcount
   count="$(state_key_count plan-approved-sha256)"
@@ -2000,12 +1964,10 @@ plan_frozen() {
   fi
 }
 
-# plan-round-after-approval (phase 3): every plan-critic round M above
-# state.md plan-approved-round has "## Design amendment (round M)" in the
-# ledger. At 3.2.0 the rounds are those of this trace up to the live round
-# (archives included); below 3.2.0 they are the live file's round headings.
-# plan-approved-round must not be above the highest round present (it is not
-# checked to name an APPROVE round).
+# plan-round-after-approval (phase 3): each round M above plan-approved-round
+# needs "## Design amendment (round M)" in the ledger. Rounds: at 3.2.0 this
+# trace up to the live round (archives included), else live headings.
+# plan-approved-round must not exceed the highest round (APPROVE is not checked).
 plan_round_after_approval() {
   local approved count heads n m start=1 value rounds="" designs=" " missing="" note=""
   local ledger="$trace/06a-findings-ledger.md"
@@ -2044,14 +2006,12 @@ plan_round_after_approval() {
   enforce_new_rule plan-round-after-approval "plan-critic round(s)$missing are above plan-approved-round $approved with no ## Design amendment (round M) section in 06a-findings-ledger.md$note"
 }
 
-# amendment-cycles (phases 3, 4.5): in 07a-execution-log.md, an
-# "## Amendment A<n>" section with more than three ruling: lines before its
-# first APPROVE carries a "consult: <path>" line after the third ruling and
-# before the fourth. A ruling line has the shape "ruling: <APPROVE|
-# NEEDS_REVISION> gate=<plan-critic|implementation-review> dispatch:
-# subagent_type=<type> invocation=<id>", where <type> is never general,
-# general-purpose, explore or Explore (critic-gate.md "Gate agent types").
-# Each A<n> heading appears once: a repeated heading would restart the count.
+# amendment-cycles (phases 3, 4.5): an "## Amendment A<n>" in 07a-execution-log.md
+# with over three ruling: lines before its first APPROVE needs "consult: <path>"
+# between the third and fourth. Ruling: "ruling: <APPROVE|NEEDS_REVISION>
+# gate=<plan-critic|implementation-review> dispatch: subagent_type=<type>
+# invocation=<id>", <type> never deny-listed. A repeated A<n> heading would
+# restart the count, so it may appear once.
 amendment_cycles() {
   local log="$trace/07a-execution-log.md" out
   if [ ! -e "$log" ] && [ ! -L "$log" ]; then new_rule_ok amendment-cycles; return 0; fi
@@ -2109,14 +2069,11 @@ pr_owner_grants() {
   else enforce_new_rule pr-owner-grants "owner-grant quote(s) from 06a-findings-ledger.md are absent from 10-pr-body.md (list them under ## Owner grants):$missing"; fi
 }
 
-# `trace-check.sh ladder --slug <slug> [--reply <path>]`: read-only report of
-# the plan-critic loop from ladder_compute. Exit 0 with the report, 1 when the
-# round history cannot be read or is incomplete (a history-error line; every
-# other line that could be computed is still printed), 2 on a usage or reply
-# problem. Stable lines
-# (record-round.sh reads trace-dir, live-round, reply-round, reply-progress,
-# history-error, label, unconsulted and breaker; history-error carries the
-# plan-rounds-complete problems, such as a missing round archive):
+# `trace-check.sh ladder --slug <slug> [--reply <path>]`: read-only loop report.
+# Exit 0 report, 1 history unreadable or incomplete (history-error line; other
+# lines still print), 2 usage or reply problem. Stable lines (record-round.sh
+# reads trace-dir, live-round, reply-round, reply-progress, history-error (the
+# plan-rounds-complete problems), label, unconsulted, breaker):
 #   ladder: trace-dir <dir>            ladder: rounds first=<a> last=<b> total=<b> carried=<n>[ from <slug>]
 #   ladder: live-round <N|none>        ladder: reply-round <K>     ladder: reply-progress <line|none>
 #   ladder: approve-rounds <list|none> ladder: label round <k> <NOT_JUDGED|CONVERGING|STALLED|ERROR>
@@ -2324,13 +2281,9 @@ merge_identity() {
       echo 'merge-identity: expected three full commit IDs' >&2; return 1;
     }
   done
-  # A squash carries ONE parent; a merge commit carries TWO. Both are
-  # legitimate shapes for the same guarantee (the merged content IS the
-  # reviewed content), so the parent COUNT is read rather than assumed: the
-  # one-parent arm keeps its existing behaviour exactly, and the two-parent
-  # arm compares the FIRST parent's patch-id with the reviewed head's - a
-  # merge commit's diff against its first parent is exactly the change that
-  # was merged.
+  # A squash has ONE parent, a merge commit TWO; both are legitimate, so read the
+  # parent count. The two-parent arm compares the FIRST parent's patch-id with
+  # the reviewed head's (that diff is exactly what was merged).
   parents="$(git show -s --format=%P "$squash")" || return 1
   parent_count="$(printf '%s' "$parents" | wc -w | tr -d ' ')"
   case "$parent_count" in
@@ -2351,14 +2304,11 @@ merge_identity() {
   [ -z "$second" ] || printf 'merge-identity-second-parent=%s\n' "$second"
 }
 
-# Print (never write) the rebind gate row that re-binds a gate's existing
-# approval to the current HEAD/tree. trace-check.sh stays read-only: the
-# caller appends the printed row to state.md's "## Gates" table verbatim.
-# A rebind row is append-only bookkeeping for post-approval head drift (for
-# example, implementation commits landing after the plan-critic approval),
-# NOT a re-approval: it is valid only while the reviewed artifact (the plan)
-# is unchanged. If the reviewed artifact changed, run a fresh critic round
-# and record it in 06b-critic-recheck.md or the 09b delta artifact instead.
+# Print (never write; trace-check.sh stays read-only) the "## Gates" row that
+# re-binds an existing approval to the current HEAD/tree, for the caller to
+# append verbatim. It covers post-approval head drift only, NOT re-approval:
+# valid while the reviewed plan is unchanged; else run a fresh critic round and
+# record it in 06b-critic-recheck.md or the 09b delta artifact.
 rebind_emit() {
   local head tid
   if ! head="$(git rev-parse HEAD 2>/dev/null)"; then
@@ -2413,11 +2363,9 @@ valid_slug "$slug" || { echo "trace-check: invalid slug" >&2; exit 2; }
 [ -n "$trace" ] || trace="$root/.agents/issue-traces/$slug"
 trace="$(to_shell_path "$trace")"
 validate_trace_dir "$trace"
-# Use the same canonical spelling that validate_trace_dir checked for all
-# subsequent artifact reads. Windows may accept an existing 8.3 alias for the
-# explicit directory while pwd -P exposes the long spelling; retaining the
-# alias here would make trace_path_safe compare unlike path strings. Preserve
-# the established exit-1 result for a valid-but-absent default trace directory.
+# Use the canonical spelling validate_trace_dir checked: Windows may accept an
+# 8.3 alias that pwd -P expands, and trace_path_safe would compare unlike
+# strings. A valid-but-absent default trace directory still exits 1.
 if [ -d "$trace" ]; then
   trace="$(cd "$trace" 2>/dev/null && pwd -P)" || {
     echo "FAIL state: could not resolve canonical trace root $trace" >&2

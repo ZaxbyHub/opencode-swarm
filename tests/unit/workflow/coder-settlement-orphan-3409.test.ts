@@ -155,7 +155,9 @@ describe('issue #3409 coder settlement orphan recovery', () => {
 		};
 		expect(wal.state).toBe('COMMITTED');
 		expect(wal.worktree?.landedUnstaged).toBe(true);
-		expect(wal.cleanupComplete).toBe(true);
+		// The source lands safely, but the deleted lane cannot be revalidated.
+		// Keep cleanup retryable while retaining its source and backup branch.
+		expect(wal.cleanupComplete).toBe(false);
 		// Unstaged landing: HEAD does not move and the source is not an ancestor;
 		// the lane bytes are present in the primary working tree only.
 		expect(git(f.repo, ['rev-parse', 'HEAD'])).toBe(
