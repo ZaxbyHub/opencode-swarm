@@ -6,9 +6,10 @@
  * cache at the removal boundary releases WAL/SHM handles before recursive
  * cleanup while preserving handle identity for tests that remove aliases.
  */
-import { mock } from 'bun:test';
+import { afterAll, mock } from 'bun:test';
 import { createRequire } from 'node:module';
 import { closeAllProjectDbs } from '../../src/db/project-db.js';
+import { removePendingTempDirs } from '../helpers/temp-cleanup';
 
 // Bun runs suite-local `afterEach` hooks before preload hooks. Most historical
 // suites remove their temp project directly with `fs.rmSync`, so a teardown hook
@@ -59,3 +60,8 @@ mock.module('node:fs/promises', () => ({
 	rm: wrappedRm,
 	default: { ...nativePromises, rm: wrappedRm },
 }));
+
+afterAll(() => {
+	closeAllProjectDbs();
+	removePendingTempDirs();
+});

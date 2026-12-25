@@ -3,25 +3,14 @@
  * which the code under test turned into real folders on the drive root.
  */
 
-import { afterAll } from 'bun:test';
-import { rmSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
+import { removeAfterTests } from './temp-cleanup';
 import { canonicalMkdtemp } from './tmpdir';
 
 /** One throwaway root for the calling test file, with forward slashes. */
 export function fileTempRoot(prefix: string): string {
 	const dir = canonicalMkdtemp(prefix);
-	afterAll(() => {
-		try {
-			rmSync(dir, {
-				recursive: true,
-				force: true,
-				maxRetries: 5,
-				retryDelay: 100,
-			});
-		} catch {
-			// An open sqlite handle can keep it on Windows; it is under temp.
-		}
-	});
+	removeAfterTests(dir);
 	return dir.replaceAll('\\', '/');
 }
 
