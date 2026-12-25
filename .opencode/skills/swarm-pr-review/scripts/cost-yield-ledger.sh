@@ -21,6 +21,8 @@
 #   zero requests and empty token fields contributes 0 to the numerator.
 # - zero total findings renders `per-finding cost: n/a (zero actionable
 #   findings)`; a zero-request lane renders `cost: n/a (zero requests)`.
+# - findings only in rows left out for unknown cost render `per-finding cost:
+#   n/a (every actionable finding is in a row with unknown cost)`.
 #
 # Input: TSV with a 9-column header
 #   id, elapsed_min, tool_uses, requests, input_tokens,
@@ -85,6 +87,7 @@ tail -n +2 "$input" | awk -F '\t' '
   total_ctx = tin + tcr + tcc
   if (unknown) {
     excluded_rows += 1
+    excluded_findings += findings
     printf "%s  cost: unknown (%d requests, %d tool uses, %.0f min)  |  yield: %d actionable\n", id, requests, tools, elapsed, findings
     next
   }
@@ -103,6 +106,8 @@ END {
     printf "per-finding cost: %.1f\n", pooled_ctx / pooled_findings
   } else if (pooled_findings > 0) {
     print "per-finding cost: n/a (zero requests recorded, so no cost denominator exists)"
+  } else if (excluded_findings > 0) {
+    print "per-finding cost: n/a (every actionable finding is in a row with unknown cost)"
   } else {
     print "per-finding cost: n/a (zero actionable findings)"
   }

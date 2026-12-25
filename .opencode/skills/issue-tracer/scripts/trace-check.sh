@@ -29,10 +29,18 @@ has_bad_control() {
   # Shell variables can carry newlines, but grep treats them as record
   # separators; reject those explicitly before scanning the remaining bytes.
   case "$1" in *$'\t'*|*$'\n'*|*$'\r'*) return 0;; esac
-  local matches
+  local matches grep_status
   # grep -c drains stdin. A terminal grep -q can make printf receive SIGPIPE
   # under inherited pipefail, turning a real control byte into a false miss.
-  matches="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -c '[[:cntrl:]]' || true)"
+  if matches="$(LC_ALL=C printf '%s' "$1" | LC_ALL=C grep -c '[[:cntrl:]]')"; then
+    grep_status=0
+  else
+    grep_status=$?
+  fi
+  if [ "$grep_status" -gt 1 ]; then
+    echo "trace-check: could not check an argument for control bytes" >&2
+    exit 2
+  fi
   [ "${matches:-0}" -gt 0 ]
 }
 
@@ -2296,8 +2304,8 @@ merge_identity() {
   is_hex "$parent" || { echo 'merge-identity: expected a squash with one parent' >&2; return 1; }
   git merge-base --is-ancestor "$base" "$head" || return 1
   git merge-base --is-ancestor "$base" "$parent" || return 1
-  reviewed="$(set -o pipefail; git diff --no-ext-diff --binary "$base" "$head" -- | git patch-id --stable)" || return 1
-  actual="$(set -o pipefail; git diff --no-ext-diff --binary "$parent" "$squash" -- | git patch-id --stable)" || return 1
+  reviewed="$(set -o pipefail; git -C "$root" diff --no-ext-diff --binary "$base" "$head" -- | git patch-id --stable)" || return 1
+  actual="$(set -o pipefail; git -C "$root" diff --no-ext-diff --binary "$parent" "$squash" -- | git patch-id --stable)" || return 1
   reviewed="${reviewed%% *}"; actual="${actual%% *}"
   is_hex "$reviewed" && [ "$reviewed" = "$actual" ] || { echo 'merge-identity: stable patch IDs differ or are empty' >&2; return 1; }
   printf 'merge-identity-v1 base=%s head=%s squash=%s squash-parent=%s patch-id=%s\n' "$base" "$head" "$squash" "$parent" "$reviewed"

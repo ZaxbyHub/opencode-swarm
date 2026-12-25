@@ -6,8 +6,10 @@
 # binary additions read as text. Prints every hit to eliminate or disposition.
 # A failed stage exits 2.
 #
-# Not detected: compressed or encoded content; a UTF-16LE marker directly after
-# a character whose high byte is an ASCII word character.
+# Not detected: compressed or encoded content. In UTF-16 or UTF-32, a bare-word
+# marker is also missed when the nearest non-NUL byte of an adjacent character,
+# without a separator, is an ASCII letter, digit or underscore; a UTF-16LE or
+# UTF-32 one also directly after a NUL-terminated ASCII string.
 #
 # Usage:
 #   scan-deferred.sh [base-ref]
@@ -71,6 +73,17 @@ bare_word_markers='TO''DOs?|FIX''ME|XX''X|HA''CK'
 long_form_markers='NotImple''mented|raise NotImple''mentedError|unimple''mented!|to''do!'
 marker_pattern='(\b('"$bare_word_markers"')\b|'"$long_form_markers"')'
 tracked_pattern='^\+.*'"$marker_pattern"
+
+# ls-files --others lists only the current directory, and diff.relative narrows
+# the diff to it, so scan from the top of the work tree.
+top="$(git rev-parse --show-toplevel)" || {
+  echo "scan-deferred: could not find the top of the work tree" >&2
+  exit 2
+}
+cd -- "$top" || {
+  echo "scan-deferred: could not enter the top of the work tree: $top" >&2
+  exit 2
+}
 
 scan_tmp="$(mktemp -d "${TMPDIR:-/tmp}/scan-deferred.XXXXXX")" || {
   echo "scan-deferred: could not create temporary scan directory" >&2
