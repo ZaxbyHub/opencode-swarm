@@ -4,18 +4,23 @@
  *
  * The spawns without `env` matter most. Many fixtures use them, and a preload
  * that sets process.env would not reach them.
+ *
+ * The spawns run in a Bun child with a known start environment, so the result
+ * does not depend on the git config or environment of the developer.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { execFileSync, execSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import * as path from 'node:path';
-import { bunSpawnSync } from '../../../src/utils/bun-compat';
+import { pathToFileURL } from 'node:url';
 import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const REPO_ROOT = path.resolve(import.meta.dir, '../../..');
-/** The auto-maintenance child in the trace; `gc --auto` in old git versions. */
-const AUTO_MAINTENANCE = /run_command:.*(maintenance run|gc) --auto/;
+const BUN_COMPAT = pathToFileURL(
+	path.join(REPO_ROOT, 'src/utils/bun-compat.ts'),
+).href;
+const AUTO_MAINTENANCE = /run_command:.*maintenance run --auto/;
 const COMMIT = [
 	...['-c', 'user.name=T', '-c', 'user.email=t@example.com'],
 	// Keeps the maintenance of the control run in the foreground.
@@ -25,65 +30,92 @@ const COMMIT = [
 const READ = ['config', '--get', 'maintenance.auto'];
 
 let repo: string;
-let bounded: {
-	cwd: string;
-	timeout: number;
-	stdio: ['ignore', 'pipe', 'pipe'];
-	encoding: 'utf8';
-	windowsHide: true;
-	maxBuffer: number;
-};
+/** No git config but that of the fixture, and none of `.env.test`. */
+let cleanEnv: NodeJS.ProcessEnv;
 
 beforeEach(() => {
 	repo = canonicalMkdtemp('git-maintenance-off-');
-	bounded = {
-		cwd: repo,
-		timeout: 10_000,
-		stdio: ['ignore', 'pipe', 'pipe'],
-		encoding: 'utf8',
-		windowsHide: true,
-		maxBuffer: 256 * 1024,
+	cleanEnv = {
+		...envWithoutGitRedirects(),
+		// Never created: git treats a missing global config file as empty.
+		GIT_CONFIG_GLOBAL: path.join(repo, 'absent.gitconfig'),
+		GIT_CONFIG_NOSYSTEM: '1',
+		GIT_TRACE: '1',
 	};
-	execFileSync('git', ['init'], bounded);
+	execFileSync('git', ['init'], bounded());
 });
 
 afterEach(() => {
 	safeRmRecursive(repo);
 });
 
-function commitTrace(env: NodeJS.ProcessEnv): string {
-	const result = spawnSync('git', COMMIT, {
-		...bounded,
-		env: { ...env, GIT_TRACE: '1' },
+function bounded() {
+	return {
+		cwd: repo,
+		env: cleanEnv,
+		timeout: 10_000,
+		stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'],
+		encoding: 'utf8' as const,
+		windowsHide: true,
+		maxBuffer: 256 * 1024,
+	};
+}
+
+/**
+ * Evaluate `expression` in a Bun process that starts like `bun test`: in the
+ * repository root with NODE_ENV=test. `git` holds the options for a spawn in
+ * the fixture without `env`.
+ */
+function inTestProcess(
+	expression: string,
+	callerEnv: Record<string, string> = {},
+) {
+	const { env: _, ...git } = bounded();
+	const script = `
+const { spawnSync, execFileSync, execSync } = require('node:child_process');
+const { bunSpawnSync } = await import(${JSON.stringify(BUN_COMPAT)});
+const git = ${JSON.stringify(git)};
+console.log(JSON.stringify(${expression}));`;
+	const result = spawnSync(process.execPath, ['-e', script], {
+		...bounded(),
+		cwd: REPO_ROOT,
+		env: { ...cleanEnv, NODE_ENV: 'test', ...callerEnv },
+		timeout: 30_000,
 	});
 	expect(result.status, result.stderr).toBe(0);
-	return result.stderr;
+	return JSON.parse(result.stdout);
 }
 
 describe('.env.test turns git auto-maintenance off', () => {
+	test('bun test loads it, or keeps the config of the caller', () => {
+		expect(process.env.GIT_CONFIG_COUNT).toBeDefined();
+	});
+
 	test('a commit starts no auto-maintenance, but does without the setting', () => {
-		expect(commitTrace(process.env)).not.toMatch(AUTO_MAINTENANCE);
-		expect(commitTrace(envWithoutGitRedirects())).toMatch(AUTO_MAINTENANCE);
+		const commit = inTestProcess(
+			`spawnSync('git', ${JSON.stringify(COMMIT)}, git)`,
+		);
+		expect(commit.status, commit.stderr).toBe(0);
+		expect(commit.stderr).toContain('commit --allow-empty');
+		expect(commit.stderr).not.toMatch(AUTO_MAINTENANCE);
+
+		const control = spawnSync('git', COMMIT, bounded());
+		expect(control.status, control.stderr).toBe(0);
+		expect(control.stderr).toMatch(AUTO_MAINTENANCE);
 	});
 
 	test('spawns without an env option get it, and it wins over the fixture config', () => {
-		execFileSync('git', ['config', 'maintenance.auto', 'true'], bounded);
-		const seen = {
-			spawnSync: spawnSync('git', READ, bounded).stdout,
-			execFileSync: execFileSync('git', READ, bounded),
-			execSync: execSync(`git ${READ.join(' ')}`, bounded),
-			bunSpawnSync: bunSpawnSync(['git', ...READ], {
-				cwd: repo,
-				stdin: 'ignore',
-				stdout: 'pipe',
-				stderr: 'pipe',
-				timeout: 10_000,
-			}).stdout.toString(),
-		};
+		execFileSync('git', ['config', 'maintenance.auto', 'true'], bounded());
+		const read = JSON.stringify(READ);
 		expect(
-			Object.fromEntries(
-				Object.entries(seen).map(([api, value]) => [api, value.trim()]),
-			),
+			inTestProcess(`{
+	spawnSync: spawnSync('git', ${read}, git).stdout.trim(),
+	execFileSync: execFileSync('git', ${read}, git).trim(),
+	execSync: execSync('git ${READ.join(' ')}', git).trim(),
+	bunSpawnSync: bunSpawnSync(['git', ...${read}], {
+		cwd: git.cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: git.timeout,
+	}).stdout.toString().trim(),
+}`),
 		).toEqual({
 			spawnSync: 'false',
 			execFileSync: 'false',
@@ -98,24 +130,11 @@ describe('.env.test turns git auto-maintenance off', () => {
 			GIT_CONFIG_KEY_0: 'user.name',
 			GIT_CONFIG_VALUE_0: 'Caller',
 		};
-		// Bun loads `.env.test` here for the same reason as in `bun test`.
-		const child = (initial: Record<string, string>) => {
-			const result = spawnSync(
-				process.execPath,
-				[
-					'-e',
-					'console.log(JSON.stringify(Object.fromEntries(Object.entries(process.env).filter(([k]) => /^GIT_CONFIG_(COUNT|KEY|VALUE)/.test(k)))))',
-				],
-				{
-					...bounded,
-					cwd: REPO_ROOT,
-					env: { ...envWithoutGitRedirects(), NODE_ENV: 'test', ...initial },
-				},
-			);
-			expect(result.status, result.stderr).toBe(0);
-			return JSON.parse(result.stdout);
-		};
-		expect(child({})).toMatchObject({ GIT_CONFIG_KEY_0: 'maintenance.auto' });
-		expect(child(caller)).toEqual(caller);
+		const gitConfig =
+			'Object.fromEntries(Object.entries(process.env).filter(([k]) => /^GIT_CONFIG_(COUNT|KEY|VALUE)/.test(k)))';
+		expect(inTestProcess(gitConfig)).toMatchObject({
+			GIT_CONFIG_KEY_0: 'maintenance.auto',
+		});
+		expect(inTestProcess(gitConfig, caller)).toEqual(caller);
 	});
 });
