@@ -390,6 +390,11 @@ describe('evaluation model dispatcher — same-model quota retry (#1896)', () =>
 			expect(result.status).toBe('error');
 			expect(fake.modelsRequested()).toHaveLength(1);
 			expect(fake.deleteCalls()).toBe(1);
+			if (errorMessage.includes('daily free allocation')) {
+				expect(result.error).toContain(
+					'retried the same model 0 time(s) — not substituted',
+				);
+			}
 		});
 	}
 

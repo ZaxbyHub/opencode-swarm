@@ -255,6 +255,14 @@ describe('primary-session model fallback (#2989)', () => {
 				const plugin = await bootPlugin();
 				await chat(plugin, SESSION);
 				await emitError(plugin, SESSION, { name, data: { message } });
+				if (reason === 'unavailable') {
+					const advisories =
+						swarmState.agentSessions.get(SESSION)?.pendingAdvisoryMessages ??
+						[];
+					expect(advisories).toContain(
+						'MODEL FALLBACK: [primary-model-fallback:architect] switching architect from configured primary github-copilot/claude-sonnet-5 to prov/fb1 after a provider model-unavailable error; the next message uses the fallback.',
+					);
+				}
 				const output = await chat(plugin, SESSION);
 				expect(output.message.model).toEqual({
 					providerID: 'prov',
