@@ -29,6 +29,7 @@ import {
 	updateTaskStatus,
 } from '../../../src/plan/manager.js';
 import { executeSavePlan } from '../../../src/tools/save-plan.js';
+import { withFrozenClock } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 let tempDir: string;
@@ -302,10 +303,15 @@ describe('consumer convergence for legacy stuck-cursor plans (C5)', () => {
 	});
 
 	test('the CURRENT task marker lands on the active phase task', () => {
-		const markdown = derivePlanMarkdown(legacyStuckPlan());
+		// This stamp puts "2.1" in the header (22.165Z), so a match on any line
+		// with that text finds the header and not the task.
+		const markdown = withFrozenClock(
+			() => derivePlanMarkdown(legacyStuckPlan()),
+			{ isoNow: '2026-12-24T06:41:22.165Z' },
+		);
 		const twoOneLine = markdown
 			.split('\n')
-			.find((line) => line.includes('2.1'));
+			.find((line) => line.startsWith('- [ ] 2.1:'));
 		expect(twoOneLine).toBeDefined();
 		expect(twoOneLine!).toContain('← CURRENT');
 	});

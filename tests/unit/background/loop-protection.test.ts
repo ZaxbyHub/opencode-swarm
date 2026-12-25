@@ -3,6 +3,7 @@ import {
 	LoopProtection,
 	type LoopProtectionConfig,
 } from '../../../src/background/circuit-breaker';
+import { withFrozenClock } from '../../helpers/test-clock.js';
 
 describe('LoopProtection', () => {
 	const defaultConfig: LoopProtectionConfig = {
@@ -108,48 +109,54 @@ describe('LoopProtection', () => {
 	});
 
 	describe('time window', () => {
-		test('should reset after time window expires', async () => {
+		const START = 1_000_000;
+		const WINDOW_MS = 50;
+		// A 60 ms sleep can read as 47 ms on a Windows clock with a 15.6 ms step,
+		// so the tests set the elapsed time and do not wait for it.
+		const at = <T>(elapsedMs: number, fn: () => T): T =>
+			withFrozenClock(fn, { fixedNow: START + elapsedMs });
+
+		test('should reset after time window expires', () => {
 			const lp = new LoopProtection({
 				...defaultConfig,
-				timeWindowMs: 50,
+				timeWindowMs: WINDOW_MS,
 			});
 
-			// Use up iterations (5 attempts = count 5, which equals max)
-			for (let i = 0; i < 5; i++) {
+			at(0, () => {
+				// Use up iterations (5 attempts = count 5, which equals max)
+				for (let i = 0; i < 5; i++) {
+					lp.recordAttempt();
+				}
+
+				// At exactly max, canProceed returns true
+				expect(lp.canProceed()).toBe(true);
+
+				// 6th attempt exceeds limit
 				lp.recordAttempt();
-			}
+			});
 
-			// At exactly max, canProceed returns true
-			expect(lp.canProceed()).toBe(true);
-
-			// 6th attempt exceeds limit
-			lp.recordAttempt();
-
-			// Now should be blocked
-			expect(lp.canProceed()).toBe(false);
-
-			// Wait for time window to expire
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			// Blocked up to and including the last instant of the window
+			expect(at(WINDOW_MS, () => lp.canProceed())).toBe(false);
 
 			// Should be reset
-			expect(lp.canProceed()).toBe(true);
-			expect(lp.getIterationCount()).toBe(0);
+			expect(at(WINDOW_MS + 1, () => lp.canProceed())).toBe(true);
+			expect(at(WINDOW_MS + 1, () => lp.getIterationCount())).toBe(0);
 		});
 
-		test('should reset count after time window expires', async () => {
+		test('should reset count after time window expires', () => {
 			const lp = new LoopProtection({
 				...defaultConfig,
-				timeWindowMs: 50,
+				timeWindowMs: WINDOW_MS,
 			});
 
-			lp.recordAttempt();
+			at(0, () => lp.recordAttempt());
+			at(WINDOW_MS, () => lp.recordAttempt());
+			expect(at(WINDOW_MS, () => lp.getIterationCount())).toBe(2);
 
-			await new Promise((resolve) => setTimeout(resolve, 60));
+			at(WINDOW_MS + 1, () => lp.recordAttempt());
 
-			lp.recordAttempt();
-
-			// Should be 1, not 2 (count reset)
-			expect(lp.getIterationCount()).toBe(1);
+			// Should be 1, not 3 (count reset)
+			expect(at(WINDOW_MS + 1, () => lp.getIterationCount())).toBe(1);
 		});
 	});
 
