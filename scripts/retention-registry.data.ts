@@ -3468,20 +3468,20 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		pathGrammar: '.swarm/cache/test-history.jsonl',
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/test-impact/history-store.ts'],
-		writerCitations: ['src/test-impact/history-store.ts:194 batchAppendTestRuns / :316 appendTestRun — locked read-prune-write pass; the GLOBAL caps run in the same pass on EVERY append (:62-79)'],
-		readerCitations: ['src/test-impact/history-store.ts:560 getTestHistory / :582 getAllHistory — full-file, sync'],
-		schemaVersion: 'run record schema (bounded fields :20-22)',
+		writerCitations: ['src/test-impact/history-store.ts:202 batchAppendTestRuns / :314 appendTestRun — locked read-prune-write pass; the GLOBAL caps run in the same pass on EVERY append (:70-101)'],
+		readerCitations: ['src/test-impact/history-store.ts:664 getTestHistory / :686 getAllHistory — full-file, sync'],
+		schemaVersion: 'run record schema (bounded fields :27-29)',
 		stateClass: 'operational',
 		privacyClass: 'metadata',
 		writeLimits: {
-			bound: 'MAX_HISTORY_PER_TEST 20 FIFO per (file,test) key (:19); GLOBAL MAX_TEST_HISTORY_ENTRIES 5000 entries + MAX_TEST_HISTORY_KEYS 1000 keys enforced in the read-prune-write pass on EVERY append (:36,:44,:62-79); bounded error/stack/changed-files fields',
+			bound: 'MAX_HISTORY_PER_TEST 20 FIFO per (file,test) key (:26); GLOBAL MAX_TEST_HISTORY_ENTRIES 5000 entries + MAX_TEST_HISTORY_KEYS 1000 keys enforced in the read-prune-write pass on EVERY append (:44,:52,:70-101); bounded error/stack/changed-files fields',
 			scope: 'per-key',
 			keyspaceBound:
-				'FINITE BY GLOBAL CAP, not by the key domain: MAX_TEST_HISTORY_KEYS 1000 caps the number of distinct (file,test) keys and MAX_TEST_HISTORY_ENTRIES 5000 caps total records — both enforced in the same read-prune-write pass on EVERY append (src/test-impact/history-store.ts:44,62-79,194), evicting least-recently-active keys outright once the caps bind. This closes the #2038-class keyspace gap this row recorded under #2309.',
-			citation: 'src/test-impact/history-store.ts:19-25,62-79',
+				'FINITE BY GLOBAL CAP, not by the key domain: MAX_TEST_HISTORY_KEYS 1000 caps the number of distinct (file,test) keys and MAX_TEST_HISTORY_ENTRIES 5000 caps total records — both enforced in the same read-prune-write pass on EVERY append (src/test-impact/history-store.ts:52,70-101,202), evicting least-recently-active keys outright once the caps bind. This closes the #2038-class keyspace gap this row recorded under #2309.',
+			citation: 'src/test-impact/history-store.ts:26-34,70-101',
 		},
-		readBound: { pattern: 'full-file', bound: 'full-file reads bounded transitively by the GLOBAL 5000-entry cap enforced on every append', sync: true, citation: 'src/test-impact/history-store.ts:526,560' },
-		lockModel: 'mkdir-based write lock with 60 s stale recovery (:449-524)',
+		readBound: { pattern: 'full-file', bound: 'full-file reads bounded transitively by the GLOBAL 5000-entry cap enforced on every append', sync: true, citation: 'src/test-impact/history-store.ts:630,664' },
+		lockModel: 'mkdir-based write lock with 60 s stale recovery (:548-628)',
 		crashBehavior: 'atomic temp+rename rewrite',
 		closePolicy: 'untouched (cache/)',
 		resetPolicy: 'not reset',
@@ -3491,7 +3491,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'not-a-defect',
 			proof:
-				'The #2483 §2 caps close the #2038-class gap this row recorded under #2309: MAX_TEST_HISTORY_ENTRIES 5000 global entries + MAX_TEST_HISTORY_KEYS 1000 global keys are enforced in the read-prune-write pass on EVERY append (src/test-impact/history-store.ts:36,44,62-79,194), so renamed/deleted-test keys are dropped once the global caps bind; the per-key FIFO 20 (:19) remains the inner bound.',
+				'The #2483 §2 caps close the #2038-class gap this row recorded under #2309: MAX_TEST_HISTORY_ENTRIES 5000 global entries + MAX_TEST_HISTORY_KEYS 1000 global keys are enforced in the read-prune-write pass on EVERY append (src/test-impact/history-store.ts:44,52,70-101,202), so renamed/deleted-test keys are dropped once the global caps bind; the per-key FIFO 20 (:26) remains the inner bound.',
 		},
 	},
 	{

@@ -13,6 +13,7 @@ import {
 	closeSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	rmSync,
 	writeFileSync,
 } from 'node:fs';
@@ -22,6 +23,7 @@ import {
 	archiveSqliteSnapshot,
 } from '../../../src/commands/archive-sqlite.js';
 import { loadDatabaseCtor } from '../../../src/db/sqlite-loader.js';
+import { _internals as atomicInternals } from '../../../src/utils/atomic-write.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 let testDir: string;
@@ -292,6 +294,55 @@ describe('archiveSqliteSnapshot — publish failure cleans temp', () => {
 		expect(existsSync(path.join(destDir, 'swarm.db'))).toBe(false);
 
 		archiveInternals.renameSync = realRename;
+	});
+});
+
+// `rmSync` with `maxRetries` made one attempt under Bun, so a scanner that held
+// the temp file for a moment left it behind.
+describe('archiveSqliteSnapshot — temp removal waits out a short lock', () => {
+	const realRename = archiveInternals.renameSync;
+	const realUnlink = atomicInternals.unlinkSync;
+
+	afterEach(() => {
+		archiveInternals.renameSync = realRename;
+		atomicInternals.unlinkSync = realUnlink;
+	});
+
+	async function publishFailureWithLockedTemp(lockedAttempts: number) {
+		archiveInternals.renameSync = () => {
+			throw new Error('simulated publish failure');
+		};
+		let attempts = 0;
+		atomicInternals.unlinkSync = (target) => {
+			attempts += 1;
+			if (attempts <= lockedAttempts) {
+				throw Object.assign(new Error('EBUSY: injected, unlink'), {
+					code: 'EBUSY',
+				});
+			}
+			realUnlink(target);
+		};
+		const result = await archiveSqliteSnapshot({
+			sourcePath: createWalSource('swarm.db', 1),
+			destDir,
+			destName: 'swarm.db',
+		});
+		// The publish failure is reported, never the removal failure.
+		expect(result.reason_code).toBe('publish_failed');
+		expect(result.detail).toBe('simulated publish failure');
+		return attempts;
+	}
+
+	it('removes the temp once the lock is released', async () => {
+		expect(await publishFailureWithLockedTemp(2)).toBe(3);
+		expect(readdirSync(destDir)).toEqual([]);
+	});
+
+	it('gives up after a bounded number of attempts and keeps the temp', async () => {
+		expect(await publishFailureWithLockedTemp(Number.POSITIVE_INFINITY)).toBe(
+			6,
+		);
+		expect(readdirSync(destDir)).toHaveLength(1);
 	});
 });
 

@@ -1,7 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateProjectRoot } from '../evidence/manager.js';
 import { resolveRetentionCap } from '../retention/caps.js';
+import { advisoryWarn } from '../services/warning-buffer.js';
+import {
+	renameSyncWithRetry,
+	unlinkSyncWithRetry,
+} from '../utils/atomic-write.js';
 
 export type TestRunResult = 'pass' | 'fail' | 'skip';
 
@@ -24,6 +30,8 @@ const MAX_CHANGED_FILES = 50;
 const HISTORY_WRITE_LOCK_TIMEOUT_MS = 5_000;
 const HISTORY_WRITE_LOCK_STALE_MS = 60_000;
 const HISTORY_WRITE_LOCK_BACKOFF_MS = 10;
+/** Same limit as the residue scan: far longer than any live write. */
+const HISTORY_TEMP_ABANDONED_MS = 30 * 60_000;
 
 /**
  * Global cap on TOTAL entries in `.swarm/cache/test-history.jsonl` (issue
@@ -294,18 +302,8 @@ export function batchAppendTestRuns(
 		try {
 			const lines = cappedRecords.map((rec) => JSON.stringify(rec));
 			const content = `${lines.join('\n')}\n`;
-			const tempPath = `${historyPath}.tmp`;
-			fs.writeFileSync(tempPath, content, 'utf-8');
-			fs.renameSync(tempPath, historyPath);
+			publishHistory(historyPath, content);
 		} catch (err) {
-			try {
-				const tempPath = `${historyPath}.tmp`;
-				if (fs.existsSync(tempPath)) {
-					fs.unlinkSync(tempPath);
-				}
-			} catch {
-				// Ignore cleanup failure
-			}
 			throw new Error(
 				`Failed to write test history: ${err instanceof Error ? err.message : String(err)}`,
 			);
@@ -426,19 +424,8 @@ export function appendTestRun(
 		try {
 			const lines = cappedRecords.map((rec) => JSON.stringify(rec));
 			const content = `${lines.join('\n')}\n`;
-			const tempPath = `${historyPath}.tmp`;
-			fs.writeFileSync(tempPath, content, 'utf-8');
-			fs.renameSync(tempPath, historyPath);
+			publishHistory(historyPath, content);
 		} catch (err) {
-			// Clean up temp file if rename failed
-			try {
-				const tempPath = `${historyPath}.tmp`;
-				if (fs.existsSync(tempPath)) {
-					fs.unlinkSync(tempPath);
-				}
-			} catch {
-				// Ignore cleanup failure
-			}
 			throw new Error(
 				`Failed to write test history: ${err instanceof Error ? err.message : String(err)}`,
 			);
@@ -446,9 +433,122 @@ export function appendTestRun(
 	});
 }
 
+/**
+ * Replace the history file through a temp file. The temp name is unique: a
+ * writer that lost its stale lock must not publish the new owner's half-written
+ * temp file.
+ */
+function publishHistory(historyPath: string, content: string): void {
+	removeAbandonedTemps(historyPath);
+	const token = randomBytes(6).toString('hex');
+	const tempPath = `${historyPath}.tmp.${process.pid}.${token}`;
+	try {
+		fs.writeFileSync(tempPath, content, 'utf-8');
+		renameSyncWithRetry(tempPath, historyPath);
+	} catch (error) {
+		try {
+			unlinkSyncWithRetry(tempPath);
+		} catch {
+			// Never created, or still locked: a later write removes it when it is old.
+		}
+		throw error;
+	}
+}
+
+/** Remove temp files that a crashed writer left, the old fixed name included. */
+function removeAbandonedTemps(historyPath: string): void {
+	const dir = path.dirname(historyPath);
+	const prefix = `${path.basename(historyPath)}.tmp`;
+	try {
+		for (const name of fs.readdirSync(dir)) {
+			if (!name.startsWith(prefix)) continue;
+			if (!/^(\.\d+\.[0-9a-f]{12})?$/.test(name.slice(prefix.length))) continue;
+			const target = path.join(dir, name);
+			try {
+				const age = Date.now() - fs.lstatSync(target).mtimeMs;
+				if (age >= HISTORY_TEMP_ABANDONED_MS) fs.unlinkSync(target);
+			} catch {
+				// Locked or already gone; the next write tries again.
+			}
+		}
+	} catch {
+		// Cleanup never blocks a write.
+	}
+}
+
+/** Consecutive Windows denials (about 250 ms) tolerated with no lock visible. */
+const HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS = 25;
+
+function sleepSync(ms: number): void {
+	const until = Date.now() + ms;
+	while (Date.now() < until) {
+		// Intentional short, bounded busy wait for synchronous lock retries.
+	}
+}
+
+/**
+ * Under Bun on Windows, deleting a folder that another process has open gives
+ * EFAULT when that handle allows no sharing, and EBUSY otherwise. Bun also
+ * gives EFAULT for an invalid name; that error is reported after the waits.
+ */
+const HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES = new Set([
+	'EBUSY',
+	'EPERM',
+	'EFAULT',
+	'ENOTEMPTY',
+]);
+
+/** Waits between release attempts on Windows: 385 ms in total. */
+const HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS = [10, 25, 50, 100, 200] as const;
+
+/**
+ * Release the lock. An outside handle (scanner, indexer) can make the removal
+ * fail on Windows, and a lock that stays blocks every writer until it is stale,
+ * so the removal is retried. The write has already succeeded or failed by now:
+ * this function never throws, it reports a lock that it cannot remove.
+ *
+ * A writer that held the lock past the stale limit may have lost it to another
+ * writer. Only a stale lock can be replaced, so the replacement is newer by at
+ * least that limit; half of it leaves room for coarse file timestamps.
+ */
+function releaseHistoryWriteLock(
+	lockPath: string,
+	acquiredMtimeMs: number | undefined,
+): void {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			if (
+				acquiredMtimeMs !== undefined &&
+				fs.lstatSync(lockPath).mtimeMs - acquiredMtimeMs >
+					HISTORY_WRITE_LOCK_STALE_MS / 2
+			) {
+				return;
+			}
+			fs.rmSync(lockPath, { recursive: true, force: true });
+			return;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException)?.code;
+			if (code === 'ENOENT') return;
+			const delay = HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS[attempt];
+			if (
+				process.platform !== 'win32' ||
+				!HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES.has(code ?? '') ||
+				delay === undefined
+			) {
+				advisoryWarn(
+					`[test-history] could not release the write lock; test history may miss records until it is removed (tried again when it is ${HISTORY_WRITE_LOCK_STALE_MS / 1000} s old): ${error instanceof Error ? error.message : String(error)}`,
+				);
+				return;
+			}
+			sleepSync(delay);
+		}
+	}
+}
+
 function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 	const lockPath = `${historyPath}.write-lock`;
 	const deadline = Date.now() + HISTORY_WRITE_LOCK_TIMEOUT_MS;
+	let unseenDenials = 0;
 
 	while (true) {
 		try {
@@ -459,32 +559,41 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 				error instanceof Error && 'code' in error
 					? (error as NodeJS.ErrnoException).code
 					: undefined;
-			// Windows may report EPERM during lock directory turnover. Require
-			// a real directory at this path; never infer contention from EPERM alone.
+			const message = error instanceof Error ? error.message : String(error);
+			// Windows may report EPERM or EBUSY during lock directory turnover. A
+			// real directory at this path confirms contention. If it is already gone,
+			// the error looks like a real permission error: retry that only briefly.
 			let windowsLock: fs.Stats | undefined;
-			if (code === 'EPERM' && process.platform === 'win32') {
+			let unseen = false;
+			if (
+				(code === 'EPERM' || code === 'EBUSY') &&
+				process.platform === 'win32'
+			) {
 				try {
 					windowsLock = fs.lstatSync(lockPath);
 				} catch {
-					// If we cannot confirm contention, surface the original mkdir failure.
+					unseen = true;
 				}
 			}
-			if (code !== 'EEXIST' && !windowsLock?.isDirectory()) {
-				throw new Error(
-					`Failed to acquire test history lock: ${error instanceof Error ? error.message : String(error)}`,
-				);
+			unseenDenials = unseen ? unseenDenials + 1 : 0;
+			const contended =
+				code === 'EEXIST' ||
+				windowsLock?.isDirectory() ||
+				(unseen && unseenDenials <= HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS);
+			if (!contended) {
+				throw new Error(`Failed to acquire test history lock: ${message}`);
 			}
 
 			if (Date.now() >= deadline) {
 				throw new Error(
-					`Timed out waiting for test history lock: ${historyPath}`,
+					`Timed out waiting for test history lock: ${historyPath}${code === 'EEXIST' ? '' : ` (last error: ${message})`}`,
 				);
 			}
 
 			try {
 				const lockStat = windowsLock ?? fs.statSync(lockPath);
 				if (Date.now() - lockStat.mtimeMs >= HISTORY_WRITE_LOCK_STALE_MS) {
-					// The EPERM probe may describe a previous owner. Recheck before reaping.
+					// The probe may describe a previous owner. Recheck before reaping.
 					if (windowsLock) {
 						const current = fs.lstatSync(lockPath);
 						if (!current.isDirectory() || current.mtimeMs !== lockStat.mtimeMs)
@@ -505,21 +614,16 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 		}
 	}
 
+	let acquiredMtimeMs: number | undefined;
+	try {
+		acquiredMtimeMs = fs.lstatSync(lockPath).mtimeMs;
+	} catch {
+		// Without a timestamp the release skips the ownership check.
+	}
 	try {
 		return fn();
 	} finally {
-		try {
-			fs.rmSync(lockPath, { recursive: true, force: true });
-		} catch {
-			// Best-effort cleanup. Stale lock handling retries acquisition on next write.
-		}
-	}
-
-	function sleepSync(ms: number): void {
-		const until = Date.now() + ms;
-		while (Date.now() < until) {
-			// Intentional short, bounded busy wait for synchronous lock retries.
-		}
+		releaseHistoryWriteLock(lockPath, acquiredMtimeMs);
 	}
 }
 

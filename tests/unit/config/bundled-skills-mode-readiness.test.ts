@@ -181,6 +181,10 @@ describe('ensureBundledWorkflowReady (destination verification)', () => {
 			1,
 		);
 		const elapsed = performance.now() - startedAt;
+		// The budget abandons the wait, not the copy. Join the copy before the
+		// teardown deletes the trees it still writes to (EBUSY on Windows).
+		await syncBundledProjectSkillsIfMissingAsync(root, pkgRoot, true);
+		expect(_test_exports.materializationOutcomeFor(root)).toBe('materialized');
 		expect(readiness.status).toBe('timeout');
 		expect(elapsed).toBeLessThanOrEqual(5_000);
 	}, 60_000);

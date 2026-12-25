@@ -332,7 +332,8 @@
  *         its argument before returning, so it is not a single-`return`
  *         producer. Only single-`return` helpers are folded, on purpose: a
  *         multi-statement body can return different paths on different
- *         branches, and picking one would be a guess.
+ *         branches, and picking one would be a guess. (No live instance now:
+ *         that file renames through renameSyncWithRetry.)
  *       * a path whose directory is a runtime tool ARGUMENT with a default
  *         applied at call time — `outputDir` in src/tools/sbom-generate.ts:306,
  *         whose default is the module constant `.swarm/evidence/sbom` but whose
@@ -3262,18 +3263,6 @@ export const EVIDENCE_WRITE_BLIND_SPOTS: readonly EvidenceWriteBlindSpot[] = [
 			'-> .swarm/background-delegation-fallback/<digest>.json. The file is a ' +
 			'candidate only because it imports ../evidence/lock.js, which the ' +
 			'deliberately generous mentionsEvidencePath() filter also matches.',
-	},
-	{
-		file: 'src/test-impact/history-store.ts',
-		rule: 'R',
-		target: 'historyPath',
-		status: 'not-an-evidence-artifact',
-		reason:
-			'getHistoryPath() returns .swarm/cache/test-history.jsonl. It is a ' +
-			'multi-statement function (it validates workingDir first), so it is not a ' +
-			'single-return path producer and folds to null. No cached reader consumes ' +
-			'that file; the candidate filter matched only the ../evidence/manager.js ' +
-			'import.',
 	},
 	{
 		file: 'src/review/evidence.ts',
