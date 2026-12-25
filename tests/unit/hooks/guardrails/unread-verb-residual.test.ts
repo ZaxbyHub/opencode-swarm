@@ -177,6 +177,19 @@ const BLOCK_SPELLINGS: ReadonlyArray<{
 		id: 'source-printf-fmt',
 		command: "source <(printf %s 'cmd //c mklink /J lnk ../x')",
 	},
+	{
+		id: 'second-segment-wrapper',
+		command: `echo hi; bash -c 'cmd /c if exist x "rd /s /q ../x"'`,
+	},
+	{ id: 'leading-expansion', command: 'cmd //c ${x}mklink /J lnk ../x' },
+	{
+		id: 'source-echo-n',
+		command: 'source <(echo -n "cmd //c mklink /J lnk ../x")',
+	},
+	{
+		id: 'if-nested-launcher',
+		command: 'cmd /c if exist x "cmd //c rd /s /q ../x"',
+	},
 ];
 
 describe('#4072/#4077/#4082 residual unread verbs are blocked by the gate', () => {

@@ -5498,6 +5498,7 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 			// the condition itself may be quoted (`if "a"=="b" "rd ..."`).
 			for (const m of rest.matchAll(/["']([^"']+)["']/g)) {
 				if (
+					dcPayloadRunsDestructiveVerb(m[1] ?? '') ||
 					dcIsDestructiveVerbWord(
 						m[1]?.trim().split(/\s+/)[0]?.replace(/\^/g, ''),
 					)
@@ -5513,7 +5514,7 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 	const vi = dcVerbWordIndex(words);
 	const verb = words[vi] ?? '';
 	if (
-		/^[A-Za-z][A-Za-z0-9_-]*(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*(?:(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*)*$/.test(
+		/^(?:[A-Za-z][A-Za-z0-9_-]*)?(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*(?:(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*)*$/.test(
 			verb,
 		) &&
 		// The expanded word must still be a destructive verb name:
@@ -5564,15 +5565,22 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 		// quoted string, when present; otherwise the body itself. A
 		// destructive-looking word that is only an echo argument (e.g.
 		// `echo "cmd //c echo mklink"`) is not the payload verb.
-		const quoted = /^(?:echo|printf)\s+(?:%[^\s]*\s+)?["']([^"']+)["']/i.exec(
-			body.trim(),
-		)?.[1];
-		const unquoted = /^(?:echo|printf)\s+(?:%[^\s]*\s+)?(\S[\s\S]*)$/i.exec(
-			body.trim(),
-		)?.[1];
+		const quoted =
+			/^(?:echo|printf)\s+(?:-[ne]+\s+)?(?:%[^\s]*\s+)?["']([^"']+)["']/i.exec(
+				body.trim(),
+			)?.[1];
+		const unquoted =
+			/^(?:echo|printf)\s+(?:-[ne]+\s+)?(?:%[^\s]*\s+)?(\S[\s\S]*)$/i.exec(
+				body.trim(),
+			)?.[1];
 		const executed =
 			quoted !== undefined ? quoted : (unquoted ?? body).replace(/\\n$/, '');
-		if (dcPayloadRunsDestructiveVerb(executed)) {
+		if (
+			dcPayloadRunsDestructiveVerb(executed) ||
+			// Non-echo bodies: the body itself may be an unread spelling
+			// (`source <(bash -c 'rm -rf ../x')`).
+			(executed === body && dcUnreadVerbSpelling(body) !== null)
+		) {
 			return 'BLOCKED: `source` process-substitution payload runs a destructive verb (unread verb spelling; #4082) — denying for safety';
 		}
 	}
@@ -5655,6 +5663,16 @@ export function dcCollectSegmentOccurrences(
 	);
 	for (const bounded of perSegmentBounded) {
 		if (bounded.depthExceeded) return fail('segment', bounded);
+	}
+	// Per-segment unwrap products too: a wrapper in a non-first segment
+	// (`echo hi; bash -c '...'`) is only unwrapped here.
+	for (const bounded of perSegmentBounded) {
+		for (const seg of dcSplitSegments(bounded.command)) {
+			const unread = dcUnreadVerbSpelling(seg);
+			if (unread !== null) {
+				return fail('segment', { shCWithdrawal: false }, unread);
+			}
+		}
 	}
 	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
 	const seen = new Set<string>();
