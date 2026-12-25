@@ -40,7 +40,6 @@ import {
 	existsSync,
 	readdirSync,
 	readFileSync,
-	renameSync,
 	unlinkSync,
 } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
@@ -50,6 +49,7 @@ import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
 } from '../knowledge/family-migration-shared.js';
+import { renameSyncWithRetry } from '../utils/atomic-write.js';
 import { warn } from '../utils/logger.js';
 import {
 	assertLockHeld,
@@ -503,13 +503,13 @@ async function mergeStagedSqlite(
 	if (!existsSync(destDbPath)) {
 		// Empty destination — atomic rename. Synchronous, so that no other work
 		// runs between the test above and the last file.
-		renameSync(stagedPath, destDbPath);
+		renameSyncWithRetry(stagedPath, destDbPath);
 		// Move sidecars too.
 		for (const suffix of ['-wal', '-shm']) {
 			const stagedSidecar = `${stagedPath}${suffix}`;
 			if (existsSync(stagedSidecar)) {
 				try {
-					renameSync(stagedSidecar, `${destDbPath}${suffix}`);
+					renameSyncWithRetry(stagedSidecar, `${destDbPath}${suffix}`);
 				} catch {
 					/* best-effort */
 				}
