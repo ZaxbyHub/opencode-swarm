@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { symbols } from '../../../src/tools/symbols';
+import { canCreateFileSymlink } from '../../helpers/file-symlink-capability';
 
 // Helper to parse JSON result
 function parseResult(result: string): any {
@@ -309,19 +310,8 @@ __all__ = ['public_function', 'PublicClass']`,
 		// Note: Symlink creation may be restricted on Windows (requires admin/developer mode)
 		// These tests verify the tool's behavior IF symlinks can be created
 
-		const canCreateSymlinks = (() => {
-			try {
-				const testLink = path.join(workspaceDir, '.symlink_test');
-				const testTarget = path.join(workspaceDir, '.symlink_target');
-				fs.writeFileSync(testTarget, 'test');
-				fs.symlinkSync(testTarget, testLink);
-				fs.unlinkSync(testLink);
-				fs.unlinkSync(testTarget);
-				return true;
-			} catch {
-				return false;
-			}
-		})();
+		// Collection runs before beforeAll creates workspaceDir.
+		const canCreateSymlinks = canCreateFileSymlink();
 
 		it.skipIf(!canCreateSymlinks)(
 			'should prevent symlink escape to parent directory',

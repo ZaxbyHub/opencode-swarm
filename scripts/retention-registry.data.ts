@@ -3481,7 +3481,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			citation: 'src/test-impact/history-store.ts:26-34,70-101',
 		},
 		readBound: { pattern: 'full-file', bound: 'full-file reads bounded transitively by the GLOBAL 5000-entry cap enforced on every append', sync: true, citation: 'src/test-impact/history-store.ts:630,664' },
-		lockModel: 'mkdir-based write lock with 60 s stale recovery (:569-628)',
+		lockModel: 'mkdir-based write lock with 60 s stale recovery (:548-628)',
 		crashBehavior: 'atomic temp+rename rewrite',
 		closePolicy: 'untouched (cache/)',
 		resetPolicy: 'not reset',

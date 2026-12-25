@@ -479,27 +479,6 @@ function removeAbandonedTemps(historyPath: string): void {
 /** Consecutive Windows denials (about 250 ms) tolerated with no lock visible. */
 const HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS = 25;
 
-/**
- * Classify a failed lock `mkdir`. While Windows deletes a lock directory,
- * `mkdir` on the same path fails with EPERM (or EBUSY) instead of EEXIST, and
- * the directory is often gone again before it can be inspected. That case looks
- * the same as a real permission error, so the caller retries it only briefly.
- */
-function classifyLockFailure(
-	code: string | undefined,
-	lockPath: string,
-): 'held' | 'unseen' | 'fatal' {
-	if (code === 'EEXIST') return 'held';
-	if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) {
-		return 'fatal';
-	}
-	try {
-		return fs.lstatSync(lockPath).isDirectory() ? 'held' : 'fatal';
-	} catch {
-		return 'unseen';
-	}
-}
-
 function sleepSync(ms: number): void {
 	const until = Date.now() + ms;
 	while (Date.now() < until) {
@@ -581,12 +560,27 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 					? (error as NodeJS.ErrnoException).code
 					: undefined;
 			const message = error instanceof Error ? error.message : String(error);
-			const failure = classifyLockFailure(code, lockPath);
-			unseenDenials = failure === 'unseen' ? unseenDenials + 1 : 0;
+			// Windows may report EPERM or EBUSY during lock directory turnover. A
+			// real directory at this path confirms contention. If it is already gone,
+			// the error looks like a real permission error: retry that only briefly.
+			let windowsLock: fs.Stats | undefined;
+			let unseen = false;
 			if (
-				failure === 'fatal' ||
-				unseenDenials > HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS
+				(code === 'EPERM' || code === 'EBUSY') &&
+				process.platform === 'win32'
 			) {
+				try {
+					windowsLock = fs.lstatSync(lockPath);
+				} catch {
+					unseen = true;
+				}
+			}
+			unseenDenials = unseen ? unseenDenials + 1 : 0;
+			const contended =
+				code === 'EEXIST' ||
+				windowsLock?.isDirectory() ||
+				(unseen && unseenDenials <= HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS);
+			if (!contended) {
 				throw new Error(`Failed to acquire test history lock: ${message}`);
 			}
 
@@ -597,8 +591,14 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 			}
 
 			try {
-				const lockStat = fs.statSync(lockPath);
+				const lockStat = windowsLock ?? fs.statSync(lockPath);
 				if (Date.now() - lockStat.mtimeMs >= HISTORY_WRITE_LOCK_STALE_MS) {
+					// The EPERM probe may describe a previous owner. Recheck before reaping.
+					if (windowsLock) {
+						const current = fs.lstatSync(lockPath);
+						if (!current.isDirectory() || current.mtimeMs !== lockStat.mtimeMs)
+							continue;
+					}
 					fs.rmSync(lockPath, { recursive: true, force: true });
 					continue;
 				}
