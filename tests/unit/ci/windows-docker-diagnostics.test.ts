@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const root = resolve(import.meta.dir, '../../..');
 const scripts = 'scripts/ci/windows-container';
@@ -14,16 +16,25 @@ function runScript(
 	{
 		engine = `'windows/windowsfilter'`,
 		status = 'Running',
-		start = `$global:status = 'Running'`,
+		start = `$env:STUB_STATUS = 'Running'`,
 		hostEnv = {} as Record<string, string>,
 		stubs = '',
-		events = `[pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Message = "docker  stub\`nevent" }`,
-		service = `[pscustomobject]@{ Status = $global:status; StartType = 'Automatic' }`,
+		after = '',
+		timeoutSeconds = 30,
+		events = `[pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Level = 4; ProviderName = 'docker'; Message = 'docker stub event' }`,
+		service = `[pscustomobject]@{ Status = $env:STUB_STATUS; StartType = 'Automatic' }`,
 	} = {},
 ) {
 	const harness = `
 $global:probes = 0
-$global:status = '${status}'
+$global:DockerDiagnosticTimeoutSeconds = ${timeoutSeconds}
+$env:STUB_STATUS = '${status}'
+$global:DockerDiagnosticSetup = {
+function Get-Service { [CmdletBinding()] param($Name) ${service} }
+function Get-WinEvent { [CmdletBinding()] param($FilterHashtable, $MaxEvents) ${events} }
+${stubs}
+}
+. $global:DockerDiagnosticSetup
 function docker {
     $global:LASTEXITCODE = 0
     $line = $args -join ' '
@@ -32,11 +43,8 @@ function docker {
     $global:probes++
     ${engine}
 }
-function Get-Service { [CmdletBinding()] param($Name) ${service} }
 function Start-Service { [CmdletBinding()] param($Name) Write-Host 'STUB start'; ${start} }
 function Start-Sleep { param($Seconds) }
-function Get-WinEvent { [CmdletBinding()] param($FilterHashtable, $MaxEvents) ${events} }
-${stubs}
 try {
     & '${resolve(root, scripts, `${name}.ps1`).replaceAll("'", "''")}'
     Write-Host "READY probes=$global:probes"
@@ -44,6 +52,8 @@ try {
     Write-Host "CAUGHT probes=$global:probes"
     Write-Host "ERROR: $($_.Exception.Message)"
     exit 1
+} finally {
+    ${after}
 }
 `;
 	const env: Record<string, string | undefined> = {
@@ -69,7 +79,7 @@ try {
 			stdin: 'ignore',
 			stdout: 'pipe',
 			stderr: 'pipe',
-			timeout: 25_000,
+			timeout: 50_000,
 		},
 	);
 	const out = child.stdout.toString().replaceAll('\r\n', '\n');
@@ -90,12 +100,12 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		expect(result.out).not.toContain('Docker service');
 		expect(result.out).not.toContain('events');
 		expect(result.out).not.toContain('::warning::');
-	}, 30_000);
+	}, 60_000);
 
 	test('a stopped service is started once at the third probe', () => {
 		const result = runScript('Assert-DockerReady', {
 			status: 'Stopped',
-			engine: `if ($global:status -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+			engine: `if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
 		});
 		expect(result.exitCode).toBe(0);
 		expect(result.out).toContain(
@@ -103,35 +113,74 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		);
 		expect(result.out.match(/STUB start/g)).toHaveLength(1);
 		expect(result.out).toContain('READY probes=4');
-	}, 30_000);
+	}, 60_000);
 
 	test('a needed start is reported with events since boot although the job goes on', () => {
 		const result = runScript('Assert-DockerReady', {
 			status: 'Stopped',
-			engine: `if ($global:status -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
-			events: `$boot = (Get-Date).AddMilliseconds(-([Environment]::TickCount -band [int]::MaxValue)); Write-Host "QUERY since-boot=$([math]::Abs(($FilterHashtable.StartTime - $boot).TotalSeconds) -lt 60) max=$MaxEvents"; [pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Message = 'docker stopped' }`,
+			engine: `if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+			events: `$boot = (Get-Date).AddMilliseconds(-([Environment]::TickCount -band [int]::MaxValue)); Write-Host "QUERY since-boot=$([math]::Abs(($FilterHashtable.StartTime - $boot).TotalSeconds) -lt 60) max=$MaxEvents"; [pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Level = 2; ProviderName = 'docker'; Message = 'docker stopped' }`,
 		});
 		expect(result.exitCode).toBe(0);
 		expect(result.out.match(/^::warning::.*docker service/gm)).toHaveLength(1);
 		expect(result.out).toContain('docker events since boot: 1');
 		expect(result.out).toContain('QUERY since-boot=True max=20');
 		expect(result.out).toContain('QUERY since-boot=True max=1000');
-		expect(result.out).toContain('id=7 docker stopped');
-	}, 30_000);
+		expect(result.out).toContain('id=7 level=2 provider=docker');
+		expect(result.out).not.toContain('docker stopped');
+	}, 60_000);
 
 	test('a crash in the event report changes neither outcome', () => {
 		const stubs = `function Get-Date { throw 'clock broke' }`;
 		const failed = runScript('Assert-DockerReady', { engine: broken, stubs });
 		expect(failed.exitCode).toBe(1);
 		expect(failed.error).toContain('engine exploded');
-		expect(failed.out).toContain('Docker diagnostics failed: clock broke');
+		expect(failed.out).toContain('Docker diagnostics failed: ');
 		const started = runScript('Assert-DockerReady', {
 			status: 'Stopped',
-			engine: `if ($global:status -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+			engine: `if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
 			stubs,
 		});
 		expect(started.exitCode).toBe(0);
-		expect(started.out).toContain('Docker diagnostics failed: clock broke');
+		expect(started.out).toContain('Docker diagnostics failed: ');
+	}, 60_000);
+
+	test('a refused runner gets the same error and no diagnostics', () => {
+		const hostEnv = { RUNNER_ENVIRONMENT: 'self-hosted' };
+		const original = runScript('Wait-Docker', { hostEnv });
+		const result = runScript('Assert-DockerReady', {
+			hostEnv,
+			service: `Write-Error -Message 'queried' -ErrorId Queried -ErrorAction Stop`,
+		});
+		expect(result.exitCode).toBe(1);
+		expect(result.error).toBe(original.error as string);
+		expect(result.out).not.toContain('Docker service');
+		expect(result.out).not.toContain('events since boot');
+	}, 60_000);
+
+	test('a hung query is abandoned with no job or process left behind', () => {
+		const directory = canonicalMkdtemp('docker-diagnostics-');
+		const pidFile = resolve(directory, 'pid').replaceAll("'", "''");
+		try {
+			const result = runScript('Assert-DockerReady', {
+				engine: broken,
+				// Thread.Sleep ignores a pipeline stop, like a blocked native call.
+				events: `Set-Content -LiteralPath '${pidFile}' -Value $PID; [Threading.Thread]::Sleep(120000)`,
+				stubs: '',
+				timeoutSeconds: 10,
+				after: `Write-Host "JOBS=$(@(Get-Job).Count)"; $p = Get-Process -Id (Get-Content -LiteralPath '${pidFile}') -ErrorAction SilentlyContinue; Write-Host "GONE=$(!$p -or $p.WaitForExit(5000))"`,
+			});
+			expect(result.exitCode).toBe(1);
+			expect(result.error).toContain('engine exploded');
+			expect(result.out).toContain('Docker diagnostics timed out: events');
+			expect(result.out).toContain('JOBS=0');
+			expect(result.out).toContain('GONE=True');
+			expect(readFileSync(resolve(directory, 'pid'), 'utf8').trim()).toMatch(
+				/^\d+$/,
+			);
+		} finally {
+			removeTreeWithRetry(directory);
+		}
 	}, 60_000);
 
 	test('a service that stays stopped is started only once', () => {
@@ -144,7 +193,7 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		expect(result.out).toContain('CAUGHT probes=24');
 		expect(result.out.match(/STUB start/g)).toHaveLength(1);
 		expect(result.out).not.toContain('::warning::');
-	}, 30_000);
+	}, 60_000);
 
 	test.each<[Record<string, string>, string]>([
 		[{ RUNNER_ENVIRONMENT: 'self-hosted' }, 'outside a GitHub-hosted VM'],
@@ -159,14 +208,14 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 			expect(result.out).toContain('CAUGHT probes=0');
 			expect(result.out).not.toContain('STUB start');
 		},
-		30_000,
+		60_000,
 	);
 
 	test('failure prints bounded diagnostics and rethrows the original error', () => {
 		const original = runScript('Wait-Docker', { engine: broken });
 		const result = runScript('Assert-DockerReady', {
 			engine: broken,
-			events: `1..30 | ForEach-Object { [pscustomobject]@{ TimeCreated = Get-Date; Id = $_; Message = 'docker ' + ('x' * 900) } }`,
+			events: `1..30 | ForEach-Object { [pscustomobject]@{ TimeCreated = Get-Date; Id = $_; Level = 2; ProviderName = 'stub'; Message = 'docker SECRET-TEXT' } }`,
 		});
 		expect(original.error).toContain('probe 1, exit 1): engine exploded');
 		expect(result.error).toBe(original.error as string);
@@ -180,7 +229,10 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		);
 		const rows = result.out.split('\n').filter((row) => / id=\d+ /.test(row));
 		expect(rows).toHaveLength(40);
-		for (const row of rows) expect(row.split(/ id=\d+ /)[1]).toHaveLength(500);
+		for (const row of rows) {
+			expect(row).toMatch(/^.+ id=\d+ level=2 provider=stub$/);
+		}
+		expect(result.out).not.toContain('SECRET-TEXT');
 	}, 60_000);
 
 	test('the cold-proof step prints diagnostics and stops on the original error', () => {
@@ -198,18 +250,17 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 	test('failing diagnostic queries keep the original error', () => {
 		const result = runScript('Assert-DockerReady', {
 			engine: broken,
-			service: `throw 'service query broke'`,
-			events: `throw 'event query broke'`,
+			service: `Write-Error -Message 'SECRET-TEXT' -ErrorId ServiceBroke -ErrorAction Stop`,
+			events: `Write-Error -Message 'SECRET-TEXT' -ErrorId EventBroke -ErrorAction Stop`,
 		});
 		expect(result.exitCode).toBe(1);
 		expect(result.error).toContain('engine exploded');
-		expect(result.out).toContain(
-			'Docker service query failed: service query broke',
+		expect(result.out).toMatch(/^Docker service query failed: ServiceBroke\b/m);
+		expect(result.out.match(/event query failed: EventBroke\b/g)).toHaveLength(
+			2,
 		);
-		expect(
-			result.out.match(/event query failed: event query broke/g),
-		).toHaveLength(2);
-	}, 30_000);
+		expect(result.out).not.toContain('SECRET-TEXT');
+	}, 60_000);
 
 	test('empty event queries keep the original error after all probes', () => {
 		const result = runScript('Assert-DockerReady', {
@@ -220,7 +271,7 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		expect(result.out).toContain('CAUGHT probes=24');
 		expect(result.error).toContain('probe 24, exit 1)');
 		expect(result.out).toContain('docker events since boot: none found');
-	}, 30_000);
+	}, 60_000);
 
 	const nothingFound = async (events: string) => {
 		const result = runScript('Assert-DockerReady', { engine: broken, events });
@@ -236,7 +287,7 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		await nothingFound(
 			`Write-Error -Message 'No events were found' -ErrorId NoMatchingEventsFound -ErrorAction Stop`,
 		);
-	}, 30_000);
+	}, 60_000);
 
 	// A future StartTime makes the real cmdlet find nothing.
 	test.skipIf(process.platform !== 'win32')(
@@ -246,6 +297,6 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 				`Microsoft.PowerShell.Diagnostics\\Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddYears(1) } -ErrorAction Stop`,
 			);
 		},
-		30_000,
+		60_000,
 	);
 });

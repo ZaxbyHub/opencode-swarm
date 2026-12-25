@@ -2,7 +2,7 @@
 
 ## What changed
 
-In the cold-cache step and the step before the main image build, the Windows container workflow now shows a warning with the service events since boot when it had to start the `docker` service. When the engine stays unavailable there, it shows the service state and those events, then fails with the original error.
+In the cold-cache step and the step before the main image build, the Windows container workflow now shows a warning when the `docker` service was stopped before the check and is running after it. On any `Wait-Docker.ps1` error on a GitHub-hosted runner it also shows the service state, then fails with the original error. Both cases list Docker service events since boot: time, event ID, level and provider name. Each diagnostic query is limited to 30 seconds.
 
 ## Why
 
