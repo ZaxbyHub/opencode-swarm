@@ -304,21 +304,24 @@ jobs:
           # src/tools (tool filesystem behavior, including Windows junction
           # containment), the CLI/path-security automount paths (#3970),
           # CI scripts, and the workflow files
-          # themselves. Piped directly rather than captured into a variable
-          # first. Deliberately grep -E redirected to /dev/null below, and
-          # NOT grep -q: under set -o pipefail, grep -q exits as soon as it
-          # sees the first match and closes its stdin, which can send
-          # SIGPIPE to a still-writing git diff upstream on a large diff —
-          # pipefail then reports that SIGPIPE (128+13=141) as the
-          # pipeline's exit status, making this if silently false even
-          # though a match occurred (the unsafe direction — it would drop
-          # platform-path PRs to the ubuntu-only matrix). grep without -q
-          # or -m reads its input to EOF before exiting, so git diff always
-          # finishes writing normally and no SIGPIPE is possible.
-          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null | grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' >/dev/null; then
+          # themselves. A diff or a search that fails is not "no match": it
+          # selects the full matrix. The list goes to a file first so that each
+          # exit status is read on its own: from grep, only 1 means no match.
+          paths_file="$RUNNER_TEMP/opencode-swarm-pr-paths"
+          match_status=0
+          if ! git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$paths_file"; then
+            echo "::warning::The pull request diff could not be read; running the full 3-OS unit matrix."
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
-          else
+            exit 0
+          fi
+          grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' "$paths_file" >/dev/null || match_status=$?
+          if [ "$match_status" -eq 0 ]; then
+            echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
+          elif [ "$match_status" -eq 1 ]; then
             echo "touches-platform-paths=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The changed-path search failed (exit $match_status); running the full 3-OS unit matrix."
+            echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
           fi
 
   quality:
