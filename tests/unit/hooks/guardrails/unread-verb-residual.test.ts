@@ -125,6 +125,32 @@ const BLOCK_SPELLINGS: ReadonlyArray<{
 		id: 'script-append-command',
 		command: 'script --append --command "rm -rf ../x" /dev/null',
 	},
+	{ id: 'if-quoted-condition', command: 'cmd /c if exist "x" "rd /s /q ../x"' },
+	{ id: 'if-eq-quoted', command: 'cmd /c if "a"=="b" "rd /s /q ../x"' },
+	{
+		id: 'source-unquoted-echo',
+		command: 'source <(echo cmd //c mklink /J lnk ../x)',
+	},
+	{
+		id: 'script-I-glued',
+		command: 'script -Iinput -c "rm -rf ../x" /dev/null',
+	},
+	{
+		id: 'script-Ic-glued',
+		command: 'script -Ic log -c "rm -rf ../x" /dev/null',
+	},
+	{ id: 'script-glued-c', command: 'script -qc"rm -rf ../x" /dev/null' },
+	{
+		id: 'script-comm-abbrev',
+		command: 'script --comm "rm -rf ../x" /dev/null',
+	},
+	{ id: 'substitution-concat', command: "$(printf 'r''m') -rf ../x" },
+	{ id: 'double-expansion', command: 'cmd //c mk${x}${y}link /J lnk ../x' },
+	{
+		id: 'trap-if-body',
+		command: "trap 'cmd //c if exist x rd /s /q ../x' EXIT",
+	},
+	{ id: 'bare-kept-quote', command: 'cmd //c mklink /J "my link" sub' },
 ];
 
 describe('#4072/#4077/#4082 residual unread verbs are blocked by the gate', () => {

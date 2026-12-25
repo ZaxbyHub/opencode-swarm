@@ -881,34 +881,54 @@ export function dcStripOneWrapper(cmd: string): string | null {
 				}
 			}
 		} else if (shellBase === 'script') {
-			// `script -q -c <command>` / `script -qc <command>` / `--command`.
-			// Option-aware: -I/-O/-T take required arguments that must be
-			// consumed, not mistaken for the payload (util-linux script(1)).
+			// getopt-aware walk (util-linux script(1)): -c/--command takes the
+			// payload (glued or separate); -I/-O/-T take a file argument
+			// (glued or separate); --append is a flag; long options accept
+			// unambiguous abbreviations (--comm == --command).
 			const scriptWords = shellSplitWords(shellHead[2]);
 			for (let i = 0; i < scriptWords.length; i++) {
 				const tok = scriptWords[i] ?? '';
-				if (tok === '--command' && i + 1 < scriptWords.length) {
-					const payload = scriptWords[i + 1];
-					if (payload !== undefined && payload.trim() !== '') return payload;
-					break;
-				}
-				if (tok.startsWith('--command=')) {
-					const payload = tok.slice('--command='.length);
-					if (payload.trim() !== '') return payload;
-					break;
-				}
-				if (/^--(?:input|output|timing)$/.test(tok)) {
-					i++; // consume the option's argument
+				if (tok.startsWith('--')) {
+					const eq = tok.indexOf('=');
+					const name = eq >= 0 ? tok.slice(0, eq) : tok;
+					const inline = eq >= 0 ? tok.slice(eq + 1) : undefined;
+					if (
+						/^--c/.test(name) &&
+						/^--c/.test('--command') &&
+						name.length >= 3 &&
+						'--command'.startsWith(name)
+					) {
+						const payload = inline ?? scriptWords[i + 1];
+						if (payload !== undefined && payload.trim() !== '') return payload;
+						break;
+					}
+					if (
+						/^--(?:i|o|t)/.test(name) &&
+						['--input', '--output', '--timing'].some((f) =>
+							f.startsWith(name),
+						) &&
+						inline === undefined
+					) {
+						i++; // consume the option's argument
+					}
 					continue;
 				}
-				if (/^-[A-Za-z]*[IOT][A-Za-z]*$/.test(tok) && !/c/.test(tok)) {
-					i++; // -I/-O/-T take a required argument
-					continue;
-				}
-				if (/^-[A-Za-z]*c$/.test(tok) && i + 1 < scriptWords.length) {
-					const payload = scriptWords[i + 1];
-					if (payload !== undefined && payload.trim() !== '') return payload;
-					break;
+				if (/^-[A-Za-z]/.test(tok)) {
+					const cluster = tok.slice(1);
+					for (let j = 0; j < cluster.length; j++) {
+						const ch = cluster[j] ?? '';
+						if (ch === 'c') {
+							const rest = cluster.slice(j + 1);
+							const payload = rest !== '' ? rest : scriptWords[i + 1];
+							if (payload !== undefined && payload.trim() !== '')
+								return payload;
+							break;
+						}
+						if (ch === 'I' || ch === 'O' || ch === 'T') {
+							if (j + 1 >= cluster.length) i++; // separate argument
+							break; // glued argument or consumed next word
+						}
+					}
 				}
 			}
 		}
@@ -5453,7 +5473,8 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 	// substitution's output, never a literal segment word.
 	if (
 		/^(?:\$\(|`)/.test(s) &&
-		/\b(?:rm|rmdir|del|mklink|ln)\b/i.test(s) &&
+		// Dequote first: `printf 'r''m'` composes the verb `rm`.
+		/\b(?:rm|rmdir|del|mklink|ln)\b/i.test(s.replace(/['"]/g, '')) &&
 		/(?:-rf|-r\b|\.\.[/\\]|\/s\b|\/q\b)/i.test(s)
 	) {
 		return 'BLOCKED: command word is produced by a command substitution whose output may be a destructive verb (unread verb spelling; #4077) — denying for safety';
@@ -5470,9 +5491,12 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 		const ifIdx = words.findIndex((w, i) => i > 1 && /^if$/i.test(w));
 		if (ifIdx >= 0) {
 			const rest = s.slice(s.indexOf(words[ifIdx] ?? ''));
-			const body = /["']([^"']+)["']/.exec(rest)?.[1];
-			if (body && dcIsDestructiveVerbWord(body.split(/\s+/)[0])) {
-				return 'BLOCKED: quoted cmd.exe `if` body hides a destructive verb (unread verb spelling; #4082) — denying for safety';
+			// Any quoted string after `if` whose first word is destructive:
+			// the condition itself may be quoted (`if "a"=="b" "rd ..."`).
+			for (const m of rest.matchAll(/["']([^"']+)["']/g)) {
+				if (dcIsDestructiveVerbWord(m[1]?.split(/\s+/)[0])) {
+					return 'BLOCKED: quoted cmd.exe `if` body hides a destructive verb (unread verb spelling; #4082) — denying for safety';
+				}
 			}
 		}
 	}
@@ -5482,7 +5506,7 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 	const vi = dcVerbWordIndex(words);
 	const verb = words[vi] ?? '';
 	if (
-		/^[A-Za-z][A-Za-z0-9_-]*(\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*$/.test(
+		/^[A-Za-z][A-Za-z0-9_-]*(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*(?:(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*)*$/.test(
 			verb,
 		) &&
 		words
@@ -5501,7 +5525,11 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 	// trap payload: `trap 'cmd //c mklink ...' EXIT` — verb in payload position.
 	if (/^trap\s+/i.test(s)) {
 		const payload = /trap\s+['"]([^'"]+)['"]/i.exec(s)?.[1];
-		if (payload && dcPayloadRunsDestructiveVerb(payload)) {
+		if (
+			payload &&
+			(dcPayloadRunsDestructiveVerb(payload) ||
+				/\bif\b[^\n]*\b(?:rd|del|mklink|rmdir|rm)\b/i.test(payload))
+		) {
 			return 'BLOCKED: `trap` payload runs a destructive verb (unread verb spelling; #4082) — denying for safety';
 		}
 	}
@@ -5512,10 +5540,12 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 		// quoted string, when present; otherwise the body itself. A
 		// destructive-looking word that is only an echo argument (e.g.
 		// `echo "cmd //c echo mklink"`) is not the payload verb.
-		const printed = /^(?:echo|printf)\s+["']([^"']+)["']/i.exec(
+		const quoted = /^(?:echo|printf)\s+["']([^"']+)["']/i.exec(
 			body.trim(),
 		)?.[1];
-		const executed = printed !== undefined ? printed : body;
+		const unquoted = /^(?:echo|printf)\s+(\S[\s\S]*)$/i.exec(body.trim())?.[1];
+		const executed =
+			quoted !== undefined ? quoted : (unquoted ?? body).replace(/\\n$/, '');
 		if (dcPayloadRunsDestructiveVerb(executed)) {
 			return 'BLOCKED: `source` process-substitution payload runs a destructive verb (unread verb spelling; #4082) — denying for safety';
 		}
@@ -5525,7 +5555,7 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 	// checks (#4082); block the unread spelling regardless of target.
 	if (
 		/^mklink(?:\s|\/|$)/i.test(verb.replace(/^["']/, '')) &&
-		/\bmklink\s+\/J[^'"]*['"][^'"]*\s[^'"]*['"]/i.test(verb)
+		/\bmklink\s+\/J['"\s]*['"][^'"]*\s[^'"]*['"]/i.test(s)
 	) {
 		return 'BLOCKED: `mklink` link name is a quoted multi-word name (unread verb spelling; #4072) — denying for safety';
 	}
