@@ -18,9 +18,9 @@ describe('execute-journey staged-change probe', () => {
 	test('a killed git child is an error, not "changes staged"', () => {
 		const { dir, cleanup } = createSafeTestDir('journey-git-');
 		try {
-			// Stands in for git: it never exits, so only the timeout ends it.
+			// Stands in for git: it outlives the timeout, then ends by itself.
 			const hang = `${dir}/hang.js`;
-			writeFileSync(hang, 'setInterval(() => {}, 1000);\n');
+			writeFileSync(hang, 'setTimeout(() => {}, 30_000);\n');
 			expect(() =>
 				hasStagedChanges(dir, [process.execPath, hang], 1_000),
 			).toThrow(/status=null signal=SIGTERM .*ETIMEDOUT/);
