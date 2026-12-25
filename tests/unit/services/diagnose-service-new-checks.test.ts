@@ -50,6 +50,9 @@ import { listEvidenceTaskIds } from '../../../src/evidence/manager.js';
 import { readSwarmFileAsync } from '../../../src/hooks/utils.js';
 // Import mocked modules
 import { loadPlanJsonOnly } from '../../../src/plan/manager.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 const mockLoadPlanJsonOnly = loadPlanJsonOnly as ReturnType<typeof vi.fn>;
 const mockListEvidenceTaskIds = listEvidenceTaskIds as ReturnType<typeof vi.fn>;
@@ -95,9 +98,9 @@ beforeEach(() => {
 		if (typeof path !== 'string') return false;
 		// Return true only for the test directory
 		return (
-			path === '/test/dir' ||
-			path === '/test/dir/' ||
-			path.endsWith('/test/dir') ||
+			path === `${TMP_ROOT}/dir` ||
+			path === `${TMP_ROOT}/dir/` ||
+			path.endsWith(`${TMP_ROOT}/dir`) ||
 			path.endsWith('\\test\\dir')
 		);
 	});
@@ -120,14 +123,14 @@ describe('checkConfigParseability', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Parseability');
 
 		expect(check).toBeDefined();
@@ -141,9 +144,9 @@ describe('checkConfigParseability', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.opencode/opencode-swarm.json') ||
 				path.endsWith('.opencode\\opencode-swarm.json')
@@ -151,7 +154,7 @@ describe('checkConfigParseability', () => {
 		});
 		mockReadFileSync.mockReturnValue('{"key": "value"}');
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Parseability');
 
 		expect(check).toBeDefined();
@@ -163,9 +166,9 @@ describe('checkConfigParseability', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.opencode/opencode-swarm.json') ||
 				path.endsWith('.opencode\\opencode-swarm.json')
@@ -173,7 +176,7 @@ describe('checkConfigParseability', () => {
 		});
 		mockReadFileSync.mockReturnValue('{"key": invalid json}');
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Parseability');
 
 		expect(check).toBeDefined();
@@ -187,9 +190,9 @@ describe('checkConfigParseability', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.opencode/opencode-swarm.json') ||
 				path.endsWith('.opencode\\opencode-swarm.json')
@@ -197,7 +200,7 @@ describe('checkConfigParseability', () => {
 		});
 		mockReadFileSync.mockReturnValue('{"key": "value"');
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Parseability');
 
 		expect(check).toBeDefined();
@@ -210,7 +213,7 @@ describe('checkGrammarWasmFiles', () => {
 	it('should pass when all 17 grammar WASM files exist', async () => {
 		mockExistsSync.mockReturnValue(true);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Grammar WASM Files');
 
 		expect(check).toBeDefined();
@@ -229,7 +232,7 @@ describe('checkGrammarWasmFiles', () => {
 			return true;
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Grammar WASM Files');
 
 		expect(check).toBeDefined();
@@ -247,7 +250,7 @@ describe('checkGrammarWasmFiles', () => {
 			return true;
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Grammar WASM Files');
 
 		expect(check).toBeDefined();
@@ -261,14 +264,14 @@ describe('checkCheckpointManifest', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Checkpoint Manifest');
 
 		expect(check).toBeDefined();
@@ -280,9 +283,9 @@ describe('checkCheckpointManifest', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
@@ -305,7 +308,7 @@ describe('checkCheckpointManifest', () => {
 			}),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Checkpoint Manifest');
 
 		expect(check).toBeDefined();
@@ -319,9 +322,9 @@ describe('checkCheckpointManifest', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
@@ -329,7 +332,7 @@ describe('checkCheckpointManifest', () => {
 		});
 		mockReadFileSync.mockReturnValue('{"invalid": json}');
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Checkpoint Manifest');
 
 		expect(check).toBeDefined();
@@ -341,9 +344,9 @@ describe('checkCheckpointManifest', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
@@ -351,7 +354,7 @@ describe('checkCheckpointManifest', () => {
 		});
 		mockReadFileSync.mockReturnValue(JSON.stringify({ data: 'something' }));
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Checkpoint Manifest');
 
 		expect(check).toBeDefined();
@@ -363,9 +366,9 @@ describe('checkCheckpointManifest', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
@@ -381,7 +384,7 @@ describe('checkCheckpointManifest', () => {
 			}),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Checkpoint Manifest');
 
 		expect(check).toBeDefined();
@@ -393,9 +396,9 @@ describe('checkCheckpointManifest', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
@@ -403,7 +406,7 @@ describe('checkCheckpointManifest', () => {
 		});
 		mockReadFileSync.mockReturnValue(JSON.stringify({ checkpoints: [] }));
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Checkpoint Manifest');
 
 		expect(check).toBeDefined();
@@ -419,14 +422,14 @@ describe('checkEventStreamIntegrity', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Event Stream');
 
 		expect(check).toBeDefined();
@@ -461,7 +464,6 @@ describe('checkEventStreamIntegrity', () => {
 		expect(check).toBeDefined();
 		expect(check.status).toBe('✅');
 		expect(check.detail).toBe('No events.jsonl present');
-
 		// A manifest-only store (all events folded away) reports an empty
 		// retained window — the modern equivalent of "0 events".
 		const manifestOnly = newProjectDir('diagnose-events-manifest-only-');
@@ -522,14 +524,14 @@ describe('checkSteeringDirectives', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Steering Directives');
 
 		expect(check).toBeDefined();
@@ -686,7 +688,7 @@ describe('checkCurator', () => {
 	it('should pass when curator is disabled', async () => {
 		mockLoadPluginConfig.mockReturnValue({ curator: { enabled: false } });
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -702,14 +704,14 @@ describe('checkCurator', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -725,9 +727,9 @@ describe('checkCurator', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
@@ -741,7 +743,7 @@ describe('checkCurator', () => {
 			}),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -757,9 +759,9 @@ describe('checkCurator', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
@@ -771,7 +773,7 @@ describe('checkCurator', () => {
 			}),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -787,9 +789,9 @@ describe('checkCurator', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
@@ -797,7 +799,7 @@ describe('checkCurator', () => {
 		});
 		mockReadFileSync.mockReturnValue('{ invalid json content }');
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -813,9 +815,9 @@ describe('checkCurator', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
@@ -828,7 +830,7 @@ describe('checkCurator', () => {
 			}),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -844,9 +846,9 @@ describe('checkCurator', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
@@ -858,7 +860,7 @@ describe('checkCurator', () => {
 			}),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Curator');
 
 		expect(check).toBeDefined();
@@ -872,15 +874,14 @@ describe('Integration - all 6 new checks together', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
-
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		// Check that all 6 new checks are present
 		expect(findCheck(result.checks, 'Config Parseability')).toBeDefined();
 		expect(findCheck(result.checks, 'Grammar WASM Files')).toBeDefined();
@@ -894,15 +895,14 @@ describe('Integration - all 6 new checks together', () => {
 		mockExistsSync.mockImplementation((path: any) => {
 			if (typeof path !== 'string') return false;
 			return (
-				path === '/test/dir' ||
-				path === '/test/dir/' ||
-				path.endsWith('/test/dir') ||
+				path === `${TMP_ROOT}/dir` ||
+				path === `${TMP_ROOT}/dir/` ||
+				path.endsWith(`${TMP_ROOT}/dir`) ||
 				path.endsWith('\\test\\dir')
 			);
 		});
 
-		const result = await getDiagnoseData('/test/dir');
-
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		// Based on the existing code, we should have:
 		// - plan.json/plan.md (1)
 		// - context.md (1)

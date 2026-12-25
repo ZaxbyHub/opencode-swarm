@@ -19,6 +19,9 @@ import {
 	_internals as diagnoseInternals,
 	getDiagnoseData,
 } from '../../../src/services/diagnose-service.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // This file holds `checkGitRepository`-related coverage extracted from
 // diagnose-service.test.ts and diagnose-service.adversarial.test.ts to keep
@@ -122,7 +125,7 @@ function findCheck(checks: any[], name: string) {
 	return checks.find((c) => c.name === name);
 }
 
-const testDirectory = '/test/directory';
+const testDirectory = `${TMP_ROOT}/directory`;
 
 beforeEach(() => {
 	mock.clearAllMocks();
@@ -157,7 +160,7 @@ describe('checkGitRepository', () => {
 	it('should pass when the repository read succeeds', async () => {
 		diagnoseInternals.readGitRepositoryOnce = async () => okRead();
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Git Repository');
 
 		expect(check).toBeDefined();
@@ -170,7 +173,7 @@ describe('checkGitRepository', () => {
 			throw new Error('Not a git repo');
 		}) as typeof diagnoseInternals.readGitRepositoryOnce;
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Git Repository');
 
 		expect(check).toBeDefined();
@@ -183,7 +186,7 @@ describe('checkGitRepository', () => {
 	it('should fail when invalid directory', async () => {
 		mockExistsSync.mockReturnValue(false);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Git Repository');
 
 		expect(check).toBeDefined();
