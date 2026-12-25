@@ -215,6 +215,7 @@ import { createKnowledgeCuratorHook } from './hooks/knowledge-curator.js';
 import {
 	bumpKnowledgeGeneration,
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 } from './hooks/knowledge-injector.js';
 import { materializeSystemGuidanceInPlace } from './hooks/messages-transform.js';
 import { microReflectorAfter } from './hooks/micro-reflector.js';
@@ -742,6 +743,8 @@ const PACKAGE_ROOT = path.resolve(
 // pathological filesystems (antivirus interception, NFS stalls) — on timeout we
 // fail open and the command-path sync remains a backstop.
 const SYNC_BUNDLED_SKILLS_TIMEOUT_MS = 2_000;
+/** Longest time dispose waits for knowledge-injection bookkeeping. */
+const KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS = 2_000;
 /** Issue #2104: hard budget for the deferred post-init background maintenance pass. */
 const BACKGROUND_MAINTENANCE_INIT_TIMEOUT_MS = 10_000;
 
@@ -4132,6 +4135,8 @@ async function initializeOpenCodeSwarm(
 		return Promise.resolve();
 	};
 
+	let knowledgeWritesDrain: Promise<void> | undefined;
+
 	return {
 		name: 'opencode-swarm',
 		// Issue #4129: explicit agent model pins for the v2 registration snapshot
@@ -4200,6 +4205,21 @@ async function initializeOpenCodeSwarm(
 					error: err instanceof Error ? err.message : String(err),
 				});
 			}
+			// Last: while snapshot coordination is closing, a new instance of this
+			// root cannot start. These writes use files only, not the closed DB.
+			// Shared, so a repeated dispose does not wait for a hung write again.
+			knowledgeWritesDrain ??= withTimeoutSignal(
+				(signal) => drainKnowledgeInjectionWrites(bootstrapRoot, signal),
+				KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS,
+				new Error(
+					`knowledge bookkeeping still running after ${KNOWLEDGE_WRITES_DISPOSE_TIMEOUT_MS}ms`,
+				),
+			).catch((err: unknown) => {
+				log('dispose knowledge-write drain failed (non-fatal)', {
+					error: err instanceof Error ? err.message : String(err),
+				});
+			});
+			await knowledgeWritesDrain;
 		},
 
 		// Register all agents

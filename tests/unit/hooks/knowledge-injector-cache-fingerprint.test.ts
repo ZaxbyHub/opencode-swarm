@@ -10,6 +10,7 @@ import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 	_internals as injectorInternals,
 } from '../../../src/hooks/knowledge-injector.js';
 import {
@@ -145,6 +146,8 @@ describe('instruction cache invalidates on instruction-set change (#2672)', () =
 			await hook({}, out2);
 			expect(injectedText(out2)).toContain('BRIEFING-stable');
 		} finally {
+			// The hook does not await its bookkeeping writes; they use this folder.
+			await drainKnowledgeInjectionWrites(dir);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -169,6 +172,8 @@ describe('instruction cache invalidates on instruction-set change (#2672)', () =
 			expect(text2).toContain('BRIEFING-v2');
 			expect(text2).not.toContain('BRIEFING-v1');
 		} finally {
+			// The hook does not await its bookkeeping writes; they use this folder.
+			await drainKnowledgeInjectionWrites(dir);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -208,6 +213,8 @@ describe('instruction cache invalidates on instruction-set change (#2672)', () =
 			expect(text2).toContain('REASON-v2');
 			expect(text2).not.toContain('REASON-v1');
 		} finally {
+			// The hook does not await its bookkeeping writes; they use this folder.
+			await drainKnowledgeInjectionWrites(dir);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
@@ -241,6 +248,8 @@ describe('instruction cache invalidates on instruction-set change (#2672)', () =
 			expect(text2).toContain('REJECTED-v2');
 			expect(text2).not.toContain('REJECTED-v1');
 		} finally {
+			// The hook does not await its bookkeeping writes; they use this folder.
+			await drainKnowledgeInjectionWrites(dir);
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});

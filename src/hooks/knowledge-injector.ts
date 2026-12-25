@@ -7,6 +7,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
 import {
 	buildDirectiveComplianceBlock,
 	DIRECTIVE_COMPLIANCE_DEFAULT_CHAR_BUDGET,
@@ -93,6 +94,70 @@ import {
  */
 const INJECTION_SENTINEL = `${String.fromCharCode(0x200c)}[[KNOWLEDGE-INJECTED]]`;
 const defaultSearchKnowledge = searchKnowledge;
+
+/** Per project. Guards against writes that never settle; a dropped one still runs. */
+const MAX_PENDING_INJECTION_WRITES = 512;
+/** Keyed by resolved project root; a root leaves the map with its last write. */
+const pendingInjectionWrites = new Map<
+	string,
+	{ writes: Set<Promise<void>>; dropLogged: boolean }
+>();
+
+/**
+ * Run bookkeeping that must neither delay nor fail an injection, but whose
+ * result later phases read. Awaiting it in the hook would add the wait for the
+ * contended `.swarm` lock to every injection, so it is tracked instead and
+ * {@link drainKnowledgeInjectionWrites} waits for it.
+ */
+export function trackInjectionWrite(
+	directory: string,
+	write: Promise<unknown>,
+): void {
+	const root = path.resolve(directory);
+	const pending = pendingInjectionWrites.get(root) ?? {
+		writes: new Set<Promise<void>>(),
+		dropLogged: false,
+	};
+	pendingInjectionWrites.set(root, pending);
+	const settle = () => {
+		pending.writes.delete(done);
+		if (
+			pending.writes.size === 0 &&
+			pendingInjectionWrites.get(root) === pending
+		) {
+			pendingInjectionWrites.delete(root);
+		}
+	};
+	const done: Promise<void> = write.then(settle, settle);
+	pending.writes.add(done);
+	if (pending.writes.size > MAX_PENDING_INJECTION_WRITES) {
+		const [oldest] = pending.writes;
+		pending.writes.delete(oldest);
+		if (!pending.dropLogged) {
+			pending.dropLogged = true;
+			warn(
+				`[knowledge-injector] more than ${MAX_PENDING_INJECTION_WRITES} bookkeeping writes are running; the oldest are no longer waited for`,
+			);
+		}
+	}
+}
+
+/**
+ * Resolve once no injection bookkeeping runs for `directory`, including writes
+ * that start during the wait. Never rejects. Has no deadline: a teardown caller
+ * must bound it, and must abort `signal` then, so that the loop ends too.
+ */
+export async function drainKnowledgeInjectionWrites(
+	directory: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	const root = path.resolve(directory);
+	while (!signal?.aborted) {
+		const writes = pendingInjectionWrites.get(root)?.writes;
+		if (!writes?.size) return;
+		await Promise.all(writes);
+	}
+}
 
 /**
  * Key-sorted canonical JSON (mirrors the stableStringify pattern in
@@ -268,8 +333,9 @@ function recordInjectionSkip(
 		context.store_available = detail.storeAvailable;
 	if (detail?.missing !== undefined && detail.missing.length > 0)
 		context.missing = detail.missing;
-	_internals
-		.recordKnowledgeEvent(directory, {
+	trackInjectionWrite(
+		directory,
+		_internals.recordKnowledgeEvent(directory, {
 			type: 'injection_skip',
 			reason,
 			agent: detail?.agent,
@@ -279,10 +345,8 @@ function recordInjectionSkip(
 				...detail?.extra,
 				...(Object.keys(context).length > 0 ? { context } : {}),
 			},
-		})
-		.catch(() => {
-			// swallow — diagnostic telemetry must never propagate
-		});
+		}),
+	);
 }
 
 /**
@@ -780,16 +844,18 @@ export async function injectForDelegate(
 			// title, which updateRetrievalOutcome never matched.
 			if (params.phase) {
 				const shownIds = capped.map((e) => e.id);
-				_internals
-					.recordLessonsShown(directory, shownIds, params.phase)
-					.catch(() => {});
-				_internals
-					.recordKnowledgeShown(directory, shownIds, {
+				trackInjectionWrite(
+					directory,
+					_internals.recordLessonsShown(directory, shownIds, params.phase),
+				);
+				trackInjectionWrite(
+					directory,
+					_internals.recordKnowledgeShown(directory, shownIds, {
 						phase: params.phase,
 						targetAgent: agent,
 						sessionId,
-					})
-					.catch(() => {});
+					}),
+				);
 				const phaseNum = phaseNumberOf(params.phase);
 				if (phaseNum !== undefined) {
 					// Resolve projectName for the confirmation record. The canonical
@@ -797,9 +863,15 @@ export async function injectForDelegate(
 					// from the same plan here to avoid widening the param interface.
 					const plan = await loadPlan(directory).catch(() => null);
 					const projectName = plan?.title ?? 'unknown';
-					_internals
-						.confirmEntriesPhase(directory, shownIds, phaseNum, projectName)
-						.catch(() => {});
+					trackInjectionWrite(
+						directory,
+						_internals.confirmEntriesPhase(
+							directory,
+							shownIds,
+							phaseNum,
+							projectName,
+						),
+					);
 				}
 			}
 		}
@@ -1868,7 +1940,7 @@ export function createKnowledgeInjectorHook(
 			}
 
 			// v2: Audit "shown" outcome for each entry that was actually included.
-			// This is fire-and-forget; failures must never propagate.
+			// Tracked, not awaited; failures must never propagate.
 			if (cachedShownIds.length > 0) {
 				const phaseLabel = `Phase ${currentPhase}`;
 				const scoreById = new Map(
@@ -1894,44 +1966,41 @@ export function createKnowledgeInjectorHook(
 					ranks,
 					scores,
 				});
-				_internals
-					.recordKnowledgeShown(directory, cachedShownIds, {
+				trackInjectionWrite(
+					directory,
+					_internals.recordKnowledgeShown(directory, cachedShownIds, {
 						phase: phaseLabel,
 						tool: retrievalCtx.currentTool,
 						action: retrievalCtx.currentAction,
 						targetAgent: retrievalCtx.targetAgent,
 						taskId: retrievalCtx.taskId,
-					})
-					.catch(() => {
-						// swallow — non-critical telemetry
-					});
+					}),
+				);
 				// (#1768 Change 3b) Record the FINAL rendered set under the
 				// canonical `Phase N` key so updateRetrievalOutcome attributes
 				// the phase outcome to exactly these entries (not the widened
 				// pre-rerank pool the old readMergedKnowledge side effect recorded).
 				// Union-merge inside recordLessonsShown makes this safe alongside
 				// concurrent delegate writes.
-				_internals
-					.recordLessonsShown(directory, cachedShownIds, phaseLabel)
-					.catch(() => {
-						// swallow — non-critical attribution telemetry
-					});
+				trackInjectionWrite(
+					directory,
+					_internals.recordLessonsShown(directory, cachedShownIds, phaseLabel),
+				);
 				// (#1768 Change 4) Retrieval is a phase-confirmation signal:
 				// surfacing an entry in phase N counts as a confirmation, so
 				// multi-phase confirmation can accumulate from normal loop
 				// activity (previously only near-duplicate re-add confirmed).
 				// Batched + fail-open; reuses reinforceSwarmKnowledgeEntry so
 				// confidence stays consistent with confirmed_by.
-				_internals
-					.confirmEntriesPhase(
+				trackInjectionWrite(
+					directory,
+					_internals.confirmEntriesPhase(
 						directory,
 						cachedShownIds,
 						currentPhase,
 						projectName,
-					)
-					.catch(() => {
-						// swallow — best-effort confirmation telemetry
-					});
+					),
+				);
 			}
 		},
 	);

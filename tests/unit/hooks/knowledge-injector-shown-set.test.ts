@@ -26,6 +26,7 @@ import { closeProjectDb } from '../../../src/db/project-db.js';
 import {
 	_internals,
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 } from '../../../src/hooks/knowledge-injector';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader';
 import type { MessageWithParts } from '../../../src/hooks/knowledge-types';
@@ -81,7 +82,9 @@ beforeEach(() => {
 	originalConfirmEntriesPhase = _internals.confirmEntriesPhase;
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// The hook does not await its bookkeeping writes; they use this folder.
+	await drainKnowledgeInjectionWrites(tempDir);
 	_internals.searchKnowledge = originalSearch;
 	_internals.recordKnowledgeEvent = originalRecordEvent;
 	_internals.recordKnowledgeShown = originalRecordShown;

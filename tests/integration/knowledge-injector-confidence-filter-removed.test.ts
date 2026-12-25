@@ -11,7 +11,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { createKnowledgeInjectorHook } from '../../src/hooks/knowledge-injector.js';
+import {
+	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
+} from '../../src/hooks/knowledge-injector.js';
 import type {
 	KnowledgeConfig,
 	MessageWithParts,
@@ -126,7 +129,9 @@ describe('confidence filter removed (Task 6.1)', () => {
 		swarmState.activeAgent.set(SESSION_ID, 'architect');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		// The hook does not await its bookkeeping writes; they use this folder.
+		await drainKnowledgeInjectionWrites(dir);
 		swarmState.activeAgent.delete(SESSION_ID);
 		fs.rmSync(dir, {
 			recursive: true,

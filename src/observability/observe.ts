@@ -123,7 +123,7 @@ export function initObservability(input: InitObservabilityInput): void {
 		//
 		// SCOPE, stated honestly. Both branches run only when the caller SUPPLIES
 		// `cohortLabel` / `worktreeId`. The sole production caller
-		// (`src/index.ts:1717-1729`) passes `directory` and `provenance` only, so
+		// (`src/index.ts:1720-1732`) passes `directory` and `provenance` only, so
 		// `cohortRef` and `worktreeRef` are `undefined` in every real run today.
 		// AC3 is therefore asserted at unit level against this API
 		// (tests/unit/observability/identity-isolation.test.ts), not against a
