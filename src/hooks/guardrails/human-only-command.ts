@@ -6,7 +6,10 @@
  *
  * The loose patterns read any statement that names the CLI. Every other rule
  * reads only a statement for which `readSwarmCli` finds a CLI call, so a path,
- * a file argument or a search pattern with the same name is no call. The text
+ * a file argument or a search pattern with the same name is no call. There is
+ * one exception: after a carrier (`sudo grep ...`) a full literal call that is
+ * not in quotes counts at any later word, because an option that the carrier
+ * table does not know can hide where the command starts. The text
  * as it was written is always read first; each other reading can only add a
  * refusal. Reading is not complete: a script, or a value from an earlier call,
  * is left to the CLI, which refuses these commands in a marked shell.
@@ -19,11 +22,13 @@ import {
 	HUMAN_ONLY_OVERRIDE_ENV,
 } from '../../utils/agent-shell-marker';
 import {
+	type CarrierRun,
 	carrierRun,
 	commandBaseName,
 	countLeadingAssignments,
 	expandBraces,
 	expandWords,
+	foldNumberRanges,
 	globYields,
 	MAX_BRACE_WORDS,
 	peelStatement,
@@ -51,7 +56,8 @@ const MAX_RUNNER_OPTIONS = 64; // keeps the scan of every later word linear
 /**
  * How much text the assigned values and the payloads of carriers may add to
  * the reading, over all statements of a command together. Above it, a command
- * that names the CLI is refused, and any other is read only as it is written.
+ * that can name the CLI is refused. In any other command the word rules read
+ * the text without the values, and they do not read later payloads of carriers.
  */
 const MAX_ADDED_TEXT = 300_000;
 
@@ -61,12 +67,18 @@ const MAX_ADDED_TEXT = 300_000;
 
 export type HumanOnlyFinding =
 	| { kind: 'named'; name: string }
-	/** `variable` is null when the command clears the whole environment. */
+	/**
+	 * `variable` is null when the command clears the whole environment, and
+	 * UNREADABLE when the check cannot tell which variables it changes.
+	 */
 	| { kind: 'environment'; variable: string | null }
-	| { kind: 'unresolved' };
+	| { kind: 'unresolved' }
+	/** The command is above MAX_ADDED_TEXT. */
+	| { kind: 'limit' };
 
+const UNREADABLE = '?';
 const UNRESOLVED: HumanOnlyFinding = { kind: 'unresolved' };
-const PRECEDENCE = { named: 0, environment: 1, unresolved: 2 } as const;
+const PRECEDENCE = { named: 0, environment: 1, unresolved: 2, limit: 3 };
 
 /** The first reading that gives the strongest finding. */
 function strongest(
@@ -103,6 +115,21 @@ export function describeHumanOnlyFinding(finding: HumanOnlyFinding): {
 			'"opencode-swarm run" invoked with an unresolvable shell variable or command substitution in the subcommand position';
 		return {
 			message: `BLOCKED: ${what}. Re-run with the literal subcommand name so the human-only policy can be evaluated.`,
+			rule: `human_only_command: ${what}`,
+		};
+	}
+	if (finding.kind === 'limit') {
+		const what = `the human-only check reads at most ${MAX_ADDED_TEXT} characters of variable values and nested commands, and this command can name the swarm CLI and has more`;
+		return {
+			message: `BLOCKED: ${what}. Shorten the values or split the command.`,
+			rule: `human_only_command: ${what}`,
+		};
+	}
+	if (finding.variable === UNREADABLE) {
+		const what =
+			'the command changes variables through a word that the human-only check cannot read';
+		return {
+			message: `BLOCKED: ${what}. Write the name of each variable in plain text.`,
 			rule: `human_only_command: ${what}`,
 		};
 	}
@@ -461,7 +488,7 @@ function runnerOperand(words: readonly ShellWord[], start: number): number {
 /** Whether `word` names the CLI: literally, by a pattern, or not (null). */
 function namesCli(word: ShellWord, isPackage: boolean): boolean | null {
 	const names = isPackage
-		? [word.word.toLowerCase().replace(/@[^/]*$/, '')]
+		? [word.word.toLowerCase().replace(/^npm:|@[^/]*$/g, '')]
 		: spellings(word).map(programName);
 	if (names.includes('opencode-swarm')) return true;
 	const pattern = { word: names[0] as string, raw: word.raw };
@@ -505,10 +532,85 @@ function readSwarmCli(
 	const at = runnerOperand(words, start);
 	const operand = words[at];
 	if (operand === undefined) return null;
+	// `deno run npm:opencode-swarm` names a package too.
+	const isPackage = isPackageRunner || /^npm:/i.test(operand.word);
 	const isLiteral =
-		(isPackageRunner ? namesCli(operand, true) : null) ??
+		(isPackage ? namesCli(operand, true) : null) ??
 		(isScriptRunner ? namesCliScript(operand) : null);
 	return isLiteral === null ? null : { next: at + 1, isLiteral };
+}
+
+/**
+ * The first word from `start` that is literally the CLI, with `run` after it.
+ * `npm --prefix ~/opencode-swarm run build` and `yarn workspace opencode-swarm
+ * run build` name a folder or a package, and `run` belongs to the runner.
+ */
+function findRunCall(
+	words: readonly ShellWord[],
+	start: number,
+): SwarmCli | null {
+	for (let i = start; i + 1 < words.length; i++) {
+		const word = words[i] as ShellWord;
+		if (words[i + 1]?.word !== 'run' || word.word.startsWith('-')) continue;
+		const before = words[i - 1]?.word ?? '';
+		if (RUNNER_VALUE_OPTION.test(before) || before === 'workspace') continue;
+		if (!spellings(word).some((text) => SWARM_CLI_NAMED.test(text))) continue;
+		if (namesCli(word, true) || namesCli(word, false) || namesCliScript(word)) {
+			return { next: i + 1, isLiteral: true };
+		}
+	}
+	return null;
+}
+
+/**
+ * The CLI calls that a statement can be. The value of a runner option that
+ * RUNNER_VALUE_OPTION does not know is read as the package word, so after a
+ * runner a later CLI name counts too, but only with `run` after it.
+ */
+function cliCalls(words: readonly ShellWord[]): SwarmCli[] {
+	const first = readSwarmCli(words, 0);
+	const isRunner = words
+		.slice(0, 1)
+		.flatMap(spellings)
+		.map(programName)
+		.some((name) => PACKAGE_RUNNER.test(name) || SCRIPT_RUNNER.test(name));
+	const later = isRunner && !first?.isLiteral ? findRunCall(words, 1) : null;
+	return [first, later].filter((cli) => cli !== null);
+}
+
+/** What `npx -c SCRIPT` and `npm exec --call SCRIPT` run. */
+function runnerScript(words: readonly ShellWord[]): CarrierRun | null {
+	const [name = '', ...args] = words.map(({ word }) => word);
+	const end = args.indexOf('--');
+	const own = end === -1 ? args : args.slice(0, end);
+	const runner = programName(name);
+	const isExec =
+		runner === 'npx' ||
+		(runner === 'npm' && own.some((w) => /^(?:exec|x)$/.test(w)));
+	if (!isExec) return null;
+	const at = own.findIndex((word) =>
+		/^(?:-[a-z]*c|--call(?:=.*)?)$/s.test(word),
+	);
+	const option = own[at] ?? '';
+	const script = option.includes('=')
+		? option.slice(option.indexOf('=') + 1)
+		: own[at + 1];
+	return at === -1 || script === undefined
+		? null
+		: { payloads: [script], isScript: true, appendsInput: false };
+}
+
+/** What the command in `words` runs, or null when it runs no other command. */
+const commandRun = (words: ShellWord[]): CarrierRun | null =>
+	runnerScript(words) ?? carrierRun(words);
+
+/** The words of a payload below MAX_CARRIER_DEPTH, and the call in them. */
+function deepCall(payload: string): {
+	words: ShellWord[];
+	cli: SwarmCli | null;
+} {
+	const words = statementWords(dcUnwrapWrappers(payload));
+	return { words, cli: findRunCall(words, 0) };
 }
 
 /** What a carrier adds to the words of the command it runs. */
@@ -568,6 +670,9 @@ function judgeCall(
 	const name = literalSubcommand(words, cli);
 	if (name !== null) return { kind: 'named', name };
 	const i = firstArgument(words, cli);
+	if (!cli.isLiteral && holdsWholeCall(words[cli.next - 1] as ShellWord)) {
+		return UNRESOLVED;
+	}
 	const isFed = context.feed?.appends === true;
 	const run = words[i];
 	if (run === undefined) return isFed ? UNRESOLVED : null;
@@ -586,6 +691,12 @@ function judgeCall(
 	if (sub === undefined) return isFed ? UNRESOLVED : null;
 	return judgeSubcommand(sub, words[i + 2], context) ? UNRESOLVED : null;
 }
+
+/** Whether a list that is too long to read names the CLI, `run` and a command. */
+const holdsWholeCall = ({ word, raw }: ShellWord): boolean =>
+	hasPattern(raw) &&
+	expandBraces(word, MAX_BRACE_WORDS) === null &&
+	humanOnlyReachable([word], '');
 
 function canNameHumanOnly(sub: ShellWord): boolean {
 	const { firsts } = getCommandNames();
@@ -609,9 +720,11 @@ function judgeSubcommand(
 /** Whether the command that `text` starts, or its `sh -c` string, calls the CLI. */
 function startsSwarmCli(text: string, depth = 0): boolean {
 	const words = peelStatement(text);
-	if (readSwarmCli(words, 0)?.isLiteral) return true;
-	if (depth >= MAX_CARRIER_DEPTH) return false;
-	const payloads = carrierRun(words)?.payloads;
+	if (cliCalls(words).some((cli) => cli.isLiteral)) return true;
+	const payloads = commandRun(words)?.payloads;
+	if (depth >= MAX_CARRIER_DEPTH) {
+		return (payloads ?? []).some((payload) => deepCall(payload).cli !== null);
+	}
 	if (payloads !== undefined) {
 		return payloads.some((payload) => startsSwarmCli(payload, depth + 1));
 	}
@@ -633,7 +746,10 @@ const GUARDED_NAMED = new RegExp(GUARDED.join('|'), 'i');
 const guardedName = (name: string): string | null =>
 	GUARDED.find((n) => n.toLowerCase() === name.toLowerCase()) ?? null;
 
-/** The guarded variable that a word of a builtin names, or can yield. */
+/**
+ * The guarded variable that a word of a builtin names, or can yield. A list
+ * that is too long to read can yield any.
+ */
 function guardedWord({ word, raw }: ShellWord): string | null {
 	const prefix = /^\$\{!(\w+)[*@]\}$/.exec(word)?.[1]?.toLowerCase();
 	if (prefix !== undefined) {
@@ -641,7 +757,11 @@ function guardedWord({ word, raw }: ShellWord): string | null {
 	}
 	const literal = guardedName(word.replace(/\[.*$/, ''));
 	if (literal !== null || !hasPattern(raw)) return literal;
-	const lower = expandBraces(word.toLowerCase(), MAX_BRACE_WORDS) ?? [];
+	const lower = expandBraces(
+		foldNumberRanges(word.toLowerCase()),
+		MAX_BRACE_WORDS,
+	);
+	if (lower === null) return UNREADABLE;
 	return (
 		GUARDED.find((n) => lower.some((w) => globYields(w, n.toLowerCase()))) ??
 		null
@@ -674,8 +794,15 @@ const ENV_ITEM = /(?:(?:^|[,:])env:|environment::)[\\/]?([^,]+)/gi;
 const POWERSHELL_CHANGE =
 	/^\$\{?env:(\w+)\}?\s*(?:\+|\?\?)?=(?!=)|^(?:\[void\]\s*|\$\w+\s*=\s*)?\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']?(\w+)/i;
 
-/** The options and assignments of `env`, `sudo` and `cross-env`. */
-function changedByLauncher(name: string, words: ShellWord[]): string | null {
+/**
+ * The options and assignments of `env`, `sudo` and `cross-env`. Each `-S` in
+ * the value of another one is `depth` deeper and reads the rest again.
+ */
+function changedByLauncher(
+	name: string,
+	words: ShellWord[],
+	depth = 0,
+): string | null {
 	for (let i = 1; i < words.length; i++) {
 		const { word } = words[i] as ShellWord;
 		const isOption = word.startsWith('-');
@@ -691,11 +818,13 @@ function changedByLauncher(name: string, words: ShellWord[]): string | null {
 			} else if (/^(?:-C|--chdir)$/.test(word)) i++;
 			const script = /^(?:-[0iv]*S|--split-string(?:=|$))(.*)$/s.exec(word);
 			if (script !== null) {
+				if (depth >= MAX_CARRIER_DEPTH) return UNREADABLE;
 				const value = script[1] || (words[i + 1]?.word ?? '');
-				return changedByLauncher(name, [
-					words[0] as ShellWord,
-					...statementWords(value),
-				]);
+				return changedByLauncher(
+					name,
+					[words[0] as ShellWord, ...statementWords(value)],
+					depth + 1,
+				);
 			}
 			continue;
 		}
@@ -1062,7 +1191,7 @@ class Scanner implements HumanOnlyScanner {
 
 	/** What a reading that is too long says: it can hold any call. */
 	private aboveLimit(): HumanOnlyFinding | null {
-		return this.namesCli ? UNRESOLVED : null;
+		return this.namesCli ? { kind: 'limit' } : null;
 	}
 
 	/**
@@ -1122,7 +1251,6 @@ class Scanner implements HumanOnlyScanner {
 		const resolved = withDequoted(values.filter((text) => text !== null));
 		const named = namedByPattern([...written, ...resolved]);
 		if (named !== null) return named;
-		if (values.includes(null) && this.namesCli) return UNRESOLVED;
 		// Fail closed on indirection that is left after the variables are
 		// resolved. With `IFS` assigned here, bash can split a value anywhere. In
 		// a command that can reach a human-only call that way, a resolved value
@@ -1134,9 +1262,10 @@ class Scanner implements HumanOnlyScanner {
 				SWARM_RUNNER_SHAPE.test(variant) ||
 				decidingWordUnresolved(variant, this.isReachable),
 		);
-		return isUnresolved || probes.some((probe) => this.splitsIntoCli(probe))
-			? UNRESOLVED
-			: null;
+		if (isUnresolved || probes.some((probe) => this.splitsIntoCli(probe))) {
+			return UNRESOLVED;
+		}
+		return values.includes(null) ? this.aboveLimit() : null;
 	}
 
 	/**
@@ -1219,8 +1348,10 @@ class Scanner implements HumanOnlyScanner {
 		words: ShellWord[],
 		feed: Feed | null,
 	): HumanOnlyFinding | null {
-		const cli = readSwarmCli(words, 0);
-		return cli && judgeCall(words, cli, { isCmd: this.isCmd, feed });
+		const context = { isCmd: this.isCmd, feed };
+		return strongest(
+			cliCalls(words).map((cli) => () => judgeCall(words, cli, context)),
+		);
 	}
 
 	/** A stored value that is a human-only call, for `$C` or a later `eval`. */
@@ -1245,8 +1376,7 @@ class Scanner implements HumanOnlyScanner {
 		depth: number,
 		outer: Feed | null,
 	): HumanOnlyFinding | null {
-		if (depth >= MAX_CARRIER_DEPTH) return null;
-		const run = carrierRun(words);
+		const run = commandRun(words);
 		if (run === null) return null;
 		const name = programName(words[0]?.word ?? '');
 		const feed: Feed | null = run.appendsInput
@@ -1264,6 +1394,14 @@ class Scanner implements HumanOnlyScanner {
 			name === 'parallel'
 				? parallelCommands(run.payloads, words)
 				: run.payloads;
+		if (depth >= MAX_CARRIER_DEPTH) {
+			return strongest(
+				payloads.map((payload) => () => {
+					const { words: inner, cli } = deepCall(payload);
+					return cli && judgeCall(inner, cli, { isCmd: this.isCmd, feed });
+				}),
+			);
+		}
 		return strongest([
 			...payloads
 				.filter(canHoldFinding)
@@ -1371,18 +1509,24 @@ function getHumanOnlyAlternation(): string {
 	return humanOnlyAlternation;
 }
 
+/** `run <human-only name>`. `gap` is what may stand between the two. */
+const plainCall = (gap: string): string =>
+	`${gap}+(?:${getHumanOnlyAlternation()})\\b`;
+
+/** `run "<human-only name>"`: the quote closes right after the name. */
+function quotedCall(): string {
+	const gap = `["']?[ \\t]+["']?`;
+	return `${gap}(?:${getHumanOnlyAlternation().replaceAll(' ', gap)})["']`;
+}
+
 /**
- * Whether `opencode-swarm` is followed anywhere by `run <human-only name>`.
- * Only the first CLI name matters, so the search is linear. `gap` is what may
- * stand between `run` and the name.
+ * Whether `opencode-swarm` is followed anywhere by `run` and then `call`. Only
+ * the first CLI name matters, so the search is linear.
  */
-function hasCallAfterCliName(text: string, gap: string): boolean {
+function hasCallAfterCliName(text: string, call: string): boolean {
 	const cli = /\bopencode-swarm\b/i.exec(text);
 	if (cli === null) return false;
-	const run = new RegExp(
-		`\\brun${gap}+(?:${getHumanOnlyAlternation()})\\b`,
-		'gi',
-	);
+	const run = new RegExp(`\\brun(?:${call})`, 'gi');
 	run.lastIndex = cli.index + cli[0].length;
 	return run.test(text);
 }
@@ -1404,12 +1548,13 @@ export function writesHumanOnlyInvocation(
 	text: string,
 	options: { isPatch: boolean },
 ): boolean {
-	if (hasCallAfterCliName(text, '\\s')) return true;
+	if (hasCallAfterCliName(text, plainCall('\\s'))) return true;
 	// Usage text such as `run <command>` before a line that starts with a
 	// command name is no call, so the cleaned text allows no line end there.
-	if (hasCallAfterCliName(cleanedLines(text), '[ \\t]')) return true;
+	const call = `${plainCall('[ \\t]')}|${quotedCall()}`;
+	if (hasCallAfterCliName(cleanedLines(text), call)) return true;
 	if (!options.isPatch) return false;
 	// A continued line of a patch starts with its marker.
 	const unmarked = text.replace(/^[+ -]/gm, '');
-	return hasCallAfterCliName(cleanedLines(unmarked), '[ \\t]');
+	return hasCallAfterCliName(cleanedLines(unmarked), call);
 }

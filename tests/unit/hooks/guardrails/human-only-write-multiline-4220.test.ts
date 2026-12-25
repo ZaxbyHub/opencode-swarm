@@ -53,6 +53,19 @@ const REFUSED: [string, string][] = [
 		'comment-continuation',
 		script('bunx opencode-swarm run \\\nacknowledge-spec-drift'),
 	],
+	['double-quoted-name', script('bunx opencode-swarm run "reset"')],
+	['single-quoted-name', script("bunx opencode-swarm run 'reset' --yes")],
+	['quoted-words', script('"opencode-swarm" "run" "memory" "import"')],
+	['escaped-quotes', String.raw`exec("opencode-swarm run \"reset\"");`],
+];
+
+/** The CLI name, `run` and a human-only name, but no call. */
+const QUOTED_ALLOWED: [string, string][] = [
+	['argument-array', "spawn('opencode-swarm', ['run', 'reset']);"],
+	['other-quoted-name', 'bunx opencode-swarm run "status"'],
+	['longer-quoted-text', 'In opencode-swarm, run "reset the form" first.'],
+	['quoted-file', 'cd opencode-swarm; bun run "config.json"'],
+	['next-line', 'cd opencode-swarm\nbun run\n"reset"\n'],
 ];
 
 const PROSE = [
@@ -142,6 +155,16 @@ describe('#4220 AC7 multi-line prose stays allowed (controls)', () => {
 					: `AC7 OVER-REFUSED ${row}: got ${message}`;
 			expect(result).toBe(`AC7 ALLOWED ${row}`);
 		});
+	}
+});
+
+describe('#4220 AC7 quoted text that is no call stays allowed (controls)', () => {
+	for (const [id, tool, args] of SURFACES) {
+		for (const [name, text] of QUOTED_ALLOWED) {
+			test(`${id} ${name} is allowed`, async () => {
+				expect((await refusal(tool, args(text))).message).toBeNull();
+			});
+		}
 	}
 });
 

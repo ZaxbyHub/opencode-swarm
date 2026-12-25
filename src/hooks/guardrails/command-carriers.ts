@@ -137,6 +137,10 @@ export function expandBraces(
 	return expand(0, word.length, 0);
 }
 
+/** `a{1..300}.txt` as `a0.txt`, for a test of a name that holds no number. */
+export const foldNumberRanges = (word: string): string =>
+	word.replace(/\{-?\d+\.\.-?\d+(?:\.\.-?\d+)?\}/g, '0');
+
 /** `raw` with all quoted and escaped text removed. */
 export const unquotedParts = (raw: string): string =>
 	raw.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, '_');
@@ -223,9 +227,7 @@ export function globYields(glob: string, name: string): boolean {
  */
 function canNameSwarmFolder(args: string): boolean {
 	return splitShellWords(args).some(({ word }) => {
-		// `a{1..300}.txt`: no number is a part of the name.
-		const text = word.replace(/\{-?\d+\.\.-?\d+(?:\.\.-?\d+)?\}/g, '0');
-		const paths = expandBraces(text, MAX_BRACE_WORDS);
+		const paths = expandBraces(foldNumberRanges(word), MAX_BRACE_WORDS);
 		return (
 			paths === null ||
 			paths.some((path) =>
