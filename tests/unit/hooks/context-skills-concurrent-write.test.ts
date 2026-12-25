@@ -1,15 +1,15 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	_internals,
 	skillPropagationGateBefore,
 } from '../../../src/hooks/skill-propagation-gate';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 test('skill refresh preserves a context note published by another process', async () => {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'skills-race-'));
+	const directory = canonicalMkdtemp('skills-race-');
 	const contextPath = path.join(directory, '.swarm', 'context.md');
 	const skillPath = path.join(
 		directory,

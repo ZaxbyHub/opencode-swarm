@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import {
 	_internals,
@@ -10,6 +9,7 @@ import {
 	_internals as atomicInternals,
 	atomicWriteSwarmFileSync,
 } from '../../../src/utils/atomic-write';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const original = { ..._internals };
 const originalRename = atomicInternals.renameSync;
@@ -18,9 +18,7 @@ let directory: string;
 let contextPath: string;
 
 beforeEach(() => {
-	directory = fs.realpathSync(
-		fs.mkdtempSync(path.join(os.tmpdir(), 'skills-publication-')),
-	);
+	directory = canonicalMkdtemp('skills-publication-');
 	contextPath = path.join(directory, '.swarm', 'context.md');
 	fs.mkdirSync(path.dirname(contextPath), { recursive: true });
 	const skillPath = path.join(
