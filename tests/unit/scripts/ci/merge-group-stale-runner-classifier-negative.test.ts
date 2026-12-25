@@ -1,6 +1,9 @@
 import { describe, expect, test } from 'bun:test';
 import type { JobSummary } from '../../../../scripts/ci/merge-group-stale-runner-classifier';
-import { classifyMergeGroupFailure } from '../../../../scripts/ci/merge-group-stale-runner-classifier';
+import {
+	acceptRunnerEvidence,
+	classifyMergeGroupFailure,
+} from '../../../../scripts/ci/merge-group-stale-runner-classifier';
 
 /*
  * Stale-runner classifier negative contract (issue #3487 AC2, frozen check
@@ -118,7 +121,18 @@ function cascadeFixture(): JobSummary[] {
 
 describe('merge-group stale-runner classifier negative (C5, issue #3487 AC2)', () => {
 	test('the incident cascade with no logs reads runner-side, never test-failure', () => {
-		const result = classifyMergeGroupFailure(cascadeFixture());
+		// Coverage shards are switch-conditional: their runner labels, as the CLI
+		// requests them, are what places these two deaths on the pool.
+		const jobs = cascadeFixture();
+		for (const death of jobs.filter((j) => [8, 10].includes(j.databaseId))) {
+			const detail = {
+				id: death.databaseId,
+				run_id: 777,
+				labels: ['self-hosted', 'Linux', 'X64'],
+			};
+			expect(acceptRunnerEvidence(death, detail, '777')).toBe(true);
+		}
+		const result = classifyMergeGroupFailure(jobs, undefined, '777');
 		expect(result.verdict).toBe('runner-stale-clone');
 		expect(result.verdict).not.toBe('test-failure');
 		// The seven skipped jobs and the unit-passed report-verify failures are
@@ -306,7 +320,7 @@ describe('feedback-round regressions (pr3490-fb1: FB-06/09/10/14)', () => {
 
 	test('FB-09: a cancelled hosted leg is named in the reason instead of "hosted legs green"', () => {
 		const jobs = [
-			checkoutDeath('coverage-shard (2)', 8),
+			checkoutDeath('memory-recall-regression (macos-latest)', 8),
 			job('unit (windows-latest, 3)', 'cancelled', [], 13),
 			green('detect-release', 1),
 		];

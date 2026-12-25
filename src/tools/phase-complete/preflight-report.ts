@@ -329,7 +329,7 @@ export async function collectPhaseGateReport(input: {
 }
 
 /**
- * #3915 AC5: the critical-directive gate's receipt-lock timeout, classified as
+ * #3915 AC5: receipt-lock timeout during directive or snapshot validation, classified as
  * retryable plan-commit contention. The directive gate reads the
  * knowledge-receipt ledger under the same exclusive receipt lock a concurrent
  * commit winner holds; when that bounded read times out (RECEIPT_LOCK_TIMEOUT)
@@ -345,7 +345,11 @@ export function findPhaseCommitLockContention(
 	const firstFailure = report.entries.find(
 		(entry) => entry.outcome === 'block' || entry.outcome === 'error',
 	);
-	if (!firstFailure || firstFailure.id !== 'critical_directives') {
+	if (
+		!firstFailure ||
+		(firstFailure.id !== 'critical_directives' &&
+			firstFailure.id !== 'snapshot_identity')
+	) {
 		return undefined;
 	}
 	return firstFailure.code === 'PHASE_COMMIT_LOCKED' ? firstFailure : undefined;
@@ -369,7 +373,7 @@ export function formatPhaseGateCompatibility(report: PhaseGateReport): {
 	recovery_guidance?: string;
 	phase_council_required?: boolean;
 	final_council_required?: boolean;
-	/** #3915 AC5: top-level retry recovery for the contention class only. */
+	/** Top-level receipt recovery for contention or invalid authority. */
 	recovery?: PhaseGateRecovery;
 } {
 	const firstFailure = report.entries.find(
@@ -378,9 +382,17 @@ export function formatPhaseGateCompatibility(report: PhaseGateReport): {
 	const retrospectiveEntry = report.entries.find(
 		(entry) => entry.id === 'retrospective' && entry.retrospective_gate,
 	);
-	const recoveryGuidance = report.entries.find(
-		(entry) => entry.id === 'required_agents' && entry.recoveryGuidance,
-	)?.recoveryGuidance;
+	const invalidReceiptAuthority =
+		firstFailure?.id === 'snapshot_identity' &&
+		firstFailure.code === 'SNAPSHOT_IDENTITY_ERROR' &&
+		firstFailure.recoveryGuidance
+			? firstFailure
+			: undefined;
+	const recoveryGuidance =
+		invalidReceiptAuthority?.recoveryGuidance ??
+		report.entries.find(
+			(entry) => entry.id === 'required_agents' && entry.recoveryGuidance,
+		)?.recoveryGuidance;
 	const requiredAgentsEntry = report.entries.find(
 		(entry) => entry.id === 'required_agents',
 	);
@@ -409,6 +421,8 @@ export function formatPhaseGateCompatibility(report: PhaseGateReport): {
 	// must not stay buried inside gate_report.entries.
 	const receiptLockContention =
 		firstFailure?.code === 'PHASE_COMMIT_LOCKED' ? firstFailure : undefined;
+	const receiptRecovery =
+		receiptLockContention?.recovery ?? invalidReceiptAuthority?.recovery;
 	return {
 		success: report.outcome === 'pass',
 		phase: report.phase,
@@ -436,8 +450,6 @@ export function formatPhaseGateCompatibility(report: PhaseGateReport): {
 		...(retrospectiveEntry?.retrospective_gate
 			? { retrospective_gate: retrospectiveEntry.retrospective_gate }
 			: {}),
-		...(receiptLockContention?.recovery
-			? { recovery: receiptLockContention.recovery }
-			: {}),
+		...(receiptRecovery ? { recovery: receiptRecovery } : {}),
 	};
 }

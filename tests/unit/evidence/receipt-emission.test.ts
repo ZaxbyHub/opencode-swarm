@@ -37,26 +37,26 @@ function makeDir(): string {
 	return dir;
 }
 
-function snapshotIdentityRefs(dir: string): string[] {
+async function snapshotIdentityRefs(dir: string): Promise<string[]> {
 	return [
 		`plan-structure:${'a'.repeat(64)}`,
 		`policy:${'b'.repeat(64)}`,
-		`phase-evidence:${computePhaseEvidenceSnapshot(dir)}`,
+		`phase-evidence:${await computePhaseEvidenceSnapshot(dir)}`,
 	];
 }
 
-function makeReport(
+async function makeReport(
 	dir: string,
 	phase = 1,
 	detailMarker?: string,
-): PhaseGateReport {
+): Promise<PhaseGateReport> {
 	const entries = [
 		{
 			id: 'snapshot_identity',
 			code: 'SNAP_OK',
 			outcome: 'pass' as const,
 			detail: detailMarker,
-			evidenceRefs: snapshotIdentityRefs(dir),
+			evidenceRefs: await snapshotIdentityRefs(dir),
 			responsibleActor: 'architect',
 			agentsDispatched: [],
 			agentsMissing: [],
@@ -84,7 +84,10 @@ function makeReport(
 	};
 }
 
-function seedReferencePhase(dir: string, marker?: string): PhaseGateReport {
+async function seedReferencePhase(
+	dir: string,
+	marker?: string,
+): Promise<PhaseGateReport> {
 	fs.writeFileSync(
 		path.join(dir, '.swarm', 'spec.md'),
 		'# Spec\n\n## FR-01\nRequirement.\n',
@@ -109,7 +112,7 @@ describe('receipt emission (#2968)', () => {
 	test('emits a receipt for the reference phase via the command surface', async () => {
 		const dir = makeDir();
 		try {
-			const report = seedReferencePhase(dir);
+			const report = await seedReferencePhase(dir);
 			await capturePhaseGateReport(dir, report);
 			const raw = await handleReceiptCommand(dir, ['phase', '1']);
 			expect(typeof raw).toBe('string');
@@ -128,7 +131,7 @@ describe('receipt emission (#2968)', () => {
 			);
 			expect(receipt.snapshot.plan_structure).toBe('a'.repeat(64));
 			expect(receipt.snapshot.phase_evidence).toBe(
-				computePhaseEvidenceSnapshot(dir),
+				await computePhaseEvidenceSnapshot(dir),
 			);
 			expect(receipt.report_hash).toBe(report.reportHash);
 			const specRef = receipt.artifacts.find(
@@ -155,7 +158,7 @@ describe('receipt emission (#2968)', () => {
 	test('emits via the receipt tool with identical artifact digests (independent crypto)', async () => {
 		const dir = makeDir();
 		try {
-			await capturePhaseGateReport(dir, seedReferencePhase(dir));
+			await capturePhaseGateReport(dir, await seedReferencePhase(dir));
 			const outcome = await executeReceiptEmission(dir, 'phase', '1', false);
 			expect(outcome.format_version).toBe('1.0.0');
 			expect(outcome.artifact_count).toBeGreaterThanOrEqual(1);
@@ -178,7 +181,7 @@ describe('receipt emission (#2968)', () => {
 	test('emits identical receipt_hash on re-emission (write-once idempotency)', async () => {
 		const dir = makeDir();
 		try {
-			await capturePhaseGateReport(dir, seedReferencePhase(dir));
+			await capturePhaseGateReport(dir, await seedReferencePhase(dir));
 			const first = await executeReceiptEmission(dir, 'phase', '1', false);
 			const second = await executeReceiptEmission(dir, 'phase', '1', false);
 			expect(second.receipt_hash).toBe(first.receipt_hash);
@@ -199,8 +202,8 @@ describe('receipt emission (#2968)', () => {
 	test('tree snapshot: every new path stays under .swarm/ (containment)', async () => {
 		const dir = makeDir();
 		try {
-			seedReferencePhase(dir);
-			await capturePhaseGateReport(dir, makeReport(dir));
+			await seedReferencePhase(dir);
+			await capturePhaseGateReport(dir, await makeReport(dir));
 			const before = listTree(dir);
 			await executeReceiptEmission(dir, 'phase', '1', true);
 			const after = listTree(dir);
@@ -219,7 +222,7 @@ describe('receipt emission (#2968)', () => {
 		const dir = makeDir();
 		try {
 			const marker = 'RAW-DETAIL-NEVER-EMIT-9f1e';
-			await capturePhaseGateReport(dir, seedReferencePhase(dir, marker));
+			await capturePhaseGateReport(dir, await seedReferencePhase(dir, marker));
 			await executeReceiptEmission(dir, 'phase', '1', false);
 			const receiptsDir = path.join(dir, '.swarm', 'evidence', 'receipts');
 			for (const name of fs.readdirSync(receiptsDir)) {
@@ -281,7 +284,7 @@ describe('receipt emission (#2968)', () => {
 	test('export bundle is self-contained and its copies hash to the recorded digests', async () => {
 		const dir = makeDir();
 		try {
-			await capturePhaseGateReport(dir, seedReferencePhase(dir));
+			await capturePhaseGateReport(dir, await seedReferencePhase(dir));
 			const outcome = await executeReceiptEmission(dir, 'phase', '1', true);
 			expect(outcome.bundle_dir).toContain(
 				'.swarm/plan-export/receipt-phase-1-',
@@ -309,7 +312,7 @@ describe('receipt emission (#2968)', () => {
 	test('export failure cleans staging and leaves no partial bundle', async () => {
 		const dir = makeDir();
 		try {
-			await capturePhaseGateReport(dir, seedReferencePhase(dir));
+			await capturePhaseGateReport(dir, await seedReferencePhase(dir));
 			const receipt = await buildVerificationReceipt(dir, 'phase', '1');
 			const originalCopy = storeInternals.copyFile;
 			storeInternals.copyFile = async () => {
@@ -338,8 +341,8 @@ describe('receipt emission (#2968)', () => {
 	test('prune blast radius: retention removes only the exact unit excess', async () => {
 		const dir = makeDir();
 		try {
-			seedReferencePhase(dir);
-			await capturePhaseGateReport(dir, makeReport(dir));
+			await seedReferencePhase(dir);
+			await capturePhaseGateReport(dir, await makeReport(dir));
 			const receiptsDir = path.join(dir, '.swarm', 'evidence', 'receipts');
 			// 9 stale receipts for unit foo + 2 for sibling unit foo-bar + an unrelated file
 			for (let index = 0; index < 9; index += 1) {
@@ -386,12 +389,12 @@ describe('receipt emission (#2968)', () => {
 	test('hash stability: emitting receipts never changes the phase-evidence snapshot', async () => {
 		const dir = makeDir();
 		try {
-			seedReferencePhase(dir);
-			const before = computePhaseEvidenceSnapshot(dir);
-			await capturePhaseGateReport(dir, makeReport(dir));
+			await seedReferencePhase(dir);
+			const before = await computePhaseEvidenceSnapshot(dir);
+			await capturePhaseGateReport(dir, await makeReport(dir));
 			await executeReceiptEmission(dir, 'phase', '1', true);
 			await executeReceiptEmission(dir, 'phase', '1', true);
-			expect(computePhaseEvidenceSnapshot(dir)).toBe(before);
+			expect(await computePhaseEvidenceSnapshot(dir)).toBe(before);
 			// Retained receipts also cannot exhaust the source-evidence file cap.
 			const receiptsDir = path.join(dir, '.swarm', 'evidence', 'receipts');
 			// report + receipt.json + receipt.md — idempotent re-emission and the

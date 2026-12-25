@@ -1,5 +1,42 @@
 # Changelog
 
+## [7.208.5](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.4...v7.208.5) (2026-12-25)
+
+
+### Bug Fixes
+
+* **context:** address generated section review findings ([3fb2e14](https://github.com/ZaxbyHub/opencode-swarm/commit/3fb2e148bb4b3ed70bc0c7eacdaec5c0247218ec))
+* **context:** preserve notes during generated section refreshes ([171ae54](https://github.com/ZaxbyHub/opencode-swarm/commit/171ae54876e4c2759da694a6e34a59d7b20dda58))
+* **db:** harden [#4249](https://github.com/ZaxbyHub/opencode-swarm/issues/4249) stale-handle eviction (probe errors, transactions, checkpoint) ([6529eb6](https://github.com/ZaxbyHub/opencode-swarm/commit/6529eb6f54cc7b20a3eca4e2826ad47c646e6809))
+* **db:** reopen project DB when .swarm/swarm.db was deleted ([#4249](https://github.com/ZaxbyHub/opencode-swarm/issues/4249)) ([c180630](https://github.com/ZaxbyHub/opencode-swarm/commit/c18063088171f926a843d018dce396eebaba7603))
+* **tools:** distinguish phase receipt policy rejections from retryable failures ([df5d8fe](https://github.com/ZaxbyHub/opencode-swarm/commit/df5d8fec89c23fb37816f84cab21781dee5aba86))
+* **tools:** distinguish phase receipt policy rejections from retryable failures ([46e1c7b](https://github.com/ZaxbyHub/opencode-swarm/commit/46e1c7b7186f34ab306cbb2db77390f4136b3a91))
+
+## [7.208.4](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.3...v7.208.4) (2026-12-24)
+
+
+### Bug Fixes
+
+* **phase-complete:** verify explicit files in directory-scoped tasks ([a31aad9](https://github.com/ZaxbyHub/opencode-swarm/commit/a31aad98031fd482f20eee6f7545d97039ed2474))
+* preserve coder retry accounting across v2 provider failures ([58c8112](https://github.com/ZaxbyHub/opencode-swarm/commit/58c8112338dd8c4c91ddcd4a4854944052ac3692))
+* preserve coder retry accounting across v2 provider failures ([bc83ffa](https://github.com/ZaxbyHub/opencode-swarm/commit/bc83ffa7d4991fdad92d0c30e91692c494b9a30c))
+* preserve open coder round admission on replay ([dc75276](https://github.com/ZaxbyHub/opencode-swarm/commit/dc7527677b4e671a6112b15d6168d7c4025f517f))
+* preserve read-only phase commit lock diagnostics ([54f2aa4](https://github.com/ZaxbyHub/opencode-swarm/commit/54f2aa407d4561f166c37711d08964b169eed963))
+* reject orphan receipt archives before ledger cutover ([b2f3ab2](https://github.com/ZaxbyHub/opencode-swarm/commit/b2f3ab21eac6da599d348c655ac474cbffc7a979))
+* validate receipt identity under the phase commit lock ([0f0fce2](https://github.com/ZaxbyHub/opencode-swarm/commit/0f0fce2c7098eb36f509cd7bb295958d8a687963))
+* validate receipt identity under the phase commit lock ([d9c34bd](https://github.com/ZaxbyHub/opencode-swarm/commit/d9c34bda101c5ce4e8f615c51d203d6521064a07))
+
+## [7.208.3](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.2...v7.208.3) (2026-12-24)
+
+
+### Bug Fixes
+
+* **agent-activity:** clarify flush diagnostics and coverage ([8acc47a](https://github.com/ZaxbyHub/opencode-swarm/commit/8acc47a11f53898da17b1765d4cbe62843510383))
+* **agent-activity:** preserve concurrent context updates ([2bf6545](https://github.com/ZaxbyHub/opencode-swarm/commit/2bf6545bf45ba70f5db15e85aed0965a968f7bfb))
+* **agent-activity:** preserve concurrent context updates ([fc38ebc](https://github.com/ZaxbyHub/opencode-swarm/commit/fc38ebcc9bb13eb23c2c1cc594aef78df37fa1d6))
+* **phase-complete:** attribute snapshot limit refusals to the input that consumed the budget (Refs [#4270](https://github.com/ZaxbyHub/opencode-swarm/issues/4270)) ([3b549ab](https://github.com/ZaxbyHub/opencode-swarm/commit/3b549abfe5c615a59e15771ddabc2d5a48a53460))
+* **phase-complete:** count the refused file and mark snapshot totals as partial ([fde5879](https://github.com/ZaxbyHub/opencode-swarm/commit/fde58790e87122f7ce4bc3bd4380573f97c0be5d))
+
 ## [7.208.2](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.1...v7.208.2) (2026-12-23)
 
 

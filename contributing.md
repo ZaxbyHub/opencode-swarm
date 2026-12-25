@@ -596,6 +596,8 @@ For validating evidence integrity, use `src/evidence/manager.ts:_internals.valid
 **Every PR with a user-visible change MUST add a pending fragment at `docs/releases/pending/<descriptive-slug>.md`.** This is not optional. This is not conditional on "user-facing changes" being polished. If your PR is merged without it, release-please publishes a generic changelog with no explanation of what changed or how to migrate.
 
 > **Do NOT** calculate the next version, create `docs/releases/vX.Y.Z.md`, or write to a shared `unreleased.md`. release-please picks the version. The release workflow (`scripts/release-notes-fragments.mjs`) gathers every pending fragment from every PR included in the release-please release PR and inserts the combined content into a stable marker block in the release PR / GitHub Release body. Each PR owning its own unique file is what makes the previous merge-conflict hotspot go away.
+>
+> **In the merge queue, each PR is checked on its own.** If your PR has a user-visible change and is stacked on another PR, add a fragment of its own. The fragment of the PR ahead can satisfy the check on the pull request, but not in the queue.
 
 ### Where to put the fragment
 

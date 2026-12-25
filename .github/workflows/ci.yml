@@ -1186,7 +1186,18 @@ jobs:
       fail-fast: false
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
-    runs-on: ${{ github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
+    # On merge_group the shards run on the self-hosted Linux pool, unless the
+    # effective value of vars.COVERAGE_HOSTED is 'on' (the comparison ignores
+    # case): then they run on GitHub-hosted runners. Unset, empty and every
+    # other value keep the pool. The effective value is the repository
+    # variable, or the organization's variable of that name when the
+    # repository has none. The switch exists to measure hosted coverage; its
+    # pass and stop rules are in docs/ci/merge-queue-policy.md "Coverage shard
+    # runner switch". It can only take work off the pool: no event other than
+    # merge_group reaches the pool under any value (pinned by
+    # ci-self-hosted-routing.test.ts, ci-unit-matrix-router.test.ts and
+    # ci-coverage-hosted-switch.test.ts).
+    runs-on: ${{ vars.COVERAGE_HOSTED == 'on' && 'ubuntu-latest' || github.event_name == 'merge_group' && fromJSON('["self-hosted","Linux","X64"]') || 'ubuntu-latest' }}
     # 60m: a requeue-priced headroom decision, recorded in
     # docs/ci/merge-queue-policy.md "Coverage shard job ceiling". A shard
     # measured ~24 min when the ceiling was raised to 45m (PR #3404, after

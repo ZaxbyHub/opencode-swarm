@@ -1194,3 +1194,22 @@ Two failures motivated the automated check:
 - The required-check detector treats missing, malformed, stale, mismatched, or semantically unknown external evidence as blocking. It reads only bounded top-level workflow events and job IDs; matrix-expanded check names remain explicit contract records. The external capture SHA and pinned Contents blobs describe the observed base; separate local workflow hashes detect edits to the checked-in proposal. The pre-promotion `RULESET_DIVERGENCE` notice for `drift` is visible but does not fail enforcement until an authorized operator promotes it in the live ruleset.
 - When you add a new skill that exists in **both** `.opencode/skills/` and `.claude/skills/`, classify it in `src/config/skill-mirrors.ts` (`identical` / `divergent` / `adapter` / `opencode-only`), or the check warns until you do.
 - Drift compute is sub-second, so CI caches only dependency install (the real cost), not per-file SHA-256 results.
+
+### Issue #4212 — activity flush publication checks
+
+The activity writer captures real synchronous destination metadata before its
+read and validates it again immediately before every atomic rename. Changes
+use the existing bounded reread loop. A detected nonzero-to-zero truncation
+skips the whole flush and retains pending events. Async and sync stamp comparisons
+stay separate; truncation memory spans every observation and retry attempt.
+Queued flushes clear their shared tail only while owning it. Automatic flushes
+use event batches and bounded skip-warning state.
+
+The metadata guard retains three limits. Same-size edits within one filesystem
+timestamp tick may be indistinguishable. An external writer can mutate the file
+between the final check and rename. A file already empty throughout every
+observation remains a supported empty file. The guard narrows the concurrent
+write window without claiming cross-process compare-and-swap.
+Rereading preserves text outside the generated Agent Activity section. The
+writer still regenerates content from that heading through the next level-two
+heading or the end of the file.

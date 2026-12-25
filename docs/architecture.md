@@ -1988,12 +1988,15 @@ chat.message hook                tool.execute.before hook         tool.execute.a
 │                                │                                │
 ├─ Extract agent name            ├─ Read active agent from        ├─ Record tool result
 │  (strip prefix:                │  swarmState                    │  (success heuristic)
-│   paid_, local_,               ├─ Log: "agent X using          ├─ Increment event counter
+│   paid_, local_,               ├─ Log: "agent X using          ├─ Increment this hook's batch count
 │   mega_, default_)             │  tool Y"                       ├─ If counter >= 20:
 ├─ Update activeAgent            │                                │  └─ Flush to context.md
 │  map                           │                                │     (promise-based lock)
 │                                │                                │
 ```
+
+Only tool results recorded by the activity hook count toward its automatic
+flush batch. The shared pending-event count tracks activity awaiting publication.
 
 ### Cross-Agent Context Injection
 

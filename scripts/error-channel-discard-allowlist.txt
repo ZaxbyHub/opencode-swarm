@@ -26,7 +26,7 @@ src/hooks/task-result-classifier.ts:candidate.error
 # scanner's initial sweep of the live tree found them independently. They are
 # genuine boolean-only-position reads of a `.error` channel with the value
 # never forwarded elsewhere in the enclosing function, but they are OUT OF
-# SCOPE for the #2349 fix (only src/hooks/agent-activity.ts:82 and
+# SCOPE for the #2349 fix (only src/hooks/agent-activity.ts:83 and
 # src/hooks/pr-workflow-session-resolver.ts:88 were named for repair). Seeded
 # here so the guardrail lands green without silently expanding this PR's
 # blast radius; each is a plausible follow-up, not a false positive.

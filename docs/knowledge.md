@@ -34,6 +34,17 @@ When an architect receives a new message, entries from both stores are merged an
 The V2 receipt files are always anchored to this canonical project root. They
 never follow a knowledge link and never move to the hive or a cohort store.
 
+Phase close validates the receipt journal and archive within their own store
+budgets. It binds their logical state to the phase evidence and checks it under
+the receipt lock before recording phase completion. An equivalent compaction
+keeps the phase evidence identity stable. If another writer holds the receipt
+lock, wait for it to finish and retry phase close.
+
+New compaction checkpoints record the archive prefix they depend on. Restore
+the journal and archive together from a verified backup if that prefix is
+missing or damaged. Checkpoints written by older versions lack a record of
+that prefix. Keep a matching pre-upgrade backup of both files for downgrade.
+
 ### Hive (cross-project)
 
 Resolved platform-specifically:

@@ -28,6 +28,9 @@ import { runCli, SCRIPT } from './_check-pending-fragment-cli-helpers';
  * 500-line cap.
  */
 
+/** Merge-queue CI sets merge_group, and its base_sha is not in a fixture. */
+const OUTSIDE_QUEUE = { GITHUB_EVENT_NAME: '' };
+
 async function git(dir: string, ...args: string[]): Promise<void> {
 	const result = await gitSpawnBounded(args, dir, 30_000);
 	if (result.exitCode !== 0) {
@@ -138,7 +141,12 @@ describe('check-pending-fragment CLI surface', () => {
 			'docs/releases/pending/my-change.md': '# my change\n',
 		});
 		try {
-			const result = runCli({ args: [], stdin: '', cwd: dir });
+			const result = runCli({
+				args: [],
+				stdin: '',
+				cwd: dir,
+				env: OUTSIDE_QUEUE,
+			});
 			expect(result.stdout).toContain('pending fragment present');
 			expect(result.stdout).not.toContain('required=');
 			expect(result.exitCode).toBe(0);
@@ -157,7 +165,7 @@ describe('check-pending-fragment CLI surface', () => {
 				args: [],
 				stdin: '',
 				cwd: dir,
-				env: { FRAGMENT_CHECK_ENFORCE: '1' },
+				env: { ...OUTSIDE_QUEUE, FRAGMENT_CHECK_ENFORCE: '1' },
 			});
 			expect(result.stderr).toContain('[check-pending-fragment] VIOLATION');
 			expect(result.stderr).toContain('package.json');
@@ -183,7 +191,12 @@ describe('check-pending-fragment CLI surface', () => {
 				'package.json': '{"version":"1.0.1"}\n',
 				'docs/releases/pending/my-change.md': '# my change\n',
 			});
-			const result = runCli({ args: [], stdin: '', cwd: dir });
+			const result = runCli({
+				args: [],
+				stdin: '',
+				cwd: dir,
+				env: OUTSIDE_QUEUE,
+			});
 			expect(snapshot()).toEqual(before);
 			expect(fs.existsSync(path.join(dir, '.git'))).toBe(true);
 			// The bystander has no fragment, so judging it would be a violation.

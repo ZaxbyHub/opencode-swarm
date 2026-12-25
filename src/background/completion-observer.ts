@@ -49,6 +49,7 @@ import {
 	type MergeOperationProvenance,
 } from '../worktree/merge.js';
 import { validateSettlementLane } from '../worktree/settlement-source-recovery.js';
+import { getNativeCompletionProviderError } from './native-completion-provenance.js';
 import {
 	recordPendingCompletion,
 	removePendingCompletion,
@@ -580,6 +581,15 @@ export function createBackgroundCompletionObserver(opts: {
 		// background advisory transform (single delivery channel).
 	};
 
+	const isOrdinaryTaskCoder = (record: BackgroundDelegationRecord): boolean =>
+		record.normalizedAgent === 'coder' &&
+		record.batchId === undefined &&
+		record.workflowLane === undefined &&
+		record.ownedWorkflowLanes === undefined &&
+		record.prReviewBudgetExhausted === undefined &&
+		record.prReviewLegacyTranscriptCompatibility === undefined &&
+		record.mode !== 'pr_review';
+
 	const event = async (
 		input: ObserverEventInput,
 	): Promise<undefined | false> => {
@@ -600,6 +610,9 @@ export function createBackgroundCompletionObserver(opts: {
 			// (delegation_end telemetry, context map, sounding-board/pipeline
 			// advisories) key on THIS flag instead.
 			let isFreshTerminalClaim = false;
+			let nativeProviderErrorForEvent:
+				| ReturnType<typeof getNativeCompletionProviderError>
+				| undefined;
 			// TRUE only when the terminal error text came from the host-authored
 			// <task_error> tag of THIS invocation's envelope. Replayed/trusted
 			// terminals and <task_result> fallback text are never infra-classified.
@@ -633,6 +646,16 @@ export function createBackgroundCompletionObserver(opts: {
 				) {
 					return;
 				}
+				const nativeProviderError = getNativeCompletionProviderError(part);
+				if (nativeProviderError) {
+					const unchangedNativeError =
+						envelope.state === 'error' &&
+						envelope.errorText === nativeProviderError.errorText;
+					nativeProviderErrorForEvent = {
+						errorText: nativeProviderError.errorText,
+						transient: nativeProviderError.transient && unchangedNativeError,
+					};
+				}
 				const parentSessionId =
 					typeof part.sessionID === 'string' ? part.sessionID : '';
 				// #4094 (+ 2026-12-08 field variant, task 3.10 Teil-2b): park the
@@ -651,6 +674,11 @@ export function createBackgroundCompletionObserver(opts: {
 						parentSessionId,
 						state: envelope.state,
 						text: part.text,
+						...(nativeProviderErrorForEvent
+							? {
+									providerTransient: nativeProviderErrorForEvent.transient,
+								}
+							: {}),
 						source: 'observer',
 					});
 					if (parked) {
@@ -713,7 +741,9 @@ export function createBackgroundCompletionObserver(opts: {
 					pending = promoted.record;
 				}
 
-				terminalErrorHostAuthored = envelope.errorTextHostAuthored === true;
+				terminalErrorHostAuthored = nativeProviderErrorForEvent
+					? nativeProviderErrorForEvent.transient
+					: envelope.errorTextHostAuthored === true;
 				text =
 					envelope.state === 'error' || envelope.state === 'cancelled'
 						? (envelope.errorText ?? '')
@@ -723,6 +753,19 @@ export function createBackgroundCompletionObserver(opts: {
 					chars: envelope.resultChars ?? text.length,
 					truncated: envelope.resultTruncated ?? false,
 					digest: digest(text),
+					...(envelope.state === 'error' &&
+					nativeProviderErrorForEvent?.transient === true &&
+					isOrdinaryTaskCoder(pending) &&
+					typeof pending.planTaskId === 'string' &&
+					pending.taskChangeContext?.workflowGeneration !== undefined &&
+					pending.terminalResult === undefined
+						? {
+								terminalErrorClass: {
+									kind: 'provider' as const,
+									category: 'provider.transient',
+								},
+							}
+						: {}),
 				};
 				terminal = {
 					eventId: buildBackgroundCompletionEventId({
@@ -1080,11 +1123,24 @@ export function createBackgroundCompletionObserver(opts: {
 								typeof terminal.result?.error === 'string'
 									? terminal.result.error
 									: '';
-							const infraClassified =
-								terminal.status === 'error' &&
+							const acceptedTerminal = record.terminalResult;
+							const persistedNativeProviderClass =
+								acceptedTerminal?.eventId === terminal.eventId &&
+								acceptedTerminal.status === 'error' &&
+								isOrdinaryTaskCoder(record) &&
+								acceptedTerminal.result.terminalErrorClass?.kind ===
+									'provider' &&
+								acceptedTerminal.result.terminalErrorClass.category ===
+									'provider.transient';
+							const legacyLiveProviderClass =
+								!input.trustedTerminal &&
+								nativeProviderErrorForEvent === undefined &&
 								terminalErrorHostAuthored &&
 								terminalErrorText.length > 0 &&
 								isInfraTransientProviderError(terminalErrorText);
+							const infraClassified =
+								terminal.status === 'error' &&
+								(persistedNativeProviderClass || legacyLiveProviderClass);
 							try {
 								await transitionTaskWorkflowEvidence(
 									directory,

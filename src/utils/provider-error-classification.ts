@@ -49,15 +49,23 @@ export function extractStatusCode(errorMsg: string): number | null {
 export const TRANSIENT_MODEL_ERROR_PATTERN =
 	/rate.?limit|429|500|502|503|504|529|timeout|overloaded|model.?not.?found|model.?unavailable|temporarily.?unavailable|provider[_\s-]?unavailable|server.?error|network.?connection.?lost|connection.?(refused|reset|timeout|lost)|bad.?gateway|gateway.?timeout|internal.?server.?error|service.?unavailable|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|ENOTFOUND|broken.?pipe|dns(?:[\s_-]+(?:resolution)?)?[\s_-]+fail|name.?not.?resolved|EAI_AGAIN/i;
 
+const CLOUDFLARE_FREE_MODEL_PATTERN =
+	/\bmodel\s+@cf\/[^\s:]+\s+is not available on the Workers Free plan\b/i;
+const CLOUDFLARE_DAILY_QUOTA_PATTERN =
+	/\bused up your daily free allocation of [\d,]+ neurons\b/i;
+
 /**
  * Issue #3022: the requested model does not exist on the provider (retired
  * default, typo, or gated tier). Retrying the SAME model can never succeed, so
  * {@link classifyProviderFailure} routes this vocabulary to `retry_fallback`
  * (advance to the next fallback_models entry) rather than the generic transient
- * branch's `retry_same`. Same loose vocabulary as the transient pattern above
- * so bare class-name signals ("Error: ModelUnavailableError") hit this branch.
+ * branch's `retry_same`. Accepts bare ModelUnavailableError class names and
+ * the Workers Free refusal for an @cf/ model.
  */
-export const MODEL_UNAVAILABLE_PATTERN = /model.?unavailable/i;
+export const MODEL_UNAVAILABLE_PATTERN = new RegExp(
+	`model.?unavailable|${CLOUDFLARE_FREE_MODEL_PATTERN.source}`,
+	'i',
+);
 
 /**
  * Issue #1896: provider quota / usage-limit / billing exhaustion — a class
@@ -66,8 +74,10 @@ export const MODEL_UNAVAILABLE_PATTERN = /model.?unavailable/i;
  * model-DISPATCH error strings via {@link isTransientProviderError}, never on
  * tool stdout, so `Disk quota exceeded` shell output cannot false-trigger it.
  */
-export const QUOTA_ERROR_PATTERN =
-	/quota|usage.?limit|insufficient.?(?:quota|credits?)|\b402\b|payment.?required|credit.?balance|out of credits|billing.?(?:hard.?)?limit/i;
+export const QUOTA_ERROR_PATTERN = new RegExp(
+	`quota|usage.?limit|insufficient.?(?:quota|credits?)|\\b402\\b|payment.?required|credit.?balance|out of credits|billing.?(?:hard.?)?limit|${CLOUDFLARE_DAILY_QUOTA_PATTERN.source}`,
+	'i',
+);
 
 /**
  * Issue #2673: deterministic request-SHAPE rejection by a strict provider —
@@ -83,8 +93,8 @@ export const REQUEST_SHAPE_REJECTION_PATTERN =
 	/\b(?:single|one|only|exactly)[^.]{0,48}?\bsystem\s+messages?\b|\bmultiple\s+system\s+messages?\b|\bsystem\s+messages?\s+(?:are\s+)?not\s+supported\b/i;
 
 /**
- * True when a model-DISPATCH error is a transient provider failure OR a
- * quota/rate-limit exhaustion — both are retry + model-fallback eligible.
+ * True when a model-dispatch error is eligible for retry or fallback, including
+ * transient failures, quota exhaustion, and unavailable models.
  * Do NOT use this on arbitrary tool output; use `TRANSIENT_MODEL_ERROR_PATTERN`
  * directly there (quota tokens would false-positive on shell stdout).
  */
@@ -92,6 +102,7 @@ export function isTransientProviderError(signal: string): boolean {
 	if (!signal) return false;
 	if (TRANSIENT_MODEL_ERROR_PATTERN.test(signal)) return true;
 	if (QUOTA_ERROR_PATTERN.test(signal)) return true;
+	if (MODEL_UNAVAILABLE_PATTERN.test(signal)) return true;
 	const status = extractStatusCode(signal);
 	return status !== null && TRANSIENT_STATUS_CODES.has(status);
 }
@@ -116,6 +127,23 @@ export function isQuotaError(signal: string): boolean {
  */
 export function isStickyModelError(signal: string): boolean {
 	return MODEL_UNAVAILABLE_PATTERN.test(signal) || isQuotaError(signal);
+}
+
+/** These Workers AI failures can advance a fallback, but the current model
+ * cannot recover during a same-model retry, even with a rate-limit tag. */
+export function isCloudflareFallbackError(signal: string): boolean {
+	return (
+		CLOUDFLARE_DAILY_QUOTA_PATTERN.test(signal) ||
+		CLOUDFLARE_FREE_MODEL_PATTERN.test(signal)
+	);
+}
+
+export function providerFallbackReason(
+	signal: string,
+): 'quota' | 'unavailable' | 'transient' {
+	if (isQuotaError(signal)) return 'quota';
+	if (MODEL_UNAVAILABLE_PATTERN.test(signal)) return 'unavailable';
+	return 'transient';
 }
 
 /** Network-level transient codes/phrases (provider connection died mid-dispatch). */
@@ -159,5 +187,20 @@ export function isInfraTransientProviderError(signal: string): boolean {
 		INFRA_NETWORK_PATTERN.test(signal) ||
 		INFRA_OVERLOAD_PATTERN.test(signal) ||
 		INFRA_STATUS_PATTERN.test(signal)
+	);
+}
+
+// The v2 adapters call this only after proving the host-owned error channel.
+// Bounded provider diagnostics can mention a transient condition alongside a
+// permanent authentication or permission failure. That case stays chargeable.
+const PERMANENT_HOST_PROVIDER_ERROR =
+	/\b(?:401|403|unauthorized|forbidden|authentication|invalid api key|invalid credentials|permission denied|invalid request)\b/i;
+const MAX_HOST_PROVIDER_ERROR_CHARS = 4096;
+
+export function isV2HostTransientProviderError(signal: string): boolean {
+	return (
+		signal.length <= MAX_HOST_PROVIDER_ERROR_CHARS &&
+		!PERMANENT_HOST_PROVIDER_ERROR.test(signal) &&
+		isInfraTransientProviderError(signal)
 	);
 }

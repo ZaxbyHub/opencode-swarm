@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { withValidatedReceiptIdentity } from '../../hooks/knowledge-receipt-ledger.js';
 
 const MAX_SNAPSHOT_FILES = 512;
 const MAX_SNAPSHOT_ENTRIES = 2_048;
@@ -9,7 +10,6 @@ const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const INPUTS = [
 	'.swarm/evidence',
 	'.swarm/spec.md',
-	'.swarm/knowledge-receipts-v2.jsonl',
 	'specs',
 	'openspec/specs',
 	'openspec/changes',
@@ -74,12 +74,55 @@ export const SNAPSHOT_EXCLUDED_EVIDENCE_ENTRIES = new Set(['receipts']);
 // exactly {'receipts'}; the derived-writer exemptions are a sibling surface,
 // never an extension of this set.
 
-export function computePhaseEvidenceSnapshot(directory: string): string {
+// The receipt ledger is budgeted and validated separately. This versioned
+// digest binds its logical authority to the byte-bounded static inputs.
+export function computePhaseEvidenceSnapshotWithReceipt(
+	directory: string,
+	receiptIdentity: string,
+): string {
 	const root = fs.realpathSync(directory);
 	const evidenceRoot = path.join(root, '.swarm', 'evidence');
 	const entries: SnapshotEntry[] = [];
 	let totalBytes = 0;
+	let visitedFiles = 0;
 	let visitedEntries = 0;
+	// Issue #4270: per-input-root accounting so the limit refusals name the
+	// budget, the actual, and the root that consumed it. A field phase close
+	// wedged on PHASE_SNAPSHOT_BYTE_LIMIT with no attribution: the operator
+	// shrank the plan — which is not a snapshot input at all — across two
+	// repair rounds before escalating to the user. The per-root counters are
+	// bumped at exactly the same statements as the global counters, so a
+	// breakdown always sums to the actuals named in the refusal message. A file
+	// is counted before its limit checks, so the refused file is included. The
+	// walk stops at the first breach, so the refusal says totals are partial.
+	const bytesByRoot = new Map<string, number>();
+	const filesByRoot = new Map<string, number>();
+	const entriesByRoot = new Map<string, number>();
+	let currentRoot = '';
+
+	const bump = (map: Map<string, number>, delta: number): void => {
+		if (currentRoot === '') return;
+		map.set(currentRoot, (map.get(currentRoot) ?? 0) + delta);
+	};
+
+	const describeRoots = (): string => {
+		const labels = [
+			...new Set([
+				...bytesByRoot.keys(),
+				...filesByRoot.keys(),
+				...entriesByRoot.keys(),
+			]),
+		];
+		const breakdown = labels
+			.map(
+				(label) =>
+					`${label}=${bytesByRoot.get(label) ?? 0}/${
+						filesByRoot.get(label) ?? 0
+					}/${entriesByRoot.get(label) ?? 0}`,
+			)
+			.join('; ');
+		return `${breakdown} (bytes/files/entries); partial totals: walk stopped at first breach, later inputs not scanned`;
+	};
 
 	const visit = (absolute: string): void => {
 		if (!isContained(root, absolute)) {
@@ -105,8 +148,11 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 					const entry = handle.readSync();
 					if (!entry) break;
 					visitedEntries += 1;
+					bump(entriesByRoot, 1);
 					if (visitedEntries > MAX_SNAPSHOT_ENTRIES) {
-						throw new Error('PHASE_SNAPSHOT_ENTRY_LIMIT');
+						throw new Error(
+							`PHASE_SNAPSHOT_ENTRY_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_ENTRIES}-directory-entry budget at ${visitedEntries} entries; per input: ${describeRoots()}`,
+						);
 					}
 					names.push(entry.name);
 				}
@@ -127,12 +173,19 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 				`PHASE_SNAPSHOT_NON_REGULAR: ${path.relative(root, absolute)}`,
 			);
 		}
-		if (entries.length >= MAX_SNAPSHOT_FILES) {
-			throw new Error('PHASE_SNAPSHOT_FILE_LIMIT');
-		}
+		visitedFiles += 1;
+		bump(filesByRoot, 1);
 		totalBytes += stat.size;
+		bump(bytesByRoot, stat.size);
+		if (visitedFiles > MAX_SNAPSHOT_FILES) {
+			throw new Error(
+				`PHASE_SNAPSHOT_FILE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_FILES}-file budget at ${visitedFiles} files; per input: ${describeRoots()}`,
+			);
+		}
 		if (totalBytes > MAX_SNAPSHOT_BYTES) {
-			throw new Error('PHASE_SNAPSHOT_BYTE_LIMIT');
+			throw new Error(
+				`PHASE_SNAPSHOT_BYTE_LIMIT: snapshot substrate exceeds the ${MAX_SNAPSHOT_BYTES}-byte budget at ${totalBytes} bytes; per input: ${describeRoots()}`,
+			);
 		}
 		const descriptor = fs.openSync(
 			absolute,
@@ -168,9 +221,20 @@ export function computePhaseEvidenceSnapshot(directory: string): string {
 		}
 	};
 
-	for (const relative of INPUTS) visit(path.join(root, ...relative.split('/')));
+	for (const relative of INPUTS) {
+		currentRoot = relative;
+		visit(path.join(root, ...relative.split('/')));
+	}
 	entries.sort((left, right) => compareUtf8(left.path, right.path));
 	return createHash('sha256')
-		.update(JSON.stringify({ schemaVersion: 1, entries }))
+		.update(JSON.stringify({ schemaVersion: 2, receiptIdentity, entries }))
 		.digest('hex');
+}
+
+export async function computePhaseEvidenceSnapshot(
+	directory: string,
+): Promise<string> {
+	return withValidatedReceiptIdentity(directory, async (receiptIdentity) =>
+		computePhaseEvidenceSnapshotWithReceipt(directory, receiptIdentity),
+	);
 }

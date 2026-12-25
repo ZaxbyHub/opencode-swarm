@@ -11,7 +11,10 @@ import { swarmState } from '../state.js';
 import { teardownEphemeralSession } from '../utils/ephemeral-session-teardown.js';
 import * as logger from '../utils/logger.js';
 import { dispatchWithModelFallback } from '../utils/model-dispatch-fallback.js';
-import { isTransientProviderError } from '../utils/provider-error-classification.js';
+import {
+	isCloudflareFallbackError,
+	isTransientProviderError,
+} from '../utils/provider-error-classification.js';
 import { withTimeoutSignal } from '../utils/timeout.js';
 import type { MutationPatch } from './engine.js';
 
@@ -176,12 +179,13 @@ Return ONLY a valid JSON array. No markdown, no code fences, no explanation. Sta
 				);
 				return result;
 			},
-			classify: (error) =>
-				isTransientProviderError(
-					error instanceof Error ? error.message : String(error),
-				)
+			classify: (error) => {
+				const message = error instanceof Error ? error.message : String(error);
+				return !isCloudflareFallbackError(message) &&
+					isTransientProviderError(message)
 					? 'transient'
-					: 'permanent',
+					: 'permanent';
+			},
 			maxTransientRetriesPerModel: MUTATION_GENERATOR_MAX_RETRIES,
 			backoffMs: () => 0,
 			maxAttempts: MUTATION_GENERATOR_MAX_RETRIES + 1,

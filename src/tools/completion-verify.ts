@@ -15,6 +15,9 @@ import { invalidateCachedArtifact } from '../utils/swarm-artifact-cache';
 import { createSwarmTool } from './create-tool';
 import { resolveWorkingDirectory } from './resolve-working-directory';
 
+const DIRECTORY_SCOPE_GUIDANCE =
+	'Add concrete project-relative files to files_touched with save_plan and keep the directory scope.';
+
 /**
  * Arguments for the completion_verify tool
  */
@@ -327,6 +330,7 @@ export async function executeCompletionVerify(
 	let tasksChecked = 0;
 	let tasksSkipped = 0;
 	let tasksBlocked = 0;
+	let hasDirectoryOnlyTasks = false;
 	const blockedTasks: BlockedTask[] = [];
 
 	// Process each completed task
@@ -337,7 +341,7 @@ export async function executeCompletionVerify(
 
 		tasksChecked++;
 
-		// Get file targets
+		const hasDeclaredScope = Boolean(task.files_touched?.length);
 		const fileTargets = parseFilePaths(task.description, task.files_touched);
 
 		// Get identifiers to look for
@@ -373,6 +377,8 @@ export async function executeCompletionVerify(
 		const foundIdentifiers = new Set<string>();
 		// Track if any file failed to read (missing file is obvious incompleteness)
 		let hasFileReadFailure = false;
+		let directoryScope: string | undefined;
+		let readConcreteFile = false;
 
 		// Check each file for the identifiers
 		for (const filePath of fileTargets) {
@@ -403,10 +409,19 @@ export async function executeCompletionVerify(
 				continue;
 			}
 
-			// Try to read the file
 			let fileContent: string;
 			try {
+				const entry = fs.lstatSync(resolvedPath);
+				if (hasDeclaredScope && entry.isDirectory()) {
+					directoryScope ??= filePath;
+					continue;
+				}
+				const target = entry.isSymbolicLink()
+					? fs.statSync(resolvedPath)
+					: entry;
+				if (!target.isFile()) throw new Error('Expected a regular file');
 				fileContent = fs.readFileSync(resolvedPath, 'utf-8');
+				readConcreteFile = true;
 			} catch {
 				// File doesn't exist or can't be read - block with file-not-found reason
 				blockedTasks.push({
@@ -425,6 +440,21 @@ export async function executeCompletionVerify(
 					foundIdentifiers.add(identifier);
 				}
 			}
+		}
+		if (
+			directoryScope !== undefined &&
+			!readConcreteFile &&
+			!hasFileReadFailure
+		) {
+			blockedTasks.push({
+				task_id: task.id,
+				identifier: '',
+				file_path: directoryScope,
+				reason: `Directory scope requires concrete verification files. ${DIRECTORY_SCOPE_GUIDANCE}`,
+			});
+			tasksBlocked++;
+			hasDirectoryOnlyTasks = true;
+			continue;
 		}
 		const foundCount = foundIdentifiers.size;
 
@@ -451,7 +481,7 @@ export async function executeCompletionVerify(
 		status: tasksBlocked === 0 ? 'passed' : 'blocked',
 		reason:
 			tasksBlocked > 0
-				? `COMPLETION_INCOMPLETE: ${tasksBlocked} task(s) blocked — missing identifiers or target files`
+				? `COMPLETION_INCOMPLETE: ${tasksBlocked} task(s) blocked — missing identifiers or target files${hasDirectoryOnlyTasks ? `. ${DIRECTORY_SCOPE_GUIDANCE}` : ''}`
 				: undefined,
 		tasksChecked,
 		tasksSkipped,

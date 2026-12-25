@@ -356,7 +356,29 @@ describe('#3770 degraded plan-ledger authorities refuse', () => {
 		staged.phases[0]!.tasks[0]!.status = 'completed';
 		await savePlan(tempDir, staged as never);
 		recordPhaseAgentDispatch('sess1', 'coder');
-		const first = await execute();
+		const { phaseCompleteCommitInternals } = await import(
+			'../../../src/tools/phase-complete'
+		);
+		const saved = phaseCompleteCommitInternals.savePlan;
+		const receiptLockPath = path.join(
+			tempDir,
+			'.swarm',
+			'knowledge-receipts-v2.lock',
+		);
+		let lockHeldDuringBackfill = false;
+		phaseCompleteCommitInternals.savePlan = async (...args) => {
+			const lockedAtEntry = fs.existsSync(receiptLockPath);
+			const result = await saved(...args);
+			lockHeldDuringBackfill = lockedAtEntry && fs.existsSync(receiptLockPath);
+			return result;
+		};
+		let first: Awaited<ReturnType<typeof execute>>;
+		try {
+			first = await execute();
+		} finally {
+			phaseCompleteCommitInternals.savePlan = saved;
+		}
+		expect(lockHeldDuringBackfill).toBe(true);
 		expect(first.success).toBe(true);
 		const ledgerPath = path.join(tempDir, '.swarm', 'plan-ledger.jsonl');
 		const ledger = fs.readFileSync(ledgerPath, 'utf-8');

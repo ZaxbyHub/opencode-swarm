@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.2",
+  "tagCommit": "4fc2658982a973176d9b4c8c346804d35fda90ff",
+  "targetCommitish": "4fc2658982a973176d9b4c8c346804d35fda90ff",
+  "releaseBodySha256": "7bdab1220266503cfdb6f0ef88d54ea0f53161d94e592a7cc46d3799ad72e24b",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4239-preserve-lane-work.md",
+      "sha256": "d418ce6e94afce4f18ee4553ea7731bb70f4008c42e7cc1bece2ad4b04e9b619"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/bounded-acceptance-check-log.md",
+      "sha256": "1dbfe0a4679cc27d3d23ea139720eae50bf2506b3dcb113d4183d1e2a0db497c"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/published-argv-multibody-parity.md",
+      "sha256": "472f2437f46d1f28528fc3214d54c65ab302b9b2f2dd5265614d7e7802b79d19"
+    },
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/release-telemetry-resources-on-dispose.md",
+      "sha256": "4b739983cc3909e2761d115c5690f905b533ae591a469e372c44ce35e4d8dd23"
+    }
+  ]
+}
