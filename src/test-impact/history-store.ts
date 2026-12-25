@@ -459,7 +459,17 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 				error instanceof Error && 'code' in error
 					? (error as NodeJS.ErrnoException).code
 					: undefined;
-			if (code !== 'EEXIST') {
+			// Windows may report EPERM during lock directory turnover. Require
+			// a real directory at this path; never infer contention from EPERM alone.
+			let windowsLock: fs.Stats | undefined;
+			if (code === 'EPERM' && process.platform === 'win32') {
+				try {
+					windowsLock = fs.lstatSync(lockPath);
+				} catch {
+					// If we cannot confirm contention, surface the original mkdir failure.
+				}
+			}
+			if (code !== 'EEXIST' && !windowsLock?.isDirectory()) {
 				throw new Error(
 					`Failed to acquire test history lock: ${error instanceof Error ? error.message : String(error)}`,
 				);
@@ -472,8 +482,14 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 			}
 
 			try {
-				const lockStat = fs.statSync(lockPath);
+				const lockStat = windowsLock ?? fs.statSync(lockPath);
 				if (Date.now() - lockStat.mtimeMs >= HISTORY_WRITE_LOCK_STALE_MS) {
+					// The EPERM probe may describe a previous owner. Recheck before reaping.
+					if (windowsLock) {
+						const current = fs.lstatSync(lockPath);
+						if (!current.isDirectory() || current.mtimeMs !== lockStat.mtimeMs)
+							continue;
+					}
 					fs.rmSync(lockPath, { recursive: true, force: true });
 					continue;
 				}

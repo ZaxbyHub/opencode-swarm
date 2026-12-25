@@ -113,6 +113,7 @@ export interface ValidationAttempt extends ValidationProcessResult {
 }
 
 export interface ValidationResult extends ValidationProcessResult {
+	nativeTerminalSha256?: string;
 	id: string;
 	surface: ValidationSurface;
 	file: string;
@@ -174,6 +175,11 @@ export interface ValidationOptions {
 	suiteTimeoutMs?: number;
 	maxOutputBytes?: number;
 	reportPath?: string;
+	/** Caller-owned fresh directory; report indices correspond to results. */
+	bunJUnitDir?: string;
+	onStderr?: (chunk: Uint8Array) => void;
+	/** Single-file native CI only; commit the footer before writing diagnostics. */
+	nativeTerminalDigest?: (stderr: string) => string | undefined;
 	runProcess?: (item: ValidationItem) => Promise<ValidationProcessResult> | ValidationProcessResult;
 }
 
@@ -338,6 +344,7 @@ const SURFACE_DEFINITIONS: SurfaceDefinition[] = [
 ];
 
 interface RunProcessOptions {
+	onStderr?: ValidationOptions['onStderr'];
 	root: string;
 	maxOutputBytes: number;
 	perItemTimeoutMs: number;
@@ -807,6 +814,7 @@ async function readBoundedWithStatus(
 	maxBytes: number,
 	deadlineMs = PROCESS_KILLER_TIMEOUT_MS,
 	stopSignal?: AbortSignal,
+	onChunk?: ValidationOptions['onStderr'],
 ): Promise<BoundedReadResult> {
 	if (!stream) return { value: '', truncated: false, complete: true };
 	const reader = stream.getReader();
@@ -849,6 +857,7 @@ async function readBoundedWithStatus(
 				break;
 			}
 			if (!next.value.value) continue;
+			onChunk?.(next.value.value);
 			const remaining = maxBytes - retained;
 			if (remaining > 0) {
 				const chunk = next.value.value.byteLength > remaining
@@ -989,6 +998,7 @@ async function runDefaultProcess(item: ValidationItem, options: RunProcessOption
 		options.maxOutputBytes,
 		options.perItemTimeoutMs + PROCESS_KILLER_TIMEOUT_MS,
 		outputStop.signal,
+		options.onStderr,
 	);
 	let stdoutResult: Awaited<typeof stdoutPromise> | undefined;
 	let stderrResult: Awaited<typeof stderrPromise> | undefined;
@@ -1298,6 +1308,10 @@ export async function validateRepository(options: ValidationOptions): Promise<Va
 	const results: ValidationResult[] = [];
 
 	for (const item of items) {
+		if (options.bunJUnitDir && item.argv[0] === 'bun' && item.argv.includes('test')) {
+			const outfile = path.join(options.bunJUnitDir, `${results.length}.xml`).replaceAll('\\', '/');
+			item.argv.push('--reporter=junit', `--reporter-outfile=${outfile}`);
+		}
 		if (_internals.now() - startedClock >= suiteTimeoutMs) {
 			results.push(deadlineResult(item, 'whole-run deadline elapsed before item start', maxOutputBytes));
 			continue;
@@ -1324,7 +1338,7 @@ export async function validateRepository(options: ValidationOptions): Promise<Va
 			const processResult = new Promise<ValidationProcessResult>((resolve, reject) => {
 				const run = usesInjectedRunner
 					? options.runProcess(item)
-					: runDefaultProcess(item, { root, maxOutputBytes, perItemTimeoutMs: timeoutMs });
+					: runDefaultProcess(item, { root, maxOutputBytes, perItemTimeoutMs: timeoutMs, onStderr: options.onStderr });
 				Promise.resolve(run).then(resolve, reject);
 			});
 			let processResultValue: ValidationProcessResult;
@@ -1371,6 +1385,9 @@ export async function validateRepository(options: ValidationOptions): Promise<Va
 		}
 	}
 
+	if (options.nativeTerminalDigest && results.length === 1 && results[0].status === 'passed') {
+		results[0].nativeTerminalSha256 = options.nativeTerminalDigest(results[0].stderr ?? '');
+	}
 	const summary = summarize(results);
 	const endedAt = new Date().toISOString();
 	const report: ValidationReport = {
@@ -2060,12 +2077,12 @@ export function parseValidationArgs(argv: string[]): ValidationCliOptions {
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
-	const parsed = parseValidationArgs(argv);
-	const report = await validateRepository({
-		...parsed,
-		surfaces: parsed.surfaces,
-		testFiles: parsed.testFiles.length > 0 ? parsed.testFiles : undefined,
-	});
+	const collect = argv[0] === '--native-identities';
+	const parsed = parseValidationArgs(collect ? argv.slice(1) : argv);
+	const options = { ...parsed, testFiles: parsed.testFiles.length > 0 ? parsed.testFiles : undefined };
+	const report = collect
+		? await (await import('./native-bun')).captureValidation(options, validateRepository)
+		: await validateRepository(options);
 	const reportPath = report.reportPath ?? reportPathWithinRoot(report.root);
 	if (!report.reportPath) await writeValidationReport(report, reportPath);
 	let receiptCount = 0;

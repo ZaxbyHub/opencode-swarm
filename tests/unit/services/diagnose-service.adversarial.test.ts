@@ -463,7 +463,7 @@ describe('DiagnoseService Adversarial Security Tests', () => {
 			// The main test with 100,000 hash characters in a single line covers this vector
 		});
 
-		it('should handle spec with many hash lines without hanging', async () => {
+		it('should handle many hash lines ending in Different Title without hanging', async () => {
 			const maliciousPlan: Plan = makePlan();
 
 			// Create spec with 100,000 lines of hashes - title won't match
@@ -496,7 +496,7 @@ describe('DiagnoseService Adversarial Security Tests', () => {
 			expect(specCheck?.detail).toContain('mismatch');
 		});
 
-		it('should handle spec with many hash lines without hanging', async () => {
+		it('should handle many hash lines ending in Test Plan Title without hanging', async () => {
 			const maliciousPlan: Plan = makePlan({
 				phases: [
 					{

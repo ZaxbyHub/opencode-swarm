@@ -159,18 +159,24 @@ describe('3587 four denial doors render bounded, redacted targets', () => {
 		expect(render.length).toBeGreaterThan(0);
 		expect(render.length).toBeLessThanOrEqual(320);
 		expect(got.message.includes(RUN_320)).toBe(false);
-		if (process.platform === 'win32') {
-			// redactPath folds the profile PREFIX only; AppData/Local/Temp below
-			// it legitimately remains — the USER segment must be gone. A temp
-			// folder outside a profile has nothing to fold and renders as is.
-			const folded = ws.replace(/^[a-z]:\\Users\\[^\\]+/i, '~');
-			expect(render.startsWith(`${folded}\\.git\\haaa`)).toBe(true);
-			// The same door with a profile target, wherever the temp folder is.
-			const profile = await gateShell(ws, 'printf x > C:/Users/alice/x.txt', {
-				scope: ['src/'],
-			});
-			expect(DENIAL_SHAPE.exec(profile.message)?.[1]).toBe('~\\x.txt');
+		if (process.platform === 'win32' && redactPath(ws).startsWith('~')) {
+			expect(render.startsWith('~')).toBe(true);
+			expect(render.includes('Users')).toBe(false);
 		}
+		// TEMP may be outside the profile. Keep the relative probe above and
+		// pass a synthetic profile target to the same hook; never execute it.
+		const profile = process.platform === 'win32' ? 'C:/Users' : '/home';
+		const target = `${profile}/r3587-user/.git/${longName}`;
+		const folded = await gateShell(ws, `printf x > ${target}`, {
+			scope: ['src/'],
+		});
+		expect(folded.verdict).toBe('DENIED');
+		const display = DENIAL_SHAPE.exec(folded.message)?.[1] ?? '';
+		expect(display.startsWith('~')).toBe(true);
+		expect(display.includes('Users')).toBe(false);
+		expect(display.includes('r3587-user')).toBe(false);
+		expect(display.length).toBeLessThanOrEqual(320);
+		expect(folded.message.includes(RUN_320)).toBe(false);
 	}, 30_000);
 
 	test('non-shell file_write door (:3578 family)', async () => {

@@ -9,6 +9,7 @@ import {
 	type ValidationReport,
 	writeValidationReport,
 } from '../../../../scripts/ci/repository-validation';
+import { withDirectoryAlias } from '../../../helpers/directory-alias.js';
 import { withFrozenClock } from '../../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
@@ -79,27 +80,26 @@ async function canonicalReportPath(destination: string): Promise<string> {
 }
 
 describe('repository validation report lock — issue #2675', () => {
-	test.skipIf(process.platform === 'win32')(
-		'rejects a .swarm symlink before writing outside the root (F2; Windows junction creation requires elevated setup)',
-		async () => {
-			// Before this guard, lexical containment allowed mkdir/rename to follow a
-			// .swarm symlink and place the report outside the project root.
-			const root = canonicalMkdtemp('repository-validation-root-');
-			const outside = canonicalMkdtemp('repository-validation-outside-');
-			const swarmPath = path.join(root, '.swarm');
-			const destination = path.join(swarmPath, 'repository-validation.json');
-			try {
-				await fsp.symlink(outside, swarmPath, 'dir');
+	// Keep the historical title for CI identity; a local junction needs no symlink privilege.
+	test('rejects a .swarm symlink before writing outside the root (F2; Windows junction creation requires elevated setup)', async () => {
+		// Before this guard, lexical containment allowed mkdir/rename to follow a
+		// .swarm symlink and place the report outside the project root.
+		const root = canonicalMkdtemp('repository-validation-root-');
+		const outside = canonicalMkdtemp('repository-validation-outside-');
+		const swarmPath = path.join(root, '.swarm');
+		const destination = path.join(swarmPath, 'repository-validation.json');
+		try {
+			await withDirectoryAlias(outside, swarmPath, async () => {
 				await expect(
 					writeValidationReport(report(root), destination),
 				).rejects.toThrow(/symlink|junction/i);
 				expect(await fsp.readdir(outside)).toEqual([]);
-			} finally {
-				await fsp.rm(root, { recursive: true, force: true });
-				await fsp.rm(outside, { recursive: true, force: true });
-			}
-		},
-	);
+			});
+		} finally {
+			await fsp.rmdir(root);
+			await fsp.rmdir(outside);
+		}
+	});
 
 	test('recovers a lock whose owner process is dead', async () => {
 		await withTempRoot(async (root, destination) => {

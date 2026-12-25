@@ -27,11 +27,7 @@ const mockRegeneratePlanMarkdown = mock(async () => {});
 // RC-3/#2305: seam-originals snapshot for the afterEach restore (§7).
 const seamSnapshot = { ...planManagerInternals };
 
-// File watcher timing varies significantly across platforms (macOS FSEvents,
-// Windows ReadDirectoryChangesW). Dozens of timing-sensitive assertions fail
-// intermittently on non-Linux. Skip until a platform-aware delay multiplier
-// is implemented.
-describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
+describe('PlanSyncWorker', () => {
 	let tempDir: string;
 	let swarmDir: string;
 	let planJsonPath: string;
@@ -138,7 +134,11 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('lifecycle: start and stop', () => {
+	// Constructors never start a watcher. Keep the existing Linux timing gate
+	// on the remaining suites without adding a level to their test titles.
+	const watchSuite = describe.skipIf(process.platform !== 'linux');
+
+	watchSuite('lifecycle: start and stop', () => {
 		test('should transition from stopped to running on start', async () => {
 			setupTempDir(true, true);
 			worker = new PlanSyncWorker({
@@ -223,7 +223,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('dispose', () => {
+	watchSuite('dispose', () => {
 		test('should prevent further starts after dispose', async () => {
 			setupTempDir(true, true);
 			worker = new PlanSyncWorker({ directory: tempDir });
@@ -259,7 +259,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('fs.watch setup', () => {
+	watchSuite('fs.watch setup', () => {
 		test('should use native watcher when .swarm directory exists', async () => {
 			setupTempDir(true, true);
 			worker = new PlanSyncWorker({ directory: tempDir, debounceMs: 50 });
@@ -282,7 +282,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('polling fallback', () => {
+	watchSuite('polling fallback', () => {
 		test('should detect file changes via polling', async () => {
 			setupTempDir(true, false);
 
@@ -345,7 +345,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('debounced sync (300ms)', () => {
+	watchSuite('debounced sync (300ms)', () => {
 		test('should debounce multiple rapid file changes', async () => {
 			setupTempDir(true, true);
 
@@ -430,7 +430,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('in-flight/pending sync coordination', () => {
+	watchSuite('in-flight/pending sync coordination', () => {
 		test('should mark sync as pending when in-flight', async () => {
 			setupTempDir(true, true);
 
@@ -561,7 +561,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('graceful handling when plan missing/invalid', () => {
+	watchSuite('graceful handling when plan missing/invalid', () => {
 		test('should handle missing plan.json gracefully', async () => {
 			setupTempDir(true, false); // No plan.json
 
@@ -706,7 +706,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('status tracking', () => {
+	watchSuite('status tracking', () => {
 		test('should report correct status during lifecycle', async () => {
 			setupTempDir(true, true);
 
@@ -728,7 +728,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('edge cases', () => {
+	watchSuite('edge cases', () => {
 		test('should handle start on already running worker', async () => {
 			setupTempDir(true, true);
 
@@ -825,7 +825,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 	// ============================================================
 	// ADVERSARIAL SECURITY TESTS - Attack Vectors
 	// ============================================================
-	describe('SECURITY: malformed fs events', () => {
+	watchSuite('SECURITY: malformed fs events', () => {
 		test('should handle undefined filename in fs.watch callback', async () => {
 			setupTempDir(true, true);
 
@@ -914,7 +914,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: event storms', () => {
+	watchSuite('SECURITY: event storms', () => {
 		test('should survive 100 rapid file writes (event storm)', async () => {
 			setupTempDir(true, true);
 
@@ -995,7 +995,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: path edge cases', () => {
+	watchSuite('SECURITY: path edge cases', () => {
 		test('should handle directory with special characters', async () => {
 			// Use a path with spaces and special chars (safe on Windows)
 			const specialDir = path.join(
@@ -1084,7 +1084,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: race conditions', () => {
+	watchSuite('SECURITY: race conditions', () => {
 		test('should handle rapid start/stop/start during active sync', async () => {
 			setupTempDir(true, true);
 
@@ -1202,7 +1202,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: stop/start abuse', () => {
+	watchSuite('SECURITY: stop/start abuse', () => {
 		test('should remain stable under rapid start-stop bombardment', async () => {
 			setupTempDir(true, true);
 
@@ -1256,7 +1256,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: invalid plan payloads', () => {
+	watchSuite('SECURITY: invalid plan payloads', () => {
 		test('should handle malformed JSON in plan.json', async () => {
 			setupTempDir(true, true);
 
@@ -1417,7 +1417,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: debounce breaking attempts', () => {
+	watchSuite('SECURITY: debounce breaking attempts', () => {
 		test('should maintain debounce integrity under timing attacks', async () => {
 			setupTempDir(true, true);
 
@@ -1503,7 +1503,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: in-flight guard bypass attempts', () => {
+	watchSuite('SECURITY: in-flight guard bypass attempts', () => {
 		test('should not allow multiple concurrent syncs even with forced triggers', async () => {
 			setupTempDir(true, true);
 
@@ -1596,7 +1596,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: callback safety', () => {
+	watchSuite('SECURITY: callback safety', () => {
 		test('should invoke onSyncComplete callback on success', async () => {
 			setupTempDir(true, true);
 
@@ -1708,7 +1708,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('SECURITY: resource exhaustion prevention', () => {
+	watchSuite('SECURITY: resource exhaustion prevention', () => {
 		test('should not leak timers on repeated start/stop', async () => {
 			setupTempDir(true, true);
 
@@ -1769,7 +1769,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 	// ============================================================
 	// TASK 3.6 VERIFICATION TESTS - Timeout Safeguards
 	// ============================================================
-	describe('TASK 3.6: sync timeout safeguard', () => {
+	watchSuite('TASK 3.6: sync timeout safeguard', () => {
 		test('should complete sync within timeout (success path)', async () => {
 			setupTempDir(true, true);
 
@@ -2000,7 +2000,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 	// ============================================================
 	// TASK 3.6 VERIFICATION TESTS - Rollback Safeguards
 	// ============================================================
-	describe('TASK 3.6: rollback and disable safeguards', () => {
+	watchSuite('TASK 3.6: rollback and disable safeguards', () => {
 		test('should not restart after dispose (disable safeguard)', async () => {
 			setupTempDir(true, true);
 
@@ -2081,7 +2081,7 @@ describe.skipIf(process.platform !== 'linux')('PlanSyncWorker', () => {
 		});
 	});
 
-	describe('Task 3.5 fixes', () => {
+	watchSuite('Task 3.5 fixes', () => {
 		test('default debounce is 500ms', () => {
 			worker = new PlanSyncWorker();
 			// Access private field to verify the default
