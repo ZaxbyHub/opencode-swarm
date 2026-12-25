@@ -8,5 +8,4 @@ recreates `.swarm/swarm.db` when it is gone; the recreated database
 starts empty and is migrated from scratch. Read-only previews report
 absence instead of reading through a stale handle. Note: a file that
 is deleted and then recreated by another process is not detected by
-the existence check, and group-commit writers keep their own cached
-handles, so those paths are not covered by this change.
+the existence check.
