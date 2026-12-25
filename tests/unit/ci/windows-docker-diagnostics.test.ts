@@ -154,9 +154,22 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		expect(result.out).not.toContain('id=100');
 	}, 60_000);
 
+	test('rows logged while the service starts are not listed', () => {
+		const result = runScript('Assert-DockerReady', {
+			status: 'Stopped',
+			start: `$env:STUB_STATUS = 'Running'; [Threading.Thread]::Sleep(50); $env:STUB_ROW = [DateTime]::Now.Ticks`,
+			engine: `if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+			events: `[pscustomobject]@{ TimeCreated = [DateTime]::new([long]$env:STUB_ROW); Id = 100; Level = 4; ProviderName = 'docker'; Message = 'docker started' } | Where-Object { !$FilterHashtable.EndTime -or $_.TimeCreated -le $FilterHashtable.EndTime }`,
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.out.match(/STUB start/g)).toHaveLength(1);
+		expect(result.out).toContain('docker events since boot: none found');
+		expect(result.out).not.toContain('id=100');
+	}, 60_000);
+
 	test.each<[string, { start?: string; service?: string }]>([
-		['Start-Service', { start: `throw 'access denied'` }],
-		['Get-Service', { service: `throw 'access denied'` }],
+		['Start-Service', { start: `Write-Error 'access denied'` }],
+		['Get-Service', { service: `Write-Error 'access denied'` }],
 	])(
 		'a %s error ends the wait at the third probe and stays the error',
 		(_, options) => {
