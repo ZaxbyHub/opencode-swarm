@@ -134,7 +134,7 @@ describe('model divergence source-review regressions (#3927)', () => {
 	it.each([
 		50,
 		undefined,
-	])('keeps the resume comparison armed for historical assistant time %s', async (createdAt) => {
+	])('keeps the resume comparison armed for historical assistant time %p', async (createdAt) => {
 		const sessionID = 'resume-history-window';
 		const current = session(sessionID);
 		current.sessionRehydratedAt = 100;

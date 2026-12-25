@@ -191,7 +191,7 @@ const exact = (lit: number) =>
 	`for c in ${WORD}; do npm run ${Array(162).fill('$c').join(' ')}${lit ? ` ${'a'.repeat(lit)}` : ''}; done`;
 const big = (n: string) =>
 	`for ${n} in ${WORD}; do npm run ${Array(88).fill(`$${n}`).join(' ')}; done`;
-const TE8_ROWS: [string, string, RegExp?][] = [
+const TE8_ROWS: [string, string, RegExp?, string?][] = [
 	[`#(x)\n${L}`, 'BBBB|B', UNRESOLVABLE],
 	[`echo a\n#(x)\n${L}`, 'BBBB|B', UNRESOLVABLE],
 	[`${L};#(x)`, 'BBBB|B', UNRESOLVABLE],
@@ -218,14 +218,14 @@ const TE8_ROWS: [string, string, RegExp?][] = [
 	[`${L} # eval`, 'BBBB|B', UNRESOLVABLE],
 	['for c in build test; do npm run $c # read\ndone', 'BBBB|B', UNRESOLVABLE],
 	[`${L} # {x}`, 'BBBB|B', UNRESOLVABLE],
-	[exact(14), 'BBBB|B', UNRESOLVABLE],
-	[exact(15), 'BBBB|B', UNRESOLVABLE],
-	[`${big('c')}; ${big('d')}`, 'BBBB|B', UNRESOLVABLE],
+	[exact(14), 'BBBB|B', UNRESOLVABLE, 'exact 14'],
+	[exact(15), 'BBBB|B', UNRESOLVABLE, 'exact 15'],
+	[`${big('c')}; ${big('d')}`, 'BBBB|B', UNRESOLVABLE, 'paired loops'],
 ];
 
 describe('round-8 test-engineer pins', () => {
-	for (const [command, verdict, reason] of TE8_ROWS) {
-		test(`${verdict}: ${JSON.stringify(command.slice(0, 90))}`, async () => {
+	for (const [command, verdict, reason, label] of TE8_ROWS) {
+		test(`${verdict}: ${label ?? JSON.stringify(command.slice(0, 90))}`, async () => {
 			await expectCells(command, verdict, reason);
 		});
 	}
