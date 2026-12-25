@@ -103,3 +103,56 @@ export function runStepScript(
 			.filter((line) => line !== ''),
 	};
 }
+
+/**
+ * Evaluate an `if:` condition with GitHub's rule that a condition naming no
+ * status function is also bound to success(). Reads string comparisons, `&&`,
+ * `||`, `!` and parentheses; throws on a name it has no value for.
+ */
+export function evaluateIf(
+	condition: string | undefined,
+	state: {
+		failed?: boolean;
+		cancelled?: boolean;
+		values?: Record<string, string>;
+	},
+): boolean {
+	const failed = state.failed ?? false;
+	const cancelled = state.cancelled ?? false;
+	const status: Record<string, boolean> = {
+		success: !failed && !cancelled,
+		failure: failed && !cancelled,
+		cancelled,
+		always: true,
+	};
+	const source = (condition ?? '')
+		.trim()
+		.replace(/^\$\{\{([\s\S]*)\}\}$/, '$1')
+		.trim();
+	if (source === '') return status.success;
+	const token =
+		/\s*(?:'((?:[^']|'')*)'|(&&|\|\||==|!=|!|\(|\))|([A-Za-z_][\w.-]*)(\(\))?)\s*/y;
+	const parts: string[] = [];
+	let namesStatus = false;
+	while (token.lastIndex < source.length) {
+		const at = token.lastIndex;
+		const match = token.exec(source);
+		if (!match) throw new Error(`unreadable condition at ${at}: ${source}`);
+		const [, literal, operator, name, call] = match;
+		if (literal !== undefined) {
+			parts.push(JSON.stringify(literal.replaceAll("''", "'")));
+		} else if (operator !== undefined) {
+			parts.push(operator);
+		} else if (call) {
+			if (!(name in status)) throw new Error(`unknown function ${name}()`);
+			namesStatus = true;
+			parts.push(String(status[name]));
+		} else {
+			const value = state.values?.[name];
+			if (value === undefined) throw new Error(`no value for ${name}`);
+			parts.push(JSON.stringify(value));
+		}
+	}
+	const result = Boolean(new Function(`return (${parts.join(' ')});`)());
+	return namesStatus ? result : result && status.success;
+}

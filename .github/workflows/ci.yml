@@ -391,17 +391,22 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install dependencies
+        id: install
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun install --frozen-lockfile
       - name: Record node_modules lockfile hash
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
         shell: bash
         run: git hash-object bun.lock > node_modules/.bun-lock-hash
+      # Every check below runs even when an earlier one failed, so that one push
+      # reports every failing check. The job still fails when any of them does.
+      # `!cancelled()` replaces the implicit success(); a new check needs the
+      # same condition (pinned by ci-quality-independent-checks.test.ts).
       - name: Type check
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run typecheck
       - name: Vendored surface type probe
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         # CHECK_VENDORED_SELFTEST makes the probe additionally run its
         # --self-test (mutate src/host/v2/types.ts, expect the gate to fail with a
         # compiler violation, restore in-process) so CI proves the gate actually
@@ -412,32 +417,32 @@ jobs:
           CHECK_VENDORED_SELFTEST: '1'
         run: bun run scripts/check-vendored-surface-probe.ts
       - name: Biome CI
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bunx biome ci .
       - name: Mock isolation compliance check
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:mock-cleanup
       - name: Engineering invariant checks
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:invariants
       - name: Tool registration coherence check
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run scripts/check-tool-registration.ts
       # Issue #2063 E2: baseline-ratcheted guard against runtime-surfaced
       # agent guidance (thrown gate errors, advisories, agent prompts, shipped
       # skills) referencing src/ paths absent from an installed deployment.
       - name: Runtime src/ reference ratchet (issue #2063)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:runtime-src-refs
       # Blocking gate for issue #2029 AC6: a new event type is not complete
       # until it has a catalog entry, producer, consumer/retention owner,
       # privacy class, tests, and documentation. Hard-fail, no enforce/warn
       # env var (unlike drift-check, which is soft-warn by default).
       - name: Event contract check (issue #2029 AC6)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:events
       - name: Retention registry check (issue #2036 gate)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:retention
       # Issue #1534: check:retention validates the registry's STRUCTURE but
       # never its file:line citations, so 7 of 16 hand-certified citations
@@ -445,20 +450,20 @@ jobs:
       # arm is a hard gate; the anchor arm ratchets against
       # scripts/registry-citation-baseline.json and may only shrink.
       - name: Registry citation drift gate (issue #1534)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:registry-citations
 
       - name: Core event store usage ratchet (issue #2039)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:core-events
       - name: Shell-audit store usage ratchet (issue #2040)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:shell-audit
       - name: Trajectory store usage ratchet (issue #2041)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:trajectory-store
       - name: Cross-contamination check (mock.module / vi.mock leaks)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:cross-contamination
       # Line-scoped: fails only on lines ADDED by the diff that introduce a
       # raw-clock pattern in a test that doesn't reference the freezeClock
@@ -466,7 +471,7 @@ jobs:
       # non-blocking warning, as do files outside the diff
       # (issue #1782 root-cause class 1 prevention).
       - name: Test-clock lint (freezeClock adoption)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:test-clock
       # Diff-scoped ratchet (FR-006): fails only on NEW test files over 500
       # lines or existing over-cap files that grew. Pre-existing violators
@@ -475,7 +480,7 @@ jobs:
       # contributors can run the identical gate locally with
       # `bun run check:test-file-cap` — no Bash required.
       - name: Test file line-cap ratchet (FR-006)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:test-file-cap
       # Diff-scoped ratchet (issue #2903): fails only on NEW structurally
       # vacuous test assertions (expect(x.length).toBeGreaterThanOrEqual(0),
@@ -484,7 +489,7 @@ jobs:
       # probes carry an inline `// vacuous-ok: <reason>` marker.
       # Escape hatch: VACUOUS_ASSERT_ENFORCE=0 soft-warns.
       - name: Vacuous test-assertion ratchet (issue #2903)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run scripts/check-vacuous-assertions.ts
       # AGENTS.md mandate: every user-visible PR ships a
       # docs/releases/pending/<slug>.md fragment — release-please aggregates
@@ -492,7 +497,7 @@ jobs:
       # the PR ships with no release notes. Enforced at CI time so the
       # omission is caught in the PR, not discovered after the release.
       - name: Pending release fragment (AGENTS mandate)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:pending-fragment
       # Issue #2078 recurrence guardrail: a NEW Bash-only gate wired into any
       # workflow is blocked, because Windows contributors cannot run it
@@ -500,7 +505,7 @@ jobs:
       # scripts/gate-portability-baseline.json; porting one must remove its
       # entry (stale entries also fail).
       - name: CI gate portability ratchet (issue #2078)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:gate-portability
       # Issue #2236 (F8b) recurrence guardrail: a call to the spawn family
       # (spawnSync/spawn/execFile/execFileSync/exec/bunSpawn/runExternalTool)
@@ -509,13 +514,13 @@ jobs:
       # (src/utils/git-executable.ts is the sole allowlisted resolver
       # module). Hard-fail, zero exemptions outside the resolver.
       - name: Bare-executable-spawn ratchet (issue #2236)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:bare-spawn
       # Issue #2904: config-consumption ratchet — every PluginConfigSchema key
       # must declare a verified consumer or an inert marker (see
       # src/config/consumers.ts and scripts/check-config-consumption.ts).
       - name: Config consumption ratchet (issue #2904)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run scripts/check-config-consumption.ts
 
       # Issue #2349 (Phase 4.2 rung 3) recurrence guardrail: a host/library
@@ -524,13 +529,13 @@ jobs:
       # WHY something failed. Allowlist-ratcheted (mirrors mock-allowlist.txt)
       # at scripts/error-channel-discard-allowlist.txt.
       - name: Error-channel-discard ratchet (issue #2349)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:error-channel-discard
 
       # Issue #2474: prevent raw lexical path resolution from returning to
       # project-identity comparisons and cache/Map/Set/template keys.
       - name: Path identity ratchet (issue #2474)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:path-identity
 
       # Issue #1616/#2107 recurrence guardrail: production source must not
@@ -541,7 +546,7 @@ jobs:
       # checks when Check 7 (quarantine OWNER/EXPIRY, issue #2477) landed;
       # the archived Bash owner asserts its own frozen diagnostics.
       - name: Inline char/token formula gate (issue #1616/#2107)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:token-formula
       # Line-scoped (not file-scoped): fails only on NEW/changed lines that add
       # a raw tmpdir() call not wrapped in realpathSync. Pre-existing raw calls
@@ -549,7 +554,7 @@ jobs:
       # decision — retrofitting the ~250 pre-existing occurrences is out of
       # scope). Prefer tests/helpers/tmpdir.ts (canonicalTmpDir/canonicalMkdtemp).
       - name: Test tmpdir canonicalization lint (FR-011)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:test-tmpdir
       # Not diff-scoped (unlike the sibling checks above): a bash4+-only
       # construct is exactly as broken on macOS as it was the day it was
@@ -557,14 +562,14 @@ jobs:
       # the diff (issue #1737 FR-012 — prevents recurrence of the
       # check-invariants.sh `declare -A` incident, issue #1729).
       - name: Bash portability lint (FR-012)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:bash-portability
 
       # Standalone helper under scripts/swarm-model/ has its own node:test suite
       # (not part of the src/**/*.test.ts glob the unit job discovers). Run it
       # here so the utility's regression tests are actually gated in CI.
       - name: swarm-model CLI tests
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         shell: bash
         run: cd scripts/swarm-model && node --test
 
