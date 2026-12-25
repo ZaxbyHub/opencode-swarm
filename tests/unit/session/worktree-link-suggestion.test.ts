@@ -175,7 +175,7 @@ describe('worktree-link-suggestion', () => {
 	// background with nothing awaiting it. Windows cannot delete a folder that is
 	// a live process's working directory, so fixture teardown failed with EBUSY.
 	// A subprocess can never report back within a microtask flush.
-	test('session start finishes the suggestion without a background process', async () => {
+	test('session start delivers the suggestion within one microtask', async () => {
 		const main = createSafeTestDir('wt-suggest-start-');
 		const wtHost = createSafeTestDir('wt-suggest-start-host-');
 		try {
@@ -279,6 +279,39 @@ describe('worktree-link-suggestion', () => {
 			cleanup();
 		}
 	});
+
+	// A dead network share blocks each fs call for about 20 seconds.
+	test.skipIf(process.platform !== 'win32')(
+		'a pointer to another network share is not followed',
+		() => {
+			const { dir, cleanup } = createSafeTestDir('wt-count-share-');
+			const share = '//swarm-test.invalid/share';
+			const touched: string[] = [];
+			const refuse = (target: fs.PathLike): never => {
+				touched.push(String(target));
+				throw new Error('network access');
+			};
+			const local = path.join(dir, 'git-dir');
+			fs.mkdirSync(local);
+			fs.writeFileSync(path.join(local, 'commondir'), `${share}/repo/.git\n`);
+			const realExists = fs.existsSync;
+			const exists = spyOn(fs, 'existsSync').mockImplementation((target) =>
+				String(target).includes('swarm-test.invalid')
+					? refuse(target)
+					: realExists(target),
+			);
+			try {
+				for (const target of [`${share}/repo/.git/worktrees/wt`, local]) {
+					fs.writeFileSync(path.join(dir, '.git'), `gitdir: ${target}\n`);
+					expect(_internals.countWorktrees(dir)).toBe(0);
+				}
+				expect(touched).toEqual([]);
+			} finally {
+				exists.mockRestore();
+				cleanup();
+			}
+		},
+	);
 
 	test('a broken .git pointer counts as no repo; an empty .git folder is skipped', () => {
 		const { dir, cleanup } = createSafeTestDir('wt-count-broken-');

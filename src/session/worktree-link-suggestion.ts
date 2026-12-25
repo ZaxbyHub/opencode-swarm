@@ -10,7 +10,8 @@
  * - Fully fail-open: any error is swallowed; never throws.
  * - No subprocess: worktrees are counted from the git metadata on disk.
  * - Depth-capped ancestor walk, size-capped pointer reads, and one listing of
- *   the worktree registry.
+ *   the worktree registry. The reads have no time limit, so a pointer to another
+ *   network share is not followed.
  * - Suggested-once per session, tracked in a FIFO-bounded module map.
  */
 
@@ -63,6 +64,19 @@ function readSmallFile(filePath: string): string {
 }
 
 /**
+ * Resolve a path read from a git pointer file. Throws when it leaves `from` for
+ * a Windows network share: a dead share blocks each fs call for about 20 s.
+ */
+function resolvePointer(from: string, target: string): string {
+	const resolved = path.resolve(from, target);
+	const { root } = path.parse(resolved);
+	if (root.startsWith('\\\\') && root !== path.parse(from).root) {
+		throw new Error(`git pointer to another network share: ${resolved}`);
+	}
+	return resolved;
+}
+
+/**
  * Find the git dir that owns `directory`: the nearest ancestor's `.git` folder,
  * or the target of its `.git` pointer file (linked worktree or submodule).
  * Starts from the real path, as git does, and skips a `.git` folder without a
@@ -78,7 +92,7 @@ function findGitDir(directory: string): string | null {
 			if (!pointer.startsWith(GITDIR_PREFIX)) {
 				throw new Error(`malformed git pointer: ${dotGit}`);
 			}
-			return path.resolve(
+			return resolvePointer(
 				current,
 				pointer.slice(GITDIR_PREFIX.length).trimEnd(),
 			);
@@ -109,7 +123,7 @@ function countWorktrees(directory: string): number {
 		// Only a linked worktree's git dir has `commondir`, the path to the shared one.
 		const commonDirFile = path.join(gitDir, 'commondir');
 		const commonDir = fs.existsSync(commonDirFile)
-			? path.resolve(gitDir, readSmallFile(commonDirFile).trim())
+			? resolvePointer(gitDir, readSmallFile(commonDirFile).trim())
 			: gitDir;
 		if (!fs.existsSync(path.join(commonDir, 'HEAD'))) return 0;
 

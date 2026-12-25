@@ -14,7 +14,9 @@ None. The suggestion text and the once-per-session rule are unchanged.
 
 ## Known caveats
 
-- The count no longer uses the `GIT_DIR` environment variable or git's `safe.directory` rule, and it no longer needs git to be installed.
+- The count no longer uses the `GIT_DIR` and `GIT_CEILING_DIRECTORIES` environment variables, git's `safe.directory` rule, or git's stop at a filesystem boundary, and it no longer needs git to be installed.
 - A session started directly inside a bare repository folder no longer gets the suggestion. Its linked worktrees still do.
+- On Windows, a worktree on a local drive whose main repository is on a network share (`\\server\share`) no longer gets the suggestion. A share that does not answer would block session start for about 20 seconds.
 - These points affect only the suggestion text and whether it appears.
+- The metadata reads have no time limit. A mapped network drive or a network mount that stops answering can still delay session start.
 - Other causes of `EBUSY` in the Windows container lane remain tracked in #4223.
