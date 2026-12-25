@@ -1,19 +1,6 @@
 /**
- * Phase 4 verification tests: Stack Trace Leakage Hotfix
- *
- * KEY BEHAVIORS TO VERIFY:
- * 1. update_task_status catch block returns only error.message, not stack frames
- * 2. A thrown Error from a wrapped tool (via createSwarmTool) returns sanitized JSON with only the message
- * 3. Sanitized error text does NOT contain: 'at execute', 'src/tool/registry.ts', 'src/session/prompt.ts', 'dist/index.js'
- * 4. createSwarmTool wrapper catches errors that the inner tool doesn't catch
- * 5. save-plan catch block returns sanitized error (test by mocking scenario where plan save throws)
- * 6. Non-Error throwables (e.g., throw 'string') are handled by the String(error) fallback without leaking stack
- *
- * STACK TRACE PATTERNS TO DETECT (all must be absent in sanitized output):
- * - 'at execute' — internal Bun/execution stack frame
- * - 'src/tool/registry.ts' — internal tool registry
- * - 'src/session/prompt.ts' — internal prompt handling
- * - 'dist/index.js' — compiled bundle path
+ * Tool error output must carry the message only: no stack frames ('at execute')
+ * and no internal paths (the patterns below), for Error and non-Error throws.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
@@ -23,8 +10,15 @@ import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin';
 import { closeProjectDb } from '../../../src/db/project-db';
 import { unwritablePath } from '../../helpers/file-temp-root';
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 
 const BLOCKED = unwritablePath('stack-trace-blocked-');
+// Some tools write to the app-data folder.
+let isolated: ReturnType<typeof createIsolatedTestEnv>;
+beforeEach(() => {
+	isolated = createIsolatedTestEnv();
+});
+afterEach(() => isolated.cleanup());
 // ========== STACK TRACE LEAKAGE PATTERNS ==========
 const STACK_TRACE_PATTERNS = [
 	'at execute',
