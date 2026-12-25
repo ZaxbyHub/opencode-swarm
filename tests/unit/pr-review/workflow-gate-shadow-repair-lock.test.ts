@@ -97,6 +97,30 @@ describe('PR workflow shadow repair takes the session mutation lock (#2973)', ()
 		expect(existsSync(lockPath())).toBe(false);
 	});
 
+	test.each([
+		'EPERM',
+		'EBUSY',
+	])('a read returns the authority when the lock file reports %s', async (code) => {
+		_test_exports.beforeSessionStateLockWrite = async () => {
+			throw Object.assign(new Error(code), { code });
+		};
+
+		const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
+
+		expect(state?.mode).toBe('PR_FEEDBACK');
+		expect(readFileSync(shadowPath(), 'utf8')).toBe(STALE_SHADOW);
+	});
+
+	test('another lock failure is not hidden', async () => {
+		_test_exports.beforeSessionStateLockWrite = async () => {
+			throw new Error('BLOCKED: lock escaped');
+		};
+
+		await expect(readPrWorkflowGateState(tempDir, SESSION_ID)).rejects.toThrow(
+			'BLOCKED: lock escaped',
+		);
+	});
+
 	test('a row deleted before the lock is taken does not get its shadow back', async () => {
 		_test_exports.beforeSessionStateLockWrite = async () => {
 			getProjectDb(tempDir).run(

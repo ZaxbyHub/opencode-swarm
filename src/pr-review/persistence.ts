@@ -1872,13 +1872,9 @@ async function tryAcquireSessionStateMutationLock(
 			? await create()
 			: null;
 	} catch (error) {
-		// Windows reports a lock file whose deletion is pending as EPERM.
-		if (
-			process.platform === 'win32' &&
-			(error as NodeJS.ErrnoException).code === 'EPERM'
-		) {
-			return null;
-		}
+		// Windows reports a lock file that is being deleted or shared this way.
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === 'EPERM' || code === 'EBUSY') return null;
 		throw error;
 	}
 }
