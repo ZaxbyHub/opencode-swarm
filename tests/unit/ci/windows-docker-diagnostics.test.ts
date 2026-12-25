@@ -127,6 +127,20 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		expect(result.out).toContain('docker events since boot: 1');
 	}, 60_000);
 
+	test('a service that recovers before the third probe is not warned about', () => {
+		const result = runScript('Assert-DockerReady', {
+			status: 'Stopped',
+			engine: `if ($global:probes -eq 2) { $env:STUB_STATUS = 'Running' }; if ($global:probes -ge 4) { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.out).toContain('READY probes=4');
+		expect(result.out).toContain(
+			'Docker service: Running, start type: Automatic',
+		);
+		expect(result.out).not.toContain('STUB start');
+		expect(result.out).not.toContain('::warning::');
+	}, 60_000);
+
 	// The stub returns the newest rows first and applies EndTime, like the cmdlet.
 	test('rows from the restarted service do not replace the earlier ones', () => {
 		const result = runScript('Assert-DockerReady', {
