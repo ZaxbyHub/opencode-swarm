@@ -6,7 +6,8 @@
  * real HOME / XDG roots. This pins HOME, USERPROFILE, the XDG roots, and the
  * Windows APPDATA roots to one short throwaway directory per test process;
  * the caller's overrides (usually XDG_CONFIG_HOME / XDG_CACHE_HOME pointing
- * at the test's own fixture dir) still win.
+ * at the test's own fixture dir) still win. OPENCODE_CONFIG_DIR is never
+ * inherited: it names the host config the CLI rewrites.
  *
  * The directory comes from canonicalMkdtemp (short, under os.tmpdir()), so the
  * child's home is never longer than the fixture paths it is asked to manage,
@@ -44,8 +45,10 @@ export function cliChildEnv(
 	overrides: Record<string, string | undefined> = {},
 ): Record<string, string | undefined> {
 	const home = getChildHome();
+	const inherited = { ...process.env };
+	delete inherited.OPENCODE_CONFIG_DIR;
 	return {
-		...process.env,
+		...inherited,
 		HOME: home,
 		USERPROFILE: home,
 		XDG_CONFIG_HOME: join(home, '.config'),
