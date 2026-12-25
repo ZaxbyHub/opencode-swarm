@@ -6,10 +6,9 @@
  * follow-up): the gate reads no `$NAME` as its loop word, so a `for` loop
  * whose subcommand is its variable is refused with the "use a literal
  * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
- * resolved loop now pin that refusal. Explain has never run the gate's
- * unresolvable-runner check, so such a row is BBAA|B; rows that were BBBB|B
- * only because a resolved copy reached a human-only command are BBAA|B now
- * (the gates still refuse).
+ * resolved loop now pin that refusal. Explain must give the gate's
+ * unresolvable-runner verdict (#4220: red at base, green after the fix), so
+ * such a row is BBBB|B, as is one a resolved human-only copy also reached.
  *
  * Round 8 had read a comment and one outer `( … )` pair as blanks when
  * resolving a loop. The rows stay as pins: the comment and subshell forms
@@ -69,61 +68,61 @@ async function expectCells(
 /** [command, cells, reason of every refusing gate]; main / r6 / 7b in comments. */
 const ROWS: [string, string, RegExp?][] = [
 	// a variable subcommand: main AAAA|A, r6 BBAA|B, 7b BBAA|B, 8 to 11 AAAA|A
-	['for c in build test; do npm run $c; done # all', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done # all', 'BBBB|B', UNRESOLVABLE],
 	[
 		'(cd web && for c in build test; do npm run $c; done)',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['(for c in build test; do npm run $c; done)', 'BBAA|B', UNRESOLVABLE],
+	['(for c in build test; do npm run $c; done)', 'BBBB|B', UNRESOLVABLE],
 	[
 		'npm ci && (for c in build test; do npm run $c; done) # ci',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in build test # targets\ndo npm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['(for c in build test; do npm run $c; done) | cat', 'BBAA|B', UNRESOLVABLE],
+	['(for c in build test; do npm run $c; done) | cat', 'BBBB|B', UNRESOLVABLE],
 	// a quote in a comment is comment text
-	['for c in build test; do npm run $c; done # "', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done # "', 'BBBB|B', UNRESOLVABLE],
 	// a `#` in quotes or inside a word is not a comment
 	[
 		'for c in build test; do npm run $c -- "#123"; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		"for c in build test; do npm run $c -- 'x #y'; done",
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['for c in build test; do npm run $c a#b; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c a#b; done', 'BBBB|B', UNRESOLVABLE],
 
 	// the name in a comment after `done`: main AAAA|A, r6 BBAA|B
-	['for c in build test; do npm run $c; done # run $c', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done # run $c', 'BBBB|B', UNRESOLVABLE],
 
 	// human-only through a comment or a subshell: main AAAA|A, r6 BBAA|B
 	[
 		'(for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done)',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 	[
 		'(cd web && for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done)',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done # x',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c "#1"; done',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 	// main AAAA|A, r6 BBBB|B
@@ -150,17 +149,17 @@ const ROWS: [string, string, RegExp?][] = [
 	['(for d in dist; do rm -rf $d; done)', 'BBBB|B', UNEXPANDED],
 
 	// parentheses the reading does not follow: main AAAA|A, r6 BBAA|B
-	['for c in build test; do (npm run $c); done', 'BBAA|B', UNRESOLVABLE],
-	['((x=1)); for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do (npm run $c); done', 'BBBB|B', UNRESOLVABLE],
+	['((x=1)); for c in build test; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
 	[
 		'(for c in build test; do npm run $c; done); (echo x)',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['for c in build test; do npm run $c "(x)"; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c "(x)"; done', 'BBBB|B', UNRESOLVABLE],
 	[
 		'f() (npm run x); for c in build test; do npm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// bash refuses these as syntax errors; the gate refuses them on the
@@ -173,10 +172,10 @@ const ROWS: [string, string, RegExp?][] = [
 	// substitutions and escapes anywhere, comments included
 	[
 		'for c in build test; do npm run $c; done; echo $(date)',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['for c in build test; do npm run $c; done # a\\b', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done # a\\b', 'BBBB|B', UNRESOLVABLE],
 	// the bash write reading refuses the array: main BBBB|B, r6 BBBB|B
 	['for c in build test; do npm run $c; done; arr=(a b)', 'BBBB|B'],
 ];
@@ -193,35 +192,35 @@ const exact = (lit: number) =>
 const big = (n: string) =>
 	`for ${n} in ${WORD}; do npm run ${Array(88).fill(`$${n}`).join(' ')}; done`;
 const TE8_ROWS: [string, string, RegExp?][] = [
-	[`#(x)\n${L}`, 'BBAA|B', UNRESOLVABLE],
-	[`echo a\n#(x)\n${L}`, 'BBAA|B', UNRESOLVABLE],
-	[`${L};#(x)`, 'BBAA|B', UNRESOLVABLE],
-	[`${L} &#(x)`, 'BBAA|B', UNRESOLVABLE],
-	[`${L} |#(x)\ncat`, 'BBAA|B', UNRESOLVABLE],
+	[`#(x)\n${L}`, 'BBBB|B', UNRESOLVABLE],
+	[`echo a\n#(x)\n${L}`, 'BBBB|B', UNRESOLVABLE],
+	[`${L};#(x)`, 'BBBB|B', UNRESOLVABLE],
+	[`${L} &#(x)`, 'BBBB|B', UNRESOLVABLE],
+	[`${L} |#(x)\ncat`, 'BBBB|B', UNRESOLVABLE],
 	[`${L}; echo a=#"b`, 'BBBB|B'],
 	[
 		'for c in build test; do npm run $c -- "x #y"; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`(#x\n${L})`, 'BBAA|B', UNRESOLVABLE],
-	[`if true; then (${L}); fi`, 'BBAA|B'],
+	[`(#x\n${L})`, 'BBBB|B', UNRESOLVABLE],
+	[`if true; then (${L}); fi`, 'BBBB|B'],
 	[`(${L}) > out.log`, 'BBBB|B'],
 	[`(${L}) echo x`, 'BBBB|B'],
-	[`(echo x); (${L})`, 'BBAA|B', UNRESOLVABLE],
-	[`(${L}); (echo x)`, 'BBAA|B', UNRESOLVABLE],
+	[`(echo x); (${L})`, 'BBBB|B', UNRESOLVABLE],
+	[`(${L}); (echo x)`, 'BBBB|B', UNRESOLVABLE],
 	[`x; (${L}`, 'BBBB|B'],
 	[`${L}; x=#(y)`, 'BBBB|B'],
-	[`${L}; echo a=#"(b)"`, 'BBAA|B', UNRESOLVABLE],
-	[`${L}; echo a=#'(b)'`, 'BBAA|B', UNRESOLVABLE],
+	[`${L}; echo a=#"(b)"`, 'BBBB|B', UNRESOLVABLE],
+	[`${L}; echo a=#'(b)'`, 'BBBB|B', UNRESOLVABLE],
 	[`${L}; (echo x`, 'BBBB|B'],
-	[`${L}; x=1 #(y`, 'BBAA|B', UNRESOLVABLE],
-	[`${L} # eval`, 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do npm run $c # read\ndone', 'BBAA|B', UNRESOLVABLE],
-	[`${L} # {x}`, 'BBAA|B', UNRESOLVABLE],
-	[exact(14), 'BBAA|B', UNRESOLVABLE],
-	[exact(15), 'BBAA|B', UNRESOLVABLE],
-	[`${big('c')}; ${big('d')}`, 'BBAA|B', UNRESOLVABLE],
+	[`${L}; x=1 #(y`, 'BBBB|B', UNRESOLVABLE],
+	[`${L} # eval`, 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c # read\ndone', 'BBBB|B', UNRESOLVABLE],
+	[`${L} # {x}`, 'BBBB|B', UNRESOLVABLE],
+	[exact(14), 'BBBB|B', UNRESOLVABLE],
+	[exact(15), 'BBBB|B', UNRESOLVABLE],
+	[`${big('c')}; ${big('d')}`, 'BBBB|B', UNRESOLVABLE],
 ];
 
 describe('round-8 test-engineer pins', () => {

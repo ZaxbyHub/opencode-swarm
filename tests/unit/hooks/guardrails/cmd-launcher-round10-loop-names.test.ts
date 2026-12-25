@@ -17,9 +17,8 @@
  * a runner whose subcommand is human-only (`bunx $p run
  * acknowledge-spec-drift`). Main allowed all of these.
  *
- * Explain has never run the gate's unresolvable-runner check (`bunx
- * opencode-swarm run $x` is BBAA|B at main), so a refusal reached only
- * through that check leaves the explain cells allowed.
+ * Explain must give the gate's unresolvable-runner verdict (#4220: red at
+ * base, green after the fix), so such a refusal refuses the explain cells too.
  *
  * Each row gives the four bash-tool cells (architect gate, coder gate,
  * explain, explain --scope src) and the `shell` tool gate on a cmd.exe host.
@@ -67,50 +66,50 @@ const A = 'acknowledge-spec-drift';
 const ROWS: [string, string, RegExp?][] = [
 	// names bash sets by itself: main BBAA|B, round 9 AAAA|A (Git Bash runs
 	// `bunx opencode-swarm run acknowledge-spec-drift` for each)
-	[`for _ in build; do : ${A}; ${RUN} $_; done`, 'BBAA|B', UNRESOLVABLE],
-	[`for _ in build; do : ${A}; ${RUN} \${_}; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for _ in build; do : ${A}; ${RUN} $_; done`, 'BBBB|B', UNRESOLVABLE],
+	[`for _ in build; do : ${A}; ${RUN} \${_}; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		`for BASH_REMATCH in build; do [[ ${A} =~ ${A} ]]; ${RUN} $BASH_REMATCH; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for _ in build; do true ${A} && ${RUN} $_; done # x`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for OLDPWD in build; do cd /; ${RUN} $OLDPWD; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// main AAAA|A, round 9 AAAA|A: any name without a lowercase letter
-	[`for MAPFILE in build; do ${RUN} $MAPFILE; done`, 'BBAA|B', UNRESOLVABLE],
-	[`for HOME in build; do ${RUN} $HOME; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for MAPFILE in build; do ${RUN} $MAPFILE; done`, 'BBBB|B', UNRESOLVABLE],
+	[`for HOME in build; do ${RUN} $HOME; done`, 'BBBB|B', UNRESOLVABLE],
 	// refused before round 10 by other rules: main and round 9 as head
 	[
 		`for PWD in build; do cd /tmp/${A} 2>/dev/null; ${RUN} $PWD; done`,
 		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`for REPLY in build; do read; ${RUN} $REPLY; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for REPLY in build; do read; ${RUN} $REPLY; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		`for OPTARG in build; do getopts a: o -a ${A}; ${RUN} $OPTARG; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	['for _ in tmpdir; do : /etc; rm -rf $_; done', 'BBBB|B'],
 	['for PWD in tmpdir; do cd /; rm -rf $PWD; done', 'BBBB|B'],
 
 	// a lowercase name set by a builtin the body names: main and round 9 as head
-	[`for c in build; do read c; ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in build; do read c; ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		`for c in build; do printf -v c %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`for c in build; do mapfile c; ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
-	[`for c in build; do getopts a: c; ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in build; do mapfile c; ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
+	[`for c in build; do getopts a: c; ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
 	[
 		`for c in build; do select c in ${A}; do break; done; ${RUN} $c; done`,
 		'BBBB|B',
@@ -118,58 +117,58 @@ const ROWS: [string, string, RegExp?][] = [
 	],
 	[
 		`for c in build; do printf -vc %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in build; do compgen -V c -W ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// ... or by a builtin spelled another way: main BBAA|B, round 9 AAAA|A
 	// (Git Bash runs the human-only command for every row but `wait`)
 	[
 		`for c in build; do pr'i'ntf -vc %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`p=printf; for c in build; do $p -vc %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in build; do command pr'i'ntf -vc %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in build; do pr'i'ntf -'vc' %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in build; do pri??f -vc %s ${A}; ${RUN} $c; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`for c in build; do wait -pc; ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
+	[`for c in build; do wait -pc; ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
 
 	// each body check alone: main AAAA|A, round 9 AAAA|A
-	['for c in build test; do npm run $c -- *.ts; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do npm run $c -- $HOME; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do npm run $c -- -vc; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c -- *.ts; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c -- $HOME; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c -- -vc; done', 'BBBB|B', UNRESOLVABLE],
 
 	// a variable subcommand: main AAAA|A, rounds 7b to 11 AAAA|A
-	['for c in build test; do npm run $c; done', 'BBAA|B'],
-	['for name in build test; do npm run $name; done', 'BBAA|B'],
-	[`for Build in build; do ${RUN} $Build; done`, 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do npm run $c -- --verbose; done', 'BBAA|B'],
-	['for c in build test; do npm run $c -- --x-spec; done', 'BBAA|B'],
-	["for c in build test; do npm run $c -- 'a b'; done", 'BBAA|B'],
+	['for c in build test; do npm run $c; done', 'BBBB|B'],
+	['for name in build test; do npm run $name; done', 'BBBB|B'],
+	[`for Build in build; do ${RUN} $Build; done`, 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c -- --verbose; done', 'BBBB|B'],
+	['for c in build test; do npm run $c -- --x-spec; done', 'BBBB|B'],
+	["for c in build test; do npm run $c -- 'a b'; done", 'BBBB|B'],
 	// main BBAA|B, rounds 9 to 11 AAAA|A
-	[`for c in build; do : ${A}; ${RUN} $c; done`, 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do [ -f x ] && npm run $c; done', 'BBAA|B'],
+	[`for c in build; do : ${A}; ${RUN} $c; done`, 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do [ -f x ] && npm run $c; done', 'BBBB|B'],
 ];
 
 /** Words that decide the human-only check; main / round 9 in comments. */
@@ -178,38 +177,38 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 	// each loop row but the `((…))` one (bash reads it as arithmetic)
 	[
 		`for c in run; do echo; ""#x; bunx opencode-swarm $c ${A} #\ndone`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in run; do echo; ""#x; (bunx opencode-swarm $c ${A})\ndone`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in run; do bunx opencode-swarm $c ${A}; echo \`x\`; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in run; do ((bunx opencode-swarm $c ${A})); done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		`for c in run; do ( (bunx opencode-swarm $c ${A}) ); done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`bunx opencode-swarm $c ${A}`, 'BBAA|B', UNRESOLVABLE],
-	['bunx opencode-swarm run memory $x', 'BBAA|B', UNRESOLVABLE],
-	[`bunx $p run ${A}`, 'BBAA|B', UNRESOLVABLE],
-	[`opencode-swarm $c ${A}`, 'BBAA|B', UNRESOLVABLE],
-	[`node dist/cli/index.js $c ${A}`, 'BBAA|B', UNRESOLVABLE],
+	[`bunx opencode-swarm $c ${A}`, 'BBBB|B', UNRESOLVABLE],
+	['bunx opencode-swarm run memory $x', 'BBBB|B', UNRESOLVABLE],
+	[`bunx $p run ${A}`, 'BBBB|B', UNRESOLVABLE],
+	[`opencode-swarm $c ${A}`, 'BBBB|B', UNRESOLVABLE],
+	[`node dist/cli/index.js $c ${A}`, 'BBBB|B', UNRESOLVABLE],
 	// main AAAA|A, round 9 BBBB|B (the `_` loop was read)
 	[
 		`for _ in run; do : run; bunx opencode-swarm $_ ${A}; done`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a read loop: its copies decide. main AAAA|A, round 9 as head. Since
@@ -218,17 +217,17 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 	// before the copy, and `$c status` is refused (round 10 AAAA|A)
 	[
 		`for c in run; do bunx opencode-swarm $c ${A}; done`,
-		'BBAA|B',
+		'BBBB|B',
 		/unresolvable shell variable|"acknowledge-spec-drift" is a human-only/,
 	],
 	[
 		'for x in import; do bunx opencode-swarm run memory $x; done',
-		'BBAA|B',
+		'BBBB|B',
 		/unresolvable shell variable|"memory import" is a human-only/,
 	],
 	[
 		'for c in run; do bunx opencode-swarm $c status; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	['for x in stats; do bunx opencode-swarm run context-map $x; done', 'AAAA|A'],
@@ -236,24 +235,24 @@ const DECIDING_ROWS: [string, string, RegExp?][] = [
 	// in an option: main AAAA|A, round 9 AAAA|A (Git Bash with x=drift and
 	// r=bunx runs the human-only command for the first, fourth, fifth and
 	// sixth rows)
-	['bunx opencode-swarm run acknowledge-spec-$x', 'BBAA|B', UNRESOLVABLE],
-	['bunx opencode-swarm run ack$x', 'BBAA|B', UNRESOLVABLE],
-	['bunx opencode-swarm run memory im$x', 'BBAA|B', UNRESOLVABLE],
+	['bunx opencode-swarm run acknowledge-spec-$x', 'BBBB|B', UNRESOLVABLE],
+	['bunx opencode-swarm run ack$x', 'BBBB|B', UNRESOLVABLE],
+	['bunx opencode-swarm run memory im$x', 'BBBB|B', UNRESOLVABLE],
 	[
 		'for x in drift; do echo; ""#x; bunx opencode-swarm run acknowledge-spec-$x #\ndone',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	[`$r opencode-swarm run ${A}`, 'BBAA|B', UNRESOLVABLE],
-	[`$r opencode-swarm $c ${A}`, 'BBAA|B', UNRESOLVABLE],
+	[`$r opencode-swarm run ${A}`, 'BBBB|B', UNRESOLVABLE],
+	[`$r opencode-swarm $c ${A}`, 'BBBB|B', UNRESOLVABLE],
 	[
 		`for r in bunx; do echo; ""#x; $r opencode-swarm run ${A} #\ndone`,
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a `$` before `run` may hold `run <subcommand>` itself: refused, though
 	// here it is an option value (main AAAA|A)
-	['bunx opencode-swarm --cwd $D run status', 'BBAA|B', UNRESOLVABLE],
+	['bunx opencode-swarm --cwd $D run status', 'BBBB|B', UNRESOLVABLE],
 	// `evidence` begins no human-only two-word command: allowed as on main
 	['bunx opencode-swarm run evidence $id', 'AAAA|A'],
 	// still allowed: main, round 9 and head

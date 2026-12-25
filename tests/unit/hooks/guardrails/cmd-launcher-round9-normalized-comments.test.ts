@@ -5,10 +5,9 @@
  * follow-up): the gate reads no `$NAME` as its loop word, so a `for` loop
  * whose subcommand is its variable is refused with the "use a literal
  * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
- * resolved loop now pin that refusal. Explain has never run the gate's
- * unresolvable-runner check, so such a row is BBAA|B; rows that were BBBB|B
- * only because a resolved copy reached a human-only command are BBAA|B now
- * (the gates still refuse).
+ * resolved loop now pin that refusal. Explain must give the gate's
+ * unresolvable-runner verdict (#4220: red at base, green after the fix), so
+ * such a row is BBBB|B, as is one a resolved human-only copy also reached.
  *
  * Round 9 had found that normalization makes a `#` that starts a word where
  * bash sees none (`""#x`, `''#x`, `＃`, `﹟`, `；#x`, `｀#x`, a no-break space
@@ -65,20 +64,20 @@ const LOOP = 'for c in acknowledge-spec-drift; do ';
 const ROWS: [string, string, RegExp?][] = [
 	// a line bash runs behind a `#` only normalization makes:
 	// main BBAA|B, r7 BBAA|B, r8 AAAA|A
-	[`${LOOP}echo; ""#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo; ''#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo; ＃ x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo ＃; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo; ；#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo; ﹟ x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo; ｀#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo\u00a0#x; ${RUN}\ndone`, 'BBAA|B', REFUSED],
-	[`${LOOP}echo; ""#x; ${RUN}\r\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}echo; ""#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ''#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ＃ x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo ＃; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ；#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ﹟ x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ｀#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo\u00a0#x; ${RUN}\ndone`, 'BBBB|B', REFUSED],
+	[`${LOOP}echo; ""#x; ${RUN}\r\ndone`, 'BBBB|B', REFUSED],
 	// the subcommand through the variable: main AAAA|A, r7 AAAA|A, r8 AAAA|A; since round
 	// 10 the gates refuse the unresolved `$c` there before the copy
 	[
 		'for c in run; do echo; ""#x; bunx opencode-swarm $c acknowledge-spec-drift\ndone',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 
@@ -89,29 +88,29 @@ const ROWS: [string, string, RegExp?][] = [
 	[`(for c in acknowledge-spec-drift; do ${RUN}; done）`, 'BBBB|B', REFUSED],
 	['（cd web && for c in build test; do npm run $c; done）', 'BBBB|B', REFUSED],
 	// `⑴` is `(1)` after NFKC: main AAAA|A, r7 BBAA|B, r8 BBBB|B
-	[`⑴; for c in acknowledge-spec-drift; do ${RUN}; done`, 'BBAA|B', REFUSED],
+	[`⑴; for c in acknowledge-spec-drift; do ${RUN}; done`, 'BBBB|B', REFUSED],
 
 	// CRLF line ends: main AAAA|A, r7 BBAA|B, r8 as head
-	['for c in build test; do npm run $c\r\ndone', 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do npm run $c # x\r\ndone', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c\r\ndone', 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c # x\r\ndone', 'BBBB|B', UNRESOLVABLE],
 	// since round 11 the gates may refuse the unresolved word first
-	[`${LOOP}${RUN}\r\ndone`, 'BBAA|B', REFUSED],
+	[`${LOOP}${RUN}\r\ndone`, 'BBBB|B', REFUSED],
 
 	// a variable subcommand: main AAAA|A, r7 BBAA|B, r8 to 11 AAAA|A
-	['for c in build test; do npm run $c; done # all', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done # all', 'BBBB|B', UNRESOLVABLE],
 	[
 		'(cd web && for c in build test; do npm run $c; done)',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
 
 	// a comment in a command normalization changes stays unread (round 7's
 	// refusal): main AAAA|A, r7 BBAA|B, r8 AAAA|A
-	['for c in build test; do npm run $c; done # ｘ', 'BBAA|B', UNRESOLVABLE],
-	['for c in build test; do npm run "" $c; done # all', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done # ｘ', 'BBBB|B', UNRESOLVABLE],
+	['for c in build test; do npm run "" $c; done # all', 'BBBB|B', UNRESOLVABLE],
 	// NFKC makes `⑴` a subshell pair `(1)`; bash runs a command named `⑴`
-	['for c in build test; do npm run $c; done; ⑴', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done; ⑴', 'BBBB|B', UNRESOLVABLE],
 ];
 
 describe('comments and subshells are read only in the raw command', () => {

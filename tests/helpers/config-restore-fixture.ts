@@ -15,6 +15,7 @@ import { run } from '../../src/cli/index.js';
 import { PluginConfigSchema } from '../../src/config/schema.js';
 import type { ConfigBackup } from '../../src/services/config-doctor.js';
 import { writeBackupArtifact } from '../../src/services/config-doctor.js';
+import { useOperatorEnv } from './operator-env.js';
 
 export interface ConfigRestoreFixture {
 	directory: string;
@@ -138,7 +139,6 @@ export async function runHumanConfigRestoreCli(
 	args: string[],
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
 	const originalCwd = process.cwd();
-	const previousAllowOverride = process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
 	const originalLog = console.log;
 	const originalError = console.error;
 	const stdout: string[] = [];
@@ -153,9 +153,9 @@ export async function runHumanConfigRestoreCli(
 		throw new Error('Cannot safely scope a TTY override for this CLI test');
 	}
 
+	const restoreEnv = useOperatorEnv();
 	try {
 		process.chdir(fixture.directory);
-		delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
 		Object.defineProperty(tty, 'isTTY', {
 			configurable: originalTtyDescriptor?.configurable ?? true,
 			enumerable: originalTtyDescriptor?.enumerable ?? true,
@@ -179,10 +179,6 @@ export async function runHumanConfigRestoreCli(
 			delete (tty as NodeJS.WriteStream & { isTTY?: boolean }).isTTY;
 		}
 		process.chdir(originalCwd);
-		if (previousAllowOverride === undefined) {
-			delete process.env.SWARM_ALLOW_HUMAN_ONLY_CLI;
-		} else {
-			process.env.SWARM_ALLOW_HUMAN_ONLY_CLI = previousAllowOverride;
-		}
+		restoreEnv();
 	}
 }

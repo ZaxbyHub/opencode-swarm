@@ -5,10 +5,9 @@
  * follow-up): the gate reads no `$NAME` as its loop word, so a `for` loop
  * whose subcommand is its variable is refused with the "use a literal
  * subcommand" message, like `npm run $x`. Rows that pinned an allow of a
- * resolved loop now pin that refusal. Explain has never run the gate's
- * unresolvable-runner check, so such a row is BBAA|B; rows that were BBBB|B
- * only because a resolved copy reached a human-only command are BBAA|B now
- * (the gates still refuse).
+ * resolved loop now pin that refusal. Explain must give the gate's
+ * unresolvable-runner verdict (#4220: red at base, green after the fix), so
+ * such a row is BBBB|B, as is one a resolved human-only copy also reached.
  *
  * Round 7b had read a loop over plain literal words once per word; its
  * refusal rows (a list that is not plain words, a name used outside its
@@ -68,38 +67,38 @@ async function expectCells(
 /** [command, cells, reason of every refusing gate]; main / r6 in comments. */
 const ROWS: [string, string, RegExp?][] = [
 	// a variable subcommand: main AAAA|A, r6 BBAA|B, 7b to 11 AAAA|A
-	['for c in build test; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for cmd in build test lint; do npm run $cmd; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for cmd in build test lint; do npm run $cmd; done', 'BBBB|B', UNRESOLVABLE],
 	[
 		'for cmd in build test lint; do npm run "$cmd"; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'npm ci && for c in build test; do npm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'cd web && for c in build test; do npm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a rebinding word before the loop: `for` assigns the variable again
 	[
 		'export CI=true && for c in lint test; do npm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
-	['for s in a b; do bun run $s; done', 'BBAA|B', UNRESOLVABLE],
+	['for s in a b; do bun run $s; done', 'BBBB|B', UNRESOLVABLE],
 	// main BBAA|B (the newline split left `npm run $c` alone), r6 BBAA|B
-	['for c in build test\ndo\n  npm run $c\ndone', 'BBAA|B', UNRESOLVABLE],
+	['for c in build test\ndo\n  npm run $c\ndone', 'BBBB|B', UNRESOLVABLE],
 	// main AAAA|A, rounds 7b to 9 AAAA|A: a body that expands a variable
 	// other than its own leaves the name unresolved since round 10
 	// (`$p -vc x` runs a builtin the reading cannot name)
 	[
 		'for a in x; do for c in build; do npm run $c $a; done; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// main AAAA|A, r6 AAAA|A
@@ -114,37 +113,37 @@ const ROWS: [string, string, RegExp?][] = [
 	// the expansion reaches the human-only check: main AAAA|A, r6 AAAA|A
 	[
 		'for c in run; do bunx opencode-swarm $c acknowledge-spec-drift; done',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 	// main AAAA|A, r6 BBAA|B (unresolvable)
 	[
 		'for c in acknowledge-spec-drift; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 	[
 		'for c in build acknowledge-spec-drift; do bunx opencode-swarm run ${c}; done',
-		'BBAA|B',
+		'BBBB|B',
 		REFUSED,
 	],
 
 	// a list that is not plain literal words: main AAAA|A, r6 BBAA|B
-	['for c in $X; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in build*; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in {build,test}; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in "a b"; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in "$X"; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in $(cat list); do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
-	['for c in ~; do npm run $c; done', 'BBAA|B', UNRESOLVABLE],
+	['for c in $X; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in build*; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in {build,test}; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in "a b"; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in "$X"; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in $(cat list); do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
+	['for c in ~; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
 	// a use the copies do not stand for: main AAAA|A, r6 BBAA|B
-	["for c in build; do npm run '$c'; done", 'BBAA|B', UNRESOLVABLE],
-	['for c in build; do npm run $c$X; done', 'BBAA|B', UNRESOLVABLE],
+	["for c in build; do npm run '$c'; done", 'BBBB|B', UNRESOLVABLE],
+	['for c in build; do npm run $c$X; done', 'BBBB|B', UNRESOLVABLE],
 	// a top-level `$X` subcommand next to a resolved loop: main BBAA|B
-	['for c in build; do npm run $c; done; npm run $X', 'BBAA|B', UNRESOLVABLE],
+	['for c in build; do npm run $c; done; npm run $X', 'BBBB|B', UNRESOLVABLE],
 	// a command substitution anywhere: still refused where main allowed it
 	// (main AAAA|A, r6 BBAA|B)
-	['for c in build; do npm run $c; done; echo `date`', 'BBAA|B', UNRESOLVABLE],
+	['for c in build; do npm run $c; done; echo `date`', 'BBBB|B', UNRESOLVABLE],
 	// the raw text must resolve the name too: NFKC folds a fullwidth `ｃ`
 	// (not a bash name; bash refuses the loop) to `c`. Explain refuses the
 	// fullwidth text on its own; the gates refuse on the runner check.
@@ -153,74 +152,74 @@ const ROWS: [string, string, RegExp?][] = [
 	// the name used after the loop or rebound: main BBAA|B, r6 BBAA|B
 	[
 		'for c in build; do bunx opencode-swarm run $c; done; bunx opencode-swarm run $c',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in build; do bunx opencode-swarm run $c; done; read c; bunx opencode-swarm run $c',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in build; do c=$(echo acknowledge-spec-drift); bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'v=c; for c in build; do printf -v $v acknowledge-spec-drift; bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// no `c` word outside the loop: only the rebinding builtin in the body
 	// stops it (main BBAA|B, r6 BBAA|B)
 	[
 		'for c in build; do read -r "$1"; bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in build; do export "$1=acknowledge-spec-drift"; bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// an attribute set before the loop survives its assignment (`declare -l`
 	// would lowercase the word): main AAAA|A, r6 BBAA|B
 	[
 		'declare -l "$1"; for c in ACKNOWLEDGE-SPEC-DRIFT; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// the loop word laundered through an assignment: the runner check reads
 	// only a `$NAME` written there (main BBAA|B, r6 BBAA|B)
 	[
 		'for c in acknowledge-spec-drift; do x=$c; bunx opencode-swarm run $x; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in acknowledge-spec-drift; do x=$c; done; bunx opencode-swarm run $x',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	[
 		'for c in acknowledge-spec-drift; do x="$c"; bunx opencode-swarm run "$x"; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// IFS would split the word: main AAAA|A, r6 BBAA|B
 	[
 		'IFS=X; for c in knowledgeXhive-quarantine; do bunx opencode-swarm run $c; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// a nested loop's outer variable: main AAAA|A, r6 BBAA|B
 	[
 		'for a in build; do for c in x; do npm run $a; done; done',
-		'BBAA|B',
+		'BBBB|B',
 		UNRESOLVABLE,
 	],
 	// values from input: main AAAA|A, r6 BBAA|B
-	['while read cmd; do npm run $cmd; done < list.txt', 'BBAA|B', UNRESOLVABLE],
+	['while read cmd; do npm run $cmd; done < list.txt', 'BBBB|B', UNRESOLVABLE],
 	// main BBBB|B, r6 BBBB|B (explain refuses these at main too)
 	['select c in build test; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
 	['for c; do npm run $c; done', 'BBBB|B', UNRESOLVABLE],
