@@ -1,4 +1,4 @@
-import { afterEach, beforeEach } from 'bun:test';
+import { afterAll, beforeAll } from 'bun:test';
 import * as path from 'node:path';
 import { _internals } from '../../src/services/pr-workflow-skill-contract.js';
 
@@ -10,11 +10,13 @@ import { _internals } from '../../src/services/pr-workflow-skill-contract.js';
  */
 export function disableSkillContractCopy(): void {
 	const original = _internals.resolvePackageRoot;
-	beforeEach(() => {
+	// File-wide, not per test: a late wake must not see the real package root
+	// while the suite's own teardown deletes its folder.
+	beforeAll(() => {
 		_internals.resolvePackageRoot = () =>
 			path.join(import.meta.dir, 'no-package-root');
 	});
-	afterEach(() => {
+	afterAll(() => {
 		_internals.resolvePackageRoot = original;
 	});
 }

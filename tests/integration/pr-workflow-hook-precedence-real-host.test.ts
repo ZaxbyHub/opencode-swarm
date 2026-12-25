@@ -7,6 +7,7 @@ import {
 	findByCorrelationId,
 	recordPendingDelegation,
 } from '../../src/background/pending-delegations.js';
+import { awaitBundledSkillsMaterialization } from '../../src/config/bundled-skills.js';
 import { transitionTaskWorkflowEvidence } from '../../src/gate-evidence.js';
 import { getPendingCoderScope } from '../../src/hooks/delegation-gate.js';
 import {
@@ -57,6 +58,11 @@ describe('PR workflow gate has authoritative real-host Task precedence', () => {
 		cleanupIsolatedEnv = createIsolatedTestEnv().cleanup;
 		directory = createKnowledgeProject();
 		plugin = await bootKnowledgeHost(directory);
+		// Plugin start copies the bundled skills after server() resolves. Join
+		// that copy so it cannot still be writing when teardown deletes the folder.
+		expect(await awaitBundledSkillsMaterialization(directory, 15_000)).toBe(
+			'ready',
+		);
 		_test_exports.resolveCurrentGitHead = () => HEAD_SHA;
 		_test_exports.resolveCurrentGitHeadAsync = async () => HEAD_SHA;
 		_test_exports.resolvePrWorkflowRevisionDigest = () => REVISION_DIGEST;
