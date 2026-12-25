@@ -248,11 +248,14 @@ function gitFailure(
 }
 
 /** `diff --quiet` exits 1 for "differs"; a killed child must not read as that. */
-export function hasStagedChanges(directory: string): boolean {
+export function hasStagedChanges(
+	directory: string,
+	timeoutMs = GIT_TIMEOUT_MS,
+): boolean {
 	const args = ['diff', '--cached', '--quiet'];
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		stdio: 'ignore',
-		timeout: GIT_TIMEOUT_MS,
+		timeout: timeoutMs,
 		windowsHide: true,
 	});
 	if (result.status !== 0 && result.status !== 1) {

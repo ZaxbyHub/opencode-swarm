@@ -600,6 +600,15 @@ the 90 s test limit. 90 s is about 1.8 times the slowest failed reading of the
 poll test. 60 s is about 5 times the slowest passing reading of the handoff
 test.
 
+**The file limit still applies.** The hosted `unit` job stops the test process
+of each file after 180 s (`--kill-timeout 180000` in
+`.github/workflows/ci.yml`). Two tests that each use their 90 s reach it. The
+attempt then ends as `timed_out`, the job tries the file up to two more times,
+and after that the file fails the shard. The raise still helps: a passing test
+of these files takes seconds (see the table), so one slow test now has room
+under the file limit, where its own limit stopped it before. A runner that is
+slow for several tests of one file still fails.
+
 **Why only these limits.** For them the failed attempts show that time was the
 cause. Over 100 other test files also combine git children with 5 s or 10 s
 limits. Their failure history was not searched.

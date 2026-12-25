@@ -14,4 +14,16 @@ describe('execute-journey staged-change probe', () => {
 			cleanup();
 		}
 	});
+
+	test('a killed git child is an error, not "changes staged"', () => {
+		const { dir, cleanup } = createSafeTestDir('journey-git-');
+		try {
+			// git cannot start and finish within 1 ms.
+			expect(() => hasStagedChanges(dir, 1)).toThrow(
+				/status=null signal=SIGTERM .*ETIMEDOUT/,
+			);
+		} finally {
+			cleanup();
+		}
+	});
 });
