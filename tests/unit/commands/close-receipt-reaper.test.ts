@@ -160,7 +160,7 @@ describe('close plan-export receipt-bundle reaper (FB-003)', () => {
 
 /**
  * `fs.rm` got `maxRetries`, which Bun ignores: a scanner that held one file for
- * a moment made the first attempt fail and the bundle stayed for good.
+ * a moment made the only attempt fail and the bundle stayed until a later close.
  */
 describe('receipt-bundle reaper: short Windows locks', () => {
 	const saved = { ..._internals };
@@ -260,6 +260,44 @@ describe('receipt-bundle reaper: short Windows locks', () => {
 		);
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0]).toContain('became a link during removal');
+	});
+
+	test('locked bundles share one wait budget, then get one attempt each', async () => {
+		const { dir } = seedBundle();
+		for (let i = 1; i < 10; i++) {
+			touchBundle(dir, `receipt-phase-${i}-abcdef012345`);
+		}
+		const seen = injectLock('win32', Number.POSITIVE_INFINITY);
+		const warnings: string[] = [];
+		await reapPlanExportReceiptBundles(dir, (m) => warnings.push(m));
+		expect(warnings).toHaveLength(10);
+		expect(seen.waits).toEqual([50, 150, 350]);
+		expect(seen.attempts).toBe(10 + seen.waits.length);
+	});
+
+	test('a bundle that needs part of the budget leaves the rest for the next', async () => {
+		const { dir } = seedBundle();
+		touchBundle(dir, 'receipt-phase-2-0123456789ab');
+		// The first bundle is free after one wait; the second stays locked.
+		const seen = injectLock('win32', 0);
+		const counted = _internals.rmSync;
+		let first: unknown;
+		_internals.rmSync = ((target, options) => {
+			first ??= target;
+			if (target !== first || seen.waits.length === 0) {
+				seen.attempts += 1;
+				throw Object.assign(new Error('EBUSY: injected, rm'), {
+					code: 'EBUSY',
+				});
+			}
+			counted(target, options);
+		}) as typeof fs.rmSync;
+		const warnings: string[] = [];
+		expect(
+			await reapPlanExportReceiptBundles(dir, (m) => warnings.push(m)),
+		).toBe(1);
+		expect(seen.waits).toEqual([50, 50, 150]);
+		expect(warnings).toHaveLength(1);
 	});
 
 	test('a bundle that disappears during the wait is not a failure', async () => {

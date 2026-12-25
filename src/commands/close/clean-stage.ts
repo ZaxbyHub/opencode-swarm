@@ -12,7 +12,10 @@ import {
 import { REPO_MEMORY_FILENAME } from '../../tools/repo-graph/indexed-storage';
 import { atomicWriteSwarmFile } from '../../utils/atomic-write';
 import { log } from '../../utils/logger';
-import { removeDirWithWindowsLockRetry } from '../../worktree/core';
+import {
+	removeDirWithWindowsLockRetry,
+	WINDOWS_LOCK_RM_RETRY_DELAYS_MS,
+} from '../../worktree/core';
 import {
 	ACTIVE_STATE_DIRS_TO_CLEAN,
 	ACTIVE_STATE_TO_CLEAN,
@@ -55,9 +58,10 @@ export function resolveCleanStageDeadlineMs(): number {
  * it aborts the sweep (preserving everything, warning instead); a
  * bundle-shaped name that is itself a symlink is preserved with a warning,
  * never deleted through; and removal retries the documented Windows
- * EBUSY/EPERM class for at most 550 ms per bundle, without blocking the event
- * loop (`maxRetries` on `fs.rm` does nothing under Bun). Both link checks run
- * again before every attempt, because each wait lets other work run.
+ * EBUSY/EPERM class without blocking the event loop (`maxRetries` on `fs.rm`
+ * does nothing under Bun). The waits share one budget of 550 ms for the whole
+ * sweep; after that each bundle gets one attempt. Both link checks run again
+ * before every attempt, because each wait lets other work run.
  */
 export async function reapPlanExportReceiptBundles(
 	directory: string,
@@ -115,6 +119,17 @@ export async function reapPlanExportReceiptBundles(
 		contained = false;
 	}
 	if (!contained) return 0;
+	let waitBudgetMs = WINDOWS_LOCK_RM_RETRY_DELAYS_MS.reduce(
+		(sum, ms) => sum + ms,
+		0,
+	);
+	const removalDeps = {
+		..._internals,
+		sleep: (ms: number) => {
+			waitBudgetMs -= ms;
+			return _internals.sleep(ms);
+		},
+	};
 	try {
 		for (const entry of await fs.readdir(planExportDir)) {
 			if (
@@ -135,13 +150,19 @@ export async function reapPlanExportReceiptBundles(
 					continue;
 				}
 				if (!stat.isDirectory()) continue;
+				let planned = 0;
+				const delays = WINDOWS_LOCK_RM_RETRY_DELAYS_MS.filter((ms) => {
+					planned += ms;
+					return planned <= waitBudgetMs;
+				});
 				await removeDirWithWindowsLockRetry(
 					target,
 					() =>
 						fsSync.realpathSync.native(planExportDir) === walkedChain &&
 						fsSync.lstatSync(target).isDirectory(),
 					'plan-export or the bundle became a link during removal',
-					_internals,
+					removalDeps,
+					delays,
 				);
 				removed += 1;
 			} catch (err: unknown) {

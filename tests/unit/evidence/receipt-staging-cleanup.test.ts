@@ -8,6 +8,7 @@ import {
 	_internals as storeInternals,
 	writeExportBundle,
 } from '../../../src/evidence/receipt-store';
+import { _internals as atomicInternals } from '../../../src/utils/atomic-write';
 import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
@@ -89,6 +90,9 @@ describe('failed receipt export: staging removal on Windows', () => {
 			sleep: async (ms) => {
 				seen.waits.push(ms);
 				onWait();
+				// A macrotask, like a real timer: a cleanup that is not awaited
+				// must still be unfinished when the export settles.
+				await new Promise<void>((resolve) => setImmediate(resolve));
 			},
 		};
 		return seen;
@@ -105,11 +109,34 @@ describe('failed receipt export: staging removal on Windows', () => {
 	test.each([
 		'EBUSY',
 		'EPERM',
+		'EFAULT',
 	])('a short %s lock is waited out and the staging tree is removed', async (code) => {
 		const seen = injectLock('win32', code, 2);
 		await failedExport();
 		expect(seen.attempts).toBe(3);
 		expect(fs.readdirSync(exportDir())).toEqual([]);
+	});
+
+	test('the loser of a publish race waits for its staging removal too', async () => {
+		const receipt = await buildVerificationReceipt(dir, 'phase', '1');
+		storeInternals.copyFile = realCopy;
+		const realRename = atomicInternals.renameSync;
+		atomicInternals.renameSync = (_from, to) => {
+			fs.mkdirSync(to, { recursive: true });
+			throw Object.assign(new Error('ENOTEMPTY: injected, rename'), {
+				code: 'ENOTEMPTY',
+			});
+		};
+		const seen = injectLock('win32', 'EBUSY', 2);
+		try {
+			const bundle = await writeExportBundle(dir, receipt, '# md');
+			expect(seen.attempts).toBe(3);
+			expect(fs.readdirSync(exportDir())).toEqual([
+				path.basename(bundle.bundleDir),
+			]);
+		} finally {
+			atomicInternals.renameSync = realRename;
+		}
 	});
 
 	test('a permanent lock ends after 550 ms of waits and leaves the residue', async () => {
