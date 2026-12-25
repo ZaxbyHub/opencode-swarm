@@ -49,6 +49,8 @@ jobs:
         run: ./scripts/ci/windows-container/require-cold-base.ps1
       - name: Build the pinned image using the checked-out source
         shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           $kind = if ($env:CI_LANE -ceq 'rust') { 'rust' } else { 'bun' }
@@ -59,6 +61,7 @@ jobs:
             ./scripts/ci/windows-container/prepare-bun.ps1 -Source $env:GITHUB_WORKSPACE -Context $context
           }
           if ($LASTEXITCODE -ne 0) { throw 'Windows build input staging failed' }
+          ./scripts/ci/windows-container/Assert-DockerReady.ps1
           docker build --pull --no-cache --isolation=process -t swarm-ci-win:local $context
           if ($LASTEXITCODE -ne 0) { throw 'Native Windows container build failed' }
           docker image inspect swarm-ci-win:local --format 'image={{.Id}} os={{.Os}}/{{.Architecture}} windows={{.OsVersion}}'

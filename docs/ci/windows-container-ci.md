@@ -24,6 +24,16 @@ Running the suites natively on Windows required changes outside the CI scripts. 
 - `scripts/repro-2910-v2-host.mjs`: with `OPENCODE_SWARM_LOOPBACK_HOST_SMOKE=1` the real host runs against a local loopback model, and the classifier requires the prompt request, reply and native exit 0 **in addition to** the default plugin-load evidence.
 - `tests/helpers/safe-test-dir.ts`: `safeRmRecursive` unlinks nested junctions and symlinks (without following them) before the recursive removal.
 
+## Docker readiness
+
+Observed: jobs failed because the local engine pipe did not exist, always at their first Docker use. The jobs that waited for it did not recover. In the one job that recorded the `docker` service state, the service was `Stopped` with start type `Automatic`, and a start recovered it. Inferred: the other missing-pipe failures had the same stopped service. Unknown: why the service is stopped.
+
+`Wait-Docker.ps1` requires the default context and the local named pipe, probes the engine up to 24 times at 5 second intervals, and at the third probe starts a stopped `Automatic` or `Manual` service once. It does not retry a build, pull, prune or test.
+
+`Assert-DockerReady.ps1` runs at two points: in the cold-proof step (through `require-cold-base.ps1`), and in every job directly before the main image build. In a job with the cold-proof step, the second check can therefore start a service that stopped in between, with the warning below. No later step starts the service, so an engine that dies after the build check fails the job.
+
+`Assert-DockerReady.ps1` prints a `::warning::` when the service was stopped before the check and is running after it. With that warning, and when readiness fails, it prints up to 20 events each from the `docker` provider and from Service Control Manager entries about Docker (since boot, 500 characters per message). A failure also prints the service state and start type, then rethrows the original error. The diagnostics are best effort.
+
 ## Cold proof
 
 The first PR attempt (or a manual run requesting `cold_cache`) must prove empty local image and build-cache inventories before pulling the pinned base, and both layers must download instead of reporting reuse. Cache cleanup is refused outside a stock GitHub-hosted Windows VM with an empty container inventory and a local Docker endpoint. `--no-cache` is always used for image builds; it does not prove a cold base pull by itself. Do not mark qualification complete until three consecutive full runs have executed all nine jobs and at least one has the cold receipt on every job. Link exact run/attempt URLs in the qualification PR.
