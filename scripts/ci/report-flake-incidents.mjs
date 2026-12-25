@@ -166,10 +166,23 @@ function collectCandidates(suggestionsFile, annotationsFile, infraSignatures) {
 			.digest('hex');
 		candidates.set(signature, { path, needsHumanReview: paths.get(path) });
 	}
-	if (candidates.size === 0 || candidates.size > MAX_UPDATES) {
-		throw new Error('Flake report delivery has no usable signatures or exceeds the signature limit');
+	if (candidates.size === 0) {
+		throw new Error('Flake report delivery has no usable signatures');
 	}
-	return candidates;
+	// MAX_UPDATES bounds the posts of one delivery. Sort by path, then signature,
+	// so that the choice does not depend on the order of the annotations.
+	const ordered = [...candidates].sort(([leftId, left], [rightId, right]) => {
+		const [a, b] = left.path === right.path ? [leftId, rightId] : [left.path, right.path];
+		return a < b ? -1 : 1;
+	});
+	const leftOut = ordered.length - MAX_UPDATES;
+	if (leftOut > 0) {
+		console.log(
+			'::warning::Flake report limit: reporting ' + MAX_UPDATES + ' of ' + ordered.length +
+				' signatures, ' + leftOut + ' left out. The flake-suggestions artifact lists every file.',
+		);
+	}
+	return new Map(ordered.slice(0, MAX_UPDATES));
 }
 
 function planReports(directory, repository, suggestionsFile, annotationsFile, pageCount, infraPatterns) {
