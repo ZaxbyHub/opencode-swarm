@@ -317,6 +317,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 							// numstat/contract/fullDiff siblings in this file.
 							maxBuffer: MAX_BUFFER_BYTES,
 							cwd: directory,
+							env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 							stdio: ['ignore', 'pipe', 'pipe'],
 						},
 					);
@@ -340,6 +341,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 					// numstat/contract/fullDiff siblings in this file.
 					maxBuffer: MAX_BUFFER_BYTES,
 					cwd: directory,
+					env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 					stdio: ['ignore', 'pipe', 'pipe'],
 				});
 			}

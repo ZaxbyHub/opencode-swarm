@@ -15,6 +15,9 @@
  *   call passes and that the enclosing function declares; or
  * - one step further, in an `env` or `envOverrides` variable inside those
  *   options, declared in the same function.
+ * It is not marked when a later entry of the same object literal can hide the
+ * mark. Not seen: a later assignment that hides it, or a later spread next to
+ * an `env` variable that holds it.
  *
  * The enclosing function is the nearest one with a name. Anonymous callbacks
  * (a promise executor, for example) belong to it.
@@ -108,12 +111,36 @@ function enclosing(node: ts.Node): { name: string; scope: ts.Node } {
 	return { name: '<module>', scope: node.getSourceFile() };
 }
 
+/** Whether `node`, an entry or a spread value, can set the property `name`. */
+function canSet(node: ts.Node, name: string): boolean {
+	if (ts.isSpreadAssignment(node) || ts.isParenthesizedExpression(node)) {
+		return canSet(node.expression, name);
+	}
+	if (ts.isConditionalExpression(node)) {
+		return canSet(node.whenTrue, name) || canSet(node.whenFalse, name);
+	}
+	if (ts.isObjectLiteralExpression(node)) {
+		return node.properties.some((property) => canSet(property, name));
+	}
+	// An expression that is not a literal can hold any property.
+	return !ts.isObjectLiteralElement(node) || node.name?.getText() === name;
+}
+
 function mentionsMark(node: ts.Node): boolean {
 	if (ts.isCallExpression(node)) {
 		const callee = ts.isPropertyAccessExpression(node.expression)
 			? node.expression.name
 			: node.expression;
 		if (ts.isIdentifier(callee) && callee.text === MARK) return true;
+	}
+	if (ts.isObjectLiteralExpression(node)) {
+		return node.properties.some((property, index) => {
+			if (!mentionsMark(property)) return false;
+			const later = node.properties.slice(index + 1);
+			if (ts.isSpreadAssignment(property)) return later.length === 0;
+			const name = property.name.getText();
+			return !later.some((next) => canSet(next, name));
+		});
 	}
 	return ts.forEachChild(node, mentionsMark) ?? false;
 }

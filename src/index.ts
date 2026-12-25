@@ -387,6 +387,8 @@ import { error, log, sanitizeDiagnosticScope, warn } from './utils';
 import { pushAdvisory } from './utils/advisory-queue';
 import {
 	AGENT_SHELL_ENV,
+	type AgentShellCall,
+	agentShellCallKey,
 	HUMAN_ONLY_OVERRIDE_ENV,
 } from './utils/agent-shell-marker';
 import { setGitBinaryOverride } from './utils/git-executable';
@@ -427,13 +429,11 @@ const MAX_TRACKED_HEARTBEAT_SESSIONS = 500;
 const _architectCompactionPending = new Map<string, true>();
 const MAX_TRACKED_ARCHITECT_COMPACTIONS = 500;
 /**
- * callIDs of agent shell calls between `tool.execute.before` and its end. The
- * host fires `shell.env` for these and also for a human's own `!cmd`; only a
- * callID that `tool.execute.before` saw belongs to an agent. There is no time
- * limit, because a permission prompt can wait; the cap bounds ids whose end
- * never arrives.
+ * Agent shell calls that have not ended: (callID, session) key to callID. A
+ * human's own `!cmd` also fires `shell.env`, but its callID is never here. No
+ * time limit, as a permission prompt can wait; the cap bounds calls not ended.
  */
-const _agentShellCallIDs = new Map<string, true>();
+const _agentShellCalls = new Map<string, string>();
 const MAX_TRACKED_AGENT_SHELL_CALLS = 1024;
 // Session-deletion is a user-visible host event. Receipt reconciliation keeps
 // its own checkout lock and may outlive this budget; the short event-level
@@ -464,13 +464,13 @@ export function capSessionMap<K, V>(
 	}
 }
 
-/** Remember `callID` when `tool` runs a shell command. */
-function trackAgentShellCall(tool: unknown, callID: unknown): void {
+/** Remember `call` when its tool runs a shell command. */
+function trackAgentShellCall(call: AgentShellCall): void {
+	const { tool, callID } = call;
 	if (typeof tool !== 'string' || typeof callID !== 'string' || !callID) return;
-	const name = normalizeToolNameLowerCase(tool);
-	if (name !== 'bash' && name !== 'shell') return;
-	_agentShellCallIDs.set(callID, true);
-	capSessionMap(_agentShellCallIDs, MAX_TRACKED_AGENT_SHELL_CALLS, callID);
+	if (!/^(bash|shell)$/.test(normalizeToolNameLowerCase(tool))) return;
+	_agentShellCalls.set(agentShellCallKey(call), callID);
+	capSessionMap(_agentShellCalls, MAX_TRACKED_AGENT_SHELL_CALLS);
 }
 
 // ---------------------------------------------------------------------------
@@ -1492,7 +1492,7 @@ async function initializeOpenCodeSwarm(
 	//   - loadPluginConfigWithMetaAsync does only `stat`+`readFile`+pure
 	//     computation; writes nothing other `init` steps read.
 	//   - ensureSwarmGitExcluded's `quiet` option is currently void-discarded
-	//     (`src/utils/gitignore-warning.ts:223-224`), so passing `{ quiet: false }`
+	//     (`src/utils/gitignore-warning.ts`), so passing `{ quiet: false }`
 	//     is behavior-identical to the prior `{ quiet: config.quiet }`.
 	//   - `_swarmGitExcludedChecked` deduplication is sync check-and-set before
 	//     any `await`, so parallel invocation cannot double-spawn git.
@@ -1543,7 +1543,7 @@ async function initializeOpenCodeSwarm(
 		bootstrapStateWritesEnabled && hasGitMarkerAncestor(bootstrapRoot)
 			? withTimeout(
 					// `quiet` defaults to false; the option is currently void-discarded in
-					// `ensureSwarmGitExcluded` (src/utils/gitignore-warning.ts:223-224), so
+					// `ensureSwarmGitExcluded` (src/utils/gitignore-warning.ts), so
 					// dropping `{ quiet: config.quiet }` is behavior-identical AND lets us
 					// parallelize without waiting on the config read.
 					ensureSwarmGitExcludedForInit(bootstrapRoot),
@@ -5011,7 +5011,7 @@ async function initializeOpenCodeSwarm(
 		// Track tool usage + guardrails
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		'tool.execute.before': (async (input: any, output: any) => {
-			trackAgentShellCall(input.tool, input.callID);
+			trackAgentShellCall(input);
 			if (process.env.DEBUG_SWARM)
 				// biome-ignore lint/suspicious/noConsole: DEBUG_SWARM diagnostic output — only fires when explicitly enabled
 				console.error(
@@ -5469,7 +5469,7 @@ async function initializeOpenCodeSwarm(
 				}
 			} catch (err) {
 				// A denied call never reaches tool.execute.after.
-				_agentShellCallIDs.delete(input.callID);
+				_agentShellCalls.delete(agentShellCallKey(input));
 				// A fail-closed gate denied this call. Count the denial, record it as
 				// a trajectory failure, and APPEND escalating guidance to the message
 				// the agent reads — then rethrow the SAME object so the host still
@@ -5573,7 +5573,7 @@ async function initializeOpenCodeSwarm(
 		// Track tool usage + guardrails (after)
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		'tool.execute.after': (async (input: any, output: any) => {
-			_agentShellCallIDs.delete(input.callID);
+			_agentShellCalls.delete(agentShellCallKey(input));
 			const _dbg = !!process.env.DEBUG_SWARM;
 			const _toolName = normalizeToolName(input.tool) ?? input.tool;
 			if (_dbg)
@@ -6308,7 +6308,7 @@ async function initializeOpenCodeSwarm(
 			input: { callID?: string },
 			output: { env: Record<string, string> },
 		): Promise<void> => {
-			if (!input.callID || !_agentShellCallIDs.has(input.callID)) return;
+			if (![..._agentShellCalls.values()].includes(input.callID ?? '')) return;
 			output.env[AGENT_SHELL_ENV] = '1';
 			output.env[HUMAN_ONLY_OVERRIDE_ENV] = '';
 		},

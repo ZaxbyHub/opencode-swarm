@@ -9,9 +9,11 @@
  *   declared in the same function (a module constant or another function's
  *   result does not count); or
  * - add an entry to `READ_ONLY` with a short true reason, if nothing the call
- *   starts can run project code. `git status`, `diff` and `blame` can refresh
- *   the index, which fires a hook, or start a configured helper, so they need
- *   the mark. A helper that serves both kinds needs it too.
+ *   starts can run project code. A git command that reads the index (`status`,
+ *   `diff`, `blame`, `ls-files`, `check-ignore`, `show` or `cat-file` of
+ *   `:path`) can start `core.fsmonitor`, and one that shows a commit (`log`)
+ *   can start `gpg.program`, so they need the mark. A helper that serves both
+ *   kinds needs it too.
  *
  * The rules and their limits are in `tests/helpers/spawn-sites-4220.ts`.
  */
@@ -115,22 +117,13 @@ const READ_ONLY: Record<string, Entry> = {
 	'src/services/harness-optimizer/comparative.ts#resolveHeadCommit': {
 		why: 'git rev-parse',
 	},
-	'src/services/swarm-residue.ts#queryTracked': { why: 'git ls-files' },
 	'src/tools/checkpoint.ts#captureIndexEntryForBackup': {
 		why: 'git cat-file',
 	},
-	'src/tools/co-change-analyzer.ts#parseGitLog': {
-		why: 'git log without a patch',
-	},
 	'src/tools/co-change-analyzer.ts#detectDarkMatter': { why: 'git rev-list' },
-	'src/tools/complexity-hotspots.ts#getGitChurn': {
-		why: 'git log without a patch',
-	},
 	'src/tools/diff-summary.ts#execGit': {
 		why: 'callers pass cat-file and show of a blob',
 	},
-	'src/tools/diff.ts#fileExistsInRef': { why: 'git cat-file' },
-	'src/tools/diff.ts#getContentFromRef': { why: 'git show of a blob' },
 	'src/turbo/lean/upstream-committed.ts#probe': {
 		why: 'callers pass rev-parse and symbolic-ref',
 	},
@@ -138,11 +131,11 @@ const READ_ONLY: Record<string, Entry> = {
 	'src/utils/git-executable.ts#probeCandidate': { why: 'git --version' },
 	'src/utils/git-executable.ts#probeCandidateAsync': { why: 'git --version' },
 	'src/utils/gitignore-warning.ts#ensureSwarmGitExcluded': {
-		why: 'git rev-parse, check-ignore and ls-files',
-		calls: 5,
+		why: 'git rev-parse',
+		calls: 2,
+		word: 'rev-parse',
 	},
 	'src/utils/glab-executable.ts#probeCandidate': { why: 'glab --version' },
-	'src/worktree/core.ts#checkPathBudget': { why: 'git ls-files' },
 	'src/workflow/coder-settlement.ts#probeBranchExists': { why: 'git show-ref' },
 	'src/workflow/coder-settlement.ts#deriveCommittedSettlementAuthorityIdentity':
 		{ why: 'git merge-base' },
@@ -272,6 +265,33 @@ describe('#4220 AC8 the analysis works (controls)', () => {
 			}
 		`);
 		expect(got).toBe('inCall#1=unmarked inOptions#1=unmarked');
+	});
+
+	test('a mark that a later entry can hide does not count', () => {
+		const got = report(`
+			function spreadAfter() {
+				spawn('a', [], { envOverrides: { ...${MARK}(), ...other } });
+			}
+			function propertyAfter() {
+				const env = { ...${MARK}(), LANG: 'C' };
+				bunSpawn(['a'], { env });
+			}
+			function optionsAfter() {
+				spawn('a', [], { envOverrides: ${MARK}(), ...options });
+			}
+			function sameNameAfter() {
+				spawn('a', [], { env: ${MARK}(), env: other });
+			}
+			function last() {
+				spawn('a', [], { envOverrides: { ...other, ...${MARK}() }, cwd: '.' });
+			}
+			function literalAfter() {
+				spawn('a', [], { envOverrides: ${MARK}(), ...(x ? { detached: x } : {}) });
+			}
+		`);
+		expect(got).toBe(
+			'spreadAfter#1=unmarked propertyAfter#1=unmarked optionsAfter#1=unmarked sameNameAfter#1=unmarked last#1=marked literalAfter#1=marked',
+		);
 	});
 
 	test('the walk sees a direct call, a seam call and an aliased import', () => {

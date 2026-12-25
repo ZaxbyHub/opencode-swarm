@@ -470,6 +470,7 @@ export async function checkPathBudget(
 				stdout: 'pipe' as const,
 				stderr: 'ignore' as const,
 				env: { ...process.env, LC_ALL: 'C' },
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch {

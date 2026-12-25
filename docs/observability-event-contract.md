@@ -145,7 +145,7 @@ Git SHA and config hash (`provenance.gitSha` / `provenance.configHash`) follow
 the same rule for a documented reason: obtaining a HEAD SHA on the plugin init
 path would require a **third** init-path git subprocess (`ensureSwarmGitExcluded`
 already runs two — `git rev-parse --show-toplevel` and `git rev-parse
---git-path info/exclude`, `src/utils/gitignore-warning.ts:289,312` — neither of
+--git-path info/exclude`, `src/utils/gitignore-warning.ts:290,313` — neither of
 which yields a SHA), and AGENTS.md invariant 1 forbids adding unbounded git
 work before the plugin manifest returns ("bounded is not free"). Recording them
 as explicitly missing rather than `''` or `'unknown'` is issue item 4's own

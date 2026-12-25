@@ -25,6 +25,21 @@ export function isAgentShell(env: Record<string, string | undefined>): boolean {
 	return env[AGENT_SHELL_ENV] !== undefined || Boolean(env[HOST_SESSION_ENV]);
 }
 
+/** The fields of a host tool call that identify it. */
+export interface AgentShellCall {
+	tool?: unknown;
+	callID?: unknown;
+	sessionID?: unknown;
+}
+
+/**
+ * Key of one pending call. It holds the session, because two sessions can hold
+ * the same callID. JSON keeps ids that hold a separator apart.
+ */
+export function agentShellCallKey(call: AgentShellCall): string {
+	return JSON.stringify([call.callID, call.sessionID ?? '']);
+}
+
 /**
  * Environment changes for a child that can run project code: set the mark and
  * drop the override (`null` deletes, see `mergeEnvForChild`). Spread it last,

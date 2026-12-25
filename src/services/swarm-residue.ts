@@ -26,6 +26,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { listActiveLocks, tryAcquireLock } from '../parallel/file-locks';
 import { telemetry } from '../telemetry';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker';
 import {
 	atomicWriteSwarmFileSync,
 	matchTempGrammar,
@@ -174,6 +175,7 @@ export const _internals = {
 					GIT_DIR: null,
 					GIT_WORK_TREE: null,
 					GIT_INDEX_FILE: null,
+					...agentChildEnvOverrides(),
 				},
 			},
 		);
