@@ -151,6 +151,32 @@ const BLOCK_SPELLINGS: ReadonlyArray<{
 		command: "trap 'cmd //c if exist x rd /s /q ../x' EXIT",
 	},
 	{ id: 'bare-kept-quote', command: 'cmd //c mklink /J "my link" sub' },
+	{ id: 'if-d-c-switch', command: 'cmd /d /c if exist x "rd /s /q ../x"' },
+	{
+		id: 'nested-bash-if',
+		command: `bash -c 'cmd /c if exist x "rd /s /q ../x"'`,
+	},
+	{
+		id: 'nested-bash-substitution',
+		command: `bash -c '$(printf rm) -rf ../x'`,
+	},
+	{
+		id: 'nested-bash-trap',
+		command: `bash -c "trap 'cmd //c mklink /J lnk ../x' EXIT"`,
+	},
+	{
+		id: 'nested-bash-source',
+		command: `bash -c 'source <(echo "cmd //c mklink /J lnk ../x")'`,
+	},
+	{
+		id: 'nested-bash-brace',
+		command: `bash -c 'cmd //c m{k,}link /J lnk ../x'`,
+	},
+	{ id: 'trap-separator', command: "trap 'echo hi; rd /s /q ../x' EXIT" },
+	{
+		id: 'source-printf-fmt',
+		command: "source <(printf %s 'cmd //c mklink /J lnk ../x')",
+	},
 ];
 
 describe('#4072/#4077/#4082 residual unread verbs are blocked by the gate', () => {

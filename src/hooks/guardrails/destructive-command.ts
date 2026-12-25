@@ -5487,14 +5487,21 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 		(/^(?:cmd(?:\.exe)?)$/i.test(w) ||
 			/^\$\{?comspec\}?$/i.test(w) ||
 			/^%comspec%$/i.test(w));
-	if (isCmdHead(words[0]) && /^[/\\]\S*c/i.test(words[1] ?? '')) {
+	if (
+		isCmdHead(words[0]) &&
+		words.slice(1).some((w) => /^[/\\]\S*c/i.test(w))
+	) {
 		const ifIdx = words.findIndex((w, i) => i > 1 && /^if$/i.test(w));
 		if (ifIdx >= 0) {
 			const rest = s.slice(s.indexOf(words[ifIdx] ?? ''));
 			// Any quoted string after `if` whose first word is destructive:
 			// the condition itself may be quoted (`if "a"=="b" "rd ..."`).
 			for (const m of rest.matchAll(/["']([^"']+)["']/g)) {
-				if (dcIsDestructiveVerbWord(m[1]?.split(/\s+/)[0])) {
+				if (
+					dcIsDestructiveVerbWord(
+						m[1]?.trim().split(/\s+/)[0]?.replace(/\^/g, ''),
+					)
+				) {
 					return 'BLOCKED: quoted cmd.exe `if` body hides a destructive verb (unread verb spelling; #4082) — denying for safety';
 				}
 			}
@@ -5508,6 +5515,17 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 	if (
 		/^[A-Za-z][A-Za-z0-9_-]*(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*(?:(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*)*$/.test(
 			verb,
+		) &&
+		// The expanded word must still be a destructive verb name:
+		// take the first brace alternative (`m{k,}link` -> `mklink`).
+		DC_DESTRUCTIVE_VERBS.has(
+			verb
+				.replace(/\$\{[^}]*\}/g, '')
+				.replace(
+					/\{([^}]*)\}/g,
+					(_m, inner: string) => inner.split(',')[0] ?? '',
+				)
+				.toLowerCase(),
 		) &&
 		words
 			.slice(vi + 1)
@@ -5528,7 +5546,13 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 		if (
 			payload &&
 			(dcPayloadRunsDestructiveVerb(payload) ||
-				/\bif\b[^\n]*\b(?:rd|del|mklink|rmdir|rm)\b/i.test(payload))
+				/\bif\b[^\n]*\b(?:rd|del|mklink|rmdir|rm)\b/i.test(payload) ||
+				// A separator later in the payload: any sub-command's first
+				// word may be the destructive verb.
+				payload
+					.split(/[;&|]+/)
+					.slice(1)
+					.some((sub) => dcPayloadRunsDestructiveVerb(sub)))
 		) {
 			return 'BLOCKED: `trap` payload runs a destructive verb (unread verb spelling; #4082) — denying for safety';
 		}
@@ -5540,10 +5564,12 @@ function dcUnreadVerbSpelling(segment: string): string | null {
 		// quoted string, when present; otherwise the body itself. A
 		// destructive-looking word that is only an echo argument (e.g.
 		// `echo "cmd //c echo mklink"`) is not the payload verb.
-		const quoted = /^(?:echo|printf)\s+["']([^"']+)["']/i.exec(
+		const quoted = /^(?:echo|printf)\s+(?:%[^\s]*\s+)?["']([^"']+)["']/i.exec(
 			body.trim(),
 		)?.[1];
-		const unquoted = /^(?:echo|printf)\s+(\S[\s\S]*)$/i.exec(body.trim())?.[1];
+		const unquoted = /^(?:echo|printf)\s+(?:%[^\s]*\s+)?(\S[\s\S]*)$/i.exec(
+			body.trim(),
+		)?.[1];
 		const executed =
 			quoted !== undefined ? quoted : (unquoted ?? body).replace(/\\n$/, '');
 		if (dcPayloadRunsDestructiveVerb(executed)) {
@@ -5604,6 +5630,14 @@ export function dcCollectSegmentOccurrences(
 	// #4072/#4077/#4082 residual: unread verb spellings fail closed here so
 	// the gate and explain (both consumers of this collector) agree.
 	for (const seg of dcSplitSegments(raw ?? command)) {
+		const unread = dcUnreadVerbSpelling(seg);
+		if (unread !== null) {
+			return fail('segment', { shCWithdrawal: false }, unread);
+		}
+	}
+	// Unwrapped products too: a nested `bash -c '...'` hides the same
+	// unread spellings one wrapper deep.
+	for (const seg of dcSplitSegments(boundedUnwrap.command)) {
 		const unread = dcUnreadVerbSpelling(seg);
 		if (unread !== null) {
 			return fail('segment', { shCWithdrawal: false }, unread);
