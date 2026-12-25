@@ -201,6 +201,67 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 			{ fixedNow: 1_000, tickMs: 1 },
 		);
 	});
+
+	test('a session whose wake is still in flight is not evicted by the wake of another session', async () => {
+		await withFrozenClockAsync(
+			async () => {
+				const entered = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				let holdSessionID: string | undefined;
+				const promptAsync = mock(async (args: { path: { id: string } }) => {
+					if (args.path.id === holdSessionID) {
+						entered.resolve();
+						await release.promise;
+					}
+					return {};
+				});
+				const gate = createPrWorkflowResponseGate({
+					directory,
+					client: { session: { prompt: promptAsync, promptAsync } },
+					maxConsecutiveUnproductiveWakes: 999_999,
+					wakeCooldownMs: 0,
+					// The held prompt must not reach the wake timeout.
+					wakeTimeoutMs: 60_000,
+					totalWakeCeiling: { S: 1, L: 999_999 },
+				});
+				const wakeFiller = async (sessionID: string) => {
+					fillerStates.set(
+						sessionID,
+						buildStateWithRevision(sessionID, 1, 'L'),
+					);
+					await gate.event(idleEventFor(sessionID));
+				};
+
+				// 'held' has the smallest lastWakeAt, and the map is exactly full.
+				await writeStateWithRevision(directory, 'held', 1, 'L');
+				await gate.event(idleEventFor('held'));
+				for (let i = 0; i < MAX_TRACKED_WAKE_SESSIONS - 1; i++) {
+					await wakeFiller(`filler-${i}`);
+				}
+
+				// lastWakeAt moves only after the prompt settles, so during the
+				// second wake 'held' still looks like the least recently woken.
+				holdSessionID = 'held';
+				const inFlight = gate.event(idleEventFor('held'));
+				try {
+					await entered.promise;
+					// The first newcomer takes the map over the bound; the second
+					// one makes eviction run.
+					await wakeFiller('newcomer-1');
+					await wakeFiller('newcomer-2');
+
+					expect(gate._inspectWakeBudget('held')?.totalWakes).toBe(1);
+					expect(gate._inspectWakeBudget('filler-0')).toBeUndefined();
+				} finally {
+					release.resolve();
+					await inFlight;
+				}
+
+				expect(gate._inspectWakeBudget('held')?.totalWakes).toBe(2);
+			},
+			{ fixedNow: 1_000, tickMs: 1 },
+		);
+	});
 });
 
 // Issue #2601: stub the wake-path skill-contract verifier (fs-bound) so

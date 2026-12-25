@@ -33,8 +33,14 @@ afterEach(() => {
 describe('tracked gate-state cache cap', () => {
 	test('a session that fell out of the full cache reads its durable state again', async () => {
 		await writeStateWithRevision(directory, 'first', 7, 'M');
+		expect(await readPrWorkflowGateState(directory, 'first')).toMatchObject({
+			revision: 7,
+		});
+		// The durable state moves on while 'first' is cached: a read that trusts
+		// the cache would still return revision 7.
+		await writeStateWithRevision(directory, 'first', 8, 'M');
 		const before = await readPrWorkflowGateState(directory, 'first');
-		expect(before).toMatchObject({ revision: 7, prReviewDepthTier: 'M' });
+		expect(before).toMatchObject({ revision: 8, prReviewDepthTier: 'M' });
 
 		const firstKey = stateCacheKey(directory, 'first');
 		for (let i = 1; i < MAX_TRACKED_SESSIONS; i++) {
@@ -50,5 +56,17 @@ describe('tracked gate-state cache cap', () => {
 		expect(await readPrWorkflowGateState(directory, 'first')).toEqual(before);
 		expect(trackedStatesByProjectSession.size).toBe(MAX_TRACKED_SESSIONS);
 		expect(trackedStatesByProjectSession.has(firstKey)).toBe(true);
+
+		// filler-2 is now the oldest entry. Remembering it again must protect it,
+		// so the next overflow drops filler-3.
+		rememberState(directory, buildStateWithRevision('filler-2', 2));
+		rememberState(directory, buildStateWithRevision('after-refresh', 1));
+		expect(trackedStatesByProjectSession.size).toBe(MAX_TRACKED_SESSIONS);
+		expect(
+			trackedStatesByProjectSession.has(stateCacheKey(directory, 'filler-2')),
+		).toBe(true);
+		expect(
+			trackedStatesByProjectSession.has(stateCacheKey(directory, 'filler-3')),
+		).toBe(false);
 	});
 });
