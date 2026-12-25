@@ -317,6 +317,61 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 			{ fixedNow: 1_000, tickMs: 1 },
 		);
 	});
+
+	test('a new session keeps its boundary entry when every other entry is in flight', async () => {
+		await withFrozenClockAsync(
+			async () => {
+				const entered = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				const read = responseGateInternals.readPrWorkflowGateState;
+				const held = new Set<string>();
+				responseGateInternals.readPrWorkflowGateState = async (
+					dir,
+					sessionID,
+				) => {
+					if (sessionID !== 'newcomer' && !held.has(sessionID)) {
+						held.add(sessionID);
+						if (held.size === MAX_TRACKED_WAKE_SESSIONS) entered.resolve();
+						await release.promise;
+					}
+					return read(dir, sessionID);
+				};
+				const promptAsync = mock(
+					async (_args: { path: { id: string } }) => ({}),
+				);
+				const gate = createPrWorkflowResponseGate({
+					directory,
+					client: { session: { prompt: promptAsync, promptAsync } },
+					wakeCooldownMs: 0,
+				});
+				const idle = (sessionID: string) => {
+					fillerStates.set(
+						sessionID,
+						buildStateWithRevision(sessionID, 1, 'L'),
+					);
+					return gate.event(idleEventFor(sessionID));
+				};
+
+				// The map is exactly full, and no entry in it may be evicted.
+				const inFlight = Array.from(
+					{ length: MAX_TRACKED_WAKE_SESSIONS },
+					(_, i) => idle(`filler-${i}`),
+				);
+				try {
+					await entered.promise;
+					await idle('newcomer');
+
+					expect(
+						promptAsync.mock.calls.map(([args]) => args.path.id),
+					).toEqual(['newcomer']);
+				} finally {
+					release.resolve();
+					await Promise.all(inFlight);
+				}
+			},
+			{ fixedNow: 1_000, tickMs: 1 },
+		);
+	});
 });
 
 // Issue #2601: stub the wake-path skill-contract verifier (fs-bound) so
