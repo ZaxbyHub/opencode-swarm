@@ -2282,6 +2282,10 @@ merge_check() {
 merge_identity() {
   local base head squash parent reviewed actual commit
   local parents parent_count second=""
+  # Override what can drop a change from a patch or swap the compared objects.
+  local -x GIT_NO_REPLACE_OBJECTS=1
+  unset GIT_DIFF_OPTS
+  local patch=(diff --binary --no-color --no-ext-diff --no-textconv --ignore-submodules=none --submodule=short --unified=3)
   [ "$#" -eq 3 ] || usage
   base="$1"; head="$2"; squash="$3"
   for commit in "$base" "$head" "$squash"; do
@@ -2304,8 +2308,8 @@ merge_identity() {
   is_hex "$parent" || { echo 'merge-identity: expected a squash with one parent' >&2; return 1; }
   git merge-base --is-ancestor "$base" "$head" || return 1
   git merge-base --is-ancestor "$base" "$parent" || return 1
-  reviewed="$(set -o pipefail; git -C "$root" diff --no-ext-diff --binary "$base" "$head" -- | git patch-id --stable)" || return 1
-  actual="$(set -o pipefail; git -C "$root" diff --no-ext-diff --binary "$parent" "$squash" -- | git patch-id --stable)" || return 1
+  reviewed="$(set -o pipefail; git -C "$root" "${patch[@]}" "$base" "$head" -- | git patch-id --stable)" || return 1
+  actual="$(set -o pipefail; git -C "$root" "${patch[@]}" "$parent" "$squash" -- | git patch-id --stable)" || return 1
   reviewed="${reviewed%% *}"; actual="${actual%% *}"
   is_hex "$reviewed" && [ "$reviewed" = "$actual" ] || { echo 'merge-identity: stable patch IDs differ or are empty' >&2; return 1; }
   printf 'merge-identity-v1 base=%s head=%s squash=%s squash-parent=%s patch-id=%s\n' "$base" "$head" "$squash" "$parent" "$reviewed"

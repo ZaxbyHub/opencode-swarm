@@ -38,7 +38,8 @@ Field semantics (measured 2026-11-08 over an 11-lane review):
   and the row is excluded from pooled totals; output reports
   `cost rows excluded: <n>`. When only excluded rows have findings, it prints
   `per-finding cost: n/a (every actionable finding is in a row with unknown cost)`.
-  A malformed row refusal names both the data-row
+  When rows are excluded and no pooled row has requests, it says that every row
+  with requests has unknown cost. A malformed row refusal names both the data-row
   number and input-file line (`at input line <n>`).
 
 ## Export + render

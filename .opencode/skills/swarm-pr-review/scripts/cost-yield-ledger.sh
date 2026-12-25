@@ -23,6 +23,8 @@
 #   findings)`; a zero-request lane renders `cost: n/a (zero requests)`.
 # - findings only in rows left out for unknown cost render `per-finding cost:
 #   n/a (every actionable finding is in a row with unknown cost)`.
+# - findings only in zero-request rows, with rows left out, render `per-finding
+#   cost: n/a (every row with requests has unknown cost, ...)`.
 #
 # Input: TSV with a 9-column header
 #   id, elapsed_min, tool_uses, requests, input_tokens,
@@ -104,6 +106,8 @@ tail -n +2 "$input" | awk -F '\t' '
 END {
   if (pooled_findings > 0 && pooled_requests > 0) {
     printf "per-finding cost: %.1f\n", pooled_ctx / pooled_findings
+  } else if (pooled_findings > 0 && excluded_rows > 0) {
+    print "per-finding cost: n/a (every row with requests has unknown cost, so no cost denominator exists)"
   } else if (pooled_findings > 0) {
     print "per-finding cost: n/a (zero requests recorded, so no cost denominator exists)"
   } else if (excluded_findings > 0) {

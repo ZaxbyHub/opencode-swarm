@@ -6,7 +6,7 @@ The freeze gate and the generated base replay now use one rule to decide which f
 
 The deferred-work scan now reads the content of files that Git treats as binary, in tracked and in untracked changes. A NUL byte, a `-diff` attribute, a text conversion filter or UTF-16 and UTF-32 text can no longer hide a marker, within the limit in Known caveats. An untracked file named `-` no longer makes the scan skip the files after it. A failing stage of the scan stops it with exit 2.
 
-The scan now covers the whole work tree when it starts in a subdirectory. `rebind-identities.sh` and `trace-check.sh merge-identity` now do the same when `diff.relative` is set. `trace-check.sh` now exits 2 when its control-byte check fails. The cost ledger now says when every actionable finding is in a row with unknown cost.
+The scan now covers the whole work tree when it starts in a subdirectory. `rebind-identities.sh` and `trace-check.sh merge-identity` now compare the whole tree. Diff drivers, submodule diff settings and replace refs can no longer hide a change from them. `trace-check.sh` now exits 2 when its control-byte check fails. The cost ledger now says when every actionable finding is in a row with unknown cost.
 
 ## Why
 
@@ -28,3 +28,4 @@ None.
 - A bare-word marker in UTF-16 or UTF-32 text is missed when the nearest non-NUL byte of an adjacent character, without a separator, is an ASCII letter, digit or underscore. U+4E2D directly before a UTF-16LE marker is one example.
 - A UTF-16LE or UTF-32 bare-word marker is also missed directly after a NUL-terminated ASCII string.
 - Random bytes that spell a short marker are reported.
+- `rebind-identities.sh` does not see a change that a Git clean filter removes.

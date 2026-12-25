@@ -1,6 +1,6 @@
 /**
  * `cost-yield-ledger.sh` (issue #4156): the aggregate line when rows with an
- * unknown cost are left out of the pool and no pooled finding remains.
+ * unknown cost are left out of the pool and no figure can be printed.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -58,5 +58,15 @@ describe('the aggregate line with no pooled finding', () => {
 
 	test('the excluded row has no findings either', () => {
 		expect(aggregate(['lane-a\t10\t5\t2\t\t\t\t\t0'])).toBe(NONE);
+	}, 30_000);
+});
+
+describe('the aggregate line with pooled findings and no pooled request', () => {
+	test('the only rows with requests have unknown cost', () => {
+		expect(
+			aggregate(['lane-a\t5\t3\t0\t\t\t\t\t4', 'lane-b\t10\t5\t2\t\t\t\t\t1']),
+		).toBe(
+			'per-finding cost: n/a (every row with requests has unknown cost, so no cost denominator exists)',
+		);
 	}, 30_000);
 });
