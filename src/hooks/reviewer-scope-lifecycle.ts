@@ -36,6 +36,8 @@ import {
 	startReviewerScopeGeneration,
 } from '../state.js';
 import { pushAdvisory } from '../utils/advisory-queue.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import {
 	abortStandardWorktreeDispatch,
@@ -376,6 +378,7 @@ async function runBoundedGitText(
 			stdio: ['ignore', 'pipe', 'ignore'],
 			timeout: NOCHANGE_STATUS_TIMEOUT_MS,
 			windowsHide: true,
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		});
 		return await new Promise<string | null>((resolve) => {
 			let settled = false;

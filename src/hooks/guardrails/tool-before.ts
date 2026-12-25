@@ -12,7 +12,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { recordPrReviewBudgetExhaustion } from '../../background/pending-delegations.js';
-import { HUMAN_ONLY_SWARM_COMMANDS } from '../../commands/tool-policy.js';
 import {
 	OPENCODE_NATIVE_AGENTS,
 	ORCHESTRATOR_NAME,
@@ -188,6 +187,7 @@ export interface ToolBeforeContext {
 	enforcePolicy?: boolean;
 }
 
+import { namesSwarmFolder } from './command-carriers';
 // Shared helper functions extracted to helpers.ts (task 1.4 / FR-005)
 import {
 	hasTraversalSegments,
@@ -198,7 +198,12 @@ import {
 	isWriteTool,
 	redactShellCommand,
 } from './helpers';
-import { stripBashRedirects } from './shell-redirect-strip';
+import {
+	createHumanOnlyScanner,
+	describeHumanOnlyFinding,
+	type HumanOnlyFinding,
+	writesHumanOnlyInvocation,
+} from './human-only-command';
 
 let hasWarnedSandboxUnavailable = false;
 
@@ -353,81 +358,6 @@ export function isPosixRmdirExecutor(
 		!declaresWindowsWrapperLoose(detectionCommand) &&
 		!CMD_WRAPPER_DECLARATION.test(detectionCommand)
 	);
-}
-
-/**
- * The runner commands the swarm CLI check reads before `opencode-swarm`
- * (RUNNER_SHAPE, SWARM_HEAD and RUNNER_HEAD are built from this list; Form A
- * spells the same names with their `exec` / `x` / `dlx` forms).
- */
-const SWARM_RUNNER_NAMES = [
-	'bunx',
-	'npx',
-	'pnpx',
-	'npm',
-	'pnpm',
-	'yarn',
-	'bun',
-	'node',
-	'deno',
-	'tsx',
-	'ts-node',
-] as const;
-const SWARM_PATH_PREFIX = String.raw`^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?`;
-const SWARM_RUNNERS = SWARM_RUNNER_NAMES.join('|');
-/** A runner whose `run` word is followed by an expansion (`bunx … run $x`). */
-const SWARM_RUNNER_SHAPE = new RegExp(
-	String.raw`${SWARM_PATH_PREFIX}(?:${SWARM_RUNNERS}|opencode-swarm)\b[^|;&]*?\brun\s+\$`,
-	'i',
-);
-/** The head of a statement that runs the swarm CLI. */
-const SWARM_CLI_HEAD = new RegExp(
-	String.raw`${SWARM_PATH_PREFIX}(?:(?:${SWARM_RUNNERS})\b[^|;&]*?\bopencode-swarm\b|opencode-swarm\b|[^|;&]*?\bcli[/\\]+index\.[mc]?(?:js|ts)\b)`,
-	'i',
-);
-/** The runner command word of a statement. */
-const SWARM_RUNNER_HEAD = new RegExp(
-	String.raw`${SWARM_PATH_PREFIX}(?:${SWARM_RUNNERS})\b`,
-	'i',
-);
-/** The swarm CLI named anywhere in a text, inside a longer word included. */
-const SWARM_CLI_NAMED = /opencode-swarm|cli[/\\]+index\.[mc]?(?:js|ts)/i;
-let swarmHumanOnlyNameText: readonly string[] | null = null;
-/**
- * Text a command must hold for an IFS split of one of its words to name a
- * human-only command: each human-only command and the first word of each
- * two-word one, lowercase (derived from HUMAN_ONLY_SWARM_COMMANDS).
- */
-function swarmHumanOnlyNames(): readonly string[] {
-	if (swarmHumanOnlyNameText === null) {
-		const names = new Set<string>();
-		for (const entry of HUMAN_ONLY_SWARM_COMMANDS) {
-			names.add((entry.toLowerCase().split(' ')[0] as string).trim());
-		}
-		swarmHumanOnlyNameText = [...names];
-	}
-	return swarmHumanOnlyNameText;
-}
-
-/**
- * Whether `texts` name the swarm CLI, a `run` word and a human-only command,
- * each anywhere, inside a longer word included. Bash splits an unquoted
- * expansion at the characters of `IFS`, which an earlier shell call can leave
- * set with nothing in the command naming it, so a `$` command word can run
- * any substrings of a word the command holds: `for c in
- * bunxyopencode-swarmyrun; do $c acknowledge-spec-drift; done` runs `bunx
- * opencode-swarm run acknowledge-spec-drift` when `IFS` is `y`. A command
- * that lacks any of the three cannot reach a human-only command that way.
- */
-function swarmHumanOnlyReachable(texts: readonly string[]): boolean {
-	return texts.some((text) => {
-		if (!SWARM_CLI_NAMED.test(text)) return false;
-		const lower = text.toLowerCase();
-		return (
-			lower.includes('run') &&
-			swarmHumanOnlyNames().some((name) => lower.includes(name))
-		);
-	});
 }
 
 /**
@@ -888,8 +818,10 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		// after toolBefore). A win32 default refused bash `if … -a …`
 		// conditions the shell tool runs (Stage B round 5, R-1 revert). The
 		// `bash` tool always runs bash.
+		const topLevelCmd =
+			tool === 'shell' && hostShellIsCmd(getObservedHostShell());
 		const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand, {
-			topLevelCmd: tool === 'shell' && hostShellIsCmd(getObservedHostShell()),
+			topLevelCmd,
 		});
 		if (collected.depthFailure !== null) {
 			throwDestructiveBlock(
@@ -921,14 +853,20 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				? targets
 				: targets.map((t) => dcRelocateDestructiveTarget(t, resolveFrom, cwd));
 
-		// Cross-segment shell variable assignments (issue #2033 review): later
-		// segments referencing $NAME are resolved against assignments harvested
-		// from earlier segments so `CMD='knowledge hive-quarantine' && bunx ... run
-		// $CMD` cannot dodge the swarm-CLI-bypass probe below.
-		const swarmShellVars = new Map<string, string>();
-		// Whether a `$` command word could expand to a human-only swarm
-		// command here (swarmHumanOnlyReachable).
-		const humanOnlyReachable = swarmHumanOnlyReachable([command, rawCommand]);
+		// Human-only `/swarm` subcommands (shared with guardrail explain).
+		const humanOnly = createHumanOnlyScanner({
+			command,
+			rawCommand,
+			cwd,
+			topLevelCmd,
+		});
+		const blockHumanOnly = (finding: HumanOnlyFinding | null): void => {
+			if (finding === null) return;
+			throwDestructiveBlock(
+				'human-only swarm command',
+				describeHumanOnlyFinding(finding).message,
+			);
+		};
 
 		// #4065: the segments below are built from the normalized command,
 		// which strips backtick pairs; a POSIX `...` substitution link target
@@ -940,253 +878,13 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 		if (backtickJunctionBlock)
 			throwDestructiveBlock('junction/symlink creation', backtickJunctionBlock);
 
-		// Swarm CLI bypass — human-only `/swarm` subcommands, checked for one
-		// statement (every collected segment, and below the segments of the
-		// command with its redirections removed).
-		const checkSwarmCliBypass = (seg: string): void => {
-			// Derived from COMMAND_REGISTRY via tool-policy.ts (single source of truth).
-			// Includes both 'human-only' (refusal) and 'restricted' (blocked) commands.
-			const HUMAN_ONLY_SWARM_SUBCOMMANDS = HUMAN_ONLY_SWARM_COMMANDS;
-
-			// The probe as written, and with its bash redirections removed
-			// (#4082 follow-up): `bunx opencode-swarm run 2>&1
-			// acknowledge-spec-drift` runs the human-only command, but the
-			// patterns below stop at the `&` and read `2` as the subcommand.
-			// Every check reads both, so the stripped probe can only add a
-			// refusal.
-			const peelProbe = (text: string): string => {
-				let peeled = text
-					.replace(
-						/^(?:[A-Za-z_][A-Za-z0-9_]*(?:="[^"]*"|='[^']*'|=\S+)\s+)+/,
-						'',
-					)
-					.replace(/^eval(?:\s+--)?\s+["']?/, '')
-					.replace(/["']\s*$/, '')
-					.replace(/^\$\(\s*/, '')
-					.replace(/^\(\s*/, '');
-				// `.replace(/\s*\)$/, '')` in one pass: the regex retried its
-				// blank run from every start, quadratic on a long run (`cmd `
-				// and 80,000 blanks took 9 s on the shell tool; PR #4160 round 7).
-				if (peeled.endsWith(')')) peeled = peeled.slice(0, -1).trimEnd();
-				peeled = peeled.replace(/^`/, '').replace(/`$/, '').trim();
-
-				for (let i = 0; i < 4; i++) {
-					const before = peeled;
-					peeled = peeled
-						.replace(
-							/^env\s+(?:-i\b|--ignore-environment\b|-u\s+\S+|-[a-zA-Z]+\s+)*\s*/,
-							'',
-						)
-						.replace(/^command\s+(?:-[pvV]\s+)*/, '')
-						.replace(
-							/^(?:[A-Za-z_][A-Za-z0-9_]*(?:="[^"]*"|='[^']*'|=\S+)\s+)+/,
-							'',
-						)
-						.trim();
-					if (peeled === before) break;
-				}
-				return peeled;
-			};
-			const probes = [
-				...new Set([peelProbe(seg), peelProbe(stripBashRedirects(seg))]),
-			];
-
-			// Probe variants (issue #2033 + PR #2200 review): a dequoted copy
-			// defeats quoting the subcommand; a $VAR-resolved copy (assignments
-			// harvested across the whole command) defeats shell-variable
-			// indirection. EVERY variant is matched independently — a partial
-			// primary match must not suppress the fallback probes (`knowledge
-			// 'hive-quarantine'` dequotes to the blockable full form).
-			const dequote = (input: string): string => input.replace(/["']/g, '');
-			const resolveVars = (input: string): string =>
-				input.replace(
-					/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g,
-					(full: string, name: string) =>
-						swarmShellVars.has(name)
-							? (swarmShellVars.get(name) as string)
-							: full,
-				);
-			// Fail closed on unresolvable indirection (review finding 2b): if a
-			// runner-shaped probe STILL references a shell variable or command
-			// substitution in the subcommand position AFTER variable
-			// resolution, the guard cannot know what will run — refuse and
-			// require a literal subcommand name.
-			const RUNNER_SHAPE = SWARM_RUNNER_SHAPE;
-			// The other words that decide the human-only check (PR #4160
-			// round 10). Each fails closed the way `run $c` does. A loop
-			// variable is never resolved here: it is a `$` like any other
-			// (`for c in build; do npm run $c; done` is refused):
-			// - a `$` after `opencode-swarm` before its `run` word
-			//   (`bunx opencode-swarm $c acknowledge-spec-drift`);
-			// - a `$` anywhere in the subcommand word (`run ack$x`);
-			// - a `$` in the word after a subcommand that begins a human-only
-			//   two-word command (`run memory $x`; `memory import`);
-			// - a `$` in the command word of a statement that names
-			//   `opencode-swarm` or `cli/index` (`$r opencode-swarm run …`);
-			// - a `$` in the package or command word of a runner whose
-			//   subcommand is human-only (`bunx $p run acknowledge-spec-drift`).
-			const SWARM_HEAD = SWARM_CLI_HEAD;
-			const RUNNER_HEAD = SWARM_RUNNER_HEAD;
-			const TWO_WORD_FIRSTS = new Set(
-				[...HUMAN_ONLY_SWARM_SUBCOMMANDS]
-					.filter((name) => name.includes(' '))
-					.map((name) => name.split(' ')[0] as string),
-			);
-			const isHumanOnly = (captured: string): boolean => {
-				const normalized = captured.trim().split(/\s+/).join(' ');
-				return (
-					HUMAN_ONLY_SWARM_SUBCOMMANDS.has(normalized) ||
-					HUMAN_ONLY_SWARM_SUBCOMMANDS.has(normalized.split(' ')[0] as string)
-				);
-			};
-			// Each scan below is linear: one head match, then index searches
-			// and one global match over the statement.
-			const decidingWordUnresolved = (variant: string): boolean => {
-				const end = variant.search(/[|;&]/);
-				const statement = end < 0 ? variant : variant.slice(0, end);
-				const head = statement.match(SWARM_HEAD);
-				if (head) {
-					const tail = statement.slice(head[0].length);
-					const run = /\brun\s+([^\s"']*)["']*(?:\s+["']*([^\s"']*))?/.exec(
-						tail,
-					);
-					const dollar = tail.indexOf('$');
-					if (dollar >= 0 && (run === null || dollar < run.index)) return true;
-					const subcommand = run?.[1] ?? '';
-					const second = run?.[2] ?? '';
-					if (subcommand.includes('$')) return true;
-					if (
-						second.includes('$') &&
-						TWO_WORD_FIRSTS.has(subcommand.toLowerCase())
-					) {
-						return true;
-					}
-				}
-				const commandWord = /^\s*(\S*)/.exec(statement)?.[1] ?? '';
-				if (
-					commandWord.includes('$') &&
-					/(?:^|[\s/\\])(?:opencode-swarm|cli[/\\]+index\.[mc]?(?:js|ts))\b/i.test(
-						statement,
-					)
-				) {
-					return true;
-				}
-				const runner = statement.match(RUNNER_HEAD);
-				// In a command that holds the swarm CLI, `run` and a human-only
-				// command name anywhere, a `$` in the command word, or in the
-				// first word after a runner that is not an option (its package
-				// word), can expand to the CLI itself (swarmHumanOnlyReachable).
-				if (humanOnlyReachable) {
-					if (commandWord.includes('$')) return true;
-					if (runner) {
-						for (const word of statement
-							.slice(runner[0].length)
-							.matchAll(/\S+/g)) {
-							if (word[0].startsWith('-')) continue;
-							if (word[0].includes('$')) return true;
-							break;
-						}
-					}
-				}
-				const dollar = runner
-					? statement.indexOf('$', runner[0].length)
-					: commandWord.includes('$')
-						? statement.indexOf('$')
-						: -1;
-				if (dollar >= 0) {
-					for (const match of statement
-						.slice(dollar)
-						.matchAll(/\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/g)) {
-						if (isHumanOnly(match[1] as string)) return true;
-					}
-				}
-				return false;
-			};
-			for (const variant of probes.flatMap((p) => [
-				resolveVars(p),
-				dequote(resolveVars(p)),
-			])) {
-				if (RUNNER_SHAPE.test(variant) || decidingWordUnresolved(variant)) {
-					throwDestructiveBlock(
-						'human-only swarm command',
-						'BLOCKED: "opencode-swarm run" invoked with an unresolvable shell variable or command substitution in the subcommand position. ' +
-							'Re-run with the literal subcommand name so the human-only policy can be evaluated.',
-					);
-				}
-			}
-			const probeVariants = probes.flatMap((p) => [
-				p,
-				dequote(p),
-				resolveVars(p),
-				dequote(resolveVars(p)),
-			]);
-			const matchCaptures = (re: RegExp): string[] => {
-				const captures: string[] = [];
-				for (const variant of probeVariants) {
-					const m = variant.match(re);
-					if (m?.[1]) captures.push(m[1]);
-				}
-				return captures;
-			};
-			const blockIfHumanOnly = (captures: string[]): void => {
-				for (const captured of captures) {
-					// Normalize all whitespace (tabs, multiple spaces) for lookup.
-					const normalized = captured.trim().split(/\s+/).join(' ');
-					const firstToken = normalized.includes(' ')
-						? normalized.split(' ')[0]
-						: normalized;
-					const cmdName = HUMAN_ONLY_SWARM_SUBCOMMANDS.has(normalized)
-						? normalized
-						: firstToken;
-					if (
-						HUMAN_ONLY_SWARM_SUBCOMMANDS.has(normalized) ||
-						HUMAN_ONLY_SWARM_SUBCOMMANDS.has(firstToken)
-					) {
-						throwDestructiveBlock(
-							'human-only swarm command',
-							`BLOCKED: "${cmdName}" is a human-only swarm command and may not be invoked from shell by an agent. ` +
-								`Present the situation to the user and ask them to run \`/swarm ${cmdName}\` themselves.`,
-						);
-					}
-				}
-			};
-
-			// Form A: <runner> ... opencode-swarm ... run <subcmd> [subsubcmd].
-			// The optional path prefix (e.g. /usr/local/bin/bunx) is tolerated so a
-			// path-qualified runner cannot dodge the anchor.
-			blockIfHumanOnly(
-				matchCaptures(
-					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?(?:bunx|npx|pnpx|npm(?:\s+(?:exec|x)(?:\s+--)?)?|pnpm(?:\s+(?:dlx|exec))?|yarn(?:\s+(?:dlx|exec))?|bun(?:\s+x)?|node|deno\s+run|tsx|ts-node)\b[^|;&]*?\bopencode-swarm\b[^|;&]*?\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/i,
-				),
-			);
-
-			// Form B: bare `opencode-swarm` on PATH (path-qualified tolerated).
-			blockIfHumanOnly(
-				matchCaptures(
-					/^(?:\\|\/?(?:[\w.:%@=+-]+[/\\])*)?opencode-swarm\b[^|;&]*?\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/i,
-				),
-			);
-
-			// Secondary: dist-relative CLI path invocation
-			blockIfHumanOnly(
-				matchCaptures(
-					/\bcli[/\\]+index\.[mc]?(?:js|ts)\b[^|;&]*?\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/i,
-				),
-			);
-		};
-
 		for (const occurrence of segmentOccurrences) {
 			const seg = occurrence.segment.trim();
 			if (!seg) continue;
 
-			// Harvest shell variable assignments (quoted values may contain
-			// spaces) for the $VAR-resolved probe variant below.
-			for (const m of seg.matchAll(
-				/(?:^|[\s;&|(])([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/g,
-			)) {
-				const value = m[2] ?? m[3] ?? m[4] ?? '';
-				if (m[1]) swarmShellVars.set(m[1], value);
-			}
+			// Assignments resolve `$NAME` in later segments (issue #2033 review):
+			// `CMD='knowledge hive-quarantine' && bunx ... run $CMD`.
+			humanOnly.harvest(seg);
 
 			// Junction/symlink CREATION with out-of-cwd target
 			const junctionBlock = dcCheckJunctionCreation(
@@ -1437,7 +1135,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			const mvVerbHead = dcSegmentVerbMatch(seg, ['mv']);
 			if (mvVerbHead) {
 				const argsStr = mvVerbHead.rest.replace(/["']/g, '');
-				if (/\.swarm(?:[\x5c/\s]|$)/.test(argsStr)) {
+				if (namesSwarmFolder(argsStr, mvVerbHead.rest)) {
 					throwDestructiveBlock(
 						'swarm path move',
 						`BLOCKED: "mv" targeting .swarm/ detected — move operations under .swarm/ are not allowed from shell commands`,
@@ -1450,7 +1148,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			const moveVerbHead = dcSegmentVerbMatch(seg, ['move', 'ren']);
 			if (moveVerbHead) {
 				const argsStr = moveVerbHead.rest.replace(/["']/g, '');
-				if (/\.swarm(?:[\x5c/\s]|$)/i.test(argsStr)) {
+				if (namesSwarmFolder(argsStr, moveVerbHead.rest)) {
 					throwDestructiveBlock(
 						'move/rename',
 						`BLOCKED: "move" or "ren" targeting .swarm/ detected — move/rename operations under .swarm/ are not allowed from shell commands`,
@@ -1470,7 +1168,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				'ren',
 				'rni',
 			]);
-			if (psMoveVerbHead && /\.swarm(?:[\x5c/\s]|$)/i.test(seg)) {
+			if (psMoveVerbHead && namesSwarmFolder(seg)) {
 				throwDestructiveBlock(
 					'move/rename',
 					`BLOCKED: PowerShell Move-Item or Rename-Item targeting .swarm/ detected — move/rename operations under .swarm/ are not allowed from shell commands`,
@@ -1485,7 +1183,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 				!/^\s+-[a-zA-Z]*[rR][a-zA-Z]*\b|^\s+--recursive\b/i.test(
 					rmSwarmVerbHead.rest,
 				) &&
-				/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
+				namesSwarmFolder(seg)
 			) {
 				throwDestructiveBlock(
 					'swarm path delete',
@@ -1507,32 +1205,26 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			// Archive tools with delete-source flags targeting .swarm/
 			if (
 				/^rsync\b.*--remove-source-files\b/i.test(seg) &&
-				/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
+				namesSwarmFolder(seg)
 			) {
 				throwDestructiveBlock(
 					'archive delete source',
 					`BLOCKED: "rsync" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed`,
 				);
 			}
-			if (
-				/^tar\b.*--remove-files\b/i.test(seg) &&
-				/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
-			) {
+			if (/^tar\b.*--remove-files\b/i.test(seg) && namesSwarmFolder(seg)) {
 				throwDestructiveBlock(
 					'archive delete source',
 					`BLOCKED: "tar" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed`,
 				);
 			}
-			if (/^zip\b.*\s-m\b/i.test(seg) && /\.swarm(?:[\x5c/\s]|$)/i.test(seg)) {
+			if (/^zip\b.*\s-m\b/i.test(seg) && namesSwarmFolder(seg)) {
 				throwDestructiveBlock(
 					'archive delete source',
 					`BLOCKED: "zip" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed`,
 				);
 			}
-			if (
-				/^7z\b.*\s-sdel\b/i.test(seg) &&
-				/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
-			) {
+			if (/^7z\b.*\s-sdel\b/i.test(seg) && namesSwarmFolder(seg)) {
 				throwDestructiveBlock(
 					'archive delete source',
 					`BLOCKED: "7z" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed`,
@@ -1540,7 +1232,7 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			}
 
 			// Swarm CLI bypass — human-only `/swarm` subcommands
-			checkSwarmCliBypass(seg);
+			blockHumanOnly(humanOnly.check(seg));
 
 			// Direct shell manipulation of .swarm/spec-staleness.json
 			{
@@ -1567,34 +1259,11 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 			}
 		}
 
-		// The segment split cuts at a `;`, `|` or line end inside a process
-		// substitution, so `bunx opencode-swarm run < <(true;true)
-		// acknowledge-spec-drift` reached the per-segment redirection strip in
-		// pieces and its subcommand stayed hidden (#4082 follow-up). Collect the
-		// command once more with its redirections, process substitutions
-		// included, removed before any split, and check those statements for a
-		// human-only call too. The segments above still hold each substitution
-		// body, so this only adds statements; its depth bound is not a verdict
-		// (the first collection's bound already applied).
-		const strippedCommand = stripBashRedirects(command);
-		if (strippedCommand !== command) {
-			const checkedSegments = new Set(
-				segmentOccurrences.map((occurrence) => occurrence.segment.trim()),
-			);
-			const stripped = dcCollectSegmentOccurrences(
-				strippedCommand,
-				cwd,
-				stripBashRedirects(rawCommand),
-				{
-					topLevelCmd:
-						tool === 'shell' && hostShellIsCmd(getObservedHostShell()),
-				},
-			);
-			for (const occurrence of stripped.occurrences) {
-				const seg = occurrence.segment.trim();
-				if (seg && !checkedSegments.has(seg)) checkSwarmCliBypass(seg);
-			}
-		}
+		blockHumanOnly(
+			humanOnly.checkWholeCommand(
+				new Set(segmentOccurrences.map((o) => o.segment.trim())),
+			),
+		);
 	}
 
 	/**
@@ -3155,30 +2824,13 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 	}
 
 	/**
-	 * Builds a regex alternation from the registry-derived human-only command
-	 * set. Longer alternatives are listed first to avoid partial prefix matches
-	 * (e.g. "acknowledge-spec-drift" before "acknowledge").
-	 */
-	function getHumanOnlyAlternation(): string {
-		return [...HUMAN_ONLY_SWARM_COMMANDS]
-			.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-			.sort((a, b) => b.length - a.length)
-			.join('|');
-	}
-
-	/**
 	 * Returns true if any of the apply_patch / patch payloads contain an
 	 * invocation of a human-only swarm CLI subcommand.
 	 */
 	function patchPayloadHasHumanOnlyInvocation(args: unknown): boolean {
-		const payloads = extractAllPatchPayloads(args);
-		if (payloads.length === 0) return false;
-		const alternation = getHumanOnlyAlternation();
-		const re = new RegExp(
-			`\\bopencode-swarm\\b[\\s\\S]*?\\brun\\s+(${alternation})\\b`,
-			'i',
+		return extractAllPatchPayloads(args).some((payload) =>
+			writesHumanOnlyInvocation(payload, { isPatch: true }),
 		);
-		return payloads.some((p) => re.test(p));
 	}
 
 	/**
@@ -3338,17 +2990,21 @@ export function createToolBeforeHandler(ctx: ToolBeforeContext) {
 						'Present the drift to the user and ask them to run /swarm acknowledge-spec-drift.',
 				);
 			}
-			const content =
-				toolArgs?.content ??
-				toolArgs?.text ??
-				toolArgs?.new_string ??
-				toolArgs?.newText;
+			// Every key is read, so that one of them cannot hide another.
+			// `newString` is what OpenCode's own `edit` tool sends.
+			const contents = [
+				toolArgs?.content,
+				toolArgs?.text,
+				toolArgs?.new_string,
+				toolArgs?.newText,
+				toolArgs?.newString,
+			];
 			if (
-				typeof content === 'string' &&
-				new RegExp(
-					`\\bopencode-swarm\\b[\\s\\S]*?\\brun\\s+(${getHumanOnlyAlternation()})\\b`,
-					'i',
-				).test(content)
+				contents.some(
+					(content) =>
+						typeof content === 'string' &&
+						writesHumanOnlyInvocation(content, { isPatch: false }),
+				)
 			) {
 				throw new Error(
 					'BLOCKED: write/edit tool would create a script invoking a human-only swarm CLI subcommand. ' +

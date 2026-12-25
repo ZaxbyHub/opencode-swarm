@@ -7,6 +7,7 @@ import {
 	readTaskEvidenceRaw,
 	transitionTaskWorkflowEvidence,
 } from '../gate-evidence.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { bunSpawn } from '../utils/bun-compat.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
 import { assertProjectRoot } from '../utils/project-boundary.js';
@@ -279,7 +280,7 @@ async function runAnchor(
 	const proc = bunSpawn(argv, {
 		cwd,
 		env,
-		envOverrides,
+		envOverrides: { ...envOverrides, ...agentChildEnvOverrides() },
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',

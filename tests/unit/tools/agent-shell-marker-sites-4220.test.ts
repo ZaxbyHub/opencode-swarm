@@ -5,7 +5,7 @@
  *
  * WHEN THIS FAILS for a call you added or changed, do one of two things:
  * - put the mark at the call, for example
- *   `envOverrides: agentChildEnvOverrides`, or in an options or `env` variable
+ *   `envOverrides: agentChildEnvOverrides()`, or in an options or `env` variable
  *   declared in the same function (a module constant or another function's
  *   result does not count); or
  * - add an entry to `READ_ONLY` with a short true reason, if nothing the call
@@ -207,7 +207,7 @@ describe('#4220 AC8 the analysis works (controls)', () => {
 		const got = report(`
 			import { spawn } from 'node:child_process';
 			function both() {
-				spawn('a', [], { envOverrides: ${MARK} });
+				spawn('a', [], { envOverrides: ${MARK}() });
 				spawn('b', [], { cwd: '.' });
 			}
 		`);
@@ -217,21 +217,21 @@ describe('#4220 AC8 the analysis works (controls)', () => {
 	test('options and env built in the same function count', () => {
 		const got = report(`
 			function inOptions() {
-				const options = { cwd: '.', envOverrides: ${MARK} };
+				const options = { cwd: '.', envOverrides: ${MARK}() };
 				bunSpawn(['a'], options);
 			}
 			function inEnv() {
-				const env = { ...process.env, ...${MARK} };
+				const env = { ...process.env, ...${MARK}() };
 				const options = { env };
 				bunSpawn(['a'], options);
 			}
 			function assigned() {
 				const options: Record<string, unknown> = {};
-				options.env = ${MARK};
+				options.env = ${MARK}();
 				return new Promise(() => bunSpawn(['a'], options));
 			}
 			function assignedEnv() {
-				const env = { ...${MARK} };
+				const env = { ...${MARK}() };
 				const options: Record<string, unknown> = {};
 				options.env = env;
 				bunSpawn(['a'], options);
@@ -245,9 +245,9 @@ describe('#4220 AC8 the analysis works (controls)', () => {
 	test('a mark out of reach does not count', () => {
 		const got = report(`
 			import { spawnSync as run } from 'child_process';
-			const SHARED = { envOverrides: ${MARK} };
+			const SHARED = { envOverrides: ${MARK}() };
 			function other() {
-				const options = { env: ${MARK} };
+				const options = { env: ${MARK}() };
 				return options;
 			}
 			function fromModule() {
@@ -255,13 +255,26 @@ describe('#4220 AC8 the analysis works (controls)', () => {
 			}
 			function fromParameter(options: object) {
 				run('a', [], options);
-				// ${MARK}
-				run('${MARK}', [], { cwd: '.' });
+				// ${MARK}()
+				run('${MARK}()', [], { cwd: '.' });
 			}
 		`);
 		expect(got).toBe(
 			'fromModule#1=unmarked fromParameter#1=unmarked fromParameter#2=unmarked',
 		);
+	});
+
+	test('a mark that is named but not called does not count', () => {
+		const got = report(`
+			function inCall() {
+				spawn('a', [], { envOverrides: ${MARK} });
+			}
+			function inOptions() {
+				const options = { env: { ...${MARK} } };
+				bunSpawn(['a'], options);
+			}
+		`);
+		expect(got).toBe('inCall#1=unmarked inOptions#1=unmarked');
 	});
 
 	test('the walk sees a direct call, a seam call and an aliased import', () => {

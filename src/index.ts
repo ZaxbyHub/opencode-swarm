@@ -219,7 +219,11 @@ import {
 import { materializeSystemGuidanceInPlace } from './hooks/messages-transform.js';
 import { microReflectorAfter } from './hooks/micro-reflector.js';
 import { maybeEmitNonArchitectAdvisory } from './hooks/non-architect-advisory.js';
-import { isTaskToolId, normalizeToolName } from './hooks/normalize-tool-name';
+import {
+	isTaskToolId,
+	normalizeToolName,
+	normalizeToolNameLowerCase,
+} from './hooks/normalize-tool-name';
 import {
 	loadPlanTaskIdContext,
 	toTaskIdPlanContextOptions,
@@ -381,6 +385,10 @@ import { reconcilePrWorkflowCheckoutReceipts } from './tools/prepare-pr-workflow
 import { createTrainingCaptureObserver } from './training/capture.js';
 import { error, log, sanitizeDiagnosticScope, warn } from './utils';
 import { pushAdvisory } from './utils/advisory-queue';
+import {
+	AGENT_SHELL_ENV,
+	HUMAN_ONLY_OVERRIDE_ENV,
+} from './utils/agent-shell-marker';
 import { setGitBinaryOverride } from './utils/git-executable';
 import {
 	ENSURE_SWARM_GIT_EXCLUDED_OUTER_TIMEOUT_MS,
@@ -418,6 +426,15 @@ const MAX_TRACKED_HEARTBEAT_SESSIONS = 500;
 /** One-shot bridge suppression for the messages transform immediately after compaction. */
 const _architectCompactionPending = new Map<string, true>();
 const MAX_TRACKED_ARCHITECT_COMPACTIONS = 500;
+/**
+ * callIDs of agent shell calls between `tool.execute.before` and its end. The
+ * host fires `shell.env` for these and also for a human's own `!cmd`; only a
+ * callID that `tool.execute.before` saw belongs to an agent. There is no time
+ * limit, because a permission prompt can wait; the cap bounds ids whose end
+ * never arrives.
+ */
+const _agentShellCallIDs = new Map<string, true>();
+const MAX_TRACKED_AGENT_SHELL_CALLS = 1024;
 // Session-deletion is a user-visible host event. Receipt reconciliation keeps
 // its own checkout lock and may outlive this budget; the short event-level
 // deadline prevents slow Git/stash inventory from delaying host delivery while
@@ -445,6 +462,15 @@ export function capSessionMap<K, V>(
 		if (oldest === undefined || oldest === justInserted) break;
 		map.delete(oldest);
 	}
+}
+
+/** Remember `callID` when `tool` runs a shell command. */
+function trackAgentShellCall(tool: unknown, callID: unknown): void {
+	if (typeof tool !== 'string' || typeof callID !== 'string' || !callID) return;
+	const name = normalizeToolNameLowerCase(tool);
+	if (name !== 'bash' && name !== 'shell') return;
+	_agentShellCallIDs.set(callID, true);
+	capSessionMap(_agentShellCallIDs, MAX_TRACKED_AGENT_SHELL_CALLS, callID);
 }
 
 // ---------------------------------------------------------------------------
@@ -4983,6 +5009,7 @@ async function initializeOpenCodeSwarm(
 		// Track tool usage + guardrails
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		'tool.execute.before': (async (input: any, output: any) => {
+			trackAgentShellCall(input.tool, input.callID);
 			if (process.env.DEBUG_SWARM)
 				// biome-ignore lint/suspicious/noConsole: DEBUG_SWARM diagnostic output — only fires when explicitly enabled
 				console.error(
@@ -5439,6 +5466,8 @@ async function initializeOpenCodeSwarm(
 					);
 				}
 			} catch (err) {
+				// A denied call never reaches tool.execute.after.
+				_agentShellCallIDs.delete(input.callID);
 				// A fail-closed gate denied this call. Count the denial, record it as
 				// a trajectory failure, and APPEND escalating guidance to the message
 				// the agent reads — then rethrow the SAME object so the host still
@@ -5542,6 +5571,7 @@ async function initializeOpenCodeSwarm(
 		// Track tool usage + guardrails (after)
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		'tool.execute.after': (async (input: any, output: any) => {
+			_agentShellCallIDs.delete(input.callID);
 			const _dbg = !!process.env.DEBUG_SWARM;
 			const _toolName = normalizeToolName(input.tool) ?? input.tool;
 			if (_dbg)
@@ -6267,6 +6297,19 @@ async function initializeOpenCodeSwarm(
 				console.error(`[DIAG] toolAfter COMPLETE tool=${_toolName}`);
 			// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers
 		}) as any,
+
+		// Mark agent shell calls, so that the CLI refuses human-only commands
+		// from them. The host merges `output.env` over its own environment, so
+		// blanking is the only way to drop an inherited override. OpenCode 2
+		// has no such hook; there the CLI reads the host's own session variable.
+		'shell.env': async (
+			input: { callID?: string },
+			output: { env: Record<string, string> },
+		): Promise<void> => {
+			if (!input.callID || !_agentShellCallIDs.has(input.callID)) return;
+			output.env[AGENT_SHELL_ENV] = '1';
+			output.env[HUMAN_ONLY_OVERRIDE_ENV] = '';
+		},
 
 		// Track agent delegations and active agent
 		// biome-ignore lint/suspicious/noExplicitAny: Plugin API requires generic hook wrappers

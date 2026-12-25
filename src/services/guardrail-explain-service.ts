@@ -1,8 +1,8 @@
 import path from 'node:path';
-import { HUMAN_ONLY_SWARM_COMMANDS } from '../commands/tool-policy.js';
 import { classifyFile, type FileZone } from '../context/zone-classifier.js';
 import { redactPath } from '../hooks/guardrails/audit-log.js';
 import { dcCmdWriteAnalysisCommand } from '../hooks/guardrails/cmd-delete-grammar.js';
+import { namesSwarmFolder } from '../hooks/guardrails/command-carriers.js';
 import {
 	dcAnalyzeLauncherUncertainty,
 	dcCheckJunctionCreation,
@@ -26,6 +26,11 @@ import {
 	isInDeclaredScope,
 	redactShellCommand,
 } from '../hooks/guardrails/helpers.js';
+import {
+	createHumanOnlyScanner,
+	describeHumanOnlyFinding,
+	type HumanOnlyFinding,
+} from '../hooks/guardrails/human-only-command.js';
 import {
 	isEmptyDirectoryRemovalWithinWorkspace,
 	isPosixRmdirExecutor,
@@ -221,8 +226,9 @@ function evaluateDestructiveDecision(
 	// exactly where the gate refuses.
 	// Explain evaluates as the `shell` tool (as its write path does): on a host
 	// that reported cmd.exe, top-level segments are cmd.exe statements.
+	const topLevelCmd = hostShellIsCmd(getObservedHostShell());
 	const collected = dcCollectSegmentOccurrences(command, cwd, rawCommand, {
-		topLevelCmd: hostShellIsCmd(getObservedHostShell()),
+		topLevelCmd,
 	});
 	if (collected.depthFailure !== null) {
 		const failure = collected.depthFailure;
@@ -257,9 +263,22 @@ function evaluateDestructiveDecision(
 		};
 	}
 
+	// Human-only swarm calls: the scanner that the gate uses.
+	const humanOnly = createHumanOnlyScanner({
+		command,
+		rawCommand,
+		cwd,
+		topLevelCmd,
+	});
+	const humanOnlyBlock = (finding: HumanOnlyFinding) => ({
+		decision: 'block' as const,
+		firingRule: describeHumanOnlyFinding(finding).rule,
+	});
+
 	for (const occurrence of segmentOccurrences) {
 		const seg = occurrence.segment.trim();
 		if (!seg) continue;
+		humanOnly.harvest(seg);
 
 		// Junction/symlink creation with out-of-cwd target
 		const junctionBlock = dcCheckJunctionCreation(
@@ -452,7 +471,7 @@ function evaluateDestructiveDecision(
 			const mvMatch = seg.match(/^\\?mv\s+(.+)$/i);
 			if (mvMatch) {
 				const argsStr = mvMatch[1].replace(/["']/g, '');
-				if (/\.swarm(?:[\x5c/\s]|$)/.test(argsStr)) {
+				if (namesSwarmFolder(argsStr, mvMatch[1])) {
 					return {
 						decision: 'block',
 						firingRule:
@@ -467,7 +486,7 @@ function evaluateDestructiveDecision(
 			const moveMatch = seg.match(/^\\?(?:move|ren)(?:\.exe)?\s+(.+)$/i);
 			if (moveMatch) {
 				const argsStr = moveMatch[1].replace(/["']/g, '');
-				if (/\.swarm(?:[\x5c/\s]|$)/i.test(argsStr)) {
+				if (namesSwarmFolder(argsStr, moveMatch[1])) {
 					return {
 						decision: 'block',
 						firingRule:
@@ -479,9 +498,8 @@ function evaluateDestructiveDecision(
 
 		// PowerShell Move-Item/Rename-Item targeting .swarm/ paths
 		if (
-			/^\\?(?:Move-Item|Rename-Item|move|mi|mv|ren|rni)\b.*\.swarm(?:[\x5c/\s]|$)/i.test(
-				seg,
-			)
+			/^\\?(?:Move-Item|Rename-Item|move|mi|mv|ren|rni)\b/i.test(seg) &&
+			namesSwarmFolder(seg)
 		) {
 			return {
 				decision: 'block',
@@ -494,7 +512,7 @@ function evaluateDestructiveDecision(
 		if (
 			/^\\?rm\b/i.test(seg) &&
 			!/^\\?rm\s+(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\b/i.test(seg) &&
-			/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
+			namesSwarmFolder(seg)
 		) {
 			return {
 				decision: 'block',
@@ -518,7 +536,7 @@ function evaluateDestructiveDecision(
 		// Archive tools with delete-source flags targeting .swarm/
 		if (
 			/^rsync\b.*--remove-source-files\b/i.test(seg) &&
-			/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
+			namesSwarmFolder(seg)
 		) {
 			return {
 				decision: 'block',
@@ -526,24 +544,21 @@ function evaluateDestructiveDecision(
 					'destructive_block: "rsync" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed',
 			};
 		}
-		if (
-			/^tar\b.*--remove-files\b/i.test(seg) &&
-			/\.swarm(?:[\x5c/\s]|$)/i.test(seg)
-		) {
+		if (/^tar\b.*--remove-files\b/i.test(seg) && namesSwarmFolder(seg)) {
 			return {
 				decision: 'block',
 				firingRule:
 					'destructive_block: "tar" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed',
 			};
 		}
-		if (/^zip\b.*\s-m\b/i.test(seg) && /\.swarm(?:[\x5c/\s]|$)/i.test(seg)) {
+		if (/^zip\b.*\s-m\b/i.test(seg) && namesSwarmFolder(seg)) {
 			return {
 				decision: 'block',
 				firingRule:
 					'destructive_block: "zip" with delete-source flag targeting .swarm/ detected — archive with source deletion under .swarm/ is not allowed',
 			};
 		}
-		if (/^7z\b.*\s-sdel\b/i.test(seg) && /\.swarm(?:[\x5c/\s]|$)/i.test(seg)) {
+		if (/^7z\b.*\s-sdel\b/i.test(seg) && namesSwarmFolder(seg)) {
 			return {
 				decision: 'block',
 				firingRule:
@@ -551,63 +566,9 @@ function evaluateDestructiveDecision(
 			};
 		}
 
-		// Human-only swarm CLI bypass — mirror real checkDestructiveCommand (tool-before.ts:598-702).
-		// Agents must not invoke human-only /swarm subcommands via shell (e.g. `opencode-swarm run reset`).
-		{
-			let probe = seg
-				.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+/, '')
-				.replace(/^eval(?:\s+--)?\s+["']?/, '')
-				.replace(/["']\s*$/, '')
-				.replace(/^\$\(\s*/, '')
-				.replace(/^\(\s*/, '')
-				.replace(/\s*\)$/, '')
-				.replace(/^`/, '')
-				.replace(/`$/, '')
-				.trim();
-			for (let i = 0; i < 4; i++) {
-				const before = probe;
-				probe = probe
-					.replace(
-						/^env\s+(?:-i\b|--ignore-environment\b|-u\s+\S+|-[a-zA-Z]+\s+)*\s*/,
-						'',
-					)
-					.replace(/^command\s+(?:-[pvV]\s+)*/, '')
-					.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)+/, '')
-					.trim();
-				if (probe === before) break;
-			}
-			const swarmCliMatches = [
-				probe.match(
-					/^\\?(?:bunx|npx|pnpx|npm(?:\s+(?:exec|x)(?:\s+--)?)?|pnpm(?:\s+(?:dlx|exec))?|yarn(?:\s+(?:dlx|exec))?|bun(?:\s+x)?|node|deno\s+run|tsx|ts-node)\b[^|;&]*?\bopencode-swarm\b[^|;&]*?\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/i,
-				),
-				probe.match(
-					/^\\?opencode-swarm\b[^|;&]*?\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/i,
-				),
-				probe.match(
-					/\bcli[/\\]+index\.[mc]?(?:js|ts)\b[^|;&]*?\brun\s+([A-Za-z0-9_-]+(?:\s+(?!-)[A-Za-z0-9_-]+)?)/i,
-				),
-			];
-			for (const m of swarmCliMatches) {
-				if (!m) continue;
-				const captured = m[1];
-				const normalized = captured.trim().split(/\s+/).join(' ');
-				const firstToken = normalized.includes(' ')
-					? normalized.split(' ')[0]!
-					: normalized;
-				if (
-					HUMAN_ONLY_SWARM_COMMANDS.has(normalized) ||
-					HUMAN_ONLY_SWARM_COMMANDS.has(firstToken)
-				) {
-					const cmdName = HUMAN_ONLY_SWARM_COMMANDS.has(normalized)
-						? normalized
-						: firstToken;
-					return {
-						decision: 'block',
-						firingRule: `human_only_command: "${cmdName}" is a human-only swarm command (not invocable from shell by an agent)`,
-					};
-				}
-			}
-		}
+		// Human-only swarm CLI bypass
+		const humanOnlyFinding = humanOnly.check(seg);
+		if (humanOnlyFinding) return humanOnlyBlock(humanOnlyFinding);
 
 		// Direct shell manipulation of .swarm/spec-staleness.json — mirror real checkDestructiveCommand:704-725.
 		{
@@ -632,6 +593,11 @@ function evaluateDestructiveDecision(
 			}
 		}
 	}
+
+	const wholeCommandFinding = humanOnly.checkWholeCommand(
+		new Set(segmentOccurrences.map((o) => o.segment.trim())),
+	);
+	if (wholeCommandFinding) return humanOnlyBlock(wholeCommandFinding);
 
 	return {
 		decision: 'allow',

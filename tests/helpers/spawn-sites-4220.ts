@@ -9,7 +9,7 @@
  * or through a seam), or is a name imported from `child_process`. A new seam
  * under another name is not seen.
  *
- * A call is marked when `agentChildEnvOverrides` occurs:
+ * A call is marked when `agentChildEnvOverrides(...)` is called:
  * - in the call's own argument list; or
  * - in the initialiser of, or an assignment to, an options variable that the
  *   call passes and that the enclosing function declares; or
@@ -109,7 +109,12 @@ function enclosing(node: ts.Node): { name: string; scope: ts.Node } {
 }
 
 function mentionsMark(node: ts.Node): boolean {
-	if (ts.isIdentifier(node) && node.text === MARK) return true;
+	if (ts.isCallExpression(node)) {
+		const callee = ts.isPropertyAccessExpression(node.expression)
+			? node.expression.name
+			: node.expression;
+		if (ts.isIdentifier(callee) && callee.text === MARK) return true;
+	}
 	return ts.forEachChild(node, mentionsMark) ?? false;
 }
 

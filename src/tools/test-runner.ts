@@ -32,6 +32,7 @@ import {
 	getAllHistory,
 	type TestRunRecord,
 } from '../test-impact/history-store.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { bunSpawn } from '../utils/bun-compat';
 import {
 	containsControlChars,
@@ -2808,6 +2809,7 @@ export async function runTests(
 			cwd: executionCwd,
 			timeout: timeout_ms,
 			killProcessTree: true,
+			envOverrides: agentChildEnvOverrides(),
 			// A constrained cmd.exe launcher (the Maven wrapper on win32) carries a
 			// pre-quoted `call "<abs>" "<arg>"` tail; keep the spawner from
 			// re-quoting it into a command line cmd.exe cannot parse. Same pattern

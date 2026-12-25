@@ -4851,6 +4851,17 @@ function dcQuotedWordNamesCmd(word: string): boolean {
 }
 
 /**
+ * The first word of bash text when it names cmd.exe only after bash drops its
+ * backslashes (`c\md //c …` runs cmd.exe). cmd.exe itself reads `c\md` as a
+ * path, so its own text is not read this way.
+ */
+function dcEscapedCmdHead(text: string): RegExpExecArray | null {
+	const head = /^[^\s"'\\]*\\[^\s"']*(?=\s|$)/.exec(text);
+	const word = head?.[0].replace(/\\(.)/g, '$1') ?? '';
+	return /^(?:.*\/)?cmd(?:\.exe)?$/i.test(word) ? head : null;
+}
+
+/**
  * Where the cmd.exe statement that starts at `from` ends: the first `&`,
  * `|`, CR or LF outside double quotes (cmd.exe hands the launcher only the
  * text before its own operator), or the text's end. A `&` after a `>` or
@@ -4968,9 +4979,9 @@ function dcCmdLauncherRead(
 	cmdText: boolean,
 ): { command: string } | 'none' | 'unread' {
 	const text = segment.trim();
-	const head = (
-		cmdText ? DC_CMD_LAUNCHER_BINARY : DC_CMD_LAUNCHER_BINARY_BASH
-	).exec(text);
+	const head = cmdText
+		? DC_CMD_LAUNCHER_BINARY.exec(text)
+		: (DC_CMD_LAUNCHER_BINARY_BASH.exec(text) ?? dcEscapedCmdHead(text));
 	if (!head) return 'none';
 	const quoted = head[1] ?? head[2];
 	if (quoted !== undefined && !dcQuotedWordNamesCmd(quoted)) return 'none';
@@ -5028,8 +5039,14 @@ function dcMsysSwitchWords(segment: string): string | null {
 	const out = segment.replace(
 		/(^|\s)((?:"[^"]*"|'[^']*'|[^\s"'])+)/g,
 		(whole, lead: string, word: string) => {
-			const bare = word.replace(/["']/g, '');
-			if (!/^\/\/[a-z][a-z0-9]*(?::[a-z0-9]+)?$/i.test(bare)) return whole;
+			// Bash drops an unquoted backslash too: `/\/s` and `//\s` are `//s`.
+			const bare = [
+				word.replace(/["']/g, ''),
+				shellSplitWordsWithOffsets(word)[0]?.word ?? '',
+			].find((spelling) =>
+				/^\/\/[a-z][a-z0-9]*(?::[a-z0-9]+)?$/i.test(spelling),
+			);
+			if (bare === undefined) return whole;
 			changed = true;
 			return `${lead}${bare.slice(1)}`;
 		},

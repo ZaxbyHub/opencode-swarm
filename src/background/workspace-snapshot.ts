@@ -4,11 +4,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { validateSwarmPath } from '../hooks/utils.js';
 import { isPathWithinDeclaredScope } from '../scope/path-identity.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
 import {
 	type BunCompatSpawnOptions,
 	type BunCompatSubprocess,
 	bunSpawn,
+	mergeEnvForChild,
 } from '../utils/bun-compat.js';
 import { canonicalRootKey, sameProjectRoot } from '../utils/canonical-root.js';
 import { resolveGitExecutable } from '../utils/git-executable.js';
@@ -147,6 +149,7 @@ function runGit(
 			timeout: timeoutMs,
 			maxBuffer: GIT_SNAPSHOT_MAX_BUFFER,
 			stdio: ['ignore', 'pipe', 'pipe'],
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		},
 	);
 	if (result.error || result.status !== 0) return null;
@@ -192,6 +195,7 @@ async function runGitAsync(
 			stderr: 'pipe',
 			timeout: timeoutMs,
 			killProcessTree: true,
+			envOverrides: agentChildEnvOverrides(),
 		};
 		proc = _internals.bunSpawn(
 			[_internals.resolveGitExecutable(), '-C', directory, ...args],
@@ -279,6 +283,7 @@ function runGitDetailed(
 			timeout: timeoutMs,
 			maxBuffer: _internals.gitSnapshotMaxBuffer,
 			stdio: ['ignore', 'pipe', 'pipe'],
+			env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 		},
 	);
 	const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code;
@@ -336,6 +341,7 @@ async function runGitAsyncDetailed(
 			stdout: 'pipe',
 			stderr: 'pipe',
 			killProcessTree: true,
+			envOverrides: agentChildEnvOverrides(),
 		};
 		proc = _internals.bunSpawn(
 			[_internals.resolveGitExecutable(), '-C', directory, ...args],

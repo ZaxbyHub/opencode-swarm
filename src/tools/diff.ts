@@ -10,6 +10,8 @@ import {
 	generateSummaryMarkdown,
 	type SemanticDiffSummary,
 } from '../diff/summary-generator.js';
+import { agentChildEnvOverrides } from '../utils/agent-shell-marker.js';
+import { mergeEnvForChild } from '../utils/bun-compat.js';
 import { resolveGitExecutableAsync } from '../utils/git-executable.js';
 import { createSwarmTool } from './create-tool';
 
@@ -194,6 +196,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 					maxBuffer: MAX_BUFFER_BYTES,
 					cwd: directory,
 					stdio: ['ignore', 'pipe', 'pipe'],
+					env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 				},
 			);
 
@@ -232,6 +235,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 							maxBuffer: MAX_BUFFER_BYTES,
 							cwd: directory,
 							stdio: ['ignore', 'pipe', 'pipe'],
+							env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 						},
 					);
 					const contractDiffLines = contractDiffOutput.split('\n');
@@ -266,6 +270,7 @@ export const diff: ReturnType<typeof createSwarmTool> = createSwarmTool({
 					maxBuffer: MAX_BUFFER_BYTES,
 					cwd: directory,
 					stdio: ['ignore', 'pipe', 'pipe'],
+					env: mergeEnvForChild(undefined, agentChildEnvOverrides()),
 				},
 			);
 

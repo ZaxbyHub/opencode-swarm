@@ -27,6 +27,7 @@ import {
 	swarmState,
 } from '../../state';
 import { pushAdvisory } from '../../utils/advisory-queue';
+import { agentChildEnvOverrides } from '../../utils/agent-shell-marker.js';
 import { bunSpawn } from '../../utils/bun-compat';
 import { sameProjectRoot } from '../../utils/canonical-root.js';
 import { teardownEphemeralSessionVerified } from '../../utils/ephemeral-session-teardown.js';
@@ -2357,6 +2358,7 @@ export async function preserveBackgroundWorktreeOwnershipForCallId(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2463,6 +2465,7 @@ export async function preserveDirtyWorktreeForCallId(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2513,6 +2516,7 @@ export async function preserveDirtyWorktreeForCallId(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2566,6 +2570,7 @@ export async function preserveDirtyWorktreeForCallId(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2676,6 +2681,7 @@ export async function preserveDirtyWorktreeForCallId(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2782,6 +2788,7 @@ export async function preserveDirtyWorktreeAtPath(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2832,6 +2839,7 @@ export async function preserveDirtyWorktreeAtPath(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -2890,6 +2898,7 @@ export async function preserveDirtyWorktreeAtPath(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
@@ -3000,6 +3009,7 @@ export async function preserveDirtyWorktreeAtPath(
 				stdout: 'pipe',
 				stderr: 'pipe',
 				timeout: PRESERVE_COMMIT_TIMEOUT_MS,
+				envOverrides: agentChildEnvOverrides(),
 			},
 		);
 	} catch (error) {
