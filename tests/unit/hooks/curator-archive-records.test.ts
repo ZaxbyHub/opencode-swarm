@@ -25,6 +25,11 @@ import {
 	seedKnowledge,
 } from '../services/_recommendation-dedup-fixtures.js';
 
+// UUIDs, as in production: id resolution then copies the recommendation
+// objects, so a record needs the resolved object and not the caller's.
+const ENTRY_X = '3f1c2b7a-5d4e-4c8b-9a61-0e7d2f8b4c15';
+const ENTRY_Y = '8a92d6e4-17b3-4f0c-b5d8-6c3e9a1f7b20';
+
 let dir: string;
 let cleanup: () => void;
 let restoreHive: () => void;
@@ -83,21 +88,21 @@ function staleBatchNames(slug: string): boolean {
 describe('applyCuratorKnowledgeUpdates archive records', () => {
 	test('an archive that lost to a promote leaves no record and no skill change', async () => {
 		seedKnowledge(dir, [
-			knowledgeEntry('entry-x', 'Lesson of the entry that stays live', {
+			knowledgeEntry(ENTRY_X, 'Lesson of the entry that stays live', {
 				generated_skill_slug: 'skill-x',
 			}),
-			knowledgeEntry('entry-y', 'Lesson of the entry that is archived'),
+			knowledgeEntry(ENTRY_Y, 'Lesson of the entry that is archived'),
 		]);
-		seedSkill('skill-x', 'entry-x');
+		seedSkill('skill-x', ENTRY_X);
 		// Control: its retirement shows that the background invalidation ran.
-		seedSkill('skill-y', 'entry-y');
+		seedSkill('skill-y', ENTRY_Y);
 
 		const result = await applyCuratorKnowledgeUpdates(
 			dir,
 			[
-				rec('promote', 'entry-x'),
-				rec('archive', 'entry-x'),
-				rec('archive', 'entry-y'),
+				rec('promote', ENTRY_X),
+				rec('archive', ENTRY_X),
+				rec('archive', ENTRY_Y),
 			],
 			knowledgeConfig,
 		);
@@ -116,42 +121,42 @@ describe('applyCuratorKnowledgeUpdates archive records', () => {
 		expect(fs.existsSync(path.join(skillDir('skill-x'), 'stale.marker'))).toBe(
 			false,
 		);
-		const entryX = readKnowledge(dir).find((e) => e.id === 'entry-x');
+		const entryX = readKnowledge(dir).find((e) => e.id === ENTRY_X);
 		expect(entryX?.status).toBe('candidate');
 		expect(entryX?.generated_skill_slug).toBe('skill-x');
-		expect(await archivedRecordIds()).toEqual(['entry-y']);
+		expect(await archivedRecordIds()).toEqual([ENTRY_Y]);
 		expect(result).toEqual({ applied: 2, skipped: 1 });
 	});
 
 	test('two archive recommendations for one entry give one record', async () => {
-		seedKnowledge(dir, [knowledgeEntry('entry-x', 'Lesson to archive')]);
+		seedKnowledge(dir, [knowledgeEntry(ENTRY_X, 'Lesson to archive')]);
 
 		const result = await applyCuratorKnowledgeUpdates(
 			dir,
-			[rec('archive', 'entry-x', 'first'), rec('archive', 'entry-x', 'second')],
+			[rec('archive', ENTRY_X, 'first'), rec('archive', ENTRY_X, 'second')],
 			knowledgeConfig,
 		);
 
-		expect(await archivedRecordIds()).toEqual(['entry-x']);
+		expect(await archivedRecordIds()).toEqual([ENTRY_X]);
 		expect(result).toEqual({ applied: 1, skipped: 1 });
 	});
 
 	test('a single archive gives its record', async () => {
-		seedKnowledge(dir, [knowledgeEntry('entry-x', 'Lesson to archive')]);
+		seedKnowledge(dir, [knowledgeEntry(ENTRY_X, 'Lesson to archive')]);
 
 		const result = await applyCuratorKnowledgeUpdates(
 			dir,
-			[rec('archive', 'entry-x')],
+			[rec('archive', ENTRY_X)],
 			knowledgeConfig,
 		);
 
-		expect(await archivedRecordIds()).toEqual(['entry-x']);
+		expect(await archivedRecordIds()).toEqual([ENTRY_X]);
 		expect(readKnowledge(dir)[0]?.status).toBe('archived');
 		expect(result).toEqual({ applied: 1, skipped: 0 });
 	});
 
 	test('counts both recommendations when the first one hits revision drift', async () => {
-		const entry = knowledgeEntry('entry-x', 'Lesson that drifts', {
+		const entry = knowledgeEntry(ENTRY_X, 'Lesson that drifts', {
 			revision: 2,
 		});
 		seedKnowledge(dir, [entry]);
@@ -162,7 +167,7 @@ describe('applyCuratorKnowledgeUpdates archive records', () => {
 
 		const result = await applyCuratorKnowledgeUpdates(
 			dir,
-			[rec('archive', 'entry-x'), rec('promote', 'entry-x')],
+			[rec('archive', ENTRY_X), rec('promote', ENTRY_X)],
 			knowledgeConfig,
 		);
 
