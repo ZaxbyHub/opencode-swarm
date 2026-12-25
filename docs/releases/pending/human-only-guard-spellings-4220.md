@@ -28,7 +28,7 @@ These agent commands are now refused, although some of them do no harm:
 - A here-document that a shell or a script file reads, when a line of it only quotes a forced push.
 - A sentence that starts with `git push`, or with a command that runs another command, and mentions a force option in a place where commands stand.
 - PowerShell text with backtick escapes in a double-quoted string, followed by text that mentions a forced push.
-- A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters.
+- A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters or can yield more than 256 different words.
 - A very large command that holds the words `git` and `push` and that takes more work to read than the guard allows. Ordinary commands and scripts of 64 KB stay far below that limit.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
 
@@ -39,6 +39,7 @@ The guard reads one command as text. It does not run it. These spellings are sti
 For human-only commands:
 
 - A value that one call computes and a later call uses, and a value that a sourced script (`. ./file`) or an `eval` of computed text (`eval "$(tool env)"`) sets.
+- A variable with a human-only value, when later text only looks like a new value for it, such as `echo NAME=status` or an assignment inside `$(...)`.
 - The CLI name in a `${NAME%x}` form (`bunx ${p%x}-swarm`). The subcommand and `run` in such a form are refused.
 - Commands that run another command and that the guard does not know, such as `docker exec`, `xvfb-run`, `taskset`, `systemd-run`, `direnv exec`, `mise exec`, `corepack`, `unbuffer`, `tmux` and Git aliases.
 - The name of one of the three variables when a substitution prints it (`unset $(echo NAME)`), when it stands in a `${NAME%x}` form, or when PowerShell passes it on through a pipe (`Get-ChildItem Env:SWARM_* | Remove-Item`).
@@ -58,6 +59,7 @@ For forced pushes:
 - `git -C C:\repo\ push`, where the path ends in a backslash.
 - A `for` or `printf -v` value from a brace list with more than 256 results.
 - The first values of a variable to which one command gives more than 32 values.
+- A value that reaches the push through more than four variables in a row.
 - ANSI-C quoting (`$'\x2bmain'`), `eval 'F=--force'; git push $F`, and a `while read` loop that runs the lines of a here-document.
 - Commands that run another command and that the guard does not know, other scripts and interpreters, and hosting APIs.
 
