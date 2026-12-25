@@ -5,9 +5,10 @@ $active = docker context show
 if ($LASTEXITCODE -ne 0 -or $active -cne 'default') { throw 'Expected active default Docker context' }
 $endpoint = docker context inspect default --format '{{.Endpoints.docker.Host}}'
 if ($LASTEXITCODE -ne 0 -or $endpoint -cne 'npipe:////./pipe/docker_engine') { throw 'Expected local Docker named pipe' }
-# The hosted VM can start executing the job before dockerd publishes its pipe.
-# Nine cold lanes can contend for that first engine start; allow two minutes for
-# readiness. Start a stopped service once; never retry a prune, pull, or test.
+# A job can find no engine pipe at its first Docker use. Waiting alone has not
+# recovered such a job. One was seen with the service stopped, and a start
+# recovered it; why the service stops is unknown. Probe for up to two minutes,
+# start a stopped service once, and never retry a prune, pull, or test.
 $maxReadinessProbes = 24
 $PSNativeCommandUseErrorActionPreference = $false
 for ($probe = 1; $probe -le $maxReadinessProbes; $probe++) {

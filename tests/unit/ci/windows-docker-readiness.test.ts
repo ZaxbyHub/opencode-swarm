@@ -5,6 +5,7 @@ import { YAML } from 'bun';
 const read = (path: string) =>
 	readFileSync(new URL(`../../../${path}`, import.meta.url), 'utf8');
 const helper = './scripts/ci/windows-container/Wait-Docker.ps1';
+const reporting = './scripts/ci/windows-container/Assert-DockerReady.ps1';
 type Step = { run?: string; if?: string; env?: Record<string, string> };
 const workflow = YAML.parse(
 	read('.github/workflows/windows-container-ci.yml'),
@@ -22,12 +23,23 @@ test('all Windows builds check readiness independently of cold-cache selection',
 				const gate = builds === 0 ? steps[index - 1] : step;
 				if (!builds) expect(gate.if).toBeUndefined();
 				expect(gate.env?.RUNNER_ENVIRONMENT).toBe(`\${{ runner.environment }}`);
-				expect(builds ? lines[i - 1]?.trim() : gate.run).toBe(helper);
+				expect(builds ? lines[i - 1]?.trim() : gate.run).toBe(
+					builds ? helper : reporting,
+				);
 				builds++;
 			}
 		}
 	}
 	expect(builds).toBe(3);
+});
+
+test('the cold-proof and pre-build checks report service starts and failures', () => {
+	expect(read('scripts/ci/windows-container/require-cold-base.ps1')).toContain(
+		"& (Join-Path $PSScriptRoot 'Assert-DockerReady.ps1')",
+	);
+	expect(read(reporting)).toContain(
+		"& (Join-Path $PSScriptRoot 'Wait-Docker.ps1')",
+	);
 });
 
 test('validate the active Docker context and restrict service startup', () => {
