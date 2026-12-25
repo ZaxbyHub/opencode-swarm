@@ -23,17 +23,25 @@ export async function removePendingTempDirs(
 	// recreate a folder that was just removed. Let them finish first.
 	await new Promise((resolve) => setTimeout(resolve, 250));
 	beforeRemoval();
-	for (const dir of pending) {
+	removeTempDirs(pending);
+	pending.clear();
+}
+
+/** A folder that cannot be removed is reported, not thrown. */
+export function removeTempDirs(
+	dirs: Iterable<string>,
+	remove: typeof rmSync = rmSync,
+): void {
+	for (const dir of dirs) {
 		try {
-			rmSync(dir, {
+			remove(dir, {
 				recursive: true,
 				force: true,
 				maxRetries: 5,
 				retryDelay: 100,
 			});
-		} catch {
-			// Still held open; it is under the temp directory.
+		} catch (err) {
+			console.warn(`temp-cleanup: could not remove ${dir}: ${err}`);
 		}
 	}
-	pending.clear();
 }
