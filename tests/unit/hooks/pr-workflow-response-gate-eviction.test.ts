@@ -262,6 +262,61 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 			{ fixedNow: 1_000, tickMs: 1 },
 		);
 	});
+
+	test('a session whose first state read is still pending keeps its boundary entry and gets its wake', async () => {
+		await withFrozenClockAsync(
+			async () => {
+				const entered = Promise.withResolvers<void>();
+				const release = Promise.withResolvers<void>();
+				const read = responseGateInternals.readPrWorkflowGateState;
+				let hold = true;
+				responseGateInternals.readPrWorkflowGateState = async (
+					dir,
+					sessionID,
+				) => {
+					if (hold && sessionID === 'held') {
+						hold = false;
+						entered.resolve();
+						await release.promise;
+					}
+					return read(dir, sessionID);
+				};
+				const promptAsync = mock(
+					async (_args: { path: { id: string } }) => ({}),
+				);
+				const gate = createPrWorkflowResponseGate({
+					directory,
+					client: { session: { prompt: promptAsync, promptAsync } },
+					wakeCooldownMs: 0,
+				});
+
+				// 'held' has the oldest boundary entry and no wake budget yet.
+				await writeStateWithRevision(directory, 'held', 1, 'L');
+				const inFlight = gate.event(idleEventFor('held'));
+				try {
+					await entered.promise;
+					for (let i = 0; i <= MAX_TRACKED_WAKE_SESSIONS; i++) {
+						const sessionID = `filler-${i}`;
+						fillerStates.set(
+							sessionID,
+							buildStateWithRevision(sessionID, 1, 'L'),
+						);
+						await gate.event(idleEventFor(sessionID));
+					}
+					// The bound did evict: the oldest filler is gone.
+					expect(gate._inspectBoundaryActivity('filler-0')).toBeUndefined();
+				} finally {
+					release.resolve();
+					await inFlight;
+				}
+
+				expect(
+					promptAsync.mock.calls.filter(([args]) => args.path.id === 'held'),
+				).toHaveLength(1);
+			},
+			{ fixedNow: 1_000, tickMs: 1 },
+		);
+	});
 });
 
 // Issue #2601: stub the wake-path skill-contract verifier (fs-bound) so
