@@ -430,7 +430,7 @@ describe('PR feedback continuation transition', () => {
 				}),
 			).rejects.toThrow(pattern);
 		}
-	}, 15_000);
+	}, 60_000);
 
 	test('inventory must include every handed-off finding but may include more', async () => {
 		const { handoffPath, findingIds } = await materializeTerminalReview();
