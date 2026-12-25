@@ -26,7 +26,8 @@ describe('proper-lockfile is only used through safe-lockfile', () => {
 			LOADS_LIBRARY.test(readFileSync(path.join(SRC, file), 'utf-8')),
 		);
 		expect(loaders).toEqual([WRAPPER]);
-	});
+		// Reads all of src: 11.3 s was measured on a first run with a cold cache.
+	}, 60_000);
 
 	test.each([
 		"import lockfile from 'proper-lockfile';",
