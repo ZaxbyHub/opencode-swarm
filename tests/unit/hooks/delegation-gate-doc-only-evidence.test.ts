@@ -34,7 +34,7 @@ function git(directory: string, args: string[]): void {
 		stdin: 'ignore',
 		stdio: 'pipe',
 		encoding: 'utf-8',
-		timeout: 15_000, // slow Windows runners have passed 5 s
+		timeout: 5_000,
 		maxBuffer: 128 * 1024,
 	});
 	if (result.status !== 0) {

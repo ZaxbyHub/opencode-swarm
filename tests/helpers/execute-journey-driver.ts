@@ -236,8 +236,7 @@ export interface JourneyProject {
 	cleanup: () => void;
 }
 
-// Slow Windows runners have passed 10 s on one git child.
-const GIT_TIMEOUT_MS = 15_000;
+const GIT_TIMEOUT_MS = 10_000;
 
 function gitFailure(
 	args: string[],
