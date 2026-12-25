@@ -102,7 +102,11 @@ test('unit bind adds and reads back a SID-only grant on the fresh leaf before la
 });
 
 for (const [file, job, condition] of [
-	['ci', 'quality', "needs.detect-release.outputs.is-release != 'true'"],
+	[
+		'ci',
+		'quality',
+		"needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'",
+	],
 	['drift-check', 'drift', undefined],
 ] as const) {
 	test(`${job} enforces offline Windows evidence and download tests`, () => {

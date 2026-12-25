@@ -304,21 +304,24 @@ jobs:
           # src/tools (tool filesystem behavior, including Windows junction
           # containment), the CLI/path-security automount paths (#3970),
           # CI scripts, and the workflow files
-          # themselves. Piped directly rather than captured into a variable
-          # first. Deliberately grep -E redirected to /dev/null below, and
-          # NOT grep -q: under set -o pipefail, grep -q exits as soon as it
-          # sees the first match and closes its stdin, which can send
-          # SIGPIPE to a still-writing git diff upstream on a large diff —
-          # pipefail then reports that SIGPIPE (128+13=141) as the
-          # pipeline's exit status, making this if silently false even
-          # though a match occurred (the unsafe direction — it would drop
-          # platform-path PRs to the ubuntu-only matrix). grep without -q
-          # or -m reads its input to EOF before exiting, so git diff always
-          # finishes writing normally and no SIGPIPE is possible.
-          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" 2>/dev/null | grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' >/dev/null; then
+          # themselves. A diff or a search that fails is not "no match": it
+          # selects the full matrix. The list goes to a file first so that each
+          # exit status is read on its own: from grep, only 1 means no match.
+          paths_file="$RUNNER_TEMP/opencode-swarm-pr-paths"
+          match_status=0
+          if ! git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$paths_file"; then
+            echo "::warning::The pull request diff could not be read; running the full 3-OS unit matrix."
             echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
-          else
+            exit 0
+          fi
+          grep -E '^(src/worktree/|src/turbo/|src/sandbox/|src/plan/|src/parallel/|src/knowledge/|src/lang/|src/memory/|src/evaluation/|src/tools/|src/cli/index\.ts|src/utils/(path-security|realpath-without-automount-hang)\.ts|tests/helpers/autofs-mount-root\.ts|tests/unit/(cli/cleanup-guard-autofs-mount-root-bounds|utils/path-security-autofs-mount-root-bounds)\.test\.ts|scripts/|tests/fixtures/memory-recall-heldout/|runners/|\.github/workflows/)' "$paths_file" >/dev/null || match_status=$?
+          if [ "$match_status" -eq 0 ]; then
+            echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
+          elif [ "$match_status" -eq 1 ]; then
             echo "touches-platform-paths=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The changed-path search failed (exit $match_status); running the full 3-OS unit matrix."
+            echo "touches-platform-paths=true" >> "$GITHUB_OUTPUT"
           fi
 
   quality:
@@ -388,30 +391,35 @@ jobs:
           key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
           restore-keys: ${{ runner.os }}-bun-
       - name: Install dependencies
+        id: install
         if: needs.detect-release.outputs.is-release != 'true'
         run: bun install --frozen-lockfile
       - name: Record node_modules lockfile hash
         if: runner.environment == 'self-hosted' && needs.detect-release.outputs.is-release != 'true'
         shell: bash
         run: git hash-object bun.lock > node_modules/.bun-lock-hash
+      # Every check below runs even when an earlier one failed, so that one push
+      # reports every failing check. The job still fails when any of them does.
+      # `!cancelled()` replaces the implicit success(); a new check needs the
+      # same condition (pinned by ci-quality-independent-checks.test.ts).
       - name: Type check
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run typecheck
       # Hosted Ubuntu provides Python 3 and PowerShell; use the pinned Bun above.
       - name: Verify offline fixture tools
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: python3 --version && pwsh --version
       - name: Test Bun evidence pairing
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: python3 -B tests/unit/ci/check-bun-pair.py
       - name: Test Windows unit scratch grant readback
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1
       - name: Test pinned Windows downloads
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: python3 -B tests/unit/ci/check-pinned-download.py
       - name: Vendored surface type probe
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         # CHECK_VENDORED_SELFTEST makes the probe additionally run its
         # --self-test (mutate src/host/v2/types.ts, expect the gate to fail with a
         # compiler violation, restore in-process) so CI proves the gate actually
@@ -422,32 +430,32 @@ jobs:
           CHECK_VENDORED_SELFTEST: '1'
         run: bun run scripts/check-vendored-surface-probe.ts
       - name: Biome CI
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bunx biome ci .
       - name: Mock isolation compliance check
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:mock-cleanup
       - name: Engineering invariant checks
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:invariants
       - name: Tool registration coherence check
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run scripts/check-tool-registration.ts
       # Issue #2063 E2: baseline-ratcheted guard against runtime-surfaced
       # agent guidance (thrown gate errors, advisories, agent prompts, shipped
       # skills) referencing src/ paths absent from an installed deployment.
       - name: Runtime src/ reference ratchet (issue #2063)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:runtime-src-refs
       # Blocking gate for issue #2029 AC6: a new event type is not complete
       # until it has a catalog entry, producer, consumer/retention owner,
       # privacy class, tests, and documentation. Hard-fail, no enforce/warn
       # env var (unlike drift-check, which is soft-warn by default).
       - name: Event contract check (issue #2029 AC6)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:events
       - name: Retention registry check (issue #2036 gate)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:retention
       # Issue #1534: check:retention validates the registry's STRUCTURE but
       # never its file:line citations, so 7 of 16 hand-certified citations
@@ -455,20 +463,20 @@ jobs:
       # arm is a hard gate; the anchor arm ratchets against
       # scripts/registry-citation-baseline.json and may only shrink.
       - name: Registry citation drift gate (issue #1534)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:registry-citations
 
       - name: Core event store usage ratchet (issue #2039)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:core-events
       - name: Shell-audit store usage ratchet (issue #2040)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:shell-audit
       - name: Trajectory store usage ratchet (issue #2041)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:trajectory-store
       - name: Cross-contamination check (mock.module / vi.mock leaks)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:cross-contamination
       # Line-scoped: fails only on lines ADDED by the diff that introduce a
       # raw-clock pattern in a test that doesn't reference the freezeClock
@@ -476,7 +484,7 @@ jobs:
       # non-blocking warning, as do files outside the diff
       # (issue #1782 root-cause class 1 prevention).
       - name: Test-clock lint (freezeClock adoption)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:test-clock
       # Diff-scoped ratchet (FR-006): fails only on NEW test files over 500
       # lines or existing over-cap files that grew. Pre-existing violators
@@ -485,7 +493,7 @@ jobs:
       # contributors can run the identical gate locally with
       # `bun run check:test-file-cap` — no Bash required.
       - name: Test file line-cap ratchet (FR-006)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:test-file-cap
       # Diff-scoped ratchet (issue #2903): fails only on NEW structurally
       # vacuous test assertions (expect(x.length).toBeGreaterThanOrEqual(0),
@@ -494,7 +502,7 @@ jobs:
       # probes carry an inline `// vacuous-ok: <reason>` marker.
       # Escape hatch: VACUOUS_ASSERT_ENFORCE=0 soft-warns.
       - name: Vacuous test-assertion ratchet (issue #2903)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run scripts/check-vacuous-assertions.ts
       # AGENTS.md mandate: every user-visible PR ships a
       # docs/releases/pending/<slug>.md fragment — release-please aggregates
@@ -502,7 +510,7 @@ jobs:
       # the PR ships with no release notes. Enforced at CI time so the
       # omission is caught in the PR, not discovered after the release.
       - name: Pending release fragment (AGENTS mandate)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:pending-fragment
       # Issue #2078 recurrence guardrail: a NEW Bash-only gate wired into any
       # workflow is blocked, because Windows contributors cannot run it
@@ -510,7 +518,7 @@ jobs:
       # scripts/gate-portability-baseline.json; porting one must remove its
       # entry (stale entries also fail).
       - name: CI gate portability ratchet (issue #2078)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:gate-portability
       # Issue #2236 (F8b) recurrence guardrail: a call to the spawn family
       # (spawnSync/spawn/execFile/execFileSync/exec/bunSpawn/runExternalTool)
@@ -519,13 +527,13 @@ jobs:
       # (src/utils/git-executable.ts is the sole allowlisted resolver
       # module). Hard-fail, zero exemptions outside the resolver.
       - name: Bare-executable-spawn ratchet (issue #2236)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:bare-spawn
       # Issue #2904: config-consumption ratchet — every PluginConfigSchema key
       # must declare a verified consumer or an inert marker (see
       # src/config/consumers.ts and scripts/check-config-consumption.ts).
       - name: Config consumption ratchet (issue #2904)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run scripts/check-config-consumption.ts
 
       # Issue #2349 (Phase 4.2 rung 3) recurrence guardrail: a host/library
@@ -534,13 +542,13 @@ jobs:
       # WHY something failed. Allowlist-ratcheted (mirrors mock-allowlist.txt)
       # at scripts/error-channel-discard-allowlist.txt.
       - name: Error-channel-discard ratchet (issue #2349)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:error-channel-discard
 
       # Issue #2474: prevent raw lexical path resolution from returning to
       # project-identity comparisons and cache/Map/Set/template keys.
       - name: Path identity ratchet (issue #2474)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:path-identity
 
       # Issue #1616/#2107 recurrence guardrail: production source must not
@@ -551,7 +559,7 @@ jobs:
       # checks when Check 7 (quarantine OWNER/EXPIRY, issue #2477) landed;
       # the archived Bash owner asserts its own frozen diagnostics.
       - name: Inline char/token formula gate (issue #1616/#2107)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:token-formula
       # Line-scoped (not file-scoped): fails only on NEW/changed lines that add
       # a raw tmpdir() call not wrapped in realpathSync. Pre-existing raw calls
@@ -559,7 +567,7 @@ jobs:
       # decision — retrofitting the ~250 pre-existing occurrences is out of
       # scope). Prefer tests/helpers/tmpdir.ts (canonicalTmpDir/canonicalMkdtemp).
       - name: Test tmpdir canonicalization lint (FR-011)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:test-tmpdir
       # Not diff-scoped (unlike the sibling checks above): a bash4+-only
       # construct is exactly as broken on macOS as it was the day it was
@@ -567,14 +575,14 @@ jobs:
       # the diff (issue #1737 FR-012 — prevents recurrence of the
       # check-invariants.sh `declare -A` incident, issue #1729).
       - name: Bash portability lint (FR-012)
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         run: bun run check:bash-portability
 
       # Standalone helper under scripts/swarm-model/ has its own node:test suite
       # (not part of the src/**/*.test.ts glob the unit job discovers). Run it
       # here so the utility's regression tests are actually gated in CI.
       - name: swarm-model CLI tests
-        if: needs.detect-release.outputs.is-release != 'true'
+        if: needs.detect-release.outputs.is-release != 'true' && !cancelled() && steps.install.outcome == 'success'
         shell: bash
         run: cd scripts/swarm-model && node --test
 
@@ -663,6 +671,11 @@ jobs:
   # lists, no duplication.
   unit:
     needs: [detect-release, quality, detect-paths]
+    # The values this matrix was built with, for unit-passed. Every cell writes
+    # the same ones. They are empty when no cell reaches the relay step.
+    outputs:
+      touches-platform-paths: ${{ steps.expected-matrix.outputs.touches-platform-paths }}
+      is-release: ${{ steps.expected-matrix.outputs.is-release }}
     strategy:
       fail-fast: false
       matrix:
@@ -734,6 +747,17 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ]; then
             echo "SWARM_REQUIRE_AUTO_HOME=1" >> "$GITHUB_ENV"
           fi
+      # No `if:`, and ahead of checkout, so a cell that dies later has already
+      # said what was expected of it.
+      - name: Publish the expected unit matrix
+        id: expected-matrix
+        shell: bash
+        env:
+          TOUCHES_PLATFORM_PATHS: ${{ needs.detect-paths.outputs.touches-platform-paths }}
+          IS_RELEASE: ${{ needs.detect-release.outputs.is-release }}
+        run: |
+          echo "touches-platform-paths=$TOUCHES_PLATFORM_PATHS" >> "$GITHUB_OUTPUT"
+          echo "is-release=$IS_RELEASE" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: needs.detect-release.outputs.is-release != 'true'
         with:
@@ -938,6 +962,7 @@ jobs:
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
+          UNIT_OS: ${{ matrix.os }}
         run: |
           if [ -z "$SHARD" ]; then
             echo "::error::Unit test shard is empty; refusing to write unscoped validation reports"
@@ -960,8 +985,10 @@ jobs:
           # flake-annotations.txt captures retry-flake + hard-failure signals so
           # the downstream flake-detection workflow_run can suggest quarantines
           # (issue #1782). Written to a workspace-relative path (survives the
-          # tmpdir trap cleanup) and uploaded if-always below.
-          flake_ann="flake-annotations-unit-shard-$SHARD.txt"
+          # tmpdir trap cleanup) and uploaded if-always below. The name carries
+          # the OS: the detector merges all artifacts into one directory, where
+          # the three cells of a shard would overwrite each other.
+          flake_ann="flake-annotations-unit-$UNIT_OS-shard-$SHARD.txt"
           : > "$flake_ann"
           item_index=0
           while IFS= read -r f; do
@@ -975,6 +1002,9 @@ jobs:
             report_path=".swarm/repository-validation/unit-shard-${SHARD}-${item_index}.json"
             ((item_index+=1))
             exit_code=0
+            # Named before each attempt: the output goes to a file, so a cell
+            # that hangs would otherwise not say where.
+            echo "Running: $f"
             # No --coverage here: per-file coverage is overwritten each invocation
             # and never aggregated. The coverage gate (the dedicated coverage job)
             # owns the full-suite measurement; instrumenting every sharded test
@@ -991,6 +1021,7 @@ jobs:
             while [ $exit_code -ne 0 ] && [ $retry_num -lt $max_retries ]; do
               let retry_num+=1
               echo "::warning file=$f::Attempt $retry_num failed, retrying ($retry_num/$max_retries): $f"
+              echo "Running (retry $retry_num/$max_retries): $f"
               exit_code=0
               SWARM_NATIVE_RETRY=1 bun scripts/ci/repository-validation.ts --native-identities --surface unit --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
               if [ $exit_code -eq 0 ]; then
@@ -1035,8 +1066,8 @@ jobs:
         if: always() && needs.detect-release.outputs.is-release != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: flake-annotations-unit-shard-${{ matrix.shard }}
-          path: flake-annotations-unit-shard-*.txt
+          name: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}
+          path: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}.txt
           if-no-files-found: ignore
       - name: Upload repository validation reports
         if: always() && needs.detect-release.outputs.is-release != 'true'
@@ -1114,30 +1145,26 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           UNIT_RESULT: ${{ needs.unit.result }}
+          TOUCHES_PLATFORM_PATHS: ${{ needs.unit.outputs.touches-platform-paths }}
+          IS_RELEASE: ${{ needs.unit.outputs.is-release }}
         run: |
-          # Merge groups always expand to 30 cells. On pull_request, infer the
-          # actual matrix from the downloaded artifact directories so this gate
-          # never assumes platform cells that were not scheduled.
-          expected_os="ubuntu-latest"
-          if [ "$EVENT" = "merge_group" ]; then
-            expected_os="ubuntu-latest,macos-latest,windows-latest"
-          elif [ -d unit-reports/repository-validation-unit-macos-latest-1 ] || [ -d unit-reports/repository-validation-unit-windows-latest-1 ]; then
-            if [ ! -d unit-reports/repository-validation-unit-macos-latest-1 ] || [ ! -d unit-reports/repository-validation-unit-windows-latest-1 ]; then
-              echo "::error::Partial platform artifact set; expected both macOS and Windows artifacts"
-              exit 1
-            fi
-            expected_os="ubuntu-latest,macos-latest,windows-latest"
+          # The expected cells come from the values the unit matrix was built
+          # with, never from the artifacts that arrived. Merge groups always
+          # expand to 30 cells. Elsewhere only an explicit "false" means Ubuntu
+          # only: an empty value (no cell reached its relay step) expects all.
+          expected_os="ubuntu-latest,macos-latest,windows-latest"
+          if [ "$EVENT" != "merge_group" ] && [ "$TOUCHES_PLATFORM_PATHS" = "false" ]; then
+            expected_os="ubuntu-latest"
           fi
-          # Release-please runs intentionally skip unit steps and therefore
-          # upload no reports. A successful unit job with no downloaded JSON is
-          # the only no-op case; any non-success remains a hard failure.
           find unit-reports -name '*.json' -type f -print -quit > "$RUNNER_TEMP/unit-report-probe.txt" 2>/dev/null || true
           if [ ! -s "$RUNNER_TEMP/unit-report-probe.txt" ]; then
-            if [ "$UNIT_RESULT" = "success" ]; then
-              echo "No unit validation reports were uploaded; treating this as an intentional no-op."
+            # Release-please runs skip every unit step and upload no reports.
+            # That is the only no-op case.
+            if [ "$IS_RELEASE" = "true" ] && [ "$UNIT_RESULT" = "success" ]; then
+              echo "This is a release run: the unit cells ran no tests and uploaded no reports."
               exit 0
             fi
-            echo "::error::Unit validation reports are missing after a non-successful unit job"
+            echo "::error::Unit validation reports are missing (unit job result '$UNIT_RESULT', expected runners: $expected_os)"
             exit 1
           fi
           if ! bun scripts/ci/verify-repository-validation-reports.ts --directory unit-reports --root "$PWD" --surface unit --artifact-prefix repository-validation-unit- --expected-os "$expected_os" --shards 10 --inventory-file unit-inventory.txt; then
@@ -1482,8 +1509,8 @@ jobs:
   # to satisfy required checks without doing work. Also skipped for release-please.
   # CI-004: starts after `quality`, NOT behind the unit matrix. This job checks
   # out, installs and runs from source; it consumes no artifact or output from
-  # `unit` (the only needs.unit.* reference in this file is unit-passed's
-  # `needs.unit.result`). Serialising it behind the 20-25 min Windows unit
+  # `unit` (the only needs.unit.* references in this file are in unit-passed).
+  # Serialising it behind the 20-25 min Windows unit
   # shards only lengthened the merge-group critical path — measured as a
   # ~25 min tail after `unit` finished on a 59 min run. Every required check
   # still has to pass; only the ordering changed.
@@ -1589,6 +1616,10 @@ jobs:
           # scripts/ci/quarantined-integration-tests.txt for the tracked list.
           grep -vE '^\s*#|^\s*$' scripts/ci/quarantined-integration-tests.txt | LC_ALL=C sort > "$tmpdir/int-quarantined.txt" || true
           LC_ALL=C comm -23 "$tmpdir/int-all-tests.txt" "$tmpdir/int-quarantined.txt" > "$tmpdir/int-gated-tests.txt"
+          # Retry-passes only, for the same readers as the unit and coverage
+          # files. A hard failure already fails this job and is in its log.
+          flake_ann="flake-annotations-integration.txt"
+          : > "$flake_ann"
           item_index=0
           while IFS= read -r f; do
             if [ ! -f "$f" ]; then
@@ -1615,6 +1646,7 @@ jobs:
               SWARM_NATIVE_RETRY=1 bun scripts/ci/repository-validation.ts --native-identities --surface integration --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
               if [ $exit_code -eq 0 ]; then
                 echo "::notice file=$f::Passed on retry $retry_num (flaky): $f"
+                echo "::notice file=$f::Passed on retry $retry_num (flaky): $f" >> "$flake_ann"
               fi
             done
             if [ $exit_code -ne 0 ]; then
@@ -1650,6 +1682,13 @@ jobs:
           name: repository-validation-integration
           path: .swarm/repository-validation/integration-*.json
           if-no-files-found: error
+      - name: Upload integration flake annotations
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-annotations-integration
+          path: flake-annotations-integration.txt
+          if-no-files-found: ignore
       - name: Upload native Bun identities
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

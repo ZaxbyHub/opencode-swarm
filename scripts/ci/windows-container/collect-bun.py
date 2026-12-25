@@ -53,7 +53,7 @@ def index(fetch, path, key):
             ident = positive(item['id'])
             require(ident not in ids, 'ambiguous '+key)
             ids.add(ident)
-            # Each OS uploads the same annotation name. These never supply proof.
+            # Older runs use one annotation name for every OS. These never supply proof.
             if key == 'artifacts' and re.fullmatch(r'flake-annotations-unit-shard-(?:[1-9]|10)', item['name']):
                 continue
             require(item['name'] not in rows, 'ambiguous '+key)

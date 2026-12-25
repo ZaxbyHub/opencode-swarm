@@ -1,0 +1,139 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { safeRmRecursive } from '../../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../../helpers/tmpdir';
+import {
+	loadCiJobs,
+	runStepScript,
+	type StepRun,
+	stepNamed,
+} from '../../../helpers/workflow-step';
+
+/*
+ * detect-paths selects the unit matrix of a pull request. A diff that cannot
+ * be read must select the full matrix: before this pin a failed `git diff`
+ * and a diff with no platform path gave the same answer, the Ubuntu-only one.
+ */
+
+const SCRIPT =
+	stepNamed(
+		loadCiJobs()['detect-paths'],
+		'Detect platform-sensitive path changes',
+	).run ?? '';
+
+const roots: string[] = [];
+afterEach(() => {
+	for (const root of roots.splice(0)) safeRmRecursive(root);
+});
+
+function git(cwd: string, ...args: string[]): string {
+	const result = spawnSync('git', args, {
+		cwd,
+		encoding: 'utf8',
+		stdio: ['ignore', 'pipe', 'pipe'],
+		timeout: 30_000,
+		env: {
+			...process.env,
+			GIT_AUTHOR_NAME: 'Dev',
+			GIT_AUTHOR_EMAIL: 'dev@example.com',
+			GIT_COMMITTER_NAME: 'Dev',
+			GIT_COMMITTER_EMAIL: 'dev@example.com',
+			GIT_CONFIG_NOSYSTEM: '1',
+		},
+	});
+	if (result.status !== 0) {
+		throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+	}
+	return result.stdout.trim();
+}
+
+function commitFile(repo: string, file: string): string {
+	const target = path.join(repo, file);
+	fs.mkdirSync(path.dirname(target), { recursive: true });
+	fs.writeFileSync(target, `${file}\n`);
+	git(repo, 'add', '-A');
+	git(repo, '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', file);
+	return git(repo, 'rev-parse', 'HEAD');
+}
+
+interface Fixture {
+	root: string;
+	repo: string;
+	base: string;
+	head: string;
+}
+
+function repoWithChange(file: string): Fixture {
+	const root = canonicalMkdtemp('detect-paths-');
+	roots.push(root);
+	const repo = path.join(root, 'repo');
+	fs.mkdirSync(repo);
+	git(repo, 'init', '-q', '-b', 'main');
+	const base = commitFile(repo, 'README.md');
+	return { root, repo, base, head: commitFile(repo, file) };
+}
+
+function detect(
+	fixture: Fixture,
+	overrides: { event?: string; base?: string; head?: string } = {},
+	script = SCRIPT,
+): StepRun {
+	return runStepScript(script, {
+		cwd: fixture.repo,
+		scratch: fixture.root,
+		env: {
+			EVENT: overrides.event ?? 'pull_request',
+			BASE_SHA: overrides.base ?? fixture.base,
+			HEAD_SHA: overrides.head ?? fixture.head,
+		},
+	});
+}
+
+describe('detect-paths fails toward the full matrix', () => {
+	test('an unreadable base commit selects the full matrix and says so', () => {
+		const fixture = repoWithChange('docs/note.md');
+		for (const base of ['0123456789012345678901234567890123456789', '']) {
+			const run = detect(fixture, { base });
+			expect(run.status).toBe(0);
+			expect(run.outputs).toEqual(['touches-platform-paths=true']);
+			expect(run.stdout).toContain('::warning::');
+			expect(run.stderr).toContain('fatal:');
+		}
+	});
+
+	test('a search that errors selects the full matrix', () => {
+		const run = detect(
+			repoWithChange('docs/note.md'),
+			{},
+			`grep() { return 2; }\n${SCRIPT}`,
+		);
+		expect(run.status).toBe(0);
+		expect(run.outputs).toEqual(['touches-platform-paths=true']);
+		expect(run.stdout).toContain('::warning::');
+	});
+
+	test('a readable diff with no platform path stays on Ubuntu only', () => {
+		const run = detect(repoWithChange('docs/note.md'));
+		expect(run.status).toBe(0);
+		expect(run.outputs).toEqual(['touches-platform-paths=false']);
+		expect(run.stdout).not.toContain('::warning::');
+	});
+
+	test('a readable diff with a platform path selects the full matrix', () => {
+		const run = detect(repoWithChange('src/worktree/merge.ts'));
+		expect(run.status).toBe(0);
+		expect(run.outputs).toEqual(['touches-platform-paths=true']);
+		expect(run.stdout).not.toContain('::warning::');
+	});
+
+	test('other events make no claim about a pull request', () => {
+		const fixture = repoWithChange('src/worktree/merge.ts');
+		for (const event of ['merge_group', 'workflow_dispatch']) {
+			const run = detect(fixture, { event, base: '', head: '' });
+			expect(run.status).toBe(0);
+			expect(run.outputs).toEqual(['touches-platform-paths=false']);
+		}
+	});
+});
