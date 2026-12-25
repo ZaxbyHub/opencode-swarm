@@ -7,7 +7,7 @@
  *
  * Each write is held on a gate, so no assertion depends on timing.
  */
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -19,6 +19,7 @@ import {
 	createKnowledgeInjectorHook,
 	drainKnowledgeInjectionWrites,
 	injectForDelegate,
+	trackInjectionWrite,
 } from '../../../src/hooks/knowledge-injector';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader';
 import type { MessageWithParts } from '../../../src/hooks/knowledge-types';
@@ -37,6 +38,7 @@ const original = { ..._internals };
 
 let dir: string;
 let openGate: () => void;
+let releaseHung = () => {};
 let started: string[];
 let writes: Promise<void>[];
 
@@ -93,6 +95,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	openGate();
+	releaseHung();
 	await drainKnowledgeInjectionWrites(dir);
 	Object.assign(_internals, original);
 	resetSwarmState();
@@ -139,23 +142,40 @@ describe('knowledge injector bookkeeping writes', () => {
 		['architect', injectAsArchitect],
 		['delegate', injectAsDelegate],
 	] as const) {
-		test(`${surface}: the injection returns first and the drain waits for all three writes`, async () => {
-			// Completes only because the hook does not await the held writes.
-			await inject();
-			expect([...started].sort()).toEqual([...WRITES].sort());
-			expect(existsSync(shownFile())).toBe(false);
+		// One held write per test: several held together would hide that one of
+		// them is not tracked.
+		for (const name of WRITES) {
+			test(`${surface}: the injection returns first and the drain waits for ${name}`, async () => {
+				for (const other of WRITES) {
+					if (other !== name) _internals[other] = async () => {};
+				}
+				// Completes only because the hook does not await the held write.
+				await inject();
+				expect(started).toEqual([name]);
+				let finished = false;
+				void writes[0].then(() => {
+					finished = true;
+				});
 
-			const drained = drainKnowledgeInjectionWrites(dir);
-			expect(await isSettled(drained)).toBe(false);
-			openGate();
-			await drained;
-
-			expect(JSON.parse(readFileSync(shownFile(), 'utf-8'))).toEqual({
-				'Phase 1': ['K-drain'],
+				const drained = drainKnowledgeInjectionWrites(dir);
+				expect(await isSettled(drained)).toBe(false);
+				openGate();
+				await drained;
+				expect(finished).toBe(true);
 			});
-			expect(existsSync(`${path.join(dir, '.swarm')}.lock`)).toBe(false);
-		});
+		}
 	}
+
+	test('after the drain the shown record exists and the store lock is free', async () => {
+		await injectAsArchitect();
+		expect(existsSync(shownFile())).toBe(false);
+		openGate();
+		await drainKnowledgeInjectionWrites(dir);
+		expect(JSON.parse(readFileSync(shownFile(), 'utf-8'))).toEqual({
+			'Phase 1': ['K-drain'],
+		});
+		expect(existsSync(`${path.join(dir, '.swarm')}.lock`)).toBe(false);
+	});
 
 	test('a project folder removed after the drain is not re-created', async () => {
 		await injectAsArchitect();
@@ -230,5 +250,44 @@ describe('knowledge injector bookkeeping writes', () => {
 		expect((await readKnowledgeEvents(dir)).map((e) => e.type)).toEqual([
 			'injection_skip',
 		]);
+	});
+
+	test('the cap drops the oldest write of the same project only, and says so once', async () => {
+		const other = path.join(dir, 'other');
+		const hung = new Promise<void>((resolve) => {
+			releaseHung = resolve;
+		});
+		const gate = new Promise<void>((resolve) => {
+			openGate = resolve;
+		});
+		trackInjectionWrite(other, gate);
+		trackInjectionWrite(dir, hung);
+		for (let i = 0; i < 511; i++) trackInjectionWrite(dir, gate);
+
+		const debug = process.env.OPENCODE_SWARM_DEBUG;
+		process.env.OPENCODE_SWARM_DEBUG = '1';
+		const warned = spyOn(console, 'warn').mockImplementation(() => {});
+		try {
+			// 512 are tracked. The next one drops `hung`, the one after a gated one.
+			trackInjectionWrite(dir, gate);
+			trackInjectionWrite(dir, gate);
+			const drops = warned.mock.calls.filter((call) =>
+				String(call[0]).includes('no longer waited for'),
+			);
+			expect(drops).toHaveLength(1);
+		} finally {
+			warned.mockRestore();
+			if (debug === undefined) delete process.env.OPENCODE_SWARM_DEBUG;
+			else process.env.OPENCODE_SWARM_DEBUG = debug;
+		}
+
+		const drained = drainKnowledgeInjectionWrites(dir);
+		const otherDrained = drainKnowledgeInjectionWrites(other);
+		expect(await isSettled(drained)).toBe(false);
+		expect(await isSettled(otherDrained)).toBe(false);
+		openGate();
+		// Settles only because `hung` was dropped.
+		expect(await isSettled(drained)).toBe(true);
+		await otherDrained;
 	});
 });

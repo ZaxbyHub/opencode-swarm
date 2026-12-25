@@ -95,9 +95,13 @@ import {
 const INJECTION_SENTINEL = `${String.fromCharCode(0x200c)}[[KNOWLEDGE-INJECTED]]`;
 const defaultSearchKnowledge = searchKnowledge;
 
-/** Guards against writes that never settle; an evicted one still runs. */
+/** Per project. Guards against writes that never settle; a dropped one still runs. */
 const MAX_PENDING_INJECTION_WRITES = 512;
-const pendingInjectionWrites = new Set<{ root: string; done: Promise<void> }>();
+/** Keyed by resolved project root; a root leaves the map with its last write. */
+const pendingInjectionWrites = new Map<
+	string,
+	{ writes: Set<Promise<void>>; dropLogged: boolean }
+>();
 
 /**
  * Run bookkeeping that must neither delay nor fail an injection, but whose
@@ -109,33 +113,44 @@ export function trackInjectionWrite(
 	directory: string,
 	write: Promise<unknown>,
 ): void {
+	const root = path.resolve(directory);
+	const pending = pendingInjectionWrites.get(root) ?? {
+		writes: new Set<Promise<void>>(),
+		dropLogged: false,
+	};
+	pendingInjectionWrites.set(root, pending);
 	const settle = () => {
-		pendingInjectionWrites.delete(entry);
+		pending.writes.delete(done);
+		if (
+			pending.writes.size === 0 &&
+			pendingInjectionWrites.get(root) === pending
+		) {
+			pendingInjectionWrites.delete(root);
+		}
 	};
-	const entry = {
-		root: path.resolve(directory),
-		done: write.then(settle, settle),
-	};
-	pendingInjectionWrites.add(entry);
-	if (pendingInjectionWrites.size > MAX_PENDING_INJECTION_WRITES) {
-		const [oldest] = pendingInjectionWrites;
-		pendingInjectionWrites.delete(oldest);
+	const done: Promise<void> = write.then(settle, settle);
+	pending.writes.add(done);
+	if (pending.writes.size > MAX_PENDING_INJECTION_WRITES) {
+		const [oldest] = pending.writes;
+		pending.writes.delete(oldest);
+		if (!pending.dropLogged) {
+			pending.dropLogged = true;
+			warn(
+				`[knowledge-injector] more than ${MAX_PENDING_INJECTION_WRITES} bookkeeping writes are running; the oldest are no longer waited for`,
+			);
+		}
 	}
 }
 
 /**
- * Resolve once no injection bookkeeping is running for `directory`. Never
- * rejects. Has no deadline of its own: a teardown caller must bound it.
+ * Resolve once the injection bookkeeping now running for `directory` has
+ * settled. Never rejects. Has no deadline: a teardown caller must bound it.
  */
 export async function drainKnowledgeInjectionWrites(
 	directory: string,
 ): Promise<void> {
-	const root = path.resolve(directory);
-	for (;;) {
-		const running = [...pendingInjectionWrites].filter((w) => w.root === root);
-		if (running.length === 0) return;
-		await Promise.all(running.map((w) => w.done));
-	}
+	const pending = pendingInjectionWrites.get(path.resolve(directory));
+	if (pending) await Promise.all(pending.writes);
 }
 
 /**

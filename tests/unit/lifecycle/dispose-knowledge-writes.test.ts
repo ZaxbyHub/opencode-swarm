@@ -1,13 +1,19 @@
 /** dispose() must not strand the knowledge bookkeeping of the last chat turn. */
-import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { failScheduledBundledSkillsSync } from '../../../src/config/bundled-skills';
+import { getProjectDb } from '../../../src/db/project-db';
 import {
 	drainKnowledgeInjectionWrites,
 	_internals as injectorInternals,
+	trackInjectionWrite,
 } from '../../../src/hooks/knowledge-injector';
 import { overrideIndexInternalsForTest } from '../../../src/index';
+import {
+	ensureSnapshotCoordinationReady,
+	getSnapshotCoordinationStatus,
+} from '../../../src/session/snapshot-coordination-init';
 import { resetSwarmState } from '../../../src/state';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 import {
@@ -113,4 +119,72 @@ test('dispose waits for the bookkeeping that the registered chat hook started', 
 		? Object.values(JSON.parse(readFileSync(shown, 'utf-8'))).flat()
 		: [];
 	expect(recorded).toEqual([LESSON_ID]);
+});
+
+test('a new instance of the project can start while dispose still waits', async () => {
+	const config = { quiet: true, knowledge: { enabled: true } };
+	const first = await bootSwarmPluginHost(directory, config);
+	await ensureSnapshotCoordinationReady(directory);
+	const held = new Promise<void>((resolve) => {
+		openGate = resolve;
+	});
+	trackInjectionWrite(directory, held);
+
+	let disposed = false;
+	const disposing = first.hooks.dispose().then(() => {
+		disposed = true;
+	});
+	// Give the durable close its event-loop turns; the held write needs none.
+	for (let turn = 0; turn < 50; turn++) {
+		if (getSnapshotCoordinationStatus(directory).state === 'idle') break;
+		await new Promise<void>((resolve) => setImmediate(resolve));
+	}
+
+	const second = await bootSwarmPluginHost(directory, config);
+	// Rejects with "closing for reset-session" while the old guard is installed.
+	await ensureSnapshotCoordinationReady(directory);
+	const db = getProjectDb(directory);
+	expect(disposed).toBe(false);
+
+	openGate();
+	await disposing;
+	// The old instance must not close the database of the new one.
+	expect(db.query('SELECT 1 AS one').get()).toEqual({ one: 1 });
+	expect(getSnapshotCoordinationStatus(directory).state).toBe('succeeded');
+	await second.hooks.dispose();
+});
+
+test('dispose gives up on a write that never settles after 2 s, and only once', async () => {
+	const host = await bootSwarmPluginHost(directory, { quiet: true });
+	const held = new Promise<void>((resolve) => {
+		openGate = resolve;
+	});
+	trackInjectionWrite(directory, held);
+
+	// Fire the 2 s deadline at once, so the test does not wait for it.
+	const realSetTimeout = globalThis.setTimeout;
+	let deadlines = 0;
+	const timers = spyOn(globalThis, 'setTimeout').mockImplementation(((
+		run: () => void,
+		ms?: number,
+	) => {
+		if (ms === 2_000) deadlines++;
+		return realSetTimeout(run, ms === 2_000 ? 0 : ms);
+	}) as typeof setTimeout);
+	try {
+		// The guard timer only fires when dispose has no deadline of its own.
+		let guardTimer: ReturnType<typeof setTimeout> | undefined;
+		const guard = new Promise<string>((resolve) => {
+			guardTimer = realSetTimeout(() => resolve('still waiting'), 5_000);
+		});
+		const disposed = host.hooks.dispose().then(() => 'disposed');
+		const outcome = await Promise.race([disposed, guard]);
+		clearTimeout(guardTimer);
+		expect(outcome).toBe('disposed');
+		expect(deadlines).toBe(1);
+		await host.hooks.dispose();
+		expect(deadlines).toBe(1);
+	} finally {
+		timers.mockRestore();
+	}
 });
