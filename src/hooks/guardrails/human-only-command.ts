@@ -23,12 +23,14 @@ import {
 	commandBaseName,
 	countLeadingAssignments,
 	expandBraces,
+	expandWords,
 	globYields,
 	MAX_BRACE_WORDS,
 	peelStatement,
 	type ShellWord,
 	splitShellWords,
 	statementWords,
+	unquotedParts,
 } from './command-carriers';
 import {
 	dcCollectSegmentOccurrences,
@@ -36,9 +38,22 @@ import {
 	dcUnwrapWrappers,
 } from './destructive-command';
 import { stripBashRedirects } from './shell-redirect-strip';
+import {
+	ifsCharacters,
+	namesChangedByBuiltin,
+	namesSetByBuiltins,
+	readableVariables,
+	withoutHarmlessIfs,
+} from './shell-variables';
 
 const MAX_CARRIER_DEPTH = 4;
 const MAX_RUNNER_OPTIONS = 64; // keeps the scan of every later word linear
+/**
+ * How much text the assigned values and the payloads of carriers may add to
+ * the reading, over all statements of a command together. Above it, a command
+ * that names the CLI is refused, and any other is read only as it is written.
+ */
+const MAX_ADDED_TEXT = 300_000;
 
 // ---------------------------------------------------------------------------
 // Findings
@@ -210,14 +225,31 @@ function namedByPattern(variants: readonly string[]): HumanOnlyFinding | null {
  * bunxyopencode-swarmyrun; do $c acknowledge-spec-drift; done` runs `bunx
  * opencode-swarm run acknowledge-spec-drift` when `IFS` is `y`. A command
  * that lacks any of the three cannot reach a human-only command that way.
+ *
+ * With `splitAt`, the characters of a known `IFS`, the command name must be a
+ * whole word between them: `config.json` holds no `config` then.
  */
-function humanOnlyReachable(texts: readonly string[]): boolean {
+function humanOnlyReachable(
+	texts: readonly string[],
+	splitAt: string | null = null,
+): boolean {
+	const separators = splitAt?.toLowerCase();
+	const ends = (c: string | undefined) =>
+		c === undefined || separators?.includes(c) || /[^\w./-]/.test(c);
+	const holds = (text: string, name: string) => {
+		if (separators === undefined) return text.includes(name);
+		for (let at = text.indexOf(name); at !== -1; ) {
+			if (ends(text[at - 1]) && ends(text[at + name.length])) return true;
+			at = text.indexOf(name, at + 1);
+		}
+		return false;
+	};
 	return texts.some((text) => {
 		if (!SWARM_CLI_NAMED.test(text)) return false;
 		const lower = text.toLowerCase();
 		return (
 			lower.includes('run') &&
-			getCommandNames().firsts.some((name) => lower.includes(name))
+			getCommandNames().firsts.some((name) => holds(lower, name))
 		);
 	});
 }
@@ -255,6 +287,17 @@ function peelProbe(text: string): string {
 }
 
 const dequote = (text: string): string => text.replace(/["']/g, '');
+
+/** Whether a value is a plain word that is no part of a human-only command. */
+function isHarmlessValue(value: string): boolean {
+	const { firsts, seconds } = getCommandNames();
+	const names = [...firsts, ...[...seconds.values()].flat()];
+	return (
+		value === '' ||
+		(/^[\w.-]+$/.test(value) &&
+			!names.some((name) => name.includes(value.toLowerCase())))
+	);
+}
 
 /**
  * The words that decide the human-only check (PR #4160 round 10). Each fails
@@ -357,9 +400,6 @@ function dropUnquotedBackslashes(text: string): string {
 /** `raw` with its literal parts removed: single-quoted text and escapes. */
 const withoutLiterals = (raw: string): string =>
 	raw.replace(/\\[\s\S]|'[^']*'/g, '_');
-/** `raw` with all quoted text removed. */
-const unquotedParts = (raw: string): string =>
-	raw.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, '_');
 
 const hasPattern = (raw: string): boolean => /[*?[{]/.test(unquotedParts(raw));
 
@@ -586,13 +626,27 @@ function startsSwarmCli(text: string, depth = 0): boolean {
 // The mark and the override in agent commands
 // ---------------------------------------------------------------------------
 
-const MARKS = [AGENT_SHELL_ENV, HOST_SESSION_ENV];
-const GUARDED = [HUMAN_ONLY_OVERRIDE_ENV, ...MARKS];
+const GUARDED = [HUMAN_ONLY_OVERRIDE_ENV, AGENT_SHELL_ENV, HOST_SESSION_ENV];
 const GUARDED_NAMED = new RegExp(GUARDED.join('|'), 'i');
 
 // Windows reads environment names without case.
-const guardedName = (name: string, names = GUARDED): string | null =>
-	names.find((n) => n.toLowerCase() === name.toLowerCase()) ?? null;
+const guardedName = (name: string): string | null =>
+	GUARDED.find((n) => n.toLowerCase() === name.toLowerCase()) ?? null;
+
+/** The guarded variable that a word of a builtin names, or can yield. */
+function guardedWord({ word, raw }: ShellWord): string | null {
+	const prefix = /^\$\{!(\w+)[*@]\}$/.exec(word)?.[1]?.toLowerCase();
+	if (prefix !== undefined) {
+		return GUARDED.find((n) => n.toLowerCase().startsWith(prefix)) ?? null;
+	}
+	const literal = guardedName(word.replace(/\[.*$/, ''));
+	if (literal !== null || !hasPattern(raw)) return literal;
+	const lower = expandBraces(word.toLowerCase(), MAX_BRACE_WORDS) ?? [];
+	return (
+		GUARDED.find((n) => lower.some((w) => globYields(w, n.toLowerCase()))) ??
+		null
+	);
+}
 
 /** The guarded variable that `NAME=value` assigns. */
 function assignedIn(word: string): string | null {
@@ -612,10 +666,13 @@ function firstOf<T>(
 }
 
 const ASSIGNING_BUILTIN = /^(?:export|declare|typeset|readonly|local|set)$/;
-/** `Set-Item`, `Remove-Item` and their aliases. */
-const ITEM_CMDLET = /^(?:set-item|si|remove-item|ri|rm|del|erase|rd|rmdir)$/;
+/** The cmdlets that change an item (`Env:NAME`), and their aliases. */
+const ITEM_CMDLET =
+	/^(?:(?:set|new|clear|remove|move|rename|copy)-item|(?:set|clear)-content|si|ni|cli|ri|rm|del|erase|rd|rmdir|mi|mv|move|rni|ren|cpi|cp|copy|sc|clc)$/;
+/** `Env:NAME`, also after `-Path:`, in a comma list and with its provider. */
+const ENV_ITEM = /(?:(?:^|[,:])env:|environment::)[\\/]?([^,]+)/gi;
 const POWERSHELL_CHANGE =
-	/^\$\{?env:(\w+)\}?\s*\+?=(?!=)|^(?:\[void\]\s*)?\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']?(\w+)/i;
+	/^\$\{?env:(\w+)\}?\s*(?:\+|\?\?)?=(?!=)|^(?:\[void\]\s*|\$\w+\s*=\s*)?\[(?:System\.)?Environment\]::SetEnvironmentVariable\(\s*["']?(\w+)/i;
 
 /** The options and assignments of `env`, `sudo` and `cross-env`. */
 function changedByLauncher(name: string, words: ShellWord[]): string | null {
@@ -623,14 +680,23 @@ function changedByLauncher(name: string, words: ShellWord[]): string | null {
 		const { word } = words[i] as ShellWord;
 		const isOption = word.startsWith('-');
 		if (name === 'env' && isOption) {
-			const unset = /^(?:-[0iv]*u|--unset(?:=|$))(.*)$/.exec(word);
+			// GNU takes a short form of a long option.
+			const unset =
+				/^(?:-[0iv]*u|--u(?:n(?:s(?:e(?:t)?)?)?)?(?:=|$))(.*)$/.exec(word);
 			if (unset !== null) {
-				const removed = guardedName(
-					unset[1] || (words[++i]?.word ?? ''),
-					MARKS,
-				);
+				const glued = unset[1] as string;
+				const value = glued === '' ? words[++i] : { word: glued, raw: glued };
+				const removed = value === undefined ? null : guardedWord(value);
 				if (removed !== null) return removed;
 			} else if (/^(?:-C|--chdir)$/.test(word)) i++;
+			const script = /^(?:-[0iv]*S|--split-string(?:=|$))(.*)$/s.exec(word);
+			if (script !== null) {
+				const value = script[1] || (words[i + 1]?.word ?? '');
+				return changedByLauncher(name, [
+					words[0] as ShellWord,
+					...statementWords(value),
+				]);
+			}
 			continue;
 		}
 		const assigned = assignedIn(word);
@@ -642,13 +708,13 @@ function changedByLauncher(name: string, words: ShellWord[]): string | null {
 	return null;
 }
 
-/** The guarded variable that the statement assigns, or a mark that it unsets. */
-function changedVariable(text: string): string | null {
+/** The guarded variable that the statement `text` of `words` changes. */
+function changedVariable(text: string, words: ShellWord[]): string | null {
 	const powershell = POWERSHELL_CHANGE.exec(text);
 	if (powershell !== null) {
 		return guardedName((powershell[1] ?? powershell[2]) as string);
 	}
-	return changedByWords(statementWords(text));
+	return changedByWords(words);
 }
 
 function changedByWords(words: ShellWord[]): string | null {
@@ -658,24 +724,21 @@ function changedByWords(words: ShellWord[]): string | null {
 	const call = words.slice(count);
 	const args = call.slice(1).map((w) => w.word);
 	const name = programName(call[0]?.word ?? '');
-	if (name === 'unset' || (name === 'export' && args[0] === '-n')) {
-		return firstOf(args, (arg) => guardedName(arg, MARKS));
-	}
-	if (
-		/^(?:declare|typeset|local)$/.test(name) &&
-		args.some((arg) => /^\+[A-Za-z]*x/.test(arg))
-	) {
-		// `+x` removes the export attribute, like `export -n`.
-		const hidden = firstOf(args, (arg) => guardedName(arg, MARKS));
-		if (hidden !== null) return hidden;
-	}
+	const changed = firstOf(
+		namesChangedByBuiltin(name, call.slice(1)),
+		guardedWord,
+	);
+	if (changed !== null) return changed;
 	if (ASSIGNING_BUILTIN.test(name)) return firstOf(args, assignedIn);
 	if (name === 'setx') return guardedName(args[0] ?? '');
 	if (ITEM_CMDLET.test(name)) {
-		const names = name.startsWith('s') ? GUARDED : MARKS;
-		return firstOf(args, (arg) =>
-			guardedName(/^env:[\\/]?(.*)$/i.exec(arg)?.[1] ?? '', names),
-		);
+		return firstOf(args, (arg) => {
+			const items = arg.matchAll(ENV_ITEM);
+			return firstOf(
+				[...items].map((m) => m[1] as string),
+				(item) => guardedWord({ word: item, raw: item }),
+			);
+		});
 	}
 	if (/^(?:env|sudo|cross-env|cross-env-shell)$/.test(name)) {
 		return changedByLauncher(name, call);
@@ -689,14 +752,15 @@ function changedByWords(words: ShellWord[]): string | null {
 	return null;
 }
 
-/** `env -i`, `env -` and `env --ignore-environment` before a swarm CLI call. */
-function clearsEnvironment(text: string): boolean {
-	const words = peelStatement(text);
-	if (programName(words[0]?.word ?? '') !== 'env') return false;
+/** `env -i`, `env -`, `env --ignore-environment` or `exec -c` before a CLI call. */
+function clearsEnvironment(words: ShellWord[]): boolean {
+	const name = programName(words[0]?.word ?? '');
+	if (name !== 'env' && name !== 'exec') return false;
+	const clears = name === 'env' ? /^-(?:[0v]*i.*|-i[a-z-]*)?$/ : /^-[a-z]*c/;
 	let isCleared = false;
 	for (let i = 1; words[i]?.word.startsWith('-'); i++) {
 		const { word } = words[i] as ShellWord;
-		isCleared ||= /^-(?:[0v]*i.*|-ignore-environment)?$/.test(word);
+		isCleared ||= clears.test(word);
 		if (/^(?:-u|-C|--unset|--chdir)$/.test(word)) i++;
 	}
 	return (
@@ -712,14 +776,13 @@ function clearsEnvironment(text: string): boolean {
 // ---------------------------------------------------------------------------
 
 /** The values that a statement stores for a later command to run. */
-function storedValues(text: string): string[] {
+function storedValues(text: string, words: ShellWord[]): string[] {
 	const powershell = /^\$\{?env:\w+\}?\s*=\s*(\S[\s\S]*)$/i.exec(text)?.[1];
 	if (powershell !== undefined) {
 		return splitShellWords(powershell)
 			.slice(0, 1)
 			.map((w) => w.word);
 	}
-	const words = statementWords(text);
 	const count = countLeadingAssignments(words);
 	const assignedValue = ({ word }: ShellWord) =>
 		word.slice(word.indexOf('=') + 1);
@@ -739,13 +802,19 @@ function storedValues(text: string): string[] {
 	return values;
 }
 
-/** `IFS=`, but not with an empty value: an empty `IFS` splits nothing. */
-const IFS_ASSIGNED =
-	/(?:^|[^\w$])IFS(?:\+=|=(?!(?:""|'')?(?:[ \t\n;&|)]|$)))|\bprintf\s+-v\s+["']?(?:IFS\b|\$)/;
+/** The words of each statement, also of scripts in quotes, `depth` deep. */
+function statementsWithin(command: string, depth: number): ShellWord[][] {
+	const statements = dcSplitSegments(command).map(statementWords);
+	if (depth === 0) return statements;
+	const scripts = statements.flat().filter(({ word }) => /\S\s+\S/.test(word));
+	return [
+		...statements,
+		...scripts.flatMap(({ word }) => statementsWithin(word, depth - 1)),
+	];
+}
 
-/** Whether the command assigns `IFS`, or a variable whose name is computed. */
-function canAssignIfs(command: string): boolean {
-	if (IFS_ASSIGNED.test(command)) return true;
+/** Whether the command assigns a variable whose name it computes. */
+function assignsComputedName(command: string): boolean {
 	if (!command.includes('$')) return false;
 	return dcSplitSegments(command).some((statement) => {
 		const [head, ...args] = peelStatement(statement);
@@ -754,6 +823,17 @@ function canAssignIfs(command: string): boolean {
 			args.some(({ word }) => /^[^=]*\$/.test(word) && word.includes('='))
 		);
 	});
+}
+
+/** Whether bash can split a value into a human-only call at an `IFS` set here. */
+function canIfsSplit(texts: readonly string[], isReachable: boolean): boolean {
+	const changes = texts
+		.map((text) => (assignsComputedName(text) ? null : ifsCharacters(text)))
+		.filter((characters) => characters !== undefined);
+	if (changes.length === 0) return false;
+	return changes.includes(null)
+		? isReachable || humanOnlyReachable(texts)
+		: humanOnlyReachable(texts, changes.join(''));
 }
 
 // ---------------------------------------------------------------------------
@@ -787,11 +867,21 @@ export function createHumanOnlyScanner(
 	return new Scanner(input);
 }
 
+/** `$NAME`, `${NAME}`, and the start of `${NAME...`. */
+const ANY_REFERENCE = /\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g;
+/** Only the forms that yield the value of the variable itself. */
+const PLAIN_REFERENCE = /\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g;
+
 class Scanner implements HumanOnlyScanner {
 	private readonly variables = new Map<string, string>();
 	private readonly isReachable: boolean;
 	private readonly canIfsSplit: boolean;
+	/** Whether the command can name the CLI, also in parts (`$p-swarm`). */
+	private readonly namesCli: boolean;
 	private readonly isCmd: boolean;
+	/** Whether `$NAME` yields the value that the harvest holds. */
+	private readonly isReadable: (name: string) => boolean;
+	private addedText = 0;
 	/** Statements already read by the word rules, with what was known then. */
 	private readonly read = new Set<string>();
 	private variablesVersion = 0;
@@ -807,10 +897,23 @@ class Scanner implements HumanOnlyScanner {
 		// can be whole only in the plain text (`c=ack"now"ledge-…`). The raw text
 		// is read for `IFS=` too: the normalized one has lost its backticks, and
 		// `IFS=\` cmd\`` would look empty there.
-		const plain = rawCommand.replace(/\\\r?\n/g, '').replace(/["'\\]/g, '');
+		const texts = [command, rawCommand].map(withoutHarmlessIfs);
+		const plain = (texts[1] as string)
+			.replace(/\\\r?\n/g, '')
+			.replace(/["'\\]/g, '');
+		const setByBuiltins = namesSetByBuiltins(statementsWithin(rawCommand, 2));
 		this.canIfsSplit =
-			(this.isReachable || humanOnlyReachable([plain])) &&
-			[command, rawCommand, plain].some(canAssignIfs);
+			canIfsSplit([...texts, plain], this.isReachable) ||
+			// The value is not known then.
+			(setByBuiltins?.has('IFS') === true && this.isReachable);
+		const unescaped = plain.replace(/\^/g, '');
+		this.namesCli =
+			SWARM_CLI_NAMED.test(unescaped) || /opencode|swarm/i.test(unescaped);
+		this.isReadable = readableVariables(
+			rawCommand,
+			setByBuiltins,
+			isHarmlessValue,
+		);
 		this.isCmd =
 			topLevelCmd || /(?:^|[^\w.-])cmd(?:\.exe)?["']?\s+\//i.test(command);
 	}
@@ -828,7 +931,7 @@ class Scanner implements HumanOnlyScanner {
 	}
 
 	check(segment: string): HumanOnlyFinding | null {
-		return this.checkStatement(segment, 0, null);
+		return this.checkStatement(segment, 0, null, true);
 	}
 
 	checkWholeCommand(checked: ReadonlySet<string>): HumanOnlyFinding | null {
@@ -841,7 +944,7 @@ class Scanner implements HumanOnlyScanner {
 		// each substitution body, so this only adds statements; its depth bound
 		// is not a verdict (the first collection's bound already applied).
 		const { command, rawCommand } = this.input;
-		const stripped = this.checkStripped(command, rawCommand, checked);
+		const stripped = this.checkStripped(command, rawCommand, checked, true);
 		return (
 			stripped ??
 			this.checkJoinedLines(command, rawCommand) ??
@@ -857,6 +960,7 @@ class Scanner implements HumanOnlyScanner {
 		command: string,
 		rawCommand: string,
 		checked: ReadonlySet<string>,
+		isUnlimited: boolean,
 	): HumanOnlyFinding | null {
 		const stripped = stripBashRedirects(command);
 		if (stripped === command) return null;
@@ -864,7 +968,9 @@ class Scanner implements HumanOnlyScanner {
 			stripped,
 			stripBashRedirects(rawCommand),
 		)) {
-			const found = checked.has(segment) ? null : this.check(segment);
+			const found = checked.has(segment)
+				? null
+				: this.checkStatement(segment, 0, null, isUnlimited);
 			if (found !== null) return found;
 		}
 		return null;
@@ -884,10 +990,10 @@ class Scanner implements HumanOnlyScanner {
 		if (joined === command) return null;
 		for (const segment of this.collect(joined, join(rawCommand))) {
 			this.harvest(segment);
-			const found = this.check(segment);
+			const found = this.checkStatement(segment, 0, null, false);
 			if (found !== null) return found;
 		}
-		return this.checkStripped(joined, join(rawCommand), new Set());
+		return this.checkStripped(joined, join(rawCommand), new Set(), false);
 	}
 
 	/**
@@ -897,7 +1003,11 @@ class Scanner implements HumanOnlyScanner {
 	 */
 	private checkBackticks(rawCommand: string): HumanOnlyFinding | null {
 		if (!rawCommand.includes('`')) return null;
-		const text = this.resolve(rawCommand.replace(/`\r?\n/g, ' '));
+		const text = this.resolveWithin(
+			rawCommand.replace(/`\r?\n/g, ' '),
+			ANY_REFERENCE,
+		);
+		if (text === null) return this.aboveLimit();
 		for (const statement of dcSplitSegments(text)) {
 			if (!statement.includes('`')) continue;
 			const found = this.checkCall(peelStatement(statement), null);
@@ -921,44 +1031,81 @@ class Scanner implements HumanOnlyScanner {
 	private resolve(text: string): string {
 		if (this.variables.size === 0) return text;
 		return text.replace(
-			/\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?/g,
+			ANY_REFERENCE,
 			(full: string, name: string) => this.variables.get(name) ?? full,
 		);
 	}
 
-	/** One statement: `depth` carriers run it, and `feed` is what they add. */
+	/**
+	 * The same for a reading that adds refusals to those of `resolve`: null when
+	 * the values add more than MAX_ADDED_TEXT to all such readings together.
+	 */
+	private resolveWithin(
+		text: string,
+		reference: RegExp,
+		canRead: (name: string) => boolean = () => true,
+	): string | null {
+		if (this.variables.size === 0) return text;
+		let out = '';
+		let copied = 0;
+		for (const m of text.matchAll(reference)) {
+			const name = (m[1] ?? m[2]) as string;
+			const value = this.variables.get(name);
+			if (value === undefined || !canRead(name)) continue;
+			this.addedText += value.length;
+			if (this.addedText > MAX_ADDED_TEXT) return null;
+			out += text.slice(copied, m.index) + value;
+			copied = m.index + m[0].length;
+		}
+		return out + text.slice(copied);
+	}
+
+	/** What a reading that is too long says: it can hold any call. */
+	private aboveLimit(): HumanOnlyFinding | null {
+		return this.namesCli ? UNRESOLVED : null;
+	}
+
+	/**
+	 * One statement: `depth` carriers run it, and `feed` is what they add. The
+	 * loose patterns read the text as it was written with every value resolved
+	 * when it `isUnlimited`; each other reading has the limit.
+	 */
 	private checkStatement(
 		statement: string,
 		depth: number,
 		feed: Feed | null,
+		isUnlimited: boolean,
 	): HumanOnlyFinding | null {
 		const key = `${this.variablesVersion}\0${depth}\0${JSON.stringify(feed)}\0${statement}`;
 		if (this.read.has(key)) return null;
 		this.read.add(key);
-		// The text as it was written; without its unquoted backslashes; and
-		// without cmd.exe carets.
-		const texts = [
-			...new Set([
-				statement,
-				dropUnquotedBackslashes(statement),
-				statement.replace(/\^/g, ''),
-			]),
-		];
-		// Each with its bash redirections removed as well (#4082 follow-up):
+		// Each text with its bash redirections removed as well (#4082 follow-up):
 		// `bunx opencode-swarm run 2>&1 acknowledge-spec-drift` runs the
 		// human-only command, but the patterns stop at the `&`.
-		const probes = [
-			...new Set(
-				texts.flatMap((t) => [peelProbe(t), peelProbe(stripBashRedirects(t))]),
-			),
+		const probesOf = (text: string) => [
+			peelProbe(text),
+			peelProbe(stripBashRedirects(text)),
 		];
+		const written = new Set(probesOf(statement));
+		// Without its unquoted backslashes, and without cmd.exe carets.
+		const others = [
+			dropUnquotedBackslashes(statement),
+			statement.replace(/\^/g, ''),
+		]
+			.filter((text) => text !== statement)
+			.flatMap(probesOf)
+			.filter((probe) => !written.has(probe));
 		return strongest([
-			() => this.checkPatterns(probes),
+			() => this.checkPatterns([...written], isUnlimited),
+			() => this.checkPatterns([...new Set(others)], false),
 			() => this.checkWords(statement, depth, feed),
 		]);
 	}
 
-	private checkPatterns(probes: string[]): HumanOnlyFinding | null {
+	private checkPatterns(
+		probes: string[],
+		isUnlimited: boolean,
+	): HumanOnlyFinding | null {
 		// A dequoted copy defeats quoting the subcommand; a $VAR-resolved copy
 		// defeats shell-variable indirection (issue #2033 + PR #2200 review).
 		// Every variant is matched independently: a partial match in one must
@@ -967,9 +1114,15 @@ class Scanner implements HumanOnlyScanner {
 			...new Set(texts.flatMap((text) => [text, dequote(text)])),
 		];
 		const written = withDequoted(probes);
-		const resolved = withDequoted(probes.map((probe) => this.resolve(probe)));
+		const values = probes.map((probe) =>
+			isUnlimited
+				? this.resolve(probe)
+				: this.resolveWithin(probe, ANY_REFERENCE),
+		);
+		const resolved = withDequoted(values.filter((text) => text !== null));
 		const named = namedByPattern([...written, ...resolved]);
 		if (named !== null) return named;
+		if (values.includes(null) && this.namesCli) return UNRESOLVED;
 		// Fail closed on indirection that is left after the variables are
 		// resolved. With `IFS` assigned here, bash can split a value anywhere. In
 		// a command that can reach a human-only call that way, a resolved value
@@ -1006,32 +1159,60 @@ class Scanner implements HumanOnlyScanner {
 	): HumanOnlyFinding | null {
 		// A variable that this command assigned is judged by its value: only the
 		// environment rule reads the written text too, for a name in a value.
-		const resolved = new Set(this.readings(this.resolve(statement)));
+		// `${NAME/x/y}`, and a variable that can hold another value, are read
+		// once with the value and once as they are written.
+		const values = [
+			this.resolveWithin(statement, ANY_REFERENCE),
+			this.resolveWithin(statement, PLAIN_REFERENCE, this.isReadable),
+		];
+		const isAbove = values.includes(null);
+		const texts = isAbove ? [statement] : (values as string[]);
+		const resolved = new Set([...new Set(texts)].flatMap(this.readings));
 		const written = this.readings(statement);
-		return strongest(
-			[...new Set([...written, ...resolved])]
+		return strongest([
+			...[...new Set([...written, ...resolved])]
 				.filter(canHoldFinding)
-				.flatMap((reading) => {
-					const text = reading.replace(/^[\s({]+/, '');
-					const environment = () => checkEnvironment(text);
-					if (!resolved.has(reading)) return [environment];
-					const words = peelStatement(text);
-					return [
-						() => this.checkStoredValues(text),
-						environment,
-						() => this.checkCall(words, feed),
-						() => this.checkCarrier(words, depth, feed),
-					];
-				}),
+				.map(
+					(reading) => () =>
+						this.checkReading(reading, resolved.has(reading), depth, feed),
+				),
+			() => (isAbove ? this.aboveLimit() : null),
+		]);
+	}
+
+	private checkReading(
+		reading: string,
+		isResolved: boolean,
+		depth: number,
+		feed: Feed | null,
+	): HumanOnlyFinding | null {
+		// `{a,b} x` starts with a word, `{ a; }` and `(a)` with a group.
+		const text = reading.replace(
+			/^(?:[\s(]|\{(?![^\s{}]{0,200}(?:,|\.\.)\S{0,200}\}))+/,
+			'',
+		);
+		const words = statementWords(text);
+		const expanded = expandWords(words);
+		return strongest(
+			(expanded === null ? [words] : [words, expanded]).flatMap((all) => {
+				const call = all.slice(countLeadingAssignments(all));
+				const environment = () => checkEnvironment(text, all, call);
+				if (!isResolved) return [environment];
+				return [
+					() => this.checkStoredValues(text, all),
+					environment,
+					() => this.checkCall(call, feed),
+					() => this.checkCarrier(call, depth, feed),
+				];
+			}),
 		);
 	}
 
 	/** With and without carets, and with and without redirections. */
 	private readings(statement: string): string[] {
-		return [statement, statement.replace(/\^/g, '')].flatMap((text) => [
-			text,
-			stripBashRedirects(text).trim(),
-		]);
+		return [...new Set([statement, statement.replace(/\^/g, '')])].flatMap(
+			(text) => [text, stripBashRedirects(text).trim()],
+		);
 	}
 
 	private checkCall(
@@ -1043,8 +1224,11 @@ class Scanner implements HumanOnlyScanner {
 	}
 
 	/** A stored value that is a human-only call, for `$C` or a later `eval`. */
-	private checkStoredValues(text: string): HumanOnlyFinding | null {
-		for (const value of storedValues(text)) {
+	private checkStoredValues(
+		text: string,
+		stored: ShellWord[],
+	): HumanOnlyFinding | null {
+		for (const value of storedValues(text, stored)) {
 			if (!canHoldFinding(value)) continue;
 			const named = namedByPattern([peelProbe(value)]);
 			if (named !== null) return named;
@@ -1100,6 +1284,9 @@ class Scanner implements HumanOnlyScanner {
 		depth: number,
 		feed: Feed | null,
 	): HumanOnlyFinding | null {
+		// A script in a script is read at each level, so depth costs more.
+		this.addedText += payload.length * depth;
+		if (this.addedText > MAX_ADDED_TEXT) return this.aboveLimit();
 		// A script, and a command that itself runs one (`sh -c '...'`), can hold
 		// several statements: the shared collector splits them.
 		const statements =
@@ -1107,7 +1294,7 @@ class Scanner implements HumanOnlyScanner {
 				? [...this.collect(payload, payload)]
 				: [payload];
 		return strongest(
-			statements.map((s) => () => this.checkStatement(s, depth, feed)),
+			statements.map((s) => () => this.checkStatement(s, depth, feed, false)),
 		);
 	}
 }
@@ -1123,10 +1310,15 @@ function canHoldFinding(text: string): boolean {
 	);
 }
 
-function checkEnvironment(text: string): HumanOnlyFinding | null {
-	const variable = changedVariable(text);
+/** `call` is `words` without the assignments before the command. */
+function checkEnvironment(
+	text: string,
+	words: ShellWord[],
+	call: ShellWord[],
+): HumanOnlyFinding | null {
+	const variable = changedVariable(text, words);
 	if (variable !== null) return { kind: 'environment', variable };
-	return clearsEnvironment(text)
+	return clearsEnvironment(call)
 		? { kind: 'environment', variable: null }
 		: null;
 }

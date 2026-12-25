@@ -6,7 +6,7 @@
  * - `mv` and its sibling rules (`move`, `Move-Item`, `rsync`, `tar`, `zip`,
  *   `7z`) out of `.swarm`, spelled with a backslash, glob or brace;
  * - a recursive delete whose cmd switches are spelled the MSYS way;
- * - the same delete with a backslash in the name of the launcher;
+ * - the same delete with a backslash or quotes in the name of the launcher;
  * - ordinary `mv` and `cmd //c dir` keep their verdicts.
  *
  * The command strings are only ever passed to the guard as text.
@@ -35,6 +35,8 @@ const MV_REFUSED: Row[] = [
 	['dot-star', String.raw`mv .* x`],
 	['brace', String.raw`mv .sw{arm,}/plan.json x`],
 	['bracket', String.raw`mv .[s]warm/plan.json x`],
+	['brace-range', String.raw`mv .sw{a..a}rm/plan.json x`],
+	['nested-brace', String.raw`mv .sw{x,{arm,y}}/plan.json x`],
 ];
 
 /** The rules beside `mv` that keep files from leaving `.swarm`. */
@@ -58,6 +60,7 @@ const MV_CONTROLS: Row[] = [
 	['glob-source', String.raw`mv src/*.ts lib/`],
 	['plain-files', String.raw`mv a.txt b.txt`],
 	['dot-github', String.raw`mv .github/x.yml .github/y.yml`],
+	['long-number-range', 'mv shard{1..300}.json out/'],
 	['dot-slash-star', String.raw`mv ./* out/`],
 ];
 
@@ -68,15 +71,21 @@ const DELETE_REFUSED: Row[] = [
 ];
 
 /**
- * bash drops the backslash and starts cmd.exe. cmd.exe itself reads `c\md` as a
+ * bash drops the backslash or the quotes and starts cmd.exe. cmd.exe itself reads `c\md` as a
  * path, so the cmd-host cell stays allowed.
  */
 const LAUNCHER_REFUSED: Row[] = [
 	['launcher-name', String.raw`c\md //c rd //s //q ../zzz`],
 	['launcher-exe', String.raw`cm\d.exe //c rd //s //q ../zzz`],
+	['launcher-quote-inside', String.raw`c"m"d //c rd //s //q ../zzz`],
+	['launcher-quote-start', String.raw`"c"md //c rd //s //q ../zzz`],
+	['launcher-single-quote', String.raw`c'm'd.exe //c rd //s //q ../zzz`],
 ];
 
-const DELETE_ALLOWED: Row[] = [['msys-dir', String.raw`cmd //c dir /\/s sub`]];
+const DELETE_ALLOWED: Row[] = [
+	['msys-dir', String.raw`cmd //c dir /\/s sub`],
+	['quoted-launcher-dir', String.raw`c"m"d //c dir sub`],
+];
 
 /** All five cells refused, each reason naming `rule`; else what differs. */
 async function ruleVerdict(
@@ -105,7 +114,7 @@ test('row counts: every row of each table is judged', () => {
 		DELETE_REFUSED.length,
 		LAUNCHER_REFUSED.length,
 		DELETE_ALLOWED.length,
-	]).toEqual([6, 9, 4, 3, 2, 1]);
+	]).toEqual([8, 9, 5, 3, 5, 2]);
 });
 
 describe('mv out of .swarm, rewritten by the shell, is refused', () => {
@@ -145,7 +154,7 @@ describe('recursive delete with MSYS switches is refused', () => {
 	}
 });
 
-describe('recursive delete through an escaped launcher name is refused', () => {
+describe('recursive delete through an escaped or quoted launcher name is refused', () => {
 	for (const [id, command] of LAUNCHER_REFUSED) {
 		test(`${id}: ${command}`, async () => {
 			const got = await cellsFor(command);

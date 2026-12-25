@@ -629,6 +629,10 @@ export function classifyCommand(
 			segments: Object.freeze([]),
 		});
 	}
+	// Read once, on the original text, and before the size and segment caps: a
+	// forced push must not pass because the command is long. The reader has its
+	// own work cap.
+	if (forcePushIn(original)) return forcePushClassification(original);
 	if (Buffer.byteLength(original, 'utf8') > MAX_COMMAND_BYTES) {
 		return Object.freeze({
 			v: 1,
@@ -639,9 +643,6 @@ export function classifyCommand(
 		});
 	}
 	const normalized = dcNormalizeCommand(original);
-	// Read once, on the original text, and before the segment cap: a forced
-	// push must not pass because the command has many segments.
-	if (forcePushIn(original)) return forcePushClassification(original);
 	const unwrapped = dcUnwrapWrappers(normalized);
 	const candidates = [
 		...new Set([

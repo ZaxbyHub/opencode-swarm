@@ -13,6 +13,9 @@ import { shellSplitWordsWithOffsets } from './destructive-command';
 
 /** A brace list that yields more words is refused, not read. */
 export const MAX_BRACE_WORDS = 256;
+const MAX_BRACE_CHARS = 1_000_000; // text of all words of one list
+const MAX_BRACE_DEPTH = 64;
+const MAX_STATEMENT_WORDS = 4096; // words of one statement after expansion
 
 /** One shell word: as the program sees it, and as it was written. */
 export interface ShellWord {
@@ -29,36 +32,137 @@ export function commandBaseName(word: string): string {
 	return word.split(/[\\/]/).pop() ?? word;
 }
 
+/** Where each `{` of `word` closes. */
+function closingBraces(word: string): Map<number, number> {
+	const closes = new Map<number, number>();
+	const open: number[] = [];
+	for (let i = 0; i < word.length; i++) {
+		if (word[i] === '{') open.push(i);
+		else if (word[i] === '}' && open.length > 0) {
+			closes.set(open.pop() as number, i);
+		}
+	}
+	return closes;
+}
+
+/** The words of `x..y` or `x..y..step`; null above `max`, else undefined. */
+function rangeWords(body: string, max: number): string[] | null | undefined {
+	const range =
+		/^(?:(-?\d+)\.\.(-?\d+)|([a-z])\.\.([a-z]))(?:\.\.(-?\d+))?$/i.exec(body);
+	if (range === null) return undefined;
+	if (body.length > 48) return null; // numbers that no script needs
+	const isLetters = range[3] !== undefined;
+	const [first = '', last = ''] = isLetters
+		? [range[3], range[4]]
+		: [range[1], range[2]];
+	const value = (text: string) =>
+		isLetters ? text.charCodeAt(0) : Number(text);
+	const from = value(first);
+	const step = Math.abs(Number(range[5] ?? 1)) || 1;
+	const count = Math.floor(Math.abs(value(last) - from) / step) + 1;
+	if (count > max) return null;
+	const sign = value(last) < from ? -step : step;
+	// `{01..10}` keeps the leading zeros.
+	const isPadded = [first, last].some((text) => /^-?0\d/.test(text));
+	const width = isPadded ? Math.max(first.length, last.length) : 0;
+	return Array.from({ length: count }, (_, i) => {
+		const n = from + i * sign;
+		return isLetters ? String.fromCharCode(n) : String(n).padStart(width, '0');
+	});
+}
+
 /**
- * The words a brace list yields, or null when there are more than `max`.
- * `spend` is told how many characters are read.
+ * The words that the brace lists and ranges of `word` yield, or null when
+ * they are too many or nested too deep to read. `${...}` is no list. `spend`
+ * is told how many characters are read.
  */
 export function expandBraces(
 	word: string,
 	max: number,
 	spend?: (characters: number) => void,
 ): string[] | null {
-	const done: string[] = [];
-	let todo = [word];
-	while (todo.length > 0) {
-		const next: string[] = [];
-		for (const candidate of todo) {
-			spend?.(candidate.length);
-			const list =
-				/^([^{}]*(?:\{[^{},]*\}[^{}]*)*)\{([^{}]*,[^{}]*)\}(.*)$/s.exec(
-					candidate,
-				);
-			if (list === null) done.push(candidate);
-			else {
-				for (const item of (list[2] as string).split(',')) {
-					next.push(`${list[1]}${item}${list[3]}`);
-				}
+	spend?.(word.length);
+	if (!word.includes('{')) return [word];
+	const closes = closingBraces(word);
+
+	/** The words of a list or range, null, or undefined when it is neither. */
+	const listWords = (from: number, to: number, depth: number) => {
+		const items: [number, number][] = [];
+		let start = from;
+		for (let i = from; i < to; i++) {
+			if (word[i] === '{') i = closes.get(i) ?? i;
+			else if (word[i] === ',') {
+				items.push([start, i]);
+				start = i + 1;
 			}
-			if (done.length + next.length > max) return null;
 		}
-		todo = next;
+		if (items.length === 0) {
+			return rangeWords(word.slice(from, to), max);
+		}
+		items.push([start, to]);
+		const words: string[] = [];
+		for (const [a, b] of items) {
+			const inner = expand(a, b, depth + 1);
+			if (inner === null || words.length + inner.length > max) return null;
+			words.push(...inner);
+		}
+		return words;
+	};
+
+	const expand = (from: number, to: number, depth: number): string[] | null => {
+		if (depth > MAX_BRACE_DEPTH) return null;
+		let words = [''];
+		let written = from;
+		for (let i = from; i < to; i++) {
+			const close = word[i] === '{' ? closes.get(i) : undefined;
+			if (close === undefined || close >= to) continue;
+			if (word[i - 1] === '$') {
+				i = close;
+				continue;
+			}
+			const list = listWords(i + 1, close, depth);
+			if (list === undefined) continue;
+			const count = words.length * (list?.length ?? 0);
+			if (list === null || count > max) return null;
+			if (count * word.length > MAX_BRACE_CHARS) return null;
+			spend?.(count * word.length);
+			const before = word.slice(written, i);
+			words = words.flatMap((w) => list.map((item) => w + before + item));
+			written = close + 1;
+			i = close;
+		}
+		const rest = word.slice(written, to);
+		return words.map((w) => w + rest);
+	};
+	return expand(0, word.length, 0);
+}
+
+/** `raw` with all quoted and escaped text removed. */
+export const unquotedParts = (raw: string): string =>
+	raw.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, '_');
+
+/**
+ * The words of a statement after brace expansion, as the program sees them,
+ * or null when no word changes. A word with too many results stays as it is.
+ */
+export function expandWords(words: ShellWord[]): ShellWord[] | null {
+	const out: ShellWord[] = [];
+	let isChanged = false;
+	for (const word of words) {
+		const canExpand =
+			out.length < MAX_STATEMENT_WORDS &&
+			word.word.includes('{') &&
+			unquotedParts(word.raw).includes('{');
+		const texts = canExpand
+			? (expandBraces(word.word, MAX_BRACE_WORDS) ?? [word.word])
+			: [word.word];
+		if (texts.length === 1 && texts[0] === word.word) out.push(word);
+		else {
+			isChanged = true;
+			for (const text of texts) out.push({ word: text, raw: text });
+		}
 	}
-	return done;
+	return isChanged ? out : null;
 }
 
 /** The index after the `[...]` class that opens at `at`, or -1. */
@@ -119,7 +223,9 @@ export function globYields(glob: string, name: string): boolean {
  */
 function canNameSwarmFolder(args: string): boolean {
 	return splitShellWords(args).some(({ word }) => {
-		const paths = expandBraces(word, MAX_BRACE_WORDS);
+		// `a{1..300}.txt`: no number is a part of the name.
+		const text = word.replace(/\{-?\d+\.\.-?\d+(?:\.\.-?\d+)?\}/g, '0');
+		const paths = expandBraces(text, MAX_BRACE_WORDS);
 		return (
 			paths === null ||
 			paths.some((path) =>

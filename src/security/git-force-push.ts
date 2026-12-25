@@ -12,6 +12,7 @@ import {
 	carrierRun,
 	commandBaseName,
 	expandBraces,
+	expandWords,
 	globYields,
 	peelStatement,
 	type ShellWord,
@@ -26,10 +27,9 @@ const MAX_COMMAND_NAME_CHARS = 2000; // text read to find a command's name
 /**
  * The one cap on the work for a command, in characters read, over all its
  * readings, statements, expansions and nested payloads together. Real
- * commands and scripts of up to 64 KB (the classifier's own limit) stayed
- * below 1,000,000. Above the cap `forcePushIn` stops reading and refuses
- * only if one linear test finds `git`, `push` and a forcing word anywhere in
- * the text; else it allows.
+ * commands and scripts of up to 64 KB stayed below 1,000,000. Above the cap
+ * `forcePushIn` stops reading and refuses every text that holds the words
+ * `git` and `push`.
  */
 const MAX_WORK = 6_000_000;
 
@@ -393,6 +393,11 @@ function assignments(text: string): Variables {
 	)) {
 		add(m[1] as string, m[2] as string);
 	}
+	for (const m of text.matchAll(
+		/\bprintf\s+-v\s*([A-Za-z_]\w*)\s+([^\n]{1,2000})/g,
+	)) {
+		add(m[1] as string, (m[2] as string).replace(/["']/g, ''));
+	}
 	return values;
 }
 
@@ -549,8 +554,15 @@ function gitPushForces(words: ShellWord[], scope: Scope): boolean {
 	}
 	const subcommand = words[i];
 	if (subcommand === undefined) return false;
-	if (!scope.expand(subcommand)?.includes('push')) return false;
-	return isConfigured || pushArgumentsForce(words.slice(i + 1), scope);
+	// `git {push,--force}`: a brace list or a value can hold arguments too.
+	const yielded = scope.expand(subcommand);
+	if (yielded === null) return subcommand.word.includes('push');
+	if (!yielded.includes('push')) return false;
+	return (
+		isConfigured ||
+		yielded.some((word) => forces(word, false)) ||
+		pushArgumentsForce(words.slice(i + 1), scope)
+	);
 }
 
 function pushArgumentsForce(args: ShellWord[], scope: Scope): boolean {
@@ -583,12 +595,12 @@ const isGit = (word: ShellWord | undefined): boolean =>
 		/^git(?:\.exe)?$/i.test(commandBaseName(text)),
 	);
 
-/** Without `push` only a variable can hold the subcommand. */
+/** Without `push` only a variable or a brace range can hold the subcommand. */
 function canHoldPush(statement: string): boolean {
 	const text = statement.replace(/['"\\^]/g, '');
 	if (/push/i.test(text)) return true;
 	const git = text.search(/git/i);
-	return git !== -1 && /[$%]/.test(text.slice(git));
+	return git !== -1 && /[$%{]/.test(text.slice(git));
 }
 
 const REDIRECT = /^(?:\d+|&)?[<>][<>&|]*$/;
@@ -603,9 +615,12 @@ function callOf(statement: string): ShellWord[] {
 		);
 	}
 	// `>f A=1 git push`: an assignment can follow the redirect.
-	return /^[A-Za-z_]\w*\+?=/.test(words[0]?.raw ?? '')
-		? peelStatement(words.map((w) => w.raw).join(' '))
-		: words;
+	if (/^[A-Za-z_]\w*\+?=/.test(words[0]?.raw ?? '')) {
+		words = peelStatement(words.map((w) => w.raw).join(' '));
+	}
+	// `{git,push} --force`
+	const head = expandWords(words.slice(0, 1));
+	return head === null ? words : [...head, ...words.slice(1)];
 }
 
 function scriptForces(
@@ -697,14 +712,10 @@ function readingsOf(original: string): Set<string> {
 	]);
 }
 
-/** The linear test above the work cap. */
-function mentionsForcedPush(original: string): boolean {
+/** The linear test above the work cap: which push it is was not read. */
+function mentionsPush(original: string): boolean {
 	const text = original.replace(/\\\r?\n/g, '').replace(/['"\\^]/g, '');
-	return (
-		/git/i.test(text) &&
-		/push/i.test(text) &&
-		text.split(/[\s;&|(){},=`<>]+/).some((word) => forces(word, false))
-	);
+	return /\bgit\b/i.test(text) && /\bpush\b/i.test(text);
 }
 
 /** Whether `original` runs a `git push` that forces. */
@@ -719,7 +730,7 @@ export function forcePushIn(original: string): boolean {
 			scriptForces(text, 0, scope, work),
 		);
 	} catch (error) {
-		if (error instanceof WorkLimitReached) return mentionsForcedPush(original);
+		if (error instanceof WorkLimitReached) return mentionsPush(original);
 		throw error;
 	}
 }

@@ -4852,13 +4852,18 @@ function dcQuotedWordNamesCmd(word: string): boolean {
 
 /**
  * The first word of bash text when it names cmd.exe only after bash drops its
- * backslashes (`c\md //c …` runs cmd.exe). cmd.exe itself reads `c\md` as a
- * path, so its own text is not read this way.
+ * backslashes and quotes (`c\md //c …`, `c"m"d //c …`). cmd.exe itself reads
+ * `c\md` as a path, so its own text is not read this way.
  */
 function dcEscapedCmdHead(text: string): RegExpExecArray | null {
-	const head = /^[^\s"'\\]*\\[^\s"']*(?=\s|$)/.exec(text);
-	const word = head?.[0].replace(/\\(.)/g, '$1') ?? '';
-	return /^(?:.*\/)?cmd(?:\.exe)?$/i.test(word) ? head : null;
+	const head = /^(?:[^\s"'\\]|\\\S|"[^"\s]*"|'[^'\s]*')+(?=\s|$)/.exec(text);
+	if (head === null || !/["'\\]/.test(head[0])) return null;
+	const word = head[0].replace(
+		/\\(.)|"([^"]*)"|'([^']*)'/g,
+		(_, escaped?: string, double?: string, single?: string) =>
+			escaped ?? double ?? single ?? '',
+	);
+	return /^(?:.*[\\/])?cmd(?:\.exe)?$/i.test(word) ? head : null;
 }
 
 /**
