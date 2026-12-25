@@ -21,6 +21,7 @@ import {
  * The re-gate and load-failure cases are in
  * generate-checkpoint-artifacts-regate.test.ts.
  */
+// vacuous-ok: source text of a fixture test that must pass, not an assertion of this file
 const GREEN = `${head}test('t', () => {\n\texpect(1).toBe(1);\n});\n`;
 const OTHER_RED = `${head}test('t', () => {\n\texpect(1, 'OLD-DEFECT').toBe(2);\n});\n`;
 const DATA_RED = target(
