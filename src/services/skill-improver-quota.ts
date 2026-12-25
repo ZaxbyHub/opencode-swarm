@@ -10,7 +10,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 
 /**
  * Hard ceiling on how long any single quota call will wait for the
@@ -181,6 +181,7 @@ export async function reserveQuota(
 			max_calls: opts.maxCalls,
 			last_run_at: (opts.now ?? new Date()).toISOString(),
 		};
+		assertLockHeld(release);
 		await writeState(filePath, next);
 		return { allowed: true, state: next };
 	} finally {
@@ -215,6 +216,7 @@ export async function releaseQuota(
 			calls_used: Math.max(0, state.calls_used - opts.nCalls),
 			max_calls: opts.maxCalls,
 		};
+		assertLockHeld(release);
 		await writeState(filePath, next);
 		return next;
 	} finally {

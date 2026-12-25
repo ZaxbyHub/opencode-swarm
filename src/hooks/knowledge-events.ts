@@ -26,11 +26,11 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import { resolveHiveEventsPath as resolveHiveEventsPathImpl } from '../knowledge/hive-paths.js';
 import { canonicalRootKey } from '../utils/canonical-root.js';
 import { warn } from '../utils/logger.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import {
 	queryHistoricalOutcomes,
@@ -423,6 +423,7 @@ export async function appendKnowledgeEventsBatch(
 			if (lines.length > MAX_EVENT_LOG_ENTRIES) {
 				const evicted = lines.slice(0, lines.length - MAX_EVENT_LOG_ENTRIES);
 				const trimmed = lines.slice(lines.length - MAX_EVENT_LOG_ENTRIES);
+				assertLockHeld(release);
 				await foldEvictedEventsIntoBaseline(directory, evicted, filePath);
 				await atomicWriteFile(filePath, `${trimmed.join('\n')}\n`);
 			}
@@ -513,6 +514,7 @@ export async function appendHiveKnowledgeEvent(
 				.filter((line) => line.trim().length > 0);
 			if (lines.length > MAX_EVENT_LOG_ENTRIES) {
 				const trimmed = lines.slice(lines.length - MAX_EVENT_LOG_ENTRIES);
+				assertLockHeld(release);
 				await atomicWriteFile(filePath, `${trimmed.join('\n')}\n`);
 			}
 		} catch (err) {

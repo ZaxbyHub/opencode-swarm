@@ -37,7 +37,6 @@
 
 import { appendFile, mkdir, realpath } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	resolveHiveDataDir,
@@ -46,6 +45,7 @@ import {
 	resolveHiveRejectedPath,
 } from '../knowledge/hive-paths.js';
 import { warn } from '../utils/logger.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { MAX_EVENT_LOG_ENTRIES } from './knowledge-events.js';
 import {
 	readKnowledge,
@@ -271,6 +271,16 @@ export async function transactHiveStore<T>(
 			committedEntries
 				.map((e) => overrides?.get(e.id) ?? JSON.stringify(e))
 				.join('\n') + (committedEntries.length > 0 ? '\n' : '');
+		try {
+			assertLockHeld(release);
+		} catch (err) {
+			diagnostics.push(
+				`hive lock lost; aborting before commit: ${
+					err instanceof Error ? err.message : String(err)
+				}`,
+			);
+			return { committed: false, return: undefined, diagnostics };
+		}
 		await _internals.atomicWriteFile(hivePath, content);
 
 		// 6. Staged appends (rejects + audit) under the SAME lock, via raw
@@ -287,7 +297,7 @@ export async function transactHiveStore<T>(
 			// FIFO trim the events log to the cap under the same lock (audit-only;
 			// hive events do not participate in the counter rollup baseline).
 			try {
-				await trimHiveEventsUnderLock(eventsPath);
+				await trimHiveEventsUnderLock(eventsPath, release);
 			} catch (err) {
 				warn(
 					`[hive-transaction] hive events cap trim failed (non-fatal): ${
@@ -397,7 +407,10 @@ async function realpathQuiet(target: string): Promise<string | null> {
  * already-held directory lock (called only from transactHiveStore). Reads +
  * rewrites via atomicWriteFile so readers never see a torn file.
  */
-async function trimHiveEventsUnderLock(eventsPath: string): Promise<void> {
+async function trimHiveEventsUnderLock(
+	eventsPath: string,
+	release: () => Promise<void>,
+): Promise<void> {
 	const { readFile } = await import('node:fs/promises');
 	const { existsSync } = await import('node:fs');
 	if (!existsSync(eventsPath)) return;
@@ -405,6 +418,7 @@ async function trimHiveEventsUnderLock(eventsPath: string): Promise<void> {
 	const lines = content.split('\n').filter((l) => l.trim().length > 0);
 	if (lines.length <= MAX_EVENT_LOG_ENTRIES) return;
 	const trimmed = lines.slice(lines.length - MAX_EVENT_LOG_ENTRIES);
+	assertLockHeld(release);
 	await atomicWriteFile(eventsPath, `${trimmed.join('\n')}\n`);
 }
 

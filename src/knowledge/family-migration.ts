@@ -29,12 +29,12 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import type { CounterRollup } from '../hooks/knowledge-events.js';
 import { _internals as eventsInternals } from '../hooks/knowledge-events.js';
 import { findNearDuplicate } from '../hooks/knowledge-store.js';
 import type { KnowledgeEntryBase } from '../hooks/knowledge-types.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { mergeEntryFields } from './entry-merge.js';
 import {
 	KNOWLEDGE_FAMILY,
@@ -688,6 +688,7 @@ export async function migrateKnowledgeFamily(
 		//    present ids/entries is a no-op). See critic C5.
 		for (const { member, serialized } of staged) {
 			const destPath = path.join(destinationDir, member.filename);
+			assertLockHeld(destRelease);
 			await atomicWriteFile(destPath, serialized);
 		}
 	} finally {

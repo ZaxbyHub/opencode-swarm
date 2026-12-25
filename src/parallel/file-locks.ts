@@ -1,8 +1,8 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { emit } from '../telemetry.js';
+import { lockfile } from '../utils/safe-lockfile.js';
 
 const LOCKS_DIR = '.swarm/locks';
 /** Lock TTL. Exported for the doctor's read-only `--integrity` report

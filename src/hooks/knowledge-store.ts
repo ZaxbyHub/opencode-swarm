@@ -5,7 +5,6 @@ import { existsSync, realpathSync } from 'node:fs';
 import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	resolveHiveDataDir,
@@ -17,6 +16,11 @@ import { redactSecrets } from '../memory/redaction';
 import { resolveRetentionCap } from '../retention/caps.js';
 import { appendCappedJsonl, readTailJsonl } from '../retention/jsonl-cap.js';
 import * as logger from '../utils/logger.js';
+import {
+	assertLockHeld,
+	LockCompromisedError,
+	lockfile,
+} from '../utils/safe-lockfile.js';
 import { readCachedParsedFile } from '../utils/swarm-artifact-cache.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import { reinforceSwarmKnowledgeEntry } from './knowledge-reinforcement.js';
@@ -707,6 +711,7 @@ export async function transactFile<T>(
 		const data = await read(filePath);
 		const result = mutate(data);
 		if (result === null) return false;
+		assertLockHeld(release);
 		await write(filePath, result);
 		return true;
 	} finally {
@@ -1377,7 +1382,7 @@ export interface KnowledgeConfidenceDelta {
 export interface BumpKnowledgeConfidenceResult {
 	/** Number of knowledge entries actually touched. */
 	applied: number;
-	/** True when the batch threw or its lock could not be acquired. */
+	/** True when the batch threw, or its lock could not be acquired or was lost. */
 	failed: boolean;
 }
 
@@ -1423,7 +1428,15 @@ export async function bumpKnowledgeConfidenceBatchResult(
 		const hiveOnly = deltas.filter((d) => !swarmIds.has(d.id));
 		if (hiveOnly.length > 0) {
 			touchedHive.push(
-				...(await applyConfidenceDeltas(hivePath, hiveOnly, feedbackScope)),
+				...(await applyConfidenceDeltas(
+					hivePath,
+					hiveOnly,
+					feedbackScope,
+				).catch((err) => {
+					// A caller that retries the batch would apply the swarm deltas twice.
+					if (touchedSwarm.length > 0) return [];
+					throw err;
+				})),
 			);
 		}
 
@@ -1747,6 +1760,7 @@ async function applyConfidenceDeltas(
 		}
 
 		if (mutated) {
+			assertLockHeld(release);
 			// R-8a (4.5 round 8): route through serializeKnowledgeLine so
 			// re-persisted lines get the same floor as every other writer.
 			const content =
@@ -1755,6 +1769,8 @@ async function applyConfidenceDeltas(
 			await atomicWriteFile(filePath, content);
 		}
 	} catch (err) {
+		// Nothing was written, so `touched` must not be reported as applied.
+		if (err instanceof LockCompromisedError) throw err;
 		logger.log(
 			`[knowledge-store] applyConfidenceDeltas failed on ${filePath} (fail-open):`,
 			err instanceof Error ? err.message : String(err),

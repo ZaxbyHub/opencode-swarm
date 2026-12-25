@@ -18,7 +18,6 @@ import {
 	writeSync,
 } from 'node:fs';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import type { HarnessEvolutionConfig } from '../config/schema.js';
 import {
 	computeWriteApprovalHash,
@@ -28,6 +27,7 @@ import {
 } from '../security/write-authority.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
 import { assertProjectRoot } from '../utils/project-boundary.js';
+import { lockfile } from '../utils/safe-lockfile.js';
 import {
 	type BlueprintPatchV1,
 	type HarnessBlueprintV1,

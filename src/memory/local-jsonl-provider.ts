@@ -9,9 +9,9 @@ import {
 	writeFile,
 } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
 import { validateSwarmPath } from '../hooks/utils';
 import { warn } from '../utils';
+import { lockfile as lockfileImport } from '../utils/safe-lockfile.js';
 import { DEFAULT_MEMORY_CONFIG, type MemoryConfig } from './config';
 import {
 	applyPatchToMemory,

@@ -37,13 +37,16 @@
 import { copyFileSync, existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { mkdir, rename } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfileImport from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
 } from '../knowledge/family-migration-shared.js';
 import { warn } from '../utils/logger.js';
+import {
+	assertLockHeld,
+	lockfile as lockfileImport,
+} from '../utils/safe-lockfile.js';
 import { MEMORY_FAMILY } from './memory-family-manifest.js';
 import {
 	assertEventIdentityCompatible,
@@ -58,10 +61,8 @@ import { isCohortRoot, rootStoragePath } from './storage-root.js';
  * exposed through {@link _internals} so tests can classify acquisition
  * failures deterministically (same DI pattern as `src/full-auto/state.ts`).
  */
-type MigrationLockFile = {
-	lock: typeof import('proper-lockfile')['lock'];
-};
-const lockfile = lockfileImport as unknown as MigrationLockFile;
+type MigrationLockFile = Pick<typeof lockfileImport, 'lock'>;
+const lockfile: MigrationLockFile = lockfileImport;
 
 /** Failure category for destination-lock admission (#2577, #2575 contract). */
 export type MemoryMigrationLockErrorCategory = 'contention' | 'storage';
@@ -979,6 +980,7 @@ export async function migrateMemoryFamily(
 		// 2-7. For each member: read source, merge into destination, validate, commit.
 		for (const member of MEMORY_FAMILY) {
 			if (member.mergeStrategy === 'skip') continue;
+			assertLockHeld(destRelease);
 			const srcPath = path.join(sourceStoragePath, member.filename);
 			const destPath = path.join(destStoragePath, member.filename);
 

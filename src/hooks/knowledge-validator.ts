@@ -2,7 +2,6 @@
 
 import { appendFile, mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
-import lockfile from 'proper-lockfile';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	authorizeCuration,
@@ -10,6 +9,7 @@ import {
 	type CurationContext,
 } from '../knowledge/curation-policy.js';
 import { warn } from '../utils/logger.js';
+import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
 import { resolveKnowledgeStoreDir } from './knowledge-link.js';
 import {
 	findNearDuplicate,
@@ -994,6 +994,7 @@ export async function quarantineEntry(
 			remaining.length > 0
 				? `${remaining.map((e) => JSON.stringify(e)).join('\n')}\n`
 				: '';
+		assertLockHeld(release);
 		await atomicWriteFile(knowledgePath, jsonlContent);
 
 		// Append to quarantine file INSIDE lock
@@ -1151,6 +1152,7 @@ export async function restoreEntry(
 			remaining.length > 0
 				? `${remaining.map((e) => JSON.stringify(e)).join('\n')}\n`
 				: '';
+		assertLockHeld(release);
 		await atomicWriteFile(quarantinePath, jsonlContent);
 
 		// Append original entry back to knowledge.jsonl INSIDE lock
@@ -1314,6 +1316,7 @@ export async function unarchiveEntry(
 			next.length > 0
 				? `${next.map((e) => JSON.stringify(e)).join('\n')}\n`
 				: '';
+		assertLockHeld(release);
 		await atomicWriteFile(knowledgePath, jsonlContent);
 
 		return { restored: true, restored_to: finalStatus };
