@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bashCommand } from '../../helpers/bash';
@@ -13,6 +13,7 @@ import {
 	readPidLines,
 	registerShellDescendant,
 	stopRun,
+	survivorsOfRun,
 	terminateBash,
 } from '../../helpers/bounded-log';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
@@ -35,6 +36,10 @@ afterEach(() => {
 	cleanupFixtures();
 	for (const root of roots.splice(0))
 		fs.rmSync(root, { recursive: true, force: true });
+	expect(
+		leftoverDescendants(),
+		'no descendant may survive the cleanup',
+	).toEqual([]);
 });
 
 test('an induced early failure still leaves no spawned process behind', async () => {
@@ -79,9 +84,9 @@ test('an induced early failure still leaves no spawned process behind', async ()
 	const pid = readPidFile(pidFile) ?? Number.NaN;
 	registerShellDescendant(pid);
 	expect(
-		pidAliveBash(pid),
+		await pidGoneBash(pid, 0),
 		'an induced failure must not leave a process behind',
-	).toBe(false);
+	).toBe(true);
 }, 120_000);
 
 test('a PID file yields a PID only once it holds one', () => {
@@ -168,30 +173,267 @@ test.skipIf(process.platform !== 'win32')(
 	60_000,
 );
 
-test.skipIf(process.platform !== 'win32')(
-	'a run whose shell PID gives no answer is stopped by its wrapper and stays on record',
-	async () => {
-		const scratch = canonicalMkdtemp('repro-bounded-run-');
-		roots.push(scratch);
-		const pidFile = path.join(scratch, 'run.pid');
-		const proc = Bun.spawn(
-			bashCommand('-c', 'echo $$ > "$1"; exec sleep 120', 'run', pidFile),
-			{ stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
-		);
-		let runPid: number | null = null;
-		for (let i = 0; i < 200 && runPid === null; i++) {
-			await Bun.sleep(50);
-			runPid = readPidFile(pidFile);
-		}
-		await withoutAnswers(() => stopRun(proc, pidFile));
-		expect(runPid).not.toBeNull();
-		expect(isAlive(proc.pid), 'the wrapper must be stopped').toBe(false);
-		expect(leftoverDescendants()).toEqual([runPid as number]);
+/** Spawns a shell run that writes its own PID into the file `$1`. */
+async function spawnRun(script: string) {
+	const scratch = canonicalMkdtemp('repro-bounded-run-');
+	roots.push(scratch);
+	const pidFile = path.join(scratch, 'run.pid');
+	const marker = path.join(scratch, 'trapped');
+	const proc = Bun.spawn(bashCommand('-c', script, 'run', pidFile, marker), {
+		cwd: scratch,
+		stdin: 'ignore',
+		stdout: 'ignore',
+		stderr: 'ignore',
+		timeout: 60_000,
+	});
+	let runPid: number | null = null;
+	for (let i = 0; i < 200 && runPid === null; i++) {
+		await Bun.sleep(50);
+		runPid = readPidFile(pidFile);
+	}
+	// For the `finally` of a test: it stops whatever the test left going.
+	const stop = async () => {
+		const pid = readPidFile(pidFile);
+		if (pid !== null) registerShellDescendant(pid);
 		cleanupFixtures();
-		expect(leftoverDescendants(), 'the next cleanup must stop it').toEqual([]);
+		proc.kill();
+		await proc.exited;
+	};
+	return { proc, pidFile, marker, runPid, stop };
+}
+
+const SLEEPING_RUN = 'echo $$ > "$1"; exec sleep 30';
+
+test.skipIf(process.platform !== 'win32')(
+	'a run whose shell PID gives no answer: the wrapper is stopped and the run stays on record',
+	async () => {
+		const { proc, pidFile, runPid, stop } = await spawnRun(SLEEPING_RUN);
+		try {
+			expect(runPid).not.toBeNull();
+			expect(pidAliveBash(runPid as number)).toBe(true);
+			await withoutAnswers(() => stopRun(proc, pidFile));
+			expect(isAlive(proc.pid), 'the wrapper must be stopped').toBe(false);
+			expect(leftoverDescendants()).toEqual([runPid as number]);
+			expect(pidAliveBash(runPid as number)).toBe(true);
+			cleanupFixtures();
+			expect(leftoverDescendants(), 'the next cleanup must stop it').toEqual(
+				[],
+			);
+			expect(pidAliveBash(runPid as number)).toBe(false);
+		} finally {
+			await stop();
+		}
 	},
 	60_000,
 );
+
+test('a run that is still going has its trap run and leaves nothing', async () => {
+	const { proc, pidFile, marker, runPid, stop } = await spawnRun(
+		`trap 'echo t > "$2"; kill "$!"; exit 0' TERM; sleep 30 & echo $$ > "$1"; wait "$!"`,
+	);
+	try {
+		expect(runPid).not.toBeNull();
+		await stopRun(proc, pidFile);
+		expect(fs.existsSync(marker), 'the trap of the run must run').toBe(true);
+		expect(isAlive(proc.pid)).toBe(false);
+		expect(leftoverDescendants()).toEqual([]);
+		expect(pidAliveBash(runPid as number)).toBe(false);
+	} finally {
+		await stop();
+	}
+}, 60_000);
+
+test('a run that exited by itself is left alone', async () => {
+	const { proc, pidFile, stop } = await spawnRun('echo $$ > "$1"');
+	try {
+		await proc.exited;
+		const shell = Bun.spawnSync({
+			cmd: bashCommand('-c', LEAVE_SLEEP),
+			stdin: 'ignore',
+			stdout: 'pipe',
+			timeout: 10_000,
+		});
+		const other = Number(shell.stdout.toString().trim());
+		// As if the number of the exited run had been given to another process.
+		fs.writeFileSync(pidFile, `${other}\n`);
+		await stopRun(proc, pidFile);
+		expect(leftoverDescendants()).toEqual([]);
+		expect(pidAliveBash(other)).toBe(true);
+	} finally {
+		await stop();
+	}
+}, 60_000);
+
+// Elsewhere the wrapper IS the run shell.
+test.skipIf(process.platform !== 'win32')(
+	'a run shell whose wrapper was killed is still stopped',
+	async () => {
+		const { proc, pidFile, runPid, stop } = await spawnRun(SLEEPING_RUN);
+		try {
+			proc.kill();
+			await proc.exited;
+			expect(proc.signalCode).not.toBeNull();
+			expect(pidAliveBash(runPid as number), 'the shell outlives it').toBe(
+				true,
+			);
+			await stopRun(proc, pidFile);
+			expect(pidAliveBash(runPid as number)).toBe(false);
+			expect(leftoverDescendants()).toEqual([]);
+		} finally {
+			await stop();
+		}
+	},
+	60_000,
+);
+
+test('a live process of a check tree is reported and stays on record', async () => {
+	const shell = Bun.spawnSync({
+		cmd: bashCommand('-c', LEAVE_SLEEP),
+		stdin: 'ignore',
+		stdout: 'pipe',
+		timeout: 10_000,
+	});
+	const pid = Number(shell.stdout.toString().trim());
+	registerShellDescendant(pid);
+	expect(await survivorsOfRun([pid])).toEqual([pid]);
+	expect(leftoverDescendants()).toEqual([pid]);
+	cleanupFixtures();
+	expect(leftoverDescendants()).toEqual([]);
+}, 60_000);
+
+test.skipIf(process.platform !== 'win32')(
+	'a process the cleanup cannot confirm gone stays on record',
+	async () => {
+		const shell = Bun.spawnSync({
+			cmd: bashCommand('-c', LEAVE_SLEEP),
+			stdin: 'ignore',
+			stdout: 'pipe',
+			timeout: 10_000,
+		});
+		const pid = Number(shell.stdout.toString().trim());
+		registerShellDescendant(pid);
+		await withoutAnswers(() => cleanupFixtures());
+		expect(leftoverDescendants()).toEqual([pid]);
+		cleanupFixtures();
+		expect(leftoverDescendants()).toEqual([]);
+	},
+	60_000,
+);
+
+/** Runs `body` while the shell answers the probes from `answer`. */
+async function withAnswers(
+	answer: (probe: number) => string,
+	body: (probes: () => number) => Promise<void> | void,
+): Promise<void> {
+	const { bashOnPid } = _internals;
+	let probes = 0;
+	_internals.bashOnPid = () => answer(++probes);
+	try {
+		await body(() => probes);
+	} finally {
+		_internals.bashOnPid = bashOnPid;
+	}
+}
+
+test.skipIf(process.platform !== 'win32')(
+	'one probe without an answer is asked again, a second one throws',
+	async () => {
+		await withAnswers(
+			(probe) => (probe === 1 ? '' : 'gone'),
+			async (probes) => {
+				expect(await pidGoneBash(4711, 0)).toBe(true);
+				expect(probes()).toBe(2);
+			},
+		);
+		await withAnswers(
+			() => '',
+			(probes) => {
+				expect(() => pidAliveBash(4711)).toThrow('no answer');
+				expect(probes()).toBe(2);
+			},
+		);
+	},
+	60_000,
+);
+
+test.skipIf(process.platform !== 'win32')(
+	'a probe slower than the wait does not decide alone',
+	async () => {
+		await withAnswers(
+			(probe) => {
+				if (probe > 1) return 'gone';
+				Bun.sleepSync(100);
+				return 'alive';
+			},
+			async () => expect(await pidGoneBash(4711, 20)).toBe(true),
+		);
+		await withAnswers(
+			() => 'alive',
+			async (probes) => {
+				expect(await pidGoneBash(4711, 0)).toBe(false);
+				expect(probes()).toBe(1);
+			},
+		);
+	},
+	60_000,
+);
+
+/**
+ * Runs `body` as on a POSIX host, with `process.kill` replaced, so that the
+ * POSIX branches run on every platform and no real process is signalled.
+ */
+async function asPosix(
+	kill: (signal?: string | number) => true,
+	body: () => Promise<void> | void,
+): Promise<void> {
+	const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+	const spy = spyOn(process, 'kill').mockImplementation((_pid, signal) =>
+		kill(signal),
+	);
+	Object.defineProperty(process, 'platform', { value: 'linux' });
+	try {
+		await body();
+	} finally {
+		Object.defineProperty(process, 'platform', platform as PropertyDescriptor);
+		spy.mockRestore();
+	}
+}
+
+/** Above every real PID, so `/proc` has no entry for it. */
+const NO_PID = 2_000_000_000;
+
+test('off Windows a process that cannot be signalled is not reported gone', async () => {
+	await asPosix(
+		(signal) => {
+			if (signal === 0) return true;
+			throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+		},
+		() => {
+			expect(() => terminateBash(NO_PID)).toThrow('not confirmed gone');
+			expect(() => terminateBash(Number.NaN)).toThrow('not a process id');
+		},
+	);
+});
+
+test('off Windows a run that is its own wrapper leaves no record behind', async () => {
+	const pidFile = path.join(canonicalMkdtemp('repro-bounded-own-'), 'run.pid');
+	roots.push(path.dirname(pidFile));
+	fs.writeFileSync(pidFile, `${NO_PID}\n`);
+	const proc = { pid: NO_PID, exitCode: null, signalCode: null };
+	// Like a child that has ended: it answers until the event loop reaps it.
+	let reaped = false;
+	await asPosix(
+		(signal) => {
+			if (reaped) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+			if (signal !== 0) setTimeout(() => (reaped = true), 0);
+			return true;
+		},
+		async () => {
+			await stopRun(proc as unknown as Bun.Subprocess, pidFile);
+			expect(leftoverDescendants()).toEqual([]);
+		},
+	);
+}, 60_000);
 
 // A shell PID that is also the number of an unrelated Windows process.
 test.skipIf(process.platform !== 'win32')(

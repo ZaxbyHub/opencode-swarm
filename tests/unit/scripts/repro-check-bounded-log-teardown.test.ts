@@ -153,8 +153,8 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 			stdout: 'pipe',
 			stderr: 'pipe',
 			// A safety bound, not the normal exit path: the run is signalled well
-			// before this fires. It only guarantees a hung run cannot outlive the
-			// test's own containment.
+			// before this fires. On Windows it stops only the wrapper; `stopRun`
+			// then stops the recorded run shell.
 			timeout: 120_000,
 		},
 	);

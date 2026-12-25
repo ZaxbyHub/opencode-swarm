@@ -101,7 +101,7 @@ export function leftoverDescendants(): number[] {
  * stop. A test that leaves a process behind is a defect, so the wait is
  * bounded and the escalation is explicit.
  */
-export async function terminateAndWait(pid: number): Promise<void> {
+async function terminateAndWait(pid: number): Promise<void> {
 	if (!Number.isFinite(pid) || pid <= 0) return;
 	if (!isAlive(pid)) return;
 	try {
@@ -149,7 +149,7 @@ function unregister(pid: number, shell: boolean): void {
 }
 
 /** Register a process the suite spawned (a native PID), so it is stopped. */
-export function registerDescendant(pid: number): void {
+function registerDescendant(pid: number): void {
 	register(pid, false);
 }
 
@@ -476,15 +476,8 @@ function bashOnPid(script: string, pid: number): string {
 /** Test seam: a shell that gives no answer, and a shorter wait for a signal. */
 export const _internals = { bashOnPid, signalGraceMs: 5_000 };
 
-/**
- * Aliveness probe for a PID that a shell script printed.
- *
- * On Windows `process.kill(pid, 0)` looks the number up among the Windows
- * PIDs and ignores the low two bits. It then misses a live Git Bash process,
- * or answers for an unrelated one. Only Git Bash can resolve its own PIDs.
- * A probe that gives no answer throws: it must not read as "gone".
- */
-export function pidAliveBash(pid: number): boolean {
+/** One probe of a shell PID. No answer throws. */
+function probeBash(pid: number): boolean {
 	if (!Number.isInteger(pid) || pid <= 0)
 		throw new Error(`not a process id: ${pid}`);
 	if (process.platform !== 'win32') return isAlive(pid);
@@ -498,18 +491,37 @@ export function pidAliveBash(pid: number): boolean {
 }
 
 /**
+ * Aliveness probe for a PID that a shell script printed.
+ *
+ * On Windows `process.kill(pid, 0)` looks the number up among the Windows
+ * PIDs and ignores the low two bits. It then misses a live Git Bash process,
+ * or answers for an unrelated one. Only Git Bash can resolve its own PIDs.
+ * A probe without an answer is asked once more, and then throws: it must not
+ * read as "gone".
+ */
+export function pidAliveBash(pid: number): boolean {
+	try {
+		return probeBash(pid);
+	} catch {
+		return probeBash(pid);
+	}
+}
+
+/**
  * Poll until the process stops answering the aliveness probe, or the bounded
  * deadline passes. Returns true once it is gone, and then forgets it. There is
- * always at least one probe, so a timeout of 0 means "right now". A process
- * still alive at the deadline is reported as not gone.
+ * always at least one probe, so a timeout of 0 means "right now". Only a probe
+ * that starts at or after the deadline can report the process as not gone.
  */
 export async function pidGoneBash(
 	pid: number,
 	timeoutMs = 10_000,
 ): Promise<boolean> {
 	const deadline = performance.now() + timeoutMs;
-	while (pidAliveBash(pid)) {
-		if (performance.now() >= deadline) return false;
+	for (;;) {
+		const last = performance.now() >= deadline;
+		if (!pidAliveBash(pid)) break;
+		if (last) return false;
 		await Bun.sleep(100);
 	}
 	unregister(pid, true);
@@ -535,7 +547,7 @@ export async function survivorsOfRun(pids: number[]): Promise<number[]> {
 }
 
 /** Terminate a process this test owns, then wait for it to be gone. */
-export function terminate(pid: number): void {
+function terminate(pid: number): void {
 	if (!Number.isFinite(pid) || pid <= 0) return;
 	try {
 		process.kill(pid, 'SIGTERM');
@@ -560,17 +572,18 @@ export function terminate(pid: number): void {
  * to KILL. Throws when the process is not confirmed gone at the end.
  */
 export function terminateBash(pid: number): void {
-	if (process.platform !== 'win32') {
-		terminate(pid);
-		return;
-	}
 	if (!Number.isInteger(pid) || pid <= 0)
 		throw new Error(`not a process id: ${pid}`);
+	if (process.platform !== 'win32') {
+		terminate(pid);
+		if (isAlive(pid)) throw new Error(`process ${pid} is not confirmed gone`);
+		return;
+	}
 	let unanswered: unknown;
 	const alive = (): boolean => {
 		try {
 			unanswered = undefined;
-			return pidAliveBash(pid);
+			return probeBash(pid);
 		} catch (error) {
 			unanswered = error;
 			return true;
@@ -596,18 +609,28 @@ export function terminateBash(pid: number): void {
  *
  * The shell PID goes first, because on Windows `proc.pid` is only the outer
  * wrapper and the run's own trap has to stop the tree. This never throws: that
- * would hide the failure that led here. What is not confirmed gone stays
- * registered, so the cleanup tries again and the suite fails on it. An exited
- * run is left alone, because Windows can already have reused its PID.
+ * would hide the failure that led here. A registered PID that is not confirmed
+ * gone stays registered, so the cleanup tries again and the suite fails on it.
+ * A run shell with no PID in the file cannot be registered, and is reported.
+ *
+ * An exited run is left alone, because its PID can already be reused. The
+ * exception is a signalled wrapper on Windows, which can leave the shell going.
  */
 export async function stopRun(
 	proc: Bun.Subprocess,
 	runPidFile: string,
 ): Promise<void> {
-	if (proc.exitCode !== null || proc.signalCode !== null) return;
+	const windows = process.platform === 'win32';
+	const ended = proc.exitCode !== null || proc.signalCode !== null;
+	if (ended && !(windows && proc.signalCode !== null)) return;
 	const runPid = readPidFile(runPidFile);
-	registerDescendant(proc.pid);
-	if (runPid !== null) {
+	if (!ended) registerDescendant(proc.pid);
+	if (runPid === null) {
+		if (windows)
+			console.error(`cannot confirm the run shell of wrapper ${proc.pid}`);
+	} else if (windows || runPid !== proc.pid) {
+		// Elsewhere the run PID is usually `proc.pid` itself, which only the
+		// asynchronous wait below can reap.
 		registerShellDescendant(runPid);
 		try {
 			terminateBash(runPid);
@@ -616,6 +639,7 @@ export async function stopRun(
 			console.error(`could not stop run ${runPid}: ${error}`);
 		}
 	}
+	if (ended) return;
 	try {
 		await terminateAndWait(proc.pid);
 		unregister(proc.pid, false);
