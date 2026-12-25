@@ -5,6 +5,7 @@
  *   the last one;
  * - an IFS loop with no swarm CLI in the command stays allowed, while IFS
  *   splitting that builds a human-only call stays refused;
+ * - a backslash, or a cmd caret, in the name is dropped for the loose patterns too;
  * - `declare +x` / `typeset +x` must not take the export off an agent mark.
  *
  * The command strings are only ever passed to the guard as text.
@@ -67,6 +68,16 @@ const IFS_REFUSED: Row[] = [
 	['quoted-ifs-name', `declare "IFS"=y; c=${A}ytail; ${R} $c`],
 ];
 
+/** Calls whose command words only the loose patterns read. */
+const N = String.raw`ack\nowledge-spec-drift`;
+const LOOSE_REFUSED: Row[] = [
+	['yarn-workspace', `yarn workspace a opencode-swarm run ${N}`],
+	['deno-npm', `deno run -A npm:opencode-swarm run ${N}`],
+	['cli-option-value', `bunx opencode-swarm --foo bar run ${N}`],
+	['caret-hyphen', `cmd /c yarn workspace a opencode^-swarm run ${A}`],
+	['other-interpreter', `python cli/index.js run ${N}`],
+];
+
 const MARK = /SWARM_AGENT_SHELL/;
 const SESSION = /OPENCODE_SESSION_ID/;
 
@@ -114,9 +125,10 @@ test('row counts: every row of each table is judged', () => {
 		LOST_ALLOWED.length,
 		IFS_ALLOWED.length,
 		IFS_REFUSED.length,
+		LOOSE_REFUSED.length,
 		UNEXPORT_REFUSED.length,
 		UNEXPORT_ALLOWED.length,
-	]).toEqual([2, 1, 6, 7, 4, 3]);
+	]).toEqual([2, 1, 6, 7, 5, 4, 3]);
 });
 
 function allowedRows(group: string, rows: Row[]): void {
@@ -147,6 +159,7 @@ refusedRows('lost-refusal', LOST_REFUSED);
 allowedRows('lost-refusal', LOST_ALLOWED);
 allowedRows('ifs', IFS_ALLOWED);
 refusedRows('ifs', IFS_REFUSED);
+refusedRows('loose', LOOSE_REFUSED);
 allowedRows('unexport', UNEXPORT_ALLOWED);
 
 describe('unexport: taking the export off a mark is refused', () => {
