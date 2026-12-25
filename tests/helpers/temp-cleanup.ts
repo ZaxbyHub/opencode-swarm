@@ -12,7 +12,17 @@ export function removeAfterTests(dir: string): void {
 	pending.add(dir);
 }
 
-export function removePendingTempDirs(): void {
+export async function removePendingTempDirs(
+	beforeRemoval: () => void,
+): Promise<void> {
+	if (pending.size === 0) {
+		beforeRemoval();
+		return;
+	}
+	// Un-awaited writes (learning-health.json) can land after the last test and
+	// recreate a folder that was just removed. Let them finish first.
+	await new Promise((resolve) => setTimeout(resolve, 250));
+	beforeRemoval();
 	for (const dir of pending) {
 		try {
 			rmSync(dir, {

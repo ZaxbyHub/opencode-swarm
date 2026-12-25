@@ -61,7 +61,6 @@ mock.module('node:fs/promises', () => ({
 	default: { ...nativePromises, rm: wrappedRm },
 }));
 
-afterAll(() => {
-	closeAllProjectDbs();
-	removePendingTempDirs();
+afterAll(async () => {
+	await removePendingTempDirs(closeAllProjectDbs);
 });
