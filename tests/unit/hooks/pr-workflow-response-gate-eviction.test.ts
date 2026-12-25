@@ -9,6 +9,7 @@ import {
 } from '../../../src/hooks/pr-workflow-response-gate.js';
 import { withFrozenClockAsync } from '../../helpers/test-clock.js';
 import {
+	buildStateWithRevision,
 	idleEventFor,
 	makeTempDir,
 	writeStateWithRevision,
@@ -16,13 +17,33 @@ import {
 
 let directory = '';
 
+/**
+ * Gate states of the filler sessions, served from memory. Fillers only occupy
+ * budget slots, and the first durable read of each new session is slow enough
+ * on Windows that 200 of them exceeded the test limit. The sessions that the
+ * assertions are about keep the real store.
+ */
+const fillerStates = new Map<
+	string,
+	ReturnType<typeof buildStateWithRevision>
+>();
+const originalReadGateState = responseGateInternals.readPrWorkflowGateState;
+
 beforeEach(() => {
+	fillerStates.clear();
+	responseGateInternals.readPrWorkflowGateState = async (dir, sessionID) => {
+		const filler = fillerStates.get(sessionID);
+		return filler
+			? structuredClone(filler)
+			: originalReadGateState(dir, sessionID);
+	};
 	directory = makeTempDir('pr-response-gate-eviction-');
 	workflowInternals.resetTrackedStateCache();
 	autoWakeInternals.reset();
 });
 
 afterEach(async () => {
+	responseGateInternals.readPrWorkflowGateState = originalReadGateState;
 	workflowInternals.resetTrackedStateCache();
 	autoWakeInternals.reset();
 	await fs.rm(directory, { recursive: true, force: true });
@@ -67,7 +88,10 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 				// sessions (tier S, ceiling 1 — each suspends on its own first wake).
 				for (let i = 0; i < MAX_TRACKED_WAKE_SESSIONS; i++) {
 					const sessionID = `suspended-filler-${i}`;
-					await writeStateWithRevision(directory, sessionID, 1, 'S');
+					fillerStates.set(
+						sessionID,
+						buildStateWithRevision(sessionID, 1, 'S'),
+					);
 					await gate.event(idleEventFor(sessionID));
 					expect(gate._inspectWakeBudget(sessionID)?.suspended).toBe(true);
 				}
@@ -131,7 +155,10 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 				const fillerCount = MAX_TRACKED_WAKE_SESSIONS - 1;
 				for (let i = 0; i < fillerCount; i++) {
 					const sessionID = `filler-${String(i).padStart(4, '0')}`;
-					await writeStateWithRevision(directory, sessionID, 1, 'L');
+					fillerStates.set(
+						sessionID,
+						buildStateWithRevision(sessionID, 1, 'L'),
+					);
 					await gate.event(idleEventFor(sessionID));
 					expect(gate._inspectWakeBudget(sessionID)?.suspended).toBe(false);
 				}
