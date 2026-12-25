@@ -3550,7 +3550,8 @@ export const WINDOWS_LOCK_RM_RETRY_DELAYS_MS = [50, 150, 350] as const;
 function isWindowsLockErrno(error: unknown): boolean {
 	const code = (error as NodeJS.ErrnoException | null)?.code;
 	// EFAULT: Bun reports it when another process has the directory open without
-	// sharing.
+	// sharing. Bun also reports it for an invalid name; that error is rethrown
+	// after the waits.
 	return (
 		code === 'EBUSY' ||
 		code === 'EPERM' ||

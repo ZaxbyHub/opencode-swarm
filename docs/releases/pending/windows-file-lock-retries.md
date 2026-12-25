@@ -7,7 +7,9 @@
   covers taking the lock (up to 5 seconds), replacing the file, and releasing
   the lock (up to 385 ms each). If the lock cannot be released, the record is
   kept and `/swarm diagnose` shows a warning. A writer that took more than
-  60 seconds no longer removes the lock of the writer that replaced it.
+  60 seconds no longer removes the lock of the writer that replaced it, and no
+  longer publishes that writer's unfinished file. Temporary history files older
+  than 30 minutes are removed at the next write.
 - **Close archive and receipt export.** When either one fails, it removes its
   unfinished files. On Windows this removal now waits for a short lock: up to
   385 ms for the archive file and up to 550 ms for the export folder.

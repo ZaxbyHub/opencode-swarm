@@ -7,7 +7,10 @@ import {
 	clearDeferredWarnings,
 	getDeferredWarnings,
 } from '../../services/warning-buffer.js';
-import { _internals as atomicInternals } from '../../utils/atomic-write.js';
+import {
+	_internals as atomicInternals,
+	matchTempGrammar,
+} from '../../utils/atomic-write.js';
 import {
 	appendTestRun,
 	batchAppendTestRuns,
@@ -25,6 +28,7 @@ describe('history-store publish and lock release under Windows locks', () => {
 	const ATTEMPTS = 6;
 	const realRm = fs.rmSync;
 	const realRename = atomicInternals.renameSync;
+	const realUnlink = atomicInternals.unlinkSync;
 	const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 	const realValidate = historyInternals.validateProjectRoot;
 	let tempDir: string;
@@ -45,6 +49,7 @@ describe('history-store publish and lock release under Windows locks', () => {
 	afterEach(() => {
 		fs.rmSync = realRm;
 		atomicInternals.renameSync = realRename;
+		atomicInternals.unlinkSync = realUnlink;
 		Object.defineProperty(process, 'platform', realPlatform);
 		historyInternals.validateProjectRoot = realValidate;
 		clearDeferredWarnings();
@@ -61,6 +66,8 @@ describe('history-store publish and lock release under Windows locks', () => {
 		changedFiles: [],
 	});
 	const append = (testName = 'one') => appendTestRun(record(testName), tempDir);
+	const temps = () =>
+		fs.readdirSync(path.dirname(lock)).filter((n) => n.includes('.tmp'));
 	const errno = (code: string) =>
 		Object.assign(new Error(`${code}: injected`), { code });
 
@@ -169,5 +176,67 @@ describe('history-store publish and lock release under Windows locks', () => {
 		);
 		expect(attempts).toBe(ATTEMPTS);
 		expect(fs.existsSync(lock)).toBe(false);
+		expect(temps()).toEqual([]);
+	});
+
+	test('a failed write also removes a temp file that is locked for a moment', () => {
+		atomicInternals.renameSync = () => {
+			throw errno('ENOSPC');
+		};
+		let attempts = 0;
+		atomicInternals.unlinkSync = (target) => {
+			attempts += 1;
+			if (attempts <= 2) throw errno('EBUSY');
+			realUnlink(target);
+		};
+		expect(() => append()).toThrow('ENOSPC: injected');
+		expect(attempts).toBe(3);
+		expect(temps()).toEqual([]);
+	});
+
+	test('a late writer does not publish the temp file of the new owner', () => {
+		const names = () => getAllHistory(tempDir).map((r) => r.testName);
+		let lateTemp = '';
+		let afterLatePublish: string[] = [];
+		atomicInternals.renameSync = (from, to) => {
+			if (lateTemp === '') {
+				// The late writer is blocked here until its lock is stale and a
+				// second writer has taken over.
+				lateTemp = String(from);
+				const old = fs.statSync(lock).mtimeMs / 1000 - 61;
+				fs.utimesSync(lock, old, old);
+				append('new owner');
+				return;
+			}
+			// The new owner has written its temp file. The late rename wins now.
+			realRename(lateTemp, to);
+			afterLatePublish = names();
+			realRename(from, to);
+		};
+		append('late');
+		expect(afterLatePublish).toEqual(['late']);
+		expect(names()).toEqual(['new owner']);
+		// A registered name with a writer token, so close can also find residue.
+		const grammar = matchTempGrammar(path.basename(lateTemp));
+		expect(grammar?.id).toBe('target-suffix-tmp-num-alnum');
+	});
+
+	test('only old temp files of the history are removed as abandoned', () => {
+		append('one');
+		const cache = path.dirname(lock);
+		const history = path.join(cache, 'test-history.jsonl');
+		const old = fs.statSync(history).mtimeMs / 1000 - 31 * 60;
+		const abandoned = ['.tmp', '.tmp.12.0123456789ab'];
+		const kept = ['.tmp.13.0123456789ab', '.tmp.keep', '.bak'];
+		for (const suffix of [...abandoned, ...kept]) {
+			const file = path.join(cache, `test-history.jsonl${suffix}`);
+			fs.writeFileSync(file, 'x');
+			if (suffix !== kept[0]) fs.utimesSync(file, old, old);
+		}
+		append('two');
+		const left = fs.readdirSync(cache).sort();
+		expect(left).toEqual(
+			['', ...kept].map((suffix) => `test-history.jsonl${suffix}`).sort(),
+		);
 	});
 });

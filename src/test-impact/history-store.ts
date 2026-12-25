@@ -1,9 +1,13 @@
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateProjectRoot } from '../evidence/manager.js';
 import { resolveRetentionCap } from '../retention/caps.js';
 import { advisoryWarn } from '../services/warning-buffer.js';
-import { renameSyncWithRetry } from '../utils/atomic-write.js';
+import {
+	renameSyncWithRetry,
+	unlinkSyncWithRetry,
+} from '../utils/atomic-write.js';
 
 export type TestRunResult = 'pass' | 'fail' | 'skip';
 
@@ -26,6 +30,8 @@ const MAX_CHANGED_FILES = 50;
 const HISTORY_WRITE_LOCK_TIMEOUT_MS = 5_000;
 const HISTORY_WRITE_LOCK_STALE_MS = 60_000;
 const HISTORY_WRITE_LOCK_BACKOFF_MS = 10;
+/** Same limit as the residue scan: far longer than any live write. */
+const HISTORY_TEMP_ABANDONED_MS = 30 * 60_000;
 
 /**
  * Global cap on TOTAL entries in `.swarm/cache/test-history.jsonl` (issue
@@ -296,18 +302,8 @@ export function batchAppendTestRuns(
 		try {
 			const lines = cappedRecords.map((rec) => JSON.stringify(rec));
 			const content = `${lines.join('\n')}\n`;
-			const tempPath = `${historyPath}.tmp`;
-			fs.writeFileSync(tempPath, content, 'utf-8');
-			renameSyncWithRetry(tempPath, historyPath);
+			publishHistory(historyPath, content);
 		} catch (err) {
-			try {
-				const tempPath = `${historyPath}.tmp`;
-				if (fs.existsSync(tempPath)) {
-					fs.unlinkSync(tempPath);
-				}
-			} catch {
-				// Ignore cleanup failure
-			}
 			throw new Error(
 				`Failed to write test history: ${err instanceof Error ? err.message : String(err)}`,
 			);
@@ -428,24 +424,56 @@ export function appendTestRun(
 		try {
 			const lines = cappedRecords.map((rec) => JSON.stringify(rec));
 			const content = `${lines.join('\n')}\n`;
-			const tempPath = `${historyPath}.tmp`;
-			fs.writeFileSync(tempPath, content, 'utf-8');
-			renameSyncWithRetry(tempPath, historyPath);
+			publishHistory(historyPath, content);
 		} catch (err) {
-			// Clean up temp file if rename failed
-			try {
-				const tempPath = `${historyPath}.tmp`;
-				if (fs.existsSync(tempPath)) {
-					fs.unlinkSync(tempPath);
-				}
-			} catch {
-				// Ignore cleanup failure
-			}
 			throw new Error(
 				`Failed to write test history: ${err instanceof Error ? err.message : String(err)}`,
 			);
 		}
 	});
+}
+
+/**
+ * Replace the history file through a temp file. The temp name is unique: a
+ * writer that lost its stale lock must not publish the new owner's half-written
+ * temp file.
+ */
+function publishHistory(historyPath: string, content: string): void {
+	removeAbandonedTemps(historyPath);
+	const token = randomBytes(6).toString('hex');
+	const tempPath = `${historyPath}.tmp.${process.pid}.${token}`;
+	try {
+		fs.writeFileSync(tempPath, content, 'utf-8');
+		renameSyncWithRetry(tempPath, historyPath);
+	} catch (error) {
+		try {
+			unlinkSyncWithRetry(tempPath);
+		} catch {
+			// Never created, or still locked: a later write removes it when it is old.
+		}
+		throw error;
+	}
+}
+
+/** Remove temp files that a crashed writer left, the old fixed name included. */
+function removeAbandonedTemps(historyPath: string): void {
+	const dir = path.dirname(historyPath);
+	const prefix = `${path.basename(historyPath)}.tmp`;
+	try {
+		for (const name of fs.readdirSync(dir)) {
+			if (!name.startsWith(prefix)) continue;
+			if (!/^(\.\d+\.[0-9a-f]{12})?$/.test(name.slice(prefix.length))) continue;
+			const target = path.join(dir, name);
+			try {
+				const age = Date.now() - fs.lstatSync(target).mtimeMs;
+				if (age >= HISTORY_TEMP_ABANDONED_MS) fs.unlinkSync(target);
+			} catch {
+				// Locked or already gone; the next write tries again.
+			}
+		}
+	} catch {
+		// Cleanup never blocks a write.
+	}
 }
 
 /** Consecutive Windows denials (about 250 ms) tolerated with no lock visible. */
@@ -481,7 +509,8 @@ function sleepSync(ms: number): void {
 
 /**
  * Under Bun on Windows, deleting a folder that another process has open gives
- * EFAULT when that handle allows no sharing, and EBUSY otherwise.
+ * EFAULT when that handle allows no sharing, and EBUSY otherwise. Bun also
+ * gives EFAULT for an invalid name; that error is reported after the waits.
  */
 const HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES = new Set([
 	'EBUSY',

@@ -330,15 +330,14 @@ describe('council-fixes', () => {
 				'cache',
 				'test-history.jsonl',
 			);
-			const tempPath = `${historyPath}.tmp`;
 
 			// Write first record
 			appendTestRun(record, tempDir);
 
-			// .tmp file should NOT exist after successful write
-			expect(fs.existsSync(tempPath)).toBe(false);
-			// Final file should exist
-			expect(fs.existsSync(historyPath)).toBe(true);
+			// Only the final file remains: no temp file under any name
+			expect(fs.readdirSync(path.dirname(historyPath))).toEqual([
+				'test-history.jsonl',
+			]);
 		});
 
 		test('appendTestRun cleans up .tmp file on failure', () => {
@@ -367,7 +366,8 @@ describe('council-fixes', () => {
 			// Let's just verify the cleanup happens on error by mocking
 			// For now, just verify normal operation works
 
-			expect(fs.existsSync(`${historyPath}.tmp`)).toBe(false);
+			expect(fs.existsSync(historyPath)).toBe(false);
+			expect(fs.readdirSync(cacheDir)).toEqual([]);
 		});
 
 		test('appendTestRun writes valid JSONL content', () => {
