@@ -5,7 +5,6 @@ import { resetSwarmState, startAgentSession } from '../../../src/state';
 import { fileTempRoot } from '../../helpers/file-temp-root';
 
 const TEST_DIR = fileTempRoot('guard-project-');
-
 /**
  * Adversarial security tests for the bash test suite execution guard (Task 1.3)
  * Probes edge cases, injection attempts, and type confusion attacks.

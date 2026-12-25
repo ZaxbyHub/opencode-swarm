@@ -3,7 +3,6 @@ import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
 import { fileTempRoot } from '../../helpers/file-temp-root';
-
 /**
  * Issue #890 regression suite — block agent Bash invocations of human-only
  * `/swarm` subcommands. See `src/hooks/guardrails.ts` section 23.
