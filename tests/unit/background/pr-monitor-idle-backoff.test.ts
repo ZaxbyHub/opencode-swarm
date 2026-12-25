@@ -240,7 +240,7 @@ function setupNoChangePoll(sub: PrSubscriptionRecord): void {
 
 // -- Tests ----------------------------------------------------------
 
-describe('PrMonitorWorker � idle backoff counter (FR-008)', () => {
+describe('PrMonitorWorker - idle backoff counter (FR-008)', () => {
 	beforeEach(() => {
 		setupMocks();
 	});

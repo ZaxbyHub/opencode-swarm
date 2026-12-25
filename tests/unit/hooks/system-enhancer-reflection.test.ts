@@ -68,7 +68,7 @@ describe('system enhancer reflection injection', () => {
 	test.each([
 		false,
 		true,
-	])('injects through the shared budget path when scoring=%s', async (scoringEnabled) => {
+	])('injects through the shared budget path when scoring=%p', async (scoringEnabled) => {
 		const output = await invokeHook(
 			reflectionConfig(true, scoringEnabled),
 			root,

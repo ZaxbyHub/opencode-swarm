@@ -37,6 +37,40 @@ import {
 const SENTINEL =
 	'race-transient-2973 injected pre-consume transient (beforePrFeedbackScopeConsume)';
 
+// Emit only known labels, never arbitrary codes, messages or call IDs.
+function raceErrorCode(reason: unknown): string {
+	try {
+		const code = (reason as { code?: unknown } | null)?.code;
+		const message = reason instanceof Error ? reason.message : reason;
+		if (
+			typeof message === 'string' &&
+			message.includes('already consumed by another Task call')
+		) {
+			return 'ALREADY_CONSUMED';
+		}
+		for (const label of [
+			'EACCES',
+			'EBUSY',
+			'EEXIST',
+			'EMFILE',
+			'ENOENT',
+			'EPERM',
+			'ETIMEDOUT',
+			'SQLITE_BUSY',
+			'SCOPE_NOT_DECLARED',
+		]) {
+			if (
+				code === label ||
+				(typeof message === 'string' && message.startsWith(`${label}:`))
+			)
+				return label;
+		}
+	} catch {
+		// A throwing accessor must not mask the original assertion.
+	}
+	return 'UNKNOWN';
+}
+
 async function settleFeedbackVerification(): Promise<void> {
 	await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
 	await declarePrFeedbackInventory(tempDir, SESSION_ID, ['FB-001'], {
@@ -139,6 +173,33 @@ describe('PR_FEEDBACK scope race under an injected pre-consume transient (#2973)
 		const cleanCallIds = ['clean-race-a', 'clean-race-b'];
 		const cleanResults = await raceTaskCalls(cleanCallIds);
 		const fulfilled = cleanResults.filter((r) => r.status === 'fulfilled');
+		if (fulfilled.length === 0) {
+			// Both calls settled. Only probe the failing path; a missing declaration
+			// or failed read is not evidence of a pre-consume rejection.
+			let consumption = 'missing';
+			try {
+				const scope = await resolvePrFeedbackScopeDeclaration(
+					tempDir,
+					SESSION_ID,
+					'9.9',
+				);
+				if (scope) {
+					const owner = scope.consumedByCallId;
+					if (owner === undefined) consumption = 'unconsumed';
+					else if (owner === cleanCallIds[0]) consumption = 'consumed-a';
+					else if (owner === cleanCallIds[1]) consumption = 'consumed-b';
+					else consumption = 'consumed-other';
+				}
+			} catch (error) {
+				consumption = `read-failed:${raceErrorCode(error)}`;
+			}
+			const codes = cleanResults.map((r) =>
+				r.status === 'rejected' ? raceErrorCode(r.reason) : 'FULFILLED',
+			);
+			console.error(
+				`[2973] clean race a=${codes[0]} b=${codes[1]} consumption=${consumption}`,
+			);
+		}
 		expect(fulfilled).toHaveLength(1);
 		const winnerIndex = cleanResults.findIndex((r) => r.status === 'fulfilled');
 		const loserReason =
