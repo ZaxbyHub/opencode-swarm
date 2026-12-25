@@ -20,6 +20,7 @@ import {
 	swarmState,
 } from '../../../src/state';
 import { installActiveScopeBinding } from '../../helpers/active-scope-binding';
+import { spawnAgainWhenExited } from '../../helpers/reviewer-scope-respawn';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const TASK_ID = '1.1';
@@ -28,30 +29,7 @@ Implement the task.`;
 
 let directory: string;
 const originalSpawn = receiptScopeInternals.spawn;
-const MAX_RESPAWNS = 2;
-
-// Real git. On macOS, `bun test` can emit 'exit' and 'close' before spawn()
-// returns (oven-sh/bun#45483), so no caller can see them. Only such a child is
-// spawned again. CI keeps [ISSUE-…-EVIDENCE] lines also for a passing file.
-const spawnRealGit = ((
-	command: string,
-	args: string[],
-	options: Parameters<typeof originalSpawn>[2],
-) => {
-	let child = originalSpawn(command, args, options);
-	for (
-		let respawn = 1;
-		respawn <= MAX_RESPAWNS &&
-		(child.exitCode !== null || child.signalCode !== null);
-		respawn += 1
-	) {
-		console.warn(
-			`[ISSUE-3680-EVIDENCE] git ${args.join(' ')} exited before spawn() returned (exitCode=${child.exitCode}, signalCode=${child.signalCode}); respawn ${respawn}/${MAX_RESPAWNS}`,
-		);
-		child = originalSpawn(command, args, options);
-	}
-	return child;
-}) as typeof originalSpawn;
+const spawnRealGit = spawnAgainWhenExited(originalSpawn);
 
 function git(args: string[]): void {
 	const result = spawnSync('git', args, {
