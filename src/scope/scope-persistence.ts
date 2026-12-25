@@ -1478,9 +1478,39 @@ function ensureScopeBindingAuthorityImported(
 	}
 }
 
+/**
+ * True when the ledger retired one of these rows and that row is gone: the
+ * scan is older than the ledger, and may also miss a successor that the same
+ * commit inserted. A denied row that still exists is not a torn read. Inside a
+ * transaction a scanned row always still exists, so this never holds there.
+ */
+function scanPredatesDenyLedger(
+	directory: string,
+	scanned: readonly ScopeBinding[],
+	ledger: DenyLedgerRead,
+): boolean {
+	if (ledger.status !== 'valid') return false;
+	const { entries } = ledger.ledger;
+	return scanned.some(
+		({ generationId }) =>
+			entries[generationId]?.kind === 'terminal' &&
+			getCoordinationStateRaw(
+				directory,
+				SCOPE_BINDING_COORDINATION_NAMESPACE,
+				generationId,
+			) === null,
+	);
+}
+
+/**
+ * The ledger is read after the rows on purpose: a deny that commits during the
+ * scan is enforced. A scan that proves older than the ledger is repeated once;
+ * if that one is torn too, its retired rows are only dropped (fail closed).
+ */
 function readAllAuthoritativeScopeBindings(
 	directory: string,
 	options: { enforceLiveCapacity?: boolean; maintenanceScan?: boolean } = {},
+	mayRescan = true,
 ): ScopePersistenceResult<ScopeBinding[]> {
 	const imported = ensureScopeBindingAuthorityImported(directory);
 	if (!imported.ok) return imported;
@@ -1518,7 +1548,13 @@ function readAllAuthoritativeScopeBindings(
 		// its own copy. Maintenance scheduling still scans the full set (below);
 		// the filter only drops retired generations from authorization views,
 		// so the pruner never sees a row that is already retired.
+		_scopePersistenceInternals.beforeDenyLedgerRead();
 		const denyLedgerForFilter = readDenyLedger(directory);
+		if (
+			mayRescan &&
+			scanPredatesDenyLedger(directory, complete, denyLedgerForFilter)
+		)
+			return readAllAuthoritativeScopeBindings(directory, options, false);
 		const denyEntriesForFilter =
 			denyLedgerForFilter.status === 'valid'
 				? denyLedgerForFilter.ledger.entries
@@ -2181,7 +2217,7 @@ export function readAuthoritativeScopeBindingSet(
 	return set.ok ? set.value : null;
 }
 
-export function resolveScopeBindingFromDisk(input: {
+interface ScopeBindingResolutionInput {
 	directory: string;
 	taskId: string;
 	plan: Plan;
@@ -2190,7 +2226,18 @@ export function resolveScopeBindingFromDisk(input: {
 	requireDispatchCorrelation?: boolean;
 	requireDeclaration?: boolean;
 	includeExpired?: boolean;
-}): DurableScopeBindingResolution {
+}
+
+export function resolveScopeBindingFromDisk(
+	input: ScopeBindingResolutionInput,
+): DurableScopeBindingResolution {
+	return resolveScopeBindingOnce(input, true);
+}
+
+function resolveScopeBindingOnce(
+	input: ScopeBindingResolutionInput,
+	mayRescan: boolean,
+): DurableScopeBindingResolution {
 	if (!isSafeTaskId(input.taskId)) return { status: 'not_declared' };
 	const completeSet = readAllAuthoritativeScopeBindings(input.directory);
 	if (!completeSet.ok) {
@@ -2206,8 +2253,16 @@ export function resolveScopeBindingFromDisk(input: {
 	}
 	// Tri-state deny-ledger read: an unreadable/corrupt ledger fails closed
 	// BEFORE any candidate or in-memory fallback is trusted (plan v4 R3-1).
+	_scopePersistenceInternals.beforeDenyLedgerRead();
 	const denyLedger = readDenyLedger(input.directory);
 	if (denyLedger.status === 'unreadable') return { status: 'store_unreadable' };
+	// A replacement that commits after the scan above must not read as "nothing
+	// declared": the delegation gate would then use plan or FILE scope instead.
+	if (
+		mayRescan &&
+		scanPredatesDenyLedger(input.directory, completeSet.value, denyLedger)
+	)
+		return resolveScopeBindingOnce(input, false);
 	const denyEntries =
 		denyLedger.status === 'valid' ? denyLedger.ledger.entries : null;
 	const candidates = completeSet.value.filter(
@@ -4286,6 +4341,9 @@ export const _scopePersistenceInternals = {
 	// Test seam for the idle-revival CAS re-read race: mutate the durable row
 	// after the initial age guard but before the authoritative snapshot refresh.
 	beforeIdleRevivalRecheck: () => {},
+	// Test seam for the gap between a binding scan and the deny-ledger read that
+	// follows it (the shared reader and the resolver): commit from another process.
+	beforeDenyLedgerRead: () => {},
 };
 
 /**
