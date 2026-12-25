@@ -446,9 +446,34 @@ export function appendTestRun(
 	});
 }
 
+/** Consecutive Windows denials (about 250 ms) tolerated with no lock visible. */
+const HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS = 25;
+
+/**
+ * Classify a failed lock `mkdir`. While Windows deletes a lock directory,
+ * `mkdir` on the same path fails with EPERM (or EBUSY) instead of EEXIST, and
+ * the directory is often gone again before it can be inspected. That case looks
+ * the same as a real permission error, so the caller retries it only briefly.
+ */
+function classifyLockFailure(
+	code: string | undefined,
+	lockPath: string,
+): 'held' | 'unseen' | 'fatal' {
+	if (code === 'EEXIST') return 'held';
+	if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) {
+		return 'fatal';
+	}
+	try {
+		return fs.lstatSync(lockPath).isDirectory() ? 'held' : 'fatal';
+	} catch {
+		return 'unseen';
+	}
+}
+
 function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 	const lockPath = `${historyPath}.write-lock`;
 	const deadline = Date.now() + HISTORY_WRITE_LOCK_TIMEOUT_MS;
+	let unseenDenials = 0;
 
 	while (true) {
 		try {
@@ -459,15 +484,19 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 				error instanceof Error && 'code' in error
 					? (error as NodeJS.ErrnoException).code
 					: undefined;
-			if (code !== 'EEXIST') {
-				throw new Error(
-					`Failed to acquire test history lock: ${error instanceof Error ? error.message : String(error)}`,
-				);
+			const message = error instanceof Error ? error.message : String(error);
+			const failure = classifyLockFailure(code, lockPath);
+			unseenDenials = failure === 'unseen' ? unseenDenials + 1 : 0;
+			if (
+				failure === 'fatal' ||
+				unseenDenials > HISTORY_WRITE_LOCK_MAX_UNSEEN_DENIALS
+			) {
+				throw new Error(`Failed to acquire test history lock: ${message}`);
 			}
 
 			if (Date.now() >= deadline) {
 				throw new Error(
-					`Timed out waiting for test history lock: ${historyPath}`,
+					`Timed out waiting for test history lock: ${historyPath}${code === 'EEXIST' ? '' : ` (last error: ${message})`}`,
 				);
 			}
 
