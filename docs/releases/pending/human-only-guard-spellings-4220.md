@@ -6,7 +6,7 @@
 - The guard also refuses more ways to set or remove the three variables that the CLI reads for this check. Examples are `export -pn NAME`, `unset NAM{E,X}`, `read NAME`, `printf -v NAME` and `Remove-Item Env:NAME`.
 - `/swarm guardrail explain` now gives the same verdict as the live guard for these commands. Before this change it reported some of them as allowed.
 - The CLI refuses human-only and restricted commands from an agent shell, also when `SWARM_ALLOW_HUMAN_ONLY_CLI=1` is set and also in a terminal. On OpenCode 1 the plugin marks agent shell commands with `SWARM_AGENT_SHELL`. On OpenCode 2 the CLI reads the host's own `OPENCODE_SESSION_ID`. The processes that the plugin starts and that can run project code (tests, builds, audits, Git hooks) carry the mark too.
-- More spellings of a forced push are refused, among them `git push origin +main`, `git push --mirror`, clustered short options, `git {push,--force}`, and forced pushes inside another command, a substitution or a here-document that a shell reads. `--force-with-lease` stays allowed.
+- More spellings of a forced push are refused, among them `git push origin +main`, `git push --mirror`, clustered short options, `git {push,--force}`, a force option in a variable (`F=--fo\rce; git push $F`, also from `for`, `printf -v` or `export "F=..."`), and forced pushes inside another command, a substitution or a here-document that a shell reads. `--force-with-lease` stays allowed.
 - Three related checks read backslash spellings too: deleting files in `.swarm` with `rm` or moving them out with `mv`, `move`, `Move-Item`, `rsync`, `tar`, `zip` or `7z` (`mv .sw\arm/plan.json x`, also globs, brace lists and ranges), `cmd` switches in Git Bash (`cmd //c rd /\/s`), and the `cmd` name itself (`c\md //c ...`, `c"m"d //c ...`).
 - The check on files that an architect writes also reads backslash and redirect spellings, and the `newString` key of OpenCode's `edit` tool.
 
@@ -28,7 +28,7 @@ These agent commands are now refused, although some of them do no harm:
 - A here-document that a shell or a script file reads, when a line of it only quotes a forced push.
 - A sentence that starts with `git push`, or with a command that runs another command, and mentions a force option in a place where commands stand.
 - PowerShell text with backtick escapes in a double-quoted string, followed by text that mentions a forced push.
-- A `git push` with a word whose brace list or range has more than 256 results.
+- A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters.
 - A very large command that holds the words `git` and `push` and that takes more work to read than the guard allows. Ordinary commands and scripts of 64 KB stay far below that limit.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
 
@@ -50,12 +50,14 @@ For human-only commands:
 
 For forced pushes:
 
-- The command itself in a variable (`P="git push"; $P origin +main`), arrays, `set --`, `+=`, `read`, `set "F=--force"`, an unassigned variable or one that an earlier call set, and an option or refspec that a substitution prints.
+- The command itself in a variable (`P="git push"; $P origin +main`), arrays, `set --`, `+=`, `read`, an unassigned variable or one that an earlier call set, and an option or refspec that a substitution prints.
 - A script that the same command writes and then runs, text that is piped or passed with `<<<` to a shell, `. /dev/stdin` with a here-document, `cat <<'EOF' |` with the shell on the line after the body, and refspecs that `xargs` appends.
 - `git submodule foreach`, `git rebase --exec`, `git send-pack --force`, Git aliases and Git configuration files.
-- `cmd` carets, `cmd` loop variables, `start`, and a lone apostrophe in `cmd` text.
+- `cmd` carets outside a `set` value, `cmd` loop variables, `start`, and a lone apostrophe in `cmd` text.
 - PowerShell `Start-Process`, argument arrays, `powershell /c`, `pwsh -CommandWithArgs`, `-Command "& {git push ...}"` without a space after the brace, `$out, $err = git push ...`, and a push after a string whose backtick escapes enclose an apostrophe, `(` or `#`.
 - `git -C C:\repo\ push`, where the path ends in a backslash.
+- A `for` or `printf -v` value from a brace list with more than 256 results.
+- The first values of a variable to which one command gives more than 32 values.
 - ANSI-C quoting (`$'\x2bmain'`), `eval 'F=--force'; git push $F`, and a `while read` loop that runs the lines of a here-document.
 - Commands that run another command and that the guard does not know, other scripts and interpreters, and hosting APIs.
 

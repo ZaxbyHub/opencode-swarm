@@ -16,11 +16,13 @@ import {
 	globYields,
 	peelStatement,
 	type ShellWord,
+	splitShellWords,
 } from '../hooks/guardrails/command-carriers.js';
 import { dcUnwrapWrappers } from '../hooks/guardrails/destructive-command.js';
 
 const MAX_DEPTH = 8; // nested payloads, carriers included
 const MAX_WORDS = 256; // expansions of one word
+const MAX_VALUE_CHARS = 4096; // a longer expansion is unreadable
 const MAX_HEREDOCS = 64; // later ones are read as plain lines
 const MAX_COMMAND_NAME_CHARS = 2000; // text read to find a command's name
 
@@ -378,11 +380,21 @@ function commandNameOf(statement: string, work: Work): string {
 // Values
 // ---------------------------------------------------------------------------
 
-/** Every value that the text assigns to each variable. */
-function assignments(text: string): Variables {
+type AddValue = (name: string, value: string) => void;
+
+/** Adds to `values`, of which each variable keeps its last `max`. */
+const keepLast =
+	(values: Variables, max: number): AddValue =>
+	(name, value) => {
+		const others = (values.get(name) ?? []).filter((v) => v !== value);
+		values.set(name, [...others.slice(1 - max), value]);
+	};
+
+/** Every value that the statements assign to each variable. */
+function assignments(statements: string[]): Variables {
 	const values: Variables = new Map();
-	const add = (name: string, value: string) =>
-		values.set(name, [...(values.get(name) ?? []).slice(-8), value]);
+	const add = keepLast(values, 9);
+	const text = statements.join('\n');
 	for (const m of text.matchAll(
 		/(?:(?:^|[\s;&|(])([A-Za-z_]\w*)=|^\$([A-Za-z_]\w*)[ \t]*=[ \t]*)(?:"([^"]*)"|'([^']*)'|([^\s;&|()]+))/gm,
 	)) {
@@ -398,7 +410,62 @@ function assignments(text: string): Variables {
 	)) {
 		add(m[1] as string, (m[2] as string).replace(/["']/g, ''));
 	}
+	// The patterns above keep the text as it is written. These are the values
+	// that the shell makes of it, apart, so that neither displaces the other.
+	const shellValues: Variables = new Map();
+	const addShell = keepLast(shellValues, 32);
+	for (const statement of statements) {
+		if (/=|for|printf/.test(statement.replace(/[\\'"]/g, ''))) {
+			addShellValues(splitShellWords(statement), addShell);
+		}
+	}
+	for (const [name, own] of shellValues) {
+		values.set(name, [...new Set([...(values.get(name) ?? []), ...own])]);
+	}
 	return values;
+}
+
+/** The values in the words of one statement, without quotes and escapes. */
+function addShellValues(words: ShellWord[], add: AddValue): void {
+	for (const { word } of words) {
+		// `F=--fo\rce`, and as one quoted word: `export "F=--force"`.
+		const assigned = /^([A-Za-z_]\w*)=([\s\S]+)$/.exec(word);
+		if (assigned !== null) {
+			const [, name, value] = assigned as unknown as [string, string, string];
+			add(name, value);
+			if (value.includes('^')) add(name, value.replace(/\^/g, '')); // cmd.exe
+		}
+		for (const m of word.matchAll(/\$\{([A-Za-z_]\w*):?=([^{}]+)\}/g)) {
+			add(m[1] as string, m[2] as string);
+		}
+	}
+	const loop = words.findIndex(
+		({ word }, i) => word === 'for' && words[i + 2]?.word === 'in',
+	);
+	if (loop !== -1) {
+		addList(words[loop + 1]?.word ?? '', words.slice(loop + 3), add);
+	}
+	const printf = words.findIndex(
+		({ word }, i) => word === 'printf' && words[i + 1]?.word.startsWith('-v'),
+	);
+	if (printf !== -1) {
+		const args = words.slice(printf + 2);
+		const glued = words[printf + 1]?.word.slice(2);
+		const name = glued || (args.shift()?.word ?? '');
+		addList(name, args, add);
+		addList(name, args.slice(1), add); // without the format
+	}
+}
+
+/** The words of a list as one value, and those that force on their own. */
+function addList(name: string, list: ShellWord[], add: AddValue): void {
+	const items = (expandWords(list) ?? list).map(({ word }) => word);
+	add(name, items.join(' '));
+	// `"$F"` is not split, so one item has to stand alone.
+	for (const refspecsOnly of [false, true]) {
+		const forcing = items.find((item) => forces(item, refspecsOnly));
+		if (forcing !== undefined) add(name, forcing);
+	}
 }
 
 /** Whether a `$` or `%` stands between two double quotes in `raw`. */
@@ -440,10 +507,10 @@ class Scope {
 		private readonly work: Work,
 	) {}
 
-	/** This scope with the values that `text` assigns. */
-	extend(text: string): Scope {
-		this.work.spend(text.length);
-		const own = assignments(text);
+	/** This scope with the values that `statements` assign. */
+	extend(statements: string[]): Scope {
+		for (const statement of statements) this.work.spend(2 * statement.length);
+		const own = assignments(statements);
 		if (own.size === 0) return this;
 		// Copying an entry costs far more than reading a character.
 		this.work.spend(16 * this.variables.size);
@@ -485,7 +552,7 @@ class Scope {
 		const all = this.followReferences(new Set([word, fallback]));
 		// The shell splits an unquoted value into words.
 		if (all === null || hasQuotedReference(raw)) return all;
-		return all.flatMap((w) => w.split(/\s+/)).slice(0, 4096);
+		return all.flatMap((w) => w.split(/\s+/));
 	}
 
 	/** `A=+main; B=$A`: references are followed a few levels. */
@@ -502,7 +569,8 @@ class Scope {
 					for (const value of this.variables.get(name) ?? []) {
 						this.work.spend(word.length + value.length);
 						const next = word.replaceAll(ref[0], () => value);
-						if (next.length > 4096 || seen.has(next)) continue;
+						if (seen.has(next)) continue;
+						if (next.length > MAX_VALUE_CHARS) return null;
 						// Each new word is split and judged later.
 						this.work.spend(4 * next.length);
 						seen.add(next);
@@ -556,7 +624,7 @@ function gitPushForces(words: ShellWord[], scope: Scope): boolean {
 	if (subcommand === undefined) return false;
 	// `git {push,--force}`: a brace list or a value can hold arguments too.
 	const yielded = scope.expand(subcommand);
-	if (yielded === null) return subcommand.word.includes('push');
+	if (yielded === null) return /push|[$%]/.test(subcommand.word);
 	if (!yielded.includes('push')) return false;
 	return (
 		isConfigured ||
@@ -631,7 +699,7 @@ function scriptForces(
 ): boolean {
 	const text = source.replace(/\\\r?\n/g, '');
 	const statements = new StatementReader(text, work).read();
-	const scope = outer.extend(statements.join('\n'));
+	const scope = outer.extend(statements);
 	for (const statement of statements) {
 		if (!canHoldPush(statement)) continue;
 		work.spend(statement.length);
