@@ -65,12 +65,13 @@ function readSmallFile(filePath: string): string {
 
 /**
  * Resolve a path read from a git pointer file. Throws when it leaves `from` for
- * a Windows network share: a dead share blocks each fs call for about 20 s.
+ * another Windows network share: a dead one can block an fs call for about 20 s.
  */
 function resolvePointer(from: string, target: string): string {
 	const resolved = path.resolve(from, target);
 	const { root } = path.parse(resolved);
-	if (root.startsWith('\\\\') && root !== path.parse(from).root) {
+	const sameRoot = root.toLowerCase() === path.parse(from).root.toLowerCase();
+	if (root.startsWith('\\\\') && !sameRoot) {
 		throw new Error(`git pointer to another network share: ${resolved}`);
 	}
 	return resolved;
@@ -170,6 +171,7 @@ export function maybeSuggestWorktreeLink(
 export const _internals = {
 	maybeSuggestWorktreeLink,
 	countWorktrees,
+	resolvePointer,
 	resetSuggested: (): void => {
 		_suggestedSessions.clear();
 	},

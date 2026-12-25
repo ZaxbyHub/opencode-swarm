@@ -280,7 +280,7 @@ describe('worktree-link-suggestion', () => {
 		}
 	});
 
-	// A dead network share blocks each fs call for about 20 seconds.
+	// A dead network share can block an fs call for about 20 seconds.
 	test.skipIf(process.platform !== 'win32')(
 		'a pointer to another network share is not followed',
 		() => {
@@ -310,6 +310,20 @@ describe('worktree-link-suggestion', () => {
 				exists.mockRestore();
 				cleanup();
 			}
+		},
+	);
+
+	// Windows reports the letter case of a share from its last use, not the pointer.
+	test.skipIf(process.platform !== 'win32')(
+		'a pointer within the same share is followed in any letter case',
+		() => {
+			const from = '\\\\HOST\\d$\\wt';
+			expect(_internals.resolvePointer(from, '//host/D$/repo/.git')).toBe(
+				'\\\\host\\D$\\repo\\.git',
+			);
+			expect(() =>
+				_internals.resolvePointer(from, '//host/other/repo/.git'),
+			).toThrow('another network share');
 		},
 	);
 
