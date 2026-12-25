@@ -112,17 +112,38 @@ function normalizePublishedFragmentText(text) {
 	return text.replace(/\x07/g, '^G');
 }
 
+/** The end trim that the writer and the provenance matcher share. */
+function publishedFragmentPart(text) {
+	return text.replace(/\s+$/, '');
+}
+
 /**
- * Whether a published marker-block part matches a fragment's content in
- * EITHER authored form: raw (pre-#2899 bodies published frontmatter verbatim)
- * or rendered (post-#2899 bodies publish the frontmatter-stripped form).
+ * Every text that the publisher can write for one fragment (issue #4278):
+ * raw (pre-#2899 bodies published frontmatter verbatim) or rendered
+ * (post-#2899 bodies publish the frontmatter-stripped form), with literal
+ * markers neutralized and a BEL byte kept or shown as `^G`. `first` is for the
+ * start of the block, where the payload trim also removes leading whitespace;
+ * `inner` is for all other positions.
  */
-function publishedPartMatchesEntryContent(part, content) {
-	return (
-		normalizePublishedFragmentText(content.replace(/\s+$/, '')) === part ||
-		normalizePublishedFragmentText(renderFragmentBody(content).replace(/\s+$/, '')) ===
-			part
-	);
+function publishedFragmentForms(content) {
+	const inner = new Set();
+	const first = new Set();
+	const raw = publishedFragmentPart(content);
+	const rendered = publishedFragmentPart(renderFragmentBody(content));
+	// Only the raw join keeps an empty fragment; the rendered join skips it.
+	if (raw === '') inner.add('');
+	for (const part of [raw, rendered]) {
+		if (part === '') continue;
+		for (const [forms, text] of [
+			[inner, part],
+			[first, part.trimStart()],
+		]) {
+			const neutral = neutralizeMarkers(text);
+			forms.add(neutral);
+			forms.add(normalizePublishedFragmentText(neutral));
+		}
+	}
+	return { inner, first };
 }
 
 export const MAX_PROVENANCE_PARTS = 256;
@@ -131,11 +152,12 @@ export const MAX_PROVENANCE_WORK = 100_000;
 
 /**
  * Segment the separator-split published parts back onto workspace entries
- * (issue #3500). A fragment whose own content contains blank-line `---`
- * horizontal rules spans MULTIPLE consecutive parts, so a per-part exact
- * match can never resolve it: at each position a segment of 1..N parts
- * (joined back with the separator) is matched against every unused
- * content-bearing entry, and EVERY match is enumerated as an alternative
+ * (issue #3500). The split does not show where a fragment ends: a fragment
+ * can contain blank-line `---` horizontal rules, or end with one that overlaps
+ * the next separator (issue #4278). So the parts are joined back to the payload,
+ * and from each start offset the text up to EVERY later separator position is
+ * matched against every unused content-bearing entry (see
+ * `publishedFragmentForms`). EVERY match is enumerated as an alternative
  * branch. The search succeeds only when exactly one complete segmentation
  * exists — zero or multiple complete segmentations fail closed, as do the
  * explicit caps (parts, solutions, comparison work). Ambiguous segments are
@@ -151,45 +173,57 @@ export function matchPartsToEntries(parts, available) {
 	if (parts.length > MAX_PROVENANCE_PARTS) {
 		throw new Error('incomplete release provenance: parts cap exceeded');
 	}
+	const payload = parts.join(FRAGMENT_SEPARATOR);
+	const ends = [];
+	// Step by one character, not by the separator length: `\n\n---\n\n---\n\n`
+	// holds two overlapping separators, and either one can be the real boundary.
+	for (
+		let at = payload.indexOf(FRAGMENT_SEPARATOR);
+		at !== -1;
+		at = payload.indexOf(FRAGMENT_SEPARATOR, at + 1)
+	) {
+		ends.push(at);
+	}
+	ends.push(payload.length);
+	const done = payload.length + FRAGMENT_SEPARATOR.length;
 	const solutions = [];
 	let work = 0;
 	const used = new Set();
 	const chosen = [];
-	// Memoized per call: each entry's two comparable forms (raw and rendered,
-	// both trailing-trimmed) are computed once instead of on every candidate
-	// attempt (renderFragmentBody re-split every content per attempt; 19-part
-	// bodies measured ~285 s against the real corpus — issue #3519 feedback).
-	const normalizedCache = new Map();
-	const comparableFor = (entry) => {
-		let forms = normalizedCache.get(entry);
+	// Memoized per call: each entry's published forms are computed once instead
+	// of on every candidate attempt (renderFragmentBody re-split every content
+	// per attempt; 19-part bodies measured ~285 s against the real corpus —
+	// issue #3519 feedback).
+	const formsCache = new Map();
+	const formsFor = (entry) => {
+		let forms = formsCache.get(entry);
 		if (forms === undefined) {
-			forms = [
-				normalizePublishedFragmentText(entry.content.replace(/\s+$/, '')),
-				normalizePublishedFragmentText(
-					renderFragmentBody(entry.content).replace(/\s+$/, ''),
-				),
-			];
-			normalizedCache.set(entry, forms);
+			forms = publishedFragmentForms(entry.content);
+			formsCache.set(entry, forms);
 		}
 		return forms;
 	};
-	const consider = (index) => {
-		if (index === parts.length) {
+	// Dead ends are not memoized by offset: whether an offset can complete also
+	// depends on which entries the path to it has used.
+	const consider = (start) => {
+		if (start === done) {
 			solutions.push([...chosen]);
 			return solutions.length < MAX_PROVENANCE_SEGMENTATIONS;
 		}
-		for (let length = 1; length <= parts.length - index; length += 1) {
+		const position = start === 0 ? 'first' : 'inner';
+		for (const end of ends) {
+			if (end < start) continue;
 			work += 1;
 			if (work > MAX_PROVENANCE_WORK) {
 				throw new Error('incomplete release provenance: search budget exceeded');
 			}
-			const span = parts.slice(index, index + length).join(FRAGMENT_SEPARATOR);
+			const span = payload.slice(start, end);
 			const matches = available.filter(
 				(entry) =>
 					typeof entry?.filePath === 'string' &&
 					typeof entry?.content === 'string' &&
 					!used.has(entry.filePath) &&
-					comparableFor(entry).includes(span),
+					formsFor(entry)[position].has(span),
 			);
 			// Enumerate every match as an alternative branch (never prune);
 			// the 2-solution cap stops the search at the first ambiguity that
@@ -197,7 +231,7 @@ export function matchPartsToEntries(parts, available) {
 			for (const match of matches) {
 				used.add(match.filePath);
 				chosen.push(match);
-				const exhaustive = consider(index + length);
+				const exhaustive = consider(end + FRAGMENT_SEPARATOR.length);
 				used.delete(match.filePath);
 				chosen.pop();
 				if (!exhaustive) return false;
@@ -246,6 +280,7 @@ export function reconstructPublishedBlockFromWorkspace(
 	const {
 		listFragments = listPendingFragmentState,
 		readFragment = readFragmentFromWorkspace,
+		knownEntries = [],
 	} = options;
 	const pending = listFragments(repoRoot).filter((item) => item.regular);
 	if (pending.length > MAX_PENDING_FRAGMENT_SCAN) {
@@ -271,6 +306,11 @@ export function reconstructPublishedBlockFromWorkspace(
 			throw error;
 		}
 	});
+	// In production this adds nothing: the listing and the reader use the same
+	// directory. It keeps a marker match valid for a caller that injects a
+	// reader without a listing.
+	const listed = new Set(available.map((entry) => entry.filePath));
+	available.push(...knownEntries.filter((entry) => !listed.has(entry.filePath)));
 	const segmented = matchPartsToEntries(
 		payload.split(FRAGMENT_SEPARATOR),
 		available,
@@ -480,7 +520,7 @@ function combineOrderedFragments(entries, render, skipEmpty = false) {
 	});
 	const parts = [];
 	for (const entry of sorted) {
-		const part = render(entry.content).replace(/\s+$/, '');
+		const part = publishedFragmentPart(render(entry.content));
 		if (skipEmpty && part === '') continue;
 		parts.push(part);
 	}
@@ -516,14 +556,21 @@ function neutralizeMarkers(text) {
  */
 export const FRONTMATTER_MAX_LINES = 32;
 
+// A quoted key, a plain key, or a conventional-commit key (`feat(diff)`, `fix!`).
+// A scope holds no spaces, so prose such as `Breaking (read first): ...` is not a key.
+const FRONTMATTER_KEY = String.raw`(?:"[^"]*"|'[^']*'|[A-Za-z_][A-Za-z0-9_. -]*|[a-z]+(?:\([^()\s]+\)!?|!))`;
+const FRONTMATTER_KEY_LINE = new RegExp(`^${FRONTMATTER_KEY}\\s*:(?:\\s|$)`);
+const FRONTMATTER_LIST_KEY_LINE = new RegExp(`^${FRONTMATTER_KEY}\\s*:$`);
+
 /**
  * A line is frontmatter-shaped if it is blank, a comment, or a YAML mapping
  * key (`key: value`, quoted keys included). Prose lines — including a bare
- * horizontal-rule context — make the block NOT frontmatter.
+ * horizontal-rule context — make the block NOT frontmatter. List items depend
+ * on the line above them, so `renderFragmentBody` checks those.
  */
 function isYamlFrontmatterLine(line) {
 	if (line.trim() === '' || line.trimStart().startsWith('#')) return true;
-	return /^(?:"[^"]*"|'[^']*'|[A-Za-z_][A-Za-z0-9_. -]*)(?:\s*:(?:\s|$))/.test(line);
+	return FRONTMATTER_KEY_LINE.test(line);
 }
 
 /**
@@ -535,6 +582,11 @@ function isYamlFrontmatterLine(line) {
  * that legitimately starts with a horizontal rule followed by prose: those
  * lines are not mappings, so the content is returned unchanged.
  *
+ * Two shapes from real fragments are also accepted (issue #4278): a BOM before
+ * the opening `---`, and indented list items directly below a key without a
+ * value. Any other list can be prose between two rules, and lost text is worse
+ * than a visible header, so it keeps the block. The BOM goes only with a block.
+ *
  * When a block IS stripped, the immediately-following blank line(s) are
  * consumed too, so the rendered form is position-independent: the publish
  * path trims the whole marker payload (position 1 loses leading whitespace)
@@ -543,16 +595,19 @@ function isYamlFrontmatterLine(line) {
  */
 export function renderFragmentBody(content) {
 	if (typeof content !== 'string' || content.length === 0) return content ?? '';
-	const lines = content.split('\n');
+	const lines = content.replace(/^\uFEFF/, '').split('\n');
 	if (lines[0].trimEnd() !== '---') return content;
 	let close = -1;
+	let inList = false;
 	for (let i = 1; i < lines.length && i <= FRONTMATTER_MAX_LINES + 1; i += 1) {
 		const line = lines[i].trimEnd();
 		if (line === '---') {
 			close = i;
 			break;
 		}
+		if (inList && /^ +-(?: |$)/.test(line)) continue;
 		if (!isYamlFrontmatterLine(line)) return content;
+		inList = FRONTMATTER_LIST_KEY_LINE.test(line);
 	}
 	if (close === -1) return content;
 	const rest = lines.slice(close + 1);
@@ -2979,30 +3034,42 @@ export async function resolveReleaseEntries(
 	} = options;
 	const payload = customReleaseNotesPayload(releaseBody);
 	if (payload) {
+		let markerEntries = [];
+		let markerSelection = null;
 		try {
 			const markerCandidates = resolveAllCandidates(payload, log);
-			const markerEntries = collectFragmentsForPrs(
+			markerEntries = collectFragmentsForPrs(
 				markerCandidates,
 				repoRoot,
 				log,
 				{ readFragment, verifyCandidate },
 			);
-			const exactMarkerEntries = selectEntriesForPublishedBlock(
+			markerSelection = selectEntriesForPublishedBlock(
 				markerEntries,
 				releaseBody,
 			);
-			if (exactMarkerEntries?.length > 0) return exactMarkerEntries;
 		} catch (error) {
 			log(
 				'marker-derived provenance did not resolve exactly: ' +
 					(error instanceof Error ? error.message : String(error)),
 			);
 		}
+		// A marker match is unique only among the PRs that the prose cites. Another
+		// pending file can explain the same block, so the workspace scan decides
+		// (issue #4278). When both agree, the marker match also has PR numbers.
 		try {
-			return reconstructPublishedBlockFromWorkspace(repoRoot, releaseBody, {
-				listFragments,
-				readFragment,
-			});
+			const scanned = reconstructPublishedBlockFromWorkspace(
+				repoRoot,
+				releaseBody,
+				{ listFragments, readFragment, knownEntries: markerEntries },
+			);
+			const confirmed =
+				markerSelection?.length === scanned.length &&
+				scanned.every(
+					(entry, index) =>
+						entry.filePath === markerSelection[index].filePath,
+				);
+			return confirmed ? markerSelection : scanned;
 		} catch (error) {
 			log(
 				'bounded workspace provenance scan did not resolve exactly: ' +
@@ -3039,7 +3106,23 @@ export async function resolveReleaseEntries(
 		verifyCandidate,
 		readFragment,
 	});
-	if (payload && !selectEntriesForPublishedBlock(entries, releaseBody)) {
+	if (payload) {
+		const selected = selectEntriesForPublishedBlock(entries, releaseBody);
+		if (selected) {
+			for (const entry of entries) {
+				if (selected.includes(entry)) continue;
+				const dropped =
+					'candidate fragment not in the published block, not consumed: ' +
+					entry.filePath;
+				// A pending file can stay unpublished, so that case is a warning.
+				log(
+					entry.archivedClaim
+						? dropped + ' (archived)'
+						: '::warning::' + dropped,
+				);
+			}
+			return selected;
+		}
 		const archived = entries
 			.filter((entry) => entry?.archivedClaim)
 			.map((entry) => entry.filePath);
@@ -3436,10 +3519,20 @@ export function countPendingAddsSince(repoRoot, sinceIso, runGitText = gitText) 
 	return added;
 }
 
+/**
+ * GitHub Actions reads a workflow command such as `::warning::` only at the
+ * start of a line, so such a message gets no prefix.
+ */
+export function formatLogLine(message) {
+	return message.startsWith('::')
+		? message
+		: `[release-notes-fragments] ${message}`;
+}
+
 async function main() {
 	const mode = process.argv[2];
 	const log = (msg) => {
-		process.stdout.write(`[release-notes-fragments] ${msg}\n`);
+		process.stdout.write(`${formatLogLine(msg)}\n`);
 	};
 	switch (mode) {
 		case 'update-pr':

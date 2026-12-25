@@ -411,3 +411,80 @@ describe('review follow-up hardening (#2899 swarm-pr-review)', () => {
 		expect(renderFragmentBody(blockScalar)).toBe(blockScalar);
 	});
 });
+
+describe('renderFragmentBody frontmatter shapes (#4278 OD-1)', () => {
+	const BOM = '\uFEFF';
+	const doc = (header: string, prefix = '') =>
+		`${prefix}---\n${header}\n---\n\n## Shape\n`;
+	const crlf = (text: string) => text.replaceAll('\n', '\r\n');
+	const listHeader = "'opencode-swarm':\n  - 3616";
+	// harden-semantic-diff-pipeline.md, copied: releases delete pending files.
+	const realHeader =
+		'feat(diff): harden semantic diff pipeline with symlink containment, typed git errors, async I/O, class rename';
+	const shapes: [name: string, content: string, header: string][] = [
+		['BOM', doc('title: bom probe', BOM), 'title: bom probe'],
+		['scoped key', doc('feat(diff): some title'), 'some title'],
+		['scope and bang', doc('fix(core)!: some title'), 'some title'],
+		['bang only', doc('feat!: some title'), 'some title'],
+		['number list', doc(listHeader), '- 3616'],
+		['mapping list', doc("'opencode-swarm':\n  - issue: 3648"), '3648'],
+		['CRLF list', crlf(doc(listHeader)), '- 3616'],
+		['BOM and scoped key', doc(realHeader, BOM), realHeader],
+	];
+
+	test.each(shapes)('strips %s', (name, content) => {
+		const body = '## Shape\n';
+		expect(renderFragmentBody(content)).toBe(
+			name.startsWith('CRLF') ? crlf(body) : body,
+		);
+	});
+
+	test.each([
+		['a BOM without frontmatter', `${BOM}## Notes\n\n- body\n`],
+		['a BOM, a rule and prose', `${BOM}---\n\nProse.\n\n---\n\nMore\n`],
+		['a column-0 list', doc('Highlights:\n- item')],
+		['an indented item before any key', doc('  - item\ntitle: late')],
+		['no space after the colon', doc('issue:3820')],
+		['a sentence with parentheses', doc('Breaking (read first): move it')],
+		['a scope with spaces', doc('note(read first): move it')],
+		['an uppercase scope key', doc('Node(20): install it')],
+		['a list below a sentence', doc('Note: read this first\n  - item')],
+		['a list below a value with a colon', doc('Note: do these:\n  - item')],
+		['a list below a heading', doc('# Highlights:\n  - item')],
+		['a tab-indented list', doc('Highlights:\n\t- item')],
+		['a list after a blank line', doc('Highlights:\n\n  - item')],
+		['a list after a comment', doc('Highlights:\n  - a\n# more\n  - b')],
+	])('keeps %s byte for byte', (_name, content) => {
+		expect(renderFragmentBody(content)).toBe(content);
+	});
+
+	// Both positions: the payload trim removes a BOM only from the first part.
+	const publish = (content: string, combine: typeof combineFragments) =>
+		[false, true].map((shapeFirst) => {
+			const pair = [PLAIN_FRAGMENT, content];
+			if (shapeFirst) pair.reverse();
+			const entries = pair.map((text, i) => ({
+				prNumber: i + 1,
+				filePath: `docs/releases/pending/${i}.md`,
+				content: text,
+			}));
+			const body = upsertReleaseNotesBlock('base', combine(entries));
+			const selected = selectEntriesForPublishedBlock(entries, body);
+			expect(selected?.map((e) => e.filePath)).toEqual(
+				entries.map((e) => e.filePath),
+			);
+			return body;
+		});
+
+	test.each(shapes)('resolves a raw block with %s', (_name, content) => {
+		publish(content, combineFragments);
+	});
+
+	test.each(
+		shapes,
+	)('resolves a rendered block without the header: %s', (_name, content, header) => {
+		for (const body of publish(content, combineRenderedFragments)) {
+			expect(body).not.toContain(header);
+		}
+	});
+});

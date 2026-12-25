@@ -23,6 +23,34 @@ function readBounded(file: string, cap: number): string | null {
 	}
 }
 
+/**
+ * Recover the original text of one fragment from a release archive. The
+ * publisher trims the end of a fragment and neutralizes literal markers, so
+ * both changes are undone. Only a text with the claimed hash is returned.
+ */
+export function recoverArchivedFragment(
+	archive: string,
+	sha256: string,
+): string | null {
+	const start = archive.indexOf(MARKER_START);
+	const end = archive.indexOf(MARKER_END, start + MARKER_START.length);
+	if (start < 0 || end <= start) return null;
+
+	const parts = archive
+		.slice(start + MARKER_START.length, end)
+		.trim()
+		.split('\n\n---\n\n');
+	for (const part of parts) {
+		const restored = part
+			.replaceAll('<!-- custom-release-notes-start (literal) -->', MARKER_START)
+			.replaceAll('<!-- custom-release-notes-end (literal) -->', MARKER_END);
+		for (const raw of [part, part + '\n', restored, restored + '\n']) {
+			if (hash(raw) === sha256) return raw;
+		}
+	}
+	return null;
+}
+
 /** Pending bytes are authoritative; consumed notes require an exact manifest claim. */
 export function readReleaseClaim(
 	repoRoot: string,
@@ -92,20 +120,7 @@ export function readReleaseClaim(
 	const archive = readBounded(archivePath, MAX_ARCHIVE_BYTES);
 	if (archive === null || hash(archive) !== manifest.releaseBodySha256)
 		return null;
-	const start = archive.indexOf(MARKER_START);
-	const end = archive.indexOf(MARKER_END, start + MARKER_START.length);
-	if (start < 0 || end <= start) return null;
-
-	const parts = archive
-		.slice(start + MARKER_START.length, end)
-		.trim()
-		.split('\n\n---\n\n');
-	for (const part of parts) {
-		for (const raw of [part, part + '\n']) {
-			if (hash(raw) === claim.sha256) return raw;
-		}
-	}
-	return null;
+	return recoverArchivedFragment(archive, claim.sha256);
 }
 
 export function matchesRmdirRelease(repoRoot: string, phrase: string): boolean {
