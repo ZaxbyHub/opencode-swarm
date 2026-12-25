@@ -57,7 +57,7 @@ describe('workspaceDirectory is deliberately not persisted (issue #2002)', () =>
 	it('serializeAgentSession never emits a workspaceDirectory key', () => {
 		const sessionId = 'wd-omission-serialize';
 		const laneRoot = '/some/lane/root/for/wd-omission-serialize';
-		ensureAgentSession(sessionId, 'coder', '/project/root');
+		ensureAgentSession(sessionId, 'coder', join(tempDir, 'project-root'));
 		recordSessionWorkspaceRoot(sessionId, laneRoot);
 
 		const session = swarmState.agentSessions.get(sessionId);

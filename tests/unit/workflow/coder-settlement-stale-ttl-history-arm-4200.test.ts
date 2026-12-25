@@ -30,7 +30,10 @@ import {
 	CODER_LIVENESS_QUIET_MS,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
+// Absolute on every OS.
+const PROJECT = fileTempRoot('coder-liveness-');
 const MIN = 60_000;
 const TTL = 2 * 60 * MIN;
 const NOW = 1_800_000_000_000;
@@ -42,7 +45,7 @@ function historySession(
 	toolCallAgoMs: number | undefined,
 	eventAgoMs: number | undefined,
 ) {
-	const s = ensureAgentSession(id, 'architect', 'D:/p');
+	const s = ensureAgentSession(id, 'architect', PROJECT);
 	s.lastInvocationIdByAgent = { coder: 1 };
 	s.lastToolCallTime =
 		toolCallAgoMs === undefined
@@ -153,7 +156,7 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 	});
 
 	function emptyRoleCall(coderHistory: boolean): void {
-		const s = ensureAgentSession('h', 'coder', 'D:/p');
+		const s = ensureAgentSession('h', 'coder', PROJECT);
 		s.lastToolCallTime = NOW - 3 * 60 * MIN;
 		s.lastAgentEventTime = NOW - 3 * 60 * MIN;
 		if (coderHistory) s.lastInvocationIdByAgent = { coder: 1 };
@@ -208,7 +211,7 @@ describe('history arm of isCoderSession: newest stamp, 30-minute bound (#4200 ro
 	});
 
 	test('an architect session with no coder history does not veto with a call recorded as architect', () => {
-		const s = ensureAgentSession('arch', 'architect', 'D:/p');
+		const s = ensureAgentSession('arch', 'architect', PROJECT);
 		s.lastToolCallTime = NOW - MIN;
 		s.lastAgentEventTime = NOW - MIN;
 		swarmState.activeAgent.set('arch', 'architect');

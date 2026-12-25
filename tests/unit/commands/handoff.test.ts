@@ -126,7 +126,7 @@ describe('handleHandoffCommand', () => {
 	test('handles write failures gracefully with non-existent directory', async () => {
 		// Try to write to an unwritable location - use path that won't allow creating .swarm
 		// The function should either throw or fail gracefully
-		const nonExistentPath = '/this/path/does/not/exist/at/all';
+		const nonExistentPath = join(tempDir, 'does', 'not', 'exist');
 
 		// Call function and check behavior - either throws or returns with error handling
 		try {

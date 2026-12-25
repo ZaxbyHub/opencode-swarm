@@ -2,13 +2,14 @@ import { beforeEach, describe, expect, test } from 'bun:test';
 import type { GuardrailsConfig } from '../../../src/config/schema';
 import { createGuardrailsHooks } from '../../../src/hooks/guardrails';
 import { resetSwarmState, startAgentSession } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
 /**
  * Issue #890 regression suite — block agent Bash invocations of human-only
  * `/swarm` subcommands. See `src/hooks/guardrails.ts` section 23.
  */
 
-const TEST_DIR = '/tmp';
+const TEST_DIR = fileTempRoot('guard-project-');
 
 function defaultConfig(
 	overrides?: Partial<GuardrailsConfig>,

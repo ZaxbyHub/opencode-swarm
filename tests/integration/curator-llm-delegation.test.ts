@@ -8,13 +8,16 @@ import {
 	runCuratorPhase,
 } from '../../src/hooks/curator';
 import type { CuratorConfig } from '../../src/hooks/curator-types';
+import { fileTempRoot } from '../helpers/file-temp-root';
+
+const ROOT = fileTempRoot('curator-llm-');
 
 // Mock file I/O
 vi.mock('../../src/hooks/utils', () => ({
 	readSwarmFileAsync: vi.fn().mockResolvedValue(null),
 	validateSwarmPath: vi
 		.fn()
-		.mockReturnValue('/tmp/test/.swarm/curator-summary.json'),
+		.mockReturnValue(`${ROOT}/.swarm/curator-summary.json`),
 }));
 vi.mock('../../src/hooks/knowledge-store', () => ({
 	readKnowledge: vi.fn().mockResolvedValue([]),
@@ -22,7 +25,7 @@ vi.mock('../../src/hooks/knowledge-store', () => ({
 	rewriteKnowledge: vi.fn().mockResolvedValue(undefined),
 	resolveSwarmKnowledgePath: vi
 		.fn()
-		.mockReturnValue('/tmp/test/.swarm/knowledge.jsonl'),
+		.mockReturnValue(`${ROOT}/.swarm/knowledge.jsonl`),
 	enforceKnowledgeCap: async () => {},
 	sweepAgedEntries: async () => {},
 	sweepStaleTodos: async () => {},
@@ -70,7 +73,7 @@ describe('curator LLM delegation', () => {
 				'OBSERVATIONS:\n- new candidate: good lesson with enough durable detail\n',
 			);
 		const result = await runCuratorPhase(
-			'/tmp/test',
+			ROOT,
 			1,
 			['coder', 'reviewer'],
 			defaultConfig,
@@ -85,7 +88,7 @@ describe('curator LLM delegation', () => {
 		const delegate: CuratorLLMDelegate = vi
 			.fn()
 			.mockResolvedValue('BRIEFING:\nSome analysis\n');
-		const result = await runCuratorInit('/tmp/test', defaultConfig, delegate);
+		const result = await runCuratorInit(ROOT, defaultConfig, delegate);
 		expect(delegate).toHaveBeenCalledTimes(1);
 		expect(result.briefing).toContain('LLM-Enhanced Analysis');
 	});
@@ -95,7 +98,7 @@ describe('curator LLM delegation', () => {
 			.fn()
 			.mockRejectedValue(new Error('LLM_ERROR'));
 		const result = await runCuratorPhase(
-			'/tmp/test',
+			ROOT,
 			1,
 			['coder'],
 			defaultConfig,

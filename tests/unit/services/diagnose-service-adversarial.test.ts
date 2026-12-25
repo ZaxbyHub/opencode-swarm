@@ -66,7 +66,7 @@ describe('diagnose-service adversarial tests', () => {
 				return; // Skip on non-Windows
 			}
 
-			const maliciousPath = 'C:\\Windows\\System32';
+			const maliciousPath = path.join(testDir, 'Windows', 'System32');
 
 			// Should not crash or throw
 			const result = await getDiagnoseData(maliciousPath);

@@ -34,7 +34,7 @@ afterEach(() => {
 
 describe('ADVERSARIAL: Missing directories', () => {
 	it('1. non-existent directory path does not crash session creation', () => {
-		const nonExistentPath = '/this/path/does/not/exist/12345';
+		const nonExistentPath = `${tmpDir}/does/not/exist/12345`;
 
 		expect(() => {
 			startAgentSession(testSessionId, 'architect', 7200000, nonExistentPath);
@@ -46,7 +46,7 @@ describe('ADVERSARIAL: Missing directories', () => {
 	});
 
 	it('2. ensureAgentSession with non-existent directory is non-fatal', () => {
-		const nonExistentPath = '/non/existent/dir/67890';
+		const nonExistentPath = `${tmpDir}/non/existent/67890`;
 
 		expect(() => {
 			ensureAgentSession(testSessionId, 'architect', nonExistentPath);
@@ -572,7 +572,7 @@ describe('ADVERSARIAL: Crash attempts', () => {
 	});
 
 	it('25. directory with null bytes does not crash', () => {
-		const dirWithNull = '/tmp/test\x00dir';
+		const dirWithNull = `${tmpDir}/test\x00dir`;
 		expect(() => {
 			startAgentSession(testSessionId, 'architect', 7200000, dirWithNull);
 		}).not.toThrow();
@@ -582,7 +582,7 @@ describe('ADVERSARIAL: Crash attempts', () => {
 	});
 
 	it('26. extremely long directory path does not crash', () => {
-		const longPath = `/tmp/${'a'.repeat(10000)}`;
+		const longPath = `${tmpDir}/${'a'.repeat(10000)}`;
 		expect(() => {
 			startAgentSession(testSessionId, 'architect', 7200000, longPath);
 		}).not.toThrow();
