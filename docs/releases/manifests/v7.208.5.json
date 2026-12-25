@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.5",
+  "tagCommit": "f28060630fab80a6015d3c0dcbcefc084b42668d",
+  "targetCommitish": "f28060630fab80a6015d3c0dcbcefc084b42668d",
+  "releaseBodySha256": "82c84d2bb8533cbd34e811a4676f89b2e0861513a7c383ea0df5fed5e1f9465d",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4224-phase-recovery.md",
+      "sha256": "46e5f564e3a3a6fe685e18eab3befa3c2c0a9e0ca2a0cf0280bd176637756d94"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4249-stale-project-db-handle.md",
+      "sha256": "64e0f1b79420cf7ebb4197044adaea2deeae5d58984842caa6c3c2465fc47d06"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4280-context-section-ownership.md",
+      "sha256": "92eea3f26e27485cefaf96276740afd6b62c0c1637c049938bf168d8ca8a8c39"
+    }
+  ]
+}
