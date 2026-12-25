@@ -361,9 +361,9 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 					await entered.promise;
 					await idle('newcomer');
 
-					expect(
-						promptAsync.mock.calls.map(([args]) => args.path.id),
-					).toEqual(['newcomer']);
+					expect(promptAsync.mock.calls.map(([args]) => args.path.id)).toEqual([
+						'newcomer',
+					]);
 				} finally {
 					release.resolve();
 					await Promise.all(inFlight);
