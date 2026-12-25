@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { generateMutants } from '../../../src/mutation/generator';
 import { swarmState } from '../../../src/state';
+import { canonicalTmpDir } from '../../helpers/tmpdir';
 
 type GeneratorCtx = Parameters<typeof generateMutants>[1];
 
@@ -20,10 +21,14 @@ const PATCH = JSON.stringify([
 	},
 ]);
 
-function infoError(statusCode: number, message: string) {
+function infoError(
+	statusCode: number | undefined,
+	message: string,
+	name = 'APIError',
+) {
 	return {
 		data: {
-			info: { error: { name: 'APIError', data: { statusCode, message } } },
+			info: { error: { name, data: { statusCode, message } } },
 			parts: [],
 		},
 	};
@@ -61,6 +66,57 @@ describe('generateMutants — provider error on the assistant message', () => {
 		expect(state.calls).toBe(2);
 		expect(patches.map((p) => p.id)).toEqual(['mut-001']);
 	});
+
+	for (const [status, message, tag] of [
+		[429, 'You have used up your daily free allocation of 10,000 neurons.'],
+		[
+			undefined,
+			'Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+		],
+		[
+			429,
+			'You have used up your daily free allocation of 10,000 neurons.',
+			'AI.Error.RateLimit',
+		],
+		[
+			undefined,
+			'Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+			'AI.Error.RateLimit',
+		],
+	] as const) {
+		test(`does not retry a Cloudflare allocation or plan restriction: ${message}`, async () => {
+			const state = installClient([
+				infoError(status, message, tag),
+				{ data: { parts: [{ type: 'text', text: PATCH }] } },
+			]);
+			const patches = await generateMutants(['src/a.ts'], {
+				directory: canonicalTmpDir(),
+			} as unknown as GeneratorCtx);
+			expect(state.calls).toBe(1);
+			expect(patches).toEqual([]);
+		});
+	}
+
+	for (const [status, message] of [
+		[undefined, 'quota exceeded'],
+		[undefined, 'Model unavailable: example/retired'],
+		[429, 'Too many requests'],
+		[503, 'Service unavailable'],
+	] as const) {
+		test(`preserves the retry budget for ${message}`, async () => {
+			const error = infoError(status, message);
+			const state = installClient([
+				error,
+				error,
+				{ data: { parts: [{ type: 'text', text: PATCH }] } },
+			]);
+			const patches = await generateMutants(['src/a.ts'], {
+				directory: canonicalTmpDir(),
+			} as unknown as GeneratorCtx);
+			expect(state.calls).toBe(3);
+			expect(patches.map((patch) => patch.id)).toEqual(['mut-001']);
+		});
+	}
 
 	test('a permanent provider refusal is not retried and yields no patches', async () => {
 		const state = installClient([
