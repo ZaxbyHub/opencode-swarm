@@ -94,7 +94,9 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 	const broken = `$global:LASTEXITCODE = 1; 'engine exploded'`;
 
 	test('a ready engine prints no diagnostics', () => {
-		const result = runScript('Assert-DockerReady');
+		const result = runScript('Assert-DockerReady', {
+			stubs: `$global:DockerServiceStartedAt = [DateTime]::Now`,
+		});
 		expect(result.exitCode).toBe(0);
 		expect(result.out).toContain('READY probes=1');
 		expect(result.out).not.toContain('Docker service');
@@ -114,6 +116,49 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		expect(result.out.match(/STUB start/g)).toHaveLength(1);
 		expect(result.out).toContain('READY probes=4');
 	}, 60_000);
+
+	test('a service that stops after the check began is still reported', () => {
+		const result = runScript('Assert-DockerReady', {
+			engine: `if ($global:probes -eq 1) { $env:STUB_STATUS = 'Stopped' }; if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.out.match(/STUB start/g)).toHaveLength(1);
+		expect(result.out.match(/^::warning::.*docker service/gm)).toHaveLength(1);
+		expect(result.out).toContain('docker events since boot: 1');
+	}, 60_000);
+
+	// The stub returns the newest rows first and applies EndTime, like the cmdlet.
+	test('rows from the restarted service do not replace the earlier ones', () => {
+		const result = runScript('Assert-DockerReady', {
+			status: 'Stopped',
+			engine: `if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
+			events: `@(1..25 | ForEach-Object { [pscustomobject]@{ TimeCreated = (Get-Date).AddMinutes(5); Id = 100; Level = 4; ProviderName = 'docker'; Message = 'docker started' } }) + [pscustomobject]@{ TimeCreated = (Get-Date).AddMinutes(-5); Id = 42; Level = 2; ProviderName = 'docker'; Message = 'docker stopped' } | Where-Object { !$FilterHashtable.EndTime -or $_.TimeCreated -le $FilterHashtable.EndTime } | Select-Object -First $MaxEvents`,
+		});
+		expect(result.exitCode).toBe(0);
+		expect(result.out).toContain('docker events since boot: 1');
+		expect(result.out).toContain('id=42 level=2 provider=docker');
+		expect(result.out).not.toContain('id=100');
+	}, 60_000);
+
+	test.each<[string, { start?: string; service?: string }]>([
+		['Start-Service', { start: `throw 'access denied'` }],
+		['Get-Service', { service: `throw 'access denied'` }],
+	])(
+		'a %s error ends the wait at the third probe and stays the error',
+		(_, options) => {
+			const result = runScript('Assert-DockerReady', {
+				status: 'Stopped',
+				engine: `$global:LASTEXITCODE = 1; '${missingPipe}'`,
+				...options,
+			});
+			expect(result.exitCode).toBe(1);
+			expect(result.out).toContain('CAUGHT probes=3');
+			expect(result.error).toContain('access denied');
+			expect(result.out).toContain('docker events since boot: 1');
+			expect(result.out).not.toContain('::warning::');
+		},
+		60_000,
+	);
 
 	test('a needed start is reported with events since boot although the job goes on', () => {
 		const result = runScript('Assert-DockerReady', {

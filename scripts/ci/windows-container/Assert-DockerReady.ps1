@@ -1,5 +1,5 @@
-# Wait-Docker.ps1 with reporting. A needed service start is reported, and a failure
-# stays Wait-Docker's own error. Diagnostics are best effort and log no message text.
+# Wait-Docker.ps1 with reporting. A service start that ends in a ready engine is warned
+# about, and a failure stays Wait-Docker's own error. Diagnostics are best effort and log no message text.
 $ErrorActionPreference = 'Stop'
 # Tests set these two variables to replace the queried commands and shorten the bound.
 $timeout = if ($DockerDiagnosticTimeoutSeconds) { $DockerDiagnosticTimeoutSeconds } else { 30 }
@@ -8,10 +8,10 @@ if ($DockerDiagnosticSetup) { $jobOptions.InitializationScript = $DockerDiagnost
 
 # A query runs in a job so that a hung one cannot hold the step. Its first output is
 # the job's process ID: a blocked call can ignore Stop-Job, so the process is killed.
-function Invoke-Bounded([string]$Name, [scriptblock]$Query) {
+function Invoke-Bounded([string]$Name, [scriptblock]$Query, [object[]]$Arguments = @()) {
     $job = $null
     try {
-        $job = Start-Job @jobOptions -ScriptBlock $Query
+        $job = Start-Job @jobOptions -ScriptBlock $Query -ArgumentList $Arguments
         if (Wait-Job -Job $job -Timeout $timeout) {
             Receive-Job -Job $job -ErrorAction Stop | Select-Object -Skip 1
         } else {
@@ -43,8 +43,10 @@ function Get-DockerService {
     }
 }
 
-function Write-DockerEvents {
-    Invoke-Bounded 'events' {
+# $Before keeps the restarted service's own rows from replacing the earlier ones.
+function Write-DockerEvents($Before) {
+    Invoke-Bounded 'events' -Arguments @($Before) -Query {
+        param($end)
         $PID
         $boot = (Get-Date).AddMilliseconds(-([Environment]::TickCount -band [int]::MaxValue))
         # The Service Control Manager logs every service, so read more and keep the docker rows.
@@ -54,6 +56,7 @@ function Write-DockerEvents {
             $title = "$($query.ProviderName) events since boot"
             try {
                 $filter = @{ LogName = $query.LogName; ProviderName = $query.ProviderName; StartTime = $boot }
+                if ($end) { $filter.EndTime = $end }
                 try {
                     $records = @(Get-WinEvent -FilterHashtable $filter -MaxEvents $query.Read -ErrorAction Stop |
                             Where-Object { $_.Message -match $query.Match } | Select-Object -First 20)
@@ -73,8 +76,7 @@ function Write-DockerEvents {
     } | ForEach-Object { Write-Host $_ }
 }
 
-$hosted = $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'
-$before = if ($hosted) { "$((Get-DockerService).Status)" }
+$global:DockerServiceStartedAt = $null
 try {
     & (Join-Path $PSScriptRoot 'Wait-Docker.ps1')
 } catch {
@@ -86,7 +88,7 @@ try {
     Write-DockerEvents
     throw $failure
 }
-if ($before -eq 'Stopped' -and "$((Get-DockerService).Status)" -eq 'Running') {
-    Write-Host '::warning::The docker service was stopped before the readiness check and is running after it.'
-    Write-DockerEvents
+if ($global:DockerServiceStartedAt) {
+    Write-Host '::warning::The readiness check found the docker service stopped and started it.'
+    Write-DockerEvents $global:DockerServiceStartedAt
 }

@@ -26,6 +26,8 @@ for ($probe = 1; $probe -le $maxReadinessProbes; $probe++) {
         $service = Get-Service -Name docker -ErrorAction Stop
         Write-Host "Docker service: $($service.Status), start type: $($service.StartType)"
         if ($service.Status -eq 'Stopped' -and $service.StartType -in 'Automatic', 'Manual') {
+            # Assert-DockerReady.ps1 reports the start and lists the events before it.
+            $global:DockerServiceStartedAt = [DateTime]::Now
             Start-Service -Name docker -ErrorAction Stop
         }
     }
