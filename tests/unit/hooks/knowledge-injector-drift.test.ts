@@ -29,7 +29,6 @@ beforeEach(() => {
 	restoreReceiptAuthority =
 		installKnowledgeReceiptAuthorityStub(injectorInternals);
 });
-
 // ============================================================================
 // Mocks Setup
 // ============================================================================
@@ -88,7 +87,9 @@ import { readMergedKnowledge } from '../../../src/hooks/knowledge-reader.js';
 import { readRejectedLessons } from '../../../src/hooks/knowledge-store.js';
 import { loadPlan } from '../../../src/plan/manager.js';
 import { getRunMemorySummary } from '../../../src/services/run-memory.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // ============================================================================
 // Helper Factories
 // ============================================================================
@@ -176,7 +177,6 @@ describe('Drift injection: reports exist and cachedInjectionText populated', () 
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 1: Setup');
 		getRunMemorySummary.mockResolvedValue(null);
 	});
-
 	it('Test 1: drift text prepended to injection text on phase change when reports exist', async () => {
 		// Set up knowledge entries BEFORE the first hook call
 		const entries = [makeSwarmEntry('Test lesson for drift', 0.85)];
@@ -204,14 +204,14 @@ describe('Drift injection: reports exist and cachedInjectionText populated', () 
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call with phase 2 and all setup in place - should trigger drift injection
 		await hook({}, output);
 
 		// Verify drift functions were called
-		expect(readPriorDriftReports).toHaveBeenCalledWith('/proj');
+		expect(readPriorDriftReports).toHaveBeenCalledWith(TMP_PROJECT);
 		expect(buildDriftInjectionText).toHaveBeenCalled();
 
 		// Find the knowledge message
@@ -263,14 +263,14 @@ describe('Drift injection: no drift reports', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call with all setup in place
 		await hook({}, output);
 
 		// Verify readPriorDriftReports was called
-		expect(readPriorDriftReports).toHaveBeenCalledWith('/proj');
+		expect(readPriorDriftReports).toHaveBeenCalledWith(TMP_PROJECT);
 
 		// buildDriftInjectionText should NOT be called when there are no reports
 		expect(buildDriftInjectionText).not.toHaveBeenCalled();
@@ -330,14 +330,14 @@ describe('Drift injection: empty drift text', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call with all setup in place
 		await hook({}, output);
 
 		// Both functions should be called (reports exist, so they're called)
-		expect(readPriorDriftReports).toHaveBeenCalledWith('/proj');
+		expect(readPriorDriftReports).toHaveBeenCalledWith(TMP_PROJECT);
 		expect(buildDriftInjectionText).toHaveBeenCalled();
 
 		// Find the knowledge message
@@ -380,7 +380,7 @@ describe('Drift injection: error swallowing', () => {
 		// Make readPriorDriftReports throw
 		readPriorDriftReports.mockRejectedValue(new Error('Filesystem error'));
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// This should NOT throw - error is swallowed (the hook completes without propagating error)
@@ -422,7 +422,7 @@ describe('Drift injection: error swallowing', () => {
 			throw new Error('Build error');
 		});
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// This should NOT throw - error is swallowed (the hook completes without propagating error)
@@ -508,7 +508,7 @@ describe('Drift injection: multiple reports use last one', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 4: Testing');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call with all setup in place
@@ -584,7 +584,7 @@ describe('Drift injection: drift text format', () => {
 		});
 		extractCurrentPhaseFromPlan.mockReturnValue('Phase 2: Implementation');
 
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 
 		// Single call with all setup in place

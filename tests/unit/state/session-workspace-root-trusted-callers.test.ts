@@ -7,6 +7,9 @@ import {
 	resetSwarmState,
 	resolveSessionWorkspaceDirectory,
 } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('trusted-callers-');
 
 const REPO_ROOT = join(__dirname, '../../..');
 const SRC_ROOT = join(REPO_ROOT, 'src');
@@ -270,8 +273,8 @@ describe('ensureAgentSession discards agent-supplied directory (behavioural)', (
 
 	test('session.workspaceDirectory stays undefined and resolver falls back to fallbackDirectory', () => {
 		const sessionId = 'workspace-root-single-caller-behavioural';
-		const someOtherDirectory = '/some/agent-supplied/path';
-		const projectRoot = '/repo/project-root';
+		const someOtherDirectory = `${TMP_ROOT}/agent-supplied`;
+		const projectRoot = `${TMP_ROOT}/project-root`;
 
 		ensureAgentSession(sessionId, 'coder', someOtherDirectory);
 

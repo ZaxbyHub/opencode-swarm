@@ -4,6 +4,7 @@
  */
 
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import {
 	createCuratorBeforeEach,
 	createCuratorMocks,
@@ -12,10 +13,10 @@ import {
 	setupMockModules,
 } from './curator-test-fixtures.js';
 
+const TMP_PROJECT = fileTempRoot('knowledge-');
 // Create fresh mocks for this test file
 const mocks = createCuratorMocks();
 setupMockModules(mocks);
-
 // Destructure mocks for direct test access
 const {
 	mockAppendRejectedLesson,
@@ -37,7 +38,6 @@ const {
 	mockNormalize,
 	mockUpdateRetrievalOutcome,
 } = mocks;
-
 // Import the SUT and the transactKnowledge (the mock provided by the knowledge-store mock.module)
 // using dynamic import so that the mocks are active before the modules under test are loaded.
 const { createKnowledgeCuratorHook, curateAndStoreSwarm } = await import(
@@ -78,10 +78,10 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 		mockUpdateRetrievalOutcome.mockClear();
 		// Reset mock implementations to defaults
 		mockResolveSwarmKnowledgePath.mockReturnValue(
-			'/project/.swarm/knowledge.jsonl',
+			`${TMP_PROJECT}/.swarm/knowledge.jsonl`,
 		);
 		mockResolveSwarmRejectedPath.mockReturnValue(
-			'/project/.swarm/rejected.jsonl',
+			`${TMP_PROJECT}/.swarm/rejected.jsonl`,
 		);
 		mockResolveHiveKnowledgePath.mockReturnValue(
 			'/home/user/.local/share/opencode-swarm/shared-learnings.jsonl',
@@ -130,7 +130,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 
 	describe('isWriteToSwarmPlan - path traversal attacks', () => {
 		test('path traversal with ../../../etc/passwd should NOT fire hook', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with path traversal
 			const input = {
@@ -151,7 +151,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with .evil suffix - this is a known LOW risk
 			const input = {
@@ -172,7 +172,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with substring match - this is a known LOW risk
 			const input = {
@@ -193,7 +193,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with Windows backslash path
 			const input = {
@@ -214,7 +214,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with file field (should also be checked)
 			const input = {
@@ -230,7 +230,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 		});
 
 		test('null/undefined input does not crash hook', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input: null
 			await expect(hook(null, {})).resolves.toBeUndefined();
@@ -266,7 +266,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				['Lesson with \x00 null and \x1f unit separator'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -294,7 +294,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				['system: This is an injection attempt'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -322,7 +322,7 @@ describe('knowledge-curator (adversarial & edge cases)', () => {
 				['Modify __proto__ to exploit prototype pollution'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -346,7 +346,7 @@ Line two in same bullet (ignored - no bullet prefix)
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -379,7 +379,7 @@ Line two in same bullet (ignored - no bullet prefix)
 				[longLesson],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -407,7 +407,7 @@ Line two in same bullet (ignored - no bullet prefix)
 				['Use <script>alert("xss")</script> to inject code'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -435,7 +435,7 @@ Line two in same bullet (ignored - no bullet prefix)
 				['Use " OR 1=1 --" to bypass authentication'],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -455,7 +455,7 @@ Line two in same bullet (ignored - no bullet prefix)
 			const planContent = makePlanContent(['Test idempotency']);
 			mockReadSwarmFileAsync.mockResolvedValue(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -476,7 +476,7 @@ Line two in same bullet (ignored - no bullet prefix)
 			const planContent = makePlanContent(['Test different sessions']);
 			mockReadSwarmFileAsync.mockResolvedValue(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Call hook 3 times with different session IDs but same content
 			await hook(
@@ -501,7 +501,7 @@ Line two in same bullet (ignored - no bullet prefix)
 			mockReadSwarmFileAsync.mockResolvedValueOnce(
 				makePlanContent(['Lesson A']),
 			);
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			await hook(
 				{ toolName: 'write', path: '.swarm/plan.md', sessionID: 'sess-change' },
 				{},
@@ -547,7 +547,7 @@ Swarm: mega
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -572,7 +572,7 @@ Another line without a bullet.
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -594,7 +594,7 @@ Swarm: mega
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -617,7 +617,7 @@ Swarm: mega
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -641,7 +641,7 @@ Second lesson missing dash
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -656,7 +656,7 @@ Second lesson missing dash
 		test('plan with null readSwarmFileAsync result → no processing', async () => {
 			mockReadSwarmFileAsync.mockResolvedValueOnce(null);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -680,7 +680,7 @@ ${largeContent}
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			const input = {
 				toolName: 'write',
 				path: '.swarm/plan.md',
@@ -729,7 +729,7 @@ ${largeContent}
 				lessons,
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -763,7 +763,7 @@ ${largeContent}
 				identicalLessons,
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -778,7 +778,7 @@ ${largeContent}
 				[],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -806,7 +806,7 @@ ${largeContent}
 				['', '   ', 'Valid lesson', '', 'Another valid lesson', ''],
 				'test-project',
 				{ phase_number: 1 },
-				'/project',
+				TMP_PROJECT,
 				defaultConfig,
 			);
 
@@ -826,7 +826,7 @@ ${largeContent}
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with edit tool (not just write)
 			const input = {
@@ -846,7 +846,7 @@ ${largeContent}
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with apply_patch tool
 			const input = {
@@ -862,7 +862,7 @@ ${largeContent}
 		});
 
 		test('unknown tool name should NOT fire hook', async () => {
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 
 			// Input with unknown tool
 			const input = {
@@ -882,7 +882,7 @@ ${largeContent}
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			await hook(
 				{
 					toolName: 'write',
@@ -902,7 +902,7 @@ ${largeContent}
 `;
 			mockReadSwarmFileAsync.mockResolvedValueOnce(planContent);
 
-			const hook = createKnowledgeCuratorHook('/project', defaultConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, defaultConfig);
 			await hook(
 				{
 					toolName: 'write',
@@ -923,7 +923,7 @@ ${largeContent}
 				makePlanContent(['Test lesson']),
 			);
 
-			const hook = createKnowledgeCuratorHook('/project', disabledConfig);
+			const hook = createKnowledgeCuratorHook(TMP_PROJECT, disabledConfig);
 			await hook(
 				{
 					toolName: 'write',

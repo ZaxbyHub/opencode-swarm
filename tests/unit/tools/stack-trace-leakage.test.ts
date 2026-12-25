@@ -22,7 +22,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ToolContext } from '@opencode-ai/plugin';
 import { closeProjectDb } from '../../../src/db/project-db';
+import { unwritablePath } from '../../helpers/file-temp-root';
 
+const BLOCKED = unwritablePath('stack-trace-blocked-');
 // ========== STACK TRACE LEAKAGE PATTERNS ==========
 const STACK_TRACE_PATTERNS = [
 	'at execute',
@@ -212,7 +214,6 @@ describe('createSwarmTool error sanitization', () => {
 		expect(parsed.errors[0]).toBeNull();
 	});
 });
-
 // ========== GROUP 2: update_task_status error sanitization ==========
 describe('update_task_status error sanitization', () => {
 	let tempDir: string;
@@ -274,7 +275,6 @@ describe('update_task_status error sanitization', () => {
 		const session = ensureAgentSession('test-session', 'test-agent');
 		session.taskWorkflowStates.set('1.1', 'tests_run');
 		session.currentTaskId = '1.1';
-
 		// Remove plan.json to trigger error
 		fs.rmSync(path.join(tempDir, '.swarm', 'plan.json'));
 
@@ -541,7 +541,7 @@ describe('curator_analyze error sanitization', () => {
 
 		const result = await curator_analyze.execute(
 			{ phase: 1 },
-			createToolContext('/nonexistent/path'),
+			createToolContext(BLOCKED),
 		);
 		const parsed = JSON.parse(result);
 

@@ -122,6 +122,9 @@ mock.module('../../../src/hooks/utils.js', () => ({
 import { extractCurrentPhaseFromPlan } from '../../../src/hooks/extractors.js';
 import { readRejectedLessons } from '../../../src/hooks/knowledge-store.js';
 import { loadPlan } from '../../../src/plan/manager.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_PROJECT = fileTempRoot('knowledge-');
 
 // ============================================================================
 // Helpers
@@ -239,7 +242,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 	// --- Architect → orchestrator block, never a delegate block ---
 
 	it('injects the orchestrator block into architect (not a delegate block)', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('architect');
 		await hook({} as never, output);
 		expect(hasKnowledgeInjection(output)).toBe(true);
@@ -247,7 +250,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 	});
 
 	it('injects the orchestrator block into mega_architect (prefix stripped)', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('mega_architect');
 		await hook({} as never, output);
 		expect(hasKnowledgeInjection(output)).toBe(true);
@@ -255,7 +258,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 	});
 
 	it('injects the orchestrator block into "Architect" (case-insensitive)', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('Architect');
 		await hook({} as never, output);
 		expect(hasKnowledgeInjection(output)).toBe(true);
@@ -266,7 +269,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 
 	for (const agent of ['coder', 'reviewer', 'sme', 'critic'] as const) {
 		it(`injects a delegate block into ${agent} (not the orchestrator block)`, async () => {
-			const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+			const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 			const output = makeOutput(agent);
 			await hook({} as never, output);
 			expect(hasDelegateBlock(output)).toBe(true);
@@ -275,7 +278,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 	}
 
 	it('injects a delegate block into mega_sme (prefix stripped to sme)', async () => {
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output = makeOutput('mega_sme');
 		await hook({} as never, output);
 		expect(hasDelegateBlock(output)).toBe(true);
@@ -290,7 +293,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 		'mega_critic_drift_verifier',
 	] as const) {
 		it(`injects nothing into ${agent}`, async () => {
-			const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+			const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 			const output = makeOutput(agent);
 			await hook({} as never, output);
 			expect(hasAnyInjection(output)).toBe(false);
@@ -301,7 +304,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 		// (#1849) No activeAgent mapped and the user message carries no
 		// info.agent → identity cannot be resolved → no_agent_name skip.
 		swarmState.activeAgent.delete(SESSION_ID);
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output: { messages: MessageWithParts[] } = {
 			messages: [
 				{
@@ -323,7 +326,7 @@ describe('Knowledge injection — architect vs delegate vs none', () => {
 		// is no longer the identity source. The new premise: no activeAgent AND
 		// no user message with info.agent → identity unresolved → skip.
 		swarmState.activeAgent.delete(SESSION_ID);
-		const hook = createKnowledgeInjectorHook('/proj', makeConfig());
+		const hook = createKnowledgeInjectorHook(TMP_PROJECT, makeConfig());
 		const output: { messages: MessageWithParts[] } = {
 			messages: [
 				{
