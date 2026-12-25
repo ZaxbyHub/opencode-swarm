@@ -15,6 +15,11 @@ from pathlib import Path
 CHECKS = ['security', 'memory-recall-regression', 'smoke', 'php-validation']
 PHP = ['lang/profiles-php', 'lang/framework-detector', 'build/discovery-php',
        'tools/pkg-audit-composer', 'tools/sast-scan-laravel', 'lang/laravel-fixture']
+# Extra check on unit shard 1 of the self-hosted Mac pool, in ci.yml order.
+AUTOMOUNT = ['tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts',
+             'tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts']
+# The only case in those files that must skip on a Mac.
+AUTOMOUNT_SKIP = 'runBoundedBunChild kills descendants holding inherited pipes on timeout (B)'
 SHA = r'[a-f0-9]{40}'
 ID = r'[1-9][0-9]*'
 
@@ -260,6 +265,9 @@ def native(m, job, members, full, selected, specs):
         elif surface == 'php-validation':
             name = posixpath.basename(owner)
             argv = ['bun', '--smol', 'test', files[0], '--timeout', '60000']
+        elif surface == 'automount':
+            name = 'automount-tests'
+            argv = ['bun', '--smol', 'test', *('./' + f for f in AUTOMOUNT), '--timeout', '30000']
         else:
             name = surface + '-tests'
             target = files[0] if surface == 'guidance' else 'tests/' + surface
@@ -306,6 +314,17 @@ def native(m, job, members, full, selected, specs):
         extra = list(native(m, dict(job, surface='guidance'), members, [aux], [aux], {aux: ('guidance', [child])}))
         require(all(status == 'pass' and not ambiguous_title(case) for case, status in extra)
                 and len(set(extra)) == len(extra), 'guidance blockers')
+    # Hosted Macs skip this check, so it is optional. Verify it when present and
+    # never count it: the same files already run in the unit surface.
+    if (surface, job['platform'], shard) == ('unit', 'darwin', 1) and 'automount-tests.identity' in members:
+        require(set(AUTOMOUNT) <= set(m['tracked']), 'untracked automount')
+        aux = 'surface:automount/automount-tests'
+        extra = list(native(m, dict(job, surface='automount'), members, [aux], [aux],
+                            {aux: ('automount', sorted(AUTOMOUNT))}))
+        nonpass = [(case[2:], status) for case, status in extra if status != 'pass']
+        require(nonpass == [((AUTOMOUNT[0], (AUTOMOUNT_SKIP,)), 'skip')]
+                and not any(ambiguous_title(case) for case, _ in extra)
+                and len({case for case, _ in extra}) == len(extra), 'automount blockers')
     require(not members, 'unexpected native members')
 
 

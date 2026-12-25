@@ -3,13 +3,13 @@ param([Parameter(Mandatory)][string]$Destination)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $name = 'ripgrep-15.2.0-x86_64-pc-windows-msvc'
-$zip = Join-Path $env:RUNNER_TEMP (New-Guid).ToString()
+$downloads = $env:RUNNER_TEMP
+$zipName = "$(New-Guid).zip"
+$zip = Join-Path $downloads $zipName
+. (Join-Path $PSScriptRoot 'Get-PinnedFile.ps1')
 New-Item -ItemType Directory -Path $Destination | Out-Null
 try {
-    Invoke-WebRequest -Uri "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/$name.zip" -OutFile $zip
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5') {
-        throw 'Unexpected ripgrep archive SHA256'
-    }
+    Get-PinnedFile "https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/$name.zip" $zipName '71b2fef860abe467217a538ff31de02f5258807c0129f771846f87bd029aafc5' | Out-Null
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $exe = Join-Path $Destination 'rg.exe'

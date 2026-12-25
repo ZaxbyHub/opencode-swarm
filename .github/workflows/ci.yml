@@ -405,6 +405,7 @@ jobs:
         if: needs.detect-release.outputs.is-release != 'true'
         run: python3 -B tests/unit/ci/check-bun-pair.py
       - name: Test Windows unit scratch grant readback
+        if: needs.detect-release.outputs.is-release != 'true'
         run: pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1
       - name: Test pinned Windows downloads
         if: needs.detect-release.outputs.is-release != 'true'

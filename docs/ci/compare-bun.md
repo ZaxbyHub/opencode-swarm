@@ -95,6 +95,7 @@ authenticate an untrusted producer.
   integration owners are filenames. Checks owners are `surface:security/security-tests`,
   `surface:smoke/smoke-tests`, and `surface:php-validation/<repo-relative test file>`.
   Native-only guidance in the smoke ZIP is validated but earns no coverage credit.
+  The same applies to the automount check in the ZIP from macOS unit shard 1.
 * `jobs`: one record per required job. `leg` = container or native; `surface` =
   unit, integration or checks for container; unit, integration, security, smoke or
   php-validation for native. Integer `shard` starts at 1 (six container and ten

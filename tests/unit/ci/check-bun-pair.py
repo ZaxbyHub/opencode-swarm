@@ -14,6 +14,8 @@ CI = ROOT / 'scripts/ci'
 CLI = CI / 'windows-container/compare-bun.py'
 FILE = 'tests/integration/pair.test.ts'
 ANCHOR = 'tests/unit/ci/native-bun.test.ts'
+AUTOMOUNT = ['./tests/unit/utils/path-security-autofs-mount-root-bounds.test.ts',
+             './tests/unit/cli/cleanup-guard-autofs-mount-root-bounds.test.ts']
 FIRST = 'native validation binds structured cases to the original bounded report'
 SECOND = 'native security check binds tracked children and flags redacted titles without leaking them'
 
@@ -44,7 +46,8 @@ class Pair(unittest.TestCase):
         (root / 'scripts/ci').mkdir(parents=True)
         (root / 'scripts/ci/bun-32056-keepalive.ts').touch()
         cls.guidance = 'tests/unit/host/v2/guidance-parity-fixture-2910.test.ts'
-        cls.units = sorted([cls.guidance, ANCHOR] + [f'tests/unit/case{i}.test.ts' for i in range(9)])
+        cls.units = sorted([cls.guidance, ANCHOR] + [f[2:] for f in AUTOMOUNT]
+                           + [f'tests/unit/case{i}.test.ts' for i in range(7)])
         for file in [*cls.units, 'tests/smoke/demo.test.ts']:
             (root / file).parent.mkdir(parents=True, exist_ok=True)
             (root / file).write_text("import {test} from 'bun:test'; test('check',()=>{});")
@@ -90,6 +93,8 @@ class Pair(unittest.TestCase):
             run('bun', CI / 'native-bun.ts', surface, 'bun', 'test', target, '--timeout', '120000')
             name = surface + '-tests.identity'
             cls.checks[name] = (root / 'native-bun' / name).read_bytes()
+        run('bun', CI / 'native-bun.ts', 'automount', 'bun', '--smol', 'test', *AUTOMOUNT, '--timeout', '30000')
+        cls.automount = (root / 'native-bun/automount-tests.identity').read_bytes()
         payload = json.loads(cls.side)['payload']
         plan: dict = dict(schemaVersion=1, repository='test/repo', event='pull_request', pr=1,
                         head='a'*40, base='b'*40, checkout=commit, tree=tree, round='local-1',
@@ -559,6 +564,36 @@ class Pair(unittest.TestCase):
             self.data.extend([files, identities])
             indices.extend([16+shard]*2)
         return indices
+
+    def test_mac_automount_evidence(self):
+        indices = self.unit_shards()
+        name = 'automount-tests.identity'
+        # Local fixture only: rebind the Linux run to model the Mac runner.
+        payload = dict(json.loads(self.automount)['payload'], platform='darwin')
+        # The real files hold one Windows-only case, which a Mac reports as a skip.
+        title = 'runBoundedBunChild kills descendants holding inherited pipes on timeout (B)'
+        source = (ROOT/AUTOMOUNT[0]).read_text(encoding='utf-8')
+        self.assertIn(f"test.skipIf(process.platform !== 'win32')(\n\t'{title}'", source)
+        payload['rows'].append(dict(file=AUTOMOUNT[0][2:], title=[title], occurrence=1, status='skip'))
+        payload['counts'].update(skipped=1, total=3)
+        payload['blockers'] = ['skip']
+        def seal():
+            return compact(dict(payload=payload, sha256=sha(compact(payload))))
+        self.data[27][name] = seal()
+        result = self.check(0, indices)
+        self.assertEqual((result['direct'], result['paired']), (len(self.units)+1, 0))
+        self.assertFalse([key for key, _ in result['provenance'] if key[0] == 'automount'])
+        del self.data[27][name]
+        for index, raw in [(29, seal()), (7, self.automount)]:  # Mac shard 2, Linux shard 1
+            self.data[index][name] = raw
+            self.assertEqual(self.check(1, indices)['detail'], 'unexpected native members')
+            del self.data[index][name]
+        payload['rows'][0]['status'] = 'skip'  # any other skip, such as a missing mount
+        payload['counts'].update(passed=1, skipped=2)
+        self.data[27][name] = seal()
+        self.assertEqual(self.check(1, indices)['detail'], 'automount blockers')
+        workflow = (ROOT/'.github/workflows/ci.yml').read_text(encoding='utf-8')
+        self.assertIn(' '.join(['native-bun.ts automount bun --smol test', *AUTOMOUNT, '--timeout 30000']), workflow)
 
     def test_unit_sibling_omitted_everywhere(self):
         indices = self.unit_shards((FIRST,))

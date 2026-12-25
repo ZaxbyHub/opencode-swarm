@@ -10,42 +10,7 @@ $tools = Join-Path $Context 'tools'
 $downloads = Join-Path $env:RUNNER_TEMP 'swarm-tools-download'
 New-Item -ItemType Directory -ErrorAction Stop -Path $tools, $downloads | Out-Null
 
-function Get-PinnedFile([string]$Uri, [string]$Name, [string]$Sha256) {
-    $file = Join-Path $downloads $Name
-    $partial = "$file.partial"
-    $maxAttempts = 3
-    try {
-        for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-            try {
-                Invoke-WebRequest -Uri $Uri -OutFile $partial -ErrorAction Stop
-                break
-            } catch {
-                # OutFile can wrap the HTTP stream failure in AggregateException.
-                $cause = $_.Exception.GetBaseException()
-                $status = $_.Exception.Response.StatusCode
-                $transient = if ($null -ne $status) {
-                    [int]$status -in 408, 429, 500, 502, 503, 504
-                } else {
-                    $cause.HttpRequestError -eq 'ResponseEnded' -or
-                    $cause -is [TimeoutException] -or
-                    ($cause -is [Net.Sockets.SocketException] -and
-                        $cause.SocketErrorCode -in 'ConnectionReset', 'ConnectionAborted', 'TimedOut')
-                }
-                if (!$transient -or $attempt -eq $maxAttempts) { throw }
-                [IO.File]::Delete($partial)
-                Write-Warning "Transient download failure for $Name (attempt $attempt/$maxAttempts); retrying"
-                Start-Sleep -Seconds $attempt
-            }
-        }
-        $actual = (Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($actual -cne $Sha256) { throw "Unexpected SHA256 for $Name (observed $actual)" }
-        Move-Item -LiteralPath $partial -Destination $file
-    } finally {
-        [IO.File]::Delete($partial)
-    }
-    Write-Host "$Name sha256=$actual"
-    return $file
-}
+. (Join-Path $PSScriptRoot '../Get-PinnedFile.ps1')
 
 $bun = Get-PinnedFile 'https://registry.npmjs.org/@oven/bun-windows-x64-baseline/-/bun-windows-x64-baseline-1.3.13.tgz' 'bun.tgz' 'c0697bc227cc36fda73fa9d24095152e4dfe7c241b06b8e9fa445d8aa89d6755'
 $node = Get-PinnedFile 'https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip' 'node.zip' '4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366'

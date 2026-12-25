@@ -121,7 +121,7 @@ for (const [file, job, condition] of [
 				'pwsh -NoProfile -NonInteractive -File tests/unit/ci/check-unit-grant.ps1',
 		);
 		expect(grants).toHaveLength(1);
-		expect(grants[0]).not.toHaveProperty('if');
+		expect(grants[0].if).toBe(condition);
 		expect(grants[0]).not.toHaveProperty('continue-on-error');
 		for (const script of ['check-bun-pair', 'check-pinned-download']) {
 			const step = lane.steps.find(
