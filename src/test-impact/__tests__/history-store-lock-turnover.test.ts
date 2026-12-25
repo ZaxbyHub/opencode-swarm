@@ -88,6 +88,19 @@ describe('history-store writer lock turnover on Windows', () => {
 		expect(fs.existsSync(lock)).toBe(false);
 	});
 
+	test('EBUSY with a visible lock waits for the owner, past the unseen limit', () => {
+		realMkdir(lock, { recursive: true });
+		const released = MAX_UNSEEN_DENIALS + 5;
+		const seen = injectLockFaults('win32', (n) => {
+			if (n < released) return 'EBUSY';
+			fs.rmdirSync(lock);
+			return undefined;
+		});
+		append();
+		expect(seen.attempts).toBe(released);
+		expect(getAllHistory(tempDir)).toHaveLength(1);
+	});
+
 	test('a permanent denial surfaces its own error after a bounded number of tries', () => {
 		const seen = injectLockFaults('win32', () => 'EPERM');
 		expect(append).toThrow(

@@ -10,6 +10,11 @@
   60 seconds no longer removes the lock of the writer that replaced it, and no
   longer publishes that writer's unfinished file. Temporary history files older
   than 30 minutes are removed at the next write.
+- **Lock that has just gone.** This extends the change from PR 4269, which waits
+  after a permission error only when the lock folder is visible. On Windows the
+  folder is often gone before the check. The writer now tries again for about a
+  quarter of a second. A permission error that lasts longer still stops the
+  write.
 - **Close archive and receipt export.** When either one fails, it removes its
   unfinished files. On Windows this removal now waits for a short lock: up to
   385 ms for the archive file and up to 550 ms for the export folder.

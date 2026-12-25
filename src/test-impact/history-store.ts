@@ -593,7 +593,7 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 			try {
 				const lockStat = windowsLock ?? fs.statSync(lockPath);
 				if (Date.now() - lockStat.mtimeMs >= HISTORY_WRITE_LOCK_STALE_MS) {
-					// The EPERM probe may describe a previous owner. Recheck before reaping.
+					// The probe may describe a previous owner. Recheck before reaping.
 					if (windowsLock) {
 						const current = fs.lstatSync(lockPath);
 						if (!current.isDirectory() || current.mtimeMs !== lockStat.mtimeMs)

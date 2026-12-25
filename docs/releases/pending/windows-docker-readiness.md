@@ -14,7 +14,7 @@ Windows unit jobs now install the same pinned ripgrep executable on the runner a
 
 PlanSyncWorker constructor tests now run on all platforms. Watcher timing tests retain their Linux-only scope.
 
-On Windows, test history writes now treat a permission error during lock acquisition as contention when the lock path is a directory. If the lock has just gone, they try again for about a quarter of a second. Other permission errors still surface.
+On Windows, test history writes now treat a permission error during lock acquisition as contention only when the lock path is a directory. Other permission errors still surface.
 
 The unit job grants the container user Modify access only on its fresh scratch directory and verifies the saved rule before launch. After confirming container removal, it deletes read-only Git objects and unlinks directory junctions without following them. Cleanup cannot turn a failed container exit into a pass.
 
