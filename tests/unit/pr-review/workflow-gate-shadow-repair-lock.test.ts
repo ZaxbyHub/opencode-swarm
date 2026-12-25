@@ -31,6 +31,7 @@ import {
 const STALE_SHADOW = '{"stale":true}';
 const originalIsProcessAlive = _test_exports.isProcessAlive;
 let errorLog: Mock<typeof console.error>;
+let statSpy: { mockRestore(): void } | undefined;
 
 function shadowPath(): string {
 	return workflowGateStatePath(tempDir, SESSION_ID);
@@ -69,6 +70,8 @@ beforeEach(async () => {
 	writeFileSync(shadowPath(), STALE_SHADOW);
 });
 afterEach(async () => {
+	statSpy?.mockRestore();
+	statSpy = undefined;
 	_test_exports.beforeSessionStateLockWrite = undefined;
 	_test_exports.isProcessAlive = originalIsProcessAlive;
 	errorLog.mockRestore();
@@ -145,7 +148,47 @@ describe('PR workflow shadow repair takes the session mutation lock (#2973)', ()
 	});
 });
 
+/** Fails the first `failures` identity reads of open file handles. */
+async function failHandleStats(failures: number): Promise<() => number> {
+	const probe = await fsp.open(shadowPath(), 'r');
+	const prototype = Object.getPrototypeOf(probe);
+	await probe.close();
+	const original = prototype.stat;
+	let failed = 0;
+	statSpy = spyOn(prototype, 'stat').mockImplementation(function (
+		this: unknown,
+		...args: unknown[]
+	) {
+		if (failed >= failures) return original.apply(this, args);
+		failed += 1;
+		return Promise.reject(new Error('injected stat failure'));
+	});
+	return () => failed;
+}
+
 describe('a failed lock write does not leave a lock behind', () => {
+	test('a failed identity read of the new lock file is repeated before the handle closes', async () => {
+		const failed = await failHandleStats(1);
+
+		await expect(
+			withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
+		).rejects.toThrow('injected stat failure');
+
+		expect(failed()).toBe(1);
+		expect(existsSync(lockPath())).toBe(false);
+	});
+
+	test('a lock file that no identity read can prove ours is left alone', async () => {
+		const failed = await failHandleStats(2);
+
+		await expect(
+			withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
+		).rejects.toThrow('injected stat failure');
+
+		expect(failed()).toBe(2);
+		expect(readFileSync(lockPath(), 'utf8')).toBe('');
+	});
+
 	test.each([
 		'EPERM',
 		'EBUSY',

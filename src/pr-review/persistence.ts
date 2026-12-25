@@ -827,11 +827,14 @@ async function syncWorkflowGateShadowProjection(
 	if (options.archiveLegacy && (await fileExists(filePath))) {
 		await archiveShadowSource(filePath);
 	}
-	await writeAtomicJson(directory, filePath, state);
+	// A live file without a marker is an unarchived legacy source. The marker goes
+	// between the archive and our file, so that a crash or a failed publish cannot
+	// make our file look like a legacy source, or a legacy source look like ours.
 	await writeProjectionMarker(
 		directory,
 		workflowGateStateProjectionMarkerPath(directory, sessionID),
 	);
+	await writeAtomicJson(directory, filePath, state);
 }
 
 async function workflowGateShadowIsCurrent(
@@ -1383,6 +1386,16 @@ export async function deleteStateWhileLocked(
 	// first, so that neither a reader nor a failed unlink can revive the workflow.
 	// A corrupt row is the reverse: the shadow is its only recovery source.
 	if (currentAuthoritative) {
+		const markerPath = workflowGateStateProjectionMarkerPath(
+			directory,
+			normalizedSessionID,
+		);
+		// Imported under this lock, so no read has archived it yet.
+		if (!(await fileExists(markerPath))) {
+			await archiveShadowSource(
+				workflowGateStatePath(directory, normalizedSessionID),
+			);
+		}
 		await removeWorkflowGateShadowProjection(directory, normalizedSessionID);
 	}
 	const authoritativeRowRevision =
@@ -1403,6 +1416,26 @@ export async function deleteStateWhileLocked(
 	}
 	if (!currentAuthoritative) {
 		await removeWorkflowGateShadowProjection(directory, normalizedSessionID);
+		// Until the unlink above, an unlocked read could import the shadow again.
+		const revived = getCoordinationStateRaw(
+			directory,
+			workflowGateStateCoordinationNamespace(normalizedSessionID),
+			WORKFLOW_STATE_ENTITY_KEY,
+		);
+		if (
+			revived &&
+			(revived.generation !== recoveryState?.revision ||
+				!deleteCoordinationState(
+					directory,
+					workflowGateStateCoordinationNamespace(normalizedSessionID),
+					WORKFLOW_STATE_ENTITY_KEY,
+					revived.revision,
+				))
+		) {
+			throw new Error(
+				'BLOCKED: PR workflow gate state changed concurrently; reload the active session state before retrying',
+			);
+		}
 	}
 	forgetTrackedPrWorkflowState(directory, normalizedSessionID);
 }
@@ -1927,6 +1960,8 @@ async function createSessionStateMutationLock(
 		await handle.writeFile(JSON.stringify(lock), 'utf-8');
 	} catch (error) {
 		writeError = error;
+		// Only the open handle can still prove that the file is ours.
+		lockIdentity ??= await handle.stat({ bigint: true }).catch(() => undefined);
 	} finally {
 		await handle.close().catch(() => undefined);
 	}

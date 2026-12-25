@@ -7,8 +7,15 @@ import {
 	spyOn,
 	test,
 } from 'bun:test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import * as fsp from 'node:fs/promises';
+import * as path from 'node:path';
 import { getProjectDb } from '../../../src/db/project-db.js';
 import {
 	_test_exports,
@@ -48,8 +55,48 @@ function stateRowCount(): number {
 	);
 }
 
+function corruptRow(): void {
+	getProjectDb(tempDir).run(
+		"UPDATE coordination_state SET payload = '{ malformed' WHERE namespace LIKE 'pr-workflow.state:%'",
+	);
+}
+
+function archives(): string[] {
+	return readdirSync(path.dirname(shadowPath())).filter((name) =>
+		name.includes('.json.imported'),
+	);
+}
+
+/** Leaves a legacy shadow file with no row, no marker and no archive. */
+async function seedLegacyFile(): Promise<string> {
+	const state = await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
+	await clearPrWorkflowGateState(tempDir, SESSION_ID);
+	const legacyBytes = JSON.stringify(state);
+	writeFileSync(shadowPath(), legacyBytes);
+	expect(archives()).toEqual([]);
+	return legacyBytes;
+}
+
 function loggedErrors(): string[] {
 	return errorLog.mock.calls.map((call) => String(call[0]));
+}
+
+function replaceShadowAfterRename(): void {
+	_test_exports.rename = async (from, to) => {
+		await fsp.rename(from, to);
+		if (to !== shadowPath()) return;
+		// Both files exist at once, so the replacement has another inode.
+		await fsp.writeFile(`${to}.foreign`, '{"foreign":true}');
+		await fsp.rename(`${to}.foreign`, to);
+	};
+}
+
+function failNextArchive(): void {
+	_test_exports.rename = async (from, to) => {
+		if (!to.endsWith('.imported')) return fsp.rename(from, to);
+		_test_exports.rename = originalRename;
+		throw new Error('injected archive failure');
+	};
 }
 
 function failShadowRenames(): void {
@@ -73,13 +120,7 @@ afterEach(async () => {
 
 describe('a shadow failure does not reject the SQLite authority (#2973)', () => {
 	test('a containment violation after the commit is logged and the write succeeds', async () => {
-		_test_exports.rename = async (from, to) => {
-			await fsp.rename(from, to);
-			if (to !== shadowPath()) return;
-			// Both files exist at once, so the replacement has another inode.
-			await fsp.writeFile(`${to}.foreign`, '{"foreign":true}');
-			await fsp.rename(`${to}.foreign`, to);
-		};
+		replaceShadowAfterRename();
 
 		const written = await activatePrWorkflow(
 			tempDir,
@@ -122,10 +163,7 @@ describe('a shadow failure does not reject the SQLite authority (#2973)', () => 
 	});
 
 	test('a legacy file imported under the lock is archived before it is replaced', async () => {
-		const state = await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
-		await clearPrWorkflowGateState(tempDir, SESSION_ID);
-		const legacyBytes = JSON.stringify(state);
-		writeFileSync(shadowPath(), legacyBytes);
+		const legacyBytes = await seedLegacyFile();
 
 		await withSessionStateMutation(tempDir, SESSION_ID, async () => {
 			const imported =
@@ -139,8 +177,66 @@ describe('a shadow failure does not reject the SQLite authority (#2973)', () => 
 
 		expect(readFileSync(`${shadowPath()}.imported`, 'utf8')).toBe(legacyBytes);
 		expect(JSON.parse(readFileSync(shadowPath(), 'utf8')).revision).toBe(
-			state.revision + 1,
+			JSON.parse(legacyBytes).revision + 1,
 		);
+	});
+
+	test('repeated publishes that fail after the rename archive a legacy file once', async () => {
+		const legacyBytes = await seedLegacyFile();
+		replaceShadowAfterRename();
+
+		await withSessionStateMutation(tempDir, SESSION_ID, async () => {
+			let state = await readPrWorkflowGateStateFromDisk<PrWorkflowGateState>(
+				tempDir,
+				SESSION_ID,
+			);
+			for (let write = 0; write < 4; write += 1) {
+				if (!state) throw new Error('the legacy file was not imported');
+				state = await writeStateWhileLocked(tempDir, state);
+			}
+		});
+
+		expect(loggedErrors()).toEqual([
+			expect.stringMatching(/publish failed.*changed or escaped \.swarm/),
+		]);
+		expect(archives()).toEqual([`${path.basename(shadowPath())}.imported`]);
+		expect(readFileSync(`${shadowPath()}.imported`, 'utf8')).toBe(legacyBytes);
+	});
+});
+
+describe('a failed archive does not lose a legacy file', () => {
+	test('the publish leaves it in place and the next publish archives it', async () => {
+		const legacyBytes = await seedLegacyFile();
+		failNextArchive();
+
+		await withSessionStateMutation(tempDir, SESSION_ID, async () => {
+			const imported =
+				await readPrWorkflowGateStateFromDisk<PrWorkflowGateState>(
+					tempDir,
+					SESSION_ID,
+				);
+			if (!imported) throw new Error('the legacy file was not imported');
+			const written = await writeStateWhileLocked(tempDir, imported);
+			expect(readFileSync(shadowPath(), 'utf8')).toBe(legacyBytes);
+			await writeStateWhileLocked(tempDir, written);
+		});
+
+		expect(loggedErrors()).toEqual([
+			expect.stringMatching(/publish failed.*injected archive failure/),
+		]);
+		expect(readFileSync(`${shadowPath()}.imported`, 'utf8')).toBe(legacyBytes);
+	});
+
+	test('the clear fails and keeps the row and the file', async () => {
+		const legacyBytes = await seedLegacyFile();
+		failNextArchive();
+
+		await expect(clearPrWorkflowGateState(tempDir, SESSION_ID)).rejects.toThrow(
+			'injected archive failure',
+		);
+
+		expect(stateRowCount()).toBe(1);
+		expect(readFileSync(shadowPath(), 'utf8')).toBe(legacyBytes);
 	});
 });
 
@@ -180,11 +276,65 @@ describe('a deleted workflow stays deleted', () => {
 		expect(existsSync(shadowPath())).toBe(false);
 	});
 
+	test('a legacy file that the clear itself imports keeps an archive copy', async () => {
+		const legacyBytes = await seedLegacyFile();
+
+		await clearPrWorkflowGateState(tempDir, SESSION_ID);
+
+		expect(archives()).toEqual([`${path.basename(shadowPath())}.imported`]);
+		expect(readFileSync(`${shadowPath()}.imported`, 'utf8')).toBe(legacyBytes);
+		expect(existsSync(shadowPath())).toBe(false);
+		expect(stateRowCount()).toBe(0);
+		_test_exports.resetTrackedStateCache();
+		expect(await readPrWorkflowGateState(tempDir, SESSION_ID)).toBeNull();
+	});
+
+	test('a read that revives a corrupt workflow before the unlink does not outlive the clear', async () => {
+		const state = await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
+		corruptRow();
+		const revived: unknown[] = [];
+		_test_exports.removeShadowProjection = async (filePath) => {
+			if (filePath === shadowPath()) {
+				const read = await readPrWorkflowGateState(tempDir, SESSION_ID);
+				revived.push(read?.revision, stateRowCount());
+			}
+			await fsp.rm(filePath, { force: true });
+		};
+
+		await clearPrWorkflowGateState(tempDir, SESSION_ID, state.revision, {
+			allowSalvagedRead: true,
+		});
+
+		expect(revived).toEqual([state.revision, 1]);
+		expect(stateRowCount()).toBe(0);
+		_test_exports.resetTrackedStateCache();
+		expect(await readPrWorkflowGateState(tempDir, SESSION_ID)).toBeNull();
+	});
+
+	test('the clear of a corrupt workflow refuses to delete a row of another revision', async () => {
+		const state = await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
+		corruptRow();
+		_test_exports.removeShadowProjection = async (filePath) => {
+			if (filePath === shadowPath()) {
+				await readPrWorkflowGateState(tempDir, SESSION_ID);
+				getProjectDb(tempDir).run(
+					"UPDATE coordination_state SET generation = generation + 1 WHERE namespace LIKE 'pr-workflow.state:%'",
+				);
+			}
+			await fsp.rm(filePath, { force: true });
+		};
+
+		await expect(
+			clearPrWorkflowGateState(tempDir, SESSION_ID, state.revision, {
+				allowSalvagedRead: true,
+			}),
+		).rejects.toThrow('changed concurrently');
+		expect(stateRowCount()).toBe(1);
+	});
+
 	test('a corrupt row is deleted first, so a failed unlink leaves the shadow to recover from', async () => {
 		const state = await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
-		getProjectDb(tempDir).run(
-			"UPDATE coordination_state SET payload = '{ malformed' WHERE namespace LIKE 'pr-workflow.state:%'",
-		);
+		corruptRow();
 		_test_exports.removeShadowProjection = async () => {
 			throw new Error('injected unlink failure');
 		};
