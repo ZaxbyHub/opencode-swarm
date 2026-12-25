@@ -8,17 +8,28 @@
  *
  * Safety (AGENTS.md Invariants 1, 3, 8):
  * - Fully fail-open: any error is swallowed; never throws.
- * - Bounded subprocess: array-form `git`, explicit `-C <dir>`, timeout, no shell.
- * - Off the init critical path: callers invoke this fire-and-forget (not awaited).
+ * - No subprocess: worktrees are counted from the git metadata on disk.
+ * - Depth-capped ancestor walk, size-capped pointer reads, and one listing of
+ *   the worktree registry.
  * - Suggested-once per session, tracked in a FIFO-bounded module map.
  */
 
-import { execFile } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { isLinked } from '../hooks/knowledge-link.js';
 import { advisoryWarn } from '../services/warning-buffer.js';
-import { resolveGitExecutableAsync } from '../utils/git-executable.js';
+import { realpathWithoutAutomountHang } from '../utils/realpath-without-automount-hang.js';
 
-const GIT_TIMEOUT_MS = 1_500;
+/** Same ancestor cap as lane detection (`src/config/lane-context.ts`). */
+const MAX_ANCESTOR_WALK_DEPTH = 40;
+/**
+ * `.git` and `commondir` pointer files hold a single path. Keep this small: Bun
+ * on Windows panics, uncatchably, on an fs call with a path of about 50,000
+ * characters.
+ */
+const MAX_GIT_POINTER_BYTES = 4096;
+/** Exactly what git accepts, including the space. */
+const GITDIR_PREFIX = 'gitdir: ';
 
 /** Bounded set of sessions already suggested (Invariant 8: explicit eviction). */
 const MAX_SUGGESTED_SESSIONS = 500;
@@ -42,60 +53,85 @@ function markSuggested(sessionId: string): void {
 	_suggestedSessions.add(sessionId);
 }
 
-/** Count worktrees via `git worktree list --porcelain`. Returns 0 on any failure. */
-async function countWorktrees(directory: string): Promise<number> {
-	// Resolution failure (every candidate rejected) maps onto this function's
-	// existing "any failure -> 0" contract, same as a spawn failure would —
-	// no new throw introduced at this call site.
-	let gitExecutable: string;
-	try {
-		gitExecutable = await resolveGitExecutableAsync();
-	} catch {
-		return 0;
+/** Read a small regular file. Throws when it is absent, oversized, or not a file. */
+function readSmallFile(filePath: string): string {
+	const stat = fs.statSync(filePath);
+	if (!stat.isFile() || stat.size > MAX_GIT_POINTER_BYTES) {
+		throw new Error(`not a git pointer file: ${filePath}`);
 	}
-	return new Promise<number>((resolve) => {
-		try {
-			const child = execFile(
-				gitExecutable,
-				['-C', directory, 'worktree', 'list', '--porcelain'],
-				{ timeout: GIT_TIMEOUT_MS, windowsHide: true, encoding: 'utf-8' },
-				(err, stdout) => {
-					if (err || typeof stdout !== 'string') {
-						resolve(0);
-						return;
-					}
-					// Each worktree record begins with a line `worktree <path>`.
-					let count = 0;
-					for (const line of stdout.split('\n')) {
-						if (line.startsWith('worktree ')) count++;
-					}
-					resolve(count);
-				},
-			);
-			// Close stdin immediately: `git worktree list` reads nothing, and a
-			// never-closed stdin pipe under Bun on Windows can block child exit
-			// (AGENTS.md invariant 3). The `timeout` is the hard backstop.
-			try {
-				child.stdin?.end();
-			} catch {
-				/* stdin already closed */
-			}
-			// Defensive: ensure a spawn error resolves rather than hanging.
-			child.on('error', () => resolve(0));
-		} catch {
-			resolve(0);
-		}
-	});
+	return fs.readFileSync(filePath, 'utf-8');
 }
 
 /**
- * Best-effort, once-per-session suggestion to link this worktree. Never throws.
- * Intended to be called fire-and-forget (not awaited) from the session-start path.
+ * Find the git dir that owns `directory`: the nearest ancestor's `.git` folder,
+ * or the target of its `.git` pointer file (linked worktree or submodule).
+ * Starts from the real path, as git does, and skips a `.git` folder without a
+ * `HEAD`. Throws when a pointer file is malformed.
  */
-export async function maybeSuggestWorktreeLink(
+function findGitDir(directory: string): string | null {
+	let current = realpathWithoutAutomountHang(directory);
+	for (let depth = 0; depth < MAX_ANCESTOR_WALK_DEPTH; depth++) {
+		const dotGit = path.join(current, '.git');
+		const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+		if (stat?.isFile()) {
+			const pointer = readSmallFile(dotGit);
+			if (!pointer.startsWith(GITDIR_PREFIX)) {
+				throw new Error(`malformed git pointer: ${dotGit}`);
+			}
+			return path.resolve(
+				current,
+				pointer.slice(GITDIR_PREFIX.length).trimEnd(),
+			);
+		}
+		if (stat?.isDirectory() && fs.existsSync(path.join(dotGit, 'HEAD'))) {
+			return dotGit;
+		}
+		const parent = path.dirname(current);
+		if (parent === current) return null;
+		current = parent;
+	}
+	return null;
+}
+
+/**
+ * Count the worktrees of the repo that owns `directory`: the main one plus each
+ * registered entry, including stale ones, as `git worktree list` does. Returns 0
+ * on any failure, and when `directory` is itself a bare repo.
+ *
+ * Reads the git metadata directly. A background `git -C <directory>` holds that
+ * folder as its working directory, and Windows cannot delete the folder until
+ * the process exits (#4223).
+ */
+function countWorktrees(directory: string): number {
+	try {
+		const gitDir = findGitDir(directory);
+		if (!gitDir) return 0;
+		// Only a linked worktree's git dir has `commondir`, the path to the shared one.
+		const commonDirFile = path.join(gitDir, 'commondir');
+		const commonDir = fs.existsSync(commonDirFile)
+			? path.resolve(gitDir, readSmallFile(commonDirFile).trim())
+			: gitDir;
+		if (!fs.existsSync(path.join(commonDir, 'HEAD'))) return 0;
+
+		const registry = path.join(commonDir, 'worktrees');
+		if (!fs.existsSync(registry)) return 1;
+		const linked = fs
+			.readdirSync(registry)
+			.filter((name) => fs.existsSync(path.join(registry, name, 'gitdir')));
+		return 1 + linked.length;
+	} catch {
+		return 0;
+	}
+}
+
+/**
+ * Best-effort, once-per-session suggestion to link this worktree. Never throws,
+ * and leaves no work running after it returns.
+ */
+export function maybeSuggestWorktreeLink(
 	directory: string,
 	sessionId: string,
-): Promise<void> {
+): void {
 	try {
 		if (!directory || !sessionId) return;
 		if (_suggestedSessions.has(sessionId)) return;
@@ -104,7 +140,7 @@ export async function maybeSuggestWorktreeLink(
 		// Already sharing — nothing to suggest.
 		if (isLinked(directory)) return;
 
-		const worktrees = await countWorktrees(directory);
+		const worktrees = countWorktrees(directory);
 		if (worktrees > 1) {
 			advisoryWarn(
 				`[opencode-swarm] Detected ${worktrees} git worktrees of this repo. ` +
