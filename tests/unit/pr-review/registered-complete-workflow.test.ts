@@ -320,7 +320,7 @@ describe('registered tier-M PR_REVIEW completion (#2469)', () => {
 	test.each([
 		false,
 		true,
-	])('consolidated receipts reach COMPLETE with resilience enabled=%s', async (enabled) => {
+	])('consolidated receipts reach COMPLETE with resilience enabled=%p', async (enabled) => {
 		resilienceEnabled = enabled;
 		await activatePrWorkflow(directory, SESSION_ID, 'PR_REVIEW', {
 			prHeadSha: HEAD_SHA,

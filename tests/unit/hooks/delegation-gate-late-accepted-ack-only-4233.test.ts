@@ -337,7 +337,7 @@ describe('buildAlreadySettledAdvisory catch-path output is byte-identical to the
 	];
 	for (const replaced of [false, true]) {
 		for (const detail of details) {
-			test(`replaced:${String(replaced)} / ${detail.slice(0, 40)}`, () => {
+			test(`replaced:${String(replaced)} / ${detail.includes('COMMITTED') ? detail : detail.slice(0, 40)}`, () => {
 				const errMessage = 'CODER_SETTLEMENT_IDEMPOTENCY_CONFLICT';
 				const built = buildAlreadySettledAdvisory({
 					taskId: '1.1',

@@ -141,7 +141,7 @@ describe('regression (MEDIUM-4): the lane ruleset must not revoke host base allo
 
 	test.each(
 		hostBaseAllowDirs,
-	)('host base allow %s is preserved inside a lane', (dir) => {
+	)('host base allow case %# is preserved inside a lane', (dir) => {
 		const action = evaluateExternalDirectory(
 			asPermission(build('scoped_allow')),
 			dir,
