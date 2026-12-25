@@ -223,14 +223,16 @@ describe('kept double quotes delivered to cmd.exe from Git Bash (#4072)', () => 
 		`cmd //c 'mklink /J "my link" sub'`,
 		`cmd //c "mklink /J"' "my link" sub'`,
 	]) {
-		test(`the gate blocks a kept-quote multi-word link name: ${command}`, async () => {
+		test(`the gate and explain block a kept-quote multi-word link name: ${command}`, async () => {
 			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
 			await expect(
 				hooks.toolBefore(
 					{ tool: 'bash', sessionID: SESSION_ID, callID: 'c4072-kq-block' },
 					{ args: { command } },
 				),
-			).rejects.toThrow(/BLOCKED/);
+			).rejects.toThrow(/unread verb spelling/i);
+			const explained = await handleGuardrailExplain(CWD, [command]);
+			expect(explained).toMatch(/\| *Decision *\| *block */i);
 		});
 	}
 

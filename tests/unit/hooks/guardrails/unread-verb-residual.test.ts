@@ -194,6 +194,79 @@ const BLOCK_SPELLINGS: ReadonlyArray<{
 		id: 'script-timing-c',
 		command: 'script --timing -c "rm -rf ../x" /dev/null',
 	},
+	// PR #4305 review round: confirmed bypasses of the first fix.
+	{ id: 'subst-rd', command: '$(printf rd) /s /q ../x' },
+	{ id: 'subst-cp', command: '$(printf cp) -r ../src ../dest' },
+	{ id: 'subst-mklink', command: '$(printf mklink) /J lnk ../x' },
+	// In-workspace target: only the unread switch set (/J) can block this.
+	{ id: 'subst-mklink-in-workspace', command: '$(printf mklink) /J lnk sub' },
+	{ id: 'subst-ln', command: '$(printf ln) -s target link' },
+	{ id: 'param-mid-verb', command: 'cmd //c m${x}link /J lnk ../x' },
+	{ id: 'param-leading-verb', command: 'cmd //c ${x}link /J lnk ../x' },
+	{ id: 'param-trailing-verb', command: 'cmd //c mkl${x} /J lnk ../x' },
+	{ id: 'brace-empty-first', command: 'cmd //c m{,k}link /J lnk ../x' },
+	{ id: 'trap-quote-concat', command: "trap 'r''m -rf ../x' EXIT" },
+	{ id: 'trap-newline', command: "trap 'echo hi\nrm -rf ../x' EXIT" },
+	{
+		id: 'source-printf-quoted-format',
+		command: "source <(printf '%s' 'cmd //c mklink /J lnk ../x')",
+	},
+	{
+		id: 'source-echo-quote-concat',
+		command: "source <(echo 'r''m -rf ../x')",
+	},
+	{
+		id: 'source-separator',
+		command: "source <(echo 'hi'; rm -rf ../x)",
+	},
+	{
+		id: 'path-qualified-cmd-brace',
+		command: 'C:\\Windows\\System32\\cmd.exe //c m{k,}link /J lnk ../x',
+	},
+	{
+		id: 'path-qualified-cmd-if',
+		command: 'C:\\Windows\\System32\\cmd.exe /c if exist x "rd /s /q ../x"',
+	},
+	{ id: 'tcsh-cluster', command: 'tcsh -xc "rm -rf ../x"' },
+	{ id: 'csh-cluster', command: 'csh -ec "rm -rf ../x"' },
+	{
+		id: 'script-command-equals',
+		command: 'script --command="rm -rf ../x" /dev/null',
+	},
+	{
+		id: 'script-input-output',
+		command: 'script --input in --output out -c "rm -rf ../x" /dev/null',
+	},
+	{ id: 'script-T', command: 'script -T timing -c "rm -rf ../x" /dev/null' },
+	{ id: 'script-O', command: 'script -O log -c "rm -rf ../x" /dev/null' },
+	{
+		id: 'dot-form-source',
+		command: '. <(echo "cmd //c mklink /J lnk ../x")',
+	},
+	{
+		id: 'source-non-echo-recursion',
+		command: "source <(bash -c 'rm -rf ../x')",
+	},
+	{
+		id: 'comspec-brace',
+		command: '${COMSPEC} //c m{k,}link /J lnk ../x',
+	},
+	{
+		id: 'cmd-exe-quoted-if',
+		command: 'cmd.exe /c if exist x "rd /s /q ../x"',
+	},
+	{
+		id: 'source-printf-format-payload',
+		command: "source <(printf 'rm -rf %s' '../x')",
+	},
+	{
+		id: 'quoted-cmd-head-brace',
+		command: '"cmd.exe" //c m{k,}link /J lnk ../x',
+	},
+	{
+		id: 'nested-source-depth',
+		command: `source <(source <(source <(source <(source <(source <(source <(source <(source <(echo "cmd //c mklink /J lnk ../x"))))))))`,
+	},
 ];
 
 describe('#4072/#4077/#4082 residual unread verbs are blocked by the gate', () => {
@@ -207,6 +280,54 @@ describe('#4072/#4077/#4082 residual unread verbs are blocked by the gate', () =
 			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
 			const message = await gateVerdict(hooks, command, `urv-gate-${id}`);
 			expect(message ?? '').toMatch(GATE_BLOCK);
+		});
+	}
+});
+
+/**
+ * PR #4305 feedback round: the feedback-round block rows must block with
+ * the unread-verb reason itself, not any destructive-family arm — this is
+ * what makes the rows discriminate the new rules (TI-01/TF-005).
+ */
+describe('#4305 feedback-round block rows carry the unread-verb reason', () => {
+	beforeEach(() => {
+		resetSwarmState();
+		startAgentSession(SESSION_ID, 'architect', CWD);
+	});
+
+	// Launcher rows (tcsh/csh/script) block through unwrap + downstream
+	// arms, not the unread scan, so only unread-rule rows are asserted here.
+	const UNREAD_RULE_IDS = new Set([
+		'subst-rd',
+		'subst-cp',
+		'subst-mklink',
+		'subst-ln',
+		'param-mid-verb',
+		'param-leading-verb',
+		'param-trailing-verb',
+		'brace-empty-first',
+		'trap-quote-concat',
+		'trap-newline',
+		'source-printf-quoted-format',
+		'source-echo-quote-concat',
+		'source-separator',
+		'path-qualified-cmd-brace',
+		'path-qualified-cmd-if',
+		'dot-form-source',
+		'source-non-echo-recursion',
+		'comspec-brace',
+		'cmd-exe-quoted-if',
+		'source-printf-format-payload',
+		'quoted-cmd-head-brace',
+		'nested-source-depth',
+	]);
+	for (const { id, command } of BLOCK_SPELLINGS.filter((s) =>
+		UNREAD_RULE_IDS.has(s.id),
+	)) {
+		test(`gate blocks with unread-verb reason: ${command}`, async () => {
+			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+			const message = await gateVerdict(hooks, command, `urv-reason-${id}`);
+			expect(message ?? '').toMatch(/unread verb spelling/i);
 		});
 	}
 });
@@ -269,6 +390,33 @@ describe('#4072/#4077/#4082 benign equivalents stay allowed', () => {
 
 	for (const { id, command } of ALLOW_SPELLINGS) {
 		test(`the gate allows a benign spelling: ${command}`, async () => {
+			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
+			const message = await gateVerdict(hooks, command, `urv-allow-${id}`);
+			expect(message).toBeNull();
+		});
+	}
+
+	// PR #4305 feedback round: benign spellings for the newly covered
+	// forms must stay allowed (cluster flags, option forms, COMSPEC heads).
+	for (const { id, command } of [
+		{ id: 'tcsh-cluster-echo', command: 'tcsh -xc "echo hello"' },
+		{
+			id: 'script-command-equals-echo',
+			command: 'script --command="echo hi" /dev/null',
+		},
+		{
+			id: 'script-input-echo',
+			command: 'script --input in -c "echo hello" /dev/null',
+		},
+		{ id: 'comspec-echo', command: '${COMSPEC} //c echo hello' },
+		{ id: 'cmd-exe-echo', command: 'cmd.exe /c echo hello' },
+		{ id: 'dot-form-echo', command: '. <(echo "echo hello")' },
+		{
+			id: 'source-printf-percent',
+			command: "source <(printf '%s' 'echo hello')",
+		},
+	]) {
+		test(`the gate allows a benign feedback-round spelling: ${command}`, async () => {
 			const hooks = createGuardrailsHooks(CWD, undefined, defaultConfig());
 			const message = await gateVerdict(hooks, command, `urv-allow-${id}`);
 			expect(message).toBeNull();
