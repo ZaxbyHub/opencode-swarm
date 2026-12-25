@@ -18,10 +18,11 @@ import {
 let directory = '';
 
 /**
- * Gate states of the filler sessions, served from memory. Fillers only occupy
- * budget slots, and the first durable read of each new session is slow enough
- * on Windows that 200 of them exceeded the test limit. The sessions that the
- * assertions are about keep the real store.
+ * Gate states of the filler sessions, served from memory. The first durable
+ * read of each new session is slow enough on Windows that 200 of them exceeded
+ * the test limit. The wake budgets under test are real for every session; only
+ * the state that a filler wake reads is not durable. All other sessions keep
+ * the real store.
  */
 const fillerStates = new Map<
 	string,
@@ -151,7 +152,7 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 				// Fill the rest of the bound with non-suspended tier-L fillers,
 				// each woken once, with strictly increasing lastWakeAt (the frozen
 				// clock advances by 1ms per Date.now() call, and each event() call
-				// reads Date.now() exactly once).
+				// reads Date.now() at least once).
 				const fillerCount = MAX_TRACKED_WAKE_SESSIONS - 1;
 				for (let i = 0; i < fillerCount; i++) {
 					const sessionID = `filler-${String(i).padStart(4, '0')}`;
@@ -163,6 +164,10 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 					expect(gate._inspectWakeBudget(sessionID)?.suspended).toBe(false);
 				}
 
+				// Wake the first filler again. It stays the oldest non-suspended entry
+				// by insertion, but filler-0001 is now the least recently woken one.
+				await gate.event(idleEventFor('filler-0000'));
+
 				// Map size is now exactly MAX_TRACKED_WAKE_SESSIONS (1 suspended +
 				// fillerCount non-suspended). Wake a brand-new session: eviction
 				// runs first (size not yet over bound, no-op), then its entry is
@@ -172,15 +177,16 @@ describe('evictIfOverBound — regression: LRU eviction must not delete a live o
 
 				// Wake ANOTHER brand-new session: this time eviction runs with the
 				// map strictly over bound, so it must evict exactly one entry — the
-				// least-recently-woken NON-SUSPENDED one, i.e. filler-0000 (the
-				// oldest filler), never suspended-oldest (which has a smaller
-				// lastWakeAt but is suspended).
+				// least-recently-woken NON-SUSPENDED one, i.e. filler-0001, never
+				// filler-0000 (inserted earlier but woken again) or suspended-oldest
+				// (which has a smaller lastWakeAt but is suspended).
 				await writeStateWithRevision(directory, 'trigger', 1, 'L');
 				await gate.event(idleEventFor('trigger'));
 
 				expect(gate._inspectWakeBudget('suspended-oldest')).toBeDefined();
-				expect(gate._inspectWakeBudget('filler-0000')).toBeUndefined();
-				expect(gate._inspectWakeBudget('filler-0001')).toBeDefined();
+				expect(gate._inspectWakeBudget('filler-0000')?.totalWakes).toBe(2);
+				expect(gate._inspectWakeBudget('filler-0001')).toBeUndefined();
+				expect(gate._inspectWakeBudget('filler-0002')).toBeDefined();
 
 				// The suspended entry must be spared by the SUSPENDED check, not
 				// incidentally by the never-woken (`lastWakeAt <= 0`) last-resort
