@@ -55,7 +55,7 @@ test('an induced early failure still leaves no spawned process behind', async ()
 		[
 			`import { cleanupFixtures, pidAliveBash, registerShellDescendant } from ${JSON.stringify(HELPER)};`,
 			'import * as fs from "node:fs";',
-			`const shell = Bun.spawnSync(${JSON.stringify(bashCommand('-c', LEAVE_SLEEP))}, { stdin: 'ignore', timeout: 10_000 });`,
+			`const shell = Bun.spawnSync(${JSON.stringify(bashCommand('-c', LEAVE_SLEEP))}, { cwd: process.cwd(), stdin: 'ignore', timeout: 10_000 });`,
 			'const pid = Number(shell.stdout.toString().trim());',
 			'registerShellDescendant(pid);',
 			'try {',
@@ -112,6 +112,7 @@ test('a probe without a process id throws instead of reporting it gone', () => {
 test('a process a shell script left behind is seen and then stopped', () => {
 	const shell = Bun.spawnSync({
 		cmd: bashCommand('-c', LEAVE_SLEEP),
+		cwd: process.cwd(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -129,6 +130,7 @@ test('a process a shell script left behind is seen and then stopped', () => {
 test('a process that is confirmed gone is forgotten', async () => {
 	const shell = Bun.spawnSync({
 		cmd: bashCommand('-c', 'echo $$'),
+		cwd: process.cwd(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -194,7 +196,9 @@ async function spawnRun(script: string) {
 	// For the `finally` of a test: it stops whatever the test left going.
 	const stop = async () => {
 		const pid = readPidFile(pidFile);
-		if (pid !== null) registerShellDescendant(pid);
+		// A process confirmed gone is left out: its number can already be reused.
+		const gone = pid === null || (await pidGoneBash(pid, 0).catch(() => false));
+		if (!gone) registerShellDescendant(pid as number);
 		cleanupFixtures();
 		proc.kill();
 		await proc.exited;
@@ -459,13 +463,20 @@ test.skipIf(process.platform !== 'win32')(
 			do {
 				bystander = Bun.spawn(
 					[process.execPath, '-e', 'await Bun.sleep(60_000)'],
-					{ stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' },
+					{
+						cwd: process.cwd(),
+						stdin: 'ignore',
+						stdout: 'ignore',
+						stderr: 'ignore',
+						timeout: 60_000,
+					},
 				);
 				bystanders.push(bystander);
 			} while (
 				bystanders.length < 5 &&
 				Bun.spawnSync({
 					cmd: bashCommand('-c', '[ -e "/proc/$1" ]', 'x', `${bystander.pid}`),
+					cwd: process.cwd(),
 					stdin: 'ignore',
 					timeout: 10_000,
 				}).exitCode === 0

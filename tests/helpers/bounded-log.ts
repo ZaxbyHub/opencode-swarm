@@ -465,6 +465,7 @@ function isZombie(pid: number): boolean {
 function bashOnPid(script: string, pid: number): string {
 	const result = Bun.spawnSync({
 		cmd: bashCommand('-c', script, 'pid', String(pid)),
+		cwd: process.cwd(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'ignore',

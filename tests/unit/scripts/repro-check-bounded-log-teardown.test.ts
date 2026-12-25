@@ -191,6 +191,7 @@ test('a signal during capture stops the run, kills the reader and publishes noth
 			'the head leg must spawn its descendant before the signal',
 		).toBe(true);
 		expect(readerPid, 'the relay must have started its reader').not.toBeNull();
+		registerShellDescendant(readerPid as number);
 		// DISCRIMINATING PRECONDITION: immediately before the signal, the run
 		// must still be executing AND both the head leg's descendant and the
 		// relay's reader must be ALIVE. That proves the head-leg capture is
