@@ -5,9 +5,7 @@
  * - readMergedKnowledge basic merge (deduplication logic)
  * - readMergedKnowledge ranking (composite scoring)
  * - updateRetrievalOutcome (outcome tracking)
- */
-
-/**
+ *
  * MOCK ISOLATION NOTE: This file uses `mock.module('../../../src/hooks/knowledge-store.js')
  * which affects the module cache for the entire test process. `afterEach(mock.restore())`
  * is used at the top level to clean up after each test. When running this file
@@ -241,6 +239,8 @@ function makeConfig(overrides?: Partial<KnowledgeConfig>): KnowledgeConfig {
 		...overrides,
 	};
 }
+
+afterEach(() => mock.restore());
 
 // ============================================================================
 // Test Suite: readMergedKnowledge — basic merge
