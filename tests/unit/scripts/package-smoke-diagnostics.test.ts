@@ -9,6 +9,7 @@ describe('package-smoke generated evaluation probe subprocess safety', () => {
 			.split("runCommand(process.execPath, ['evaluation-api-probe.mjs']")[0];
 		expect(probe).not.toContain('JSON.stringify(result.run)');
 		expect(probe).toContain('package evaluation run did not complete');
+		expect(probe).toContain('const result =');
 		expect(probe.indexOf('unsubscribe')).toBeGreaterThan(
 			probe.indexOf('const result ='),
 		);
