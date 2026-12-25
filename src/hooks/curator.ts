@@ -2686,21 +2686,12 @@ export async function applyCuratorKnowledgeUpdates(
 
 	// Closure variables written by the transactKnowledge callback so the
 	// post-transaction code (skipped counting, new-entry append) can see them.
-	const appliedIds = new Set<string>();
 	// #1821 AC21: the RECOMMENDATIONS that actually mutated an entry, by object
-	// identity. `appliedIds` cannot stand in for this — it is keyed by entry id,
-	// and `entries.map` resolves at most one recommendation per entry, so two
-	// recommendations targeting the same entry would both look "applied".
-	// Recording the loser would burn its cross key for something that never ran.
+	// identity. Entry ids cannot stand in: `entries.map` applies at most one
+	// recommendation per entry, so the others for that entry never ran.
 	const appliedRecs = new Set<KnowledgeRecommendation>();
 	const foundIds = new Set<string>();
 	let idResolutionSkipped = 0;
-	// #1848 §3 CAS: count destructive mutations skipped because the entry's fresh
-	// revision drifted from the revision we authorized against. Added to `skipped`
-	// after the transaction commits. `casDriftedIds` lets the post-transaction
-	// skip loop exclude these ids so they are not counted a second time.
-	let casDriftSkipped = 0;
-	const casDriftedIds = new Set<string>();
 	// G11 (issue #1717): capture the pre-mutation status of each archived
 	// entry so the shared invalidator's tombstone records the real prior status.
 	const archivedPrevStatus = new Map<string, string>();
@@ -2715,13 +2706,10 @@ export async function applyCuratorKnowledgeUpdates(
 	// and a locked rewrite can no longer silently drop entries).
 	await transactKnowledge<SwarmKnowledgeEntry>(knowledgePath, (entries) => {
 		// Reset closure state on each call (in case of future retry semantics).
-		appliedIds.clear();
 		appliedRecs.clear();
 		foundIds.clear();
 		archivedPrevStatus.clear();
 		contradictedEntries.length = 0;
-		casDriftSkipped = 0;
-		casDriftedIds.clear();
 		let txApplied = 0;
 		let modified = false;
 
@@ -2757,7 +2745,6 @@ export async function applyCuratorKnowledgeUpdates(
 
 			switch (rec.action) {
 				case 'promote':
-					appliedIds.add(entry.id);
 					appliedRecs.add(rec);
 					txApplied++;
 					modified = true;
@@ -2774,8 +2761,6 @@ export async function applyCuratorKnowledgeUpdates(
 						authorizedRevisions.has(entry.id) &&
 						(entry.revision ?? 0) !== (authorizedRevisions.get(entry.id) ?? 0)
 					) {
-						casDriftSkipped++;
-						casDriftedIds.add(entry.id);
 						return entry;
 					}
 					// PRR-015: guard against re-archiving an already-archived entry.
@@ -2786,7 +2771,6 @@ export async function applyCuratorKnowledgeUpdates(
 					if (entry.status === 'archived') {
 						return entry;
 					}
-					appliedIds.add(entry.id);
 					appliedRecs.add(rec);
 					// G11 (issue #1717): capture BEFORE mutation so the
 					// tombstone records the real prior status.
@@ -2805,7 +2789,6 @@ export async function applyCuratorKnowledgeUpdates(
 					};
 				}
 				case 'flag_contradiction':
-					appliedIds.add(entry.id);
 					appliedRecs.add(rec);
 					txApplied++;
 					modified = true;
@@ -2826,8 +2809,6 @@ export async function applyCuratorKnowledgeUpdates(
 						authorizedRevisions.has(entry.id) &&
 						(entry.revision ?? 0) !== (authorizedRevisions.get(entry.id) ?? 0)
 					) {
-						casDriftSkipped++;
-						casDriftedIds.add(entry.id);
 						return entry;
 					}
 					const newLesson = (rec.lesson ?? '').trim();
@@ -2852,7 +2833,6 @@ export async function applyCuratorKnowledgeUpdates(
 							return entry;
 						}
 					}
-					appliedIds.add(entry.id);
 					appliedRecs.add(rec);
 					txApplied++;
 					modified = true;
@@ -2877,9 +2857,6 @@ export async function applyCuratorKnowledgeUpdates(
 		return modified ? updatedEntries : null;
 	});
 	skipped += idResolutionSkipped;
-	// #1848 §3 CAS: entries skipped because their revision drifted between the
-	// unlocked authorization snapshot and the locked apply are counted as skipped.
-	skipped += casDriftSkipped;
 
 	// G3 (#1715): emit `contradicted` events for flag_contradiction actions,
 	// AFTER the transaction commits. This unifies the two previously-disconnected
@@ -2930,10 +2907,7 @@ export async function applyCuratorKnowledgeUpdates(
 
 	// Count skipped: recommendations that were not applied to existing entries
 	for (const rec of validRecommendations) {
-		if (rec.entry_id !== undefined && !appliedIds.has(rec.entry_id)) {
-			// CAS-drifted recs are already counted via `casDriftSkipped` above;
-			// skip them here so they are not double-counted.
-			if (casDriftedIds.has(rec.entry_id)) continue;
+		if (rec.entry_id !== undefined && !appliedRecs.has(rec)) {
 			if (!foundIds.has(rec.entry_id)) {
 				logger.warn(
 					`[curator] applyCuratorKnowledgeUpdates: entry_id '${rec.entry_id}' not found — skipping`,
@@ -2958,7 +2932,7 @@ export async function applyCuratorKnowledgeUpdates(
 	// tool. Before this, curator-archived knowledge silently orphaned its
 	// generated skills. Fail-open per-call.
 	const archivedRecs = validRecommendations.filter(
-		(r) => r.action === 'archive' && r.entry_id && appliedIds.has(r.entry_id),
+		(r) => r.action === 'archive' && r.entry_id && appliedRecs.has(r),
 	);
 	// Batch the archived-ID scan once for the whole recommendation set instead
 	// of once per entry (matches the sibling autoRetireSkills batching
