@@ -1,7 +1,9 @@
-import { describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { reapPlanExportReceiptBundles } from '../../../src/commands/close/clean-stage';
+import { _internals } from '../../../src/commands/close/internals';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 /**
@@ -153,5 +155,118 @@ describe('close plan-export receipt-bundle reaper (FB-003)', () => {
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
+	});
+});
+
+/**
+ * `fs.rm` got `maxRetries`, which Bun ignores: a scanner that held one file for
+ * a moment made the first attempt fail and the bundle stayed for good.
+ */
+describe('receipt-bundle reaper: short Windows locks', () => {
+	const saved = { ..._internals };
+	const cleanup: string[] = [];
+
+	afterEach(() => {
+		_internals.platform = saved.platform;
+		_internals.rmSync = saved.rmSync;
+		_internals.sleep = saved.sleep;
+		_internals.collectGarbageBestEffort = saved.collectGarbageBestEffort;
+		for (const dir of cleanup.splice(0)) safeRmRecursive(dir);
+	});
+
+	/** The first `failures` removals fail; `onWait` runs instead of a sleep. */
+	function injectLock(
+		platform: string,
+		failures: number,
+		onWait: () => void = () => {},
+	): { attempts: number; waits: number[] } {
+		const seen = { attempts: 0, waits: [] as number[] };
+		_internals.platform = platform;
+		_internals.collectGarbageBestEffort = () => {};
+		_internals.sleep = async (ms) => {
+			seen.waits.push(ms);
+			onWait();
+		};
+		_internals.rmSync = ((target, options) => {
+			seen.attempts += 1;
+			if (seen.attempts <= failures) {
+				throw Object.assign(new Error('EBUSY: injected, rm'), {
+					code: 'EBUSY',
+				});
+			}
+			fs.rmSync(target, options);
+		}) as typeof fs.rmSync;
+		return seen;
+	}
+
+	function seedBundle(): { dir: string; bundle: string } {
+		const dir = makeExportDir();
+		cleanup.push(dir);
+		return { dir, bundle: touchBundle(dir, 'receipt-phase-1-0123456789ab') };
+	}
+
+	test('waits out the lock and removes the bundle without a warning', async () => {
+		const { dir, bundle } = seedBundle();
+		const seen = injectLock('win32', 2);
+		const warnings: string[] = [];
+		expect(
+			await reapPlanExportReceiptBundles(dir, (m) => warnings.push(m)),
+		).toBe(1);
+		expect(seen.attempts).toBe(3);
+		expect(fs.existsSync(bundle)).toBe(false);
+		expect(warnings).toEqual([]);
+	});
+
+	test.each([
+		['win32', 550],
+		['linux', 0],
+	])('a permanent lock on %s warns after %d ms of waits', async (platform, total) => {
+		const { dir, bundle } = seedBundle();
+		const seen = injectLock(platform, Number.POSITIVE_INFINITY);
+		const warnings: string[] = [];
+		expect(
+			await reapPlanExportReceiptBundles(dir, (m) => warnings.push(m)),
+		).toBe(0);
+		expect(seen.waits.reduce((sum, ms) => sum + ms, 0)).toBe(total);
+		expect(seen.attempts).toBe(seen.waits.length + 1);
+		expect(fs.existsSync(bundle)).toBe(true);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain('EBUSY: injected, rm');
+	});
+
+	test.each([
+		'plan-export',
+		'bundle',
+	])('a junction planted at the %s during the wait stops the removal', async (where) => {
+		const { dir, bundle } = seedBundle();
+		const outside = canonicalMkdtemp('receipt-reaper-swap-');
+		cleanup.push(outside);
+		const swapped = where === 'bundle' ? bundle : path.dirname(bundle);
+		const victimDir =
+			where === 'bundle' ? outside : path.join(outside, path.basename(bundle));
+		fs.mkdirSync(victimDir, { recursive: true });
+		fs.writeFileSync(path.join(victimDir, 'keep.txt'), 'keep');
+		const seen = injectLock('win32', 1, () => {
+			safeRmRecursive(swapped);
+			fs.symlinkSync(outside, swapped, 'junction');
+		});
+		const warnings: string[] = [];
+		expect(
+			await reapPlanExportReceiptBundles(dir, (m) => warnings.push(m)),
+		).toBe(0);
+		expect(seen.attempts).toBe(1);
+		expect(fs.readFileSync(path.join(victimDir, 'keep.txt'), 'utf8')).toBe(
+			'keep',
+		);
+		expect(warnings).toHaveLength(1);
+		expect(warnings[0]).toContain('became a link during removal');
+	});
+
+	test('a bundle that disappears during the wait is not a failure', async () => {
+		const { dir, bundle } = seedBundle();
+		injectLock('win32', 1, () => safeRmRecursive(bundle));
+		const warnings: string[] = [];
+		await reapPlanExportReceiptBundles(dir, (m) => warnings.push(m));
+		expect(warnings).toEqual([]);
 	});
 });

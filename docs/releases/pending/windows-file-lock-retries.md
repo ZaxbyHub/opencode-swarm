@@ -11,3 +11,6 @@
   those files for a moment made the removal fail, and the files stayed. The
   removal now waits: up to 385 ms for the archive file and up to 550 ms for the
   export folder. The original error is still the one reported.
+- **`/swarm close`.** The cleanup of exported receipt folders had the same
+  problem. It now waits up to 550 ms for each locked folder before it reports
+  a warning.

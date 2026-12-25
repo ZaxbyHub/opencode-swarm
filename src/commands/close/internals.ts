@@ -33,6 +33,10 @@ export const _internals = {
 		undefined as unknown as typeof import('./fs-helpers.js').unlinkActiveStateFileWithRetry,
 	unlink: fs.unlink,
 	unlinkSidecarSync: fsSync.unlinkSync,
+	// Receipt-bundle reaper: the Windows-lock retry needs both, and tests on
+	// any host must be able to exercise the Windows path.
+	platform: process.platform as string,
+	rmSync: fsSync.rmSync,
 	// #3260-B: write-denied discriminator for the unlink retry. True ONLY for
 	// explicitly classified permission errors (EACCES/EPERM) from an access
 	// W_OK probe — ENOENT and every other access outcome mean "not denied"
