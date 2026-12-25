@@ -119,11 +119,19 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 		const result = runScript('Assert-DockerReady', {
 			status: 'Stopped',
 			engine: `if ($env:STUB_STATUS -eq 'Running') { 'windows/windowsfilter' } else { $global:LASTEXITCODE = 1; '${missingPipe}' }`,
-			events: `$boot = (Get-Date).AddMilliseconds(-([Environment]::TickCount -band [int]::MaxValue)); Write-Host "QUERY since-boot=$([math]::Abs(($FilterHashtable.StartTime - $boot).TotalSeconds) -lt 60) max=$MaxEvents"; [pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Level = 2; ProviderName = 'docker'; Message = 'docker stopped' }`,
+			events: `$boot = (Get-Date).AddMilliseconds(-([Environment]::TickCount -band [int]::MaxValue)); Write-Host "QUERY since-boot=$([math]::Abs(($FilterHashtable.StartTime - $boot).TotalSeconds) -lt 60) max=$MaxEvents"; Write-Host "QUERY log=$($FilterHashtable.LogName) provider=$($FilterHashtable.ProviderName)"; [pscustomobject]@{ TimeCreated = Get-Date; Id = 7; Level = 2; ProviderName = 'docker'; Message = 'docker stopped' }; if ($FilterHashtable.ProviderName -eq 'Service Control Manager') { [pscustomobject]@{ TimeCreated = Get-Date; Id = 99; Level = 4; ProviderName = 'other'; Message = 'spooler stopped' } }`,
 		});
 		expect(result.exitCode).toBe(0);
 		expect(result.out.match(/^::warning::.*docker service/gm)).toHaveLength(1);
 		expect(result.out).toContain('docker events since boot: 1');
+		expect(result.out).toContain(
+			'Service Control Manager events since boot: 1',
+		);
+		expect(result.out).not.toContain('id=99');
+		expect(result.out).toContain('QUERY log=Application provider=docker');
+		expect(result.out).toContain(
+			'QUERY log=System provider=Service Control Manager',
+		);
 		expect(result.out).toContain('QUERY since-boot=True max=20');
 		expect(result.out).toContain('QUERY since-boot=True max=1000');
 		expect(result.out).toContain('id=7 level=2 provider=docker');
