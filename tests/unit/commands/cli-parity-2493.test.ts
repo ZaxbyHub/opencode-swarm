@@ -10,6 +10,7 @@ async function runCLI(
 ): Promise<{ exitCode: number; stdout: string; stderr: string }> {
 	const proc = Bun.spawn(['bun', 'run', CLI_PATH, ...args], {
 		cwd,
+		env: cliChildEnv(),
 		stdout: 'pipe',
 		stderr: 'pipe',
 	});
@@ -26,6 +27,10 @@ import {
 	resolveCommand,
 	validateAliases,
 } from '../../../src/commands/registry.js';
+import { cliChildEnv } from '../../helpers/cli-child-env';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 /**
  * Issue #2493 obligation 3 (#1646 residual): CLI/library parity — alias
@@ -61,7 +66,7 @@ describe('CLI/library parity (issue #2493, #1646 residual)', () => {
 	test('executeSwarmCommand unwraps a CommandFailure to its text (chat path)', async () => {
 		// Use a deprecated alias whose canonical handler is cheap/read-only.
 		const result = await executeSwarmCommand({
-			directory: '/test/project',
+			directory: `${TMP_ROOT}/project`,
 			agents: {},
 			sessionID: 's1',
 			tokens: ['health'],
@@ -72,7 +77,7 @@ describe('CLI/library parity (issue #2493, #1646 residual)', () => {
 
 	test('unknown command yields did-you-mean suggestions, never a full dump', async () => {
 		const result = await executeSwarmCommand({
-			directory: '/test/project',
+			directory: `${TMP_ROOT}/project`,
 			agents: {},
 			sessionID: 's1',
 			tokens: ['statu'],

@@ -1055,7 +1055,7 @@ describe('applyCuratorKnowledgeUpdates - Adversarial Tests', () => {
 	describe('Path traversal in directory', () => {
 		it('should handle path traversal attempt in directory without crashing', async () => {
 			const result = await applyCuratorKnowledgeUpdates(
-				'../../../etc/passwd',
+				`${tempDir}/a/b/c/../../../etc/passwd`,
 				[createKnowledgeRecommendation('promote', 'test-entry')],
 				{} as KnowledgeConfig,
 			);
@@ -1066,7 +1066,7 @@ describe('applyCuratorKnowledgeUpdates - Adversarial Tests', () => {
 
 		it('should handle null byte in directory path', async () => {
 			const result = await applyCuratorKnowledgeUpdates(
-				'/tmp/test\0evil',
+				`${tempDir}/test\0evil`,
 				[createKnowledgeRecommendation('promote', 'test-entry')],
 				{} as KnowledgeConfig,
 			);

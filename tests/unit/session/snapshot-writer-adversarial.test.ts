@@ -8,7 +8,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { closeProjectDb } from '../../../src/db/project-db';
 import { claimSnapshotSessionOwnership } from '../../../src/session/snapshot-store';
@@ -20,16 +19,20 @@ import {
 } from '../../../src/session/snapshot-writer';
 import type { AgentSessionState, InvocationWindow } from '../../../src/state';
 import { enterCwdSandbox } from '../../helpers/cwd-sandbox';
+import { unwritablePath } from '../../helpers/file-temp-root';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
+
+const BLOCKED = unwritablePath('snapshot-blocked-');
 
 describe('snapshot-writer ADVERSARIAL', () => {
 	let testDir: string;
+	let testRoot: string;
 	let state: any;
 
 	beforeEach(async () => {
-		testDir = path.join(
-			tmpdir(),
-			`snapshot-adversarial-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-		);
+		// Three levels down, so `../../../` stays inside this test's own root.
+		testRoot = canonicalMkdtemp('snapshot-adversarial-');
+		testDir = path.join(testRoot, 'a', 'b', 'c');
 		await mkdir(testDir, { recursive: true });
 
 		state = {
@@ -63,7 +66,7 @@ describe('snapshot-writer ADVERSARIAL', () => {
 
 	afterEach(async () => {
 		try {
-			await rm(testDir, { recursive: true, force: true });
+			await rm(testRoot, { recursive: true, force: true });
 		} catch {
 			// Ignore cleanup errors
 		}
@@ -76,7 +79,6 @@ describe('snapshot-writer ADVERSARIAL', () => {
 			// The validateSwarmPath function does NOT validate the directory parameter itself
 			// for path traversal - only the filename portion
 			const traversalDir = path.join(testDir, '../../../escape-attempt');
-
 			// This should not throw - writeSnapshot swallows errors
 			await writeSnapshot(traversalDir, state);
 		});
@@ -97,12 +99,10 @@ describe('snapshot-writer ADVERSARIAL', () => {
 		});
 
 		it('should not write to system paths', async () => {
-			// Try to write to Windows system32
-			const systemPath =
-				process.platform === 'win32' ? 'C:\\Windows\\System32' : '/usr/bin';
-
+			// A directory the OS refuses: a real system path could accept the write.
+			const systemPath = BLOCKED;
 			// writeSnapshot does not validate that directory is not a system path;
-			// it will write to any directory that the OS allows.
+			// it writes wherever the OS allows.
 			// This test verifies writeSnapshot does not throw.
 			await writeSnapshot(systemPath, state);
 

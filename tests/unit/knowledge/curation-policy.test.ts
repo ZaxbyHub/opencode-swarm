@@ -18,6 +18,9 @@ import {
 	type CurationAuthorizationInput,
 	type CurationContext,
 } from '../../../src/knowledge/curation-policy.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const DIRECTORY = fileTempRoot('curation-policy-');
 
 // IR-5 fix: snapshot _internals before each test and restore after, so module-
 // global mutations don't leak across test files in bun's shared process.
@@ -48,7 +51,7 @@ const baseInput = (
 	entryId: string,
 	overrides: Partial<CurationAuthorizationInput> = {},
 ): CurationAuthorizationInput => ({
-	directory: '/fake/dir',
+	directory: DIRECTORY,
 	action: 'archive',
 	entryId,
 	evidenceScope: 'local-session',

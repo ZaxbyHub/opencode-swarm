@@ -7,6 +7,9 @@ import {
 	startAgentSession,
 	swarmState,
 } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 function defaultConfig(
 	overrides?: Partial<GuardrailsConfig>,
@@ -45,7 +48,6 @@ describe('guardrails adversarial - directory parameter injection', () => {
 		resetSwarmState();
 		vi.clearAllMocks();
 	});
-
 	// ============================================================
 	// OVERSIZED PAYLOAD ATTACKS
 	// ============================================================
@@ -53,11 +55,9 @@ describe('guardrails adversarial - directory parameter injection', () => {
 		it('should handle extremely long directory string (1MB)', async () => {
 			const longPath = 'a'.repeat(1024 * 1024);
 			const config = defaultConfig();
-
 			// Should not crash - should handle gracefully
 			const hooks = createGuardrailsHooks(longPath, config);
 			expect(hooks).toBeDefined();
-
 			// Verify hooks are functional
 			startAgentSession('test-session', 'coder');
 			const loadPlanSpy = vi
@@ -100,14 +100,14 @@ describe('guardrails adversarial - directory parameter injection', () => {
 			}
 			config.profiles = hugeProfiles;
 
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 			expect(hooks).toBeDefined();
 		});
 
 		it('should handle config with extremely large warning_threshold', async () => {
 			const config = defaultConfig({ warning_threshold: 1e308 });
 
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 			expect(hooks).toBeDefined();
 		});
 
@@ -118,7 +118,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 				max_repetitions: -50,
 			});
 
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 			expect(hooks).toBeDefined();
 
 			// Should still create functional hooks
@@ -271,13 +271,13 @@ describe('guardrails adversarial - directory parameter injection', () => {
 	// ============================================================
 	describe('type confusion attacks on function parameters', () => {
 		it('BUG: createGuardrailsHooks crashes when directoryOrConfig is a number (ambiguous signature)', () => {
-			// This is a bug: calling createGuardrailsHooks('/test', 42) crashes
+			// This is a bug: calling createGuardrailsHooks(TMP_ROOT, 42) crashes
 			// because 42 is not an object, so the legacy check fails,
 			// then guardrailsConfig = config (which is undefined), causing
 			// cfg.qa_gates to crash
 			const config = defaultConfig();
 
-			expect(() => createGuardrailsHooks('/test', 42 as any)).toThrow(
+			expect(() => createGuardrailsHooks(TMP_ROOT, 42 as any)).toThrow(
 				TypeError,
 			);
 		});
@@ -287,7 +287,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 			// so it goes to else branch and crashes on undefined config
 			const config = defaultConfig();
 
-			expect(() => createGuardrailsHooks('/test', ['array'] as any)).toThrow(
+			expect(() => createGuardrailsHooks(TMP_ROOT, ['array'] as any)).toThrow(
 				TypeError,
 			);
 		});
@@ -295,13 +295,13 @@ describe('guardrails adversarial - directory parameter injection', () => {
 		it('BUG: createGuardrailsHooks crashes when config is a string instead of object', () => {
 			// config is passed as string '/other', which becomes guardrailsConfig
 			// then cfg.qa_gates crashes
-			expect(() => createGuardrailsHooks('/test', '/other' as any)).toThrow(
+			expect(() => createGuardrailsHooks(TMP_ROOT, '/other' as any)).toThrow(
 				TypeError,
 			);
 		});
 
 		it('BUG: createGuardrailsHooks crashes when config is a number', () => {
-			expect(() => createGuardrailsHooks('/test', 123 as any)).toThrow(
+			expect(() => createGuardrailsHooks(TMP_ROOT, 123 as any)).toThrow(
 				TypeError,
 			);
 		});
@@ -318,7 +318,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 		it('should handle directory parameter as object when properly typed', () => {
 			const config = defaultConfig();
 
-			const hooks = createGuardrailsHooks({ path: '/test' } as any, config);
+			const hooks = createGuardrailsHooks({ path: TMP_ROOT } as any, config);
 			expect(hooks).toBeDefined();
 		});
 
@@ -326,9 +326,9 @@ describe('guardrails adversarial - directory parameter injection', () => {
 			const config1 = { enabled: true };
 			const config2 = { max_tool_calls: 50 };
 
-			// directory is '/test', directoryOrConfig is config1 object, config is config2
+			// directory is TMP_ROOT, directoryOrConfig is config1 object, config is config2
 			const hooks = createGuardrailsHooks(
-				'/test',
+				TMP_ROOT,
 				config1 as any,
 				config2 as any,
 			);
@@ -404,14 +404,14 @@ describe('guardrails adversarial - directory parameter injection', () => {
 		it('should handle config with NaN values', () => {
 			const config = defaultConfig({ max_tool_calls: NaN } as any);
 
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 			expect(hooks).toBeDefined();
 		});
 
 		it('should handle config with Infinity values', () => {
 			const config = defaultConfig({ max_duration_minutes: Infinity } as any);
 
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 			expect(hooks).toBeDefined();
 		});
 
@@ -422,7 +422,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 				max_duration_minutes: undefined,
 			} as any;
 
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 			expect(hooks).toBeDefined();
 		});
 	});
@@ -433,7 +433,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 	describe('malformed inputs to hook functions', () => {
 		it('should handle toolBefore with missing sessionID (empty string)', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			// Empty sessionID - should handle gracefully
 			const input = { tool: 'read', sessionID: '', callID: 'call-1' };
@@ -452,7 +452,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolBefore with undefined sessionID', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			const input = {
 				tool: 'read',
@@ -472,7 +472,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolBefore with null sessionID', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			const input = { tool: 'read', sessionID: null, callID: 'call-1' } as any;
 			const output = { args: { filePath: '/test.ts' } };
@@ -488,7 +488,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolBefore with non-string tool name', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -513,7 +513,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolBefore with malformed args (circular reference)', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -539,7 +539,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolBefore with extremely nested args', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -568,7 +568,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolAfter with undefined output', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -591,7 +591,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle toolAfter with null output', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -613,7 +613,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle messagesTransform with undefined messages', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -629,7 +629,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle messagesTransform with null messages', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -644,7 +644,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle messagesTransform with empty messages array', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -660,7 +660,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle messagesTransform with malformed message structure', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -718,9 +718,9 @@ describe('guardrails adversarial - directory parameter injection', () => {
 			const config1 = { enabled: true };
 			const config2 = { max_tool_calls: 50 };
 
-			// directory is '/test', directoryOrConfig is config1 object, config is config2
+			// directory is TMP_ROOT, directoryOrConfig is config1 object, config is config2
 			const hooks = createGuardrailsHooks(
-				'/test',
+				TMP_ROOT,
 				config1 as any,
 				config2 as any,
 			);
@@ -734,7 +734,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 	describe('path traversal security boundary', () => {
 		it('should handle filePath with traversal sequences in write tool', async () => {
 			const config = defaultConfig();
-			const testDir = '/test/project';
+			const testDir = `${TMP_ROOT}/project`;
 			const hooks = createGuardrailsHooks(testDir, config);
 
 			startAgentSession('test-session', 'architect');
@@ -759,7 +759,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle filePath with null bytes in write tool', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -784,7 +784,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle apply_patch with standard unified diff format traversal', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -817,7 +817,7 @@ describe('guardrails adversarial - directory parameter injection', () => {
 
 		it('should handle apply_patch with git diff format traversal', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -850,7 +850,7 @@ diff --git a/../../../etc/passwd b/../../../etc/passwd
 
 		it('should handle apply_patch with traditional diff format traversal', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'architect');
 
@@ -886,7 +886,7 @@ diff --git a/../../../etc/passwd b/../../../etc/passwd
 	describe('hash collision and DoS through args', () => {
 		it('should handle args that cause hash collisions', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -918,7 +918,7 @@ diff --git a/../../../etc/passwd b/../../../etc/passwd
 
 		it('should handle massive object args that stringify to huge JSON', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 
@@ -947,7 +947,7 @@ diff --git a/../../../etc/passwd b/../../../etc/passwd
 
 		it('should handle args that throw during JSON.stringify', async () => {
 			const config = defaultConfig();
-			const hooks = createGuardrailsHooks('/test', config);
+			const hooks = createGuardrailsHooks(TMP_ROOT, config);
 
 			startAgentSession('test-session', 'coder');
 

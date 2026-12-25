@@ -18,6 +18,9 @@ import type {
 	V2ToolHookInput,
 } from '../../../../src/host/v2/types';
 import { resetSwarmState } from '../../../../src/state';
+import { fileTempRoot } from '../../../helpers/file-temp-root';
+
+const TMP_PROJECT = fileTempRoot('hook-budget-');
 
 afterEach(() => {
 	resetV2ToolBeforeBudget();
@@ -80,37 +83,43 @@ describe('per-directory budgets', () => {
 	};
 
 	test('each directory resolves its own budget', () => {
-		configureV2ToolBeforeBudget(A, '/proj/a');
-		configureV2ToolBeforeBudget(B, '/proj/b');
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/a')).toBe(111_000);
-		expect(resolveV2ToolBeforeBudgetMs(true, '/proj/a')).toBe(111_000);
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/b')).toBe(
+		configureV2ToolBeforeBudget(A, `${TMP_PROJECT}/a`);
+		configureV2ToolBeforeBudget(B, `${TMP_PROJECT}/b`);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/a`)).toBe(
+			111_000,
+		);
+		expect(resolveV2ToolBeforeBudgetMs(true, `${TMP_PROJECT}/a`)).toBe(111_000);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/b`)).toBe(
 			V2_TOOL_BEFORE_BASE_MS,
 		);
-		expect(resolveV2ToolBeforeBudgetMs(true, '/proj/b')).toBe(
+		expect(resolveV2ToolBeforeBudgetMs(true, `${TMP_PROJECT}/b`)).toBe(
 			200_000 + V2_TOOL_BEFORE_MARGIN_MS,
 		);
 	});
 
 	test('resetting one directory leaves the other intact', () => {
-		configureV2ToolBeforeBudget(A, '/proj/a');
-		configureV2ToolBeforeBudget(A, '/proj/b');
-		resetV2ToolBeforeBudget('/proj/a');
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/a')).toBe(
+		configureV2ToolBeforeBudget(A, `${TMP_PROJECT}/a`);
+		configureV2ToolBeforeBudget(A, `${TMP_PROJECT}/b`);
+		resetV2ToolBeforeBudget(`${TMP_PROJECT}/a`);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/a`)).toBe(
 			V2_TOOL_BEFORE_BASE_MS,
 		);
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/b')).toBe(111_000);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/b`)).toBe(
+			111_000,
+		);
 	});
 
 	test('an unknown directory falls back to the default slot, then defaults', () => {
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/x')).toBe(
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/x`)).toBe(
 			V2_TOOL_BEFORE_BASE_MS,
 		);
 		configureV2ToolBeforeBudget(A);
-		configureV2ToolBeforeBudget(B, '/proj/b');
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/x')).toBe(111_000);
+		configureV2ToolBeforeBudget(B, `${TMP_PROJECT}/b`);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/x`)).toBe(
+			111_000,
+		);
 		expect(resolveV2ToolBeforeBudgetMs(false)).toBe(111_000);
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/b')).toBe(
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/b`)).toBe(
 			V2_TOOL_BEFORE_BASE_MS,
 		);
 	});
@@ -118,16 +127,22 @@ describe('per-directory budgets', () => {
 	test('the map is bounded: the oldest directory is evicted', () => {
 		const cap = V2_TOOL_BEFORE_BUDGET_MAX_ENTRIES;
 		for (let i = 0; i < cap + 1; i++) {
-			configureV2ToolBeforeBudget(A, `/proj/${i}`);
+			configureV2ToolBeforeBudget(A, `${TMP_PROJECT}/${i}`);
 		}
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/0')).toBe(
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/0`)).toBe(
 			V2_TOOL_BEFORE_BASE_MS,
 		);
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/1')).toBe(111_000);
-		expect(resolveV2ToolBeforeBudgetMs(false, `/proj/${cap}`)).toBe(111_000);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/1`)).toBe(
+			111_000,
+		);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/${cap}`)).toBe(
+			111_000,
+		);
 		// Re-configuring an existing key never evicts.
-		configureV2ToolBeforeBudget(A, '/proj/5');
-		expect(resolveV2ToolBeforeBudgetMs(false, '/proj/1')).toBe(111_000);
+		configureV2ToolBeforeBudget(A, `${TMP_PROJECT}/5`);
+		expect(resolveV2ToolBeforeBudgetMs(false, `${TMP_PROJECT}/1`)).toBe(
+			111_000,
+		);
 	});
 });
 
@@ -186,14 +201,14 @@ describe('v2 execute.before uses the resolved budget', () => {
 	test('the adapter applies the budget of its own project directory', async () => {
 		configureV2ToolBeforeBudget(
 			{ oversight: { hook_timeout_ms: 40 } },
-			'/proj/short',
+			`${TMP_PROJECT}/short`,
 		);
 		configureV2ToolBeforeBudget(
 			{ oversight: { hook_timeout_ms: 2_000 } },
-			'/proj/long',
+			`${TMP_PROJECT}/long`,
 		);
-		const short = await beforeHook(300, '/proj/short');
-		const long = await beforeHook(300, '/proj/long');
+		const short = await beforeHook(300, `${TMP_PROJECT}/short`);
+		const long = await beforeHook(300, `${TMP_PROJECT}/long`);
 		await expect(short(event)).rejects.toThrow(/exceeded budget \(40 ms/);
 		await expect(long(event)).resolves.toBeUndefined();
 	});

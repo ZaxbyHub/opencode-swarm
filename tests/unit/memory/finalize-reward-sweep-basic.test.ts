@@ -37,10 +37,13 @@ import {
 } from '../../../src/memory/finalize-reward-sweep';
 import { clearPool } from '../../../src/memory/provider-pool';
 import { applyCouncilReward } from '../../../src/memory/reward-capture';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import {
 	createSafeTestDir,
 	safeRmRecursive,
 } from '../../helpers/safe-test-dir';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 const TS = '2026-06-01T00:00:00.000Z';
 const REPO_ID = 'b6-sweep-repo';
@@ -223,7 +226,7 @@ describe('runFinalizeRewardSweep — control paths', () => {
 		}) as typeof createConfiguredMemoryProvider;
 
 		const undefinedResult = await runFinalizeRewardSweep({
-			directory: '/nonexistent',
+			directory: `${TMP_ROOT}/missing`,
 			closedTaskIds: ['t1'],
 			memoryConfig: undefined,
 		});
@@ -235,7 +238,7 @@ describe('runFinalizeRewardSweep — control paths', () => {
 		});
 
 		const disabledResult = await runFinalizeRewardSweep({
-			directory: '/nonexistent',
+			directory: `${TMP_ROOT}/missing`,
 			closedTaskIds: ['t1'],
 			memoryConfig: { ...DEFAULT_MEMORY_CONFIG, enabled: false },
 		});
@@ -251,7 +254,7 @@ describe('runFinalizeRewardSweep — control paths', () => {
 		}) as typeof createConfiguredMemoryProvider;
 
 		const result = await runFinalizeRewardSweep({
-			directory: '/nonexistent',
+			directory: `${TMP_ROOT}/missing`,
 			closedTaskIds: ['', ''],
 			memoryConfig: { ...DEFAULT_MEMORY_CONFIG, enabled: true },
 		});
@@ -271,7 +274,7 @@ describe('runFinalizeRewardSweep — control paths', () => {
 			>) as typeof createConfiguredMemoryProvider;
 
 		const result = await runFinalizeRewardSweep({
-			directory: '/nonexistent',
+			directory: `${TMP_ROOT}/missing`,
 			closedTaskIds: ['task-fail'],
 			memoryConfig: { ...DEFAULT_MEMORY_CONFIG, enabled: true },
 			timestamp: TS,
@@ -294,7 +297,7 @@ describe('runFinalizeRewardSweep — control paths', () => {
 			throwingFactory as unknown as typeof createConfiguredMemoryProviderForRoot;
 
 		const result = await runFinalizeRewardSweep({
-			directory: '/nonexistent',
+			directory: `${TMP_ROOT}/missing`,
 			closedTaskIds: ['task-fail'],
 			memoryConfig: { ...DEFAULT_MEMORY_CONFIG, enabled: true },
 			timestamp: TS,

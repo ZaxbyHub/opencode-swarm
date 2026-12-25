@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { fileTempRoot } from '../../tests/helpers/file-temp-root';
 import { sanitizeTaskId } from '../evidence/manager';
 import { validateSwarmPath } from '../hooks/utils';
 import { sanitizeSummaryId } from '../summaries/manager';
@@ -27,6 +28,8 @@ import { isCommandFailure } from './registry';
 import { handleResetCommand } from './reset';
 import { handleRetrieveCommand } from './retrieve';
 import { handleSyncPlanCommand } from './sync-plan';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // TEST UTILITIES
 
@@ -172,7 +175,6 @@ describe('Command Adapters - Adversarial Security Tests', () => {
 	afterEach(() => {
 		cleanupDir(tempDir);
 	});
-
 	// =========================================================================
 	// PATH TRAVERSAL ATTACKS
 	// =========================================================================
@@ -287,7 +289,6 @@ describe('Command Adapters - Adversarial Security Tests', () => {
 			});
 		});
 	});
-
 	// =========================================================================
 	// NULL BYTE INJECTION
 	// =========================================================================
@@ -344,7 +345,6 @@ describe('Command Adapters - Adversarial Security Tests', () => {
 			});
 		});
 	});
-
 	// =========================================================================
 	// CONTROL CHARACTER INJECTION
 	// =========================================================================
@@ -827,7 +827,7 @@ describe('Command Adapters - Adversarial Security Tests', () => {
 
 		describe('Invalid directory handling', () => {
 			it('handleDoctorCommand should handle invalid directory path', async () => {
-				const result = await handleDoctorCommand('/nonexistent', []);
+				const result = await handleDoctorCommand(`${TMP_ROOT}/missing`, []);
 				expect(typeof result).toBe('string');
 			});
 

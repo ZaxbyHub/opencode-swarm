@@ -15,6 +15,9 @@ import {
 	getDiagnoseData,
 } from '../../../src/services/diagnose-service.js';
 import { __seedGitExecutableForTests } from '../../../src/utils/git-executable.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 // Mock all the imported modules
 mock.module('../../../src/plan/manager.js', () => ({
@@ -132,9 +135,8 @@ afterEach(() => {
 
 describe('checkSwarmIdentity', () => {
 	it('should pass with no plan and no env var', async () => {
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Swarm Identity');
-
 		expect(check).toBeDefined();
 		expect(check.status).toBe('✅');
 		expect(check.detail).toBe('No conflict detected');
@@ -142,10 +144,8 @@ describe('checkSwarmIdentity', () => {
 
 	it('should fail with plan exists but no env var', async () => {
 		mockLoadPlanJsonOnly.mockResolvedValue(makePlan());
-
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Swarm Identity');
-
 		expect(check).toBeDefined();
 		expect(check.status).toBe('❌');
 		expect(check.detail).toContain('OPENCODE_SWARM_ID not set');
@@ -154,7 +154,7 @@ describe('checkSwarmIdentity', () => {
 	it('should pass with no plan but env var set', async () => {
 		process.env.OPENCODE_SWARM_ID = 'test-swarm';
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Swarm Identity');
 
 		expect(check).toBeDefined();
@@ -167,7 +167,7 @@ describe('checkSwarmIdentity', () => {
 		process.env.OPENCODE_SWARM_ID = 'mega';
 		mockLoadPlanJsonOnly.mockResolvedValue(makePlan({ swarm: 'mega' }));
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Swarm Identity');
 
 		expect(check).toBeDefined();
@@ -180,7 +180,7 @@ describe('checkSwarmIdentity', () => {
 		process.env.OPENCODE_SWARM_ID = 'different-swarm';
 		mockLoadPlanJsonOnly.mockResolvedValue(makePlan({ swarm: 'mega' }));
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Swarm Identity');
 
 		expect(check).toBeDefined();
@@ -193,7 +193,7 @@ describe('checkSwarmIdentity', () => {
 
 describe('checkPhaseBoundaries', () => {
 	it('should pass with no plan', async () => {
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Phase Boundaries');
 
 		expect(check).toBeDefined();
@@ -233,7 +233,7 @@ describe('checkPhaseBoundaries', () => {
 		});
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Phase Boundaries');
 
 		expect(check).toBeDefined();
@@ -263,7 +263,7 @@ describe('checkPhaseBoundaries', () => {
 		});
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Phase Boundaries');
 
 		expect(check).toBeDefined();
@@ -294,7 +294,7 @@ describe('checkPhaseBoundaries', () => {
 		});
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Phase Boundaries');
 
 		expect(check).toBeDefined();
@@ -305,7 +305,7 @@ describe('checkPhaseBoundaries', () => {
 
 describe('checkOrphanedEvidence', () => {
 	it('should pass with no plan', async () => {
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Orphaned Evidence');
 
 		expect(check).toBeDefined();
@@ -346,7 +346,7 @@ describe('checkOrphanedEvidence', () => {
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 		mockListEvidenceTaskIds.mockResolvedValue(['1.1', '1.2']);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Orphaned Evidence');
 
 		expect(check).toBeDefined();
@@ -380,7 +380,7 @@ describe('checkOrphanedEvidence', () => {
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 		mockListEvidenceTaskIds.mockResolvedValue(['1.1', 'retro-1']);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Orphaned Evidence');
 
 		expect(check).toBeDefined();
@@ -414,7 +414,7 @@ describe('checkOrphanedEvidence', () => {
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 		mockListEvidenceTaskIds.mockResolvedValue(['1.1', 'orphaned-task']);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Orphaned Evidence');
 
 		expect(check).toBeDefined();
@@ -425,7 +425,7 @@ describe('checkOrphanedEvidence', () => {
 
 describe('checkPlanSync', () => {
 	it('should pass with no plan', async () => {
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Plan Sync');
 
 		expect(check).toBeDefined();
@@ -437,7 +437,7 @@ describe('checkPlanSync', () => {
 		const plan = makePlan();
 		mockLoadPlanJsonOnly.mockResolvedValue(plan);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Plan Sync');
 
 		expect(check).toBeDefined();
@@ -483,7 +483,7 @@ describe('checkPlanSync', () => {
 			return null;
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Plan Sync');
 
 		expect(check).toBeDefined();
@@ -520,7 +520,7 @@ describe('checkPlanSync', () => {
 			return null;
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Plan Sync');
 
 		expect(check).toBeDefined();
@@ -533,7 +533,7 @@ describe('checkConfigBackups', () => {
 	it('should pass with 0 backup files', async () => {
 		mockReaddirSync.mockReturnValue([]);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Backups');
 
 		expect(check).toBeDefined();
@@ -550,7 +550,7 @@ describe('checkConfigBackups', () => {
 			'.opencode-swarm.yaml.bak5',
 		]);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Backups');
 
 		expect(check).toBeDefined();
@@ -563,7 +563,7 @@ describe('checkConfigBackups', () => {
 			Array.from({ length: 6 }, (_, i) => `.opencode-swarm.yaml.bak${i + 1}`),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Backups');
 
 		expect(check).toBeDefined();
@@ -576,7 +576,7 @@ describe('checkConfigBackups', () => {
 			Array.from({ length: 20 }, (_, i) => `.opencode-swarm.yaml.bak${i + 1}`),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Config Backups');
 
 		expect(check).toBeDefined();
@@ -590,7 +590,7 @@ describe('checkConfigBackups', () => {
 
 describe('checkSpecStaleness', () => {
 	it('should pass with no spec', async () => {
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Spec Staleness');
 
 		expect(check).toBeDefined();
@@ -603,7 +603,7 @@ describe('checkSpecStaleness', () => {
 			effectiveSpec('# My Spec\n\nSome content'),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Spec Staleness');
 
 		expect(check).toBeDefined();
@@ -618,7 +618,7 @@ describe('checkSpecStaleness', () => {
 			effectiveSpec('# test project\n\nSome content'),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Spec Staleness');
 
 		expect(check).toBeDefined();
@@ -633,7 +633,7 @@ describe('checkSpecStaleness', () => {
 			effectiveSpec('# Different Title\n\nSome content'),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Spec Staleness');
 
 		expect(check).toBeDefined();
@@ -648,7 +648,7 @@ describe('checkSpecStaleness', () => {
 			effectiveSpec('## Subheading\n\nSome content without H1'),
 		);
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Spec Staleness');
 
 		expect(check).toBeDefined();
@@ -671,7 +671,7 @@ describe('Plugin cache grammar asset diagnosis', () => {
 		);
 		mockExistsSync.mockImplementation((input: unknown) => {
 			if (typeof input !== 'string') return false;
-			if (input === '/test/dir') return true;
+			if (input === `${TMP_ROOT}/dir`) return true;
 			if (input.includes('opencode-swarm@latest')) {
 				if (
 					input.endsWith(cacheWrapperSuffix) ||
@@ -688,7 +688,7 @@ describe('Plugin cache grammar asset diagnosis', () => {
 			return false;
 		});
 
-		const result = await getDiagnoseData('/test/dir');
+		const result = await getDiagnoseData(`${TMP_ROOT}/dir`);
 		const check = findCheck(result.checks, 'Plugin Caches');
 
 		expect(check).toBeDefined();

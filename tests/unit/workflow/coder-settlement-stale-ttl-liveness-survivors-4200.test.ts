@@ -24,7 +24,10 @@ import {
 	CODER_LIVENESS_QUIET_MS,
 	_internals as settlementInternals,
 } from '../../../src/workflow/coder-settlement';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 
+// Absolute on every OS.
+const PROJECT = fileTempRoot('coder-liveness-');
 const MIN = 60_000;
 const TTL = 2 * 60 * MIN;
 const NOW = 1_800_000_000_000;
@@ -47,7 +50,7 @@ function call(
 }
 
 function idleSession(id: string, agent: string, idleMs = 5 * 60 * MIN) {
-	const s = ensureAgentSession(id, agent, 'D:/p');
+	const s = ensureAgentSession(id, agent, PROJECT);
 	s.lastToolCallTime = NOW - idleMs;
 	s.lastAgentEventTime = NOW - idleMs;
 	swarmState.activeAgent.set(id, agent);
@@ -158,7 +161,7 @@ describe('round-5 survivor pins: hook agentRole recording', () => {
 	const hooks = () =>
 		createAgentActivityHooks(
 			{ hooks: { agent_activity: true } } as PluginConfig,
-			'D:/p',
+			PROJECT,
 		);
 	const roleOf = (id: string) =>
 		(swarmState.activeToolCalls.get(id) as InFlightToolCallEntry | undefined)
@@ -168,7 +171,7 @@ describe('round-5 survivor pins: hook agentRole recording', () => {
 
 	// kills H1 (agentSessions fallback dropped) and H4 (default 'coder')
 	test('records the session agent when activeAgent is missing; omits it when the session is unknown', async () => {
-		ensureAgentSession('s1', 'mega_coder', 'D:/p');
+		ensureAgentSession('s1', 'mega_coder', PROJECT);
 		swarmState.activeAgent.delete('s1');
 		await before('s1', 'c1');
 		expect(roleOf('c1')).toBe('mega_coder');
@@ -181,7 +184,7 @@ describe('round-5 survivor pins: hook agentRole recording', () => {
 
 	// kills H2 (precedence swapped)
 	test('activeAgent wins over the session agentName', async () => {
-		ensureAgentSession('s2', 'architect', 'D:/p');
+		ensureAgentSession('s2', 'architect', PROJECT);
 		swarmState.activeAgent.set('s2', 'coder');
 		await before('s2', 'c3');
 		expect(roleOf('c3')).toBe('coder');

@@ -24,10 +24,13 @@ import {
 } from '../../../src/memory/finalize-reward-sweep';
 import { clearPool } from '../../../src/memory/provider-pool';
 import { applyCouncilReward } from '../../../src/memory/reward-capture';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import {
 	createSafeTestDir,
 	safeRmRecursive,
 } from '../../helpers/safe-test-dir';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 const TS = '2026-06-01T00:00:00.000Z';
 const REPO_ID = 'b6-sweep-repo';
@@ -241,7 +244,7 @@ describe('runFinalizeRewardSweep — no-runId defensive skip', () => {
 
 			try {
 				const result = await runFinalizeRewardSweep({
-					directory: '/nonexistent',
+					directory: `${TMP_ROOT}/missing`,
 					closedTaskIds: ['task-no-runid'],
 					memoryConfig: { ...DEFAULT_MEMORY_CONFIG, enabled: true },
 					timestamp: TS,

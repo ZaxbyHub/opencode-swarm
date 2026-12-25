@@ -17,6 +17,7 @@ import {
 	swarmState,
 } from '../../../src/state';
 import { executePhaseComplete } from '../../../src/tools/phase-complete';
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
 
 let mockProfileReturnValue: QaGateProfile | null = null;
 const PLAN_SWARM = 'test-swarm';
@@ -29,7 +30,6 @@ const PLAN_ID = `${PLAN_SWARM}-${PLAN_TITLE}`.replace(/[^a-zA-Z0-9-_]/g, '_');
 function mockGetProfile(dir: string, planId: string): QaGateProfile | null {
 	return mockProfileReturnValue;
 }
-
 // Mock the qa-gate-profile module BEFORE importing phase_complete
 mock.module('../../../src/db/qa-gate-profile.js', () => ({
 	getProfile: mockGetProfile,
@@ -225,10 +225,12 @@ function writeDriftEvidence(
 	);
 }
 
+let isolated: ReturnType<typeof createIsolatedTestEnv>;
 describe('phase-complete drift_check adversarial tests', () => {
 	let tempDir: string;
 	let originalCwd: string;
 	beforeEach(() => {
+		isolated = createIsolatedTestEnv();
 		resetSwarmState();
 		closeAllProjectDbs();
 		mockProfileReturnValue = createMockProfile(true);
@@ -248,6 +250,7 @@ describe('phase-complete drift_check adversarial tests', () => {
 	});
 
 	afterEach(() => {
+		isolated.cleanup();
 		process.chdir(originalCwd);
 		closeAllProjectDbs();
 		try {
@@ -269,7 +272,6 @@ describe('phase-complete drift_check adversarial tests', () => {
 				tempDir,
 			);
 			const parsed = JSON.parse(result);
-
 			// Should be blocked - invalid phase number
 			expect(parsed.success).toBe(false);
 			expect(parsed.status).toBe('blocked');
@@ -315,7 +317,6 @@ describe('phase-complete drift_check adversarial tests', () => {
 			expect(parsed.status).toBe('blocked');
 		});
 	});
-
 	// ========== GROUP 2: Boundary Values for Phase ==========
 	describe('Group 2: Boundary values for phase number', () => {
 		it('blocks phase=0', async () => {
@@ -396,7 +397,6 @@ describe('phase-complete drift_check adversarial tests', () => {
 			expect(parsed.status).toBe('blocked');
 		});
 	});
-
 	// ========== GROUP 3: Prototype Pollution in plan.json ==========
 	describe('Group 3: Prototype pollution in plan.json', () => {
 		it('rejects plan.json with __proto__ pollution', async () => {

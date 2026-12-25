@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { executeSwarmCommand } from '../../../src/commands/index.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 describe('executeSwarmCommand deprecation warnings', () => {
 	// config doctor falls back to the user config dir when the project has
@@ -16,7 +19,7 @@ describe('executeSwarmCommand deprecation warnings', () => {
 
 	test('deprecated aliases still prepend registry warning in canonical output', async () => {
 		const result = await executeSwarmCommand({
-			directory: '/test/project',
+			directory: `${TMP_ROOT}/project`,
 			agents: {},
 			sessionID: 's1',
 			tokens: ['config-doctor'],
@@ -28,7 +31,7 @@ describe('executeSwarmCommand deprecation warnings', () => {
 
 	test('canonical commands do not prepend deprecation warning', async () => {
 		const result = await executeSwarmCommand({
-			directory: '/test/project',
+			directory: `${TMP_ROOT}/project`,
 			agents: {},
 			sessionID: 's1',
 			tokens: ['config', 'doctor'],

@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import type { PluginConfig } from '../../../src/config';
 import { createDelegationTrackerHook } from '../../../src/hooks/delegation-tracker';
 import { resetSwarmState, swarmState } from '../../../src/state';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_ROOT = fileTempRoot('drive-root-');
 
 describe('delegation-tracker adversarial: directory handling', () => {
 	const defaultConfig: PluginConfig = {
@@ -124,7 +127,7 @@ describe('delegation-tracker adversarial: directory handling', () => {
 		const hook = createDelegationTrackerHook(
 			legacyConfig,
 			false,
-			'/custom/dir',
+			`${TMP_ROOT}/custom`,
 		);
 		expect(typeof hook).toBe('function');
 
@@ -176,7 +179,7 @@ describe('delegation-tracker adversarial: directory handling', () => {
 			qa_retry_limit: 3,
 			inject_phase_reminders: true,
 		};
-		const hook = createDelegationTrackerHook(config, true, '/test/dir');
+		const hook = createDelegationTrackerHook(config, true, `${TMP_ROOT}/dir`);
 
 		await hook({ sessionID: 'test-session', agent: 'coder' }, {});
 
@@ -193,7 +196,7 @@ describe('delegation-tracker adversarial: directory handling', () => {
 			qa_retry_limit: 3,
 			inject_phase_reminders: true,
 		};
-		const hook = createDelegationTrackerHook(config, false, '/test/dir');
+		const hook = createDelegationTrackerHook(config, false, `${TMP_ROOT}/dir`);
 
 		await hook({ sessionID: 'test-session', agent: 'coder' }, {});
 
@@ -206,7 +209,7 @@ describe('delegation-tracker adversarial: directory handling', () => {
 	});
 
 	it('should default guardrailsEnabled to true in new signature', async () => {
-		const hook = createDelegationTrackerHook('/test/dir', defaultConfig);
+		const hook = createDelegationTrackerHook(`${TMP_ROOT}/dir`, defaultConfig);
 
 		await hook({ sessionID: 'test-session', agent: 'coder' }, {});
 
@@ -247,7 +250,7 @@ describe('delegation-tracker adversarial: directory handling', () => {
 
 	it('should handle null config in new signature', async () => {
 		const hook = createDelegationTrackerHook(
-			'/test/dir',
+			`${TMP_ROOT}/dir`,
 			null as unknown as PluginConfig,
 		);
 
@@ -270,7 +273,7 @@ describe('delegation-tracker adversarial: directory handling', () => {
 
 	it('should handle object as directory (type confusion)', async () => {
 		const hook = createDelegationTrackerHook(
-			{ path: '/test' } as unknown as string,
+			{ path: TMP_ROOT } as unknown as string,
 			defaultConfig,
 		);
 		await hook({ sessionID: 'test-session', agent: 'coder' }, {});

@@ -114,6 +114,9 @@ import { extractCurrentPhaseFromPlan } from '../../../src/hooks/extractors.js';
 import { readRejectedLessons } from '../../../src/hooks/knowledge-store.js';
 import { loadPlan } from '../../../src/plan/manager.js';
 import { getRunMemorySummary } from '../../../src/services/run-memory.js';
+import { fileTempRoot } from '../../helpers/file-temp-root';
+
+const TMP_PROJECT = fileTempRoot('knowledge-');
 
 /** Fixed fixture timestamp: these tests assert on budget maths, never on
  * time, so the real clock is deliberately not used (check-test-clock.sh). */
@@ -216,7 +219,7 @@ describe('run-memory injection respects the remaining char budget', () => {
 		getRunMemorySummary.mockResolvedValueOnce(summary);
 
 		const output = makeOutput();
-		await createKnowledgeInjectorHook('/proj', makeConfig())({}, output);
+		await createKnowledgeInjectorHook(TMP_PROJECT, makeConfig())({}, output);
 
 		const text = injectedText(output);
 		expect(text).toContain('Always validate inputs');
@@ -234,7 +237,7 @@ describe('run-memory injection respects the remaining char budget', () => {
 		getRunMemorySummary.mockResolvedValueOnce(summary);
 
 		const output = makeOutput();
-		await createKnowledgeInjectorHook('/proj', makeConfig())({}, output);
+		await createKnowledgeInjectorHook(TMP_PROJECT, makeConfig())({}, output);
 
 		const text = injectedText(output);
 		expect(text).toContain('## RUN MEMORY');
@@ -251,7 +254,7 @@ describe('run-memory injection respects the remaining char budget', () => {
 		]);
 
 		const output = makeOutput();
-		await createKnowledgeInjectorHook('/proj', makeConfig())({}, output);
+		await createKnowledgeInjectorHook(TMP_PROJECT, makeConfig())({}, output);
 
 		const text = injectedText(output);
 		expect(text).not.toContain('## RUN MEMORY');
@@ -266,7 +269,7 @@ describe('run-memory injection respects the remaining char budget', () => {
 		]);
 
 		const output = makeOutput();
-		await createKnowledgeInjectorHook('/proj', makeConfig())({}, output);
+		await createKnowledgeInjectorHook(TMP_PROJECT, makeConfig())({}, output);
 
 		// Before the fix the ~1500-char summary alone blew past this.
 		expect(injectedText(output).length).toBeLessThanOrEqual(CHAR_BUDGET);
