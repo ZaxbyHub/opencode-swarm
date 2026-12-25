@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.207.22",
+  "tagCommit": "e6545e1bd765b58716a7d265e02c17f745e1b649",
+  "targetCommitish": "e6545e1bd765b58716a7d265e02c17f745e1b649",
+  "releaseBodySha256": "d66a9bcb66577d922c8060be6256fa8a01052e509f5b6b8466267e99adc48b97",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/4233-4234-coder-retry-settlement.md",
+      "sha256": "2b6f3c079826da9060af8109f42aca8121e671e83734a779ba0b23c7473983be"
+    }
+  ]
+}
