@@ -14,7 +14,7 @@
  * src/host/v2/types.ts provenance header).
  */
 
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
 	existsSync,
@@ -34,6 +34,7 @@ import type {
 	V2ToolInfo,
 } from '../../../../src/host/v2/types';
 import { TOOL_NAMES } from '../../../../src/tools/tool-metadata';
+import { createIsolatedTestEnv } from '../../../helpers/isolated-test-env';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..', '..');
@@ -195,6 +196,10 @@ function makeMockV2Context(directory: string): {
 	} as unknown as V2PluginContext;
 	return { ctx, captured };
 }
+
+// Plugin start writes a version check to the cache folder.
+const isolated = createIsolatedTestEnv();
+afterAll(() => isolated.cleanup());
 
 describe('v2 dual-shape entrypoint (issue #3004)', () => {
 	test('bundle default export carries the full dual shape id+server+setup', async () => {

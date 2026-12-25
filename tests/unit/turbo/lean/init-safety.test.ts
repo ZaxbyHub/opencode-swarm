@@ -37,6 +37,7 @@ import { join } from 'node:path';
 import { DEFAULT_LEAN_TURBO_CONFIG } from '../../../../src/config/constants';
 import OpenCodeSwarm from '../../../../src/index';
 import { LeanTurboRunner } from '../../../../src/turbo/lean/runner';
+import { createIsolatedTestEnv } from '../../../helpers/isolated-test-env';
 
 // ---------------------------------------------------------------------------
 // Test directories
@@ -73,6 +74,10 @@ afterAll(() => {
 // ---------------------------------------------------------------------------
 // Test #1: Plugin init does not import or call worktree functions
 // ---------------------------------------------------------------------------
+
+// Plugin start writes a version check to the cache folder.
+const isolated = createIsolatedTestEnv();
+afterAll(() => isolated.cleanup());
 
 describe('init safety: plugin entry does not call worktree functions', () => {
 	test('src/index.ts default export has plugin shape { id, server }', () => {
