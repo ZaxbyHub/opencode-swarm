@@ -30,12 +30,6 @@ import {
 
 const PHASE = 'Phase 2';
 
-function createRelativeTempDir(): string {
-	const baseDir = 'tmp';
-	if (!fs.existsSync(baseDir)) fs.mkdirSync(baseDir, { recursive: true });
-	return fs.mkdtempSync(path.join(baseDir, 'pc-e2e-'));
-}
-
 async function seed(
 	dir: string,
 	entryId: string,
@@ -82,7 +76,8 @@ describe('phase_complete critical-directive gate (e2e)', () => {
 	let dir: string;
 
 	beforeEach(() => {
-		dir = createRelativeTempDir();
+		if (!cwdSandbox) throw new Error('Missing cwd sandbox');
+		dir = fs.mkdtempSync(path.join(cwdSandbox.cwd, 'worktree-'));
 	});
 
 	afterEach(() => {
