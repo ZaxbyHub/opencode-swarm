@@ -161,9 +161,15 @@ describe('3587 four denial doors render bounded, redacted targets', () => {
 		expect(got.message.includes(RUN_320)).toBe(false);
 		if (process.platform === 'win32') {
 			// redactPath folds the profile PREFIX only; AppData/Local/Temp below
-			// it legitimately remains — the USER segment must be gone.
-			expect(render.startsWith('~')).toBe(true);
-			expect(render.includes('Users')).toBe(false);
+			// it legitimately remains — the USER segment must be gone. A temp
+			// folder outside a profile has nothing to fold and renders as is.
+			const folded = ws.replace(/^[a-z]:\\Users\\[^\\]+/i, '~');
+			expect(render.startsWith(`${folded}\\.git\\haaa`)).toBe(true);
+			// The same door with a profile target, wherever the temp folder is.
+			const profile = await gateShell(ws, 'printf x > C:/Users/alice/x.txt', {
+				scope: ['src/'],
+			});
+			expect(DENIAL_SHAPE.exec(profile.message)?.[1]).toBe('~\\x.txt');
 		}
 	}, 30_000);
 
@@ -334,10 +340,11 @@ describe('3587 reason channel folds home/profile paths (file-authority)', () => 
 		// The pre-change display for RELATIVE inputs (the W4-pinned
 		// behavior): the reason carries the normalized relative form, never
 		// an absolute render, so ../shape assertions keep matching.
+		// The workspace is a fixture, so the checkout layout cannot matter.
 		const decision = checkFileAuthority(
 			'coder',
 			'../x',
-			process.cwd(),
+			wsFixture(),
 			undefined,
 			{ declaredScope: ['src/'] },
 		);
