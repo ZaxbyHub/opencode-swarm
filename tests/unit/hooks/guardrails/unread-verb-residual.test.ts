@@ -190,6 +190,10 @@ const BLOCK_SPELLINGS: ReadonlyArray<{
 		id: 'if-nested-launcher',
 		command: 'cmd /c if exist x "cmd //c rd /s /q ../x"',
 	},
+	{
+		id: 'script-timing-c',
+		command: 'script --timing -c "rm -rf ../x" /dev/null',
+	},
 ];
 
 describe('#4072/#4077/#4082 residual unread verbs are blocked by the gate', () => {

@@ -902,11 +902,11 @@ export function dcStripOneWrapper(cmd: string): string | null {
 						if (payload !== undefined && payload.trim() !== '') return payload;
 						break;
 					}
+					// --input/--output require a separate argument;
+					// --timing's argument is optional and `=`-only.
 					if (
-						/^--(?:i|o|t)/.test(name) &&
-						['--input', '--output', '--timing'].some((f) =>
-							f.startsWith(name),
-						) &&
+						/^--(?:i|o)/.test(name) &&
+						['--input', '--output'].some((f) => f.startsWith(name)) &&
 						inline === undefined
 					) {
 						i++; // consume the option's argument
