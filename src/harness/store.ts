@@ -27,7 +27,11 @@ import {
 } from '../security/write-authority.js';
 import { atomicWriteSwarmFile } from '../utils/atomic-write.js';
 import { assertProjectRoot } from '../utils/project-boundary.js';
-import { assertLockHeld, lockfile } from '../utils/safe-lockfile.js';
+import {
+	assertLockHeld,
+	LockCompromisedError,
+	lockfile,
+} from '../utils/safe-lockfile.js';
 import {
 	type BlueprintPatchV1,
 	type HarnessBlueprintV1,
@@ -2577,6 +2581,21 @@ async function withHarnessLock<T>(
 	}
 }
 
+/** For a commit whose approval is consumed: the caller cannot just retry. */
+function assertLockHeldForApproved(
+	release: LockRelease,
+	action: 'activation' | 'rollback',
+): void {
+	try {
+		assertLockHeld(release);
+	} catch (error) {
+		throw new LockCompromisedError(
+			error,
+			`The harness ${action} was not applied, because the lock on the harness store was lost. Its approval is used up: approve it again before you retry.`,
+		);
+	}
+}
+
 async function writeCurrentProjection(
 	directory: string,
 	current: HarnessCurrentProjectionV1,
@@ -3209,6 +3228,8 @@ export async function recordHarnessCandidate(args: {
 			}
 			mkdirSync(path.dirname(target), { recursive: true });
 			await writePromptArtifacts(args.directory, args.candidate);
+			// The new owner may have recorded another candidate with this ID.
+			assertLockHeld(release);
 			await atomicWriteSwarmFile(target, serialized);
 		}
 		// Not inside the `try` below: its `catch` moves the candidate away.
@@ -3701,7 +3722,7 @@ export async function activateHarnessCandidate(args: {
 			payloadHash: version.manifestHash,
 			prunedVersionIds,
 		});
-		assertLockHeld(release);
+		assertLockHeldForApproved(release, 'activation');
 		appendLedgerRecordWithCommitRecovery(
 			args.directory,
 			record,
@@ -3947,7 +3968,7 @@ export async function rollbackHarnessVersion(args: {
 			payloadHash: version.manifestHash,
 			prunedVersionIds,
 		});
-		assertLockHeld(release);
+		assertLockHeldForApproved(release, 'rollback');
 		appendLedgerRecordWithCommitRecovery(
 			args.directory,
 			record,

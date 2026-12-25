@@ -19,6 +19,6 @@ No action required.
 - Swarm notices a lost lock only at the next refresh (after 2.5 seconds or more, depending on the store). A write in that window is not stopped.
 - Optimizer, reflection and scope writes, appends to the JSONL memory files, and the trim of the retraction log report a lost lock but do not stop. Before such an append, Swarm removes an incomplete last line from the file; after a loss this can also remove a line that another process has just added. A link or unlink that has saved the knowledge file also saves the counter file.
 - The trim of the project event log first saves the counts of the oldest events and then removes these events. If the lock is lost between the two steps, the trim still finishes, because a stop there would count these events twice. Events that another process added after Swarm read the log are then missing from the log.
-- A harness activation or rollback that stops because of a lost lock has used its approval. Approve it again before you run it again.
+- A harness activation or rollback that stops because of a lost lock has used its approval, and the error says so. Approve it again before you run it again.
 - Quarantine, restore and unarchive can report a failure although their work is complete, if the lock is lost after the last write.
 - If a confidence update has saved the project file and then loses the lock on the hive file, the hive part of that update is dropped.

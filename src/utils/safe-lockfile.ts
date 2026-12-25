@@ -19,10 +19,11 @@ export class LockCompromisedError extends Error {
 	readonly code = 'ECOMPROMISED';
 	readonly cause: unknown;
 
-	constructor(cause: unknown) {
-		super(
-			'Lock lost while it was held: its lock directory was removed or taken over',
-		);
+	constructor(
+		cause: unknown,
+		message = 'Lock lost while it was held: its lock directory was removed or taken over',
+	) {
+		super(message);
 		this.name = 'LockCompromisedError';
 		this.cause = cause;
 	}

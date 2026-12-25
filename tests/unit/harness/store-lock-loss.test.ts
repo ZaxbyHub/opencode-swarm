@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
 	computeHarnessCandidateManifestHash,
+	computePromptArtifactHash,
 	deriveHarnessCandidateRiskTier,
 } from '../../../src/harness/contracts.js';
 import { createAgentFactory } from '../../../src/harness/factory.js';
@@ -48,15 +49,33 @@ afterEach(() => {
 	removeTreeWithRetry(base);
 });
 
-function candidate(id: string): StoredHarnessCandidateV1 {
+function promptFor(candidateId: string) {
+	const content = 'Prompt';
+	const artifact = {
+		v: 1 as const,
+		promptId: 'architect.prompt',
+		candidateId,
+		bytes: content.length,
+		mediaType: 'text/plain; charset=utf-8' as const,
+		content,
+		provenance: { source: 'candidate' as const, origin: 'test' },
+	};
+	return { ...artifact, sha256: computePromptArtifactHash(artifact) };
+}
+
+function candidate(
+	id: string,
+	origin = 'test',
+	promptArtifacts: Array<ReturnType<typeof promptFor>> = [],
+): StoredHarnessCandidateV1 {
 	const manifest = {
 		v: 1 as const,
 		candidateId: id,
 		baseSha: 'b'.repeat(40),
-		origin: 'test',
+		origin,
 		patchSha256: sha256(id),
 		approvedPaths: ['src/agents/demo.ts'],
-		promptArtifactHashes: [],
+		promptArtifactHashes: promptArtifacts.map((prompt) => prompt.sha256),
 		files: [
 			{
 				relativePath: 'src/agents/demo.ts',
@@ -97,6 +116,7 @@ function candidate(id: string): StoredHarnessCandidateV1 {
 			manifestHash: computeHarnessCandidateManifestHash(manifest),
 			riskTier: deriveHarnessCandidateRiskTier(manifest),
 		},
+		...(promptArtifacts.length > 0 ? { promptArtifacts } : {}),
 		recordedAt: '2026-08-27T12:00:00.000Z',
 	};
 }
@@ -173,10 +193,17 @@ async function approvedRollback(first: StoredHarnessCandidateV1) {
  * Prepares what the new owner of the lock commits: it starts from the ledger
  * head that the holder has now. The returned function makes it visible.
  */
-async function peerCommit(...ids: string[]): Promise<() => void> {
+async function peerCommit(
+	...commits: Array<string | StoredHarnessCandidateV1>
+): Promise<() => void> {
 	const other = path.join(base, 'peer');
 	fs.cpSync(root, other, { recursive: true });
-	for (const id of ids) await record(candidate(id), other);
+	for (const commit of commits) {
+		await record(
+			typeof commit === 'string' ? candidate(commit) : commit,
+			other,
+		);
+	}
 	return () => fs.cpSync(storeDir(other), storeDir(root), { recursive: true });
 }
 
@@ -186,6 +213,9 @@ async function ledger(): Promise<string[]> {
 	if (audit.outcome !== 'ok') throw new Error(audit.outcome);
 	return audit.records.map((entry) => `${entry.kind}:${entry.candidateId}`);
 }
+
+const notApplied = (action: string): string =>
+	`The harness ${action} was not applied, because the lock on the harness store was lost. Its approval is used up: approve it again before you retry.`;
 
 const savesVersion = (target: string): boolean =>
 	path.basename(path.dirname(target)) === 'versions';
@@ -208,7 +238,10 @@ describe('the lock is lost before the ledger commit, and a peer commits', () => 
 			'candidate_recorded:first',
 			'candidate_recorded:peer',
 		]);
-		expect(outcome).toMatchObject(LOST);
+		expect(outcome).toMatchObject({
+			...LOST,
+			message: notApplied('activation'),
+		});
 		expect((await activate()).status).toBe('approval_required');
 		const again = await (await approvedActivation(first))();
 		expect(again.status).toBe('activated');
@@ -239,7 +272,7 @@ describe('the lock is lost before the ledger commit, and a peer commits', () => 
 			'activated:second',
 			'candidate_recorded:peer',
 		]);
-		expect(outcome).toMatchObject(LOST);
+		expect(outcome).toMatchObject({ ...LOST, message: notApplied('rollback') });
 		expect((await rollback()).status).toBe('approval_required');
 		const again = await (await approvedRollback(first))();
 		expect(again.status).toBe('rolled_back');
@@ -266,6 +299,24 @@ describe('the lock is lost before the ledger commit, and a peer commits', () => 
 		).toBe(false);
 		expect((await record(mine)).status).toBe('recorded');
 		expect(await ledger()).toEqual([...kept, 'candidate_recorded:mine']);
+	});
+
+	test('a recording does not replace a candidate of the peer with its ID', async () => {
+		await record(candidate('first'));
+		const mine = candidate('same-id', 'mine', [promptFor('same-id')]);
+		let outcome: unknown;
+		await losingAtWrite(
+			(target) => path.basename(path.dirname(target)) === 'prompts',
+			async () => {
+				outcome = await record(mine).catch((error) => error);
+			},
+			await peerCommit(candidate('same-id', 'peer')),
+		);
+
+		const stored = await loadHarnessCandidate(root, 'same-id');
+		expect(stored?.candidate.origin).toBe('peer');
+		expect(outcome).toMatchObject(LOST);
+		expect((await record(mine)).status).toBe('conflict');
 	});
 });
 
