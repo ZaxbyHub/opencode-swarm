@@ -99,7 +99,6 @@ mock.module('../../../src/hooks/knowledge-store.js', async () => {
 		enforceKnowledgeCap: async () => {},
 		sweepAgedEntries: async () => {},
 		sweepStaleTodos: async () => {},
-		bumpKnowledgeConfidenceBatch: async () => {},
 	};
 });
 

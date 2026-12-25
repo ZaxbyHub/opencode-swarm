@@ -1344,16 +1344,20 @@ export interface KnowledgeConfidenceDelta {
  * Discriminated result of a batch confidence bump (issue #2038, BLK-4).
  *
  * `applied` is `0` both for "no matching knowledge IDs" (permanent — the ids
- * are archived, deleted, or mistyped) and for "threw / lock failed"
- * (transient — contention or I/O). A single counter cannot decide
- * dequeue-vs-retain for the skill-usage pending queue: dequeuing on the
- * transient case silently drops feedback, retaining on the permanent case
- * creates an unbounded exempt set. `failed` separates them.
+ * are archived, deleted, or mistyped) and for "threw / lost its lock"
+ * (transient). A single counter cannot decide dequeue-vs-retain for the
+ * skill-usage pending queue: dequeuing on the transient case silently drops
+ * feedback, retaining on the permanent case creates an unbounded exempt set.
+ * `failed` separates them, within the limit stated on the field.
  */
 export interface BumpKnowledgeConfidenceResult {
 	/** Number of knowledge entries actually touched. */
 	applied: number;
-	/** True when the batch threw, or its lock could not be acquired or was lost. */
+	/**
+	 * True when the batch threw or lost its lock before anything was saved.
+	 * NOT set when a lock could not be acquired or a store could not be read or
+	 * written: `applyConfidenceDeltas` only logs those.
+	 */
 	failed: boolean;
 }
 
