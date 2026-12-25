@@ -19,6 +19,7 @@ import { migrateKnowledgeFamily } from '../../../src/knowledge/family-migration'
 import { redirectHiveHome } from '../../helpers/hive-home';
 import {
 	losingAfterWrite,
+	losingAtWrite,
 	withLosableLocks,
 } from '../../helpers/losable-locks';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
@@ -133,6 +134,19 @@ describe('migrateKnowledgeFamily after a lost lock', () => {
 		}
 		expect(stopped).toBeGreaterThan(0);
 	}, 30_000);
+
+	test('the counter file keeps counts that the new owner saved', async () => {
+		const { destination, source } = seedPair('counters');
+		const counters = path.join(destination, 'knowledge-counter-baseline.json');
+		await losingAtWrite(
+			(target) => target.endsWith('knowledge.jsonl'),
+			() => migrateKnowledgeFamily(destination, source),
+			() => seed(counters, { [ENTRY.id]: rollup(500), peer: rollup(7) }),
+		);
+		expect(rowsOf(counters)).toMatchObject([
+			{ [ENTRY.id]: { shown_count: 510 }, peer: { shown_count: 7 } },
+		]);
+	});
 });
 
 describe('quarantine and restore after a lost lock', () => {

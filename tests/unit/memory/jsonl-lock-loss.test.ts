@@ -1,6 +1,8 @@
 /**
  * A rewrite of the JSONL memory files uses rows that were read earlier under
  * the lock. After a loss it would drop the rows that a second holder added.
+ * An outcome row whose event ID the second holder already used would make every
+ * later read fail.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -9,6 +11,7 @@ import {
 	computeMemoryContentHash,
 	createMemoryId,
 	LocalJsonlMemoryProvider,
+	type MemoryOutcome,
 	type MemoryRecord,
 } from '../../../src/memory';
 import { withLosableLocks } from '../../helpers/losable-locks';
@@ -133,5 +136,99 @@ describe('a rewrite after the lock is lost', () => {
 			'Kept pattern.',
 			peer.text,
 		]);
+	});
+});
+
+describe('an outcome after the lock is lost', () => {
+	const at = '2026-08-19T12:00:00.000Z';
+	const useful: MemoryOutcome = { outcome: 'useful', at };
+
+	/** Records `useful`; the new holder records `theirs` with the same event ID. */
+	async function recordWithPeer(
+		target: MemoryRecord,
+		theirs: MemoryOutcome,
+		when: (takeOver: () => void) => void,
+	): Promise<unknown> {
+		const copy = path.join(root, 'peer');
+		fs.cpSync(path.join(root, '.swarm'), path.join(copy, '.swarm'), {
+			recursive: true,
+		});
+		const peer = new LocalJsonlMemoryProvider(copy, {
+			enabled: true,
+			provider: 'local-jsonl',
+		});
+		await peer.appendOutcome(target.id, { id: 'shared', outcome: theirs });
+		let result: unknown;
+		await withLosableLocks(
+			async (lose) => {
+				const takeOver = (): void => {
+					for (const name of FILES) {
+						fs.copyFileSync(
+							path.join(copy, '.swarm', 'memory', name),
+							fileOf(name),
+						);
+					}
+					lose();
+				};
+				const event = {
+					id: 'shared',
+					// Read after the rows were read under the lock.
+					get outcome() {
+						when(takeOver);
+						return useful;
+					},
+				};
+				result = await provider
+					.appendOutcome(target.id, event)
+					.catch((error) => error);
+			},
+			() => false,
+		);
+		return result;
+	}
+	const outcomesOf = async (id: string) =>
+		(await provider.get(id))?.outcomes?.map((entry) => entry.outcome);
+
+	test('does not hide the first outcome of a memory, and can run again', async () => {
+		const target = memory('No outcome yet.');
+		await provider.upsert(target);
+		const result = await recordWithPeer(target, useful, (now) => now());
+		expect(await outcomesOf(target.id)).toEqual(['useful']);
+		expect(result).toMatchObject(LOST);
+		// The new holder has recorded this event, so nothing is added.
+		await provider.appendOutcome(target.id, { id: 'shared', outcome: useful });
+		expect(await outcomesOf(target.id)).toEqual(['useful']);
+	});
+
+	test('does not add a second row for the event ID', async () => {
+		const target = memory('Has an outcome.');
+		await provider.upsert(target);
+		await provider.appendOutcome(target.id, { id: 'old', outcome: useful });
+		const result = await recordWithPeer(
+			target,
+			{ outcome: 'dead_end', at },
+			(takeOver) => queueMicrotask(takeOver),
+		);
+		expect(await outcomesOf(target.id)).toEqual(['useful', 'dead_end']);
+		expect(result).toMatchObject(LOST);
+	});
+
+	test('names the row to delete when an event ID is there twice', async () => {
+		const file = fileOf('outcome-events.jsonl');
+		const good = fs.readFileSync(file, 'utf-8');
+		const row = JSON.parse(good.trim());
+		fs.appendFileSync(
+			file,
+			`${JSON.stringify({ ...row, generation: 'other' })}\n`,
+		);
+		const error = await provider.list().catch((reason) => reason);
+		expect(error.message).toContain('different payload');
+		expect(error.message).toContain('"outcome-1"');
+		expect(error.message).toContain(
+			`delete the later row with this id from ${file}`,
+		);
+		// Deleting the later row, as the message says, repairs the store.
+		fs.writeFileSync(file, good);
+		expect(await outcomesOf(removable.id)).toEqual(['useful']);
 	});
 });

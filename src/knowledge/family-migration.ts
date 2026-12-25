@@ -706,9 +706,19 @@ export async function migrateKnowledgeFamily(
 		);
 		for (const { member, serialized } of staged) {
 			const destPath = path.join(destinationDir, member.filename);
-			// No check between the store and the counters: a stop there would make
-			// the retry add up the near-duplicates of the store a second time.
-			if (member.mergeStrategy !== 'sum-counters') assertLockHeld(destRelease);
+			if (member.mergeStrategy === 'sum-counters') {
+				// No check here: a stop after the store would make the retry add up
+				// its near-duplicates a second time. Merge into the current counts
+				// instead, so that a new owner of the lock keeps what it saved.
+				const { merged } = mergeMember(
+					member,
+					readSourceMember(member, destinationDir),
+					sourceSnapshot[member.filename] ?? {},
+				);
+				await atomicWriteFile(destPath, serialize(member, merged));
+				continue;
+			}
+			assertLockHeld(destRelease);
 			await atomicWriteFile(destPath, serialized);
 		}
 	} finally {
