@@ -19,9 +19,8 @@
  *     either: the enumeration is run through a stand-in `git` that forwards
  *     every call except the enumeration ones, so only the enumeration fails
  *   - a NUL byte does not hide a marker in an untracked file (RED at base,
- *     where untracked files are read with grep -I and binary input is
- *     skipped as non-matching; GREEN after the fix reads them as text), and
- *     a NUL byte with no marker stays clean under both readings
+ *     which never reads untracked files; a read with grep -I would skip it as
+ *     binary), and a NUL byte with no marker stays clean
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -85,6 +84,7 @@ function scan(dir: string): {
 		stderr: 'pipe',
 		timeout: 30_000,
 	});
+	if (p.exitCode === null) throw new Error('the scan was killed');
 	const out = p.stdout.toString();
 	const err = p.stderr.toString();
 	return { code: p.exitCode, out, err, all: `${out}\n${err}` };
@@ -171,7 +171,7 @@ function scanWithGitShim(
 		cmd: [
 			bash,
 			'-c',
-			'export PATH="$1:/usr/bin:/bin:$PATH"; shift; exec /usr/bin/bash "$@"',
+			'export PATH="$1:/usr/bin:/bin:$PATH"; shift; exec bash "$@"',
 			'bash',
 			toShellPath(shimDir),
 			toShellPath(SCRIPT),
@@ -184,6 +184,7 @@ function scanWithGitShim(
 		stderr: 'pipe',
 		timeout: 30_000,
 	});
+	if (p.exitCode === null) throw new Error('the scan was killed');
 	const out = p.stdout.toString();
 	const err = p.stderr.toString();
 	return { code: p.exitCode, out, err, all: `${out}\n${err}` };
@@ -194,15 +195,6 @@ describe('scan-deferred.sh untracked-file coverage (AC6)', () => {
 		const dir = repo();
 		fs.writeFileSync(path.join(dir, 'new-module.ts'), `${MARKER_LINE}\n`);
 		const result = scan(dir);
-		expect(result.code, 'AC6-DEFECT: the untracked marker was missed').not.toBe(
-			0,
-		);
-		expect(result.all, 'AC6-DEFECT: the marker was not reported').toContain(
-			`${MARK}: not implemented`,
-		);
-		expect(result.out, 'AC6-DEFECT: the scan reported clean').not.toContain(
-			'clean',
-		);
 		// The scan must not stage the file to make the diff see it.
 		const listed = Bun.spawnSync({
 			cmd: ['git', 'ls-files', '--error-unmatch', '--', 'new-module.ts'],
@@ -212,14 +204,30 @@ describe('scan-deferred.sh untracked-file coverage (AC6)', () => {
 			stderr: 'pipe',
 			timeout: 20_000,
 		});
+		if (listed.exitCode === null) throw new Error('git ls-files was killed');
 		expect(listed.exitCode, 'AC6-CONTRACT: the scan staged the file').not.toBe(
 			0,
 		);
+		// One last assertion: the marker is found, named, and not called clean.
+		expect(
+			{
+				exitedNonZero: result.code !== 0,
+				markerReported: result.all.includes(`${MARK}: not implemented`),
+				cleanReported: result.out.includes('clean'),
+			},
+			'AC6-DEFECT: the untracked marker was missed',
+		).toEqual({
+			exitedNonZero: true,
+			markerReported: true,
+			cleanReported: false,
+		});
+	}, 30_000);
 
-		// RED at base, GREEN with `grep -naEH`: the base script reads each
-		// untracked file with `grep -nIEH`, so a NUL byte makes grep treat the
-		// file as binary and report no match — a marker-bearing file is then
-		// reported clean. The exact hit assertion pins the as-text read
+	test('a NUL byte does not hide a marker in an untracked file', () => {
+		// RED at base, which never reads untracked files. A read with
+		// `grep -nIEH` would also fail this case: a NUL byte makes grep treat
+		// the file as binary and report no match, so a marker-bearing file is
+		// reported clean. The exact hit condition pins the as-text read
 		// (`file:line:text` at line 2, because line 1 is the NUL byte), so a
 		// script that merely refuses the NUL file (exit 2, no hit line) cannot
 		// satisfy this case.
@@ -233,26 +241,26 @@ describe('scan-deferred.sh untracked-file coverage (AC6)', () => {
 		);
 		const nulResult = scan(nulDir);
 		expect(
-			nulResult.code,
+			{
+				exitedNonZero: nulResult.code !== 0,
+				cleanLinePrinted: nulResult.out.includes('scan-deferred: clean'),
+				markersFoundBlock: nulResult.all.includes(
+					'deferred-work markers found on added lines',
+				),
+				fileLineHit: nulResult.all.includes(`nul-module.ts:2:${MARKER_LINE}`),
+			},
 			'AC6-DEFECT: a NUL-containing untracked file hid its deferred-work marker',
-		).not.toBe(0);
-		expect(
-			nulResult.out,
-			'AC6-DEFECT: a NUL-containing untracked marker was reported clean',
-		).not.toContain('scan-deferred: clean');
-		expect(
-			nulResult.all,
-			'AC6-DEFECT: the markers-found block did not name the NUL-containing file',
-		).toContain('deferred-work markers found on added lines');
-		expect(
-			nulResult.all,
-			'AC6-DEFECT: the NUL-containing file was not read as text (missing file:line hit)',
-		).toContain(`nul-module.ts:2:${MARKER_LINE}`);
+		).toEqual({
+			exitedNonZero: true,
+			cleanLinePrinted: false,
+			markersFoundBlock: true,
+			fileLineHit: true,
+		});
+	}, 30_000);
 
-		// Control: a NUL byte with no marker must stay clean under the base
-		// read (-I skips the file: no match) and under the fixed read (-a
-		// reads it and finds nothing), so the fix cannot pass by failing on
-		// every NUL-containing file.
+	test('control: a NUL byte with no marker stays clean', () => {
+		// A NUL byte with no marker must stay clean, so the fix cannot pass by
+		// failing on every NUL-containing file.
 		const nulCtlDir = repo();
 		fs.writeFileSync(
 			path.join(nulCtlDir, 'nul-clean.ts'),
@@ -335,25 +343,30 @@ describe('scan-deferred.sh untracked-file coverage (AC6)', () => {
 		writeGitShim(shim);
 		const log = path.join(dir, 'git-calls.log');
 		const result = scanWithGitShim(dir, shim, log, true);
-		expect(
-			result.code,
-			'AC6-DEFECT: the failed enumeration was reported as a clean scan',
-		).not.toBe(0);
-		expect(
-			result.out,
-			'AC6-DEFECT: the failed enumeration printed the clean line',
-		).not.toContain('scan-deferred: clean');
+		expect(fs.existsSync(log), 'fixture: the git stand-in never ran').toBe(
+			true,
+		);
 		// The repository itself still resolves: the scan must not have failed
 		// at the base lookup instead of at the enumeration.
 		expect(
 			result.err,
 			'AC6-CONTRACT: the scan failed at the base lookup, not at the enumeration',
 		).not.toContain('does not resolve to a commit');
-		// The enumeration really was attempted.
-		const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '';
+		const calls = fs.readFileSync(log, 'utf8');
+		// `enumerationAttempted` is part of this assertion, not a premise: a scan
+		// that never enumerates the untracked files (the base script) is the
+		// defect itself.
 		expect(
-			calls,
-			'fixture: the scan never enumerated the untracked files',
-		).toMatch(/ls-files|status/);
+			{
+				exitedNonZero: result.code !== 0,
+				cleanLinePrinted: result.out.includes('scan-deferred: clean'),
+				enumerationAttempted: /ls-files|status/.test(calls),
+			},
+			'AC6-DEFECT: the failed enumeration was reported as a clean scan',
+		).toEqual({
+			exitedNonZero: true,
+			cleanLinePrinted: false,
+			enumerationAttempted: true,
+		});
 	}, 20_000);
 });

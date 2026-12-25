@@ -153,7 +153,11 @@ function scan(dir: string, failure?: Failure) {
 	);
 	const log = path.join(state, 'fired');
 	const fired = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim() : '';
-	return { ...result, fired };
+	// The script's temporary folder must be gone on every way out.
+	const left = fs
+		.readdirSync(state)
+		.filter((name) => name.startsWith('scan-deferred.'));
+	return { ...result, fired, left };
 }
 
 const hitLines = (text: string, needle: string): string[] =>
@@ -288,4 +292,19 @@ describe('untracked files and NUL-bearing lines', () => {
 			'the line was not printed exactly once',
 		).toBe(1);
 	}, 30_000);
+});
+
+describe('the temporary scan folder', () => {
+	for (const [name, content, failure, code] of [
+		['a clean run', 'ordinary\n', undefined, 0],
+		['a run with hits', `// ${MARK}\n`, undefined, 1],
+		['a failed stage', RESOURCE, { tool: 'tr', args: '-d \\001', nth: 1 }, 2],
+	] as const) {
+		test(`does not stay after ${name}`, () => {
+			const result = scan(repo({}, { 'file.txt': content }), failure);
+
+			expect(result.code, result.err).toBe(code);
+			expect(result.left, 'the temporary folder stayed').toEqual([]);
+		}, 30_000);
+	}
 });

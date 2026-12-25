@@ -905,7 +905,7 @@ do_run() {
   set_trace_root
   trace_path_safe "$trace_dir/repro" dir || { echo "repro-check: repro directory is missing or unsafe" >&2; exit 2; }
   worktree="$(mktemp -d "${TMPDIR:-/tmp}/issue-tracer-repro.XXXXXX")"
-  cleanup() { cleanup_relay_artifacts; git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree"; }
+  cleanup() { cleanup_relay_artifacts; git worktree remove --force "$worktree" >/dev/null 2>&1 || true; rm -rf "$worktree" || { sleep 0.2; rm -rf "$worktree"; }; }
   trap cleanup EXIT
   # A caught signal ENDS the run: a handler that returns would let the run
   # continue into another leg or start another reader after the teardown.
@@ -914,7 +914,7 @@ do_run() {
     trap - EXIT
     trap '' HUP INT TERM
     local signal="$1"
-    cleanup
+    cleanup || true
     printf 'repro-check.sh: INTERRUPTED (%s); output is incomplete\n' "$signal" >&2
     exit 143
   }
@@ -1108,6 +1108,8 @@ do_checkpoint() (
     validate_manifest "$manifest"
   fi
   base="$(git rev-parse "$base^{commit}")"
+  local base_paths="" matches spelled
+  [ "$kind" != CHECKPOINT ] || base_paths="$(git -c core.quotePath=false ls-tree -r --full-tree --name-only "$base")" || { echo "repro-check: could not list the base tree" >&2; exit 2; }
   for path in "$@"; do
     is_inside_root "$path" || { echo "repro-check: checkpoint path must be repo-relative without ..: $path" >&2; exit 2; }
     has_bad_path "$path" && { echo "repro-check: checkpoint path cannot contain control bytes" >&2; exit 2; }
@@ -1118,6 +1120,17 @@ do_checkpoint() (
       [ "$path" != "$checked" ] || { echo "repro-check: $path ($check_id) is already frozen in this invocation" >&2; exit 2; }
     done
     paths+=("$path")
+    # New pairs only; the base tree decides case.
+    if [ "$kind" = CHECKPOINT ]; then
+      case "$path" in *//*) echo "repro-check: checkpoint path cannot contain //: $path" >&2; exit 2;; esac
+      matches="$(awk -v p="$path" 'tolower($0) == tolower(p)' <<<"$base_paths")" || { echo "repro-check: could not search the base tree" >&2; exit 2; }
+      if [ -n "$matches" ] && ! grep -qxF -- "$path" <<<"$matches"; then
+        while IFS= read -r spelled; do
+          [ "$root_real/$spelled" -ef "$root_real/$path" ] || continue
+          echo "repro-check: use the base spelling $spelled, not $path" >&2; exit 2
+        done <<<"$matches"
+      fi
+    fi
     if [ "$kind" = CHECKPOINT ] && manifest_has_pair "$manifest" "$path" "$check_id"; then
       echo "repro-check: $path ($check_id) is already frozen; supersede it with --reason CHECK_WRONG|AC_CHANGED_BY_USER" >&2
       exit 2
@@ -1239,14 +1252,40 @@ state_value() {
   awk -F ': ' -v key="$key" '$1 == key { print substr($0, length(key) + 3); exit }' "$state_file" 2>/dev/null || true
 }
 
+copies_digest() {
+  local file="$trace_dir/repro/checkpoint.copies"
+  refuse_nonregular_target "$file"
+  if [ -e "$file" ]; then git hash-object --no-filters "$file"; else git hash-object --stdin </dev/null; fi
+}
+
+# No copies=: only copy-everything passes (v1 has no driver).
+require_old_placement() {
+  local driver="$trace_dir/repro/replay-base.sh" copies="$trace_dir/repro/checkpoint.copies" header="" status=0
+  refuse_nonregular_target "$copies"
+  [ -e "$copies" ] || copies=/dev/null
+  IFS= read -r header < "$1" || true
+  if [[ "$header" != *' v1 rows='* ]] || [ -e "$driver" ] || [ -L "$driver" ]; then
+    trace_path_safe "$driver" file || { echo "repro-check: repro/replay-base.sh missing or unsafe" >&2; exit 1; }
+    grep -q '^# NOTE: .*; base bytes kept' "$driver" || status=$?
+    case "$status" in
+      1) ;;
+      0) echo "repro-check: receipt without copies= does not bind placement; declare each base-present pair in repro/checkpoint.copies" >&2; exit 1;;
+      *) exit 2;;
+    esac
+  fi
+  awk 'NF { gsub(/[[:cntrl:]]/, " "); list = list " [" $0 "]" }
+    END { print "repro-check: note: no copies=, placement not bound; declared:" list }' "$copies" >&2
+}
+
 receipt_for() {
-  local manifest="$1" digest semantics tree
+  local manifest="$1" digest semantics tree copies
   trace_path_safe "$manifest" file || { echo "repro-check: checkpoint manifest missing or unsafe" >&2; exit 2; }
   digest="$(git hash-object --no-filters "$manifest")"
   semantics="$(semantic_digest)" || exit 2
   tree="$(state_value checkpoint-tree-id)"
   is_sha1 "$tree" || { echo "repro-check: state.md has no valid checkpoint-tree-id" >&2; exit 2; }
-  printf 'issue-tracer-checkpoint-v1 slug=%s manifest=%s semantics=%s tree=%s\n' "$slug" "$digest" "$semantics" "$tree"
+  copies="$(copies_digest)" || exit 2
+  printf 'issue-tracer-checkpoint-v1 slug=%s manifest=%s semantics=%s tree=%s copies=%s\n' "$slug" "$digest" "$semantics" "$tree" "$copies"
 }
 
 do_anchor() {
@@ -1273,7 +1312,7 @@ do_anchor() {
 }
 
 do_verify_anchor() {
-  local receipt="" published="" body="" external="" manifest expected_digest expected_semantics expected_tree parsed_slug parsed_manifest parsed_semantics parsed_tree
+  local receipt="" published="" body="" external="" manifest expected_digest expected_semantics expected_tree parsed_slug parsed_manifest parsed_semantics parsed_tree expected_copies parsed_copies=""
   trace_dir=""; slug=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -1286,14 +1325,15 @@ do_verify_anchor() {
   done
   valid_slug "$slug" || { echo "repro-check: invalid slug" >&2; exit 2; }
   case "$receipt" in *$'\n'*|*$'\r'*|*$'\t'*) echo "repro-check: anchor receipt must be one single line" >&2; exit 2;; esac
-  if ! printf '%s\n' "$receipt" | grep -Eq '^issue-tracer-checkpoint-v1 slug=[a-z0-9-]+ manifest=[0-9a-f]{40} semantics=[0-9a-f]{40} tree=[0-9a-f]{40}$'; then
+  if ! printf '%s\n' "$receipt" | grep -Eq '^issue-tracer-checkpoint-v1 slug=[a-z0-9-]+ manifest=[0-9a-f]{40} semantics=[0-9a-f]{40} tree=[0-9a-f]{40}( copies=[0-9a-f]{40})?$'; then
     echo "repro-check: malformed anchor receipt" >&2
     exit 2
   fi
   parsed_slug="${receipt#*slug=}"; parsed_slug="${parsed_slug%% manifest=*}"
   parsed_manifest="${receipt#*manifest=}"; parsed_manifest="${parsed_manifest%% semantics=*}"
   parsed_semantics="${receipt#*semantics=}"; parsed_semantics="${parsed_semantics%% tree=*}"
-  parsed_tree="${receipt##* tree=}"
+  parsed_tree="${receipt##* tree=}"; parsed_tree="${parsed_tree%% *}"
+  case "$receipt" in *' copies='*) parsed_copies="${receipt##* copies=}";; esac
   [ "$parsed_slug" = "$slug" ] || { echo "repro-check: anchor receipt slug does not match --slug" >&2; exit 2; }
   trace_for
   set_trace_root
@@ -1333,6 +1373,12 @@ do_verify_anchor() {
   [ "$expected_digest" = "$parsed_manifest" ] || { echo "repro-check: anchor manifest digest does not match checkpoint manifest" >&2; exit 1; }
   [ "$expected_semantics" = "$parsed_semantics" ] || { echo "repro-check: anchor semantic digest does not match acceptance table" >&2; exit 1; }
   [ "$expected_tree" = "$parsed_tree" ] || { echo "repro-check: anchor tree does not match state.md checkpoint-tree-id" >&2; exit 1; }
+  if [ -n "$parsed_copies" ]; then
+    expected_copies="$(copies_digest)" || exit 2
+    [ "$expected_copies" = "$parsed_copies" ] || { echo "repro-check: anchor copies digest does not match repro/checkpoint.copies" >&2; exit 1; }
+  else
+    require_old_placement "$manifest"
+  fi
 }
 
 command="${1:-}"; shift || true

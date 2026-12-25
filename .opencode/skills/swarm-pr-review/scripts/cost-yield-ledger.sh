@@ -66,7 +66,7 @@ bad_row="$(awk -F '\t' '
   NR > 1 && (NF != 9 || $1 == "" || $2 == "" || $3 == "" || $4 == "" || $9 == "" \
     || $2 !~ /^[0-9]+([.][0-9]+)?$/ || $3 !~ /^[0-9]+$/ || $4 !~ /^[0-9]+$/ || $9 !~ /^[0-9]+$/ \
     || ($5 != "" && $5 !~ /^[0-9]+$/) || ($6 != "" && $6 !~ /^[0-9]+$/) || ($7 != "" && $7 !~ /^[0-9]+$/) \
-    || ($8 != "" && $8 !~ /^[0-9]+$/)) { print NR; exit }' "$input")"
+    || ($8 != "" && $8 !~ /^[0-9]+$/)) { print NR; exit }' < "$input")"
 if [ -n "$bad_row" ]; then
   data_row=$((bad_row - 1))
   echo "LEDGER-REFUSED: unpaired (data row $data_row violates the 9-column contract at input line $bad_row: 9 tab-separated fields, non-empty id/elapsed/tool-uses/requests/findings, numeric cells)" >&2

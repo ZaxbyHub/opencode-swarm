@@ -50,9 +50,11 @@ has_bad_control() {
 normalize_terminal_cr() { sed 's/\r$//' "$1"; }
 section_token_count() {
   normalize_terminal_cr "$1" | awk -v heading="$2" -v token="$3" '
-    $0 == heading { in_section = 1; next }
-    in_section && /^## / { exit }
-    in_section && $0 ~ ("(^|[^A-Za-z0-9_])" token "([^A-Za-z0-9_]|$)") { count++ }
+    # A git status branch line ("## a...b/c") is not a heading.
+    /^## [^ \t]+[.][.][.][^ \t]+\/[^ \t]+( \[[^]]*\])?$/ { next }
+    $0 == heading && !inside && !done { inside = 1; next }
+    inside && /^## / { inside = 0; done = 1 }
+    inside && $0 ~ ("(^|[^A-Za-z0-9_])" token "([^A-Za-z0-9_]|$)") { count++ }
     END { print count + 0 }
   '
 }
@@ -1193,8 +1195,8 @@ phase4() {
     rule_bad acceptance-manifest-semantics "acceptance table semantics do not match checkpoint manifest"
   fi
   if bash "$script_dir/repro-check.sh" verify-checkpoint --slug "$slug" --trace-dir "$trace" >/dev/null 2>&1; then rule_ok checkpoint-verification; else rule_bad checkpoint-verification "verify-checkpoint failed"; fi
-  # Version 1 is the legacy manifest format. Versions 2 and 3 commit to the
-  # generated artifacts through the manifest covered by the checkpoint anchor.
+  # Version 1 is legacy. In versions 2 and 3 the anchored manifest and the
+  # receipt copies field together commit to the artifacts.
   if IFS= read -r row < "$manifest" && [[ "${row%$'\r'}" =~ ^#\ issue-tracer\ checkpoint\ manifest\ v[23]\ rows=[0-9]+$ ]]; then
     if bash "$script_dir/repro-check.sh" verify-generated --slug "$slug" --trace-dir "$trace"; then
       rule_ok generated-checkpoint

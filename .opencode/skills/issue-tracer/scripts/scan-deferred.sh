@@ -93,9 +93,12 @@ cleanup_scan_tmp() { rm -rf -- "$scan_tmp"; }
 trap cleanup_scan_tmp EXIT
 
 scan_fail() {
-  echo "scan-deferred: $1" >&2
+  echo "scan-deferred: ${1//[[:cntrl:]]/?}" >&2
   exit 2
 }
+
+# TMPDIR may be in the tree.
+printf '*\n' > "$scan_tmp/.gitignore" || scan_fail "could not write in $scan_tmp"
 
 # Drop unified-diff file headers: <input> <output>.
 filter_headers() {
@@ -145,11 +148,8 @@ scan_text() {
       filter_headers "$src" "$scan_tmp/filtered"
       search "$label" "$tracked_pattern" < "$scan_tmp/filtered" > "$scan_tmp/hits" || scan_fail "could not search $label"
     else
-      # grep reads a bare "-" as stdin.
-      if [ "$src" = - ]; then src=./-; fi
       search "$label" -H "$marker_pattern" -- "$src" > "$scan_tmp/hits" || scan_fail "could not search $label"
     fi
-    # Skipping the empty case saves two processes for each clean file.
     if [ -s "$scan_tmp/hits" ]; then
       found="$(command cat "$scan_tmp/hits")" || scan_fail "could not read $label"
       add_hits "$found"
@@ -189,6 +189,35 @@ scan_text() {
   add_hits "$found"
 }
 
+# Never search "joined": it merges lines.
+group=()
+scan_group() {
+  [ "${#group[@]}" -gt 0 ] || return 0
+  command cat -- ${group[@]+"${group[@]}"} > "$scan_tmp/joined" &&
+    tr -dc '\000' < "$scan_tmp/joined" > "$scan_tmp/nuls" || scan_fail "could not read untracked files"
+  if [ -s "$scan_tmp/nuls" ]; then
+    for member in ${group[@]+"${group[@]}"}; do scan_text untracked "$member"; done
+  else
+    search "untracked files" -H "$marker_pattern" -- ${group[@]+"${group[@]}"} > "$scan_tmp/hits" &&
+      found="$(command cat "$scan_tmp/hits")" || scan_fail "could not search untracked files"
+    add_hits "$found"
+  fi
+  group=()
+}
+
+# Mask and cut the print only.
+print_hits() {
+  [ -n "$hits" ] || return 0
+  echo "scan-deferred: deferred-work markers found on added lines (base=$base):" >&2
+  printf '%s\n' "$hits" > "$scan_tmp/report" && awk '
+    { sub(/\r$/, ""); keep = 300 }
+    match($0, /^[^:]*:[0-9]+:/) && RLENGTH > keep { keep = RLENGTH }
+    length($0) > keep { $0 = substr($0, 1, keep) " [cut]" }
+    1
+  ' < "$scan_tmp/report" > "$scan_tmp/shown" &&
+    tr '\001-\010\013-\037\177' '[?*]' < "$scan_tmp/shown" >&2 || scan_fail "could not print hits"
+}
+
 soh="$(printf '\001')" || scan_fail "could not build the NUL stand-in byte"
 
 # --text and --no-textconv keep files that git treats as binary in the diff as
@@ -206,7 +235,7 @@ scan_text tracked "$tracked_diff"
 
 ls_err="$scan_tmp/ls-files.err"
 untracked_list="$scan_tmp/untracked-files.list"
-if git ls-files --others --exclude-standard -z >"$untracked_list" 2>"$ls_err"; then
+if git ls-files --others --exclude-standard -z -- . ':(exclude).agents/issue-traces/' >"$untracked_list" 2>"$ls_err"; then
   :
 else
   echo "scan-deferred: git ls-files failed" >&2
@@ -214,16 +243,26 @@ else
   exit 2
 fi
 while IFS= read -r -d '' file; do
-  if [ -L "$file" ] || [ ! -f "$file" ]; then
-    echo "scan-deferred: untracked entry is not a regular file: $file" >&2
-    exit 2
+  # "-" means stdin to grep and cat.
+  [ "$file" != - ] || file=./-
+  if [ -L "$file" ]; then
+    # Git stores the link text; never follow it.
+    readlink "./$file" > "$scan_tmp/link" || scan_fail "could not read link: $file"
+    found="$(search "$file" "$marker_pattern" < "$scan_tmp/link")" || exit 2
+    add_hits "${found:+$file:$found}"
+  elif [ -f "$file" ]; then
+    group+=("$file")
+    if [ "${#group[@]}" -ge 100 ]; then scan_group; fi
+  else
+    scan_group
+    print_hits
+    scan_fail "untracked entry is not a regular file: $file (ignore or remove it)"
   fi
-  scan_text untracked "$file"
 done < "$untracked_list"
+scan_group
 
 if [ -n "$hits" ]; then
-  echo "scan-deferred: deferred-work markers found on added lines (base=$base):" >&2
-  printf '%s\n' "$hits" >&2
+  print_hits
   echo "" >&2
   echo "Eliminate each hit, or disposition it FALSE_POSITIVE in writing when it is" >&2
   echo "non-production content (fixtures, docs quoting, test data). Production hits" >&2

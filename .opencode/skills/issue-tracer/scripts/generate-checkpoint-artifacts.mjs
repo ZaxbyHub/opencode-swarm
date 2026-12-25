@@ -9,7 +9,7 @@ const maxBytes = 2 * 1024 * 1024;
 function regular(file) {
 	try {
 		const stat = lstatSync(file);
-		if (!stat.isFile() || stat.size > maxBytes) throw new Error(`invalid file: ${file}`);
+		if (!stat.isFile() || stat.size > maxBytes) throw new Error(`invalid file: ${file} (not a file under 2 MiB)`);
 		return true;
 	} catch (error) {
 		if (error.code === 'ENOENT') return false;
@@ -30,13 +30,7 @@ function readTable() {
 }
 
 const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
-const runGit = (args, cwd) => spawnSync('git', args, {
-	cwd,
-	encoding: 'utf8',
-	stdio: ['ignore', 'pipe', 'pipe'],
-	timeout: 5000,
-	maxBuffer: 64 * 1024,
-});
+const staleHint = ' (older skill version, or edited; older trace: list in repro/checkpoint.copies (id, tab, path) each frozen file at base, equal bytes too)';
 
 // --- Frozen --expect premise-rejection gate (issue #4208 AC6) ---
 // A DISCRIMINATING check's frozen --expect must match the target assertion's
@@ -496,25 +490,21 @@ try {
 	}
 	const declarations = new Set();
 	const declarationFile = join(trace, 'repro', 'checkpoint.copies');
-	if (regular(declarationFile)) {
-		const declarationStat = lstatSync(declarationFile);
-		if (!declarationStat.isFile() || declarationStat.size > maxBytes) {
-			throw new Error('checkpoint.copies is not a regular file under 2 MiB');
+	const readCopies = () => (regular(declarationFile) ? readFileSync(declarationFile) : Buffer.alloc(0));
+	const copiesBytes = readCopies();
+	for (const [index, line] of copiesBytes.toString('utf8').split(/\r?\n/).entries()) {
+		if (!line) continue;
+		const fields = line.split('\t');
+		if (fields.length !== 2 || !/^C[0-9]+$/.test(fields[0]) || !fields[1] || /[\r\n]/.test(fields[1])) {
+			throw new Error(`invalid checkpoint.copies line ${index + 1} (expected a check id, a tab, a path)`);
 		}
-		for (const [index, line] of readFileSync(declarationFile, 'utf8').split(/\r?\n/).entries()) {
-			if (!line) continue;
-			const fields = line.split('\t');
-			if (fields.length !== 2 || !/^C[0-9]+$/.test(fields[0]) || !fields[1] || /[\r\n]/.test(fields[1])) {
-				throw new Error(`invalid checkpoint.copies line ${index + 1}`);
-			}
-			if (fields[1].startsWith('-') || fields[1].includes('\\') || fields[1].split('/').includes('..')) {
-				throw new Error(`unsafe checkpoint.copies path on line ${index + 1}`);
-			}
-			const key = JSON.stringify([fields[1], fields[0]]);
-			if (!pairs.has(key)) throw new Error(`checkpoint.copies names a pair outside the manifest: ${fields[0]} ${fields[1]}`);
-			if (declarations.has(key)) throw new Error(`duplicate checkpoint.copies pair: ${fields[0]} ${fields[1]}`);
-			declarations.add(key);
+		if (fields[1].includes('\\') || fields[1].split('/').includes('..')) {
+			throw new Error(`unsafe checkpoint.copies path on line ${index + 1} (want a repository path)`);
 		}
+		const key = JSON.stringify([fields[1], fields[0]]);
+		if (!pairs.has(key)) throw new Error(`checkpoint.copies names a pair outside the manifest: ${fields[0]} ${fields[1]}`);
+		if (declarations.has(key)) throw new Error(`duplicate checkpoint.copies pair: ${fields[0]} ${fields[1]}`);
+		declarations.add(key);
 	}
 	const checks = new Map();
 	for (const [, , file, blob, , id, argv, expect, base] of pairs.values()) {
@@ -586,7 +576,6 @@ try {
 	driver.push(runScript + ' verify-generated --slug ' + quote(slug) + ' --trace-dir "$trace_dir"');
 	const inventory = ['## Test inventory', '', '<!-- GENERATED from checkpoint.manifest -->', ''];
 	const repoRoot = findRepoRoot(trace);
-	const commits = new Set();
 	const baseBlobs = new Map();
 	// Blob id of a frozen path at the check's base, or null when it is absent
 	// there. Any other git answer throws.
@@ -594,29 +583,13 @@ try {
 		const key = JSON.stringify([base, file]);
 		if (baseBlobs.has(key)) return baseBlobs.get(key);
 		if (!repoRoot) throw new Error(`no repository root found; cannot check the frozen paths of ${id} at base ${base}`);
-		if (!commits.has(base)) {
-			const commit = runGit(['cat-file', '-e', `${base}^{commit}`], repoRoot);
-			if (commit.error || commit.status === null || commit.status !== 0 || commit.stderr) {
-				throw new Error(`base ${base} does not resolve to a commit: ${commit.stderr || commit.error?.message || 'git failed'}`);
-			}
-			commits.add(base);
+		const found = spawnSync('git', ['--literal-pathspecs', 'ls-tree', '-z', '--full-tree', `${base}^{commit}`, '--', file], spawnOptions(repoRoot, 30000));
+		if (found.error || found.status !== 0) {
+			throw new Error(`could not check ${file} at base ${base}: ${found.stderr || found.error?.message || 'git failed'} (if the base does not resolve to a commit: git fetch origin ${base})`);
 		}
-		const exists = runGit(['cat-file', '-e', `${base}:${file}`], repoRoot);
-		const absent = exists.status === 128 && /^fatal: path '.+' (?:does not exist in|exists on disk, but not in) '.+'\r?\n?$/.test(exists.stderr);
-		if (exists.error || exists.status === null ||
-			(exists.status !== 0 && !absent) ||
-			(exists.status === 0 && exists.stderr) ||
-			(absent && exists.stdout)) {
-			throw new Error(`could not check ${file} at base ${base}: ${exists.stderr || exists.error?.message || 'git failed'}`);
-		}
-		let blob = null;
-		if (!absent) {
-			const object = runGit(['rev-parse', '--verify', `${base}:${file}`], repoRoot);
-			if (object.error || object.status !== 0 || object.stderr || !/^[0-9a-f]{40}\r?\n?$/.test(object.stdout)) {
-				throw new Error(`could not read ${file} at base ${base}: ${object.stderr || object.error?.message || 'git failed'}`);
-			}
-			blob = object.stdout.trim();
-		}
+		const entry = /^[0-7]{6} (?:blob|tree|commit) ([0-9a-f]{40})\t[^\0]+\0$/.exec(found.stdout);
+		if (found.stdout && !entry) throw new Error(`could not read ${file} at base ${base}: unexpected ls-tree output`);
+		const blob = entry ? entry[1] : null;
 		baseBlobs.set(key, blob);
 		return blob;
 	};
@@ -675,12 +648,15 @@ try {
 					continue;
 				}
 				// Refused only after the gate, so the gate's diagnostics come first.
-				if (classification === 'DISCRIMINATING' && mode !== '--verify' && differs && BUN_TEST_FILE.test(file)) {
+				if (classification === 'DISCRIMINATING' && differs && BUN_TEST_FILE.test(file)) {
 					throw new Error(
-						`DISCRIMINATING check ${id}: ${file} differs from base ${base} and the replay would run the base bytes; declare it in repro/checkpoint.copies (check id ${id}, a tab, the path)`,
+						`DISCRIMINATING check ${id}: ${file} differs from base ${base} and the replay would run the base bytes; declare it in repro/checkpoint.copies (check id ${id}, a tab, the path)${mode === '--verify' ? staleHint : ''}`,
 					);
 				}
-				driver.push(`# NOTE: ${file} exists at base ${base}; base bytes kept`);
+				driver.push(`# NOTE: ${file} exists at base ${base}; base bytes kept${differs ? ', frozen bytes differ' : ''}`);
+				if (differs && mode !== '--verify') {
+					console.error(`generate-checkpoint-artifacts: ${id} uses the base bytes of ${file}, not the frozen ones`);
+				}
 			}
 		}
 		driver.push(runScript + ' run --trace-dir "$trace_dir" ' + flags.map(quote).join(' ') + ' -- bash -c ' + quote(argv));
@@ -703,7 +679,7 @@ try {
 	if (mode === '--verify') {
 		for (const [file, content] of generated) {
 			if (!regular(file) || readFileSync(file, 'utf8').replaceAll('\r\n', '\n') !== content.replaceAll('\r\n', '\n')) {
-				throw new Error(`stale generated checkpoint artifact: ${file}`);
+				throw new Error(`stale generated checkpoint artifact: ${file}${staleHint}`);
 			}
 		}
 	} else {
@@ -717,6 +693,7 @@ try {
 		}
 		const actual = regular(target) ? manifestHash(readFileSync(target)) : '';
 		if (actual !== original) throw new Error('checkpoint manifest changed during generation');
+		if (!readCopies().equals(copiesBytes)) throw new Error('checkpoint.copies changed during generation');
 		for (const [file, temp] of staged) renameSync(temp, file);
 		// Publish authority last. A failure before this rename leaves the original
 		// manifest available, so retry can regenerate the derived artifacts.

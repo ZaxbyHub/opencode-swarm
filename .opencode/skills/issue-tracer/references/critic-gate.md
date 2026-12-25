@@ -36,7 +36,7 @@ Read these artifacts:
 
 Also inspect any files referenced in the plan. Do not trust summaries if the underlying code is available. Independently replay the frozen acceptance checks yourself (`repro-check.sh run` for each row) before returning a verdict - do not accept the table's pre-fix column on faith.
 
-When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'`; this verifies the local manifest/table/tree digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began.
+When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'`; this verifies the local manifest/table/tree/copies digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began, or one without `copies=` that skill 3.2.1 or later should have made.
 
 Check adequacy bar: a finding on a check's adequacy is BLOCKING only when the check gives a wrong verdict on the tree under review (base or head) or on a named control, or when a named single-edit mutant of the planned or shipped change survives it. Name the tree, control or mutant in the finding. A suite or input constructed only to evade the check is CARRY, discharged by the Phase 4.5 reviewer. Do not block on a residual the plan states; judge only whether that residual leaves an AC uncovered.
 
@@ -229,7 +229,7 @@ Find, with concrete evidence:
 - independently re-run every acceptance check with `repro-check.sh run` on both the pre-fix and current trees; when running as a pinned read-only reviewer, never execute reviewed code in the lane — request the `repro-check.sh run` execution from an authorized isolated executor and cite the runner receipt (per `../../swarm-pr-review/references/probe-provenance.md`), or report `BLOCKED` if no isolated runner or complete receipt exists
 - verify `repro-check.sh verify-checkpoint`, scan for tautological checks, and (at tier M/L, any risk trigger, or any NEW-SURFACE row) run the revert/mutation probe from `references/acceptance-checks.md` (via an authorized isolated executor when pinned read-only; `verify-checkpoint` only hashes the frozen checkpoint files and the tautology scan only reads check text, so neither executes reviewed code and both stay in-lane)
 
-When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'`; this verifies the local manifest/table/tree digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began.
+When a checkpoint anchor exists, independently compare the externally published receipt with `repro-check.sh verify-anchor --slug <slug> --receipt '<literal>'`; this verifies the local manifest/table/tree/copies digests only, while publication and its timing remain a human gate that the validator cannot observe. Do not accept a receipt regenerated after implementation began, or one without `copies=` that skill 3.2.1 or later should have made.
 
 Return exactly:
 
@@ -319,7 +319,7 @@ Check:
 - every acceptance criterion maps to concrete evidence
 - validation claims are backed by commands and output
 - no work was silently deferred, scoped out, or left unwired
-- if a checkpoint anchor exists, verify the externally published literal with `repro-check.sh verify-anchor` and record human confirmation that it was published before implementation (the local validator cannot verify publication or timing)
+- if a checkpoint anchor exists, verify the externally published literal with `repro-check.sh verify-anchor` and record human confirmation that it was published before implementation (the local validator cannot verify publication or timing); a new receipt without `copies=` is a finding
 
 Return exactly:
 

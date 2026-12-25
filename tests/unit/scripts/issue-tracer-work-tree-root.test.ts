@@ -155,22 +155,29 @@ interface RebindCase {
 	name: string;
 	hide?: (dir: string) => void;
 	change?: (dir: string) => void;
-	/** Whether a plain `git diff --quiet HEAD` misses the change on any Git. */
+	/** Whether a plain `git diff --quiet HEAD` misses the change on this Git. */
 	plainMisses?: boolean;
+}
+
+/** Git 2.46 and later trust the exit code of an external diff driver. */
+function trustsDriverExitCode(): boolean {
+	const found = /(\d+)\.(\d+)/.exec(git(SCRIPTS, '--version'));
+	if (!found) throw new Error('unreadable git version');
+	const [major, minor] = [Number(found[1]), Number(found[2])];
+	return major > 2 || (major === 2 && minor >= 46);
 }
 
 const rebindCases: RebindCase[] = [
 	{ name: 'diff.relative' },
 	{ name: 'a textconv driver', hide: textconv },
 	{
-		// Git 2.46 and later trust the exit code of the driver.
 		name: 'a trusted external diff driver',
 		hide: (dir) =>
 			config(dir, {
 				'diff.external': 'true',
 				'diff.trustExitCode': 'true',
 			}),
-		plainMisses: false,
+		plainMisses: trustsDriverExitCode(),
 	},
 	{
 		name: 'diff.ignoreSubmodules=all',

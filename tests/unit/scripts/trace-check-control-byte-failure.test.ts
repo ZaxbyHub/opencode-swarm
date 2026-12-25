@@ -89,7 +89,8 @@ function check(work: string, args: string[], failOn?: string) {
 		'#!/usr/bin/env bash',
 		'if [ "$*" = "-c [[:cntrl:]]" ]; then',
 		'  here=${0%/*}',
-		'  /usr/bin/cat > "$here/in"',
+		'  cat > "$here/in"',
+		'  cat "$here/in" >> "$here/seen"',
 		'  if /usr/bin/grep -qF -- "$CB_TOKEN" "$here/in"; then exit 2; fi',
 		'  exec /usr/bin/grep "$@" < "$here/in"',
 		'fi',
@@ -103,11 +104,16 @@ function check(work: string, args: string[], failOn?: string) {
 		'command -v cygpath >/dev/null && d="$(cygpath -u "$d")"',
 		'export PATH="$d:/usr/bin:/bin:$PATH"; exec bash "$@"',
 	].join('; ');
-	return run(
+	const result = run(
 		[resolveBash(), '-c', launch, 'bash', dir, SCRIPT, ...args],
 		work,
 		{ ...process.env, CB_TOKEN: failOn ?? '' },
 	);
+	const seen = path.join(dir, 'seen');
+	return {
+		...result,
+		seen: fs.existsSync(seen) ? fs.readFileSync(seen, 'utf8') : '',
+	};
 }
 
 const rebind = (reason: string) => [
@@ -153,6 +159,9 @@ describe('a failing control-byte grep', () => {
 
 		expect(result.code).toBe(0);
 		expect(result.out).toContain(`rebind(${TOKEN} drift)`);
+		expect(result.seen, 'the stand-in never read the reason').toContain(
+			`${TOKEN} drift`,
+		);
 	}, 60_000);
 
 	test('refuses the trace directory', () => {

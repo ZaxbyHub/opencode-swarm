@@ -85,13 +85,18 @@ function toNativePath(shellPath: string): string {
 	return p.stdout.toString().trim();
 }
 
+/** True once the file holds a whole line: it exists before it has content. */
+function hasLine(file: string): boolean {
+	return fs.existsSync(file) && fs.readFileSync(file, 'utf8').endsWith('\n');
+}
+
 function waitForFile(file: string, deadlineMs: number): boolean {
 	const deadline = performance.now() + deadlineMs;
 	while (performance.now() < deadline) {
-		if (fs.existsSync(file)) return true;
+		if (hasLine(file)) return true;
 		Bun.sleepSync(50);
 	}
-	return fs.existsSync(file);
+	return hasLine(file);
 }
 
 /** A throwaway repository with one base commit, and a scratch TMPDIR. */
@@ -152,75 +157,89 @@ describe('repro-check.sh run interrupt handling (AC4)', () => {
 				stdin: 'ignore',
 				stdout: 'pipe',
 				stderr: 'pipe',
+				timeout: 30_000,
+				killSignal: 'SIGKILL',
 			});
 
-			// The check command runs inside the disposable worktree, so its
-			// marker proves the worktree existed before the signal is sent.
-			if (!waitForFile(marker, 15_000)) {
-				proc.kill();
-				const failed = await new Response(proc.stderr).text();
-				throw new Error(
-					`the check command never started inside the disposable worktree: ${failed}`,
+			try {
+				// The check command runs inside the disposable worktree, so its
+				// marker proves the worktree existed before the signal is sent.
+				if (!waitForFile(marker, 15_000)) {
+					proc.kill();
+					const failed = await new Response(proc.stderr).text();
+					throw new Error(
+						`the check command never started inside the disposable worktree: ${failed}`,
+					);
+				}
+				const worktree = fs.readFileSync(marker, 'utf8').trim();
+				expect(worktree, 'fixture: the check ran in the worktree').toContain(
+					'issue-tracer-repro.',
 				);
+
+				const killer = Bun.spawnSync({
+					cmd: [bash, '-c', KILLER, 'p4156-ac4-kill', signal, pidFile],
+					cwd: repo,
+					env: process.env,
+					stdin: 'ignore',
+					stdout: 'pipe',
+					stderr: 'pipe',
+					timeout: 20_000,
+				});
+				expect(killer.exitCode, 'fixture: the signal was not delivered').toBe(
+					0,
+				);
+
+				const exitCode = await proc.exited;
+				// Death by the delivered signal is the defect asserted below; any
+				// other kill is a broken run.
+				if (proc.exitCode === null && proc.signalCode !== `SIG${signal}`)
+					throw new Error(`the run was killed by ${proc.signalCode}`);
+				const stdout = await new Response(proc.stdout).text();
+				const stderr = await new Response(proc.stderr).text();
+
+				expect(
+					stdout,
+					'AC4-CONTRACT: the run printed no INTERRUPTED',
+				).not.toMatch(/INTERRUPTED/i);
+				// The disposable worktree is gone.
+				expect(
+					fs.existsSync(toNativePath(worktree)),
+					'AC4-CONTRACT: the worktree was left behind',
+				).toBe(false);
+				expect(
+					fs
+						.readdirSync(scratch)
+						.filter((entry) => entry.startsWith('issue-tracer-repro.')),
+					'AC4-CONTRACT: the worktree was left behind',
+				).toHaveLength(0);
+				expect(
+					git(repo, 'worktree', 'list')
+						.split('\n')
+						.filter((line) => line.includes('issue-tracer-repro.')),
+					'AC4-CONTRACT: the worktree was left behind',
+				).toHaveLength(0);
+				// The interrupted run must end as interrupted and must not continue
+				// into the result report.
+				expect(
+					{
+						exitedNonZero: exitCode !== 0,
+						interruptedOnStderr: stderr.includes(`INTERRUPTED (${signal})`),
+						baseReportOnStdout: stdout.includes('base C1:'),
+					},
+					'AC4-DEFECT: the interrupted run did not end as interrupted',
+				).toEqual({
+					exitedNonZero: true,
+					interruptedOnStderr: true,
+					baseReportOnStdout: false,
+				});
+			} finally {
+				proc.kill();
 			}
-			const worktree = fs.readFileSync(marker, 'utf8').trim();
-			expect(worktree, 'fixture: the check ran in the worktree').toContain(
-				'issue-tracer-repro.',
-			);
-
-			const killer = Bun.spawnSync({
-				cmd: [bash, '-c', KILLER, 'p4156-ac4-kill', signal, pidFile],
-				cwd: repo,
-				env: process.env,
-				stdin: 'ignore',
-				stdout: 'pipe',
-				stderr: 'pipe',
-				timeout: 20_000,
-			});
-			expect(killer.exitCode, 'fixture: the signal was not delivered').toBe(0);
-
-			const exitCode = await proc.exited;
-			const stdout = await new Response(proc.stdout).text();
-			const stderr = await new Response(proc.stderr).text();
-
-			expect(
-				stdout,
-				'AC4-CONTRACT: the run printed no INTERRUPTED',
-			).not.toMatch(/INTERRUPTED/i);
-			// The disposable worktree is gone.
-			expect(
-				fs.existsSync(toNativePath(worktree)),
-				'AC4-CONTRACT: the worktree was left behind',
-			).toBe(false);
-			expect(
-				fs
-					.readdirSync(scratch)
-					.filter((entry) => entry.startsWith('issue-tracer-repro.')),
-				'AC4-CONTRACT: the worktree was left behind',
-			).toHaveLength(0);
-			expect(
-				git(repo, 'worktree', 'list')
-					.split('\n')
-					.filter((line) => line.includes('issue-tracer-repro.')),
-				'AC4-CONTRACT: the worktree was left behind',
-			).toHaveLength(0);
-			// The interrupted run must end as interrupted and must not continue
-			// into the result report.
-			expect(
-				{
-					exitedNonZero: exitCode !== 0,
-					interruptedOnStderr: /INTERRUPTED/i.test(stderr),
-					baseReportOnStdout: stdout.includes('base C1:'),
-				},
-				'AC4-DEFECT: the interrupted run did not end as interrupted',
-			).toEqual({
-				exitedNonZero: true,
-				interruptedOnStderr: true,
-				baseReportOnStdout: false,
-			});
 		}, 45_000);
 	}
+});
 
+describe('repro-check.sh checkpoint control-byte check (AC4)', () => {
 	// --- C4 (CHECK_WRONG): `has_bad_control` must propagate a real grep
 	// failure (exit >= 2) instead of `|| true`-swallowing it and reading it
 	// as "no control bytes". RED at base, GREEN after the fix. The scenario
@@ -286,7 +305,7 @@ describe('repro-check.sh run interrupt handling (AC4)', () => {
 				cmd = [
 					bash,
 					'-c',
-					'export PATH="$1:$PATH"; shift; exec "$@"',
+					'export PATH="$1:$PATH"; shift; exec bash "$@"',
 					'p4156-c4-shim',
 					toShellPath(shimDir),
 					script,
@@ -304,6 +323,7 @@ describe('repro-check.sh run interrupt handling (AC4)', () => {
 				stderr: 'pipe',
 				timeout: 20_000,
 			});
+			if (p.exitCode === null) throw new Error(`checkpoint ${slug} was killed`);
 			return {
 				code: p.exitCode,
 				out: p.stdout.toString(),

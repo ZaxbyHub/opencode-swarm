@@ -13,15 +13,25 @@ const sha = /^[0-9a-f]{40}$/;
 
 function replaceLine(content, key, before, after, file, heading) {
 	const lines = content.split(/\r?\n/);
+	let live = lines;
 	let start = 0;
 	let end = lines.length;
 	if (heading) {
-		start = lines.indexOf(heading);
+		// Fence rule of artifact_identity.
+		let fence = '';
+		live = lines.map((line) => {
+			const [, run = '', rest] = /^[ \t\v\f\r]*(```+|~~~+)([\s\S]*)$/.exec(line) ?? [];
+			if (!fence) return (fence = run) ? '' : line;
+			if (run.startsWith(fence) && !/[^ \t\v\f\r]/.test(rest)) fence = '';
+			return '';
+		});
+		start = live.indexOf(heading);
 		if (start < 0) throw new Error(`${file}: missing ${heading}`);
-		end = lines.findIndex((line, index) => index > start && line.startsWith('## '));
+		if (live.lastIndexOf(heading) !== start) throw new Error(`${file}: more than one ${heading}`);
+		end = live.findIndex((line, index) => index > start && line.startsWith('## '));
 		if (end < 0) end = lines.length;
 	}
-	const matching = lines.map((line, index) => index >= start && index < end && line.startsWith(key) ? index : -1).filter((index) => index >= 0);
+	const matching = live.map((line, index) => index >= start && index < end && line.startsWith(key) ? index : -1).filter((index) => index >= 0);
 	if (matching.length !== 1 || ![key + before, key + after].includes(lines[matching[0]])) {
 		throw new Error(`${file}: inconsistent ${key.trim()}`);
 	}

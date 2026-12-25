@@ -38,8 +38,9 @@ Field semantics (measured 2026-11-08 over an 11-lane review):
   and the row is excluded from pooled totals; output reports
   `cost rows excluded: <n>`. When only excluded rows have findings, it prints
   `per-finding cost: n/a (every actionable finding is in a row with unknown cost)`.
-  When rows are excluded and no pooled row has requests, it says that every row
-  with requests has unknown cost. A malformed row refusal names both the data-row
+  When rows are excluded, no pooled row has requests and a zero-request row has
+  findings, it says
+  that every row with requests has unknown cost. A malformed row refusal names both the data-row
   number and input-file line (`at input line <n>`).
 
 ## Export + render
@@ -57,7 +58,8 @@ bash .opencode/skills/swarm-pr-review/scripts/cost-yield-ledger.sh <lanes.tsv> \
 Persist the rendered ledger in the review run artifacts (`<run-dir>/` — under Profile A
 `.swarm/pr-review/<run_id>/`; under Profiles B/C the session/task workspace's
 `pr-review/<run_id>/` directory, never `.swarm/`)
-and state the paired `per-finding cost:` aggregate in the synthesis — cost and
+and state the paired `per-finding cost:` aggregate, with any
+`cost rows excluded:` line, in the synthesis — cost and
 yield are paired per row by design, so neither column can be read alone (the
 two highest-cost lanes of the measured example produced the deepest findings).
 

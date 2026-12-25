@@ -53,6 +53,7 @@ function gitRaw(cwd: string, ...args: string[]) {
 		stderr: 'pipe',
 		timeout: 20_000,
 	});
+	if (p.exitCode === null) throw new Error(`git ${args.join(' ')} was killed`);
 	return {
 		code: p.exitCode,
 		out: p.stdout.toString(),
@@ -115,8 +116,6 @@ function toShellPath(native: string): string {
  * (exit 2 with no output, before the real awk ever sees the diff).
  */
 function writeAwkShim(dir: string): void {
-	const realAwk = (Bun.which('awk') ?? '').replaceAll('\\', '/');
-	if (!realAwk) throw new Error('awk is required for the AC14 stand-in');
 	const lines = [
 		'#!/usr/bin/env bash',
 		'# A stand-in for awk: the filter stage can be made to fail.',
@@ -127,7 +126,7 @@ function writeAwkShim(dir: string): void {
 		'  echo "scan fixture: awk filter stage failed" >&2',
 		'  exit 2',
 		'fi',
-		`exec "${realAwk}" "$@"`,
+		'exec /usr/bin/awk "$@"',
 		'',
 	];
 	const file = path.join(dir, 'awk');
@@ -160,6 +159,7 @@ function runStandInProbe(
 		stderr: 'pipe',
 		timeout: 20_000,
 	});
+	if (p.exitCode === null) throw new Error('the awk probe was killed');
 	return { code: p.exitCode, out: p.stdout.toString().trim() };
 }
 
@@ -182,6 +182,7 @@ function scan(
 		stderr: 'pipe',
 		timeout: 30_000,
 	});
+	if (p.exitCode === null) throw new Error('the scan was killed');
 	const out = p.stdout.toString();
 	const err = p.stderr.toString();
 	return { code: p.exitCode, out, err, all: `${out}\n${err}` };
@@ -209,7 +210,7 @@ function scanWithAwkShim(
 		[
 			resolveBash(),
 			'-c',
-			'export PATH="$1:/usr/bin:/bin:$PATH"; shift; exec /usr/bin/bash "$@"',
+			'export PATH="$1:/usr/bin:/bin:$PATH"; shift; exec bash "$@"',
 			'bash',
 			toShellPath(shimDir),
 			toShellPath(SCRIPT),
