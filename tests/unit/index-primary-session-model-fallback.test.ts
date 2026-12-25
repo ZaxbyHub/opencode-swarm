@@ -233,6 +233,40 @@ describe('primary-session model fallback (#2989)', () => {
 		expect(String(payload.reason)).toMatch(/quota/i);
 	}, 60000);
 
+	for (const [name, message, reason] of [
+		[
+			'AI.Error.RateLimit',
+			'You have used up your daily free allocation of 10,000 neurons.',
+			'quota',
+		],
+		[
+			'AiError',
+			'Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+			'unavailable',
+		],
+	] as const) {
+		test(`Cloudflare session.error advances the primary chain with reason ${reason}`, async () => {
+			const events: unknown[] = [];
+			const listener: TelemetryListener = (event, payload) => {
+				if (event === 'model_fallback') events.push(payload);
+			};
+			addTelemetryListener(listener);
+			try {
+				const plugin = await bootPlugin();
+				await chat(plugin, SESSION);
+				await emitError(plugin, SESSION, { name, data: { message } });
+				const output = await chat(plugin, SESSION);
+				expect(output.message.model).toEqual({
+					providerID: 'prov',
+					modelID: 'fb1',
+				});
+				expect(events).toEqual([expect.objectContaining({ reason })]);
+			} finally {
+				removeTelemetryListener(listener);
+			}
+		}, 60000);
+	}
+
 	test('a 401 authentication failure never advances', async () => {
 		const plugin = await bootPlugin();
 		await chat(plugin, SESSION);

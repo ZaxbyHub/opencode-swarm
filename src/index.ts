@@ -388,8 +388,8 @@ import {
 } from './utils/gitignore-warning';
 import { resolveProjectRootDecision } from './utils/project-boundary';
 import {
-	isQuotaError,
 	isStickyModelError,
+	providerFallbackReason,
 } from './utils/provider-error-classification.js';
 import { withTimeout, withTimeoutSignal } from './utils/timeout';
 import { truncateToolOutput } from './utils/tool-output';
@@ -4454,7 +4454,9 @@ async function initializeOpenCodeSwarm(
 							primaryModel: routeModel.primaryModel,
 							fallbackModels: routeModel.fallbackModels,
 						});
-						const reason = isQuotaError(errorSignal) ? 'quota' : 'transient';
+						const reason = providerFallbackReason(errorSignal);
+						const reasonLabel =
+							reason === 'unavailable' ? 'model-unavailable' : reason;
 						telemetry.modelFallback(
 							childSessionID,
 							routeModel.role,
@@ -4467,7 +4469,7 @@ async function initializeOpenCodeSwarm(
 							if (advanced.exhausted) {
 								pushAdvisory(
 									session,
-									`MODEL FALLBACK: [primary-model-fallback-exhausted:${routeModel.role}] all configured fallback models for ${routeModel.role} failed after a provider ${reason} error; staying on the session's selected model.`,
+									`MODEL FALLBACK: [primary-model-fallback-exhausted:${routeModel.role}] all configured fallback models for ${routeModel.role} failed after a provider ${reasonLabel} error; staying on the session's selected model.`,
 									{
 										dedupeKey: `[primary-model-fallback-exhausted:${routeModel.role}]`,
 									},
@@ -4493,7 +4495,7 @@ async function initializeOpenCodeSwarm(
 								if (!noRouteSurface || v2ApplyLands) {
 									pushAdvisory(
 										session,
-										`MODEL FALLBACK: [primary-model-fallback:${routeModel.role}] switching ${routeModel.role} from configured primary ${routeModel.primaryModel ?? 'unknown'} to ${advanced.modelString} after a provider ${reason} error; the next message uses the fallback.`,
+										`MODEL FALLBACK: [primary-model-fallback:${routeModel.role}] switching ${routeModel.role} from configured primary ${routeModel.primaryModel ?? 'unknown'} to ${advanced.modelString} after a provider ${reasonLabel} error; the next message uses the fallback.`,
 										{
 											dedupeKey: `[primary-model-fallback:${routeModel.role}]`,
 										},
