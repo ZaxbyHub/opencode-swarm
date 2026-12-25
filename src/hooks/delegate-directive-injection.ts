@@ -41,6 +41,7 @@ import {
 	injectForDelegate,
 	isDelegatedAgent,
 	parseDelegateDirectiveBlock,
+	trackInjectionWrite,
 } from './knowledge-injector.js';
 import type { KnowledgeConfig } from './knowledge-types.js';
 import { readPhaseDirectivesToVerify } from './phase-directives.js';
@@ -58,7 +59,7 @@ import { resolveTaskId } from './task-id-resolver.js';
  * called for skip branches that fire per-delegation (i.e. after the
  * `isTaskTool` gate passes) — `knowledge_disabled` and `not_task_tool` fire on
  * every non-Task tool call and stay log-only to avoid an event flood.
- * Fire-and-forget + fail-open: telemetry must never break delegation.
+ * Tracked, not awaited, and fail-open: telemetry must never break delegation.
  */
 function recordDelegateInjectionSkip(
 	directory: string,
@@ -69,15 +70,16 @@ function recordDelegateInjectionSkip(
 		detail?: Record<string, unknown>;
 	},
 ): void {
-	recordKnowledgeEvent(directory, {
-		type: 'injection_skip',
-		reason,
-		agent: options?.agent,
-		session_id: options?.sessionId,
-		detail: options?.detail,
-	}).catch(() => {
-		// swallow — diagnostic telemetry must never propagate
-	});
+	trackInjectionWrite(
+		directory,
+		recordKnowledgeEvent(directory, {
+			type: 'injection_skip',
+			reason,
+			agent: options?.agent,
+			session_id: options?.sessionId,
+			detail: options?.detail,
+		}),
+	);
 }
 
 /**

@@ -7,6 +7,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as path from 'node:path';
 import {
 	buildDirectiveComplianceBlock,
 	DIRECTIVE_COMPLIANCE_DEFAULT_CHAR_BUDGET,
@@ -93,6 +94,49 @@ import {
  */
 const INJECTION_SENTINEL = `${String.fromCharCode(0x200c)}[[KNOWLEDGE-INJECTED]]`;
 const defaultSearchKnowledge = searchKnowledge;
+
+/** Guards against writes that never settle; an evicted one still runs. */
+const MAX_PENDING_INJECTION_WRITES = 512;
+const pendingInjectionWrites = new Set<{ root: string; done: Promise<void> }>();
+
+/**
+ * Run bookkeeping that must neither delay nor fail an injection, but whose
+ * result later phases read. Awaiting it in the hook would add the wait for the
+ * contended `.swarm` lock to every injection, so it is tracked instead and
+ * {@link drainKnowledgeInjectionWrites} waits for it.
+ */
+export function trackInjectionWrite(
+	directory: string,
+	write: Promise<unknown>,
+): void {
+	const settle = () => {
+		pendingInjectionWrites.delete(entry);
+	};
+	const entry = {
+		root: path.resolve(directory),
+		done: write.then(settle, settle),
+	};
+	pendingInjectionWrites.add(entry);
+	if (pendingInjectionWrites.size > MAX_PENDING_INJECTION_WRITES) {
+		const [oldest] = pendingInjectionWrites;
+		pendingInjectionWrites.delete(oldest);
+	}
+}
+
+/**
+ * Resolve once no injection bookkeeping is running for `directory`. Never
+ * rejects. Has no deadline of its own: a teardown caller must bound it.
+ */
+export async function drainKnowledgeInjectionWrites(
+	directory: string,
+): Promise<void> {
+	const root = path.resolve(directory);
+	for (;;) {
+		const running = [...pendingInjectionWrites].filter((w) => w.root === root);
+		if (running.length === 0) return;
+		await Promise.all(running.map((w) => w.done));
+	}
+}
 
 /**
  * Key-sorted canonical JSON (mirrors the stableStringify pattern in
@@ -268,8 +312,9 @@ function recordInjectionSkip(
 		context.store_available = detail.storeAvailable;
 	if (detail?.missing !== undefined && detail.missing.length > 0)
 		context.missing = detail.missing;
-	_internals
-		.recordKnowledgeEvent(directory, {
+	trackInjectionWrite(
+		directory,
+		_internals.recordKnowledgeEvent(directory, {
 			type: 'injection_skip',
 			reason,
 			agent: detail?.agent,
@@ -279,10 +324,8 @@ function recordInjectionSkip(
 				...detail?.extra,
 				...(Object.keys(context).length > 0 ? { context } : {}),
 			},
-		})
-		.catch(() => {
-			// swallow — diagnostic telemetry must never propagate
-		});
+		}),
+	);
 }
 
 /**
@@ -780,16 +823,18 @@ export async function injectForDelegate(
 			// title, which updateRetrievalOutcome never matched.
 			if (params.phase) {
 				const shownIds = capped.map((e) => e.id);
-				_internals
-					.recordLessonsShown(directory, shownIds, params.phase)
-					.catch(() => {});
-				_internals
-					.recordKnowledgeShown(directory, shownIds, {
+				trackInjectionWrite(
+					directory,
+					_internals.recordLessonsShown(directory, shownIds, params.phase),
+				);
+				trackInjectionWrite(
+					directory,
+					_internals.recordKnowledgeShown(directory, shownIds, {
 						phase: params.phase,
 						targetAgent: agent,
 						sessionId,
-					})
-					.catch(() => {});
+					}),
+				);
 				const phaseNum = phaseNumberOf(params.phase);
 				if (phaseNum !== undefined) {
 					// Resolve projectName for the confirmation record. The canonical
@@ -797,9 +842,15 @@ export async function injectForDelegate(
 					// from the same plan here to avoid widening the param interface.
 					const plan = await loadPlan(directory).catch(() => null);
 					const projectName = plan?.title ?? 'unknown';
-					_internals
-						.confirmEntriesPhase(directory, shownIds, phaseNum, projectName)
-						.catch(() => {});
+					trackInjectionWrite(
+						directory,
+						_internals.confirmEntriesPhase(
+							directory,
+							shownIds,
+							phaseNum,
+							projectName,
+						),
+					);
 				}
 			}
 		}
@@ -1868,7 +1919,7 @@ export function createKnowledgeInjectorHook(
 			}
 
 			// v2: Audit "shown" outcome for each entry that was actually included.
-			// This is fire-and-forget; failures must never propagate.
+			// Tracked, not awaited; failures must never propagate.
 			if (cachedShownIds.length > 0) {
 				const phaseLabel = `Phase ${currentPhase}`;
 				const scoreById = new Map(
@@ -1894,44 +1945,41 @@ export function createKnowledgeInjectorHook(
 					ranks,
 					scores,
 				});
-				_internals
-					.recordKnowledgeShown(directory, cachedShownIds, {
+				trackInjectionWrite(
+					directory,
+					_internals.recordKnowledgeShown(directory, cachedShownIds, {
 						phase: phaseLabel,
 						tool: retrievalCtx.currentTool,
 						action: retrievalCtx.currentAction,
 						targetAgent: retrievalCtx.targetAgent,
 						taskId: retrievalCtx.taskId,
-					})
-					.catch(() => {
-						// swallow — non-critical telemetry
-					});
+					}),
+				);
 				// (#1768 Change 3b) Record the FINAL rendered set under the
 				// canonical `Phase N` key so updateRetrievalOutcome attributes
 				// the phase outcome to exactly these entries (not the widened
 				// pre-rerank pool the old readMergedKnowledge side effect recorded).
 				// Union-merge inside recordLessonsShown makes this safe alongside
 				// concurrent delegate writes.
-				_internals
-					.recordLessonsShown(directory, cachedShownIds, phaseLabel)
-					.catch(() => {
-						// swallow — non-critical attribution telemetry
-					});
+				trackInjectionWrite(
+					directory,
+					_internals.recordLessonsShown(directory, cachedShownIds, phaseLabel),
+				);
 				// (#1768 Change 4) Retrieval is a phase-confirmation signal:
 				// surfacing an entry in phase N counts as a confirmation, so
 				// multi-phase confirmation can accumulate from normal loop
 				// activity (previously only near-duplicate re-add confirmed).
 				// Batched + fail-open; reuses reinforceSwarmKnowledgeEntry so
 				// confidence stays consistent with confirmed_by.
-				_internals
-					.confirmEntriesPhase(
+				trackInjectionWrite(
+					directory,
+					_internals.confirmEntriesPhase(
 						directory,
 						cachedShownIds,
 						currentPhase,
 						projectName,
-					)
-					.catch(() => {
-						// swallow — best-effort confirmation telemetry
-					});
+					),
+				);
 			}
 		},
 	);

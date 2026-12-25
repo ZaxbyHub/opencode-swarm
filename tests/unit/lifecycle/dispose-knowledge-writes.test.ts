@@ -1,0 +1,116 @@
+/** dispose() must not strand the knowledge bookkeeping of the last chat turn. */
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { failScheduledBundledSkillsSync } from '../../../src/config/bundled-skills';
+import {
+	drainKnowledgeInjectionWrites,
+	_internals as injectorInternals,
+} from '../../../src/hooks/knowledge-injector';
+import { overrideIndexInternalsForTest } from '../../../src/index';
+import { resetSwarmState } from '../../../src/state';
+import { createIsolatedTestEnv } from '../../helpers/isolated-test-env';
+import {
+	bootSwarmPluginHost,
+	createPluginHostProject,
+} from '../../helpers/plugin-host';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
+
+const SESSION = 'dispose-knowledge-writes';
+const LESSON_ID = 'a1b2c3d4-e2e5-4184-9abc-def012345678';
+const realRecordLessonsShown = injectorInternals.recordLessonsShown;
+
+let directory: string;
+let cleanupEnv: () => void;
+let restoreIndex: () => void;
+let openGate: () => void;
+
+beforeEach(() => {
+	cleanupEnv = createIsolatedTestEnv().cleanup;
+	resetSwarmState();
+	restoreIndex = overrideIndexInternalsForTest({
+		schedulePostResolutionTasks: () => {},
+	});
+	directory = createPluginHostProject('dispose-knowledge-');
+	const gate = new Promise<void>((resolve) => {
+		openGate = resolve;
+	});
+	injectorInternals.recordLessonsShown = async (...args) => {
+		await gate;
+		await realRecordLessonsShown(...args);
+	};
+});
+
+afterEach(async () => {
+	openGate();
+	await drainKnowledgeInjectionWrites(directory);
+	injectorInternals.recordLessonsShown = realRecordLessonsShown;
+	restoreIndex();
+	resetSwarmState();
+	safeRmRecursive(directory);
+	cleanupEnv();
+});
+
+test('dispose waits for the bookkeeping that the registered chat hook started', async () => {
+	const host = await bootSwarmPluginHost(directory, {
+		quiet: true,
+		knowledge: { enabled: true, hive_enabled: false },
+	});
+	// The suppressed queue never runs the skill sync; without this the first
+	// chat transform waits 15 s for it.
+	failScheduledBundledSkillsSync(directory);
+	writeFileSync(
+		path.join(directory, '.swarm', 'knowledge.jsonl'),
+		`${JSON.stringify({
+			id: LESSON_ID,
+			tier: 'swarm',
+			lesson: 'Always run tests before merging',
+			category: 'process',
+			tags: ['test'],
+			scope: 'global',
+			confidence: 0.9,
+			status: 'established',
+			confirmed_by: [],
+			retrieval_outcomes: {
+				applied_count: 0,
+				succeeded_after_count: 0,
+				failed_after_count: 0,
+			},
+			schema_version: 2,
+			created_at: '2026-01-01T00:00:00.000Z',
+			updated_at: '2026-01-01T00:00:00.000Z',
+		})}\n`,
+	);
+	await host.hooks['chat.message'](
+		{ sessionID: SESSION, agent: 'architect' },
+		{ message: { role: 'user' }, parts: [] },
+	);
+	await host.hooks['experimental.chat.messages.transform'](
+		{},
+		{
+			messages: [
+				{
+					info: {
+						id: 'm1',
+						role: 'user',
+						agent: 'architect',
+						sessionID: SESSION,
+					},
+					parts: [{ type: 'text', text: 'run the tests before merging' }],
+				},
+			],
+		},
+	);
+	const shown = path.join(directory, '.swarm', '.knowledge-shown.json');
+	// The hook chain returned while the write was held.
+	expect(existsSync(shown)).toBe(false);
+
+	const disposed = host.hooks.dispose();
+	openGate();
+	await disposed;
+
+	const recorded = existsSync(shown)
+		? Object.values(JSON.parse(readFileSync(shown, 'utf-8'))).flat()
+		: [];
+	expect(recorded).toEqual([LESSON_ID]);
+});

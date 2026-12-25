@@ -7,6 +7,7 @@ import type { KnowledgeEventInput } from '../../../src/hooks/knowledge-events';
 import {
 	_internals,
 	createKnowledgeInjectorHook,
+	drainKnowledgeInjectionWrites,
 } from '../../../src/hooks/knowledge-injector';
 import type { RankedEntry } from '../../../src/hooks/knowledge-reader';
 import { validateAndCommitTerminalBatch } from '../../../src/hooks/knowledge-receipt-ledger';
@@ -74,7 +75,9 @@ beforeEach(() => {
 	originalRecordShown = _internals.recordKnowledgeShown;
 });
 
-afterEach(() => {
+afterEach(async () => {
+	// The hook does not await its bookkeeping writes; they use this folder.
+	await drainKnowledgeInjectionWrites(tempDir);
 	_internals.searchKnowledge = originalSearch;
 	_internals.recordKnowledgeEvent = originalRecordEvent;
 	_internals.recordKnowledgeShown = originalRecordShown;
