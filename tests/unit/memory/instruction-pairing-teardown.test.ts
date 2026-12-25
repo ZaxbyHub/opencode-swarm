@@ -7,6 +7,7 @@ import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import {
 	_internals,
+	drainKnowledgeInjectionWrites,
 	trackInjectionWrite,
 } from '../../../src/hooks/knowledge-injector';
 import { runInstructionSelectionPairing } from '../../../src/memory/instruction-pairing';
@@ -128,6 +129,11 @@ describe('instruction pairing teardown', () => {
 			clearTimeout(guard);
 			release();
 			timers.mockRestore();
+			// The run did not wait here, so late writes can create a root again.
+			for (const root of roots) {
+				await drainKnowledgeInjectionWrites(root);
+				safeRmRecursive(root);
+			}
 		}
 	}, 30_000);
 });
