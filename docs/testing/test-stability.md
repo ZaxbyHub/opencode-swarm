@@ -226,10 +226,11 @@ Routing failures are `::warning::`-only and never fail the run. Local dry run
 
 When a merge-group CI run fails, `.github/workflows/flake-detection.yml`
 (`workflow_run` trigger) downloads every `flake-annotations-*` artifact
-ci.yml uploads — the per-shard unit annotations AND the coverage shards'
-`flake-annotations-coverage-shard-N` artifacts (the unit shards and the
-coverage shards both run a bounded retry, two
-retries / three attempts total, before treating a failure as real) —
+ci.yml uploads — one per unit cell (`flake-annotations-unit-<os>-shard-N`), one
+per coverage shard (`flake-annotations-coverage-shard-N`) and
+`flake-annotations-integration` (all three jobs run a bounded retry, two
+retries / three attempts total, before treating a failure as real; the
+integration file holds its retry-passes only) —
 concatenates them, and runs `scripts/ci/detect-and-quarantine-flakes.sh`.
 The script:
 
@@ -281,7 +282,11 @@ retry is logged in that job's own step output but is not auto-surfaced as a
 quarantine suggestion. This is a property of the trigger, not of any one job:
 it applies to the **unit shards' annotations exactly as much as the coverage
 shards'**. Detection only ever sees annotations from runs that failed for some
-reason; a run that self-heals everywhere is invisible to it.
+reason; a run that self-heals everywhere is invisible to it. Its
+`flake-annotations-*` artifacts still list each retry-pass, one file per cell.
+
+For the failure behind a coverage retry-pass, read `coverage-output.txt` in the
+coverage shard's artifact: it keeps the last 64 KiB of every failed attempt.
 
 ## Known limitations
 

@@ -63,8 +63,7 @@ rm -f coverage-value.txt
 # file (ci.yml's `flake_ann=` assignment and the `>> "$flake_ann"` appends in
 # the unit job) so the advisory flake-detection pipeline can see
 # coverage-job retries and hard failures too, not just unit shards. The
-# integration job is deliberately NOT cited here: it retries in-job but emits
-# its markers to the log only — it writes and uploads no annotation file.
+# integration job writes its own file, with its retry-passes only.
 # Written to a workspace-relative path so it survives past this script and is
 # uploaded by the coverage job `if: always()`.
 # In shard mode the filename carries the shard index: flake-detection.yml
@@ -203,6 +202,8 @@ cp gated-tests.txt ".swarm/coverage-gate/shard-${shard_index:-all}-expected-file
 # ceiling on the slowest shard; it fails either way, but now with an
 # annotation naming the file instead of a bare cancellation.
 coverage_file_timeout_s=300
+# How much output of each retried attempt goes to coverage-output.txt.
+failed_attempt_log_bytes=65536
 failed=0
 index=0
 while IFS= read -r test_file; do
@@ -277,6 +278,14 @@ while IFS= read -r test_file; do
 			break
 		fi
 		retry_num=$((retry_num + 1))
+		# The next attempt overwrites $tmpout. Keep the end of this one; the
+		# last attempt is appended in full after the loop. Best effort: lost
+		# evidence must not change the result.
+		{
+			echo "### ${test_file} (failed attempt ${retry_num}, exit ${exit_code})"
+			tail -c "$failed_attempt_log_bytes" "$tmpout"
+			echo
+		} >> coverage-output.txt || true
 		if [ "$exit_code" -ne 0 ]; then
 			echo "::warning file=${test_file}::Attempt ${retry_num} failed, retrying (${retry_num}/${max_retries}): ${test_file}"
 		else

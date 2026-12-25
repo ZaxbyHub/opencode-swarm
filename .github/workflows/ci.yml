@@ -939,6 +939,7 @@ jobs:
         shell: bash
         env:
           SHARD: ${{ matrix.shard }}
+          UNIT_OS: ${{ matrix.os }}
         run: |
           if [ -z "$SHARD" ]; then
             echo "::error::Unit test shard is empty; refusing to write unscoped validation reports"
@@ -961,8 +962,10 @@ jobs:
           # flake-annotations.txt captures retry-flake + hard-failure signals so
           # the downstream flake-detection workflow_run can suggest quarantines
           # (issue #1782). Written to a workspace-relative path (survives the
-          # tmpdir trap cleanup) and uploaded if-always below.
-          flake_ann="flake-annotations-unit-shard-$SHARD.txt"
+          # tmpdir trap cleanup) and uploaded if-always below. The name carries
+          # the OS: the detector merges all artifacts into one directory, where
+          # the three cells of a shard would overwrite each other.
+          flake_ann="flake-annotations-unit-$UNIT_OS-shard-$SHARD.txt"
           : > "$flake_ann"
           item_index=0
           while IFS= read -r f; do
@@ -1036,8 +1039,8 @@ jobs:
         if: always() && needs.detect-release.outputs.is-release != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: flake-annotations-unit-shard-${{ matrix.shard }}
-          path: flake-annotations-unit-shard-*.txt
+          name: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}
+          path: flake-annotations-unit-${{ matrix.os }}-shard-${{ matrix.shard }}.txt
           if-no-files-found: ignore
       - name: Upload repository validation reports
         if: always() && needs.detect-release.outputs.is-release != 'true'
@@ -1576,6 +1579,10 @@ jobs:
           # scripts/ci/quarantined-integration-tests.txt for the tracked list.
           grep -vE '^\s*#|^\s*$' scripts/ci/quarantined-integration-tests.txt | LC_ALL=C sort > "$tmpdir/int-quarantined.txt" || true
           LC_ALL=C comm -23 "$tmpdir/int-all-tests.txt" "$tmpdir/int-quarantined.txt" > "$tmpdir/int-gated-tests.txt"
+          # Retry-passes only, for the same readers as the unit and coverage
+          # files. A hard failure already fails this job and is in its log.
+          flake_ann="flake-annotations-integration.txt"
+          : > "$flake_ann"
           item_index=0
           while IFS= read -r f; do
             if [ ! -f "$f" ]; then
@@ -1602,6 +1609,7 @@ jobs:
               bun scripts/ci/repository-validation.ts --surface integration --report "$report_path" --timeout 120000 --kill-timeout 180000 --suite-timeout 900000 --max-output-bytes 65536 -- "$f" > "$tmp" 2>&1 || exit_code=$?
               if [ $exit_code -eq 0 ]; then
                 echo "::notice file=$f::Passed on retry $retry_num (flaky): $f"
+                echo "::notice file=$f::Passed on retry $retry_num (flaky): $f" >> "$flake_ann"
               fi
             done
             if [ $exit_code -ne 0 ]; then
@@ -1637,6 +1645,13 @@ jobs:
           name: repository-validation-integration
           path: .swarm/repository-validation/integration-*.json
           if-no-files-found: error
+      - name: Upload integration flake annotations
+        if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flake-annotations-integration
+          path: flake-annotations-integration.txt
+          if-no-files-found: ignore
 
   # Release-please PRs skip package-check (version bumps don't change the bundle).
   package-check:
