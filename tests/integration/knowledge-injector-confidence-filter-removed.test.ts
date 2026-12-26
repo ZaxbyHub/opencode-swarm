@@ -11,6 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { _internals as healthInternals } from '../../src/health/learning-health.js';
 import {
 	_internals,
 	createKnowledgeInjectorHook,
@@ -35,6 +36,8 @@ const realWrites = {
 	recordLessonsShown: _internals.recordLessonsShown,
 	confirmEntriesPhase: _internals.confirmEntriesPhase,
 };
+// The hook's model-limit lookup also starts a learning-health write.
+const realWriteArtifact = healthInternals.writeArtifact;
 const pendingWrites: Promise<unknown>[] = [];
 
 function tracked<A extends unknown[], R>(
@@ -149,11 +152,13 @@ describe('confidence filter removed (Task 6.1)', () => {
 		_internals.recordKnowledgeShown = tracked(realWrites.recordKnowledgeShown);
 		_internals.recordLessonsShown = tracked(realWrites.recordLessonsShown);
 		_internals.confirmEntriesPhase = tracked(realWrites.confirmEntriesPhase);
+		healthInternals.writeArtifact = tracked(realWriteArtifact);
 	});
 
 	afterEach(async () => {
 		await Promise.allSettled(pendingWrites.splice(0));
 		Object.assign(_internals, realWrites);
+		healthInternals.writeArtifact = realWriteArtifact;
 		swarmState.activeAgent.delete(SESSION_ID);
 		removeTreeWithRetry(dir);
 	});
