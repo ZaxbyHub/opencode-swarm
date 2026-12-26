@@ -166,7 +166,8 @@ function hasDirectiveComplianceBlock(text: string): boolean {
 /**
  * Prepend the per-delegate directive block to a Task delegation's prompt.
  * Returns the number of directives injected (0 when nothing was injected),
- * primarily for test assertions. Never throws.
+ * primarily for test assertions. Given a string `directory`, as the type
+ * requires, it never throws and the promise never rejects.
  */
 export function injectDelegateDirectivesBefore(
 	directory: string,
