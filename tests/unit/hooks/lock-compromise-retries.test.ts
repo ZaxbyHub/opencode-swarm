@@ -280,9 +280,11 @@ describe('verdict feedback after a lost lock', () => {
 		setVerdicts('applied', ENTRY.id, other.id);
 		await withLosableLocks(
 			async () => {
+				// phase_complete reports every run that has bumps to the agent, and
+				// this run is not complete.
 				expect(await applyKnowledgeVerdictFeedback(root)).toEqual({
 					processed: 0,
-					bumps: 1,
+					bumps: 0,
 				});
 			},
 			(target) => target === path.dirname(hive),
