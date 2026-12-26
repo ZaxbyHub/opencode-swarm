@@ -1,10 +1,4 @@
-import {
-	afterEach,
-	describe,
-	expect,
-	setDefaultTimeout,
-	test,
-} from 'bun:test';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { safeRmRecursive } from '../../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 import { runStepScript } from '../../../helpers/workflow-step';
