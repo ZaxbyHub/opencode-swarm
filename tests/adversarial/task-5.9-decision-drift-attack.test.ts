@@ -480,7 +480,7 @@ describe('ATTACK VECTOR 3: Malformed Evidence JSON', () => {
 		await chmod(evidenceDir, 0o000);
 		try {
 			const result = await analyzeDecisionDrift(tempDir);
-			expect(result).toBeDefined();
+			expect(result.hasDrift).toBe(true);
 		} finally {
 			// A folder left at mode 000 cannot be deleted by afterEach or by CI cleanup.
 			await chmod(evidenceDir, 0o755);
