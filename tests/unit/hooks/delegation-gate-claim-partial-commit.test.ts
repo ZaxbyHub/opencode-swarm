@@ -48,17 +48,6 @@ interface Fixture {
 function makeFixture(testId: string): Fixture {
 	resetSwarmState();
 	const directory = canonicalMkdtemp(`claim-partial-${testId}-`);
-	fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
-	git(directory, ['init']);
-	git(directory, ['config', 'user.email', 'tests@example.com']);
-	git(directory, ['config', 'user.name', 'Tests']);
-	fs.writeFileSync(path.join(directory, 'base.txt'), 'base\n');
-	git(directory, ['add', 'base.txt']);
-	git(directory, ['commit', '-m', 'test: seed repository']);
-	fs.appendFileSync(
-		path.join(directory, '.git', 'info', 'exclude'),
-		'\n.swarm/\n',
-	);
 	return {
 		directory,
 		hook: null as unknown as Fixture['hook'],
@@ -105,14 +94,41 @@ async function claimChild(
 	});
 }
 
-async function setup(testId: string): Promise<Fixture> {
+function seedRepository(directory: string, run: typeof git): void {
+	fs.mkdirSync(path.join(directory, '.swarm'), { recursive: true });
+	run(directory, ['init']);
+	run(directory, ['config', 'user.email', 'tests@example.com']);
+	run(directory, ['config', 'user.name', 'Tests']);
+	fs.writeFileSync(path.join(directory, 'base.txt'), 'base\n');
+	run(directory, ['add', 'base.txt']);
+	run(directory, ['commit', '-m', 'test: seed repository']);
+	fs.appendFileSync(
+		path.join(directory, '.git', 'info', 'exclude'),
+		'\n.swarm/\n',
+	);
+}
+
+/** A setup that throws never reaches the test's `finally`, so it cleans up here. */
+async function setup(testId: string, run = git): Promise<Fixture> {
 	const fixture = makeFixture(testId);
-	await writeApprovedPlan(fixture.directory, [
+	try {
+		seedRepository(fixture.directory, run);
+		await declareScopes(fixture.directory);
+	} catch (error) {
+		await fixture.cleanup();
+		throw error;
+	}
+	fixture.hook = createDelegationGateHook(config, fixture.directory);
+	return fixture;
+}
+
+async function declareScopes(directory: string): Promise<void> {
+	await writeApprovedPlan(directory, [
 		{ id: '1.1', files: ['src/feature.ts'] },
 		{ id: '1.2', files: ['src/other.ts'] },
 	]);
 	const parent = await import('../../../src/state').then((m) =>
-		m.ensureAgentSession('parent', 'architect', fixture.directory),
+		m.ensureAgentSession('parent', 'architect', directory),
 	);
 	parent.currentTaskId = '1.1';
 	parent.lastCoderDelegationTaskId = '1.1';
@@ -121,15 +137,13 @@ async function setup(testId: string): Promise<Fixture> {
 		['1.2', 'src/other.ts'],
 	] as const) {
 		const declared = await executeDeclareScope(
-			{ taskId, files: [file], working_directory: fixture.directory },
-			fixture.directory,
+			{ taskId, files: [file], working_directory: directory },
+			directory,
 			{ sessionID: 'parent', messageID: `m-${taskId}` },
 		);
 		if (!declared.success)
 			throw new Error(`declare-scope failed for ${taskId}`);
 	}
-	fixture.hook = createDelegationGateHook(config, fixture.directory);
-	return fixture;
 }
 
 /**
@@ -146,6 +160,18 @@ async function publishAmbiguous(
 }
 
 describe('#3403 claim partial-commit atomicity', () => {
+	test('a setup that fails removes its fixture folder', async () => {
+		let directory = '';
+		await expect(
+			setup('setup-fails', (dir) => {
+				directory = dir;
+				throw new Error('forced git failure');
+			}),
+		).rejects.toThrow('forced git failure');
+		expect(directory).toContain('claim-partial-setup-fails-');
+		expect(fs.existsSync(directory)).toBe(false);
+	});
+
 	test('a second claimant throws AND its lineage write is rolled back (no half-applied activation)', async () => {
 		const fixture = await setup('already-claimed');
 		try {
