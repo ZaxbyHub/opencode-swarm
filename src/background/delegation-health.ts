@@ -417,7 +417,10 @@ export function writeDelegationHealthArtifact(
 		checkpoint:
 			update.checkpoint === undefined ? base.checkpoint : update.checkpoint,
 		recovery: update.recovery === undefined ? base.recovery : update.recovery,
-		lastUncertainty: update.lastUncertainty ?? base.lastUncertainty,
+		lastUncertainty:
+			update.lastUncertainty === undefined
+				? base.lastUncertainty
+				: update.lastUncertainty,
 		lastCoordinationSkip:
 			update.lastCoordinationSkip === undefined
 				? (base.lastCoordinationSkip ?? null)

@@ -3487,9 +3487,9 @@ const MAX_DISCLOSED_LANE_IDS = 10;
  *
  * The sweep must never exceed what `isOpenPrWorkflowLane` counts as open —
  * settlement here is a decision about lanes this session observed as `pending`
- * or `running`, and the sweep is directory-wide with no session or mode filter,
- * so any wider set finalizes records the decision never reasoned about and
- * never discloses.
+ * or `running`. Both sweeps name their lanes by id, but a named lane can change
+ * its status before the sweep takes the lock, so any wider set finalizes records
+ * in a state the decision never reasoned about and never discloses.
  *
  * `ingestion_error` is specifically excluded: it is a **retryable** state
  * (`terminalDisposition` maps it to `retry_ingestion`; `isTerminal` excludes
@@ -4667,35 +4667,35 @@ export async function settlePresumedStalePrWorkflowLanes(
 	// readers and the delegation ledger agree with the decision already made
 	// above; reachability never depends on either write succeeding.
 	//
-	// Restricted to `pending`/`running` so the durable sweep cannot exceed what
-	// `isOpenPrWorkflowLane` counted as open. The sweep is directory-wide with no
-	// session filter, and its default scope also finalizes `ingestion_error` —
-	// which is retryable, is never counted open here, and whose flip to `stale`
-	// is irreversible at the ingestion claim gate.
+	// Issue #4204: the sweep names the lanes that this settlement DECIDED, and no
+	// others. Overdue lanes of other sessions, and a lane that crosses the horizon
+	// during the probe/abort awaits, stay for the maintenance or for their own
+	// settlement. The status filter still matters: a named lane that moved to
+	// `ingestion_error` meanwhile is retryable, and its flip to `stale` would be
+	// irreversible at the ingestion claim gate.
 	//
-	// Issue #2251 R1: the sweep filters on status and age ONLY. A probe-retained
-	// lane is `pending`/`running` and past the horizon by construction, so in a
-	// mixed batch this directory-wide sweep would durably flip the very lane the
-	// probe just spared — the spare would last exactly one call. Excluding them by
-	// `correlationId` extends the existing "cannot exceed what
-	// `isOpenPrWorkflowLane` counted as open" restriction to "cannot exceed what
-	// this settlement DECIDED". The seam + try/catch keep a sweep failure from
-	// affecting the decision already made above.
+	// The sweep has a time limit, and one session can have many lanes. A lane that
+	// it does not reach stays open in the store, as after a failed sweep, until the
+	// next settlement or maintenance. The seam + try/catch keep a sweep failure
+	// from affecting the decision already made above. The event below names at
+	// most MAX_DISCLOSED_LANE_IDS of the settled lanes.
+	//
+	// Issue #2251 R1: a probe-retained lane is past the horizon too and must not
+	// be flipped. It is never among the settled ids; the exclusion is a second
+	// guard for that.
 	//
 	// Issue #2506: the sweep runs at the EFFECTIVE horizon (identical to the
-	// constant whenever the watchdog is off), and a watchdog deadline lane is
-	// deliberately NOT excluded — its settlement IS the decision. Clock note:
-	// the classification above froze `now` once, while the sweep re-reads the
-	// clock under its own lock — a lane classified open can cross the horizon
-	// during the probe/abort awaits and be durably flipped here. That two-clock
-	// window is pre-existing substrate behavior; the watchdog's bounded awaits
-	// widen it by at most one probe/abort budget, never past it.
+	// constant whenever the watchdog is off). A watchdog deadline lane is named
+	// like every other settled lane — its settlement IS the decision.
 	try {
 		await _test_exports.sweepStaleDelegationsAsync(
 			directory,
 			horizon.horizonMs,
 			{
 				statuses: PR_WORKFLOW_SWEEPABLE_LANE_STATUSES,
+				includeCorrelationIds: new Set(
+					settled.map((record) => record.correlationId),
+				),
 				excludeCorrelationIds: new Set(
 					probeRetained.map((record) => record.correlationId),
 				),
@@ -7684,7 +7684,7 @@ export async function rollbackPrReviewValidationBatchIfUnlaunched(
  * Delegation statuses that prove a lane will produce nothing further.
  *
  * Enumerated here rather than reusing `isTerminal`
- * (`src/background/pending-delegations.ts:8692`) because that helper is private
+ * (`src/background/pending-delegations.ts:9232`) because that helper is private
  * to its module and because the two sets deliberately differ: `consumed` is a
  * *successfully ingested* terminal state, so treating it as a failure would let
  * a healthy lane be consolidated over. `pending` / `running` / `ingesting` /
