@@ -4,6 +4,7 @@ import {
 	deleteStoredInputArgs,
 	getStoredInputArgs,
 } from '../../src/hooks/guardrails.js';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	_test_exports,
 	activatePrWorkflow,
@@ -28,7 +29,8 @@ describe('PR workflow gate uses the real SDK output.args boundary', () => {
 		await activatePrWorkflow(directory, SESSION_ID, 'PR_REVIEW');
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		deleteStoredInputArgs('read-call');
 		deleteStoredInputArgs('mutation-call');
 		_test_exports.resetTrackedStateCache();

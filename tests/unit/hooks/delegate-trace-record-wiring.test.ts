@@ -19,7 +19,10 @@ import {
 	rememberInjectedTraceId,
 } from '../../../src/hooks/delegate-directive-injection.js';
 import { createDelegationGateHook } from '../../../src/hooks/delegation-gate';
-import { parseDelegateDirectiveTraceId } from '../../../src/hooks/knowledge-injector.js';
+import {
+	drainKnowledgeInjectionWrites,
+	parseDelegateDirectiveTraceId,
+} from '../../../src/hooks/knowledge-injector.js';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import { installKnowledgeReceiptAuthorityStub } from '../../helpers/knowledge-receipt-authority.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
@@ -110,6 +113,7 @@ describe('injector -> background record trace wiring', () => {
 				'trace-from-injector',
 			);
 		} finally {
+			await drainKnowledgeInjectionWrites(dir);
 			cleanup();
 		}
 	});
@@ -164,6 +168,7 @@ describe('injector -> background record trace wiring', () => {
 				'trace-from-injector',
 			);
 		} finally {
+			await drainKnowledgeInjectionWrites(dir);
 			cleanup();
 		}
 	});

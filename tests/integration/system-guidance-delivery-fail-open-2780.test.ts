@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	recordRealtimeLearningToolCall,
 	resetRealtimeLearningNudgeState,
@@ -169,6 +170,7 @@ describe('registered architect carrier delivery — fail-open regression (FB-003
 		resetRealtimeLearningNudgeState();
 		try {
 			await drainDeferredMaintenanceScan();
+			await drainKnowledgeInjectionWrites(tempDir);
 		} finally {
 			cancelDeferredMaintenanceScans(tempDir);
 			resetSwarmState();

@@ -25,6 +25,7 @@
  */
 
 import { afterAll, describe, expect, test } from 'bun:test';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import { registerV2SessionHooks } from '../../src/host/v2/hooks';
 import type { V2SessionPromptEvent } from '../../src/host/v2/types';
 import { getActiveWindow, resetSwarmState, swarmState } from '../../src/state';
@@ -54,7 +55,8 @@ const isolated = createIsolatedTestEnv();
 const directory = createPluginHostProject('native-agent-v2-prompt-');
 let booted: BootedPluginHost | undefined;
 
-afterAll(() => {
+afterAll(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	try {
 		resetSwarmState();
 	} catch {
