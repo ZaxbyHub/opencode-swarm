@@ -12,7 +12,8 @@
 - A `/swarm link` or `/swarm unlink` that has saved the knowledge file adds its counters to the counts that are in the counter file at that moment, so counts that a new owner of the lock saved before that moment are kept.
 - Two memory links or unlinks no longer share one staged copy of `memory.db`. Before, one of them could add no rows and report no error.
 - A memory link or unlink now stops with an error if the `memory.db` of the destination has no memory table yet, or if another process creates this file while Swarm waits to try a failed move again. The link or unlink can run again. Before, it could report success although it added no memories.
-- A memory link or unlink that stops after it has merged some files prints the ID collisions that it resolved in these files, because the next run does not report them again.
+- A memory link or unlink that stops after it has merged some files prints the ID collisions that it found in these files, because the next run does not report the resolved ones again. It prints at most five IDs of each kind per file and shortens long IDs.
+- A link or unlink now refreshes its lock every 2 seconds instead of every 15 seconds. If an ordinary write takes the lock over during a long merge, the link or unlink stops with `ECOMPROMISED` soon after the merge. Before, one that ran for 5 to 15 seconds reported success, and a knowledge row that the other process had written could be lost.
 - Verdict feedback of a phase is kept for the next phase if a lock was lost while the confidence values were being saved. If only the lock on the hive file was lost, the next phase applies the hive part and does not count the project part again.
 
 ## Migration
@@ -21,8 +22,9 @@ No action required.
 
 ## Known caveats
 
-- Swarm notices a lost lock only at the next refresh: after 2.5 seconds or more, depending on the store, and after 15 seconds for a link or unlink. A write in that window is not stopped. A lock that is released before that refresh gives no warning.
-- A link or unlink that runs for more than 5 seconds (10 seconds for the JSONL memory files) can lose its lock to an ordinary write to the same store, also without a suspend. If it saves its result before it notices the loss, the row that was written in between is lost. This is not new.
+- Swarm notices a lost lock only at the next refresh: after 2 seconds or more, depending on the store. The refresh is a timer, so during a long merge it runs only after the merge. A write in that window is not stopped. A lock that is released before that refresh gives no warning.
+- A link or unlink can still lose its lock to an ordinary write to the same store, also without a suspend. This happens if a long merge prevents the refresh for more than 5 seconds (10 seconds for the JSONL memory files). It can save its first files before it notices the loss, and a row that was written to one of these files in between is then lost. This is not new.
+- A long link or unlink beside a busy writer now stops with an error where it reported success before. Run it again, if possible while no other session writes to the store.
 - If a second holder in the same process takes a lock over and the first holder then releases it, the lock of the second holder is removed and Swarm does not report it. This is not new.
 - Optimizer, reflection and scope writes, appends to the JSONL memory files, and the trim of the retraction log report a lost lock but do not stop. Before such an append, Swarm removes an incomplete last line from the file; after a loss this can also remove a line that another process has just added. In the memory and proposal files the last row of an ID counts: such a late append hides a newer row that another process wrote for the same ID, and the next compaction deletes a hidden memory row.
 - Counts that another process saves while a link or unlink writes the counter file can still be lost after a lost lock. If that process merged the same source, the counts of this source are added twice.
@@ -32,6 +34,6 @@ No action required.
 - The trim of the project event log first saves the counts of the oldest events and then removes these events. If the lock is lost between the two steps, the trim still finishes, because a stop there would count these events twice. Events that another process added after Swarm read the log are then missing from the log.
 - A harness activation or rollback that notices the lost lock late has used its approval, and the error says so. Approve it again before you run it again. An activation or rollback that notices it before that keeps its approval.
 - Quarantine, restore and unarchive can report a failure although their work is complete, if the lock is lost after the last write.
-- If a restore stops between its writes, the entry can stay in quarantine without its note in the list of rejected lessons. Run the restore again.
+- If a restore stops after its first write and before its second one, the entry stays in quarantine without its note in the list of rejected lessons. Run the restore again. If its last write fails, the entry is in neither the quarantine file nor the knowledge file, and a second restore does not find it. The entry could be lost in this way before too, but its note in the list of rejected lessons then stayed.
 - If a hard delete or a compaction of the JSONL memory files stops between its two writes, a memory can stay without its outcomes. Run it again.
 - If a confidence update from skill usage has saved the project file and then loses the lock on the hive file, the hive part of that update is dropped. Swarm prints a warning.
