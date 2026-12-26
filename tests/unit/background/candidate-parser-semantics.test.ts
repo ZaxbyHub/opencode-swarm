@@ -109,7 +109,7 @@ describe('candidate semantic contract', () => {
 		['severity', 'high', 'HIGH'],
 		['confidence', 'HIGH', '0.95'],
 		['confidence', 'HIGH', 'certain'],
-	] as const)('excludes invalid %s values with a row-scoped diagnostic', (field, severity, confidence) => {
+	] as const)('excludes invalid %s values (severity=%s, confidence=%s) with a row-scoped diagnostic', (field, severity, confidence) => {
 		const row = `C-1 | correctness-state | ${severity} | correctness | src/a.ts:1 | claim | evidence | impact | ${confidence}`;
 		const result = parseCandidates(
 			artifact(`${BASE_HEADER}\n${row}`),

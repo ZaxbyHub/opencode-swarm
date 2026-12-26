@@ -14,6 +14,7 @@ import {
 	skillPropagationTransformScan,
 	writeWarnEvent,
 } from '../../../src/hooks/skill-propagation-gate';
+import { atomicWriteSwarmFileSync } from '../../../src/utils/atomic-write.js';
 import { withFrozenClock } from '../../helpers/test-clock.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
@@ -3481,7 +3482,7 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: _internals.readSkillUsageEntriesTail,
 			MAX_SCORING_SESSION_ENTRIES: _internals.MAX_SCORING_SESSION_ENTRIES,
 			readFileSync: _internals.readFileSync,
-			writeFileSync: _internals.writeFileSync,
+			atomicWriteSwarmFileSync: _internals.atomicWriteSwarmFileSync,
 		};
 	});
 
@@ -3536,11 +3537,9 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: (_p: string, content: string) => {
-				writtenContent.push(content);
-			},
-			readFileSync: () => {
-				throw new Error('file does not exist');
+			atomicWriteSwarmFileSync: (p, content, options) => {
+				atomicWriteSwarmFileSync(p, content, options);
+				writtenContent.push(String(content));
 			},
 		});
 
@@ -3578,10 +3577,10 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: (_p: string, content: string) => {
-				writtenContent.push(content);
+			atomicWriteSwarmFileSync: (p, content, options) => {
+				atomicWriteSwarmFileSync(p, content, options);
+				writtenContent.push(String(content));
 			},
-			readFileSync: (_p: string, _encoding: string) => existingContent,
 		});
 
 		await runGate({
@@ -3612,7 +3611,7 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 				skillsField: '',
 			}),
 			discoverAvailableSkills: () => [],
-			writeFileSync: () => {
+			atomicWriteSwarmFileSync: () => {
 				writeCalled = true;
 			},
 		});
@@ -3643,11 +3642,8 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: () => {
+			atomicWriteSwarmFileSync: () => {
 				throw writeError;
-			},
-			readFileSync: () => {
-				throw new Error('file does not exist');
 			},
 		});
 
@@ -3682,12 +3678,10 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: (_p: string, content: string) => {
+			atomicWriteSwarmFileSync: (p, content, options) => {
+				atomicWriteSwarmFileSync(p, content, options);
 				writeCalled = true;
-				writtenContent = content;
-			},
-			readFileSync: () => {
-				throw new Error('file does not exist');
+				writtenContent = String(content);
 			},
 		});
 
@@ -3724,10 +3718,10 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: (_p: string, content: string) => {
-				writtenContent.push(content);
+			atomicWriteSwarmFileSync: (p, content, options) => {
+				atomicWriteSwarmFileSync(p, content, options);
+				writtenContent.push(String(content));
 			},
-			readFileSync: (_p: string, _encoding: string) => existingContent,
 		});
 
 		await runGate({
@@ -3762,14 +3756,9 @@ describe('skillPropagationGateBefore — context.md skill index auto-population'
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: (_p: string, content: string) => {
-				writtenContents.push(content);
-			},
-			readFileSync: (_p: string, _encoding: string) => {
-				if (writtenContents.length > 0) {
-					return writtenContents[writtenContents.length - 1];
-				}
-				throw new Error('file does not exist');
+			atomicWriteSwarmFileSync: (p, content, options) => {
+				atomicWriteSwarmFileSync(p, content, options);
+				writtenContents.push(String(content));
 			},
 		});
 
@@ -4428,7 +4417,7 @@ describe('skillPropagationGateBefore — edge cases: formatSkillIndexWithContext
 			readSkillUsageEntriesTail: _internals.readSkillUsageEntriesTail,
 			MAX_SCORING_SESSION_ENTRIES: _internals.MAX_SCORING_SESSION_ENTRIES,
 			readFileSync: _internals.readFileSync,
-			writeFileSync: _internals.writeFileSync,
+			atomicWriteSwarmFileSync: _internals.atomicWriteSwarmFileSync,
 		};
 	});
 
@@ -4463,11 +4452,9 @@ describe('skillPropagationGateBefore — edge cases: formatSkillIndexWithContext
 			readSkillUsageEntriesTail: () => [],
 			parseSkillPaths: (v: string) =>
 				v === 'writing-tests' ? ['writing-tests'] : [],
-			writeFileSync: (_p: string, content: string) => {
-				writtenContent.push(content);
-			},
-			readFileSync: () => {
-				throw new Error('file does not exist');
+			atomicWriteSwarmFileSync: (p, content, options) => {
+				atomicWriteSwarmFileSync(p, content, options);
+				writtenContent.push(String(content));
 			},
 		});
 

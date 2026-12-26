@@ -377,11 +377,29 @@ describe('evaluation model dispatcher — same-model quota retry (#1896)', () =>
 		expect(result.error as string).toContain('quota/usage limit');
 	});
 
-	for (const errorMessage of [
-		'You have used up your daily free allocation of 10,000 neurons.',
-		'Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
-		'AI.Error.RateLimit: You have used up your daily free allocation of 10,000 neurons.',
-		'AI.Error.RateLimit: Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+	const ZERO_RETRY_DIAGNOSTIC =
+		'retried the same model 0 time(s) — not substituted';
+	for (const { errorMessage, expectedRetryDiagnostic } of [
+		{
+			errorMessage:
+				'You have used up your daily free allocation of 10,000 neurons.',
+			expectedRetryDiagnostic: ZERO_RETRY_DIAGNOSTIC,
+		},
+		{
+			errorMessage:
+				'Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+			expectedRetryDiagnostic: null,
+		},
+		{
+			errorMessage:
+				'AI.Error.RateLimit: You have used up your daily free allocation of 10,000 neurons.',
+			expectedRetryDiagnostic: ZERO_RETRY_DIAGNOSTIC,
+		},
+		{
+			errorMessage:
+				'AI.Error.RateLimit: Model @cf/deepseek-ai/deepseek-v4.1-flash-1017 is not available on the Workers Free plan',
+			expectedRetryDiagnostic: null,
+		},
 	]) {
 		test(`does not retry a Cloudflare allocation or plan restriction: ${errorMessage}`, async () => {
 			const fake = fakeClientWithRetryPrompt({ failTimes: 1, errorMessage });
@@ -390,6 +408,9 @@ describe('evaluation model dispatcher — same-model quota retry (#1896)', () =>
 			expect(result.status).toBe('error');
 			expect(fake.modelsRequested()).toHaveLength(1);
 			expect(fake.deleteCalls()).toBe(1);
+			if (expectedRetryDiagnostic !== null) {
+				expect(result.error).toContain(expectedRetryDiagnostic);
+			}
 		});
 	}
 
