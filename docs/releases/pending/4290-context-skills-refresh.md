@@ -1,3 +1,0 @@
-## Fixed
-
-- Available Skills refresh now rechecks `context.md` immediately before atomic publication and retries concurrent edits up to twice, preserving unrelated notes and activity content. If the file is read-only, empty, unreadable, deleted during refresh, or persistently contended, the refresh skips publication and delegation continues. This protects an editor that has opened and truncated the file but has yet to finish saving. The publisher preserves POSIX read, write, and execute bits, owner, and group. Windows replacement uses the directory’s inherited permissions and can change file-specific ACLs and ownership. The refresh also skips symlinked context targets or `.swarm` roots and POSIX ownership-preservation failures.

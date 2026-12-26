@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "tag": "v7.208.6",
+  "tagCommit": "8860674e4560370ad18e3f0f4ed55f28b2dfc1d0",
+  "targetCommitish": "8860674e4560370ad18e3f0f4ed55f28b2dfc1d0",
+  "releaseBodySha256": "593e6916f1aa62bd74f4d72cc85896d8d8e98bfbad42d17aa5f1a86fb1de450a",
+  "fragments": [
+    {
+      "prNumber": null,
+      "order": 3,
+      "path": "docs/releases/pending/4072-4077-4082-unread-verb-residual.md",
+      "sha256": "6458011602bc8e093fb832d950a26170f9ba0a7bdfe37fa16edbb94e5b081ed4"
+    },
+    {
+      "prNumber": null,
+      "order": 2,
+      "path": "docs/releases/pending/4223-worktree-suggestion-no-subprocess.md",
+      "sha256": "d3902e96d2f2a599bac5a60be2305a6a0fad2d4dff9894935bb0bf634594283f"
+    },
+    {
+      "prNumber": null,
+      "order": 4,
+      "path": "docs/releases/pending/4249-stale-project-db-handle.md",
+      "sha256": "e7cf10327659a4f96dacebff24e420de35922f1b9d1ce4a06319e03b38b516d0"
+    },
+    {
+      "prNumber": null,
+      "order": 1,
+      "path": "docs/releases/pending/4290-context-skills-refresh.md",
+      "sha256": "fd6dcac2c4ee0a3bf9cb2acd28c13024e5357bb40b4f699780d75a0475182c7e"
+    },
+    {
+      "prNumber": null,
+      "order": 5,
+      "path": "docs/releases/pending/4295-writer-backing-file.md",
+      "sha256": "704a1e977339d5f003782966639b257a59b9b39d010a8a24eed88c05720302fe"
+    },
+    {
+      "prNumber": null,
+      "order": 6,
+      "path": "docs/releases/pending/4324-memory-backing-file.md",
+      "sha256": "c6fb5fce2a232e4808f9aa535a715a14b1e174a035de8092a942549421daf488"
+    },
+    {
+      "prNumber": null,
+      "order": 0,
+      "path": "docs/releases/pending/windows-docker-readiness.md",
+      "sha256": "5e61db4fa2589fc7da7ae0ba4855b80c8883530e5f9a11fe00047cf719e0aece"
+    }
+  ]
+}
