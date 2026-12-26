@@ -67,7 +67,9 @@ declarations. `verify-anchor` accepts it with a note only while the driver has n
 passes. To finish such a trace, list every frozen file of a
 `PRESERVING` or `DISCRIMINATING` check that exists at its base, also when the
 bytes are equal, in `repro/checkpoint.copies`. The driver, manifest and published
-receipt then stay valid.
+receipt then stay valid. Exception: a driver with `--frozen-copy` for a
+`NEW-SURFACE` check (some skills before 3.2.1) stays stale; it needs a new
+reviewed checkpoint and anchor.
 
 ## Dependency strategy
 

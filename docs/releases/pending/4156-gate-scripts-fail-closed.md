@@ -4,7 +4,7 @@ Issue-tracer and PR-review evidence gates now preserve base bytes during generat
 
 The freeze gate and the generated base replay now use one rule to decide which frozen files are copied to the base tree. A check that passes the gate can no longer run with different files in the replay.
 
-The deferred-work scan now reads the content of files that Git treats as binary, in tracked and in untracked changes. A NUL byte, a `-diff` attribute, a text conversion filter or UTF-16 and UTF-32 text can no longer hide a marker, within the limit in Known caveats. An untracked file named `-` no longer makes the scan skip the files after it. A failing stage of the scan stops it with exit 2.
+The deferred-work scan now reads the content of files that Git treats as binary, in tracked and in untracked changes. A NUL byte, a `-diff` attribute, a text conversion filter or UTF-16 and UTF-32 text can no longer hide a marker, within the limit in Known caveats. A file named `-` is scanned like any other. A failing stage of the scan stops it with exit 2.
 
 The checkpoint anchor receipt now has a last field `copies=`, the digest of `repro/checkpoint.copies`. A declaration can no longer change unseen after the anchor.
 
@@ -16,7 +16,7 @@ These checks previously allowed copied head files, substring matches, swallowed 
 
 ## Migration steps
 
-- An open trace made with skill 3.2.0 or older fails `verify-generated` as stale when a `PRESERVING` or `DISCRIMINATING` check froze a file that exists at its base. To keep the replay as it was, list each such file as `<check id><TAB><path>` in `repro/checkpoint.copies`, also when the bytes are equal. The driver, the manifest and a published anchor receipt then stay valid. Do not add or amend a checkpoint only for this: that makes a published receipt invalid.
+- An open trace made with skill 3.2.0 or older fails `verify-generated` as stale when a `PRESERVING` or `DISCRIMINATING` check froze a file that exists at its base. To keep the replay as it was, list each such file as `<check id><TAB><path>` in `repro/checkpoint.copies`, also when the bytes are equal. The driver, the manifest and a published anchor receipt then stay valid, unless the driver has `--frozen-copy` for a `NEW-SURFACE` check. Some 3.1.1 and 3.2.0 skills wrote that. No declaration repairs such a driver: a checkpoint or amendment must generate it again, and the trace then needs a new anchor receipt. Do not otherwise add or amend a checkpoint only for this: that makes a published receipt invalid.
 - An anchor receipt without `copies=` still verifies for such a trace. `verify-anchor` prints a note, because that receipt does not bind the declarations.
 - Refresh or remove user-level `issue-tracer` copies older than 3.2.1, then run `trace-check.sh handshake`. Older scripts report some new replay drivers as stale and refuse the new receipt as malformed.
 - A check that must fail at base, and whose test file already exists at base with other content, needs a `<check id><TAB><path>` line in `repro/checkpoint.copies`. For a Bun test file, the checkpoint command refuses the check without that line and names the file. For any other file, such as a shell check, the command accepts the check. The replay then runs the base bytes of that file, so a resulting failure appears only at the replay.
