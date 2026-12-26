@@ -39,8 +39,11 @@ describe('worktree count bounds', () => {
 		git(main.dir, ['worktree', 'add', '-q', linked]);
 	});
 	afterEach(() => {
-		main.cleanup();
-		host.cleanup();
+		try {
+			main.cleanup();
+		} finally {
+			host.cleanup();
+		}
 	});
 
 	/** Rewrite a pointer file, padded with newlines to `bytes`. */
@@ -179,10 +182,20 @@ describe('worktree count bounds', () => {
 		fs.mkdirSync(nested, { recursive: true });
 		expect(_internals.countWorktrees(nested)).toBe(2);
 
+		const boundary = fs.realpathSync(main.dir);
 		const stat = stubStat(main.dir, 'dev', -1);
+		const exists = spyOn(fs, 'existsSync');
 		try {
 			expect(_internals.countWorktrees(nested)).toBe(0);
+			// The device is checked before any name in that folder is looked up,
+			// apart from `a`, the folder the walk came from.
+			const inside = [...stat.mock.calls, ...exists.mock.calls]
+				.map((call) => String(call[0]))
+				.filter((file) => path.dirname(file) === boundary)
+				.filter((file) => file !== path.join(boundary, 'a'));
+			expect(inside).toEqual([]);
 		} finally {
+			exists.mockRestore();
 			stat.mockRestore();
 		}
 	});

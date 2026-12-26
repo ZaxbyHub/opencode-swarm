@@ -1,9 +1,9 @@
-# The `/swarm link` suggestion stops at a filesystem boundary and caps each pointer read
+# The `/swarm link` suggestion stops at a filesystem boundary and refuses an oversized pointer file
 
 ## What changed
 
 - The search for the repository above the session folder now stops at a filesystem boundary, which is `git`'s default on Linux and macOS.
-- A `.git` or `commondir` pointer file is now read up to 4096 bytes. Before, the limit used the reported file size, and some special files report size 0.
+- A `.git` or `commondir` pointer file larger than 4096 bytes is refused, measured by the bytes actually read, and gives no suggestion. Before, the limit used the reported file size, and some special files report size 0.
 
 ## Why
 
