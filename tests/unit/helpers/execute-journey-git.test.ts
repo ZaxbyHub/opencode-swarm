@@ -71,6 +71,9 @@ describe('execute-journey staged-change probe', () => {
 			expect(() => hasStagedChanges(dir)).toThrow(
 				/status=128 signal=null .*not a git repository/s,
 			);
+			expect(() => fixtureGit(dir, ['status'], 15_000)).toThrow(
+				/git status failed: status=128 signal=null .*elapsed=\d+ms .*not a git repository/s,
+			);
 		});
 	});
 
