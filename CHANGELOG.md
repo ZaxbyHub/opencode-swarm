@@ -1,5 +1,14 @@
 # Changelog
 
+## [7.208.7](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.6...v7.208.7) (2026-12-26)
+
+
+### Bug Fixes
+
+* **curator:** record an archive only for the applied recommendation ([1c17664](https://github.com/ZaxbyHub/opencode-swarm/commit/1c1766475da2b7325d49127b2c574b0668c7a4ee))
+* **pr-workflow:** keep a saved scope claim when its shadow file cannot be written ([9e4c9b6](https://github.com/ZaxbyHub/opencode-swarm/commit/9e4c9b6f52400ff644b41a8736818353b61fa9bd))
+* **pr-workflow:** make checkout restore and the session lock survive file faults ([8e6e7cc](https://github.com/ZaxbyHub/opencode-swarm/commit/8e6e7cc86ce0e06a4561adcbc298a6159053baa5))
+
 ## [7.208.6](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.5...v7.208.6) (2026-12-26)
 
 
