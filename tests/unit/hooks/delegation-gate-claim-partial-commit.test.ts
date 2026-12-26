@@ -24,7 +24,10 @@ import {
 import { executeDeclareScope } from '../../../src/tools/declare-scope';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { fixtureGit } from '../../helpers/fixture-git';
-import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import {
+	safeRmRecursive,
+	_internals as safeTestDirInternals,
+} from '../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
@@ -114,11 +117,18 @@ async function setup(testId: string, run = git): Promise<Fixture> {
 	try {
 		seedRepository(fixture.directory, run);
 		await declareScopes(fixture.directory);
+		fixture.hook = createDelegationGateHook(config, fixture.directory);
 	} catch (error) {
-		await fixture.cleanup();
+		try {
+			await fixture.cleanup();
+		} catch (cleanupError) {
+			throw new AggregateError(
+				[error, cleanupError],
+				`${error}; fixture cleanup also failed: ${cleanupError}`,
+			);
+		}
 		throw error;
 	}
-	fixture.hook = createDelegationGateHook(config, fixture.directory);
 	return fixture;
 }
 
@@ -170,6 +180,24 @@ describe('#3403 claim partial-commit atomicity', () => {
 		).rejects.toThrow('forced git failure');
 		expect(directory).toContain('claim-partial-setup-fails-');
 		expect(fs.existsSync(directory)).toBe(false);
+	});
+
+	test('a failed setup cleanup does not hide the setup error', async () => {
+		const { rmSync } = safeTestDirInternals;
+		// Removes the folder, then fails, so nothing is left behind.
+		safeTestDirInternals.rmSync = (target, options) => {
+			rmSync(target, options);
+			throw new Error('forced cleanup failure');
+		};
+		try {
+			await expect(
+				setup('cleanup-fails', () => {
+					throw new Error('forced git failure');
+				}),
+			).rejects.toThrow(/forced git failure.*forced cleanup failure/s);
+		} finally {
+			safeTestDirInternals.rmSync = rmSync;
+		}
 	});
 
 	test('a second claimant throws AND its lineage write is rolled back (no half-applied activation)', async () => {
