@@ -69,10 +69,10 @@ describe('execute-journey staged-change probe', () => {
 	test("a git child that did not answer is an error with git's reason", () => {
 		withBrokenRepo((dir) => {
 			expect(() => hasStagedChanges(dir)).toThrow(
-				/status=128 signal=null .*not a git repository/s,
+				/status=128 signal=null .*(?:not a git repository|does not point to a valid repository)/s,
 			);
 			expect(() => fixtureGit(dir, ['status'], 15_000)).toThrow(
-				/git status failed: status=128 signal=null .*elapsed=\d+ms .*not a git repository/s,
+				/git status failed: status=128 signal=null .*elapsed=\d+ms .*(?:not a git repository|does not point to a valid repository)/s,
 			);
 		});
 	});
