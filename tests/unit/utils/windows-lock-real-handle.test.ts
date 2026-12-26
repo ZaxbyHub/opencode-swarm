@@ -196,7 +196,7 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 		['no sharing', NO_SHARING],
 		['read and write sharing', SHARE_READ_WRITE],
 	] as const)('unlinkSyncWithRetry removes a file open with %s', (_name, share) => {
-		const target = path.join(dir, 'held.db.tmp');
+		const target = path.join(dir, 'held.tmp');
 		fs.writeFileSync(target, 'x');
 		release = holdOpen(target, share);
 		atomicInternals.unlinkSync = (file) => attempt(() => realUnlink(file));
