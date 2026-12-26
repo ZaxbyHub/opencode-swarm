@@ -3929,6 +3929,12 @@ export function resolveAuthorizedPrFeedbackScopeBindingFromDisk(input: {
 		enforceLiveCapacity: false,
 	});
 	if (!authoritative.ok) return null;
+	// Read after the scan: an unadmitted successor of a claim must not authorize.
+	_scopePersistenceInternals.beforeDenyLedgerRead();
+	const denyLedger = readDenyLedger(input.directory);
+	if (denyLedger.status === 'unreadable') return null;
+	const denyEntries =
+		denyLedger.status === 'valid' ? denyLedger.ledger.entries : null;
 	const now = Date.now();
 	const matches = authoritative.value.filter(
 		(parsed) =>
@@ -3952,6 +3958,7 @@ export function resolveAuthorizedPrFeedbackScopeBindingFromDisk(input: {
 			!isScopeBindingPastAgeCeiling(parsed, now) &&
 			parsed.expiresAt > now &&
 			parsed.lifecycleState === 'live' &&
+			!denyEntries?.[parsed.generationId] &&
 			!hasScopeBindingDenyOverlay(parsed),
 	);
 	if (matches.length !== 1) return null;
@@ -4346,7 +4353,7 @@ export const _scopePersistenceInternals = {
 	// after the initial age guard but before the authoritative snapshot refresh.
 	beforeIdleRevivalRecheck: () => {},
 	// Test seam for the gap between a binding scan and the deny-ledger read that
-	// follows it (the shared reader and the resolver): commit from another process.
+	// follows it (the shared reader and both resolvers): commit from another process.
 	beforeDenyLedgerRead: () => {},
 };
 

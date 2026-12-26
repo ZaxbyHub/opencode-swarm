@@ -1,6 +1,7 @@
 /**
- * The limits of the repeated scan: the admission window of a replacement, the
- * arguments the repeat keeps, and no torn-read lookup under the write lock.
+ * The limits of the repeated scan: the admission window of a replacement or a
+ * claim, the arguments the repeat keeps, and no torn-read lookup under the write
+ * lock.
  */
 import { afterEach, describe, expect, test } from 'bun:test';
 import {
@@ -9,16 +10,22 @@ import {
 	transitionCoordinationState,
 } from '../../../src/db';
 import {
+	clearScopeBindings,
+	createPrFeedbackScopeBinding,
+} from '../../../src/scope/scope-binding';
+import {
 	_scopePersistenceInternals,
 	claimScopeBindingForChildDurably,
 	pruneScopeBindingTombstones,
 	readAuthoritativeScopeBindingSet,
 	replaceExistingScopeDeclaration,
+	resolveAuthorizedPrFeedbackScopeBindingFromDisk,
 	resolveScopeBindingFromDisk,
 	tombstoneScopeBinding,
 } from '../../../src/scope/scope-persistence';
 import {
 	activeChild,
+	activePrFeedback,
 	COMMITTED,
 	claimBy,
 	cleanupTornRead,
@@ -62,14 +69,10 @@ function holdAdmissionPending(directory: string, generationId: string): void {
 		'scope-binding',
 		generationId,
 	);
-	const ledger = getCoordinationState(
-		directory,
-		'scope-binding-deny',
-		'deny-ledger',
-	);
-	if (!successor || !ledger) throw new Error('replacement not committed');
+	const ledger = readLedger(directory);
+	if (!successor) throw new Error('binding not committed');
 	const binding = JSON.parse(successor.payload);
-	const { entries } = JSON.parse(ledger.payload);
+	const entries = ledger ? JSON.parse(ledger.payload).entries : {};
 	entries[generationId] = {
 		bindingId: binding.bindingId,
 		kind: 'admission-pending',
@@ -77,13 +80,22 @@ function holdAdmissionPending(directory: string, generationId: string): void {
 		at: binding.updatedAt,
 		rowExpiresAt: binding.expiresAt,
 	};
+	writeLedger(directory, JSON.stringify({ version: 1, entries }));
+}
+
+function readLedger(directory: string) {
+	return getCoordinationState(directory, 'scope-binding-deny', 'deny-ledger');
+}
+
+function writeLedger(directory: string, payload: string): void {
+	const ledger = readLedger(directory);
 	const written = transitionCoordinationState(directory, {
 		namespace: 'scope-binding-deny',
 		entityKey: 'deny-ledger',
-		expectedRevision: ledger.revision,
-		generation: ledger.generation + 1,
+		expectedRevision: ledger?.revision ?? null,
+		generation: (ledger?.generation ?? 0) + 1,
 		status: 'ok',
-		payload: JSON.stringify({ version: 1, entries }),
+		payload,
 	});
 	if (written.outcome !== 'applied') throw new Error(written.outcome);
 }
@@ -149,6 +161,98 @@ describe('a lookup inside the admission window of a replacement', () => {
 			TIMEOUT_MS,
 		);
 	}
+});
+
+describe('the PR-feedback resolver reads the deny ledger after its scan', () => {
+	const lookup = (directory: string) =>
+		resolveAuthorizedPrFeedbackScopeBindingFromDisk({
+			directory,
+			activeSessionId: 'coder-session',
+			taskId: '1.1',
+		});
+
+	test(
+		'a binding that has not finished admission is refused',
+		async () => {
+			const directory = fixture();
+			const child = await activePrFeedback(directory);
+			holdAdmissionPending(directory, child.generationId);
+			clearScopeBindings();
+
+			expect(lookup(directory)).toBeNull();
+		},
+		TIMEOUT_MS,
+	);
+
+	// The `false` case is the positive control of the same interleaving.
+	for (const held of [true, false]) {
+		test(
+			`a lookup overtaken by a claim, admission pending: ${held}`,
+			async () => {
+				const directory = fixture();
+				await persist(
+					directory,
+					createPrFeedbackScopeBinding({
+						directory,
+						taskId: '1.1',
+						files: ['src/a.ts'],
+						ownerSessionId: 'architect-session',
+						ownerMessageId: 'task-call',
+						workflowSessionId: 'architect-session',
+						workflowRevisionDigest: 'digest',
+						dispatchCallId: 'task-call',
+					}),
+				);
+				const other = commitInGap({ 1: claimBy(directory, 'coder-session') });
+				const commit = internals.beforeDenyLedgerRead;
+				let successor = '';
+				internals.beforeDenyLedgerRead = () => {
+					commit();
+					if (successor) return;
+					const [result] = other.results as Array<{
+						value: { claimed: { generationId: string } };
+					}>;
+					successor = result.value.claimed.generationId;
+					if (held) holdAdmissionPending(directory, successor);
+				};
+
+				const resolved = lookup(directory);
+
+				expect(other.results).toMatchObject(COMMITTED);
+				expect(resolved?.generationId ?? null).toBe(held ? null : successor);
+			},
+			TIMEOUT_MS,
+		);
+	}
+
+	test(
+		'a request-deny that commits after the scan refuses the row',
+		async () => {
+			const directory = fixture();
+			const child = await activePrFeedback(directory);
+			clearScopeBindings();
+			const other = commitInGap({ 2: denyOnly(directory, child) });
+
+			const resolved = lookup(directory);
+
+			expect(other.results).toMatchObject(DENY_RECORDED);
+			expect(resolved).toBeNull();
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
+		'an unreadable deny ledger refuses',
+		async () => {
+			const directory = fixture();
+			await activePrFeedback(directory);
+			writeLedger(directory, '{"malformed":true}');
+			clearScopeBindings();
+
+			expect(lookup(directory)).toBeNull();
+		},
+		TIMEOUT_MS,
+	);
 });
 
 test(

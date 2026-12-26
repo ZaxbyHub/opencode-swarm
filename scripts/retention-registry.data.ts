@@ -1800,7 +1800,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		'src/scope/scope-persistence.ts:1897 writeScopeToDisk (v1 projection) / :1973 writeScopeBindingToDisk (v2) / :2934 claimScopeBindingForChildDurably / :3209 replaceExistingScopeDeclaration / :2482 tombstoneScopeBinding / :2580 refreshScopeBindingLease / :2812 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2607 refreshScopeBindingLeaseAgainst) / :1027 transitionScopeBindingState / :1150 importScopeBindingStateRows',
 	],
 	readerCitations: [
-		'src/scope/scope-persistence.ts:4362 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
+		'src/scope/scope-persistence.ts:4369 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
 		'src/scope/scope-persistence.ts:1511 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
 		],
 		schemaVersion:

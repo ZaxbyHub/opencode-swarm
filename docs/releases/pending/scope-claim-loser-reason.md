@@ -16,6 +16,10 @@ retired bindings. Such a scan is now repeated once. If the second scan is
 overtaken too, the retired binding is still not used, but the new one is not
 found either.
 
+The lookup that recovers a PR-feedback scope from disk now reads the record of
+retired bindings too. It no longer returns a binding that has not finished
+admission.
+
 Known limits:
 
 - A dispatch that lands after a replacement commits but before it finishes
