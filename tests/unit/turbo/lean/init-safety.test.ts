@@ -134,6 +134,8 @@ describe('init safety: plugin entry does not call worktree functions', () => {
 				},
 			},
 			quiet: true,
+			// A late version check would write after the env is restored.
+			version_check: false,
 		};
 		writeFileSync(
 			join(PLUGIN_INIT_DIR, '.opencode', 'opencode-swarm.json'),

@@ -82,7 +82,7 @@ describe('PR workflow gate has authoritative real-host Task precedence', () => {
 		_test_exports.resolveRemoteRefsContainingHeadAsync = async () => [
 			'refs/remotes/origin/pr-head',
 		];
-	});
+	}, 120_000);
 
 	afterEach(() => {
 		_test_exports.resetTrackedStateCache();

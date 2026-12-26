@@ -49,6 +49,9 @@ export function canonicalMkdtemp(
 	return fs.realpathSync(rawDir);
 }
 
+// Some test files leave `existsSync` mocked until the process ends.
+const nativeExistsSync = fs.existsSync;
+
 const RM_SYNC_ATTEMPTS = 4;
 const RM_SYNC_RETRY_WAIT_MS = 25;
 
@@ -78,7 +81,7 @@ export function removeTreeWithRetry(dir: string): void {
 		}
 	}
 	if (lastError !== undefined) throw lastError;
-	if (fs.existsSync(dir)) {
+	if (nativeExistsSync(dir)) {
 		throw new Error(`temp store still present after removal: ${dir}`);
 	}
 }

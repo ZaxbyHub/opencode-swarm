@@ -1053,13 +1053,13 @@ describe('applyCuratorKnowledgeUpdates - Adversarial Tests', () => {
 	});
 
 	describe('Path traversal in directory', () => {
-		it('should handle path traversal attempt in directory without crashing', async () => {
+		it('resolves .. segments in the directory without crashing', async () => {
 			const result = await applyCuratorKnowledgeUpdates(
-				`${tempDir}/a/b/c/../../../etc/passwd`,
+				`${tempDir}/project/../outside/etc/passwd`,
 				[createKnowledgeRecommendation('promote', 'test-entry')],
 				{} as KnowledgeConfig,
 			);
-			expect(result).toBeDefined();
+			expect(existsSync(`${tempDir}/outside/etc/passwd/.swarm`)).toBe(true);
 			expect(typeof result.applied).toBe('number');
 			expect(typeof result.skipped).toBe('number');
 		});

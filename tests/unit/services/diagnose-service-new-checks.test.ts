@@ -100,8 +100,7 @@ beforeEach(() => {
 		return (
 			path === `${TMP_ROOT}/dir` ||
 			path === `${TMP_ROOT}/dir/` ||
-			path.endsWith(`${TMP_ROOT}/dir`) ||
-			path.endsWith('\\test\\dir')
+			path.endsWith(`${TMP_ROOT}/dir`)
 		);
 	});
 	mockStatSync.mockReturnValue({ isDirectory: () => true });
@@ -125,8 +124,7 @@ describe('checkConfigParseability', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 
@@ -147,7 +145,6 @@ describe('checkConfigParseability', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.opencode/opencode-swarm.json') ||
 				path.endsWith('.opencode\\opencode-swarm.json')
 			);
@@ -169,7 +166,6 @@ describe('checkConfigParseability', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.opencode/opencode-swarm.json') ||
 				path.endsWith('.opencode\\opencode-swarm.json')
 			);
@@ -193,7 +189,6 @@ describe('checkConfigParseability', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.opencode/opencode-swarm.json') ||
 				path.endsWith('.opencode\\opencode-swarm.json')
 			);
@@ -266,8 +261,7 @@ describe('checkCheckpointManifest', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 
@@ -286,7 +280,6 @@ describe('checkCheckpointManifest', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
 			);
@@ -325,7 +318,6 @@ describe('checkCheckpointManifest', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
 			);
@@ -347,7 +339,6 @@ describe('checkCheckpointManifest', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
 			);
@@ -369,7 +360,6 @@ describe('checkCheckpointManifest', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
 			);
@@ -399,7 +389,6 @@ describe('checkCheckpointManifest', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/checkpoints.json') ||
 				path.endsWith('.swarm\\checkpoints.json')
 			);
@@ -424,8 +413,7 @@ describe('checkEventStreamIntegrity', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 
@@ -526,8 +514,7 @@ describe('checkSteeringDirectives', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 
@@ -706,8 +693,7 @@ describe('checkCurator', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 
@@ -730,7 +716,6 @@ describe('checkCurator', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
 			);
@@ -762,7 +747,6 @@ describe('checkCurator', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
 			);
@@ -792,7 +776,6 @@ describe('checkCurator', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
 			);
@@ -818,7 +801,6 @@ describe('checkCurator', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
 			);
@@ -849,7 +831,6 @@ describe('checkCurator', () => {
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
 				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir') ||
 				path.endsWith('.swarm/curator-summary.json') ||
 				path.endsWith('.swarm\\curator-summary.json')
 			);
@@ -876,8 +857,7 @@ describe('Integration - all 6 new checks together', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 
@@ -897,8 +877,7 @@ describe('Integration - all 6 new checks together', () => {
 			return (
 				path === `${TMP_ROOT}/dir` ||
 				path === `${TMP_ROOT}/dir/` ||
-				path.endsWith(`${TMP_ROOT}/dir`) ||
-				path.endsWith('\\test\\dir')
+				path.endsWith(`${TMP_ROOT}/dir`)
 			);
 		});
 

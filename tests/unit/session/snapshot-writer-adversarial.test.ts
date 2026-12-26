@@ -98,17 +98,9 @@ describe('snapshot-writer ADVERSARIAL', () => {
 			});
 		});
 
-		it('should not write to system paths', async () => {
-			// A directory the OS refuses: a real system path could accept the write.
-			const systemPath = BLOCKED;
-			// writeSnapshot does not validate that directory is not a system path;
-			// it writes wherever the OS allows.
-			// This test verifies writeSnapshot does not throw.
-			await writeSnapshot(systemPath, state);
-
-			// Permissions decide whether the file exists; the no-throw above is the check.
-			const targetPath = path.join(systemPath, '.swarm', 'session', PROJECTION);
-			expect(typeof targetPath).toBe('string');
+		it('does not throw when the directory cannot be created', async () => {
+			// The parent of BLOCKED is a regular file, so every write fails.
+			await expect(writeSnapshot(BLOCKED, state)).resolves.toBeUndefined();
 		});
 	});
 

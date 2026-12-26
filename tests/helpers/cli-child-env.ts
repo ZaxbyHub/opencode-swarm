@@ -17,6 +17,19 @@ import { join } from 'node:path';
 import { removeAfterTests } from './temp-cleanup';
 import { canonicalMkdtemp } from './tmpdir';
 
+// Windows variable names ignore case, but a spread copy of `process.env` does
+// not, so a differently cased inherited key would survive beside ours.
+const WIN32_OWNED_KEYS = new Set([
+	'OPENCODE_CONFIG_DIR',
+	'HOME',
+	'USERPROFILE',
+	'XDG_CONFIG_HOME',
+	'XDG_CACHE_HOME',
+	'XDG_DATA_HOME',
+	'APPDATA',
+	'LOCALAPPDATA',
+]);
+
 let childHome: string | undefined;
 
 function getChildHome(): string {
@@ -34,6 +47,11 @@ export function cliChildEnv(
 	const home = getChildHome();
 	const inherited = { ...process.env };
 	delete inherited.OPENCODE_CONFIG_DIR;
+	if (process.platform === 'win32') {
+		for (const key of Object.keys(inherited)) {
+			if (WIN32_OWNED_KEYS.has(key.toUpperCase())) delete inherited[key];
+		}
+	}
 	return {
 		...inherited,
 		HOME: home,

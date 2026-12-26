@@ -61,6 +61,8 @@ mock.module('node:fs/promises', () => ({
 	default: { ...nativePromises, rm: wrappedRm },
 }));
 
+// A WAL checkpoint can wait the whole 5 s `busy_timeout`, the default hook
+// limit, and a timeout here skips the tripwire's `afterAll`.
 afterAll(async () => {
 	await removePendingTempDirs(closeAllProjectDbs);
-});
+}, 120_000);

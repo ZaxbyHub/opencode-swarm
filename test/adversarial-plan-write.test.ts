@@ -104,7 +104,7 @@ describe('Path Traversal Attacks', () => {
 	});
 
 	describe('savePlan - working_directory path traversal', () => {
-		it('should reject path traversal attempt with ../ sequence', async () => {
+		it('rejects an unverifiable target reached through ../', async () => {
 			// Raw string: path.join would drop the `..` before savePlan sees it.
 			// savePlan has no `..` check; it rejects the target as unverifiable.
 			const maliciousDir = `${TEST_BASE_DIR}/legitimate/../../../malicious`;

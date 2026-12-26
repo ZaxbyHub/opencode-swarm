@@ -250,7 +250,6 @@ describe('phase-complete drift_check adversarial tests', () => {
 	});
 
 	afterEach(() => {
-		isolated.cleanup();
 		process.chdir(originalCwd);
 		closeAllProjectDbs();
 		try {
@@ -261,6 +260,7 @@ describe('phase-complete drift_check adversarial tests', () => {
 		resetSwarmState();
 		// Restore cross-module mocks per two-tier DI convention
 		mock.restore();
+		isolated.cleanup();
 	});
 
 	describe('Group 1: Path traversal in phase number', () => {

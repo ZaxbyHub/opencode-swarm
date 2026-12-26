@@ -423,14 +423,16 @@ async function main() {
 	}
 
 	// Tests 3 + 4 use the LAST rep (the one still live); earlier reps are
-	// disposed best-effort now so only one registration set remains live.
+	// disposed now so only one registration set remains live.
 	const last = reps[reps.length - 1];
 	for (const early of reps.slice(0, -1)) {
 		if (typeof early.cleanup === 'function') {
 			try {
 				await within(Promise.resolve(early.cleanup()), BUDGET_MS, 'cleanup()');
-			} catch {
-				/* best effort — the budget assert below covers the live rep */
+			} catch (err) {
+				fail(
+					`cleanup() rep ${early.rep}: ${err instanceof Error ? err.message : String(err)}`,
+				);
 			}
 		}
 	}

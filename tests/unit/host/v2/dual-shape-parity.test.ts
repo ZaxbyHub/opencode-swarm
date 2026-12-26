@@ -225,7 +225,7 @@ describe('v2 dual-shape entrypoint (issue #3004)', () => {
 			mkdirSync(join(directory, '.opencode'), { recursive: true });
 			writeFileSync(
 				join(directory, '.opencode', 'opencode-swarm.json'),
-				'{"memory":{"enabled":true}}',
+				'{"version_check":false,"memory":{"enabled":true}}',
 			);
 			const mod = (await import(pathToFileURL(ensureBundle()).href)) as {
 				default?: { setup?: (ctx: unknown) => Promise<unknown> };
@@ -292,6 +292,12 @@ describe('v2 dual-shape entrypoint (issue #3004)', () => {
 	test('setup registers lifecycle hooks and returns a resolvable cleanup', async () => {
 		const directory = canonicalMkdtemp('swarm-v2-life-');
 		try {
+			// A late version check would write after the env is restored.
+			mkdirSync(join(directory, '.opencode'), { recursive: true });
+			writeFileSync(
+				join(directory, '.opencode', 'opencode-swarm.json'),
+				'{"version_check":false}',
+			);
 			const mod = (await import(pathToFileURL(ensureBundle()).href)) as {
 				default?: { setup?: (ctx: unknown) => Promise<() => Promise<void>> };
 			};

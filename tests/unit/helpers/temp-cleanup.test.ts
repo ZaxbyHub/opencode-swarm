@@ -11,7 +11,12 @@ test('a finished bun test run leaves no helper temp folders', () => {
 	const run = spawnSync(
 		process.execPath,
 		['test', './tests/unit/helpers/fixtures/temp-cleanup.fixture.ts'],
-		{ cwd: REPO_ROOT, encoding: 'utf8', timeout: 60_000 },
+		{
+			cwd: REPO_ROOT,
+			encoding: 'utf8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+			timeout: 60_000,
+		},
 	);
 
 	expect(run.status).toBe(0);
@@ -91,3 +96,66 @@ test('after five failures the other folders get one attempt', () => {
 	expect(retried).toEqual([...'abcde']);
 	expect(once).toEqual(['f', 'g']);
 });
+
+test('a mocked existsSync does not turn a removal into a warning', () => {
+	const retried = canonicalMkdtemp('temp-cleanup-mocked-');
+	const once = canonicalMkdtemp('temp-cleanup-mocked-');
+	const exists = spyOn(fs, 'existsSync').mockReturnValue(true);
+	let warnings: string[];
+	try {
+		// Five failures first, so `once` takes the single-attempt path.
+		warnings = warningsFrom(() => {
+			removeTempDirs([retried]);
+			removeTempDirs([...'abcde', once], () => {
+				throw new Error('EBUSY');
+			});
+		});
+	} finally {
+		exists.mockRestore();
+	}
+
+	expect(warnings).toHaveLength(5);
+	expect([retried, once].filter((dir) => fs.existsSync(dir))).toEqual([]);
+});
+
+test('a folder that is back after its removal is named', () => {
+	const first = canonicalMkdtemp('temp-cleanup-back-');
+	const second = canonicalMkdtemp('temp-cleanup-back-');
+	let warnings: string[];
+	try {
+		warnings = warningsFrom(() =>
+			removeTempDirs([first, second], (dir) => {
+				fs.rmSync(dir, { recursive: true, force: true });
+				if (dir === second) fs.mkdirSync(first);
+			}),
+		);
+	} finally {
+		fs.rmSync(first, { recursive: true, force: true });
+	}
+
+	expect(warnings).toEqual([
+		`temp-cleanup: folder is back after removal: ${first}`,
+	]);
+});
+
+test('a slow database checkpoint does not time out the preload hook', () => {
+	const dir = canonicalMkdtemp('temp-cleanup-busy-');
+	try {
+		const run = spawnSync(
+			process.execPath,
+			['test', './tests/unit/helpers/fixtures/temp-cleanup-busy.fixture.ts'],
+			{
+				cwd: REPO_ROOT,
+				env: { ...process.env, BUSY_PROJECT_DIR: dir },
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'pipe'],
+				timeout: 60_000,
+			},
+		);
+
+		expect(run.stderr).not.toContain('timed out');
+		expect(run.status).toBe(0);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+}, 90_000);

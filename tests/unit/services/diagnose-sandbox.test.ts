@@ -116,11 +116,7 @@ mock.module('node:fs', () => ({
 	existsSync: (p: string) => {
 		if (typeof p !== 'string') return false;
 		// Only the directory itself exists
-		return (
-			p === `${TMP_ROOT}/dir` ||
-			p.endsWith(`${TMP_ROOT}/dir`) ||
-			p.endsWith('\\test\\dir')
-		);
+		return p === `${TMP_ROOT}/dir` || p.endsWith(`${TMP_ROOT}/dir`);
 	},
 	statSync: () => ({ isDirectory: () => true }),
 	readFileSync: () => '{}',

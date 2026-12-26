@@ -77,7 +77,10 @@ describe('phase_complete critical-directive gate (e2e)', () => {
 
 	beforeEach(() => {
 		if (!cwdSandbox) throw new Error('Missing cwd sandbox');
-		dir = fs.mkdtempSync(path.join(cwdSandbox.cwd, 'worktree-'));
+		dir = path.relative(
+			cwdSandbox.cwd,
+			fs.mkdtempSync(path.join(cwdSandbox.cwd, 'worktree-')),
+		);
 	});
 
 	afterEach(() => {
