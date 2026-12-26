@@ -36,7 +36,8 @@ These agent commands are now refused, although some of them do no harm:
 - A forced push that is only text after a quoted relative or network path that ends in a backslash: `git commit -m "..\docs\" ; git push origin +main`.
 - Any mention of `git push` behind more than eight nested commands that run another command.
 - A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters or can yield more than 256 different words.
-- A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). The ordinary scripts of up to 64 KB that we measured stay below 80% of that limit. A larger script can reach it.
+- A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). Nearly all ordinary scripts of up to 64 KB that we measured stay below that limit. A larger script can reach it.
+- A PowerShell script with backtick escapes in its strings and a plain push, when a string holds a path that ends in `/git` directly followed by `push` and more text (`Write-Host "$Root/git push failed"`).
 - `mv`, `rm` and the other commands that move or delete files, with a pattern that can match `.swarm`, such as `.*`, `.s*` or `.[!.]*`. This applies in any folder and also in quotes: `mv build/.* out/`, `rm .s*`, `zip -m out.zip a.txt -x ".*"`. Name the files, or use a pattern such as `.e*`.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
 
@@ -71,6 +72,7 @@ For forced pushes:
 - The word `push` split over two variables, or in a brace list with more than 256 results that does not hold the word itself.
 - A push after a `#` that stands directly after `<(...)` or a nested `$(...)`, and a push that is itself continued with a backslash after a comment that ends in a backslash, when that comment follows a command or holds a quote.
 - Text after a `#` inside `${...}`, text after `#` in `cmd`, and text between `@'` and `'@` in Bash.
+- A value that ends one command and starts the next inside `eval` (`A=";git"; eval "git abc$A push -f"`).
 - `git submodule foreach`, `git rebase --exec`, `git send-pack --force`, Git aliases, shell aliases and Git configuration files.
 - `cmd` carets outside a `set` value, `cmd` loop variables, `start`, and a lone apostrophe in `cmd` text.
 - PowerShell `Start-Process`, argument arrays, `powershell /c`, `pwsh -CommandWithArgs`, `-Command "& {git push ...}"` without a space after the brace, `$out, $err = git push ...`, and a push after a string whose backtick escapes enclose an apostrophe, `(` or `#`.
