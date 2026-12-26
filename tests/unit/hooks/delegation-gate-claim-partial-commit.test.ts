@@ -24,7 +24,8 @@ import {
 import { executeDeclareScope } from '../../../src/tools/declare-scope';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { fixtureGit } from '../../helpers/fixture-git';
-import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+import { safeRmRecursive } from '../../helpers/safe-test-dir';
+import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
 	fixtureGit(directory, args, 15_000); // ETIMEDOUT seen at 5 s on Windows; cause not established
@@ -65,7 +66,7 @@ function makeFixture(testId: string): Fixture {
 			resetSwarmState();
 			// declare-scope queues maintenance that re-creates a removed .swarm/.
 			await flushScopeBindingMaintenance(directory);
-			removeTreeWithRetry(directory);
+			safeRmRecursive(directory);
 		},
 	};
 }

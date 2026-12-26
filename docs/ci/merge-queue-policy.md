@@ -607,9 +607,11 @@ the time of one git step in a passing run is not recorded. A
 the 90 s test limit. That covers the fixture children only. Tests that publish a
 coder dispatch also run production git snapshots, with an unchanged limit of
 3 s per git call (`GIT_SNAPSHOT_TIMEOUT_MS` in
-`src/background/workspace-snapshot.ts`), inside the same 90 s. 90 s is about
-1.8 times the slowest failed reading of the poll test. 60 s is about 5 times
-the slowest passing reading of the handoff test.
+`src/background/workspace-snapshot.ts`), inside the same 90 s. So does the
+fixture cleanup, which retries a held file for about 15 s before it fails
+(`safeRmRecursive`). 90 s is about 1.8 times the slowest failed reading of the
+poll test. 60 s is about 5 times the slowest passing reading of the handoff
+test.
 
 **The file limit still applies.** The hosted `unit` job stops the test process
 of each file after 180 s (`--kill-timeout 180000` in
