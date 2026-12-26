@@ -27,7 +27,7 @@ import {
 	computeWriteApprovalHash,
 	issueWriteApprovalFact,
 } from '../../../src/security/write-authority.js';
-import { losingAtWrite } from '../../helpers/losable-locks';
+import { losingAtWrite, withLosableLocks } from '../../helpers/losable-locks';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const LOST = { code: 'ECOMPROMISED' };
@@ -139,7 +139,10 @@ const bindingOf = (
 });
 
 /** Issues the human approval and returns the approved operation. */
-async function approvedActivation(stored: StoredHarnessCandidateV1) {
+async function approvedActivation(
+	stored: StoredHarnessCandidateV1,
+	limits: { maxReplayRecords?: number } = {},
+) {
 	const current = await loadHarnessCurrent(root);
 	const binding = {
 		...bindingOf(stored, current.generation),
@@ -160,6 +163,7 @@ async function approvedActivation(stored: StoredHarnessCandidateV1) {
 			candidateId: stored.candidate.candidateId,
 			consumerSessionId: SESSION,
 			...binding,
+			...limits,
 		});
 }
 
@@ -320,6 +324,34 @@ describe('the lock is lost before the ledger commit, and a peer commits', () => 
 	});
 });
 
+describe('the lock is lost before the approval is used', () => {
+	test.each([
+		['activation', 'activated'],
+		['rollback', 'rolled_back'],
+	])('the approval of the %s can still be used', async (action, status) => {
+		const first = candidate('first');
+		await record(first);
+		if (action === 'rollback') {
+			await (await approvedActivation(first))();
+			await record(candidate('second'));
+			await (await approvedActivation(candidate('second')))();
+		}
+		const run =
+			action === 'rollback'
+				? await approvedRollback(first)
+				: await approvedActivation(first);
+		await withLosableLocks(
+			async () => {
+				const error = await run().catch((reason) => reason);
+				expect(error).toMatchObject(LOST);
+				expect(error.message).not.toContain('used up');
+			},
+			(target) => target === storeDir(root),
+		);
+		expect((await run()).status).toBe(status);
+	});
+});
+
 describe('the lock is lost during a ledger compaction', () => {
 	let result: Awaited<ReturnType<typeof record>>;
 	const recordAndCompact = async (): Promise<void> => {
@@ -330,9 +362,13 @@ describe('the lock is lost during a ledger compaction', () => {
 			maxInactiveCandidates: 1,
 		});
 	};
-	const expectNotCompacted = (): void => {
+	/** The last write of a compaction, before the prune. */
+	const savesCompactedCurrent = (target: string): boolean =>
+		path.basename(target) === 'current.json' &&
+		fs.existsSync(path.join(storeDir(root), 'ledger/active-generation.json'));
+	const expectFailure = (failure: string): void => {
 		if (result.status !== 'recorded') throw new Error(result.status);
-		expect(result.retentionFailures).toEqual(['ledger_compaction']);
+		expect(result.retentionFailures).toEqual([failure]);
 	};
 
 	test('the snapshot does not replace the ledger of the peer', async () => {
@@ -348,7 +384,7 @@ describe('the lock is lost during a ledger compaction', () => {
 			'candidate_recorded:peer',
 		]);
 		expect(await loadHarnessCandidate(root, 'peer')).not.toBeNull();
-		expectNotCompacted();
+		expectFailure('ledger_compaction');
 	});
 
 	test('no file of the peer is pruned', async () => {
@@ -359,19 +395,27 @@ describe('the lock is lost during a ledger compaction', () => {
 			// A compaction of the peer that has not switched to it yet.
 			path.join(store, 'ledger', `generation-${'a'.repeat(32)}`, 'segment'),
 		];
-		await losingAtWrite(
-			(target) =>
-				path.basename(target) === 'current.json' &&
-				fs.existsSync(path.join(store, 'ledger', 'active-generation.json')),
-			recordAndCompact,
-			() => {
-				for (const file of peerFiles) {
-					fs.mkdirSync(path.dirname(file), { recursive: true });
-					fs.writeFileSync(file, '');
-				}
-			},
-		);
+		await losingAtWrite(savesCompactedCurrent, recordAndCompact, () => {
+			for (const file of peerFiles) {
+				fs.mkdirSync(path.dirname(file), { recursive: true });
+				fs.writeFileSync(file, '');
+			}
+		});
 		expect(peerFiles.filter((file) => !fs.existsSync(file))).toEqual([]);
-		expectNotCompacted();
+		expectFailure('ledger_prune');
+	});
+
+	test('an activation names the ledger head of the complete compaction', async () => {
+		const first = candidate('first');
+		await record(first);
+		const activate = await approvedActivation(first, { maxReplayRecords: 1 });
+		await losingAtWrite(savesCompactedCurrent, async () => {
+			const activated = await activate();
+			expect(activated).toMatchObject({
+				status: 'activated',
+				retentionFailures: ['ledger_prune'],
+				current: await loadHarnessCurrent(root),
+			});
+		});
 	});
 });

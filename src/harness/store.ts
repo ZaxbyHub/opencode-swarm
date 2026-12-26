@@ -2766,8 +2766,6 @@ async function compactHarnessLedgerUnderLock(args: {
 		args.directory,
 		compactedCurrent,
 	);
-	// The caller now prunes what this snapshot does not name.
-	assertLockHeld(args.release);
 	return compactedCurrent;
 }
 
@@ -2813,7 +2811,18 @@ async function reconcileHarnessPhysicalRetentionUnderLock(args: {
 			failures.push('ledger_compaction');
 		}
 	}
+	let prune = compacted;
 	if (compacted) {
+		try {
+			// The compaction is committed. A file that its snapshot does not name
+			// can belong to a new owner of the lock.
+			assertLockHeld(args.release);
+		} catch {
+			prune = false;
+			failures.push('ledger_prune');
+		}
+	}
+	if (prune) {
 		const retainedCandidateIds = new Set<string>([
 			...collectAccessibleCandidateIds(
 				args.directory,
@@ -3652,6 +3661,7 @@ export async function activateHarnessCandidate(args: {
 					'activation approval fact is already committed in harness history',
 			};
 		}
+		assertLockHeld(release);
 		const fact = await consumeWriteApprovalFact({
 			directory: args.directory,
 			request,
@@ -3898,6 +3908,7 @@ export async function rollbackHarnessVersion(args: {
 					'rollback approval fact is already committed in harness history',
 			};
 		}
+		assertLockHeld(release);
 		const fact = await consumeWriteApprovalFact({
 			directory: args.directory,
 			request,
