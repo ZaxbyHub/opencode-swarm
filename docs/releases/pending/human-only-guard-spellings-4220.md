@@ -32,12 +32,12 @@ These agent commands are now refused, although some of them do no harm:
 - A here-document that a shell or a script file reads, when a line of it only quotes a forced push.
 - A sentence that starts with `git push`, or with a command that runs another command, and mentions a force option in a place where commands stand.
 - PowerShell text with backtick escapes in a double-quoted string, followed by text that mentions a forced push.
-- A forced push that is only text after a line that ends in a backslash (`echo use \`), after `\&`, or after a `#` that follows a backslash and a blank. Put the text in quotes.
+- A forced push that is only text after a line that ends in a backslash (`echo use \`), after `\&`, or after a separator such as `;` behind a `#` that follows a backslash and a blank (`echo a\ # ; git push -f`). Put the text in quotes.
 - A forced push that is only text after a quoted relative or network path that ends in a backslash: `git commit -m "..\docs\" ; git push origin +main`.
 - Any mention of `git push` behind more than eight nested commands that run another command.
 - A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters or can yield more than 256 different words.
 - A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). Nearly all ordinary scripts of up to 64 KB that we measured stay below that limit. A larger script can reach it.
-- Some long PowerShell scripts, also without a push. Such a script has a string with a path that ends in `/git`, `\git` or `git.exe` (`Write-Host "$Root/git missing"`) and, before it, a backtick, a `\"` or a line that ends in `\`. It also has nine or more variables or more than 4,096 characters. Run the script from a file.
+- Some PowerShell and Bash scripts, also short ones and also without a push. The guard also reads a script in the way in which another shell reads its quotes, and then quoted text can look like a command. Such a script has a place where shells pair quotes differently, for example a backtick or a `\"` in a double-quoted string (``"`"$x`""``, ``"`date +"%F"`"``, `"..\my repo\"`), a line that ends in `\`, or an apostrophe in a `<# #>` comment. After it stands `git` in a quoted string, for example at the end of a path or after `;`, `|` or `(` (`"$Root/git missing"`, `"Done; git $Name"`), or a `git push` with a quoted argument. Long scripts with many variables are refused most often. With a plain `git push`, four lines can be enough when a word such as `-f`, `+=` or `+%F` follows. Run the script from a file.
 - `mv`, `rm` and the other commands that move or delete files, with a pattern that can match `.swarm`, such as `.*`, `.s*` or `.[!.]*`. This applies in any folder and also in quotes: `mv build/.* out/`, `rm .s*`, `zip -m out.zip a.txt -x ".*"`. Name the files, or use a pattern such as `.e*`.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
 
@@ -69,7 +69,9 @@ For forced pushes:
 - A script that the same command writes and then runs, text that is piped or passed with `<<<` to a shell, `. /dev/stdin` with a here-document, `cat <<'EOF' |` with the shell on the line after the body, and refspecs that `xargs` appends.
 - A here-document that goes to a group (`(bash) <<EOF`, `{ bash; } <<EOF`), to a shell after more than 16 pipes or to a command name of more than 2,000 characters, the here-documents after the first 64 in one command, and an end word that is partly in quotes (`<<'A'B`).
 - A here-document that goes through a pipe to a shell with a redirect before its name (`| 2>/dev/null bash`), and `git push -o a\;b origin +main`.
-- The word `push` split over two variables, or in a brace list with more than 256 results that does not hold the word itself.
+- The words `git` or `push` when a variable or a substitution gives or splits them: `G=g; ${G}it push -f`, `P=pu; git ${P}sh -f`, `E=; git p${E}ush -f`, `git p$(true)ush -f`, `git $(echo push) -f`, `$(which git) push -f`, and an empty word before `push` (`E=; git $E push -f`). Some of these are read when `push` also stands elsewhere in the command.
+- An option or refspec with a variable that is set to nothing without quotes (`E=; git push origin ${E}+main`), a value that the shell changes (`${A,,}`, `${A:1}`, `${A%x}`), and `$"..."` inside a word.
+- The word `push` in a brace list with more than 256 results that does not hold the word itself.
 - A push after a `#` that stands directly after `<(...)` or a nested `$(...)`, and a push that is itself continued with a backslash after a comment that ends in a backslash, when that comment follows a command or holds a quote.
 - Text after a `#` inside `${...}`, text after `#` in `cmd`, and text between `@'` and `'@` in Bash.
 - A value that ends one command and starts the next inside `eval` (`A=";git"; eval "git abc$A push -f"`).
