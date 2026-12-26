@@ -48,6 +48,15 @@ function sidecarPaths(): string[] {
 	return [`${dbFilePath()}-shm`, `${dbFilePath()}-wal`];
 }
 
+function normalizedPaths(paths: string[]): string[] {
+	return paths
+		.map((p) => {
+			const resolved = path.resolve(p);
+			return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+		})
+		.sort();
+}
+
 function writeFreshMainDb(target: string): void {
 	const Db = loadDatabaseCtor();
 	const fresh = new Db(target);
@@ -117,7 +126,7 @@ describe('project-db orphan WAL/SHM sidecar cleanup (#4294)', () => {
 		stubInternals('dbFileExists', () => false);
 		const db2 = getProjectDb(tempDir);
 		expect(db2.query('SELECT 1 AS ok').get()).toEqual({ ok: 1 });
-		expect(removed.slice().sort()).toEqual(sidecarPaths());
+		expect(normalizedPaths(removed)).toEqual(normalizedPaths(sidecarPaths()));
 	});
 
 	test('cold open with a missing main file unlinks orphan sidecars before opening', () => {
@@ -151,7 +160,7 @@ describe('project-db orphan WAL/SHM sidecar cleanup (#4294)', () => {
 		if (!mainAbsentAtUnlink.every(Boolean)) {
 			throw new Error('sidecars were unlinked after the main file existed');
 		}
-		expect(removed.slice().sort()).toEqual(sidecarPaths());
+		expect(normalizedPaths(removed)).toEqual(normalizedPaths(sidecarPaths()));
 	});
 
 	test('keeps existing sidecars when the main database file exists', () => {
@@ -180,7 +189,7 @@ describe('project-db orphan WAL/SHM sidecar cleanup (#4294)', () => {
 		stubInternals('dbFileExists', () => false);
 		const db2 = getProjectDb(tempDir);
 		expect(db2.query('SELECT 1 AS ok').get()).toEqual({ ok: 1 });
-		expect(attempts.slice().sort()).toEqual(sidecarPaths());
+		expect(normalizedPaths(attempts)).toEqual(normalizedPaths(sidecarPaths()));
 	});
 
 	test('cold open keeps sidecars and uncheckpointed WAL rows when the main file exists', () => {
