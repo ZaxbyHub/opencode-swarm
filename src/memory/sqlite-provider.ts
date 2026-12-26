@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
+import { _internals as projectDbInternals } from '../db/project-db.js';
 import { loadDatabaseCtor } from '../db/sqlite-loader.js';
 import { estimateTokens, validateSwarmPath } from '../hooks/utils';
 import { warn } from '../utils';
@@ -763,6 +764,7 @@ export class SQLiteMemoryProvider
 	private initialized = false;
 	private initPromise: Promise<void> | null = null;
 	private db: Database | null = null;
+	private openedDbPath: string | null = null;
 	private ftsAvailable = false;
 	private vecAvailable = false;
 	private embeddingProvider: EmbeddingProvider | null = null;
@@ -841,7 +843,10 @@ export class SQLiteMemoryProvider
 	}
 
 	async initialize(): Promise<void> {
-		if (this.initialized) return;
+		if (this.initialized) {
+			this.assertBackingFile();
+			return;
+		}
 		if (!this.initPromise) {
 			this.initPromise = this.doInitialize().catch((err) => {
 				this.initPromise = null;
@@ -863,6 +868,7 @@ export class SQLiteMemoryProvider
 		mkdirSync(path.dirname(dbPath), { recursive: true });
 		const Db = loadDatabaseCtor();
 		this.db = new Db(dbPath);
+		this.openedDbPath = dbPath;
 		// M14: everything after the native handle is opened can throw
 		// (migrations, backfills, JSONL migration, loads). On ANY failure we
 		// must close the just-opened handle and null it, otherwise initialize()'s
@@ -980,6 +986,7 @@ export class SQLiteMemoryProvider
 				// original init error below is what matters.
 			}
 			this.db = null;
+			this.openedDbPath = null;
 			this.ftsAvailable = false;
 			// Reset initialized so a retry re-opens a fresh handle. A throw AFTER
 			// `this.initialized = true` (e.g. the `invalid_load` telemetry inserts
@@ -1161,6 +1168,7 @@ export class SQLiteMemoryProvider
 		fn: (tx: MemoryTransaction) => Promise<T> | T,
 	): Promise<T> {
 		const db = this.requireDb();
+		this.assertBackingFile();
 		// bun:sqlite's db.transaction() commits at the end of the SYNCHRONOUS
 		// frame, so an async callback's awaited writes would run AFTER COMMIT —
 		// silently outside any transaction. Use a manual BEGIN/COMMIT/ROLLBACK
@@ -1982,6 +1990,7 @@ export class SQLiteMemoryProvider
 		if (!this.db) return;
 		this.db.close();
 		this.db = null;
+		this.openedDbPath = null;
 		this.ftsAvailable = false;
 		this.initialized = false;
 		this.initPromise = null;
@@ -2022,6 +2031,7 @@ export class SQLiteMemoryProvider
 				}
 				this.db.close();
 				this.db = null;
+				this.openedDbPath = null;
 				this.ftsAvailable = false;
 				this.initialized = false;
 				this.initPromise = null;
@@ -2247,7 +2257,9 @@ export class SQLiteMemoryProvider
 	}
 
 	hasMigration(name: string): boolean {
-		const row = this.requireDb()
+		const db = this.requireDb();
+		this.assertBackingFile();
+		const row = db
 			.query<MigrationRow, [string]>(
 				'SELECT version, name FROM schema_migrations WHERE name = ? LIMIT 1',
 			)
@@ -2256,7 +2268,9 @@ export class SQLiteMemoryProvider
 	}
 
 	markMigration(version: number, name: string): void {
-		this.requireDb().run(
+		const db = this.requireDb();
+		this.assertBackingFile();
+		db.run(
 			'INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?, ?)',
 			[version, name],
 		);
@@ -3948,6 +3962,21 @@ export class SQLiteMemoryProvider
 	private databaseStartedFresh = false;
 	private migrationsComplete = false;
 	private freshInitMigrationEvents: MemoryEventRow[] = [];
+
+	/**
+	 * Refuse the operation when the open database file was deleted (#4324). On
+	 * POSIX an unlinked handle still accepts commits, so the rows would be lost
+	 * without an error. The handle and in-memory records stay as they are: other
+	 * callers may hold this provider across an await. No-op until initialized.
+	 */
+	private assertBackingFile(): void {
+		if (!this.initialized || this.openedDbPath === null) return;
+		if (projectDbInternals.dbFileExists(this.openedDbPath)) return;
+		throw new MemoryValidationError(
+			'The memory database file was deleted while in use. The operation was refused. Restart to create a new database.',
+			'memory_db_backing_file_missing',
+		);
+	}
 
 	private requireDb(): Database {
 		if (!this.db)
