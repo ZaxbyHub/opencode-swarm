@@ -101,8 +101,8 @@ describe('auditFragmentRetention with amended releases', () => {
 	});
 
 	test('leaves unamended manifests on the shape-only audit', () => {
-		// One historical copy (v7.188.3) does not hash to its manifest; the
-		// check is scoped to amended releases so that history is not re-litigated.
+		// The history hash check here covers amended releases only;
+		// release-history-hashes-4278.test.ts checks every copy with a manifest.
 		const root = fixture(
 			publishedManifest(),
 			ORIGINAL_BODY.replace('original', 'drifted'),

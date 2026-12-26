@@ -621,12 +621,12 @@ Do not prefix the heading with a version (`# v7.21.4`) — release-please owns t
 
 ### What still happens automatically
 
-After your PR merges, release-please opens or updates its release PR. CI runs `scripts/release-notes-fragments.mjs update-pr` to aggregate every pending fragment referenced by that release PR and inject it inside the `<!-- custom-release-notes:start --> … <!-- custom-release-notes:end -->` marker block (preserving release-please's own body markers). When the release PR merges and a tag is cut, `update-release` mirrors the same aggregation into the GitHub Release body. A fragment's leading YAML frontmatter block (`---`-fenced, mapping-shaped) is treated as authoring metadata: it is stripped from the rendered release notes, while the provenance oracle keeps comparing the raw fragment bytes and accepts both the raw and the rendered published forms.
+After your PR merges, release-please opens or updates its release PR. CI runs `scripts/release-notes-fragments.mjs update-pr` to aggregate every pending fragment referenced by that release PR and inject it inside the `<!-- custom-release-notes:start --> … <!-- custom-release-notes:end -->` marker block (preserving release-please's own body markers). When the release PR merges and a tag is cut, `update-release` mirrors the same aggregation into the GitHub Release body. A fragment's leading YAML frontmatter block (`---`-fenced, mapping-shaped; a leading BOM, `feat(scope):` keys, and an indented list directly under a key without a value, where the key is quoted or has no spaces, are accepted) is treated as authoring metadata: it is stripped from the rendered release notes. Above a list, an unquoted label with spaces is prose, so a block with `Breaking changes:` and an indented list between two rules stays in the notes. A key with spaces and no list below it is still metadata and is removed. The provenance oracle keeps comparing the raw fragment bytes and accepts both the raw and the rendered published forms.
 
 The tag job then prepares an exact-tag cleanup plan. It proves the remote
 peeled tag, local peeled tag, and checkout HEAD are the same commit, binds the
 full GitHub Release body and each consumed fragment's SHA-256, and passes that
-plan to a fresh `main` checkout. The apply step runs with
+plan to a fresh checkout of the same tag. The apply step runs with
 `GH_TOKEN`/`GITHUB_REPOSITORY` step env (any step invoking a gh-dependent
 fragment-script mode must carry them — enforced by
 `tests/unit/scripts/ci/release-fragments-gh-auth-shape-2898.test.ts`), is
@@ -636,14 +636,42 @@ dry-run first, and writes
 file whose raw bytes still equal the tagged bytes. Changed, renamed, missing,
 ambiguous, unsafe, and unconsumed files are retained and reported. Repository
 changes are proposed on a deterministic cleanup PR—never pushed to `main`.
-Re-running the same tag is a no-op. Safety limits cap one fragment at 256 KiB,
-one release at 1,000 candidate PRs and 5,000 fragment entries, historical
-content matching at 64 MiB total, and recursive directory enumeration at 5,000
-pending entries or 1,000 manifests; excess input fails closed before unbounded
-reads or collection. For an old release whose PR linkage can no longer be resolved, an
-exact unique match against the published marker block may recover tagged
-fragments in source order. Its manifest records `prNumber: null` plus that
-order; the immutable tag commit, raw-byte hashes, and complete release body
+A second apply in the same checkout changes nothing; a new workflow run starts
+again from the tag checkout.
+
+For every release whose body has a non-empty marker block, a scan of all pending
+files decides which of them the release published. Pending files with the same
+published text make this scan refuse, and the log line `bounded workspace
+provenance scan did not resolve exactly` names competing files (at most ten).
+The PRs that the release body cites outside the block then decide. The
+`CHANGELOG.md` section is used only if the body gives no candidate at all; an
+issue number counts as a candidate. A pending candidate that is not in the
+block is logged as a `::warning::` and stays pending; an already archived one
+gets a plain log line. A match from the notes text that this fallback replaces
+is also logged as a `::warning::`. Without exactly one match, cleanup stops with
+`published block could not be reconstructed exactly` and changes nothing. A
+person must then find out which files the release published, and open a PR that
+adds the history file and the manifest and deletes only those files. A change to
+the pending files on `main` cannot repair the run, because cleanup reads the tag
+checkout. Other resolution errors, such as a cited PR that does not resolve, can
+also stop cleanup before the plan is written. The apply step refuses, before any
+write, a release body that contains a CR character: Git commits CRLF line
+endings in the history file as LF, so the recorded hash would not match. If
+`prepare-cleanup` reads a body that is CRLF throughout and has a non-empty
+marker block, it stops earlier, with `published block could not be reconstructed
+exactly`. In the tag job, `update-release` normally rewrites the block with LF
+first, so the apply step refuses that body instead. Give the Release body LF
+line endings, then prepare a new cleanup plan. If the CR comes from a published
+fragment, the LF body no longer matches that file; use the manual pull request
+described above.
+
+Safety limits cap one fragment at 256 KiB, one release at 1,000 candidate PRs
+and 5,000 fragment entries, historical content matching at 64 MiB total, and
+recursive directory enumeration at 5,000 pending entries or 1,000 manifests;
+excess input fails closed before unbounded reads or collection. For an old
+release whose PR linkage can no longer be resolved, the same scan recovers the
+tagged fragments in source order. Its manifest records `prNumber: null` plus
+that order; the immutable tag commit, raw-byte hashes, and complete release body
 remain the authoritative provenance.
 
 For historical reconstruction, first write an immutable oldest-to-newest tag
