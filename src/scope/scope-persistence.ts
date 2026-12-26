@@ -3931,7 +3931,12 @@ export function resolveAuthorizedPrFeedbackScopeBindingFromDisk(input: {
 	if (!authoritative.ok) return null;
 	// Read after the scan: an unadmitted successor of a claim must not authorize.
 	_scopePersistenceInternals.beforeDenyLedgerRead();
-	const denyLedger = readDenyLedger(input.directory);
+	let denyLedger: DenyLedgerRead;
+	try {
+		denyLedger = readDenyLedger(input.directory);
+	} catch {
+		return null; // A database error refuses, as it does in the scan.
+	}
 	if (denyLedger.status === 'unreadable') return null;
 	const denyEntries =
 		denyLedger.status === 'valid' ? denyLedger.ledger.entries : null;

@@ -242,6 +242,35 @@ describe('the PR-feedback resolver reads the deny ledger after its scan', () => 
 	);
 
 	test(
+		'a database error at that read refuses instead of throwing',
+		async () => {
+			const directory = fixture();
+			await activePrFeedback(directory);
+			clearScopeBindings();
+			const db = getProjectDb(directory);
+			const original = db.query;
+			let gaps = 0;
+			let failed = false;
+			// Armed after the scan, so only the resolver's own read can fail.
+			internals.beforeDenyLedgerRead = () => {
+				gaps += 1;
+				if (gaps !== 2) return;
+				db.query = (() => {
+					failed = true;
+					throw new Error('injected database error');
+				}) as typeof db.query;
+			};
+			try {
+				expect(lookup(directory)).toBeNull();
+				expect(failed).toBe(true);
+			} finally {
+				db.query = original;
+			}
+		},
+		TIMEOUT_MS,
+	);
+
+	test(
 		'an unreadable deny ledger refuses',
 		async () => {
 			const directory = fixture();
