@@ -1,0 +1,107 @@
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { _internals } from '../../../src/session/worktree-link-suggestion.js';
+import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
+import { git, gitWorktreeCount, initRepo } from './_worktree-link-helpers.js';
+
+const CAP = 4096;
+
+/** Report one changed `Stats` field for `file`; every other call is real. */
+function stubStat(file: string, field: 'dev' | 'size', value: number) {
+	const realStat = fs.statSync;
+	const target = fs.realpathSync(file);
+	return spyOn(fs, 'statSync').mockImplementation(((
+		...args: Parameters<typeof fs.statSync>
+	) => {
+		const stats = realStat(...args);
+		if (stats && String(args[0]) === target) {
+			Object.defineProperty(stats, field, { value });
+		}
+		return stats;
+	}) as typeof fs.statSync);
+}
+
+describe('worktree count bounds', () => {
+	let main: ReturnType<typeof createSafeTestDir>;
+	let host: ReturnType<typeof createSafeTestDir>;
+	let linked: string;
+
+	beforeEach(() => {
+		main = createSafeTestDir('wt-bounds-main-');
+		host = createSafeTestDir('wt-bounds-host-');
+		initRepo(main.dir);
+		linked = path.join(host.dir, 'wt');
+		git(main.dir, ['worktree', 'add', '-q', linked]);
+	});
+	afterEach(() => {
+		main.cleanup();
+		host.cleanup();
+	});
+
+	/** Rewrite a pointer file, padded with newlines to `bytes`. */
+	function pad(file: string, content: string, bytes: number): void {
+		// git on Windows hides `.git`, and a hidden file cannot be overwritten.
+		fs.rmSync(file);
+		fs.writeFileSync(file, content.trimEnd().padEnd(bytes, '\n'));
+	}
+
+	function pointerFiles(): string[] {
+		const dotGit = path.join(linked, '.git');
+		const gitDir = fs.readFileSync(dotGit, 'utf-8').slice(8).trimEnd();
+		return [dotGit, path.join(gitDir, 'commondir')];
+	}
+
+	test('a pointer file of exactly the cap is read; one byte more is not', () => {
+		for (const file of pointerFiles()) {
+			const content = fs.readFileSync(file, 'utf-8');
+			pad(file, content, CAP);
+			expect(_internals.countWorktrees(linked)).toBe(2);
+			pad(file, content, CAP + 1);
+			expect(_internals.countWorktrees(linked)).toBe(0);
+			pad(file, content, content.length);
+		}
+	});
+
+	// procfs files report size 0 and then return megabytes.
+	test('the read is capped even when the file reports size 0', () => {
+		for (const file of pointerFiles()) {
+			const content = fs.readFileSync(file, 'utf-8');
+			pad(file, content, CAP + 1);
+			const stat = stubStat(file, 'size', 0);
+			try {
+				expect(_internals.countWorktrees(linked)).toBe(0);
+			} finally {
+				stat.mockRestore();
+			}
+			pad(file, content, content.length);
+		}
+	});
+
+	test('a registry entry without a gitdir file is not counted', () => {
+		fs.mkdirSync(path.join(main.dir, '.git', 'worktrees', 'empty-entry'));
+		expect(gitWorktreeCount(main.dir)).toBe(2);
+		expect(_internals.countWorktrees(main.dir)).toBe(2);
+	});
+
+	test('the walk reaches 39 levels up and no further', () => {
+		const deep = path.join(main.dir, ...Array<string>(39).fill('d'));
+		const deeper = path.join(deep, 'd');
+		fs.mkdirSync(deeper, { recursive: true });
+		expect(_internals.countWorktrees(deep)).toBe(2);
+		expect(_internals.countWorktrees(deeper)).toBe(0);
+	});
+
+	test('the walk stops at a filesystem boundary, as git does', () => {
+		const nested = path.join(main.dir, 'a', 'b');
+		fs.mkdirSync(nested, { recursive: true });
+		expect(_internals.countWorktrees(nested)).toBe(2);
+
+		const stat = stubStat(main.dir, 'dev', -1);
+		try {
+			expect(_internals.countWorktrees(nested)).toBe(0);
+		} finally {
+			stat.mockRestore();
+		}
+	});
+});

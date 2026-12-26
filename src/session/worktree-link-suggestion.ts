@@ -9,9 +9,13 @@
  * Safety (AGENTS.md Invariants 1, 3, 8):
  * - Fully fail-open: any error is swallowed; never throws.
  * - No subprocess: worktrees are counted from the git metadata on disk.
- * - Depth-capped ancestor walk, size-capped pointer reads, and one listing of
- *   the worktree registry. The reads have no time limit, so a pointer to another
- *   network share is not followed.
+ * - The ancestor walk covers the start folder and 39 ancestors and stops at a
+ *   filesystem boundary. Pointer reads are size-capped. The worktree registry is
+ *   listed once, with one existence check per entry and no entry cap.
+ * - The metadata reads are synchronous with no time limit, so a filesystem that
+ *   stops answering blocks the whole process. Only pointer text that resolves to
+ *   a different `\\server\share` root is refused. Mapped drives, mounts and
+ *   filesystem links are followed and can reach such a filesystem.
  * - Suggested-once per session, tracked in a FIFO-bounded module map.
  */
 
@@ -56,16 +60,33 @@ function markSuggested(sessionId: string): void {
 
 /** Read a small regular file. Throws when it is absent, oversized, or not a file. */
 function readSmallFile(filePath: string): string {
-	const stat = fs.statSync(filePath);
-	if (!stat.isFile() || stat.size > MAX_GIT_POINTER_BYTES) {
+	// Checked before the open, because opening a FIFO can block.
+	if (!fs.statSync(filePath).isFile()) {
 		throw new Error(`not a git pointer file: ${filePath}`);
 	}
-	return fs.readFileSync(filePath, 'utf-8');
+	// The cap is on the bytes read: a procfs file reports size 0.
+	const buffer = Buffer.alloc(MAX_GIT_POINTER_BYTES + 1);
+	let length = 0;
+	const fd = fs.openSync(filePath, 'r');
+	try {
+		let read = -1;
+		while (read !== 0 && length < buffer.length) {
+			read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+			length += read;
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+	if (length > MAX_GIT_POINTER_BYTES) {
+		throw new Error(`oversized git pointer file: ${filePath}`);
+	}
+	return buffer.toString('utf-8', 0, length);
 }
 
 /**
- * Resolve a path read from a git pointer file. Throws when it leaves `from` for
- * another Windows network share: a dead one can block an fs call for about 20 s.
+ * Resolve a path read from a git pointer file. Throws when the resolved text is
+ * on a `\\server\share` root other than that of `from`: a dead share can block
+ * an fs call for about 20 s. Mapped drives and filesystem links are not detected.
  */
 function resolvePointer(from: string, target: string): string {
 	const resolved = path.resolve(from, target);
@@ -88,11 +109,13 @@ function isGitDir(dir: string): boolean {
  * Find the git dir that owns `directory`: the nearest ancestor's `.git` folder,
  * the target of its `.git` pointer file (linked worktree or submodule), or the
  * ancestor itself when it is a bare repo.
- * Starts from the real path, as git does, and skips a `.git` folder without a
- * `HEAD`. Throws when a pointer file is malformed.
+ * Starts from the real path and stops at a filesystem boundary, as git does.
+ * Skips a `.git` folder without a `HEAD`. Throws when a pointer file is
+ * malformed.
  */
 function findGitDir(directory: string): string | null {
 	let current = realpathWithoutAutomountHang(directory);
+	const startDevice = fs.statSync(current).dev;
 	for (let depth = 0; depth < MAX_ANCESTOR_WALK_DEPTH; depth++) {
 		const dotGit = path.join(current, '.git');
 		const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
@@ -112,6 +135,8 @@ function findGitDir(directory: string): string | null {
 		if (isGitDir(current)) return current;
 		const parent = path.dirname(current);
 		if (parent === current) return null;
+		// Checked before any name inside `parent` is looked up.
+		if (fs.statSync(parent).dev !== startDevice) return null;
 		current = parent;
 	}
 	return null;
@@ -119,8 +144,9 @@ function findGitDir(directory: string): string | null {
 
 /**
  * Count the worktrees of the repo that owns `directory`: the main one plus each
- * registered entry, including stale ones, as `git worktree list` does. Returns 0
- * on any failure.
+ * registered entry, including stale ones, as `git worktree list` does. The repo
+ * is found only from `directory` or its 39 nearest ancestors. Returns 0 on any
+ * failure.
  *
  * Reads the git metadata directly. A background `git -C <directory>` holds that
  * folder as its working directory, and Windows cannot delete the folder until

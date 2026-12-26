@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -18,56 +17,7 @@ import {
 	swarmState,
 } from '../../../src/state.js';
 import { createSafeTestDir } from '../../helpers/safe-test-dir.js';
-
-function git(cwd: string, args: string[]): void {
-	let lastError: unknown;
-	for (let attempt = 0; attempt < 3; attempt++) {
-		try {
-			execFileSync('git', args, {
-				cwd,
-				stdio: 'ignore',
-				timeout: 30_000,
-			});
-			return;
-		} catch (error) {
-			lastError = error;
-			const code =
-				typeof error === 'object' && error !== null && 'code' in error
-					? String((error as { code?: unknown }).code)
-					: '';
-			if (!['ETIMEDOUT', 'EBUSY', 'EPERM'].includes(code)) break;
-		}
-	}
-	throw lastError;
-}
-
-function initRepo(dir: string): void {
-	git(dir, ['init', '-q']);
-	fs.writeFileSync(path.join(dir, 'f.txt'), 'x');
-	git(dir, ['add', '.']);
-	git(dir, [
-		'-c',
-		'user.email=t@t.t',
-		'-c',
-		'user.name=t',
-		'commit',
-		'-q',
-		'-m',
-		'init',
-	]);
-}
-
-/** Count that git itself reports, so the in-process count is checked against it. */
-function gitWorktreeCount(cwd: string): number {
-	const stdout = execFileSync('git', ['worktree', 'list', '--porcelain'], {
-		cwd,
-		encoding: 'utf-8',
-		stdio: ['ignore', 'pipe', 'ignore'],
-		timeout: 30_000,
-	});
-	return stdout.split('\n').filter((line) => line.startsWith('worktree '))
-		.length;
-}
+import { git, gitWorktreeCount, initRepo } from './_worktree-link-helpers.js';
 
 describe('worktree-link-suggestion', () => {
 	beforeEach(() => {
@@ -174,7 +124,8 @@ describe('worktree-link-suggestion', () => {
 	// Regression (#4223): session start ran `git -C <dir> worktree list` in the
 	// background with nothing awaiting it. Windows cannot delete a folder that is
 	// a live process's working directory, so fixture teardown failed with EBUSY.
-	// A subprocess can never report back within a microtask flush.
+	// An asynchronous (background) subprocess can never report back within a
+	// microtask flush.
 	test('session start delivers the suggestion within one microtask', async () => {
 		const main = createSafeTestDir('wt-suggest-start-');
 		const wtHost = createSafeTestDir('wt-suggest-start-host-');
@@ -326,20 +277,33 @@ describe('worktree-link-suggestion', () => {
 			const local = path.join(dir, 'git-dir');
 			fs.mkdirSync(local);
 			fs.writeFileSync(path.join(local, 'commondir'), `${share}/repo/.git\n`);
-			const realExists = fs.existsSync;
-			const exists = spyOn(fs, 'existsSync').mockImplementation((target) =>
-				String(target).includes('swarm-test.invalid')
-					? refuse(target)
-					: realExists(target),
-			);
+			// Every first fs call the counter can make on a resolved pointer target.
+			const originals = {
+				existsSync: fs.existsSync,
+				statSync: fs.statSync,
+				openSync: fs.openSync,
+				readdirSync: fs.readdirSync,
+			};
+			const names = Object.keys(originals) as (keyof typeof originals)[];
+			const spies = names.map((name) => {
+				const real = originals[name] as (...args: unknown[]) => unknown;
+				return spyOn(fs, name).mockImplementation(((...args: unknown[]) =>
+					String(args[0]).includes('swarm-test.invalid')
+						? refuse(args[0] as fs.PathLike)
+						: real(...args)) as never);
+			});
 			try {
 				for (const target of [`${share}/repo/.git/worktrees/wt`, local]) {
 					fs.writeFileSync(path.join(dir, '.git'), `gitdir: ${target}\n`);
 					expect(_internals.countWorktrees(dir)).toBe(0);
 				}
 				expect(touched).toEqual([]);
+				// A count of 0 does not show that the pointer itself was refused.
+				expect(() =>
+					_internals.resolvePointer(local, `${share}/repo/.git`),
+				).toThrow('another network share');
 			} finally {
-				exists.mockRestore();
+				for (const spy of spies) spy.mockRestore();
 				cleanup();
 			}
 		},
@@ -368,6 +332,9 @@ describe('worktree-link-suggestion', () => {
 			fs.writeFileSync(path.join(broken, '.git'), 'gitdir: ../missing\n');
 			expect(_internals.countWorktrees(broken)).toBe(0);
 			fs.writeFileSync(path.join(broken, '.git'), 'not a pointer\n');
+			expect(_internals.countWorktrees(broken)).toBe(0);
+			// As long as `gitdir: `: without the prefix check this names `../.git`.
+			fs.writeFileSync(path.join(broken, '.git'), 'notadir ../.git\n');
 			expect(_internals.countWorktrees(broken)).toBe(0);
 
 			const empty = path.join(dir, 'empty');
