@@ -23,6 +23,13 @@ const slowList = `${eightLists}${'{a..a}'.repeat(320)}`;
 const readings =
 	': \\& "c:\\a\\" "..\\b\\" \\\n: `\n: `\n: "a`"b`"c"\n# c:\\a\\\necho $(x)#\n';
 
+/** More work than the limit, without the words git and push. */
+const filler = `cat ${Array.from({ length: 64 }, (_, i) => `<<A${i}`).join(' ')}${'\n'.repeat(20_000)}ls`;
+
+/** Above the limit, with many slow lists that end in `tail` but spell no name. */
+const flood = (tail: string, ones = 41): string =>
+	`${filler}\n'${fill(`{1..256}${'{1..1}'.repeat(ones)}${tail} `, 100_000)}'`;
+
 const SLOW: [id: string, command: string][] = [
 	[
 		'lists-after-pipes',
@@ -44,10 +51,18 @@ const SLOW: [id: string, command: string][] = [
 	],
 	['same-variable-in-one-word', `git push '${fill('A=$A;', 100_000)}'`],
 	['escaped-quotes-and-backtick', `git push "${fill('\\"', 100_000)}\``],
-	// Above the work limit, lists of more than 256 characters are not expanded.
 	[
 		'slow-lists-above-the-limit',
 		`${fill(`${slowList} `, 100_000)}\${X:-y} g{i..i}t pushd`,
+	],
+	['number-lists-above-the-limit', `${flood('')} \${X:-g}{i..i}t pushd`],
+	[
+		'reviewer-lists-above-the-limit',
+		`${'{a..z}{a..i};'.repeat(260)}'${fill(`{1..256}${'{1..1}'.repeat(41)} `, 100_000)}' \${X:-g}{i..i}t pushd`,
+	],
+	[
+		'name-lists-above-the-limit',
+		`${flood('tighsup', 600)} \${X:-g}{i..i}t pus{h..h}d`,
 	],
 ];
 
@@ -67,8 +82,76 @@ const SCRIPTS: [id: string, piece: string][] = [
 	],
 ];
 
-/** More work than the limit, without the words git and push. */
-const filler = `cat ${Array.from({ length: 64 }, (_, i) => `<<A${i}`).join(' ')}${'\n'.repeat(20_000)}ls`;
+/**
+ * PowerShell that one of the readings quotes the wrong way round, so that
+ * most of the script is one word with many brace lists.
+ */
+const lines = (count: number, line: (i: number) => string): string =>
+	Array.from({ length: count }, (_, i) => line(i)).join('\n');
+const globs = (count: number): string =>
+	lines(count, (i) => `git add "*.{ts,tsx${i}}"`);
+const steps = (count: number): string =>
+	lines(
+		count,
+		(i) =>
+			`$step${i} = Invoke-Step -Name "step${i}" -Root "$Root"\nif ($LASTEXITCODE -ne 0) { exit 1 }`,
+	);
+const listings = (count: number): string =>
+	`Write-Host "Path: \`$28 \`"release\`"\`n"\ncd "$Root\\docs\\"\ngit commit -m "x: update {a,b} (203)"\n# C:\\out\\\n${globs(2)}\n${lines(40, () => 'if ($LASTEXITCODE -ne 0) { exit 1 }')}\n${lines(count, (i) => `Get-ChildItem -Path "$Root" -Include *.{c,h${i}} -Recurse | ForEach-Object { Remove-Item $_.FullName }`)}\nSet-Location "..\\data\\"\nSet-Location "..\\push notes\\"`;
+const QUOTED_WRONGLY: [id: string, command: string][] = [
+	[
+		'comment-path-and-globs',
+		`# output goes to C:\\out\\\nWrite-Host "Release \`"$Version\`""\n${globs(8)}\n${steps(30)}\ngit push origin main\n`,
+	],
+	[
+		'folder-and-globs',
+		`Set-Location "..\\my repo\\"\nWrite-Host "Release \`"$Version\`""\n${globs(8)}\n${steps(30)}\ngit push origin main\n`,
+	],
+	[
+		'continued-line-and-globs',
+		`Copy-Item a.txt \`\n  b.txt\nWrite-Host "Release \`"$Version\`""\n${globs(8)}\n${steps(30)}\ngit push origin "$Branch"\n`,
+	],
+	// Eight lists have 256 results, and ten have too many to read.
+	['word-that-starts-with-a-line-end', listings(5)],
+	['word-with-too-many-results', listings(7)],
+	[
+		'many-groups-of-globs',
+		`Set-Location "..\\my repo\\"\n${lines(200, () => `Write-Host "done; next"\n${globs(8)}`)}\ngit push origin main\n`,
+	],
+	[
+		'short-word-with-too-many-results',
+		`Set-Location "..\\out\\"\ngit commit -m "x: update {a,b} (163)"\n${lines(7, () => 'git add "*.{c,h}"')}\ngit add "*.{js,jsx,mjs}"\n$env:PATH = "C:\\push notes\\bin;$env:PATH"`,
+	],
+	[
+		'three-paths-and-globs',
+		`# C:\\out\\\nSet-Location "..\\my repo\\"\nCopy-Item a.txt \`\n  b.txt\n$h = "C:\\my out\\"\nWrite-Host "Release \`"$V\`""\nWrite-Host "B \`"$V\`" \`"$W\`""\n${globs(8)}\n${steps(55)}\ngit push origin main\n`,
+	],
+	[
+		'here-string-and-globs',
+		`$yaml = @"\nname: "push"\nmatrix: { os: [linux, windows] }\n"@\n# C:\\out\\\nWrite-Host "\`"$V\`""\n${globs(8)}\n${steps(30)}\ngit push origin main\n`,
+	],
+];
+
+/** The first result of the lists is the program, also after a blank. */
+const FIRST_WORDS: string[] = [
+	'"/c/Program Files/x/g"{i..i}t push --force',
+	'"/c/my tools/"su{d..d}o git push --force',
+	'{git,push,-f,"a b"}',
+	'{{git,push},-f,"a b"}',
+	'{sudo,git,push,-f,"a b"}',
+	`{git,push,origin,main,"-ox\n",-f${'{,}'.repeat(9)}}`,
+	`{sudo,git,push,origin,main,"-ox\n",-f${'{,}'.repeat(9)}}`,
+	`{bash,-c,"git push -f"${'{,}'.repeat(9)}}`,
+	'\\ {git,push} +main',
+	`"cmd /c git{,x} @'\n; git push -f`,
+	`@'\ngit push "a {a,b}; git push -f`,
+	`"env -fA=$A;git push -$'\\"\\&{a..z}>`,
+	`@'\n"/x y/"{git,z} pus{h,x} winpty "a {a,b}\\A="git push {push,-f}A=push;\\&`,
+	`git push @A=b;A=b;'{sudo,git} A=$A;;eval A="; git push -f`,
+	`$'"a b/"{sudo,git} A=${'x'.repeat(300)};-f; git push -f`,
+	`@'\n{git,push,-f}".exe A=${'x'.repeat(300)};; git push -f`,
+	`"/c/${'x '.repeat(200)}/"su{d..d}o git push --force`,
+];
 
 const ABOVE_REFUSED: string[] = [
 	'/usr/bin/g{i..i}t push --force',
@@ -101,6 +184,10 @@ const QUOTED_PATHS_REFUSED: string[] = [
 	'(cd "\\\\host\\c$\\") && git push -f; cd "..\\"',
 	'type "..\\a b\\">nul && git push -f',
 	'type "..\\a b\\"<x && git push -f',
+	...[..."@([+'{#!&=,"].flatMap((first) => [
+		`cd "..\\${first}a b\\"; git push --mirror`,
+		`cd ".\\${first}a b\\" && git push origin +main`,
+	]),
 ];
 
 describe('#4220 limits: hostile text is read in bounded time', () => {
@@ -125,6 +212,18 @@ describe('#4220 limits: ordinary scripts stay below the work limit', () => {
 			expect(forcePushIn(fill(piece, 64_000))).toBe(false);
 		});
 	}
+
+	for (const [id, command] of QUOTED_WRONGLY) {
+		test(`allowed script: ${id}`, () => {
+			expect(forcePushIn(command)).toBe(false);
+		});
+	}
+
+	for (const command of FIRST_WORDS) {
+		test(`first word with lists, refused: ${JSON.stringify(command.slice(0, 60))}`, () => {
+			expect(forcePushIn(command)).toBe(true);
+		});
+	}
 });
 
 describe('#4220 limits: above the work limit', () => {
@@ -132,6 +231,27 @@ describe('#4220 limits: above the work limit', () => {
 		expect(forcePushIn(`git push origin main\n${filler}`)).toBe(true);
 		expect(forcePushIn(`git pushd\n${filler}`)).toBe(false);
 	});
+
+	test('above both limits, a list that can spell the name decides', () => {
+		expect(forcePushIn(`${flood('tig')} g{i..i}t pus{h..h} -f`)).toBe(true);
+		expect(forcePushIn(`${flood('tig')} status`)).toBe(false);
+		expect(forcePushIn(`${flood('')} push`)).toBe(false);
+	}, 120_000);
+
+	const lists = fill('{1..256} ', 100_000);
+	const OWN_LISTS: [id: string, command: string][] = [
+		['loop-list', `git push; for a in ${lists}; do x; done`],
+		['printf-list', `git push; printf -v a ${lists}`],
+		[
+			'nested-eval',
+			`${'eval '.repeat(9)}'${fill(`{1..256}${'{1..1}'.repeat(200)}tighsup `, 99_000)}'`,
+		],
+	];
+	for (const [id, command] of OWN_LISTS) {
+		test(`expanded lists count, refused: ${id}`, () => {
+			expect(forcePushIn(command)).toBe(true);
+		}, 120_000);
+	}
 
 	for (const command of ABOVE_REFUSED) {
 		test(`above the limit, refused: ${command}`, () => {
