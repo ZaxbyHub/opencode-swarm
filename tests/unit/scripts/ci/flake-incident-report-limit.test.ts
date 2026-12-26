@@ -127,7 +127,7 @@ const files = (count: number) =>
 	);
 
 describe('flake report limit', () => {
-	test('a delivery over the limit posts the first 20 and says how many it left out', () => {
+	test('a delivery over the limit posts 20 and says how many it left out', () => {
 		const run = plan(asAnnotations(files(23)));
 		expect(run.files).toEqual(files(20));
 		expect(run.stdout).toContain('::warning::');
