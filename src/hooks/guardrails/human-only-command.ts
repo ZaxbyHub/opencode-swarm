@@ -1094,7 +1094,8 @@ class Scanner implements HumanOnlyScanner {
 			const next = dcStripOneWrapper(text);
 			if (next === null || next === text) break;
 			if (dcPlainStatements([text]).size > 1) {
-				this.addedText += text.length;
+				// Each nested script also costs a collector run, whatever its length.
+				this.addedText += text.length + 100;
 				if (this.addedText > MAX_ADDED_TEXT) break;
 				for (const part of this.collect(text, text)) found.add(part);
 				break;

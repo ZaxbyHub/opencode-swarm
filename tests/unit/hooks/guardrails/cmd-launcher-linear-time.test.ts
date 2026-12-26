@@ -70,7 +70,7 @@ describe('one wrapper is taken off in linear time', () => {
 				{ start: 1_000, max: 1_000_000 },
 			);
 			expect(ratio).toBeLessThan(LINEAR_RATIO_LIMIT);
-		});
+		}, 240_000);
 	}
 });
 

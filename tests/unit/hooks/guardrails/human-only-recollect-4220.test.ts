@@ -35,6 +35,9 @@ const MANY_SUBSTITUTIONS = Array.from(
 	(_, i) => `echo $(echo ${i})`,
 ).join('; ');
 const REDIRECTED_CALL = 'bunx opencode-swarm run < <(true;true) reset';
+/** A short text that is long to check: each `$a` stands for 1000 characters. */
+const longUses = (uses: number): string =>
+	`a="${'y'.repeat(1000)}"; echo opencode-swarm ${'$a '.repeat(uses)}`;
 
 const REFUSED: [id: string, command: string][] = [
 	['verb split over lines', `trap 'r\\\nm x' EXIT; ${SPLIT_CALL}`],
@@ -112,6 +115,10 @@ const REFUSED: [id: string, command: string][] = [
 		"cm\\\nd foo rd # it's\necho $(bunx opencode-swarm run reset)",
 	],
 	[
+		'call in a carrier script behind more wrappers than are read',
+		`winpty eval "${'sudo '.repeat(70)}echo a; bunx opencode-swarm run re\\\nset"`,
+	],
+	[
 		'script of a carrier',
 		`winpty eval "trap 'rm x' EXIT; opencode-swarm run rese?"`,
 	],
@@ -181,6 +188,7 @@ describe('a value that a nested shell sets does not hide the outer one', () => {
 		'v=status; psql -c "v=1/2"; bunx opencode-swarm run $v',
 		"x=status; bash -c 'cd a; x=status'; bunx opencode-swarm run $x",
 		"x=status; bash -c 'x=help'; bunx opencode-swarm run $x",
+		'x=status; bash -c \'tcsh -c "x=help"; bunx opencode-swarm run $x\'',
 		"x=build; bash -c 'x=test'; bunx opencode-swarm run $x",
 		'x=build; echo "x=$x"; bunx opencode-swarm run $x',
 	]) {
@@ -239,6 +247,17 @@ test('a script that is too long to read behind a nested shell is refused', async
 	expect(cells).toBe('BBBB|B');
 });
 
+test('many nested scripts are refused by their number too', async () => {
+	// Without a charge for each script this text is below the limit.
+	const scripts = Array.from(
+		{ length: 600 },
+		(_, i) => `bash -c "tcsh -c 'echo ${i}'; echo b"`,
+	).join('; ');
+	const { cells, reasons } = await cellsFor(`${longUses(125)}; ${scripts}`);
+	expect(cells).toBe('BBBB|B');
+	expect(reasons.every((r) => r.reason.includes('too long'))).toBe(true);
+}, 60_000);
+
 describe('a call behind an escaped backtick in quotes', () => {
 	const message = 'git commit -m "fix \\`a\\`"';
 	const refused = [
@@ -270,6 +289,12 @@ describe('a call behind an escaped backtick in quotes', () => {
 			);
 		});
 	}
+	// An even run escapes nothing, so the text is not read and counted again.
+	// The last cell (cmd.exe host) counts more and is not part of this row.
+	test('a backtick behind two backslashes is not escaped', async () => {
+		const { cells } = await cellsFor(`${longUses(75)}; echo \\\\\`date\\\\\``);
+		expect(cells.split('|')[0]).toBe('AAAA');
+	});
 	test('values that are too long to read again are refused', async () => {
 		const names = ['a', 'b', 'c', 'd', 'e'];
 		const values = names.map((name) => `${name}=${'x'.repeat(4_000)}`);
