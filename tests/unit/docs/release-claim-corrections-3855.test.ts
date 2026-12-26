@@ -18,6 +18,7 @@ import {
 } from '../../../scripts/release-notes-fragments.mjs';
 import { readProviderMessageError } from '../../../src/failures/provider-message-error';
 import { TRANSIENT_STATUS_CODES } from '../../../src/utils/provider-error-classification';
+import { recoverArchivedFragment } from '../../helpers/release-claim-reader';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 const root = resolve(import.meta.dir, '../../..');
@@ -43,16 +44,7 @@ function correction(dir: string, file: string): string | null {
 	const end = archive.indexOf(MARKER_END, start + MARKER_START.length);
 	expect(start).toBeGreaterThanOrEqual(0);
 	expect(end).toBeGreaterThan(start);
-	const parts = archive
-		.slice(start + MARKER_START.length, end)
-		.trim()
-		.split('\n\n---\n\n');
-	for (const part of parts) {
-		for (const raw of [part, part + '\n']) {
-			if (digest(raw) === claim.sha256) return raw;
-		}
-	}
-	return null;
+	return recoverArchivedFragment(archive, claim.sha256);
 }
 
 test('AC8 capture runbook distinguishes local workflow hashes from the release fragment checks', () => {
