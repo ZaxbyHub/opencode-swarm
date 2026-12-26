@@ -8,7 +8,7 @@ import { assertProjectRoot } from '../utils/project-boundary';
 import {
 	removeDirWithWindowsLockRetry,
 	type WindowsLockRetryDeps,
-} from '../worktree/core';
+} from '../utils/windows-lock-retry';
 import { writeImmutableArtifact } from './immutable-store';
 import { withEvidenceLock } from './lock';
 import {
@@ -83,10 +83,10 @@ function assertContainedWriteTarget(root: string, destination: string): void {
  * Windows-safe removal: transient EBUSY/EPERM handles (AV/indexer, the class
  * `renameSyncWithRetry` and `tests/helpers/tmpdir.ts` both document) must not
  * mask the ORIGINAL export failure, and must not strand staging residue where
- * no reaper reaches (FB-015b/PRR-018). Retries for at most 550 ms without
- * blocking the event loop (`maxRetries` on `rmSync` does nothing under Bun);
- * never throws. Each wait lets other work run, so the destination chain is
- * walked again before every attempt (FB-001).
+ * no reaper reaches (FB-015b/PRR-018). Retries for at most 550 ms; the waits
+ * leave the event loop free, each delete is synchronous (`maxRetries` on
+ * `rmSync` does nothing under Bun). Never throws. Each wait lets other work
+ * run, so the destination chain is walked again before every attempt (FB-001).
  */
 async function removeTreeQuietly(root: string, target: string): Promise<void> {
 	try {

@@ -15,7 +15,7 @@ import { log } from '../../utils/logger';
 import {
 	removeDirWithWindowsLockRetry,
 	WINDOWS_LOCK_RM_RETRY_DELAYS_MS,
-} from '../../worktree/core';
+} from '../../utils/windows-lock-retry';
 import {
 	ACTIVE_STATE_DIRS_TO_CLEAN,
 	ACTIVE_STATE_TO_CLEAN,
@@ -57,11 +57,12 @@ export function resolveCleanStageDeadlineMs(): number {
  * (`.swarm` → `plan-export`) is containment-validated FIRST and a link on
  * it aborts the sweep (preserving everything, warning instead); a
  * bundle-shaped name that is itself a symlink is preserved with a warning,
- * never deleted through; and removal retries the documented Windows
- * EBUSY/EPERM class without blocking the event loop (`maxRetries` on `fs.rm`
- * does nothing under Bun). The waits share one budget of 550 ms for the whole
- * sweep; after that each bundle gets one attempt. Both link checks run again
- * before every attempt, because each wait lets other work run.
+ * never deleted through; and removal retries Windows lock errors
+ * (EBUSY/EPERM/ENOTEMPTY/EFAULT; `maxRetries` on `fs.rm` does nothing under
+ * Bun). Each delete is synchronous; only the waits between attempts leave the
+ * event loop free. The waits share one budget of 550 ms for the whole sweep;
+ * after that each bundle gets one attempt. Both link checks run again before
+ * every attempt, because each wait lets other work run.
  */
 export async function reapPlanExportReceiptBundles(
 	directory: string,
