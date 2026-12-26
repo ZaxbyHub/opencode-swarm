@@ -475,7 +475,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		disposition: {
 			kind: 'retain-by-design',
 			citation:
-				'This store is deliberately AUTHORITATIVE, not derived-rebuildable: it is the sole durable record of which actionable (compliant/violated) skill-usage verdicts have not yet been folded into knowledge confidence via bumpKnowledgeConfidenceBatchResult (src/hooks/knowledge-store.ts:1298), driven by applySkillUsageFeedback (src/hooks/skill-usage-log.ts:2109-2197). Nothing else on disk records that fact once an entry is evicted from the bounded JSONL operational stream (issue #2038 requirement: eviction from skill-usage.jsonl must lose no correctness signal). It carries its own hard global bound (queueMaxRecords=5,000/queueMaxBytes=512KiB, src/hooks/skill-usage-pending.ts:85-101) enforced by enforceQueueBounds (:1024-1080, oldest-uncertain-first eviction; an actionable record evicted by the budget is counted as pending_evicted + pressure rather than dropped, a deliberate divergence from approved plan section 4 recorded in evictionRank docblock :981-1012 — every discard counted via the durable counters, never silent), atomic temp+rename writes (savePendingDocument :796 via savePendingDocumentAt :804-853), a shared stale-breakable lock, and the skill_usage_health signal. Enforcement is covered by tests/unit/hooks/skill-usage-pending.test.ts and tests/unit/hooks/skill-usage-bounds.test.ts.',
+				'This store is deliberately AUTHORITATIVE, not derived-rebuildable: it is the sole durable record of which actionable (compliant/violated) skill-usage verdicts have not yet been folded into knowledge confidence via bumpKnowledgeConfidenceBatchResult (src/hooks/knowledge-store.ts:1382), driven by applySkillUsageFeedback (src/hooks/skill-usage-log.ts:2109-2197). Nothing else on disk records that fact once an entry is evicted from the bounded JSONL operational stream (issue #2038 requirement: eviction from skill-usage.jsonl must lose no correctness signal). It carries its own hard global bound (queueMaxRecords=5,000/queueMaxBytes=512KiB, src/hooks/skill-usage-pending.ts:85-101) enforced by enforceQueueBounds (:1024-1080, oldest-uncertain-first eviction; an actionable record evicted by the budget is counted as pending_evicted + pressure rather than dropped, a deliberate divergence from approved plan section 4 recorded in evictionRank docblock :981-1012 — every discard counted via the durable counters, never silent), atomic temp+rename writes (savePendingDocument :796 via savePendingDocumentAt :804-853), a shared stale-breakable lock, and the skill_usage_health signal. Enforcement is covered by tests/unit/hooks/skill-usage-pending.test.ts and tests/unit/hooks/skill-usage-bounds.test.ts.',
 		},
 	},
 
@@ -799,7 +799,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		writerModules: ['src/background/lane-output-store.ts', 'src/background/candidate-sidecar-store.ts'],
 		writerCitations: [
 			'src/background/lane-output-store.ts:84 storeLaneOutput — atomic temp+rename :355',
-			'src/background/candidate-sidecar-store.ts:444 appendToSidecar — appendFileSync :492 (optional lockfile :495-499)',
+			'src/background/candidate-sidecar-store.ts:444 appendToSidecar — appendFileSync :498 (optional lockfile :501-505)',
 		],
 		readerCitations: [
 			'src/background/lane-output-store.ts:191 readLaneOutput — single-file by ref with digest/bytes validation, sync',
@@ -2673,7 +2673,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			citation: 'src/hooks/knowledge-store.ts:885-942,967-1015,1034-1050',
 		},
 			readBound: { pattern: 'full-file', bound: 'bounded transitively by the configured entry cap', sync: true, citation: 'src/hooks/knowledge-store.ts:144-169,885' },
-		lockModel: 'single directory lock serializing all .swarm JSONL knowledge writes (documented trade-off :678-683)',
+		lockModel: 'single directory lock serializing all .swarm JSONL knowledge writes (documented trade-off :736-741)',
 		crashBehavior: 'atomic rewrites (temp+rename); append path fsync-free but single-line',
 		closePolicy: 'archived-only — ARCHIVE_ARTIFACTS (src/commands/close/constants.ts:28-34), deliberately NOT cleaned (cross-session knowledge)',
 		closeArrayMembership: {
@@ -2702,9 +2702,9 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		stateClass: 'operational',
 		privacyClass: 'metadata',
 		writeLimits: {
-			bound: 'MAX_EVENT_LOG_ENTRIES 5000 GLOBAL FIFO; evicted rows folded into knowledge-counter-baseline.json so counters survive rotation (:57,414-434,859-871)',
+			bound: 'MAX_EVENT_LOG_ENTRIES 5000 GLOBAL FIFO; evicted rows folded into knowledge-counter-baseline.json so counters survive rotation (:58,418-436,863-875)',
 			scope: 'global',
-			citation: 'src/hooks/knowledge-events.ts:57,406-438,861-873',
+			citation: 'src/hooks/knowledge-events.ts:58,406-439,863-875',
 		},
 		readBound: { pattern: 'full-file', bound: '≤5000 lines by FIFO + baseline folding', sync: true, citation: 'src/hooks/knowledge-events.ts:57' },
 		lockModel: 'directory proper-lockfile retries 200 (batch) / stale 5000 (hive)',
@@ -2715,7 +2715,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'knowledge-counter-baseline.json': 'neither',
 		},
 		resetPolicy: 'not reset',
-		legacyCompatibility: 'legacy application records folded into recompute (:979-1007)',
+		legacyCompatibility: 'legacy application records folded into recompute (:983-1011)',
 		healthSignal: 'baseline fold counters',
 		owner: 'this-gate',
 		disposition: { kind: 'not-a-defect', proof: 'Global 5000-entry FIFO with counter-baseline folding; post-#2031 diagnostic-only (no correctness consumer) — src/hooks/knowledge-events.ts:57,406-438.' },
@@ -2731,14 +2731,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			'src/hooks/knowledge-reader.ts',
 		],
 		writerCitations: [
-			'src/hooks/knowledge-application.ts:121 appendAudit — locked append, FIFO cap enforced after append (:143-146)',
+			'src/hooks/knowledge-application.ts:121 appendAudit — locked append, FIFO cap enforced after append (:143-147)',
 			'src/hooks/knowledge-application-gate.ts:418 knowledgeApplicationTransformScan — commits via receipt ledger + legacy audit; warn events → events.jsonl :406',
 		],
 		readerCitations: ['src/hooks/knowledge-application.ts:404 getShownButNotAcknowledged — full-file; knowledge-events.ts:606 readLegacyApplicationRecords (counter rollups)'],
 		schemaVersion: 'legacy v2 audit (n_a stored as acknowledged — documented lossiness)',
 		stateClass: 'derived-rebuildable',
 		privacyClass: 'metadata',
-		writeLimits: { bound: 'MAX_LEGACY_APPLICATION_LOG_ENTRIES 5000 FIFO (:40,143-145)', scope: 'global', citation: 'src/hooks/knowledge-application.ts:40,143-146' },
+		writeLimits: { bound: 'MAX_LEGACY_APPLICATION_LOG_ENTRIES 5000 FIFO (:40,143-147)', scope: 'global', citation: 'src/hooks/knowledge-application.ts:40,143-147' },
 		readBound: { pattern: 'full-file', bound: '≤5000 lines by FIFO', sync: true, citation: 'src/hooks/knowledge-application.ts:404-440' },
 		lockModel: 'directory proper-lockfile retries 50 / stale 5000',
 		crashBehavior: 'cap best-effort after append; record failures warn only',
@@ -3222,8 +3222,8 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		pathGrammar: '.swarm/memory/{memories,proposals,audit,reward-events,outcome-events}.jsonl (+ cohort roots)',
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/memory/local-jsonl-provider.ts'],
-		writerCitations: ['src/memory/local-jsonl-provider.ts:226 upsert / :313 appendOutcome / :584 applyCuratorDecision / :932 rewriteMemoryFamilyUnlocked — dir lock + torn-tail repair (:1321) + atomic rewrites (:1308-1319)'],
-		readerCitations: ['initialize/refreshMemoriesUnlocked (:158-205) — full-file loads; listRecallUsage/listRewardEvents — full-file filtered'],
+		writerCitations: ['src/memory/local-jsonl-provider.ts:226 upsert / :313 appendOutcome / :584 applyCuratorDecision / :937 rewriteMemoryFamilyUnlocked — dir lock + torn-tail repair (:1326) + atomic rewrites (:1313-1324)'],
+		readerCitations: ['initialize (:176-220) / refreshMemoriesUnlocked (:826-840) — full-file loads; listRecallUsage/listRewardEvents — full-file filtered'],
 		schemaVersion: 'legacy provider (migration source for SQLite)',
 		stateClass: 'derived-rebuildable',
 		privacyClass: 'content',
@@ -3236,7 +3236,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'importJsonl/exportJsonl interop with SQLite provider',
 		healthSignal: 'n/a',
 		owner: 'this-gate',
-		disposition: { kind: 'not-a-defect', proof: 'Legacy provider retained as migration source with outcome caps, torn-tail repair, and configured entry cap parity with the SQLite store (src/memory/local-jsonl-provider.ts:271-279,1321).' },
+		disposition: { kind: 'not-a-defect', proof: 'Legacy provider retained as migration source with outcome caps, torn-tail repair, and configured entry cap parity with the SQLite store (src/memory/local-jsonl-provider.ts:271-279,1326).' },
 	},
 	{
 		id: 'consolidation-log',
