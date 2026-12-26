@@ -511,25 +511,37 @@ const HISTORY_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
  * this function never throws, it reports a lock that it cannot remove.
  *
  * A writer that held the lock past the stale limit may have lost it to another
- * writer. Only a stale lock can be replaced, so the replacement is newer by at
- * least that limit; half of it leaves room for coarse file timestamps. A lock
- * that is gone before the first attempt was also lost to another writer. Both
- * cases are reported, because one of the two writers may have lost a record.
+ * writer. Only a stale lock can be replaced during a write, so the replacement
+ * is newer by at least that limit; half of it leaves room for coarse file
+ * timestamps. A lock that is gone before the first attempt was also lost to
+ * another writer. Both cases are reported, because one of the two writers may
+ * have lost a record.
+ *
+ * During the waits here the lock can go away and another writer can take the
+ * free path at once. So a retry deletes only a lock with the timestamp that the
+ * attempt before it saw. This makes the race small but does not close it: the
+ * check and the delete are two calls.
  */
 function releaseHistoryWriteLock(
 	lockPath: string,
 	acquiredMtimeMs: number | undefined,
 ): void {
+	let ownMtimeMs = acquiredMtimeMs;
 	for (let attempt = 0; ; attempt++) {
 		try {
-			if (
-				acquiredMtimeMs !== undefined &&
-				fs.lstatSync(lockPath).mtimeMs - acquiredMtimeMs >
-					HISTORY_WRITE_LOCK_STALE_MS / 2
-			) {
+			const mtimeMs = fs.lstatSync(lockPath).mtimeMs;
+			const newerMs = mtimeMs - (ownMtimeMs ?? mtimeMs);
+			if (newerMs > HISTORY_WRITE_LOCK_STALE_MS / 2) {
 				warnWriteLockLost();
 				return;
 			}
+			if (attempt > 0 && newerMs !== 0) {
+				advisoryWarn(
+					`[test-history] the write lock changed during its release, so it was left in place; if no other writer owns it, test history may miss records until it is ${HISTORY_WRITE_LOCK_STALE_MS / 1000} s old`,
+				);
+				return;
+			}
+			ownMtimeMs = mtimeMs;
 			fs.rmSync(lockPath, { recursive: true, force: true });
 			return;
 		} catch (error) {
@@ -633,7 +645,7 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 	try {
 		acquiredMtimeMs = fs.lstatSync(lockPath).mtimeMs;
 	} catch {
-		// Without a timestamp the release skips the ownership check.
+		// Without a timestamp the first release attempt cannot check the owner.
 	}
 	try {
 		return fn();

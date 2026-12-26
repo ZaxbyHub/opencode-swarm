@@ -29,6 +29,7 @@ describe('history-store read, publish and lock release under Windows locks', () 
 	const ATTEMPTS = WAITS_MS.length + 1;
 	const realRead = fs.readFileSync;
 	const realSleep = historyInternals.sleepSync;
+	const realLstat = fs.lstatSync;
 	const realRm = fs.rmSync;
 	const realRename = atomicInternals.renameSync;
 	const realUnlink = atomicInternals.unlinkSync;
@@ -55,6 +56,7 @@ describe('history-store read, publish and lock release under Windows locks', () 
 	});
 
 	afterEach(() => {
+		fs.lstatSync = realLstat;
 		fs.rmSync = realRm;
 		fs.readFileSync = realRead;
 		historyInternals.sleepSync = realSleep;
@@ -195,7 +197,7 @@ describe('history-store read, publish and lock release under Windows locks', () 
 			try {
 				failing(target, options);
 			} finally {
-				// The denied delete still completes when the outside handle closes.
+				// Forced order: something else removes the lock during the wait.
 				if (target === lock) realRm(target, options);
 			}
 		}) as typeof realRm;
@@ -204,6 +206,37 @@ describe('history-store read, publish and lock release under Windows locks', () 
 		expect(waits).toEqual(WAITS_MS.slice(0, 1));
 		expect(fs.existsSync(lock)).toBe(false);
 		expect(getDeferredWarnings()).toEqual([]);
+	});
+
+	test.each([
+		['', false],
+		[' when its own time is unknown', true],
+	] as const)('a release retry leaves the new lock of another writer alone%s', (_name, timeUnknown) => {
+		const seen = lockRelease('win32', 'EBUSY', 1);
+		let mtimeReads = 0;
+		fs.lstatSync = ((...args: Parameters<typeof realLstat>) => {
+			if (args[0] === lock) {
+				mtimeReads += 1;
+				if (timeUnknown && mtimeReads === 1) throw errno('EPERM');
+			}
+			return realLstat(...args);
+		}) as typeof realLstat;
+		historyInternals.sleepSync = () => {
+			// The first lock goes away during the wait and another writer takes
+			// the free path: its lock is only a moment newer, not stale-age newer.
+			const newer = fs.statSync(lock).mtimeMs / 1000 + 0.05;
+			realRm(lock, { recursive: true });
+			fs.mkdirSync(lock);
+			fs.utimesSync(lock, newer, newer);
+		};
+		append();
+		expect(seen.attempts).toBe(1);
+		expect(fs.existsSync(lock)).toBe(true);
+		expect(getAllHistory(tempDir)).toHaveLength(1);
+		expect(getDeferredWarnings()).toHaveLength(1);
+		expect(getDeferredWarnings()[0]).toContain(
+			'the write lock changed during its release',
+		);
 	});
 
 	test.each([

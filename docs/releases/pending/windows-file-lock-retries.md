@@ -11,6 +11,9 @@
   that holds it for more than 60 seconds. The slow writer now normally leaves
   the new lock alone, and it no longer publishes the unfinished file of the
   other writer. `/swarm diagnose` then warns that a record may be missing.
+- **New lock during the release.** If the lock changes while its release waits,
+  the writer leaves it in place, because it is normally the lock of another
+  writer. `/swarm diagnose` shows a warning.
 - **Old temporary history files.** Temporary history files older than 30 minutes
   are removed at the next write.
 - **Lock that has just gone.** This extends the change from PR 4269, which waits
