@@ -20,6 +20,7 @@ import {
 	PR_ARTIFACT_SESSION_ID,
 	persistPrReviewBatch,
 } from '../../helpers/pr-review-artifact-fixtures.js';
+import { failPrWorkflowStateCommits } from '../../helpers/pr-workflow-state-fault.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 import { LEGACY_PR_REVIEW_RESILIENCE_POLICY } from '../pr-review-test-policy.js';
 
@@ -35,7 +36,7 @@ const originalResolveIsWorkingTreeClean =
 	_test_exports.resolveIsWorkingTreeClean;
 const originalResolveIsWorkingTreeCleanAsync =
 	_test_exports.resolveIsWorkingTreeCleanAsync;
-const originalBeforeAtomicRename = _test_exports.beforeAtomicRename;
+const originalRename = _test_exports.rename;
 const originalAtomicWrite = artifactInternals.atomicWrite;
 const originalAssertBoundary = artifactInternals.assertBoundary;
 
@@ -52,7 +53,6 @@ beforeEach(() => {
 	});
 	_test_exports.resolveIsWorkingTreeClean = () => true;
 	_test_exports.resolveIsWorkingTreeCleanAsync = async () => true;
-	_test_exports.beforeAtomicRename = originalBeforeAtomicRename;
 	artifactInternals.atomicWrite = originalAtomicWrite;
 	artifactInternals.assertBoundary = originalAssertBoundary;
 });
@@ -67,7 +67,7 @@ afterEach(async () => {
 	_test_exports.resolveIsWorkingTreeClean = originalResolveIsWorkingTreeClean;
 	_test_exports.resolveIsWorkingTreeCleanAsync =
 		originalResolveIsWorkingTreeCleanAsync;
-	_test_exports.beforeAtomicRename = originalBeforeAtomicRename;
+	_test_exports.rename = originalRename;
 	artifactInternals.atomicWrite = originalAtomicWrite;
 	artifactInternals.assertBoundary = originalAssertBoundary;
 	await fs.rm(directory, { recursive: true, force: true });
@@ -406,17 +406,15 @@ describe('write_pr_review_artifact partial base coverage adversarial cases (#235
 
 	test('cleans up the disclosure when durable admission state cannot be written', async () => {
 		const { missingDimension, records } = await establishFivePlusOne();
-		// #3312 AC10 supersedes #2350's unconsumed-budget admission pin: seed
-		// the consumed legacy retry so the admission reaches the state-write
-		// stage the injection targets. The seeding MUST precede the
-		// beforeAtomicRename hook install — the retry consumption writes gate
-		// state through writeAtomicJson, so installing the hook first would
-		// consume rename #1 on the seeding path and shift the injection.
+		// Seed the consumed legacy retry first (#3312 AC10): it writes atomically too.
 		await consumeLegacyContractRetry(missingDimension);
-		let renameCalls = 0;
-		_test_exports.beforeAtomicRename = async () => {
-			renameCalls += 1;
-			if (renameCalls === 2) throw new Error('injected gate state failure');
+		// The earlier shadow repair and run ID reservation must still succeed.
+		const fault = 'injected gate state failure';
+		let allowCommits: (() => void) | undefined;
+		_test_exports.rename = async (from, to) => {
+			await originalRename(from, to);
+			if (path.basename(to) !== 'coverage-disclosure.json') return;
+			allowCommits ??= failPrWorkflowStateCommits(directory, fault);
 		};
 		const result = JSON.parse(
 			await executeWritePrReviewArtifact(
@@ -433,7 +431,9 @@ describe('write_pr_review_artifact partial base coverage adversarial cases (#235
 			),
 		) as { success: boolean; message: string };
 		expect(result.success).toBe(false);
-		expect(result.message).toContain('injected gate state failure');
+		expect(result.message).toContain(fault);
+		expect(allowCommits).toBeDefined();
+		allowCommits?.();
 		const state = await readPrWorkflowGateState(
 			directory,
 			PR_ARTIFACT_SESSION_ID,

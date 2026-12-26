@@ -39,7 +39,10 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pruneDanglingReceiptIndexEntries } from '../hooks/review-receipt';
-import { prWorkflowSessionFileStem } from '../pr-review/persistence.js';
+import {
+	prWorkflowSessionFileStem,
+	WORKFLOW_GATE_SHADOW_RETENTION_DAYS,
+} from '../pr-review/persistence.js';
 import { isTerminal } from '../services/skill-optimizer/lifecycle';
 import type { SkillOptState } from '../services/skill-optimizer/store';
 import { cleanupSummaries, listStaleSummaryIds } from '../summaries/manager';
@@ -180,11 +183,11 @@ function familiesFor(swarmRoot: string, now: number): Family[] {
 	return [
 		f('pr-feedback-events', 'pr-feedback-events', { maxAgeDays: 30 }),
 		f('pr-workflow-gates', 'pr-workflow-gates', {
-			maxAgeDays: 30,
+			maxAgeDays: WORKFLOW_GATE_SHADOW_RETENTION_DAYS,
 			includeEntry: isPrWorkflowGateStateProjection,
 		}),
 		f('pr-workflow-gate-sidecars', 'pr-workflow-gates', {
-			maxAgeDays: 30,
+			maxAgeDays: WORKFLOW_GATE_SHADOW_RETENTION_DAYS,
 			includeEntry: isPrWorkflowGateSidecar,
 		}),
 		f(
