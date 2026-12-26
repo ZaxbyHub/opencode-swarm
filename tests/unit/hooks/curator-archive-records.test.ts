@@ -29,6 +29,7 @@ import {
 // objects, so a record needs the resolved object and not the caller's.
 const ENTRY_X = '3f1c2b7a-5d4e-4c8b-9a61-0e7d2f8b4c15';
 const ENTRY_Y = '8a92d6e4-17b3-4f0c-b5d8-6c3e9a1f7b20';
+const ENTRY_Z = 'c5e07a19-2f64-4d8a-8b3c-91d4a6f02e7b';
 
 let dir: string;
 let cleanup: () => void;
@@ -67,11 +68,11 @@ function skillDir(slug: string): string {
 	return path.join(dir, '.opencode', 'skills', 'generated', slug);
 }
 
-function seedSkill(slug: string, sourceId: string): void {
+function seedSkill(slug: string, ...sourceIds: string[]): void {
 	fs.mkdirSync(skillDir(slug), { recursive: true });
 	fs.writeFileSync(
 		path.join(skillDir(slug), 'SKILL.md'),
-		`---\nname: ${slug}\nsource_knowledge_ids:\n  - ${sourceId}\n---\nBody\n`,
+		`---\nname: ${slug}\nsource_knowledge_ids:\n${sourceIds.map((id) => `  - ${id}\n`).join('')}---\nBody\n`,
 		'utf-8',
 	);
 }
@@ -126,7 +127,42 @@ describe('applyCuratorKnowledgeUpdates archive records', () => {
 		expect(entryX?.generated_skill_slug).toBe('skill-x');
 		expect(await archivedRecordIds()).toEqual([ENTRY_Y]);
 		expect(result).toEqual({ applied: 2, skipped: 1 });
-	});
+	}, 30_000);
+
+	test('an archive that lost does not mark a multi-source skill stale', async () => {
+		seedKnowledge(dir, [
+			knowledgeEntry(ENTRY_X, 'Lesson of the entry that stays live'),
+			knowledgeEntry(ENTRY_Y, 'Lesson of the entry that is archived'),
+			knowledgeEntry(ENTRY_Z, 'Lesson of the second source of the skill'),
+		]);
+		seedSkill('skill-xz', ENTRY_X, ENTRY_Z);
+		// Control: its retirement shows that the background invalidation ran.
+		seedSkill('skill-y', ENTRY_Y);
+
+		const result = await applyCuratorKnowledgeUpdates(
+			dir,
+			[
+				rec('promote', ENTRY_X),
+				rec('archive', ENTRY_X),
+				rec('archive', ENTRY_Y),
+			],
+			knowledgeConfig,
+		);
+		await waitFor(
+			() => staleBatchNames('skill-y'),
+			10_000,
+			'skill-y invalidation',
+		);
+
+		expect(fs.existsSync(path.join(skillDir('skill-xz'), 'stale.marker'))).toBe(
+			false,
+		);
+		expect(
+			fs.existsSync(path.join(skillDir('skill-xz'), 'retired.marker')),
+		).toBe(false);
+		expect(await archivedRecordIds()).toEqual([ENTRY_Y]);
+		expect(result).toEqual({ applied: 2, skipped: 1 });
+	}, 30_000);
 
 	test('two archive recommendations for one entry give one record', async () => {
 		seedKnowledge(dir, [knowledgeEntry(ENTRY_X, 'Lesson to archive')]);
@@ -137,6 +173,11 @@ describe('applyCuratorKnowledgeUpdates archive records', () => {
 			knowledgeConfig,
 		);
 
+		const reasons: string[] = [];
+		for (const event of await readKnowledgeEvents(dir)) {
+			if (event.type === 'archived') reasons.push(event.reason ?? '');
+		}
+		expect(reasons).toEqual(['first']);
 		expect(await archivedRecordIds()).toEqual([ENTRY_X]);
 		expect(result).toEqual({ applied: 1, skipped: 1 });
 	});
