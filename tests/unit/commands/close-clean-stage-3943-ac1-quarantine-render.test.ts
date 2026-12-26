@@ -9,7 +9,7 @@
  * `quarantineSwarmResidue` failure message (`err.message`) into
  * `ctx.warnings` without the control-character neutralization PR #3942
  * applied to every other residue-derived render site (its siblings in
- * clean-stage, archive-stage 396, doctor 442-446/468-470 all route through
+ * clean-stage, archive-stage and doctor all route through
  * `neutralizeResidueName`). `handleCloseCommand` persists `ctx.warnings`
  * VERBATIM into `.swarm/close-summary.md` (orchestrator.ts:712-714, the
  * `## Warnings` block maps each warning to a `- ${w}` line), so producer-side
@@ -20,7 +20,7 @@
  * inventory/manifest-level throw (per-entry moves are guarded, PRR-005). The
  * allowlisted seam `src/services/swarm-residue.ts:_internals.queryTracked`
  * runs OUTSIDE any try/catch inside `inventorySwarmResidue`
- * (src/services/swarm-residue.ts:266), so a throw from it propagates through
+ * (src/services/swarm-residue.ts), so a throw from it propagates through
  * the REAL `quarantineSwarmResidue` into the REAL clean-stage catch — no
  * module mock needed (the `src/services/swarm-residue` mock.module target is
  * NOT allowlisted, so the primary route from the brief was rejected; the

@@ -118,7 +118,8 @@ describe('close clean-stage post-mortem cleanup warning — regression: raw cont
 				swarmDir,
 				warnings: [] as string[],
 				// 'dark-matter.md' is claimed as ARCHIVED, so the clean stage
-				// unlinks it — that is the site-298 render path.
+				// unlinks it — its failure reaches the active-state cleanup-failure
+				// catch.
 				archivedActiveStateFiles: new Set<string>([
 					EVIL_NAME,
 					'dark-matter.md',
@@ -179,7 +180,8 @@ describe('close clean-stage post-mortem cleanup warning — regression: raw cont
 				w.includes('post-mortem'),
 		);
 		// Reachability: the gate regex admitted the control-bearing name and
-		// the non-ENOENT unlink failure reached the render site at line 333.
+		// the non-ENOENT unlink failure reached the render site in the
+		// post-mortem cleanup-failure catch.
 		expect(
 			warning,
 			'expected the post-mortem cleanup-failure warning to be emitted',
