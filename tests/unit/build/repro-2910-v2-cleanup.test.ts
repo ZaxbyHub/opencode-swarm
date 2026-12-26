@@ -1,10 +1,10 @@
 /**
- * Runs scripts/repro-2910-v2.mjs against a stub `dist/` whose cleanup never
- * settles. CI reads only the exit code, so the script must end with 1.
+ * Runs scripts/repro-2910-v2.mjs against a stub `dist/`. CI reads only the exit
+ * code, so a cleanup() that never settles must end with 1.
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileTempRoot } from '../../helpers/file-temp-root';
 
@@ -12,11 +12,14 @@ const SCRIPT = join(import.meta.dir, '../../../scripts/repro-2910-v2.mjs');
 
 /** `hangOn` is the 1-based `cleanup()` call that never settles. */
 function stubPlugin(hangOn: number): string {
-	return `let calls = 0;
+	return `import { writeFileSync } from 'node:fs';
+let calls = 0;
 export default {
 	id: 'stub',
 	server: () => {},
 	setup: async (ctx) => {
+		// Outside the script's isolated home, which its exit handler removes.
+		writeFileSync('cache-home-seen', String(process.env.XDG_CACHE_HOME));
 		await ctx.agent.transform(() => {});
 		await ctx.command.transform(() => {});
 		await ctx.tool.transform(() => {});
@@ -28,7 +31,7 @@ export default {
 `;
 }
 
-function runRepro(hangOn: number) {
+function runRepro(hangOn: number, env: Record<string, string> = {}) {
 	const root = fileTempRoot('repro-2910-stub-');
 	mkdirSync(join(root, 'scripts'));
 	mkdirSync(join(root, 'dist'));
@@ -36,13 +39,24 @@ function runRepro(hangOn: number) {
 	copyFileSync(SCRIPT, script);
 	writeFileSync(join(root, 'package.json'), '{"type":"module"}');
 	writeFileSync(join(root, 'dist', 'index.js'), stubPlugin(hangOn));
-	return spawnSync('node', [script], {
+	const run = spawnSync('node', [script], {
 		cwd: root,
+		env: { ...process.env, ...env },
 		encoding: 'utf8',
 		stdio: ['ignore', 'pipe', 'pipe'],
 		timeout: 60_000,
 	});
+	return { ...run, root };
 }
+
+test('repro-2910-v2 does not hand the plugin the XDG_CACHE_HOME of its caller', () => {
+	const planted = fileTempRoot('repro-2910-cache-');
+
+	const run = runRepro(0, { XDG_CACHE_HOME: planted });
+
+	const seen = readFileSync(join(run.root, 'cache-home-seen'), 'utf8');
+	expect(seen).toContain('opencode-swarm-2910-home-');
+}, 90_000);
 
 describe('repro-2910-v2: a cleanup() that never settles', () => {
 	test.each([

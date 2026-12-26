@@ -86,12 +86,15 @@ const MAX_CAPTURE = 400_000;
 const originalHome = process.env.HOME;
 const originalUserProfile = process.env.USERPROFILE;
 const originalXdgConfigHome = process.env.XDG_CONFIG_HOME;
+const originalXdgCacheHome = process.env.XDG_CACHE_HOME;
 const isolatedHome = mkdtempSync(join(tmpdir(), 'opencode-swarm-2910-home-'));
 const isolatedConfigHome = join(isolatedHome, '.config');
 mkdirSync(isolatedConfigHome, { recursive: true });
 process.env.HOME = isolatedHome;
 process.env.USERPROFILE = isolatedHome;
 process.env.XDG_CONFIG_HOME = isolatedConfigHome;
+// The plugin's version check writes under XDG_CACHE_HOME when it is set.
+process.env.XDG_CACHE_HOME = join(isolatedHome, '.cache');
 
 const tempDirs = [isolatedHome];
 process.once('exit', () => {
@@ -101,6 +104,8 @@ process.once('exit', () => {
 	else process.env.USERPROFILE = originalUserProfile;
 	if (originalXdgConfigHome === undefined) delete process.env.XDG_CONFIG_HOME;
 	else process.env.XDG_CONFIG_HOME = originalXdgConfigHome;
+	if (originalXdgCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
+	else process.env.XDG_CACHE_HOME = originalXdgCacheHome;
 	for (const dir of tempDirs.splice(0)) {
 		rmSync(dir, { recursive: true, force: true });
 	}

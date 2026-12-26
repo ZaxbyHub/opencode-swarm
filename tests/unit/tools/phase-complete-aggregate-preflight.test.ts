@@ -79,13 +79,16 @@ describe('phase_complete aggregate observational preflight', () => {
 	});
 
 	afterEach(() => {
-		Object.assign(phaseCompletePreflightInternals, original);
-		Object.assign(phaseCompleteReceiptInternals, originalReceipts);
-		Object.assign(phaseCompleteCommitInternals, originalCommit);
-		resetSwarmState();
-		closeProjectDb(directory);
-		fs.rmSync(directory, { recursive: true, force: true }); // #2480
-		isolated.cleanup();
+		try {
+			Object.assign(phaseCompletePreflightInternals, original);
+			Object.assign(phaseCompleteReceiptInternals, originalReceipts);
+			Object.assign(phaseCompleteCommitInternals, originalCommit);
+			resetSwarmState();
+			closeProjectDb(directory);
+			fs.rmSync(directory, { recursive: true, force: true }); // #2480
+		} finally {
+			isolated.cleanup();
+		}
 	});
 
 	test('public tool returns all blockers and performs no writes or review dispatch', async () => {

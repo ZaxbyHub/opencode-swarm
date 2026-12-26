@@ -538,11 +538,10 @@ describe('curator_analyze error sanitization', () => {
 			createToolContext(BLOCKED),
 		);
 		const parsed = JSON.parse(result);
+		const text = parsed.error ?? parsed.phase_digest?.summary;
 
-		if (parsed.error) {
-			const leak = findStackTraceLeak(parsed.error);
-			expect(leak).toBeNull();
-		}
+		expect(text).toContain('failed');
+		expect(findStackTraceLeak(text)).toBeNull();
 	});
 });
 

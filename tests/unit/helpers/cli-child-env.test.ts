@@ -1,7 +1,38 @@
 import { describe, expect, test } from 'bun:test';
+import { realpathSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import { cliChildEnv } from '../../helpers/cli-child-env';
 
+const REDIRECTS: Record<string, string[]> = {
+	HOME: [],
+	USERPROFILE: [],
+	XDG_CONFIG_HOME: ['.config'],
+	XDG_CACHE_HOME: ['.cache'],
+	XDG_DATA_HOME: ['.local', 'share'],
+	APPDATA: ['AppData', 'Roaming'],
+	LOCALAPPDATA: ['AppData', 'Local'],
+};
+
 describe('cliChildEnv', () => {
+	test('puts every redirect under one throwaway home', () => {
+		const env = cliChildEnv();
+		const home = env.HOME as string;
+
+		expect(basename(home)).toStartWith('cli-home-');
+		expect(dirname(home)).toBe(realpathSync(tmpdir()));
+		expect(home).not.toBe(homedir());
+		for (const [key, parts] of Object.entries(REDIRECTS)) {
+			expect(env[key]).toBe(join(home, ...parts));
+		}
+	});
+
+	test('lets an override win over every redirect', () => {
+		for (const key of Object.keys(REDIRECTS)) {
+			expect(cliChildEnv({ [key]: 'fixture' })[key]).toBe('fixture');
+		}
+	});
+
 	test('does not inherit OPENCODE_CONFIG_DIR, but passes an override', () => {
 		const original = process.env.OPENCODE_CONFIG_DIR;
 		process.env.OPENCODE_CONFIG_DIR = 'inherited-host-config';
@@ -17,17 +48,23 @@ describe('cliChildEnv', () => {
 	});
 
 	test.skipIf(process.platform !== 'win32')(
-		'drops an inherited OPENCODE_CONFIG_DIR in any case on Windows',
+		'drops an inherited owned key in any case on Windows',
 		() => {
-			const original = process.env.OPENCODE_CONFIG_DIR;
-			delete process.env.OPENCODE_CONFIG_DIR;
-			process.env.opencode_config_dir = 'inherited-host-config';
-			try {
-				const keys = Object.keys(cliChildEnv()).map((k) => k.toUpperCase());
-				expect(keys).not.toContain('OPENCODE_CONFIG_DIR');
-			} finally {
-				delete process.env.opencode_config_dir;
-				if (original !== undefined) process.env.OPENCODE_CONFIG_DIR = original;
+			for (const key of ['OPENCODE_CONFIG_DIR', ...Object.keys(REDIRECTS)]) {
+				const original = process.env[key];
+				const lower = key.toLowerCase();
+				delete process.env[key];
+				process.env[lower] = 'inherited';
+				try {
+					const found = Object.keys(cliChildEnv()).filter(
+						(k) => k.toUpperCase() === key,
+					);
+					// Only the redirect itself is left; the config dir has none.
+					expect(found).toEqual(key in REDIRECTS ? [key] : []);
+				} finally {
+					delete process.env[lower];
+					if (original !== undefined) process.env[key] = original;
+				}
 			}
 		},
 	);
