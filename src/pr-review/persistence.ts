@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import type { ZodError } from 'zod';
 import {
 	deleteCoordinationState,
+	findCoordinationStateByNamespacePrefix,
 	getCoordinationState,
 	getCoordinationStateRaw,
 	importCoordinationOnce,
@@ -131,6 +132,8 @@ function workflowCheckoutMutationLockPath(directory: string): string {
 // ---------------------------------------------------------------------------
 
 export const MAX_TRACKED_SESSIONS = 200;
+/** Age at which the retention sweep deletes shadow files and their sidecars. */
+export const WORKFLOW_GATE_SHADOW_RETENTION_DAYS = 30;
 const MAX_COMPLETED_CHECKOUT_LOCK_OWNERS = 64;
 
 const WINDOWS_RENAME_MAX_RETRIES = 3;
@@ -153,6 +156,8 @@ export const trackedStatesByProjectSession = new Map<
 const pendingStateMutationsByProjectSession = new Map<string, Promise<void>>();
 const pendingCheckoutMutationsByProject = new Map<string, Promise<void>>();
 const completedCheckoutLockOwners = new Map<string, string>();
+/** Owner tokens of finished session mutations whose lock file is still there. */
+const completedSessionLockOwners = new Set<string>();
 
 interface SessionStateMutationLock {
 	ownerToken: string;
@@ -212,6 +217,7 @@ export function resetPrReviewPersistenceCaches(): void {
 	pendingStateMutationsByProjectSession.clear();
 	pendingCheckoutMutationsByProject.clear();
 	completedCheckoutLockOwners.clear();
+	completedSessionLockOwners.clear();
 	shadowFailureLoggedAt.clear();
 }
 
@@ -224,6 +230,8 @@ export interface PrReviewPersistenceHooks {
 	isProcessAlive: (pid: number) => boolean;
 	openCheckoutLock: (lockPath: string) => ReturnType<typeof fsp.open>;
 	removeCheckoutLock: (lockPath: string) => Promise<void>;
+	openSessionStateLock: (lockPath: string) => ReturnType<typeof fsp.open>;
+	removeSessionStateLock: (lockPath: string) => Promise<void>;
 	checkoutMutationActionTimeoutMs: number;
 	rename: (from: string, to: string) => Promise<void>;
 	beforeSessionStateLockWrite?: () => Promise<void>;
@@ -255,6 +263,8 @@ export const defaultPersistenceHooks: PrReviewPersistenceHooks = {
 	isProcessAlive: defaultIsProcessAlive,
 	openCheckoutLock: (lockPath) => fsp.open(lockPath, 'wx'),
 	removeCheckoutLock: (lockPath) => fsp.rm(lockPath),
+	openSessionStateLock: (lockPath) => fsp.open(lockPath, 'wx'),
+	removeSessionStateLock: (lockPath) => fsp.rm(lockPath),
 	checkoutMutationActionTimeoutMs: CHECKOUT_MUTATION_ACTION_TIMEOUT_MS,
 	rename: (from, to) => fsp.rename(from, to),
 };
@@ -742,6 +752,40 @@ function readPrWorkflowGateStateCoordinationRow<
 	return { rowRevision: row.revision, state: parsed.data };
 }
 
+/**
+ * One PR workflow of any session that SQLite still holds, or null. A corrupt row
+ * counts: it cannot prove that its workflow is over. A row that did not change
+ * during the shadow retention time does not count, as its shadow file would be
+ * gone too; otherwise an abandoned session would block the project forever.
+ */
+export function findActivePrWorkflowInCoordination(
+	directory: string,
+): { sessionLabel: string; status: string } | null {
+	const prefix = `${WORKFLOW_STATE_COORDINATION_PREFIX}:`;
+	const row = findCoordinationStateByNamespacePrefix(
+		directory,
+		prefix,
+		new Date(
+			hooks.nowMs() - WORKFLOW_GATE_SHADOW_RETENTION_DAYS * 24 * 60 * 60 * 1000,
+		).toISOString(),
+	);
+	if (!row) return null;
+	// The namespace holds a shortened form of the session ID. Prefer the exact ID
+	// from the payload, but only if the namespace proves it.
+	let sessionLabel = row.namespace.slice(prefix.length);
+	if (row.payload.length <= MAX_COORDINATION_PAYLOAD_CHARS) {
+		try {
+			const { sessionID } = JSON.parse(row.payload);
+			if (row.namespace === workflowGateStateCoordinationNamespace(sessionID)) {
+				sessionLabel = sessionID;
+			}
+		} catch {
+			// Corrupt payload: keep the label from the namespace.
+		}
+	}
+	return { sessionLabel, status: row.status };
+}
+
 function workflowStateStatus(state: PrWorkflowPersistedStateBase): string {
 	const mode = (state as { mode?: unknown }).mode;
 	return typeof mode === 'string' && mode.trim().length > 0 ? mode : 'active';
@@ -815,6 +859,19 @@ async function collisionSafeImportedPath(filePath: string): Promise<string> {
 async function archiveShadowSource(filePath: string): Promise<void> {
 	if (!(await fileExists(filePath))) return;
 	await renameWithRetry(filePath, await collisionSafeImportedPath(filePath));
+}
+
+/**
+ * Every shadow we write has a marker. A file without one is a legacy source that
+ * was imported under the session lock, so no read has archived it yet.
+ */
+async function shadowIsUnarchivedLegacySource(
+	directory: string,
+	sessionID: string,
+): Promise<boolean> {
+	return !(await fileExists(
+		workflowGateStateProjectionMarkerPath(directory, sessionID),
+	));
 }
 
 async function syncWorkflowGateShadowProjection(
@@ -897,8 +954,9 @@ function reportShadowFailure(
 ): void {
 	const message = error instanceof Error ? error.message : String(error);
 	// Reads are frequent and rename messages hold a random temp name, so the
-	// cooldown is keyed by error code where there is one.
-	const reason = (error as NodeJS.ErrnoException | undefined)?.code ?? message;
+	// cooldown is keyed by error code and system call where there is a code.
+	const { code, syscall } = (error ?? {}) as NodeJS.ErrnoException;
+	const reason = code ? `${code}:${syscall ?? ''}` : message;
 	const key = `${stateCacheKey(directory, sessionID)}\0${operation}\0${reason}`;
 	const now = hooks.nowMs();
 	const last = shadowFailureLoggedAt.get(key);
@@ -913,8 +971,14 @@ function reportShadowFailure(
 		const oldest = shadowFailureLoggedAt.keys().next().value;
 		if (oldest !== undefined) shadowFailureLoggedAt.delete(oldest);
 	}
+	// A repair can also fail because its SQLite read fails, so that text makes no
+	// statement about the SQLite state.
+	const consequence =
+		operation === 'publish'
+			? 'the change is saved in SQLite and a later read repairs the file'
+			: 'a later read tries again';
 	logger.error(
-		`PR workflow gate shadow ${operation} failed for session "${sessionID}"; the SQLite state is intact and a later read retries the repair: ${message}`,
+		`PR workflow gate shadow ${operation} failed for session "${sessionID}"; ${consequence}: ${message}`,
 	);
 }
 
@@ -923,8 +987,10 @@ function reportShadowFailure(
  * mutation lock. An unlocked repair can replace the file that a lock holder is
  * publishing, and fails the holder's destination identity check (#2973).
  *
- * A skipped or failed repair is safe: SQLite is the authority, the holder
- * publishes its own shadow, and a later read repairs whatever is still stale.
+ * A repair may be skipped or fail: the holder publishes its own shadow, and a
+ * later read repairs whatever is still stale. Until then an active workflow can
+ * have no shadow file, so a check that must see every active workflow has to ask
+ * SQLite too (`findActivePrWorkflowInCoordination`).
  */
 async function repairWorkflowGateShadowIfUncontended(
 	directory: string,
@@ -1253,11 +1319,10 @@ async function persistStateRowWhileLocked<
 			validated.sessionID,
 			nextState,
 			{
-				// Every shadow we write has a marker. A file without one is a legacy
-				// source that was imported under this lock and is not archived yet.
-				archiveLegacy: !(await fileExists(
-					workflowGateStateProjectionMarkerPath(directory, validated.sessionID),
-				)),
+				archiveLegacy: await shadowIsUnarchivedLegacySource(
+					directory,
+					validated.sessionID,
+				),
 			},
 		);
 	} catch (error) {
@@ -1386,12 +1451,7 @@ export async function deleteStateWhileLocked(
 	// first, so that neither a reader nor a failed unlink can revive the workflow.
 	// A corrupt row is the reverse: the shadow is its only recovery source.
 	if (currentAuthoritative) {
-		const markerPath = workflowGateStateProjectionMarkerPath(
-			directory,
-			normalizedSessionID,
-		);
-		// Imported under this lock, so no read has archived it yet.
-		if (!(await fileExists(markerPath))) {
+		if (await shadowIsUnarchivedLegacySource(directory, normalizedSessionID)) {
 			await archiveShadowSource(
 				workflowGateStatePath(directory, normalizedSessionID),
 			);
@@ -1464,6 +1524,14 @@ export async function terminalizePrWorkflowGateForSession(
 		// live projection is removed but before its marker is unlinked, the
 		// authoritative row still prevents the legacy-import path from reviving
 		// the deleted session. A later read repairs the missing projection.
+		if (
+			row &&
+			(await shadowIsUnarchivedLegacySource(directory, normalizedSessionID))
+		) {
+			await archiveShadowSource(
+				workflowGateStatePath(directory, normalizedSessionID),
+			);
+		}
 		await removeWorkflowGateShadowProjection(directory, normalizedSessionID);
 		await hooks.beforeTerminalizationDelete?.();
 		if (row) {
@@ -1909,36 +1977,79 @@ async function tryWithSessionStateMutation(
 			directory,
 			lockPath,
 		);
-		const create = () =>
-			createSessionStateMutationLock(directory, lockPath, verifiedParent);
-		let lock = await create();
-		if (!lock && (await reclaimAbandonedSessionStateMutationLock(lockPath))) {
-			lock = await create();
-		}
-		if (!lock) return;
+		const attempt = () =>
+			attemptSessionStateMutationLock(directory, lockPath, verifiedParent);
+		let result = await attempt();
+		if (result.status === 'reclaimed') result = await attempt();
+		if (result.status !== 'acquired') return;
 		try {
 			await action();
 		} finally {
-			await releaseSessionStateMutationLock(lock);
+			await releaseSessionStateMutationLock(result.lock);
 		}
 	} finally {
 		release();
 	}
 }
 
-/** One exclusive-create attempt; null when the lock file already exists. */
-async function createSessionStateMutationLock(
+/**
+ * Windows reports these codes for a lock file that another process is deleting
+ * or has open, so they can mean contention. They can also be a real permission
+ * fault: a mutation that gives up must report the error itself.
+ */
+function isBusyLockFileError(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException | undefined)?.code;
+	return code === 'EPERM' || code === 'EBUSY';
+}
+
+type SessionStateLockAttempt =
+	| { status: 'acquired'; lock: { path: string; ownerToken: string } }
+	/** An abandoned lock file was removed; try again at once. */
+	| { status: 'reclaimed' }
+	/** `error` is set when the file system refused access to the lock file. */
+	| { status: 'busy'; error?: unknown };
+
+/** One attempt to take the lock file, without a wait. */
+async function attemptSessionStateMutationLock(
 	directory: string,
 	lockPath: string,
 	verifiedParent: string,
-): Promise<{ path: string; ownerToken: string } | null> {
+): Promise<SessionStateLockAttempt> {
 	let handle: Awaited<ReturnType<typeof fsp.open>>;
 	try {
-		handle = await fsp.open(lockPath, 'wx');
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return null;
-		throw error;
+		handle = await hooks.openSessionStateLock(lockPath);
+	} catch (openError) {
+		if (isBusyLockFileError(openError)) {
+			return { status: 'busy', error: openError };
+		}
+		if ((openError as NodeJS.ErrnoException).code !== 'EEXIST') throw openError;
+		try {
+			return (await reclaimAbandonedSessionStateMutationLock(lockPath))
+				? { status: 'reclaimed' }
+				: { status: 'busy' };
+		} catch (error) {
+			if (isBusyLockFileError(error)) return { status: 'busy', error };
+			throw error;
+		}
 	}
+	return {
+		status: 'acquired',
+		lock: await fillSessionStateMutationLock(
+			directory,
+			lockPath,
+			handle,
+			verifiedParent,
+		),
+	};
+}
+
+/** Write our owner record into the lock file that `handle` just created. */
+async function fillSessionStateMutationLock(
+	directory: string,
+	lockPath: string,
+	handle: Awaited<ReturnType<typeof fsp.open>>,
+	verifiedParent: string,
+): Promise<{ path: string; ownerToken: string }> {
 	const lock: SessionStateMutationLock = {
 		ownerToken: randomUUID(),
 		pid: process.pid,
@@ -1975,7 +2086,7 @@ async function createSessionStateMutationLock(
 				lockIdentity,
 				verifiedParent,
 				'PR workflow state mutation lock',
-				(target) => fsp.rm(target),
+				hooks.removeSessionStateLock,
 			).catch(() => undefined); // `writeError` is the specific reason.
 		}
 		throw writeError;
@@ -1992,31 +2103,50 @@ async function acquireSessionStateMutationLock(
 		directory,
 		lockPath,
 	);
+	let lastError: unknown;
 	for (let attempt = 0; attempt < STATE_MUTATION_LOCK_MAX_ATTEMPTS; attempt++) {
-		const lock = await createSessionStateMutationLock(
+		const result = await attemptSessionStateMutationLock(
 			directory,
 			lockPath,
 			verifiedParent,
 		);
-		if (lock) return lock;
-		if (await reclaimAbandonedSessionStateMutationLock(lockPath)) continue;
+		if (result.status === 'acquired') return result.lock;
+		lastError = result.status === 'busy' ? result.error : undefined;
+		if (result.status === 'reclaimed') continue;
 		if (attempt < STATE_MUTATION_LOCK_MAX_ATTEMPTS - 1) {
 			await delay(STATE_MUTATION_LOCK_RETRY_DELAY_MS);
 		}
 	}
+	// Refused to the end: a real permission fault must stay visible.
+	if (lastError) throw lastError;
 	throw new Error(
 		'BLOCKED: PR workflow gate state is being mutated by another process; retry after that session transition finishes',
 	);
 }
 
+/**
+ * Never throws, because the action under the lock may have committed. A lock file
+ * that cannot be removed names this live process, so it does not look abandoned.
+ * Its token is remembered, so that our next attempt to take the lock removes it.
+ */
 async function releaseSessionStateMutationLock(lock: {
 	path: string;
 	ownerToken: string;
 }): Promise<void> {
-	try {
-		await removeSessionStateMutationLockIfOwned(lock.path, lock.ownerToken);
-	} catch {
-		// Best-effort cleanup; a crash-recovered lock is reclaimed by the next mutation.
+	for (let attempt = 0; attempt < WINDOWS_RENAME_MAX_RETRIES; attempt++) {
+		try {
+			await removeSessionStateMutationLockIfOwned(lock.path, lock.ownerToken);
+			return;
+		} catch {
+			if (attempt < WINDOWS_RENAME_MAX_RETRIES - 1) {
+				await delay(RENAME_RETRY_DELAY_MS);
+			}
+		}
+	}
+	completedSessionLockOwners.add(lock.ownerToken);
+	if (completedSessionLockOwners.size > MAX_TRACKED_SESSIONS) {
+		const oldest = completedSessionLockOwners.values().next().value;
+		if (oldest !== undefined) completedSessionLockOwners.delete(oldest);
 	}
 }
 
@@ -2025,8 +2155,14 @@ async function reclaimAbandonedSessionStateMutationLock(
 ): Promise<boolean> {
 	const lock = await readSessionStateMutationLock(lockPath);
 	if (lock) {
-		if (hooks.isProcessAlive(lock.pid)) return false;
-		return removeSessionStateMutationLockIfOwned(lockPath, lock.ownerToken);
+		const completed = completedSessionLockOwners.has(lock.ownerToken);
+		if (!completed && hooks.isProcessAlive(lock.pid)) return false;
+		const removed = await removeSessionStateMutationLockIfOwned(
+			lockPath,
+			lock.ownerToken,
+		);
+		if (removed) completedSessionLockOwners.delete(lock.ownerToken);
+		return removed;
 	}
 	try {
 		const stat = await fsp.stat(lockPath);
@@ -2082,7 +2218,7 @@ async function removeSessionStateMutationLockIfOwned(
 	const lock = await readSessionStateMutationLock(lockPath);
 	if (!lock || lock.ownerToken !== ownerToken) return false;
 	try {
-		await fsp.rm(lockPath);
+		await hooks.removeSessionStateLock(lockPath);
 		return true;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;

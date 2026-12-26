@@ -26,6 +26,7 @@ import {
 } from '../../../src/hooks/pr-workflow-gate.js';
 import {
 	readPrWorkflowGateStateFromDisk,
+	terminalizePrWorkflowGateForSession,
 	withSessionStateMutation,
 	workflowGateStatePath,
 	writeStateWhileLocked,
@@ -157,7 +158,10 @@ describe('a shadow failure does not reject the SQLite authority (#2973)', () => 
 			expect.stringMatching(/repair failed.*EPERM/),
 		]);
 
-		now += 60_000;
+		now += 59_999;
+		await readPrWorkflowGateState(tempDir, SESSION_ID);
+		expect(loggedErrors()).toHaveLength(1);
+		now += 1;
 		await readPrWorkflowGateState(tempDir, SESSION_ID);
 		expect(loggedErrors()).toHaveLength(2);
 	});
@@ -287,6 +291,32 @@ describe('a deleted workflow stays deleted', () => {
 		expect(stateRowCount()).toBe(0);
 		_test_exports.resetTrackedStateCache();
 		expect(await readPrWorkflowGateState(tempDir, SESSION_ID)).toBeNull();
+	});
+
+	// The import under the lock left the file for a later write to archive, but a
+	// session that ends without a write went straight to the unlink.
+	test('a legacy file that was only imported keeps an archive copy when its session ends', async () => {
+		const legacyBytes = await seedLegacyFile();
+		await withSessionStateMutation(tempDir, SESSION_ID, async () => {
+			await readPrWorkflowGateStateFromDisk(tempDir, SESSION_ID);
+		});
+		expect(stateRowCount()).toBe(1);
+		expect(archives()).toEqual([]);
+
+		await terminalizePrWorkflowGateForSession(tempDir, SESSION_ID);
+
+		expect(readFileSync(`${shadowPath()}.imported`, 'utf8')).toBe(legacyBytes);
+		expect(existsSync(shadowPath())).toBe(false);
+		expect(stateRowCount()).toBe(0);
+	});
+
+	test('the shadow of a normal workflow is not archived when its session ends', async () => {
+		await activatePrWorkflow(tempDir, SESSION_ID, 'PR_FEEDBACK');
+
+		await terminalizePrWorkflowGateForSession(tempDir, SESSION_ID);
+
+		expect(archives()).toEqual([]);
+		expect(existsSync(shadowPath())).toBe(false);
 	});
 
 	test('a read that revives a corrupt workflow before the unlink does not outlive the clear', async () => {

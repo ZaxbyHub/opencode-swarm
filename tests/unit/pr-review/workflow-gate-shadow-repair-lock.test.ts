@@ -7,7 +7,13 @@ import {
 	spyOn,
 	test,
 } from 'bun:test';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { getProjectDb } from '../../../src/db/project-db.js';
@@ -30,6 +36,8 @@ import {
 
 const STALE_SHADOW = '{"stale":true}';
 const originalIsProcessAlive = _test_exports.isProcessAlive;
+const originalOpenLock = _test_exports.openSessionStateLock;
+const originalRemoveLock = _test_exports.removeSessionStateLock;
 let errorLog: Mock<typeof console.error>;
 let statSpy: { mockRestore(): void } | undefined;
 
@@ -63,6 +71,36 @@ function failLockWrite(code: string): void {
 	};
 }
 
+/** Fails the first `failures` calls of one lock-file step; counts all calls. */
+function failLockStep(
+	step: 'openSessionStateLock' | 'removeSessionStateLock',
+	code: string,
+	failures: number,
+): () => number {
+	let calls = 0;
+	const failOrPass = () => {
+		calls += 1;
+		if (calls > failures) return;
+		throw Object.assign(new Error(`${code}: injected ${step}`), { code });
+	};
+	if (step === 'openSessionStateLock') {
+		_test_exports.openSessionStateLock = async (target) => {
+			failOrPass();
+			return originalOpenLock(target);
+		};
+	} else {
+		_test_exports.removeSessionStateLock = async (target) => {
+			failOrPass();
+			return originalRemoveLock(target);
+		};
+	}
+	return () => calls;
+}
+
+function mutate(): Promise<string> {
+	return withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran');
+}
+
 beforeEach(async () => {
 	setupPrWorkflowGateFixtures();
 	errorLog = spyOn(console, 'error').mockImplementation(() => {});
@@ -74,6 +112,8 @@ afterEach(async () => {
 	statSpy = undefined;
 	_test_exports.beforeSessionStateLockWrite = undefined;
 	_test_exports.isProcessAlive = originalIsProcessAlive;
+	_test_exports.openSessionStateLock = originalOpenLock;
+	_test_exports.removeSessionStateLock = originalRemoveLock;
 	errorLog.mockRestore();
 	await teardownPrWorkflowGateFixtures();
 });
@@ -229,6 +269,116 @@ describe('a failed lock write does not leave a lock behind', () => {
 		await expect(
 			withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran'),
 		).rejects.toThrow('state mutation lock changed or escaped .swarm');
+
+		expect(JSON.parse(readFileSync(lockPath(), 'utf8')).ownerToken).toBe(
+			'other-holder',
+		);
+	});
+});
+
+// Windows reports EPERM or EBUSY for a lock file that another process deletes or
+// has open. Previous code retried only EEXIST, so a mutation failed at once.
+describe('a busy lock file — regression: EPERM and EBUSY are contention (ROOT-003, #4315)', () => {
+	test.each([
+		'EPERM',
+		'EBUSY',
+	])('a mutation retries an open that fails with %s', async (code) => {
+		const opens = failLockStep('openSessionStateLock', code, 2);
+
+		expect(await mutate()).toBe('ran');
+
+		expect(opens()).toBe(3);
+	});
+
+	test('a mutation retries when the lock of a dead holder cannot be removed yet', async () => {
+		_test_exports.isProcessAlive = () => false;
+		writeLock();
+		failLockStep('removeSessionStateLock', 'EPERM', 1);
+
+		expect(await mutate()).toBe('ran');
+	});
+
+	test('a mutation reports the error itself when the open never works', async () => {
+		const opens = failLockStep('openSessionStateLock', 'EPERM', Infinity);
+
+		await expect(mutate()).rejects.toThrow(
+			'EPERM: injected openSessionStateLock',
+		);
+
+		expect(opens()).toBe(50);
+	});
+
+	test('a mutation does not retry an open that fails for another reason', async () => {
+		const opens = failLockStep('openSessionStateLock', 'EACCES', Infinity);
+
+		await expect(mutate()).rejects.toThrow('EACCES: injected');
+
+		expect(opens()).toBe(1);
+	});
+
+	test.each([
+		'EPERM',
+		'EBUSY',
+	])('a read that meets %s skips the repair without a log or a wait', async (code) => {
+		const opens = failLockStep('openSessionStateLock', code, 1);
+
+		const state = await readPrWorkflowGateState(tempDir, SESSION_ID);
+
+		expect(state?.mode).toBe('PR_FEEDBACK');
+		expect(opens()).toBe(1);
+		expect(readFileSync(shadowPath(), 'utf8')).toBe(STALE_SHADOW);
+		expect(errorLog).not.toHaveBeenCalled();
+		await readPrWorkflowGateState(tempDir, SESSION_ID);
+		expect(readFileSync(shadowPath(), 'utf8')).not.toBe(STALE_SHADOW);
+	});
+
+	test('a read removes an old empty lock file and repairs', async () => {
+		writeFileSync(lockPath(), '');
+		await readPrWorkflowGateState(tempDir, SESSION_ID);
+		expect(readFileSync(shadowPath(), 'utf8')).toBe(STALE_SHADOW);
+
+		utimesSync(lockPath(), 1, 1);
+		await readPrWorkflowGateState(tempDir, SESSION_ID);
+
+		expect(readFileSync(shadowPath(), 'utf8')).not.toBe(STALE_SHADOW);
+		expect(existsSync(lockPath())).toBe(false);
+	});
+});
+
+// Previous code tried the unlink once and ignored a failure. The file then named
+// this live process, so every later mutation of the session was refused.
+describe('a failed lock release — regression: the session stays usable (ROOT-004, #4315)', () => {
+	test('a release that fails once is repeated', async () => {
+		const removals = failLockStep('removeSessionStateLock', 'EBUSY', 1);
+
+		expect(await mutate()).toBe('ran');
+
+		expect(removals()).toBe(2);
+		expect(existsSync(lockPath())).toBe(false);
+	});
+
+	test.each([
+		'read',
+		'mutation',
+	])('the next mutation removes the lock that a %s could not release', async (holder) => {
+		const removals = failLockStep('removeSessionStateLock', 'EBUSY', 4);
+
+		if (holder === 'read') await readPrWorkflowGateState(tempDir, SESSION_ID);
+		else expect(await mutate()).toBe('ran');
+
+		expect(removals()).toBe(3);
+		expect(JSON.parse(readFileSync(lockPath(), 'utf8')).pid).toBe(process.pid);
+		expect(errorLog).not.toHaveBeenCalled();
+		expect(await mutate()).toBe('ran');
+		expect(existsSync(lockPath())).toBe(false);
+	});
+
+	test('a failed release gives no right to the lock of a later holder', async () => {
+		failLockStep('removeSessionStateLock', 'EBUSY', 3);
+		await mutate();
+		writeLock();
+
+		await expect(mutate()).rejects.toThrow('mutated by another process');
 
 		expect(JSON.parse(readFileSync(lockPath(), 'utf8')).ownerToken).toBe(
 			'other-holder',

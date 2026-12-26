@@ -196,6 +196,7 @@ import {
 	CHECKOUT_MUTATION_ACTION_TIMEOUT_MS,
 	defaultPersistenceHooks,
 	deleteStateWhileLocked,
+	findActivePrWorkflowInCoordination,
 	forgetTrackedPrWorkflowState,
 	isoNow,
 	MAX_TRACKED_SESSIONS,
@@ -3278,6 +3279,7 @@ export async function withInactivePrWorkflowCheckoutRestoreLock<T>(
 				);
 			}
 			await assertNoActivePrWorkflowGateForCheckoutRestore(directory);
+			assertNoActivePrWorkflowRowForCheckoutRestore(directory);
 			return action();
 		}),
 	);
@@ -3359,6 +3361,21 @@ async function assertNoActivePrWorkflowGateForCheckoutRestore(
 	}
 	if (scanError !== undefined) throw scanError;
 	if (closeError !== undefined) throw closeError;
+}
+
+/**
+ * An active workflow can have no shadow file, for example after a failed write,
+ * so the scan above is not proof. The scan must run first: a legacy file that it
+ * no longer finds because of an import has a row by then.
+ */
+function assertNoActivePrWorkflowRowForCheckoutRestore(
+	directory: string,
+): void {
+	const active = findActivePrWorkflowInCoordination(directory);
+	if (!active) return;
+	throw new Error(
+		`BLOCKED: checkout restoration cannot mutate this project while session "${active.sessionLabel}" has an active ${active.status} workflow (SQLite state row without a state file). For the owning session, run \`/swarm abort-pr-workflow ${active.status} <reason...>\` to recover the stuck gate, or delete that session if its state is unreadable.`,
+	);
 }
 
 export async function clearPrWorkflowGateState(
@@ -16366,6 +16383,10 @@ export const _test_exports = {
 		_test_exports.openCheckoutLock = defaultPersistenceHooks.openCheckoutLock;
 		_test_exports.removeCheckoutLock =
 			defaultPersistenceHooks.removeCheckoutLock;
+		_test_exports.openSessionStateLock =
+			defaultPersistenceHooks.openSessionStateLock;
+		_test_exports.removeSessionStateLock =
+			defaultPersistenceHooks.removeSessionStateLock;
 		_test_exports.checkoutMutationActionTimeoutMs =
 			CHECKOUT_MUTATION_ACTION_TIMEOUT_MS;
 		_test_exports.classifyPrWorkflowGitStateAsync = classifyPrWorkflowGitState;
@@ -16421,6 +16442,8 @@ export const _test_exports = {
 	beforeAtomicRename: undefined as (() => Promise<void>) | undefined,
 	openCheckoutLock: defaultPersistenceHooks.openCheckoutLock,
 	removeCheckoutLock: defaultPersistenceHooks.removeCheckoutLock,
+	openSessionStateLock: defaultPersistenceHooks.openSessionStateLock,
+	removeSessionStateLock: defaultPersistenceHooks.removeSessionStateLock,
 	checkoutMutationActionTimeoutMs: CHECKOUT_MUTATION_ACTION_TIMEOUT_MS,
 	classifyPrWorkflowGitStateAsync: classifyPrWorkflowGitState,
 	/**
