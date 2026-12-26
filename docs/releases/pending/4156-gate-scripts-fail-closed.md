@@ -25,7 +25,7 @@ These checks previously allowed copied head files, substring matches, swallowed 
 ## Breaking changes
 
 - Open traces can need the declaration step above.
-- The deferred-work scan stops with exit 2 at an untracked nested repository or linked worktree. Ignore or remove the entry. For an untracked symlink it reads the link text and does not follow the link.
+- The deferred-work scan stops with exit 2 at an untracked nested repository or linked worktree. Ignore or remove the entry. For an untracked symlink it reads the link text and does not follow the link. It leaves out `.agents/issue-traces/` at the top of the work tree.
 - The checkpoint command refuses a new path with an empty component, such as `tests//x.test.ts`, and a path that differs only in the case of ASCII letters from the same file at base.
 
 ## Known caveats

@@ -208,13 +208,13 @@ describe('a nested repository', () => {
 describe("the scan's own temporary folder", () => {
 	test('is not scanned when TMPDIR is inside the work tree', () => {
 		const clean = repo();
-		fs.mkdirSync(path.join(clean, 'tmp'));
+		fs.mkdirSync(path.join(clean, 'scratch'));
 		const dirty = repo();
-		fs.mkdirSync(path.join(dirty, 'tmp'));
+		fs.mkdirSync(path.join(dirty, 'scratch'));
 		write(dirty, 'staged.ts', `// ${MARK}: staged\n`);
 		git(dirty, 'add', 'staged.ts');
 		const inTree = (dir: string) => ({
-			TMPDIR: toShellPath(path.join(dir, 'tmp')),
+			TMPDIR: toShellPath(path.join(dir, 'scratch')),
 		});
 
 		const quiet = scan(clean, {}, inTree(clean));
