@@ -132,6 +132,27 @@ async function setup(testId: string, run = git): Promise<Fixture> {
 	return fixture;
 }
 
+/** Runs body, then cleanup; a cleanup failure must not hide a body failure. */
+async function runThenCleanup(
+	cleanup: Fixture['cleanup'],
+	body: () => Promise<void>,
+): Promise<void> {
+	try {
+		await body();
+	} catch (error) {
+		try {
+			await cleanup();
+		} catch (cleanupError) {
+			throw new AggregateError(
+				[error, cleanupError],
+				`${error}; fixture cleanup also failed: ${cleanupError}`,
+			);
+		}
+		throw error;
+	}
+	await cleanup();
+}
+
 async function declareScopes(directory: string): Promise<void> {
 	await writeApprovedPlan(directory, [
 		{ id: '1.1', files: ['src/feature.ts'] },
@@ -200,9 +221,37 @@ describe('#3403 claim partial-commit atomicity', () => {
 		}
 	});
 
+	test('a test body failure and a cleanup failure are both reported', async () => {
+		const bodyError = new Error('forced body failure');
+		const cleanupError = new Error('forced cleanup failure');
+		let cleanups = 0;
+		const run = (bodyFails: boolean, cleanupFails: boolean) =>
+			runThenCleanup(
+				async () => {
+					cleanups += 1;
+					if (cleanupFails) throw cleanupError;
+				},
+				async () => {
+					if (bodyFails) throw bodyError;
+				},
+			).catch((error: unknown) => error);
+
+		const both = (await run(true, true)) as AggregateError;
+		expect(both).toBeInstanceOf(AggregateError);
+		expect(both.errors).toHaveLength(2);
+		expect(both.errors[0]).toBe(bodyError);
+		expect(both.errors[1]).toBe(cleanupError);
+		expect(both.message).toMatch(
+			/forced body failure.*forced cleanup failure/s,
+		);
+		expect(await run(true, false)).toBe(bodyError);
+		expect(await run(false, true)).toBe(cleanupError);
+		expect(cleanups).toBe(3);
+	});
+
 	test('a second claimant throws AND its lineage write is rolled back (no half-applied activation)', async () => {
 		const fixture = await setup('already-claimed');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publish(fixture, 'call-1', '1.1');
 			await claimChild(fixture, 'call-1', 'child-winner');
 			expect(resolveDispatchParent('child-winner')).toBe('parent');
@@ -227,23 +276,19 @@ describe('#3403 claim partial-commit atomicity', () => {
 				}),
 			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
 			expect(resolveDispatchParent('child-loser')).toBeUndefined();
-		} finally {
-			await fixture.cleanup();
-		}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test('an AMBIGUOUS claim (multiple live generations) rolls its lineage write back', async () => {
 		const fixture = await setup('ambiguous');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publishAmbiguous(fixture, 'call-amb');
 			await expect(
 				claimChild(fixture, 'call-amb', 'child-amb'),
 			).rejects.toThrow('SCOPE_BINDING_AMBIGUOUS');
 			expect(resolveDispatchParent('child-amb')).toBeUndefined();
 			expect(getAgentSession('child-amb')).toBeUndefined();
-		} finally {
-			await fixture.cleanup();
-		}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test.each([
@@ -260,15 +305,16 @@ describe('#3403 claim partial-commit atomicity', () => {
 			code,
 			message: 'injected typed failure',
 		})) as never;
-		try {
-			await expect(
-				claimChild(fixture, `call-${code}`, `child-${code}`),
-			).rejects.toThrow(code);
-			expect(resolveDispatchParent(`child-${code}`)).toBeUndefined();
-		} finally {
-			_internals.claimScopeBindingForChildDurably = original;
-			await fixture.cleanup();
-		}
+		await runThenCleanup(fixture.cleanup, async () => {
+			try {
+				await expect(
+					claimChild(fixture, `call-${code}`, `child-${code}`),
+				).rejects.toThrow(code);
+				expect(resolveDispatchParent(`child-${code}`)).toBeUndefined();
+			} finally {
+				_internals.claimScopeBindingForChildDurably = original;
+			}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test('a THROWN claim rolls its lineage write back before the exception propagates', async () => {
@@ -277,20 +323,21 @@ describe('#3403 claim partial-commit atomicity', () => {
 		_internals.claimScopeBindingForChildDurably = async () => {
 			throw new Error('scope store unavailable');
 		};
-		try {
-			await expect(
-				claimChild(fixture, 'call-throw', 'child-throw'),
-			).rejects.toThrow('scope store unavailable');
-			expect(resolveDispatchParent('child-throw')).toBeUndefined();
-		} finally {
-			_internals.claimScopeBindingForChildDurably = original;
-			await fixture.cleanup();
-		}
+		await runThenCleanup(fixture.cleanup, async () => {
+			try {
+				await expect(
+					claimChild(fixture, 'call-throw', 'child-throw'),
+				).rejects.toThrow('scope store unavailable');
+				expect(resolveDispatchParent('child-throw')).toBeUndefined();
+			} finally {
+				_internals.claimScopeBindingForChildDurably = original;
+			}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test('overlapping failed taskMetadata attempts for one child leave NO lineage (serialized)', async () => {
 		const fixture = await setup('overlap-both-fail');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publishAmbiguous(fixture, 'call-overlap');
 			// Two attempts for the SAME child in flight at once — the shape
 			// message.part.updated ticks produce. Serialized, the second attempt
@@ -304,14 +351,12 @@ describe('#3403 claim partial-commit atomicity', () => {
 				expect(outcome.status).toBe('rejected');
 			}
 			expect(resolveDispatchParent('child-both')).toBeUndefined();
-		} finally {
-			await fixture.cleanup();
-		}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test('#3036 preservation: a SCOPE_NOT_DECLARED taskMetadata still records lineage', async () => {
 		const fixture = await setup('scope-not-declared');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			// No toolBefore publish for call-none: the claim finds no pending
 			// generation and returns early — the reviewer/test-engineer shape.
 			await fixture.hook.taskMetadata({
@@ -320,14 +365,12 @@ describe('#3403 claim partial-commit atomicity', () => {
 				childSessionID: 'child-reviewer',
 			});
 			expect(resolveDispatchParent('child-reviewer')).toBe('parent');
-		} finally {
-			await fixture.cleanup();
-		}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test('a failed claim restores PRE-EXISTING adopted lineage instead of deleting it', async () => {
 		const fixture = await setup('adopted-restore');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			// Pre-existing best-effort adopted lineage for the loser.
 			writeDispatchParentEntry('child-loser', 'adopted-parent');
 			await publish(fixture, 'call-1', '1.1');
@@ -336,9 +379,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 				claimChild(fixture, 'call-1', 'child-loser'),
 			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
 			expect(resolveDispatchParent('child-loser')).toBe('adopted-parent');
-		} finally {
-			await fixture.cleanup();
-		}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 
 	test('stale-race (i): an older failure never clobbers a newer DIFFERENT-parent write', () => {
@@ -364,7 +405,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 
 	test('a retry after a competing-claim failure converges to the uninterrupted state', async () => {
 		const fixture = await setup('retry-converge');
-		try {
+		await runThenCleanup(fixture.cleanup, async () => {
 			await publish(fixture, 'call-1', '1.1');
 			await claimChild(fixture, 'call-1', 'child-winner');
 			await expect(
@@ -379,8 +420,6 @@ describe('#3403 claim partial-commit atomicity', () => {
 			const session = getAgentSession('child-later');
 			expect(session?.agentName).toBe('coder');
 			expect(session?.currentTaskId).toBe('1.2');
-		} finally {
-			await fixture.cleanup();
-		}
+		});
 	}, 90_000); // five fixture git children, 15 s each
 });
