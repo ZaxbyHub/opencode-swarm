@@ -4,11 +4,12 @@
  *
  * Frozen discriminating check (RED at base 18c09e03e, GREEN after the fix).
  *
- * src/commands/close/clean-stage.ts:318-337 admits a readdir/archive-sourced
+ * The post-mortem cleanup loop in `runCleanStage`
+ * (src/commands/close/clean-stage.ts) admits a readdir/archive-sourced
  * `post-mortem-*.md` name through the gate regex `/^post-mortem-[^/\]+\.md$/`
- * at line 320 — `[^/\]+` admits control bytes — and the cleanup-failure catch
- * at 328-336 interpolates the raw `${artifact}` name AND the raw failure
- * `${reason}` into `ctx.warnings` (template at line 333) without
+ * — `[^/\]+` admits control bytes — and its cleanup-failure catch
+ * interpolates the raw `${artifact}` name AND the raw failure
+ * `${reason}` into `ctx.warnings` without
  * `neutralizeResidueName`. `handleCloseCommand` persists `ctx.warnings`
  * verbatim into `.swarm/close-summary.md` (orchestrator.ts:712-714).
  *
@@ -22,8 +23,8 @@
  * `{ promises as fs } from 'node:fs'`.
  *
  * Untested-by-this-mock branches (partial-mock coverage note): all other
- * `fs.promises` operations run for real; the ENOENT silent-skip branch at
- * line 330 is deliberately not exercised here (no failure to render) — the
+ * `fs.promises` operations run for real; the ENOENT silent-skip branch
+ * of that catch is deliberately not exercised here (no failure to render) — the
  * non-ENOENT branch is the AC2 render site.
  */
 
