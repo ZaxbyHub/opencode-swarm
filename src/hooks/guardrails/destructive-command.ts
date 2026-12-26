@@ -1068,7 +1068,7 @@ export function dcStripOneWrapper(cmd: string): string | null {
 
 	// PowerShell Invoke-Command -ScriptBlock { ... }
 	const invokeCommandMatch = t.endsWith('}')
-		? /^Invoke-Command\s+.*-ScriptBlock\s*\{(.+)\}$/is.exec(t)
+		? /^Invoke-Command\s.*-ScriptBlock\s*\{(.+)\}$/is.exec(t)
 		: null;
 	if (invokeCommandMatch) return invokeCommandMatch[1].trim();
 
@@ -5494,7 +5494,7 @@ function dcIsDestructiveVerbWord(word: string | undefined): boolean {
  * taken off. Each statement is read once, so a quote in a comment (`# it's`)
  * hides nothing on the next lines.
  */
-function dcPlainStatements(texts: string[]): Set<string> {
+export function dcPlainStatements(texts: string[]): Set<string> {
 	const found = new Set<string>();
 	let level = new Set(texts);
 	for (let depth = 0; depth <= DC_SUBST_RECURSION_CAP; depth += 1) {

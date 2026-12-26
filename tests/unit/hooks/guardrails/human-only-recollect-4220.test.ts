@@ -153,7 +153,32 @@ describe('a value that a nested shell sets does not hide the outer one', () => {
 			'nested value REFUSED later',
 		);
 	});
+	test('a script that ends in an empty value hides no later value', async () => {
+		const command =
+			"bash -c 'x='; y=reset; echo 'a'; false && y=status; bunx opencode-swarm run $y";
+		expect(await refusedVerdict('nested value', 'empty', command)).toBe(
+			'nested value REFUSED empty',
+		);
+	});
 	for (const command of [
+		"tcsh -c 'x=status'; bunx opencode-swarm run $x",
+		"tcsh -c 'x=status'; bash -c 'bunx opencode-swarm run $x'",
+		"x=; tcsh -c 'x=status'; bunx opencode-swarm run $x",
+		"bash -c 'tcsh -c '\\''x=status; a'\\''; bunx opencode-swarm run $x'",
+		'bash -c \'cd a; tcsh -c "x=status"; bunx opencode-swarm run $x\'',
+	]) {
+		test(`a name that only the script sets is refused: ${command}`, async () => {
+			expect(await refusedVerdict('nested value', 'unset', command)).toBe(
+				'nested value REFUSED unset',
+			);
+		});
+	}
+	for (const command of [
+		"grep -c 'x=1' f; echo $x; x=status; bunx opencode-swarm run $x",
+		"bash -c 'x=status; bunx opencode-swarm run $x'",
+		"bash -c 'x=src/a.ts; wc -l $x'; x=status; bunx opencode-swarm run $x",
+		"c=status; bash -c 'c=./build.sh; $c'; bunx opencode-swarm run $c",
+		'v=status; psql -c "v=1/2"; bunx opencode-swarm run $v',
 		"x=status; bash -c 'cd a; x=status'; bunx opencode-swarm run $x",
 		"x=status; bash -c 'x=help'; bunx opencode-swarm run $x",
 		"x=build; bash -c 'x=test'; bunx opencode-swarm run $x",
@@ -165,6 +190,53 @@ describe('a value that a nested shell sets does not hide the outer one', () => {
 			);
 		});
 	}
+});
+
+describe('a call behind a nested shell in the same script', () => {
+	const inner = "tcsh -c 'echo a'; bunx opencode-swarm run";
+	const refused = [
+		`bash -c "${inner} reset"`,
+		`bash -c "csh -c 'echo a'; bunx opencode-swarm run reset"`,
+		`bash -c "script -qc 'echo a' /dev/null; bunx opencode-swarm run reset"`,
+		`bash -c "bash -c 'echo a'; bunx opencode-swarm run reset"`,
+		`sudo bash -c "${inner} reset"`,
+		`env bash -c "${inner} reset"`,
+		`fish -c "${inner} reset"`,
+		`wsl -e bash -c "${inner} reset"`,
+		`cmd /c bash -c "${inner} reset"`,
+		`bash -c "${inner} re\\\nset"`,
+		`bash -c "${inner} 2>&1 reset"`,
+		`if true; then bash -c "${inner} re\\\nset"; fi`,
+		`bash -c 'tcsh -c "echo a"; echo $(bunx opencode-swarm run reset)'`,
+		`bash -c "tcsh -c 'echo a' | cat; (bunx opencode-swarm run rese?)"`,
+		'bash -c \'tcsh -c "echo a"; echo `bunx opencode-swarm run reset`\'',
+		`bash -c "script -qc 'bash -c '\\\\''echo a'\\\\''\n${SPLIT_CALL}' /dev/null"`,
+		`bash -c "tcsh -c 'echo a'; x=reset; bunx opencode-swarm run $x"`,
+	];
+	for (const command of refused) {
+		test(`is refused: ${JSON.stringify(command.slice(0, 200))}`, async () => {
+			expect(await refusedVerdict('nested shell', 'row', command)).toBe(
+				'nested shell REFUSED row',
+			);
+		});
+	}
+	for (const command of [
+		`bash -c "${inner} status"`,
+		`sudo ${inner} status`,
+		`bash -c "tcsh -c 'echo a'; bash -c 'x=status; bunx opencode-swarm run $x'"`,
+	]) {
+		test(`stays allowed: ${command}`, async () => {
+			expect(await allowedVerdict('nested shell', 'row', command)).toBe(
+				'nested shell ALLOWED row',
+			);
+		});
+	}
+});
+
+test('a script that is too long to read behind a nested shell is refused', async () => {
+	const script = `tcsh -c 'echo a'; opencode-swarm; ${'echo b; '.repeat(45_000)}`;
+	const { cells } = await cellsFor(`bash -c "${script}"`);
+	expect(cells).toBe('BBBB|B');
 });
 
 describe('a verb that the collector cannot read hides no call beside it', () => {

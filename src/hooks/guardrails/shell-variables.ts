@@ -149,10 +149,13 @@ export function namesSetByBuiltins(
 // ---------------------------------------------------------------------------
 
 const ASSIGNED =
-	/(?:^|[\s;&|(]|\s-(?:\w*c|-c\w*)[\s=]*["'])([A-Za-z_]\w*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|()]*))/g;
+	/(?:^|[\s;&|(])([A-Za-z_]\w*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|()]*))/g;
 /** The quoted script of `bash -c '...'`: a value set there is lost behind it. */
 const SCRIPT =
-	/\s-(?:\w*c|-c\w*)[\s=]*(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*')/g;
+	/\s-(?:\w*c|-c\w*)[\s=]*(?:"([^"\\]*(?:\\[\s\S][^"\\]*)*)"|'([^']*(?:'\\''[^']*)*)')/g;
+/** The CLI name, `run`, or a variable as the command. */
+const MAY_BE_CALL = /swarm|run|^[\s({]*["']?\$/i;
+const SET_IN_SCRIPT = /(?:^|[\s;&|("'])([A-Za-z_]\w*)=/g;
 /** After an assignment: a command, so that the value holds for it only. */
 const COMMAND_FOLLOWS = /[ \t]+(?![\d<>#]|[A-Za-z_]\w*=)[^\s;&|)]/y;
 /** `NAME+=`, `NAME[0]=`, `NAME=(`, and a value that goes on after its quotes. */
@@ -211,6 +214,7 @@ export function readableVariables(
 		}
 	}
 	addMixedValues(text, isHarmless, unreadable);
+	addScriptNames(text, new Set(), new Set(), isHarmless, unreadable);
 	return (name) => !unreadable.has(name);
 }
 
@@ -224,19 +228,11 @@ function addMixedValues(
 		string,
 		{ last: string; isMixed: boolean; isHarmless: boolean; isBrief: boolean }
 	>();
-	const scripts = [...text.matchAll(SCRIPT)].map((m) => ({
-		start: m.index,
-		end: m.index + m[0].length,
-	}));
-	let at = 0;
 	for (const m of text.matchAll(ASSIGNED)) {
 		const name = m[1] as string;
-		while ((scripts[at]?.end ?? Infinity) <= m.index) at += 1;
-		const isInScript = (scripts[at]?.start ?? Infinity) <= m.index;
-		const written = m[2] ?? m[3] ?? m[4] ?? '';
-		const value = isInScript ? written.replace(/["']$/, '') : written;
+		const value = m[2] ?? m[3] ?? m[4] ?? '';
 		COMMAND_FOLLOWS.lastIndex = m.index + m[0].length;
-		const isBrief = isInScript || COMMAND_FOLLOWS.test(text);
+		const isBrief = COMMAND_FOLLOWS.test(text);
 		const before = seen.get(name);
 		seen.set(name, {
 			last: value,
@@ -252,6 +248,60 @@ function addMixedValues(
 		// The harvest does not see an empty value.
 		if (all.last === '') unreadable.add(name);
 		if ((canBranch || all.isBrief) && !all.isHarmless) unreadable.add(name);
+	}
+}
+
+/**
+ * The variables that a `-c` script sets, when text outside that script reads
+ * another value: the last value there is not harmless, or a call reads the name
+ * before the text sets it. The harvest can hold the value of the script.
+ * `known` holds the names that the text around `text` sets, `inScripts` those
+ * that the scripts beside `text` set.
+ */
+function addScriptNames(
+	text: string,
+	known: ReadonlySet<string>,
+	inScripts: ReadonlySet<string>,
+	isHarmless: (value: string) => boolean,
+	unreadable: Set<string>,
+): void {
+	const scripts: string[] = [];
+	const outside = text.replace(SCRIPT, (_all, double?: string, single = '') => {
+		scripts.push(
+			double?.replace(/\\(["\\$`])/g, '$1') ?? single.replace(/'\\''/g, "'"),
+		);
+		return ' ';
+	});
+	const within = new Set<string>();
+	for (const m of scripts.join(' ; ').matchAll(SET_IN_SCRIPT)) {
+		within.add(m[1] as string);
+	}
+	const names = new Set([...inScripts, ...within]);
+	if (names.size === 0) return;
+	const first = new Map<string, number>();
+	const last = new Map<string, string>();
+	for (const m of outside.matchAll(ASSIGNED)) {
+		const name = m[1] as string;
+		const value = m[2] ?? m[3] ?? m[4] ?? '';
+		// The harvest does not see an empty value.
+		if (value === '') continue;
+		if (!first.has(name)) first.set(name, m.index);
+		last.set(name, value);
+	}
+	for (const [name, value] of last) {
+		if (within.has(name) && !isHarmless(value)) unreadable.add(name);
+	}
+	for (const { 0: statement, index } of outside.matchAll(/[^;&|\n]+/g)) {
+		if (!MAY_BE_CALL.test(statement)) continue;
+		for (const m of statement.matchAll(/\$\{?([A-Za-z_]\w*)/g)) {
+			const name = m[1] as string;
+			if (!names.has(name) || known.has(name)) continue;
+			if ((first.get(name) ?? Infinity) > index) unreadable.add(name);
+		}
+	}
+	const around = new Set([...known, ...first.keys()]);
+	for (const script of scripts) {
+		addScriptNames(script, around, names, isHarmless, unreadable);
 	}
 }
 

@@ -38,8 +38,11 @@ import {
 	unquotedParts,
 } from './command-carriers';
 import {
+	DC_UNWRAP_PARANOID_BOUND,
 	dcCollectSegmentOccurrences,
+	dcPlainStatements,
 	dcSplitSegments,
+	dcStripOneWrapper,
 	dcUnwrapWrappers,
 } from './destructive-command';
 import { stripBashRedirects } from './shell-redirect-strip';
@@ -1011,6 +1014,8 @@ class Scanner implements HumanOnlyScanner {
 	/** Statements already read by the word rules, with what was known then. */
 	private readonly read = new Set<string>();
 	private variablesVersion = 0;
+	/** What `innerStatements` found. */
+	private readonly inner = new Map<string, Set<string>>();
 
 	constructor(private readonly input: HumanOnlyScannerInput) {
 		const { command, rawCommand, topLevelCmd } = input;
@@ -1057,7 +1062,42 @@ class Scanner implements HumanOnlyScanner {
 	}
 
 	check(segment: string): HumanOnlyFinding | null {
-		return this.checkStatement(segment, 0, null, true);
+		let found = this.checkStatement(segment, 0, null, true);
+		for (const inner of this.innerStatements(segment)) {
+			if (found !== null) return found;
+			this.harvest(inner);
+			found = this.checkStatement(inner, 0, null, false);
+		}
+		return found;
+	}
+
+	/**
+	 * The statements that the shared collector loses: in `bash -c "tcsh -c 'a';
+	 * b"` it takes off both layers at once, and `b` goes with the inner one.
+	 */
+	private innerStatements(statement: string): Set<string> {
+		const known = this.inner.get(statement);
+		if (known !== undefined) return known;
+		const found = new Set<string>();
+		this.inner.set(statement, found);
+		if (!/[;&|\n`(]/.test(statement)) return found;
+		let text = dcStripOneWrapper(statement);
+		for (
+			let layer = 1;
+			text !== null && layer < DC_UNWRAP_PARANOID_BOUND;
+			layer++
+		) {
+			const next = dcStripOneWrapper(text);
+			if (next === null || next === text) break;
+			if (dcPlainStatements([text]).size > 1) {
+				this.addedText += text.length;
+				if (this.addedText > MAX_ADDED_TEXT) break;
+				for (const part of this.collect(text, text)) found.add(part);
+				break;
+			}
+			text = next;
+		}
+		return found;
 	}
 
 	checkWholeCommand(checked: ReadonlySet<string>): HumanOnlyFinding | null {
@@ -1073,7 +1113,13 @@ class Scanner implements HumanOnlyScanner {
 		return (
 			stripped ??
 			this.checkJoinedLines(command, rawCommand) ??
-			this.checkBackticks(rawCommand)
+			this.checkBackticks(rawCommand) ??
+			strongest(
+				this.innerAsWritten(rawCommand).map(
+					(inner) => () => this.checkStatement(inner, 0, null, false),
+				),
+			) ??
+			(this.addedText > MAX_ADDED_TEXT ? this.aboveLimit() : null)
 		);
 	}
 
@@ -1153,8 +1199,19 @@ class Scanner implements HumanOnlyScanner {
 			rawCommand,
 			{ topLevelCmd: this.input.topLevelCmd, readsOn: true },
 		);
-		const segments = occurrences.map((o) => o.segment.trim());
-		return new Set(segments.filter((segment) => segment !== ''));
+		const segments = new Set(occurrences.map((o) => o.segment.trim()));
+		segments.delete('');
+		return new Set([
+			...[...segments].flatMap((s) => [s, ...this.innerStatements(s)]),
+			...this.innerAsWritten(rawCommand),
+		]);
+	}
+
+	/** The same from the written text: the segments lose backticks and `'\\''`. */
+	private innerAsWritten(rawCommand: string): string[] {
+		return dcSplitSegments(rawCommand).flatMap((statement) => [
+			...this.innerStatements(statement),
+		]);
 	}
 
 	/** A `$NAME` that this command assigned becomes its last value. */

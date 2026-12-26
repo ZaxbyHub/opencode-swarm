@@ -61,6 +61,7 @@ describe('one wrapper is taken off in linear time', () => {
 			'Invoke-Command with many script blocks',
 			(n) => `Invoke-Command ${'-ScriptBlock {'.repeat(n / 10)}`,
 		],
+		['Invoke-Command with blanks', (n) => `Invoke-Command${' '.repeat(n)}x}`],
 	];
 	for (const [name, text] of texts) {
 		test(name, async () => {
