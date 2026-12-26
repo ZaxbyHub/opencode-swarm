@@ -105,6 +105,7 @@ describe('strict landed cleanup: tree shapes', () => {
 		const library = path.join(path.dirname(lane.worktreePath), 'library');
 		fs.mkdirSync(library);
 		git(library, 'init', '-q');
+		git(library, 'config', 'maintenance.auto', 'false');
 		git(library, 'config', 'user.email', 't@example.com');
 		git(library, 'config', 'user.name', 't');
 		write(path.join(library, 'lib.txt'));

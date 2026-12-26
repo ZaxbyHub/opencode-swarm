@@ -51,6 +51,16 @@ export function canonicalMkdtemp(
 
 const RM_SYNC_ATTEMPTS = 4;
 const RM_SYNC_RETRY_WAIT_MS = 25;
+const SURVIVORS_LISTED = 20;
+const SURVIVORS_WALKED = 5_000;
+
+/** Test seam. Both read `fs` at call time, like a direct call. */
+export const _internals = {
+	removeTree: (dir: string): void =>
+		fs.rmSync(dir, { recursive: true, force: true }),
+	readDir: (dir: string): fs.Dirent[] =>
+		fs.readdirSync(dir, { withFileTypes: true }),
+};
 
 const sleepSync = (ms: number): void => {
 	// Bounded synchronous wait via Atomics (no clock read). Keeps cleanup inside
@@ -58,6 +68,40 @@ const sleepSync = (ms: number): void => {
 	// store open.
 	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 };
+
+/**
+ * What is left in `dir`, top levels first, for the error message only. Most of
+ * `.git` left points to an entry that vanished during the delete; one new file
+ * points to a late writer. Never throws, and does not follow links.
+ */
+function describeSurvivors(dir: string): string {
+	const listed: string[] = [];
+	const pending = [''];
+	let total = 0;
+	let unreadable = 0;
+	walk: for (let next = 0; next < pending.length; next++) {
+		const parent = pending[next];
+		let entries: fs.Dirent[];
+		try {
+			entries = _internals.readDir(path.join(dir, parent));
+		} catch {
+			// Vanished since it was listed, or not readable.
+			unreadable++;
+			continue;
+		}
+		for (const entry of entries) {
+			if (++total > SURVIVORS_WALKED) break walk;
+			const isDir = entry.isDirectory() && !entry.isSymbolicLink();
+			const relative = `${parent}${entry.name}${isDir ? '/' : ''}`;
+			if (listed.length < SURVIVORS_LISTED) listed.push(relative);
+			if (isDir) pending.push(relative);
+		}
+	}
+	const count =
+		total > SURVIVORS_WALKED ? `more than ${SURVIVORS_WALKED}` : `${total}`;
+	const skipped = unreadable > 0 ? `, ${unreadable} unreadable` : '';
+	return `entries left: ${count}${skipped}; ${listed.join(', ')}`;
+}
 
 /**
  * Recursively removes a temp directory, retrying the Windows EBUSY/EPERM class
@@ -69,7 +113,7 @@ export function removeTreeWithRetry(dir: string): void {
 	let lastError: unknown;
 	for (let attempt = 1; attempt <= RM_SYNC_ATTEMPTS; attempt++) {
 		try {
-			fs.rmSync(dir, { recursive: true, force: true });
+			_internals.removeTree(dir);
 			lastError = undefined;
 			break;
 		} catch (error) {
@@ -79,6 +123,8 @@ export function removeTreeWithRetry(dir: string): void {
 	}
 	if (lastError !== undefined) throw lastError;
 	if (fs.existsSync(dir)) {
-		throw new Error(`temp store still present after removal: ${dir}`);
+		throw new Error(
+			`temp store still present after removal: ${dir} (${describeSurvivors(dir)})`,
+		);
 	}
 }
