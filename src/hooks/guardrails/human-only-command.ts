@@ -51,7 +51,7 @@ import {
 	withoutHarmlessIfs,
 } from './shell-variables';
 
-const MAX_CARRIER_DEPTH = 4;
+const MAX_NESTING = 4; // `env -S` in `env -S`, and carriers after `env -i`
 const MAX_RUNNER_OPTIONS = 64; // keeps the scan of every later word linear
 /**
  * How much text the assigned values and the payloads of carriers may add to
@@ -119,7 +119,8 @@ export function describeHumanOnlyFinding(finding: HumanOnlyFinding): {
 		};
 	}
 	if (finding.kind === 'limit') {
-		const what = `the human-only check reads at most ${MAX_ADDED_TEXT} characters of variable values and nested commands, and this command can name the swarm CLI and has more`;
+		const what =
+			'the command can name the swarm CLI, and its variable values and nested commands are too long for the human-only check';
 		return {
 			message: `BLOCKED: ${what}. Shorten the values or split the command.`,
 			rule: `human_only_command: ${what}`,
@@ -549,11 +550,13 @@ function findRunCall(
 	words: readonly ShellWord[],
 	start: number,
 ): SwarmCli | null {
+	const isYarn = programName(words[0]?.word ?? '') === 'yarn';
 	for (let i = start; i + 1 < words.length; i++) {
 		const word = words[i] as ShellWord;
 		if (words[i + 1]?.word !== 'run' || word.word.startsWith('-')) continue;
 		const before = words[i - 1]?.word ?? '';
-		if (RUNNER_VALUE_OPTION.test(before) || before === 'workspace') continue;
+		if (RUNNER_VALUE_OPTION.test(before)) continue;
+		if (isYarn && before === 'workspace') continue;
 		if (!spellings(word).some((text) => SWARM_CLI_NAMED.test(text))) continue;
 		if (namesCli(word, true) || namesCli(word, false) || namesCliScript(word)) {
 			return { next: i + 1, isLiteral: true };
@@ -574,7 +577,7 @@ function cliCalls(words: readonly ShellWord[]): SwarmCli[] {
 		.flatMap(spellings)
 		.map(programName)
 		.some((name) => PACKAGE_RUNNER.test(name) || SCRIPT_RUNNER.test(name));
-	const later = isRunner && !first?.isLiteral ? findRunCall(words, 1) : null;
+	const later = isRunner ? findRunCall(words, 1) : null;
 	return [first, later].filter((cli) => cli !== null);
 }
 
@@ -603,15 +606,6 @@ function runnerScript(words: readonly ShellWord[]): CarrierRun | null {
 /** What the command in `words` runs, or null when it runs no other command. */
 const commandRun = (words: ShellWord[]): CarrierRun | null =>
 	runnerScript(words) ?? carrierRun(words);
-
-/** The words of a payload below MAX_CARRIER_DEPTH, and the call in them. */
-function deepCall(payload: string): {
-	words: ShellWord[];
-	cli: SwarmCli | null;
-} {
-	const words = statementWords(dcUnwrapWrappers(payload));
-	return { words, cli: findRunCall(words, 0) };
-}
 
 /** What a carrier adds to the words of the command it runs. */
 interface Feed {
@@ -722,8 +716,11 @@ function startsSwarmCli(text: string, depth = 0): boolean {
 	const words = peelStatement(text);
 	if (cliCalls(words).some((cli) => cli.isLiteral)) return true;
 	const payloads = commandRun(words)?.payloads;
-	if (depth >= MAX_CARRIER_DEPTH) {
-		return (payloads ?? []).some((payload) => deepCall(payload).cli !== null);
+	if (depth >= MAX_NESTING) {
+		return (payloads ?? []).some(
+			(payload) =>
+				findRunCall(statementWords(dcUnwrapWrappers(payload)), 0) !== null,
+		);
 	}
 	if (payloads !== undefined) {
 		return payloads.some((payload) => startsSwarmCli(payload, depth + 1));
@@ -818,7 +815,7 @@ function changedByLauncher(
 			} else if (/^(?:-C|--chdir)$/.test(word)) i++;
 			const script = /^(?:-[0iv]*S|--split-string(?:=|$))(.*)$/s.exec(word);
 			if (script !== null) {
-				if (depth >= MAX_CARRIER_DEPTH) return UNREADABLE;
+				if (depth >= MAX_NESTING) return UNREADABLE;
 				const value = script[1] || (words[i + 1]?.word ?? '');
 				return changedByLauncher(
 					name,
@@ -1070,8 +1067,7 @@ class Scanner implements HumanOnlyScanner {
 		// pieces and its subcommand stayed hidden (#4082 follow-up). Collect the
 		// command once more with its redirections, process substitutions
 		// included, removed before any split. The first collection still holds
-		// each substitution body, so this only adds statements; its depth bound
-		// is not a verdict (the first collection's bound already applied).
+		// each substitution body, so this only adds statements.
 		const { command, rawCommand } = this.input;
 		const stripped = this.checkStripped(command, rawCommand, checked, true);
 		return (
@@ -1145,13 +1141,36 @@ class Scanner implements HumanOnlyScanner {
 		return null;
 	}
 
+	/**
+	 * The statements of `command`. The collector stops at a statement that it
+	 * cannot read (`trap 'rm x' EXIT`). The gate refuses a command for that only
+	 * when the text as it was written shows it, so in any other form each
+	 * statement is then collected on its own.
+	 */
 	private collect(command: string, rawCommand: string): Set<string> {
-		const { occurrences } = dcCollectSegmentOccurrences(
-			command,
-			this.input.cwd,
-			rawCommand,
-			{ topLevelCmd: this.input.topLevelCmd },
-		);
+		const read = (text: string, raw: string) =>
+			dcCollectSegmentOccurrences(text, this.input.cwd, raw, {
+				topLevelCmd: this.input.topLevelCmd,
+			});
+		const { occurrences, depthFailure } = read(command, rawCommand);
+		if (depthFailure !== null) {
+			for (const part of new Set(dcSplitSegments(command))) {
+				const isWhole = part.length >= command.length;
+				const inner = isWhole ? dcUnwrapWrappers(part) : part;
+				occurrences.push({ segment: part, resolveFrom: null });
+				if (inner.length < command.length) {
+					for (const segment of this.collect(inner, inner)) {
+						occurrences.push({ segment, resolveFrom: null });
+					}
+				}
+				// Behind `echo` no verb stops the collector, so it gives the
+				// substitutions of the statement.
+				if (isWhole) {
+					const text = `echo ${part}`;
+					occurrences.push(...read(text, text).occurrences);
+				}
+			}
+		}
 		const segments = occurrences.map((o) => o.segment.trim());
 		return new Set(segments.filter((segment) => segment !== ''));
 	}
@@ -1394,14 +1413,6 @@ class Scanner implements HumanOnlyScanner {
 			name === 'parallel'
 				? parallelCommands(run.payloads, words)
 				: run.payloads;
-		if (depth >= MAX_CARRIER_DEPTH) {
-			return strongest(
-				payloads.map((payload) => () => {
-					const { words: inner, cli } = deepCall(payload);
-					return cli && judgeCall(inner, cli, { isCmd: this.isCmd, feed });
-				}),
-			);
-		}
 		return strongest([
 			...payloads
 				.filter(canHoldFinding)
@@ -1422,7 +1433,8 @@ class Scanner implements HumanOnlyScanner {
 		depth: number,
 		feed: Feed | null,
 	): HumanOnlyFinding | null {
-		// A script in a script is read at each level, so depth costs more.
+		// A script in a script is read at each level, so depth costs more. This
+		// is also the only bound of the depth.
 		this.addedText += payload.length * depth;
 		if (this.addedText > MAX_ADDED_TEXT) return this.aboveLimit();
 		// A script, and a command that itself runs one (`sh -c '...'`), can hold
@@ -1509,14 +1521,24 @@ function getHumanOnlyAlternation(): string {
 	return humanOnlyAlternation;
 }
 
-/** `run <human-only name>`. `gap` is what may stand between the two. */
-const plainCall = (gap: string): string =>
-	`${gap}+(?:${getHumanOnlyAlternation()})\\b`;
-
-/** `run "<human-only name>"`: the quote closes right after the name. */
-function quotedCall(): string {
-	const gap = `["']?[ \\t]+["']?`;
-	return `${gap}(?:${getHumanOnlyAlternation().replaceAll(' ', gap)})["']`;
+/**
+ * `run <human-only name>` on one line, also with quotes around `run`, the name
+ * or a word of it. A quote must close right after the word that it opens at, so
+ * `run "reset the form"` is no call.
+ */
+function callOnOneLine(): string {
+	const gap = '[ \\t]+';
+	const quoted = (text: string) => `["']${text.replaceAll(' ', gap)}["']`;
+	const names = getHumanOnlyAlternation()
+		.split('|')
+		.flatMap((name) => [
+			quoted(name),
+			name
+				.split(' ')
+				.map((word) => `(?:${quoted(word)}|${word}\\b)`)
+				.join(gap),
+		]);
+	return `["']?${gap}(?:${names.join('|')})`;
 }
 
 /**
@@ -1548,10 +1570,11 @@ export function writesHumanOnlyInvocation(
 	text: string,
 	options: { isPatch: boolean },
 ): boolean {
-	if (hasCallAfterCliName(text, plainCall('\\s'))) return true;
+	const names = getHumanOnlyAlternation();
+	if (hasCallAfterCliName(text, `\\s+(?:${names})\\b`)) return true;
 	// Usage text such as `run <command>` before a line that starts with a
 	// command name is no call, so the cleaned text allows no line end there.
-	const call = `${plainCall('[ \\t]')}|${quotedCall()}`;
+	const call = callOnOneLine();
 	if (hasCallAfterCliName(cleanedLines(text), call)) return true;
 	if (!options.isPatch) return false;
 	// A continued line of a patch starts with its marker.

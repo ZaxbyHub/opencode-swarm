@@ -43,6 +43,8 @@ const GROUPS: Group[] = [
 			'npx --registry https://r.test opencode-swarm run rese?',
 			'npx --cache ./c opencode-swarm@latest run {reset,x}',
 			`bunx ${'-y '.repeat(65)}opencode-swarm run rese?`,
+			'npx --cache workspace opencode-swarm run {reset,x}',
+			'npx --cache opencode-swarm opencode-swarm run {reset,x}',
 		],
 		[
 			'npx --registry https://r.test opencode-swarm run status',
@@ -66,7 +68,9 @@ const GROUPS: Group[] = [
 			five('opencode-swarm run rese?'),
 			five('bunx opencode-swarm run rese?'),
 			five('eval "opencode-swarm run rese?"'),
-			`${'winpty '.repeat(4)}xargs opencode-swarm run`,
+			five('xargs opencode-swarm run'),
+			five(five('xargs opencode-swarm run')),
+			five(`winpty bash -c 'opencode-swarm run rese?'`),
 		],
 		[
 			five('opencode-swarm run status'),
@@ -124,8 +128,8 @@ async function humanOnlyCells(command: string): Promise<string> {
 test('row counts: every row of each group is judged', () => {
 	const counts = GROUPS.map((g) => [g[1].length, g[2].length]);
 	expect(counts).toEqual([
-		[3, 11],
-		[4, 4],
+		[5, 11],
+		[6, 4],
 		[2, 4],
 		[7, 6],
 	]);

@@ -5503,6 +5503,8 @@ function dcUnreadVerbSpelling(segment: string, depth = 0): string | null {
 		return 'BLOCKED: `source` process-substitution nesting exceeds the inspection bound (unread verb spelling; #4082) — denying for safety';
 	}
 	const words = shellSplitWords(s);
+	// Bash also starts cmd for `c\md` and `c"m"d`.
+	const rawHead = dcEscapedCmdHead(s) ? 'cmd' : s.split(/\s+/)[0];
 	// Substitution-fed verb: `$(printf rm) -rf ...` — the verb is the
 	// substitution's output, never a literal segment word.
 	if (
@@ -5518,7 +5520,7 @@ function dcUnreadVerbSpelling(segment: string, depth = 0): string | null {
 	// real cmd launcher head (`cmd`, `cmd.exe`, `${COMSPEC}`) with a
 	// `-c`-bearing switch counts; a shell `echo ... if ...` is not one.
 	if (
-		dcIsCmdHeadWord(s.split(/\s+/)[0]) &&
+		dcIsCmdHeadWord(rawHead) &&
 		words.slice(1).some((w) => /^[/\\]\S*c/i.test(w))
 	) {
 		const ifIdx = words.findIndex((w, i) => i > 1 && /^if$/i.test(w));
@@ -5541,7 +5543,7 @@ function dcUnreadVerbSpelling(segment: string, depth = 0): string | null {
 	// Brace / parameter-expansion verb: `m{k,}link`, `mk${x}link` — only a
 	// bare-name expansion in verb position, never a launcher variable
 	// (`${COMSPEC}`) or data text (`@{...}`).
-	const vi = dcVerbWordIndex(words, s.split(/\s+/)[0]);
+	const vi = dcVerbWordIndex(words, rawHead);
 	const verb = words[vi] ?? '';
 	// Does `verb` expand (under some assignment / alternative) to a
 	// destructive verb name? Brace groups are enumerated over ALL

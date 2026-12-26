@@ -78,7 +78,7 @@ async function verdict(command: string): Promise<string> {
 	}
 	if (ms > MAX_MS) return `slow (${ms} ms)`;
 	if (!reason) return 'allowed';
-	if (/human-only check reads at most/.test(reason)) return 'too long';
+	if (/too long for the human-only check/.test(reason)) return 'too long';
 	return /human-only|unresolvable shell variable/.test(reason)
 		? 'refused'
 		: `other: ${reason.slice(0, 160)}`;

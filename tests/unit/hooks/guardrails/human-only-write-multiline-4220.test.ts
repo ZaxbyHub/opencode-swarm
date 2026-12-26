@@ -56,6 +56,11 @@ const REFUSED: [string, string][] = [
 	['double-quoted-name', script('bunx opencode-swarm run "reset"')],
 	['single-quoted-name', script("bunx opencode-swarm run 'reset' --yes")],
 	['quoted-words', script('"opencode-swarm" "run" "memory" "import"')],
+	['quoted-first-word', script('opencode-swarm run "memory" import')],
+	['one-quoted-pair', script('opencode-swarm run "memory import"')],
+	['pair-two-blanks', script('opencode-swarm run "memory  import"')],
+	['pair-tab', script('opencode-swarm run "memory\timport"')],
+	['quoted-run', script('opencode-swarm "run" reset')],
 	['escaped-quotes', String.raw`exec("opencode-swarm run \"reset\"");`],
 ];
 
@@ -65,6 +70,8 @@ const QUOTED_ALLOWED: [string, string][] = [
 	['other-quoted-name', 'bunx opencode-swarm run "status"'],
 	['longer-quoted-text', 'In opencode-swarm, run "reset the form" first.'],
 	['quoted-file', 'cd opencode-swarm; bun run "config.json"'],
+	['quoted-run-status', 'bunx opencode-swarm "run" "status"'],
+	['quoted-first-word-other', 'opencode-swarm run "memory" status'],
 	['next-line', 'cd opencode-swarm\nbun run\n"reset"\n'],
 ];
 

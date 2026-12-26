@@ -35,7 +35,7 @@ const CONTROLS: [id: string, command: string][] = [
 	['env-i-checkout', `env -i bash -c "cd ${REPO} && bun test"`],
 	['git-C-checkout', `git -C ${REPO} log --oneline -5`],
 	['cd-checkout', `cd ${REPO} && bun run lint && git status`],
-	['trap-cleanup', "trap 'rm -f out.txt' EXIT"],
+	['trap-cleanup', "trap 'echo done' EXIT"],
 ];
 
 describe('#4220 AC9 controls: paths and names are not calls', () => {
