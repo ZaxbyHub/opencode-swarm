@@ -12,7 +12,6 @@ import {
 	carrierRun,
 	commandBaseName,
 	expandBraces,
-	expandWords,
 	globYields,
 	peelStatement,
 	type ShellWord,
@@ -26,22 +25,25 @@ const MAX_WORDS = 256; // expansions of one word
 const MAX_VALUE_CHARS = 4096; // a longer expansion is unreadable
 const MAX_HEREDOCS = 64; // later ones are read as plain lines
 const MAX_COMMAND_NAME_CHARS = 2000; // text read to find a command's name
-const MAX_LIST_CHARS = 256; // a longer list is not a spelling of one word
+const MAX_LIST_CHARS = 256; // a longer word is not expanded above MAX_WORK
 
 /**
  * The one cap on the work for a command, in characters read, over all its
- * readings, statements, expansions and nested payloads together. Real
- * commands and scripts of up to 64 KB stayed below 1,000,000. Above the cap
- * `forcePushIn` stops reading and refuses every text that holds the words
- * `git` and `push`, also when a brace list yields them.
+ * readings, statements, expansions and nested payloads together. Commands
+ * and scripts of up to 64 KB stayed below 3,000,000. Above the cap
+ * `forcePushIn` stops reading and `mentionsPush` decides: it refuses every
+ * text that holds the words `git` and `push`, also in a path or from a short
+ * brace list or a default value.
  */
 const MAX_WORK = 6_000_000;
 
 class WorkLimitReached extends Error {}
 
+type Spend = (characters: number) => void;
+
 class Work {
 	private left = MAX_WORK;
-	readonly spend = (characters: number): void => {
+	readonly spend: Spend = (characters) => {
 		this.left -= characters + 1;
 		if (this.left < 0) throw new WorkLimitReached();
 	};
@@ -368,7 +370,7 @@ class StatementReader {
 function commandNameOf(statement: string, work: Work): string {
 	const text = statement.trim().slice(0, MAX_COMMAND_NAME_CHARS);
 	work.spend(text.length);
-	let words = callOf(text);
+	let words = callOf(text, work);
 	for (let depth = 0; depth < MAX_DEPTH; depth++) {
 		const inner = carrierRun(words)?.payloads.at(-1);
 		if (!inner) break;
@@ -392,8 +394,19 @@ const keepLast =
 		values.set(name, [...others.slice(1 - max), value]);
 	};
 
+/** The words after brace expansion. One with too many results stays as it is. */
+function expandLists(words: ShellWord[], work: Work): ShellWord[] {
+	return words.flatMap((word) => {
+		if (!unquotedParts(word.raw).includes('{')) return [word];
+		const texts = expandBraces(word.word, MAX_WORDS, work.spend);
+		if (texts === null || texts[0] === word.word) return [word];
+		work.spend(8 * texts.length); // each result is a word to judge
+		return texts.map((text) => ({ word: text, raw: text }));
+	});
+}
+
 /** Every value that the statements assign to each variable. */
-function assignments(statements: string[]): Variables {
+function assignments(statements: string[], work: Work): Variables {
 	const values: Variables = new Map();
 	const add = keepLast(values, 9);
 	const text = statements.join('\n');
@@ -418,7 +431,7 @@ function assignments(statements: string[]): Variables {
 	const addShell = keepLast(shellValues, 32);
 	for (const statement of statements) {
 		if (/=|for|printf/.test(statement.replace(/[\\'"]/g, ''))) {
-			addShellValues(splitShellWords(statement), addShell);
+			addShellValues(splitShellWords(statement), addShell, work);
 		}
 	}
 	for (const [name, own] of shellValues) {
@@ -428,7 +441,7 @@ function assignments(statements: string[]): Variables {
 }
 
 /** The values in the words of one statement, without quotes and escapes. */
-function addShellValues(words: ShellWord[], add: AddValue): void {
+function addShellValues(words: ShellWord[], add: AddValue, work: Work): void {
 	for (const { word } of words) {
 		// `F=--fo\rce`, and as one quoted word: `export "F=--force"`.
 		const assigned = /^([A-Za-z_]\w*)=([\s\S]+)$/.exec(word);
@@ -445,7 +458,8 @@ function addShellValues(words: ShellWord[], add: AddValue): void {
 		({ word }, i) => word === 'for' && words[i + 2]?.word === 'in',
 	);
 	if (loop !== -1) {
-		addList(words[loop + 1]?.word ?? '', words.slice(loop + 3), add);
+		const list = expandLists(words.slice(loop + 3), work);
+		addList(words[loop + 1]?.word ?? '', list, add);
 	}
 	const printf = words.findIndex(
 		({ word }, i) => word === 'printf' && words[i + 1]?.word.startsWith('-v'),
@@ -454,14 +468,14 @@ function addShellValues(words: ShellWord[], add: AddValue): void {
 		const args = words.slice(printf + 2);
 		const glued = words[printf + 1]?.word.slice(2);
 		const name = glued || (args.shift()?.word ?? '');
-		addList(name, args, add);
-		addList(name, args.slice(1), add); // without the format
+		addList(name, expandLists(args, work), add);
+		addList(name, expandLists(args.slice(1), work), add); // without the format
 	}
 }
 
 /** The words of a list as one value, and those that force on their own. */
 function addList(name: string, list: ShellWord[], add: AddValue): void {
-	const items = (expandWords(list) ?? list).map(({ word }) => word);
+	const items = list.map(({ word }) => word);
 	add(name, items.join(' '));
 	// `"$F"` is not split, so one item has to stand alone.
 	for (const refspecsOnly of [false, true]) {
@@ -499,6 +513,9 @@ function forces(word: string, refspecsOnly: boolean): boolean {
 	);
 }
 
+/** `${X:-value}` can yield the value. */
+const DEFAULT_VALUE = /\$\{[A-Za-z_]\w*:?[-=+]([^{}]*)\}/g;
+
 /** The variables a script can see, with what each word yields under them. */
 class Scope {
 	private readonly yielded = new Map<string, string[] | null>();
@@ -512,7 +529,7 @@ class Scope {
 	/** This scope with the values that `statements` assign. */
 	extend(statements: string[]): Scope {
 		for (const statement of statements) this.work.spend(2 * statement.length);
-		const own = assignments(statements);
+		const own = assignments(statements, this.work);
 		if (own.size === 0) return this;
 		// Copying an entry costs far more than reading a character.
 		this.work.spend(16 * this.variables.size);
@@ -549,8 +566,7 @@ class Scope {
 				? expandBraces(word, MAX_WORDS, this.work.spend)
 				: [word];
 		}
-		// `${X:-value}` can yield the value.
-		const fallback = word.replace(/\$\{[A-Za-z_]\w*:?[-=+]([^{}]*)\}/g, '$1');
+		const fallback = word.replace(DEFAULT_VALUE, '$1');
 		const all = this.followReferences(new Set([word, fallback]));
 		// The shell splits an unquoted value into words.
 		if (all === null || hasQuotedReference(raw)) return all;
@@ -562,17 +578,26 @@ class Scope {
 		const reference =
 			/\$\{([A-Za-z_]\w*)(?:\W[^{}]*)?\}|\$([A-Za-z_]\w*)|%([A-Za-z_]\w*)%/g;
 		let todo = [...seen];
+		// A longer result is not in `seen`, so it need not be built.
+		const longest = Math.max(MAX_VALUE_CHARS, ...todo.map((w) => w.length));
 		for (let level = 0; level < 4 && todo.length > 0; level++) {
 			const found: string[] = [];
 			for (const word of todo) {
 				this.work.spend(word.length);
-				for (const ref of word.matchAll(reference)) {
-					const name = (ref[1] ?? ref[2] ?? ref[3]) as string;
+				const references = new Map<string, string>();
+				for (const [ref, ...names] of word.matchAll(reference)) {
+					references.set(ref, names.find((n) => n !== undefined) as string);
+				}
+				for (const [ref, name] of references) {
 					for (const value of this.variables.get(name) ?? []) {
 						this.work.spend(word.length + value.length);
-						const next = word.replaceAll(ref[0], () => value);
+						// `$A` is also replaced at the start of `$AB`.
+						const count = word.split(ref).length - 1;
+						const length = word.length + count * (value.length - ref.length);
+						if (length > longest) return null;
+						const next = word.replaceAll(ref, () => value);
 						if (seen.has(next)) continue;
-						if (next.length > MAX_VALUE_CHARS) return null;
+						if (length > MAX_VALUE_CHARS) return null;
 						// Each new word is split and judged later.
 						this.work.spend(4 * next.length);
 						seen.add(next);
@@ -682,7 +707,7 @@ function canHoldPush(statement: string): boolean {
 const REDIRECT = /^(?:\d+|&)?[<>][<>&|]*$/;
 
 /** The words of the command that a statement runs, without its redirects. */
-function callOf(statement: string): ShellWord[] {
+function callOf(statement: string, work: Work): ShellWord[] {
 	let words = peelStatement(statement);
 	if (/[<>]/.test(statement)) {
 		words = words.filter(
@@ -695,8 +720,9 @@ function callOf(statement: string): ShellWord[] {
 		words = peelStatement(words.map((w) => w.raw).join(' '));
 	}
 	// `{git,push} --force`
-	const head = expandWords(words.slice(0, 1));
-	return head === null ? words : [...head, ...words.slice(1)];
+	const head = expandLists(words.slice(0, 1), work);
+	work.spend(128 * (head.length - 1)); // each result is unwrapped later
+	return [...head, ...words.slice(1)];
 }
 
 function scriptForces(
@@ -710,20 +736,22 @@ function scriptForces(
 	const scope = outer.extend(statements);
 	for (const statement of statements) {
 		if (!canHoldPush(statement)) continue;
-		work.spend(statement.length);
-		const words = callOf(statement);
+		work.spend(statement.length + 64); // a short one costs more than its text
+		const words = callOf(statement, work);
 		const command = words[0];
 		if (command === undefined) continue;
 		if (isGit(command)) {
 			if (gitPushForces(words, scope)) return true;
 			continue;
 		}
-		if (isUnreadable(command, work) && mentionsPush(command.word)) return true;
-		for (const payload of payloadsOf(words)) {
+		if (isUnreadable(command, work) && mentionsPush(command.word, work.spend)) {
+			return true;
+		}
+		for (const payload of payloadsOf(words, work)) {
 			const isForced =
 				depth < MAX_DEPTH
 					? scriptForces(payload, depth + 1, scope, work)
-					: mentionsPush(payload);
+					: mentionsPush(payload, work.spend);
 			if (isForced) return true;
 		}
 	}
@@ -738,10 +766,11 @@ function isUnreadable({ word, raw }: ShellWord, work: Work): boolean {
 	return expandBraces(word, MAX_WORDS, work.spend) === null;
 }
 
-function payloadsOf(words: ShellWord[]): string[] {
+function payloadsOf(words: ShellWord[], work: Work): string[] {
 	const payloads = carrierRun(words)?.payloads ?? [];
 	if (payloads.length > 0) return payloads;
 	const before = words.map((w) => w.raw).join(' ');
+	work.spend(4 * before.length); // the slowest step for a statement
 	const after = dcUnwrapWrappers(before);
 	return after === before ? [] : [after];
 }
@@ -754,14 +783,18 @@ function payloadsOf(words: ShellWord[]): string[] {
  * The end of the double-quoted string at `i`, or -1 when bash cannot read its
  * backticks as pairs.
  */
-function bashStringEnd(text: string, i: number): number {
+function bashStringEnd(text: string, i: number, work: Work): number {
+	let quote = i;
 	for (let k = i + 1; k < text.length; k++) {
 		if (text[k] === '"') return k;
 		if (text[k] === '\\') k++;
 		else if (text[k] === '`') {
 			const close = text.indexOf('`', k + 1);
-			const quote = text.indexOf('"', k + 1);
-			if (close === -1 || (quote !== -1 && quote < close)) return -1;
+			if (quote !== -1 && quote <= k) quote = text.indexOf('"', k + 1);
+			if (close === -1 || (quote !== -1 && quote < close)) {
+				work.spend(k - i); // read again from the next quote
+				return -1;
+			}
 			k = close;
 		}
 	}
@@ -769,13 +802,13 @@ function bashStringEnd(text: string, i: number): number {
 }
 
 /** PowerShell escapes with a backtick: replaced in the strings bash cannot read. */
-function powershellReading(text: string): string {
+function powershellReading(text: string, work: Work): string {
 	if (!text.includes('`') || !text.includes('"')) return text;
 	let out = '';
 	let copied = 0;
 	for (let i = 0; i < text.length; i++) {
 		if (text[i] !== '"') continue;
-		const end = bashStringEnd(text, i);
+		const end = bashStringEnd(text, i, work);
 		if (end !== -1) {
 			i = end;
 			continue;
@@ -800,45 +833,49 @@ const BASH_LITERAL =
 	/(?<!\\)(?:\\\\)*\\(?:[ \t;&|()](?=#)|\$(?='))|(?<!\$)(?:\$\$)+(?=')|\$\([^()]*\)(?=#)|[^\S \t\n]#/g;
 
 /** A new reading is added after the others, so that no refusal is lost. */
-function readingsOf(original: string): Set<string> {
-	return new Set([
-		original,
-		original.replace(/(\s)`\r?\n/g, '$1'), // PowerShell continuation
-		powershellReading(original),
-		// `"C:\repo\"` closes on Windows.
-		original.replace(/"([a-z]:\\[^"\n]*)\\"/gi, '"$1/"'),
-		// So do `"..\repo\"` and `"\\host\x\"`.
-		original.replace(
-			/(?<!\\)"((?:[a-z]:|\.\.?|\\)(?:\\[^"\n]*)?)\\"/gi,
-			'"$1/"',
-		),
-		// `# C:\repo\` and `cd C:\repo\` end at the line end. The first reading
-		// keeps the continued lines of a push after such a comment.
-		original.replace(/^[ \t]*#[^'"`\r\n]*\\\r?$/gm, '#'),
-		original.replace(/(?<!\\)\\+\r?\n/g, '\n'),
-		// cmd ends the statement at the `&` of `cd C:\repo\& git ...`.
-		original.replace(/\\&/g, '&'),
-		original.replace(BASH_LITERAL, '_'),
-	]);
+function* readingsOf(original: string, work: Work): Generator<string> {
+	yield original;
+	yield original.replace(/(\s)`\r?\n/g, '$1'); // PowerShell continuation
+	yield powershellReading(original, work);
+	// `"C:\repo\"` closes on Windows.
+	yield original.replace(/"([a-z]:\\[^"\n]*)\\"/gi, '"$1/"');
+	// So do `"..\repo\"` and `"\\host\x\"`, but not the `\"` of `"\\s\"(a"`.
+	yield original.replace(
+		/(?<!\\)"((?:[a-z]:|\.\.?|\\)(?:\\[\w.$~%\u0080-\uffff-][^"\n]*)?)\\"(?=[\s;&|)<>]|$)/gi,
+		'"$1/"',
+	);
+	// `# C:\repo\` and `cd C:\repo\` end at the line end. The first reading
+	// keeps the continued lines of a push after such a comment.
+	yield original.replace(/^[ \t]*#[^'"`\r\n\u2028\u2029]*\\\r?$/gm, '#');
+	yield original.replace(/(?<!\\)\\+\r?\n/g, '\n');
+	// cmd ends the statement at the `&` of `cd C:\repo\& git ...`.
+	yield original.replace(/\\&/g, '&');
+	yield original.replace(BASH_LITERAL, '_');
 }
 
-/** Whether `text` holds `word`, also as `pus{h,x}` or `{p..p}ush`. */
-function holdsWord(text: string, word: string): boolean {
-	if (new RegExp(`\\b${word}\\b`, 'i').test(text)) return true;
+/** Whether `text` holds the command `name`, also as `pus{h,x}` or `{p..p}ush`. */
+function holdsName(text: string, name: string, spend?: Spend): boolean {
+	if (new RegExp(`\\b${name}\\b`, 'i').test(text)) return true;
+	const isName = new RegExp(`(?:^|/)${name}(?:\\.exe)?$`, 'i');
 	return text
 		.split(/[\s;&|()<>`]+/)
 		.some(
 			(part) =>
 				part.length <= MAX_LIST_CHARS &&
 				canHoldList(part) &&
-				expandBraces(part, MAX_WORDS)?.includes(word),
+				expandBraces(part, MAX_WORDS, spend)?.some((word) => isName.test(word)),
 		);
 }
 
 /** The test for text above a limit: which push it is was not read. */
-function mentionsPush(original: string): boolean {
-	const text = original.replace(/\\\r?\n/g, '').replace(/['"\\^]/g, '');
-	return holdsWord(text, 'git') && holdsWord(text, 'push');
+function mentionsPush(original: string, spend?: Spend): boolean {
+	const plain = original
+		.replace(/\\\r?\n/g, '')
+		.replace(/\\(?=git(?:\.exe)?["'^]*(?:\s|$))/gi, ' ') // `C:\Git\cmd\git.exe`
+		.replace(/['"\\^]/g, '');
+	const defaults = plain.replace(DEFAULT_VALUE, '$1');
+	const text = defaults === plain ? plain : `${plain}\n${defaults}`;
+	return holdsName(text, 'git', spend) && holdsName(text, 'push', spend);
 }
 
 /** Whether `original` runs a `git push` that forces. */
@@ -850,10 +887,14 @@ export function forcePushIn(original: string): boolean {
 	}
 	const work = new Work();
 	const scope = new Scope(new Map(), work);
+	const seen = new Set<string>();
 	try {
-		return [...readingsOf(original)].some((text) =>
-			scriptForces(text, 0, scope, work),
-		);
+		for (const text of readingsOf(original, work)) {
+			if (seen.has(text)) continue;
+			seen.add(text);
+			if (scriptForces(text, 0, scope, work)) return true;
+		}
+		return false;
 	} catch (error) {
 		if (error instanceof WorkLimitReached) return mentionsPush(original);
 		throw error;
