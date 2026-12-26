@@ -4,7 +4,7 @@
 
 SQLite holds the PR workflow gate state. The JSON file `.swarm/pr-workflow-gates/<session>.json` is only a shadow copy of it.
 
-- When the shadow file cannot be written after the SQLite commit, the change now succeeds. The error is written to the log, and a later read repairs the file. Errors with the same code from the same step are logged at most once per minute for each session.
+- When the shadow file cannot be written after the SQLite commit, the change now succeeds. The error is written to the log, and a later read repairs the file. Errors with the same code from the same system call in the same step are logged at most once per minute for each session.
 - A read repairs the shadow file only while it holds the session lock, and it never waits for that lock. An error during the repair is logged and does not refuse the read.
 - The restore of a checkout now also asks SQLite whether another session has an active PR workflow. Before, it looked only at the shadow files, so it could change the checkout under a workflow whose file was missing. A workflow that did not change for 30 days and has no file does not block the restore.
 - Clearing a workflow now removes the shadow file before the SQLite row. A concurrent read, or a shadow file that cannot be deleted, no longer brings a cleared workflow back when its SQLite row is valid. If the file cannot be deleted, the clear fails, the workflow stays active, and you can try again. This assumes that every process on the project runs this version: an older process that is still running can restore the file.
