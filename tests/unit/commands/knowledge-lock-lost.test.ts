@@ -51,6 +51,13 @@ afterEach(() => {
 const seed = (name: string, row: object): void =>
 	fs.writeFileSync(path.join(root, '.swarm', name), `${JSON.stringify(row)}\n`);
 
+const statuses = (): unknown[] =>
+	fs
+		.readFileSync(path.join(root, '.swarm', 'knowledge.jsonl'), 'utf-8')
+		.trim()
+		.split('\n')
+		.map((line) => JSON.parse(line).status);
+
 /** Loses the lock after the last of `writes` atomic writes. */
 async function losingAtTheEnd(
 	writes: number,
@@ -80,19 +87,41 @@ test('quarantine says how to check the result', async () => {
 });
 
 test.each([
-	['a quarantined', 'knowledge-quarantined.jsonl', 'quarantined', 2],
-	['an archived', 'knowledge.jsonl', 'archived', 1],
-] as const)('restore of %s entry says how to check the result', async (_name, file, status, writes) => {
-	seed(file, { ...ENTRY, status, original_status: 'candidate' });
-	const restore = () => handleKnowledgeRestoreCommand(root, [ENTRY.id]);
+	'candidate',
+	'archived',
+])('restore of a quarantined entry says how to check the result (%s before)', async (original_status) => {
+	seed('knowledge-quarantined.jsonl', {
+		...ENTRY,
+		status: 'quarantined',
+		original_status,
+	});
+	expect(await handleKnowledgeListCommand(root, [])).not.toContain(PREFIX);
 
-	const answer = await losingAtTheEnd(writes, restore);
-	expect(answer).toContain(`\`/swarm knowledge restore ${ENTRY.id}\``);
-
-	const store = path.join(root, '.swarm', 'knowledge.jsonl');
-	const restored = fs.readFileSync(store, 'utf-8');
-	expect(await restore()).toContain(
-		"neither archived nor quarantined (status: 'candidate')",
+	// A second restore would change an entry that is back as `archived`.
+	const answer = await losingAtTheEnd(2, () =>
+		handleKnowledgeRestoreCommand(root, [PREFIX]),
 	);
-	expect(fs.readFileSync(store, 'utf-8')).toBe(restored);
+	expect(answer).toContain(
+		`\`/swarm knowledge\` lists entry ${ENTRY.id} if it is restored. Do not restore it again`,
+	);
+	expect(await handleKnowledgeListCommand(root, [])).toContain(PREFIX);
+	expect(statuses()).toEqual([original_status]);
+});
+
+test('restore of an archived entry says how to check the result', async () => {
+	seed('knowledge.jsonl', { ...ENTRY, status: 'archived' });
+	// Has the same prefix: the answer must name the entry that was restored.
+	seed('knowledge-quarantined.jsonl', {
+		...ENTRY,
+		id: `${PREFIX}2-4111-8111-111111111111`,
+		status: 'quarantined',
+	});
+	const answer = await losingAtTheEnd(1, () =>
+		handleKnowledgeRestoreCommand(root, [PREFIX]),
+	);
+	expect(answer).toContain(
+		`the \`status\` of entry ${ENTRY.id} in \`knowledge.jsonl\` is no longer \`archived\``,
+	);
+	expect(answer).not.toContain('/swarm knowledge restore');
+	expect(statuses()).toEqual(['candidate']);
 });

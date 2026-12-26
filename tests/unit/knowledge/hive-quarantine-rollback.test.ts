@@ -7,7 +7,7 @@
  * are unavailable).
  */
 
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import {
 	mkdirSync,
@@ -28,6 +28,7 @@ import {
 	previewHiveQuarantine,
 	rollbackHiveQuarantine,
 } from '../../../src/knowledge/hive-quarantine.js';
+import { withLosableLocks } from '../../helpers/losable-locks.js';
 import { canonicalMkdtemp } from '../../helpers/tmpdir.js';
 
 let dataDir: string;
@@ -375,6 +376,33 @@ describe('hive quarantine rollback (issue #2033)', () => {
 			expect(readFileSync(resolveHiveKnowledgePath(), 'utf-8')).toBe(before);
 		} finally {
 			txnInternals.appendFile = realAppend;
+		}
+	});
+
+	test('a commit and a rollback that lose the lock name the cause', async () => {
+		seedStore([hiveEntry('id-lost-001', 'A lost lock must be named')]);
+		const consoleWarn = spyOn(console, 'warn').mockImplementation(() => {});
+		const lost = {
+			ok: false,
+			code: 'transaction_failed',
+			error: expect.stringContaining('hive lock lost'),
+		};
+		try {
+			const preview = await previewHiveQuarantine(['id-lost-001']);
+			if (!preview.ok) throw new Error('preview failed');
+			await withLosableLocks(async () => {
+				expect(
+					await commitHiveQuarantine({ token: preview.preview.token }),
+				).toMatchObject(lost);
+			});
+			await commitIds(['id-lost-001']);
+			await withLosableLocks(async () => {
+				expect(await rollbackHiveQuarantine({ ref: 'latest' })).toMatchObject(
+					lost,
+				);
+			});
+		} finally {
+			consoleWarn.mockRestore();
 		}
 	});
 });

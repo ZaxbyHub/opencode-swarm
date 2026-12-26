@@ -273,6 +273,24 @@ describe('no store is replaced after the lock is lost', () => {
 		);
 		expect(JSON.parse(fs.readFileSync(local, 'utf-8')).confidence).toBe(0.6);
 		expect(fs.readFileSync(hive, 'utf-8')).toBe(hiveBefore);
+		expect(String(consoleWarn.mock.calls.at(-1)?.[0])).toContain(
+			'confidence updates of 1 hive entries were dropped',
+		);
+	});
+
+	test('a confidence batch for hive entries only reports a failure', async () => {
+		const hive = seed(resolveHiveKnowledgePath(), ENTRY);
+		const before = fs.readFileSync(hive, 'utf-8');
+		await withLosableLocks(
+			async () => {
+				const result = await bumpKnowledgeConfidenceBatchResult(root, [
+					{ id: ENTRY.id, delta: 0.1 },
+				]);
+				expect(result).toEqual({ applied: 0, failed: true });
+			},
+			(target) => target === path.dirname(hive),
+		);
+		expect(fs.readFileSync(hive, 'utf-8')).toBe(before);
 	});
 
 	test('claimNextScanBatch claims nothing', async () => {
@@ -286,6 +304,7 @@ describe('no store is replaced after the lock is lost', () => {
 
 	test('transactHiveStore reports an aborted commit', async () => {
 		const hive = seed(resolveHiveKnowledgePath(), ENTRY);
+		const before = fs.readFileSync(hive, 'utf-8');
 		await withLosableLocks(async () => {
 			const result = await transactHiveStore(() => ({
 				kind: 'commit',
@@ -295,7 +314,7 @@ describe('no store is replaced after the lock is lost', () => {
 			expect(result.committed).toBe(false);
 			expect(result.return).toBeUndefined();
 			expect(result.diagnostics.join(' ')).toContain('hive lock lost');
-			expect(lineCount(hive)).toBe(1);
+			expect(fs.readFileSync(hive, 'utf-8')).toBe(before);
 		});
 	});
 });

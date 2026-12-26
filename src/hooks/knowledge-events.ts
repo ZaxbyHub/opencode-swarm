@@ -1277,6 +1277,7 @@ const VERDICT_CONFIDENCE_DECAY = 0.05;
  * Fail-open: errors are logged but never thrown. After a failed batch no
  * `lastProcessedTimestamp` is returned, so the caller keeps its marker and the
  * same verdicts are read again. The cursor in each entry makes that safe.
+ * `bumps` then counts the project entries that are already saved.
  */
 export async function applyKnowledgeVerdictFeedback(
 	directory: string,
@@ -1419,7 +1420,7 @@ export async function applyKnowledgeVerdictFeedback(
 				deltas,
 				options?.floorOptions,
 			);
-			if (failed) return { processed: 0, bumps: 0 };
+			if (failed) return { processed: 0, bumps: applied };
 			bumps = applied;
 		}
 

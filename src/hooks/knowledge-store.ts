@@ -1354,7 +1354,9 @@ export interface BumpKnowledgeConfidenceResult {
 	/** Number of knowledge entries actually touched. */
 	applied: number;
 	/**
-	 * True when the batch threw or lost its lock before anything was saved.
+	 * True when the batch must be retried: it threw or lost its lock before
+	 * anything was saved, or it saved only the swarm part (`applied` counts it)
+	 * and every delta has `receipt_events`, so that a retry skips that part.
 	 * NOT set when a lock could not be acquired or a store could not be read or
 	 * written: `applyConfidenceDeltas` only logs those.
 	 */
@@ -1389,6 +1391,7 @@ export async function bumpKnowledgeConfidenceBatchResult(
 
 	const touchedSwarm: KnowledgeEntryBase[] = [];
 	const touchedHive: KnowledgeEntryBase[] = [];
+	let failed = false;
 
 	try {
 		const canonicalDirectory = realpathSync.native(directory);
@@ -1402,15 +1405,18 @@ export async function bumpKnowledgeConfidenceBatchResult(
 			.slice(0, 16);
 
 		// --- Swarm pass ---
+		const swarmIds = new Set<string>();
 		touchedSwarm.push(
-			...(await applyConfidenceDeltas(swarmPath, deltas, feedbackScope)),
+			...(await applyConfidenceDeltas(
+				swarmPath,
+				deltas,
+				feedbackScope,
+				swarmIds,
+			)),
 		);
 
 		// --- Hive pass (only for IDs not found in swarm) ---
-		const swarmIds = new Set(touchedSwarm.map((e) => e.id));
-		// If a delta id was NOT touched in swarm it may live in hive; re-check
-		// against the full swarm file too (some entries may not have received
-		// a delta but the id set we care about is the deltas we tried to apply).
+		// `swarmIds` also has the entries that a retry skipped by their cursor.
 		const hiveOnly = deltas.filter((d) => !swarmIds.has(d.id));
 		if (hiveOnly.length > 0) {
 			touchedHive.push(
@@ -1419,9 +1425,16 @@ export async function bumpKnowledgeConfidenceBatchResult(
 					hiveOnly,
 					feedbackScope,
 				).catch((err) => {
-					// A caller that retries the batch would apply the swarm deltas twice.
-					if (touchedSwarm.length > 0) return [];
-					throw err;
+					if (touchedSwarm.length === 0) throw err;
+					// The swarm part is saved. A retry skips it only by the cursors
+					// that receipt events set; without them it would count twice.
+					failed = deltas.every((d) => (d.receipt_events ?? []).length > 0);
+					if (!failed) {
+						logger.criticalWarn(
+							`[knowledge-store] confidence updates of ${hiveOnly.length} hive entries were dropped, because the lock on the hive store was lost`,
+						);
+					}
+					return [];
 				})),
 			);
 		}
@@ -1440,7 +1453,7 @@ export async function bumpKnowledgeConfidenceBatchResult(
 				err instanceof Error ? err.message : String(err),
 			);
 		});
-		return { applied: touchedSwarm.length + touchedHive.length, failed: false };
+		return { applied: touchedSwarm.length + touchedHive.length, failed };
 	} catch (err) {
 		logger.log(
 			'[knowledge-store] bumpKnowledgeConfidenceBatchResult failed (fail-open):',
@@ -1653,6 +1666,8 @@ export interface ConfidenceFloorOptions {
  * Returns the entries that received a delta (post-mutation, with the new
  * confidence), so the caller can run a post-bump sweep (e.g. the G2
  * confidence-floor action) without a separate re-read of the file.
+ * `found` receives every delta ID that is in the file, also when its cursor
+ * shows that the delta is already applied.
  */
 async function applyConfidenceDeltas(
 	filePath: string,
@@ -1666,6 +1681,7 @@ async function applyConfidenceDeltas(
 		}>;
 	}>,
 	feedbackScope: string,
+	found?: Set<string>,
 ): Promise<KnowledgeEntryBase[]> {
 	const idDeltaMap = new Map<
 		string,
@@ -1704,6 +1720,7 @@ async function applyConfidenceDeltas(
 		for (const entry of entries) {
 			const pending = idDeltaMap.get(entry.id);
 			if (!pending) continue;
+			found?.add(entry.id);
 			let delta = pending.delta;
 			if (pending.receipt_events.length > 0) {
 				const cursor = entry.receipt_feedback_cursors?.[feedbackScope];

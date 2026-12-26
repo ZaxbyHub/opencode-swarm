@@ -199,6 +199,7 @@ export async function handleKnowledgeRestoreCommand(
 		return 'Invalid entry ID. IDs must be 1-64 characters: letters, digits, hyphens, underscores only.';
 	}
 
+	let checkResult = '';
 	try {
 		// G6 (#1716): dispatch by current status. Archived entries live in the
 		// main swarm store with status='archived'; quarantined entries live in
@@ -209,6 +210,8 @@ export async function handleKnowledgeRestoreCommand(
 		const swarmResolved = resolveEntryByPrefix(swarmEntries, inputId);
 		if ('entry' in swarmResolved && swarmResolved.entry.status === 'archived') {
 			const fullId = swarmResolved.entry.id;
+			// The list also shows archived entries, without their status.
+			checkResult = `the \`status\` of entry ${fullId} in \`knowledge.jsonl\` is no longer \`archived\` if it is restored.`;
 			const auth = await authorizeUserCuration(
 				directory,
 				swarmResolved.entry,
@@ -247,6 +250,7 @@ export async function handleKnowledgeRestoreCommand(
 			return `❌ ${resolved.error}`;
 		}
 		const fullId = resolved.entry.id;
+		checkResult = `\`/swarm knowledge\` lists entry ${fullId} if it is restored. Do not restore it again in that case.`;
 		const auth = await authorizeUserCuration(
 			directory,
 			resolved.entry,
@@ -264,10 +268,7 @@ export async function handleKnowledgeRestoreCommand(
 			error instanceof Error ? error.message : String(error),
 		);
 		if (error instanceof LockCompromisedError) {
-			return lockLostMessage(
-				'restore',
-				`\`/swarm knowledge restore ${inputId}\` changes nothing if the entry is already restored, and says so.`,
-			);
+			return lockLostMessage('restore', checkResult);
 		}
 		return `❌ Failed to restore entry. Check the entry ID and try again.`;
 	}

@@ -8,11 +8,11 @@
  */
 
 /**
- * Lock stale window for the migration critical section. The default
- * knowledge-store `stale: 5000` (5 s) is too short for an 8+ file merge under
- * load; a long merge would have its lock stolen by a concurrent writer
- * mid-flight (issue #1846 critic C9). 30 s comfortably covers worst-case
- * merges of large corpora.
+ * Lock stale window for the migration critical section. It protects a long
+ * merge only from another migration: proper-lockfile judges staleness with the
+ * value of the contender, and the holder refreshes after half of this value.
+ * An ordinary writer of the same directory (5 s for the knowledge store, 10 s
+ * for the JSONL memory provider) can take the lock over earlier.
  */
 export const MIGRATION_LOCK_STALE_MS = 30_000;
 

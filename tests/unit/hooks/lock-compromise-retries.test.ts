@@ -16,6 +16,7 @@ import {
 } from '../../../src/hooks/knowledge-validator';
 import { KNOWLEDGE_FAMILY } from '../../../src/knowledge/family-manifest';
 import { migrateKnowledgeFamily } from '../../../src/knowledge/family-migration';
+import { resolveHiveKnowledgePath } from '../../../src/knowledge/hive-paths';
 import { redirectHiveHome } from '../../helpers/hive-home';
 import {
 	losingAfterWrite,
@@ -132,7 +133,8 @@ describe('migrateKnowledgeFamily after a lost lock', () => {
 				files: expected,
 			});
 		}
-		expect(stopped).toBeGreaterThan(0);
+		// A loss after `knowledge.jsonl` or the counter file does not stop it.
+		expect(stopped).toBe(KNOWLEDGE_FAMILY.length - 2);
 	}, 30_000);
 
 	test('the counter file keeps counts that the new owner saved', async () => {
@@ -147,6 +149,23 @@ describe('migrateKnowledgeFamily after a lost lock', () => {
 			{ [ENTRY.id]: { shown_count: 510 }, peer: { shown_count: 7 } },
 		]);
 	});
+});
+
+test('a counter file that is unreadable at the second read keeps its counts', async () => {
+	const counters = 'knowledge-counter-baseline.json';
+	const destination = path.join(root, 'shared');
+	const source = path.join(root, 'local');
+	const rollup = (applied: number): object => ({
+		[ENTRY.id]: { shown_count: applied, violation_timestamps: [] },
+	});
+	const file = seed(path.join(destination, counters), rollup(1));
+	seed(path.join(source, counters), rollup(10));
+	await losingAtWrite(
+		(target) => target.endsWith('knowledge.jsonl'),
+		() => migrateKnowledgeFamily(destination, source),
+		() => fs.writeFileSync(file, '{"torn'),
+	);
+	expect(rowsOf(file)).toMatchObject([{ [ENTRY.id]: { shown_count: 11 } }]);
 });
 
 describe('quarantine and restore after a lost lock', () => {
@@ -193,32 +212,45 @@ describe('quarantine and restore after a lost lock', () => {
 	});
 });
 
-test('verdict feedback is kept after a lost lock and is applied once', async () => {
-	const store = seed(path.join(swarmDir, 'knowledge.jsonl'), ENTRY);
+describe('verdict feedback after a lost lock', () => {
 	const committed_at = '2026-01-02T00:00:00.000Z';
-	const membership: ReceiptMembership = {
+	const membership = (
+		entry_id: string,
+		outcome: 'applied' | 'violated',
+	): ReceiptMembership => ({
 		trace_id: 'trace',
-		entry_id: ENTRY.id,
+		entry_id,
 		session_id: 'session',
 		critical: false,
 		committed_at,
-		membership_event_id: 'membership',
+		membership_event_id: `membership-${entry_id}`,
 		grace_days: 7,
 		exposure_kind: 'legacy_unknown',
 		origin: 'v2',
 		terminal: {
-			outcome: 'applied',
+			outcome,
 			source: 'test',
-			event_id: 'terminal',
+			event_id: `terminal-${entry_id}`,
 			committed_at,
 		},
-	};
-	const query = eventInternals.queryHistoricalOutcomes;
-	eventInternals.queryHistoricalOutcomes = async () => ({
-		ok: true,
-		memberships: [membership],
 	});
-	try {
+	const query = eventInternals.queryHistoricalOutcomes;
+	const setVerdicts = (
+		outcome: 'applied' | 'violated',
+		...ids: string[]
+	): void => {
+		eventInternals.queryHistoricalOutcomes = async () => ({
+			ok: true,
+			memberships: ids.map((id) => membership(id, outcome)),
+		});
+	};
+	afterEach(() => {
+		eventInternals.queryHistoricalOutcomes = query;
+	});
+
+	test('is kept, and is applied once', async () => {
+		const store = seed(path.join(swarmDir, 'knowledge.jsonl'), ENTRY);
+		setVerdicts('applied', ENTRY.id);
 		await withLosableLocks(async () => {
 			// phase_complete saves its marker only when a timestamp is returned.
 			expect(await applyKnowledgeVerdictFeedback(root)).toEqual({
@@ -231,11 +263,61 @@ test('verdict feedback is kept after a lost lock and is applied once', async () 
 				processed: 1,
 				bumps,
 				lastProcessedTimestamp: committed_at,
-				lastProcessedEventId: 'terminal',
+				lastProcessedEventId: `terminal-${ENTRY.id}`,
 			});
 		}
-	} finally {
-		eventInternals.queryHistoricalOutcomes = query;
-	}
-	expect(rowsOf(store)[0].confidence).toBeCloseTo(0.53);
+		expect(rowsOf(store)[0].confidence).toBeCloseTo(0.53);
+	});
+
+	test('of the hive is kept if only the project part is saved', async () => {
+		const other = { ...ENTRY, id: '33333333-3333-4333-8333-333333333333' };
+		const store = seed(path.join(swarmDir, 'knowledge.jsonl'), ENTRY);
+		// The project entry goes first: its hive row with the same ID gets nothing,
+		// also when the second run skips the project entry.
+		const hive = seed(resolveHiveKnowledgePath(), other, ENTRY);
+		const confidences = (file: string): unknown[] =>
+			rowsOf(file).map((row) => row.confidence);
+		setVerdicts('applied', ENTRY.id, other.id);
+		await withLosableLocks(
+			async () => {
+				expect(await applyKnowledgeVerdictFeedback(root)).toEqual({
+					processed: 0,
+					bumps: 1,
+				});
+			},
+			(target) => target === path.dirname(hive),
+		);
+		expect(confidences(store)).toEqual([0.53]);
+		expect(confidences(hive)).toEqual([0.5, 0.5]);
+
+		expect(await applyKnowledgeVerdictFeedback(root)).toEqual({
+			processed: 2,
+			bumps: 1,
+			lastProcessedTimestamp: committed_at,
+			lastProcessedEventId: `terminal-${other.id}`,
+		});
+		expect(confidences(store)).toEqual([0.53]);
+		expect(confidences(hive)).toEqual([0.53, 0.5]);
+	});
+
+	test('of the hive does not stop the floor action for the project part', async () => {
+		const other = { ...ENTRY, id: '33333333-3333-4333-8333-333333333333' };
+		const store = seed(path.join(swarmDir, 'knowledge.jsonl'), {
+			...ENTRY,
+			confidence: 0.12,
+			retrieval_outcomes: { violated_count: 5 },
+		});
+		const hive = seed(resolveHiveKnowledgePath(), other);
+		setVerdicts('violated', ENTRY.id, other.id);
+		// The next run skips the project entry, so the action must run now.
+		await withLosableLocks(
+			async () => {
+				await applyKnowledgeVerdictFeedback(root);
+			},
+			(target) => target === path.dirname(hive),
+		);
+		expect(rowsOf(store)).toMatchObject([
+			{ confidence: 0.1, confidence_floor_demoted: true },
+		]);
+	});
 });

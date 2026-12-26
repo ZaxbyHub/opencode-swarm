@@ -49,6 +49,8 @@ export async function losingAtWrite(
 					lose();
 				};
 				await operation();
+				// Without this, a matcher that never matches tests nothing.
+				expect(lost).toBe(true);
 			},
 			() => false,
 		);
@@ -59,7 +61,8 @@ export async function losingAtWrite(
 
 /**
  * Run `operation` and report its locks lost directly after the atomic write
- * number `count`. Returns the number of atomic writes that it made.
+ * number `count`, which must exist. Returns the number of atomic writes that
+ * it made.
  */
 export async function losingAfterWrite(
 	count: number,

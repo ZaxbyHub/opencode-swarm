@@ -181,11 +181,11 @@ export async function handleLinkCommand(
 		degraded: cohort?.degraded,
 		generation: (existing?.generation ?? 0) + 1,
 	};
-	// Ordering is deliberate: migrate BEFORE writing the pointer. The migration
-	// is id-keyed and idempotent, so if writeLinkPointer fails the worktree stays
-	// unlinked while the local family is safely already in the shared store —
-	// re-running `/swarm link` re-merges (no-ops for already-present ids) and
-	// writes the pointer. The reverse order (pointer first) would, on a migration
+	// Ordering is deliberate: migrate BEFORE writing the pointer. If
+	// writeLinkPointer fails the worktree stays unlinked while the local family
+	// is already in the shared store — re-running `/swarm link` re-merges (no-ops
+	// for already-present ids, but the counters of the source are added again)
+	// and writes the pointer. The reverse order (pointer first) would, on a migration
 	// failure, leave the worktree linked to a shared store missing local family
 	// data, which is worse.
 	try {
