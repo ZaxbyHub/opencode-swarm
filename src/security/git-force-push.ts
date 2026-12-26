@@ -25,6 +25,7 @@ const MAX_WORDS = 256; // expansions of one word
 const MAX_VALUE_CHARS = 4096; // a longer expansion is unreadable
 const MAX_HEREDOCS = 64; // later ones are read as plain lines
 const MAX_COMMAND_NAME_CHARS = 2000; // text read to find a command's name
+const MAX_SUBCOMMAND_CHARS = 64; // a longer word has to start like `push`
 const MAX_COPIED_CHARS = 256; // a longer word is read again twice, not per result
 
 /**
@@ -524,6 +525,7 @@ const DEFAULT_VALUE = /\$\{[A-Za-z_]\w*:?[-=+]([^{}]*)\}/g;
 class Scope {
 	private readonly yielded = new Map<string, string[] | null>();
 	private readonly forcing = new Map<string, boolean>();
+	private pushAfterBlank?: boolean;
 
 	constructor(
 		readonly variables: Variables,
@@ -549,6 +551,28 @@ class Scope {
 			this.yielded.set(key, words);
 		}
 		return words;
+	}
+
+	/**
+	 * Whether a subcommand can yield `push`. A long one is mostly a script with
+	 * its quotes read the wrong way, and its many values are not read in vain:
+	 * they do not change the plain text at its start. Only a value with a blank
+	 * can hold the push then (`eval "git x$A"`).
+	 */
+	canBePush(word: string): boolean {
+		if (word.length <= MAX_SUBCOMMAND_CHARS) return true;
+		if ('push'.startsWith(word.split(/[\s$%{^]/, 1)[0] as string)) return true;
+		this.pushAfterBlank ??= [...this.variables.values()]
+			.flat()
+			.some((value) => this.holdsPush(value));
+		return this.pushAfterBlank;
+	}
+
+	/** Whether `push`, or a start of it at the end, follows a blank in a value. */
+	private holdsPush(value: string): boolean {
+		const words = this.expand({ word: value, raw: `"${value}"` });
+		const push = /\s(?:push\s|(?:p(?:u(?:sh?)?)?)?$)/;
+		return words === null || words.some((word) => push.test(word));
 	}
 
 	/** Above the cap a word is unreadable, and no ordinary push needs it. */
@@ -652,7 +676,8 @@ function gitPushForces(words: ShellWord[], scope: Scope): boolean {
 		}
 	}
 	const subcommand = words[i];
-	if (subcommand === undefined) return false;
+	if (subcommand === undefined || !scope.canBePush(subcommand.word))
+		return false;
 	// `git {push,--force}`: a brace list or a value can hold arguments too.
 	const yielded = scope.expand(subcommand);
 	if (yielded === null) return /push|[$%]/.test(subcommand.word);
@@ -750,14 +775,17 @@ const RANGE_START =
 function firstResult(word: string): string {
 	const open: { before: string; first?: string }[] = [];
 	let text = '';
-	for (const part of word.split(/([{},])/)) {
+	const parts = word.split(/([{},])/);
+	for (const [i, part] of parts.entries()) {
 		const group = open[open.length - 1];
 		if (part === '{') {
 			open.push({ before: text });
 			text = '';
 		} else if (part === '}' && group !== undefined) {
 			open.pop();
-			const first = group.first ?? RANGE_START.exec(text)?.[1];
+			// Only a body without braces of its own can be a range.
+			const body = parts[i - 2] === '{' ? (parts[i - 1] as string) : '';
+			const first = group.first ?? RANGE_START.exec(body)?.[1];
 			text = group.before + (first ?? `{${text}}`);
 		} else {
 			if (part === ',' && group !== undefined) group.first ??= text;
@@ -881,7 +909,7 @@ function* readingsOf(original: string, work: Work): Generator<string> {
 	yield original.replace(/"([a-z]:\\[^"\n]*)\\"/gi, '"$1/"');
 	// So do `"..\repo\"` and `"\\host\x\"`, but not the `\"` of `"\\s\"(a"`.
 	yield original.replace(
-		/(?<!\\)"((?:[a-z]:|\.\.?)(?:\\[\w.$~%@([+'{#!&=,\u0080-\uffff-][^"\n]*)?|\\(?:\\[\w.$~%\u0080-\uffff-][^"\n]*)?)\\"(?=[\s;&|)<>]|$)/gi,
+		/(?<!\\)"((?:[a-z]:|\.\.?)(?:\\[\w.$~%@([+'{#!&=,;^)\]}`\u0080-\uffff-][^"\n]*)?|\\(?:\\[\w.$~%\u0080-\uffff-][^"\n]*)?)\\"(?=[\s;&|)<>]|$)/gi,
 		'"$1/"',
 	);
 	// `# C:\repo\` and `cd C:\repo\` end at the line end. The first reading

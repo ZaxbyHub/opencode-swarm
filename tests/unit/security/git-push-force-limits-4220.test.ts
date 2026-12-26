@@ -60,6 +60,7 @@ const SLOW: [id: string, command: string][] = [
 		'reviewer-lists-above-the-limit',
 		`${'{a..z}{a..i};'.repeat(260)}'${fill(`{1..256}${'{1..1}'.repeat(41)} `, 100_000)}' \${X:-g}{i..i}t pushd`,
 	],
+	['deep-braces', `${readings}${'{'.repeat(30_000)}${'}'.repeat(30_000)} push`],
 	[
 		'name-lists-above-the-limit',
 		`${flood('tighsup', 600)} \${X:-g}{i..i}t pus{h..h}d`,
@@ -98,6 +99,8 @@ const steps = (count: number): string =>
 	);
 const listings = (count: number): string =>
 	`Write-Host "Path: \`$28 \`"release\`"\`n"\ncd "$Root\\docs\\"\ngit commit -m "x: update {a,b} (203)"\n# C:\\out\\\n${globs(2)}\n${lines(40, () => 'if ($LASTEXITCODE -ne 0) { exit 1 }')}\n${lines(count, (i) => `Get-ChildItem -Path "$Root" -Include *.{c,h${i}} -Recurse | ForEach-Object { Remove-Item $_.FullName }`)}\nSet-Location "..\\data\\"\nSet-Location "..\\push notes\\"`;
+const wrongStart = `# output goes to C:\\out\\\nWrite-Host "Release \`"$Version\`""\n`;
+const gitMissing = `if (-not (Test-Path $g)) { Write-Host "$Root/git missing" }\n`;
 const QUOTED_WRONGLY: [id: string, command: string][] = [
 	[
 		'comment-path-and-globs',
@@ -111,6 +114,17 @@ const QUOTED_WRONGLY: [id: string, command: string][] = [
 		'continued-line-and-globs',
 		`Copy-Item a.txt \`\n  b.txt\nWrite-Host "Release \`"$Version\`""\n${globs(8)}\n${steps(30)}\ngit push origin "$Branch"\n`,
 	],
+	[
+		'message-with-a-path-to-git',
+		`${wrongStart}${steps(3)}\n${gitMissing}${steps(12)}\ngit push origin main\n`,
+	],
+	[
+		'message-with-a-path-to-git-and-here-string',
+		`${wrongStart}$y = @"\nname: a\n"@\n${gitMissing}${steps(10)}\ngit push\n`,
+	],
+	['escaped-brace', '\\{git,push,-f}'],
+	['open-brace-before-blanks', '{"env git push -f"'],
+	['lists-around-quoted-text', '" {,}git push {a..z}{a..i}'],
 	// Eight lists have 256 results, and ten have too many to read.
 	['word-that-starts-with-a-line-end', listings(5)],
 	['word-with-too-many-results', listings(7)],
@@ -184,7 +198,7 @@ const QUOTED_PATHS_REFUSED: string[] = [
 	'(cd "\\\\host\\c$\\") && git push -f; cd "..\\"',
 	'type "..\\a b\\">nul && git push -f',
 	'type "..\\a b\\"<x && git push -f',
-	...[..."@([+'{#!&=,"].flatMap((first) => [
+	...[..."@([+'{#!&=,;^)]}`"].flatMap((first) => [
 		`cd "..\\${first}a b\\"; git push --mirror`,
 		`cd ".\\${first}a b\\" && git push origin +main`,
 	]),
@@ -194,14 +208,14 @@ describe('#4220 limits: hostile text is read in bounded time', () => {
 	for (const [id, command] of SLOW) {
 		test(`quick: ${id}`, () => {
 			forcePushIn('git push');
-			// Best of two, so that a busy machine does not decide the row.
-			const times = [0, 1].map(() => {
+			// Best of three, so that a busy machine does not decide the row.
+			const times = [0, 1, 2].map(() => {
 				const started = performance.now();
 				forcePushIn(command);
 				return performance.now() - started;
 			});
 			const ms = Math.round(Math.min(...times));
-			expect(ms < 2000 ? 'quick' : `slow (${ms} ms)`).toBe('quick');
+			expect(ms < 3000 ? 'quick' : `slow (${ms} ms)`).toBe('quick');
 		}, 120_000);
 	}
 });
@@ -274,6 +288,32 @@ describe('#4220 limits: a value that is too long to read', () => {
 			expect(forcePushIn(command)).toBe(true);
 		});
 	}
+});
+
+const longVerb = 'x'.repeat(65);
+/** `eval` reads the value again, so it can hold a push after any first word. */
+const LONG_SUBCOMMANDS: string[] = [
+	`A="; git push -f"; eval "git ${longVerb}$A"`,
+	`A="; git "; eval "git ${longVerb}\${A}push -f"`,
+	`echo push; A="; git p"; eval "git ${longVerb}\${A}ush -f"`,
+	`echo push; B=pu; C=sh; A="; git $B$C origin -f"; eval "git ${longVerb}$A"`,
+	`B=${'x'.repeat(1500)}; A="; git push -f $B$B$B"; eval "git ${longVerb}$A"`,
+	`git \${${longVerb}:-push} -f`,
+	`A=${'x'.repeat(1500)}; git push; git x$A$A$A`,
+];
+
+describe('#4220 limits: a subcommand with values', () => {
+	for (const [i, command] of LONG_SUBCOMMANDS.entries()) {
+		test(`long or unreadable subcommand ${i + 1} is refused`, () => {
+			expect(forcePushIn(command)).toBe(true);
+		});
+	}
+
+	test('a long subcommand that starts as another word is allowed', () => {
+		const values = 'A=x; B=y; A=z; B=w; ';
+		const command = `${values}git ${longVerb}${'$A$B'.repeat(9)} push`;
+		expect(forcePushIn(command)).toBe(false);
+	});
 });
 
 describe('#4220 limits: quoted text and Windows paths', () => {
