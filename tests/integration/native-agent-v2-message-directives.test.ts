@@ -30,6 +30,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Plan } from '../../src/config/plan-schema';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import { onV2ContextEvent } from '../../src/host/v2/guidance';
 import { resetSwarmState } from '../../src/state';
 import { createIsolatedTestEnv } from '../helpers/isolated-test-env';
@@ -109,7 +110,8 @@ const isolated = createIsolatedTestEnv();
 const directory = createPluginHostProject('native-agent-v2-directives-');
 let booted: BootedPluginHost | undefined;
 
-afterAll(() => {
+afterAll(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	try {
 		resetSwarmState();
 	} catch {

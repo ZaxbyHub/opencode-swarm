@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	beginTurnLedger,
 	getTurnLedgerSummary,
@@ -84,6 +85,7 @@ const directory = createPluginHostProject('system-render-2673');
 let booted: Awaited<ReturnType<typeof bootSwarmPluginHost>> | undefined;
 
 afterAll(async () => {
+	await drainKnowledgeInjectionWrites(directory);
 	// Review finding M2: the booted plugin populates module-level swarmState
 	// singletons (activeAgent, liveContextWindows, ...); reset them so local
 	// multi-file bun runs cannot inherit this suite's session state. CI runs

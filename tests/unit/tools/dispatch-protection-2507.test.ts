@@ -5,6 +5,7 @@
  * bound. CI coverage for
  * tests/unit/tools/dispatch-protection-budget-manifest.ts.
  */
+
 import { afterEach, describe, expect, it } from 'bun:test';
 import { _clearAllSpawnCircuits } from '../../../src/dispatch/spawn-circuit';
 import {
@@ -12,6 +13,7 @@ import {
 	acquireDispatchToken,
 	_internals as tokenInternals,
 } from '../../../src/dispatch/token-bucket';
+import { drainKnowledgeInjectionWrites } from '../../../src/hooks/knowledge-injector';
 import { ensureAgentSession, resetSwarmState } from '../../../src/state';
 import {
 	bootKnowledgeHost,
@@ -110,7 +112,10 @@ function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-afterEach(() => {
+afterEach(async () => {
+	for (const directory of directories) {
+		await drainKnowledgeInjectionWrites(directory);
+	}
 	_clearAllSpawnCircuits();
 	_resetDispatchTokenBuckets();
 	resetSwarmState();

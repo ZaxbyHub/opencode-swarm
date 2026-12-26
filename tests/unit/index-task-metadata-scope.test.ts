@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Plan } from '../../src/config/plan-schema';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import OpenCodeSwarm from '../../src/index';
 import {
 	clearScopeBindings,
@@ -62,7 +63,8 @@ describe('production Task metadata scope activation', () => {
 		);
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		clearScopeBindings();
 		// `OpenCodeSwarm.server(...)` below runs `initTelemetry`, which opens a

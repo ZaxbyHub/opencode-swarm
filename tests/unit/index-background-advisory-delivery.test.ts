@@ -3,6 +3,7 @@ import {
 	findByCorrelationId,
 	recordPendingDelegation,
 } from '../../src/background/pending-delegations';
+import { drainKnowledgeInjectionWrites } from '../../src/hooks/knowledge-injector';
 import {
 	ensureAgentSession,
 	resetSwarmState,
@@ -22,7 +23,8 @@ describe('durable background advisory delivery', () => {
 		directory = createKnowledgeProject();
 	});
 
-	afterEach(() => {
+	afterEach(async () => {
+		await drainKnowledgeInjectionWrites(directory);
 		resetSwarmState();
 		safeRmRecursive(directory);
 	});
