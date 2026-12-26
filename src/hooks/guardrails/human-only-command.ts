@@ -1142,36 +1142,20 @@ class Scanner implements HumanOnlyScanner {
 	}
 
 	/**
-	 * The statements of `command`. The collector stops at a statement that it
-	 * cannot read (`trap 'rm x' EXIT`). The gate refuses a command for that only
-	 * when the text as it was written shows it, so in any other form each
-	 * statement is then collected on its own.
+	 * The statements of `command`. The gate refuses an unread verb itself, but
+	 * only in the text as it was written, so the collector must not stop at one
+	 * in another form of the text. It still stops at its own limits; the plain
+	 * statements are then read.
 	 */
 	private collect(command: string, rawCommand: string): Set<string> {
-		const read = (text: string, raw: string) =>
-			dcCollectSegmentOccurrences(text, this.input.cwd, raw, {
-				topLevelCmd: this.input.topLevelCmd,
-			});
-		const { occurrences, depthFailure } = read(command, rawCommand);
-		if (depthFailure !== null) {
-			for (const part of new Set(dcSplitSegments(command))) {
-				const isWhole = part.length >= command.length;
-				const inner = isWhole ? dcUnwrapWrappers(part) : part;
-				occurrences.push({ segment: part, resolveFrom: null });
-				if (inner.length < command.length) {
-					for (const segment of this.collect(inner, inner)) {
-						occurrences.push({ segment, resolveFrom: null });
-					}
-				}
-				// Behind `echo` no verb stops the collector, so it gives the
-				// substitutions of the statement.
-				if (isWhole) {
-					const text = `echo ${part}`;
-					occurrences.push(...read(text, text).occurrences);
-				}
-			}
-		}
+		const { occurrences, depthFailure } = dcCollectSegmentOccurrences(
+			command,
+			this.input.cwd,
+			rawCommand,
+			{ topLevelCmd: this.input.topLevelCmd, skipUnreadVerbs: true },
+		);
 		const segments = occurrences.map((o) => o.segment.trim());
+		if (depthFailure !== null) segments.push(...dcSplitSegments(command));
 		return new Set(segments.filter((segment) => segment !== ''));
 	}
 
@@ -1523,8 +1507,8 @@ function getHumanOnlyAlternation(): string {
 
 /**
  * `run <human-only name>` on one line, also with quotes around `run`, the name
- * or a word of it. A quote must close right after the word that it opens at, so
- * `run "reset the form"` is no call.
+ * or a word of it. A quote must follow a quoted name or word directly, so
+ * `run "reset the form"` is no call. It can be the other kind of quote.
  */
 function callOnOneLine(): string {
 	const gap = '[ \\t]+';

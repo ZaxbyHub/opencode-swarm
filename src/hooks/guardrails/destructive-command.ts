@@ -5716,6 +5716,11 @@ export function dcCollectSegmentOccurrences(
 		 * the unread-head refusal ({@link DC_PREFIX_UNREAD_REASON}).
 		 */
 		topLevelCmd?: boolean;
+		/**
+		 * Read on behind an unread verb spelling. Only for a caller that looks
+		 * for something else in the segments and judges no destructive verb.
+		 */
+		skipUnreadVerbs?: boolean;
 	},
 ): {
 	occurrences: DcSegmentOccurrence[];
@@ -5746,16 +5751,19 @@ export function dcCollectSegmentOccurrences(
 	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
 	// #4072/#4077/#4082 residual: unread verb spellings fail closed here so
 	// the gate and explain (both consumers of this collector) agree.
+	const unreadVerb = options?.skipUnreadVerbs
+		? () => null
+		: dcUnreadVerbSpelling;
 	// Scan the whole command too: dcSplitSegments splits inside
 	// `source <(...; ...)` bodies, hiding separator-hidden payloads.
 	{
-		const unread = dcUnreadVerbSpelling(raw ?? command);
+		const unread = unreadVerb(raw ?? command);
 		if (unread !== null) {
 			return fail('segment', { shCWithdrawal: false }, unread);
 		}
 	}
 	for (const seg of dcSplitSegments(raw ?? command)) {
-		const unread = dcUnreadVerbSpelling(seg);
+		const unread = unreadVerb(seg);
 		if (unread !== null) {
 			return fail('segment', { shCWithdrawal: false }, unread);
 		}
@@ -5763,7 +5771,7 @@ export function dcCollectSegmentOccurrences(
 	// Unwrapped products too: a nested `bash -c '...'` hides the same
 	// unread spellings one wrapper deep.
 	for (const seg of dcSplitSegments(boundedUnwrap.command)) {
-		const unread = dcUnreadVerbSpelling(seg);
+		const unread = unreadVerb(seg);
 		if (unread !== null) {
 			return fail('segment', { shCWithdrawal: false }, unread);
 		}
@@ -5785,7 +5793,7 @@ export function dcCollectSegmentOccurrences(
 	// (`echo hi; bash -c '...'`) is only unwrapped here.
 	for (const bounded of perSegmentBounded) {
 		for (const seg of dcSplitSegments(bounded.command)) {
-			const unread = dcUnreadVerbSpelling(seg);
+			const unread = unreadVerb(seg);
 			if (unread !== null) {
 				return fail('segment', { shCWithdrawal: false }, unread);
 			}

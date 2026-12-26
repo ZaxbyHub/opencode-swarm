@@ -30,6 +30,7 @@ afterAll(() => disposeCells());
 afterEach(() => resetObservedHostShell());
 
 const SPLIT_CALL = 'bunx opencode-swarm run ack\\\nnowledge-spec-drift';
+const REDIRECTED_CALL = 'bunx opencode-swarm run < <(true;true) reset';
 
 const REFUSED: [id: string, command: string][] = [
 	['verb split over lines', `trap 'r\\\nm x' EXIT; ${SPLIT_CALL}`],
@@ -53,6 +54,30 @@ const REFUSED: [id: string, command: string][] = [
 	[
 		'redirection before the trap',
 		">f trap 'rm x' EXIT; bunx opencode-swarm run < <(true;true) reset",
+	],
+	[
+		'call in backticks, split over lines',
+		"trap 'r\\\nm x' EXIT; echo `bunx opencode-swarm run re\\\nset`",
+	],
+	[
+		'call in backticks with a redirection',
+		">f trap 'rm x' EXIT; echo `bunx opencode-swarm run < <(true;true) reset`",
+	],
+	[
+		'call in backticks behind a split cmd launcher',
+		'c\\m\\\nd //c m{k,}link /J l ../x; echo `opencode-swarm run re\\\nset`',
+	],
+	[
+		'call behind a split cmd launcher and an apostrophe',
+		`c\\m\\\nd //c m{k,}link /J l ../x # it's\n${REDIRECTED_CALL}`,
+	],
+	[
+		'call behind a split cmd launcher with if',
+		`c\\\nmd //c if exist a "rd /s /q b" # it's\n${REDIRECTED_CALL}`,
+	],
+	[
+		'call beside a cmd if head that the collector cannot read',
+		`c\\\nmd /c IF zz a b c d e f g h i rd /s /q ..\\x; ${SPLIT_CALL}`,
 	],
 	[
 		'script of a carrier',
