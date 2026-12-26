@@ -149,6 +149,30 @@ describe('detect-paths fails toward the full matrix', () => {
 		expect(run.stdout).not.toContain('::warning::');
 	});
 
+	test('a move out of a platform path selects the full matrix', () => {
+		const fixture = repoWithChange('src/worktree/merge.ts');
+		git(fixture.repo, 'config', 'diff.renames', 'true');
+		fs.mkdirSync(path.join(fixture.repo, 'lib'));
+		git(fixture.repo, 'mv', 'src/worktree/merge.ts', 'lib/merge.ts');
+		git(fixture.repo, '-c', 'commit.gpgsign=false', 'commit', '-qm', 'move');
+		const run = detect(fixture, {
+			base: fixture.head,
+			head: git(fixture.repo, 'rev-parse', 'HEAD'),
+		});
+		expect(run.status).toBe(0);
+		expect(run.outputs).toEqual(['touches-platform-paths=true']);
+		expect(run.stdout).not.toContain('::warning::');
+	});
+
+	test('a platform path that git would quote selects the full matrix', () => {
+		const fixture = repoWithChange('src/worktree/caf\u00e9.ts');
+		git(fixture.repo, 'config', 'core.quotePath', 'true');
+		const run = detect(fixture);
+		expect(run.status).toBe(0);
+		expect(run.outputs).toEqual(['touches-platform-paths=true']);
+		expect(run.stdout).not.toContain('::warning::');
+	});
+
 	test('other events make no claim about a pull request', () => {
 		const fixture = repoWithChange('src/worktree/merge.ts');
 		for (const event of ['merge_group', 'workflow_dispatch']) {

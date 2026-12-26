@@ -18,10 +18,10 @@ describe('runStepScript', () => {
 		// The sleep ends by itself: the kill need not reach a child of bash, and
 		// that child must not hold the temp folder as its working directory.
 		expect(() =>
-			runStepScript('echo started >&2; sleep 8', {
+			runStepScript('echo started >&2; sleep 13', {
 				cwd: import.meta.dir,
 				scratch: root,
-				timeoutMs: 5_000,
+				timeoutMs: 10_000,
 			}),
 		).toThrow(/did not finish: ETIMEDOUT[\s\S]*started/);
 	});
