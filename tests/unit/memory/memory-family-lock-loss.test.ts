@@ -178,19 +178,60 @@ describe('the move into an empty destination', () => {
 		]);
 	});
 
-	test('does not replace a database that appears before a retry', async () => {
-		const stagedPath = stage();
+	// How far the other process is at the retry, and the rest of its work.
+	const peers: Array<[string, () => void, () => void]> = [
+		[
+			'an empty',
+			() => fs.writeFileSync(destination(), ''),
+			() => seedDb('shared', 'row-peer'),
+		],
+		[
+			'a partly created',
+			() =>
+				withDb('shared', (db) => {
+					db.run('CREATE TABLE memory_items (id TEXT PRIMARY KEY)');
+				}),
+			() =>
+				withDb('shared', (db) => {
+					db.run('ALTER TABLE memory_items ADD COLUMN deleted INTEGER');
+					db.run('ALTER TABLE memory_items ADD COLUMN updated_at TEXT');
+					db.run(
+						"INSERT INTO memory_items VALUES ('row-peer', 0, '2026-01-01')",
+					);
+				}),
+		],
+		['a complete', () => seedDb('shared', 'row-peer'), () => {}],
+	];
+	test.each(
+		peers,
+	)('stops at %s database that appears before a retry', async (_, start, finish) => {
+		seedDb('first', 'row-first');
+		const bytes = (): string => fs.readFileSync(destination(), 'hex');
 		let attempts = 0;
+		let peerBytes = '';
 		atomicWrite.renameSync = (from, to) => {
 			if (to === destination() && ++attempts === 1) {
-				seedDb('shared', 'row-peer');
+				start();
+				peerBytes = bytes();
 				throw Object.assign(new Error('busy'), { code: 'EPERM' });
 			}
 			rename(from, to);
 		};
-		await _internals.mergeStagedSqlite(storage('shared'), stagedPath);
+		const migrate = () =>
+			migrateMemoryFamily(rootOf('shared'), rootOf('first'));
+
+		await expect(migrate()).rejects.toThrow('run the command again');
 		expect(attempts).toBe(1);
+		expect(bytes()).toBe(peerBytes);
+
+		finish();
+		await migrate();
 		expect(idsOf('shared')).toEqual(['row-first', 'row-peer']);
+		expect(
+			fs
+				.readdirSync(storage('shared'))
+				.filter((name) => name.startsWith('.memory.db.stage')),
+		).toEqual([]);
 	});
 });
 

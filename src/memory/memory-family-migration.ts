@@ -492,8 +492,9 @@ function assertStagedCopyExists(stagedPath: string): void {
 /**
  * Rename the staged database into a destination that has none. Synchronous, so
  * that no other work runs between the first test and the last file. Returns
- * false if the destination has a database, also when another process creates it
- * while a failed rename waits for its next attempt.
+ * false if the destination has a database. Throws if another process creates it
+ * while a failed rename waits for its next attempt: that process may still be
+ * creating the tables, so a merge could drop the source rows.
  */
 function moveIntoEmptyDestination(
 	stagedPath: string,
@@ -501,15 +502,13 @@ function moveIntoEmptyDestination(
 ): boolean {
 	if (existsSync(destDbPath)) return false;
 	assertStagedCopyExists(stagedPath);
-	const destinationExists = new Error('the destination has a database');
-	try {
-		renameSyncWithRetry(stagedPath, destDbPath, undefined, () => {
-			if (existsSync(destDbPath)) throw destinationExists;
-		});
-	} catch (error) {
-		if (error === destinationExists) return false;
-		throw error;
-	}
+	renameSyncWithRetry(stagedPath, destDbPath, undefined, () => {
+		if (existsSync(destDbPath)) {
+			throw new Error(
+				'another process has just created memory.db in the destination; run the command again',
+			);
+		}
+	});
 	// Move sidecars too.
 	for (const suffix of ['-wal', '-shm']) {
 		const stagedSidecar = `${stagedPath}${suffix}`;
@@ -529,7 +528,8 @@ function moveIntoEmptyDestination(
  * existing DB, atomically rename the staged file into place. If the
  * destination has an existing DB, ATTACH the staged DB and INSERT OR IGNORE
  * rows keyed by id (critic CONCERN-6 — two worktrees linking concurrently
- * must not overwrite each other's data).
+ * must not overwrite each other's data). A destination DB without a
+ * `memory_items` table fails the merge and stays unchanged.
  *
  * NOTE: this function does NOT open the DB via the provider (that would
  * re-enter the pool). It uses a minimal direct-open to copy rows. The
@@ -662,7 +662,7 @@ async function mergeStagedSqlite(
 			if (!shapesMatch || !shared.includes('updated_at')) {
 				// No matching recency shape — plain id-keyed union (see above).
 				const result = db.run(
-					'INSERT OR IGNORE INTO memory_items SELECT * FROM staged.memory_items;',
+					'INSERT OR IGNORE INTO main.memory_items SELECT * FROM staged.memory_items;',
 				);
 				return {
 					merged: result.changes ?? 0,
@@ -685,7 +685,7 @@ async function mergeStagedSqlite(
 				        source.deleted AS src_deleted,
 				        destination.updated_at AS dest_at,
 				        source.updated_at AS src_at
-				 FROM memory_items AS destination
+				 FROM main.memory_items AS destination
 				 JOIN staged.memory_items AS source ON source.id = destination.id`,
 				)
 				.all();
@@ -722,7 +722,7 @@ async function mergeStagedSqlite(
 				? ',\nsupersedes_reason = COALESCE(excluded.supersedes_reason, memory_items.supersedes_reason)'
 				: '';
 			const result = db.run(
-				`INSERT INTO memory_items (${colList})
+				`INSERT INTO main.memory_items (${colList})
 			SELECT ${colList} FROM staged.memory_items WHERE true
 			ON CONFLICT(id) DO UPDATE SET
 				${setList}${validFromClause}${supersedesClause}
@@ -775,6 +775,18 @@ async function mergeStagedSqlite(
 			attached = true;
 			db.run('BEGIN IMMEDIATE');
 			transactionActive = true;
+			// Fail here: the table loop below only counts a failed table and commits.
+			// The table is not created here, because the provider migrations would
+			// then fail to add columns that exist already.
+			if (
+				tableColumns('staged', 'memory_items').length > 0 &&
+				tableColumns('main', 'memory_items').length === 0
+			) {
+				throw new Error(
+					'the destination database has no memory_items table. Another process may still be creating it: run the command again. ' +
+						'If this error stays, close all sessions that use this store, move memory.db and its -wal and -shm files out of the folder, and run the command again',
+				);
+			}
 			// A destination last opened by a pre-#1989 build does not yet have the
 			// canonical outcome table. Create the additive shape transactionally so a
 			// non-empty cohort merge cannot silently skip outcome history. The normal
@@ -835,7 +847,7 @@ async function mergeStagedSqlite(
 						const collided = db
 							.query<{ id: string }, []>(
 								`SELECT destination.id AS id
-								 FROM memory_proposals AS destination
+								 FROM main.memory_proposals AS destination
 								 JOIN staged.memory_proposals AS source ON source.id = destination.id`,
 							)
 							.all();
@@ -854,7 +866,7 @@ async function mergeStagedSqlite(
 								`SELECT destination.id,
 								        destination.event_json AS destination_json,
 								        source.event_json AS source_json
-								 FROM memory_outcomes AS destination
+								 FROM main.memory_outcomes AS destination
 								 JOIN staged.memory_outcomes AS source ON source.id = destination.id
 								 ORDER BY destination.id`,
 							)
@@ -879,7 +891,7 @@ async function mergeStagedSqlite(
 					}
 					// No version-recency signal applies — id-keyed union.
 					const result = db.run(
-						`INSERT OR IGNORE INTO ${table} SELECT * FROM staged.${table};`,
+						`INSERT OR IGNORE INTO main.${table} SELECT * FROM staged.${table};`,
 					);
 					merged += result.changes ?? 0;
 				} catch (err) {
