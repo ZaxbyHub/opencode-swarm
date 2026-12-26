@@ -254,7 +254,7 @@ export function batchAppendTestRuns(
 
 	withHistoryWriteLock(historyPath, () => {
 		// Read existing records ONCE
-		const existingRecords = readAllRecords(historyPath);
+		const existingRecords = readAllRecords(historyPath, readHistoryForWrite);
 
 		// Sanitize all new records
 		const sanitizedRecords = records.map((record) => ({
@@ -382,7 +382,7 @@ export function appendTestRun(
 
 	withHistoryWriteLock(historyPath, () => {
 		// Read existing records
-		const existingRecords = readAllRecords(historyPath);
+		const existingRecords = readAllRecords(historyPath, readHistoryForWrite);
 
 		// Append new record
 		existingRecords.push(sanitizedRecord);
@@ -498,8 +498,11 @@ const HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES = new Set([
 	'ENOTEMPTY',
 ]);
 
-/** Waits between release attempts on Windows: 385 ms in total. */
-const HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS = [10, 25, 50, 100, 200] as const;
+/** Codes that Windows gives for a history file that another process holds. */
+const HISTORY_READ_RETRY_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+/** Waits on Windows between read attempts or release attempts: 385 ms each. */
+const HISTORY_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
 
 /**
  * Release the lock. An outside handle (scanner, indexer) can make the removal
@@ -509,7 +512,9 @@ const HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS = [10, 25, 50, 100, 200] as const;
  *
  * A writer that held the lock past the stale limit may have lost it to another
  * writer. Only a stale lock can be replaced, so the replacement is newer by at
- * least that limit; half of it leaves room for coarse file timestamps.
+ * least that limit; half of it leaves room for coarse file timestamps. A lock
+ * that is gone before the first attempt was also lost to another writer. Both
+ * cases are reported, because one of the two writers may have lost a record.
  */
 function releaseHistoryWriteLock(
 	lockPath: string,
@@ -522,14 +527,18 @@ function releaseHistoryWriteLock(
 				fs.lstatSync(lockPath).mtimeMs - acquiredMtimeMs >
 					HISTORY_WRITE_LOCK_STALE_MS / 2
 			) {
+				warnWriteLockLost();
 				return;
 			}
 			fs.rmSync(lockPath, { recursive: true, force: true });
 			return;
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException)?.code;
-			if (code === 'ENOENT') return;
-			const delay = HISTORY_WRITE_LOCK_RELEASE_DELAYS_MS[attempt];
+			if (code === 'ENOENT') {
+				if (attempt === 0) warnWriteLockLost();
+				return;
+			}
+			const delay = HISTORY_RETRY_DELAYS_MS[attempt];
 			if (
 				process.platform !== 'win32' ||
 				!HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES.has(code ?? '') ||
@@ -540,9 +549,15 @@ function releaseHistoryWriteLock(
 				);
 				return;
 			}
-			sleepSync(delay);
+			_internals.sleepSync(delay);
 		}
 	}
+}
+
+function warnWriteLockLost(): void {
+	advisoryWarn(
+		'[test-history] the write lock was removed or taken over during a write; a test history record may be missing',
+	);
 }
 
 function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
@@ -609,7 +624,7 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 			const remainingMs = Math.max(0, deadline - Date.now());
 			const sleepMs = Math.min(HISTORY_WRITE_LOCK_BACKOFF_MS, remainingMs);
 			if (sleepMs > 0) {
-				sleepSync(sleepMs);
+				_internals.sleepSync(sleepMs);
 			}
 		}
 	}
@@ -627,13 +642,44 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 	}
 }
 
-function readAllRecords(historyPath: string): TestRunRecord[] {
+function readHistoryText(historyPath: string): string {
+	return fs.readFileSync(historyPath, 'utf-8');
+}
+
+/**
+ * Read the history for a rewrite under the write lock. On Windows an outside
+ * handle can deny the read for a moment, so it is retried. A read that keeps
+ * failing throws: an empty result would replace the saved history.
+ */
+function readHistoryForWrite(historyPath: string): string {
+	for (let attempt = 0; ; attempt++) {
+		try {
+			return readHistoryText(historyPath);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException)?.code;
+			const delay = HISTORY_RETRY_DELAYS_MS[attempt];
+			if (
+				process.platform !== 'win32' ||
+				!HISTORY_READ_RETRY_CODES.has(code ?? '') ||
+				delay === undefined
+			) {
+				throw error;
+			}
+			_internals.sleepSync(delay);
+		}
+	}
+}
+
+function readAllRecords(
+	historyPath: string,
+	readText: (historyPath: string) => string = readHistoryText,
+): TestRunRecord[] {
 	if (!fs.existsSync(historyPath)) {
 		return [];
 	}
 
 	try {
-		const content = fs.readFileSync(historyPath, 'utf-8');
+		const content = readText(historyPath);
 		const lines = content.split('\n');
 		const records: TestRunRecord[] = [];
 
@@ -700,6 +746,8 @@ export function getAllHistory(workingDir?: string): TestRunRecord[] {
  */
 export const _internals: {
 	validateProjectRoot: typeof validateProjectRoot;
+	sleepSync: (ms: number) => void;
 } = {
 	validateProjectRoot,
+	sleepSync,
 } as const;

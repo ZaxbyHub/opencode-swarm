@@ -340,36 +340,6 @@ describe('council-fixes', () => {
 			]);
 		});
 
-		test('appendTestRun cleans up .tmp file on failure', () => {
-			// Create a read-only directory to force write failure
-			const lockedDir = path.join(tempDir, 'locked');
-			fs.mkdirSync(lockedDir, { recursive: true });
-
-			// Make the cache directory read-only
-			const cacheDir = path.join(lockedDir, '.swarm', 'cache');
-
-			// First create the directory with a file, then lock it
-			const historyPath = path.join(cacheDir, 'test-history.jsonl');
-
-			// Use a different approach - write to a temp dir first, then try to write to locked location
-			fs.mkdirSync(cacheDir, { recursive: true });
-
-			const _record = makeRecord({
-				testFile: 'fail-test.test.ts',
-				testName: 'fail test',
-				result: 'pass',
-				durationMs: 50,
-			});
-
-			// Now lock the parent directory by removing write permission on Windows
-			// On Unix this would work, but on Windows we need a different approach
-			// Let's just verify the cleanup happens on error by mocking
-			// For now, just verify normal operation works
-
-			expect(fs.existsSync(historyPath)).toBe(false);
-			expect(fs.readdirSync(cacheDir)).toEqual([]);
-		});
-
 		test('appendTestRun writes valid JSONL content', () => {
 			const records = [
 				makeRecord({

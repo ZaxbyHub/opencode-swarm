@@ -20,12 +20,15 @@ import {
 } from '../history-store.js';
 
 /**
- * The end of a history write: publish the file, then release the lock. A
- * scanner that holds either path for a moment must not cost a record, and a
- * lock that cannot be released must not stay unreported.
+ * A history write under the lock: read the file, publish the new one, release
+ * the lock. A scanner that holds a path for a moment must not cost a record,
+ * and a lock that cannot be released must not stay unreported.
  */
-describe('history-store publish and lock release under Windows locks', () => {
-	const ATTEMPTS = 6;
+describe('history-store read, publish and lock release under Windows locks', () => {
+	const WAITS_MS = [10, 25, 50, 100, 200];
+	const ATTEMPTS = WAITS_MS.length + 1;
+	const realRead = fs.readFileSync;
+	const realSleep = historyInternals.sleepSync;
 	const realRm = fs.rmSync;
 	const realRename = atomicInternals.renameSync;
 	const realUnlink = atomicInternals.unlinkSync;
@@ -33,8 +36,13 @@ describe('history-store publish and lock release under Windows locks', () => {
 	const realValidate = historyInternals.validateProjectRoot;
 	let tempDir: string;
 	let lock: string;
+	let waits: number[];
 
 	beforeEach(() => {
+		waits = [];
+		historyInternals.sleepSync = (ms) => {
+			waits.push(ms);
+		};
 		historyInternals.validateProjectRoot = () => {};
 		clearDeferredWarnings();
 		tempDir = canonicalMkdtemp('history-release-');
@@ -48,6 +56,8 @@ describe('history-store publish and lock release under Windows locks', () => {
 
 	afterEach(() => {
 		fs.rmSync = realRm;
+		fs.readFileSync = realRead;
+		historyInternals.sleepSync = realSleep;
 		atomicInternals.renameSync = realRename;
 		atomicInternals.unlinkSync = realUnlink;
 		Object.defineProperty(process, 'platform', realPlatform);
@@ -65,6 +75,12 @@ describe('history-store publish and lock release under Windows locks', () => {
 		durationMs: 1,
 		changedFiles: [],
 	});
+	const expectLostLockWarning = () => {
+		expect(getDeferredWarnings()).toHaveLength(1);
+		expect(getDeferredWarnings()[0]).toContain(
+			'the write lock was removed or taken over during a write',
+		);
+	};
 	const append = (testName = 'one') => appendTestRun(record(testName), tempDir);
 	const temps = () =>
 		fs.readdirSync(path.dirname(lock)).filter((n) => n.includes('.tmp'));
@@ -89,10 +105,30 @@ describe('history-store publish and lock release under Windows locks', () => {
 		return seen;
 	}
 
+	/** The first `failures` reads of the history file fail with `code`. */
+	function historyRead(
+		platform: NodeJS.Platform,
+		code: string,
+		failures: number,
+	): { attempts: number } {
+		const seen = { attempts: 0 };
+		const history = path.join(path.dirname(lock), 'test-history.jsonl');
+		Object.defineProperty(process, 'platform', { value: platform });
+		fs.readFileSync = ((...args: Parameters<typeof realRead>) => {
+			if (args[0] === history) {
+				seen.attempts += 1;
+				if (seen.attempts <= failures) throw errno(code);
+			}
+			return realRead(...args);
+		}) as typeof realRead;
+		return seen;
+	}
+
 	test.each([
 		'EBUSY',
 		'EPERM',
 		'EFAULT',
+		'ENOTEMPTY',
 	])('a short %s on release is retried and the next writer gets the lock', (code) => {
 		const seen = lockRelease('win32', code, 2);
 		append('one');
@@ -107,6 +143,7 @@ describe('history-store publish and lock release under Windows locks', () => {
 		const seen = lockRelease('win32', 'EBUSY', Number.POSITIVE_INFINITY);
 		append();
 		expect(seen.attempts).toBe(ATTEMPTS);
+		expect(waits).toEqual(WAITS_MS);
 		expect(getAllHistory(tempDir)).toHaveLength(1);
 		expect(getDeferredWarnings()).toHaveLength(1);
 		expect(getDeferredWarnings()[0]).toContain(
@@ -125,8 +162,11 @@ describe('history-store publish and lock release under Windows locks', () => {
 		);
 	});
 
-	test('other platforms try once and report the failure', () => {
-		const seen = lockRelease('linux', 'EPERM', Number.POSITIVE_INFINITY);
+	test.each([
+		['linux', 'EPERM'],
+		['win32', 'EACCES'],
+	] as const)('%s %s on release is tried once and reported', (platform, code) => {
+		const seen = lockRelease(platform, code, Number.POSITIVE_INFINITY);
 		append();
 		expect(seen.attempts).toBe(1);
 		expect(getDeferredWarnings()).toHaveLength(1);
@@ -145,6 +185,73 @@ describe('history-store publish and lock release under Windows locks', () => {
 		append();
 		expect(fs.existsSync(lock)).toBe(true);
 		expect(getAllHistory(tempDir)).toHaveLength(1);
+		expectLostLockWarning();
+	});
+
+	test('a lock that goes away between release attempts is not reported', () => {
+		const seen = lockRelease('win32', 'EBUSY', 1);
+		const failing = fs.rmSync;
+		fs.rmSync = ((target, options) => {
+			try {
+				failing(target, options);
+			} finally {
+				// The denied delete still completes when the outside handle closes.
+				if (target === lock) realRm(target, options);
+			}
+		}) as typeof realRm;
+		append();
+		expect(seen.attempts).toBe(1);
+		expect(waits).toEqual(WAITS_MS.slice(0, 1));
+		expect(fs.existsSync(lock)).toBe(false);
+		expect(getDeferredWarnings()).toEqual([]);
+	});
+
+	test.each([
+		'EBUSY',
+		'EPERM',
+		'EACCES',
+	])('a short %s on the read of the history keeps old and new records', (code) => {
+		append('one');
+		const seen = historyRead('win32', code, 2);
+		append('two');
+		expect(seen.attempts).toBe(3);
+		expect(waits).toEqual(WAITS_MS.slice(0, 2));
+		expect(getAllHistory(tempDir).map((r) => r.testName)).toEqual([
+			'one',
+			'two',
+		]);
+	});
+
+	test('batchAppendTestRuns also retries a short lock on the read', () => {
+		append('one');
+		const seen = historyRead('win32', 'EBUSY', 1);
+		batchAppendTestRuns([record('two')], tempDir);
+		expect(seen.attempts).toBe(2);
+		expect(getAllHistory(tempDir)).toHaveLength(2);
+	});
+
+	test.each([
+		['win32', 'EBUSY', ATTEMPTS],
+		['win32', 'EIO', 1],
+		['linux', 'EPERM', 1],
+	] as const)('%s: a permanent %s on the read fails after %i tries and keeps the file', (platform, code, tries) => {
+		append('one');
+		const seen = historyRead(platform, code, Number.POSITIVE_INFINITY);
+		expect(() => append('two')).toThrow(
+			`Failed to read test history: ${code}: injected`,
+		);
+		expect(seen.attempts).toBe(tries);
+		expect(waits).toEqual(WAITS_MS.slice(0, tries - 1));
+		fs.readFileSync = realRead;
+		expect(getAllHistory(tempDir).map((r) => r.testName)).toEqual(['one']);
+		expect(fs.existsSync(lock)).toBe(false);
+	});
+
+	test('a read without the write lock does not wait', () => {
+		append('one');
+		const seen = historyRead('win32', 'EBUSY', Number.POSITIVE_INFINITY);
+		expect(() => getAllHistory(tempDir)).toThrow('EBUSY: injected');
+		expect(seen.attempts).toBe(1);
 	});
 
 	test.each([
@@ -216,6 +323,8 @@ describe('history-store publish and lock release under Windows locks', () => {
 		append('late');
 		expect(afterLatePublish).toEqual(['late']);
 		expect(names()).toEqual(['new owner']);
+		// The new owner has already released, so the late writer finds no lock.
+		expectLostLockWarning();
 		// A registered name with a writer token, so close can also find residue.
 		const grammar = matchTempGrammar(path.basename(lateTemp));
 		expect(grammar?.id).toBe('target-suffix-tmp-num-alnum');
@@ -225,13 +334,15 @@ describe('history-store publish and lock release under Windows locks', () => {
 		append('one');
 		const cache = path.dirname(lock);
 		const history = path.join(cache, 'test-history.jsonl');
-		const old = fs.statSync(history).mtimeMs / 1000 - 31 * 60;
+		const now = fs.statSync(history).mtimeMs / 1000;
 		const abandoned = ['.tmp', '.tmp.12.0123456789ab'];
-		const kept = ['.tmp.13.0123456789ab', '.tmp.keep', '.bak'];
+		const recent = '.tmp.13.0123456789ab';
+		const kept = [recent, '.tmp.keep', '.bak'];
 		for (const suffix of [...abandoned, ...kept]) {
 			const file = path.join(cache, `test-history.jsonl${suffix}`);
 			fs.writeFileSync(file, 'x');
-			if (suffix !== kept[0]) fs.utimesSync(file, old, old);
+			const mtime = now - (suffix === recent ? 29 : 31) * 60;
+			fs.utimesSync(file, mtime, mtime);
 		}
 		append('two');
 		const left = fs.readdirSync(cache).sort();
