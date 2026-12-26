@@ -1028,6 +1028,32 @@ function checkpointWalBestEffort(db: Database): void {
 }
 
 /**
+ * Remove orphan `-wal`/`-shm` sidecars when the main database file is missing
+ * (#4294). SQLite pairs a surviving WAL with a freshly recreated main file
+ * without verifying WAL ownership, replaying stale frames into the new
+ * database. Best-effort: absent sidecars and a Windows-held sidecar (EBUSY)
+ * are ignored, and any other failure is logged without blocking the open.
+ */
+function removeOrphanWalSidecars(dbFile: string): void {
+	for (const suffix of ['-wal', '-shm']) {
+		const sidecar = `${dbFile}${suffix}`;
+		try {
+			_internals.unlinkFileSync(sidecar);
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException | null)?.code;
+			if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EBUSY') {
+				continue;
+			}
+			warn(
+				`Failed to remove orphan SQLite sidecar ${sidecar}: ${
+					err instanceof Error ? err.message : String(err)
+				}`,
+			);
+		}
+	}
+}
+
+/**
  * Return the cached project database for the given directory, opening it
  * if needed. Creates `.swarm/` if absent and enables WAL + foreign keys.
  * The cache is keyed by canonical project identity, so case-varied Windows
@@ -1110,6 +1136,9 @@ export function getProjectDb(directory: string): Database {
 			);
 		}
 		const dbFile = join(swarmDir, 'swarm.db');
+		// A missing main file leaves `-wal`/`-shm` sidecars orphaned; unlink
+		// them before SQLite opens (and recreates) the database (#4294).
+		if (!_internals.dbFileExists(dbFile)) removeOrphanWalSidecars(dbFile);
 		for (let attempt = 0; attempt <= OPEN_CONTENTION_RETRIES; attempt += 1) {
 			db = new Db(dbFile);
 			try {
@@ -1258,5 +1287,9 @@ export const _internals = {
 			const code = (err as NodeJS.ErrnoException | null)?.code;
 			return code !== 'ENOENT' && code !== 'ENOTDIR';
 		}
+	},
+	// Sidecar unlink seam for the orphan-WAL/SHM cleanup (#4294).
+	unlinkFileSync: (p: string): void => {
+		unlinkSync(p);
 	},
 };
