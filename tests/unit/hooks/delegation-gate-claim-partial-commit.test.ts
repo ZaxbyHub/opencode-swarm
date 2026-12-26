@@ -26,18 +26,19 @@ import { writeApprovedPlan } from '../../helpers/approved-plan';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
+	const started = performance.now();
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		cwd: directory,
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
 		encoding: 'utf8',
-		timeout: 15_000, // slow Windows runners have passed 5 s
+		timeout: 15_000, // ETIMEDOUT seen at 5 s on Windows; cause not established
 		maxBuffer: 128 * 1024,
 	});
 	if (result.status !== 0) {
 		throw new Error(
-			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout}`,
+			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${Math.round(performance.now() - started)}ms ${result.stderr || result.stdout}`,
 		);
 	}
 }
@@ -189,7 +190,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 		} finally {
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('an AMBIGUOUS claim (multiple live generations) rolls its lineage write back', async () => {
 		const fixture = await setup('ambiguous');
@@ -203,7 +204,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 		} finally {
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test.each([
 		'SCOPE_BINDING_PERSISTENCE_FAILED',
@@ -228,7 +229,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			_internals.claimScopeBindingForChildDurably = original;
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('a THROWN claim rolls its lineage write back before the exception propagates', async () => {
 		const fixture = await setup('thrown-claim');
@@ -245,7 +246,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			_internals.claimScopeBindingForChildDurably = original;
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('overlapping failed taskMetadata attempts for one child leave NO lineage (serialized)', async () => {
 		const fixture = await setup('overlap-both-fail');
@@ -266,7 +267,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 		} finally {
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('#3036 preservation: a SCOPE_NOT_DECLARED taskMetadata still records lineage', async () => {
 		const fixture = await setup('scope-not-declared');
@@ -282,7 +283,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 		} finally {
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('a failed claim restores PRE-EXISTING adopted lineage instead of deleting it', async () => {
 		const fixture = await setup('adopted-restore');
@@ -298,7 +299,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 		} finally {
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 
 	test('stale-race (i): an older failure never clobbers a newer DIFFERENT-parent write', () => {
 		resetSwarmState();
@@ -341,5 +342,5 @@ describe('#3403 claim partial-commit atomicity', () => {
 		} finally {
 			fixture.cleanup();
 		}
-	}, 90_000); // five git children, 15 s each
+	}, 90_000); // five fixture git children, 15 s each
 });

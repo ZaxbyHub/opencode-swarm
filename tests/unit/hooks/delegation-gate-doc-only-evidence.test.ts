@@ -29,6 +29,7 @@ import {
 } from './_delegation-gate-helpers';
 
 function git(directory: string, args: string[]): void {
+	const started = performance.now();
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		cwd: directory,
 		stdin: 'ignore',
@@ -39,7 +40,7 @@ function git(directory: string, args: string[]): void {
 	});
 	if (result.status !== 0) {
 		throw new Error(
-			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout}`,
+			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${Math.round(performance.now() - started)}ms ${result.stderr || result.stdout}`,
 		);
 	}
 }

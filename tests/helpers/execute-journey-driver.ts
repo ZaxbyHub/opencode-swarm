@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { envWithoutGitRedirects } from './hermetic-git-env';
 import { type BootedPluginHost, bootSwarmPluginHost } from './plugin-host';
 import { safeRmRecursive } from './safe-test-dir';
 import { canonicalMkdtemp } from './tmpdir';
@@ -241,9 +242,11 @@ const GIT_TIMEOUT_MS = 10_000;
 function gitFailure(
 	args: string[],
 	result: ReturnType<typeof spawnSync>,
+	startedMs: number,
 ): Error {
+	const elapsed = Math.round(performance.now() - startedMs);
 	return new Error(
-		`git ${args.join(' ')} failed: status=${result.status} signal=${result.signal} error=${result.error?.message} ${result.stderr || result.stdout || ''}`,
+		`git ${args.join(' ')} failed: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${elapsed}ms ${result.stderr || result.stdout || ''}`,
 	);
 }
 
@@ -255,20 +258,26 @@ export function hasStagedChanges(
 ): boolean {
 	const [bin = 'git', ...prefix] = command;
 	const args = ['diff', '--cached', '--quiet'];
+	const started = performance.now();
 	const result = spawnSync(bin, [...prefix, '-C', directory, ...args], {
-		stdio: 'ignore',
+		env: envWithoutGitRedirects(),
+		stdio: ['ignore', 'ignore', 'pipe'],
+		encoding: 'utf8',
+		maxBuffer: 256 * 1024,
 		timeout: timeoutMs,
 		windowsHide: true,
 	});
 	if (result.status !== 0 && result.status !== 1) {
-		throw gitFailure(args, result);
+		throw gitFailure(args, result, started);
 	}
 	return result.status === 1;
 }
 
 function git(directory: string, args: string[]): void {
+	const started = performance.now();
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		cwd: directory,
+		env: envWithoutGitRedirects(),
 		stdin: 'ignore',
 		stdout: 'pipe',
 		stderr: 'pipe',
@@ -277,7 +286,11 @@ function git(directory: string, args: string[]): void {
 		maxBuffer: 256 * 1024,
 		windowsHide: true,
 	});
-	if (result.status !== 0) throw gitFailure(args, result);
+	if (result.status !== 0) throw gitFailure(args, result, started);
+}
+
+function commitIfStaged(directory: string, message: string): void {
+	if (hasStagedChanges(directory)) git(directory, ['commit', '-m', message]);
 }
 
 /**
@@ -334,7 +347,7 @@ export function createJourneyProject(prefix: string): JourneyProject {
  * architect/coder performs before the next dispatch needs a clean baseline). */
 export function commitWorkingTree(directory: string, message: string): void {
 	git(directory, ['add', '-A', 'src']);
-	if (hasStagedChanges(directory)) git(directory, ['commit', '-m', message]);
+	commitIfStaged(directory, message);
 }
 
 /** Journey defaults merged under any test-provided config overrides. */
@@ -371,13 +384,10 @@ export async function bootJourneyHost(options: {
 	// over the same project re-writes an identical file — nothing stages, so
 	// the commit is conditional.
 	git(options.directory, ['add', '.opencode/opencode-swarm.json']);
-	if (hasStagedChanges(options.directory)) {
-		git(options.directory, [
-			'commit',
-			'-m',
-			'test: commit journey host config for clean settlement baseline',
-		]);
-	}
+	commitIfStaged(
+		options.directory,
+		'test: commit journey host config for clean settlement baseline',
+	);
 	return { host, directory: options.directory, client };
 }
 

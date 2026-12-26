@@ -573,8 +573,11 @@ approval is given the pull request stays a draft and is not enqueued.
 `doc-only-evidence` (5 s) and of `tests/helpers/execute-journey-driver.ts`
 (10 s) stay. That time killed these children is only inferred: the error text
 is empty, and the test line before the failed hook reads at least the limit.
-No limit is raised on suspicion. The same change makes these helpers print
-`status`, `signal` and `error`, so the next failure shows the cause.
+That sign does not prove a slow child: under Bun a `spawnSync` `ETIMEDOUT` can
+be spurious after earlier work in the same test process
+(`tests/helpers/win-short-path.ts`). The same change makes these helpers print
+`status`, `signal`, `error` and `elapsed`. An `elapsed` well under the limit
+on the next failure would show that the child did not get its full limit.
 
 **Evidence.** Failed attempts of the hosted Windows `unit` job, from its
 validation reports (field `attempts`). Of the 16 runs below, 10 ended in
@@ -590,15 +593,19 @@ same reports.
 | "mismatched handoff" test | 15 s | 51143489127 (15.16 s), 50511646002 (15.11 s) | 3.9 / 6.4 / 11.5 s | 60 s |
 | "hundreds of poll updates" test | 30 s | 50521356602 (35.81 s), 50117310082 (49.49 s) | 8.5 / 14.5 / 18.0 s | 90 s |
 
-The time of a failed test is cut by its limit (the two 15.1 s readings), so
-each failed reading is a lower bound.
+The two 15.1 s readings are cut at their limit, so they are lower bounds. The
+two poll readings are above their 30 s limit, so the limit did not cut them
+there; whether they are complete run times was not established.
 
 **Sizing.** 15 s is three times the 5 s limit. It is not sized from a reading:
 the time of one git step in a passing run is not recorded. A
 `claim-partial-commit` fixture runs five git children: 5 x 15 s = 75 s, inside
-the 90 s test limit. 90 s is about 1.8 times the slowest failed reading of the
-poll test. 60 s is about 5 times the slowest passing reading of the handoff
-test.
+the 90 s test limit. That covers the fixture children only. Tests that publish a
+coder dispatch also run production git snapshots, with an unchanged limit of
+3 s per git call (`GIT_SNAPSHOT_TIMEOUT_MS` in
+`src/background/workspace-snapshot.ts`), inside the same 90 s. 90 s is about
+1.8 times the slowest failed reading of the poll test. 60 s is about 5 times
+the slowest passing reading of the handoff test.
 
 **The file limit still applies.** The hosted `unit` job stops the test process
 of each file after 180 s (`--kill-timeout 180000` in
@@ -606,22 +613,33 @@ of each file after 180 s (`--kill-timeout 180000` in
 attempt then ends as `timed_out`, the job tries the file up to two more times,
 and after that the file fails the shard. The raise still helps: a passing test
 of these files takes seconds (see the table), so one slow test now has room
-under the file limit, where its own limit stopped it before. A runner that is
-slow for several tests of one file still fails.
+under the file limit, where its own limit failed it before. A runner that is
+slow for several tests of one file still fails. The Windows container lane
+(`windows-container-ci.yml`, not a required context) applies the same 180 s
+file limit with no retry, so one timed-out attempt fails that lane.
 
-**Why only these limits.** For them the failed attempts show that time was the
-cause. Over 100 other test files also combine git children with 5 s or 10 s
-limits. Their failure history was not searched.
+**Why only these limits.** The two single-test raises rest on failed attempts
+that reached their own limit. The `claim-partial-commit` child raise rests on
+`spawnSync git ETIMEDOUT` in four runs; as above, that text does not prove a
+slow child. The eight 90 s limits have no failed attempt of their own: this
+record cites none in which those tests reached 30 s. They are sized to hold
+five 15 s fixture children. Over 100 other test files also combine git
+children with 5 s or 10 s limits. Their failure history was not searched.
 
 **Rejected alternative.** A faster fixture. Where the time goes inside git on a
 slow Windows runner was not profiled.
 
-**Validation.** The Windows `unit` cells of the next merge groups.
+**Validation.** This change's own merge-group build is the canary: the Windows
+`unit` cells that hold these three test files must pass with no timed-out
+attempt at the raised limits. Read the `attempts` field of their validation
+reports.
 
 **Stop rule.** A timeout at these values is not answered with a higher number
 on this record. Profile the step first and bring a new record.
 
-**Rollback.** Revert the raise.
+**Rollback.** Restore the git child limit to 5 s, the eight tests to 30 s, the
+handoff test to 15 s and the poll test to 30 s. Keep the diagnostics and the
+probe fix.
 
 ### Build concurrency
 

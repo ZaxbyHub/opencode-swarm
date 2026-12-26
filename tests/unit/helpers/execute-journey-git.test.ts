@@ -1,17 +1,98 @@
 import { describe, expect, test } from 'bun:test';
-import { writeFileSync } from 'node:fs';
-import { hasStagedChanges } from '../../helpers/execute-journey-driver';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+	commitWorkingTree,
+	createJourneyProject,
+	hasStagedChanges,
+} from '../../helpers/execute-journey-driver';
+import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
+function git(directory: string, args: string[]): string {
+	const result = spawnSync('git', ['-C', directory, ...args], {
+		env: envWithoutGitRedirects(),
+		stdio: ['ignore', 'pipe', 'pipe'],
+		encoding: 'utf8',
+		timeout: 15_000,
+		maxBuffer: 64 * 1024,
+		windowsHide: true,
+	});
+	if (result.status !== 0) {
+		throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+	}
+	return result.stdout.trim();
+}
+
+/**
+ * Run `body` against the driver in a child that inherits GIT_DIR, as inside a
+ * git hook. Bun does not pass a process.env change on to a spawn without `env`,
+ * so setting it in this process would prove nothing.
+ */
+function runWithDecoyGitDir(body: string): { out: string; commits: string } {
+	const { dir, cleanup } = createSafeTestDir('journey-git-decoy-');
+	try {
+		git(dir, ['init']);
+		const driver = pathToFileURL(
+			path.resolve(import.meta.dir, '../../helpers/execute-journey-driver.ts'),
+		);
+		const script = path.join(dir, 'child.ts');
+		writeFileSync(script, `import * as d from '${driver.href}';\n${body}\n`);
+		const child = spawnSync(process.execPath, [script], {
+			cwd: dir,
+			env: { ...envWithoutGitRedirects(), GIT_DIR: path.join(dir, '.git') },
+			stdio: ['ignore', 'pipe', 'pipe'],
+			encoding: 'utf8',
+			timeout: 25_000,
+			maxBuffer: 256 * 1024,
+			windowsHide: true,
+		});
+		if (child.status !== 0) {
+			throw new Error(`child: status=${child.status} ${child.stderr}`);
+		}
+		return {
+			out: child.stdout,
+			commits: git(dir, ['rev-list', '--all', '--count']),
+		};
+	} finally {
+		cleanup();
+	}
+}
+
+/** A `.git` file pointing nowhere: git exits 128, never 0 or 1. */
+function withBrokenRepo(run: (dir: string) => void): void {
+	const { dir, cleanup } = createSafeTestDir('journey-git-');
+	try {
+		writeFileSync(`${dir}/.git`, 'gitdir: missing\n');
+		run(dir);
+	} finally {
+		cleanup();
+	}
+}
+
 describe('execute-journey staged-change probe', () => {
-	test('a git child that did not answer is an error, not "changes staged"', () => {
-		const { dir, cleanup } = createSafeTestDir('journey-git-');
+	test("a git child that did not answer is an error with git's reason", () => {
+		withBrokenRepo((dir) => {
+			expect(() => hasStagedChanges(dir)).toThrow(
+				/status=128 signal=null .*not a git repository/s,
+			);
+		});
+	});
+
+	test('exit 0 reads as nothing staged and exit 1 as staged', () => {
+		const project = createJourneyProject('journey-git-');
 		try {
-			// A `.git` file pointing nowhere: git exits 128, never 0 or 1.
-			writeFileSync(`${dir}/.git`, 'gitdir: missing\n');
-			expect(() => hasStagedChanges(dir)).toThrow(/status=128 signal=null/);
+			expect(hasStagedChanges(project.directory)).toBe(false);
+			writeFileSync(
+				path.join(project.directory, 'src', 'feature.ts'),
+				'export const feature = 2;\n',
+			);
+			git(project.directory, ['add', 'src/feature.ts']);
+			expect(hasStagedChanges(project.directory)).toBe(true);
 		} finally {
-			cleanup();
+			project.cleanup();
 		}
 	});
 
@@ -23,9 +104,52 @@ describe('execute-journey staged-change probe', () => {
 			writeFileSync(hang, 'setTimeout(() => {}, 30_000);\n');
 			expect(() =>
 				hasStagedChanges(dir, [process.execPath, hang], 1_000),
-			).toThrow(/status=null signal=SIGTERM .*ETIMEDOUT/);
+			).toThrow(/status=null signal=SIGTERM .*ETIMEDOUT elapsed=\d+ms/);
 		} finally {
 			cleanup();
 		}
+	});
+
+	test('commitWorkingTree does not commit on an unanswered probe', () => {
+		const project = createJourneyProject('journey-git-');
+		try {
+			// Without HEAD's tree, `git add` still exits 0 and the probe 128.
+			const tree = git(project.directory, ['rev-parse', 'HEAD^{tree}']);
+			const object = path.join(
+				project.directory,
+				'.git',
+				'objects',
+				tree.slice(0, 2),
+				tree.slice(2),
+			);
+			expect(existsSync(object)).toBe(true);
+			chmodSync(object, 0o600);
+			rmSync(object);
+			writeFileSync(
+				path.join(project.directory, 'src', 'feature.ts'),
+				'export const feature = 2;\n',
+			);
+			expect(() => commitWorkingTree(project.directory, 'test: no')).toThrow(
+				/git diff --cached --quiet failed: status=128 .*bad tree object HEAD/s,
+			);
+		} finally {
+			project.cleanup();
+		}
+	});
+
+	test('an inherited GIT_DIR does not redirect the probe', () => {
+		withBrokenRepo((dir) => {
+			const { out } = runWithDecoyGitDir(
+				`try { console.log('answered', d.hasStagedChanges(${JSON.stringify(dir)})); } catch (e) { console.log(e.message); }`,
+			);
+			expect(out).toContain('status=128');
+		});
+	});
+
+	test('an inherited GIT_DIR does not redirect the fixture commits', () => {
+		const { commits } = runWithDecoyGitDir(
+			`d.createJourneyProject('journey-git-').cleanup();`,
+		);
+		expect(commits).toBe('0');
 	});
 });
