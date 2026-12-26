@@ -50,7 +50,7 @@ import {
 	MIGRATION_LOCK_STALE_MS,
 } from '../knowledge/family-migration-shared.js';
 import { renameSyncWithRetry } from '../utils/atomic-write.js';
-import { warn } from '../utils/logger.js';
+import { criticalWarn, warn } from '../utils/logger.js';
 import {
 	assertLockHeld,
 	lockfile as lockfileImport,
@@ -490,6 +490,41 @@ function assertStagedCopyExists(stagedPath: string): void {
 }
 
 /**
+ * Rename the staged database into a destination that has none. Synchronous, so
+ * that no other work runs between the first test and the last file. Returns
+ * false if the destination has a database, also when another process creates it
+ * while a failed rename waits for its next attempt.
+ */
+function moveIntoEmptyDestination(
+	stagedPath: string,
+	destDbPath: string,
+): boolean {
+	if (existsSync(destDbPath)) return false;
+	assertStagedCopyExists(stagedPath);
+	const destinationExists = new Error('the destination has a database');
+	try {
+		renameSyncWithRetry(stagedPath, destDbPath, undefined, () => {
+			if (existsSync(destDbPath)) throw destinationExists;
+		});
+	} catch (error) {
+		if (error === destinationExists) return false;
+		throw error;
+	}
+	// Move sidecars too.
+	for (const suffix of ['-wal', '-shm']) {
+		const stagedSidecar = `${stagedPath}${suffix}`;
+		if (existsSync(stagedSidecar)) {
+			try {
+				renameSyncWithRetry(stagedSidecar, `${destDbPath}${suffix}`);
+			} catch {
+				/* best-effort */
+			}
+		}
+	}
+	return true;
+}
+
+/**
  * Merge a staged SQLite DB into the destination. If the destination has no
  * existing DB, atomically rename the staged file into place. If the
  * destination has an existing DB, ATTACH the staged DB and INSERT OR IGNORE
@@ -509,22 +544,7 @@ async function mergeStagedSqlite(
 	audit: MemoryFamilyMemberAudit;
 }> {
 	const destDbPath = path.join(destStoragePath, 'memory.db');
-	if (!existsSync(destDbPath)) {
-		// Empty destination — atomic rename. Synchronous, so that no other work
-		// runs between the test above and the last file.
-		assertStagedCopyExists(stagedPath);
-		renameSyncWithRetry(stagedPath, destDbPath);
-		// Move sidecars too.
-		for (const suffix of ['-wal', '-shm']) {
-			const stagedSidecar = `${stagedPath}${suffix}`;
-			if (existsSync(stagedSidecar)) {
-				try {
-					renameSyncWithRetry(stagedSidecar, `${destDbPath}${suffix}`);
-				} catch {
-					/* best-effort */
-				}
-			}
-		}
+	if (moveIntoEmptyDestination(stagedPath, destDbPath)) {
 		// Count rows in the renamed DB for the report (best-effort).
 		return {
 			merged: await countRowsSafe(destDbPath),
@@ -1163,6 +1183,15 @@ export async function migrateMemoryFamily(
 				}
 			}
 		}
+	} catch (error) {
+		// These members are saved, so the next run does not report them again.
+		if (auditEntries.length > 0) {
+			criticalWarn(
+				'[memory-family-migration] stopped after some files were merged; collisions resolved in them:',
+				auditEntries,
+			);
+		}
+		throw error;
 	} finally {
 		if (destRelease) {
 			try {

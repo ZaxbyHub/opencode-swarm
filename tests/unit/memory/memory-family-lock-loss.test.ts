@@ -1,9 +1,10 @@
 /**
  * After a lost lock, two migrations into one destination can run at once. Each
- * one must merge its own copy of the source database, or fail.
+ * one must merge its own copy of the source database, or fail. A migration that
+ * sees the loss stops before the next file.
  */
 import { Database } from 'bun:sqlite';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -11,8 +12,13 @@ import {
 	migrateMemoryFamily,
 } from '../../../src/memory/memory-family-migration';
 import type { VettedMemoryRoot } from '../../../src/memory/storage-root';
-import { withLosableLocks } from '../../helpers/losable-locks';
+import { _internals as atomicWrite } from '../../../src/utils/atomic-write';
+import { losingAtWrite, withLosableLocks } from '../../helpers/losable-locks';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
+
+/** What may stop one of two migrations that run at once. */
+const ALLOWED_FAILURE =
+	/copy of the source database is gone|database is locked/;
 
 let base: string;
 
@@ -80,7 +86,10 @@ describe('two memory migrations into one destination', () => {
 				const results = await Promise.allSettled(sources.map(migrate));
 				const present = idsOf('shared');
 				for (const [index, result] of results.entries()) {
-					if (result.status === 'rejected') continue;
+					if (result.status === 'rejected') {
+						expect(String(result.reason)).toMatch(ALLOWED_FAILURE);
+						continue;
+					}
 					expect(present).toContain(`row-${sources[index]}`);
 				}
 				expect(present).not.toEqual([]);
@@ -133,4 +142,92 @@ describe('two memory migrations into one destination', () => {
 			path.basename(staged!.stagedPath),
 		]);
 	});
+});
+
+describe('the move into an empty destination', () => {
+	const rename = atomicWrite.renameSync;
+	afterEach(() => {
+		atomicWrite.renameSync = rename;
+	});
+	const destination = (): string => path.join(storage('shared'), 'memory.db');
+	function stage(): string {
+		seedDb('first', 'row-first');
+		fs.mkdirSync(storage('shared'), { recursive: true });
+		return _internals.stageSqliteDb(storage('first'), storage('shared'))!
+			.stagedPath;
+	}
+
+	test('lets no other work run between its files', async () => {
+		const stagedPath = stage();
+		fs.writeFileSync(`${stagedPath}-wal`, 'frames');
+		let otherWorkRan = false;
+		const moved: Array<[string, string, boolean]> = [];
+		atomicWrite.renameSync = (from, to) => {
+			rename(from, to);
+			// Read here: opening the database later can remove the file.
+			const content = to.endsWith('-wal') ? fs.readFileSync(to, 'utf-8') : '';
+			moved.push([path.basename(to), content, otherWorkRan]);
+			queueMicrotask(() => {
+				otherWorkRan = true;
+			});
+		};
+		await _internals.mergeStagedSqlite(storage('shared'), stagedPath);
+		expect(moved).toEqual([
+			['memory.db', '', false],
+			['memory.db-wal', 'frames', false],
+		]);
+	});
+
+	test('does not replace a database that appears before a retry', async () => {
+		const stagedPath = stage();
+		let attempts = 0;
+		atomicWrite.renameSync = (from, to) => {
+			if (to === destination() && ++attempts === 1) {
+				seedDb('shared', 'row-peer');
+				throw Object.assign(new Error('busy'), { code: 'EPERM' });
+			}
+			rename(from, to);
+		};
+		await _internals.mergeStagedSqlite(storage('shared'), stagedPath);
+		expect(attempts).toBe(1);
+		expect(idsOf('shared')).toEqual(['row-first', 'row-peer']);
+	});
+});
+
+test('a loss between two files stops the migration and reports what is merged', async () => {
+	const file = (name: string, member: string): string =>
+		path.join(storage(name), member);
+	const seedRow = (name: string, member: string, row: object): void => {
+		fs.mkdirSync(storage(name), { recursive: true });
+		fs.writeFileSync(file(name, member), `${JSON.stringify(row)}\n`);
+	};
+	const memory = (updatedAt: string, deleted: boolean): object => ({
+		id: 'mem-again',
+		updatedAt,
+		metadata: { deleted },
+	});
+	seedRow('first', 'memories.jsonl', memory('2026-02-02T00:00:00.000Z', false));
+	seedRow('shared', 'memories.jsonl', memory('2026-01-01T00:00:00.000Z', true));
+	seedRow('first', 'proposals.jsonl', { id: 'proposal-new' });
+	seedRow('shared', 'proposals.jsonl', { id: 'proposal-old' });
+	const before = fs.readFileSync(file('shared', 'proposals.jsonl'), 'utf-8');
+	const consoleWarn = spyOn(console, 'warn').mockImplementation(() => {});
+	try {
+		await losingAtWrite(
+			(target) => target === file('shared', 'memories.jsonl'),
+			() =>
+				expect(
+					migrateMemoryFamily(rootOf('shared'), rootOf('first')),
+				).rejects.toMatchObject({ code: 'ECOMPROMISED' }),
+		);
+		expect(fs.readFileSync(file('shared', 'proposals.jsonl'), 'utf-8')).toBe(
+			before,
+		);
+		expect(consoleWarn.mock.calls.at(-1)).toMatchObject([
+			expect.stringContaining('stopped after some files were merged'),
+			[{ filename: 'memories.jsonl', resurrectedIds: ['mem-again'] }],
+		]);
+	} finally {
+		consoleWarn.mockRestore();
+	}
 });

@@ -891,7 +891,7 @@ export class LocalJsonlMemoryProvider
 			? content
 			: content.slice(0, Math.max(0, content.lastIndexOf('\n') + 1));
 		const events: MemoryOutcomeEvent[] = [];
-		for (const line of completeContent.split('\n')) {
+		for (const [index, line] of completeContent.split('\n').entries()) {
 			if (!line.trim()) continue;
 			let event: MemoryOutcomeEvent;
 			try {
@@ -904,8 +904,13 @@ export class LocalJsonlMemoryProvider
 			try {
 				assertEventIdentityCompatible(prior, event);
 			} catch (error) {
+				// This text can reach a model: no free text from the store.
+				const id = /^[\w-]{1,80}$/.test(event.id) ? ` (id ${event.id})` : '';
+				const store = this.cohortRoot
+					? 'the shared (linked) memory store'
+					: 'the memory store of this project';
 				throw new MemoryValidationError(
-					`${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(event.id)}. To repair the store, delete the later row with this id from ${path.basename(filePath)}`,
+					`${error instanceof Error ? error.message : String(error)}. To repair the store, delete line ${index + 1}${id} from ${path.basename(filePath)} in ${store}`,
 				);
 			}
 			if (!prior) events.push(event);
