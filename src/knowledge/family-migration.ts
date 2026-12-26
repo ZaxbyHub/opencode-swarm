@@ -18,8 +18,10 @@
  *    pointer is flipped last by the caller.
  *  - Lock discipline: acquire the destination store's directory lock first,
  *    read source files under a *brief* source-store lock (released before the
- *    long merge/validate work), so a long migration cannot have its lock
- *    stolen by `stale` expiry and cannot deadlock against the hot path.
+ *    long merge/validate work), so a long migration cannot deadlock against
+ *    the hot path. A long merge can still lose the destination lock to an
+ *    ordinary writer; the commit stops when a refresh has seen the loss (see
+ *    `MIGRATION_LOCK_UPDATE_MS`).
  *
  * No writes happen here on the plugin-init path (invariant 1). Locks are
  * `proper-lockfile` directory locks with a bumped `stale` for the migration
@@ -43,6 +45,7 @@ import {
 import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
+	MIGRATION_LOCK_UPDATE_MS,
 } from './family-migration-shared.js';
 
 const DEDUP_THRESHOLD = 0.6;
@@ -579,6 +582,7 @@ async function snapshotSourceFamily(
 		release = await lockfile.lock(storeDir, {
 			...MIGRATION_LOCK_RETRIES,
 			stale: MIGRATION_LOCK_STALE_MS,
+			update: MIGRATION_LOCK_UPDATE_MS,
 		});
 	} catch {
 		/* If the lock cannot be acquired (e.g. dir doesn't exist yet), read
@@ -641,6 +645,7 @@ export async function migrateKnowledgeFamily(
 		destRelease = await lockfile.lock(destinationDir, {
 			...MIGRATION_LOCK_RETRIES,
 			stale: MIGRATION_LOCK_STALE_MS,
+			update: MIGRATION_LOCK_UPDATE_MS,
 		});
 	} catch (err) {
 		throw new Error(

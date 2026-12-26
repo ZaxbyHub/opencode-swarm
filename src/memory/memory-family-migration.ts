@@ -48,6 +48,7 @@ import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	MIGRATION_LOCK_RETRIES,
 	MIGRATION_LOCK_STALE_MS,
+	MIGRATION_LOCK_UPDATE_MS,
 } from '../knowledge/family-migration-shared.js';
 import { renameSyncWithRetry } from '../utils/atomic-write.js';
 import { criticalWarn, warn } from '../utils/logger.js';
@@ -1020,6 +1021,7 @@ export async function migrateMemoryFamily(
 		destRelease = await _internals.lockfile.lock(destStoragePath, {
 			...MIGRATION_LOCK_RETRIES,
 			stale: MIGRATION_LOCK_STALE_MS,
+			update: MIGRATION_LOCK_UPDATE_MS,
 			// Same identity as the JSONL provider's lock on this directory
 			// (which passes realpath:false) so the exclusion holds even when
 			// the storage path contains symlink components (PRR-U1).
