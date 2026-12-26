@@ -6,7 +6,6 @@
  * the #3036 benign path (reviewer/test-engineer children returning at
  * SCOPE_NOT_DECLARED) keeps its lineage byte-identically.
  */
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../../src/config';
@@ -14,6 +13,7 @@ import {
 	_internals,
 	createDelegationGateHook,
 } from '../../../src/hooks/delegation-gate';
+import { flushScopeBindingMaintenance } from '../../../src/scope/scope-persistence';
 import {
 	getAgentSession,
 	resetSwarmState,
@@ -23,24 +23,11 @@ import {
 } from '../../../src/state';
 import { executeDeclareScope } from '../../../src/tools/declare-scope';
 import { writeApprovedPlan } from '../../helpers/approved-plan';
-import { canonicalMkdtemp } from '../../helpers/tmpdir';
+import { fixtureGit } from '../../helpers/fixture-git';
+import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 function git(directory: string, args: string[]): void {
-	const started = performance.now();
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		cwd: directory,
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		encoding: 'utf8',
-		timeout: 15_000, // ETIMEDOUT seen at 5 s on Windows; cause not established
-		maxBuffer: 128 * 1024,
-	});
-	if (result.status !== 0) {
-		throw new Error(
-			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${Math.round(performance.now() - started)}ms ${result.stderr || result.stdout}`,
-		);
-	}
+	fixtureGit(directory, args, 15_000); // ETIMEDOUT seen at 5 s on Windows; cause not established
 }
 
 const config = {
@@ -54,7 +41,7 @@ const config = {
 interface Fixture {
 	directory: string;
 	hook: ReturnType<typeof createDelegationGateHook>;
-	cleanup: () => void;
+	cleanup: () => Promise<void>;
 }
 
 function makeFixture(testId: string): Fixture {
@@ -74,13 +61,11 @@ function makeFixture(testId: string): Fixture {
 	return {
 		directory,
 		hook: null as unknown as Fixture['hook'],
-		cleanup: () => {
+		cleanup: async () => {
 			resetSwarmState();
-			try {
-				fs.rmSync(directory, { recursive: true, force: true });
-			} catch {
-				/* best-effort */
-			}
+			// declare-scope queues maintenance that re-creates a removed .swarm/.
+			await flushScopeBindingMaintenance(directory);
+			removeTreeWithRetry(directory);
 		},
 	};
 }
@@ -188,7 +173,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
 			expect(resolveDispatchParent('child-loser')).toBeUndefined();
 		} finally {
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -202,7 +187,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			expect(resolveDispatchParent('child-amb')).toBeUndefined();
 			expect(getAgentSession('child-amb')).toBeUndefined();
 		} finally {
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -227,7 +212,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			expect(resolveDispatchParent(`child-${code}`)).toBeUndefined();
 		} finally {
 			_internals.claimScopeBindingForChildDurably = original;
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -244,7 +229,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			expect(resolveDispatchParent('child-throw')).toBeUndefined();
 		} finally {
 			_internals.claimScopeBindingForChildDurably = original;
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -265,7 +250,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			}
 			expect(resolveDispatchParent('child-both')).toBeUndefined();
 		} finally {
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -281,7 +266,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			});
 			expect(resolveDispatchParent('child-reviewer')).toBe('parent');
 		} finally {
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -297,7 +282,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			).rejects.toThrow('SCOPE_BINDING_ALREADY_CLAIMED');
 			expect(resolveDispatchParent('child-loser')).toBe('adopted-parent');
 		} finally {
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 
@@ -340,7 +325,7 @@ describe('#3403 claim partial-commit atomicity', () => {
 			expect(session?.agentName).toBe('coder');
 			expect(session?.currentTaskId).toBe('1.2');
 		} finally {
-			fixture.cleanup();
+			await fixture.cleanup();
 		}
 	}, 90_000); // five fixture git children, 15 s each
 });

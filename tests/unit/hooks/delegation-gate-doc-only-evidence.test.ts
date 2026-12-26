@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { _internals as workspaceSnapshotInternals } from '../../../src/background/workspace-snapshot';
@@ -21,6 +20,7 @@ import {
 	checkReviewerGate,
 	executeUpdateTaskStatus,
 } from '../../../src/tools/update-task-status';
+import { fixtureGit } from '../../helpers/fixture-git';
 import { createIsolatedTestEnv } from '../../helpers/isolated-test-env.js';
 import { canonicalMkdtemp, canonicalTmpDir } from '../../helpers/tmpdir';
 import {
@@ -29,20 +29,7 @@ import {
 } from './_delegation-gate-helpers';
 
 function git(directory: string, args: string[]): void {
-	const started = performance.now();
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		cwd: directory,
-		stdin: 'ignore',
-		stdio: 'pipe',
-		encoding: 'utf-8',
-		timeout: 5_000,
-		maxBuffer: 128 * 1024,
-	});
-	if (result.status !== 0) {
-		throw new Error(
-			`git ${args.join(' ')}: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${Math.round(performance.now() - started)}ms ${result.stderr || result.stdout}`,
-		);
-	}
+	fixtureGit(directory, args, 5_000);
 }
 
 function makePlan(filesTouched: string[]): Plan {

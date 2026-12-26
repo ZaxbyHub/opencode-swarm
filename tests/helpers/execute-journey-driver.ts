@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fixtureGit, spawnFailure } from './fixture-git';
 import { envWithoutGitRedirects } from './hermetic-git-env';
 import { type BootedPluginHost, bootSwarmPluginHost } from './plugin-host';
 import { safeRmRecursive } from './safe-test-dir';
@@ -239,17 +240,6 @@ export interface JourneyProject {
 
 const GIT_TIMEOUT_MS = 10_000;
 
-export function spawnFailure(
-	label: string,
-	result: ReturnType<typeof spawnSync>,
-	startedMs: number,
-): Error {
-	const elapsed = Math.round(performance.now() - startedMs);
-	return new Error(
-		`${label} failed: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${elapsed}ms ${result.stderr || result.stdout || ''}`,
-	);
-}
-
 /** `diff --quiet` exits 1 for "differs"; a killed child must not read as that. */
 export function hasStagedChanges(
 	directory: string,
@@ -274,21 +264,7 @@ export function hasStagedChanges(
 }
 
 function git(directory: string, args: string[]): void {
-	const started = performance.now();
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		cwd: directory,
-		env: envWithoutGitRedirects(),
-		stdin: 'ignore',
-		stdout: 'pipe',
-		stderr: 'pipe',
-		encoding: 'utf8',
-		timeout: GIT_TIMEOUT_MS,
-		maxBuffer: 256 * 1024,
-		windowsHide: true,
-	});
-	if (result.status !== 0) {
-		throw spawnFailure(`git ${args.join(' ')}`, result, started);
-	}
+	fixtureGit(directory, args, GIT_TIMEOUT_MS);
 }
 
 function commitIfStaged(directory: string, message: string): void {

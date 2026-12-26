@@ -571,13 +571,17 @@ approval is given the pull request stays a draft and is not enqueued.
 
 **Not raised.** The git child limits of `retry-sounding-board-manual` and
 `doc-only-evidence` (5 s) and of `tests/helpers/execute-journey-driver.ts`
-(10 s) stay. That time killed these children is only inferred: the error text
-is empty, and the test line before the failed hook reads at least the limit.
-That sign does not prove a slow child: under Bun a `spawnSync` `ETIMEDOUT` can
-be spurious after earlier work in the same test process
-(`tests/helpers/win-short-path.ts`). The same change makes these helpers print
-`status`, `signal`, `error` and `elapsed`. An `elapsed` well under the limit
-on the next failure would show that the child did not get its full limit.
+(10 s) stay. That time killed these children is only inferred, because the
+error text is empty. For the two delegation-gate helpers the test line before
+the failed hook reads at least the limit (read in run 50842129107). The journey
+driver's children can also fail inside a test body: in run 50243750414
+`git add` failed with empty text in the only test of its file, and that test's
+own line reads 14.86 s. Neither sign proves a slow child: under Bun a
+`spawnSync` `ETIMEDOUT` can be spurious after earlier work in the same test
+process (`tests/helpers/win-short-path.ts`). The same change makes these
+helpers print `status`, `signal`, `error` and `elapsed`. An `elapsed` well
+under the limit on the next failure would show that the child did not get its
+full limit.
 
 **Evidence.** Failed attempts of the hosted Windows `unit` job, from its
 validation reports (field `attempts`). Of the 16 runs below, 10 ended in
@@ -626,8 +630,15 @@ record cites none in which those tests reached 30 s. They are sized to hold
 five 15 s fixture children. Over 100 other test files also combine git
 children with 5 s or 10 s limits. Their failure history was not searched.
 
-**Rejected alternative.** A faster fixture. Where the time goes inside git on a
-slow Windows runner was not profiled.
+**Rejected alternatives.** A faster fixture: where the time goes inside git on
+a slow Windows runner was not profiled. One retry when a git child dies far
+below its limit: in local runs (Windows, Bun 1.3.14) with a 6 s gap injected
+before each `retry-sounding-board-manual` setup, only 2 and 3 of 8 tests
+passed, and the git kills reported an `elapsed` near 10 ms. With one retry when
+`elapsed` was under half the limit, 8 of 8 passed at the unchanged 5 s limit.
+That shows the remedy only for an injected stall, and the cause of the CI
+failures is not established. Consider the retry if the next failure shows a
+small `elapsed`.
 
 **Validation.** This change's own merge-group build is the canary: the Windows
 `unit` cells that hold these three test files must pass with no timed-out

@@ -7,25 +7,13 @@ import {
 	commitWorkingTree,
 	createJourneyProject,
 	hasStagedChanges,
-	spawnFailure,
 } from '../../helpers/execute-journey-driver';
+import { fixtureGit, spawnFailure } from '../../helpers/fixture-git';
 import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 function git(directory: string, args: string[]): string {
-	const started = performance.now();
-	const result = spawnSync('git', ['-C', directory, ...args], {
-		env: envWithoutGitRedirects(),
-		stdio: ['ignore', 'pipe', 'pipe'],
-		encoding: 'utf8',
-		timeout: 15_000,
-		maxBuffer: 64 * 1024,
-		windowsHide: true,
-	});
-	if (result.status !== 0) {
-		throw spawnFailure(`git ${args.join(' ')}`, result, started);
-	}
-	return result.stdout.trim();
+	return fixtureGit(directory, args, 15_000).trim();
 }
 
 /**
@@ -37,11 +25,13 @@ function runWithDecoyGitDir(body: string): { out: string; commits: string } {
 	const { dir, cleanup } = createSafeTestDir('journey-git-decoy-');
 	try {
 		git(dir, ['init']);
-		const driver = pathToFileURL(
-			path.resolve(import.meta.dir, '../../helpers/execute-journey-driver.ts'),
-		);
+		const helper = (name: string) =>
+			pathToFileURL(path.resolve(import.meta.dir, '../../helpers', name)).href;
 		const script = path.join(dir, 'child.ts');
-		writeFileSync(script, `import * as d from '${driver.href}';\n${body}\n`);
+		writeFileSync(
+			script,
+			`import * as d from '${helper('execute-journey-driver.ts')}';\nimport * as f from '${helper('fixture-git.ts')}';\n${body}\n`,
+		);
 		const started = performance.now();
 		const child = spawnSync(process.execPath, [script], {
 			cwd: dir,
@@ -154,5 +144,19 @@ describe('execute-journey staged-change probe', () => {
 			`d.createJourneyProject('journey-git-').cleanup();`,
 		);
 		expect(commits).toBe('0');
+	});
+
+	test('an inherited GIT_DIR does not redirect fixtureGit', () => {
+		const { dir, cleanup } = createSafeTestDir('journey-git-fixture-');
+		try {
+			const at = `f.fixtureGit(${JSON.stringify(dir)},`;
+			const { commits } = runWithDecoyGitDir(
+				`${at} ['init'], 15_000);\n${at} ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '--allow-empty', '-m', 'x'], 15_000);`,
+			);
+			expect(commits).toBe('0');
+			expect(git(dir, ['rev-list', '--all', '--count'])).toBe('1');
+		} finally {
+			cleanup();
+		}
 	});
 });
