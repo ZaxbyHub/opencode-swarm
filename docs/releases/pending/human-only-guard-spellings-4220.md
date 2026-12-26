@@ -18,7 +18,7 @@ These agent commands are now refused, although some of them do no harm:
 
 - `opencode-swarm run` with a subcommand that is not plain text, and `xargs` in front of it without a literal subcommand.
 - `opencode-swarm run "$NAME"` when the command gives `NAME` several values and a condition, a loop, a pipe or a function can select one of them. Values that cannot be a part of a human-only name do not count. The guard reads quoted text too, so `echo "wait for NAME"` counts as a loop that sets `NAME`.
-- A command that holds the word `opencode` or `swarm` (the path of this repository is enough) and whose variables or nested commands (`bash -c` in `env` in `sudo`) add very much text, about 75,000 characters or more. The refusal says that the command is too long to read: shorten the values or split the command.
+- A command that holds the word `opencode` or `swarm` (the path of this repository is enough) and whose variables or nested commands (`bash -c` in `env` in `sudo`) add very much text. Nested text counts once for each level, and a redirection or a line split with a backslash makes the guard read it again. Without those, the limit is about 150,000 characters of values, 300,000 in one nested command, 100,000 in two, 50,000 in three and 30,000 in four. With both, it is about 27,000, 50,000, 17,000, 8,700 and 5,600. Deeper nesting has a lower limit. Shorten the values or split the command.
 - Setting or removing `SWARM_ALLOW_HUMAN_ONLY_CLI`, `SWARM_AGENT_SHELL` or `OPENCODE_SESSION_ID`, also as the name in a `for` loop or a `read`, and also as a line of a here-document that only writes a file or a message.
 - `env -i` or `exec -c` in front of the CLI, and more than four `env -S` inside each other.
 - `unset`, `read` or `declare` with a brace list of more than 256 names, such as `unset {a..z}{a..z}`. Number ranges such as `v{1..300}` do not count.
@@ -27,15 +27,16 @@ These agent commands are now refused, although some of them do no harm:
 - A variable whose value starts with a human-only call (`MSG="opencode-swarm run reset"`), also when the command only prints it or searches for it. The same text directly in `git commit -m "..."` or in a quoted search pattern is not refused.
 - A human-only call without quotes after a command that runs another command, although it is only text there: `sudo echo opencode-swarm run reset`, `time grep -n opencode-swarm run reset`. Put the text in quotes.
 - `git push --mirror`.
-- An architect edit whose new text holds a literal human-only call. The check also reads prose, so a sentence that looks like such a call is refused. `<name>` counts as a redirect, so `Use opencode-swarm run <command> to review the plan.` is refused too. With backticks around the call it is allowed. The name can be in quotes too: `run "reset"` is refused, an argument array such as `['run', 'reset']` is not.
+- An architect edit whose new text holds a literal human-only call. The check also reads prose, so a sentence that looks like such a call is refused. `<name>` counts as a redirect, so `Use opencode-swarm run <command> to review the plan.` is refused too. With backticks around the call it is allowed. Quotes can stand around `run`, the name or a word of it: `run "reset"`, `"run" reset` and `run "memory" import` are refused, an argument array such as `['run', 'reset']` is not.
 - A command that gives one variable several values, one of which would force a push.
 - A here-document that a shell or a script file reads, when a line of it only quotes a forced push.
 - A sentence that starts with `git push`, or with a command that runs another command, and mentions a force option in a place where commands stand.
 - PowerShell text with backtick escapes in a double-quoted string, followed by text that mentions a forced push.
 - A forced push that is only text after a line that ends in a backslash (`echo use \`), after `\&`, or after a `#` that follows a backslash and a blank. Put the text in quotes.
+- A forced push that is only text after a quoted relative or network path that ends in a backslash: `git commit -m "..\docs\" ; git push origin +main`.
 - Any mention of `git push` behind more than eight nested commands that run another command.
 - A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters or can yield more than 256 different words.
-- A very large command that holds the words `git` and `push`, also as a brace list such as `pus{h,x}`, and that takes more work to read than the guard allows. Ordinary commands and scripts of 64 KB stay far below that limit.
+- A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). The ordinary scripts of 64 KB that we measured stay below half of that limit.
 - `mv`, `rm` and the other commands that move or delete files, with a pattern that can match `.swarm`, such as `.*`, `.s*` or `.[!.]*`. This applies in any folder and also in quotes: `mv build/.* out/`, `rm .s*`, `zip -m out.zip a.txt -x ".*"`. Name the files, or use a pattern such as `.e*`.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
 
@@ -55,8 +56,9 @@ For human-only commands:
 - Wrappers in script files, `package.json` scripts and Makefiles, and `make` variables.
 - Processes that Python, Node, `expect` or a pty starts.
 - Aliases or functions that separate the CLI from its subcommand, and renamed CLI binaries.
-- A subcommand that is not plain text, when the runner in front of the CLI has a value with a no-break space, or when the command starts with a brace list that holds an item of more than 200 characters.
-- A subcommand that is not plain text, in a quoted script or behind `xargs` below more than five commands that run another command, in `env -S'...'` without a blank after `-S`, in `pnpm dlx -c '...'`, or after a runner option that the guard does not know when another word stands between the CLI name and `run`.
+- A subcommand that is not plain text, when a command such as `sudo` or `env` in front of the CLI has a value with a no-break space, or when the command starts with a brace list that holds an item of more than 200 characters.
+- A call with a process substitution or a here-document of its own, inside another process substitution: `cat < <(bunx opencode-swarm run < <(true;true) reset)`.
+- A subcommand that is not plain text, after `yarn workspace opencode-swarm run`, in `env -S'...'` without a blank after `-S`, in `pnpm dlx -c '...'`, or after a runner option that the guard does not know when another word stands between the CLI name and `run`.
 - `cd dist/cli && node index.js`, expansions that only zsh has, and remote shells other than `ssh` and `wsl`.
 
 For forced pushes:
@@ -71,15 +73,18 @@ For forced pushes:
 - `git submodule foreach`, `git rebase --exec`, `git send-pack --force`, Git aliases, shell aliases and Git configuration files.
 - `cmd` carets outside a `set` value, `cmd` loop variables, `start`, and a lone apostrophe in `cmd` text.
 - PowerShell `Start-Process`, argument arrays, `powershell /c`, `pwsh -CommandWithArgs`, `-Command "& {git push ...}"` without a space after the brace, `$out, $err = git push ...`, and a push after a string whose backtick escapes enclose an apostrophe, `(` or `#`.
-- `git -C C:\repo\ push`, where the path ends in a backslash, and a path in double quotes that ends in a backslash and does not start with a drive letter, `.\`, `..\` or `\\` (`cd "sub\dir\"`).
+- `git -C C:\repo\ push`, where the path ends in a backslash, and a path in double quotes that ends in a backslash, when it does not start with a drive letter, `.\`, `..\` or `\\` (`cd "sub\dir\"`), or when it starts with `.\`, `..\` or `\\` and the closing quote is directly followed by other text.
 - A `for` or `printf -v` value from a brace list with more than 256 results.
 - The first values of a variable to which one command gives more than 32 values.
 - A value that reaches the push through more than four variables in a row.
+- Above the work limit for a very large command, a push whose words are split over variables or stand in a brace list of more than 256 characters.
+- A here-document that goes to `csh` or `tcsh`, or to a shell behind more than eight commands that run another command. Behind that many commands also a push whose word `push` stands in a variable.
+- A push on the same line after a PowerShell comment (`<# note #> git push --force`).
 - ANSI-C quoting (`$'\x2bmain'`), and a `while read` loop that runs the lines of a here-document.
 - Commands that run another command and that the guard does not know, other scripts and interpreters, and hosting APIs.
 
 For moves out of `.swarm`: a path in a variable, a bare `*`, `cmd` carets, `git mv`, `del` and `cp`. For the `cmd` name: globs and brace lists (`cm? //c`).
 
-For the write check: it covers architect sessions only, and it does not read a call that is split over variables or over lines with a backtick or a caret.
+For the write check: it covers architect sessions only, and it does not read a call that is split over variables or over lines with a backtick or a caret, or a redirect that follows a string of several lines.
 
 For the CLI check: a script can remove the mark, for example with `env -i` or `unset`. `sudo`, `ssh`, `wsl` and `docker exec` can start the CLI without it. Programs that the host starts itself (formatters, language servers, MCP servers) do not get it from the plugin. On OpenCode 1 the mark depends on the call id that the host gives to its hooks. An older CLI does not read the mark, and an older plugin does not set it: restart OpenCode after the update. The CLI also marks the processes that it starts, so a Git hook below your own CLI call cannot run a human-only command. The check was not tested on a live OpenCode 1.18.3 or OpenCode desktop 2.5.1.
