@@ -732,7 +732,15 @@ function callOf(statement: string, work: Work): ShellWord[] {
 	const first = text === head.word ? head : { word: text, raw: text };
 	// After a wrapper the text is read again, and its lists with it. A quote
 	// that never closes in the first copy closes in the second.
-	const call = [first, { ...head, raw: head.word }, ...rest];
+	// An empty last result of a lone word, `{a,}`: with a blank at the end the
+	// unwrap trims the joined words, so that `payloadsOf` reads them again.
+	const blank =
+		rest.length === 0 &&
+		text.length <= MAX_COPIED_CHARS &&
+		/,\}+$/.test(head.word)
+			? ' '
+			: '';
+	const call = [first, { ...head, raw: head.word + blank }, ...rest];
 	if (/\s/.test(text) && !isGit(first) && carrierRun(call) === null) {
 		if (text.length > MAX_COPIED_CHARS || payloadsOf(call).length === 0) {
 			return call;
@@ -929,6 +937,8 @@ function holdsName(text: string, name: string, spend?: Spend): boolean {
 /** The test for text above a limit: which push it is was not read. */
 function mentionsPush(original: string, spend?: Spend): boolean {
 	const plain = original
+		// Before `git` the `\` can end a comment or a path: keep the two lines.
+		.replace(/\\\r?\n(?=[\s'"]*git\b)/gi, '\n')
 		.replace(/\\\r?\n/g, '')
 		.replace(/\\(?=git(?:\.exe)?["'^]*(?:\s|$))/gi, ' ') // `C:\Git\cmd\git.exe`
 		.replace(/['"\\^]/g, '');

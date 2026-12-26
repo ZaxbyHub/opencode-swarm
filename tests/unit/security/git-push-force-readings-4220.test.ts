@@ -40,6 +40,8 @@ const REFUSED: [id: string, command: string][] = [
 	['unc-path', `cd "\\\\srv\\a b\\" && ${PUSH} && cd "\\\\srv\\c\\"`],
 	// cmd ends the statement at `&`, bash does not.
 	['path-then-ampersand', `cd C:\\repo\\& ${PUSH}`],
+	// cmd reads no quote at an apostrophe.
+	['apostrophe-path', `C:\\O'Brien\\run.cmd a & ${PUSH} & echo {a,}`],
 	['escaped-ampersand-option', 'git push -o a\\&b origin +main'],
 	['escaped-ampersand-url', 'git push https://h/x\\&y +main'],
 	// `#` inside a word.

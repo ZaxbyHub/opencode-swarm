@@ -166,6 +166,9 @@ const ABOVE_REFUSED: string[] = [
 	'git pu${Q:-s}{h,x} -f',
 	'C:\\Git\\cmd\\git.exe push --force',
 	'"C:\\Program Files\\Git\\cmd\\git.exe" push -f',
+	// The `\` ends a comment. The plain push is refused only above the limit.
+	'# C:\\r\\\ngit push origin +main',
+	'# C:\\r\\\ngit push origin main',
 ];
 
 const ABOVE_ALLOWED: string[] = [
@@ -173,6 +176,7 @@ const ABOVE_ALLOWED: string[] = [
 	'git status; cp /a/{b,c}/x /d; echo ${P}ush',
 	'/usr/bin/g{o,x} push',
 	'cd C:\\git\\repo; echo push',
+	'# C:\\r\\\ngit status; echo ${P}ush',
 ];
 
 const QUOTED_PATHS_ALLOWED: string[] = [
