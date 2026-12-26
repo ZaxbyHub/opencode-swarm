@@ -22,8 +22,9 @@ export const MIGRATION_LOCK_STALE_MS = 30_000;
  * migration could lose its lock to one of them and commit before any refresh.
  * With this value the lock stays fresh while the migration yields, and a
  * takeover is seen soon after the event loop runs again. The refresh is a
- * timer: a merge that does not yield can still lose the lock, and the first
- * files after the loss can be written before the refresh reports it.
+ * timer: a merge that does not yield can still lose the lock, and some files
+ * can be written before the refresh reports it. A migration that has only a few
+ * files left can finish before that.
  */
 export const MIGRATION_LOCK_UPDATE_MS = 2_000;
 
