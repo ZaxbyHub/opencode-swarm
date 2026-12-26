@@ -1142,20 +1142,18 @@ class Scanner implements HumanOnlyScanner {
 	}
 
 	/**
-	 * The statements of `command`. The gate refuses an unread verb itself, but
-	 * only in the text as it was written, so the collector must not stop at one
-	 * in another form of the text. It still stops at its own limits; the plain
-	 * statements are then read.
+	 * The statements of `command`. The gate refuses a statement that it cannot
+	 * read, but only in the text as it was written, so the collector must not
+	 * stop at one in another form of the text.
 	 */
 	private collect(command: string, rawCommand: string): Set<string> {
-		const { occurrences, depthFailure } = dcCollectSegmentOccurrences(
+		const { occurrences } = dcCollectSegmentOccurrences(
 			command,
 			this.input.cwd,
 			rawCommand,
-			{ topLevelCmd: this.input.topLevelCmd, skipUnreadVerbs: true },
+			{ topLevelCmd: this.input.topLevelCmd, readsOn: true },
 		);
 		const segments = occurrences.map((o) => o.segment.trim());
-		if (depthFailure !== null) segments.push(...dcSplitSegments(command));
 		return new Set(segments.filter((segment) => segment !== ''));
 	}
 

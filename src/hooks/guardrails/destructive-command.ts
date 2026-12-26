@@ -786,11 +786,10 @@ export function dcStripOneWrapper(cmd: string): string | null {
 	// (CMD, cmd, Cmd). Switch-tolerant (#3145 PRR-002): `cmd /d /s /c "…"`
 	// must unwrap like bare `cmd /c "…"` or switch-form writes slip past
 	// every destructive matcher.
-	const cmdExeMatch = new RegExp(
-		`${CMD_STRIP_PREFIX.source}"?(.*?)"?\\s*$`,
-		'is',
-	).exec(t);
-	if (cmdExeMatch) return cmdExeMatch[1].trim();
+	const cmdExeMatch = new RegExp(`${CMD_STRIP_PREFIX.source}(.*)$`, 'is').exec(
+		t,
+	);
+	if (cmdExeMatch) return cmdExeMatch[1].replace(/^"|"$/g, '').trim();
 
 	// PowerShell -Command / -c variants — case-insensitive (POWERSHELL,
 	// powershell, pwsh, PWSH). Switch-tolerant (#3145): `powershell
@@ -1068,8 +1067,9 @@ export function dcStripOneWrapper(cmd: string): string | null {
 	if (iexMatch) return iexMatch[1].replace(/^["'`]|["'`]$/g, '').trim();
 
 	// PowerShell Invoke-Command -ScriptBlock { ... }
-	const invokeCommandMatch =
-		/^Invoke-Command\s+.*-ScriptBlock\s*\{(.+)\}$/is.exec(t);
+	const invokeCommandMatch = t.endsWith('}')
+		? /^Invoke-Command\s+.*-ScriptBlock\s*\{(.+)\}$/is.exec(t)
+		: null;
 	if (invokeCommandMatch) return invokeCommandMatch[1].trim();
 
 	// batch: call <command>
@@ -5489,6 +5489,29 @@ function dcIsDestructiveVerbWord(word: string | undefined): boolean {
 	return DC_DESTRUCTIVE_VERBS.has(bare.toLowerCase());
 }
 
+/**
+ * The statements of `texts` and of the substitutions in them, with no wrapper
+ * taken off. Each statement is read once, so a quote in a comment (`# it's`)
+ * hides nothing on the next lines.
+ */
+function dcPlainStatements(texts: string[]): Set<string> {
+	const found = new Set<string>();
+	let level = new Set(texts);
+	for (let depth = 0; depth <= DC_SUBST_RECURSION_CAP; depth += 1) {
+		const bodies = new Set<string>();
+		for (const text of level) {
+			for (const statement of dcSplitSegments(text)) {
+				if (found.has(statement)) continue;
+				found.add(statement);
+				for (const body of dcSubstitutionBodies(statement)) bodies.add(body);
+				for (const body of procSubSpanBodies(statement)) bodies.add(body);
+			}
+		}
+		level = bodies;
+	}
+	return found;
+}
+
 /** True when `text` runs a destructive verb as its first word (after an optional cmd head). */
 function dcPayloadRunsDestructiveVerb(text: string): boolean {
 	const words = shellSplitWords(text.trim());
@@ -5717,10 +5740,11 @@ export function dcCollectSegmentOccurrences(
 		 */
 		topLevelCmd?: boolean;
 		/**
-		 * Read on behind an unread verb spelling. Only for a caller that looks
-		 * for something else in the segments and judges no destructive verb.
+		 * Never fail: read on behind a statement that the guard cannot read, and
+		 * above a size limit take the plain statements. Only for a caller that
+		 * judges no destructive verb.
 		 */
-		skipUnreadVerbs?: boolean;
+		readsOn?: boolean;
 	},
 ): {
 	occurrences: DcSegmentOccurrence[];
@@ -5748,12 +5772,20 @@ export function dcCollectSegmentOccurrences(
 			...(reason !== undefined ? { reason } : {}),
 		},
 	});
-	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
+	const readsOn = options?.readsOn === true;
+	const plain = (texts: string[]) => {
+		for (const segment of dcPlainStatements(texts)) {
+			occurrences.push({ segment, resolveFrom: 'uncertain' });
+		}
+		return { occurrences, depthFailure: null };
+	};
+	const written = [normalizedNeutralizedCommand, normalizedSubstitutionSource];
+	if (boundedUnwrap.depthExceeded) {
+		return readsOn ? plain(written) : fail('command', boundedUnwrap);
+	}
 	// #4072/#4077/#4082 residual: unread verb spellings fail closed here so
 	// the gate and explain (both consumers of this collector) agree.
-	const unreadVerb = options?.skipUnreadVerbs
-		? () => null
-		: dcUnreadVerbSpelling;
+	const unreadVerb = readsOn ? () => null : dcUnreadVerbSpelling;
 	// Scan the whole command too: dcSplitSegments splits inside
 	// `source <(...; ...)` bodies, hiding separator-hidden payloads.
 	{
@@ -5787,7 +5819,9 @@ export function dcCollectSegmentOccurrences(
 		dcUnwrapWrappersBounded(s),
 	);
 	for (const bounded of perSegmentBounded) {
-		if (bounded.depthExceeded) return fail('segment', bounded);
+		if (bounded.depthExceeded) {
+			return readsOn ? plain(written) : fail('segment', bounded);
+		}
 	}
 	// Per-segment unwrap products too: a wrapper in a non-first segment
 	// (`echo hi; bash -c '...'`) is only unwrapped here.
@@ -5838,7 +5872,7 @@ export function dcCollectSegmentOccurrences(
 				unwrapSubstitutionSources.push(product.segment);
 			}
 		}
-		if (closure.failure === null) return null;
+		if (closure.failure === null || readsOn) return null;
 		if (closure.failure.kind === 'unwrap') {
 			return fail(at, closure.failure.bounded);
 		}
@@ -5862,7 +5896,7 @@ export function dcCollectSegmentOccurrences(
 		normalizedNeutralizedCommand,
 		options?.topLevelCmd === true,
 	);
-	if (wholeLauncher === 'unread') {
+	if (wholeLauncher === 'unread' && !readsOn) {
 		return fail(
 			'segment',
 			{ shCWithdrawal: false },
@@ -5975,6 +6009,13 @@ export function dcCollectSegmentOccurrences(
 	for (const body of dcSubstitutionBodies(normalizedSubstitutionSource)) {
 		seeded.set(body, 1);
 	}
+	if (readsOn) {
+		// A quote in a comment (`# it's`) hides the bodies on the next lines
+		// from a scan of the whole text.
+		for (const statement of dcSplitSegments(normalizedSubstitutionSource)) {
+			for (const body of dcSubstitutionBodies(statement)) seeded.set(body, 1);
+		}
+	}
 	for (const liveSegment of outerSegments) {
 		const unwrapped = dcUnwrapWrappersBounded(liveSegment);
 		if (
@@ -6034,6 +6075,9 @@ export function dcCollectSegmentOccurrences(
 		if (processed.has(candidate)) continue;
 		processed.add(candidate);
 		if (processed.size > DC_SUBST_MAX_CANDIDATES) {
+			if (readsOn) {
+				return plain([candidate, ...queue.map(([text]) => text)]);
+			}
 			return fail(
 				'segment',
 				{ shCWithdrawal: false },
@@ -6079,6 +6123,7 @@ export function dcCollectSegmentOccurrences(
 			if (depth >= DC_SUBST_RECURSION_CAP) {
 				if (
 					procsub &&
+					!readsOn &&
 					(dcSubstitutionBodies(body).length > 0 ||
 						procSubSpanBodies(body).length > 0)
 				)
@@ -6088,6 +6133,8 @@ export function dcCollectSegmentOccurrences(
 			if (!processed.has(body)) queue.push([body, depth + 1]);
 		}
 	}
+	// The queue holds these bodies already; below they can only fail.
+	if (readsOn) return { occurrences, depthFailure: null };
 	const candidateProcessSubstitutions = new Set<string>();
 	for (const segment of candidateSegments) {
 		for (const body of procSubSpanBodies(segment)) {

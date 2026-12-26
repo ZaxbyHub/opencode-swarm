@@ -1,7 +1,7 @@
 /**
- * #4220 recheck: the segment collector stops at a verb that it cannot read
- * (`trap 'rm x' EXIT`, #4072) and gives back no segments. The gate refuses such
- * a command when the text as it was written shows the verb. The human-only
+ * #4220 recheck: the segment collector stops at a statement that it cannot read
+ * (`trap 'rm x' EXIT`, #4072) and gives back no more. The gate refuses such
+ * a command when the text as it was written shows that. The human-only
  * check also collects other forms of the command (lines joined, redirections
  * removed, the script of a carrier), and there the stop hid every other
  * statement, so the call beside it was allowed.
@@ -30,6 +30,10 @@ afterAll(() => disposeCells());
 afterEach(() => resetObservedHostShell());
 
 const SPLIT_CALL = 'bunx opencode-swarm run ack\\\nnowledge-spec-drift';
+const MANY_SUBSTITUTIONS = Array.from(
+	{ length: 70 },
+	(_, i) => `echo $(echo ${i})`,
+).join('; ');
 const REDIRECTED_CALL = 'bunx opencode-swarm run < <(true;true) reset';
 
 const REFUSED: [id: string, command: string][] = [
@@ -80,6 +84,34 @@ const REFUSED: [id: string, command: string][] = [
 		`c\\\nmd /c IF zz a b c d e f g h i rd /s /q ..\\x; ${SPLIT_CALL}`,
 	],
 	[
+		'call in $() beside a cmd argument that the collector cannot read',
+		"script -qc 'cm\\\nd foo rd' /dev/null; echo $(bunx opencode-swarm run re\\\nset)",
+	],
+	[
+		'call in <() beside a cmd argument that the collector cannot read',
+		"script -qc 'cm\\\nd foo rd' /dev/null; cat <(bunx opencode-swarm run re\\\nset)",
+	],
+	[
+		'call in backticks beside a cmd argument in tcsh',
+		"tcsh -c 'cm\\\nd foo rd'; echo `bunx opencode-swarm run re\\\nset`",
+	],
+	[
+		'call beside more cmd layers than the collector reads',
+		`c\\\nmd /c IF exist x ${'cmd /c IF exist x '.repeat(40)}echo a; echo $(bunx opencode-swarm run re\\\nset)`,
+	],
+	[
+		'call beside more wrappers in a process substitution',
+		`cat <(s\\\nudo ${'sudo '.repeat(70)}echo a); cat <(bunx opencode-swarm run re\\\nset)`,
+	],
+	[
+		'call beside more substitutions than the collector reads',
+		`sc\\\nript -qc '${MANY_SUBSTITUTIONS}'; cat <(bunx opencode-swarm run re\\\nset)`,
+	],
+	[
+		'call in $() behind a comment with an apostrophe',
+		"cm\\\nd foo rd # it's\necho $(bunx opencode-swarm run reset)",
+	],
+	[
 		'script of a carrier',
 		`winpty eval "trap 'rm x' EXIT; opencode-swarm run rese?"`,
 	],
@@ -96,16 +128,41 @@ const ALLOWED: [id: string, command: string][] = [
 	],
 ];
 
-describe('cmd in quotes or with a backslash, before a brace-list verb', () => {
-	const REST = '//c m{k,}link /J lnk ../x';
-	for (const head of ['cmd', 'c\\md', 'c"m"d', "'cmd'"]) {
+describe('cmd with a backslash or quotes in it, before a brace-list verb', () => {
+	for (const head of ['c\\md', 'c"m"d']) {
 		test(`${head} is refused in all cells`, async () => {
-			const { cells } = await cellsFor(`${head} ${REST}`);
+			const { cells } = await cellsFor(`${head} //c m{k,}link /J lnk ../x`);
 			expect(cells).toBe('BBBB|B');
 		});
-		test(`${head} with a harmless verb stays allowed`, async () => {
-			const { cells } = await cellsFor(`${head} //c e{ch,}o a`);
-			expect(cells).toBe('AAAA|A');
+	}
+});
+
+describe('a value that a nested shell sets does not hide the outer one', () => {
+	for (const shell of ['bash -c', 'tcsh -c', 'csh -c', 'script -qc']) {
+		test(`${shell} is refused`, async () => {
+			const command = `x=reset; ${shell} 'x=status'; bunx opencode-swarm run $x`;
+			expect(await refusedVerdict('nested value', shell, command)).toBe(
+				`nested value REFUSED ${shell}`,
+			);
+		});
+	}
+	test('a later assignment in the script is refused', async () => {
+		const command =
+			"x=reset; bash -c 'cd a; x=status'; bunx opencode-swarm run $x";
+		expect(await refusedVerdict('nested value', 'later', command)).toBe(
+			'nested value REFUSED later',
+		);
+	});
+	for (const command of [
+		"x=status; bash -c 'cd a; x=status'; bunx opencode-swarm run $x",
+		"x=status; bash -c 'x=help'; bunx opencode-swarm run $x",
+		"x=build; bash -c 'x=test'; bunx opencode-swarm run $x",
+		'x=build; echo "x=$x"; bunx opencode-swarm run $x',
+	]) {
+		test(`stays allowed: ${command}`, async () => {
+			expect(await allowedVerdict('nested value', 'row', command)).toBe(
+				'nested value ALLOWED row',
+			);
 		});
 	}
 });

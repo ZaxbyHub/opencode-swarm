@@ -149,7 +149,10 @@ export function namesSetByBuiltins(
 // ---------------------------------------------------------------------------
 
 const ASSIGNED =
-	/(?:^|[\s;&|(])([A-Za-z_]\w*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|()]*))/g;
+	/(?:^|[\s;&|(]|\s-(?:\w*c|-c\w*)[\s=]*["'])([A-Za-z_]\w*)=(?:"([^"]*)"|'([^']*)'|([^\s;&|()]*))/g;
+/** The quoted script of `bash -c '...'`: a value set there is lost behind it. */
+const SCRIPT =
+	/\s-(?:\w*c|-c\w*)[\s=]*(?:"[^"\\]*(?:\\[\s\S][^"\\]*)*"|'[^']*')/g;
 /** After an assignment: a command, so that the value holds for it only. */
 const COMMAND_FOLLOWS = /[ \t]+(?![\d<>#]|[A-Za-z_]\w*=)[^\s;&|)]/y;
 /** `NAME+=`, `NAME[0]=`, `NAME=(`, and a value that goes on after its quotes. */
@@ -221,11 +224,19 @@ function addMixedValues(
 		string,
 		{ last: string; isMixed: boolean; isHarmless: boolean; isBrief: boolean }
 	>();
+	const scripts = [...text.matchAll(SCRIPT)].map((m) => ({
+		start: m.index,
+		end: m.index + m[0].length,
+	}));
+	let at = 0;
 	for (const m of text.matchAll(ASSIGNED)) {
 		const name = m[1] as string;
-		const value = m[2] ?? m[3] ?? m[4] ?? '';
+		while ((scripts[at]?.end ?? Infinity) <= m.index) at += 1;
+		const isInScript = (scripts[at]?.start ?? Infinity) <= m.index;
+		const written = m[2] ?? m[3] ?? m[4] ?? '';
+		const value = isInScript ? written.replace(/["']$/, '') : written;
 		COMMAND_FOLLOWS.lastIndex = m.index + m[0].length;
-		const isBrief = COMMAND_FOLLOWS.test(text);
+		const isBrief = isInScript || COMMAND_FOLLOWS.test(text);
 		const before = seen.get(name);
 		seen.set(name, {
 			last: value,
