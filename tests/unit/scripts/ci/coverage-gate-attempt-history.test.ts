@@ -1,4 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test';
+import {
+	afterEach,
+	describe,
+	expect,
+	setDefaultTimeout,
+	test,
+} from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { safeRmRecursive } from '../../../helpers/safe-test-dir';
@@ -19,6 +25,9 @@ const GATE = fs
 	.replace(/\r\n/g, '\n');
 const FILE = 'tests/unit/flaky.test.ts';
 const LIMIT = 65_536;
+
+// The missing-lcov case waits 5 s inside the gate.
+setDefaultTimeout(30_000);
 
 const roots: string[] = [];
 afterEach(() => {
