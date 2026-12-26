@@ -887,6 +887,11 @@ function* readingsOf(original: string, work: Work): Generator<string> {
 		/(?<!\\)"((?:[a-z]:|\.\.?)(?:\\[\w.$~%@([+'{#!&=,;^)\]}`\u0080-\uffff-][^"\n]*)?|\\(?:\\[\w.$~%\u0080-\uffff-][^"\n]*)?)\\"(?=[\s;&|)<>]|$)/gi,
 		'"$1/"',
 	);
+	// The wider class above can pair the quotes differently, so both are read.
+	yield original.replace(
+		/(?<!\\)"((?:[a-z]:|\.\.?)(?:\\[\w.$~%@([+'{#!&=,\u0080-\uffff-][^"\n]*)?|\\(?:\\[\w.$~%\u0080-\uffff-][^"\n]*)?)\\"(?=[\s;&|)<>]|$)/gi,
+		'"$1/"',
+	);
 	// `# C:\repo\` and `cd C:\repo\` end at the line end. The first reading
 	// keeps the continued lines of a push after such a comment.
 	yield original.replace(/^[ \t]*#[^'"`\r\n\u2028\u2029]*\\\r?$/gm, '#');

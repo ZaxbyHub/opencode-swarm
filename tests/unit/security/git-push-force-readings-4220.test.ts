@@ -28,6 +28,10 @@ const REFUSED: [id: string, command: string][] = [
 	['parent-path', `cd "..\\my repo\\" && ${PUSH} && cd "..\\b\\"`],
 	['dot-path', `cd ".\\my repo\\" && ${PUSH} && cd ".\\b\\"`],
 	['parent-path-only', `cd "..\\" && ${PUSH} && cd "..\\"`],
+	[
+		'parent-path-caret',
+		`cd "sub dir\\" && cd "..\\a\\" && cd "..\\^b\\" && ${PUSH}`,
+	],
 	['drive-only', `cd "C:\\" && ${PUSH} && cd "D:\\"`],
 	[
 		'escaped-quote-then-drive-path',
