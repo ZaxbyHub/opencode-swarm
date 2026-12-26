@@ -29,7 +29,9 @@ import { canonicalMkdtemp } from '../../helpers/tmpdir';
  * and the retry lists need a new look.
  */
 const NO_SHARING = 0;
+const SHARE_READ = 1;
 const SHARE_READ_WRITE = 1 | 2;
+const SHARE_WRITE_DELETE = 2 | 4;
 
 function holdOpen(target: string, share: number): () => void {
 	const kernel32 = dlopen('kernel32.dll', {
@@ -122,6 +124,8 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 
 	const folderCodes = [
 		['no sharing', NO_SHARING, 'EFAULT'],
+		['write and delete sharing', SHARE_WRITE_DELETE, 'EFAULT'],
+		['read sharing', SHARE_READ, 'EBUSY'],
 		['read and write sharing', SHARE_READ_WRITE, 'EBUSY'],
 	] as const;
 
@@ -176,6 +180,43 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 			attempt(() => realRm(target, options))) as typeof realRm;
 		append('one');
 		expect(firstCode).toBe(code);
+		expect(fs.existsSync(lock)).toBe(false);
+		append('two');
+		expect(names()).toEqual(['one', 'two']);
+		expect(getDeferredWarnings()).toEqual([]);
+	});
+
+	test('test history survives a lock folder that is only half deleted', () => {
+		const lock = `${history()}.write-lock`;
+		const held = path.join(lock, 'b');
+		let before = 0;
+		let after = 0;
+		let left: string[] = [];
+		atomicInternals.renameSync = (from, to) => {
+			realRename(from, to);
+			atomicInternals.renameSync = realRename;
+			// An outside process puts files in the lock and keeps one open.
+			for (const name of ['a', 'b'])
+				fs.writeFileSync(path.join(lock, name), '');
+			before = fs.statSync(lock).mtimeMs - 1_000;
+			fs.utimesSync(lock, before / 1000, before / 1000);
+			release = holdOpen(held, SHARE_READ_WRITE);
+		};
+		fs.rmSync = ((target, options) =>
+			attempt(() => {
+				try {
+					realRm(target, options);
+				} catch (error) {
+					left = fs.readdirSync(lock);
+					after = fs.statSync(lock).mtimeMs;
+					throw error;
+				}
+			})) as typeof realRm;
+		append('one');
+		expect(firstCode).toBe('EBUSY');
+		expect(left).toEqual(['b']);
+		// The failed delete moved the timestamp of this writer's own lock.
+		expect(after - before).toBeGreaterThan(500);
 		expect(fs.existsSync(lock)).toBe(false);
 		append('two');
 		expect(names()).toEqual(['one', 'two']);

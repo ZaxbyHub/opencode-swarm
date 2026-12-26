@@ -208,26 +208,87 @@ describe('history-store read, publish and lock release under Windows locks', () 
 		expect(getDeferredWarnings()).toEqual([]);
 	});
 
-	test.each([
-		['', false],
-		[' when its own time is unknown', true],
-	] as const)('a release retry leaves the new lock of another writer alone%s', (_name, timeUnknown) => {
-		const seen = lockRelease('win32', 'EBUSY', 1);
-		let mtimeReads = 0;
+	/**
+	 * Read number `n` of the lock's timestamp fails (0: none). Read 1 is at
+	 * acquire, 2 before the first delete, 3 after that delete failed.
+	 */
+	function failLockTimeRead(n: number): void {
+		let reads = 0;
 		fs.lstatSync = ((...args: Parameters<typeof realLstat>) => {
 			if (args[0] === lock) {
-				mtimeReads += 1;
-				if (timeUnknown && mtimeReads === 1) throw errno('EPERM');
+				reads += 1;
+				if (reads === n) throw errno('EPERM');
 			}
 			return realLstat(...args);
 		}) as typeof realLstat;
+	}
+
+	/** Set the lock's timestamp, `seconds` after the one it has now. */
+	function moveLockTime(seconds: number, replace: () => void = () => {}): void {
+		const time = fs.statSync(lock).mtimeMs / 1000 + seconds;
+		replace();
+		fs.utimesSync(lock, time, time);
+	}
+
+	test('a timestamp that moves a little during the write does not keep the lock', () => {
+		atomicInternals.renameSync = (from, to) => {
+			realRename(from, to);
+			moveLockTime(0.05);
+		};
+		append();
+		expect(fs.existsSync(lock)).toBe(false);
+		expect(getDeferredWarnings()).toEqual([]);
+	});
+
+	test('a release that fails halfway still removes its own lock on the retry', () => {
+		const seen = lockRelease('win32', 'EBUSY', 0);
+		const remove = fs.rmSync;
+		fs.rmSync = ((target, options) => {
+			if (target === lock && seen.attempts === 0) {
+				seen.attempts += 1;
+				// An outside process put files in the lock. The delete removes one of
+				// them, which changes the timestamp, and then fails on the next one.
+				moveLockTime(0.05);
+				throw errno('EBUSY');
+			}
+			remove(target, options);
+		}) as typeof realRm;
+		append();
+		expect(seen.attempts).toBe(2);
+		expect(fs.existsSync(lock)).toBe(false);
+		expect(getDeferredWarnings()).toEqual([]);
+	});
+
+	test('a failed look at the lock does not hide that another writer took it over', () => {
+		const seen = lockRelease('win32', 'EBUSY', 0);
+		failLockTimeRead(2);
+		atomicInternals.renameSync = (from, to) => {
+			realRename(from, to);
+			moveLockTime(60);
+		};
+		append();
+		expect(waits).toEqual(WAITS_MS.slice(0, 1));
+		expect(seen.attempts).toBe(0);
+		expect(fs.existsSync(lock)).toBe(true);
+		expectLostLockWarning();
+	});
+
+	test.each([
+		['newer', '', 0.05, 0],
+		['older', '', -0.05, 0],
+		['newer', ' when the read of the time at acquire failed', 0.05, 1],
+		['newer', ' when the read after the failed delete failed', 0.05, 3],
+	] as const)('a release retry leaves the %s lock of another writer alone%s', (_age, _name, seconds, failedRead) => {
+		const seen = lockRelease('win32', 'EBUSY', 1);
+		failLockTimeRead(failedRead);
 		historyInternals.sleepSync = () => {
 			// The first lock goes away during the wait and another writer takes
 			// the free path: its lock is only a moment newer, not stale-age newer.
-			const newer = fs.statSync(lock).mtimeMs / 1000 + 0.05;
-			realRm(lock, { recursive: true });
-			fs.mkdirSync(lock);
-			fs.utimesSync(lock, newer, newer);
+			// It can look older when the system clock was set back.
+			moveLockTime(seconds, () => {
+				realRm(lock, { recursive: true });
+				fs.mkdirSync(lock);
+			});
 		};
 		append();
 		expect(seen.attempts).toBe(1);

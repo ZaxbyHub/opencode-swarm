@@ -488,8 +488,9 @@ function sleepSync(ms: number): void {
 
 /**
  * Under Bun on Windows, deleting a folder that another process has open gives
- * EFAULT when that handle allows no sharing, and EBUSY otherwise. Bun also
- * gives EFAULT for an invalid name; that error is reported after the waits.
+ * EFAULT when that handle does not share reading, and EBUSY when it shares
+ * reading but not deleting. Bun also gives EFAULT for an invalid name; that
+ * error is reported after the waits.
  */
 const HISTORY_WRITE_LOCK_RELEASE_RETRY_CODES = new Set([
 	'EBUSY',
@@ -511,16 +512,20 @@ const HISTORY_RETRY_DELAYS_MS = [10, 25, 50, 100, 200] as const;
  * this function never throws, it reports a lock that it cannot remove.
  *
  * A writer that held the lock past the stale limit may have lost it to another
- * writer. Only a stale lock can be replaced during a write, so the replacement
- * is newer by at least that limit; half of it leaves room for coarse file
- * timestamps. A lock that is gone before the first attempt was also lost to
- * another writer. Both cases are reported, because one of the two writers may
- * have lost a record.
+ * writer. Normally only a stale lock is replaced during a write, so the
+ * replacement is newer by at least that limit; half of it leaves room for
+ * coarse file timestamps. The exception: when two writers break the same stale
+ * lock, one of them can remove the fresh lock of the other. That replacement is
+ * only a moment newer, and the first attempt does not detect it. A lock that is
+ * gone before the first attempt was also lost to another writer. Both reported
+ * cases mean that one of the two writers may have lost a record.
  *
  * During the waits here the lock can go away and another writer can take the
- * free path at once. So a retry deletes only a lock with the timestamp that the
- * attempt before it saw. This makes the race small but does not close it: the
- * check and the delete are two calls.
+ * free path at once. So a retry deletes only a lock whose timestamp is still the
+ * one read just after the last failed delete. That delete can change it: if an
+ * outside process put files in this writer's lock, it may remove some of them
+ * before it fails. The check makes the race small but does not close it: the
+ * reads and the deletes are separate calls.
  */
 function releaseHistoryWriteLock(
 	lockPath: string,
@@ -541,8 +546,12 @@ function releaseHistoryWriteLock(
 				);
 				return;
 			}
-			ownMtimeMs = mtimeMs;
-			fs.rmSync(lockPath, { recursive: true, force: true });
+			try {
+				fs.rmSync(lockPath, { recursive: true, force: true });
+			} catch (error) {
+				ownMtimeMs = readMtimeMs(lockPath) ?? mtimeMs;
+				throw error;
+			}
 			return;
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException)?.code;
@@ -563,6 +572,14 @@ function releaseHistoryWriteLock(
 			}
 			_internals.sleepSync(delay);
 		}
+	}
+}
+
+function readMtimeMs(target: string): number | undefined {
+	try {
+		return fs.lstatSync(target).mtimeMs;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -641,12 +658,8 @@ function withHistoryWriteLock<T>(historyPath: string, fn: () => T): T {
 		}
 	}
 
-	let acquiredMtimeMs: number | undefined;
-	try {
-		acquiredMtimeMs = fs.lstatSync(lockPath).mtimeMs;
-	} catch {
-		// Without a timestamp the first release attempt cannot check the owner.
-	}
+	// Without a timestamp the first release attempt cannot check the owner.
+	const acquiredMtimeMs = readMtimeMs(lockPath);
 	try {
 		return fn();
 	} finally {

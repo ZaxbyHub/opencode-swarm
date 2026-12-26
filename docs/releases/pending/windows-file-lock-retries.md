@@ -28,7 +28,11 @@
   short locks too: up to 550 ms for the whole cleanup, not for each folder.
 - **Worktree folder removal.** On Windows it already waited for some locks. It
   now also tries again after `EFAULT`, which Bun reports when another process
-  has the folder open without sharing. The waits are still 550 ms at most.
+  has the folder open and does not share reading. The waits are still 550 ms at
+  most.
+- **Pull request tests (contributors).** The shared code for this folder removal
+  moved to `src/utils/windows-lock-retry.ts`. A pull request that changes only
+  that file still runs the unit tests on Windows and macOS too.
 
 ## Why
 
