@@ -23,6 +23,7 @@ import {
 	readPrWorkflowGateState,
 } from '../../../src/hooks/pr-workflow-gate.js';
 import {
+	MAX_TRACKED_SESSIONS,
 	withSessionStateMutation,
 	workflowGateStateLockRelativePath,
 	workflowGateStatePath,
@@ -97,8 +98,8 @@ function failLockStep(
 	return () => calls;
 }
 
-function mutate(): Promise<string> {
-	return withSessionStateMutation(tempDir, SESSION_ID, async () => 'ran');
+function mutate(sessionID = SESSION_ID): Promise<string> {
+	return withSessionStateMutation(tempDir, sessionID, async () => 'ran');
 }
 
 beforeEach(async () => {
@@ -372,6 +373,25 @@ describe('a failed lock release — regression: the session stays usable (ROOT-0
 		expect(await mutate()).toBe('ran');
 		expect(existsSync(lockPath())).toBe(false);
 	});
+
+	test('the memory of failed releases drops the oldest and is cleared by a cache reset', async () => {
+		failLockStep('removeSessionStateLock', 'EBUSY', Infinity);
+		await mutate();
+		const later = Array.from(
+			{ length: MAX_TRACKED_SESSIONS },
+			(_, index) => `later-${index}`,
+		);
+		await Promise.all(later.map((sessionID) => mutate(sessionID)));
+		_test_exports.removeSessionStateLock = originalRemoveLock;
+
+		await expect(mutate()).rejects.toThrow('mutated by another process');
+		expect(await mutate(later[0])).toBe('ran');
+
+		_test_exports.resetTrackedStateCache();
+		await expect(mutate(later[1])).rejects.toThrow(
+			'mutated by another process',
+		);
+	}, 60_000);
 
 	test('a failed release gives no right to the lock of a later holder', async () => {
 		failLockStep('removeSessionStateLock', 'EBUSY', 3);
