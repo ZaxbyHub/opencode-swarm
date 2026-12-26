@@ -6,6 +6,7 @@
  * the #3036 benign path (reviewer/test-engineer children returning at
  * SCOPE_NOT_DECLARED) keeps its lineage byte-identically.
  */
+import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { PluginConfig } from '../../../src/config';
@@ -111,7 +112,7 @@ function seedRepository(directory: string, run: typeof git): void {
 	);
 }
 
-/** A setup that throws never reaches the test's `finally`, so it cleans up here. */
+/** A setup that throws never reaches `runThenCleanup`, so it cleans up here. */
 async function setup(testId: string, run = git): Promise<Fixture> {
 	const fixture = makeFixture(testId);
 	try {
