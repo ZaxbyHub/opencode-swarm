@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { load } from 'js-yaml';
 import { bashCommand } from './bash';
+import { envWithoutGitRedirects } from './hermetic-git-env';
 
 const WORKFLOWS = path.join(import.meta.dir, '../../.github/workflows');
 
@@ -17,6 +18,7 @@ export interface WorkflowStep {
 	uses?: string;
 	run?: string;
 	shell?: string;
+	'continue-on-error'?: boolean;
 	env?: Record<string, string>;
 	with?: Record<string, unknown>;
 }
@@ -67,7 +69,7 @@ export function runStepScript(
 	fs.writeFileSync(scriptFile, script);
 	fs.writeFileSync(outputFile, '');
 	const env: Record<string, string | undefined> = {
-		...process.env,
+		...envWithoutGitRedirects(),
 		RUNNER_TEMP: options.scratch,
 		GITHUB_OUTPUT: outputFile,
 		...options.env,
@@ -93,6 +95,14 @@ export function runStepScript(
 		timeout: options.timeoutMs ?? 30_000,
 		killSignal: 'SIGKILL',
 	});
+	// A timeout or a failed spawn. The kill reaches bash only; the outer test
+	// runner bounds any process the script left behind.
+	if (result.error) {
+		const code = (result.error as NodeJS.ErrnoException).code;
+		throw new Error(
+			`workflow step did not finish: ${code ?? result.error.message}, signal ${result.signal}\n${String(result.stderr ?? '').slice(-2000)}`,
+		);
+	}
 	return {
 		status: result.status,
 		stdout: result.stdout,

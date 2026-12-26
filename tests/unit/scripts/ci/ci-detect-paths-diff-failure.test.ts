@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { envWithoutGitRedirects } from '../../../helpers/hermetic-git-env';
 import { safeRmRecursive } from '../../../helpers/safe-test-dir';
 import { canonicalMkdtemp } from '../../../helpers/tmpdir';
 import {
@@ -35,7 +36,7 @@ function git(cwd: string, ...args: string[]): string {
 		stdio: ['ignore', 'pipe', 'pipe'],
 		timeout: 30_000,
 		env: {
-			...process.env,
+			...envWithoutGitRedirects(),
 			GIT_AUTHOR_NAME: 'Dev',
 			GIT_AUTHOR_EMAIL: 'dev@example.com',
 			GIT_COMMITTER_NAME: 'Dev',
@@ -101,6 +102,26 @@ describe('detect-paths fails toward the full matrix', () => {
 			expect(run.stdout).toContain('::warning::');
 			expect(run.stderr).toContain('fatal:');
 		}
+	});
+
+	test('an inherited GIT_DIR does not reach the fixture or the step', () => {
+		const bystander = repoWithChange('docs/bystander.md');
+		const history = () => git(bystander.repo, 'rev-list', '--all');
+		const before = history();
+		const saved = process.env.GIT_DIR;
+		let after = '';
+		let run: StepRun | undefined;
+		try {
+			process.env.GIT_DIR = path.join(bystander.repo, '.git');
+			run = detect(repoWithChange('src/worktree/merge.ts'));
+		} finally {
+			if (saved === undefined) delete process.env.GIT_DIR;
+			else process.env.GIT_DIR = saved;
+			after = history();
+		}
+		expect(after).toBe(before);
+		expect(run?.outputs).toEqual(['touches-platform-paths=true']);
+		expect(run?.stdout).not.toContain('::warning::');
 	});
 
 	test('a search that errors selects the full matrix', () => {

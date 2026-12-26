@@ -164,17 +164,32 @@ function collectCandidates(suggestionsFile, annotationsFile, infraSignatures) {
 		const signature = createHash('sha256')
 			.update(path + '\0' + level + '\0' + detail)
 			.digest('hex');
-		candidates.set(signature, { path, needsHumanReview: paths.get(path) });
+		candidates.set(signature, { path, level, needsHumanReview: paths.get(path) });
 	}
 	if (candidates.size === 0) {
 		throw new Error('Flake report delivery has no usable signatures');
 	}
-	// MAX_UPDATES bounds the posts of one delivery. Sort by path, then signature,
-	// so that the choice does not depend on the order of the annotations.
-	const ordered = [...candidates].sort(([leftId, left], [rightId, right]) => {
-		const [a, b] = left.path === right.path ? [leftId, rightId] : [left.path, right.path];
-		return a < b ? -1 : 1;
-	});
+	return candidates;
+}
+
+// MAX_UPDATES bounds the posts of one delivery. Never or least recently
+// reported signatures come first, so later runs reach the ones left out. A
+// retry-pass (notice) then outranks a hard failure; path and signature make the
+// choice independent of the annotation order.
+function selectUpdates(pending) {
+	const key = ({ signature, level, path, previous }) => [
+		previous.at(-1)?.[2] ?? '',
+		level === 'notice' ? '0' : '1',
+		path,
+		signature,
+	];
+	const ordered = pending
+		.map((item) => [key(item), item])
+		.sort(([a], [b]) => {
+			const at = a.findIndex((part, index) => part !== b[index]);
+			return a[at] < b[at] ? -1 : 1;
+		})
+		.map(([, item]) => item);
 	const leftOut = ordered.length - MAX_UPDATES;
 	if (leftOut > 0) {
 		console.log(
@@ -182,7 +197,7 @@ function collectCandidates(suggestionsFile, annotationsFile, infraSignatures) {
 				' signatures, ' + leftOut + ' left out. The flake-suggestions artifact lists every file.',
 		);
 	}
-	return new Map(ordered.slice(0, MAX_UPDATES));
+	return ordered.slice(0, MAX_UPDATES);
 }
 
 function planReports(directory, repository, suggestionsFile, annotationsFile, pageCount, infraPatterns) {
@@ -229,11 +244,17 @@ function planReports(directory, repository, suggestionsFile, annotationsFile, pa
 		}
 	}
 
-	const changes = [];
-	for (const [signature, { path, needsHumanReview }] of candidates) {
+	// A replay skips what already holds this trial before the limit applies.
+	const pending = [];
+	for (const [signature, candidate] of candidates) {
 		const record = records.get(signature);
 		const previous = record?.trials ?? [];
 		if (previous.some((observation) => trialKey(observation) === trialKey(trial))) continue;
+		pending.push({ ...candidate, signature, record, previous });
+	}
+
+	const changes = [];
+	for (const { signature, path, needsHumanReview, record, previous } of selectUpdates(pending)) {
 		if (previous.length === MAX_TRIALS) {
 			throw new Error('Trial history limit reached for flake report comment #' + record.id);
 		}

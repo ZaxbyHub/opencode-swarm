@@ -231,7 +231,8 @@ per coverage shard (`flake-annotations-coverage-shard-N`) and
 `flake-annotations-integration` (all three jobs run a bounded retry, two
 retries / three attempts total, before treating a failure as real; the
 integration file holds its retry-passes only) —
-concatenates them, and runs `scripts/ci/detect-and-quarantine-flakes.sh`.
+concatenates them without repeated lines, and runs
+`scripts/ci/detect-and-quarantine-flakes.sh`.
 The script:
 
 1. Extracts candidate flaky/hard-failed test files from the annotations.

@@ -156,6 +156,8 @@ describe('integration retry-passes', () => {
 		);
 		const tests = stepNamed(jobs.integration, 'Integration tests');
 		expect(upload.if).toBe(`always() && ${tests.if}`);
+		// `integration` is a required check; this evidence is advisory.
+		expect(upload['continue-on-error']).toBe(true);
 		expect(upload.with).toEqual({
 			name: 'flake-annotations-integration',
 			path: FILE,

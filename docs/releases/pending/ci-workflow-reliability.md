@@ -14,7 +14,9 @@
 - The `unit` job relays the `detect-paths` and release values as job outputs, and `unit-passed` reads those. An empty value expects the full matrix. Only a release run may have no reports.
 - Every `quality` check runs unless the job is cancelled or the install failed. The job still fails when any check fails.
 - Unit annotation files and artifacts carry the operating system. The integration job uploads `flake-annotations-integration`, so a failed merge group can now also suggest an integration test for quarantine. `coverage-output.txt` keeps the last 64 KiB of every failed attempt.
-- A flake report with more than 20 signatures posts the first 20 and says how many it left out. Before, it posted none.
+- A flake report with more than 20 signatures posts 20 and says how many it left out. Before, it posted none. Signatures never or least recently reported come first, then retry-passes before hard failures, so a replay or a later run reaches the ones left out. This holds within the unchanged input size limits (64 KiB of suggestions, 512 KiB of annotations); a larger delivery still posts nothing. Repeated annotation lines are now removed before that limit applies.
+- The flake tracking comment names `quarantined-integration-tests.txt` for integration tests.
+- A failed upload of the integration annotations does not fail the `integration` job.
 - The unit loop prints each file name before each attempt.
 
 ## Not changed

@@ -17,10 +17,10 @@ const INSTALL_OUTCOME = 'steps.install.outcome';
 const steps = loadCiJobs().quality.steps;
 const installAt = steps.findIndex((step) => step.id === 'install');
 
-/** Every step after the install that is not self-hosted runner upkeep. */
+/** Every step after the install but the one that is runner upkeep. */
 const checks: WorkflowStep[] = steps
 	.slice(installAt + 1)
-	.filter((step) => !step.if?.includes("runner.environment == 'self-hosted'"));
+	.filter((step) => step.name !== 'Record node_modules lockfile hash');
 
 function runs(
 	step: WorkflowStep,
@@ -70,6 +70,13 @@ describe('quality runs every check', () => {
 			Object.hasOwn(step, 'continue-on-error'),
 		);
 		expect(softened).toEqual([]);
+		expect(Object.hasOwn(loadCiJobs().quality, 'continue-on-error')).toBe(
+			false,
+		);
+		const swallowed = checks.filter((step) =>
+			/\|\|\s*(?:true\b|:)|set \+e\b/.test(step.run ?? ''),
+		);
+		expect(swallowed.map((step) => step.name)).toEqual([]);
 	});
 
 	test('the setup steps still stop at the first failure', () => {

@@ -1684,6 +1684,8 @@ jobs:
           if-no-files-found: error
       - name: Upload integration flake annotations
         if: always() && github.event_name == 'merge_group' && needs.detect-release.outputs.is-release != 'true' && needs.detect-release.outputs.docs-only != 'true'
+        # Advisory evidence: a failed upload must not fail a required job.
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: flake-annotations-integration

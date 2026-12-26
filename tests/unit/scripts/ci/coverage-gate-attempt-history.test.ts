@@ -27,7 +27,7 @@ afterEach(() => {
 
 function runGate(
 	failures: number,
-	fillerBytes = 0,
+	{ fillerBytes = 0, noLcov = 0, prelude = '' } = {},
 ): StepRun & { output: string } {
 	const root = canonicalMkdtemp('coverage-history-');
 	roots.push(root);
@@ -49,6 +49,7 @@ function runGate(
 			'n=0; while read -r _; do n=$((n + 1)); done < "$RUNNER_TEMP/attempts"',
 			'echo "HEAD_OF_$n"; cat "$RUNNER_TEMP/filler"; echo; echo "END_OF_$n"',
 			`if [ "$n" -le ${failures} ]; then exit 7; fi`,
+			`if [ "$n" -le ${noLcov} ]; then exit 0; fi`,
 			'echo "TN:" > coverage/lcov.info',
 		].join('\n'),
 		{ mode: 0o755 },
@@ -59,7 +60,7 @@ function runGate(
 		'#!/usr/bin/env bash\nshift 3\nexec "$@"\n',
 		{ mode: 0o755 },
 	);
-	const run = runStepScript(GATE, {
+	const run = runStepScript(prelude + GATE, {
 		cwd,
 		scratch: root,
 		stubDir,
@@ -106,10 +107,31 @@ describe('coverage-output.txt keeps every attempt', () => {
 
 	test('a failed attempt is bounded and keeps its end, where the error is', () => {
 		const filler = 200_000;
-		const run = runGate(1, filler);
+		const run = runGate(1, { fillerBytes: filler });
 		expect(run.status).toBe(0);
 		expect(run.output).not.toContain('HEAD_OF_1');
 		expect(run.output).toContain('END_OF_1');
+		// The last attempt is kept whole, the failed one up to the limit.
+		expect(run.output).toContain('HEAD_OF_2');
+		expect(run.output.length).toBeGreaterThan(filler + LIMIT);
 		expect(run.output.length).toBeLessThan(filler + LIMIT + 1_000);
+	});
+
+	test('evidence that cannot be written does not change the result', () => {
+		const run = runGate(1, { prelude: 'tail() { return 1; }\n' });
+		expect(run.status).toBe(0);
+		expect(headers(run.output)).toEqual([
+			`### ${FILE} (failed attempt 1, exit 7)`,
+			`### ${FILE}`,
+		]);
+	});
+
+	test('an attempt that exits 0 without lcov.info is recorded as failed', () => {
+		const run = runGate(0, { noLcov: 1 });
+		expect(run.status).toBe(0);
+		expect(headers(run.output)).toEqual([
+			`### ${FILE} (failed attempt 1, exit 0)`,
+			`### ${FILE}`,
+		]);
 	});
 });

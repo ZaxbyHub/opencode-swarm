@@ -492,7 +492,7 @@ describe('ci.yml integration — coverage gate bounded retry (issue #1782 parity
 
 	test('flake-detection.yml concatenates the downloaded coverage/unit annotations end-to-end', () => {
 		expect(flakeDetectionYml).toContain(
-			'cat annotations/flake-annotations-*.txt 2>/dev/null > detection-out/flake-annotations.txt || true',
+			"awk '!seen[$0]++' annotations/flake-annotations-*.txt > detection-out/flake-annotations.txt 2>/dev/null || true",
 		);
 	});
 });
