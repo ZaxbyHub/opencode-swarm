@@ -7,6 +7,11 @@
   covers taking the lock (up to 5 seconds), reading the old history, replacing
   the file, and releasing the lock (up to 385 ms each). If the lock cannot be
   released, the record is kept and `/swarm diagnose` shows a warning.
+- **Saved test history is not replaced by mistake.** A write treated the history
+  as empty when its check for the file said "no". That check also says "no" when
+  it fails for another reason. The write could then replace the whole history
+  with only the new record. The write now reads the file directly and starts a
+  new history only when the file is really missing.
 - **Slow test-history writers.** Another writer can replace the lock of a writer
   that holds it for more than 60 seconds. The slow writer now normally leaves
   the new lock alone, and it no longer publishes the unfinished file of the

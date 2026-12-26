@@ -228,6 +228,10 @@ describe.skipIf(process.platform !== 'win32')('real Windows handles', () => {
 		release = holdOpen(history(), NO_SHARING);
 		fs.readFileSync = ((...args: Parameters<typeof realRead>) =>
 			attempt(() => realRead(...args))) as typeof realRead;
+		// The read must fail first. If it does not, the rename closes the handle
+		// and gives its own code, so the check below shows what happened.
+		atomicInternals.renameSync = (from, to) =>
+			attempt(() => realRename(from, to));
 		append('two');
 		expect(firstCode).toBe('EBUSY');
 		expect(names()).toEqual(['one', 'two']);

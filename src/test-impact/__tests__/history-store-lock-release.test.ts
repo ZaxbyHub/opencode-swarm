@@ -31,6 +31,7 @@ describe('history-store read, publish and lock release under Windows locks', () 
 	const realSleep = historyInternals.sleepSync;
 	const realLstat = fs.lstatSync;
 	const realRm = fs.rmSync;
+	const realExists = fs.existsSync;
 	const realRename = atomicInternals.renameSync;
 	const realUnlink = atomicInternals.unlinkSync;
 	const realPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
@@ -58,6 +59,7 @@ describe('history-store read, publish and lock release under Windows locks', () 
 	afterEach(() => {
 		fs.lstatSync = realLstat;
 		fs.rmSync = realRm;
+		fs.existsSync = realExists;
 		fs.readFileSync = realRead;
 		historyInternals.sleepSync = realSleep;
 		atomicInternals.renameSync = realRename;
@@ -322,6 +324,36 @@ describe('history-store read, publish and lock release under Windows locks', () 
 		batchAppendTestRuns([record('two')], tempDir);
 		expect(seen.attempts).toBe(2);
 		expect(getAllHistory(tempDir)).toHaveLength(2);
+	});
+
+	test.each([
+		['appendTestRun', () => append('two')],
+		[
+			'batchAppendTestRuns',
+			() => batchAppendTestRuns([record('two')], tempDir),
+		],
+	] as const)('%s keeps the old history when existsSync says that it is missing', (_name, write) => {
+		append('one');
+		const history = path.join(path.dirname(lock), 'test-history.jsonl');
+		// Previous code read nothing after a false existsSync. It returns false for
+		// every failed check, so the append published a history with one record.
+		fs.existsSync = (target) => target !== history && realExists(target);
+		write();
+		expect(getAllHistory(tempDir).map((r) => r.testName)).toEqual([
+			'one',
+			'two',
+		]);
+	});
+
+	test.each([
+		'ENOENT',
+		'ENOTDIR',
+	])('a history file that is missing (%s) is an empty history', (code) => {
+		const seen = historyRead('win32', code, Number.POSITIVE_INFINITY);
+		expect(getAllHistory(tempDir)).toEqual([]);
+		append('one');
+		expect(seen.attempts).toBe(2);
+		expect(waits).toEqual([]);
 	});
 
 	test.each([

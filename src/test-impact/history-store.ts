@@ -699,10 +699,6 @@ function readAllRecords(
 	historyPath: string,
 	readText: (historyPath: string) => string = readHistoryText,
 ): TestRunRecord[] {
-	if (!fs.existsSync(historyPath)) {
-		return [];
-	}
-
 	try {
 		const content = readText(historyPath);
 		const lines = content.split('\n');
@@ -726,6 +722,10 @@ function readAllRecords(
 
 		return records;
 	} catch (err) {
+		const code = (err as NodeJS.ErrnoException)?.code;
+		// Not existsSync: it also says "no" when the check itself fails, and an
+		// append would then replace the saved history with only the new record.
+		if (code === 'ENOENT' || code === 'ENOTDIR') return [];
 		throw new Error(
 			`Failed to read test history: ${err instanceof Error ? err.message : String(err)}`,
 		);
