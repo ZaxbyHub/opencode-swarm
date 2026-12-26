@@ -63,7 +63,8 @@ describe('worktree count bounds', () => {
 		}
 	});
 
-	// procfs files report size 0 and then return megabytes.
+	// Regression (FB-014): the old code trusted `stat.size`, then read with no
+	// limit. procfs files report size 0 and then return megabytes.
 	test('the read is capped even when the file reports size 0', () => {
 		for (const file of pointerFiles()) {
 			const content = fs.readFileSync(file, 'utf-8');
@@ -92,7 +93,8 @@ describe('worktree count bounds', () => {
 		expect(_internals.countWorktrees(deeper)).toBe(0);
 	});
 
-	test('the walk stops at a filesystem boundary, as git does', () => {
+	// Regression (FB-004): the old walk went on into the parent filesystem.
+	test('the walk stops at a filesystem boundary', () => {
 		const nested = path.join(main.dir, 'a', 'b');
 		fs.mkdirSync(nested, { recursive: true });
 		expect(_internals.countWorktrees(nested)).toBe(2);

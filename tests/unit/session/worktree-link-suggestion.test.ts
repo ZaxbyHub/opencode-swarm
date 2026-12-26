@@ -277,10 +277,11 @@ describe('worktree-link-suggestion', () => {
 			const local = path.join(dir, 'git-dir');
 			fs.mkdirSync(local);
 			fs.writeFileSync(path.join(local, 'commondir'), `${share}/repo/.git\n`);
-			// Every first fs call the counter can make on a resolved pointer target.
+			// Any of these could be a first fs call on a resolved pointer target.
 			const originals = {
 				existsSync: fs.existsSync,
 				statSync: fs.statSync,
+				readFileSync: fs.readFileSync,
 				openSync: fs.openSync,
 				readdirSync: fs.readdirSync,
 			};

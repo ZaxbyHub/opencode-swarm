@@ -2,12 +2,12 @@
 
 ## What changed
 
-- The search for the repository above the session folder now stops at a filesystem boundary, as `git` does by default.
+- The search for the repository above the session folder now stops at a filesystem boundary, which is `git`'s default on Linux and macOS.
 - A `.git` or `commondir` pointer file is now read up to 4096 bytes. Before, the limit used the reported file size, and some special files report size 0.
 
 ## Why
 
-These follow-ups to the in-process worktree count (#4301) restore one `git` default and make the size limit hold for every file.
+These follow-ups to the in-process worktree count (#4301) add a filesystem-boundary stop and make the size limit hold for every file.
 
 ## Migration
 

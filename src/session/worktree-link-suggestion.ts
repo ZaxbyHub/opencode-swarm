@@ -109,9 +109,9 @@ function isGitDir(dir: string): boolean {
  * Find the git dir that owns `directory`: the nearest ancestor's `.git` folder,
  * the target of its `.git` pointer file (linked worktree or submodule), or the
  * ancestor itself when it is a bare repo.
- * Starts from the real path and stops at a filesystem boundary, as git does.
- * Skips a `.git` folder without a `HEAD`. Throws when a pointer file is
- * malformed.
+ * Starts from the real path, as git does, and stops at a filesystem boundary,
+ * git's default on Linux and macOS. Skips a `.git` folder without a `HEAD`.
+ * Throws when a pointer file is malformed.
  */
 function findGitDir(directory: string): string | null {
 	let current = realpathWithoutAutomountHang(directory);
