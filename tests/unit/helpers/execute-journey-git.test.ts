@@ -7,11 +7,13 @@ import {
 	commitWorkingTree,
 	createJourneyProject,
 	hasStagedChanges,
+	spawnFailure,
 } from '../../helpers/execute-journey-driver';
 import { envWithoutGitRedirects } from '../../helpers/hermetic-git-env';
 import { createSafeTestDir } from '../../helpers/safe-test-dir';
 
 function git(directory: string, args: string[]): string {
+	const started = performance.now();
 	const result = spawnSync('git', ['-C', directory, ...args], {
 		env: envWithoutGitRedirects(),
 		stdio: ['ignore', 'pipe', 'pipe'],
@@ -21,7 +23,7 @@ function git(directory: string, args: string[]): string {
 		windowsHide: true,
 	});
 	if (result.status !== 0) {
-		throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
+		throw spawnFailure(`git ${args.join(' ')}`, result, started);
 	}
 	return result.stdout.trim();
 }
@@ -40,6 +42,7 @@ function runWithDecoyGitDir(body: string): { out: string; commits: string } {
 		);
 		const script = path.join(dir, 'child.ts');
 		writeFileSync(script, `import * as d from '${driver.href}';\n${body}\n`);
+		const started = performance.now();
 		const child = spawnSync(process.execPath, [script], {
 			cwd: dir,
 			env: { ...envWithoutGitRedirects(), GIT_DIR: path.join(dir, '.git') },
@@ -50,7 +53,7 @@ function runWithDecoyGitDir(body: string): { out: string; commits: string } {
 			windowsHide: true,
 		});
 		if (child.status !== 0) {
-			throw new Error(`child: status=${child.status} ${child.stderr}`);
+			throw spawnFailure('decoy child', child, started);
 		}
 		return {
 			out: child.stdout,

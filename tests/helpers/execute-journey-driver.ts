@@ -239,14 +239,14 @@ export interface JourneyProject {
 
 const GIT_TIMEOUT_MS = 10_000;
 
-function gitFailure(
-	args: string[],
+export function spawnFailure(
+	label: string,
 	result: ReturnType<typeof spawnSync>,
 	startedMs: number,
 ): Error {
 	const elapsed = Math.round(performance.now() - startedMs);
 	return new Error(
-		`git ${args.join(' ')} failed: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${elapsed}ms ${result.stderr || result.stdout || ''}`,
+		`${label} failed: status=${result.status} signal=${result.signal} error=${result.error?.message} elapsed=${elapsed}ms ${result.stderr || result.stdout || ''}`,
 	);
 }
 
@@ -268,7 +268,7 @@ export function hasStagedChanges(
 		windowsHide: true,
 	});
 	if (result.status !== 0 && result.status !== 1) {
-		throw gitFailure(args, result, started);
+		throw spawnFailure(`git ${args.join(' ')}`, result, started);
 	}
 	return result.status === 1;
 }
@@ -286,7 +286,9 @@ function git(directory: string, args: string[]): void {
 		maxBuffer: 256 * 1024,
 		windowsHide: true,
 	});
-	if (result.status !== 0) throw gitFailure(args, result, started);
+	if (result.status !== 0) {
+		throw spawnFailure(`git ${args.join(' ')}`, result, started);
+	}
 }
 
 function commitIfStaged(directory: string, message: string): void {
