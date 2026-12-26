@@ -123,7 +123,7 @@ describe('tool-names-fix adversarial attacks - dynamic assertions', () => {
 			expect(TOOL_NAME_SET.has('diff_summary')).toBe(true);
 		});
 
-		test('diff_summary should exist in TOOL_NAMES', () => {
+		test('TOOL_NAMES contains diff_summary (duplicate check)', () => {
 			expect(TOOL_NAMES).toContain('diff_summary');
 		});
 

@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { load } from 'js-yaml';
+import { buildSurfaceItems } from '../../../scripts/ci/repository-validation';
+import { checkInventory } from '../../../scripts/ci/windows-container/run-suite';
 import {
 	assertNativeWindowsHost,
 	assertNativeWindowsResult,
@@ -10,6 +13,69 @@ import {
 	verifyReceipts,
 	WINDOWS_CI_MAX_OUTPUT_BYTES,
 } from '../../../scripts/ci/windows-container/suite-receipts';
+
+test('checks freeze exact Git files per Bun command before execution', () => {
+	const items = buildSurfaceItems({
+		root: resolve(import.meta.dir, '../../..'),
+		surfaces: [
+			'security',
+			'memory-recall-regression',
+			'smoke',
+			'php-validation',
+		],
+	});
+	const tests = items.filter(
+		(item) => item.argv[0] === 'bun' && item.argv.includes('test'),
+	);
+	const [security, smoke, php] = tests;
+	const direct = tests
+		.slice(2)
+		.map((item) => item.file.replace('surface:php-validation/', ''));
+	const tracked = [
+		'tests/security/a.test.ts',
+		'tests/security/sub/b.test.ts',
+		'tests/smoke/c.test.ts',
+		...direct,
+	];
+	const calls: string[][] = [];
+	const lookup = checkInventory(items, (...args) => {
+		calls.push(args);
+		return `${tracked.join('\0')}\0`;
+	});
+	expect(calls).toEqual([
+		[
+			'ls-files',
+			'-z',
+			'--',
+			'tests/security/*.test.ts',
+			'tests/smoke/*.test.ts',
+			...direct,
+		],
+	]);
+	expect(lookup(security.file, security.argv)).toEqual(tracked.slice(0, 2));
+	expect(lookup(smoke.file, smoke.argv)).toEqual([tracked[2]]);
+	expect(lookup(php.file, php.argv)).toEqual([direct[0]]);
+	expect(() => lookup(security.file, smoke.argv)).toThrow(/target/);
+	expect(() => lookup('unknown', security.argv)).toThrow(/target/);
+	expect(calls).toHaveLength(1);
+	for (const bad of [
+		tracked.slice(2),
+		[...tracked, tracked[0]],
+		tracked.slice(0, -1),
+	]) {
+		expect(() => checkInventory(items, () => `${bad.join('\0')}\0`)).toThrow(
+			/inventory/,
+		);
+	}
+	expect(() => checkInventory(items, () => tracked.join('\0'))).toThrow(
+		/inventory/,
+	);
+	expect(() =>
+		checkInventory(items, () => {
+			throw new Error('Git failed');
+		}),
+	).toThrow('Git failed');
+});
 
 test('Windows CI shards cover every tracked test file exactly once regardless of discovery order', () => {
 	const files = ['src/c.test.ts', 'src/a.test.ts', 'src/b.test.ts'];

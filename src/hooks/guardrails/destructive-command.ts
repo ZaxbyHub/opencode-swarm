@@ -869,6 +869,68 @@ export function dcStripOneWrapper(cmd: string): string | null {
 				const payload = fishWords[1];
 				if (payload !== undefined && payload.trim() !== '') return payload;
 			}
+		} else if (shellBase === 'tcsh' || shellBase === 'csh') {
+			// tcsh/csh take the command string as the word after a `-c`
+			// cluster (`tcsh -c`, `csh -xc`); other shapes fall through.
+			const cshWords = shellSplitWords(shellHead[2]);
+			for (let i = 0; i < cshWords.length; i++) {
+				const tok = cshWords[i] ?? '';
+				if (/^-[A-Za-z]*c$/.test(tok) && i + 1 < cshWords.length) {
+					const payload = cshWords[i + 1];
+					if (payload !== undefined && payload.trim() !== '') return payload;
+				}
+			}
+		} else if (shellBase === 'script') {
+			// getopt-aware walk (util-linux script(1)): -c/--command takes the
+			// payload (glued or separate); -I/-O/-T take a file argument
+			// (glued or separate); --append is a flag; long options accept
+			// unambiguous abbreviations (--comm == --command).
+			const scriptWords = shellSplitWords(shellHead[2]);
+			for (let i = 0; i < scriptWords.length; i++) {
+				const tok = scriptWords[i] ?? '';
+				if (tok.startsWith('--')) {
+					const eq = tok.indexOf('=');
+					const name = eq >= 0 ? tok.slice(0, eq) : tok;
+					const inline = eq >= 0 ? tok.slice(eq + 1) : undefined;
+					if (
+						/^--c/.test(name) &&
+						/^--c/.test('--command') &&
+						name.length >= 3 &&
+						'--command'.startsWith(name)
+					) {
+						const payload = inline ?? scriptWords[i + 1];
+						if (payload !== undefined && payload.trim() !== '') return payload;
+						break;
+					}
+					// --input/--output require a separate argument;
+					// --timing's argument is optional and `=`-only.
+					if (
+						/^--(?:i|o)/.test(name) &&
+						['--input', '--output'].some((f) => f.startsWith(name)) &&
+						inline === undefined
+					) {
+						i++; // consume the option's argument
+					}
+					continue;
+				}
+				if (/^-[A-Za-z]/.test(tok)) {
+					const cluster = tok.slice(1);
+					for (let j = 0; j < cluster.length; j++) {
+						const ch = cluster[j] ?? '';
+						if (ch === 'c') {
+							const rest = cluster.slice(j + 1);
+							const payload = rest !== '' ? rest : scriptWords[i + 1];
+							if (payload !== undefined && payload.trim() !== '')
+								return payload;
+							break;
+						}
+						if (ch === 'I' || ch === 'O' || ch === 'T') {
+							if (j + 1 >= cluster.length) i++; // separate argument
+							break; // glued argument or consumed next word
+						}
+					}
+				}
+			}
 		}
 	}
 
@@ -5354,6 +5416,271 @@ function dcPrefixUnwrapClosure(
 	return { products, failure: null };
 }
 
+/**
+ * #4072/#4077/#4082 residual: verb spellings no segment arm can read.
+ * Returns a BLOCKED reason when a segment hides a destructive verb behind
+ * substitution output, a quoted cmd `if` body, brace/parameter expansion,
+ * a trap / process-substitution source payload, or a kept-quote link name.
+ * Every rule requires both the unread form AND a destructive verb/switch,
+ * so benign equivalents stay allowed.
+ */
+const DC_DESTRUCTIVE_VERBS = new Set([
+	'rm',
+	'rmdir',
+	'rd',
+	'del',
+	'mklink',
+	'ln',
+	'cp',
+]);
+
+/** True when `w` is a cmd.exe head: bare, path-qualified, or COMSPEC spelling. */
+function dcIsCmdHeadWord(w: string | undefined): boolean {
+	if (w === undefined) return false;
+	const leaf =
+		w
+			.replace(/^["']|["']$/g, '')
+			.split(/[\\/]/)
+			.pop() ?? '';
+	return (
+		/^(?:cmd(?:\.exe)?)$/i.test(leaf) ||
+		/^\$\{?comspec\}?$/i.test(w) ||
+		/^%comspec%$/i.test(w)
+	);
+}
+
+/** Index of the verb word after an optional cmd launcher head. */
+function dcVerbWordIndex(words: string[], rawHead?: string): number {
+	if (!dcIsCmdHeadWord(rawHead ?? words[0])) return 0;
+	let i = 1;
+	while (i < words.length && /^\/\S*/.test(words[i] ?? '')) i++;
+	return i;
+}
+
+function dcIsDestructiveVerbWord(word: string | undefined): boolean {
+	if (!word) return false;
+	const bare =
+		word
+			.replace(/^["']|["']$/g, '')
+			.split(/[\\/]/)
+			.pop() ?? '';
+	return DC_DESTRUCTIVE_VERBS.has(bare.toLowerCase());
+}
+
+/** True when `text` runs a destructive verb as its first word (after an optional cmd head). */
+function dcPayloadRunsDestructiveVerb(text: string): boolean {
+	const words = shellSplitWords(text.trim());
+	if (words.length === 0) return false;
+	return dcIsDestructiveVerbWord(words[dcVerbWordIndex(words)]);
+}
+
+function dcUnreadVerbSpelling(segment: string, depth = 0): string | null {
+	const s = segment.trim();
+	if (!s) return null;
+	if (depth > 8) {
+		return 'BLOCKED: `source` process-substitution nesting exceeds the inspection bound (unread verb spelling; #4082) — denying for safety';
+	}
+	const words = shellSplitWords(s);
+	// Substitution-fed verb: `$(printf rm) -rf ...` — the verb is the
+	// substitution's output, never a literal segment word.
+	if (
+		/^(?:\$\(|`)/.test(s) &&
+		// Dequote first: `printf 'r''m'` composes the verb `rm`. The verb set
+		// is the full destructive set — `rd` and `cp` included (#4305 review).
+		/\b(?:rm|rmdir|rd|del|mklink|ln|cp)\b/i.test(s.replace(/['"]/g, '')) &&
+		/(?:-rf|-r\b|-s\b|\.\.[/\\]|\/s\b|\/q\b|\/J\b)/i.test(s)
+	) {
+		return 'BLOCKED: command word is produced by a command substitution whose output may be a destructive verb (unread verb spelling; #4077) — denying for safety';
+	}
+	// Quoted cmd `if` body whose first word is a destructive verb. Only a
+	// real cmd launcher head (`cmd`, `cmd.exe`, `${COMSPEC}`) with a
+	// `-c`-bearing switch counts; a shell `echo ... if ...` is not one.
+	if (
+		dcIsCmdHeadWord(s.split(/\s+/)[0]) &&
+		words.slice(1).some((w) => /^[/\\]\S*c/i.test(w))
+	) {
+		const ifIdx = words.findIndex((w, i) => i > 1 && /^if$/i.test(w));
+		if (ifIdx >= 0) {
+			const rest = s.slice(s.indexOf(words[ifIdx] ?? ''));
+			// Any quoted string after `if` whose first word is destructive:
+			// the condition itself may be quoted (`if "a"=="b" "rd ..."`).
+			for (const m of rest.matchAll(/["']([^"']+)["']/g)) {
+				if (
+					dcPayloadRunsDestructiveVerb(m[1] ?? '') ||
+					dcIsDestructiveVerbWord(
+						m[1]?.trim().split(/\s+/)[0]?.replace(/\^/g, ''),
+					)
+				) {
+					return 'BLOCKED: quoted cmd.exe `if` body hides a destructive verb (unread verb spelling; #4082) — denying for safety';
+				}
+			}
+		}
+	}
+	// Brace / parameter-expansion verb: `m{k,}link`, `mk${x}link` — only a
+	// bare-name expansion in verb position, never a launcher variable
+	// (`${COMSPEC}`) or data text (`@{...}`).
+	const vi = dcVerbWordIndex(words, s.split(/\s+/)[0]);
+	const verb = words[vi] ?? '';
+	// Does `verb` expand (under some assignment / alternative) to a
+	// destructive verb name? Brace groups are enumerated over ALL
+	// alternatives; `${...}` groups match any value, so the literal
+	// segments must appear in order inside a destructive verb name,
+	// anchored at both ends (#4305 review: `m${x}link`, `m{,k}link`).
+	const expandsToDestructiveVerb = (word: string): boolean => {
+		const testExpansion = (candidate: string): boolean => {
+			const segments = candidate
+				.split(/\$\{[^}]*\}/)
+				.filter((seg) => seg.length > 0);
+			if (segments.length === 0) return false;
+			// An expansion at an end can supply the missing prefix or
+			// suffix (`${x}link` with x=mk, `mkl${x}` with x=ink), so
+			// anchor only the ends that are literal.
+			const startsWithExpansion = /^\$\{/.test(candidate);
+			const endsWithExpansion =
+				/\}\s*$/.test(candidate) && candidate.includes('${');
+			return [...DC_DESTRUCTIVE_VERBS].some((name) => {
+				let pos = 0;
+				for (let i = 0; i < segments.length; i++) {
+					const seg = segments[i]!.toLowerCase();
+					const idx = name.indexOf(seg, pos);
+					if (idx < 0) return false;
+					if (i === 0 && !startsWithExpansion && idx !== 0) return false;
+					if (
+						i === segments.length - 1 &&
+						!endsWithExpansion &&
+						idx + seg.length !== name.length
+					)
+						return false;
+					pos = idx + seg.length;
+				}
+				return true;
+			});
+		};
+		// Fail closed when the alternative product is too large to
+		// enumerate: any literal residue that is a substring of a
+		// destructive verb name blocks.
+		const groups = [...word.matchAll(/(?<!\$)\{([^}]*)\}/g)].map(
+			(m) => m[1].split(',').length,
+		);
+		const product = groups.reduce((acc, n) => acc * n, 1);
+		if (product > 32) {
+			const literal = word
+				.replace(/(?<!\$)\{[^}]*\}/g, '')
+				.replace(/\$\{[^}]*\}/g, '')
+				.toLowerCase();
+			return (
+				literal.length > 0 &&
+				[...DC_DESTRUCTIVE_VERBS].some((name) => name.includes(literal))
+			);
+		}
+		const expand = (w: string): string[] => {
+			const m = /(?<!\$)\{([^}]*)\}/.exec(w);
+			if (!m) return [w];
+			return m[1]
+				.split(',')
+				.flatMap((alt) =>
+					expand(w.slice(0, m.index) + alt + w.slice(m.index + m[0].length)),
+				);
+		};
+		return expand(word).some(testExpansion);
+	};
+	if (
+		/^(?:[A-Za-z][A-Za-z0-9_-]*)?(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*(?:(?:\{[^}]*\}|\$\{[^}]*\})[A-Za-z0-9_-]*)*$/.test(
+			verb,
+		) &&
+		expandsToDestructiveVerb(verb) &&
+		words
+			.slice(vi + 1)
+			.some(
+				(w) =>
+					/^\/(?:J|s|q)\b/i.test(w) ||
+					/^-rf$/i.test(w) ||
+					/^-r\b/i.test(w) ||
+					/^\.\.[/\\]/.test(w) ||
+					/^[A-Za-z]:[\\/]/.test(w),
+			)
+	) {
+		return 'BLOCKED: verb word uses brace or parameter expansion and the rest carries a destructive switch/target (unread verb spelling; #4072/#4082) — denying for safety';
+	}
+	// trap payload: `trap 'cmd //c mklink ...' EXIT` — verb in payload position.
+	// shellSplitWords composes adjacent quoted fragments, so
+	// `trap 'r''m -rf ../x' EXIT` yields the payload `rm -rf ../x`.
+	if (/^trap\s+/i.test(s)) {
+		const payload = shellSplitWords(s.replace(/^trap\s+/i, ''))[0];
+		if (
+			payload &&
+			(dcPayloadRunsDestructiveVerb(payload) ||
+				/\bif\b[^\n]*\b(?:rd|del|mklink|rmdir|rm)\b/i.test(payload) ||
+				// A separator later in the payload (including a literal
+				// newline): any sub-command's first word may be the
+				// destructive verb.
+				payload
+					.split(/[;&|\n\r]+/)
+					.slice(1)
+					.some((sub) => dcPayloadRunsDestructiveVerb(sub)))
+		) {
+			return 'BLOCKED: `trap` payload runs a destructive verb (unread verb spelling; #4082) — denying for safety';
+		}
+	}
+	// source/. with process substitution: `source <(echo "cmd //c mklink ...")`.
+	if (/^(?:source|\.)\s+<\s*\(/.test(s)) {
+		const body = /<\s*\(([\s\S]*)\)\s*$/.exec(s)?.[1] ?? '';
+		// The executed text is what `echo`/`printf` prints. Words are
+		// composed by shellSplitWords, so `echo 'r''m -rf ../x'` yields
+		// the payload `rm -rf ../x` and `printf '%s' 'payload'` yields
+		// the payload argument (not the format). A destructive-looking
+		// word that is only a printed argument (e.g.
+		// `echo "cmd //c echo mklink"`) is not the payload verb.
+		const bodyWords = shellSplitWords(body.trim());
+		const head = (bodyWords[0] ?? '').toLowerCase();
+		// Candidates for the executed text: for `printf`, both the full
+		// argument list (the format string itself can carry the payload,
+		// e.g. `printf 'rm -rf %s' '../x'`) and the payload arguments
+		// after a `%`-format.
+		const executedTexts: string[] = [];
+		if (head === 'echo' || head === 'printf') {
+			const args = bodyWords.slice(1).filter((w) => !/^-[ne]+$/.test(w));
+			if (head === 'echo') {
+				executedTexts.push(args.join(' '));
+			} else if ((args[0] ?? '').includes('%')) {
+				executedTexts.push(args.join(' '), args.slice(1).join(' '));
+			} else {
+				executedTexts.push(args[0] ?? '');
+			}
+		}
+		if (
+			(executedTexts.length > 0 &&
+				(executedTexts.some((text) => dcPayloadRunsDestructiveVerb(text)) ||
+					// A separator inside the body: every sub-command's
+					// first word may be the destructive verb.
+					body
+						.split(/[;&|\n\r]+/)
+						.slice(1)
+						.some((sub) => dcPayloadRunsDestructiveVerb(sub)))) ||
+			// Non-echo bodies: the body may run a destructive verb
+			// directly (`source <(rm -rf ../x)`), inside one wrapper
+			// layer (`source <(bash -c 'rm -rf ../x')`), or be a nested
+			// unread spelling — bounded by depth.
+			(executedTexts.length === 0 &&
+				(dcPayloadRunsDestructiveVerb(body) ||
+					bodyWords.slice(1).some((w) => dcPayloadRunsDestructiveVerb(w)) ||
+					dcUnreadVerbSpelling(body, depth + 1) !== null))
+		) {
+			return 'BLOCKED: `source` process-substitution payload runs a destructive verb (unread verb spelling; #4082) — denying for safety';
+		}
+	}
+	// Kept-quote link name with a space: `mklink /J "my link" sub` — the
+	// kept quote puts the link itself at the drive root, which no arm
+	// checks (#4082); block the unread spelling regardless of target.
+	if (
+		/^mklink(?:\s|\/|$)/i.test(verb.replace(/^["']/, '')) &&
+		/\bmklink\s+\/J['"\s]*['"][^'"]*\s[^'"]*['"]/i.test(s)
+	) {
+		return 'BLOCKED: `mklink` link name is a quoted multi-word name (unread verb spelling; #4072) — denying for safety';
+	}
+	return null;
+}
+
 export function dcCollectSegmentOccurrences(
 	command: string,
 	cwd: string,
@@ -5393,6 +5720,30 @@ export function dcCollectSegmentOccurrences(
 		},
 	});
 	if (boundedUnwrap.depthExceeded) return fail('command', boundedUnwrap);
+	// #4072/#4077/#4082 residual: unread verb spellings fail closed here so
+	// the gate and explain (both consumers of this collector) agree.
+	// Scan the whole command too: dcSplitSegments splits inside
+	// `source <(...; ...)` bodies, hiding separator-hidden payloads.
+	{
+		const unread = dcUnreadVerbSpelling(raw ?? command);
+		if (unread !== null) {
+			return fail('segment', { shCWithdrawal: false }, unread);
+		}
+	}
+	for (const seg of dcSplitSegments(raw ?? command)) {
+		const unread = dcUnreadVerbSpelling(seg);
+		if (unread !== null) {
+			return fail('segment', { shCWithdrawal: false }, unread);
+		}
+	}
+	// Unwrapped products too: a nested `bash -c '...'` hides the same
+	// unread spellings one wrapper deep.
+	for (const seg of dcSplitSegments(boundedUnwrap.command)) {
+		const unread = dcUnreadVerbSpelling(seg);
+		if (unread !== null) {
+			return fail('segment', { shCWithdrawal: false }, unread);
+		}
+	}
 	const outerSegments = dcSplitSegments(normalizedNeutralizedCommand);
 	const candidateSegments = outerSegments;
 
@@ -5405,6 +5756,16 @@ export function dcCollectSegmentOccurrences(
 	);
 	for (const bounded of perSegmentBounded) {
 		if (bounded.depthExceeded) return fail('segment', bounded);
+	}
+	// Per-segment unwrap products too: a wrapper in a non-first segment
+	// (`echo hi; bash -c '...'`) is only unwrapped here.
+	for (const bounded of perSegmentBounded) {
+		for (const seg of dcSplitSegments(bounded.command)) {
+			const unread = dcUnreadVerbSpelling(seg);
+			if (unread !== null) {
+				return fail('segment', { shCWithdrawal: false }, unread);
+			}
+		}
 	}
 	const perSegmentUnwrapped = perSegmentBounded.map((b) => b.command);
 	const seen = new Set<string>();
