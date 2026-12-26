@@ -183,11 +183,11 @@ export async function handleLinkCommand(
 	};
 	// Ordering is deliberate: migrate BEFORE writing the pointer. If
 	// writeLinkPointer fails the worktree stays unlinked while the local family
-	// is already in the shared store — re-running `/swarm link` re-merges (no-ops
-	// for already-present ids, but the counters of the source are added again)
-	// and writes the pointer. The reverse order (pointer first) would, on a migration
-	// failure, leave the worktree linked to a shared store missing local family
-	// data, which is worse.
+	// is already in the shared store — re-running `/swarm link` re-merges and
+	// writes the pointer. That is a no-op for already-present ids, but it adds the
+	// counter file, and the counts and confidence of near-duplicate entries, again.
+	// The reverse order (pointer first) would, on a migration failure, leave the
+	// worktree linked to a shared store missing local family data, which is worse.
 	try {
 		await writeLinkPointer(directory, pointer);
 	} catch (error) {

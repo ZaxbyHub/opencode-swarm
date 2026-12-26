@@ -2692,7 +2692,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/hooks/knowledge-events.ts'],
 		writerCitations: [
-			'src/hooks/knowledge-events.ts:376 appendKnowledgeEvent / :396 appendKnowledgeEventsBatch — ONE lock + ONE trim pass (:406-438); :490 appendHiveKnowledgeEvent (FIFO 5000, no baseline folding)',
+			'src/hooks/knowledge-events.ts:376 appendKnowledgeEvent / :396 appendKnowledgeEventsBatch — ONE lock + ONE trim pass (:406-439); :490 appendHiveKnowledgeEvent (FIFO 5000, no baseline folding)',
 		],
 		readerCitations: [
 			'src/hooks/knowledge-events.ts:564 readKnowledgeEvents — full-file with optional cap, skips corrupt lines',
@@ -2706,7 +2706,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			scope: 'global',
 			citation: 'src/hooks/knowledge-events.ts:58,406-439,863-875',
 		},
-		readBound: { pattern: 'full-file', bound: '≤5000 lines by FIFO + baseline folding', sync: true, citation: 'src/hooks/knowledge-events.ts:57' },
+		readBound: { pattern: 'full-file', bound: '≤5000 lines by FIFO + baseline folding', sync: true, citation: 'src/hooks/knowledge-events.ts:58' },
 		lockModel: 'directory proper-lockfile retries 200 (batch) / stale 5000 (hive)',
 		crashBehavior: 'trim best-effort after durable append; fail-open hot paths',
 		closePolicy: 'untouched (bounded diagnostic stream)',
@@ -2718,7 +2718,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		legacyCompatibility: 'legacy application records folded into recompute (:983-1011)',
 		healthSignal: 'baseline fold counters',
 		owner: 'this-gate',
-		disposition: { kind: 'not-a-defect', proof: 'Global 5000-entry FIFO with counter-baseline folding; post-#2031 diagnostic-only (no correctness consumer) — src/hooks/knowledge-events.ts:57,406-438.' },
+		disposition: { kind: 'not-a-defect', proof: 'Global 5000-entry FIFO with counter-baseline folding; post-#2031 diagnostic-only (no correctness consumer) — src/hooks/knowledge-events.ts:58,406-439.' },
 	},
 	{
 		id: 'knowledge-application-legacy',
