@@ -1,5 +1,32 @@
 # Changelog
 
+## [7.208.6](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.5...v7.208.6) (2026-12-26)
+
+
+### Bug Fixes
+
+* **ci:** close the review findings on release runs, downloads and mac evidence ([27bef5b](https://github.com/ZaxbyHub/opencode-swarm/commit/27bef5b7c535215142de09baa8042ab6986f1ea9))
+* **ci:** verify windows docker readiness before every build ([555994f](https://github.com/ZaxbyHub/opencode-swarm/commit/555994f38853cb0d2b437680eb8f30ae9160f5ba))
+* **context:** preserve concurrent updates during skills refresh ([1b75d94](https://github.com/ZaxbyHub/opencode-swarm/commit/1b75d947f866e0ae8621b57de2e29ba5a8af2b03))
+* **context:** preserve read-only and empty context files ([4ae45d7](https://github.com/ZaxbyHub/opencode-swarm/commit/4ae45d776939ed0d1fd6f633cfcb4678b5130ee0))
+* **db:** stop silent write loss after database files are deleted ([c82657a](https://github.com/ZaxbyHub/opencode-swarm/commit/c82657a62a3f274698ea03118700d199ea02f76d))
+* **db:** stop silent write loss after database files are deleted ([dc58711](https://github.com/ZaxbyHub/opencode-swarm/commit/dc58711242135c3d42555ac527473a41683ac35a))
+* **guardrails:** --timing takes no separate argument ([dd711c8](https://github.com/ZaxbyHub/opencode-swarm/commit/dd711c832620807776fc9ef1ce5b05ec955c61c8))
+* **guardrails:** block residual unread-verb spellings ([be44d86](https://github.com/ZaxbyHub/opencode-swarm/commit/be44d86eb9dad16e9a3f66439db59687f72c803d))
+* **guardrails:** block residual unread-verb spellings ([#4072](https://github.com/ZaxbyHub/opencode-swarm/issues/4072) [#4077](https://github.com/ZaxbyHub/opencode-swarm/issues/4077) [#4082](https://github.com/ZaxbyHub/opencode-swarm/issues/4082)) ([1c69140](https://github.com/ZaxbyHub/opencode-swarm/commit/1c69140ace40e5e5d25ccdcc5f0c0aa54c77ff0e))
+* **guardrails:** close pr-review bypasses in unread-verb scan ([170b35a](https://github.com/ZaxbyHub/opencode-swarm/commit/170b35ac223cfb5102981953fa5feb51ca9aa3bd))
+* **guardrails:** close unread-verb bypasses found in PR [#4305](https://github.com/ZaxbyHub/opencode-swarm/issues/4305) review ([3bccace](https://github.com/ZaxbyHub/opencode-swarm/commit/3bccace67e540b52c6c7059caea831c036b44736))
+* **guardrails:** scan per-segment unwrap products ([fb52e29](https://github.com/ZaxbyHub/opencode-swarm/commit/fb52e29c874058364fd7801c651c9c97191b8ae8))
+* **guardrails:** scan unwrapped products and harden residual rules ([3ffb4d5](https://github.com/ZaxbyHub/opencode-swarm/commit/3ffb4d5fcacf82a7a547e0fa99be7fdd040b474c))
+* **release:** close review findings on fragment round-trip ([448e3fa](https://github.com/ZaxbyHub/opencode-swarm/commit/448e3fa575225e34e76fa7c4316601c4062e6d16)), refs [#4278](https://github.com/ZaxbyHub/opencode-swarm/issues/4278)
+* **release:** match every published form of a release fragment ([78eb956](https://github.com/ZaxbyHub/opencode-swarm/commit/78eb956bf8cef9bb8ca6229d15082b2f0a6cb7c4))
+* **release:** match every published form of a release fragment ([d088faa](https://github.com/ZaxbyHub/opencode-swarm/commit/d088faaf19bee6fbf79026a61bb77ba8757a4df1)), refs [#4278](https://github.com/ZaxbyHub/opencode-swarm/issues/4278)
+* **session:** compare network shares without letter case ([8ab0d37](https://github.com/ZaxbyHub/opencode-swarm/commit/8ab0d3776892151efc812b63f97c216bdb8c5de6))
+* **session:** count a nested bare repo as its own repo ([c63f554](https://github.com/ZaxbyHub/opencode-swarm/commit/c63f554858b1f6c96b9e58bbf87abc4808e255aa))
+* **session:** count worktrees without starting git at session start ([500bae4](https://github.com/ZaxbyHub/opencode-swarm/commit/500bae4eaac7a97ec157c79e14ab9e6a6fb45961))
+* **session:** count worktrees without starting git at session start ([accbef4](https://github.com/ZaxbyHub/opencode-swarm/commit/accbef418694416065d785f8b30e38203adc43fa)), refs [#4223](https://github.com/ZaxbyHub/opencode-swarm/issues/4223)
+* **session:** do not follow a git pointer to another network share ([782b5e6](https://github.com/ZaxbyHub/opencode-swarm/commit/782b5e6fc8e875ee4412c8cc57e16e77e1204055))
+
 ## [7.208.5](https://github.com/ZaxbyHub/opencode-swarm/compare/v7.208.4...v7.208.5) (2026-12-25)
 
 
