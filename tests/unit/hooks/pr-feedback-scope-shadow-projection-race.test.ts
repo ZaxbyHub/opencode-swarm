@@ -115,7 +115,11 @@ describe('PR_FEEDBACK reservation vs a concurrent shadow repair (#2973)', () => 
 		};
 		const winnerPublishing = deferred();
 		const loser = winnerPublishing.promise.then(() => runTask('loser'));
-		loser.catch(() => {});
+		// An early failure of the loser must not leave the winner waiting forever.
+		const loserSettled = loser.then(
+			() => {},
+			() => {},
+		);
 		let winnerPublished = false;
 		let loserReplacements = 0;
 		_test_exports.rename = async (from, to) => {
@@ -128,6 +132,7 @@ describe('PR_FEEDBACK reservation vs a concurrent shadow repair (#2973)', () => 
 				await Promise.race([
 					loserFinishedReading.promise,
 					loserWantsToReplace.promise,
+					loserSettled,
 				]);
 				await fsp.rename(from, to);
 				loserMayReplace.resolve();
@@ -184,6 +189,10 @@ describe('PR_FEEDBACK reservation vs a concurrent shadow repair (#2973)', () => 
 			errorLog.mockRestore();
 		}
 
+		// Still stale here, so it is the read below that repairs the file.
+		expect(await fsp.readFile(shadowPath, 'utf8')).not.toContain(
+			'consumedByCallId',
+		);
 		_test_exports.resetTrackedStateCache();
 		const declaration = await resolvePrFeedbackScopeDeclaration(
 			tempDir,

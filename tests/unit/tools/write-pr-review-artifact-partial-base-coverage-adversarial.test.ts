@@ -36,7 +36,7 @@ const originalResolveIsWorkingTreeClean =
 	_test_exports.resolveIsWorkingTreeClean;
 const originalResolveIsWorkingTreeCleanAsync =
 	_test_exports.resolveIsWorkingTreeCleanAsync;
-const originalBeforeAtomicRename = _test_exports.beforeAtomicRename;
+const originalRename = _test_exports.rename;
 const originalAtomicWrite = artifactInternals.atomicWrite;
 const originalAssertBoundary = artifactInternals.assertBoundary;
 
@@ -53,7 +53,6 @@ beforeEach(() => {
 	});
 	_test_exports.resolveIsWorkingTreeClean = () => true;
 	_test_exports.resolveIsWorkingTreeCleanAsync = async () => true;
-	_test_exports.beforeAtomicRename = originalBeforeAtomicRename;
 	artifactInternals.atomicWrite = originalAtomicWrite;
 	artifactInternals.assertBoundary = originalAssertBoundary;
 });
@@ -68,7 +67,7 @@ afterEach(async () => {
 	_test_exports.resolveIsWorkingTreeClean = originalResolveIsWorkingTreeClean;
 	_test_exports.resolveIsWorkingTreeCleanAsync =
 		originalResolveIsWorkingTreeCleanAsync;
-	_test_exports.beforeAtomicRename = originalBeforeAtomicRename;
+	_test_exports.rename = originalRename;
 	artifactInternals.atomicWrite = originalAtomicWrite;
 	artifactInternals.assertBoundary = originalAssertBoundary;
 	await fs.rm(directory, { recursive: true, force: true });
@@ -409,13 +408,13 @@ describe('write_pr_review_artifact partial base coverage adversarial cases (#235
 		const { missingDimension, records } = await establishFivePlusOne();
 		// Seed the consumed legacy retry first (#3312 AC10): it writes atomically too.
 		await consumeLegacyContractRetry(missingDimension);
-		// The disclosure is the first atomic write. The state commit then fails.
+		// The earlier shadow repair and run ID reservation must still succeed.
+		const fault = 'injected gate state failure';
 		let allowCommits: (() => void) | undefined;
-		_test_exports.beforeAtomicRename = async () => {
-			allowCommits ??= failPrWorkflowStateCommits(
-				directory,
-				'injected gate state failure',
-			);
+		_test_exports.rename = async (from, to) => {
+			await originalRename(from, to);
+			if (path.basename(to) !== 'coverage-disclosure.json') return;
+			allowCommits ??= failPrWorkflowStateCommits(directory, fault);
 		};
 		const result = JSON.parse(
 			await executeWritePrReviewArtifact(
@@ -432,7 +431,8 @@ describe('write_pr_review_artifact partial base coverage adversarial cases (#235
 			),
 		) as { success: boolean; message: string };
 		expect(result.success).toBe(false);
-		expect(result.message).toContain('injected gate state failure');
+		expect(result.message).toContain(fault);
+		expect(allowCommits).toBeDefined();
 		allowCommits?.();
 		const state = await readPrWorkflowGateState(
 			directory,

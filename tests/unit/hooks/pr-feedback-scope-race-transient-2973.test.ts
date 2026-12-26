@@ -25,9 +25,11 @@ import {
 // 2026-09-12 passed-on-retry flake (CI run 34670762927, macos-latest
 // unit-shard 1) failed the race test with "Expected length: 1 / Received
 // length: 0" — BOTH racing Task calls rejected. The recovered attempt-1
-// stderr lives in that run's repository-validation artifact. The same
-// signature was later traced to a product defect: a winner that failed after it
-// consumed the declaration (pr-feedback-scope-shadow-projection-race.test.ts).
+// stderr lives in that run's repository-validation artifact. A product defect
+// that gives the same signature was later found and reproduced: a winner that
+// failed after it consumed the declaration
+// (pr-feedback-scope-shadow-projection-race.test.ts). Its link to this CI run is
+// inferred, not proven.
 // This spec pins the semantics of a real pre-consumption transient:
 //   - a pre-consumption transient rejecting both racing calls leaves the
 //     declaration UNCONSUMED (non-destructive) — the next attempt races a
