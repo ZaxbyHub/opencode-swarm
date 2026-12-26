@@ -48,3 +48,15 @@ describe('proper-lockfile is only used through safe-lockfile', () => {
 		expect(LOADS_LIBRARY.test(source)).toBe(false);
 	});
 });
+
+test('a pull request that changes the lock module runs on all platforms', () => {
+	const workflow = readFileSync(
+		path.join(SRC, '../.github/workflows/ci.yml'),
+		'utf-8',
+	);
+	const filters = [...workflow.matchAll(/grep -E '(\^\(src\/[^']+)'/g)];
+	expect(filters).toHaveLength(1);
+	const platformPaths = new RegExp(filters[0][1]);
+	expect('src/utils/safe-lockfile.ts').toMatch(platformPaths);
+	expect('src/utils/logger.ts').not.toMatch(platformPaths);
+});
