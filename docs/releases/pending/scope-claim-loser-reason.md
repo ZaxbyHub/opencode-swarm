@@ -5,7 +5,8 @@ that lost could be refused with `SCOPE_NOT_DECLARED` instead of
 `SCOPE_BINDING_ALREADY_CLAIMED`. Only one child ever owned the scope. The
 delegation gate reads `SCOPE_NOT_DECLARED` as "this is not a coder task", so it
 stayed silent and kept the parent link of the losing child. With the correct
-reason it reports the conflict and removes that link.
+reason the claim is refused and that link is removed. The refusal is logged only
+when `OPENCODE_SWARM_DEBUG=1`.
 
 A dispatch that overlapped a scope replacement in another process could also see
 no declaration, and then use the plan or `FILE:` scope instead of the new one.
@@ -13,7 +14,16 @@ no declaration, and then use the plan or `FILE:` scope instead of the new one.
 Both had one cause: a scan of the bindings that was older than the record of
 retired bindings. Such a scan is now repeated once. If the second scan is
 overtaken too, the retired binding is still not used, but the new one is not
-found either. In that case a dispatch can still see no declaration.
+found either.
 
-A child that claims after the winner's binding has already been retired or has
-expired still gets `SCOPE_NOT_DECLARED`.
+Known limits:
+
+- A dispatch that lands after a replacement commits but before it finishes
+  admission is refused as `SCOPE_BINDING_EXPIRED`. Retry it. If the replacing
+  process stops in that window, declare the scope again.
+- The one repeat is shared by the whole store, so an unrelated retirement can
+  use it up. One relevant claim or replacement during the second scan then has
+  the old result: a dispatch sees no declaration, or a losing claimer gets
+  `SCOPE_NOT_DECLARED` and keeps its parent link.
+- A child that claims after the winner's binding has already been retired or has
+  expired still gets `SCOPE_NOT_DECLARED`.

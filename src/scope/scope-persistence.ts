@@ -1482,7 +1482,8 @@ function ensureScopeBindingAuthorityImported(
  * True when the ledger retired one of these rows and that row is gone: the
  * scan is older than the ledger, and may also miss a successor that the same
  * commit inserted. A denied row that still exists is not a torn read. Inside a
- * transaction a scanned row always still exists, so this never holds there.
+ * transaction no other commit can intervene: such callers pass `mayRescan`
+ * false, so no row is looked up under the write lock.
  */
 function scanPredatesDenyLedger(
 	directory: string,
@@ -3036,9 +3037,11 @@ export async function claimScopeBindingForChildDurably(input: {
 		let retired: ScopeBinding | null = null;
 		let alreadyClaimed: ScopeBinding | null = null;
 		withCoordinationTransaction(input.directory, () => {
-			const currentSet = readAllAuthoritativeScopeBindings(input.directory, {
-				enforceLiveCapacity: false,
-			});
+			const currentSet = readAllAuthoritativeScopeBindings(
+				input.directory,
+				{ enforceLiveCapacity: false },
+				false,
+			);
 			if (!currentSet.ok) {
 				throw new ScopeCoordinationAbort(currentSet);
 			}
@@ -3253,10 +3256,11 @@ export async function replaceExistingScopeDeclaration(input: {
 			// D2b (v3): re-read the authoritative set INSIDE the transaction so a
 			// child claimed between the pre-transaction read and this commit
 			// cannot escape retirement.
-			const inTx = readAllAuthoritativeScopeBindings(input.directory, {
-				enforceLiveCapacity: false,
-				maintenanceScan: true,
-			});
+			const inTx = readAllAuthoritativeScopeBindings(
+				input.directory,
+				{ enforceLiveCapacity: false, maintenanceScan: true },
+				false,
+			);
 			if (!inTx.ok) throw new ScopeCoordinationAbort(inTx);
 			const chain = inTx.value.filter(
 				(candidate) =>

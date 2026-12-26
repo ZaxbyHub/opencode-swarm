@@ -1797,14 +1797,14 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 		canonicalRoot: 'project-swarm',
 		writerModules: ['src/scope/scope-persistence.ts'],
 		writerCitations: [
-		'src/scope/scope-persistence.ts:1896 writeScopeToDisk (v1 projection) / :1972 writeScopeBindingToDisk (v2) / :2933 claimScopeBindingForChildDurably / :3206 replaceExistingScopeDeclaration / :2481 tombstoneScopeBinding / :2579 refreshScopeBindingLease / :2811 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2606 refreshScopeBindingLeaseAgainst) / :1027 transitionScopeBindingState / :1150 importScopeBindingStateRows',
+		'src/scope/scope-persistence.ts:1897 writeScopeToDisk (v1 projection) / :1973 writeScopeBindingToDisk (v2) / :2934 claimScopeBindingForChildDurably / :3209 replaceExistingScopeDeclaration / :2482 tombstoneScopeBinding / :2580 refreshScopeBindingLease / :2812 renewClaimedScopeBindingForDelegation (maintenance lease re-arm through :2607 refreshScopeBindingLeaseAgainst) / :1027 transitionScopeBindingState / :1150 importScopeBindingStateRows',
 	],
 	readerCitations: [
-		'src/scope/scope-persistence.ts:4358 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
-		'src/scope/scope-persistence.ts:1510 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
+		'src/scope/scope-persistence.ts:4362 readScopeFromDisk — bounded 2 MiB O_NOFOLLOW v1 compatibility, sync',
+		'src/scope/scope-persistence.ts:1511 readAllAuthoritativeScopeBindings — bounded indexed SQLite scan, sync',
 		],
 		schemaVersion:
-			'v1 projection + v2 exact-generation bindings (v1 never authorizes: src/scope/scope-persistence.ts:2129-2130 readScopeBindingFromDisk)',
+			'v1 projection + v2 exact-generation bindings (v1 never authorizes: src/scope/scope-persistence.ts:2130-2131 readScopeBindingFromDisk)',
 		stateClass: 'authoritative',
 		privacyClass: 'metadata',
 		directFileExemption: {
@@ -1816,7 +1816,7 @@ export const RETENTION_REGISTRY: readonly RetentionRow[] = [
 			scope: 'global',
 			citation: 'src/scope/scope-persistence.ts:110-115',
 		},
-		readBound: { pattern: 'directory-scan', bound: '≤10k files scanned, ≤2 MiB per scope read', sync: true, citation: 'src/scope/scope-persistence.ts:113,3501-3503' },
+		readBound: { pattern: 'directory-scan', bound: '≤10k files scanned, ≤2 MiB per scope read', sync: true, citation: 'src/scope/scope-persistence.ts:113,3505-3507' },
 		lockModel: 'proper-lockfile per binding with generation-lock sidecars (:546,:786-787); bounded sync retry (:1797-1799)',
 		crashBehavior: 'atomic writes; v1 write silent-no-op, v2 returns typed failures with rollback (:948-959)',
 		closePolicy: 'cleaned-only — clearAllScopes rmSync, NOT archived ("scope files are ephemeral state", src/commands/close/clean-stage.ts:358-362)',
