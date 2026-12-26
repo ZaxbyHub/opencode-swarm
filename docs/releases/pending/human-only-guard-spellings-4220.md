@@ -18,8 +18,8 @@ These agent commands are now refused, although some of them do no harm:
 
 - `opencode-swarm run` with a subcommand that is not plain text, and `xargs` in front of it without a literal subcommand.
 - `opencode-swarm run "$NAME"` when the command gives `NAME` several values and a condition, a loop, a pipe or a function can select one of them. Values that cannot be a part of a human-only name do not count. The guard reads quoted text too, so `echo "wait for NAME"` counts as a loop that sets `NAME`.
-- `opencode-swarm run $NAME` when the script of a nested shell in the same command also sets `NAME`, and the value outside that script is missing, comes only after the call, or can be a part of a human-only name: `bash -c 'x=status'; opencode-swarm run $x`, `action=config; bash -c 'action=build; ...'; opencode-swarm run $action`.
-- A command that holds the word `opencode` or `swarm` (the path of this repository is enough) and whose variables or nested commands (`bash -c` in `env` in `sudo`) add very much text. Nested text counts once for each level, and a redirection or a line split with a backslash makes the guard read it again. The limit depends on the form. A simple command without nesting can have about 150,000 characters of values. With a redirection and a split line it is about 25,000, and inside a group, a subshell, a function, `if`, `time` or a substitution about 7,000. Three or four nested commands with all of these can reach it at about 2,000 and 1,400 characters. Deeper nesting has a lower limit. A command with an escaped backtick (``\` ``) is read a second time, so its limits are a half to a third of these. Shorten the values or split the command.
+- `opencode-swarm run $NAME` when the script of a nested shell, or other quoted text after `-c`, in the same command also sets `NAME`, and the value outside that script is missing, comes only after the call, or can be a part of a human-only name: `bash -c 'x=status'; opencode-swarm run $x`, `action=config; bash -c 'action=build; ...'; opencode-swarm run $action`.
+- A command that holds the word `opencode` or `swarm` (the path of this repository is enough) and whose variables or nested commands (`bash -c` in `env` in `sudo`) add very much text. Nested text counts once for each level, and a redirection or a line split with a backslash makes the guard read it again. The limit depends on the form. A simple command without nesting can have about 150,000 characters of values. With a redirection and a split line it is about 25,000, inside a group, a subshell, a function, `time` or a substitution about 6,500, and in an `if` condition about 3,500. Three or four nested commands with all of these can reach it at about 2,000 and 1,400 characters. Deeper nesting has a lower limit. On a host that runs its commands with `cmd.exe`, the limits can go down to a third of these. A command with an escaped backtick (``\` ``) is read a second time, which can lower its limit to a quarter. Shorten the values or split the command.
 - Setting or removing `SWARM_ALLOW_HUMAN_ONLY_CLI`, `SWARM_AGENT_SHELL` or `OPENCODE_SESSION_ID`, also as the name in a `for` loop or a `read`, and also as a line of a here-document that only writes a file or a message.
 - `env -i` or `exec -c` in front of the CLI, and more than four `env -S` inside each other.
 - `unset`, `read` or `declare` with a brace list of more than 256 names, such as `unset {a..z}{a..z}`. Number ranges such as `v{1..300}` do not count.
@@ -45,7 +45,7 @@ These agent commands are now refused, although some of them do no harm:
 
 ## What the guard still does not read
 
-The guard reads one command as text. It does not run it. These spellings are still allowed.
+The guard reads one command as text. It does not run it. It still allows these spellings. Another check, such as the one on shell writes, can refuse some of them.
 
 For human-only commands:
 
@@ -61,6 +61,12 @@ For human-only commands:
 - Aliases or functions that separate the CLI from its subcommand, and renamed CLI binaries.
 - A subcommand that is not plain text, when `env` in front of the CLI sets a value with a no-break space, or when the command starts with a brace list that holds an item of more than 200 characters.
 - A call in `$(...)` or backticks behind `echo` or a similar command, on a line after a comment that holds an apostrophe (`# it's`).
+- A call in the escaped double quotes of a shell inside `cmd /c`: `cmd /c "bash -c \"opencode-swarm run reset\""`.
+- A nested shell that is the first command of a group in parentheses with more commands behind it: `(bash -c "opencode-swarm run reset"; echo a)`.
+- A call that is the first command in `<(...)` or `>(...)`, with a separator or a pipe behind it: `cat <(opencode-swarm run reset | tail)`.
+- The second of two calls with the same text, when the variable gets a human-only value between them: `X=status; opencode-swarm run $X; X=reset; opencode-swarm run $X`.
+- A call in `$(...)` behind `echo`, or in `<(...)`, whose variable gets another value later: `x=reset; echo $(opencode-swarm run $x); x=build`.
+- Text that is piped or passed with `<<<` to a shell: `echo 'opencode-swarm run reset' | bash`.
 - A call between escaped backticks in the script of another shell: ``bash -c "echo \`opencode-swarm run reset\`"``.
 - A call with a process substitution or a here-document of its own, inside another process substitution: `cat < <(bunx opencode-swarm run < <(true;true) reset)`.
 - A subcommand that is not plain text, after `yarn workspace opencode-swarm run`, in `env -S'...'` without a blank after `-S`, in `pnpm dlx -c '...'`, or after a runner option that the guard does not know when another word stands between the CLI name and `run`.
