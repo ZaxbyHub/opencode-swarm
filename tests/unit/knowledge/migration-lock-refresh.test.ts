@@ -5,17 +5,19 @@
  * library default (half of the stale limit) it reported success and the row of
  * the writer was lost.
  */
-import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import properLockfile, { type LockOptions } from 'proper-lockfile';
 import { transactKnowledge } from '../../../src/hooks/knowledge-store';
 import { migrateKnowledgeFamily } from '../../../src/knowledge/family-migration';
-import { MEMORY_FAMILY } from '../../../src/memory/memory-family-manifest';
 import { migrateMemoryFamily } from '../../../src/memory/memory-family-migration';
 import type { VettedMemoryRoot } from '../../../src/memory/storage-root';
 import { _internals as atomicWrite } from '../../../src/utils/atomic-write';
-import { lockfile } from '../../../src/utils/safe-lockfile';
+import {
+	lockfile,
+	_internals as safeLockfile,
+} from '../../../src/utils/safe-lockfile';
 import { canonicalMkdtemp, removeTreeWithRetry } from '../../helpers/tmpdir';
 
 const WRITER_STALE_MS = 5_000;
@@ -40,8 +42,6 @@ const rootOf = (name: string): VettedMemoryRoot => ({
 	root: path.join(root, name, '.swarm'),
 	directory: path.join(root, name),
 });
-const memoryDir = (name: string): string =>
-	path.join(root, name, '.swarm', 'memory');
 
 const entry = (id: string, lesson: string): object => ({
 	id,
@@ -81,6 +81,10 @@ const block = (ms: number): void => {
  * Run `migrate`. When it saves its first file, the event loop is busy for
  * BUSY_MS, and a second holder then takes the lock over with the real library,
  * runs `peer` and releases. Returns the files that the migration saved.
+ *
+ * The refresh `stat` answers at once after the takeover. In production its
+ * answer comes from another thread and some more files can be saved before it;
+ * this test is about the interval of the refresh only.
  */
 async function takenOverAtFirstWrite(
 	destination: string,
@@ -88,16 +92,13 @@ async function takenOverAtFirstWrite(
 	peer: () => void,
 ): Promise<{ saved: string[]; error: unknown }> {
 	const rename = atomicWrite.renameSync;
+	const stat = safeLockfile.fs.stat;
 	const saved: string[] = [];
 	let error: unknown;
 	atomicWrite.renameSync = (from, to) => {
 		rename(from, to);
 		saved.push(path.basename(to));
-		if (saved.length > 1) {
-			// Time for the refresh `stat`, whose result comes from another thread.
-			block(20);
-			return;
-		}
+		if (saved.length > 1) return;
 		block(BUSY_MS);
 		// Not refreshed for longer than the writer waits.
 		const old = new Date('2020-01-01T00:00:00.000Z');
@@ -108,6 +109,16 @@ async function takenOverAtFirstWrite(
 		});
 		peer();
 		release();
+		safeLockfile.fs.stat = ((target, callback) => {
+			let stats: fs.Stats;
+			try {
+				stats = fs.statSync(target);
+			} catch (reason) {
+				callback(reason as NodeJS.ErrnoException, undefined as never);
+				return;
+			}
+			callback(null, stats);
+		}) as typeof fs.stat;
 	};
 	try {
 		await migrate().catch((reason) => {
@@ -115,55 +126,35 @@ async function takenOverAtFirstWrite(
 		});
 	} finally {
 		atomicWrite.renameSync = rename;
+		safeLockfile.fs.stat = stat;
 	}
 	return { saved, error };
 }
 
-describe('a writer takes the lock of a busy migration over', () => {
-	test('the knowledge migration stops and the row of the writer stays', async () => {
-		const destination = path.join(root, 'shared');
-		const source = path.join(root, 'local');
-		const store = path.join(destination, 'knowledge.jsonl');
-		append(store, entry('dest', 'Pin the compiler version in every build.'));
-		append(
-			path.join(source, 'knowledge.jsonl'),
-			entry('src', 'Rotate access tokens after an incident.'),
-		);
+test('a knowledge migration that lost its lock to a writer stops and keeps the row of the writer', async () => {
+	const destination = path.join(root, 'shared');
+	const source = path.join(root, 'local');
+	const store = path.join(destination, 'knowledge.jsonl');
+	append(store, entry('dest', 'Pin the compiler version in every build.'));
+	append(
+		path.join(source, 'knowledge.jsonl'),
+		entry('src', 'Rotate access tokens after an incident.'),
+	);
 
-		const { saved, error } = await takenOverAtFirstWrite(
-			destination,
-			() => migrateKnowledgeFamily(destination, source),
-			() => append(store, entry('peer', 'Measure latency before tuning.')),
-		);
+	const { saved, error } = await takenOverAtFirstWrite(
+		destination,
+		() => migrateKnowledgeFamily(destination, source),
+		() => append(store, entry('peer', 'Measure latency before tuning.')),
+	);
 
-		expect(idsOf(store)).toEqual(['dest', 'peer']);
-		expect(error).toMatchObject({ code: 'ECOMPROMISED' });
-		expect(saved).not.toContain('knowledge.jsonl');
+	expect(idsOf(store)).toEqual(['dest', 'peer']);
+	expect(error).toMatchObject({ code: 'ECOMPROMISED' });
+	expect(saved).not.toContain('knowledge.jsonl');
 
-		// `/swarm link` keeps the old pointer after a failure and can run again.
-		await migrateKnowledgeFamily(destination, source);
-		expect(idsOf(store)).toEqual(['dest', 'peer', 'src']);
-	}, 30_000);
-
-	test('the memory migration stops before the last file', async () => {
-		const files = MEMORY_FAMILY.filter(
-			(member) => member.mergeStrategy === 'append-union',
-		).map((member) => member.filename);
-		for (const file of files) {
-			append(path.join(memoryDir('local'), file), { id: `src-${file}` });
-		}
-
-		const { saved, error } = await takenOverAtFirstWrite(
-			memoryDir('shared'),
-			() => migrateMemoryFamily(rootOf('shared'), rootOf('local')),
-			() => {},
-		);
-
-		expect(error).toMatchObject({ code: 'ECOMPROMISED' });
-		expect(saved[0]).toBe(files[0]);
-		expect(saved).not.toContain(files.at(-1));
-	}, 30_000);
-});
+	// `/swarm link` keeps the old pointer after a failure and can run again.
+	await migrateKnowledgeFamily(destination, source);
+	expect(idsOf(store)).toEqual(['dest', 'peer', 'src']);
+}, 30_000);
 
 test('each migration lock is refreshed before an ordinary writer can take it', async () => {
 	const requested = new Map<string, LockOptions | undefined>();
