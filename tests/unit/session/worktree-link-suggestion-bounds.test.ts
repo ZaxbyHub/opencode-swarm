@@ -7,8 +7,12 @@ import { git, gitWorktreeCount, initRepo } from './_worktree-link-helpers.js';
 
 const CAP = 4096;
 
-/** Report one changed `Stats` field for `file`; every other call is real. */
-function stubStat(file: string, field: 'dev' | 'size', value: number) {
+/** Report one changed `Stats` member for `file`; every other call is real. */
+function stubStat(
+	file: string,
+	field: 'dev' | 'size' | 'isFile',
+	value: number | (() => boolean),
+) {
 	const realStat = fs.statSync;
 	const target = fs.realpathSync(file);
 	return spyOn(fs, 'statSync').mockImplementation(((
@@ -77,6 +81,28 @@ describe('worktree count bounds', () => {
 			}
 			pad(file, content, content.length);
 		}
+	});
+
+	// Opening a FIFO can block, so the type is checked before the open.
+	test('a pointer that is not a regular file is never opened', () => {
+		const commonDirFile = pointerFiles()[1];
+		const opened: string[] = [];
+		const realOpen = fs.openSync;
+		const stat = stubStat(commonDirFile, 'isFile', () => false);
+		const open = spyOn(fs, 'openSync').mockImplementation(((
+			...args: Parameters<typeof fs.openSync>
+		) => {
+			opened.push(path.basename(String(args[0])));
+			return realOpen(...args);
+		}) as typeof fs.openSync);
+		try {
+			expect(_internals.countWorktrees(linked)).toBe(0);
+		} finally {
+			open.mockRestore();
+			stat.mockRestore();
+		}
+		// `.git` shows that the spy was live; `commondir` was not opened.
+		expect(opened).toEqual(['.git']);
 	});
 
 	// One `readSync` may return less than was asked for.

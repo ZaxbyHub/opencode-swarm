@@ -18,6 +18,6 @@ None. A session folder on another filesystem than the `.git` above it no longer 
 These complete the notes of the release that added the in-process count. Those notes say that the count does not use git's stop at a filesystem boundary; with this change it does stop there.
 
 - A session folder 40 or more levels below the repository root gets no suggestion.
-- On Windows, only pointer text that names a different network share (`\\server\share`) is refused. Mapped drives, mounts and filesystem links are followed, and can reach a share that does not answer.
+- On Windows, pointer text is refused when it names a different network share (`\\server\share`). A device path (`\\?\...` or `\\.\...`) is also refused, even when it names a local drive or the same share. Mapped drives, mounts and filesystem links are followed, and can reach a share that does not answer.
 - The repository's own git metadata (a `.git` pointer, `commondir`, or a link) can select such a drive, mount or share.
 - The reads have no time limit. A filesystem that stops answering can block the whole plugin process, not only delay session start.

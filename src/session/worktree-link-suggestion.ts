@@ -13,9 +13,12 @@
  *   filesystem boundary. Pointer reads are size-capped. The worktree registry is
  *   listed once, with one existence check per entry and no entry cap.
  * - The metadata reads are synchronous with no time limit, so a filesystem that
- *   stops answering blocks the whole process. Only pointer text that resolves to
- *   a different `\\server\share` root is refused. Mapped drives, mounts and
- *   filesystem links are followed and can reach such a filesystem.
+ *   stops answering blocks the whole process. Pointer text is refused only when
+ *   its resolved root starts with `\\` and differs from the root of the folder
+ *   it is resolved from: another `\\server\share`, or a Windows device path
+ *   (`\\?\...`, `\\.\...`), even one that names a local drive or the same
+ *   share. Mapped drives, mounts and filesystem links are followed and can
+ *   reach such a filesystem.
  * - Suggested-once per session, tracked in a FIFO-bounded module map.
  */
 
@@ -84,9 +87,11 @@ function readSmallFile(filePath: string): string {
 }
 
 /**
- * Resolve a path read from a git pointer file. Throws when the resolved text is
- * on a `\\server\share` root other than that of `from`: a dead share can block
- * an fs call for about 20 s. Mapped drives and filesystem links are not detected.
+ * Resolve a path read from a git pointer file. Throws when the resolved root
+ * starts with `\\` and differs from that of `from`, because a dead share can
+ * block an fs call for about 20 s. Windows device paths (`\\?\`, `\\.\`) are
+ * refused too, even when local. Mapped drives and filesystem links are not
+ * detected.
  */
 function resolvePointer(from: string, target: string): string {
 	const resolved = path.resolve(from, target);
