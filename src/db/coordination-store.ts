@@ -117,6 +117,10 @@ function rowToState(
 ): CoordinationState | null {
 	if (!row) return null;
 	validatePayload(row.payload);
+	return rowToRawState(row);
+}
+
+function rowToRawState(row: CoordinationStateRow): CoordinationState {
 	return {
 		namespace: row.namespace,
 		entityKey: row.entity_key,
@@ -171,16 +175,7 @@ export function getCoordinationStateRaw(
 				SELECT_COORDINATION_ROW_SQL,
 			)
 			.get(namespace, entityKey) ?? null;
-	if (!row) return null;
-	return {
-		namespace: row.namespace,
-		entityKey: row.entity_key,
-		revision: row.revision,
-		generation: row.generation,
-		status: row.status,
-		payload: row.payload,
-		updatedAt: row.updated_at,
-	};
+	return row ? rowToRawState(row) : null;
 }
 
 function transactionHooks() {
@@ -326,6 +321,43 @@ export function listCoordinationStateRowsRaw(
 		});
 	}
 	return rows;
+}
+
+/**
+ * One row, of any namespace that starts with `namespacePrefix`, that changed at
+ * or after `updatedSince` (ISO-8601). The payload is NOT validated, so a corrupt
+ * row is found too. Returns null without a database.
+ *
+ * The statement is finalized, not cached: see `listCoordinationStateRowsRaw` for
+ * what one more cached statement can do on Windows.
+ */
+export function findCoordinationStateByNamespacePrefix(
+	directory: string,
+	namespacePrefix: string,
+	updatedSince: string,
+): CoordinationState | null {
+	boundedText(namespacePrefix, 'namespacePrefix', MAX_KEY_CHARS);
+	if (!projectDbExists(directory)) return null;
+	// A range on the primary key: the first string after every prefixed one.
+	const lastIndex = namespacePrefix.length - 1;
+	const upperBound =
+		namespacePrefix.slice(0, lastIndex) +
+		String.fromCharCode(namespacePrefix.charCodeAt(lastIndex) + 1);
+	const statement = getProjectDb(directory).prepare<
+		CoordinationStateRow,
+		[string, string, string]
+	>(
+		`SELECT namespace, entity_key, revision, generation, status, payload, updated_at
+		 FROM coordination_state
+		 WHERE namespace >= ? AND namespace < ? AND updated_at >= ?
+		 ORDER BY namespace, entity_key LIMIT 1`,
+	);
+	try {
+		const row = statement.get(namespacePrefix, upperBound, updatedSince);
+		return row ? rowToRawState(row) : null;
+	} finally {
+		statement.finalize();
+	}
 }
 
 /** Return the exact number of authoritative rows in one coordination namespace. */
