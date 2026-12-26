@@ -27,14 +27,16 @@
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
-import { sanitizeString } from '../background/candidate-sidecar-store.js';
 import { loadPluginConfigWithMeta } from '../config';
 import { MemoryConfigSchema } from '../config/schema.js';
 import {
 	type CohortIdentity,
 	resolveCohortId,
 } from '../knowledge/cohort-identity.js';
-import { migrateMemoryFamily } from '../memory/memory-family-migration.js';
+import {
+	displayAuditIds,
+	migrateMemoryFamily,
+} from '../memory/memory-family-migration.js';
 import {
 	type MemoryLinkPointer,
 	readMemoryLinkPointer,
@@ -292,15 +294,9 @@ function formatFamilyAuditNote(
 	const unresolved = [...new Set(audit.flatMap((m) => m.unresolvedCollisions))];
 	const totalSuperseded = audit.reduce((sum, m) => sum + m.supersededCount, 0);
 	const fmtIds = (ids: string[]): string => {
-		const shown = ids.slice(0, 5).map((raw) => {
-			// Store-controlled ids must never inject terminal output: run the
-			// canonical FR-021 sanitizer (strips ANSI/CSI escape sequences and
-			// neutralizes control characters) before echoing.
-			const id = sanitizeString(raw);
-			return id.length > 40 ? `${id.slice(0, 39)}…` : id;
-		});
-		const more = ids.length > 5 ? ` +${ids.length - 5} more` : '';
-		return `ids: ${shown.join(', ')}${more}`;
+		// Store-controlled ids must never inject terminal output.
+		const { shown, more } = displayAuditIds(ids);
+		return `ids: ${shown.join(', ')}${more ? ` ${more}` : ''}`;
 	};
 	const lines: string[] = [];
 	if (resurrected.length > 0) {

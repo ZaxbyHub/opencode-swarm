@@ -44,6 +44,7 @@ import {
 } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import * as path from 'node:path';
+import { sanitizeString } from '../background/candidate-sidecar-store.js';
 import { atomicWriteFile } from '../evidence/task-file.js';
 import {
 	MIGRATION_LOCK_RETRIES,
@@ -161,6 +162,22 @@ export interface MemoryFamilyMemberAudit {
 	readonly supersededCount: number;
 	/** Collisions with no usable recency signal (destination kept, reported). */
 	readonly unresolvedCollisions: readonly string[];
+}
+
+/**
+ * Bounded form of audit ids for display: at most 5, each without ANSI and bidi
+ * sequences and cut to 40 characters. `more` counts the rest, or is empty. The
+ * ids come from the store and may contain anything.
+ */
+export function displayAuditIds(ids: readonly string[]): {
+	shown: string[];
+	more: string;
+} {
+	const shown = ids.slice(0, 5).map((raw) => {
+		const id = sanitizeString(raw);
+		return id.length > 40 ? `${id.slice(0, 39)}…` : id;
+	});
+	return { shown, more: ids.length > 5 ? `+${ids.length - 5} more` : '' };
 }
 
 /**
@@ -1198,11 +1215,20 @@ export async function migrateMemoryFamily(
 			}
 		}
 	} catch (error) {
-		// These members are saved, so the next run does not report them again.
+		// These members are saved, so the next run does not report the collisions
+		// that are resolved now. Passed as data: the console then escapes the ids.
 		if (auditEntries.length > 0) {
+			const bounded = (ids: readonly string[]): string[] => {
+				const { shown, more } = displayAuditIds(ids);
+				return more ? [...shown, more] : shown;
+			};
 			criticalWarn(
-				'[memory-family-migration] stopped after some files were merged; collisions resolved in them:',
-				auditEntries,
+				'[memory-family-migration] stopped after some files were merged; collisions found in them:',
+				auditEntries.map((entry) => ({
+					...entry,
+					resurrectedIds: bounded(entry.resurrectedIds),
+					unresolvedCollisions: bounded(entry.unresolvedCollisions),
+				})),
 			);
 		}
 		throw error;

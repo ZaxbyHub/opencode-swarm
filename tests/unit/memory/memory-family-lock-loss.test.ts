@@ -235,22 +235,28 @@ describe('the move into an empty destination', () => {
 	});
 });
 
+const file = (name: string, member: string): string =>
+	path.join(storage(name), member);
+function seedRows(name: string, member: string, rows: object[]): void {
+	fs.mkdirSync(storage(name), { recursive: true });
+	fs.writeFileSync(
+		file(name, member),
+		rows.map((row) => `${JSON.stringify(row)}\n`).join(''),
+	);
+}
+
+/** `first` has newer live rows of memories that are deleted in `shared`. */
+function seedDeletedMemories(ids: string[]): void {
+	const rows = (updatedAt: string, deleted: boolean): object[] =>
+		ids.map((id) => ({ id, updatedAt, metadata: { deleted } }));
+	seedRows('first', 'memories.jsonl', rows('2026-02-02T00:00:00.000Z', false));
+	seedRows('shared', 'memories.jsonl', rows('2026-01-01T00:00:00.000Z', true));
+}
+
 test('a loss between two files stops the migration and reports what is merged', async () => {
-	const file = (name: string, member: string): string =>
-		path.join(storage(name), member);
-	const seedRow = (name: string, member: string, row: object): void => {
-		fs.mkdirSync(storage(name), { recursive: true });
-		fs.writeFileSync(file(name, member), `${JSON.stringify(row)}\n`);
-	};
-	const memory = (updatedAt: string, deleted: boolean): object => ({
-		id: 'mem-again',
-		updatedAt,
-		metadata: { deleted },
-	});
-	seedRow('first', 'memories.jsonl', memory('2026-02-02T00:00:00.000Z', false));
-	seedRow('shared', 'memories.jsonl', memory('2026-01-01T00:00:00.000Z', true));
-	seedRow('first', 'proposals.jsonl', { id: 'proposal-new' });
-	seedRow('shared', 'proposals.jsonl', { id: 'proposal-old' });
+	seedDeletedMemories(['mem-again']);
+	seedRows('first', 'proposals.jsonl', [{ id: 'proposal-new' }]);
+	seedRows('shared', 'proposals.jsonl', [{ id: 'proposal-old' }]);
 	const before = fs.readFileSync(file('shared', 'proposals.jsonl'), 'utf-8');
 	const consoleWarn = spyOn(console, 'warn').mockImplementation(() => {});
 	try {
@@ -265,8 +271,54 @@ test('a loss between two files stops the migration and reports what is merged', 
 			before,
 		);
 		expect(consoleWarn.mock.calls.at(-1)).toMatchObject([
-			expect.stringContaining('stopped after some files were merged'),
+			expect.stringContaining(
+				'stopped after some files were merged; collisions found in them',
+			),
 			[{ filename: 'memories.jsonl', resurrectedIds: ['mem-again'] }],
+		]);
+	} finally {
+		consoleWarn.mockRestore();
+	}
+});
+
+test('the report of a stopped migration bounds and cleans the ids of the store', async () => {
+	const text = (id: string): object => ({ id, content: 'no time stamp' });
+	const plain = ['b', 'c', 'd', 'e', 'f', 'g'];
+	seedDeletedMemories([`\u202e\u001b[31m${'x'.repeat(3_000)}`, ...plain]);
+	for (const name of ['first', 'shared']) {
+		seedRows(name, 'proposals.jsonl', [
+			{ ...text(`\u2066${'y'.repeat(3_000)}`), side: name },
+			...plain.map((id) => ({ ...text(id), side: name })),
+		]);
+		seedRows(name, 'audit.jsonl', [{ id: `audit-${name}` }]);
+	}
+	const consoleWarn = spyOn(console, 'warn').mockImplementation(() => {});
+	try {
+		await losingAtWrite(
+			(target) => target === file('shared', 'proposals.jsonl'),
+			() =>
+				expect(
+					migrateMemoryFamily(rootOf('shared'), rootOf('first')),
+				).rejects.toMatchObject({ code: 'ECOMPROMISED' }),
+		);
+		const ids = (start: string): string[] => [
+			`${start.repeat(39)}…`,
+			...plain.slice(0, 4),
+			'+2 more',
+		];
+		expect(consoleWarn.mock.calls.at(-1)?.[1]).toEqual([
+			{
+				filename: 'memories.jsonl',
+				resurrectedIds: ids('x'),
+				supersededCount: 0,
+				unresolvedCollisions: [],
+			},
+			{
+				filename: 'proposals.jsonl',
+				resurrectedIds: [],
+				supersededCount: 0,
+				unresolvedCollisions: ids('y'),
+			},
 		]);
 	} finally {
 		consoleWarn.mockRestore();
