@@ -79,6 +79,60 @@ describe('worktree count bounds', () => {
 		}
 	});
 
+	// One `readSync` may return less than was asked for.
+	test('an oversized pointer is refused when reads come back short', () => {
+		const dotGit = pointerFiles()[0];
+		pad(dotGit, fs.readFileSync(dotGit, 'utf-8'), CAP + 1);
+		const realRead = fs.readSync;
+		const read = spyOn(fs, 'readSync').mockImplementation(((
+			fd: number,
+			buffer: NodeJS.ArrayBufferView,
+			offset: number,
+			length: number,
+			position: fs.ReadPosition | null,
+		) =>
+			realRead(
+				fd,
+				buffer,
+				offset,
+				Math.min(length, 1024),
+				position,
+			)) as typeof fs.readSync);
+		try {
+			expect(_internals.countWorktrees(linked)).toBe(0);
+			expect(read.mock.calls.length).toBeGreaterThan(1);
+		} finally {
+			read.mockRestore();
+		}
+	});
+
+	test('every pointer file that is opened is closed', () => {
+		const opened: number[] = [];
+		const closed: number[] = [];
+		const realOpen = fs.openSync;
+		const realClose = fs.closeSync;
+		const open = spyOn(fs, 'openSync').mockImplementation(((
+			...args: Parameters<typeof fs.openSync>
+		) => {
+			const fd = realOpen(...args);
+			opened.push(fd);
+			return fd;
+		}) as typeof fs.openSync);
+		const close = spyOn(fs, 'closeSync').mockImplementation((fd: number) => {
+			closed.push(fd);
+			realClose(fd);
+		});
+		try {
+			expect(_internals.countWorktrees(linked)).toBe(2);
+		} finally {
+			open.mockRestore();
+			close.mockRestore();
+		}
+		// `.git` and `commondir`. Compared in order: a number can be reused.
+		expect(opened).toHaveLength(2);
+		expect(closed).toEqual(opened);
+	});
+
 	test('a registry entry without a gitdir file is not counted', () => {
 		fs.mkdirSync(path.join(main.dir, '.git', 'worktrees', 'empty-entry'));
 		expect(gitWorktreeCount(main.dir)).toBe(2);

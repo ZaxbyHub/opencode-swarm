@@ -15,7 +15,7 @@ None. A session folder on another filesystem than the `.git` above it no longer 
 
 ## Known caveats
 
-These complete the notes of the release that added the in-process count.
+These complete the notes of the release that added the in-process count. Those notes say that the count does not use git's stop at a filesystem boundary; with this change it does stop there.
 
 - A session folder 40 or more levels below the repository root gets no suggestion.
 - On Windows, only pointer text that names a different network share (`\\server\share`) is refused. Mapped drives, mounts and filesystem links are followed, and can reach a share that does not answer.
