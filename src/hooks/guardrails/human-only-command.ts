@@ -40,6 +40,7 @@ import {
 import {
 	DC_UNWRAP_PARANOID_BOUND,
 	dcCollectSegmentOccurrences,
+	dcNormalizeCommand,
 	dcPlainStatements,
 	dcSplitSegments,
 	dcStripOneWrapper,
@@ -78,6 +79,9 @@ export type HumanOnlyFinding =
 	| { kind: 'unresolved' }
 	/** The command is above MAX_ADDED_TEXT. */
 	| { kind: 'limit' };
+
+/** A backtick behind an odd number of backslashes. */
+const ESCAPED_BACKTICK = /(?<!\\)((?:\\\\)*)\\`/g;
 
 const UNREADABLE = '?';
 const UNRESOLVED: HumanOnlyFinding = { kind: 'unresolved' };
@@ -1119,8 +1123,30 @@ class Scanner implements HumanOnlyScanner {
 					(inner) => () => this.checkStatement(inner, 0, null, false),
 				),
 			) ??
-			(this.addedText > MAX_ADDED_TEXT ? this.aboveLimit() : null)
+			(this.addedText > MAX_ADDED_TEXT ? this.aboveLimit() : null) ??
+			this.checkEscapedBackticks(rawCommand)
 		);
+	}
+
+	/**
+	 * The normalizer takes the backtick out of `\``, and the backslash that is
+	 * left escapes the quote behind it: `-m "fix \`a\`"; call` hides the call.
+	 * Read the command once more with a plain character for each pair.
+	 */
+	private checkEscapedBackticks(rawCommand: string): HumanOnlyFinding | null {
+		const plain = rawCommand.replace(ESCAPED_BACKTICK, '$1_');
+		if (plain === rawCommand) return null;
+		const command = dcNormalizeCommand(plain);
+		const again = new Scanner({ ...this.input, command, rawCommand: plain });
+		again.addedText = this.addedText + plain.length;
+		if (again.addedText > MAX_ADDED_TEXT) return this.aboveLimit();
+		const segments = again.collect(command, plain);
+		for (const segment of segments) {
+			again.harvest(segment);
+			const found = again.check(segment);
+			if (found !== null) return found;
+		}
+		return again.checkWholeCommand(segments);
 	}
 
 	/**

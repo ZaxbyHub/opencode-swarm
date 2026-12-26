@@ -239,6 +239,49 @@ test('a script that is too long to read behind a nested shell is refused', async
 	expect(cells).toBe('BBBB|B');
 });
 
+describe('a call behind an escaped backtick in quotes', () => {
+	const message = 'git commit -m "fix \\`a\\`"';
+	const refused = [
+		`${message}; bunx opencode-swarm run reset`,
+		`${message} && bunx opencode-swarm run reset`,
+		`${message}; bunx opencode-swarm run 2>&1 reset`,
+		`${message}; ${SPLIT_CALL}`,
+		`${message}; (bunx opencode-swarm run reset)`,
+		`X=reset; ${message}; bunx opencode-swarm run $X`,
+		`git commit -m "fix \\\\\\\`"; bunx opencode-swarm run reset`,
+	];
+	for (const command of refused) {
+		test(`is refused: ${JSON.stringify(command)}`, async () => {
+			expect(await refusedVerdict('escaped backtick', 'row', command)).toBe(
+				'escaped backtick REFUSED row',
+			);
+		});
+	}
+	for (const command of [
+		'git commit -m "doc \\`opencode-swarm run reset\\`"',
+		`${message}; bunx opencode-swarm run status`,
+		`X=status; ${message}; bunx opencode-swarm run $X`,
+		'git commit -m "use \\`a\\`, \\`b\\` and \\`c\\`" && git push origin main; bun test',
+		'Write-Host C:\\opencode-swarm\\`\n  -NoNewline; bun test',
+	]) {
+		test(`stays allowed: ${JSON.stringify(command)}`, async () => {
+			expect(await allowedVerdict('escaped backtick', 'row', command)).toBe(
+				'escaped backtick ALLOWED row',
+			);
+		});
+	}
+	test('values that are too long to read again are refused', async () => {
+		const names = ['a', 'b', 'c', 'd', 'e'];
+		const values = names.map((name) => `${name}=${'x'.repeat(4_000)}`);
+		const words = names.map((name) => `$${name}`).join(' ');
+		const { cells, reasons } = await cellsFor(
+			`${values.join('; ')}; ${message}; bunx opencode-swarm run sta\\\ntus ${words} 2>&1`,
+		);
+		expect(cells).toBe('BBBB|B');
+		expect(reasons.every((r) => r.reason.includes('too long'))).toBe(true);
+	});
+});
+
 describe('a verb that the collector cannot read hides no call beside it', () => {
 	for (const [id, command] of REFUSED) {
 		test(`${id} is refused`, async () => {
