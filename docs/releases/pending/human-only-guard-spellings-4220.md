@@ -37,7 +37,7 @@ These agent commands are now refused, although some of them do no harm:
 - Any mention of `git push` behind more than eight nested commands that run another command.
 - A `git push` with a word whose brace list or range has more than 256 results, or whose variables hold more than 4,096 characters or can yield more than 256 different words.
 - A very large command that takes more work to read than the guard allows and that holds the words `git` and `push`, also in a path (`C:\Git\cmd\git.exe`), as a short brace list (`pus{h,x}`) or as a default value (`${X:-pus}h`). Nearly all ordinary scripts of up to 64 KB that we measured stay below that limit. A larger script can reach it.
-- A PowerShell script with backtick escapes in its strings and a plain push, when a string holds a path that ends in `/git` directly followed by `push` and more text (`Write-Host "$Root/git push failed"`).
+- Some long PowerShell scripts, also without a push. Such a script has a string with a path that ends in `/git`, `\git` or `git.exe` (`Write-Host "$Root/git missing"`) and, before it, a backtick, a `\"` or a line that ends in `\`. It also has nine or more variables or more than 4,096 characters. Run the script from a file.
 - `mv`, `rm` and the other commands that move or delete files, with a pattern that can match `.swarm`, such as `.*`, `.s*` or `.[!.]*`. This applies in any folder and also in quotes: `mv build/.* out/`, `rm .s*`, `zip -m out.zip a.txt -x ".*"`. Name the files, or use a pattern such as `.e*`.
 - `mv`, `rm` and the other commands that move or delete files, with a brace list of more than 256 results. Number ranges such as `{1..300}` do not count.
 
