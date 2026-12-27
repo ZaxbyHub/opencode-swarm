@@ -578,7 +578,7 @@ describe('phase_complete safeWarn sanitization (indirect)', () => {
 
 // ========== GROUP 6: evidence/manager error sanitization ==========
 describe('evidence/manager error sanitization', () => {
-	test('loadEvidence catch block sanitizes errors in warn calls', async () => {
+	test('loadEvidence returns a fixed message for invalid JSON', async () => {
 		const { loadEvidence } = await import('../../../src/evidence/manager');
 
 		const tmpDir = fs.realpathSync(
@@ -586,34 +586,19 @@ describe('evidence/manager error sanitization', () => {
 		);
 
 		try {
-			// Create a malformed evidence file
-			fs.mkdirSync(path.join(tmpDir, 'evidence', '1.1'), { recursive: true });
+			const evidenceDir = path.join(tmpDir, '.swarm', 'evidence', '1.1');
+			fs.mkdirSync(evidenceDir, { recursive: true });
 			fs.writeFileSync(
-				path.join(tmpDir, 'evidence', '1.1', 'evidence.json'),
+				path.join(evidenceDir, 'evidence.json'),
 				'{ invalid json }',
 			);
 
-			const originalWarn = console.warn;
-			const warnCalls: string[] = [];
-			console.warn = (...args: any[]) => {
-				warnCalls.push(args.join(' '));
-			};
+			const result = await loadEvidence(tmpDir, '1.1');
 
-			try {
-				const result = await loadEvidence(tmpDir, '1.1');
-
-				// Should return invalid_schema or not_found depending on how JSON parse fails
-				expect(result.status).toMatch(/invalid_schema|not_found/);
-
-				// Any warn calls should be sanitized
-				for (const call of warnCalls) {
-					expect(call).not.toContain('at ');
-					expect(call).not.toContain('src/evidence/manager');
-					expect(call).not.toContain('dist/index.js');
-				}
-			} finally {
-				console.warn = originalWarn;
-			}
+			expect(result).toEqual({
+				status: 'invalid_schema',
+				errors: ['Invalid JSON'],
+			});
 		} finally {
 			fs.rmSync(tmpDir, { recursive: true, force: true });
 		}
@@ -699,39 +684,26 @@ describe('commands error sanitization', () => {
 		}
 	});
 
-	test('dark-matter command uses sanitized console.warn', async () => {
+	test('dark-matter command returns only error.message from its catch block', async () => {
 		const { handleDarkMatterCommand } = await import(
 			'../../../src/commands/dark-matter'
 		);
-
-		const tmpDir = fs.realpathSync(
-			fs.mkdtempSync(path.join(os.tmpdir(), 'dark-matter-sanitize-test-')),
+		const { _internals } = await import(
+			'../../../src/tools/co-change-analyzer'
 		);
+		const original = _internals.detectDarkMatter;
+		_internals.detectDarkMatter = async () => {
+			throw new Error('git unavailable');
+		};
 
 		try {
-			// Create a minimal git repo to trigger dark matter detection
-			fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+			const result = await handleDarkMatterCommand(FAKE_DIR, []);
 
-			const originalWarn = console.warn;
-			const warnCalls: string[] = [];
-			console.warn = (...args: any[]) => {
-				warnCalls.push(args.join(' '));
-			};
-
-			try {
-				await handleDarkMatterCommand(tmpDir, []);
-
-				// Any warn calls should be sanitized
-				for (const call of warnCalls) {
-					expect(call).not.toContain('at ');
-					expect(call).not.toContain('src/commands/dark-matter');
-					expect(call).not.toContain('dist/index.js');
-				}
-			} finally {
-				console.warn = originalWarn;
-			}
+			expect(result).toBe(
+				'## Dark Matter Analysis Failed\n\nError analyzing git history: git unavailable\n\nEnsure this is a git repository with commit history.',
+			);
 		} finally {
-			fs.rmSync(tmpDir, { recursive: true, force: true });
+			_internals.detectDarkMatter = original;
 		}
 	});
 });
