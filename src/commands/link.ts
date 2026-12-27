@@ -38,6 +38,7 @@ import {
 import { cohortConfigFingerprint } from '../knowledge/config-fingerprint.js';
 import { buildConfigFingerprintInput } from '../knowledge/curation-policy.js';
 import { migrateKnowledgeFamily } from '../knowledge/family-migration.js';
+import { migrationFailureText } from '../knowledge/family-migration-shared.js';
 import { criticalWarn } from '../utils/logger.js';
 
 function formatStatus(directory: string): string {
@@ -163,9 +164,7 @@ export async function handleLinkCommand(
 			})
 			.join('\n');
 	} catch (error) {
-		return `❌ Failed to migrate the knowledge family into the link store: ${
-			error instanceof Error ? error.message : String(error)
-		}`;
+		return `❌ Failed to migrate the knowledge family into the link store: ${migrationFailureText(error)}`;
 	}
 
 	// v2 pointer carries cohort metadata (issue #1846). Bump generation so the

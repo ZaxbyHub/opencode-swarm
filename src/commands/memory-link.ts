@@ -33,6 +33,7 @@ import {
 	type CohortIdentity,
 	resolveCohortId,
 } from '../knowledge/cohort-identity.js';
+import { migrationFailureText } from '../knowledge/family-migration-shared.js';
 import {
 	displayAuditIds,
 	migrateMemoryFamily,
@@ -201,9 +202,7 @@ export async function handleMemoryLinkCommand(
 			.join('\n');
 		familyAuditNote = formatFamilyAuditNote(result.audit);
 	} catch (error) {
-		return `❌ Failed to migrate the memory family into the cohort store: ${
-			error instanceof Error ? error.message : String(error)
-		}`;
+		return `❌ Failed to migrate the memory family into the cohort store: ${migrationFailureText(error)}`;
 	}
 
 	// #1850 CONCERN-2: write the cohort config fingerprint UNDER the cohort dir
@@ -277,10 +276,9 @@ export async function handleMemoryLinkCommand(
 /**
  * #2958: bounded, truthful audit lines for the family migration result.
  * Resurrections, supersessions, and unresolved collisions get DISTINCT
- * wording; id lists are capped at 5 ids, each sanitized (control chars and
- * ANSI escape sequences stripped, per the candidate-sidecar-store
- * convention) and truncated to 40 chars (only real string ids are ever
- * reported by the migration engine — whole-row fallback keys never surface).
+ * wording; id lists are bounded and cleaned by {@link displayAuditIds} (only
+ * real string ids are ever reported by the migration engine — whole-row
+ * fallback keys never surface).
  */
 function formatFamilyAuditNote(
 	audit: ReadonlyArray<{
@@ -294,7 +292,7 @@ function formatFamilyAuditNote(
 	const unresolved = [...new Set(audit.flatMap((m) => m.unresolvedCollisions))];
 	const totalSuperseded = audit.reduce((sum, m) => sum + m.supersededCount, 0);
 	const fmtIds = (ids: string[]): string => {
-		// Store-controlled ids must never inject terminal output.
+		// The ids come from the store.
 		const { shown, more } = displayAuditIds(ids);
 		return `ids: ${shown.join(', ')}${more ? ` ${more}` : ''}`;
 	};
@@ -351,9 +349,7 @@ export async function handleMemoryUnlinkCommand(
 			const result = await migrateMemoryFamily(localRoot, cohortRoot);
 			unlinkAuditNote = formatFamilyAuditNote(result.audit);
 		} catch (error) {
-			return `❌ Failed to copy the cohort memory family back to local storage: ${
-				error instanceof Error ? error.message : String(error)
-			}`;
+			return `❌ Failed to copy the cohort memory family back to local storage: ${migrationFailureText(error)}`;
 		}
 	}
 
