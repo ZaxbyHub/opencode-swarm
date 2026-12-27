@@ -247,7 +247,8 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 				engine: broken,
 				// Thread.Sleep ignores a pipeline stop, like a blocked native call.
 				events: `Set-Content -LiteralPath '${pidFile}' -Value $PID; [Threading.Thread]::Sleep(120000)`,
-				stubs: '',
+				// Logs and forwards the kill, so it is pinned without a time limit.
+				stubs: `function Stop-Process { Write-Host "KILL $($args -join ' ')"; Microsoft.PowerShell.Management\\Stop-Process @args }`,
 				timeoutSeconds: 10,
 				// A job that hangs before it reports its ID can take about 60 s more to
 				// remove, so allow 2 x (10 s + 60 s) and the shell starts.
@@ -266,9 +267,9 @@ describe.skipIf(!shell)('readiness scripts with stubbed host commands', () => {
 			expect(result.out).toContain('Docker diagnostics timed out: events');
 			expect(result.out).toContain('JOBS=0');
 			expect(result.out).toContain('GONE=True');
-			expect(readFileSync(resolve(directory, 'pid'), 'utf8').trim()).toMatch(
-				/^\d+$/,
-			);
+			const pid = readFileSync(resolve(directory, 'pid'), 'utf8').trim();
+			expect(pid).toMatch(/^\d+$/);
+			expect(result.out).toContain(`KILL -Id ${pid} `);
 		} finally {
 			removeTreeWithRetry(directory);
 		}
