@@ -1,6 +1,6 @@
 /**
- * Pins the error of removeTreeWithRetry for a delete that reports success but
- * leaves the folder: it still throws, and it names what is left.
+ * Pins removeTreeWithRetry: the error for a delete that reports success but
+ * leaves the folder names what is left, and a delete that throws is retried.
  */
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
@@ -49,6 +49,32 @@ test('names the survivors with relative paths, after one delete', () => {
 		'(entries left: 3; .git/, .git/objects/, .git/objects/late.lock)',
 	);
 	expect(deletes).toBe(1);
+});
+
+test('retries a delete that throws once', () => {
+	_internals.removeTree = (target) => {
+		if (++deletes === 1) throw new Error('EBUSY');
+		real.removeTree(target);
+	};
+	removeTreeWithRetry(dir);
+	expect(deletes).toBe(2);
+	expect(fs.existsSync(dir)).toBe(false);
+});
+
+test('rethrows the delete error after 4 attempts', () => {
+	const failure = new Error('EBUSY');
+	_internals.removeTree = () => {
+		deletes++;
+		throw failure;
+	};
+	let caught: unknown;
+	try {
+		removeTreeWithRetry(dir);
+	} catch (error) {
+		caught = error;
+	}
+	expect(caught).toBe(failure);
+	expect(deletes).toBe(4);
 });
 
 test('lists 20 paths and gives the total', () => {
