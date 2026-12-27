@@ -29,6 +29,7 @@ import {
 	updateTaskStatus,
 } from '../../../src/plan/manager.js';
 import { executeSavePlan } from '../../../src/tools/save-plan.js';
+import { withFrozenClock } from '../../helpers/test-clock';
 import { canonicalMkdtemp } from '../../helpers/tmpdir';
 
 let tempDir: string;
@@ -301,13 +302,28 @@ describe('consumer convergence for legacy stuck-cursor plans (C5)', () => {
 		expect(getCurrentPhase(plan)).toBe(2);
 	});
 
+	function findTwoOneLine(markdown: string): string | undefined {
+		// Task lines only: `- [ ] 2.1: …`, not the timestamped header or 12.1/2.10.
+		return markdown
+			.split('\n')
+			.find((line) => /^- \[[^\]]*\] 2\.1: /.test(line));
+	}
+
 	test('the CURRENT task marker lands on the active phase task', () => {
 		const markdown = derivePlanMarkdown(legacyStuckPlan());
-		const twoOneLine = markdown
-			.split('\n')
-			.find((line) => line.includes('2.1'));
+		const twoOneLine = findTwoOneLine(markdown);
 		expect(twoOneLine).toBeDefined();
 		expect(twoOneLine!).toContain('← CURRENT');
+	});
+
+	test('a header timestamp containing 2.1 is not taken for task 2.1', () => {
+		const isoNow = '2026-12-27T15:26:42.183Z';
+		const markdown = withFrozenClock(
+			() => derivePlanMarkdown(legacyStuckPlan()),
+			{ isoNow },
+		);
+		expect(markdown).toContain(`Updated: ${isoNow}`);
+		expect(findTwoOneLine(markdown)).toContain('← CURRENT');
 	});
 });
 
