@@ -15,9 +15,14 @@ function Invoke-Bounded([string]$Name, [scriptblock]$Query, [object[]]$Arguments
         if (Wait-Job -Job $job -Timeout $timeout) {
             Receive-Job -Job $job -ErrorAction Stop | Select-Object -Skip 1
         } else {
-            $child = Receive-Job -Job $job -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($child) { Stop-Process -Id $child -Force -ErrorAction SilentlyContinue }
             Write-Host "Docker diagnostics timed out: $Name"
+            $child = Receive-Job -Job $job -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($child) {
+                $process = Get-Process -Id $child -ErrorAction SilentlyContinue
+                Stop-Process -Id $child -Force -ErrorAction SilentlyContinue
+                # Remove-Job straight after the kill can stall, so wait for the exit first.
+                if ($process) { [void]$process.WaitForExit(5000) }
+            }
         }
     } catch {
         Write-Host "Docker diagnostics failed: $($_.FullyQualifiedErrorId)"
