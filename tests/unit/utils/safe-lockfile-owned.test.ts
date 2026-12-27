@@ -193,9 +193,12 @@ describe('a lock that another holder took over', () => {
 		async (_, found) => {
 			const release = await lockfile.lock(target, REFRESHED);
 			const goOn = await holdRefresh();
-			const releasePeer = takeOverLock(target, () => {}, { keep: true });
-			const stamp = (): number => fs.statSync(`${target}.lock`).mtime.getTime();
-			const peerStamp = stamp();
+			// As from another process: the library here does not know this holder.
+			const folder = `${target}.lock`;
+			fs.rmdirSync(folder);
+			fs.mkdirSync(folder);
+			const peerStamp = Date.parse('2030-01-01T00:00:00.000Z');
+			fs.utimesSync(folder, new Date(peerStamp), new Date(peerStamp));
 			if (found) expect(() => assertLockOwned(release)).toThrow();
 			onRefresh({
 				utimes: (folder, atime, mtime, done) => {
@@ -213,11 +216,10 @@ describe('a lock that another holder took over', () => {
 				timer.mockRestore();
 			}
 
-			expect(stamp()).toBe(peerStamp);
+			expect(fs.statSync(folder).mtime.getTime()).toBe(peerStamp);
 			expect(() => assertLockOwned(release)).toThrow();
 			expect(warnings).toHaveLength(1);
 			await expect(release()).rejects.toMatchObject({ code: 'ECOMPROMISED' });
-			releasePeer();
 		},
 		20_000,
 	);
